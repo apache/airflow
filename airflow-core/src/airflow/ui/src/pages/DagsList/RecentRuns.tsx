@@ -105,9 +105,9 @@ export const RecentRuns = ({
               <Flex
                 alignItems="center"
                 bg={`${run.state}.solid`}
-                borderRadius="4px"
+                borderRadius="sm"
                 flexDir="column"
-                fontSize="12px"
+                fontSize="xs"
                 height={`${run.duration === null ? 1 : (run.duration / max) * BAR_HEIGHT}px`}
                 justifyContent="flex-end"
                 minHeight="12px"

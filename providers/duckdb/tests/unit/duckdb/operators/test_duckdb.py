@@ -20,11 +20,12 @@ from unittest import mock
 
 import pytest
 
+from airflow.models.connection import Connection
 from airflow.providers.duckdb.hooks.duckdb import DuckDBHook
 from airflow.providers.duckdb.operators.duckdb import DuckDBExecuteQueryOperator
 from airflow.providers.duckdb.version_compat import AirflowNotFoundException
 
-GET_CONNECTION = "airflow.providers.duckdb.hooks.duckdb.DuckDBHook.get_connection"
+GET_CONNECTION = "airflow.providers.common.compat.sdk.BaseHook.get_connection"
 
 
 class TestDuckDBExecuteQueryOperator:
@@ -43,7 +44,7 @@ class TestDuckDBExecuteQueryOperator:
         operator = DuckDBExecuteQueryOperator(
             task_id="t", sql="SELECT 1", conn_id=DuckDBHook.default_conn_name
         )
-        with mock.patch(GET_CONNECTION, side_effect=AirflowNotFoundException("nope")):
+        with mock.patch(GET_CONNECTION, side_effect=AirflowNotFoundException("nope"), autospec=True):
             hook = operator.get_db_hook()
             assert hook.get_database() == ":memory:"
 
@@ -58,21 +59,27 @@ class TestDuckDBExecuteQueryOperator:
         class _CloudDuckDBHook(DuckDBHook):
             pass
 
-        connection = mock.Mock(conn_type="duckdb_cloud")
-        connection.get_hook.return_value = _CloudDuckDBHook()
+        connection = Connection(conn_id="cloud", conn_type="duckdb_cloud")
         operator = DuckDBExecuteQueryOperator(task_id="t", sql="SELECT 1", conn_id="cloud")
-        with mock.patch(GET_CONNECTION, return_value=connection):
+        with (
+            mock.patch(GET_CONNECTION, return_value=connection, autospec=True),
+            mock.patch.object(
+                Connection, "get_hook", return_value=_CloudDuckDBHook(), autospec=True
+            ) as mock_get_hook,
+        ):
             hook = operator.get_db_hook()
 
         assert isinstance(hook, _CloudDuckDBHook)
-        connection.get_hook.assert_called_once_with(hook_params={})
+        mock_get_hook.assert_called_once_with(connection, hook_params={})
 
     def test_a_connection_that_is_not_duckdb_raises(self):
         """Resolving by connection type means a wrong type would otherwise return a foreign hook."""
-        connection = mock.Mock(conn_type="postgres")
-        connection.get_hook.return_value = object()
+        connection = Connection(conn_id="pg", conn_type="postgres")
         operator = DuckDBExecuteQueryOperator(task_id="t", sql="SELECT 1", conn_id="pg")
-        with mock.patch(GET_CONNECTION, return_value=connection):
+        with (
+            mock.patch(GET_CONNECTION, return_value=connection, autospec=True),
+            mock.patch.object(Connection, "get_hook", return_value=object(), autospec=True),
+        ):
             with pytest.raises(ValueError, match="needs a DuckDB connection type"):
                 operator.get_db_hook()
 
@@ -85,13 +92,13 @@ class TestDuckDBExecuteQueryOperator:
         hook = operator.get_db_hook()
         assert hook.memory_limit == "1GB"
         assert hook.threads == 2
-        with mock.patch(GET_CONNECTION, side_effect=AirflowNotFoundException("nope")):
+        with mock.patch(GET_CONNECTION, side_effect=AirflowNotFoundException("nope"), autospec=True):
             assert hook.get_extensions() == ["json"]
 
     def test_explicit_missing_connection_raises(self):
         """An explicitly configured conn_id must exist; only the default falls back to in-memory."""
         operator = DuckDBExecuteQueryOperator(task_id="t", sql="SELECT 1", conn_id="analytics_prod")
-        with mock.patch(GET_CONNECTION, side_effect=AirflowNotFoundException("nope")):
+        with mock.patch(GET_CONNECTION, side_effect=AirflowNotFoundException("nope"), autospec=True):
             with pytest.raises(AirflowNotFoundException):
                 operator.get_db_hook().get_database()
 
@@ -109,7 +116,7 @@ class TestDuckDBExecuteQueryOperator:
         operator = DuckDBExecuteQueryOperator(
             task_id="t", sql="SELECT 1", database="/tmp/explicit.duckdb", conn_id=DuckDBHook.default_conn_name
         )
-        with mock.patch(GET_CONNECTION, side_effect=AirflowNotFoundException("nope")):
+        with mock.patch(GET_CONNECTION, side_effect=AirflowNotFoundException("nope"), autospec=True):
             assert operator.get_db_hook().get_database() == "/tmp/explicit.duckdb"
 
     def test_database_parameter_wins_over_hook_params(self):
@@ -120,7 +127,7 @@ class TestDuckDBExecuteQueryOperator:
             hook_params={"database": "/tmp/from_hook_params.duckdb"},
             conn_id=DuckDBHook.default_conn_name,
         )
-        with mock.patch(GET_CONNECTION, side_effect=AirflowNotFoundException("nope")):
+        with mock.patch(GET_CONNECTION, side_effect=AirflowNotFoundException("nope"), autospec=True):
             assert operator.get_db_hook().get_database() == "/tmp/explicit.duckdb"
 
     def test_hook_params_are_not_mutated(self):
@@ -129,7 +136,7 @@ class TestDuckDBExecuteQueryOperator:
         operator = DuckDBExecuteQueryOperator(
             task_id="t", sql="SELECT 1", database="/tmp/x.duckdb", hook_params=hook_params
         )
-        with mock.patch(GET_CONNECTION, side_effect=AirflowNotFoundException("nope")):
+        with mock.patch(GET_CONNECTION, side_effect=AirflowNotFoundException("nope"), autospec=True):
             operator.get_db_hook()
         assert hook_params == {}
 
@@ -143,7 +150,7 @@ class TestDuckDBExecuteQueryOperator:
             conn_id=DuckDBHook.default_conn_name,
             do_xcom_push=True,
         )
-        with mock.patch(GET_CONNECTION, side_effect=AirflowNotFoundException("nope")):
+        with mock.patch(GET_CONNECTION, side_effect=AirflowNotFoundException("nope"), autospec=True):
             # A list of statements yields one result set per statement.
             assert operator.execute({})[-1] == [(42,)]
         assert database.exists()
@@ -155,5 +162,5 @@ class TestDuckDBExecuteQueryOperator:
             conn_id=DuckDBHook.default_conn_name,
             do_xcom_push=True,
         )
-        with mock.patch(GET_CONNECTION, side_effect=AirflowNotFoundException("nope")):
+        with mock.patch(GET_CONNECTION, side_effect=AirflowNotFoundException("nope"), autospec=True):
             assert operator.execute({}) == [(42,)]

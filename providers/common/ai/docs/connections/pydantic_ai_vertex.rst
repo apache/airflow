@@ -107,6 +107,9 @@ Fallback Connections
     ``pydanticai`` connection type, so one chain can span vendors. See
     :doc:`/provider_fallback`.
 
+A failed request is retried twice by default; see :ref:`pydantic-ai-request-retries` for
+which failures are retried and how to change the number.
+
 Credentials
 -----------
 

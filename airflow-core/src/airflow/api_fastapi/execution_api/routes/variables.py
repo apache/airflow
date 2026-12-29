@@ -24,6 +24,7 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, sta
 from sqlalchemy import func, select
 
 from airflow.api_fastapi.common.db.common import AsyncSessionDep
+from airflow.api_fastapi.common.types import KeyWithoutDotSegments
 from airflow.api_fastapi.execution_api.datamodels.variable import (
     VariableKeysResponse,
     VariablePostBody,
@@ -38,6 +39,7 @@ from airflow.api_fastapi.execution_api.security import (
     get_team_name_dep,
 )
 from airflow.models.variable import Variable
+from airflow.secrets.resolver import resolve_variable
 
 
 async def has_variable_access(
@@ -119,13 +121,15 @@ async def get_variable_keys(
         status.HTTP_403_FORBIDDEN: {"description": "The caller does not have access to the variable"},
     },
 )
-def get_variable(
-    variable_key: Annotated[str, Path(min_length=1)],
+async def get_variable(
+    variable_key: Annotated[KeyWithoutDotSegments, Path(min_length=1)],
+    *,
+    session: AsyncSessionDep,
     team_name: Annotated[str | None, Depends(get_team_name_dep)],
 ) -> VariableResponse:
     """Get an Airflow Variable."""
     try:
-        variable_value = Variable.get(variable_key, team_name=team_name)
+        variable_value = await resolve_variable(variable_key, team_name=team_name, session=session)
     except KeyError:
         raise HTTPException(
             status.HTTP_404_NOT_FOUND,
@@ -150,7 +154,7 @@ def get_variable(
 )
 @allow_non_ti_writer
 def put_variable(
-    variable_key: Annotated[str, Path(min_length=1)],
+    variable_key: Annotated[KeyWithoutDotSegments, Path(min_length=1)],
     body: VariablePostBody,
     team_name: Annotated[str | None, Depends(get_team_name_dep)],
 ):
@@ -171,7 +175,7 @@ def put_variable(
 )
 @allow_non_ti_writer
 def delete_variable(
-    variable_key: Annotated[str, Path(min_length=1)],
+    variable_key: Annotated[KeyWithoutDotSegments, Path(min_length=1)],
     team_name: Annotated[str | None, Depends(get_team_name_dep)],
 ):
     """Delete an Airflow Variable."""

@@ -32,15 +32,15 @@ class TestRedisPubSubSensor:
 
         self.dag = DAG("test_dag_id", schedule=None, default_args=args)
 
-        self.mock_context = MagicMock()
+        self.mock_context = MagicMock(spec=dict)
 
-    @patch("airflow.providers.redis.hooks.redis.RedisHook.get_conn")
+    @patch("airflow.providers.redis.hooks.redis.RedisHook.get_conn", autospec=True)
     def test_poke_mock_true(self, mock_redis_conn):
         sensor = RedisPubSubSensor(
             task_id="test_task", dag=self.dag, channels="test", redis_conn_id="redis_default"
         )
 
-        mock_redis_conn().pubsub().get_message.return_value = {
+        mock_redis_conn.return_value.pubsub().get_message.return_value = {
             "type": "message",
             "channel": b"test",
             "data": b"d1",
@@ -55,13 +55,13 @@ class TestRedisPubSubSensor:
 
         assert self.mock_context["ti"].method_calls == context_calls, "context call  should be same"
 
-    @patch("airflow.providers.redis.hooks.redis.RedisHook.get_conn")
+    @patch("airflow.providers.redis.hooks.redis.RedisHook.get_conn", autospec=True)
     def test_poke_mock_false(self, mock_redis_conn):
         sensor = RedisPubSubSensor(
             task_id="test_task", dag=self.dag, channels="test", redis_conn_id="redis_default"
         )
 
-        mock_redis_conn().pubsub().get_message.return_value = {
+        mock_redis_conn.return_value.pubsub().get_message.return_value = {
             "type": "subscribe",
             "channel": b"test",
             "data": b"d1",
@@ -73,13 +73,13 @@ class TestRedisPubSubSensor:
         context_calls = []
         assert self.mock_context["ti"].method_calls == context_calls, "context calls should be same"
 
-    @patch("airflow.providers.redis.hooks.redis.RedisHook.get_conn")
+    @patch("airflow.providers.redis.hooks.redis.RedisHook.get_conn", autospec=True)
     def test_poke_subscribe_called_only_once(self, mock_redis_conn):
         sensor = RedisPubSubSensor(
             task_id="test_task", dag=self.dag, channels="test", redis_conn_id="redis_default"
         )
 
-        mock_redis_conn().pubsub().get_message.return_value = {
+        mock_redis_conn.return_value.pubsub().get_message.return_value = {
             "type": "subscribe",
             "channel": b"test",
             "data": b"d1",
@@ -92,4 +92,4 @@ class TestRedisPubSubSensor:
         assert self.mock_context["ti"].method_calls == context_calls, "context calls should be same"
         result = sensor.poke(self.mock_context)
 
-        assert mock_redis_conn().pubsub().subscribe.call_count == 1
+        assert mock_redis_conn.return_value.pubsub().subscribe.call_count == 1

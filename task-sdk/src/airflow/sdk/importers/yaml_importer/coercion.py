@@ -55,7 +55,7 @@ def coerce_temporal(mapping: dict[str, Any], target: type) -> dict[str, Any]:
 
     An argument of none of these types is left untouched.
     """
-    coercer = FieldCoercer.for_target(target)
+    coercer = FieldCoercer.for_class(target)
     return {key: coercer.coerce(key, value) for key, value in mapping.items()}
 
 
@@ -95,8 +95,23 @@ class FieldCoercer(dict):
 
     @classmethod
     @functools.cache
-    def for_target(cls, target: Callable[..., Any]) -> FieldCoercer:
-        """Build the coercer for *target*'s arguments; a class's are its constructor's."""
+    def for_class(cls, target: type) -> FieldCoercer:
+        """
+        Get the coercer for *target*'s constructor arguments, cached.
+
+        A class is hashable and lives as long as its module, so caching it
+        keeps nothing alive that would otherwise be freed.
+        """
+        return cls.build_for(target)
+
+    @classmethod
+    def build_for(cls, target: Callable[..., Any]) -> FieldCoercer:
+        """
+        Build the coercer for *target*'s arguments.
+
+        *target* is any callable; a class's arguments are its constructor's.
+        This is not cached, so *target* need not be hashable.
+        """
         coercer = cls()
         try:
             coercer._signature = inspect.signature(target)

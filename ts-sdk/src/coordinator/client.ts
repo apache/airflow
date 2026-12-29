@@ -272,11 +272,21 @@ function resolveDefaultExpiresAt(): string | null {
   return days === 0 ? null : toExpiresAt(days * SECONDS_PER_DAY);
 }
 
+/** What Airflow told the runtime about the task a client acts for. */
+export interface CoordinatorClientOptions {
+  /**
+   * Marks the XComs the task writes for itself as the Dag run's result. It comes from what Airflow
+   * sent when it started the task, so it holds for a stub TaskHandler, which has no Dag of its own.
+   */
+  readonly returnsDagResult?: boolean;
+}
+
 export function createCoordinatorClient(
   comm: CommChannel,
   ctx: TaskContext,
   tiId: string,
   logs: LogChannel | null = null,
+  { returnsDagResult = false }: CoordinatorClientOptions = {},
 ): CoordinatorClient {
   async function rpc<T>(
     op: string,
@@ -299,7 +309,8 @@ export function createCoordinatorClient(
         return null;
       }
       logs?.warning(`${op} failed`, { error: err.code });
-      throw new Error(`${op} failed: ${err.code}`);
+      const detail = err.detail == null ? "" : ` ${JSON.stringify(err.detail)}`;
+      throw new Error(`${op} failed: ${err.code}${detail}`);
     }
     const body = frame.body as Record<string, unknown> | null;
     if (expectedType !== null && body?.type !== expectedType) {
@@ -516,6 +527,7 @@ export function createCoordinatorClient(
           ? ((await materializeXComSequences(opts.value)) as JsonValue)
           : (opts.value as JsonValue),
         map_index: mapIndex === null || mapIndex < 0 ? null : mapIndex,
+        ...(returnsDagResult && targetsSelf && { dag_result: true }),
       };
       await rpc("SetXCom", null, msg, () => undefined, "throw");
     },
@@ -614,9 +626,10 @@ export function createCoordinatorClient(
 interface FrameError {
   code: string;
   statusCode?: number;
+  detail?: unknown;
 }
 
-/** Extract the error code and optional HTTP status from a response frame.
+/** Extract the error code, optional HTTP status, and detail from a response frame.
  *  Returns `null` for non-error frames. */
 export function parseFrameError(frame: { body: unknown; error?: unknown }): FrameError | null {
   // Case 1: error field on the frame itself
@@ -626,7 +639,7 @@ export function parseFrameError(frame: { body: unknown; error?: unknown }): Fram
       const e = frame.error as Record<string, unknown>;
       if (typeof e.error === "string") {
         const detail = e.detail as { status_code?: number } | undefined;
-        return { code: e.error, statusCode: detail?.status_code };
+        return { code: e.error, statusCode: detail?.status_code, detail };
       }
     }
   }
@@ -634,7 +647,7 @@ export function parseFrameError(frame: { body: unknown; error?: unknown }): Fram
   const body = frame.body as Record<string, unknown> | null;
   if (body?.type === "ErrorResponse" && typeof body.error === "string") {
     const detail = body.detail as { status_code?: number } | undefined;
-    return { code: body.error, statusCode: detail?.status_code };
+    return { code: body.error, statusCode: detail?.status_code, detail };
   }
   return null;
 }

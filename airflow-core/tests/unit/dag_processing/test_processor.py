@@ -24,6 +24,7 @@ import os
 import pathlib
 import sys
 import textwrap
+import time
 import typing
 import uuid
 import zipfile
@@ -46,7 +47,6 @@ from airflow.api_fastapi.execution_api.datamodels.taskinstance import (
     TaskInstance as TIDataModel,
     TIRunContext,
 )
-from airflow.api_fastapi.execution_api.in_process import InProcessExecutionAPI
 from airflow.callbacks.callback_requests import (
     CallbackRequest,
     DagCallbackRequest,
@@ -55,6 +55,7 @@ from airflow.callbacks.callback_requests import (
     TaskCallbackRequest,
 )
 from airflow.dag_processing.api_client import DagProcessorAPIClient
+from airflow.dag_processing.bundles.base import BundleParseContext
 from airflow.dag_processing.dagbag import DagBag
 from airflow.dag_processing.manager import process_parse_results
 from airflow.dag_processing.processor import (
@@ -77,6 +78,7 @@ from airflow.dag_processing.processor import (
 )
 from airflow.models import DagRun
 from airflow.models.dagwarning import DagWarning
+from airflow.models.pool import Pool
 from airflow.sdk import DAG, BaseOperator, task_group
 from airflow.sdk.api.client import Client
 from airflow.sdk.api.datamodels._generated import ConnectionResponse, DagRunState, VariableResponse
@@ -101,7 +103,7 @@ from airflow.sdk.execution_time.comms import (
 )
 from airflow.sdk.execution_time.schema import get_schema_version_migrator
 from airflow.sdk.execution_time.task_runner import RuntimeTaskInstance
-from airflow.sdk.importers import DagSourceCode
+from airflow.sdk.importers import DagImporterRegistry, DagSourceCode
 from airflow.serialization.serialized_objects import DagSerialization
 from airflow.utils.session import create_session
 from airflow.utils.state import TaskInstanceState
@@ -142,10 +144,9 @@ def disable_load_example():
 
 
 @pytest.fixture
-def inprocess_client():
+def inprocess_client(in_process_execution_api):
     """Provides an in-process Client backed by a single API server."""
-    api = InProcessExecutionAPI()
-    client = Client(base_url=None, token="", dry_run=True, transport=api.transport)
+    client = Client(base_url=None, token="", dry_run=True, transport=in_process_execution_api.transport)
     client.base_url = "http://in-process.invalid/"
     return client
 
@@ -252,6 +253,39 @@ class TestDagFileProcessor:
         assert result.import_errors != {}
         if result.import_errors:
             assert "VARIABLE_NOT_FOUND" in next(iter(result.import_errors.values()))
+
+    @pytest.mark.enable_redact
+    def test_import_error_does_not_show_values_the_file_read(
+        self, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, inprocess_client
+    ):
+        def dag_in_a_fn():
+            from airflow.sdk import Connection, Variable
+
+            conn = Connection.get("my_conn")
+            raise ValueError(f"cannot use {Variable.get('api_token')} or {conn.password} on {conn.host}")
+
+        path = write_dag_in_a_fn_to_file(dag_in_a_fn, tmp_path)
+        monkeypatch.setenv("AIRFLOW_VAR_API_TOKEN", "value-of-the-token")
+        monkeypatch.setenv("AIRFLOW_CONN_MY_CONN", "http://user:value-of-the-password@some-host")
+        proc = DagFileProcessorProcess.start(
+            id=1,
+            path=path,
+            bundle_path=tmp_path,
+            bundle_name="testing",
+            dag_file_rel_path=str(path.relative_to(tmp_path)),
+            callbacks=[],
+            logger=MagicMock(spec=FilteringBoundLogger),
+            logger_filehandle=MagicMock(spec=BinaryIO),
+            client=inprocess_client,
+        )
+
+        while not proc.is_ready:
+            proc._service_subprocess(0.1)
+
+        assert proc.parsing_result is not None
+        [error] = (proc.parsing_result.import_errors or {}).values()
+        assert "ValueError: cannot use *** or *** on some-host" in error
+        assert "value-of-the" not in error
 
     @pytest.mark.parametrize(
         ("variable_response", "retry_requested"),
@@ -606,6 +640,62 @@ def test_start_ignores_execute_tasks_new_python_interpreter(mocker, option_value
         )
 
     assert base_start.call_args.kwargs["use_exec"] is False
+
+
+@pytest.mark.parametrize("use_exec", [False, True], ids=["fork", "fresh_interpreter"])
+@pytest.mark.parametrize("team_name", [None, "payments"])
+def test_parser_uses_accepted_importers_and_team_when_source_is_unavailable(
+    use_exec, team_name, tmp_path, monkeypatch, mocker, inprocess_client
+):
+    monkeypatch.setattr(supervisor, "_should_use_exec", lambda: use_exec)
+    config = BundleParseContext(
+        importers=[{"classpath": "airflow.sdk.importers.PythonDagImporter", "extensions": [".custom"]}],
+        team_name=team_name,
+    )
+    registry = DagImporterRegistry.from_config("payments", bundle_importers=config.importers)
+    registry.warm_importers()
+    mocker.patch.object(
+        DagImporterRegistry,
+        "from_config",
+        autospec=True,
+        side_effect=AssertionError("forked parser must reuse the warmed registry"),
+    )
+    monkeypatch.setenv("AIRFLOW__DAG_PROCESSOR__DAG_BUNDLE_CONFIG_LIST", "invalid JSON")
+    monkeypatch.setenv("AIRFLOW__CORE__MULTI_TEAM", "True")
+    path = tmp_path / "dag.custom"
+    path.write_text(
+        "from airflow.sdk import DAG\n"
+        "from airflow.providers.standard.operators.empty import EmptyOperator\n"
+        "with DAG('accepted_importers', schedule=None):\n"
+        "    EmptyOperator(task_id='run')\n"
+    )
+    proc = DagFileProcessorProcess.start(
+        id=uuid.uuid4(),
+        path=path,
+        bundle_path=tmp_path,
+        bundle_name="payments",
+        dag_file_rel_path=path.name,
+        callbacks=[],
+        bundle_config=config,
+        importer_registry=registry,
+        client=inprocess_client,
+        logger=structlog.get_logger(),
+        logger_filehandle=MagicMock(spec=BinaryIO),
+    )
+    try:
+        deadline = time.monotonic() + 60
+        while not proc.is_ready:
+            assert time.monotonic() < deadline, "parser did not finish"
+            proc._service_subprocess(0.1)
+        result = proc.parsing_result
+        assert result is not None
+        assert result.import_errors == {}
+        [dag] = result.serialized_dags
+        assert dag.dag_id == "accepted_importers"
+        expected_pool = Pool.get_default_team_pool_name(team_name) if team_name else Pool.DEFAULT_POOL_NAME
+        assert dag.data["dag"]["tasks"][0]["__var"].get("pool", Pool.DEFAULT_POOL_NAME) == expected_pool
+    finally:
+        proc.close()
 
 
 def write_dag_in_a_fn_to_file(fn: Callable[[], None], folder: pathlib.Path) -> pathlib.Path:
@@ -2754,9 +2844,17 @@ class TestDagProcessingMessageTypes:
             "ClearAssetStateStoreByName",
             "ClearAssetStateStoreByUri",
             "UpdateDagRunNote",
+            # A language SDK runtime asks its supervisor's Python sidecar to resolve a mapped task.
+            "ResolveArgBindings",
+            # A language SDK runtime asks its supervisor to evaluate a retry policy, and the supervisor
+            # runs it in the Python sidecar.
+            "EvaluateRetryPolicy",
         }
 
         in_task_runner_but_not_in_dag_processing_process = {
+            "ArgBindingsFailed",
+            "ArgBindingsResult",
+            "RetryDecisionResult",
             "AssetResult",
             "AssetsByAliasResult",
             "AssetEventsResult",
@@ -3093,23 +3191,13 @@ class TestDagFileProcessorProcess:
         w.close()
         return instance
 
-    def test_get_target_loggers_file_mode_no_context_added(self, proc):
-        proc.subprocess_logs_to_stdout = False
-        loggers = proc._get_target_loggers()
-        assert len(loggers) == 1
-        with structlog.testing.capture_logs() as cap:
-            loggers[0].info("test")
-        assert "dag_file" not in cap[0]
-        assert "bundle_name" not in cap[0]
+    @patch.object(DagFileProcessorProcess, "cleanup_sockets_after_kill", autospec=True)
+    def test_close_without_log_file(self, mock_cleanup_sockets, proc):
+        proc.logger_filehandle = None
 
-    def test_get_target_loggers_stdout_mode_binds_dag_file_context(self, proc):
-        proc.subprocess_logs_to_stdout = True
-        loggers = proc._get_target_loggers()
-        with structlog.testing.capture_logs() as cap:
-            for bound_logger in loggers:
-                bound_logger.info("test")
-        assert all(e.get("dag_file") == "dags/my_dag.py" for e in cap)
-        assert all(e.get("bundle_name") == "mybundle" for e in cap)
+        proc.close()
+
+        mock_cleanup_sockets.assert_called_once_with(proc)
 
     def test_create_log_forwarder_rewrites_task_prefix_to_dag_processor(self, proc):
         from airflow.sdk.execution_time.supervisor import WatchedSubprocess

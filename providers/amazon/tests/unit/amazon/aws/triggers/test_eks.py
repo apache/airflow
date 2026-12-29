@@ -18,9 +18,11 @@ from __future__ import annotations
 
 import datetime
 from contextlib import AbstractContextManager
-from unittest.mock import AsyncMock, MagicMock, Mock, call, patch
+from unittest.mock import ANY, AsyncMock, MagicMock, call, patch
 
+import boto3
 import pytest
+from botocore.credentials import Credentials, ReadOnlyCredentials
 from botocore.exceptions import ClientError
 
 from airflow.providers.amazon.aws.triggers.eks import (
@@ -30,6 +32,8 @@ from airflow.providers.amazon.aws.triggers.eks import (
 )
 from airflow.providers.common.compat.sdk import AirflowException
 from airflow.triggers.base import TriggerEvent
+
+from unit.amazon.aws.utils.boto_specs import get_client_class
 
 EXCEPTION_MOCK = AirflowException("MOCK ERROR")
 CLUSTER_NAME = "test_cluster"
@@ -42,14 +46,17 @@ FARGATE_PROFILES = ["p1", "p2"]
 
 class TestEksTrigger:
     def setup_method(self):
-        self.async_conn_patcher = patch("airflow.providers.amazon.aws.hooks.eks.EksHook.get_async_conn")
+        self.async_conn_patcher = patch(
+            "airflow.providers.amazon.aws.hooks.eks.EksHook.get_async_conn", autospec=True
+        )
         self.mock_async_conn = self.async_conn_patcher.start()
 
-        self.mock_client = AsyncMock()
+        self.mock_client = MagicMock(spec=get_client_class("eks"))
+        self.mock_client.delete_cluster = AsyncMock(spec=["__call__"])
         self.mock_async_conn.return_value.__aenter__.return_value = self.mock_client
 
         self.async_wait_patcher = patch(
-            "airflow.providers.amazon.aws.triggers.eks.async_wait", return_value=True
+            "airflow.providers.amazon.aws.triggers.eks.async_wait", return_value=True, autospec=True
         )
         self.mock_async_wait = self.async_wait_patcher.start()
 
@@ -69,7 +76,12 @@ class TestEksCreateClusterTrigger(TestEksTrigger):
             aws_conn_id=AWS_CONN_ID,
             region_name=REGION_NAME,
         )
-        self.trigger.log.error = Mock()
+        self.log_error_patcher = patch.object(self.trigger.log, "error", autospec=True)
+        self.log_error_patcher.start()
+
+    def teardown_method(self):
+        self.log_error_patcher.stop()
+        super().teardown_method()
 
     @pytest.mark.asyncio
     async def test_when_cluster_is_created_run_should_return_a_success_event(self):
@@ -90,7 +102,7 @@ class TestEksCreateClusterTrigger(TestEksTrigger):
 
     @pytest.mark.asyncio
     async def test_run_parameterizes_async_wait_correctly(self):
-        self.mock_client.get_waiter = Mock(return_value="waiter")
+        self.mock_client.get_waiter.return_value = "waiter"
 
         generator = self.trigger.run()
         await generator.asend(None)
@@ -111,11 +123,13 @@ class TestEksDeleteClusterTriggerRun(TestEksTrigger):
     def setup_method(self):
         super().setup_method()
 
-        self.delete_any_nodegroups_patcher = patch.object(EksDeleteClusterTrigger, "delete_any_nodegroups")
+        self.delete_any_nodegroups_patcher = patch.object(
+            EksDeleteClusterTrigger, "delete_any_nodegroups", autospec=True
+        )
         self.mock_delete_any_nodegroups = self.delete_any_nodegroups_patcher.start()
 
         self.delete_any_fargate_profiles_patcher = patch.object(
-            EksDeleteClusterTrigger, "delete_any_fargate_profiles"
+            EksDeleteClusterTrigger, "delete_any_fargate_profiles", autospec=True
         )
         self.mock_delete_any_fargate_profiles = self.delete_any_fargate_profiles_patcher.start()
 
@@ -127,9 +141,11 @@ class TestEksDeleteClusterTriggerRun(TestEksTrigger):
             region_name=REGION_NAME,
             force_delete_compute=False,
         )
-        self.trigger.log.info = Mock()
+        self.log_info_patcher = patch.object(self.trigger.log, "info", autospec=True)
+        self.log_info_patcher.start()
 
     def teardown_method(self):
+        self.log_info_patcher.stop()
         super().teardown_method()
         self.delete_any_nodegroups_patcher.stop()
         self.delete_any_fargate_profiles_patcher.stop()
@@ -140,15 +156,16 @@ class TestEksDeleteClusterTriggerRun(TestEksTrigger):
         generator = self.trigger.run()
         response = await generator.asend(None)
 
-        self.mock_delete_any_nodegroups.assert_called_once_with(client=self.mock_client)
-        self.mock_delete_any_fargate_profiles.assert_called_once_with(client=self.mock_client)
+        self.mock_delete_any_nodegroups.assert_called_once_with(ANY, client=self.mock_client)
+        self.mock_delete_any_fargate_profiles.assert_called_once_with(ANY, client=self.mock_client)
 
         assert response == TriggerEvent({"status": "deleted"})
 
     @pytest.mark.asyncio
     async def test_when_resource_is_not_found_it_should_return_status_deleted(self):
         delete_cluster_mock = AsyncMock(
-            side_effect=ClientError({"Error": {"Code": "ResourceNotFoundException"}}, "delete_eks_cluster")
+            spec=["__call__"],
+            side_effect=ClientError({"Error": {"Code": "ResourceNotFoundException"}}, "delete_eks_cluster"),
         )
         self.mock_client.delete_cluster = delete_cluster_mock
 
@@ -163,7 +180,9 @@ class TestEksDeleteClusterTriggerRun(TestEksTrigger):
     async def test_run_raises_client_error(self):
         response = {"Error": {"Code": "OtherException"}}
         operation_name = "delete_eks_cluster"
-        delete_cluster_mock = AsyncMock(side_effect=ClientError(response, "delete_eks_cluster"))
+        delete_cluster_mock = AsyncMock(
+            spec=["__call__"], side_effect=ClientError(response, "delete_eks_cluster")
+        )
         self.mock_client.delete_cluster = delete_cluster_mock
 
         generator = self.trigger.run()
@@ -176,10 +195,10 @@ class TestEksDeleteClusterTriggerRun(TestEksTrigger):
         assert exception._excinfo[1].operation_name == operation_name
 
     @pytest.mark.asyncio
-    @patch("asyncio.sleep", return_value=None)
+    @patch("asyncio.sleep", return_value=None, autospec=True)
     async def test_run_retries_on_resource_in_use(self, mock_sleep):
         in_use = ClientError({"Error": {"Code": "ResourceInUseException"}}, "delete_eks_cluster")
-        delete_cluster_mock = AsyncMock(side_effect=[in_use, in_use, None])
+        delete_cluster_mock = AsyncMock(spec=["__call__"], side_effect=[in_use, in_use, None])
         self.mock_client.delete_cluster = delete_cluster_mock
 
         generator = self.trigger.run()
@@ -191,7 +210,7 @@ class TestEksDeleteClusterTriggerRun(TestEksTrigger):
 
     @pytest.mark.asyncio
     async def test_run_parameterizes_async_wait_correctly(self):
-        self.mock_client.get_waiter = Mock(return_value="waiter")
+        self.mock_client.get_waiter.return_value = "waiter"
 
         generator = self.trigger.run()
         await generator.asend(None)
@@ -215,7 +234,7 @@ class TestEksDeleteClusterTriggerDeleteNodegroupsAndFargateProfiles(TestEksTrigg
         super().setup_method()
 
         self.get_waiter_patcher = patch(
-            "airflow.providers.amazon.aws.hooks.eks.EksHook.get_waiter", return_value="waiter"
+            "airflow.providers.amazon.aws.hooks.eks.EksHook.get_waiter", return_value="waiter", autospec=True
         )
         self.mock_waiter = self.get_waiter_patcher.start()
 
@@ -227,24 +246,30 @@ class TestEksDeleteClusterTriggerDeleteNodegroupsAndFargateProfiles(TestEksTrigg
             region_name=REGION_NAME,
             force_delete_compute=False,
         )
-        self.trigger.log.info = Mock()
+        self.log_info_patcher = patch.object(self.trigger.log, "info", autospec=True)
+        self.log_info_patcher.start()
 
     def teardown_method(self):
+        self.log_info_patcher.stop()
         super().teardown_method()
         self.get_waiter_patcher.stop()
 
     @pytest.mark.asyncio
     async def test_delete_nodegroups(self):
-        mock_list_node_groups = AsyncMock(return_value={"nodegroups": ["g1", "g2"]})
-        mock_delete_nodegroup = AsyncMock()
-        mock_client = AsyncMock(list_nodegroups=mock_list_node_groups, delete_nodegroup=mock_delete_nodegroup)
+        mock_list_node_groups = AsyncMock(spec=["__call__"], return_value={"nodegroups": ["g1", "g2"]})
+        mock_delete_nodegroup = AsyncMock(spec=["__call__"])
+        mock_client = MagicMock(
+            spec=get_client_class("eks"),
+            list_nodegroups=mock_list_node_groups,
+            delete_nodegroup=mock_delete_nodegroup,
+        )
 
         await self.trigger.delete_any_nodegroups(mock_client)
 
         mock_list_node_groups.assert_called_once_with(clusterName=CLUSTER_NAME)
         self.trigger.log.info.assert_has_calls([call("Deleting nodegroups"), call("All nodegroups deleted")])
         self.mock_waiter.assert_called_once_with(
-            "all_nodegroups_deleted", deferrable=True, client=mock_client
+            ANY, "all_nodegroups_deleted", deferrable=True, client=mock_client
         )
         mock_delete_nodegroup.assert_has_calls(
             [
@@ -263,12 +288,16 @@ class TestEksDeleteClusterTriggerDeleteNodegroupsAndFargateProfiles(TestEksTrigg
         )
 
     @pytest.mark.asyncio
-    @patch("asyncio.sleep", return_value=None)
+    @patch("asyncio.sleep", return_value=None, autospec=True)
     async def test_delete_nodegroups_retries_on_resource_in_use(self, mock_sleep):
         in_use = ClientError({"Error": {"Code": "ResourceInUseException"}}, "DeleteNodegroup")
-        mock_list_node_groups = AsyncMock(return_value={"nodegroups": ["g1"]})
-        mock_delete_nodegroup = AsyncMock(side_effect=[in_use, in_use, None])
-        mock_client = AsyncMock(list_nodegroups=mock_list_node_groups, delete_nodegroup=mock_delete_nodegroup)
+        mock_list_node_groups = AsyncMock(spec=["__call__"], return_value={"nodegroups": ["g1"]})
+        mock_delete_nodegroup = AsyncMock(spec=["__call__"], side_effect=[in_use, in_use, None])
+        mock_client = MagicMock(
+            spec=get_client_class("eks"),
+            list_nodegroups=mock_list_node_groups,
+            delete_nodegroup=mock_delete_nodegroup,
+        )
 
         await self.trigger.delete_any_nodegroups(mock_client)
 
@@ -276,16 +305,19 @@ class TestEksDeleteClusterTriggerDeleteNodegroupsAndFargateProfiles(TestEksTrigg
         mock_delete_nodegroup.assert_called_with(clusterName=CLUSTER_NAME, nodegroupName="g1")
 
     @pytest.mark.asyncio
-    @patch("asyncio.sleep", return_value=None)
+    @patch("asyncio.sleep", return_value=None, autospec=True)
     async def test_delete_fargate_profiles_retries_on_resource_in_use(self, mock_sleep):
         in_use = ClientError({"Error": {"Code": "ResourceInUseException"}}, "DeleteFargateProfile")
-        mock_list_fargate_profiles = AsyncMock(return_value={"fargateProfileNames": ["p1"]})
-        mock_delete_fargate_profile = AsyncMock(side_effect=[in_use, in_use, None])
-        mock_client = AsyncMock(
+        mock_list_fargate_profiles = AsyncMock(
+            spec=["__call__"], return_value={"fargateProfileNames": ["p1"]}
+        )
+        mock_delete_fargate_profile = AsyncMock(spec=["__call__"], side_effect=[in_use, in_use, None])
+        mock_client = MagicMock(
+            spec=get_client_class("eks"),
             list_fargate_profiles=mock_list_fargate_profiles,
             delete_fargate_profile=mock_delete_fargate_profile,
-            get_waiter=self.mock_waiter,
         )
+        mock_client.get_waiter.return_value = "waiter"
 
         await self.trigger.delete_any_fargate_profiles(mock_client)
 
@@ -294,9 +326,13 @@ class TestEksDeleteClusterTriggerDeleteNodegroupsAndFargateProfiles(TestEksTrigg
 
     @pytest.mark.asyncio
     async def test_when_there_are_no_nodegroups_it_should_only_log_message(self):
-        mock_list_node_groups = AsyncMock(return_value={"nodegroups": []})
-        mock_delete_nodegroup = AsyncMock()
-        mock_client = AsyncMock(list_nodegroups=mock_list_node_groups, delete_nodegroup=mock_delete_nodegroup)
+        mock_list_node_groups = AsyncMock(spec=["__call__"], return_value={"nodegroups": []})
+        mock_delete_nodegroup = AsyncMock(spec=["__call__"])
+        mock_client = MagicMock(
+            spec=get_client_class("eks"),
+            list_nodegroups=mock_list_node_groups,
+            delete_nodegroup=mock_delete_nodegroup,
+        )
 
         await self.trigger.delete_any_nodegroups(mock_client)
 
@@ -309,13 +345,16 @@ class TestEksDeleteClusterTriggerDeleteNodegroupsAndFargateProfiles(TestEksTrigg
 
     @pytest.mark.asyncio
     async def test_delete_any_fargate_profiles(self):
-        mock_list_fargate_profiles = AsyncMock(return_value={"fargateProfileNames": FARGATE_PROFILES})
-        mock_delete_fargate_profile = AsyncMock()
-        mock_client = AsyncMock(
+        mock_list_fargate_profiles = AsyncMock(
+            spec=["__call__"], return_value={"fargateProfileNames": FARGATE_PROFILES}
+        )
+        mock_delete_fargate_profile = AsyncMock(spec=["__call__"])
+        mock_client = MagicMock(
+            spec=get_client_class("eks"),
             list_fargate_profiles=mock_list_fargate_profiles,
             delete_fargate_profile=mock_delete_fargate_profile,
-            get_waiter=self.mock_waiter,
         )
+        mock_client.get_waiter.return_value = "waiter"
 
         await self.trigger.delete_any_fargate_profiles(mock_client)
 
@@ -326,7 +365,9 @@ class TestEksDeleteClusterTriggerDeleteNodegroupsAndFargateProfiles(TestEksTrigg
                 call("All Fargate profiles deleted"),
             ]
         )
-        self.mock_waiter.assert_has_calls([call("fargate_profile_deleted"), call("fargate_profile_deleted")])
+        mock_client.get_waiter.assert_has_calls(
+            [call("fargate_profile_deleted"), call("fargate_profile_deleted")]
+        )
         mock_delete_fargate_profile.assert_has_calls(
             [
                 call(clusterName=CLUSTER_NAME, fargateProfileName="p1"),
@@ -350,9 +391,10 @@ class TestEksDeleteClusterTriggerDeleteNodegroupsAndFargateProfiles(TestEksTrigg
 
     @pytest.mark.asyncio
     async def test_when_there_are_no_fargate_profiles_it_should_only_log_message(self):
-        mock_list_fargate_profiles = AsyncMock(return_value={"fargateProfileNames": []})
-        mock_delete_fargate_profile = AsyncMock()
-        mock_client = AsyncMock(
+        mock_list_fargate_profiles = AsyncMock(spec=["__call__"], return_value={"fargateProfileNames": []})
+        mock_delete_fargate_profile = AsyncMock(spec=["__call__"])
+        mock_client = MagicMock(
+            spec=get_client_class("eks"),
             list_fargate_profiles=mock_list_fargate_profiles,
             delete_fargate_profile=mock_delete_fargate_profile,
         )
@@ -428,23 +470,30 @@ class TestEksPodTrigger:
         assert kwargs["pod_name"] == "test-pod"
         assert kwargs["pod_namespace"] == "default"
 
-    def test_serialize_roundtrip(self):
+    @pytest.mark.parametrize("log_events_on_startup", [True, False])
+    def test_serialize_roundtrip(self, log_events_on_startup):
         """A trigger created from serialized kwargs should serialize identically."""
-        trigger = self._create_trigger()
+        trigger = self._create_trigger(log_events_on_startup=log_events_on_startup)
         classpath, kwargs = trigger.serialize()
 
+        if log_events_on_startup:
+            assert "log_events_on_startup" not in kwargs
+        else:
+            assert kwargs["log_events_on_startup"] is False
+
         trigger2 = EksPodTrigger(**kwargs)
+        assert trigger2.log_events_on_startup is log_events_on_startup
         classpath2, kwargs2 = trigger2.serialize()
 
         assert classpath == classpath2
         assert kwargs == kwargs2
 
     @pytest.mark.asyncio
-    @patch("airflow.providers.cncf.kubernetes.triggers.pod.KubernetesPodTrigger.run")
-    @patch("airflow.providers.amazon.aws.hooks.eks.EksHook.generate_config_file")
-    @patch("airflow.providers.amazon.aws.hooks.eks.EksHook._secure_credential_context")
-    @patch("airflow.providers.amazon.aws.hooks.eks.EksHook.get_session")
-    @patch("airflow.providers.amazon.aws.hooks.eks.EksHook.__init__", return_value=None)
+    @patch("airflow.providers.cncf.kubernetes.triggers.pod.KubernetesPodTrigger.run", autospec=True)
+    @patch("airflow.providers.amazon.aws.hooks.eks.EksHook.generate_config_file", autospec=True)
+    @patch("airflow.providers.amazon.aws.hooks.eks.EksHook._secure_credential_context", autospec=True)
+    @patch("airflow.providers.amazon.aws.hooks.eks.EksHook.get_session", autospec=True)
+    @patch("airflow.providers.amazon.aws.hooks.eks.EksHook.__init__", return_value=None, autospec=True)
     async def test_run_generates_fresh_kubeconfig(
         self,
         mock_eks_hook_init,
@@ -455,22 +504,22 @@ class TestEksPodTrigger:
     ):
         """run() should get fresh credentials, generate kubeconfig, and delegate to parent."""
         # Set up credential mocks
-        mock_session = MagicMock()
-        mock_credentials = MagicMock()
-        mock_frozen = MagicMock()
-        mock_frozen.access_key = "AKIATEST"
-        mock_frozen.secret_key = "secret123"
-        mock_frozen.token = "token456"
+        mock_session = MagicMock(spec=boto3.session.Session)
+        mock_credentials = MagicMock(spec=Credentials)
         mock_get_session.return_value = mock_session
         mock_session.get_credentials.return_value = mock_credentials
-        mock_credentials.get_frozen_credentials.return_value = mock_frozen
+        mock_credentials.get_frozen_credentials.return_value = ReadOnlyCredentials(
+            "AKIATEST", "secret123", "token456"
+        )
 
         # Set up context manager mocks
         mock_secure_credential_context.return_value.__enter__.return_value = "/tmp/test.aws_creds"
         mock_generate_config_file.return_value.__enter__.return_value = "/tmp/test_kubeconfig"
 
         # Mock reading the kubeconfig file
-        with patch("pathlib.Path.read_text", return_value="apiVersion: v1\nkind: Config\nclusters: []"):
+        with patch(
+            "pathlib.Path.read_text", return_value="apiVersion: v1\nkind: Config\nclusters: []", autospec=True
+        ):
 
             async def mock_gen():
                 yield TriggerEvent({"status": "success"})
@@ -486,29 +535,30 @@ class TestEksPodTrigger:
         assert events[0] == TriggerEvent({"status": "success"})
 
         # Verify credentials were fetched
-        mock_eks_hook_init.assert_called_once_with(aws_conn_id=AWS_CONN_ID, region_name=REGION_NAME)
+        mock_eks_hook_init.assert_called_once_with(ANY, aws_conn_id=AWS_CONN_ID, region_name=REGION_NAME)
         mock_get_session.assert_called_once()
         mock_session.get_credentials.assert_called_once()
         mock_credentials.get_frozen_credentials.assert_called_once()
 
         # Verify credential context and config generation
-        mock_secure_credential_context.assert_called_once_with("AKIATEST", "secret123", "token456")
+        mock_secure_credential_context.assert_called_once_with(ANY, "AKIATEST", "secret123", "token456")
         mock_generate_config_file.assert_called_once_with(
+            ANY,
             eks_cluster_name=CLUSTER_NAME,
             pod_namespace="default",
             credentials_file="/tmp/test.aws_creds",
         )
 
     @pytest.mark.asyncio
-    @patch("airflow.providers.amazon.aws.hooks.eks.EksHook.get_session")
-    @patch("airflow.providers.amazon.aws.hooks.eks.EksHook.__init__", return_value=None)
+    @patch("airflow.providers.amazon.aws.hooks.eks.EksHook.get_session", autospec=True)
+    @patch("airflow.providers.amazon.aws.hooks.eks.EksHook.__init__", return_value=None, autospec=True)
     async def test_run_raises_when_credentials_unavailable(
         self,
         mock_eks_hook_init,
         mock_get_session,
     ):
         """run() should raise RuntimeError when credentials cannot be retrieved."""
-        mock_session = MagicMock()
+        mock_session = MagicMock(spec=boto3.session.Session)
         mock_get_session.return_value = mock_session
         mock_session.get_credentials.return_value = None
 

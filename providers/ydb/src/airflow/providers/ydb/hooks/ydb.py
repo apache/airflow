@@ -20,6 +20,7 @@ from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
 import ydb
+from ydb.default_pem import load_default_pem
 from ydb_dbapi import Connection as DbApiConnection
 
 from airflow.providers.common.compat.sdk import (
@@ -170,6 +171,10 @@ class YDBHook(DbApiHook):
         driver_config = ydb.DriverConfig(
             endpoint=endpoint,
             database=database,
+            # Credentials such as login/password derive their own config from the endpoint without
+            # its scheme plus root_certificates, so pass the default root certificates explicitly to
+            # keep TLS for ``grpcs://`` endpoints (the main channel already uses the same bundle).
+            root_certificates=load_default_pem() if endpoint.startswith("grpcs://") else None,
             query_client_settings=YDBHook._get_query_client_settings(),
             credentials=credentials,
         )

@@ -69,7 +69,7 @@ export const DagCard = ({
   return (
     <Box
       borderColor="border.emphasized"
-      borderRadius={8}
+      borderRadius="lg"
       borderWidth={1}
       data-testid="dag-card"
       minHeight="140px"

@@ -299,10 +299,10 @@ class AzureContainerInstancesOperator(BaseOperator):
 
             # map common string type names to ResourceIdentityType enum values if available
             type_map = {
-                "SystemAssigned": ResourceIdentityType.system_assigned,
-                "UserAssigned": ResourceIdentityType.user_assigned,
-                "SystemAssigned,UserAssigned": ResourceIdentityType.system_assigned_user_assigned,
-                "SystemAssigned, UserAssigned": ResourceIdentityType.system_assigned_user_assigned,
+                "SystemAssigned": ResourceIdentityType.SYSTEM_ASSIGNED,
+                "UserAssigned": ResourceIdentityType.USER_ASSIGNED,
+                "SystemAssigned,UserAssigned": ResourceIdentityType.SYSTEM_ASSIGNED_USER_ASSIGNED,
+                "SystemAssigned, UserAssigned": ResourceIdentityType.SYSTEM_ASSIGNED_USER_ASSIGNED,
             }
             cg_type = type_map.get(id_type, id_type)
 

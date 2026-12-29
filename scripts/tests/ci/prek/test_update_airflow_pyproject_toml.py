@@ -19,7 +19,12 @@ from __future__ import annotations
 import tomllib
 
 import pytest
-from ci.prek.update_airflow_pyproject_toml import build_provider_dependency_entries, get_exclusion_marker
+from ci.prek import update_airflow_pyproject_toml
+from ci.prek.update_airflow_pyproject_toml import (
+    build_provider_dependency_entries,
+    get_deprecated_provider_ids,
+    get_exclusion_marker,
+)
 from packaging.requirements import Requirement
 
 
@@ -76,3 +81,12 @@ def test_build_provider_dependency_entries_marks_a_provider_without_a_minimum_ve
         assert parsed.marker is not None
         assert not parsed.marker.evaluate({"python_version": "3.15"})
         assert parsed.marker.evaluate({"python_version": "3.14"})
+
+
+def test_get_deprecated_provider_ids(tmp_path, monkeypatch):
+    monkeypatch.setattr(update_airflow_pyproject_toml, "DEPRECATED_PROVIDERS_DIR", tmp_path)
+    for provider_path in ("example", "vendor/product"):
+        (tmp_path / provider_path).mkdir(parents=True)
+        (tmp_path / provider_path / "provider.yaml").touch()
+
+    assert get_deprecated_provider_ids() == {"example", "vendor.product"}

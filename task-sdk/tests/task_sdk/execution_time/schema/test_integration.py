@@ -34,7 +34,14 @@ import msgspec
 import psutil
 import pytest
 import structlog
-from pydantic import TypeAdapter
+from cadwyn_core import (
+    HeadVersion,
+    Version,
+    VersionBundle,
+    VersionChange,
+    convert_response_to_previous_version_for,
+)
+from pydantic import BaseModel, RootModel, TypeAdapter
 from task_sdk.execution_time.schema._mock_version_bundle import (
     ALL_VERSIONS,
     MOCK_REGISTRY,
@@ -44,7 +51,8 @@ from task_sdk.execution_time.schema._mock_version_bundle import (
 )
 from uuid6 import uuid7
 
-from airflow.sdk.execution_time.comms import _RequestFrame, _ResponseFrame
+from airflow.sdk.exceptions import ErrorType
+from airflow.sdk.execution_time.comms import ErrorResponse, _RequestFrame, _ResponseFrame
 from airflow.sdk.execution_time.schema import SchemaVersionMigrator
 from airflow.sdk.execution_time.supervisor import WatchedSubprocess
 
@@ -336,3 +344,79 @@ def test_no_migration_when_subprocess_schema_version_unset(monkeypatch):
         "response_z": "z",
     }
     ws.stdin.sendall.assert_called_once_with(_WireFrameBody(expected))
+
+
+class _LangSdkRequestReply(RootModel[_SupervisorResponse]):
+    reply_to: ClassVar[type[BaseModel]] = _LangSdkRequest
+
+
+class _TagReplyToLangSdkRequest(VersionChange):
+    """3026-09-30: tag replies to ``_LangSdkRequest``."""
+
+    description = __doc__
+    instructions_to_migrate_to_previous_version = ()
+
+    @convert_response_to_previous_version_for(_LangSdkRequestReply)  # type: ignore[arg-type]
+    def tag_reply(response):
+        response.body["ti_id"] = f"{response.body['ti_id']}-converted"
+
+
+_ENVELOPE_BUNDLE = VersionBundle(
+    HeadVersion(),
+    Version("3026-09-30", _TagReplyToLangSdkRequest),
+    Version("3026-01-01"),
+)
+
+
+@pytest.fixture
+def envelope_migrator(monkeypatch) -> SchemaVersionMigrator:
+    """Like ``mock_version_migrator``, with replies to ``_LangSdkRequest`` migrated as an envelope."""
+    migrator = SchemaVersionMigrator(bundle=_ENVELOPE_BUNDLE, supervisor_version="3026-09-30")
+    monkeypatch.setattr("airflow.sdk.execution_time.supervisor.get_schema_version_migrator", lambda: migrator)
+    monkeypatch.setattr("airflow.sdk.execution_time.schema.registered_models_by_name", lambda: MOCK_REGISTRY)
+    return migrator
+
+
+def _decode_requests(ws: _RecordingSupervisor, *frames: _RequestFrame) -> None:
+    gen = ws.handle_requests(structlog.get_logger())
+    next(gen)
+    try:
+        for frame in frames:
+            gen.send(frame)
+    finally:
+        gen.close()
+
+
+def test_reply_is_migrated_as_its_request_envelope(envelope_migrator):
+    """Replies sent after their handler returned, out of order, are each migrated for their request."""
+    ws = _new_supervisor("3026-01-01")
+    _decode_requests(
+        ws,
+        _RequestFrame(id=1, body={"type": "_LangSdkRequest", "ti_id": "first"}),
+        _RequestFrame(id=2, body={"type": "_LangSdkRequest", "ti_id": "second"}),
+    )
+
+    ws.send_msg(_SupervisorResponse(ti_id="reply-2"), request_id=2)
+    ws.send_msg(_SupervisorResponse(ti_id="reply-1"), request_id=1)
+    ws.send_msg(_SupervisorResponse(ti_id="unanswered"), request_id=1)
+
+    ws.stdin.sendall.assert_has_calls(
+        [
+            call(_WireFrameBody(_SupervisorResponse(ti_id="reply-2-converted").model_dump())),
+            call(_WireFrameBody(_SupervisorResponse(ti_id="reply-1-converted").model_dump())),
+            # The request was answered, so a later frame with its ID is not migrated for it.
+            call(_WireFrameBody(_SupervisorResponse(ti_id="unanswered").model_dump())),
+        ]
+    )
+    assert ws._pending_request_types == {}
+
+
+def test_error_frame_is_not_migrated_as_the_envelope(envelope_migrator):
+    """``ErrorResponse`` is not a member of the envelope, so migrating it as one would raise."""
+    ws = _new_supervisor("3026-01-01")
+    _decode_requests(ws, _RequestFrame(id=1, body={"type": "_LangSdkRequest", "ti_id": "first"}))
+
+    ws.send_msg(None, request_id=1, error=ErrorResponse(error=ErrorType.GENERIC_ERROR))
+
+    ws.stdin.sendall.assert_called_once()
+    assert ws._pending_request_types == {}

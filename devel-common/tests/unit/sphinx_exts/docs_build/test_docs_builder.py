@@ -34,6 +34,8 @@ from sphinx_exts.docs_build.docs_builder import (
     _forget_sphinx_conf_modules,
     _RedirectableStream,
     get_available_packages,
+    get_deprecated_packages,
+    get_long_form,
 )
 
 
@@ -45,6 +47,28 @@ def test_mypy_docs_source_directory():
     builder = AirflowDocsBuilder(package_name="apache-airflow-mypy")
 
     assert builder._src_dir == AIRFLOW_CONTENT_ROOT_PATH / "dev" / "mypy" / "docs"
+
+
+def test_deprecated_provider_docs_are_built_only_when_named():
+    package_name = "apache-airflow-providers-oracle"
+
+    assert package_name in get_deprecated_packages()
+    assert package_name not in get_available_packages(include_suspended=True)
+    assert get_long_form("oracle") == package_name
+
+
+@pytest.mark.parametrize(
+    ("package_name", "provider_path"),
+    [
+        pytest.param("apache-airflow-providers-oracle", "deprecated-providers/oracle", id="deprecated"),
+        pytest.param("apache-airflow-providers-oracle-oracledb", "providers/oracle/oracledb", id="regular"),
+    ],
+)
+def test_provider_docs_source_directory(package_name, provider_path):
+    builder = AirflowDocsBuilder(package_name=package_name)
+
+    assert builder.provider_path == AIRFLOW_CONTENT_ROOT_PATH / provider_path
+    assert builder._src_dir == AIRFLOW_CONTENT_ROOT_PATH / provider_path / "docs"
 
 
 class TestRedirectableStream:
