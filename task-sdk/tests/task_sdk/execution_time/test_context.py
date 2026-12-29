@@ -3008,8 +3008,12 @@ class TestStateStoreMetrics:
         mock_supervisor_comms.asend.return_value = result(value=_wrap_external_ref("s3://bucket/ref"))
         backend = MagicMock(spec=BaseStoreBackend)
         with (
-            patch("airflow.sdk.execution_time.context._get_worker_state_store_backend", return_value=backend),
-            patch(self.PATCH) as incr,
+            patch(
+                "airflow.sdk.execution_time.context._get_worker_state_store_backend",
+                autospec=True,
+                return_value=backend,
+            ),
+            patch(self.PATCH, autospec=True) as incr,
         ):
             await make_store(self).aget(key)
         incr.assert_called_once_with(expected, tags=self.TAGS)
@@ -3938,7 +3942,8 @@ class TestRenderCallbackKwargs:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("scope_kind", ["task", "asset"])
-async def test_async_state_store_uses_native_ref_hook(scope_kind, mock_supervisor_comms):
+@pytest.mark.parametrize("ref", ["mem://scope/checkpoint", ""], ids=["ref", "empty-ref"])
+async def test_async_state_store_uses_native_ref_hook(scope_kind, ref, mock_supervisor_comms):
     class NativeBackend(InMemoryStoreBackend):
         def __init__(self, owner):
             super().__init__()
@@ -3960,19 +3965,19 @@ async def test_async_state_store_uses_native_ref_hook(scope_kind, mock_superviso
     async def native(self, stored):
         assert self is backend
         assert threading.get_ident() == loop_thread
-        assert stored == "mem://scope/checkpoint"
+        assert stored == ref
         progressed = asyncio.Event()
         asyncio.get_running_loop().call_soon(progressed.set)
         await progressed.wait()
         return self.owner
 
     setattr(NativeBackend, "a" + hook, native)
-    mock_supervisor_comms.asend.return_value = result_class(
-        value=_wrap_external_ref("mem://scope/checkpoint")
-    )
+    mock_supervisor_comms.asend.return_value = result_class(value=_wrap_external_ref(ref))
     with (
         mock.patch(
-            "airflow.sdk.execution_time.context._get_worker_state_store_backend", return_value=backend
+            "airflow.sdk.execution_time.context._get_worker_state_store_backend",
+            autospec=True,
+            return_value=backend,
         ),
         mock.patch.object(backend, hook, side_effect=AssertionError("sync hook called"), autospec=True),
     ):
