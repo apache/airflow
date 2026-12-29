@@ -47,9 +47,9 @@ const maskValues = (value: string | undefined, names: ReadonlySet<string>): stri
     if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
       return value ?? "";
     }
-    // An empty value has nothing to hide, and non-string entries are not secrets.
-    const isMaskable = (key: string, entry: unknown) =>
-      names.has(key) && typeof entry === "string" && entry !== "";
+    // An empty string has nothing to hide; every other value is replaced, including the objects
+    // a key file can be stored as.
+    const isMaskable = (key: string, entry: unknown) => names.has(key) && entry !== "";
     const entries = Object.entries(parsed as Record<string, unknown>);
     const masked = Object.fromEntries(
       entries.map(([key, entry]) => [key, isMaskable(key, entry) ? REDACTED_VALUE : entry]),

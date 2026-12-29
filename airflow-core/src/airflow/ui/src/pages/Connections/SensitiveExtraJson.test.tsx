@@ -182,6 +182,34 @@ describe("SensitiveExtraJson", () => {
     expect(screen.getByRole("button", { name: /reveal/iu })).toBeInTheDocument();
   });
 
+  it("masks a sensitive key whose value is an object", async () => {
+    // A Google connection can hold its key file as a JSON object under keyfile_dict.
+    const extra = JSON.stringify(
+      {
+        host: "db.example.com",
+        keyfile_dict: {
+          client_email: "svc@example.iam.gserviceaccount.com",
+          private_key: "-----BEGIN PRIVATE KEY-----",
+        },
+      },
+      undefined,
+      2,
+    );
+
+    renderEditor(extra);
+
+    await waitFor(() => expect(editor().value).toContain("***"));
+
+    const shown = editor();
+
+    expect(shown.value).not.toContain("client_email");
+    expect(shown.value).not.toContain("BEGIN PRIVATE KEY");
+    expect(shown.value).toContain("db.example.com");
+    // The masked object is not editable, otherwise saving it would store the mask itself.
+    expect(shown.readOnly).toBe(true);
+    expect(screen.getByRole("button", { name: /reveal/iu })).toBeInTheDocument();
+  });
+
   it("hands the real document back after an explicit reveal", async () => {
     renderEditor(EXTRA);
 

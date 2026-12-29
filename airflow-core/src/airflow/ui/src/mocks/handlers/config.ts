@@ -18,7 +18,14 @@
  */
 import { http, HttpResponse, type HttpHandler } from "msw";
 
-const MOCKED_SENSITIVE_NAMES = new Set(["api_token", "certificate", "password", "private_key", "secret"]);
+const MOCKED_SENSITIVE_NAMES = new Set([
+  "api_token",
+  "certificate",
+  "keyfile_dict",
+  "password",
+  "private_key",
+  "secret",
+]);
 
 export const handlers: Array<HttpHandler> = [
   http.get("/ui/config", () =>
