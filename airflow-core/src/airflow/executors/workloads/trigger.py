@@ -20,6 +20,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from typing import Literal
+from uuid import UUID
 
 from pydantic import BaseModel, Field
 
@@ -40,9 +41,9 @@ class RunTrigger(BaseModel):
     ti: TaskInstanceDTO | None = None  # Could be none for asset-based triggers.
     timeout_after: datetime | None = None
     type: Literal["RunTrigger"] = Field(init=False, default="RunTrigger")
-    dag_data: dict | None = (
-        None  # Serialized DagModel in dict format so it can be deserialized in trigger subprocess.
-    )
+    # The Dag version the trigger subprocess loads to build the trigger's context. It loads each
+    # version once and asks the supervisor for it, so the Dag is not sent with every workload.
+    dag_version_id: UUID | None = None
     dag_run_data: dict | None = (
         None  # Serialized DagRun data in dict format so it can be deserialized in trigger subprocess.
     )
