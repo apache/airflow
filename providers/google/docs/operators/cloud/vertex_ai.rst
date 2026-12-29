@@ -633,8 +633,8 @@ to run a notebook and wait for it to finish. Pass the fields of the Vertex AI Py
 through XCom only when the job reaches ``JOB_STATE_SUCCEEDED``. Colab Enterprise writes the
 executed notebook to Cloud Storage.
 
-Upload an ``.ipynb`` file to ``NOTEBOOK_URI`` and choose a Cloud Storage folder for ``OUTPUT_URI``.
-Choose a ``DISPLAY_NAME`` and set ``PROJECT_ID``, ``REGION`` and ``service_account``. The Airflow identity
+Upload an ``.ipynb`` file to ``notebook_uri`` and choose a Cloud Storage folder for ``output_uri``.
+Set ``PROJECT_ID`` and ``REGION``, then choose a ``display_name`` and ``service_account``. The Airflow identity
 needs permission to create and get notebook execution jobs and to act as the service account.
 The service account needs to read the notebook and write the output. See Google's
 `Colab Enterprise prerequisites <https://docs.cloud.google.com/colab/docs/schedule-notebook-run>`__

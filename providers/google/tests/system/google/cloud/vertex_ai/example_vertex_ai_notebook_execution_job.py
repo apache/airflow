@@ -84,9 +84,9 @@ with DAG(
 ) as dag:
     bucket_name = create_bucket()
     service_account = prepare_notebook(bucket_name)
-    NOTEBOOK_URI = f"gs://{bucket_name}/{NOTEBOOK.name}"
-    OUTPUT_URI = f"gs://{bucket_name}/output/"
-    DISPLAY_NAME = bucket_name
+    notebook_uri = f"gs://{bucket_name}/{NOTEBOOK.name}"
+    output_uri = f"gs://{bucket_name}/output/"
+    display_name = bucket_name
 
     # [START how_to_cloud_vertex_ai_create_notebook_execution_job]
     run_notebook = CreateNotebookExecutionJobOperator(
@@ -94,9 +94,9 @@ with DAG(
         project_id=PROJECT_ID,
         region=REGION,
         notebook_execution_job={
-            "display_name": DISPLAY_NAME,
-            "gcs_notebook_source": {"uri": NOTEBOOK_URI},
-            "gcs_output_uri": OUTPUT_URI,
+            "display_name": display_name,
+            "gcs_notebook_source": {"uri": notebook_uri},
+            "gcs_output_uri": output_uri,
             "service_account": service_account,
             "custom_environment_spec": {
                 "machine_spec": {"machine_type": "e2-standard-4"},

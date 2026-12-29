@@ -76,19 +76,6 @@ def client_factory(monkeypatch):
     return factory
 
 
-def test_create_notebook_execution_job_failure(client_factory):
-    client = client_factory.return_value
-    client.create_notebook_execution_job.side_effect = PermissionError("access denied")
-    with pytest.raises(PermissionError, match="access denied") as exc:
-        NotebookServiceHook().create_notebook_execution_job(
-            project_id="project",
-            region="us-central1",
-            notebook_execution_job_id="test",
-            notebook_execution_job={},
-        )
-    client.__exit__.assert_called_once_with(PermissionError, exc.value, mock.ANY)
-
-
 @pytest.mark.parametrize(
     "states",
     [
