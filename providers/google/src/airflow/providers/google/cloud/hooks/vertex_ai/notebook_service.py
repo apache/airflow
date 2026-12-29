@@ -37,8 +37,6 @@ from airflow.providers.google.common.hooks.base_google import (
     GoogleBaseHook,
 )
 
-_RPC_TIMEOUT = 60.0
-
 
 def _is_notebook_execution_complete(job: NotebookExecutionJob) -> bool:
     """Return True on success and raise on unsuccessful or unknown states."""
@@ -84,7 +82,6 @@ class NotebookServiceHook(GoogleBaseHook):
                 parent=client.common_location_path(project_id, region),
                 notebook_execution_job_id=notebook_execution_job_id,
                 notebook_execution_job=NotebookExecutionJob(notebook_execution_job),
-                timeout=_RPC_TIMEOUT,
             )
 
     def wait_for_notebook_execution_job(self, *, name: str, region: str, poll_interval: int) -> None:
@@ -92,7 +89,7 @@ class NotebookServiceHook(GoogleBaseHook):
         with self.get_notebook_service_client(region) as client:
             retry = Retry()
             while not _is_notebook_execution_complete(
-                client.get_notebook_execution_job(name=name, retry=retry, timeout=_RPC_TIMEOUT)
+                client.get_notebook_execution_job(name=name, retry=retry)
             ):
                 time.sleep(poll_interval)
 
@@ -113,9 +110,7 @@ class NotebookServiceAsyncHook(GoogleBaseAsyncHook):
             client_info=CLIENT_INFO,
         ) as client:
             while True:
-                job = await client.get_notebook_execution_job(
-                    name=name, retry=AsyncRetry(), timeout=_RPC_TIMEOUT
-                )
+                job = await client.get_notebook_execution_job(name=name, retry=AsyncRetry())
                 if _is_notebook_execution_complete(job):
                     return
                 await asyncio.sleep(poll_interval)
