@@ -44,6 +44,14 @@ class CloudStorageTransferServiceCreateJobsTrigger(BaseTrigger):
     :param gcp_conn_id: The connection ID used to connect to Google Cloud.
     :param files: Optional list of file paths being transferred. When provided, included in the
         success event for the operator to return to subsequent tasks (e.g. for XCom).
+    :param impersonation_chain: Optional service account to impersonate using short-term
+        credentials, or chained list of accounts required to get the access_token
+        of the last account in the list, which will be impersonated in the request.
+        If set as a string, the account must grant the originating account
+        the Service Account Token Creator IAM role.
+        If set as a sequence, the identities from the list must grant
+        Service Account Token Creator IAM role to the directly preceding identity, with first
+        account from the list granting this role to the originating account.
     """
 
     def __init__(
@@ -53,6 +61,7 @@ class CloudStorageTransferServiceCreateJobsTrigger(BaseTrigger):
         poll_interval: int = 10,
         gcp_conn_id: str = "google_cloud_default",
         files: list[str] | None = None,
+        impersonation_chain: str | Sequence[str] | None = None,
     ) -> None:
         super().__init__()
         self.project_id = project_id
@@ -60,6 +69,7 @@ class CloudStorageTransferServiceCreateJobsTrigger(BaseTrigger):
         self.job_names = job_names
         self.poll_interval = poll_interval
         self.files = files
+        self.impersonation_chain = impersonation_chain
 
     def serialize(self) -> tuple[str, dict[str, Any]]:
         """Serialize StorageTransferJobsTrigger arguments and classpath."""
@@ -71,6 +81,7 @@ class CloudStorageTransferServiceCreateJobsTrigger(BaseTrigger):
                 "poll_interval": self.poll_interval,
                 "gcp_conn_id": self.gcp_conn_id,
                 "files": self.files,
+                "impersonation_chain": self.impersonation_chain,
             },
         )
 
@@ -139,6 +150,7 @@ class CloudStorageTransferServiceCreateJobsTrigger(BaseTrigger):
         return CloudDataTransferServiceAsyncHook(
             project_id=self.project_id,
             gcp_conn_id=self.gcp_conn_id,
+            impersonation_chain=self.impersonation_chain,
         )
 
 

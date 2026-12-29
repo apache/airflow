@@ -62,6 +62,7 @@ def trigger():
         job_names=JOB_NAMES,
         poll_interval=POLL_INTERVAL,
         gcp_conn_id=GCP_CONN_ID,
+        impersonation_chain=IMPERSONATION_CHAIN,
     )
 
 
@@ -92,6 +93,7 @@ class TestCloudStorageTransferServiceCreateJobsTrigger:
             "poll_interval": POLL_INTERVAL,
             "gcp_conn_id": GCP_CONN_ID,
             "files": None,
+            "impersonation_chain": IMPERSONATION_CHAIN,
         }
 
     def test_get_async_hook(self, trigger):
@@ -99,6 +101,10 @@ class TestCloudStorageTransferServiceCreateJobsTrigger:
 
         assert isinstance(hook, CloudDataTransferServiceAsyncHook)
         assert hook.project_id == PROJECT_ID
+        assert hook._hook_kwargs == {
+            "gcp_conn_id": GCP_CONN_ID,
+            "impersonation_chain": IMPERSONATION_CHAIN,
+        }
 
     @pytest.mark.asyncio
     @mock.patch(ASYNC_HOOK_CLASS_PATH + ".get_latest_operation")
