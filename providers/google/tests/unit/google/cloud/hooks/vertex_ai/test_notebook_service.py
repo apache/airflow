@@ -22,7 +22,7 @@ import pytest
 
 pytest.importorskip("google.cloud.aiplatform_v1")
 
-from google.cloud.aiplatform_v1 import JobState, NotebookExecutionJob
+from google.cloud.aiplatform_v1 import JobState, NotebookExecutionJob, NotebookServiceClient
 
 from airflow.providers.google.cloud.hooks.vertex_ai.notebook_service import (
     NotebookServiceAsyncHook,
@@ -66,6 +66,23 @@ def test_create_notebook_execution_job(credentials, client):
     assert operation is client.return_value.create_notebook_execution_job.return_value
 
 
+@pytest.fixture
+def client_factory(monkeypatch):
+    factory = mock.create_autospec(NotebookServiceHook.get_notebook_service_client)
+    factory.return_value = mock.create_autospec(NotebookServiceClient, instance=True)
+    factory.return_value.__enter__.return_value = factory.return_value
+    monkeypatch.setattr(NotebookServiceHook, "get_notebook_service_client", factory)
+    return factory
+
+
+def test_get_notebook_execution_job(client_factory):
+    client = client_factory.return_value
+    job = NotebookServiceHook().get_notebook_execution_job(name=NAME, region="us-central1")
+    client.get_notebook_execution_job.assert_called_once_with(name=NAME, retry=mock.ANY)
+    assert job is client.get_notebook_execution_job.return_value
+    client.__exit__.assert_called_once_with(None, None, None)
+
+
 @pytest.mark.parametrize(
     "states",
     [
@@ -76,13 +93,14 @@ def test_create_notebook_execution_job(credentials, client):
     ids=["queued", "updating", "cancelling"],
 )
 @mock.patch(f"{MODULE}.time.sleep", autospec=True)
-@mock.patch.object(NotebookServiceHook, "get_notebook_service_client", autospec=True)
-def test_wait_for_notebook_execution_job(client, sleep, states):
-    get = client.return_value.get_notebook_execution_job
+def test_wait_for_notebook_execution_job(sleep, client_factory, states):
+    get = client_factory.return_value.get_notebook_execution_job
     get.side_effect = [
         NotebookExecutionJob(job_state=state) for state in (*states, JobState.JOB_STATE_SUCCEEDED)
     ]
     NotebookServiceHook().wait_for_notebook_execution_job(name=NAME, region="us-central1", poll_interval=7)
+    client_factory.assert_called_once_with(mock.ANY, "us-central1")
+    client_factory.return_value.__exit__.assert_called_once_with(None, None, None)
     assert get.call_args_list == [mock.call(name=NAME, retry=mock.ANY)] * (len(states) + 1)
     assert sleep.call_args_list == [mock.call(7)] * len(states)
 
@@ -98,13 +116,14 @@ def test_wait_for_notebook_execution_job(client, sleep, states):
         JobState.JOB_STATE_UNSPECIFIED,
     ],
 )
-@mock.patch.object(NotebookServiceHook, "get_notebook_execution_job", autospec=True)
-def test_unsuccessful_notebook_execution(get, state):
+def test_unsuccessful_notebook_execution(client_factory, state):
+    get = client_factory.return_value.get_notebook_execution_job
     get.return_value = NotebookExecutionJob(name=NAME, job_state=state, status={"message": "execution error"})
     with pytest.raises(RuntimeError, match=f"{state.name}: execution error"):
         NotebookServiceHook().wait_for_notebook_execution_job(
             name=NAME, region="us-central1", poll_interval=7
         )
+    client_factory.return_value.__exit__.assert_called_once()
 
 
 @pytest.mark.asyncio

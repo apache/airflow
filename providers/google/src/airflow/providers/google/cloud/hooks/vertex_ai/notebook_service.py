@@ -85,12 +85,17 @@ class NotebookServiceHook(GoogleBaseHook):
 
     def get_notebook_execution_job(self, *, name: str, region: str) -> NotebookExecutionJob:
         """Fetch a notebook execution by its full resource name."""
-        return self.get_notebook_service_client(region).get_notebook_execution_job(name=name, retry=Retry())
+        with self.get_notebook_service_client(region) as client:
+            return client.get_notebook_execution_job(name=name, retry=Retry())
 
     def wait_for_notebook_execution_job(self, *, name: str, region: str, poll_interval: int) -> None:
         """Wait for successful execution, propagating job failures."""
-        while not is_notebook_execution_complete(self.get_notebook_execution_job(name=name, region=region)):
-            time.sleep(poll_interval)
+        with self.get_notebook_service_client(region) as client:
+            retry = Retry()
+            while not is_notebook_execution_complete(
+                client.get_notebook_execution_job(name=name, retry=retry)
+            ):
+                time.sleep(poll_interval)
 
 
 class NotebookServiceAsyncHook(GoogleBaseAsyncHook):
