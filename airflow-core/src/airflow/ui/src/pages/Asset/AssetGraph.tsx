@@ -17,16 +17,14 @@
  * under the License.
  */
 import { useParams } from "react-router-dom";
-import { useLocalStorage } from "usehooks-ts";
 
 import type { AssetResponse } from "openapi/requests/types.gen";
 
 import { AssetDependencyGraph } from "src/components/Graph/AssetDependencyGraph";
-import type { Direction } from "src/components/Graph/DirectionDropdown";
 
-import { directionKey } from "src/constants/localStorage";
-import { useDefaultGraphDirection } from "src/hooks/useUserSettings";
+import { useGraphDirection } from "src/hooks/useGraphOptions";
 import { useDependencyGraph } from "src/queries/useDependencyGraph";
+import { getAssetNodeId } from "src/utils/assetGraph";
 
 export const AssetGraph = ({
   asset,
@@ -36,16 +34,15 @@ export const AssetGraph = ({
   readonly dependencyType?: "data" | "scheduling";
 }) => {
   const { assetId } = useParams();
+  const nodeId = getAssetNodeId(assetId);
+  const [direction] = useGraphDirection(nodeId);
 
   // Fetch graph data from backend - filtering is done server-side
-  const { data: graphData = { edges: [], nodes: [] } } = useDependencyGraph(`asset:${assetId}`, {
+  const { data: graphData = { edges: [], nodes: [] } } = useDependencyGraph(nodeId, {
     dependencyType,
   });
 
-  const [defaultDirection] = useDefaultGraphDirection();
-  const [direction] = useLocalStorage<Direction>(directionKey(assetId ?? ""), defaultDirection);
-
-  const selectedNodeIds = assetId === undefined ? [] : [`asset:${assetId}`];
+  const selectedNodeIds = assetId === undefined ? [] : [nodeId];
 
   return (
     <AssetDependencyGraph
