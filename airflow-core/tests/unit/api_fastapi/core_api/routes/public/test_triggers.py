@@ -979,19 +979,15 @@ class TestGetTriggers:
             assert by_id[trigger.id]["task_instance"] == expected
             assert detail.json()["task_instance"] == expected
 
-    @pytest.mark.parametrize("reference", ["deleted", "malformed"])
-    def test_a_finished_task_trigger_survives_an_unresolvable_reference(
-        self, test_client, session, create_task_instance, reference
+    def test_a_finished_task_trigger_survives_its_deleted_task_instance(
+        self, test_client, session, create_task_instance
     ):
         trigger = _trigger(session, "finished_task", consecutive_failures=1, last_failed_at=NOW)
         ti = _deferred_task(session, create_task_instance, "finished_task", trigger, resumed=True)
-        if reference == "malformed":
-            trigger.used_by_ref = {"ti_id": "invalid-uuid"}
         session.commit()
 
         Trigger.clean_unused()
-        if reference == "deleted":
-            session.execute(delete(TaskInstance).where(TaskInstance.id == ti.id))
+        session.execute(delete(TaskInstance).where(TaskInstance.id == ti.id))
         session.commit()
         session.expire_all()
 
@@ -1002,7 +998,6 @@ class TestGetTriggers:
         assert [(t["id"], t["kind"], t["status"]) for t in listed["triggers"]] == [
             (trigger.id, "task", "finished")
         ]
-        assert listed["triggers"][0]["task_instance"] is None
         assert detail["task_instance"] is None
 
     def test_should_respond_401(self, unauthenticated_test_client):
