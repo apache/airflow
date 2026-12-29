@@ -68,7 +68,7 @@ def get_fs(conn_id: str | None, storage_options: dict[str, Any] | None = None) -
     from msgraphfs import MSGDriveFS
 
     if conn_id is None:
-        return MSGDriveFS({})
+        return MSGDriveFS(drive_id=None, oauth2_client_params={})
 
     conn = BaseHook.get_connection(conn_id)
     extras = conn.extra_dejson
