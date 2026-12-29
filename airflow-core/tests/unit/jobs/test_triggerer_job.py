@@ -92,6 +92,7 @@ from airflow.jobs.triggerer_job_runner import (
     TriggerFailureTracker,
     TriggerLoggingFactory,
     TriggerRunner,
+    TriggerRunnerProcessDiedError,
     TriggerRunnerSupervisor,
     WatcherLoggingFactory,
     _create_log_upload_executor,
@@ -691,9 +692,34 @@ def test_run_context_exits_when_subprocess_dies(supervisor_builder, mocker):
     mocker.patch.object(TriggerRunnerSupervisor, "should_stop", return_value=False)
     mocker.patch.object(TriggerRunnerSupervisor, "is_alive", side_effect=[True, False])
 
-    supervisor.run()
+    with pytest.raises(TriggerRunnerProcessDiedError):
+        supervisor.run()
 
     assert events == ["enter", "tick", "exit"]
+
+
+def test_run_raises_when_runner_dies_without_stop_request(supervisor_builder, mocker):
+    """An unrequested runner exit must fail the supervisor so the Job is not marked successful."""
+    supervisor = supervisor_builder()
+    mocker.patch.object(TriggerRunnerSupervisor, "run_once", autospec=True)
+    supervisor._exit_code = -signal.SIGKILL
+
+    with pytest.raises(TriggerRunnerProcessDiedError, match="exit code"):
+        supervisor.run()
+
+    TriggerRunnerSupervisor.run_once.assert_not_called()
+
+
+def test_run_returns_when_stop_was_requested(supervisor_builder, mocker):
+    """A requested stop is a normal shutdown even if the runner process has already exited."""
+    supervisor = supervisor_builder()
+    mocker.patch.object(TriggerRunnerSupervisor, "run_once", autospec=True)
+    supervisor.request_stop()
+    supervisor._exit_code = 0
+
+    supervisor.run()
+
+    TriggerRunnerSupervisor.run_once.assert_not_called()
 
 
 def _patch_run_once_database_work(mocker):
@@ -5596,8 +5622,9 @@ def test_trigger_runner_exception_stops_triggerer():
 
         signal.signal(signal.SIGALRM, on_timeout)
         signal.setitimer(signal.ITIMER_REAL, 0.1)
-        # This either returns cleanly, or the pytest timeout hits.
-        assert job_runner._execute() == -9
+        # An unrequested runner death must fail the job instead of returning the child's exit code.
+        with pytest.raises(TriggerRunnerProcessDiedError):
+            job_runner._execute()
     finally:
         signal.setitimer(signal.ITIMER_REAL, 0)
 
@@ -7144,7 +7171,11 @@ def test_run_drains_queued_batches_on_exit(supervisor_builder, mocker, triggerer
     else:
         supervisor.stop = True
 
-    supervisor.run()
+    if runner_died:
+        with pytest.raises(TriggerRunnerProcessDiedError):
+            supervisor.run()
+    else:
+        supervisor.run()
 
     assert heartbeats == [(0, 0), (TRIGGER_BATCH_SIZE, TRIGGER_BATCH_SIZE)]
     assert [call.kwargs["trigger_id"] for call in events.call_args_list] == list(ids)
@@ -7170,7 +7201,11 @@ def test_shutdown_leaves_unconfirmed_events_for_redelivery(
     else:
         supervisor.stop = True
 
-    supervisor.run()
+    if runner_died:
+        with pytest.raises(TriggerRunnerProcessDiedError):
+            supervisor.run()
+    else:
+        supervisor.run()
 
     assert not supervisor.events
     assert [call.kwargs["trigger_id"] for call in dispatch.call_args_list] == [1, 2, 4]
@@ -7186,7 +7221,8 @@ def test_zero_timeout_skips_drain_on_runner_exit(supervisor_builder, mocker, tri
     supervisor.failed_triggers.append((1, None))
     failure = mocker.patch.object(TriggerRunnerSupervisor, "on_trigger_failure", autospec=True)
 
-    supervisor.run()
+    with pytest.raises(TriggerRunnerProcessDiedError):
+        supervisor.run()
 
     failure.assert_not_called()
     assert list(supervisor.failed_triggers) == [(1, None)]
