@@ -100,6 +100,7 @@ export const Overview = () => {
     after: startDate,
     before: endDate,
     dagId: dagId ?? "",
+    orderBy: ["-when"],
   });
   const eventLogCount = eventLogs?.total_entries ?? 0;
   const { data: gridRuns, isLoading: isLoadingRuns } = useGridRuns({ limit });
@@ -160,7 +161,7 @@ export const Overview = () => {
           startDate={startDate}
         />
         <TrendCountButton
-          colorPalette="blue"
+          colorPalette="info"
           count={eventLogCount}
           endDate={endDate}
           events={(eventLogs?.event_logs ?? []).map((log) => ({

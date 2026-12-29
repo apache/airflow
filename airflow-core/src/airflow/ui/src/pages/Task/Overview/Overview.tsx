@@ -78,6 +78,7 @@ export const Overview = () => {
       after: startDate,
       before: endDate,
       dagId,
+      orderBy: ["-when"],
       taskId,
     },
     undefined,
@@ -143,7 +144,7 @@ export const Overview = () => {
         />
         {groupId === undefined ? (
           <TrendCountButton
-            colorPalette="blue"
+            colorPalette="info"
             count={eventLogCount}
             endDate={endDate}
             events={(eventLogs?.event_logs ?? []).map((log) => ({
