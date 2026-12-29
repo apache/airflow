@@ -1140,6 +1140,39 @@ class TestGeneratedSqlOfMappedCheckOperators:
                 "FROM t_20241201 WHERE {{ 1 / 0 }})",
                 id="column-check-partition_clause",
             ),
+            pytest.param(
+                SQLTableCheckOperator,
+                {"checks": {"c": {"check_statement": "x > 0"}}},
+                "table",
+                [{"{{ 1 / 0 }}": 1}],
+                "FROM [{'{{ 1 / 0 }}': 1}] )",
+                id="table-check-table-nested-key-in-list",
+            ),
+            pytest.param(
+                SQLTableCheckOperator,
+                {"checks": {"c": {"check_statement": "x > 0"}}},
+                "table",
+                {"a": {"{{ 1 / 0 }}": 1}},
+                "FROM {'a': {'{{ 1 / 0 }}': 1}} )",
+                id="table-check-table-nested-key-in-dict",
+            ),
+            pytest.param(
+                SQLTableCheckOperator,
+                {"table": "t_{{ ds_nodash }}"},
+                "checks",
+                {"c": {"check_statement": {"{{ 1 / 0 }}": 1}, "partition_clause": [{"{{ 1 / 0 }}": 2}]}},
+                "CASE WHEN {'{{ 1 / 0 }}': 1} THEN 1 ELSE 0 END AS c "
+                "FROM t_20241201 WHERE [{'{{ 1 / 0 }}': 2}])",
+                id="table-check-checks-nested-key",
+            ),
+            pytest.param(
+                SQLColumnCheckOperator,
+                {"table": "t_{{ ds_nodash }}"},
+                "column_mapping",
+                {"x": {"min": {"equal_to": 0, "partition_clause": {"{{ 1 / 0 }}": 1}}}},
+                "SELECT MIN(x) AS x_min FROM t_20241201 WHERE {'{{ 1 / 0 }}': 1})",
+                id="column-check-column_mapping-nested-key",
+            ),
         ],
     )
     def test_table_and_column_check(
@@ -1201,6 +1234,15 @@ class TestGeneratedSqlOfMappedCheckOperators:
                 "sql",
                 "FROM t )",
                 id="no-partition_clause",
+            ),
+            pytest.param(
+                SQLTableCheckOperator,
+                {"table": "t", "checks": {"c": {"check_statement": "x > 0"}}},
+                "partition_clause",
+                [],
+                "sql",
+                "FROM t )",
+                id="empty-list-partition_clause",
             ),
             pytest.param(
                 SQLIntervalCheckOperator,
@@ -1311,6 +1353,13 @@ class TestGeneratedSqlOfMappedCheckOperators:
                 "{{ 1 / 0 }}",
                 "SELECT MAX(c) FROM t_20241201 WHERE {{ 1 / 0 }}=",
                 id="date_filter_column",
+            ),
+            pytest.param(
+                {"metrics_thresholds": {"MAX(c)": 1}},
+                "table",
+                [{"{{ 1 / 0 }}": 1}],
+                "SELECT MAX(c) FROM [{'{{ 1 / 0 }}': 1}] WHERE ds=",
+                id="table-nested-key",
             ),
         ],
     )
