@@ -66,7 +66,6 @@ import { DagsListCountsProvider } from "./DagsListCountsProvider";
 import { SortSelect } from "./SortSelect";
 import { getRowKey } from "./dagsListRowKey";
 import { MAX_RECENT_RUNS } from "./recentRunsLayout";
-import { useBulkDagAction } from "./useBulkDagAction";
 import { usePausedDefault } from "./usePausedDefault";
 
 const {
@@ -118,30 +117,27 @@ const BulkActionBar = ({
   clearSelections,
   deselectKeys,
   open,
+  selectedCount,
   selectedDags,
-  visibleIds,
 }: {
   readonly clearSelections: () => void;
   readonly deselectKeys: (keys: Array<string>) => void;
   readonly open: boolean;
+  readonly selectedCount: number;
   readonly selectedDags: Array<DAGWithLatestDagRunsResponse>;
-  readonly visibleIds: Set<string>;
 }) => {
   // Default namespace: `selected` lives in `common`, not `dags`.
   const { i18n, t: translate } = useTranslation();
-
-  const actions = useBulkDagAction({ deselectKeys, selectedDags, visibleIds });
 
   return (
     <ActionBar.Root closeOnInteractOutside={false} open={open}>
       <ActionBar.Content>
         <ActionBar.SelectionTrigger>
-          {formatNumber(selectedDags.length, i18n.language)} {translate("selected")}
+          {formatNumber(selectedCount, i18n.language)} {translate("selected")}
         </ActionBar.SelectionTrigger>
         <ActionBar.Separator />
-        <BulkPauseDrainDagsButton {...actions} />
-        <BulkUnpauseDagsButton {...actions} />
-        <ErrorAlert error={actions.loadError} />
+        <BulkPauseDrainDagsButton deselectKeys={deselectKeys} selectedDags={selectedDags} />
+        <BulkUnpauseDagsButton deselectKeys={deselectKeys} selectedDags={selectedDags} />
         <ActionBar.CloseTrigger onClick={clearSelections} />
       </ActionBar.Content>
     </ActionBar.Root>
@@ -467,8 +463,8 @@ export const DagsList = () => {
                   clearSelections={clearSelections}
                   deselectKeys={deselectKeys}
                   open={display === "table" && selectedRows.size > 0}
+                  selectedCount={selectedRows.size}
                   selectedDags={selectedItems}
-                  visibleIds={new Set(data?.dags.map(getRowKey))}
                 />
               </SelectionProvider>
             </DagsListCountsProvider>

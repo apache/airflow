@@ -16,21 +16,30 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { Button } from "@chakra-ui/react";
+import { Button, useDisclosure } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 
-import type { DagSchedulingState } from "openapi/requests/types.gen";
+import type { DAGWithLatestDagRunsResponse, DagSchedulingState } from "openapi/requests/types.gen";
 
+import { ActionErrors } from "src/components/ActionErrors";
 import { ConfirmationModal } from "src/components/ConfirmationModal";
 import { PauseOrDrainChoiceModal } from "src/components/PauseOrDrainChoiceModal";
 
+import { useBulkSetDagSchedulingState } from "src/queries/useBulkSetDagSchedulingState";
 import { formatNumber } from "src/utils";
 
-import type { BulkDagActionProps } from "./useBulkDagAction";
+type Props = {
+  readonly deselectKeys: (keys: Array<string>) => void;
+  readonly selectedDags: Array<DAGWithLatestDagRunsResponse>;
+};
 
-const BulkPauseDrainDagsButton = (props: BulkDagActionProps) => {
+const BulkPauseDrainDagsButton = ({ deselectKeys, selectedDags }: Props) => {
   const { i18n, t: translate } = useTranslation(["common", "dags"]);
-  const { bulkAction, details, isPending, onClose, onOpen, open, selectedDags, selectionKey } = props;
+  const { onClose, onOpen, open } = useDisclosure();
+  const { bulkAction, data, error, isPending, reset } = useBulkSetDagSchedulingState({
+    deselectKeys,
+    onSuccessConfirm: onClose,
+  });
 
   // Nothing is running in any selected unpaused Dag, so draining and pausing now are equivalent
   // for the whole batch — skip the drain-vs-pause choice, same as the single-Dag toggle does.
@@ -54,13 +63,18 @@ const BulkPauseDrainDagsButton = (props: BulkDagActionProps) => {
     });
   };
 
+  const handleOpen = () => {
+    reset();
+    onOpen();
+  };
+
   return (
     <>
       <Button
         data-testid="bulk-pause-drain-dags"
         disabled={selectedDags.every((dag) => dag.is_paused)}
         loading={isPending}
-        onClick={() => onOpen("pause")}
+        onClick={handleOpen}
         variant="outline"
       >
         {translate("dags:schedulingActions.pauseSelected")}
@@ -68,23 +82,21 @@ const BulkPauseDrainDagsButton = (props: BulkDagActionProps) => {
       {allIdle ? (
         <ConfirmationModal
           header={`${translate("common:pause")} ${displayName}?`}
-          key={selectionKey}
           onConfirm={() => runBulkAction("paused")}
           onOpenChange={onClose}
-          open={open === "pause"}
+          open={open}
         >
-          {details}
+          <ActionErrors actionResponse={data?.update} error={error} />
         </ConfirmationModal>
       ) : (
         <PauseOrDrainChoiceModal
           displayName={displayName}
-          key={selectionKey}
           onChooseDrain={() => runBulkAction("draining")}
           onChoosePause={() => runBulkAction("paused")}
           onOpenChange={onClose}
-          open={open === "pause"}
+          open={open}
         >
-          {details}
+          <ActionErrors actionResponse={data?.update} error={error} />
         </PauseOrDrainChoiceModal>
       )}
     </>
