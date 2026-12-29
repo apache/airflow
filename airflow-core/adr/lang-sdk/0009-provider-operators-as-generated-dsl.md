@@ -23,6 +23,10 @@
 
 Proposed.
 
+> **Amended by [ADR-0025](0025-python-provider-operators-in-lang-sdk-dags.md):** it replaces the
+> `go-sdk/airflowprovider/` namespace of decision 5 and the Go example below with `go-sdk/providers/python/<name>`
+> modules, whose path carries the provider's major version.
+
 ## Decision
 
 1. **Provider operators reach every Lang SDK as generated, serialization-only bindings.**
