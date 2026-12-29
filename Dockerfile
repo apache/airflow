@@ -48,7 +48,7 @@ ARG AIRFLOW_UID="50000"
 ARG AIRFLOW_USER_HOME_DIR=/home/airflow
 
 # latest released version here
-ARG AIRFLOW_VERSION="3.4.0"
+ARG AIRFLOW_VERSION="3.4.1"
 
 # BASE_IMAGE: the Docker Hardened Image that Python comes from. Both the build stage and the final
 # image are based on it, so Python is never compiled during the build.
@@ -165,7 +165,7 @@ fi
 GOLANG_MAJOR_MINOR_VERSION=${GOLANG_MAJOR_MINOR_VERSION:-1.24.4}
 TEMURIN_VERSION=${TEMURIN_VERSION:-11}
 NODEJS_VERSION=${NODEJS_VERSION:-22.23.1}
-PNPM_VERSION=${PNPM_VERSION:-10.28.1}
+PNPM_VERSION=${PNPM_VERSION:-10.34.9}
 RUSTUP_DEFAULT_TOOLCHAIN=${RUSTUP_DEFAULT_TOOLCHAIN:-stable}
 RUSTUP_VERSION=${RUSTUP_VERSION:-1.29.0}
 AIRFLOW_IMAGE_FLAVOR=${AIRFLOW_IMAGE_FLAVOR:-hardened}
@@ -395,7 +395,7 @@ function align_image_packages_with_hardened_repository() {
     local dhi_version
     local -a downgrades=()
     while read -r package; do
-        dhi_version=$(apt-cache madison "${package}" | awk -F' [|] ' '$3 ~ /dhi\.io/ {print $2; exit}')
+        dhi_version=$(apt-cache madison "${package}" | awk -F' [|] ' '$3 ~ /dhi\.io/ && !found {print $2; found = 1}')
         if [[ -n "${dhi_version}" ]]; then
             downgrades+=("${package}=${dhi_version}")
         fi
@@ -2389,8 +2389,10 @@ function run_nc() {
     local host="${1}"
     local port="${2}"
     local ip
-    ip=$(python -c "import socket; print(socket.gethostbyname('${host}'))")
-    nc -zvvn "${ip}" "${port}"
+    for ip in $(python -c 'import socket, sys; print("\n".join(dict.fromkeys(a[4][0] for a in socket.getaddrinfo(sys.argv[1], None, type=socket.SOCK_STREAM))))' "${host}"); do
+        nc -zvvn "${ip}" "${port}" && return 0
+    done
+    return 1
 }
 
 
@@ -2638,6 +2640,9 @@ fi
 
 exec "airflow" "${@}"
 EOF
+
+# SonarQube checks the variable scope even in quoted, runtime-expanded scripts.
+ARG AIRFLOW_HOME
 
 # The content below is automatically copied from scripts/docker/clean-logs.sh
 COPY <<"EOF" /clean-logs.sh
@@ -3339,6 +3344,7 @@ ARG BUILD_ID
 ARG COMMIT_SHA
 ARG AIRFLOW_IMAGE_REPOSITORY
 ARG AIRFLOW_IMAGE_DATE_CREATED
+ARG AIRFLOW_IMAGE_FLAVOR
 
 ENV BUILD_ID=${BUILD_ID} COMMIT_SHA=${COMMIT_SHA}
 

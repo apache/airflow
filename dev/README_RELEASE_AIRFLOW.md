@@ -24,6 +24,7 @@
 - [Perform review of security issues that are marked for the release](#perform-review-of-security-issues-that-are-marked-for-the-release)
 - [Selecting what to put into the release](#selecting-what-to-put-into-the-release)
   - [CI of the `vX-Y-test` branch](#ci-of-the-vx-y-test-branch)
+  - [Syncing CI and dev-tooling changes to `vX-Y-test`](#syncing-ci-and-dev-tooling-changes-to-vx-y-test)
   - [Beta releases: fast-forwarding `vX-Y-test` to `main`](#beta-releases-fast-forwarding-vx-y-test-to-main)
   - [i18n workflow](#i18n-workflow)
   - [Selecting what to cherry-pick](#selecting-what-to-cherry-pick)
@@ -54,6 +55,7 @@
   - [Publish final documentation](#publish-final-documentation)
   - [Notify developers of release](#notify-developers-of-release)
   - [Send announcements about security issues fixed in the release](#send-announcements-about-security-issues-fixed-in-the-release)
+  - [Add the security issues to the Airflow website](#add-the-security-issues-to-the-airflow-website)
   - [Add release data to Apache Committee Report Helper](#add-release-data-to-apache-committee-report-helper)
   - [Update Announcements page](#update-announcements-page)
   - [Create release on GitHub](#create-release-on-github)
@@ -151,7 +153,8 @@ images (a workflow run on `main`, as the mirror is shared by all branches) and w
   review, which starts its CI, and merge it once the CI has passed.
 
 - **RC** - before you open the PR syncing `vX-Y-test` into `vX-Y-stable`, and before the full-run
-  check in the next section:
+  check in the next section. Sync the CI and dev-tooling changes from `main` first (see
+  [Syncing CI and dev-tooling changes to `vX-Y-test`](#syncing-ci-and-dev-tooling-changes-to-vx-y-test)):
 
   ```shell script
   git switch vX-Y-test
@@ -190,6 +193,54 @@ This starts both architectures for the branch HEAD (add `-f platform=amd` or `-f
 one of them, and `-f force=true` to repeat a run that already succeeded for HEAD). You can also start
 one directly with `gh workflow run ci-amd.yml --repo apache/airflow --ref vX-Y-test`. Starting a new
 full run cancels the full run of the same workflow already in progress on the branch.
+
+## Syncing CI and dev-tooling changes to `vX-Y-test`
+
+CI and dev-tooling changes (`scripts/`, `dev/`, `.github/`, `Dockerfile.ci` and the other CI
+configuration files) are not backported one PR at a time, and no longer get a `backport-to-vX-Y-test`
+label automatically. They build on each other: a single backport often conflicts because an earlier change never
+reached the branch, and the backport PRs pile up as failed or draft PRs, each with its own CI run.
+Instead, they reach `vX-Y-test` in one sync PR:
+
+1. List the CI/dev changes merged to `main` that are not on `vX-Y-test` yet, and decide which apply
+   to the branch. Changes to workflows or tools that only run from `main`, dependency bumps the
+   branch already has, and changes that need product code only `main` has are left out. A change that
+   touches product code as well is left out too: if it belongs on the branch, it needs the
+   `backport-to-vX-Y-test` label added by hand, which nothing adds automatically any more.
+2. Cherry-pick them with `git cherry-pick -x` onto a branch made from the tip of `vX-Y-test`, one
+   commit per PR, in the order they were merged to `main`. When one conflicts because it builds on an
+   earlier change that is not on the branch, add that earlier change before it. Generated files such
+   as the breeze command images are regenerated once, at the end, with
+   `breeze setup regenerate-command-images --force`.
+3. Open one PR, `[vX-Y-test] Sync CI and dev tooling changes from main`, which lists what was
+   included, what was left out and why, and the open backport PRs it replaces. Once it is open, end
+   the subjects of the commits that have no PR number of their own (the regeneration and any fixes)
+   with the sync PR's number, `(#<N>)`: `dev/airflow-github changelog` lists a commit without one
+   under "Uncategorized", even when it touches only CI.
+4. When its CI has passed for the PR head, a committer fast-forwards `vX-Y-test` to it instead of merging
+   it, so every change keeps its own commit and stays traceable to its PR on `main`:
+
+   ```shell script
+   git fetch upstream vX-Y-test pull/<N>/head
+   git merge-base --is-ancestor upstream/vX-Y-test <pr-head-sha>
+   git push upstream <pr-head-sha>:refs/heads/vX-Y-test
+   ```
+
+   GitHub marks the PR as merged. If `vX-Y-test` moved in the meantime, rebase the PR onto it first,
+   and push only once CI has passed for the new head: `--is-ancestor` checks the order of the
+   commits, not the CI, and a committer's push is not held by the required checks.
+5. Close the backport PRs it replaced.
+
+Run the sync:
+
+- periodically, so the branch's CI does not drift far from `main`'s,
+- when a CI/dev change is a must-have on the branch (for example when its CI is broken without it),
+- always before preparing a release from the branch, before the upgrade check of the RC (see
+  [Before cutting a beta or an RC](#before-cutting-a-beta-or-an-rc-refresh-the-base-images-and-the-important-ci-versions)).
+
+The [`airflow-sync-ci-to-release-branch`](../.agents/skills/airflow-sync-ci-to-release-branch/SKILL.md)
+agent skill walks through these steps. The sync is not needed while `vX-Y-test` is being
+fast-forwarded to `main` for beta releases, as the branch then gets everything from `main`.
 
 ## Beta releases: fast-forwarding `vX-Y-test` to `main`
 
@@ -237,7 +288,6 @@ branch to the `.github/` configuration on `main` (see below), pause the followin
   (keep `workflow_dispatch`), so no `[vX-Y-test] Upgrade important CI environment` PRs are opened.
 - `.github/dependabot.yml` - add `open-pull-requests-limit: 0` to every `target-branch: vX-Y-test`
   entry, so Dependabot does not open version-update PRs against the branch.
-- `.github/boring-cyborg.yml` - comment out the `backport-to-vX-Y-test` auto-labelling rule.
 - `.github/workflows/automatic-backport.yml` - add `vX-Y-test` to `BACKPORT_PAUSED_BRANCHES`, so a
   `backport-to-vX-Y-test` label added by hand does not open a backport PR either.
 
@@ -368,6 +418,9 @@ Other bugfixes can be added on a best-effort basis, but if something is going to
 (maybe it has a lot of conflicts, or heavily depends on a new feature or API that's not being backported),
 it's OK to leave it out of the release at your sole discretion as the release manager -
 if you do this, update the milestone in the issue to the "next" minor release.
+
+CI and dev-tooling changes are not selected here: they reach the branch in a sync PR, see
+[Syncing CI and dev-tooling changes to `vX-Y-test`](#syncing-ci-and-dev-tooling-changes-to-vx-y-test).
 
 Many issues will be marked with the target release as their Milestone; this is a good shortlist
 to start with for what to cherry-pick.
@@ -517,8 +570,8 @@ The Release Candidate artifacts we vote upon should be the exact ones we vote ag
 > (`X.Y.0rc1`), `vX-Y-test` stops being fast-forwarded to `main` and changes reach it only by
 > cherry-picking from now on. Before cutting `X.Y.0rc1`, re-enable the `vX-Y-test` automation that
 > was paused for the betas in a PR to `main`: uncomment the `schedule` in
-> `.github/workflows/scheduled-upgrade-check-vX-Y-test.yml` and the `backport-to-vX-Y-test` rule in
-> `.github/boring-cyborg.yml`, remove `open-pull-requests-limit: 0` from the `vX-Y-test` entries in
+> `.github/workflows/scheduled-upgrade-check-vX-Y-test.yml`, remove `open-pull-requests-limit: 0`
+> from the `vX-Y-test` entries in
 > `.github/dependabot.yml`, and remove `vX-Y-test` from `BACKPORT_PAUSED_BRANCHES` in
 > `.github/workflows/automatic-backport.yml`. See
 > [Beta releases: fast-forwarding `vX-Y-test` to `main`](#beta-releases-fast-forwarding-vx-y-test-to-main).
@@ -626,7 +679,10 @@ still works but is no longer recommended.
 - Run `git commit` without a message to update versions in `docs`.
 - Add supported Airflow version to `./scripts/ci/prek/supported_versions.py` and let prek do the job again.
   The `update-supported-versions` hook also rewrites the "Stable version" header and the installation
-  `pip install` / constraints pins in `README.md` - verify that installation instructions work fine.
+  `pip install` / constraints pins in `README.md`, and the latest published version constant in
+  `airflow-core/src/airflow/utils/docs.py` and
+  `airflow-core/src/airflow/ui/src/constants/latestPublishedAirflowVersion.ts` - verify that
+  installation instructions work fine, and commit those files too.
 - Update the build status badge in `README.md` to point to the new `vX-Y-test` branch (the `3.x` row in the
   build status table). The `uv run dev/update_github_branch_config.py X Y` script does this automatically.
 - Add entry for default python version to `PROVIDERS_COMPATIBILITY_TESTS_MATRIX` in `src/airflow_breeze/global_constants.py`
@@ -640,7 +696,6 @@ still works but is no longer recommended.
     gh label create 'backport-to-vX-Y-test' --repo apache/airflow --description 'Backport to vX-Y-test' --color 0e8a16
     ```
 
-- Update `.github/boring-cyborg.yml` and add `backport-to-vX-Y-test` auto-assignment for the new branch.
 - Update the `DEFAULT_BRANCHES` list in `dev/sync_fork.sh` to replace the previous `vX-Y-test` entry
   with the newly cut `vX-Y-test` branch so contributors using the helper sync the current release branch
   by default.
@@ -854,13 +909,19 @@ The command does the following:
 3. Triggers S3 to GitHub Sync
 
 ```shell script
-breeze workflow-run publish-docs --ref <tag> --site-env <staging/live/auto> apache-airflow docker-stack task-sdk
+breeze workflow-run publish-docs --ref <tag> --workflow-branch main --site-env <staging/live/auto> apache-airflow docker-stack task-sdk
 
 # Example for RC
-breeze workflow-run publish-docs --ref ${VERSION_RC} --site-env staging apache-airflow docker-stack task-sdk
+breeze workflow-run publish-docs --ref ${VERSION_RC} --workflow-branch main --site-env staging apache-airflow docker-stack task-sdk
 ```
 
 The `--ref` parameter should be the tag of the release candidate you are publishing.
+
+The `--workflow-branch main` parameter is required: Airflow is tagged on a `v3-*-test` branch, which has
+no publishing workflows of its own, so its docs are built and published by the workflows of `main`.
+These workflows build refs from Airflow 3.4 onwards. Refs of older releases, including `-docs` branches
+made from them, lack Breeze options and scripts that the workflows use, so they cannot be republished
+this way unless those are backported to the ref first.
 
 The `--site-env` parameter should be set to `staging` for pre-release versions or `live` for final releases. the default option is `auto`
 if the tag is rc it publishes to `staging` bucket, otherwise it publishes to `live` bucket.
@@ -878,14 +939,14 @@ be automatically derived from tag name. Normally both are automatically derived 
 One of the interesting features of publishing this way is that you can also rebuild historical version of
 the documentation with patches applied to the documentation (if they can be applied cleanly).
 
-Yoy should specify the `--apply-commits` parameter with the list of commits you want to apply
+You should specify the `--apply-commits` parameter with the list of commits you want to apply
 separated by commas and the workflow will apply those commits to the documentation before
 building it. (don't forget to add --skip-write-to-stable-folder if you are publishing
 previous version of the distribution). Example:
 
 ```shell script
-breeze workflow-run publish-docs --ref 3.0.3 --site-env staging \
-  --apply-commits 4ae273cbedec66c87dc40218c7a94863390a380d,e61e9618bdd6be8213d277b1427f67079fcb1d9b \
+breeze workflow-run publish-docs --ref 3.4.0 --workflow-branch main --site-env staging \
+  --apply-commits <commit-sha-1>,<commit-sha-2> \
   --skip-write-to-stable-folder \
   apache-airflow docker-stack task-sdk
 ```
@@ -927,6 +988,15 @@ to have an environment prepared to build multi-platform images. You can achieve 
 
 Building the image is triggered by running the
 [Release PROD Images](https://github.com/apache/airflow/actions/workflows/release_dockerhub_image.yml) workflow.
+
+Run it from ``main`` or from the release line's ``vX-Y-stable`` branch, never from ``vX-Y-test``: the
+Docker Hub credentials are only available to runs from ``main`` and the ``vX-Y-stable`` branches.
+
+The workflow builds the images in a staging repository in GitHub Container Registry
+(``ghcr.io/apache/airflow/release-staging``), without the Docker Hub credentials. Once all of them are
+built, its "Publish" jobs copy them to Docker Hub. Those jobs wait for the approval of another release
+manager: ask one to open the workflow run and approve the ``dockerhub-release`` deployment. Nothing is
+published to Docker Hub before that.
 
 When you trigger it you need to pass Airflow Version (including the right `rc` suffix). The workflow will
 normalize and verify version passed. When you are testing or want to release image faster you can also
@@ -1688,7 +1758,10 @@ When you trigger it you need to pass:
 * Airflow Version
 * Optional "true" in skip latest field if you do not want to re-tag the latest image
 
-Make sure you use ``v3-*-test`` branch to run the workflow.
+Run the workflow from ``main`` or from the release line's ``vX-Y-stable`` branch, never from ``vX-Y-test``.
+
+As for the release candidates, the images are published to Docker Hub only once another release manager
+approves the ``dockerhub-release`` deployment of the run.
 
 ![Release prod image](images/release_prod_image.png)
 
@@ -1730,14 +1803,20 @@ The command does the following:
 
 1. Triggers [Publish Docs to S3](https://github.com/apache/airflow/actions/workflows/publish-docs-to-s3.yml).
 2. Triggers workflow in apache/airflow-site to refresh
-3. Triggers S3 to GitHub Sync
+3. Triggers S3 to GitHub Sync. For the `live` bucket, the sync does not push to `main` of
+   [`apache/airflow-site-archive`](https://github.com/apache/airflow-site-archive) directly: it pushes to
+   the `sync-s3-to-github` branch and opens (or updates) a pull request with auto-merge enabled, and posts
+   its link to the `#release-management` channel of the Airflow Slack. Watch for that message and get the
+   linked [pull request](https://github.com/apache/airflow-site-archive/pulls?q=is%3Apr+is%3Aopen+head%3Async-s3-to-github)
+   approved by a maintainer; it merges itself once approved.
 
 ```shell script
 # Example for final release
-breeze workflow-run publish-docs --ref ${VERSION} --site-env live apache-airflow docker-stack task-sdk
+breeze workflow-run publish-docs --ref ${VERSION} --workflow-branch main --site-env live apache-airflow docker-stack task-sdk
 ```
 
-The `--ref` parameter should be the tag of the final version you are publishing.
+The `--ref` parameter should be the tag of the final version you are publishing. As for the release
+candidate, `--workflow-branch main` is required.
 
 The `--site-env` parameter should be set to `staging` for pre-release versions or `live` for final releases. the default option is `auto`
 if the tag is rc it publishes to `staging` bucket, otherwise it publishes to `live` bucket.
@@ -1833,6 +1912,46 @@ few seconds to be published after the CVE tool sends them.
 
 The ASF Security will be notified and will submit to the CVE project and will set the state to 'PUBLIC'.
 
+## Add the security issues to the Airflow website
+
+Every CVE fixed in the release must also be listed on the
+[security pages](https://airflow.apache.org/security/) of the Airflow website.
+Announcing the CVE does not add it there.
+
+Normally you do not need to do this yourself: the security team member who runs the security
+issue sync for the CVE opens the apache/airflow-site pull request once the CVE is published.
+Use the steps below as a fallback, when the sync is delayed or when you want to add the CVEs
+yourself. Before you start, check the
+[apache/airflow-site pull requests](https://github.com/apache/airflow-site/pulls?q=is%3Apr+CVE),
+open and merged, for one that already adds the CVE, so that you do not open a duplicate.
+
+1. Wait until each CVE is published on cve.org. Open `https://www.cve.org/CVERecord?id=<CVE-ID>`:
+   the record must show as published. ASF Security publishes it some time after the announcement.
+
+2. In your clone of [apache/airflow-site](https://github.com/apache/airflow-site), download the
+   record of each CVE from cve.org into `landing-pages/site/data/security/cves/`:
+
+   ```bash
+   cd landing-pages/site/data/security/cves
+   for CVE_ID in CVE-YYYY-NNNNN CVE-YYYY-MMMMM; do
+     curl -sSf "https://cveawg.mitre.org/api/cve/${CVE_ID}" \
+       | python3 -c 'import json, sys; print(json.dumps(json.load(sys.stdin), indent=2, sort_keys=True, ensure_ascii=False))' \
+       > "${CVE_ID}.json"
+   done
+   ```
+
+   Use the record from cve.org, not the JSON from the CVE management tool or from the security
+   tracker. Those have no publication date (`datePublished`), so the website would show the CVE as
+   published on 0001-01-01 and list it last.
+
+3. Open one pull request in apache/airflow-site with all the new files, for example
+   [apache/airflow-site#1828](https://github.com/apache/airflow-site/pull/1828).
+   You do not need to change any page or template.
+
+4. After the pull request is merged, check that each CVE has its own page at
+   `https://airflow.apache.org/security/<cve-id>/`, with the id in lower case
+   (for example `https://airflow.apache.org/security/cve-2026-140280/`).
+
 ## Add release data to Apache Committee Report Helper
 
 Add the release data (version and date) at: https://reporter.apache.org/addrelease.html?airflow
@@ -1908,7 +2027,9 @@ If you don't have access to the account ask a PMC member to post.
 This includes:
 
 - Modify `./scripts/ci/prek/supported_versions.py` and let prek do the job (it also updates the stable
-  version pins in the `README.md` installation instructions).
+  version pins in the `README.md` installation instructions and the latest published version constant
+  in `airflow-core/src/airflow/utils/docs.py` and
+  `airflow-core/src/airflow/ui/src/constants/latestPublishedAirflowVersion.ts`; commit them all).
 - For major/minor release, update version in `airflow/__init__.py` and `docker-stack-docs/` to the next likely major version release.
   - New version should be, current major release + 1.0
 - Sync `RELEASE_NOTES.rst` (including deleting relevant `newsfragments`) and `README.md` changes.
@@ -2002,7 +2123,7 @@ In this case the process is as follows:
 In case you are releasing latest released version of Airflow (which should be most of the cases), run this:
 
 ```bash
-breeze workflow-run publish-docs --site-env live --ref 3.X.Y-docs \
+breeze workflow-run publish-docs --site-env live --ref 3.X.Y-docs --workflow-branch main \
    --skip-tag-validation --airflow-version 3.X.Y \
    apache-airflow
 ```
@@ -2010,7 +2131,7 @@ breeze workflow-run publish-docs --site-env live --ref 3.X.Y-docs \
 In case you are releasing an older version of Airflow, you should skip writing to the stable folder
 
 ```bash
-breeze workflow-run publish-docs --site-env live --ref 3.X.Y-docs \
+breeze workflow-run publish-docs --site-env live --ref 3.X.Y-docs --workflow-branch main \
    --skip-tag-validation --airflow-version 3.X.Y \
    --skip-write-to-stable-folder \
    apache-airflow

@@ -138,7 +138,36 @@ test.describe("Variables Page", () => {
     await expect(variablePage.rowByKey(targetKey)).toHaveCount(0);
   });
 
-  test("verify importing variables using Import Variables button", async ({ page, variablePage }) => {
+  test("import controls fit the dialog as the viewport changes", async ({ page, variablePage }) => {
+    await variablePage.importButton.click();
+    await page.setViewportSize({ height: 748, width: 375 });
+
+    const dialog = page.getByRole("dialog");
+    const optionTop = (name: string) =>
+      dialog.getByText(name, { exact: true }).evaluate((element) => element.getBoundingClientRect().top);
+    const rowDistance = async () => (await optionTop("Skip")) - (await optionTop("Fail"));
+
+    await expect(dialog.getByRole("radio")).toHaveCount(3);
+    await expect
+      .poll(() =>
+        dialog.evaluate((element) => {
+          const { left, right } = element.getBoundingClientRect();
+
+          return left >= 0 && right <= window.innerWidth && element.scrollWidth <= element.clientWidth;
+        }),
+      )
+      .toBe(true);
+    await expect.poll(rowDistance).toBeGreaterThan(0);
+
+    await page.setViewportSize({ height: 800, width: 1280 });
+    await expect.poll(rowDistance).toBe(0);
+  });
+
+  test("verify importing variables using Import Variables button", async ({
+    authenticatedRequest,
+    page,
+    variablePage,
+  }) => {
     const uniqueId = uniqueRunId("import");
 
     // Pre-register before UI interactions so afterAll cleans up even on test failure.
@@ -181,6 +210,11 @@ test.describe("Variables Page", () => {
       if (!variable) {
         throw new Error(`Missing import payload for key: ${key}`);
       }
+
+      const response = await authenticatedRequest.get(`/api/v2/variables/${key}`);
+
+      expect(response.ok()).toBe(true);
+      expect(await response.json()).toMatchObject(variable);
 
       createdVariables.push({
         description: variable.description,

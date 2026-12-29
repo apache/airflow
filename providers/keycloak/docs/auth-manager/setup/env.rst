@@ -28,9 +28,13 @@ If you don't have a Keycloak environment set up, please refer to the `official K
 Set the decision strategy of the client
 ---------------------------------------
 
-In the Keycloak console, open the Airflow client, then ``Authorization``, ``Settings``, and set
-``Decision strategy`` to ``Affirmative``. The Airflow CLI does not set it, and with ``Unanimous``, the Keycloak
-default, the permissions it creates deny every user, ``Admin`` included.
+The Airflow permissions only work when the decision strategy of the client is ``Affirmative``. The
+``create-all``, ``create-permissions`` and ``create-team`` commands of the Airflow CLI set it for you (see
+:doc:`/auth-manager/manage/permissions`). This setting applies to the whole client, including custom permissions.
+
+If you do not use these commands, set it yourself: in the Keycloak console, open the Airflow client, then
+``Authorization``, ``Settings``, and set ``Decision strategy`` to ``Affirmative``. With ``Unanimous``, the Keycloak
+default, a permission that does not grant access to a role denies it, even when another permission grants it.
 
 Setup and run Keycloak with Breeze (local development)
 ------------------------------------------------------

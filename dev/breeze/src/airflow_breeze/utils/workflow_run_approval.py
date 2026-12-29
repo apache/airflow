@@ -32,6 +32,11 @@ that define CI, in which case it waits for a maintainer and the author gets a co
 The runs of PRs from the repositories of trusted stakeholders (Amazon, Google, Astronomer) are
 always approved.
 
+The runs of a PR whose head commit a maintainer approved in a review are approved whatever the PR
+changes or targets, release branches included: the maintainer has reviewed every change in it. A
+request for changes that another maintainer still stands by withdraws this, and the rules above
+decide.
+
 Only API metadata and git objects of the PR are read. The PR's code is never checked out or run:
 selective checks come from the trusted ``main`` checkout and only see the list of changed files
 and the PR's ``pyproject.toml`` contents through ``git show``.
@@ -61,9 +66,7 @@ from airflow_breeze.utils.fork_ci_gate import (
     parse_github_datetime,
 )
 from airflow_breeze.utils.fork_ci_messages import (
-    CI_CHANGE_MARKER,
     CI_MODIFICATION_MARKER,
-    ci_change_approval_comment,
     ci_modification_note_comment,
 )
 from airflow_breeze.utils.fork_ci_reconcile import changes_ci_definition
@@ -92,7 +95,8 @@ APPROVAL_STATUS_URL = (
 MAX_STATUS_DESCRIPTION_LENGTH = 140
 
 # Only PRs to main are approved automatically. PRs to release branches (``v3-4-test``,
-# ``airflow-ctl/v0-1-test``, ...) run those branches' own, older workflows and always need a maintainer.
+# ``airflow-ctl/v0-1-test``, ...) run those branches' own, older workflows and need a maintainer, unless
+# one approved their head commit.
 AUTO_APPROVABLE_BASE_BRANCH = "main"
 
 MAX_ERROR_TEXT_LENGTH = 200
@@ -171,11 +175,9 @@ class ApprovalDecision:
     approve: bool
     reasons: list[str] = field(default_factory=list)
     estimate: CiMinutesEstimate | None = None
-    # Posted on the PR once, when the runs are left for a maintainer.
-    comment: str | None = None
     # Whether a PR whose runs are left for a maintainer gets the ``need workflow approval`` label.
     add_approval_label: bool = True
-    # Posted on the PR once whatever the decision, unless ``comment`` is posted instead.
+    # Posted on the PR once whatever the decision.
     note: str | None = None
     # The labels the decision depends on: runs started before one of them changed are not approved.
     decision_labels: frozenset[str] = TEST_SELECTION_LABELS
@@ -243,6 +245,54 @@ def decide_trusted_approval(*, stakeholder: str) -> ApprovalDecision:
     )
 
 
+# Review states that replace a reviewer's earlier verdict; a COMMENTED review leaves it standing.
+REVIEW_VERDICT_STATES = frozenset({"APPROVED", "CHANGES_REQUESTED", "DISMISSED"})
+# Repository permissions of maintainers. Collaborators granted triage through .asf.yaml report `read`.
+MAINTAINER_PERMISSIONS = frozenset({"admin", "write"})
+
+
+def find_head_approver(api: GitHubApi, pr: dict[str, Any]) -> str | None:
+    """
+    A maintainer whose latest verdict on the PR approves its head commit; None without one.
+
+    A maintainer who approved the exact head commit has reviewed every change in it, CI changes
+    included, which is what approving its runs by hand asks of them. An approval of an earlier
+    commit does not cover a later push, and a later request for changes or a dismissal withdraws it.
+    A request for changes that any maintainer still stands by blocks it too, as for the
+    ``use self-hosted runners`` label in selective checks.
+    """
+    latest: dict[str, dict[str, Any]] = {}
+    # Listed oldest first, so each reviewer's last verdict wins.
+    for review in api.get_reviews(pr["number"]):
+        login = (review.get("user") or {}).get("login")
+        if login and review.get("state") in REVIEW_VERDICT_STATES:
+            latest[login] = review
+    approvers = [
+        login
+        for login, review in latest.items()
+        if review["state"] == "APPROVED" and review.get("commit_id") == pr["head"]["sha"]
+    ]
+    if not approvers:
+        return None
+    if any(
+        review["state"] == "CHANGES_REQUESTED" and api.get_permission(login) in MAINTAINER_PERMISSIONS
+        for login, review in latest.items()
+    ):
+        return None
+    for login in approvers:
+        if api.get_permission(login) in MAINTAINER_PERMISSIONS:
+            return login
+    return None
+
+
+def decide_reviewed_approval(*, reviewer: str) -> ApprovalDecision:
+    return ApprovalDecision(
+        approve=True,
+        reasons=[f"{reviewer}, a maintainer, approved its head commit"],
+        decision_labels=frozenset(),
+    )
+
+
 # Files CI uses that do not decide the build-info outputs: a change to them is reviewed with the rest
 # of the pull request, and only noted on it.
 CI_MODIFYING_PREFIXES = (
@@ -274,15 +324,14 @@ def decide_gated_approval(*, changed_files: list[ChangedFile]) -> ApprovalDecisi
     Decide on the runs of a PR whose CI runs in the contributor's fork.
 
     Its project CI run only executes the gate, so its cost and size do not matter. A change to the CI
-    definition could remove the gate or add a workflow that does run, so it still needs a maintainer,
-    and the author is told why.
+    definition could remove the gate or add a workflow that does run, so it still needs a maintainer;
+    the fork CI state comment tells the author why and lists the files.
     """
     ci_files = find_fork_ci_definition_files([file.path for file in changed_files])
     if ci_files:
         return ApprovalDecision(
             approve=False,
             reasons=[f"its CI runs in the fork, but it changes CI definition files: {', '.join(ci_files)}"],
-            comment=ci_change_approval_comment(ci_files=ci_files),
             # Approving does not start project CI; a maintainer adds `use project ci` for that.
             add_approval_label=False,
         )
@@ -385,7 +434,7 @@ def decide_approval(
 
 
 def parse_github_time(value: str) -> datetime:
-    return datetime.fromisoformat(value.replace("Z", "+00:00"))
+    return datetime.fromisoformat(value)
 
 
 class GitHubApi:
@@ -422,6 +471,19 @@ class GitHubApi:
 
     def get_open_pull_requests(self) -> list[dict[str, Any]]:
         return self._get_paginated("pulls?state=open&per_page=100")
+
+    def get_reviews(self, pr_number: int) -> list[dict[str, Any]]:
+        return self._get_paginated(f"pulls/{pr_number}/reviews?per_page=100")
+
+    def get_permission(self, login: str) -> str:
+        """The user's permission on the repository: ``admin``, ``write``, ``read`` or ``none``."""
+        response = self._session.get(
+            f"{GITHUB_API_URL}/repos/{self.github_repository}/collaborators/{login}/permission", timeout=60
+        )
+        if response.status_code == 404:
+            return "none"
+        response.raise_for_status()
+        return response.json().get("permission") or "none"
 
     def approve_run(self, run_id: int) -> None:
         if self.report_only:
@@ -674,10 +736,19 @@ def decide_for_run_group(
     runs: list[dict[str, Any]],
     config: GateConfig,
     approved_run_ids: set[int],
+    reviewer: str | None = None,
 ) -> tuple[list[int], ApprovalDecision]:
-    """Evaluate a time-consistent slice of a PR's waiting runs and filter eligible run IDs."""
-    run_created_at = max(parse_github_time(run["created_at"]) for run in runs)
-    decision = decide_for_pull_request(api=api, pr=pr, ci_run_at=run_created_at, config=config)
+    """
+    Evaluate a time-consistent slice of a PR's waiting runs and filter eligible run IDs.
+
+    ``reviewer`` is a maintainer who approved the PR's head commit; their review replaces the
+    automatic checks.
+    """
+    if reviewer is not None:
+        decision = decide_reviewed_approval(reviewer=reviewer)
+    else:
+        run_created_at = max(parse_github_time(run["created_at"]) for run in runs)
+        decision = decide_for_pull_request(api=api, pr=pr, ci_run_at=run_created_at, config=config)
     group_run_ids = [run["id"] for run in runs]
     if not decision.approve:
         return group_run_ids, decision
@@ -762,6 +833,7 @@ def process_waiting_runs(api: GitHubApi, *, created_since: datetime) -> list[Pul
                 else:
                     if gate_config is None:
                         gate_config = load_config(FORK_CI_GATE_CONFIG_PATH)
+                    reviewer = find_head_approver(api, pr)
                     for run_group in split_runs_by_pilot_join(head_runs, pr=pr, config=gate_config):
                         group_run_ids, decision = decide_for_run_group(
                             api=api,
@@ -769,6 +841,7 @@ def process_waiting_runs(api: GitHubApi, *, created_since: datetime) -> list[Pul
                             runs=run_group,
                             config=gate_config,
                             approved_run_ids=approved_run_ids,
+                            reviewer=reviewer,
                         )
                         if decision.estimate is not None:
                             last_estimate = decision.estimate
@@ -1011,10 +1084,6 @@ def apply_run_decisions(
     if (label_added or status_changed) and clear_if_runs_were_approved(api, pr=pr, run_ids=waiting_run_ids):
         post_note(api, pr_number=pr_number, decision=note_decision)
         return
-    comment = next((decision.comment for _, decision in waiting if decision.comment is not None), None)
-    # Once per PR: every later push would otherwise repeat it while the change stays.
-    if comment is not None and not api.has_bot_comment(pr_number, CI_CHANGE_MARKER):
-        api.create_comment(pr_number, comment)
     post_note(api, pr_number=pr_number, decision=note_decision)
 
 

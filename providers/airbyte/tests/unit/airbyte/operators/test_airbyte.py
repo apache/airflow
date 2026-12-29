@@ -21,6 +21,7 @@ from datetime import timedelta
 from unittest import mock
 
 import pytest
+from airbyte_api.api import CreateJobResponse
 from airbyte_api.models import JobCreateRequest, JobResponse, JobStatusEnum, JobTypeEnum
 
 from airflow.models import Connection
@@ -39,15 +40,17 @@ class TestAirbyteTriggerSyncOp:
     wait_seconds = 0
     timeout = 360
 
-    @mock.patch("airflow.providers.airbyte.operators.airbyte.time")
-    @mock.patch("airbyte_api.jobs.Jobs.create_job")
-    @mock.patch("airflow.providers.airbyte.hooks.airbyte.AirbyteHook.wait_for_job", return_value=None)
+    @mock.patch("airflow.providers.airbyte.operators.airbyte.time", autospec=True)
+    @mock.patch("airbyte_api.jobs.Jobs.create_job", autospec=True)
+    @mock.patch(
+        "airflow.providers.airbyte.hooks.airbyte.AirbyteHook.wait_for_job", return_value=None, autospec=True
+    )
     def test_execute(
         self, mock_wait_for_job, mock_submit_sync_connection, mock_time, create_connection_without_db
     ):
         conn = Connection(conn_id=self.airbyte_conn_id, conn_type="airbyte", host="airbyte.com")
         create_connection_without_db(conn)
-        mock_response = mock.Mock()
+        mock_response = mock.Mock(spec=CreateJobResponse)
         mock_response.job_response = JobResponse(
             connection_id="connection-mock",
             job_id=1,
@@ -67,20 +70,20 @@ class TestAirbyteTriggerSyncOp:
         op.execute({})
 
         mock_submit_sync_connection.assert_called_once_with(
-            request=JobCreateRequest(connection_id=self.connection_id, job_type=JobTypeEnum.SYNC)
+            mock.ANY, request=JobCreateRequest(connection_id=self.connection_id, job_type=JobTypeEnum.SYNC)
         )
         mock_wait_for_job.assert_called_once_with(
-            job_id=self.job_id, wait_seconds=self.wait_seconds, timeout=self.timeout
+            mock.ANY, job_id=self.job_id, wait_seconds=self.wait_seconds, timeout=self.timeout
         )
 
         # Ensure that wall-clock time is used during operator execution flow.
         mock_time.time.assert_called()
         mock_time.monotonic.assert_not_called()
 
-    @mock.patch("airflow.providers.airbyte.operators.airbyte.time")
-    @mock.patch("airflow.providers.airbyte.operators.airbyte.AirbyteTriggerSyncOperator.defer")
-    @mock.patch("airflow.providers.airbyte.operators.airbyte.AirbyteSyncTrigger")
-    @mock.patch("airbyte_api.jobs.Jobs.create_job")
+    @mock.patch("airflow.providers.airbyte.operators.airbyte.time", autospec=True)
+    @mock.patch("airflow.providers.airbyte.operators.airbyte.AirbyteTriggerSyncOperator.defer", autospec=True)
+    @mock.patch("airflow.providers.airbyte.operators.airbyte.AirbyteSyncTrigger", autospec=True)
+    @mock.patch("airbyte_api.jobs.Jobs.create_job", autospec=True)
     def test_execute_deferrable_without_execution_timeout(
         self,
         mock_create_job,
@@ -94,7 +97,7 @@ class TestAirbyteTriggerSyncOp:
 
         mock_time.time.return_value = 1000.0
 
-        mock_response = mock.Mock()
+        mock_response = mock.Mock(spec=CreateJobResponse)
         mock_response.job_response = JobResponse(
             connection_id="connection-mock",
             job_id=1,
@@ -116,6 +119,7 @@ class TestAirbyteTriggerSyncOp:
         op.execute({})
 
         mock_defer.assert_called_once_with(
+            mock.ANY,
             method_name="execute_complete",
             trigger=mock_airbyte_trigger.return_value,
             timeout=None,
@@ -129,10 +133,10 @@ class TestAirbyteTriggerSyncOp:
             poll_interval=60,
         )
 
-    @mock.patch("airflow.providers.airbyte.operators.airbyte.time")
-    @mock.patch("airflow.providers.airbyte.operators.airbyte.AirbyteTriggerSyncOperator.defer")
-    @mock.patch("airflow.providers.airbyte.operators.airbyte.AirbyteSyncTrigger")
-    @mock.patch("airbyte_api.jobs.Jobs.create_job")
+    @mock.patch("airflow.providers.airbyte.operators.airbyte.time", autospec=True)
+    @mock.patch("airflow.providers.airbyte.operators.airbyte.AirbyteTriggerSyncOperator.defer", autospec=True)
+    @mock.patch("airflow.providers.airbyte.operators.airbyte.AirbyteSyncTrigger", autospec=True)
+    @mock.patch("airbyte_api.jobs.Jobs.create_job", autospec=True)
     def test_execute_deferrable_with_execution_timeout(
         self,
         mock_create_job,
@@ -146,7 +150,7 @@ class TestAirbyteTriggerSyncOp:
 
         mock_time.time.return_value = 1000.0
 
-        mock_response = mock.Mock()
+        mock_response = mock.Mock(spec=CreateJobResponse)
         mock_response.job_response = JobResponse(
             connection_id="connection-mock",
             job_id=1,
@@ -170,6 +174,7 @@ class TestAirbyteTriggerSyncOp:
         op.execute({})
 
         mock_defer.assert_called_once_with(
+            mock.ANY,
             method_name="execute_complete",
             trigger=mock_airbyte_trigger.return_value,
             timeout=timedelta(seconds=180),  # 60s timeout + 120s buffer
@@ -217,8 +222,8 @@ class TestAirbyteTriggerSyncOp:
             result = op.execute_complete(context={}, event=event)
             assert result is None
 
-    @mock.patch("airflow.providers.airbyte.hooks.airbyte.AirbyteHook.get_job_status")
-    @mock.patch("airflow.providers.airbyte.hooks.airbyte.AirbyteHook.cancel_job")
+    @mock.patch("airflow.providers.airbyte.hooks.airbyte.AirbyteHook.get_job_status", autospec=True)
+    @mock.patch("airflow.providers.airbyte.hooks.airbyte.AirbyteHook.cancel_job", autospec=True)
     def test_on_kill(self, mock_cancel_job, mock_get_job_status, create_connection_without_db):
         conn = Connection(conn_id=self.airbyte_conn_id, conn_type="airbyte", host="airbyte.com")
         create_connection_without_db(conn)
@@ -234,11 +239,11 @@ class TestAirbyteTriggerSyncOp:
         op.job_id = self.job_id
         op.on_kill()
 
-        mock_cancel_job.assert_called_once_with(self.job_id)
-        mock_get_job_status.assert_called_once_with(self.job_id)
+        mock_cancel_job.assert_called_once_with(mock.ANY, self.job_id)
+        mock_get_job_status.assert_called_once_with(mock.ANY, self.job_id)
 
-    @mock.patch("airflow.providers.airbyte.hooks.airbyte.AirbyteHook.get_job_status")
-    @mock.patch("airflow.providers.airbyte.hooks.airbyte.AirbyteHook.cancel_job")
+    @mock.patch("airflow.providers.airbyte.hooks.airbyte.AirbyteHook.get_job_status", autospec=True)
+    @mock.patch("airflow.providers.airbyte.hooks.airbyte.AirbyteHook.cancel_job", autospec=True)
     def test_on_kill_cancel_failure(self, mock_cancel_job, mock_get_job_status, create_connection_without_db):
         conn = Connection(conn_id=self.airbyte_conn_id, conn_type="airbyte", host="airbyte.com")
         create_connection_without_db(conn)
@@ -256,9 +261,9 @@ class TestAirbyteTriggerSyncOp:
         op.job_id = self.job_id
         op.on_kill()
 
-        mock_get_job_status.assert_called_once_with(self.job_id)
+        mock_get_job_status.assert_called_once_with(mock.ANY, self.job_id)
 
-    @mock.patch("airflow.providers.airbyte.operators.airbyte.AirbyteHook.cancel_job")
+    @mock.patch("airflow.providers.airbyte.operators.airbyte.AirbyteHook.cancel_job", autospec=True)
     def test_execute_complete_timeout_cancels_job(self, mock_cancel_job, create_connection_without_db):
 
         conn = Connection(conn_id=self.airbyte_conn_id, conn_type="airbyte", host="airbyte.com")
@@ -286,10 +291,11 @@ class TestAirbyteTriggerSyncOp:
             )
 
         mock_cancel_job.assert_called_once_with(
+            mock.ANY,
             job_id=self.job_id,
         )
 
-    @mock.patch("airflow.providers.airbyte.operators.airbyte.AirbyteHook.cancel_job")
+    @mock.patch("airflow.providers.airbyte.operators.airbyte.AirbyteHook.cancel_job", autospec=True)
     def test_execute_complete_timeout_cancel_job_does_not_mask_original_error(
         self, mock_cancel_job, create_connection_without_db
     ):
@@ -317,4 +323,4 @@ class TestAirbyteTriggerSyncOp:
         with pytest.raises(RuntimeError, match="has reached execution timeout"):
             op.execute_complete(context={}, event=timeout_event)
 
-        mock_cancel_job.assert_called_once_with(job_id=self.job_id)
+        mock_cancel_job.assert_called_once_with(mock.ANY, job_id=self.job_id)

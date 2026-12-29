@@ -24,6 +24,7 @@ from collections.abc import Sequence
 from functools import cached_property
 from typing import TYPE_CHECKING, Any, cast
 
+from azure.core.exceptions import HttpResponseError, ResourceNotFoundError
 from azure.mgmt.containerinstance.models import (
     Container,
     ContainerGroup,
@@ -43,7 +44,6 @@ from azure.mgmt.containerinstance.models import (
     Volume as _AzureVolume,
     VolumeMount,
 )
-from msrestazure.azure_exceptions import CloudError
 
 from airflow.providers.common.compat.sdk import AirflowException, AirflowTaskTimeout, BaseOperator, conf
 from airflow.providers.microsoft.azure.hooks.container_instance import AzureContainerInstanceHook
@@ -443,7 +443,7 @@ class AzureContainerInstancesOperator(BaseOperator):
                 raise AirflowException(f"Container had a non-zero exit code, {exit_code}")
             return exit_code
 
-        except CloudError:
+        except HttpResponseError:
             self.log.exception("Could not start container group")
             raise AirflowException("Could not start container group")
 
@@ -538,7 +538,7 @@ class AzureContainerInstancesOperator(BaseOperator):
                             self.log.error("Container log is broken, marking as failed.")
                             return 1
                         last_line_logged = self._log_last(logs, last_line_logged)
-                    except CloudError:
+                    except HttpResponseError:
                         self.log.exception(
                             "Exception while getting logs from container instance, retrying..."
                         )
@@ -557,15 +557,13 @@ class AzureContainerInstancesOperator(BaseOperator):
 
             except AirflowTaskTimeout:
                 raise
-            except CloudError as err:
-                if "ResourceNotFound" in str(err):
-                    self.log.warning(
-                        "ResourceNotFound, container is probably removed "
-                        "by another process "
-                        "(make sure that the name is unique)."
-                    )
-                    return 1
-                self.log.exception("Exception while getting container groups")
+            except ResourceNotFoundError:
+                self.log.warning(
+                    "ResourceNotFound, container is probably removed "
+                    "by another process "
+                    "(make sure that the name is unique)."
+                )
+                return 1
             except Exception:
                 self.log.exception("Exception while getting container groups")
 

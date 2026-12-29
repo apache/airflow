@@ -19,7 +19,11 @@ from __future__ import annotations
 
 from unittest import mock
 
+from botocore.paginate import Paginator
+
 from airflow.providers.amazon.aws.hooks.s3_tables import S3TablesHook
+
+from unit.amazon.aws.utils.boto_specs import get_client_class
 
 
 class TestS3TablesHook:
@@ -27,10 +31,9 @@ class TestS3TablesHook:
         hook = S3TablesHook()
         assert hook.client_type == "s3tables"
 
-    @mock.patch.object(S3TablesHook, "conn", new_callable=mock.PropertyMock)
+    @mock.patch.object(S3TablesHook, "conn", spec=get_client_class("s3tables"))
     def test_get_table_bucket_arn_by_name_found(self, mock_conn):
-        mock_client = mock.MagicMock()
-        mock_paginator = mock.MagicMock()
+        mock_paginator = mock.MagicMock(spec=Paginator)
         mock_paginator.paginate.return_value = [
             {
                 "tableBuckets": [
@@ -38,8 +41,7 @@ class TestS3TablesHook:
                 ]
             }
         ]
-        mock_client.get_paginator.return_value = mock_paginator
-        mock_conn.return_value = mock_client
+        mock_conn.get_paginator.return_value = mock_paginator
 
         hook = S3TablesHook()
         assert (
@@ -47,13 +49,11 @@ class TestS3TablesHook:
             == "arn:aws:s3tables:us-east-1:123:bucket/my-bucket"
         )
 
-    @mock.patch.object(S3TablesHook, "conn", new_callable=mock.PropertyMock)
+    @mock.patch.object(S3TablesHook, "conn", spec=get_client_class("s3tables"))
     def test_get_table_bucket_arn_by_name_not_found(self, mock_conn):
-        mock_client = mock.MagicMock()
-        mock_paginator = mock.MagicMock()
+        mock_paginator = mock.MagicMock(spec=Paginator)
         mock_paginator.paginate.return_value = [{"tableBuckets": []}]
-        mock_client.get_paginator.return_value = mock_paginator
-        mock_conn.return_value = mock_client
+        mock_conn.get_paginator.return_value = mock_paginator
 
         hook = S3TablesHook()
         assert hook.get_table_bucket_arn_by_name("nonexistent") is None

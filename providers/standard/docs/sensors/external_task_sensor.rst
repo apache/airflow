@@ -62,6 +62,13 @@ Also for this action you can use sensor in the deferrable mode:
     :end-before: [END howto_external_task_async_sensor]
 
 
+ExternalTaskSensor with mapped tasks
+------------------------------------
+With ``external_task_ids``, a mapped task (dynamic task mapping) counts as done only when all of its map
+indexes are in ``allowed_states``; map indexes left ``removed`` by a rerun with fewer items are ignored.
+One map index in ``failed_states`` or ``skipped_states`` is enough to fail or skip the sensor.
+On Airflow 2 the sensor still counts task instances, so there a mapped task is not handled this way.
+
 ExternalTaskSensor with task_group dependency
 ---------------------------------------------
 In Addition, we can also use the :class:`~airflow.providers.standard.sensors.external_task.ExternalTaskSensor` to make tasks on a Dag
@@ -72,6 +79,10 @@ wait for another ``task_group`` on a different Dag for a specific ``execution_da
     :dedent: 4
     :start-after: [START howto_operator_external_task_sensor_with_task_group]
     :end-before: [END howto_operator_external_task_sensor_with_task_group]
+
+On Airflow 3 the sensor fails or skips as soon as any task instance of the group is in ``failed_states`` or
+``skipped_states``, and succeeds when all of them are in ``allowed_states``; map indexes left ``removed`` by
+a rerun with fewer items are ignored, the same as with ``external_task_ids``.
 
 
 ExternalTaskMarker

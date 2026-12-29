@@ -256,7 +256,7 @@ class TestMSGraphSensor:
 
         with (
             _at(elapsed),
-            patch.object(sensor, "defer") as mock_defer,
+            patch.object(sensor, "defer", autospec=True) as mock_defer,
             pytest.raises(AirflowSensorTimeout, match="Sensor has timed out"),
         ):
             sensor.execute_complete(context={}, event=NOT_DONE, sensor_started_at=T0.timestamp())
@@ -503,7 +503,7 @@ class TestMSGraphSensorStartFromTrigger:
         # rendered itself, so execute never runs and retry_execute does the poll after the retry delay.
         mock_execute.assert_not_called()
         mock_retry_execute.assert_called_once()
-        assert [call.args[0].url for call in mock_get_http_response.call_args_list] == [
+        assert [call.args[1].url for call in mock_get_http_response.call_args_list] == [
             "myorg/admin/workspaces/scanStatus/check_workspaces_status",
             "myorg/admin/workspaces/scanStatus/check_workspaces_status",
         ]

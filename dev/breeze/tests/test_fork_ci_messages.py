@@ -16,15 +16,15 @@
 # under the License.
 from __future__ import annotations
 
-import functools
 import re
 from dataclasses import replace
 from datetime import UTC, datetime
 
 import pytest
+import yaml
 
 from airflow_breeze.utils.fork_ci_messages import (
-    CI_CHANGE_MARKER,
+    CI_FILE_PATH_MAX_LENGTH,
     CI_MODIFICATION_MARKER,
     CI_PASSED_REVOKED_DESCRIPTION,
     CONTRIBUTING_URL,
@@ -38,16 +38,19 @@ from airflow_breeze.utils.fork_ci_messages import (
     OPEN_PR_LIMIT_URL,
     OVERLAP_LISTED,
     STATUS_STATES,
+    TARGET_BRANCH_FAILURE_URL,
     TURNS,
     BaseCheck,
     FailedJob,
     JobCounts,
     Marker,
     TurnCase,
+    build_ci_file_list,
     cancelled_jobs_status,
-    ci_change_approval_comment,
     ci_modification_note_comment,
     ci_passed_description,
+    failure_notice_comment,
+    find_status_state,
     find_turn_case,
     gate_modified_close_comment,
     inactivity_close_comment,
@@ -64,6 +67,7 @@ from airflow_breeze.utils.fork_ci_messages import (
     tamper_close_comment,
     workflow_disabled_comment,
 )
+from airflow_breeze.utils.path_utils import AIRFLOW_ROOT_PATH
 
 MARKER = Marker(state="awaiting_push", sha="abc123", since=datetime(2026, 10, 15, 10, 0, tzinfo=UTC))
 TURN_PHRASES = ("**Author's turn: ", "**Maintainers' turn: ", "**No action needed: ")
@@ -83,10 +87,52 @@ OLD_BASE = BaseCheck("d" * 40, MAX_BEHIND_COMMITS, merged=True)
         pytest.param(replace(MARKER, gate_checked=True), id="gate-checked"),
         pytest.param(replace(MARKER, changes_ci=True), id="changes-ci"),
         pytest.param(replace(MARKER, changes_ci=False), id="no-ci-change"),
+        pytest.param(
+            replace(
+                MARKER,
+                changes_ci=True,
+                ci_files=(".github/a.yml", "b -->.yml", "c --!>.yml"),
+                ci_files_more=4,
+            ),
+            id="ci-files",
+        ),
     ],
 )
 def test_marker_round_trip(marker):
     assert parse_marker(f"text before\n{render_marker(marker)}\ntext after") == marker
+
+
+def test_marker_ends_its_html_comment_only_at_its_end():
+    rendered = render_marker(replace(MARKER, ci_files=("a -->.yml", "b --!>.yml")))
+
+    assert rendered.endswith(" -->")
+    assert ">" not in rendered[: -len(" -->")].removeprefix("<!--")
+
+
+def test_needs_project_ci_comment_lists_the_ci_files():
+    marker = replace(
+        MARKER,
+        state="needs_project_ci",
+        changes_ci=True,
+        ci_files=("dev/breeze/`evil`.py", ".github/workflows/ci-amd.yml"),
+        ci_files_more=3,
+    )
+
+    comment = state_comment(marker, fork="u/airflow", run_url=None)
+
+    assert "- `dev/breeze/?evil?.py`\n- `.github/workflows/ci-amd.yml`\n- and 3 more" in comment
+    assert "ci-amd.yml" not in state_comment(replace(marker, ci_files=None), fork="u/airflow", run_url=None)
+
+
+def test_ci_file_list_cuts_a_long_path_and_keeps_its_file_name():
+    long_path = ".github/" + "d/" * 2000 + "ci-amd.yml"
+
+    listed = build_ci_file_list([long_path, ".github/a.yml"])
+
+    first = listed.split("\n")[0]
+    assert first == f"- `...{long_path[-(CI_FILE_PATH_MAX_LENGTH - 3) :]}`"
+    assert len(first) == CI_FILE_PATH_MAX_LENGTH + 4
+    assert listed.endswith("\n- `.github/a.yml`")
 
 
 def test_marker_without_base_keeps_its_rendering():
@@ -151,7 +197,7 @@ def test_base_check_is_current(base, current):
             BaseCheck("d", MAX_BEHIND_COMMITS),
             [
                 "**Author's turn: rebase and push**",
-                "the tested base is 200 commits behind",
+                "the tested base is 300 commits behind",
                 "git rebase upstream/v3-1-test",
             ],
             [],
@@ -181,7 +227,7 @@ def test_base_check_is_current(base, current):
         pytest.param(
             "green",
             BaseCheck("d", MAX_BEHIND_COMMITS, None),
-            ["the tested base is 200 commits behind"],
+            ["the tested base is 300 commits behind"],
             ["changed too many files since to check"],
             id="far-behind-unchecked",
         ),
@@ -199,7 +245,7 @@ def test_base_check_is_current(base, current):
         pytest.param(
             "green",
             BaseCheck("d", MAX_BEHIND_COMMITS, merged=True),
-            ["merged with", "the tested base is 200 commits behind", "git rebase upstream/v3-1-test"],
+            ["merged with", "the tested base is 300 commits behind", "git rebase upstream/v3-1-test"],
             [],
             id="merged-far-behind",
         ),
@@ -314,7 +360,7 @@ def test_ci_passed_asks_for_the_rebase_the_comment_asks_for():
 
     description = rebase_needed_description(OLD_BASE)
 
-    assert description == "Author's turn: rebase and push - the tested base is 200 commits behind"
+    assert description == "Author's turn: rebase and push - the tested base is 300 commits behind"
     assert "**Author's turn: rebase and push**" in comment
 
 
@@ -342,16 +388,117 @@ def test_failed_state_comment_gives_the_rerun_command(failed_run, fork, startup_
     assert re.findall(r"^gh run rerun .*$", comment, re.MULTILINE) == expected_commands
 
 
+@pytest.mark.parametrize(
+    ("failed_run", "expected_commands"),
+    [
+        pytest.param("123:2", ["gh run rerun 123 --failed -R u/airflow"], id="listed-run"),
+        pytest.param(None, [], id="jobs-not-read"),
+    ],
+)
+def test_cancelled_run_asks_to_re_run_or_push(failed_run, expected_commands):
+    marker = Marker("failed", "abc123", MARKER.since, failed_run=failed_run)
+
+    comment = state_comment(marker, fork="u/airflow", run_url="https://run", cancelled=True)
+
+    case = find_turn_case("failed", cancelled=True)
+    assert "**Author's turn: re-run or push**" in comment
+    assert "was cancelled before it finished" in comment
+    assert "Fix the failures" not in comment
+    assert re.findall(r"^gh run rerun .*$", comment, re.MULTILINE) == expected_commands
+    assert ("To re-run the cancelled jobs:" in comment) is bool(expected_commands)
+    description = status_description(case, JobCounts(3, cancelled=2))
+    assert description == "Author's turn: re-run or push (3 jobs passed, 2 cancelled)"
+    assert find_status_state("failure", split_job_counts(description)[0]) == "cancelled"
+
+
+@pytest.mark.parametrize(
+    ("run_url", "failed_run", "fork", "expected_commands"),
+    [
+        pytest.param(
+            "https://run", "123:1", "u/airflow", ["gh run rerun 123 --failed -R u/airflow"], id="listed"
+        ),
+        pytest.param("https://run", None, "u/airflow", [], id="jobs-not-read"),
+        pytest.param(None, "123:1", None, [], id="fork-unknown"),
+    ],
+)
+def test_failure_notice_comment(run_url, failed_run, fork, expected_commands):
+    comment = failure_notice_comment(
+        TurnCase("failed"), sha="abc1234567890", run_url=run_url, failed_run=failed_run, fork=fork
+    )
+
+    assert comment.startswith("**Author's turn: fix the failed jobs**")
+    assert "`abc1234567`" in comment
+    assert ("[The fork run](https://run)" in comment) is bool(run_url)
+    assert re.findall(r"^gh run rerun .*$", comment, re.MULTILINE) == expected_commands
+    assert comment.endswith(FOOTER)
+    assert "<!--" not in comment
+
+
+def test_failure_notice_comment_for_a_run_that_could_not_start():
+    comment = failure_notice_comment(
+        TurnCase("startup_failure"),
+        sha="abc1234567890",
+        run_url="https://run",
+        failed_run=None,
+        fork="u/airflow",
+    )
+
+    assert comment.startswith("**Author's turn: check your fork's Actions settings**")
+    assert "could not start in your fork, so no job ran" in comment
+    assert "fix the failed jobs" not in comment
+    assert "lists the jobs" not in comment
+    assert comment.endswith(FOOTER)
+
+
 @pytest.mark.parametrize("startup_failure", [False, True])
 def test_state_comment_links_the_contributor_documentation(startup_failure):
     text = state_comment(
-        Marker("failed", "a", MARKER.since), fork="u/airflow", run_url=None, startup_failure=startup_failure
+        Marker("failed", "a", MARKER.since),
+        fork="u/airflow",
+        run_url=None,
+        base_ref="v3-4-test",
+        startup_failure=startup_failure,
     )
 
     assert f"How this works: [CI in your fork]({CONTRIBUTING_URL})." in text
     assert CONTRIBUTING_URL.endswith("18_contribution_workflow.rst#ci-in-your-fork")
     assert "08_fork_ci_for_external_contributors" not in text
     assert text.endswith(FOOTER)
+    more = text.split("<summary>More</summary>", 1)[1]
+    link = (
+        f"[When fork CI fails in code you did not change]({TARGET_BRANCH_FAILURE_URL}) shows how to tell "
+        "whether a failure comes from `v3-4-test`."
+    )
+    assert (link in more) is not startup_failure
+
+
+def test_failed_state_comment_offers_the_rerun_for_a_flaky_test_only():
+    marker = Marker("failed", "abc123", MARKER.since, failed_run="123:2")
+
+    comment = state_comment(marker, fork="u/airflow", run_url=None, base_ref="v3-4-test")
+
+    assert (
+        "Re-running the failed jobs helps with a flaky test, but not with a failure from `v3-4-test`, "
+        "because the re-run tests the same commit of `v3-4-test` again: once `v3-4-test` is fixed, "
+        "merge it or rebase on it, and push."
+    ) in comment
+    assert "To re-run only the failed jobs, for a flaky test:\n\n```bash\ngh run rerun 123" in comment
+
+
+def test_target_branch_failure_url_matches_the_doc_section_and_the_run_summary():
+    title = "When fork CI fails in code you did not change"
+    rst = (AIRFLOW_ROOT_PATH / "contributing-docs" / "18_contribution_workflow.rst").read_text()
+    workflow = yaml.safe_load((AIRFLOW_ROOT_PATH / ".github" / "workflows" / "ci-amd.yml").read_text())
+    summary_step = next(
+        step
+        for step in workflow["jobs"]["build-info"]["steps"]
+        if str(step.get("name", "")).startswith("Test merged with")
+    )
+
+    assert f"\n{title}\n{'^' * len(title)}\n" in rst
+    assert TARGET_BRANCH_FAILURE_URL.endswith("#" + re.sub(r"[^a-z0-9]+", "-", title.lower()))
+    assert summary_step["env"]["FAILURE_DOC_URL"] == TARGET_BRANCH_FAILURE_URL
+    assert "(${FAILURE_DOC_URL})" in summary_step["run"]
 
 
 def test_failed_job_list_is_safe_markdown_and_capped():
@@ -445,7 +592,6 @@ def test_parse_marker_malformed(body):
             workflow_disabled_comment(fork="u/airflow", workflow_state="disabled_manually"), id="disabled"
         ),
         pytest.param(gate_modified_close_comment(change="it changes `x`"), id="gate-modified"),
-        pytest.param(ci_change_approval_comment(ci_files=[".github/workflows/x.yml"]), id="ci-change"),
         pytest.param(ci_modification_note_comment(ci_files=["Dockerfile.ci"], gated=True), id="ci-note"),
     ],
 )
@@ -574,11 +720,15 @@ def test_status_descriptions_fit_github_limit():
     descriptions = [
         *(status_description(case, JobCounts(99999, 99999)) for case in TURNS if case.state in STATUS_STATES),
         CI_PASSED_REVOKED_DESCRIPTION,
-        ci_passed_description(BaseCheck("d" * 40, 199), base_ref=base_ref),
-        ci_passed_description(BaseCheck("d" * 40, 199, merged=True), base_ref=base_ref),
+        ci_passed_description(BaseCheck("d" * 40, MAX_BEHIND_COMMITS - 1), base_ref=base_ref),
+        ci_passed_description(BaseCheck("d" * 40, MAX_BEHIND_COMMITS - 1, merged=True), base_ref=base_ref),
         *(
             rebase_needed_description(BaseCheck("d" * 40, behind, overlap))
-            for behind, overlap in ((9999, ()), (199, ("a",) * 300), (199, None))
+            for behind, overlap in (
+                (9999, ()),
+                (MAX_BEHIND_COMMITS - 1, ("a",) * 300),
+                (MAX_BEHIND_COMMITS - 1, None),
+            )
         ),
     ]
     assert all(len(description) < 140 for description in descriptions)
@@ -596,32 +746,19 @@ def test_job_status_context(name, expected):
     assert job_status_context(name) == f"{JOB_STATUS_CONTEXT_PREFIX}{expected}"
 
 
-@pytest.mark.parametrize(
-    ("build_comment", "marker"),
-    [
-        pytest.param(ci_change_approval_comment, CI_CHANGE_MARKER, id="approval"),
-        pytest.param(ci_modification_note_comment, CI_MODIFICATION_MARKER, id="note"),
-    ],
-)
-def test_ci_file_comments_list_the_files(build_comment, marker):
-    if build_comment is ci_modification_note_comment:
-        build_comment = functools.partial(build_comment, gated=False)
+def test_ci_modification_note_lists_the_files():
     paths = [f".github/workflows/w{i}.yml" for i in range(MAX_LISTED_CI_FILES + 2)]
-    comment = build_comment(ci_files=["dev/breeze/`evil`.py", ".github/a\n\n@someone.yml", *paths])
+    comment = ci_modification_note_comment(
+        ci_files=["dev/breeze/`evil`.py", ".github/a\n\n@someone.yml", *paths], gated=False
+    )
 
-    assert comment.startswith(marker)
+    assert comment.startswith(CI_MODIFICATION_MARKER)
     assert comment.endswith(FOOTER)
     assert "- `dev/breeze/?evil?.py`" in comment
     assert "- `.github/a??@someone.yml`" in comment
     assert "\n@someone" not in comment
     assert "- and 4 more" in comment
     assert f"`{paths[-1]}`" not in comment
-
-
-def test_ci_change_approval_comment_says_project_ci_verifies_the_change():
-    comment = ci_change_approval_comment(ci_files=[".github/workflows/ci-amd.yml"])
-
-    assert "CI in your fork cannot verify this change" in comment
 
 
 @pytest.mark.parametrize("gated", [True, False])

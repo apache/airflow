@@ -33,6 +33,7 @@ import { Navigate, useLocation, useParams, useSearchParams } from "react-router-
 import { DetailsPanel } from "src/layouts/Details/DetailsPanel";
 import type { NavTab } from "src/layouts/Details/NavTabs";
 
+import { taskInstanceKey } from "src/components/ActionAccordion/columns";
 import { HeaderCardSkeleton } from "src/components/HeaderCardSkeleton";
 
 import { SearchParamsKeys } from "src/constants/searchParams";
@@ -48,7 +49,8 @@ import { isStatePending, useAutoRefresh, useDocumentTitle, useStickyError } from
 import { getDefaultTaskInstanceTabPath, getTaskInstanceLink } from "src/utils/links";
 import { isLoopTaskInstance } from "src/utils/loopTaskInstance";
 
-import { Header, HeaderError, HistoryHeader, TASK_INSTANCE_STAT_SKELETON } from "./Header";
+import { Header, HeaderError, HistoryHeader } from "./Header";
+import { TASK_INSTANCE_STAT_SKELETON } from "./headerSkeleton";
 
 export const TaskInstance = () => {
   const { t: translate } = useTranslation(["dag", "common", "hitl"]);
@@ -128,7 +130,7 @@ export const TaskInstance = () => {
   });
   const gridTISummaries = summariesByRunId.get(runId);
 
-  const taskInstanceSummary = gridTISummaries?.task_instances.find((ti) => ti.task_id === taskId);
+  const taskInstanceSummary = gridTISummaries?.task_instances.find((instance) => instance.task_id === taskId);
   const taskCount = Object.entries(taskInstanceSummary?.child_states ?? {})
     .map(([_state, count]) => count)
     .reduce((sum, val) => sum + val, 0);
@@ -145,7 +147,7 @@ export const TaskInstance = () => {
           {
             icon: <MdOutlineTask />,
             label: translate("tabs.mappedTaskInstances_other", {
-              count: Number(taskCount),
+              count: taskCount,
             }),
             value: "task_instances",
           },
@@ -186,7 +188,7 @@ export const TaskInstance = () => {
         // The failure is tested first and read through useStickyError: a refetch of an instance
         // that never loaded clears the error and reports itself as pending again. The heading
         // below says "no such instance", which a failed fetch has not established.
-        Boolean(shownError) ? (
+        shownError ? (
           <HeaderError error={shownError} taskId={taskId} />
         ) : isLoading || isResolvingCoordinate ? (
           // A looped task instance cannot be asked for until its pass resolves into a
@@ -199,7 +201,11 @@ export const TaskInstance = () => {
         )
       ) : historicalTaskInstance === undefined ? (
         liveTaskInstance === undefined ? undefined : (
-          <Header error={shownError} taskInstance={liveTaskInstance} />
+          <Header
+            error={shownError}
+            key={taskInstanceKey(liveTaskInstance)}
+            taskInstance={liveTaskInstance}
+          />
         )
       ) : (
         <HistoryHeader error={shownError} taskInstance={historicalTaskInstance} />

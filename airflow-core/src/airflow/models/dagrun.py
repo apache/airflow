@@ -812,6 +812,12 @@ class DagRun(Base, LoggingMixin):
         self.id = dr.id
         self.state = dr.state
 
+    def requeue(self, *, session: Session) -> None:
+        """Requeue the run, removing pending execution-start deadlines."""
+        if self.state != DagRunState.QUEUED:
+            Deadline.remove_pending_execution_started_deadlines(self.id, session=session)
+        self.state = DagRunState.QUEUED
+
     @classmethod
     @provide_session
     def active_runs_of_dags(
@@ -1408,12 +1414,6 @@ class DagRun(Base, LoggingMixin):
                 return (
                     bool(self.tis)
                     and all(not getattr(t.task, "depends_on_past", False) for t in self.tis if t.task)
-                    and all(
-                        getattr(t.task, "max_active_tis_per_dag", None) is None for t in self.tis if t.task
-                    )
-                    and all(
-                        getattr(t.task, "max_active_tis_per_dagrun", None) is None for t in self.tis if t.task
-                    )
                     and all(
                         t.state not in (TaskInstanceState.DEFERRED, TaskInstanceState.AWAITING_INPUT)
                         for t in self.tis

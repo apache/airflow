@@ -20,7 +20,7 @@ import { Box, HStack, Text, VStack } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 import { FiAlertTriangle, FiClock } from "react-icons/fi";
 
-import { Tooltip } from "src/system-components";
+import { Alert, Tooltip } from "src/system-components";
 
 import { RunTypeIcon } from "src/components/RunTypeIcon";
 
@@ -30,19 +30,26 @@ import type { CalendarScale, CalendarColorMode } from "./types";
 
 type Props = {
   readonly hasDeadlines?: boolean;
+  readonly plannedRunsCapped?: boolean;
   readonly scale: CalendarScale;
   readonly vertical?: boolean;
   readonly viewMode: CalendarColorMode;
 };
 
-export const CalendarLegend = ({ hasDeadlines = false, scale, vertical = false, viewMode }: Props) => {
+export const CalendarLegend = ({
+  hasDeadlines = false,
+  plannedRunsCapped = false,
+  scale,
+  vertical = false,
+  viewMode,
+}: Props) => {
   const { t: translate } = useTranslation("dag");
 
   const legendTitle =
     viewMode === "failed" ? translate("overview.buttons.failedRun_other") : translate("calendar.totalRuns");
 
   return (
-    <Box>
+    <Box data-testid="calendar-legend">
       <Box mb={4}>
         <Text color="fg.muted" fontSize="sm" fontWeight="medium" mb={3} textAlign="center">
           {legendTitle}
@@ -117,7 +124,7 @@ export const CalendarLegend = ({ hasDeadlines = false, scale, vertical = false, 
           </HStack>
 
           <HStack gap={2}>
-            <Box bg={PLANNED_COLOR} borderRadius="2px" boxShadow="sm" height="14px" width="14px" />
+            <Box bg={PLANNED_COLOR} borderRadius="xs" boxShadow="sm" height="14px" width="14px" />
             <Text color="fg.muted" fontSize="xs">
               {translate("common:states.planned")}
             </Text>
@@ -139,7 +146,7 @@ export const CalendarLegend = ({ hasDeadlines = false, scale, vertical = false, 
           </HStack>
 
           <HStack gap={2}>
-            <Box fontSize="14px" lineHeight={1}>
+            <Box fontSize="sm" lineHeight={1}>
               <RunTypeIcon runType="backfill" />
             </Box>
             <Text color="fg.muted" fontSize="xs">
@@ -149,7 +156,18 @@ export const CalendarLegend = ({ hasDeadlines = false, scale, vertical = false, 
         </HStack>
       </Box>
 
-      {Boolean(hasDeadlines) && (
+      {plannedRunsCapped ? (
+        <Alert
+          maxW="sm"
+          mt={4}
+          mx="auto"
+          size="sm"
+          status="info"
+          title={translate("calendar.plannedRunsCapped")}
+        />
+      ) : undefined}
+
+      {hasDeadlines ? (
         <Box mt={4}>
           <Text color="fg.muted" fontSize="sm" fontWeight="medium" mb={3} textAlign="center">
             {translate("overview.deadlines.title")}
@@ -173,7 +191,7 @@ export const CalendarLegend = ({ hasDeadlines = false, scale, vertical = false, 
             </HStack>
           </HStack>
         </Box>
-      )}
+      ) : undefined}
     </Box>
   );
 };

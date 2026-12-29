@@ -23,16 +23,9 @@ import type { TaskResponse } from "openapi/requests/types.gen";
 
 import DisplayMarkdownButton from "src/components/DisplayMarkdownButton";
 import { HeaderCard } from "src/components/HeaderCard";
-import type { SkeletonStat } from "src/components/HeaderCardSkeleton";
 import { SmoothOperatorButton } from "src/components/SmoothOperator/SmoothOperator";
 
 import { TaskIcon } from "src/assets/TaskIcon";
-
-/** Widths for the loading card, mirroring the two stats below. */
-export const TASK_STAT_SKELETON: ReadonlyArray<SkeletonStat> = [
-  { labelWidth: 64, valueWidth: 96 },
-  { labelWidth: 80, valueWidth: 72 },
-];
 
 /**
  * The card when the task itself could not be loaded.

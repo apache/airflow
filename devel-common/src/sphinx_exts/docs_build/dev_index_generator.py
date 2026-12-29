@@ -24,11 +24,14 @@ from pathlib import Path
 import jinja2
 
 from sphinx_exts.docs_build.code_utils import AIRFLOW_CONTENT_ROOT_PATH
-from sphinx_exts.provider_yaml_utils import load_package_data
+from sphinx_exts.provider_yaml_utils import load_deprecated_package_data, load_package_data
 
 CURRENT_DIR = Path(os.path.dirname(__file__)).resolve()
 GENERATED_BUILD_DOCS_PATH = AIRFLOW_CONTENT_ROOT_PATH / "generated" / "_build" / "docs"
-ALL_PROVIDER_YAMLS_WITH_SUSPENDED = load_package_data(include_suspended=True)
+ALL_PROVIDER_YAMLS_WITH_SUSPENDED = [
+    *load_package_data(include_suspended=True),
+    *load_deprecated_package_data(),
+]
 
 
 def _get_jinja_env():

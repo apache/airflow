@@ -23,6 +23,7 @@ import heapq
 import io
 import logging
 import os
+from collections import OrderedDict
 from collections.abc import Generator, Iterator
 from contextlib import suppress
 from datetime import datetime
@@ -69,6 +70,8 @@ Assuming 50 characters per line, an offset of 10,000,000 can represent approxima
 """
 HEAP_DUMP_SIZE = 5000
 HALF_HEAP_DUMP_SIZE = HEAP_DUMP_SIZE // 2
+RECENT_LINES_MAX = 10000
+"""How many of the last timestamped lines are kept to find their copies, which come soon after: same time."""
 
 StructuredLogStream: TypeAlias = Generator["StructuredLogMessage", None, None]
 """Structured log stream, containing structured log messages."""
@@ -311,12 +314,14 @@ def _is_sort_key_with_default_timestamp(sort_key: int) -> bool:
 def _add_log_from_parsed_log_streams_to_heap(
     heap: list[tuple[int, StructuredLogMessage]],
     parsed_log_streams: dict[int, ParsedLogStream],
+    origins: dict[int, int] | None = None,
 ) -> None:
     """
     Add one log record from each parsed log stream to the heap, and will remove empty log stream from the dict after iterating.
 
     :param heap: heap to store log records
     :param parsed_log_streams: dict of parsed log streams
+    :param origins: if given, the stream of each record added, by the record's ``id``
     """
     # We intend to initialize the list lazily, as in most cases we don't need to remove any log streams.
     # This reduces memory overhead, since this function is called repeatedly until all log streams are empty.
@@ -331,16 +336,43 @@ def _add_log_from_parsed_log_streams_to_heap(
         timestamp, line_num, line = record
         # take int as sort key to avoid overhead of memory usage
         heapq.heappush(heap, (_create_sort_key(timestamp, line_num), line))
+        if origins is not None:
+            origins[id(line)] = idx
     # remove empty log stream from the dict
     if log_stream_to_remove is not None:
         for idx in log_stream_to_remove:
             del parsed_log_streams[idx]
 
 
+def _is_copy(
+    line: StructuredLogMessage,
+    stream: int | None,
+    recent: OrderedDict[tuple[datetime, str], list[tuple[StructuredLogMessage, int | None]]],
+) -> bool:
+    """
+    Return whether another stream already gave this line, as copies of one log do; if not, remember it.
+
+    A copy has the same time, but it is not always next to the line it copies: a copy that lacks lines, such
+    as a remote one keeping only some levels, sorts its lines at other positions. Lines of one stream are
+    never copies of each other.
+    """
+    if line.timestamp is None:
+        return False
+    given = recent.setdefault((line.timestamp, line.event), [])
+    if any(other_stream != stream and other == line for other, other_stream in given):
+        return True
+    given.append((line, stream))
+    if len(recent) > RECENT_LINES_MAX:
+        recent.popitem(last=False)
+    return False
+
+
 def _flush_logs_out_of_heap(
     heap: list[tuple[int, StructuredLogMessage]],
     flush_size: int,
     last_log_container: list[StructuredLogMessage | None],
+    origins: dict[int, int] | None = None,
+    recent: OrderedDict[tuple[datetime, str], list[tuple[StructuredLogMessage, int | None]]] | None = None,
 ) -> Generator[StructuredLogMessage, None, None]:
     """
     Flush logs out of the heap, deduplicating them based on the last log.
@@ -348,12 +380,17 @@ def _flush_logs_out_of_heap(
     :param heap: heap to flush logs from
     :param flush_size: number of logs to flush
     :param last_log_container: a container to store the last log, to avoid duplicate logs
+    :param origins: the stream of each record in the heap, by the record's ``id``
+    :param recent: the last timestamped lines given, to also drop copies that are not next to each other
     :return: a generator that yields deduplicated logs
     """
     last_log = last_log_container[0]
     for _ in range(flush_size):
         sort_key, line = heapq.heappop(heap)
-        if line != last_log or _is_sort_key_with_default_timestamp(sort_key):  # dedupe
+        stream = origins.pop(id(line), None) if origins is not None else None
+        if _is_sort_key_with_default_timestamp(sort_key):
+            yield line
+        elif line != last_log and (recent is None or not _is_copy(line, stream, recent)):  # dedupe
             yield line
         last_log = line
     # update the last log container with the last log
@@ -387,15 +424,17 @@ def _interleave_logs(*log_streams: RawLogStream) -> StructuredLogStream:
 
     # keep adding records from logs until all logs are empty
     last_log_container: list[StructuredLogMessage | None] = [None]
+    origins: dict[int, int] = {}
+    recent: OrderedDict[tuple[datetime, str], list[tuple[StructuredLogMessage, int | None]]] = OrderedDict()
     while parsed_log_streams:
-        _add_log_from_parsed_log_streams_to_heap(heap, parsed_log_streams)
+        _add_log_from_parsed_log_streams_to_heap(heap, parsed_log_streams, origins)
 
         # yield HALF_HEAP_DUMP_SIZE records when heap size exceeds HEAP_DUMP_SIZE
         if len(heap) >= HEAP_DUMP_SIZE:
-            yield from _flush_logs_out_of_heap(heap, HALF_HEAP_DUMP_SIZE, last_log_container)
+            yield from _flush_logs_out_of_heap(heap, HALF_HEAP_DUMP_SIZE, last_log_container, origins, recent)
 
     # yield remaining records
-    yield from _flush_logs_out_of_heap(heap, len(heap), last_log_container)
+    yield from _flush_logs_out_of_heap(heap, len(heap), last_log_container, origins, recent)
     # free memory
     del heap
     del parsed_log_streams

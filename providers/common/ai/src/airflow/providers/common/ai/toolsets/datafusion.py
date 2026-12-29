@@ -23,7 +23,11 @@ import re
 from typing import TYPE_CHECKING, Any
 
 try:
-    from airflow.providers.common.ai.utils.sql_validation import SQLSafetyError, validate_sql as _validate_sql
+    from airflow.providers.common.ai.utils.sql_validation import (
+        DATAFUSION_DIALECT_READINGS,
+        SQLSafetyError,
+        validate_sql as _validate_sql,
+    )
     from airflow.providers.common.sql.datafusion.engine import DataFusionEngine
     from airflow.providers.common.sql.datafusion.exceptions import QueryExecutionException
 except ImportError as e:
@@ -259,7 +263,7 @@ class DataFusionToolset(ToolPrefixMixin, AirflowToolset):
     def _query(self, sql: str) -> str:
         try:
             if not self._allow_writes:
-                _validate_sql(sql)
+                _validate_sql(sql, dialect_readings=DATAFUSION_DIALECT_READINGS)
 
             engine = self._get_engine()
             try:

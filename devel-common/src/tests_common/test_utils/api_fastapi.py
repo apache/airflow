@@ -16,6 +16,7 @@
 # under the License.
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import Iterable, Iterator
 from typing import Any
@@ -24,9 +25,10 @@ from uuid import UUID
 from airflow.models import DagRun, Log
 from airflow.models.dagrun import DagRunNote
 from airflow.models.taskinstance import TaskInstanceNote
-from airflow_shared.secrets_masker import DEFAULT_SENSITIVE_FIELDS
 
-sensitive_fields = DEFAULT_SENSITIVE_FIELDS
+from tests_common.test_utils.devel_compat import get_default_sensitive_fields
+
+sensitive_fields = get_default_sensitive_fields()
 
 
 def _masked_value_check(data, sensitive_fields):
@@ -125,3 +127,12 @@ def iter_api_routes(routes: Iterable[Any]) -> Iterator[Any]:
     for context in iter_route_contexts(list(routes)):
         if isinstance(context.original_route, APIRoute):
             yield context
+
+
+def is_on_event_loop() -> bool:
+    """Only the event loop thread has a running loop; threadpool workers have none."""
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return False
+    return True

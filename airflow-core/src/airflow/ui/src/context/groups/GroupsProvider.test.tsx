@@ -19,6 +19,7 @@
 import type { PropsWithChildren } from "react";
 
 import { act, renderHook, waitFor } from "@testing-library/react";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { NodeResponse } from "openapi/requests/types.gen";
@@ -140,5 +141,58 @@ describe("task group defaults", () => {
 
     act(() => result.current.toggleGroupId("group"));
     await waitFor(() => expect(result.current.openGroupIds).toEqual(["group"]));
+  });
+});
+
+const routerWrapper =
+  (url: string) =>
+  ({ children }: PropsWithChildren) => (
+    <MemoryRouter initialEntries={[url]}>
+      <Routes>
+        <Route
+          element={<GroupsProvider dagId="example">{children}</GroupsProvider>}
+          path="/tasks/:taskId/mapped/:mapIndex"
+        />
+        <Route element={<GroupsProvider dagId="example">{children}</GroupsProvider>} path="*" />
+      </Routes>
+    </MemoryRouter>
+  );
+
+describe("mapped tasks", () => {
+  const mappedNodes: Array<NodeResponse> = [
+    { id: "load", is_mapped: true, label: "Load", type: "task" },
+    {
+      children: [{ id: "group.load", is_mapped: true, label: "Load", type: "task" }],
+      id: "group",
+      label: "Group",
+      type: "task",
+    },
+    { id: "plain", is_mapped: false, label: "Plain", type: "task" },
+  ];
+
+  it("lists the mapped tasks, and opens them with the groups", async () => {
+    structure.nodes = mappedNodes;
+    const { result } = renderHook(useGroups, { wrapper });
+
+    expect(result.current.mappedTaskIds).toEqual(["load", "group.load"]);
+    expect(result.current.allGroupIds).toEqual(["group"]);
+    act(() => result.current.toggleGroupId("load"));
+    await waitFor(() => expect(result.current.openGroupIds).toEqual(["load"]));
+  });
+
+  it("keeps a page per mapped task", () => {
+    structure.nodes = mappedNodes;
+    const { result } = renderHook(useGroups, { wrapper });
+
+    act(() => result.current.setMappedPage("load", 3));
+    expect(result.current.mappedPages).toEqual({ load: 3 });
+  });
+
+  it("expands the selected mapped instance's task and pages to it", async () => {
+    structure.nodes = mappedNodes;
+    const { result } = renderHook(useGroups, { wrapper: routerWrapper("/tasks/load/mapped/14") });
+
+    await waitFor(() => expect(result.current.openGroupIds).toEqual(["load"]));
+    expect(result.current.mappedPages).toEqual({ load: 1 });
   });
 });

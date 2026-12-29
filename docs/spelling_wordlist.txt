@@ -1,6 +1,7 @@
 aarch
 abc
 ABI
+AbstractAgent
 AbstractCapability
 AbstractFileSystem
 AbstractToolset
@@ -220,6 +221,7 @@ Boto
 boto
 botocore
 bq
+Broadcom
 bteq
 bugfix
 bugfixes
@@ -425,6 +427,8 @@ Datafusion
 datafusion
 Datagram
 datagram
+Datalab
+datalab
 Datalake
 datamodel
 Datanodes
@@ -1094,6 +1098,7 @@ lowercased
 lshift
 lte
 lxml
+Lyft
 m-NCUs
 machineTypes
 macOS
@@ -1291,6 +1296,7 @@ orm
 os
 OSS
 oss
+Ossie
 ot
 Otari
 OTel
@@ -1353,6 +1359,7 @@ PodManager
 PodSpec
 podSpec
 podspec
+Pokémon
 Polaris
 polaris
 polars
@@ -1494,6 +1501,7 @@ rebalance
 rebase
 Rebasing
 Recency
+RecordBatchReader
 recurse
 redeclare
 redelivery

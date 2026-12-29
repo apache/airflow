@@ -43,6 +43,14 @@ FLAG_COMMANDS: dict[str, tuple[tuple[str, str, str], ...]] = {
         ("unit", f"breeze testing airflow-ctl-tests --python {DEFAULT_PYTHON_MAJOR_MINOR_VERSION}", "breeze"),
     ),
     "run_scripts_tests": (("unit", "uv run --project scripts pytest scripts/tests/", "host"),),
+    "run_deprecated_providers_tests": (
+        (
+            "unit",
+            "for pyproject in $(git ls-files 'deprecated-providers/*pyproject.toml'); do "
+            'dir=$(dirname "$pyproject"); uv run --project "$dir" pytest "$dir/tests" || exit 1; done',
+            "host",
+        ),
+    ),
     "run_ui_tests": (
         ("ui", "cd airflow-core/src/airflow/ui && pnpm install --frozen-lockfile && pnpm test", "host"),
         (
@@ -90,11 +98,6 @@ FLAG_COMMANDS: dict[str, tuple[tuple[str, str, str], ...]] = {
             f'breeze shell --backend none --python {DEFAULT_PYTHON_MAJOR_MINOR_VERSION} --skip-db-tests "bash /opt/airflow/scripts/in_container/run_agent_framework_tests.sh openai-agents"',
             "breeze",
         ),
-        (
-            "unit",
-            f'breeze shell --backend none --python {DEFAULT_PYTHON_MAJOR_MINOR_VERSION} --skip-db-tests "bash /opt/airflow/scripts/in_container/run_agent_framework_tests.sh llama-index"',
-            "breeze",
-        ),
     ),
     "run_breeze_integration_tests": (
         ("unit", "cd dev/breeze && uv run --locked pytest", "host"),
@@ -110,8 +113,8 @@ FLAG_COMMANDS: dict[str, tuple[tuple[str, str, str], ...]] = {
     "run_translation_check": (("ui", "breeze ui check-translation-completeness", "host"),),
 }
 
-# Gated CI jobs that need a cluster, a prod image, an e2e stack or released Airflow versions; classified
-# only, never printed.
+# Gated CI jobs that need a cluster, a prod image, an e2e stack, released Airflow versions or Airflow built
+# from release branches; classified only, never printed.
 NOT_RUNNABLE_LOCALLY: frozenset[str] = frozenset(
     {
         "run_kubernetes_tests",
@@ -137,6 +140,7 @@ NOT_RUNNABLE_LOCALLY: frozenset[str] = frozenset(
         "run_image_build_time_check",
         "run_docs_publish",
         "run_providers_compatibility_tests",
+        "run_providers_branch_tip_compatibility_tests",
     }
 )
 

@@ -31,6 +31,8 @@ from airflow.providers.amazon.aws.hooks.redshift_data import (
 from airflow.providers.amazon.aws.triggers.redshift_data import RedshiftDataTrigger
 from airflow.triggers.base import TriggerEvent
 
+from unit.amazon.aws.utils.boto_specs import get_client_class
+
 TEST_CONN_ID = "aws_default"
 TEST_TASK_ID = "123"
 POLL_INTERVAL = 4.0
@@ -90,11 +92,13 @@ class TestRedshiftDataTrigger:
         ],
     )
     @mock.patch(
-        "airflow.providers.amazon.aws.hooks.redshift_data.RedshiftDataHook.check_query_is_finished_async"
+        "airflow.providers.amazon.aws.hooks.redshift_data.RedshiftDataHook.check_query_is_finished_async",
+        autospec=True,
     )
     @mock.patch(
         "airflow.providers.amazon.aws.hooks.redshift_data.RedshiftDataHook.is_still_running",
         return_value=False,
+        autospec=True,
     )
     async def test_redshift_data_trigger_run(
         self, mocked_is_still_running, mock_check_query_is_finised_async, return_value, response
@@ -142,11 +146,13 @@ class TestRedshiftDataTrigger:
         ],
     )
     @mock.patch(
-        "airflow.providers.amazon.aws.hooks.redshift_data.RedshiftDataHook.check_query_is_finished_async"
+        "airflow.providers.amazon.aws.hooks.redshift_data.RedshiftDataHook.check_query_is_finished_async",
+        autospec=True,
     )
     @mock.patch(
         "airflow.providers.amazon.aws.hooks.redshift_data.RedshiftDataHook.is_still_running",
         return_value=False,
+        autospec=True,
     )
     async def test_redshift_data_trigger_exception(
         self, mocked_is_still_running, mock_check_query_is_finised_async, raised_exception, expected_response
@@ -168,18 +174,18 @@ class TestRedshiftDataTrigger:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("cancel_status", [True, False])
-    @mock.patch.object(RedshiftDataHook, "get_async_conn")
+    @mock.patch.object(RedshiftDataHook, "get_async_conn", autospec=True)
     async def test_on_kill_cancels_the_statement(self, mock_get_async_conn, cancel_status):
         """on_kill() issues CancelStatement and consumes its Status flag for both outcomes.
 
         CancelStatement returns ``{"Status": bool}`` (False when Redshift declined, e.g. the
         statement already finished); on_kill must read that shape without error either way.
         """
-        mock_client = mock.AsyncMock()
-        mock_client.cancel_statement.return_value = {"Status": cancel_status}
-        mock_cm = mock.AsyncMock()
-        mock_cm.__aenter__.return_value = mock_client
-        mock_get_async_conn.return_value = mock_cm
+        mock_client = mock.MagicMock(spec=get_client_class("redshift-data"))
+        mock_client.cancel_statement = mock.AsyncMock(
+            spec=["__call__"], return_value={"Status": cancel_status}
+        )
+        mock_get_async_conn.return_value.__aenter__.return_value = mock_client
 
         trigger = RedshiftDataTrigger(
             statement_id="uuid",
@@ -199,7 +205,7 @@ class TestRedshiftDataTrigger:
             pytest.param(True, "", id="no-statement-id"),
         ],
     )
-    @mock.patch.object(RedshiftDataHook, "get_async_conn")
+    @mock.patch.object(RedshiftDataHook, "get_async_conn", autospec=True)
     async def test_on_kill_does_not_cancel(self, mock_get_async_conn, cancel_on_kill, statement_id):
         """on_kill() is a no-op (no connection opened) when disabled or without a statement_id."""
         trigger = RedshiftDataTrigger(
@@ -214,14 +220,14 @@ class TestRedshiftDataTrigger:
         mock_get_async_conn.assert_not_called()
 
     @pytest.mark.asyncio
-    @mock.patch.object(RedshiftDataHook, "get_async_conn")
+    @mock.patch.object(RedshiftDataHook, "get_async_conn", autospec=True)
     async def test_on_kill_swallows_cancel_errors(self, mock_get_async_conn):
         """on_kill() logs and swallows exceptions raised while cancelling."""
-        mock_client = mock.AsyncMock()
-        mock_client.cancel_statement.side_effect = Exception("AWS API error")
-        mock_cm = mock.AsyncMock()
-        mock_cm.__aenter__.return_value = mock_client
-        mock_get_async_conn.return_value = mock_cm
+        mock_client = mock.MagicMock(spec=get_client_class("redshift-data"))
+        mock_client.cancel_statement = mock.AsyncMock(
+            spec=["__call__"], side_effect=Exception("AWS API error")
+        )
+        mock_get_async_conn.return_value.__aenter__.return_value = mock_client
 
         trigger = RedshiftDataTrigger(
             statement_id="uuid",

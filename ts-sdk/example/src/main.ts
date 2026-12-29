@@ -17,18 +17,25 @@
  * under the License.
  */
 
-// The bundle entry point: one bundle, three Dags, both authoring modes.
+// The bundle entry point: one bundle, both authoring modes.
 //
-// The two Dags in `dags/` are declared in Python with `@task.stub` tasks routed to the Node
-// coordinator, so this side only supplies their task bodies. The third, in `native.ts`, is
-// declared in TypeScript outright — graph, schedule and all. `dynamic.ts` adds a native Dag for
-// each entry of a YAML file next to the bundle.
+// The Dags in `dags/` are declared in Python with `@task.stub` tasks routed to the Node
+// coordinator, so this side only supplies their task bodies. The native Dags, such as the one in
+// `native.ts`, are declared in TypeScript outright — graph, schedule and all. `dynamic.ts` adds a
+// native Dag for each entry of a YAML file next to the bundle.
 
 import { Bundle, getClient, getContext, NEVER_EXPIRE, TaskHandler } from "@apache-airflow/ts-sdk";
 
+import { dag as dagResultDag, summarizeResult } from "./dag-result.js";
 import { loadDynamicDags } from "./dynamic.js";
 import { dag as loopDag } from "./loop.js";
 import { dag as nativeDag } from "./native.js";
+import { dag as paramsDag } from "./params.js";
+import {
+  dag as setupTeardownDag,
+  strictDag as setupTeardownStrictDag,
+  workFailsDag as setupTeardownWorkFailsDag,
+} from "./setup-teardown.js";
 import { buildSummaryMessage, report, summarize } from "./taskflow.js";
 
 export async function buildMessage() {
@@ -108,13 +115,18 @@ export async function readConnection() {
 // is bound to and never by the task_id alone.
 //
 // One bundle serves both authoring modes: handlers for the Dags a Python file declares, and the
-// natively declared Dags from `native.ts` and `loop.ts`, whose graphs this side owns outright. It
-// also serves the native Dags `dynamic.ts` generates from a YAML file next to the bundle, when there
-// is one.
+// natively declared Dags from `native.ts`, `loop.ts`, `params.ts`, `setup-teardown.ts` and
+// `dag-result.ts`, whose graphs this side owns outright. It also serves the native Dags `dynamic.ts`
+// generates from a YAML file next to the bundle, when there is one.
 const bundle = new Bundle();
 bundle.register(
   nativeDag,
   loopDag,
+  paramsDag,
+  dagResultDag,
+  setupTeardownDag,
+  setupTeardownStrictDag,
+  setupTeardownWorkFailsDag,
   ...loadDynamicDags(),
   new TaskHandler("typescript_example", "build_message", buildMessage),
   new TaskHandler("typescript_example", "read_connection", readConnection),
@@ -124,5 +136,6 @@ bundle.register(
   new TaskHandler("typescript_taskflow_example", "summarize", summarize),
   new TaskHandler("typescript_taskflow_example", "report", report),
   new TaskHandler("typescript_taskflow_example", "build_message", buildSummaryMessage),
+  new TaskHandler("typescript_dag_result_stub_example", "summarize", summarizeResult),
 );
 await bundle.serve();
