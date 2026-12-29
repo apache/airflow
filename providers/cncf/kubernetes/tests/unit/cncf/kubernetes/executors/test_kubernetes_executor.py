@@ -22,6 +22,7 @@ import re
 import string
 import time
 from datetime import datetime, timedelta
+from functools import partial
 from queue import Queue
 from unittest import mock
 from uuid import uuid4
@@ -32,6 +33,7 @@ from aiohttp import ClientConnectionError
 from kubernetes.client import ApiClient, CoreV1Api, models as k8s
 from kubernetes.client.rest import ApiException
 from kubernetes.dynamic.resource import ResourceInstance
+from kubernetes_asyncio import client as async_client
 from sqlalchemy import inspect
 from sqlalchemy.orm import Session
 from urllib3 import HTTPConnectionPool, HTTPResponse
@@ -262,8 +264,8 @@ class TestAirflowKubernetesScheduler:
         mock_client.V1DeleteOptions = mock.Mock(
             spec=k8s.V1DeleteOptions, return_value=mock.sentinel.delete_options
         )
-        mock_delete_namespace = mock.MagicMock(spec=CoreV1Api.delete_namespaced_pod)
-        mock_kube_client.return_value.delete_namespaced_pod = mock_delete_namespace
+        mock_kube_client.return_value = mock.create_autospec(CoreV1Api, instance=True)
+        mock_delete_namespace = mock_kube_client.return_value.delete_namespaced_pod
 
         kube_executor = KubernetesExecutor()
         kube_executor.job_id = 1
@@ -292,8 +294,8 @@ class TestAirflowKubernetesScheduler:
         mock_client.V1DeleteOptions = mock.Mock(
             spec=k8s.V1DeleteOptions, return_value=mock.sentinel.delete_options
         )
-        mock_delete_namespace = mock.MagicMock(spec=CoreV1Api.delete_namespaced_pod)
-        mock_kube_client.return_value.delete_namespaced_pod = mock_delete_namespace
+        mock_kube_client.return_value = mock.create_autospec(CoreV1Api, instance=True)
+        mock_delete_namespace = mock_kube_client.return_value.delete_namespaced_pod
 
         # ApiException is raised because status is not 404
         mock_kube_client.return_value.delete_namespaced_pod.side_effect = ApiException(status=400)
@@ -323,8 +325,8 @@ class TestAirflowKubernetesScheduler:
         mock_client.V1DeleteOptions = mock.Mock(
             spec=k8s.V1DeleteOptions, return_value=mock.sentinel.delete_options
         )
-        mock_delete_namespace = mock.MagicMock(spec=CoreV1Api.delete_namespaced_pod)
-        mock_kube_client.return_value.delete_namespaced_pod = mock_delete_namespace
+        mock_kube_client.return_value = mock.create_autospec(CoreV1Api, instance=True)
+        mock_delete_namespace = mock_kube_client.return_value.delete_namespaced_pod
 
         # ApiException not raised because the status is 404
         mock_kube_client.return_value.delete_namespaced_pod.side_effect = ApiException(status=404)
@@ -388,10 +390,8 @@ class TestAirflowKubernetesScheduler:
         mock_api_client = mock.Mock(spec=ApiClient)
         mock_api_client.sanitize_for_serialization.return_value = {}
 
+        mock_kube_client.return_value = mock.create_autospec(CoreV1Api, instance=True)
         mock_kube_client.return_value.api_client = mock_api_client
-        mock_kube_client.return_value.create_namespaced_pod = mock.MagicMock(
-            spec=CoreV1Api.create_namespaced_pod
-        )
 
         kube_executor = KubernetesExecutor()
         kube_executor.team_name = team_name
@@ -532,9 +532,7 @@ class TestAirflowKubernetesScheduler:
     ):
         pod_name = "my-pod-1"
         namespace = "my-namespace-1"
-        mock_kube_client.return_value.delete_namespaced_pod = mock.MagicMock(
-            spec=CoreV1Api.delete_namespaced_pod
-        )
+        mock_kube_client.return_value = mock.create_autospec(CoreV1Api, instance=True)
 
         kube_executor = KubernetesExecutor()
         kube_executor.team_name = team_name
@@ -663,9 +661,7 @@ class TestAirflowKubernetesScheduler:
         timer_tags,
         status_tags,
     ):
-        mock_kube_client.return_value.patch_namespaced_pod = mock.MagicMock(
-            spec=CoreV1Api.patch_namespaced_pod
-        )
+        mock_kube_client.return_value = mock.create_autospec(CoreV1Api, instance=True)
 
         kube_executor = KubernetesExecutor()
         kube_executor.team_name = team_name
@@ -1091,10 +1087,8 @@ class TestKubernetesExecutor:
         """
         template_file = data_file("pods/generator_base_with_secrets.yaml").as_posix()
         # A mock kube_client that throws errors when making a pod
-        mock_kube_client = mock.MagicMock(spec=CORE_V1_API_SPEC)
-        mock_kube_client.create_namespaced_pod = mock.MagicMock(
-            side_effect=ApiException(http_resp=response), spec=CoreV1Api.create_namespaced_pod
-        )  # type: ignore[attr-defined]
+        mock_kube_client = mock.create_autospec(CoreV1Api, instance=True)
+        mock_kube_client.create_namespaced_pod.side_effect = ApiException(http_resp=response)
         mock_get_kube_client.return_value = mock_kube_client
         mock_api_client = mock.MagicMock(spec=ApiClient)
         mock_api_client.sanitize_for_serialization.return_value = {}
@@ -1165,16 +1159,13 @@ class TestKubernetesExecutor:
 
         template_file = data_file("pods/generator_base_with_secrets.yaml").as_posix()
         # A mock kube_client that throws errors when making a pod
-        mock_kube_client = mock.MagicMock(spec=CORE_V1_API_SPEC)
-        mock_kube_client.create_namespaced_pod = mock.MagicMock(  # type: ignore[attr-defined]
-            side_effect=ApiException(
-                http_resp=HTTPResponse(
-                    body=b"Too many requests, please try again later.",
-                    status=429,
-                    headers={"Retry-After": "999999"},
-                ),
+        mock_kube_client = mock.create_autospec(CoreV1Api, instance=True)
+        mock_kube_client.create_namespaced_pod.side_effect = ApiException(
+            http_resp=HTTPResponse(
+                body=b"Too many requests, please try again later.",
+                status=429,
+                headers={"Retry-After": "999999"},
             ),
-            spec=CoreV1Api.create_namespaced_pod,
         )
         mock_get_kube_client.return_value = mock_kube_client
         mock_api_client = mock.MagicMock(spec=ApiClient)
@@ -1261,7 +1252,9 @@ class TestKubernetesExecutor:
             session.commit()
 
             assert executor.kube_scheduler is not None
-            executor.kube_scheduler.run_next = mock.Mock(spec=AirflowKubernetesScheduler.run_next)
+            executor.kube_scheduler.run_next = mock.create_autospec(
+                AirflowKubernetesScheduler.run_next, instance=True
+            )
 
             executor.sync()
 
@@ -1285,8 +1278,7 @@ class TestKubernetesExecutor:
         exception_in_pmh = Exception("Purposely generate error for test")
         mock_pmh.side_effect = exception_in_pmh
 
-        mock_kube_client = mock.MagicMock(spec=CORE_V1_API_SPEC)
-        mock_kube_client.create_namespaced_pod = mock.MagicMock(spec=CoreV1Api.create_namespaced_pod)
+        mock_kube_client = mock.create_autospec(CoreV1Api, instance=True)
         mock_get_kube_client.return_value = mock_kube_client
 
         kubernetes_executor = self.kubernetes_executor
@@ -1328,11 +1320,9 @@ class TestKubernetesExecutor:
         """
         template_file = data_file("pods/generator_base_with_secrets.yaml").as_posix()
 
-        mock_kube_client = mock.MagicMock(spec=CORE_V1_API_SPEC)
+        mock_kube_client = mock.create_autospec(CoreV1Api, instance=True)
         fail_msg = "test message"
-        mock_kube_client.create_namespaced_pod = mock.MagicMock(
-            side_effect=PodReconciliationError(fail_msg), spec=CoreV1Api.create_namespaced_pod
-        )
+        mock_kube_client.create_namespaced_pod.side_effect = PodReconciliationError(fail_msg)
         mock_get_kube_client.return_value = mock_kube_client
         mock_api_client = mock.MagicMock(spec=ApiClient)
         mock_api_client.sanitize_for_serialization.return_value = {}
@@ -1396,10 +1386,8 @@ class TestKubernetesExecutor:
         """A transient connection error on the sync client re-queues the task instead of failing it."""
         template_file = data_file("pods/generator_base_with_secrets.yaml").as_posix()
 
-        mock_kube_client = mock.MagicMock(spec=CORE_V1_API_SPEC)
-        mock_kube_client.create_namespaced_pod = mock.MagicMock(
-            side_effect=exc, spec=CoreV1Api.create_namespaced_pod
-        )
+        mock_kube_client = mock.create_autospec(CoreV1Api, instance=True)
+        mock_kube_client.create_namespaced_pod.side_effect = exc
         mock_get_kube_client.return_value = mock_kube_client
         mock_api_client = mock.MagicMock(spec=ApiClient)
         mock_api_client.sanitize_for_serialization.return_value = {}
@@ -1449,9 +1437,11 @@ class TestKubernetesExecutor:
         mock_kube_client.api_client.sanitize_for_serialization.return_value = {}
         mock_get_kube_client.return_value = mock_kube_client
 
-        mock_async_api = mock.MagicMock(spec=["create_namespaced_pod", "api_client"])
-        mock_async_api.create_namespaced_pod = mock.AsyncMock(spec=CoreV1Api.create_namespaced_pod)
-        mock_async_api.api_client.close = mock.AsyncMock(spec=ApiClient.close)
+        mock_async_api = mock.create_autospec(async_client.CoreV1Api, instance=True)
+        mock_async_api.create_namespaced_pod = mock.AsyncMock(
+            spec=partial(async_client.CoreV1Api.create_namespaced_pod, mock.sentinel.spec_instance)
+        )
+        mock_async_api.api_client = mock.create_autospec(async_client.ApiClient, instance=True)
         mock_get_async_client.return_value = mock_async_api
 
         config = {
@@ -1511,11 +1501,12 @@ class TestKubernetesExecutor:
             await _asyncio.sleep(0.02)
             inflight["current"] -= 1
 
-        mock_async_api = mock.MagicMock(spec=["create_namespaced_pod", "api_client"])
+        mock_async_api = mock.create_autospec(async_client.CoreV1Api, instance=True)
         mock_async_api.create_namespaced_pod = mock.AsyncMock(
-            side_effect=_tracked_create, spec=CoreV1Api.create_namespaced_pod
+            spec=partial(async_client.CoreV1Api.create_namespaced_pod, mock.sentinel.spec_instance)
         )
-        mock_async_api.api_client.close = mock.AsyncMock(spec=ApiClient.close)
+        mock_async_api.api_client = mock.create_autospec(async_client.ApiClient, instance=True)
+        mock_async_api.create_namespaced_pod.side_effect = _tracked_create
         mock_get_async_client.return_value = mock_async_api
 
         config = {
@@ -1569,11 +1560,12 @@ class TestKubernetesExecutor:
         quota_exc.body = '{"message": "pods \\"x\\" is forbidden: exceeded quota: my-quota"}'
         quota_exc.headers = {}
 
-        mock_async_api = mock.MagicMock(spec=["create_namespaced_pod", "api_client"])
+        mock_async_api = mock.create_autospec(async_client.CoreV1Api, instance=True)
         mock_async_api.create_namespaced_pod = mock.AsyncMock(
-            side_effect=quota_exc, spec=CoreV1Api.create_namespaced_pod
+            spec=partial(async_client.CoreV1Api.create_namespaced_pod, mock.sentinel.spec_instance)
         )
-        mock_async_api.api_client.close = mock.AsyncMock(spec=ApiClient.close)
+        mock_async_api.api_client = mock.create_autospec(async_client.ApiClient, instance=True)
+        mock_async_api.create_namespaced_pod.side_effect = quota_exc
         mock_get_async_client.return_value = mock_async_api
 
         config = {
@@ -1626,11 +1618,12 @@ class TestKubernetesExecutor:
         rate_exc.body = '{"message": "slow down"}'
         rate_exc.headers = {"Retry-After": "1"}
 
-        mock_async_api = mock.MagicMock(spec=["create_namespaced_pod", "api_client"])
+        mock_async_api = mock.create_autospec(async_client.CoreV1Api, instance=True)
         mock_async_api.create_namespaced_pod = mock.AsyncMock(
-            side_effect=rate_exc, spec=CoreV1Api.create_namespaced_pod
+            spec=partial(async_client.CoreV1Api.create_namespaced_pod, mock.sentinel.spec_instance)
         )
-        mock_async_api.api_client.close = mock.AsyncMock(spec=ApiClient.close)
+        mock_async_api.api_client = mock.create_autospec(async_client.ApiClient, instance=True)
+        mock_async_api.create_namespaced_pod.side_effect = rate_exc
         mock_get_async_client.return_value = mock_async_api
 
         config = {
@@ -1682,11 +1675,12 @@ class TestKubernetesExecutor:
         unavailable_exc.body = '{"message": "apiserver is shutting down"}'
         unavailable_exc.headers = {"Retry-After": "1"}
 
-        mock_async_api = mock.MagicMock(spec=["create_namespaced_pod", "api_client"])
+        mock_async_api = mock.create_autospec(async_client.CoreV1Api, instance=True)
         mock_async_api.create_namespaced_pod = mock.AsyncMock(
-            side_effect=unavailable_exc, spec=CoreV1Api.create_namespaced_pod
+            spec=partial(async_client.CoreV1Api.create_namespaced_pod, mock.sentinel.spec_instance)
         )
-        mock_async_api.api_client.close = mock.AsyncMock(spec=ApiClient.close)
+        mock_async_api.api_client = mock.create_autospec(async_client.ApiClient, instance=True)
+        mock_async_api.create_namespaced_pod.side_effect = unavailable_exc
         mock_get_async_client.return_value = mock_async_api
 
         config = {
@@ -1733,11 +1727,12 @@ class TestKubernetesExecutor:
         mock_kube_client.api_client.sanitize_for_serialization.return_value = {}
         mock_get_kube_client.return_value = mock_kube_client
 
-        mock_async_api = mock.MagicMock(spec=["create_namespaced_pod", "api_client"])
+        mock_async_api = mock.create_autospec(async_client.CoreV1Api, instance=True)
         mock_async_api.create_namespaced_pod = mock.AsyncMock(
-            side_effect=ClientConnectionError("Cannot connect to host"), spec=CoreV1Api.create_namespaced_pod
+            spec=partial(async_client.CoreV1Api.create_namespaced_pod, mock.sentinel.spec_instance)
         )
-        mock_async_api.api_client.close = mock.AsyncMock(spec=ApiClient.close)
+        mock_async_api.api_client = mock.create_autospec(async_client.ApiClient, instance=True)
+        mock_async_api.create_namespaced_pod.side_effect = ClientConnectionError("Cannot connect to host")
         mock_get_async_client.return_value = mock_async_api
 
         config = {
@@ -1838,9 +1833,11 @@ class TestKubernetesExecutor:
         mock_kube_client.api_client.sanitize_for_serialization.return_value = {}
         mock_get_kube_client.return_value = mock_kube_client
 
-        mock_async_api = mock.MagicMock(spec=["create_namespaced_pod", "api_client"])
-        mock_async_api.create_namespaced_pod = mock.AsyncMock(spec=CoreV1Api.create_namespaced_pod)
-        mock_async_api.api_client.close = mock.AsyncMock(spec=ApiClient.close)
+        mock_async_api = mock.create_autospec(async_client.CoreV1Api, instance=True)
+        mock_async_api.create_namespaced_pod = mock.AsyncMock(
+            spec=partial(async_client.CoreV1Api.create_namespaced_pod, mock.sentinel.spec_instance)
+        )
+        mock_async_api.api_client = mock.create_autospec(async_client.ApiClient, instance=True)
         mock_get_async_client.return_value = mock_async_api
 
         ti = create_task_instance(dag_id="wl_dag", task_id="wl_task", run_id="wl_run")
@@ -2053,7 +2050,7 @@ class TestKubernetesExecutor:
     )
     @mock.patch(
         "airflow.providers.cncf.kubernetes.executors.kubernetes_executor_utils.AirflowKubernetesScheduler.run_pod_async",
-        new_callable=lambda: mock.MagicMock(spec=AirflowKubernetesScheduler.run_pod_async),
+        new_callable=lambda: mock.Mock(spec=object.__new__(AirflowKubernetesScheduler).run_pod_async),
     )
     @mock.patch("airflow.providers.cncf.kubernetes.kube_client.get_kube_client", spec=True)
     def test_pod_template_file_override_in_executor_config(
@@ -2301,7 +2298,7 @@ class TestKubernetesExecutor:
     )
     @mock.patch(
         "airflow.providers.cncf.kubernetes.executors.kubernetes_executor_utils.AirflowKubernetesScheduler.run_pod_async",
-        new_callable=lambda: mock.MagicMock(spec=AirflowKubernetesScheduler.run_pod_async),
+        new_callable=lambda: mock.Mock(spec=object.__new__(AirflowKubernetesScheduler).run_pod_async),
     )
     @mock.patch(
         "airflow.providers.cncf.kubernetes.executors.kubernetes_executor_utils.PodGenerator", autospec=True
@@ -2366,7 +2363,7 @@ class TestKubernetesExecutor:
     @mock.patch("airflow.providers.cncf.kubernetes.kube_client.get_kube_client", spec=True)
     @mock.patch(
         "airflow.providers.cncf.kubernetes.executors.kubernetes_executor_utils.AirflowKubernetesScheduler.delete_pod",
-        new_callable=lambda: mock.MagicMock(spec=AirflowKubernetesScheduler.delete_pod),
+        new_callable=lambda: mock.Mock(spec=object.__new__(AirflowKubernetesScheduler).delete_pod),
     )
     def test_change_state_success(self, mock_delete_pod, mock_get_kube_client, mock_kubernetes_job_watcher):
         executor = self.kubernetes_executor
@@ -2427,7 +2424,7 @@ class TestKubernetesExecutor:
     @mock.patch("airflow.providers.cncf.kubernetes.kube_client.get_kube_client", spec=True)
     @mock.patch(
         "airflow.providers.cncf.kubernetes.executors.kubernetes_executor_utils.AirflowKubernetesScheduler.delete_pod",
-        new_callable=lambda: mock.MagicMock(spec=AirflowKubernetesScheduler.delete_pod),
+        new_callable=lambda: mock.Mock(spec=object.__new__(AirflowKubernetesScheduler).delete_pod),
     )
     def test_change_state_none(
         self,
@@ -2461,7 +2458,7 @@ class TestKubernetesExecutor:
     @mock.patch("airflow.providers.cncf.kubernetes.kube_client.get_kube_client", spec=True)
     @mock.patch(
         "airflow.providers.cncf.kubernetes.executors.kubernetes_executor_utils.AirflowKubernetesScheduler.delete_pod",
-        new_callable=lambda: mock.MagicMock(spec=AirflowKubernetesScheduler.delete_pod),
+        new_callable=lambda: mock.Mock(spec=object.__new__(AirflowKubernetesScheduler).delete_pod),
     )
     def test_change_state_adopted(self, mock_delete_pod, mock_get_kube_client, mock_kubernetes_job_watcher):
         executor = self.kubernetes_executor
@@ -2917,11 +2914,11 @@ class TestKubernetesExecutor:
     )
     @mock.patch(
         "airflow.providers.cncf.kubernetes.executors.kubernetes_executor.KubernetesExecutor.adopt_launched_task",
-        new_callable=lambda: mock.MagicMock(spec=KubernetesExecutor.adopt_launched_task),
+        new_callable=lambda: mock.Mock(spec=object.__new__(KubernetesExecutor).adopt_launched_task),
     )
     @mock.patch(
         "airflow.providers.cncf.kubernetes.executors.kubernetes_executor.KubernetesExecutor._adopt_completed_pods",
-        new_callable=lambda: mock.MagicMock(spec=KubernetesExecutor._adopt_completed_pods),
+        new_callable=lambda: mock.Mock(spec=object.__new__(KubernetesExecutor)._adopt_completed_pods),
     )
     def test_try_adopt_task_instances(
         self,
@@ -3009,7 +3006,7 @@ class TestKubernetesExecutor:
     )
     @mock.patch(
         "airflow.providers.cncf.kubernetes.executors.kubernetes_executor.KubernetesExecutor._adopt_completed_pods",
-        new_callable=lambda: mock.MagicMock(spec=KubernetesExecutor._adopt_completed_pods),
+        new_callable=lambda: mock.Mock(spec=object.__new__(KubernetesExecutor)._adopt_completed_pods),
     )
     def test_try_adopt_task_instances_multiple_scheduler_ids(
         self, mock_adopt_completed_pods, mock_kube_dynamic_client
@@ -3080,11 +3077,11 @@ class TestKubernetesExecutor:
     )
     @mock.patch(
         "airflow.providers.cncf.kubernetes.executors.kubernetes_executor.KubernetesExecutor.adopt_launched_task",
-        new_callable=lambda: mock.MagicMock(spec=KubernetesExecutor.adopt_launched_task),
+        new_callable=lambda: mock.Mock(spec=object.__new__(KubernetesExecutor).adopt_launched_task),
     )
     @mock.patch(
         "airflow.providers.cncf.kubernetes.executors.kubernetes_executor.KubernetesExecutor._adopt_completed_pods",
-        new_callable=lambda: mock.MagicMock(spec=KubernetesExecutor._adopt_completed_pods),
+        new_callable=lambda: mock.Mock(spec=object.__new__(KubernetesExecutor)._adopt_completed_pods),
     )
     def test_try_adopt_task_instances_no_matching_pods(
         self, mock_adopt_completed_pods, mock_adopt_launched_task, mock_kube_dynamic_client
@@ -3113,11 +3110,11 @@ class TestKubernetesExecutor:
     )
     @mock.patch(
         "airflow.providers.cncf.kubernetes.executors.kubernetes_executor.KubernetesExecutor.adopt_launched_task",
-        new_callable=lambda: mock.MagicMock(spec=KubernetesExecutor.adopt_launched_task),
+        new_callable=lambda: mock.Mock(spec=object.__new__(KubernetesExecutor).adopt_launched_task),
     )
     @mock.patch(
         "airflow.providers.cncf.kubernetes.executors.kubernetes_executor.KubernetesExecutor._adopt_completed_pods",
-        new_callable=lambda: mock.MagicMock(spec=KubernetesExecutor._adopt_completed_pods),
+        new_callable=lambda: mock.Mock(spec=object.__new__(KubernetesExecutor)._adopt_completed_pods),
     )
     def test_try_adopt_already_adopted_task_instances(
         self, mock_adopt_completed_pods, mock_adopt_launched_task, mock_kube_dynamic_client
@@ -3411,7 +3408,7 @@ class TestKubernetesExecutor:
     @mock.patch("airflow.providers.cncf.kubernetes.kube_client.get_kube_client", spec=True)
     @mock.patch(
         "airflow.providers.cncf.kubernetes.executors.kubernetes_executor_utils.AirflowKubernetesScheduler.delete_pod",
-        new_callable=lambda: mock.MagicMock(spec=AirflowKubernetesScheduler.delete_pod),
+        new_callable=lambda: mock.Mock(spec=object.__new__(AirflowKubernetesScheduler).delete_pod),
     )
     def test_sync_processes_completed_pods_once(
         self, mock_delete_pod, mock_get_kube_client, mock_kubernetes_job_watcher
@@ -3836,7 +3833,7 @@ class TestKubernetesJobWatcher:
             mock.patch.object(
                 KubernetesJobWatcher,
                 "_pod_events",
-                new_callable=lambda: mock.MagicMock(spec=KubernetesJobWatcher._pod_events),
+                new_callable=lambda: mock.Mock(spec=object.__new__(KubernetesJobWatcher)._pod_events),
             ) as mock_pod_events,
         ):
             mock_watch.Watch.return_value.stream.return_value = self.events
@@ -4153,7 +4150,7 @@ class TestKubernetesJobWatcher:
     @mock.patch.object(
         KubernetesJobWatcher,
         "process_error",
-        new_callable=lambda: mock.MagicMock(spec=KubernetesJobWatcher.process_error),
+        new_callable=lambda: mock.Mock(spec=object.__new__(KubernetesJobWatcher).process_error),
     )
     def test_process_error_event_for_410(self, mock_process_error):
         message = "too old resource version: 27272 (43334)"
@@ -4180,7 +4177,7 @@ class TestKubernetesJobWatcher:
 
     def test_recover_from_resource_too_old(self):
         # too old resource
-        mock_underscore_run = mock.MagicMock(spec=KubernetesJobWatcher._run)
+        mock_underscore_run = mock.create_autospec(self.watcher._run)
 
         def effect():
             yield "500"
@@ -5588,7 +5585,7 @@ class TestKubernetesExecutorCallbacks:
     )
     @mock.patch(
         "airflow.providers.cncf.kubernetes.executors.kubernetes_executor_utils.AirflowKubernetesScheduler.delete_pod",
-        new_callable=lambda: mock.MagicMock(spec=AirflowKubernetesScheduler.delete_pod),
+        new_callable=lambda: mock.Mock(spec=object.__new__(AirflowKubernetesScheduler).delete_pod),
     )
     def test_change_state(self, mock_delete_pod, started_executor, state, expected, pod_deleted):
         started_executor.running = {self.key}
@@ -5847,7 +5844,7 @@ class TestKubernetesExecutorConnectionTests:
     )
     @mock.patch(
         "airflow.providers.cncf.kubernetes.executors.kubernetes_executor_utils.AirflowKubernetesScheduler.delete_pod",
-        new_callable=lambda: mock.MagicMock(spec=AirflowKubernetesScheduler.delete_pod),
+        new_callable=lambda: mock.Mock(spec=object.__new__(AirflowKubernetesScheduler).delete_pod),
     )
     def test_change_state(self, mock_delete_pod, started_executor, state, expected, pod_deleted):
         started_executor.pod_launch_failure_max_retries = -1
@@ -5868,7 +5865,7 @@ class TestKubernetesExecutorConnectionTests:
     def test_reaped_connection_test_does_not_create_a_pod(self, executor, connection_test_workload, reaped):
         executor.running = {self.key}
         executor.task_publish_retries[self.key] = 1
-        executor._list_pods = mock.Mock(spec=executor._list_pods, return_value=[])
+        executor._list_pods = mock.create_autospec(executor._list_pods, return_value=[])
         job = KubernetesJob(self.key, [connection_test_workload], None, None)
         if reaped:
             executor.fail_connection_test(self.key)
