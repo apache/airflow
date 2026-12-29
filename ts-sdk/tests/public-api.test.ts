@@ -479,6 +479,12 @@ describe("public API", () => {
     expectTypeOf<TeardownArgs<void>>().toEqualTypeOf<
       [inputs?: undefined, options?: TeardownOptions]
     >();
+    // Never called: it only has to type-check, and the line below is rejected.
+    const rejectedGateResult = (group: TaskGroupRef) => {
+      // @ts-expect-error only a task, a setup or a teardown returns the Dag result, not a loop's gate
+      group.loop({ maxIterations: 2, returnsDagResult: true });
+    };
+    expect(rejectedGateResult).toBeTypeOf("function");
     // setup and teardown return what task does, on a Dag and on a group.
     const declareRoleIn = (scope: Dag | TaskGroupRef) => scope.setup("s", async () => 1);
     expectTypeOf(declareRoleIn).returns.toEqualTypeOf<TaskRef<number>>();
@@ -548,6 +554,7 @@ describe("public API", () => {
     // still a plain optional: `undefined` already means "unset".
     expectTypeOf<TaskSpec["retryDelay"]>().toEqualTypeOf<number | undefined>();
     expectTypeOf<TaskSpec["doXcomPush"]>().toEqualTypeOf<boolean | undefined>();
+    expectTypeOf<TaskSpec["returnsDagResult"]>().toEqualTypeOf<boolean | undefined>();
     // Dag identity is positional, so the spec does not restate it. A task's is
     // not: it is also what an anonymous handler sets instead of being named.
     expectTypeOf<DagSpec>().not.toHaveProperty("dagId");
