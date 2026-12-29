@@ -116,12 +116,11 @@ if TYPE_CHECKING:
         AirflowKubernetesScheduler,
     )
 
+
 def _format_termination_reason(failure_details: FailureDetails) -> str:
     """Describe why a worker pod failed, using whatever details Kubernetes reported."""
     reason = (
-        failure_details.get("pod_reason")
-        or failure_details.get("container_reason")
-        or "an unknown reason"
+        failure_details.get("pod_reason") or failure_details.get("container_reason") or "an unknown reason"
     )
     message = f"Pod failed because of {reason}"
     details = {
@@ -133,6 +132,7 @@ def _format_termination_reason(failure_details: FailureDetails) -> str:
     }
     extra = ", ".join(f"{name}: {value}" for name, value in details.items() if value is not None)
     return f"{message} ({extra})" if extra else message
+
 
 @dataclass
 class _PodLaunchAttempt:

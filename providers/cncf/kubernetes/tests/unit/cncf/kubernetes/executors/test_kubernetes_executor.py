@@ -47,8 +47,8 @@ from airflow.providers.cncf.kubernetes import pod_generator
 from airflow.providers.cncf.kubernetes.executors.kubernetes_executor import (
     KubernetesExecutor,
     PodReconciliationError,
-    _PodLaunchAttempt,
     _format_termination_reason,
+    _PodLaunchAttempt,
 )
 from airflow.providers.cncf.kubernetes.executors.kubernetes_executor_types import (
     ADOPTED,
@@ -6015,7 +6015,6 @@ class TestKubernetesConnectionTestPods:
         assert watcher.watcher_queue.get_nowait().annotations == self.ANNOTATIONS
 
 
-
 @pytest.mark.parametrize(
     ("failure_details", "expected"),
     [
@@ -6034,4 +6033,3 @@ class TestKubernetesConnectionTestPods:
 )
 def test_format_termination_reason(failure_details, expected):
     assert _format_termination_reason(failure_details) == expected
-    
