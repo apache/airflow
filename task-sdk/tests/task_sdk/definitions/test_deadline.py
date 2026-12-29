@@ -16,6 +16,7 @@
 # under the License.
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from unittest import mock
 
@@ -24,7 +25,12 @@ import pytest
 from task_sdk.definitions.test_callback import TEST_CALLBACK_KWARGS, TEST_CALLBACK_PATH, UNIMPORTABLE_DOT_PATH
 
 from airflow.sdk.definitions.callback import AsyncCallback, SyncCallback
-from airflow.sdk.definitions.deadline import DeadlineAlert, DeadlineReference, VariableInterval
+from airflow.sdk.definitions.deadline import (
+    AverageRuntimeDeadline,
+    DeadlineAlert,
+    DeadlineReference,
+    VariableInterval,
+)
 from airflow.sdk.definitions.variable import Variable
 from airflow.sdk.exceptions import AirflowRuntimeError, RemovedInAirflow4Warning
 
@@ -327,3 +333,88 @@ class TestVariableInterval:
         with pytest.warns(DeprecationWarning, match="VariableInterval.resolve"):
             with pytest.raises(ValueError, match=match):
                 interval.resolve()
+
+
+class TestAverageRuntimeMultiplier:
+    def test_multiplier_is_serialized_and_round_trips(self):
+        reference = DeadlineReference.AVERAGE_RUNTIME(max_runs=5, min_runs=3, multiplier=1.5)
+
+        serialized = reference.serialize_reference()
+
+        assert serialized["multiplier"] == 1.5
+        assert type(reference).deserialize_reference(serialized) == reference
+
+    def test_default_multiplier_keeps_serialized_form_unchanged(self):
+        """A multiplier of 1.0 must not change the stored form of existing Dags."""
+        expected = {
+            "reference_type": "AverageRuntimeDeadline",
+            "max_runs": 5,
+            "min_runs": 5,
+        }
+        assert DeadlineReference.AVERAGE_RUNTIME(max_runs=5).serialize_reference() == expected
+        assert DeadlineReference.AVERAGE_RUNTIME(max_runs=5, multiplier=1.0).serialize_reference() == expected
+        assert AverageRuntimeDeadline.deserialize_reference(expected).multiplier == 1.0
+
+    def test_int_multiplier_is_stored_as_float(self):
+        reference = DeadlineReference.AVERAGE_RUNTIME(multiplier=2)
+
+        assert reference.multiplier == 2.0
+        assert isinstance(reference.multiplier, float)
+
+    @pytest.mark.parametrize(
+        "multiplier",
+        [
+            pytest.param(0, id="zero"),
+            pytest.param(-1.5, id="negative"),
+            pytest.param(float("nan"), id="nan"),
+            pytest.param(float("inf"), id="inf"),
+            pytest.param(10**400, id="int-too-large-for-float"),
+        ],
+    )
+    def test_invalid_multiplier_value(self, multiplier):
+        with pytest.raises(ValueError, match="multiplier must be a finite number greater than 0"):
+            DeadlineReference.AVERAGE_RUNTIME(multiplier=multiplier)
+
+    @pytest.mark.parametrize(
+        "multiplier",
+        [pytest.param("1.5", id="str"), pytest.param(True, id="bool"), pytest.param(None, id="none")],
+    )
+    def test_invalid_multiplier_type(self, multiplier):
+        with pytest.raises(TypeError, match="multiplier must be a number"):
+            DeadlineReference.AVERAGE_RUNTIME(multiplier=multiplier)
+
+    @pytest.mark.parametrize(
+        ("multiplier", "error"),
+        [pytest.param(0, ValueError, id="zero"), pytest.param(True, TypeError, id="bool")],
+    )
+    def test_invalid_multiplier_set_after_creation_is_not_serialized(self, multiplier, error):
+        """A bad value must fail the Dag's parsing, not be dropped or make the scheduler skip the alert."""
+        reference = DeadlineReference.AVERAGE_RUNTIME()
+        reference.multiplier = multiplier
+
+        with pytest.raises(error, match="multiplier must be"):
+            reference.serialize_reference()
+
+    def test_invalid_stored_multiplier_is_rejected(self):
+        with pytest.raises(ValueError, match="multiplier must be a finite number greater than 0"):
+            AverageRuntimeDeadline.deserialize_reference({"max_runs": 5, "min_runs": 5, "multiplier": 0})
+
+    def test_subclass_with_own_init_still_deserializes(self):
+        """A subclass written before ``multiplier`` existed does not accept it in ``__init__``."""
+
+        class CustomInit(AverageRuntimeDeadline):
+            def __init__(self, max_runs, min_runs):
+                super().__init__(max_runs, min_runs)
+
+        restored = CustomInit.deserialize_reference(CustomInit(5, 3).serialize_reference())
+
+        assert (restored.max_runs, restored.min_runs, restored.multiplier) == (5, 3, 1.0)
+
+    def test_subclass_field_keeps_its_position(self):
+        @dataclass
+        class ExtraField(AverageRuntimeDeadline):
+            percentile: float = 0.5
+
+        reference = ExtraField(5, 3, 0.9)
+
+        assert (reference.percentile, reference.multiplier) == (0.9, 1.0)
