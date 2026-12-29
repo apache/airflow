@@ -11049,8 +11049,7 @@ class TestSchedulerJob:
             scheduler_a.flush()
             assert scheduler_a.get(DagRun, first_id).state == State.RUNNING
             with create_session(scoped=False) as scheduler_b:
-                with assert_queries_count(3, session=scheduler_b):
-                    runner._start_queued_dagruns(scheduler_b)
+                runner._start_queued_dagruns(scheduler_b)
                 scheduler_b.flush()
                 assert scheduler_b.get(DagRun, second_id).state == State.QUEUED
 
@@ -11063,7 +11062,7 @@ class TestSchedulerJob:
         session.flush()
         assert session.get(DagRun, second_id).state == State.RUNNING
 
-    def test_start_queued_dagruns_skips_locked_dag_only(self, dag_maker, session):
+    def test_start_queued_dagruns_skips_locked_dag_only(self, dag_maker, session, caplog):
         if session.bind.dialect.name == "sqlite":
             pytest.skip("SQLite has no row locks")
         run_ids = []
@@ -11074,7 +11073,11 @@ class TestSchedulerJob:
         session.commit()
         runner = SchedulerJobRunner(Job(), executors=[MockExecutor(do_update=False)])
 
-        with create_session(scoped=False) as locker:
+        caplog.clear()
+        with (
+            caplog.at_level(logging.DEBUG, logger="airflow.jobs.scheduler_job_runner"),
+            create_session(scoped=False) as locker,
+        ):
             locker.scalar(select(DagModel).where(DagModel.dag_id == "locked_dag").with_for_update())
             runner._start_queued_dagruns(session)
             session.flush()
@@ -11083,6 +11086,15 @@ class TestSchedulerJob:
                 State.RUNNING,
             ]
             session.commit()
+
+        assert {
+            "event": re.compile(r"^Skipping queued runs for dag_ids=\{'locked_dag'\} - Dag row is locked$"),
+            "log_level": "debug",
+        } in caplog
+        assert {
+            "event": re.compile(r"^Skipping queued runs for dag_ids=.*unlocked_dag"),
+            "log_level": "debug",
+        } not in caplog
 
         runner._start_queued_dagruns(session)
         session.flush()

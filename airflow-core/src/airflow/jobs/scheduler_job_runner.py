@@ -4488,6 +4488,11 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
             if dag_ids
             else set()
         )
+        if skipped_dag_ids := dag_ids - locked_dag_ids:
+            self.log.debug(
+                "Skipping queued runs for dag_ids=%s - Dag row is locked",
+                skipped_dag_ids,
+            )
         dag_runs = [run for run in dag_runs if run.backfill_id is not None or run.dag_id in locked_dag_ids]
 
         query = (
