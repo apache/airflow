@@ -17,12 +17,13 @@
 
 from __future__ import annotations
 
+import copy
 import datetime
 import logging
 import os
-from collections.abc import Collection, Iterable, Iterator, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 import jinja2
 import jinja2.nativetypes
@@ -56,6 +57,102 @@ class LiteralValue(ResolveMixin):
 
 
 log = logging.getLogger(__name__)
+
+
+@runtime_checkable
+class HasTemplateFields(Protocol):
+    """
+    An object that lists attributes to render in ``template_fields``.
+
+    Rendering walks into any such object, a :class:`Templater` or not. The
+    check only sees the attribute, not what the object does with it.
+    """
+
+    template_fields: Collection[str]
+
+
+def iter_template_leaves(value: Any) -> Iterator[Any]:
+    """Yield each leaf of *value*, walking the collections :func:`map_template_leaves` does."""
+    match value:
+        case list() | tuple() | set():
+            for item in value:
+                yield from iter_template_leaves(item)
+        case dict():
+            for item in value.values():
+                yield from iter_template_leaves(item)
+        case _:
+            yield value
+
+
+def map_template_leaves(value: Any, func: Callable[[Any], Any]) -> Any:
+    """
+    Rebuild *value* with each leaf replaced by ``func(leaf)``.
+
+    This walks the collections :meth:`Templater.render_template` renders into: a
+    list, tuple (a named tuple keeps its type), dict (values only) and set. Any
+    other value, a string included, is a leaf. *value* itself is not changed.
+    """
+    match value:
+        case list():
+            return [map_template_leaves(item, func) for item in value]
+        case tuple() if hasattr(value, "_fields"):
+            return type(value)(*(map_template_leaves(item, func) for item in value))
+        case tuple():
+            return tuple(map_template_leaves(item, func) for item in value)
+        case dict():
+            return {key: map_template_leaves(item, func) for key, item in value.items()}
+        case set():
+            return {map_template_leaves(item, func) for item in value}
+    return func(value)
+
+
+def _has_nested_literal(value: Any, seen: set[int]) -> bool:
+    for leaf in iter_template_leaves(value):
+        if isinstance(leaf, LiteralValue):
+            return True
+        if isinstance(leaf, HasTemplateFields) and not isinstance(leaf, type) and id(leaf) not in seen:
+            seen.add(id(leaf))
+            if any(
+                _has_nested_literal(getattr(leaf, f), seen) for f in leaf.template_fields if hasattr(leaf, f)
+            ):
+                return True
+    return False
+
+
+def unwrap_literals(value: Any) -> Any:
+    """
+    Replace each :class:`LiteralValue` in *value* with what it wraps.
+
+    This goes into the collections :func:`map_template_leaves` walks, and into the
+    template fields of nested :class:`HasTemplateFields` objects. Those objects render in
+    place and keep their wrappers, so an object that holds a literal is shallow-copied
+    with its template fields unwrapped, and *value* is not changed. An object that holds
+    none is returned as it is.
+
+    Use this on a template field's value before it goes into a render context, so a
+    template that reads from it sees the value and not the wrapper.
+    """
+    return _unwrap_literals(value, {})
+
+
+def _unwrap_literals(value: Any, copies: dict[int, Any]) -> Any:
+    def unwrap_leaf(leaf: Any) -> Any:
+        if isinstance(leaf, LiteralValue):
+            return leaf.value
+        if not isinstance(leaf, HasTemplateFields) or isinstance(leaf, type):
+            return leaf
+        if id(leaf) in copies:
+            return copies[id(leaf)]
+        if not _has_nested_literal(leaf, set()):
+            return leaf
+        clone = copy.copy(leaf)
+        copies[id(leaf)] = clone
+        for name in leaf.template_fields:
+            if hasattr(leaf, name):
+                object.__setattr__(clone, name, _unwrap_literals(getattr(leaf, name), copies))
+        return clone
+
+    return map_template_leaves(value, unwrap_leaf)
 
 
 class Templater:
