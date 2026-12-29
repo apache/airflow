@@ -164,7 +164,8 @@ The Korean translation team [agreed on these terms](https://discourse.airflow-kr
 | Clear (filter) | `필터 초기화` | Returns the filters to their initial state |
 | Clear (stored data) | `삭제` | Removes the data, for example in `taskStateStore.clearAll` |
 | Clear (search text) | `지우기` | Empties the search box |
-| Duration | `소요 시간` | `기간` reads as a date range |
+| Duration (run, task, parsing) | `소요 시간` | How long it took; `기간` reads as a date range |
+| Duration (ISO 8601 value) | `기간` | A length of time, for example `P1D` |
 | Any (asset condition) | `하나 이상` | `모든` means All |
 | Scheduled Dags | `스케줄된 Dag` | Dags scheduled on an asset, for example; distinct from the task state `예약됨` (scheduled) |
 
