@@ -2745,6 +2745,8 @@ ARG ADDITIONAL_PIP_INSTALL_FLAGS=""
 
 ARG AIRFLOW_USE_UV="true"
 
+# UV_HTTP_RETRIES: raw.githubusercontent.com answers constraint downloads with 503 when many CI
+# jobs run at once, and uv's default of 3 retries gives up after about 5 seconds.
 ENV AIRFLOW_REPO=${AIRFLOW_REPO}\
     AIRFLOW_BRANCH=${AIRFLOW_BRANCH} \
     AIRFLOW_EXTRAS=${AIRFLOW_EXTRAS}${ADDITIONAL_AIRFLOW_EXTRAS:+,}${ADDITIONAL_AIRFLOW_EXTRAS} \
@@ -2761,6 +2763,7 @@ ENV AIRFLOW_REPO=${AIRFLOW_REPO}\
     AIRFLOW_USE_UV=${AIRFLOW_USE_UV} \
     UV_SYSTEM_PYTHON="true" \
     UV_PROJECT_ENVIRONMENT="/usr/local" \
+    UV_HTTP_RETRIES="8" \
     INSTALL_MYSQL_CLIENT="true" \
     INSTALL_MYSQL_CLIENT_TYPE=${INSTALL_MYSQL_CLIENT_TYPE} \
     INSTALL_MSSQL_CLIENT="true" \

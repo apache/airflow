@@ -173,6 +173,7 @@ from airflow_breeze.utils.packages import (
     expand_all_provider_distributions,
     find_matching_long_package_names,
     get_available_distributions,
+    get_deprecated_provider_ids,
     get_provider_details,
     get_provider_distributions_metadata,
     get_short_package_name,
@@ -3830,7 +3831,14 @@ def generate_airflowctl_changelog(
 )
 @click.option(
     "--provider-id",
-    type=BetterChoice(get_available_distributions(include_removed=True, include_suspended=True)),
+    type=BetterChoice(
+        sorted(
+            [
+                *get_available_distributions(include_removed=True, include_suspended=True),
+                *get_deprecated_provider_ids(),
+            ]
+        )
+    ),
     envvar="PROVIDER_ID",
     help="Provider_id to generate metadata for. If not specified, metadata for all packages will be generated. "
     "This is debug-only option. When this option is specified, the metadata produced for "
@@ -3880,7 +3888,8 @@ def generate_providers_metadata(
         console_print(metadata_dict)
         return
 
-    package_ids = list(get_provider_dependencies().keys())
+    # This file is the release history, so a deprecated provider has to stay in it.
+    package_ids = sorted([*get_provider_dependencies(), *get_deprecated_provider_ids()])
 
     # Hygiene pass: every entry in `provider.yaml`'s `versions:` list except
     # the first is supposed to be a published PyPI release. The first entry

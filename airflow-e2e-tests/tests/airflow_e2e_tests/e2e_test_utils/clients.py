@@ -16,6 +16,7 @@
 # under the License.
 from __future__ import annotations
 
+import json
 import time
 from datetime import UTC, datetime
 from functools import cached_property
@@ -187,6 +188,31 @@ class AirflowClient:
             method="GET",
             endpoint=f"dags/{dag_id}/dagRuns/{run_id}/taskInstances/{task_id}/xcomEntries/{key}?map_index={map_index}",
         )
+
+    def get_dag_run_result(self, dag_id: str, run_id: str, timeout: float = 600) -> dict:
+        """
+        Wait for a Dag run to end and return the last line the ``wait`` endpoint streams.
+
+        The line holds the run's ``state`` and, when a task is marked as the Dag result, ``results``, which
+        maps each result task's id to its return value.
+        """
+        # TODO: Cover a mapped result task, whose value is a list, once the language SDKs support them.
+        deadline = time.monotonic() + timeout
+        last_line = b""
+        with requests.get(
+            f"http://{DOCKER_COMPOSE_HOST_PORT}/api/v2/dags/{dag_id}/dagRuns/{run_id}/wait",
+            headers={"Authorization": f"Bearer {self.token}"},
+            params={"interval": 1},
+            stream=True,
+            timeout=timeout,
+        ) as response:
+            response.raise_for_status()
+            for line in response.iter_lines():
+                if line:
+                    last_line = line
+                if time.monotonic() > deadline:
+                    raise TimeoutError(f"Dag run {run_id} of {dag_id} did not finish within {timeout}s")
+        return json.loads(last_line)
 
     def get_variable(self, key: str):
         """Get an Airflow Variable via API."""

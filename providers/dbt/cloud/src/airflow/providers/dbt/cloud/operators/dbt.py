@@ -540,6 +540,7 @@ class DbtCloudListJobsOperator(BaseOperator):
     Retrieves metadata for all jobs tied to a specified dbt Cloud account. If a ``project_id`` is
     supplied, only jobs pertaining to this project id will be retrieved.
 
+    :param dbt_cloud_conn_id: The connection ID for connecting to dbt Cloud.
     :param account_id: Optional. If an account ID is not provided explicitly,
         the account ID from the dbt Cloud connection will be used.
     :param order_by: Optional. Field to order the result by. Use '-' to indicate reverse order.
