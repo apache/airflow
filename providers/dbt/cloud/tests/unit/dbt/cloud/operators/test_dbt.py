@@ -98,7 +98,7 @@ DEFAULT_ACCOUNT_JOB_RESPONSE = {
 
 
 def mock_response_json(response: dict):
-    run_response = MagicMock(**response)
+    run_response = MagicMock(spec=[*response, "json"], **response)
     run_response.json.return_value = response
     return run_response
 
@@ -451,7 +451,7 @@ class TestDbtCloudRunJobOperator:
 
     @patch(
         "airflow.providers.dbt.cloud.hooks.dbt.DbtCloudHook.get_job_by_name",
-        return_value=mock_response_json(DEFAULT_ACCOUNT_JOB_RESPONSE),
+        return_value=DEFAULT_ACCOUNT_JOB_RESPONSE["data"],
         autospec=True,
     )
     @patch(

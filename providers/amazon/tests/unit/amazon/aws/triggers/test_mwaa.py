@@ -114,8 +114,8 @@ class TestMwaaDagRunCompletedTrigger:
     @mock.patch.object(MwaaHook, "get_waiter", autospec=True)
     @mock.patch.object(MwaaHook, "get_async_conn", autospec=True)
     async def test_run_success(self, mock_async_conn, mock_get_waiter):
-        mock_async_conn.return_value.__aenter__.return_value = mock.MagicMock()
-        mock_get_waiter.return_value.wait = AsyncMock()
+        mock_async_conn.return_value.__aenter__.return_value = mock.sentinel.client
+        mock_get_waiter.return_value.wait = AsyncMock(spec=["__call__"])
         trigger = MwaaDagRunCompletedTrigger(**TRIGGER_DAG_RUN_KWARGS)
 
         generator = trigger.run()
@@ -164,8 +164,8 @@ class TestMwaaTaskCompletedTrigger:
     @mock.patch.object(MwaaHook, "get_waiter", autospec=True)
     @mock.patch.object(MwaaHook, "get_async_conn", autospec=True)
     async def test_run_success(self, mock_async_conn, mock_get_waiter):
-        mock_async_conn.return_value.__aenter__.return_value = mock.MagicMock()
-        mock_get_waiter.return_value.wait = AsyncMock()
+        mock_async_conn.return_value.__aenter__.return_value = mock.sentinel.client
+        mock_get_waiter.return_value.wait = AsyncMock(spec=["__call__"])
         trigger = MwaaTaskCompletedTrigger(**TRIGGER_TASK_KWARGS)
 
         generator = trigger.run()

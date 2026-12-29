@@ -26,6 +26,7 @@ from airflow.providers.amazon.aws.triggers.dynamodb import DynamoDBValueSensorTr
 from airflow.triggers.base import TriggerEvent
 
 from tests_common.test_utils.version_compat import AIRFLOW_V_3_0_PLUS
+from unit.amazon.aws.utils.boto_specs import get_client_class
 
 TEST_TABLE_NAME = "test-table"
 TEST_PK_NAME = "PK"
@@ -100,7 +101,8 @@ class TestDynamoDBValueSensorTrigger:
     @pytest.mark.asyncio
     @mock.patch("airflow.providers.amazon.aws.hooks.base_aws.AwsBaseHook.get_async_conn", autospec=True)
     async def test_run_success_when_value_matches(self, mock_async_conn):
-        client = AsyncMock()
+        client = mock.MagicMock(spec=get_client_class("dynamodb"))
+        client.get_item = AsyncMock(spec=["__call__"])
         mock_async_conn.return_value.__aenter__.return_value = client
         client.get_item.return_value = {
             "Item": {
@@ -123,7 +125,8 @@ class TestDynamoDBValueSensorTrigger:
     @mock.patch("airflow.providers.amazon.aws.hooks.base_aws.AwsBaseHook.get_async_conn", autospec=True)
     async def test_run_keeps_polling_until_value_matches(self, mock_async_conn, mock_sleep):
         mock_sleep.return_value = True
-        client = AsyncMock()
+        client = mock.MagicMock(spec=get_client_class("dynamodb"))
+        client.get_item = AsyncMock(spec=["__call__"])
         mock_async_conn.return_value.__aenter__.return_value = client
         client.get_item.side_effect = [
             {},  # item does not exist yet
@@ -144,7 +147,8 @@ class TestDynamoDBValueSensorTrigger:
     async def test_run_tolerates_client_error(self, mock_async_conn, mock_sleep):
         # Same tolerance as the sensor's poke: a ClientError means "not there yet", not failure.
         mock_sleep.return_value = True
-        client = AsyncMock()
+        client = mock.MagicMock(spec=get_client_class("dynamodb"))
+        client.get_item = AsyncMock(spec=["__call__"])
         mock_async_conn.return_value.__aenter__.return_value = client
         client.get_item.side_effect = [
             ClientError(
@@ -164,7 +168,8 @@ class TestDynamoDBValueSensorTrigger:
     @pytest.mark.asyncio
     @mock.patch("airflow.providers.amazon.aws.hooks.base_aws.AwsBaseHook.get_async_conn", autospec=True)
     async def test_run_success_with_multiple_expected_values(self, mock_async_conn):
-        client = AsyncMock()
+        client = mock.MagicMock(spec=get_client_class("dynamodb"))
+        client.get_item = AsyncMock(spec=["__call__"])
         mock_async_conn.return_value.__aenter__.return_value = client
         client.get_item.return_value = {
             "Item": {TEST_PK_NAME: {"S": TEST_PK_VALUE}, TEST_ATTRIBUTE_NAME: {"S": "Bar2"}}

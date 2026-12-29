@@ -26,6 +26,8 @@ from dateutil import parser
 
 from airflow.providers.amazon.aws.hooks.dms import DmsHook, DmsTaskWaiterStatus
 
+from unit.amazon.aws.utils.boto_specs import get_client_class
+
 MOCK_DATA = {
     "replication_task_id": "test_task",
     "source_endpoint_arn": "source-endpoint-arn",
@@ -457,20 +459,20 @@ class TestDmsHook:
         mock_conn.return_value.get_waiter.assert_called_with("replication_task_deleted")
         mock_conn.return_value.get_waiter.return_value.wait.assert_called_with(**expected_waiter_call_params)
 
-    @mock.patch.object(DmsHook, "conn")
+    @mock.patch.object(DmsHook, "conn", spec=get_client_class("dms"))
     def test_describe_config_no_filter(self, mock_conn):
         mock_conn.describe_replication_configs.return_value = MOCK_CONFIG_RESPONSE
         resp = self.dms.describe_replication_configs()
 
         assert len(resp) == 2
 
-    @mock.patch.object(DmsHook, "conn")
+    @mock.patch.object(DmsHook, "conn", spec=get_client_class("dms"))
     def test_describe_config_filter(self, mock_conn):
         filter = [{"Name": "replication-type", "Values": ["cdc"]}]
         self.dms.describe_replication_configs(filters=filter)
         mock_conn.describe_replication_configs.assert_called_with(Filters=filter)
 
-    @mock.patch.object(DmsHook, "conn")
+    @mock.patch.object(DmsHook, "conn", spec=get_client_class("dms"))
     def test_create_repl_config_kwargs(self, mock_conn):
         self.dms.create_replication_config(
             replication_config_id=MOCK_REPLICATION_CONFIG["ReplicationConfigIdentifier"],
@@ -513,7 +515,7 @@ class TestDmsHook:
             TableMappings=MOCK_REPLICATION_CONFIG["TableMappings"],
         )
 
-    @mock.patch.object(DmsHook, "conn")
+    @mock.patch.object(DmsHook, "conn", spec=get_client_class("dms"))
     def test_create_repl_config(self, mock_conn):
         mock_conn.create_replication_config.return_value = MOCK_REPLICATION_CONFIG_RESP
 
@@ -528,13 +530,13 @@ class TestDmsHook:
 
         assert resp == MOCK_REPLICATION_CONFIG_RESP["ReplicationConfig"]["ReplicationConfigArn"]
 
-    @mock.patch.object(DmsHook, "conn")
+    @mock.patch.object(DmsHook, "conn", spec=get_client_class("dms"))
     def test_describe_replications(self, mock_conn):
         mock_conn.describe_replication_tasks.return_value = MOCK_DESCRIBE_REPLICATIONS_RESP
         resp = self.dms.describe_replication_tasks()
         assert len(resp) == 2
 
-    @mock.patch.object(DmsHook, "conn")
+    @mock.patch.object(DmsHook, "conn", spec=get_client_class("dms"))
     def test_describe_replications_filter(self, mock_conn):
         filter = [
             {
@@ -545,7 +547,7 @@ class TestDmsHook:
         self.dms.describe_replication_tasks(filters=filter)
         mock_conn.describe_replication_tasks.assert_called_with(filters=filter)
 
-    @mock.patch.object(DmsHook, "conn")
+    @mock.patch.object(DmsHook, "conn", spec=get_client_class("dms"))
     def test_start_replication_args(self, mock_conn):
         self.dms.start_replication(
             replication_config_arn=MOCK_TASK_ARN,
@@ -556,7 +558,7 @@ class TestDmsHook:
             StartReplicationType="cdc",
         )
 
-    @mock.patch.object(DmsHook, "conn")
+    @mock.patch.object(DmsHook, "conn", spec=get_client_class("dms"))
     def test_start_replication_kwargs(self, mock_conn):
         self.dms.start_replication(
             replication_config_arn=MOCK_TASK_ARN,

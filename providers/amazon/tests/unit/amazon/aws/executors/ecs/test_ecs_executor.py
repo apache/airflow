@@ -28,7 +28,7 @@ from collections.abc import Callable
 from concurrent.futures import Future, wait
 from functools import partial
 from unittest import mock
-from unittest.mock import ANY, MagicMock, patch
+from unittest.mock import ANY, patch
 from uuid import UUID, uuid4
 
 import pytest
@@ -37,6 +37,7 @@ import yaml
 from botocore.exceptions import ClientError
 from inflection import camelize
 from semver import VersionInfo
+from sqlalchemy.orm import Session
 
 from airflow.executors.base_executor import BaseExecutor
 from airflow.models import TaskInstance
@@ -70,6 +71,7 @@ from tests_common.test_utils.version_compat import (
     AIRFLOW_V_3_3_PLUS,
     AIRFLOW_V_3_4_PLUS,
 )
+from unit.amazon.aws.utils.boto_specs import get_client_class
 
 if hasattr(BaseExecutor, "get_task_key"):
     from airflow.executors.workloads.types import TaskInstanceUuid
@@ -139,8 +141,8 @@ def mock_queue():
 
 
 def _generate_mock_cmd():
-    _mock = mock.Mock(spec=list)
-    _mock.__len__ = mock.Mock(return_value=3)  # Simply some int greater than 1
+    _mock = mock.MagicMock(spec=list)
+    _mock.__len__.return_value = 3  # Simply some int greater than 1
     return _mock
 
 
@@ -459,7 +461,7 @@ class TestAwsEcsExecutor:
         executor_key = (
             TaskInstanceUuid(workload.ti.id) if mock_executor.supports_task_instance_uuid else workload.ti.key
         )
-        mock_executor.queue_workload(workload, mock.Mock())
+        mock_executor.queue_workload(workload, mock.Mock(spec=Session))
 
         mock_executor.ecs.run_task.return_value = {
             "tasks": [
@@ -924,7 +926,6 @@ class TestAwsEcsExecutor:
                 {"arn": ARN1, "reason": "Sample Failure", "detail": "UnitTest Failure - Please ignore"}
             ],
         }
-        mock_executor._calculate_next_attempt_time = MagicMock(return_value=timezone.utcnow())
         task_key = mock_airflow_key()
         mock_executor.execute_async(task_key, mock_cmd)
         for _ in range(2):
@@ -1346,14 +1347,16 @@ class TestAwsEcsExecutor:
             task.hostname = None
             task.queued_dttm = dt.datetime.now()
             # Set up nested attributes for BundleInfo
-            task.dag_model = mock.Mock()
+            task.dag_model = mock.Mock(spec=["bundle_name", "relative_fileloc"])
             task.dag_model.bundle_name = "test_bundle"
             task.dag_model.relative_fileloc = "test_dag.py"
-            task.dag_version = mock.Mock(version_data=None)
-            task.dag_run = mock.Mock()
+            task.dag_version = mock.Mock(spec=["version_data"], version_data=None)
+            task.dag_run = mock.Mock(spec=["bundle_version", "context_carrier", "created_dag_version"])
             task.dag_run.bundle_version = "1.0.0"
             # ExecuteTask.make() sources version_data from the run's pinned version.
-            task.dag_run.created_dag_version = mock.Mock(version_data=None)
+            task.dag_run.created_dag_version = mock.Mock(
+                spec=["bundle_version", "version_data"], bundle_version="1.0.0", version_data=None
+            )
             task.dag_run.context_carrier = {}
 
             # Mock command generation based on Airflow version
@@ -1673,13 +1676,13 @@ class TestRunTaskThrottling:
         assert delays == [2, 4, 8, 16, 32, 4]
         assert mock_executor.pending_workloads[0].attempt_number == 2
 
-    @mock.patch.object(ecs_executor, "Stats")
-    def test_run_task_duration_is_timed(self, stats_mock, mock_executor):
+    @mock.patch.object(ecs_executor.Stats, "timer", autospec=True)
+    def test_run_task_duration_is_timed(self, mock_timer, mock_executor):
         mock_executor.execute_async(TaskInstanceKey("dag", "task", "run", 1, -1), ["airflow", "tasks", "run"])
 
         mock_executor.attempt_workload_runs()
 
-        stats_mock.timer.assert_called_once_with("ecs_executor.run_task.duration", tags={})
+        mock_timer.assert_called_once_with("ecs_executor.run_task.duration", tags={})
 
 
 class TestEcsExecutorConfig:
@@ -1872,7 +1875,7 @@ class TestEcsExecutorConfig:
         task_kwargs = ecs_executor_config.build_task_kwargs(conf)
         assert task_kwargs["platformVersion"] == templated_version
 
-    @mock.patch.object(EcsHook, "conn")
+    @mock.patch.object(EcsHook, "conn", spec=get_client_class("ecs"))
     def test_count_can_not_be_modified_by_the_user(
         self, _, assign_subnets, assign_container_name, monkeypatch
     ):
@@ -2036,7 +2039,7 @@ class TestEcsExecutorConfig:
             assert "launchType" not in task_kwargs
             assert task_kwargs["capacityProviderStrategy"] == valid_capacity_provider
 
-    @mock.patch.object(EcsHook, "conn")
+    @mock.patch.object(EcsHook, "conn", spec=get_client_class("ecs"))
     def test_providing_no_capacity_provider_no_lunch_type_with_cluster_default(self, mock_conn, set_env_vars):
         # If no capacity provider strategy is supplied and no launch type, but the
         # cluster has a default capacity provider strategy, use the cluster's default.
@@ -2051,7 +2054,7 @@ class TestEcsExecutorConfig:
             assert "capacityProviderStrategy" not in task_kwargs
             mock_conn.describe_clusters.assert_called_once()
 
-    @mock.patch.object(EcsHook, "conn")
+    @mock.patch.object(EcsHook, "conn", spec=get_client_class("ecs"))
     def test_providing_no_capacity_provider_no_lunch_type_no_cluster_default(self, mock_conn, set_env_vars):
         # If no capacity provider strategy is supplied and no launch type, and the cluster
         # does not have a default capacity provider strategy, use the FARGATE launch type.
@@ -2304,8 +2307,8 @@ class TestEcsExecutorConfig:
     def test_build_task_command_airflow3(self, mock_execute_task_class, mock_executor):
         """Test _build_task_command for Airflow 3.x+ using Task SDK."""
         mock_ti = mock.Mock(spec=TaskInstance)
-        mock_workload = mock.Mock()
         ser_workload = json.dumps({"task": "data"})
+        mock_workload = mock.Mock(spec=["model_dump_json"])
         mock_workload.model_dump_json.return_value = ser_workload
         mock_execute_task_class.make.return_value = mock_workload
 
