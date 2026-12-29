@@ -503,12 +503,18 @@ class _Recover(AbstractCapability[Any]):
 
 
 class _AnswerFromErrorHook(AbstractCapability[Any]):
-    """Returns ``outcome``, or raises it, from ``on_tool_execute_error``."""
+    """
+    Returns ``outcome``, or raises it, from ``on_tool_execute_error``.
 
-    def __init__(self, outcome: Exception | str) -> None:
+    With no ``outcome``, raises the error the hook was handed.
+    """
+
+    def __init__(self, outcome: Exception | str | None = None) -> None:
         self.outcome = outcome
 
     async def on_tool_execute_error(self, ctx, *, call, tool_def, args, error):
+        if self.outcome is None:
+            raise error
         if isinstance(self.outcome, Exception):
             raise self.outcome
         return self.outcome
@@ -886,6 +892,18 @@ class TestErrorHookRecovery:
         result = await agent.run("go")
 
         assert tool_returns(result) == f"{seen_by_snippet} up-data"
+
+    @pytest.mark.asyncio
+    async def test_raising_the_handed_error_again_fails_the_run(self):
+        snippet = "try:\n    await fetch(name='down')\nexcept Exception:\n    'ignored'"
+        agent = Agent(
+            FunctionModel(call_in_turn(("run_code", {"code": snippet}))),
+            toolsets=[flaky_toolset({"down": SQLToolsetConnectionError("down")})],
+            capabilities=[_AnswerFromErrorHook(), CodeMode(), AttemptFailureCapability()],
+        )
+
+        with pytest.raises(SQLToolsetConnectionError, match="down"):
+            await agent.run("go")
 
 
 class TestHookToolset:
