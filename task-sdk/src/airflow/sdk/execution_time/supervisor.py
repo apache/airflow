@@ -2945,12 +2945,13 @@ def make_buffered_socket_reader(
     # We need to start up the generator to get it to the point it's at waiting on the yield
     next(gen)
 
-    def process(buffer: bytearray) -> bytearray:
+    def process(buffer: bytearray, search_from: int = 0) -> bytearray:
         # We could have read multiple lines in one go, yield them all
-        while (newline_pos := buffer.find(b"\n")) != -1:
+        while (newline_pos := buffer.find(b"\n", search_from)) != -1:
             line = buffer[: newline_pos + 1]
             gen.send(line)
             buffer = buffer[newline_pos + 1 :]  # Update the buffer with remaining data
+            search_from = 0
         return buffer
 
     # Flush any complete lines that arrived before the selector was running.
@@ -2971,9 +2972,12 @@ def make_buffered_socket_reader(
                 buffer = bytearray()
             return False
 
+        # The buffer holds no newline before this read, so only the new bytes need scanning. Rescanning
+        # it all makes a single very long line cost quadratic time.
+        search_from = len(buffer)
         buffer.extend(read_buffer[:n_received])
         try:
-            buffer = process(buffer)
+            buffer = process(buffer, search_from)
         except StopIteration:
             return False
 

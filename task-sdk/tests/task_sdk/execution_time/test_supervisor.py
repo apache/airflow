@@ -7194,6 +7194,35 @@ class TestMakeBufferedSocketReader:
         finally:
             r.close()
 
+    def test_long_line_split_over_many_reads_is_not_rescanned(self):
+        """Each byte is searched for a newline once, not once per read of the same line."""
+        bytes_searched = 0
+
+        class CountingBytearray(bytearray):
+            def find(self, sub, start=0, end=None):
+                nonlocal bytes_searched
+                bytes_searched += len(self) - start
+                return super().find(sub, start, end)
+
+        received: list[bytes] = []
+        line = b"x" * 200_000 + b"\n"
+        r, w = socket.socketpair()
+        try:
+            with mock.patch(
+                "airflow.sdk.execution_time.supervisor.bytearray", CountingBytearray, create=True
+            ):
+                cb, _ = make_buffered_socket_reader(
+                    self._collecting_gen(received), on_close=lambda sock: None, buffer_size=4096
+                )
+            for start in range(0, len(line), 4096):
+                w.sendall(line[start : start + 4096])
+                assert cb(r) is True
+        finally:
+            r.close()
+            w.close()
+        assert received == [line]
+        assert bytes_searched <= 2 * len(line)
+
 
 class TestLengthPrefixedFrameReader:
     def test_recovers_from_short_read_on_header(self):
