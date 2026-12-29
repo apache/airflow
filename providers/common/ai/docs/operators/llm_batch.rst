@@ -181,7 +181,9 @@ For an ``anthropic:`` model the sampling settings (``temperature``, ``top_p``, `
 settings. Every other key (``metadata``, ``thinking``, ...) is an Anthropic Messages field and is
 merged into the request body as-is. A setting the model does not support, such as ``seed`` on
 Anthropic, fails validation before anything is submitted, because pydantic-ai would otherwise drop it
-without a warning.
+without a warning. ``anthropic`` 2 uses Anthropic API version ``2026-10-21``, which rejects
+``temperature``, ``top_p`` and ``top_k`` on every model, so pydantic-ai leaves them out of the request
+with a warning. Install ``anthropic<2`` to keep sending them to a model that accepts them.
 
 For a ``google:`` model only the sampling settings (``temperature``, ``top_p``, ``top_k``, ``seed``,
 ``presence_penalty``, ``frequency_penalty``, ``stop_sequences``) and the ``google_*`` settings are

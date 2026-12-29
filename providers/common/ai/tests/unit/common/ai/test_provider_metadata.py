@@ -151,12 +151,16 @@ DEPRECATED_UPSTREAM_MODULES = {"github"}
 # pydantic-ai gives one of these providers an `api_key` constructor parameter, this
 # must fail so a human re-evaluates whether the module belongs back in `LABELS` and
 # `provider.yaml`, instead of it staying excluded forever on a stale rationale.
-HOOK_INCOMPATIBLE_AUTH_MODULES = {"openai_codex", "openai_chatgpt"}
+HOOK_INCOMPATIBLE_AUTH_MODULES = {"openai_codex", "openai_chatgpt", "claude_agent"}
 
 # `openai_chatgpt` (pydantic-ai-slim 2.59.0, "Sign in with ChatGPT" plan usage) is excluded for
 # the same reason as `openai_codex`: `OpenAIChatGPTProvider.__init__` accepts no `api_key`, so the
 # connection password the hook sends cannot reach it; only an OAuth sign-in flow the hook cannot
 # express can.
+
+# `claude_agent` (pydantic-ai-slim 2.83.0) is excluded for the same reason:
+# `ClaudeAgentProvider.__init__` accepts only `cli_path` and `cwd`, and Claude Code signs requests
+# with the login of the user who runs it.
 
 # `pydantic_ai.providers.openai_codex` (the sole `HOOK_INCOMPATIBLE_AUTH_MODULES` member) was
 # added in pydantic-ai-slim 2.41.0 -- absent on 2.40.0 and below (bisected empirically; the
@@ -168,6 +172,7 @@ OPENAI_CODEX_AVAILABLE_FROM = Version("2.41.0")
 HOOK_INCOMPATIBLE_AUTH_MODULES_AVAILABLE_FROM = {
     "openai_codex": OPENAI_CODEX_AVAILABLE_FROM,
     "openai_chatgpt": Version("2.59.0"),
+    "claude_agent": Version("2.83.0"),
 }
 
 requires_openai_codex_module = pytest.mark.skipif(
