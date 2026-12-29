@@ -28,16 +28,16 @@ Changelog
 3.2.2
 .....
 
-.. TODO before merge — Confirm 3.2.2 without a major bump for #79801.
-   Check Dags that expect Jinja evaluation inside mapped SQL values.
-
 .. note::
 
     **Significant change — Mapped SQL arguments**
 
-    SQL check operators now preserve mapped values from upstream tasks literally.
-    If you expect a Jinja expression inside a mapped value to be evaluated,
-    render that expression in the upstream task before mapping.
+    ``SQLColumnCheckOperator``, ``SQLTableCheckOperator`` and ``SQLIntervalCheckOperator``
+    now preserve mapped values from upstream tasks literally. For example, if an upstream
+    task returns ``orders_{{ ds_nodash }}`` as a table name, the database can receive the
+    braces and reject the query. Render the date in the upstream task and return the
+    resolved name, such as ``orders_20261229``, before mapping. Templates supplied directly
+    as unmapped operator arguments still render.
 
 Bug Fixes
 ~~~~~~~~~

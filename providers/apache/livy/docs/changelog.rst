@@ -31,12 +31,6 @@ Changelog
 4.6.5
 .....
 
-.. TODO before merge — Confirm 4.6.5 without a major bump for #77584.
-   Check the batch ID and app_id returned after reconnecting.
-
-.. TODO before merge — Confirm 4.6.5 without a major bump for #79721.
-   Retest prefixed Livy endpoints with the RC2 fix.
-
 .. note::
 
     **Significant change — Reconnecting to a Livy batch**

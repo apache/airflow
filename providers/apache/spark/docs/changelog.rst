@@ -31,9 +31,6 @@ Changelog
 6.4.1
 .....
 
-.. TODO before merge — Confirm 6.4.1 without a major bump for #79412.
-   Verify driver pod tracking in custom and default namespaces.
-
 Bug Fixes
 ~~~~~~~~~
 

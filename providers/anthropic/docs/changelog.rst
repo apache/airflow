@@ -43,9 +43,6 @@ Changelog
 1.3.0
 .....
 
-.. TODO before merge — Confirm 1.3.0 without a major bump for #79333 and #79331.
-   Verify that async batch and session operations preserve existing hook calls.
-
 Features
 ~~~~~~~~
 

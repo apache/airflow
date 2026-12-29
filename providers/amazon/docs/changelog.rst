@@ -29,18 +29,6 @@ Changelog
 9.44.0
 ......
 
-.. TODO before merge — Confirm 9.44.0 without a major bump for #79300.
-   Check existing CloudWatch filters against the new stream names.
-
-.. TODO before merge — Confirm 9.44.0 without a major bump for #79294.
-   Review the shorter CloudWatch flush interval and timeout warnings.
-
-.. TODO before merge — Confirm 9.44.0 without a major bump for #79222.
-   Check SQS batch size and duplicate handling before downstream processing.
-
-.. TODO before merge — Confirm 9.44.0 without a major bump for #78909.
-   Verify that failing Glue tasks on ERROR and EXPIRED matches the intended contract.
-
 .. note::
 
   **Significant change — CloudWatch stream names**

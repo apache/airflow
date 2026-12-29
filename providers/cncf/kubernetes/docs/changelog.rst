@@ -30,9 +30,6 @@ Changelog
 12.1.1
 ......
 
-.. TODO before merge — Confirm 12.1.1 without a major bump for #76203 and #79379.
-   Retest Spark memory units and existing dictionary-valued env_vars.
-
 Bug Fixes
 ~~~~~~~~~
 
