@@ -36,6 +36,14 @@ branch_labels = None
 depends_on = None
 airflow_version = "3.5.0"
 
+deadline_alert = sa.table(
+    "deadline_alert",
+    sa.column("serialized_dag_id", sa.Uuid()),
+    sa.column("asset_id", sa.Integer()),
+    sa.column("cron", sa.String()),
+    sa.column("reference", sa.JSON()),
+)
+
 
 def upgrade():
     """Add asset_id, partition_key, cron, is_producer, on_resolve, and resolved_at columns for Asset Deadlines."""
@@ -80,9 +88,22 @@ def upgrade():
 def downgrade():
     """Remove asset deadline columns from deadline and deadline_alert tables."""
     with disable_sqlite_fkeys(op):
+        # The previous version assumes that every deadline belongs to a Dag run and crashes the scheduler on others.
+        op.execute("DELETE FROM deadline WHERE dagrun_id IS NULL")
+        op.execute(
+            sa.delete(deadline_alert).where(
+                sa.or_(
+                    deadline_alert.c.serialized_dag_id.is_(None),
+                    deadline_alert.c.asset_id.is_not(None),
+                    deadline_alert.c.cron.is_not(None),
+                    sa.cast(deadline_alert.c.reference, sa.Text).contains("AssetLastEventDeadline"),
+                )
+            )
+        )
         with op.batch_alter_table("deadline", schema=None) as batch_op:
-            batch_op.drop_index("deadline_asset_id_partition_idx")
+            # MySQL refuses to drop an index that a foreign key still needs.
             batch_op.drop_constraint(batch_op.f("deadline_asset_id_fkey"), type_="foreignkey")
+            batch_op.drop_index("deadline_asset_id_partition_idx")
             batch_op.drop_column("resolved_at")
             batch_op.drop_column("partition_key")
             batch_op.drop_column("asset_id")
