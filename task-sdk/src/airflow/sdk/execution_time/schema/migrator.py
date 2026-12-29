@@ -30,7 +30,7 @@ from __future__ import annotations
 
 import copy
 import functools
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any
 
 import attrs
 
@@ -143,7 +143,7 @@ class SchemaVersionMigrator:
         if (target_version := self.resolve_version(target_version)) == self._supervisor_version:
             return msg
         model = type(msg)
-        info = _BodyInfo(msg.model_dump(**cast("dict[str, Any]", {**dump_opts, "mode": "json"})))
+        info = _BodyInfo(msg.model_dump(**{**dump_opts, "mode": "json"}))
         for version in self._bundle.versions:
             if version.value > self._supervisor_version:
                 continue

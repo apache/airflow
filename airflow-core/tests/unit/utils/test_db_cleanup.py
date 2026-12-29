@@ -1316,8 +1316,8 @@ class TestDBCleanup:
                 exclude_dag_ids=exclude_dag_ids,
                 dry_run=True,
             )
-            for call in mock_logger.warning.call_args_list:
-                assert "Encountered error when attempting to clean table" not in str(call)
+            for warning_call in mock_logger.warning.call_args_list:
+                assert "Encountered error when attempting to clean table" not in str(warning_call)
 
         # Lets check we have the right error message just in case
         with (
@@ -1370,8 +1370,8 @@ class TestDBCleanup:
                 f"_airflow_deleted__.\n"
                 "This is irreversible. Consider backing up the tables first.\n"
             )
-            for table in tables:
-                expected += f"\n  {table}"
+            for table_name in tables:
+                expected += f"\n  {table_name}"
 
         mock_ask_yesno.return_value = True
         with (

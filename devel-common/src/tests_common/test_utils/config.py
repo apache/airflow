@@ -86,14 +86,16 @@ def conf_vars(overrides):
         if env in os.environ:
             original_env_vars[env] = os.environ.pop(env)
 
-        for i, conf in enumerate(configs):
-            originals[i][(section, key)] = conf.get(section, key) if conf.has_option(section, key) else None
+        for i, config in enumerate(configs):
+            originals[i][(section, key)] = (
+                config.get(section, key) if config.has_option(section, key) else None
+            )
             if value is not None:
-                if not conf.has_section(section):
-                    conf.add_section(section)
-                conf.set(section, key, value)
-            elif conf.has_section(section) and conf.has_option(section, key):
-                conf.remove_option(section, key)
+                if not config.has_section(section):
+                    config.add_section(section)
+                config.set(section, key, value)
+            elif config.has_section(section) and config.has_option(section, key):
+                config.remove_option(section, key)
 
     if "airflow.configuration" in sys.modules:
         settings.configure_vars()
@@ -103,14 +105,14 @@ def conf_vars(overrides):
     try:
         yield
     finally:
-        for i, conf in enumerate(configs):
+        for i, config in enumerate(configs):
             for (section, key), value in originals[i].items():
                 if value is not None:
-                    if not conf.has_section(section):
-                        conf.add_section(section)
-                    conf.set(section, key, value)
-                elif conf.has_section(section) and conf.has_option(section, key):
-                    conf.remove_option(section, key)
+                    if not config.has_section(section):
+                        config.add_section(section)
+                    config.set(section, key, value)
+                elif config.has_section(section) and config.has_option(section, key):
+                    config.remove_option(section, key)
 
         for env, value in original_env_vars.items():
             os.environ[env] = value
