@@ -73,6 +73,11 @@ Blob Storage Shared Access Key (optional)
     Specify the shared access key. Needed only for shared access key authentication.
     It can be left out to fall back on DefaultAzureCredential_.
 
+Blob Storage Account Key (optional)
+    Specify the account key, stored as ``account_key`` in the connection extra (see below).
+    The form shows this field on Airflow 3 only; on Airflow 2 set ``account_key`` in the Extra field.
+    It can be left out to fall back on DefaultAzureCredential_.
+
 SAS Token (optional)
     SAS Token for use with SAS Token authentication.
     It can be left out to fall back on DefaultAzureCredential_.

@@ -246,6 +246,7 @@ class TestDataflowHook:
             dataflow=mock_conn.return_value,
             project_number=TEST_PROJECT_ID,
             location=TEST_LOCATION,
+            num_retries=self.dataflow_hook.num_retries,
         )
         method_fetch_job_by_id.assert_called_once_with(TEST_JOB_ID)
 

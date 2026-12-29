@@ -18,7 +18,9 @@
 from __future__ import annotations
 
 from datetime import datetime
-from unittest.mock import MagicMock
+from unittest.mock import create_autospec
+
+from hmsclient import HMSClient
 
 from airflow.models.dag import DAG
 from airflow.providers.apache.hive.hooks.hive import HiveCliHook, HiveMetastoreHook, HiveServer2Hook
@@ -52,8 +54,9 @@ class TestHiveEnvironment:
 
 class MockHiveMetastoreHook(HiveMetastoreHook):
     def __init__(self, *args, **kwargs):
-        self._find_valid_server = MagicMock(return_value={})
-        self.get_metastore_client = MagicMock(return_value=MagicMock())
+        self.get_metastore_client = create_autospec(
+            self.get_metastore_client, return_value=create_autospec(HMSClient, instance=True)
+        )
         super().__init__()
 
 
@@ -67,9 +70,9 @@ class MockHiveCliHook(HiveCliHook):
         self.conn.login = None
         self.conn.password = None
 
-        self.conn.execute = MagicMock()
-        self.get_conn = MagicMock(return_value=self.conn)
-        self.get_connection = MagicMock(return_value=MockDBConnection({}))
+        self.conn.execute = create_autospec(self.conn.execute)
+        self.get_conn = create_autospec(self.get_conn, return_value=self.conn)
+        self.get_connection = create_autospec(self.get_connection, return_value=MockDBConnection({}))
 
 
 class InvalidHiveCliHook(HiveCliHook):
@@ -82,28 +85,28 @@ class InvalidHiveCliHook(HiveCliHook):
         self.conn.login = None
         self.conn.password = None
 
-        self.conn.execute = MagicMock()
-        self.get_conn = MagicMock(return_value=self.conn)
-        self.get_connection = MagicMock(return_value=MockDBConnection({}))
+        self.conn.execute = create_autospec(self.conn.execute)
+        self.get_conn = create_autospec(self.get_conn, return_value=self.conn)
+        self.get_connection = create_autospec(self.get_connection, return_value=MockDBConnection({}))
 
 
 class MockHiveServer2Hook(HiveServer2Hook):
     def __init__(self, *args, **kwargs):
         super().__init__()
         self.mock_cursor = kwargs.get("connection_cursor", MockConnectionCursor())
-        self.mock_cursor.execute = MagicMock()
-        self.get_conn = MagicMock(return_value=self.mock_cursor)
-        self.get_connection = MagicMock(return_value=MockDBConnection({}))
+        self.mock_cursor.execute = create_autospec(self.mock_cursor.execute)
+        self.get_conn = create_autospec(self.get_conn, return_value=self.mock_cursor)
+        self.get_connection = create_autospec(self.get_connection, return_value=MockDBConnection({}))
 
 
 class MockMySqlHook(MySqlHook):
     def __init__(self, *args, **kwargs):
         self.conn = MockConnectionCursor()
 
-        self.conn.execute = MagicMock()
-        self.get_conn = MagicMock(return_value=self.conn)
-        self.get_records = MagicMock(return_value=[])
-        self.insert_rows = MagicMock(return_value=True)
+        self.conn.execute = create_autospec(self.conn.execute)
+        self.get_conn = create_autospec(self.get_conn, return_value=self.conn)
+        self.get_records = create_autospec(self.get_records, return_value=[])
+        self.insert_rows = create_autospec(self.insert_rows, return_value=True)
         super().__init__(*args, **kwargs)
 
     def get_connection(self, *args, **kwargs):
@@ -113,10 +116,9 @@ class MockMySqlHook(MySqlHook):
 class MockDBConnection:
     def __init__(self, extra_dejson=None, *args, **kwargs):
         self.extra_dejson = extra_dejson
-        self.get_records = MagicMock(return_value=[["test_record"]])
 
-        output = kwargs.get("output", ["" for _ in range(10)])
-        self.readline = MagicMock(side_effect=[line.encode() for line in output])
+    def get_records(self, sql, parameters=None):
+        return [["test_record"]]
 
     def status(self, *args, **kwargs):
         return True
@@ -168,7 +170,7 @@ class MockConnectionCursor(BaseMockConnectionCursor):
 class MockStdOut:
     def __init__(self, *args, **kwargs):
         output = kwargs.get("output", ["" for _ in range(10)])
-        self.readline = MagicMock(side_effect=[line.encode() for line in output])
+        self.readline = iter([line.encode() for line in output]).__next__
 
 
 class MockSubProcess:

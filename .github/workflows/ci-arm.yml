@@ -60,7 +60,7 @@ jobs:
     # A scheduled canary is not needed when the last completed full run of this workflow on the
     # branch tested the same commit and succeeded: it would only repeat that run. A push run tests
     # the changes since the last successful run of this workflow on the branch, found here. Marking
-    # a draft pull request ready is not needed when its head already has a passing `CI passed`.
+    # a draft pull request ready is not needed when the latest `CI passed` of its head succeeded.
     # This job runs for every event, with no steps for the others: every other job depends on it
     # through `build-info`, and GitHub skips the whole dependency chain below a skipped job unless
     # each job in it has a status function such as `always()` in its `if:`.
@@ -96,12 +96,15 @@ jobs:
           # Draft pull requests get CI on `opened` and `synchronize`, so marking one ready usually
           # repeats a run that already passed. Only a job that ran as `CI passed` counts: a gate-only
           # run and a cancelled run succeed under another name of the job and did not test the head,
-          # while a run skipped here reports `CI passed` only when an earlier run already did. A head
-          # whose runs failed, were cancelled or wait for approval, such as a scheduled CI upgrade
-          # pull request's, is tested in full.
+          # while a run skipped here reports `CI passed` only when an earlier run already did. The
+          # latest `CI passed` of the head decides: the run skipped here reports it again, so an
+          # older pass must not turn a newer failure green, such as that of a run started by
+          # reopening the pull request. A head whose runs failed, were cancelled or wait for
+          # approval, such as a scheduled CI upgrade pull request's, is tested in full.
           if ! passed="$(gh api "repos/${REPOSITORY}/commits/${HEAD_SHA}/check-runs" -X GET \
             -f check_name="CI passed" -f filter=latest -F per_page=100 \
-            --jq '[.check_runs[] | select(.conclusion == "success")][0].html_url // ""')"; then
+            --jq '.check_runs | sort_by(.started_at) | last
+                  | select(.conclusion == "success") | .html_url')"; then
             # Fail open: a failed lookup must not skip the run.
             echo "::warning::Could not check the earlier runs of ${HEAD_SHA}, running CI"
             passed=""
@@ -294,6 +297,7 @@ jobs:
       run-task-sdk-integration-tests: ${{ steps.selective-checks.outputs.run-task-sdk-integration-tests }}
       run-breeze-integration-tests: ${{ steps.selective-checks.outputs.run-breeze-integration-tests }}
       run-scripts-tests: ${{ steps.selective-checks.outputs.run-scripts-tests }}
+      run-deprecated-providers-tests: ${{ steps.selective-checks.outputs.run-deprecated-providers-tests }}
       runner-type: ${{ steps.selective-checks.outputs.runner-type }}
       in-memory-runner-type: ${{ steps.selective-checks.outputs.in-memory-runner-type }}
       run-ui-tests: ${{ steps.selective-checks.outputs.run-ui-tests }}
@@ -519,6 +523,7 @@ jobs:
       canary-run: ${{needs.build-info.outputs.canary-run}}
       run-breeze-integration-tests: ${{needs.build-info.outputs.run-breeze-integration-tests}}
       run-scripts-tests: ${{needs.build-info.outputs.run-scripts-tests}}
+      run-deprecated-providers-tests: ${{needs.build-info.outputs.run-deprecated-providers-tests}}
       run-generic-basic-tests: ${{needs.build-info.outputs.run-generic-basic-tests}}
       has-added-or-renamed-files: ${{needs.build-info.outputs.has-added-or-renamed-files}}
       run-shared-distributions-tests: ${{needs.build-info.outputs.run-shared-distributions-tests}}
@@ -2001,6 +2006,7 @@ jobs:
         if: steps.notification.outputs.action == 'notify_new'
         uses: slackapi/slack-github-action@0bc3581177d9a0f8d555e07689384b376528e8fa  # v4.1.0
         with:
+          errors: true
           method: chat.postMessage
           token: ${{ secrets.SLACK_BOT_TOKEN }}
           # yamllint disable rule:line-length
@@ -2017,6 +2023,7 @@ jobs:
         if: steps.notification.outputs.action == 'notify_reminder'
         uses: slackapi/slack-github-action@0bc3581177d9a0f8d555e07689384b376528e8fa  # v4.1.0
         with:
+          errors: true
           method: chat.postMessage
           token: ${{ secrets.SLACK_BOT_TOKEN }}
           # yamllint disable rule:line-length
@@ -2033,6 +2040,7 @@ jobs:
         if: steps.notification.outputs.action == 'notify_recovery'
         uses: slackapi/slack-github-action@0bc3581177d9a0f8d555e07689384b376528e8fa  # v4.1.0
         with:
+          errors: true
           method: chat.postMessage
           token: ${{ secrets.SLACK_BOT_TOKEN }}
           # yamllint disable rule:line-length

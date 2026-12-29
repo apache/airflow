@@ -24,6 +24,7 @@
   let selectedIndex = 0;
   let currentResults = [];
   let searchId = 0;
+  const trackSearch = window.createRegistrySearchTracker('registry');
 
   // Type labels/icons loaded from types.json (injected via base.njk)
   const typeLabels = {};
@@ -217,6 +218,7 @@
         </div>
       `;
       currentResults = [];
+      trackSearch('', 0);
       const statusEl = document.getElementById('search-status');
       if (statusEl) {
         statusEl.textContent = '';
@@ -238,6 +240,7 @@
 
       if (thisSearchId === searchId) {
         renderResults(results, true);
+        trackSearch(currentQuery, results.length);
       }
     }
   });

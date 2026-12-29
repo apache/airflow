@@ -19,8 +19,9 @@ Serialize the Dags of test_dags.yaml with Airflow's own serializer.
 
 Each Dag is built with the Python authoring API and written as ``DagSerialization.to_dict`` returns it,
 keyed by Dag id. ``--receive`` also takes a language SDK's output as Airflow receives it: it fills in the
-Dag fields the SDK leaves to Airflow's config with ``DagSerialization.fill_config_defaults``, writes the
-result, and checks every Dag with ``DagSerialization.validate_serialized_dag``. compare.py runs it as::
+Dag and task defaults the SDK leaves to Airflow's config with ``DagSerialization.fill_config_defaults``,
+writes the result, and checks every Dag with ``DagSerialization.validate_serialized_dag``. compare.py runs
+it as::
 
     uv run --project airflow-core --no-dev python scripts/ci/lang_sdk_serialization/serialize_python.py \
         scripts/ci/lang_sdk_serialization/test_dags.yaml serialized_python.json \
@@ -39,9 +40,10 @@ from typing import Any
 import yaml
 
 from airflow.providers.standard.operators.trigger_dagrun import TriggerDagRunOperator
-from airflow.sdk import DAG, BaseOperator, Label, TaskGroup
+from airflow.sdk import DAG, BaseOperator, Label, Param, TaskGroup
 from airflow.sdk.bases.branch import BaseBranchOperator
 from airflow.sdk.definitions._internal.loop import LoopTaskGroup, add_loop_gate
+from airflow.sdk.definitions.retry_policy import ExceptionRetryPolicy
 from airflow.serialization.serialized_objects import DagSerialization
 
 
@@ -67,24 +69,69 @@ def construct_timedelta(loader: yaml.SafeLoader, node: yaml.ScalarNode) -> datet
     return datetime.timedelta(seconds=float(loader.construct_scalar(node)))
 
 
-yaml.SafeLoader.add_constructor("!datetime", construct_datetime)
-yaml.SafeLoader.add_constructor("!timedelta", construct_timedelta)
+class DagsLoader(yaml.SafeLoader):
+    """Reads ``test_dags.yaml``, whose ``!datetime`` and ``!timedelta`` tags stay off the global SafeLoader."""
+
+
+DagsLoader.add_constructor("!datetime", construct_datetime)
+DagsLoader.add_constructor("!timedelta", construct_timedelta)
+
+
+def load_cases(path: Path) -> list[dict[str, Any]]:
+    return yaml.load(path.read_text(), Loader=DagsLoader)["dags"]
+
+
+def build_params(spec: dict[str, Any]) -> dict[str, Any]:
+    """Return *spec* with its ``params`` list as the dict of Params that DAG and operators take."""
+    if "params" not in spec:
+        return spec
+    params = {
+        entry["name"]: Param(
+            **({} if entry.get("required") else {"default": entry.get("default")}),
+            description=entry.get("description"),
+            schema=entry.get("schema", {}),
+        )
+        for entry in spec["params"]
+    }
+    return {**spec, "params": params}
 
 
 def build_task(dag: DAG, task: dict[str, Any], group: TaskGroup | None) -> BaseOperator:
     """Build one task of a case with the operator that stands for it."""
     task_id = task["task_id"]
-    spec = task.get("spec", {})
+    spec = build_params(task.get("spec", {}))
+    is_setup = task.get("is_setup", False)
+    is_teardown = task.get("is_teardown", False)
+    if is_setup and is_teardown:
+        raise ValueError(f"task {task_id!r}: is_setup and is_teardown cannot both be set")
+    if (is_setup or is_teardown) and "branch" in task:
+        raise ValueError(f"task {task_id!r}: a setup or a teardown cannot be combined with branch")
+    spec = dict(spec)
+    if "retry_policy" in task:
+        spec["retry_policy"] = ExceptionRetryPolicy(rules=[]) if task["retry_policy"] else None
+    # Python lets only a teardown set on_failure_fail_dagrun, and as_teardown is what makes the task one.
+    on_failure_fail_dagrun = spec.pop("on_failure_fail_dagrun", None) if is_teardown else None
+    built: BaseOperator
     if "trigger_dag_run" in task:
-        return TriggerDagRunOperator(
+        built = TriggerDagRunOperator(
             task_id=task_id, dag=dag, task_group=group, **task["trigger_dag_run"], **spec
         )
-    operator = NoopBranchOperator if "branch" in task else NoopOperator
-    return operator(task_id=task_id, dag=dag, task_group=group, **spec)
+    else:
+        operator = NoopBranchOperator if "branch" in task else NoopOperator
+        built = operator(task_id=task_id, dag=dag, task_group=group, **spec)
+    if is_teardown:
+        return built.as_teardown(on_failure_fail_dagrun=on_failure_fail_dagrun)
+    return built.as_setup() if is_setup else built
 
 
 def build_dag(case: dict[str, Any]) -> DAG:
-    dag = DAG(case["dag_id"], **case.get("spec", {}))
+    spec = dict(build_params(case.get("spec", {})))
+    if case.get("retry_policy"):
+        spec["default_args"] = {
+            **spec.get("default_args", {}),
+            "retry_policy": ExceptionRetryPolicy(rules=[]),
+        }
+    dag = DAG(case["dag_id"], **spec)
     loops = {loop["group"]: loop for loop in case.get("loops", [])}
     groups: dict[str, TaskGroup] = {}
     loop_groups: dict[str, LoopTaskGroup] = {}
@@ -171,7 +218,7 @@ def main() -> None:
     )
     args = parser.parse_args()
 
-    cases = yaml.safe_load(args.test_dags.read_text())["dags"]
+    cases = load_cases(args.test_dags)
     serialized = {case["dag_id"]: DagSerialization.to_dict(build_dag(case)) for case in cases}
     args.output.write_text(json.dumps(serialized, indent=2) + "\n")
     if args.receive:

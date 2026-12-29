@@ -29,7 +29,7 @@ import { MappedTaskList } from "./MappedTaskList";
 
 const instances = [
   { map_index: 3, rendered_map_index: null, state: "success" },
-  { map_index: 4, rendered_map_index: "us-east", state: "failed" },
+  { map_index: 4, region_id: "pass", region_index: 4, rendered_map_index: "us-east", state: "failed" },
   { map_index: 5, rendered_map_index: "5", state: "skipped" },
   { map_index: 6, rendered_map_index: "s3://lake/raw/2026/12/08/file_0042.parquet", state: "success" },
 ] as unknown as Array<TaskInstanceResponse>;
@@ -60,14 +60,14 @@ const renderAt = (url: string, pageCount = 1) => {
 };
 
 describe("MappedTaskList", () => {
-  it("links each map index to its instance and drops the pinned try", () => {
+  it("links each map index to its instance, in its loop iteration, and drops the pinned try", () => {
     renderAt("/dags/dag/runs/run?try_number=2&region_index=1&view=graph");
 
     const links = screen.getAllByRole("link");
 
     expect(links.map((link) => link.getAttribute("href"))).toEqual([
       "/dags/dag/runs/run/tasks/load/mapped/3?view=graph",
-      "/dags/dag/runs/run/tasks/load/mapped/4?view=graph",
+      "/dags/dag/runs/run/tasks/load/mapped/4?view=graph&region_id=pass&region_index=4",
       "/dags/dag/runs/run/tasks/load/mapped/5?view=graph",
       "/dags/dag/runs/run/tasks/load/mapped/6?view=graph",
     ]);

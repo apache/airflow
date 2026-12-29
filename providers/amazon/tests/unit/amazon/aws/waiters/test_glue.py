@@ -22,7 +22,11 @@ import boto3
 import botocore
 import pytest
 
-from airflow.providers.amazon.aws.hooks.glue import GlueDataQualityHook, GlueJobHook
+from airflow.providers.amazon.aws.hooks.glue import (
+    JOB_RUN_FAILURE_STATES,
+    GlueDataQualityHook,
+    GlueJobHook,
+)
 from airflow.providers.amazon.aws.sensors.glue import (
     GlueDataQualityRuleRecommendationRunSensor,
     GlueDataQualityRuleSetEvaluationRunSensor,
@@ -49,7 +53,9 @@ class TestGlueDataQualityRuleSetEvaluationRunCompleteWaiter(TestGlueDataQualityC
 
     @pytest.fixture
     def mock_get_job(self):
-        with mock.patch.object(self.client, "get_data_quality_ruleset_evaluation_run") as mock_getter:
+        with mock.patch.object(
+            self.client, "get_data_quality_ruleset_evaluation_run", autospec=True
+        ) as mock_getter:
             yield mock_getter
 
     @pytest.mark.parametrize("state", GlueDataQualityRuleSetEvaluationRunSensor.SUCCESS_STATES)
@@ -80,7 +86,9 @@ class TestGlueDataQualityRuleRecommendationRunCompleteWaiter(TestGlueDataQuality
 
     @pytest.fixture
     def mock_get_job(self):
-        with mock.patch.object(self.client, "get_data_quality_rule_recommendation_run") as mock_getter:
+        with mock.patch.object(
+            self.client, "get_data_quality_rule_recommendation_run", autospec=True
+        ) as mock_getter:
             yield mock_getter
 
     @pytest.mark.parametrize("state", GlueDataQualityRuleRecommendationRunSensor.SUCCESS_STATES)
@@ -118,7 +126,7 @@ class TestGlueJobCompleteWaiter(TestGlueJobCompleteCustomWaiterBase):
 
     @pytest.fixture
     def mock_get_job(self):
-        with mock.patch.object(self.client, "get_job_run") as mock_getter:
+        with mock.patch.object(self.client, "get_job_run", autospec=True) as mock_getter:
             yield mock_getter
 
     @pytest.mark.parametrize("state", ["SUCCEEDED"])
@@ -127,12 +135,14 @@ class TestGlueJobCompleteWaiter(TestGlueJobCompleteCustomWaiterBase):
 
         GlueJobHook().get_waiter(self.WAITER_NAME).wait(JobName="example", RunId="run_id")
 
-    @pytest.mark.parametrize("state", ["STOPPED", "FAILED", "ERROR", "TIMEOUT"])
+    @pytest.mark.parametrize("state", JOB_RUN_FAILURE_STATES)
     def test_glue_job_run_failure(self, state, mock_get_job):
         mock_get_job.return_value = {"JobRun": {"JobRunState": state}}
 
-        with pytest.raises(botocore.exceptions.WaiterError):
-            GlueJobHook().get_waiter(self.WAITER_NAME).wait(JobName="example", RunId="run_id")
+        with pytest.raises(botocore.exceptions.WaiterError, match="terminal failure state"):
+            GlueJobHook().get_waiter(self.WAITER_NAME).wait(
+                JobName="example", RunId="run_id", WaiterConfig={"Delay": 0.01, "MaxAttempts": 1}
+            )
 
     @pytest.mark.parametrize("intermediate", ["STARTING", "RUNNING", "STOPPING"])
     def test_glue_job_run_retry_then_success(self, intermediate, mock_get_job):

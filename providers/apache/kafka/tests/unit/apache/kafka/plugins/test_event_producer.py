@@ -21,13 +21,14 @@ import importlib
 import json
 from collections.abc import Callable
 from datetime import UTC, datetime
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, create_autospec, patch
 
 import pytest
-from confluent_kafka import KafkaError
+from confluent_kafka import KafkaError, Message, Producer
 
 from airflow.exceptions import AirflowProviderDeprecationWarning
 from airflow.models import Connection
+from airflow.providers.apache.kafka.hooks.produce import KafkaProducerHook
 from airflow.providers.apache.kafka.plugins import event_producer
 from airflow.providers.apache.kafka.plugins.event_producer import DagRunListener, TaskListener
 
@@ -134,7 +135,7 @@ def task_instance_topic(separate_topics):
 
 @pytest.fixture
 def dr_mock():
-    dr_mock = MagicMock()
+    dr_mock = MagicMock(spec=["dag_id", "run_id", "run_type", "logical_date", "start_date", "end_date"])
     dr_mock.dag_id = _DAG_ID
     dr_mock.run_id = _DAG_RUN_ID
     dr_mock.run_type = _RUN_TYPE
@@ -146,7 +147,7 @@ def dr_mock():
 
 @pytest.fixture
 def ti_mock():
-    ti_mock = MagicMock()
+    ti_mock = MagicMock(spec=["dag_id", "run_id", "task_id", "try_number", "map_index"])
     ti_mock.dag_id = _DAG_ID
     ti_mock.run_id = _DAG_RUN_ID
     ti_mock.task_id = _TASK_ID
@@ -158,10 +159,10 @@ def ti_mock():
 @pytest.fixture
 def kafka_producer_mock():
     """Patches the Producer class used by KafkaProducerHook."""
-    mock = MagicMock()
+    mock = MagicMock(spec=Producer)
     # Make the topic check succeed for any configured topic name.
     mock.list_topics.return_value.topics.__contains__.return_value = True
-    with patch(_PRODUCER_CLS, return_value=mock):
+    with patch(_PRODUCER_CLS, return_value=mock, autospec=True):
         yield mock
 
 
@@ -338,9 +339,9 @@ class TestGetProducer:
             yield
 
     def test_producer_cached_on_success(self):
-        kafka_producer_mock = MagicMock()
+        kafka_producer_mock = MagicMock(spec=Producer)
 
-        with patch(_PRODUCER_CLS, return_value=kafka_producer_mock) as producer_cls_mock:
+        with patch(_PRODUCER_CLS, return_value=kafka_producer_mock, autospec=True) as producer_cls_mock:
             producer1 = event_producer._get_producer()
             producer2 = event_producer._get_producer()
 
@@ -349,10 +350,10 @@ class TestGetProducer:
         producer_cls_mock.assert_called_once()
 
     def test_init_failure_warns_and_returns_none(self, monkeypatch):
-        log_warning_mock = MagicMock()
+        log_warning_mock = create_autospec(event_producer.log.warning)
         monkeypatch.setattr(event_producer.log, "warning", log_warning_mock)
 
-        with patch(_PRODUCER_CLS, side_effect=ValueError("boom")):
+        with patch(_PRODUCER_CLS, side_effect=ValueError("boom"), autospec=True):
             assert event_producer._get_producer() is None
 
         log_warning_mock.assert_called_once()
@@ -363,22 +364,22 @@ class TestGetProducer:
     def test_atexit_register(self, monkeypatch):
         """On success, _get_producer registers a flush handler with atexit so any
         pending messages are delivered to the broker when the process exits."""
-        kafka_producer_mock = MagicMock()
+        kafka_producer_mock = MagicMock(spec=Producer)
 
-        register_mock = MagicMock()
+        register_mock = create_autospec(event_producer.atexit.register)
         monkeypatch.setattr(event_producer.atexit, "register", register_mock)
 
-        with patch(_PRODUCER_CLS, return_value=kafka_producer_mock):
+        with patch(_PRODUCER_CLS, return_value=kafka_producer_mock, autospec=True):
             event_producer._get_producer()
 
         register_mock.assert_called_once_with(event_producer._flush_producer_at_exit, kafka_producer_mock)
 
     def test_hook_built_from_event_producer_config(self):
         """The plugin section's ``kafka_config_id`` is forwarded to the hook."""
-        hook_mock = MagicMock()
+        hook_mock = MagicMock(spec=KafkaProducerHook)
 
         with conf_vars({("kafka_event_producer", "kafka_config_id"): "kafka_events"}):
-            with patch(_PRODUCER_HOOK_CLS, return_value=hook_mock) as hook_cls_mock:
+            with patch(_PRODUCER_HOOK_CLS, return_value=hook_mock, autospec=True) as hook_cls_mock:
                 producer = event_producer._get_producer()
 
         hook_cls_mock.assert_called_once_with(kafka_config_id="kafka_events")
@@ -386,9 +387,9 @@ class TestGetProducer:
 
     def test_hook_defaults_when_options_unset(self):
         """Without plugin options the hook falls back to its own defaults."""
-        hook_mock = MagicMock()
+        hook_mock = MagicMock(spec=KafkaProducerHook)
 
-        with patch(_PRODUCER_HOOK_CLS, return_value=hook_mock) as hook_cls_mock:
+        with patch(_PRODUCER_HOOK_CLS, return_value=hook_mock, autospec=True) as hook_cls_mock:
             event_producer._get_producer()
 
         # Unset options must not be passed to the hook at all (e.g. as ""), so the
@@ -414,10 +415,10 @@ class TestCheckTopicExists:
             yield
 
     def test_topic_exists_kept_for_process_lifetime(self, topic_type):
-        kafka_producer_mock = MagicMock()
+        kafka_producer_mock = MagicMock(spec=Producer)
         kafka_producer_mock.list_topics.return_value.topics.__contains__.return_value = True
 
-        with patch(_PRODUCER_CLS, return_value=kafka_producer_mock):
+        with patch(_PRODUCER_CLS, return_value=kafka_producer_mock, autospec=True):
             assert event_producer._check_topic_exists(topic_type) is True
             # Once confirmed, the broker is not queried again.
             assert event_producer._check_topic_exists(topic_type) is True
@@ -425,13 +426,13 @@ class TestCheckTopicExists:
         kafka_producer_mock.list_topics.assert_called_once()
 
     def test_topic_doesnt_exist(self, monkeypatch, topic_type, dagrun_topic, task_instance_topic):
-        kafka_producer_mock = MagicMock()
+        kafka_producer_mock = MagicMock(spec=Producer)
         kafka_producer_mock.list_topics.return_value.topics.__contains__.return_value = False
 
-        log_warning_mock = MagicMock()
+        log_warning_mock = create_autospec(event_producer.log.warning)
         monkeypatch.setattr(event_producer.log, "warning", log_warning_mock)
 
-        with patch(_PRODUCER_CLS, return_value=kafka_producer_mock):
+        with patch(_PRODUCER_CLS, return_value=kafka_producer_mock, autospec=True):
             assert event_producer._check_topic_exists(topic_type) is False
 
         log_warning_mock.assert_called_once()
@@ -454,15 +455,19 @@ class TestCheckTopicExists:
         def _mock_topic_exists(topic):
             return topic == _TASK_INSTANCE_TOPIC
 
-        kafka_producer_mock = MagicMock()
+        kafka_producer_mock = MagicMock(spec=Producer)
         kafka_producer_mock.list_topics.return_value.topics.__contains__.side_effect = _mock_topic_exists
 
-        log_warning_mock = MagicMock()
+        log_warning_mock = create_autospec(event_producer.log.warning)
         monkeypatch.setattr(event_producer.log, "warning", log_warning_mock)
 
         with (
-            patch(_PRODUCER_CLS, return_value=kafka_producer_mock),
-            patch("airflow.providers.apache.kafka.plugins.event_producer.time.monotonic", return_value=60.0),
+            patch(_PRODUCER_CLS, return_value=kafka_producer_mock, autospec=True),
+            patch(
+                "airflow.providers.apache.kafka.plugins.event_producer.time.monotonic",
+                return_value=60.0,
+                autospec=True,
+            ),
         ):
             assert event_producer._check_topic_exists(event_producer.EventProducerKafkaTopic.DAG_RUN) is False
             assert event_producer._check_topic_exists(event_producer.EventProducerKafkaTopic.TASK_INSTANCE)
@@ -486,13 +491,13 @@ class TestCheckTopicExists:
         assert retry_interval_arg == event_producer._get_topic_check_retry_interval()
 
     def test_list_topics_failure_warns_and_sets_cooldown(self, monkeypatch, topic_type):
-        kafka_producer_mock = MagicMock()
+        kafka_producer_mock = MagicMock(spec=Producer)
         kafka_producer_mock.list_topics.side_effect = ValueError("broker down")
 
-        log_warning_mock = MagicMock()
+        log_warning_mock = create_autospec(event_producer.log.warning)
         monkeypatch.setattr(event_producer.log, "warning", log_warning_mock)
 
-        with patch(_PRODUCER_CLS, return_value=kafka_producer_mock):
+        with patch(_PRODUCER_CLS, return_value=kafka_producer_mock, autospec=True):
             assert event_producer._check_topic_exists(topic_type) is False
             # Within the cooldown window the check is not retried.
             assert event_producer._check_topic_exists(topic_type) is False
@@ -505,11 +510,11 @@ class TestCheckTopicExists:
         time_now = [1000.0]
         monkeypatch.setattr(event_producer.time, "monotonic", lambda: time_now[0])
 
-        kafka_producer_mock = MagicMock()
+        kafka_producer_mock = MagicMock(spec=Producer)
         # The topic doesn't exist yet.
         kafka_producer_mock.list_topics.return_value.topics.__contains__.return_value = False
 
-        with patch(_PRODUCER_CLS, return_value=kafka_producer_mock):
+        with patch(_PRODUCER_CLS, return_value=kafka_producer_mock, autospec=True):
             # First check fails: the topic is missing.
             assert event_producer._check_topic_exists(topic_type) is False
             assert kafka_producer_mock.list_topics.call_count == 1
@@ -529,7 +534,7 @@ class TestCheckTopicExists:
         time_now = [1000.0]
         monkeypatch.setattr(event_producer.time, "monotonic", lambda: time_now[0])
 
-        with patch(_PRODUCER_CLS, side_effect=ValueError("boom")) as producer_cls_mock:
+        with patch(_PRODUCER_CLS, side_effect=ValueError("boom"), autospec=True) as producer_cls_mock:
             assert event_producer._check_topic_exists(topic_type) is False
             assert producer_cls_mock.call_count == 1
 
@@ -562,15 +567,15 @@ class TestCheckTopicExists:
         time_now = [1000.0]
         monkeypatch.setattr(event_producer.time, "monotonic", lambda: time_now[0])
 
-        kafka_producer_mock = MagicMock()
+        kafka_producer_mock = MagicMock(spec=Producer)
         kafka_producer_mock.list_topics.return_value.topics.__contains__.return_value = True
-        with patch(_PRODUCER_CLS, return_value=kafka_producer_mock):
+        with patch(_PRODUCER_CLS, return_value=kafka_producer_mock, autospec=True):
             assert event_producer._check_topic_exists(topic_type) is True
             assert event_producer._topic_existence_map[topic_type] is True
 
-            err = MagicMock()
+            err = MagicMock(spec=KafkaError)
             err.code.return_value = kafka_error
-            event_producer._on_delivery(topic_type, err, MagicMock())
+            event_producer._on_delivery(topic_type, err, MagicMock(spec=Message))
 
             assert event_producer._topic_existence_map[topic_type] is topic_exists_expected
 

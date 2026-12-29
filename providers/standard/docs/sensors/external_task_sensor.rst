@@ -80,6 +80,10 @@ wait for another ``task_group`` on a different Dag for a specific ``execution_da
     :start-after: [START howto_operator_external_task_sensor_with_task_group]
     :end-before: [END howto_operator_external_task_sensor_with_task_group]
 
+On Airflow 3 the sensor fails or skips as soon as any task instance of the group is in ``failed_states`` or
+``skipped_states``, and succeeds when all of them are in ``allowed_states``; map indexes left ``removed`` by
+a rerun with fewer items are ignored, the same as with ``external_task_ids``.
+
 
 ExternalTaskMarker
 ^^^^^^^^^^^^^^^^^^

@@ -36,7 +36,6 @@ export const dagParams = {
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
     i18n: { language: "en" },
-    // eslint-disable-next-line id-length
     t: (translationKey: string) => translationKey,
   }),
 }));
@@ -63,6 +62,11 @@ vi.mock("openapi/queries", async (importOriginal) => {
     useDagRunServiceGetDagRuns: vi.fn(() => ({
       data: {
         dag_runs: [
+          {
+            conf: { multi_select: ["four"] },
+            dag_run_id: "only_four",
+            run_after: "2025-01-03T00:00:00Z",
+          },
           {
             conf: { first: { enabled: true }, second: { enabled: true } },
             dag_run_id: "run_objects",
