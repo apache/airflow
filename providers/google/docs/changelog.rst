@@ -32,14 +32,14 @@ Changelog
 
 .. TODO before merge — Confirm 23.3.0 without a major bump for #79957.
    Check existing Oracle imports after installing the Google oracle extra.
+   After https://github.com/apache/airflow/pull/80152 merges, regenerate the extras
+   table and include the compatibility fix in the release entry.
 
 .. warning::
-    A fresh install with the ``oracle`` extra now provides only the new Oracle Database
-    package. Dags that import ``airflow.providers.oracle.hooks.oracle`` can fail to load.
-    Use the ``oracle.oracledb`` extra and import ``OracleHook`` from
-    ``airflow.providers.oracle.oracledb.hooks.oracle``. To keep the old imports, install
-    or upgrade ``apache-airflow-providers-oracle`` to 4.8.0 or later. Earlier versions
-    register a second hook for the same ``oracle`` connection type.
+    The ``oracle`` extra is deprecated. Use ``oracle.oracledb`` and import ``OracleHook``
+    from ``airflow.providers.oracle.oracledb.hooks.oracle``. Dags that still import
+    ``airflow.providers.oracle.hooks.oracle`` need ``apache-airflow-providers-oracle>=4.8.0``.
+    Earlier versions register a second hook for the same ``oracle`` connection type.
 
 .. note::
     When a ``CloudRunExecuteJobOperator`` task is killed, Airflow now requests cancellation

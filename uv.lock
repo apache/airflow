@@ -7342,7 +7342,7 @@ docs = [{ name = "apache-airflow-devel-common", extras = ["docs"], editable = "d
 
 [[package]]
 name = "apache-airflow-providers-modal"
-version = "0.2.1"
+version = "0.3.0"
 source = { editable = "providers/modal" }
 dependencies = [
     { name = "apache-airflow" },
