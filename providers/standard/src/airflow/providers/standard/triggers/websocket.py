@@ -116,30 +116,42 @@ class _SameOriginConnect(connect):
         return target
 
 
+def _is_async_or_generator(func: object) -> bool:
+    return (
+        inspect.iscoroutinefunction(func)
+        or inspect.isasyncgenfunction(func)
+        or inspect.isgeneratorfunction(func)
+    )
+
+
+def _check_filter_wrapper(wrapper: object) -> bool:
+    """Stop unwrapping at an async or generator wrapper, even if it wraps a sync function."""
+    # Python wrappers can hide an incompatible signature. Native wrappers may only expose
+    # the public signature checked by the loader.
+    if inspect.isfunction(wrapper):
+        inspect.signature(wrapper, follow_wrapped=False).bind("")
+    return _is_async_or_generator(wrapper)
+
+
 def _load_message_filter(path: str) -> Callable[[str], object]:
     """Check the filter before a request can start remote work."""
     try:
         callback = import_string(path)
-    except Exception as exc:
+    except (Exception, asyncio.CancelledError) as exc:
         raise ImportError(f"Cannot import message_filter ({type(exc).__name__})") from None
     if not callable(callback):
         raise TypeError("message_filter must be callable")
 
     try:
         inspect.signature(callback).bind("")
-        target = callback.func if isinstance(callback, partial) else callback
+        target = inspect.unwrap(callback, stop=_check_filter_wrapper)
+        # The public signature already accounts for bound arguments and self.
+        if isinstance(target, partial):
+            target = inspect.unwrap(target.func, stop=_is_async_or_generator)
         if not inspect.isroutine(target):
-            target = type(target).__call__
-        # A decorator can advertise the wrapped signature while accepting different arguments.
-        if hasattr(target, "__wrapped__"):
-            inspect.signature(callback, follow_wrapped=False).bind("")
-        asynchronous_or_generator = any(
-            inspect.iscoroutinefunction(func)
-            or inspect.isasyncgenfunction(func)
-            or inspect.isgeneratorfunction(func)
-            for func in (target, inspect.unwrap(target))
-        )
-    except Exception:
+            target = inspect.unwrap(type(target).__call__, stop=_is_async_or_generator)
+        asynchronous_or_generator = _is_async_or_generator(target)
+    except (Exception, asyncio.CancelledError):
         raise TypeError(
             "message_filter must have an inspectable signature accepting one positional text argument"
         ) from None
@@ -152,8 +164,8 @@ def _apply_message_filter(callback: Callable[[str], object], reply: str) -> bool
     """Keep filter errors, including StopIteration, from crossing the thread boundary."""
     try:
         result = callback(reply)
-    except Exception as exc:
-        # The exception may contain the reply or look like a transport failure.
+    except (Exception, asyncio.CancelledError) as exc:
+        # Only the callback can raise CancelledError here. Airflow cancels the awaiting task.
         raise RuntimeError(f"WebSocket message_filter failed ({type(exc).__name__})") from None
     if type(result) is CoroutineType and inspect.getcoroutinestate(result) == inspect.CORO_CREATED:
         result.close()
