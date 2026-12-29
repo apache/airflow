@@ -1067,7 +1067,6 @@ class TranslateDocumentOperator(GoogleCloudBaseOperator):
         If not provided, the default Google model (NMT) will be used
         for translation.
     :param glossary_config: Optional. Glossary to be applied.
-    :param transliteration_config: Optional. Transliteration to be applied.
     :param retry: Designation of what errors, if any, should be retried.
     :param timeout: The timeout for this request.
     :param metadata:  Strings which should be sent along with the request as metadata.
