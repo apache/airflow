@@ -265,6 +265,10 @@ class AssetDeadline:
     skip the lower ``prev_dt`` bound so an already-landed partition does not retrigger on
     faster cron ticks, while static/repeating partition keys keep the per-tick window.
 
+    For ``interval`` deadlines, each static/repeating partition key is measured from its own
+    latest event, whereas time-based partition keys share one deadline satisfied by any
+    arriving key. Use ``cron`` to expect a specific time-based partition.
+
     For ``PartitionedAtRuntime`` producers or assets without a producer declaring expected
     partition keys, scheduling falls back to a single unkeyed deadline per window satisfied
     by any arriving key.
@@ -283,10 +287,14 @@ class AssetDeadline:
             raise ValueError("AssetDeadline requires exactly one of 'cron' or 'interval'.")
 
         if cron is not None:
-            from croniter import croniter
+            from croniter import CroniterBadDateError, croniter
 
             if not isinstance(cron, str) or not cron.strip() or not croniter.is_valid(cron):
                 raise ValueError(f"Invalid cron expression for AssetDeadline: {cron!r}")
+            try:
+                croniter(cron).get_next()
+            except CroniterBadDateError:
+                raise ValueError(f"Cron expression for AssetDeadline never fires: {cron!r}") from None
 
         if interval is not None:
             if isinstance(interval, timedelta):

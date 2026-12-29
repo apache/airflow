@@ -365,6 +365,7 @@ class TestAssetDeadline:
             ),
             ({"cron": "not-a-cron"}, "Invalid cron expression"),
             ({"cron": "   "}, "Invalid cron expression"),
+            ({"cron": "0 0 30 2 *"}, "never fires"),
             ({"interval": timedelta(0)}, "positive timedelta"),
             ({"interval": timedelta(hours=-2)}, "positive timedelta"),
             ({"interval": "1h"}, "Interval must be a `timedelta`"),

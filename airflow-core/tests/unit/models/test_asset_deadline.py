@@ -2300,3 +2300,299 @@ class TestAssetDeadlineSyncAndMissChecks:
             ).all()
         )
         assert scheduled_names == {"paused_prod_sla", "active_cons_sla"}
+
+
+def _register_asset(session, name: str) -> AssetModel:
+    asset_model = AssetModel(name=name, uri=f"s3://bucket/{name}")
+    session.add(asset_model)
+    session.flush()
+    session.add(AssetActive.for_asset(asset_model))
+    session.flush()
+    session.expire(asset_model)
+    return asset_model
+
+
+def _write_dag(session, dag: DAG) -> None:
+    if session.get(DagModel, dag.dag_id) is None:
+        session.merge(DagBundleModel(name="dags-folder"))
+        session.flush()
+        session.add(DagModel(dag_id=dag.dag_id, bundle_name="dags-folder", is_stale=False))
+        session.flush()
+    SerializedDagModel.write_dag(
+        LazyDeserializedDAG(data=DagSerialization.to_dict(dag)), bundle_name="dags-folder", session=session
+    )
+    session.flush()
+
+
+def _pin_dag_version(session, dag_id: str) -> None:
+    """Give the latest Dag version a task instance, so that the next changed write creates a new version."""
+    from airflow.models.dag_version import DagVersion
+    from airflow.models.dagrun import DagRun
+    from airflow.models.taskinstance import TaskInstance
+    from airflow.utils.state import DagRunState
+    from airflow.utils.types import DagRunTriggeredByType, DagRunType
+
+    version = DagVersion.get_latest_version(dag_id, session=session)
+    serialized_dag = SerializedDagModel.get(dag_id, session=session)
+    assert version is not None
+    assert serialized_dag is not None
+    run = DagRun(
+        dag_id=dag_id,
+        run_id=f"run_v{version.version_number}",
+        run_type=DagRunType.MANUAL,
+        triggered_by=DagRunTriggeredByType.TEST,
+        logical_date=None,
+        state=DagRunState.SUCCESS,
+    )
+    session.add(run)
+    session.flush()
+    session.add(TaskInstance(serialized_dag.dag.tasks[0], run_id=run.run_id, dag_version_id=version.id))
+    session.flush()
+
+
+def _get_pending(session, asset_id: int | None) -> list[tuple[str | None, datetime]]:
+    return sorted(
+        (
+            (deadline.partition_key, deadline.deadline_time)
+            for deadline in session.scalars(
+                select(Deadline).where(
+                    Deadline.asset_id == asset_id, Deadline.dagrun_id.is_(None), ~Deadline.missed
+                )
+            )
+        ),
+        key=str,
+    )
+
+
+class TestAssetDeadlineSchedulingFailures:
+    @pytest.mark.parametrize(
+        ("cron", "interval_seconds"),
+        [
+            pytest.param("0 0 30 2 *", None, id="cron_without_next_date"),
+            pytest.param(None, 999_999_999_999, id="interval_overflows_datetime"),
+        ],
+    )
+    def test_unschedulable_alert_does_not_block_other_alerts(self, session, cron, interval_seconds):
+        from airflow.models.variable import Variable
+        from airflow.sdk.definitions.deadline import VariableInterval
+
+        bad_asset, good_asset = _register_asset(session, "bad"), _register_asset(session, "good")
+        encoded = encode_asset_deadline(
+            AssetDeadline(
+                interval=VariableInterval("long_interval"), callback=AsyncCallback(_sample_callback)
+            )
+        )
+        if interval_seconds is not None:
+            session.add(Variable(key="long_interval", val=str(interval_seconds)))
+        session.add(
+            DeadlineAlert(
+                asset_id=bad_asset.id,
+                cron=cron,
+                interval=None if cron else encoded["interval"],
+                callback_def=encoded["callback"],
+            )
+        )
+        session.flush()
+        session.add(DeadlineAlert(asset_id=good_asset.id, cron="0 9 * * *", callback_def=encoded["callback"]))
+        session.flush()
+
+        Deadline.schedule_asset_deadlines(session=session)
+
+        assert _get_pending(session, bad_asset.id) == []
+        assert len(_get_pending(session, good_asset.id)) == 1
+
+    def test_partition_mapper_error_does_not_fail_asset_event(self, session):
+        from airflow.partition_mappers.identity import IdentityMapper
+        from airflow.sdk import CronPartitionTimetable, PartitionedAssetTimetable
+
+        _register_asset(session, "raw")
+        _register_asset(session, "agg")
+        raw = Asset(
+            name="raw",
+            uri="s3://bucket/raw",
+            deadline=AssetDeadline(cron="0 9 * * *", callback=AsyncCallback(_sample_callback)),
+        )
+        agg = Asset(
+            name="agg",
+            uri="s3://bucket/agg",
+            deadline=AssetDeadline(cron="0 9 * * *", callback=AsyncCallback(_sample_callback)),
+        )
+        with DAG("raw_dag", schedule=CronPartitionTimetable("0 0 * * *", timezone="UTC")) as raw_dag:
+            _DummyOperator(task_id="produce", outlets=[raw])
+        with DAG("agg_dag", schedule=PartitionedAssetTimetable(assets=raw)) as agg_dag:
+            _DummyOperator(task_id="produce", outlets=[agg])
+        _write_dag(session, raw_dag)
+        _write_dag(session, agg_dag)
+
+        with mock.patch.object(
+            IdentityMapper, "to_downstream", autospec=True, side_effect=KeyError("region")
+        ) as to_downstream:
+            event = AssetManager.register_asset_change(asset=agg, session=session)
+
+        to_downstream.assert_called()
+        assert event is not None
+
+
+class TestAssetDeadlineIntervalAnchors:
+    T0 = timezone.datetime(2026, 11, 15)
+
+    def test_new_dag_versions_keep_one_pending_deadline(self, session, time_machine):
+        asset_model = _register_asset(session, "versioned")
+        asset = Asset(
+            name="versioned",
+            uri="s3://bucket/versioned",
+            deadline=AssetDeadline(interval=timedelta(hours=6), callback=AsyncCallback(_sample_callback)),
+        )
+        for version in range(3):
+            time_machine.move_to(self.T0 + timedelta(hours=version), tick=False)
+            with DAG("versioned_dag", schedule="@daily", start_date=datetime(2026, 1, 1)) as dag:
+                _DummyOperator(task_id=f"produce_v{version}", outlets=[asset])
+            _write_dag(session, dag)
+            _pin_dag_version(session, "versioned_dag")
+
+        assert _get_pending(session, asset_model.id) == [(None, self.T0 + timedelta(hours=6))]
+
+    def test_pooled_alerts_anchor_on_oldest_alert(self, session):
+        asset_model = _register_asset(session, "pooled")
+        encoded = encode_asset_deadline(
+            AssetDeadline(interval=timedelta(hours=6), callback=AsyncCallback(_sample_callback))
+        )
+        for created_at in (self.T0 + timedelta(hours=1), self.T0):
+            session.add(
+                DeadlineAlert(
+                    asset_id=asset_model.id,
+                    interval=encoded["interval"],
+                    callback_def=encoded["callback"],
+                    created_at=created_at,
+                )
+            )
+            session.flush()
+
+        Deadline.schedule_asset_deadlines(session=session, now=self.T0 + timedelta(hours=1))
+
+        assert _get_pending(session, asset_model.id) == [(None, self.T0 + timedelta(hours=6))]
+
+    def test_static_partition_keys_are_anchored_separately(self, session, time_machine):
+        """A partition that keeps landing must not add deadlines for one that never does."""
+        from airflow.models.dagrun import DagRun
+        from airflow.sdk import AllowedKeyMapper, PartitionedAssetTimetable
+        from airflow.utils.state import DagRunState
+        from airflow.utils.types import DagRunTriggeredByType, DagRunType
+
+        asset_model = _register_asset(session, "regional")
+        deadline = AssetDeadline(interval=timedelta(hours=6), callback=AsyncCallback(_sample_callback))
+        asset = Asset(name="regional", uri="s3://bucket/regional", deadline=deadline)
+        time_machine.move_to(self.T0, tick=False)
+        with DAG(
+            "regional_dag",
+            schedule=PartitionedAssetTimetable(
+                assets=asset,
+                partition_mapper_config={asset: AllowedKeyMapper(["us", "eu"])},
+                run_deadline=deadline,
+            ),
+        ) as dag:
+            _DummyOperator(task_id="consume")
+        _write_dag(session, dag)
+
+        for hour in (1, 2):
+            time_machine.move_to(self.T0 + timedelta(hours=hour), tick=False)
+            AssetManager.register_asset_change(asset=asset, partition_key="us", session=session)
+            run = DagRun(
+                dag_id="regional_dag",
+                run_id=f"us_{hour}",
+                run_type=DagRunType.ASSET_TRIGGERED,
+                triggered_by=DagRunTriggeredByType.ASSET,
+                logical_date=None,
+                partition_key="us",
+                state=DagRunState.QUEUED,
+            )
+            session.add(run)
+            session.flush()
+            Deadline.prune_run_deadlines(session=session, dagrun=run)
+
+        expected = [("eu", self.T0 + timedelta(hours=6)), ("us", self.T0 + timedelta(hours=8))]
+        assert _get_pending(session, asset_model.id) == expected
+        assert _get_pending(session, None) == expected
+
+    def test_time_based_partitions_share_one_unkeyed_deadline(self, session, time_machine):
+        """The partition due at the deadline may land after it although the asset is never stale."""
+        from airflow.sdk import CronPartitionTimetable
+
+        asset_model = _register_asset(session, "hourly")
+        asset = Asset(
+            name="hourly",
+            uri="s3://bucket/hourly",
+            deadline=AssetDeadline(interval=timedelta(hours=2), callback=AsyncCallback(_sample_callback)),
+        )
+        time_machine.move_to(self.T0, tick=False)
+        with DAG(
+            "hourly_dag", schedule=CronPartitionTimetable("0 * * * *", timezone="UTC", key_format="%H")
+        ) as dag:
+            _DummyOperator(task_id="produce", outlets=[asset])
+        _write_dag(session, dag)
+
+        landed_at = self.T0 + timedelta(minutes=5)
+        time_machine.move_to(landed_at, tick=False)
+        AssetManager.register_asset_change(asset=asset, partition_key="00", session=session)
+
+        assert _get_pending(session, asset_model.id) == [(None, landed_at + timedelta(hours=2))]
+
+
+class TestAssetDeadlineDiscovery:
+    def test_mapped_producer_registers_alert(self, session):
+        asset_model = _register_asset(session, "mapped")
+        asset = Asset(
+            name="mapped",
+            uri="s3://bucket/mapped",
+            deadline=AssetDeadline(cron="0 9 * * *", callback=AsyncCallback(_sample_callback)),
+        )
+        with DAG("mapped_dag", schedule="@daily", start_date=datetime(2026, 1, 1)) as dag:
+            _DummyOperator.partial(task_id="produce", outlets=[asset]).expand(doc=["a", "b"])
+        _write_dag(session, dag)
+
+        alert = session.scalar(select(DeadlineAlert).where(DeadlineAlert.asset_id == asset_model.id))
+        assert alert is not None
+        assert alert.is_producer
+
+    @pytest.mark.parametrize(
+        ("get_mappers", "expected"),
+        [
+            pytest.param(lambda fixed, day: (fixed("us"), fixed("v1")), True, id="all_static"),
+            pytest.param(lambda fixed, day: (fixed("us"), day()), False, id="one_time_based"),
+        ],
+    )
+    def test_product_mapper_is_static_when_all_children_are(self, get_mappers, expected):
+        from airflow.models.deadline import _is_static_mapper
+        from airflow.partition_mappers.fixed_key import FixedKeyMapper
+        from airflow.partition_mappers.product import ProductMapper
+        from airflow.partition_mappers.temporal import StartOfDayMapper
+
+        assert _is_static_mapper(ProductMapper(*get_mappers(FixedKeyMapper, StartOfDayMapper))) is expected
+
+    def test_retired_alert_does_not_keep_dag_as_producer(self, session, time_machine):
+        from airflow.sdk import CronPartitionTimetable
+
+        asset_model = _register_asset(session, "moved")
+        asset = Asset(
+            name="moved",
+            uri="s3://bucket/moved",
+            deadline=AssetDeadline(cron="0 9 * * *", callback=AsyncCallback(_sample_callback)),
+        )
+        time_machine.move_to(timezone.datetime(2026, 11, 15, 8), tick=False)
+        schedule = CronPartitionTimetable("0 0 * * *", timezone="UTC", key_format="%Y-%m-%d")
+        with DAG("old_producer", schedule=schedule) as old_dag:
+            _DummyOperator(task_id="produce", outlets=[asset])
+        _write_dag(session, old_dag)
+        time_machine.move_to(timezone.datetime(2026, 11, 15, 10), tick=False)
+        session.scalars(select(Deadline).where(Deadline.asset_id == asset_model.id)).one().handle_miss(
+            session
+        )
+
+        with DAG("old_producer", schedule=schedule) as old_dag_without_outlet:
+            _DummyOperator(task_id="produce")
+        _write_dag(session, old_dag_without_outlet)
+        with DAG("new_producer", schedule="@daily", start_date=datetime(2026, 1, 1)) as new_dag:
+            _DummyOperator(task_id="produce", outlets=[asset])
+        _write_dag(session, new_dag)
+
+        assert _get_pending(session, asset_model.id) == [(None, timezone.datetime(2026, 11, 16, 9))]

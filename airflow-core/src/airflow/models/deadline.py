@@ -86,9 +86,12 @@ def _is_static_mapper(mapper: Any) -> bool:
     from airflow.partition_mappers.base import RollupMapper
     from airflow.partition_mappers.chain import ChainMapper
     from airflow.partition_mappers.fixed_key import FixedKeyMapper
+    from airflow.partition_mappers.product import ProductMapper
 
     if isinstance(mapper, (FixedKeyMapper, AllowedKeyMapper)):
         return True
+    if isinstance(mapper, ProductMapper):
+        return all(_is_static_mapper(child) for child in mapper.mappers)
     if isinstance(mapper, RollupMapper):
         return _is_static_mapper(mapper.upstream_mapper)
     if isinstance(mapper, ChainMapper):
@@ -128,7 +131,8 @@ def _apply_partition_mapper(mapper: Any, upstream_keys: Sequence[str | None]) ->
     for up_key in concrete_keys:
         try:
             mapped = mapper.to_downstream(up_key)
-        except (ValueError, TypeError):
+        except Exception:
+            # Mappers can be user code, and this runs in the scheduler loop and when an event is registered.
             logger.debug(
                 "Could not map upstream partition key %r using %s",
                 up_key,
@@ -389,6 +393,7 @@ class Deadline(Base):
                 .where(
                     DeadlineAlert.asset_id == asset_id,
                     DeadlineAlert.is_producer.is_(is_producer),
+                    DeadlineAlert.is_retired.is_(False),
                     SerializedDagModel.id.in_(latest_active_sdag_ids),
                 )
             ).all()
@@ -826,6 +831,10 @@ class Deadline(Base):
         window. For ``PartitionedAtRuntime`` producers or assets without a producer declaring
         expected keys, a single unkeyed deadline (``partition_key=None``) is scheduled per window
         and satisfied by any arriving key.
+
+        For interval deadlines, each static/repeating partition key is measured from its own latest
+        event or DagRun, whereas time-based partition keys share one unkeyed deadline: which of them
+        is due when the interval ends says nothing about whether the asset is stale.
         """
         import json
 
@@ -887,6 +896,7 @@ class Deadline(Base):
         for pool_alerts in pools.values():
             alert = pool_alerts[0]
             pool_alert_ids = [a.id for a in pool_alerts]
+            pool_created_at = min(a.created_at for a in pool_alerts)
 
             latest_event = None
             latest_run = None
@@ -902,7 +912,7 @@ class Deadline(Base):
                     .order_by(AssetEvent.timestamp.desc(), AssetEvent.id.desc())
                     .limit(1)
                 )
-                anchor = latest_event.timestamp if latest_event is not None else alert.created_at
+                anchor = latest_event.timestamp if latest_event is not None else pool_created_at
             else:
                 if alert.serialized_dag_id is None:
                     continue
@@ -917,52 +927,88 @@ class Deadline(Base):
                         latest_run.created_at
                         or latest_run.start_date
                         or latest_run.logical_date
-                        or alert.created_at
+                        or pool_created_at
                     )
                     if latest_run is not None
-                    else alert.created_at
+                    else pool_created_at
                 )
 
             alert_id = alert.id
-            deadline_time: datetime | None = None
-            if alert.cron:
-                base = max(anchor, current_time - timedelta(seconds=1))
-                deadline_time = timezone.coerce_datetime(croniter(alert.cron, base).get_next(datetime))
-            elif alert.interval is not None:
-                try:
+            deadline_time: datetime
+            interval: timedelta | None = None
+            try:
+                if alert.cron:
+                    base = max(anchor, current_time - timedelta(seconds=1))
+                    deadline_time = timezone.coerce_datetime(croniter(alert.cron, base).get_next(datetime))
+                elif alert.interval is not None:
                     resolved_interval = _decode_deadline_interval(alert.interval)
                     if isinstance(resolved_interval, SerializedVariableInterval):
                         resolved_interval = resolved_interval.resolve(session=session)
-                except Exception as exc:
-                    if isinstance(exc, RuntimeError) and PROHIBIT_COMMIT_ERROR_MESSAGE in str(exc):
-                        raise
-                    logger.warning(
-                        "Skipping deadline alert %s because resolving its interval failed",
-                        alert_id,
-                        exc_info=True,
-                    )
+                    interval = resolved_interval
+                    deadline_time = anchor + interval
+                else:
                     continue
-                deadline_time = anchor + resolved_interval
 
-            if deadline_time is None:
+                if alert.asset_id is not None:
+                    partition_key_entries = cls._discover_asset_partition_keys_with_kind(
+                        session=session,
+                        asset_id=alert.asset_id,
+                        deadline_time=deadline_time,
+                        now=current_time,
+                    )
+                elif sdag is not None:
+                    partition_key_entries = cls._discover_dag_partition_keys_with_kind(
+                        session=session,
+                        sdag=sdag,
+                        deadline_time=deadline_time,
+                        now=current_time,
+                    )
+            except Exception as exc:
+                if isinstance(exc, RuntimeError) and PROHIBIT_COMMIT_ERROR_MESSAGE in str(exc):
+                    raise
+                logger.warning(
+                    "Skipping deadline alert %s because computing its deadline failed",
+                    alert_id,
+                    exc_info=True,
+                )
                 continue
 
-            if alert.asset_id is not None:
-                partition_key_entries = cls._discover_asset_partition_keys_with_kind(
-                    session=session,
-                    asset_id=alert.asset_id,
-                    deadline_time=deadline_time,
-                    now=current_time,
-                )
-            elif sdag is not None:
-                partition_key_entries = cls._discover_dag_partition_keys_with_kind(
-                    session=session,
-                    sdag=sdag,
-                    deadline_time=deadline_time,
-                    now=current_time,
-                )
+            run_ts = func.coalesce(DagRun.created_at, DagRun.start_date, DagRun.logical_date)
+            targets: list[tuple[str | None, bool, datetime]] = []
+            if interval is None:
+                targets = [
+                    (key, is_time_based, deadline_time) for key, is_time_based in partition_key_entries
+                ]
+            else:
+                static_keys = [
+                    key
+                    for key, is_time_based in partition_key_entries
+                    if key is not None and not is_time_based
+                ]
+                if len(static_keys) < len(partition_key_entries):
+                    targets.append((None, False, deadline_time))
+                if static_keys:
+                    if sdag is None:
+                        latest_by_key = (
+                            select(AssetEvent.partition_key, func.max(AssetEvent.timestamp))
+                            .where(
+                                AssetEvent.asset_id == alert.asset_id,
+                                AssetEvent.partition_key.in_(static_keys),
+                            )
+                            .group_by(AssetEvent.partition_key)
+                        )
+                    else:
+                        latest_by_key = (
+                            select(DagRun.partition_key, func.max(run_ts))
+                            .where(DagRun.dag_id == sdag.dag_id, DagRun.partition_key.in_(static_keys))
+                            .group_by(DagRun.partition_key)
+                        )
+                    key_anchors = {key: latest for key, latest in session.execute(latest_by_key)}
+                    targets.extend(
+                        (key, False, key_anchors.get(key, pool_created_at) + interval) for key in static_keys
+                    )
 
-            for part_key, is_time_based in partition_key_entries:
+            for part_key, is_time_based, deadline_time in targets:
                 existing = session.scalar(
                     select(cls).where(
                         cls.deadline_alert_id.in_(pool_alert_ids),
@@ -974,47 +1020,31 @@ class Deadline(Base):
                 if existing is not None:
                     continue
 
+                window_start: datetime | None = None
+                if interval is not None:
+                    window_start = deadline_time - interval
+                elif alert.cron and (part_key is None or not is_time_based):
+                    window_start = timezone.coerce_datetime(
+                        croniter(alert.cron, deadline_time).get_prev(datetime)
+                    )
                 if alert.asset_id is not None:
                     satisfied_query = select(AssetEvent.id).where(
                         AssetEvent.asset_id == alert.asset_id,
                         AssetEvent.timestamp <= deadline_time,
                     )
-                    if alert.cron:
-                        if part_key is None or not is_time_based:
-                            prev_dt = timezone.coerce_datetime(
-                                croniter(alert.cron, deadline_time).get_prev(datetime)
-                            )
-                            satisfied_query = satisfied_query.where(AssetEvent.timestamp > prev_dt)
-                    else:
-                        satisfied_query = satisfied_query.where(AssetEvent.timestamp >= alert.created_at)
-                        if latest_event is not None:
-                            satisfied_query = satisfied_query.where(
-                                AssetEvent.timestamp > latest_event.timestamp
-                            )
+                    if window_start is not None:
+                        satisfied_query = satisfied_query.where(AssetEvent.timestamp > window_start)
                     if part_key is not None:
                         satisfied_query = satisfied_query.where(AssetEvent.partition_key == part_key)
                     if session.scalar(satisfied_query.limit(1)) is not None:
                         continue
                 elif sdag is not None:
-                    run_ts = func.coalesce(DagRun.created_at, DagRun.start_date, DagRun.logical_date)
                     run_query = select(DagRun.id).where(
                         DagRun.dag_id == sdag.dag_id,
                         run_ts <= deadline_time,
                     )
-                    if alert.cron:
-                        if part_key is None or not is_time_based:
-                            prev_dt = timezone.coerce_datetime(
-                                croniter(alert.cron, deadline_time).get_prev(datetime)
-                            )
-                            run_query = run_query.where(run_ts > prev_dt)
-                    else:
-                        run_query = run_query.where(run_ts >= alert.created_at)
-                        if latest_run is not None:
-                            latest_run_ts = (
-                                latest_run.created_at or latest_run.start_date or latest_run.logical_date
-                            )
-                            if latest_run_ts is not None:
-                                run_query = run_query.where(run_ts > latest_run_ts)
+                    if window_start is not None:
+                        run_query = run_query.where(run_ts > window_start)
                     if part_key is not None:
                         run_query = run_query.where(DagRun.partition_key == part_key)
                     if session.scalar(run_query.limit(1)) is not None:

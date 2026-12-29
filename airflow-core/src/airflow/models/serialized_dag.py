@@ -681,6 +681,8 @@ class SerializedDagModel(Base):
         entries: list[tuple[SerializedAsset | None, Any, bool]] = []
         for t in dag_dict.get("tasks", []):
             tv = t.get(Encoding.VAR, t)
+            if tv.get("_is_mapped"):
+                tv = tv["partial_kwargs"]
             for ro in tv.get("outlets", []) or []:
                 do = decode_asset_like(ro)
                 if isinstance(do, SerializedAsset) and do.deadline is not None:
@@ -812,6 +814,12 @@ class SerializedDagModel(Base):
             session.add(new_alert)
             created_by_target.setdefault((asset_id, is_prod), []).append(new_alert)
             if key in prior_version_alerts_by_key:
+                # An interval is measured from the alert's creation until the first event, so a new
+                # Dag version must not restart it. A retired alert is a rule that was removed.
+                if active_since := [
+                    a.created_at for a in prior_version_alerts_by_key[key] if not a.is_retired
+                ]:
+                    new_alert.created_at = min(active_since)
                 session.flush()
                 prior_ids = [a.id for a in prior_version_alerts_by_key[key]]
                 session.execute(
