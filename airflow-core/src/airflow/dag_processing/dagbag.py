@@ -124,9 +124,9 @@ def _get_bundle_team_name(bundle_name: str | None) -> str | None:
     """Return the team that owns *bundle_name* when multi-team is on, else ``None``."""
     if not conf.getboolean("core", "multi_team") or not bundle_name:
         return None
-    from airflow.dag_processing.bundles.manager import DagBundlesManager
+    from airflow.dag_processing.bundles.manager import get_configured_bundle_team_names
 
-    return DagBundlesManager()._bundle_config[bundle_name].team_name
+    return get_configured_bundle_team_names().get(bundle_name)
 
 
 def _validate_executor_fields(
@@ -389,17 +389,20 @@ class DagBag(LoggingMixin):
                     lineno=w.line_number or 0,
                 )
 
+        team_name = self._team_name
         bagged_dags = []
         for dag in result.dags:
             try:
+                if not is_arg_set(team_name):
+                    team_name = _get_bundle_team_name(self.bundle_name)
                 # Importers are not required to set these, and ``DAG.fileloc`` otherwise
                 # defaults to the file that constructed the Dag (the importer's own module).
                 dag.fileloc = fileloc
                 dag.relative_fileloc = self._get_relative_fileloc(fileloc)
                 dag.bundle_name = self.bundle_name
                 dag.validate()
-                _validate_executor_fields(dag, self.bundle_name, team_name=self._team_name)
-                _assign_default_team_pools(dag, self.bundle_name, team_name=self._team_name)
+                _validate_executor_fields(dag, self.bundle_name, team_name=team_name)
+                _assign_default_team_pools(dag, self.bundle_name, team_name=team_name)
                 self.bag_dag(dag=dag)
                 bagged_dags.append(dag)
             except AirflowClusterPolicySkipDag:

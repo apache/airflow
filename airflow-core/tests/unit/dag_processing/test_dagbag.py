@@ -33,12 +33,14 @@ from unittest import mock
 from unittest.mock import patch
 
 import pytest
+import structlog
 from sqlalchemy import select
 
 from airflow import settings
 from airflow.dag_processing.dagbag import (
     BundleDagBag,
     DagBag,
+    _get_bundle_team_name,
     _validate_executor_fields,
     sync_bag_to_db,
 )
@@ -135,17 +137,13 @@ class TestValidateExecutorFields:
         # Should call ExecutorLoader without team_name (defaults to None)
         mock_lookup.assert_called_once_with("test.executor", team_name=None, validate_teams=False)
 
-    @patch("airflow.dag_processing.bundles.manager.DagBundlesManager")
+    @patch(
+        "airflow.dag_processing.bundles.manager.get_configured_bundle_team_names",
+        return_value={"test_bundle": "test_team"},
+    )
     @patch.object(ExecutorLoader, "lookup_executor_name_by_str")
-    def test_multi_team_enabled_bundle_exists_with_team(self, mock_lookup, mock_manager_class):
+    def test_multi_team_enabled_bundle_exists_with_team(self, mock_lookup, _mock_team_names):
         """Test successful team lookup when bundle exists and has team_name."""
-        # Setup mock bundle manager
-        mock_bundle_config = mock.MagicMock()
-        mock_bundle_config.team_name = "test_team"
-
-        mock_manager = mock_manager_class.return_value
-        mock_manager._bundle_config = {"test_bundle": mock_bundle_config}
-
         with DAG("test-dag", schedule=None) as dag:
             BaseOperator(task_id="t1", executor="team.executor")
 
@@ -155,16 +153,13 @@ class TestValidateExecutorFields:
         # Should call ExecutorLoader with team from bundle config
         mock_lookup.assert_called_once_with("team.executor", team_name="test_team", validate_teams=False)
 
-    @patch("airflow.dag_processing.bundles.manager.DagBundlesManager")
+    @patch(
+        "airflow.dag_processing.bundles.manager.get_configured_bundle_team_names",
+        return_value={"test_bundle": None},
+    )
     @patch.object(ExecutorLoader, "lookup_executor_name_by_str")
-    def test_multi_team_enabled_bundle_exists_no_team(self, mock_lookup, mock_manager_class):
+    def test_multi_team_enabled_bundle_exists_no_team(self, mock_lookup, _mock_team_names):
         """Test when bundle exists but has no team_name (None or empty)."""
-        mock_bundle_config = mock.MagicMock()
-        mock_bundle_config.team_name = None  # No team associated
-
-        mock_manager = mock_manager_class.return_value
-        mock_manager._bundle_config = {"test_bundle": mock_bundle_config}
-
         with DAG("test-dag", schedule=None) as dag:
             BaseOperator(task_id="t1", executor="test.executor")
 
@@ -189,16 +184,13 @@ class TestValidateExecutorFields:
         mock_lookup.assert_any_call("executor1", team_name=None, validate_teams=False)
         mock_lookup.assert_any_call("executor2", team_name=None, validate_teams=False)
 
-    @patch("airflow.dag_processing.bundles.manager.DagBundlesManager")
+    @patch(
+        "airflow.dag_processing.bundles.manager.get_configured_bundle_team_names",
+        return_value={"test_bundle": "test_team"},
+    )
     @patch.object(ExecutorLoader, "lookup_executor_name_by_str")
-    def test_executor_validation_failure_with_team(self, mock_lookup, mock_manager_class):
+    def test_executor_validation_failure_with_team(self, mock_lookup, _mock_team_names):
         """Test executor validation failure when team is associated (team-specific error)."""
-        mock_bundle_config = mock.MagicMock()
-        mock_bundle_config.team_name = "test_team"
-
-        mock_manager = mock_manager_class.return_value
-        mock_manager._bundle_config = {"test_bundle": mock_bundle_config}
-
         # ExecutorLoader raises exception
         mock_lookup.side_effect = UnknownExecutorException("Executor not found")
 
@@ -237,16 +229,13 @@ class TestValidateExecutorFields:
             ):
                 _validate_executor_fields(dag)  # No bundle_name
 
-    @patch("airflow.dag_processing.bundles.manager.DagBundlesManager")
+    @patch(
+        "airflow.dag_processing.bundles.manager.get_configured_bundle_team_names",
+        return_value={"test_bundle": "test_team"},
+    )
     @patch.object(ExecutorLoader, "lookup_executor_name_by_str")
-    def test_global_executor_fallback_success(self, mock_lookup, mock_manager_class):
+    def test_global_executor_fallback_success(self, mock_lookup, _mock_team_names):
         """Test that team-specific executor failure falls back to global executor successfully."""
-        mock_bundle_config = mock.MagicMock()
-        mock_bundle_config.team_name = "test_team"
-
-        mock_manager = mock_manager_class.return_value
-        mock_manager._bundle_config = {"test_bundle": mock_bundle_config}
-
         # First call (team-specific) fails, second call (global) succeeds
         mock_lookup.side_effect = [UnknownExecutorException("Team executor not found"), None]
 
@@ -262,16 +251,13 @@ class TestValidateExecutorFields:
         mock_lookup.assert_any_call("global.executor", team_name="test_team", validate_teams=False)
         mock_lookup.assert_any_call("global.executor", team_name=None, validate_teams=False)
 
-    @patch("airflow.dag_processing.bundles.manager.DagBundlesManager")
+    @patch(
+        "airflow.dag_processing.bundles.manager.get_configured_bundle_team_names",
+        return_value={"test_bundle": "test_team"},
+    )
     @patch.object(ExecutorLoader, "lookup_executor_name_by_str")
-    def test_global_executor_fallback_failure(self, mock_lookup, mock_manager_class):
+    def test_global_executor_fallback_failure(self, mock_lookup, _mock_team_names):
         """Test that when both team-specific and global executors fail, appropriate error is raised."""
-        mock_bundle_config = mock.MagicMock()
-        mock_bundle_config.team_name = "test_team"
-
-        mock_manager = mock_manager_class.return_value
-        mock_manager._bundle_config = {"test_bundle": mock_bundle_config}
-
         # Both calls fail
         mock_lookup.side_effect = UnknownExecutorException("Executor not found")
 
@@ -296,16 +282,13 @@ class TestValidateExecutorFields:
         mock_lookup.assert_any_call("unknown.executor", team_name="test_team", validate_teams=False)
         mock_lookup.assert_any_call("unknown.executor", team_name=None, validate_teams=False)
 
-    @patch("airflow.dag_processing.bundles.manager.DagBundlesManager")
+    @patch(
+        "airflow.dag_processing.bundles.manager.get_configured_bundle_team_names",
+        return_value={"test_bundle": "test_team"},
+    )
     @patch.object(ExecutorLoader, "lookup_executor_name_by_str")
-    def test_team_specific_executor_success_no_fallback(self, mock_lookup, mock_manager_class):
+    def test_team_specific_executor_success_no_fallback(self, mock_lookup, _mock_team_names):
         """Test that when team-specific executor succeeds, global fallback is not attempted."""
-        mock_bundle_config = mock.MagicMock()
-        mock_bundle_config.team_name = "test_team"
-
-        mock_manager = mock_manager_class.return_value
-        mock_manager._bundle_config = {"test_bundle": mock_bundle_config}
-
         # First call (team-specific) succeeds
         mock_lookup.return_value = None
 
@@ -369,6 +352,107 @@ def test_validate_executor_field():
         BaseOperator(task_id="t1", executor="test.custom.executor")
     with patch.object(ExecutorLoader, "lookup_executor_name_by_str"):
         _validate_executor_fields(dag)
+
+
+def test_multi_team_dagbag_parsing_does_not_reload_bundles(tmp_path):
+    """Parsing a multi-DAG file in multi-team mode must not instantiate DagBundlesManager or log bundles."""
+    bundle_dir = tmp_path / "bundle_a"
+    bundle_dir.mkdir()
+    dag_file = bundle_dir / "multi_dag.py"
+    dag_file.write_text(
+        textwrap.dedent(
+            """
+            from airflow.sdk import DAG, BaseOperator
+
+            for i in range(5):
+                with DAG(f"multi_team_dag_{i}", schedule=None):
+                    BaseOperator(task_id="t1")
+            """
+        )
+    )
+    bundle_config = [
+        {
+            "name": "bundle-a",
+            "classpath": "airflow.dag_processing.bundles.local.LocalDagBundle",
+            "kwargs": {"path": str(bundle_dir)},
+            "team_name": "team_a",
+        },
+        {
+            "name": "broken-other-bundle",
+            "classpath": "nonexistent.module.BrokenDagBundle",
+            "kwargs": {},
+            "team_name": "team_b",
+        },
+    ]
+
+    with (
+        conf_vars(
+            {
+                ("core", "multi_team"): "True",
+                ("core", "load_examples"): "False",
+                ("dag_processor", "dag_bundle_config_list"): json.dumps(bundle_config),
+            }
+        ),
+        patch(
+            "airflow.dag_processing.dagbag._get_bundle_team_name",
+            wraps=_get_bundle_team_name,
+        ) as spy_team_name,
+        structlog.testing.capture_logs() as logs,
+    ):
+        dagbag = BundleDagBag(
+            dag_folder=os.fspath(dag_file),
+            bundle_path=bundle_dir,
+            bundle_name="bundle-a",
+            safe_mode=False,
+            load_op_links=False,
+        )
+
+    assert not dagbag.import_errors
+    assert len(dagbag.dags) == 5
+    for i in range(5):
+        assert dagbag.dags[f"multi_team_dag_{i}"].task_dict["t1"].pool == "default_pool_team_a"
+    assert spy_team_name.call_count == 1
+    loaded_messages = [entry["event"] for entry in logs if "DAG bundles loaded:" in entry.get("event", "")]
+    assert loaded_messages == []
+
+
+def test_get_bundle_team_name_edge_cases(tmp_path):
+    """_get_bundle_team_name handles multi_team=False, None, missing/example bundles, and team bundles."""
+    bundle_config = [
+        {
+            "name": "team-bundle",
+            "classpath": "nonexistent.module.UnusedAtLookupTime",
+            "kwargs": {},
+            "team_name": "team_alpha",
+        },
+        {
+            "name": "unscoped-bundle",
+            "classpath": "airflow.dag_processing.bundles.local.LocalDagBundle",
+            "kwargs": {"path": str(tmp_path)},
+        },
+    ]
+
+    with conf_vars(
+        {
+            ("core", "multi_team"): "False",
+            ("core", "load_examples"): "False",
+            ("dag_processor", "dag_bundle_config_list"): json.dumps(bundle_config),
+        }
+    ):
+        assert _get_bundle_team_name("team-bundle") is None
+
+    with conf_vars(
+        {
+            ("core", "multi_team"): "True",
+            ("core", "load_examples"): "False",
+            ("dag_processor", "dag_bundle_config_list"): json.dumps(bundle_config),
+        }
+    ):
+        assert _get_bundle_team_name(None) is None
+        assert _get_bundle_team_name("team-bundle") == "team_alpha"
+        assert _get_bundle_team_name("unscoped-bundle") is None
+        assert _get_bundle_team_name("example_dags") is None
+        assert _get_bundle_team_name("nonexistent-bundle") is None
 
 
 def _dag_source(dag_id: str) -> str:
@@ -466,19 +550,17 @@ class TestDagBag:
             ),
         ],
     )
-    @patch("airflow.dag_processing.bundles.manager.DagBundlesManager")
+    @patch("airflow.dag_processing.bundles.manager.get_configured_bundle_team_names")
     def test_default_pool_replaced_with_team_pool(
         self,
-        mock_manager,
+        mock_team_names,
         tmp_path,
         team_name,
         operator_args,
         expected_pool,
     ):
-        mock_bundle = mock.MagicMock()
-        mock_bundle.team_name = team_name
-        mock_manager.return_value._bundle_config = {
-            "test_bundle": mock_bundle,
+        mock_team_names.return_value = {
+            "test_bundle": team_name,
         }
 
         dag_file = tmp_path / "test_dag.py"
