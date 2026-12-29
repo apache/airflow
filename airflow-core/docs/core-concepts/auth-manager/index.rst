@@ -222,23 +222,87 @@ To achieve this, the auth manager **must** provide an endpoint to create this JW
 available at ``POST /auth/token``.
 Please double check the auth manager documentation to find the accurate token generation endpoint.
 
-The auth manager is also responsible for passing the JWT token to the Airflow UI. The protocol to exchange the JWT
-token between the auth manager and Airflow UI is using cookies. The auth manager needs to save the JWT token in a
-cookie named ``_token`` before redirecting to the Airflow UI. The Airflow UI will then read the cookie, save it, and delete it.
+The auth manager is also responsible for passing the JWT token to the Airflow UI. It does so with a cookie
+named ``_token``. The auth manager must set this cookie on the final response that redirects the authenticated
+browser back to the Airflow UI. The browser sends the ``httponly`` cookie with subsequent requests, and the API
+server reads it; the UI does not read, store, or delete the token.
 
 .. code-block:: python
 
-    from airflow.api_fastapi.app import get_cookie_path
+    from fastapi.responses import RedirectResponse
+
+    from airflow.api_fastapi.app import get_cookie_path, request_cookie_is_secure
     from airflow.api_fastapi.auth.managers.base_auth_manager import COOKIE_NAME_JWT_TOKEN
+    from airflow.configuration import conf
 
-    response = RedirectResponse(url="/")
-
-    secure = request.base_url.scheme == "https" or bool(conf.get("api", "ssl_cert", fallback=""))
-    response.set_cookie(COOKIE_NAME_JWT_TOKEN, token, path=get_cookie_path(), secure=secure, httponly=True)
+    fallback_url = conf.get("api", "base_url", fallback="/")
+    response = RedirectResponse(url=fallback_url, status_code=303)
+    response.set_cookie(
+        COOKIE_NAME_JWT_TOKEN,
+        token,
+        path=get_cookie_path(),
+        secure=request_cookie_is_secure(request),
+        httponly=True,
+        samesite="lax",
+    )
     return response
 
 .. note::
-  Ensure that the cookie parameter ``httponly`` is set to ``True``. The UI does not manage the token.
+  Set ``httponly=True`` and use ``get_cookie_path()`` so the cookie is scoped to the Airflow base path.
+  When ``get_cookie_path()`` is not ``/``, avoid also setting a ``_token`` cookie at ``/``: two cookies with
+  the same name make the browser send an ambiguous value and can cause redirect loops.
+
+Interactive login with redirects
+''''''''''''''''''''''''''''''''
+Auth managers that sign users in through an external identity provider (OAuth 2.0, OpenID Connect, SAML, or
+another SSO protocol) usually authenticate the user in a callback after several redirects. For these flows, the
+cookie must be set only when authentication has completed and the auth manager is ready to send the browser back
+to the UI. Otherwise the UI's first API request is unauthenticated: it returns ``401``, the UI redirects to
+``/api/v2/auth/login`` again, and the ``Error Unauthorized`` page can remain visible while the redirect chain is
+in progress.
+
+The browser side of the flow is:
+
+#. When the UI receives a ``401`` response, or a ``403`` response whose detail is ``Invalid JWT token``, it
+   navigates to ``/api/v2/auth/login?next=<current path, query and fragment>``.
+#. The core login route validates ``next`` with ``is_safe_url`` and appends it as the ``next`` query parameter
+   to the URL returned by ``get_url_login()``.
+#. The auth manager's login handler validates ``next`` again, starts the identity-provider redirect, and
+   preserves ``next`` and a per-attempt nonce in integrity-protected state. Bind the state to the browser's
+   login attempt (for example with an ``httponly`` cookie), and reject it if it is missing, expired,
+   replayed, or mismatched.
+#. The identity provider redirects back to the auth manager's callback. After the callback verifies the state,
+   completes the provider exchange, resolves the Airflow user, and generates the JWT, it creates the redirect
+   response to the validated ``next`` (or the configured ``[api] base_url``) and sets the ``_token`` cookie on
+   that same response.
+
+Do not redirect to the UI before setting ``_token``, and do not send an error page or a successful redirect with
+a partially authenticated state. If authentication fails, return an error response without setting the cookie.
+Also validate a stored ``next`` value again before redirecting to it, and never redirect to a raw value supplied
+by the identity provider.
+
+When adapting the flow, avoid carrying the return URL in a single mutable server-side or global variable:
+concurrent logins in separate browser tabs would overwrite each other. Store per-attempt state and a unique
+nonce instead, and consume it in the callback. Build the provider's ``redirect_uri`` from the configured
+absolute ``[api] base_url`` when it is set; identity providers generally reject a relative redirect URI. If
+Airflow is behind a reverse proxy that terminates TLS, make sure the API server trusts the proxy's forwarded
+headers (for example with ``--proxy-headers``; see :doc:`/howto/run-behind-proxy`) so
+``request_cookie_is_secure`` marks the cookie ``secure`` correctly.
+
+The Keycloak and AWS auth managers are complete examples of redirect-based login implemented in FastAPI:
+`Keycloak login routes <https://github.com/apache/airflow/blob/main/providers/keycloak/src/airflow/providers/keycloak/auth_manager/routes/login.py>`_
+and
+`AWS auth manager login routes <https://github.com/apache/airflow/blob/main/providers/amazon/src/airflow/providers/amazon/aws/auth_manager/routes/login.py>`_.
+
+FAB auth manager
+''''''''''''''''
+The FAB auth manager authenticates OAuth users in Flask views and stores login state in the Flask session, in
+addition to issuing the Airflow JWT cookie. Its OAuth callback must make sure the session is committed before
+Flask returns the redirect to the UI. ``CustomAuthOAuthView.oauth_authorized`` in
+`auth_oauth.py <https://github.com/apache/airflow/blob/main/providers/fab/src/airflow/providers/fab/auth_manager/views/auth_oauth.py>`_
+calls the parent handler, sets ``session.modified = True`` so Flask persists the session, and then returns the
+redirect response; see `the FAB OAuth fix <https://github.com/apache/airflow/pull/61287>`_. A custom FastAPI auth
+manager does not use Flask sessions and should set ``_token`` on the final callback response as described above.
 
 Refreshing JWT Token
 ''''''''''''''''''''
