@@ -458,6 +458,20 @@ def test_parse_gcs_path():
     assert object_name == "path/to/file.parquet"
 
 
+@pytest.mark.parametrize(
+    ("gcs_path", "expected_object_name"),
+    [
+        ("gs://my-bucket/path/report#1.csv", "path/report#1.csv"),
+        ("gs://my-bucket/path/what?.csv", "path/what?.csv"),
+        ("gs://my-bucket/a#b?c=1", "a#b?c=1"),
+        ("gs://my-bucket/path/file.csv\n", "path/file.csv"),
+    ],
+)
+def test_parse_gcs_path_keeps_hash_and_question_mark(gcs_path, expected_object_name):
+    op = DatabricksSqlOperator(task_id=TASK_ID, sql="SELECT 1")
+    assert op._parse_gcs_path(gcs_path) == ("my-bucket", expected_object_name)
+
+
 class TestDatabricksSqlOperatorQueryTags:
     """Tests for query tags support in DatabricksSqlOperator."""
 
