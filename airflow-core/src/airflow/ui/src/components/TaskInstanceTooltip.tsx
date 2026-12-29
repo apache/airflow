@@ -30,7 +30,7 @@ import { Tooltip, type TooltipProps } from "src/system-components";
 
 import Time from "src/components/Time";
 
-import { formatNumber, sortStateEntries, useDurationFormat } from "src/utils";
+import { formatNumber, isStatePending, sortStateEntries, useDurationFormat } from "src/utils";
 
 /** Grid summary plus optional schedule/queue hints (e.g. Gantt segment tooltips). */
 type LightGridTaskInstanceSummaryWithWhen = {
@@ -171,7 +171,7 @@ const TaskInstanceTooltip = ({
                   <Text>
                     {translate("startDate")}: <Time datetime={taskInstance.min_start_date} />
                   </Text>
-                  {taskInstance.state === "running" ? (
+                  {childEntries.some(([state]) => isStatePending(state)) ? (
                     <Text>
                       {translate("duration")}: {formatElapsed(taskInstance.min_start_date, null)}
                     </Text>
