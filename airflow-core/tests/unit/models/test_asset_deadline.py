@@ -16,15 +16,16 @@
 # under the License.
 from __future__ import annotations
 
+import copy
 from datetime import datetime, timedelta
 from unittest import mock
 
 import pytest
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 
 from airflow._shared.timezones import timezone
 from airflow.assets.manager import AssetManager
-from airflow.models.asset import AssetActive, AssetModel
+from airflow.models.asset import AssetActive, AssetEvent, AssetModel
 from airflow.models.callback import Callback
 from airflow.models.dag import DagModel
 from airflow.models.dagbundle import DagBundleModel
@@ -2316,6 +2317,44 @@ class TestAssetDeadlineSchedulingFailures:
         to_downstream.assert_called()
         assert event is not None
 
+    def test_unloadable_producer_does_not_fail_miss(self, session, time_machine):
+        """The scheduler loop handles misses, so an error there would stop the scheduler."""
+        from airflow.sdk import CronPartitionTimetable, PartitionedAssetTimetable
+
+        t0 = timezone.datetime(2026, 11, 15)
+        deadline = AssetDeadline(cron="30 * * * *", callback=AsyncCallback(_sample_callback))
+        _register_asset(session, "unloadable")
+        asset = Asset(name="unloadable", uri="s3://bucket/unloadable", deadline=deadline)
+        time_machine.move_to(t0, tick=False)
+        with DAG("producer", schedule=CronPartitionTimetable("0 * * * *", timezone="UTC")) as producer:
+            _DummyOperator(task_id="produce", outlets=[asset])
+        with DAG(
+            "consumer", schedule=PartitionedAssetTimetable(assets=asset, run_deadline=deadline)
+        ) as consumer:
+            _DummyOperator(task_id="consume")
+        _write_dag(session, producer)
+        _write_dag(session, consumer)
+        deadlines = session.scalars(select(Deadline)).all()
+        assert sorted(d.asset_id is None for d in deadlines) == [False, True]
+        assert all(d.partition_key is not None for d in deadlines)
+        serialized_producer = SerializedDagModel.get("producer", session=session)
+        assert serialized_producer is not None
+        data = copy.deepcopy(serialized_producer.data)
+        data["dag"]["timetable"]["__type"] = "removed_plugin.Timetable"
+        session.execute(
+            update(SerializedDagModel)
+            .where(SerializedDagModel.dag_id == "producer")
+            .values({SerializedDagModel._data: data})
+            .execution_options(synchronize_session=False)
+        )
+        session.expunge_all()
+
+        time_machine.move_to(t0 + timedelta(hours=1), tick=False)
+        for pending in session.scalars(select(Deadline)).all():
+            pending.handle_miss(session)
+
+        assert [d.missed for d in session.scalars(select(Deadline))] == [True, True]
+
 
 class TestAssetDeadlineIntervalAnchors:
     T0 = timezone.datetime(2026, 11, 15)
@@ -2356,6 +2395,38 @@ class TestAssetDeadlineIntervalAnchors:
 
         assert _get_pending(session, asset_model.id) == [(None, self.T0 + timedelta(hours=6))]
 
+    @pytest.mark.parametrize(
+        ("new_seconds", "expected_hours"),
+        [pytest.param(3600, 1, id="shorter"), pytest.param(10800, 3, id="longer")],
+    )
+    def test_changed_variable_interval_replaces_pending_deadline(
+        self, session, time_machine, new_seconds, expected_hours
+    ):
+        from airflow.models.variable import Variable
+        from airflow.sdk.definitions.deadline import VariableInterval
+
+        time_machine.move_to(self.T0, tick=False)
+        asset_model = _register_asset(session, "variable")
+        Variable.set("variable_interval", "7200", session=session)
+        encoded = encode_asset_deadline(
+            AssetDeadline(
+                interval=VariableInterval("variable_interval"), callback=AsyncCallback(_sample_callback)
+            )
+        )
+        session.add(
+            DeadlineAlert(
+                asset_id=asset_model.id, interval=encoded["interval"], callback_def=encoded["callback"]
+            )
+        )
+        session.flush()
+        Deadline.schedule_asset_deadlines(session=session)
+        assert _get_pending(session, asset_model.id) == [(None, self.T0 + timedelta(hours=2))]
+
+        Variable.set("variable_interval", str(new_seconds), session=session)
+        Deadline.schedule_asset_deadlines(session=session)
+
+        assert _get_pending(session, asset_model.id) == [(None, self.T0 + timedelta(hours=expected_hours))]
+
     def test_static_partition_keys_are_anchored_separately(self, session, time_machine):
         """A partition that keeps landing must not add deadlines for one that never does."""
         from airflow.models.dagrun import DagRun
@@ -2378,7 +2449,7 @@ class TestAssetDeadlineIntervalAnchors:
             _DummyOperator(task_id="consume")
         _write_dag(session, dag)
 
-        for hour in (1, 2):
+        for hour in (1, 2, 3):
             time_machine.move_to(self.T0 + timedelta(hours=hour), tick=False)
             AssetManager.register_asset_change(asset=asset, partition_key="us", session=session)
             run = DagRun(
@@ -2394,7 +2465,7 @@ class TestAssetDeadlineIntervalAnchors:
             session.flush()
             Deadline.prune_run_deadlines(session=session, dagrun=run)
 
-        expected = [("eu", self.T0 + timedelta(hours=6)), ("us", self.T0 + timedelta(hours=8))]
+        expected = [("eu", self.T0 + timedelta(hours=6)), ("us", self.T0 + timedelta(hours=9))]
         assert _get_pending(session, asset_model.id) == expected
         assert _get_pending(session, None) == expected
 
@@ -2521,6 +2592,36 @@ class TestAssetDeadlineDiscovery:
 
         assert _get_pending(session, asset_model.id) == [(None, timezone.datetime(2026, 11, 16, 9))]
 
+    def test_landed_time_based_partition_satisfies_later_window(self, session, time_machine):
+        from airflow.sdk import CronPartitionTimetable
+
+        t0 = timezone.datetime(2026, 11, 15)
+        asset_model = _register_asset(session, "daily")
+        asset = Asset(
+            name="daily",
+            uri="s3://bucket/daily",
+            deadline=AssetDeadline(cron="30 * * * *", callback=AsyncCallback(_sample_callback)),
+        )
+        time_machine.move_to(t0, tick=False)
+        with DAG("daily_dag", schedule=CronPartitionTimetable("0 0 * * *", timezone="UTC")) as dag:
+            _DummyOperator(task_id="produce", outlets=[asset])
+        _write_dag(session, dag)
+        deadline = session.scalars(select(Deadline).where(Deadline.asset_id == asset_model.id)).one()
+        session.add(
+            AssetEvent(
+                asset_id=asset_model.id,
+                partition_key=deadline.partition_key,
+                timestamp=t0 + timedelta(minutes=10),
+            )
+        )
+        deadline.deadline_time = t0 + timedelta(hours=5, minutes=30)
+        session.flush()
+
+        time_machine.move_to(t0 + timedelta(hours=6), tick=False)
+        deadline.handle_miss(session)
+
+        assert session.scalars(select(Deadline).where(Deadline.asset_id == asset_model.id)).all() == []
+
 
 class TestAssetDeadlineSharedRules:
     """Several Dags that declare the same rule for an asset share its deadlines."""
@@ -2569,6 +2670,98 @@ class TestAssetDeadlineSharedRules:
 
         deadlines = session.scalars(select(Deadline).where(Deadline.asset_id == asset_model.id)).all()
         assert [deadline.missed for deadline in deadlines] == [True] * expected_missed
+
+    @pytest.mark.parametrize("removal", ["stale", "deleted", "rule_dropped"])
+    def test_remaining_dag_takes_over_missed_deadline(self, session, time_machine, removal):
+        """The shared rule already alerted for this window, so it must not alert again."""
+        from airflow.api.common.delete_dag import delete_dag
+
+        time_machine.move_to(self.T0, tick=False)
+        asset_model = self._write_consumers(session, "removed", "kept")
+        alert_ids = dict(
+            session.execute(
+                select(SerializedDagModel.dag_id, DeadlineAlert.id).join(
+                    DeadlineAlert, DeadlineAlert.serialized_dag_id == SerializedDagModel.id
+                )
+            ).all()
+        )
+        missed_at = self.T0 + timedelta(hours=7)
+        time_machine.move_to(missed_at, tick=False)
+        missed = session.scalars(select(Deadline).where(Deadline.asset_id == asset_model.id)).one()
+        missed.deadline_alert_id = alert_ids["removed"]
+        session.flush()
+        missed.handle_miss(session)
+        session.flush()
+
+        if removal == "rule_dropped":
+            with DAG("removed", schedule=[Asset(name="shared", uri="s3://bucket/shared")]) as dag:
+                _DummyOperator(task_id="consume")
+            _write_dag(session, dag)
+        else:
+            removed_dag = session.get(DagModel, "removed")
+            assert removed_dag is not None
+            removed_dag.is_stale = True
+            session.flush()
+            if removal == "deleted":
+                delete_dag("removed", session=session)
+                session.expire_all()
+        Deadline.schedule_asset_deadlines(session=session)
+
+        deadline = session.scalars(select(Deadline).where(Deadline.asset_id == asset_model.id)).one()
+        assert deadline.missed
+        assert deadline.deadline_alert_id == alert_ids["kept"]
+
+    @pytest.mark.parametrize("is_deleted", [False, True], ids=["stale", "deleted"])
+    @pytest.mark.parametrize(
+        "callback",
+        [
+            pytest.param(AsyncCallback(_resolve_callback), id="other_callback"),
+            pytest.param(AsyncCallback(_sample_callback, {"channel": "ops"}), id="other_arguments"),
+        ],
+    )
+    def test_other_rule_does_not_take_over_missed_deadline(self, session, time_machine, callback, is_deleted):
+        from airflow.api.common.delete_dag import delete_dag
+
+        time_machine.move_to(self.T0, tick=False)
+        asset_model = self._write_consumers(session, "removed")
+        time_machine.move_to(self.T0 + timedelta(hours=7), tick=False)
+        missed = session.scalars(select(Deadline).where(Deadline.asset_id == asset_model.id)).one()
+        missed.handle_miss(session)
+        encoded = encode_asset_deadline(AssetDeadline(interval=timedelta(hours=6), callback=callback))
+        session.add(
+            DeadlineAlert(
+                asset_id=asset_model.id,
+                interval=encoded["interval"],
+                callback_def=encoded["callback"],
+                created_at=self.T0,
+            )
+        )
+        removed_dag = session.get(DagModel, "removed")
+        assert removed_dag is not None
+        removed_dag.is_stale = True
+        session.flush()
+        if is_deleted:
+            delete_dag("removed", session=session)
+            session.expire_all()
+
+        assert Deadline.schedule_asset_deadlines(session=session) == 1
+        assert _get_pending(session, asset_model.id) == [(None, self.T0 + timedelta(hours=6))]
+
+    def test_late_event_keeps_overdue_deadline(self, session, time_machine):
+        """The scheduler may not have handled a miss yet when the event arrives."""
+        time_machine.move_to(self.T0, tick=False)
+        asset_model = self._write_consumers(session, "consumer")
+        event_at = self.T0 + timedelta(hours=7)
+        time_machine.move_to(event_at, tick=False)
+
+        AssetManager.register_asset_change(
+            asset=Asset(name="shared", uri="s3://bucket/shared"), session=session
+        )
+
+        assert {deadline_time for _, deadline_time in _get_pending(session, asset_model.id)} == {
+            self.T0 + timedelta(hours=6),
+            event_at + timedelta(hours=6),
+        }
 
     def test_rule_is_skipped_while_another_transaction_locks_one_of_its_alerts(self, session, time_machine):
         time_machine.move_to(self.T0, tick=False)
@@ -2665,6 +2858,25 @@ class TestRunDeadlineResolution:
             session=session,
         )
         session.flush()
+
+    @mock.patch.object(Deadline, "schedule_asset_deadlines", autospec=True)
+    def test_dag_sync_schedules_only_its_own_run_deadline(self, schedule, session, run_deadline):
+        from airflow.sdk import PartitionedAssetTimetable
+
+        schedule.reset_mock()
+        with DAG(
+            "run_deadline_dag",
+            schedule=PartitionedAssetTimetable(
+                assets=Asset(name="input", uri="s3://bucket/input"),
+                run_deadline=AssetDeadline(
+                    interval=timedelta(hours=3), callback=AsyncCallback(_sample_callback)
+                ),
+            ),
+        ) as dag:
+            _DummyOperator(task_id="consume")
+        _write_dag(session, dag)
+
+        assert schedule.mock_calls == [mock.call(session=session, dag_id="run_deadline_dag")]
 
     def test_late_run_resolves_deadline(self, session, time_machine, run_deadline):
         late_at = self.T0 + timedelta(hours=2)

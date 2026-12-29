@@ -58,6 +58,7 @@ if TYPE_CHECKING:
 
     from airflow.models.callback import CallbackDefinitionProtocol
     from airflow.models.deadline_alert import DeadlineAlert
+    from airflow.models.serialized_dag import SerializedDagModel
 
 
 logger = logging.getLogger(__name__)
@@ -915,14 +916,9 @@ class Deadline(Base):
             return 0
         alerts = session.scalars(alert_query).all()
         created_count = 0
-        pools: dict[tuple[Any, ...], list[DeadlineAlert]] = {}
 
-        for alert in alerts:
-            ref_type = alert.reference.get("reference_type") if isinstance(alert.reference, dict) else None
-            if alert.asset_id is None and ref_type not in {"AssetScheduleDeadline", "AssetLastEventDeadline"}:
-                continue
-
-            pool_key = (
+        def _get_pool_key(alert: DeadlineAlert) -> tuple[Any, ...]:
+            return (
                 alert.asset_id,
                 alert.serialized_dag_id if alert.asset_id is None else None,
                 alert.cron,
@@ -930,9 +926,33 @@ class Deadline(Base):
                 json.dumps(alert.callback_def, sort_keys=True, default=str),
                 json.dumps(alert.on_resolve_callback_def, sort_keys=True, default=str),
             )
-            pools.setdefault(pool_key, []).append(alert)
 
-        for pool_alerts in pools.values():
+        def _has_callback_of(deadline: Deadline, alert: DeadlineAlert) -> bool:
+            """Compare callbacks for a deadline whose own alert was deleted along with its Dag."""
+            expected = _decode_deadline_callback(alert.callback_def).serialize()
+            # A miss adds the context to the arguments.
+            stored = {
+                **deadline.callback.data,
+                "kwargs": {
+                    key: value
+                    for key, value in (deadline.callback.data.get("kwargs") or {}).items()
+                    if key != "context"
+                },
+            }
+            return json.dumps(
+                {**expected, "kwargs": expected.get("kwargs") or {}}, sort_keys=True, default=str
+            ) == json.dumps({key: stored.get(key) for key in expected}, sort_keys=True, default=str)
+
+        pools: dict[tuple[Any, ...], list[DeadlineAlert]] = {}
+
+        for alert in alerts:
+            ref_type = alert.reference.get("reference_type") if isinstance(alert.reference, dict) else None
+            if alert.asset_id is None and ref_type not in {"AssetScheduleDeadline", "AssetLastEventDeadline"}:
+                continue
+
+            pools.setdefault(_get_pool_key(alert), []).append(alert)
+
+        for pool_key, pool_alerts in pools.items():
             alert = pool_alerts[0]
             pool_alert_ids = [a.id for a in pool_alerts]
             if not locked_alert_ids.issuperset(pool_alert_ids):
@@ -1065,6 +1085,41 @@ class Deadline(Base):
 
                 window_start: datetime | None = None
                 if interval is not None:
+                    # The interval of a VariableInterval can change while its deadline is pending.
+                    for outdated in session.scalars(
+                        select(cls).where(
+                            cls.deadline_alert_id.in_(pool_alert_ids),
+                            cls.partition_key == part_key,
+                            cls.deadline_time > current_time,
+                            ~cls.missed,
+                        )
+                    ).all():
+                        session.delete(outdated)
+                    if alert.asset_id is not None and deadline_time <= current_time:
+                        # Another Dag that declared this rule may have alerted already before it was removed.
+                        missed_by_removed_dag = next(
+                            (
+                                deadline
+                                for deadline in session.scalars(
+                                    select(cls).where(
+                                        cls.asset_id == alert.asset_id,
+                                        cls.partition_key == part_key,
+                                        cls.deadline_time == deadline_time,
+                                        cls.missed,
+                                    )
+                                )
+                                if (
+                                    _get_pool_key(deadline.deadline_alert) == pool_key
+                                    if deadline.deadline_alert is not None
+                                    else _has_callback_of(deadline, alert)
+                                )
+                            ),
+                            None,
+                        )
+                        if missed_by_removed_dag is not None:
+                            missed_by_removed_dag.deadline_alert = alert
+                            session.flush()
+                            continue
                     window_start = deadline_time - interval
                 elif alert.cron and (part_key is None or not is_time_based):
                     window_start = timezone.coerce_datetime(
@@ -1109,6 +1164,34 @@ class Deadline(Base):
             session.flush()
         return created_count
 
+    def _has_time_based_partition_key(
+        self, *, session: Session, sdag: SerializedDagModel | None = None
+    ) -> bool:
+        """Return whether the key of this asset deadline, or ``run_deadline`` of ``sdag``, is time-based."""
+        if self.partition_key is None:
+            return False
+        try:
+            if sdag is not None:
+                key_kinds = self._discover_dag_partition_keys_with_kind(
+                    session=session, sdag=sdag, deadline_time=self.deadline_time
+                )
+            elif self.asset_id is not None:
+                key_kinds = self._discover_asset_partition_keys_with_kind(
+                    session=session, asset_id=self.asset_id, deadline_time=self.deadline_time
+                )
+            else:
+                return False
+        except Exception as exc:
+            if isinstance(exc, RuntimeError) and PROHIBIT_COMMIT_ERROR_MESSAGE in str(exc):
+                raise
+            logger.warning(
+                "Could not discover the partition keys of deadline %s during miss check",
+                self.id,
+                exc_info=True,
+            )
+            return False
+        return dict(key_kinds).get(self.partition_key, False)
+
     def _is_satisfied_by_asset_event(self, *, session: Session) -> bool:
         """
         Check whether a matching AssetEvent already satisfied this pending asset deadline.
@@ -1134,17 +1217,7 @@ class Deadline(Base):
             AssetEvent.timestamp <= self.deadline_time,
         )
         if alert is not None and alert.cron:
-            is_time_based = False
-            if self.partition_key is not None and self.asset_id is not None:
-                key_kinds = dict(
-                    self._discover_asset_partition_keys_with_kind(
-                        session=session,
-                        asset_id=self.asset_id,
-                        deadline_time=self.deadline_time,
-                    )
-                )
-                is_time_based = key_kinds.get(self.partition_key, False)
-            if self.partition_key is None or not is_time_based:
+            if not self._has_time_based_partition_key(session=session):
                 prev_dt = timezone.coerce_datetime(
                     croniter(alert.cron, self.deadline_time).get_prev(datetime)
                 )
@@ -1200,17 +1273,7 @@ class Deadline(Base):
             run_ts <= self.deadline_time,
         )
         if alert.cron:
-            is_time_based = False
-            if self.partition_key is not None:
-                key_kinds = dict(
-                    self._discover_dag_partition_keys_with_kind(
-                        session=session,
-                        sdag=sdag,
-                        deadline_time=self.deadline_time,
-                    )
-                )
-                is_time_based = key_kinds.get(self.partition_key, False)
-            if self.partition_key is None or not is_time_based:
+            if not self._has_time_based_partition_key(session=session, sdag=sdag):
                 prev_dt = timezone.coerce_datetime(
                     croniter(alert.cron, self.deadline_time).get_prev(datetime)
                 )

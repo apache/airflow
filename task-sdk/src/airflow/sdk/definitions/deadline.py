@@ -259,11 +259,12 @@ class AssetDeadline:
     """
     Store Asset Deadline values needed to alert when an expected asset event does not arrive.
 
-    For ``cron`` deadlines, each window matches events or Dag runs arriving strictly after the
-    previous cron tick (``prev_dt``) and at or before ``deadline_time`` (for example, a daily
-    ``0 5 * * *`` cron counts an event from 06:00 the prior day). Time-based partition keys
-    skip the lower ``prev_dt`` bound so an already-landed partition does not retrigger on
-    faster cron ticks, while static/repeating partition keys keep the per-tick window.
+    For ``cron`` deadlines, which are evaluated in UTC, each window matches events or Dag runs
+    arriving strictly after the previous cron tick (``prev_dt``) and at or before
+    ``deadline_time`` (for example, a daily ``0 5 * * *`` cron counts an event from 06:00 the
+    prior day). Time-based partition keys skip the lower ``prev_dt`` bound so an already-landed
+    partition does not retrigger on faster cron ticks, while static/repeating partition keys
+    keep the per-tick window.
 
     For ``interval`` deadlines, time is measured from the latest event of the asset, or from the
     latest run of the Dag for ``run_deadline``. Without one, it is measured from when the deadline

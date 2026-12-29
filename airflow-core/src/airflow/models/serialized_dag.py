@@ -896,7 +896,7 @@ class SerializedDagModel(Base):
         for aid in aids:
             Deadline.schedule_asset_deadlines(session=session, asset_id=aid)
         if has_run_deadline:
-            Deadline.schedule_asset_deadlines(session=session)
+            Deadline.schedule_asset_deadlines(session=session, dag_id=dag.dag_id)
 
     @classmethod
     @provide_session

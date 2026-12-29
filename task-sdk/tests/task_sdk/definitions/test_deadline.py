@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta
+from typing import Any
 from unittest import mock
 
 import pendulum
@@ -385,16 +386,16 @@ class TestAssetDeadline:
             pytest.param("sync_cb", id="sync_callback"),
         ],
     )
-    def test_invalid_callback_rejected(self, bad_callback):
+    def test_invalid_callback_rejected(self, bad_callback: Any):
         from airflow.sdk import AssetDeadline, AsyncCallback, SyncCallback
 
-        cb = SyncCallback(lambda: None) if bad_callback == "sync_cb" else bad_callback
+        cb: Any = SyncCallback(lambda: None) if bad_callback == "sync_cb" else bad_callback
         with pytest.raises(ValueError, match="AssetDeadline callback must be `AsyncCallback`"):
-            AssetDeadline(cron="0 9 * * *", callback=cb)  # type: ignore[arg-type]
+            AssetDeadline(cron="0 9 * * *", callback=cb)
 
         valid_cb = AsyncCallback(_async_noop)
         with pytest.raises(ValueError, match="AssetDeadline resolution callback must be `AsyncCallback`"):
-            AssetDeadline(cron="0 9 * * *", callback=valid_cb, on_resolve=cb)  # type: ignore[arg-type]
+            AssetDeadline(cron="0 9 * * *", callback=valid_cb, on_resolve=cb)
 
     def test_deduplication_equality_and_hash(self):
         from airflow.sdk import AssetDeadline, AsyncCallback
