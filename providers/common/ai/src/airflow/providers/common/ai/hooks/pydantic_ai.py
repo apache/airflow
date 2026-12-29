@@ -91,6 +91,12 @@ _UNSET: Any = object()
 FALLBACK_CONN_IDS_EXTRA_KEY = "fallback_conn_ids"
 MODEL_PROVIDER_EXTRA_KEY = "model_provider"
 
+# Pin pydantic-ai's own default explicitly: the retry-layers docs pin this exact
+# scope (UnexpectedModelBehavior, UsageLimitExceeded, and ContentFilterError are
+# deliberately excluded), and pyproject has no upper bound on pydantic-ai-slim, so
+# an upstream default change would otherwise move that documented behaviour silently.
+_FALLBACK_ON = (ModelAPIError,)
+
 # google-genai sends a request once unless its client gets retry options, while the OpenAI and
 # Anthropic SDKs retry a failed request twice by default. Google providers get the same default.
 # ``google-interactions`` is not listed: it already retries on its own.
@@ -519,17 +525,13 @@ class PydanticAIHook(BaseHook):
 
         model = self._resolve_own_model()
         fallback_members = self._resolve_fallback_models()
-        # Pin pydantic-ai's own default explicitly: the retry-layers docs pin this exact
-        # scope (UnexpectedModelBehavior, UsageLimitExceeded, and ContentFilterError are
-        # deliberately excluded), and pyproject has no upper bound on pydantic-ai-slim, so
-        # an upstream default change would otherwise move that documented behaviour silently.
         self._model = (
             FallbackModel(
                 *(
                     MemberStampingModel(member, conn_id=conn_id)
                     for conn_id, member in ((self.llm_conn_id, model), *fallback_members)
                 ),
-                fallback_on=(ModelAPIError,),
+                fallback_on=_FALLBACK_ON,
             )
             if fallback_members
             else model
@@ -547,7 +549,7 @@ class PydanticAIHook(BaseHook):
             raise ValueError(f"Connection {after_conn_id!r} is not in the fallback chain {conn_ids}.")
         position = conn_ids.index(after_conn_id)
         rest = members[position + 1 :]
-        return FallbackModel(*rest, fallback_on=(ModelAPIError,)) if rest else None
+        return FallbackModel(*rest, fallback_on=_FALLBACK_ON) if rest else None
 
     def get_primary_model(self, model_id: str | None = None) -> Model:
         """
