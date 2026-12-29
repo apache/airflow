@@ -452,3 +452,231 @@ def test_log_assigned_before_base_constructor_is_kept():
     with structlog.testing.capture_logs() as cap:
         bundle._log.info("test event")
     assert cap[0]["custom_key"] == "custom_value"
+
+
+class TestUninitializedBundleDetection:
+    """Tests for detecting bundle methods called before initialize()."""
+
+    def _make_bundle_cls(self, tmp_path: Path):
+        class TrackedBundle(BaseDagBundle):
+            @property
+            def path(self) -> Path:
+                return tmp_path
+
+            def get_current_version(self) -> str | None:
+                return "v1"
+
+            def refresh(self) -> None:
+                self.refreshed = True
+
+        return TrackedBundle
+
+    def test_get_current_version_before_initialize_warns(self, tmp_path):
+        bundle_cls = self._make_bundle_cls(tmp_path)
+        bundle = bundle_cls(name="uninit-bundle")
+
+        with pytest.warns(
+            RuntimeWarning,
+            match=r"TrackedBundle\.get_current_version\(\) was called on bundle 'uninit-bundle' before initialize\(\)",
+        ):
+            assert bundle.get_current_version() == "v1"
+
+    def test_refresh_before_initialize_warns(self, tmp_path):
+        bundle_cls = self._make_bundle_cls(tmp_path)
+        bundle = bundle_cls(name="uninit-bundle")
+
+        with pytest.warns(
+            RuntimeWarning,
+            match=r"TrackedBundle\.refresh\(\) was called on bundle 'uninit-bundle' before initialize\(\)",
+        ):
+            bundle.refresh()
+        assert bundle.refreshed is True
+
+    def test_methods_after_initialize_do_not_warn(self, tmp_path, recwarn):
+        bundle_cls = self._make_bundle_cls(tmp_path)
+        bundle = bundle_cls(name="init-bundle")
+        bundle.initialize()
+
+        assert bundle.get_current_version() == "v1"
+        bundle.refresh()
+        assert not [w for w in recwarn if issubclass(w.category, RuntimeWarning)]
+
+    def test_refresh_and_version_called_inside_initialize_do_not_warn(self, tmp_path, recwarn):
+        class InitCallsRefreshBundle(BaseDagBundle):
+            @property
+            def path(self) -> Path:
+                return tmp_path
+
+            def initialize(self) -> None:
+                self.refresh()
+                self._initial_version = self.get_current_version()
+                super().initialize()
+
+            def get_current_version(self) -> str | None:
+                return "v1"
+
+            def refresh(self) -> None:
+                self.refreshed = True
+
+        bundle = InitCallsRefreshBundle(name="git-like")
+        bundle.initialize()
+
+        assert bundle.is_initialized is True
+        assert bundle.refreshed is True
+        assert bundle._initial_version == "v1"
+        assert not [w for w in recwarn if issubclass(w.category, RuntimeWarning)]
+
+    def test_view_url_template_and_path_before_initialize_do_not_warn(self, tmp_path, recwarn):
+        bundle_cls = self._make_bundle_cls(tmp_path)
+        bundle = bundle_cls(name="uninit-bundle", view_url_template="https://example.com/{version}")
+
+        assert bundle.view_url_template() == "https://example.com/{version}"
+        assert bundle.path == tmp_path
+        assert not [w for w in recwarn if issubclass(w.category, RuntimeWarning)]
+
+    def test_initialize_missing_super_call_warns(self, tmp_path):
+        class MissingSuperBundle(BaseDagBundle):
+            @property
+            def path(self) -> Path:
+                return tmp_path
+
+            def initialize(self) -> None:
+                self.did_work = True
+
+            def get_current_version(self) -> str | None:
+                return None
+
+            def refresh(self) -> None:
+                pass
+
+        bundle = MissingSuperBundle(name="forgot-super")
+        with pytest.warns(
+            RuntimeWarning,
+            match=r"MissingSuperBundle\.initialize\(\) completed on bundle 'forgot-super' without calling super\(\)\.initialize\(\)",
+        ):
+            bundle.initialize()
+        assert bundle.is_initialized is False
+
+    def test_failed_initialize_does_not_warn_about_super_and_keeps_uninitialized(self, tmp_path, recwarn):
+        class FailingInitBundle(BaseDagBundle):
+            @property
+            def path(self) -> Path:
+                return tmp_path
+
+            def initialize(self) -> None:
+                self.refresh()
+                raise ValueError("clone failed")
+
+            def get_current_version(self) -> str | None:
+                return "v1"
+
+            def refresh(self) -> None:
+                pass
+
+        bundle = FailingInitBundle(name="failing")
+        with pytest.raises(ValueError, match="clone failed"):
+            bundle.initialize()
+
+        assert not [w for w in recwarn if issubclass(w.category, RuntimeWarning)]
+        assert bundle.is_initialized is False
+        assert bundle._initializing_depth == 0
+
+        with pytest.warns(RuntimeWarning, match=r"FailingInitBundle\.get_current_version\(\)"):
+            bundle.get_current_version()
+
+    def test_multilevel_inheritance_warns_only_once(self, tmp_path, recwarn):
+        class ParentBundle(BaseDagBundle):
+            @property
+            def path(self) -> Path:
+                return tmp_path
+
+            def initialize(self) -> None:
+                pass
+
+            def get_current_version(self) -> str | None:
+                return "v1"
+
+            def refresh(self) -> None:
+                self.parent_refreshed = True
+
+        class ChildBundle(ParentBundle):
+            def initialize(self) -> None:
+                super().initialize()
+
+            def refresh(self) -> None:
+                super().refresh()
+                self.child_refreshed = True
+
+        bundle = ChildBundle(name="nested")
+        bundle.refresh()
+        refresh_warnings = [w for w in recwarn if issubclass(w.category, RuntimeWarning)]
+        assert len(refresh_warnings) == 1
+        assert "ChildBundle.refresh()" in str(refresh_warnings[0].message)
+        assert bundle.parent_refreshed is True
+        assert bundle.child_refreshed is True
+
+        recwarn.clear()
+        bundle.initialize()
+        init_warnings = [w for w in recwarn if issubclass(w.category, RuntimeWarning)]
+        assert len(init_warnings) == 1
+        assert "ChildBundle.initialize()" in str(init_warnings[0].message)
+
+    def test_mixin_method_wrapped_without_mutating_mixin(self, tmp_path):
+        class RefreshMixin:
+            def refresh(self) -> None:
+                self.refreshed = True
+
+        original_mixin_refresh = RefreshMixin.refresh
+
+        class MixedBundle(RefreshMixin, BaseDagBundle):
+            @property
+            def path(self) -> Path:
+                return tmp_path
+
+            def get_current_version(self) -> str | None:
+                return None
+
+        assert RefreshMixin.refresh is original_mixin_refresh
+        bundle = MixedBundle(name="mixed")
+        with pytest.warns(RuntimeWarning, match=r"MixedBundle\.refresh\(\)"):
+            bundle.refresh()
+        assert bundle.refreshed is True
+
+    def test_abstract_intermediate_subclass_remains_abstract(self, tmp_path):
+        from abc import ABC
+
+        class AbstractMiddleBundle(BaseDagBundle, ABC):
+            @property
+            def path(self) -> Path:
+                return tmp_path
+
+        with pytest.raises(TypeError, match="abstract"):
+            AbstractMiddleBundle(name="abstract")  # type: ignore[abstract]
+
+    def test_subclass_skipping_super_init_still_warns_cleanly(self, tmp_path):
+        class MinimalBundle(BaseDagBundle):
+            def __init__(self) -> None:
+                pass
+
+            @property
+            def path(self) -> Path:
+                return tmp_path
+
+            def get_current_version(self) -> str | None:
+                return None
+
+            def refresh(self) -> None:
+                pass
+
+        bundle = MinimalBundle()
+        with pytest.warns(RuntimeWarning, match=r"MinimalBundle\.get_current_version\(\)"):
+            bundle.get_current_version()
+
+    def test_autospec_patching_preserved(self, tmp_path):
+        bundle_cls = self._make_bundle_cls(tmp_path)
+        bundle = bundle_cls(name="patched")
+        bundle.initialize()
+
+        with patch.object(bundle_cls, "refresh", autospec=True) as mock_refresh:
+            bundle.refresh()
+            mock_refresh.assert_called_once_with(bundle)

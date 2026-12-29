@@ -18,6 +18,8 @@
 from __future__ import annotations
 
 import fcntl
+import functools
+import inspect
 import logging
 import os
 import shutil
@@ -328,8 +330,93 @@ class BaseDagBundle(ABC):
     """Set by ``super().initialize()``; overrides must call it last."""
 
     _locked: bool = False
+    _initializing_depth: int = 0
+    _uninitialized_warning_depth: int = 0
+
+    _LIFECYCLE_WRAPPED_ATTR = "_airflow_bundle_lifecycle_wrapped"
+    _METHODS_REQUIRING_INITIALIZE: tuple[str, ...] = ("get_current_version", "refresh")
 
     __log: Any = None
+
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        super().__init_subclass__(**kwargs)
+        cls._wrap_lifecycle_methods()
+
+    @classmethod
+    def _wrap_lifecycle_methods(cls) -> None:
+        """Wrap subclass lifecycle methods to detect use before ``initialize()``."""
+        raw_initialize = inspect.getattr_static(cls, "initialize", None)
+        if (
+            inspect.isfunction(raw_initialize)
+            and raw_initialize is not BaseDagBundle.initialize
+            and not getattr(raw_initialize, "__isabstractmethod__", False)
+            and not getattr(raw_initialize, cls._LIFECYCLE_WRAPPED_ATTR, False)
+        ):
+            setattr(cls, "initialize", cls._make_initialize_wrapper(raw_initialize))
+
+        for method_name in cls._METHODS_REQUIRING_INITIALIZE:
+            raw_method = inspect.getattr_static(cls, method_name, None)
+            if (
+                inspect.isfunction(raw_method)
+                and not getattr(raw_method, "__isabstractmethod__", False)
+                and not getattr(raw_method, cls._LIFECYCLE_WRAPPED_ATTR, False)
+            ):
+                setattr(cls, method_name, cls._make_require_initialized_wrapper(method_name, raw_method))
+
+    @classmethod
+    def _make_initialize_wrapper(cls, raw_initialize: Any) -> Any:
+        @functools.wraps(raw_initialize)
+        def _initialize_wrapper(self: BaseDagBundle, *args: Any, **kwargs: Any) -> Any:
+            is_outermost = self._initializing_depth == 0
+            self._initializing_depth += 1
+            completed = False
+            try:
+                result = raw_initialize(self, *args, **kwargs)
+                completed = True
+                return result
+            finally:
+                self._initializing_depth -= 1
+                if completed and is_outermost and not self.is_initialized:
+                    bundle_name = getattr(self, "name", "<unknown>")
+                    warnings.warn(
+                        f"{type(self).__name__}.initialize() completed on bundle {bundle_name!r} "
+                        "without calling super().initialize(). Overrides of initialize() must call "
+                        "super().initialize() at the end of the method.",
+                        RuntimeWarning,
+                        stacklevel=2,
+                    )
+
+        setattr(_initialize_wrapper, cls._LIFECYCLE_WRAPPED_ATTR, True)
+        return _initialize_wrapper
+
+    @classmethod
+    def _make_require_initialized_wrapper(cls, method_name: str, raw_method: Any) -> Any:
+        @functools.wraps(raw_method)
+        def _require_initialized_wrapper(self: BaseDagBundle, *args: Any, **kwargs: Any) -> Any:
+            warned = False
+            if (
+                not self.is_initialized
+                and self._initializing_depth == 0
+                and self._uninitialized_warning_depth == 0
+            ):
+                bundle_name = getattr(self, "name", "<unknown>")
+                warnings.warn(
+                    f"{type(self).__name__}.{method_name}() was called on bundle {bundle_name!r} "
+                    "before initialize() was called. Call initialize() before using this method.",
+                    RuntimeWarning,
+                    stacklevel=2,
+                )
+                warned = True
+            if warned:
+                self._uninitialized_warning_depth += 1
+            try:
+                return raw_method(self, *args, **kwargs)
+            finally:
+                if warned:
+                    self._uninitialized_warning_depth -= 1
+
+        setattr(_require_initialized_wrapper, cls._LIFECYCLE_WRAPPED_ATTR, True)
+        return _require_initialized_wrapper
 
     def __init__(
         self,
