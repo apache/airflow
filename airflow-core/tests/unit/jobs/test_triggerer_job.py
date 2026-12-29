@@ -763,6 +763,22 @@ def test_backlog_limits_database_maintenance(jobless_supervisor, mocker, trigger
     assert TriggerRunnerSupervisor.heartbeat.call_count == 3
 
 
+def test_run_once_cleans_unused_triggers_before_loading(jobless_supervisor, mocker, triggerer_clock):
+    """A trigger whose last watcher is gone stops on this pass instead of reading for one more."""
+    jobless_supervisor.clock = triggerer_clock
+    _patch_run_once_database_work(mocker)
+    jobless_supervisor.failed_triggers.append((1, None))
+    jobless_supervisor.selector.select.return_value = []
+    mocker.patch.object(TriggerRunnerSupervisor, "_check_subprocess_exit", autospec=True)
+    calls = []
+    TriggerRunnerSupervisor.clean_unused.side_effect = lambda _: calls.append("clean_unused")
+    TriggerRunnerSupervisor.load_triggers.side_effect = lambda _: calls.append("load_triggers")
+
+    jobless_supervisor.run_once()
+
+    assert calls == ["clean_unused", "load_triggers"]
+
+
 @pytest.mark.parametrize("runner_died", [False, True], ids=["deadline", "runner-exit"])
 def test_run_once_stops_draining_busy_sockets(jobless_supervisor, mocker, triggerer_clock, runner_died):
     """Return to queued work even when the runner keeps writing logs."""

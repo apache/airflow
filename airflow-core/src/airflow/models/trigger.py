@@ -477,10 +477,10 @@ class Trigger(Base):
 
         :param callback_sink: If specified, asset listener callbacks are added into the
             list instead of executed inline, so the caller can run them after commit.
-        :return: False if the event was discarded because every asset watcher on the trigger is
-            paused and no deferred task or callback took it. The caller then reports it discarded,
-            not persisted, to a shared stream; the event is dropped, not kept for when a watcher
-            resumes.
+        :return: False if the event was discarded because the trigger was deleted, or every asset
+            watcher on it is paused or removed, and no deferred task or callback took it. The caller
+            then reports it discarded, not persisted, to a shared stream; the event is dropped, not
+            kept for when a watcher resumes.
         """
         from airflow.models.dagbag import DBDagBag
 
@@ -503,8 +503,9 @@ class Trigger(Base):
             .options(selectinload(cls.asset_watchers).selectinload(AssetWatcherModel.asset))
         ).one_or_none()
         if trigger is None:
-            # Already deleted for some reason
-            return True
+            # May be a task that already resumed, so this does not call the event lost.
+            log.warning("An event of trigger %s reached nothing: the trigger was already deleted", trigger_id)
+            return False
         active_watchers = [watcher for watcher in trigger.asset_watchers if not watcher.is_paused]
         for asset_watcher in active_watchers:
             asset_manager.register_asset_change(
@@ -519,13 +520,21 @@ class Trigger(Base):
             trigger.callback.handle_event(event, session)
         # Recorded for every kind of trigger; written with the rest of this transaction.
         trigger.last_event_at = timezone.utcnow()
-        if trigger.asset_watchers and not active_watchers and not resumed_task and trigger.callback is None:
+        if (
+            (trigger.asset_watchers or trigger.kind is TriggerKind.ASSET_WATCHER)
+            and not active_watchers
+            and not resumed_task
+            and trigger.callback is None
+        ):
             # A trigger that consumes what it reads, as SQS does, has nothing left to redeliver on resume.
-            log.warning(
-                "Dropped an event of trigger %s: its asset watchers %s are paused",
-                trigger_id,
-                sorted(watcher.name for watcher in trigger.asset_watchers),
-            )
+            if trigger.asset_watchers:
+                log.warning(
+                    "Dropped an event of trigger %s: its asset watchers %s are paused",
+                    trigger_id,
+                    sorted(watcher.name for watcher in trigger.asset_watchers),
+                )
+            else:
+                log.warning("Dropped an event of trigger %s: no asset watcher uses it any more", trigger_id)
             return False
         return True
 
