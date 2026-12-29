@@ -23,8 +23,7 @@ import { Wrapper } from "src/utils/Wrapper";
 
 import { FieldDateTime } from "./FieldDateTime";
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const mockParamsDict: Record<string, any> = {};
+const mockParamsDict: Record<string, { schema: Record<string, unknown>; value: unknown }> = {};
 const mockSetParamsDict = vi.fn();
 
 vi.mock("src/queries/useParamStore", () => ({
@@ -96,8 +95,10 @@ describe("FieldDateTime — time field (issue #66492)", () => {
 
     fireEvent.change(getInputByName("cutoff_time"), { target: { value: "15:58:42" } });
 
-    // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
-    expect(mockParamsDict.cutoff_time.value).toBe("15:58:42");
+    expect(mockSetParamsDict).toHaveBeenCalledWith({
+      cutoff_time: { ...mockParamsDict.cutoff_time, value: "15:58:42" },
+    });
+    expect(mockParamsDict.cutoff_time.value).toBeNull();
     expect(onUpdate).toHaveBeenLastCalledWith("15:58:42");
   });
 
@@ -114,8 +115,10 @@ describe("FieldDateTime — time field (issue #66492)", () => {
 
     fireEvent.change(getInputByName("cutoff_time"), { target: { value: "" } });
 
-    // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
-    expect(mockParamsDict.cutoff_time.value).toBeNull();
+    expect(mockSetParamsDict).toHaveBeenCalledWith({
+      cutoff_time: { ...mockParamsDict.cutoff_time, value: null },
+    });
+    expect(mockParamsDict.cutoff_time.value).toBe("15:58:00");
     expect(onUpdate).toHaveBeenLastCalledWith("");
   });
 
@@ -133,8 +136,10 @@ describe("FieldDateTime — time field (issue #66492)", () => {
 
     fireEvent.change(getInputByName("cutoff_date"), { target: { value: "2026-05-28" } });
 
-    // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
-    expect(mockParamsDict.cutoff_date.value).toBe("2026-05-28");
+    expect(mockSetParamsDict).toHaveBeenCalledWith({
+      cutoff_date: { ...mockParamsDict.cutoff_date, value: "2026-05-28" },
+    });
+    expect(mockParamsDict.cutoff_date.value).toBeNull();
     expect(onUpdate).toHaveBeenLastCalledWith("2026-05-28");
   });
 

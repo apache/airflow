@@ -34,9 +34,9 @@ export const FieldAdvancedArray = ({ name, namespace = "default", onUpdate }: Fl
     if (value === "") {
       if (paramsDict[name]) {
         // "undefined" values are removed from params, so we set it to null to avoid falling back to DAG defaults.
-        paramsDict[name].value = null;
+        setParamsDict({ ...paramsDict, [name]: { ...param, value: null } });
       }
-      setParamsDict(paramsDict);
+      onUpdate(value);
     } else {
       try {
         const parsedValue = JSON.parse(value) as unknown;
@@ -63,10 +63,9 @@ export const FieldAdvancedArray = ({ name, namespace = "default", onUpdate }: Fl
         }
 
         if (paramsDict[name]) {
-          paramsDict[name].value = parsedValue;
+          setParamsDict({ ...paramsDict, [name]: { ...param, value: parsedValue } });
         }
 
-        setParamsDict(paramsDict);
         onUpdate(String(parsedValue));
       } catch (_error) {
         onUpdate(undefined, expectedType === "number" ? String(_error).replace("JSON", "Array") : _error);
