@@ -337,7 +337,7 @@
         "label": "기본 그래프 방향"
       },
       "showAllDependencies": {
-        "helper": "직접 켜거나 끄지 않은 Dag 그래프에서 태스크 주변의 에셋과 Dag를 표시합니다.",
+        "helper": "의존성 표시를 직접 켜거나 끄지 않은 Dag 그래프에서 태스크 주변의 에셋과 Dag를 표시합니다.",
         "label": "기본으로 전체 Dag 의존성 표시"
       },
       "taskGroupsExpanded": {
