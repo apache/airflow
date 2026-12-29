@@ -328,6 +328,7 @@ def get_latest_npm_version(
 
     Never returns a version older than the one already pinned in ``pinned_in``: a pin set by
     hand to a release still inside the cooldown must not be downgraded by the next run.
+    Returns an empty string, which leaves the pin unchanged, when no release qualifies.
     """
     if not should_upgrade:
         return ""
@@ -352,7 +353,11 @@ def get_latest_npm_version(
             latest_version = version
             break
     if not latest_version:
-        latest_version = data["dist-tags"]["latest"]
+        console.print(
+            f"[bright_yellow]No stable release of {package_name} is older than {COOLDOWN_DAYS} days, "
+            "keeping the current pin"
+        )
+        return ""
     pinned = re.findall(rf"{re.escape(package_name)}@([0-9.]+)", pinned_in.read_text())
     if pinned:
         highest_pinned = max(pinned, key=Version)

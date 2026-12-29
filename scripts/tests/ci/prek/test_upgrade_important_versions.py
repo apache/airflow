@@ -706,18 +706,26 @@ def test_get_latest_npm_version(monkeypatch, should_upgrade, expected):
         assert get.call_args.args[0] == "https://registry.npmjs.org/@scope/pkg"
 
 
-def test_get_latest_npm_version_falls_back_to_latest_tag_inside_cooldown(monkeypatch):
+@pytest.mark.parametrize(
+    "versions",
+    [
+        pytest.param({"1.10.0": {}}, id="only-release-inside-cooldown"),
+        pytest.param({"2.0.0-beta.1": {}}, id="only-pre-release"),
+    ],
+)
+def test_get_latest_npm_version_keeps_the_pin_when_no_release_qualifies(monkeypatch, versions):
     from datetime import datetime
 
     from ci.prek import upgrade_important_versions as uiv
 
     document = _npm_registry_document(datetime.now(UTC))
-    document["versions"] = {"1.10.0": {}}
+    document["versions"] = versions
     response = mock.MagicMock(spec=uiv.requests.Response)
     response.json.return_value = document
     monkeypatch.setattr(uiv.requests, "get", mock.create_autospec(uiv.requests.get, return_value=response))
 
-    assert uiv.get_latest_npm_version("pkg", should_upgrade=True) == "1.10.0"
+    # An empty version leaves the pin as it is.
+    assert uiv.get_latest_npm_version("pkg", should_upgrade=True) == ""
 
 
 @pytest.mark.parametrize(
