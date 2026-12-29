@@ -38,7 +38,8 @@ function add_trap() {
 
 function assert_in_container() {
     export VERBOSE=${VERBOSE:="false"}
-    if [[ ! -f /.dockerenv ]]; then
+    # Docker creates /.dockerenv, Podman creates /run/.containerenv instead.
+    if [[ ! -f /.dockerenv && ! -f /run/.containerenv ]]; then
         echo
         echo "${COLOR_RED}ERROR: You are not inside the Airflow docker container!  ${COLOR_RESET}"
         echo
