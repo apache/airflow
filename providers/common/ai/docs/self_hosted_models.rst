@@ -404,6 +404,78 @@ only when the model has no loaded instance.
     hook = PydanticAIHook(llm_conn_id="pydanticai_default", model_id="openai:qwen3")
     hook.ensure_model_ready(backend_factory=LMStudioBackend)
 
+For llama.cpp and SGLang, pass their readiness backends explicitly. They wait
+for the server's model-ready endpoint; they do not start a server. SGLang must
+already be configured with the model. llama.cpp router mode can load a model
+on demand when it receives a request, but its health endpoint is a readiness
+probe and does not itself request a model load.
+
+.. code-block:: python
+
+    from airflow.providers.common.ai.hooks.llamacpp import LlamaCppBackend
+    from airflow.providers.common.ai.hooks.sglang import SGLangBackend
+
+    hook.ensure_model_ready(backend_factory=LlamaCppBackend)
+    hook.ensure_model_ready(backend_factory=SGLangBackend)
+
+Both accept the connection host ending in ``/v1`` or the server root. The
+llama.cpp backend checks ``GET /health`` with the model name as a query
+parameter; SGLang checks ``GET /ready``. Both retry the not-ready response
+until ``timeout`` expires. The name passed to llama.cpp must match its served
+model identifier.
+
+Runnable CPU examples
+^^^^^^^^^^^^^^^^^^^^^
+
+The provider ships one readiness example Dag per server:
+``example_llamacpp_readiness`` uses ``LlamaCppBackend`` and
+``example_sglang_readiness`` uses ``SGLangBackend``. Both use the small
+Qwen2.5 0.5B Instruct model.
+
+For llama.cpp, install a CPU build of ``llama-server`` and start the model:
+
+.. code-block:: bash
+
+    llama-server -hf Qwen/Qwen2.5-0.5B-Instruct-GGUF:Q4_K_M --alias qwen --host 0.0.0.0 --port 8080
+
+For SGLang, the official CPU image currently targets Intel Xeon or Arm64 CPUs.
+This command is for an Intel Xeon host:
+
+.. code-block:: bash
+
+    mkdir -p "$HOME/.cache/huggingface"
+    docker run --rm --shm-size 8g -p 30000:30000 \
+        -v "$HOME/.cache/huggingface:/root/.cache/huggingface" \
+        lmsysorg/sglang-cpu:v1.0.1-xeon \
+        sglang serve Qwen/Qwen2.5-0.5B-Instruct --host 0.0.0.0 --port 30000
+
+Set the Airflow connection to the server you started. Run this where the
+Airflow scheduler and workers can read the environment variable:
+
+.. code-block:: bash
+
+    # llama.cpp
+    export AIRFLOW_CONN_PYDANTICAI_DEFAULT='{"conn_type":"pydanticai","host":"http://localhost:8080/v1","extra":{"model":"openai:qwen"}}'
+
+    # Or SGLang
+    export AIRFLOW_CONN_PYDANTICAI_DEFAULT='{"conn_type":"pydanticai","host":"http://localhost:30000/v1","extra":{"model":"openai:Qwen/Qwen2.5-0.5B-Instruct"}}'
+
+The model identifier must match the server's served name. For llama.cpp,
+``--alias qwen`` sets that name. If Airflow runs in a container, replace
+``localhost`` with the model server's hostname reachable from that container.
+
+After the server reports ready and Airflow has loaded the Dags, trigger either
+Dag from the UI or run:
+
+.. code-block:: bash
+
+    airflow dags test example_llamacpp_readiness 2026-12-29
+    airflow dags test example_sglang_readiness 2026-12-29
+
+Each Dag waits for its server's readiness endpoint before sending the model
+request. On non-Xeon/non-Arm CPU hardware, llama.cpp is the more general
+CPU-only option; the SGLang image above is not a generic CPU image.
+
 Things to know:
 
 - **List first, then load.** LM Studio answers a load request for a model that
