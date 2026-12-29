@@ -27,6 +27,14 @@
 Changelog
 ---------
 
+.. note::
+
+    The provider no longer caps ``modal`` below 1.7.0, so a fresh install or an upgrade can pull in
+    modal 1.7.0 or later, which removed client-secret OAuth. A connection that sets
+    ``oauth_client_secret`` then fails with an error naming the fix: replace it with
+    ``oauth_private_key``, or pin ``modal<1.7.0`` in your own requirements. Connections that use a
+    token id and secret, or ``oauth_private_key``, are not affected.
+
 0.2.0
 .....
 

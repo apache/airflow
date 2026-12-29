@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import logging
 from typing import Any
-from unittest.mock import MagicMock, patch
+from unittest.mock import ANY, MagicMock, patch
 
 import pytest
 
@@ -49,17 +49,18 @@ class TestLivyOperator:
                 conn_id="livyunittest", conn_type="livy", host="localhost:8998", port="8998", schema="http"
             )
         )
-        self.mock_context = dict(ti=MagicMock())
+        self.mock_context = {"ti": MagicMock(spec=["stats_tags", "xcom_push"], stats_tags={})}
 
     @patch(
         "airflow.providers.apache.livy.operators.livy.LivyHook.dump_batch_logs",
         return_value=None,
+        autospec=True,
     )
-    @patch("airflow.providers.apache.livy.operators.livy.LivyHook.get_batch_state")
+    @patch("airflow.providers.apache.livy.operators.livy.LivyHook.get_batch_state", autospec=True)
     def test_poll_for_termination(self, mock_livy, mock_dump_logs):
         state_list = 2 * [BatchState.RUNNING] + [BatchState.SUCCESS]
 
-        def side_effect(_, retry_args):
+        def side_effect(hook, session_id, retry_args=None):
             if state_list:
                 return state_list.pop(0)
             # fail if does not stop right before
@@ -70,19 +71,20 @@ class TestLivyOperator:
         task = LivyOperator(file="sparkapp", polling_interval=1, dag=self.dag, task_id="livy_example")
         task.poll_for_termination(BATCH_ID)
 
-        mock_livy.assert_called_with(BATCH_ID, retry_args=None)
-        mock_dump_logs.assert_called_with(BATCH_ID)
+        mock_livy.assert_called_with(ANY, BATCH_ID, retry_args=None)
+        mock_dump_logs.assert_called_with(ANY, BATCH_ID)
         assert mock_livy.call_count == 3
 
     @patch(
         "airflow.providers.apache.livy.operators.livy.LivyHook.dump_batch_logs",
         return_value=None,
+        autospec=True,
     )
-    @patch("airflow.providers.apache.livy.operators.livy.LivyHook.get_batch_state")
+    @patch("airflow.providers.apache.livy.operators.livy.LivyHook.get_batch_state", autospec=True)
     def test_poll_for_termination_fail(self, mock_livy, mock_dump_logs):
         state_list = 2 * [BatchState.RUNNING] + [BatchState.ERROR]
 
-        def side_effect(_, retry_args):
+        def side_effect(hook, session_id, retry_args=None):
             if state_list:
                 return state_list.pop(0)
             # fail if does not stop right before
@@ -95,20 +97,30 @@ class TestLivyOperator:
         with pytest.raises(AirflowException):
             task.poll_for_termination(BATCH_ID)
 
-        mock_livy.assert_called_with(BATCH_ID, retry_args=None)
-        mock_dump_logs.assert_called_with(BATCH_ID)
+        mock_livy.assert_called_with(ANY, BATCH_ID, retry_args=None)
+        mock_dump_logs.assert_called_with(ANY, BATCH_ID)
         assert mock_livy.call_count == 3
 
     @patch(
         "airflow.providers.apache.livy.operators.livy.LivyHook.dump_batch_logs",
         return_value=None,
+        autospec=True,
     )
     @patch(
         "airflow.providers.apache.livy.operators.livy.LivyHook.get_batch_state",
         return_value=BatchState.SUCCESS,
+        autospec=True,
     )
-    @patch("airflow.providers.apache.livy.operators.livy.LivyHook.post_batch", return_value=BATCH_ID)
-    @patch("airflow.providers.apache.livy.operators.livy.LivyHook.get_batch", return_value=GET_BATCH)
+    @patch(
+        "airflow.providers.apache.livy.operators.livy.LivyHook.post_batch",
+        return_value=BATCH_ID,
+        autospec=True,
+    )
+    @patch(
+        "airflow.providers.apache.livy.operators.livy.LivyHook.get_batch",
+        return_value=GET_BATCH,
+        autospec=True,
+    )
     def test_execution(self, mock_get_batch, mock_post, mock_get, mock_dump_logs):
         task = LivyOperator(
             livy_conn_id="livyunittest",
@@ -121,13 +133,17 @@ class TestLivyOperator:
 
         call_args = {k: v for k, v in mock_post.call_args.kwargs.items() if v}
         assert call_args == {"file": "sparkapp"}
-        mock_get.assert_called_once_with(BATCH_ID, retry_args=None)
-        mock_dump_logs.assert_called_once_with(BATCH_ID)
-        mock_get_batch.assert_called_once_with(BATCH_ID)
+        mock_get.assert_called_once_with(ANY, BATCH_ID, retry_args=None)
+        mock_dump_logs.assert_called_once_with(ANY, BATCH_ID)
+        mock_get_batch.assert_called_once_with(ANY, BATCH_ID)
         self.mock_context["ti"].xcom_push.assert_called_once_with(key="app_id", value=APP_ID)
 
-    @patch("airflow.providers.apache.livy.operators.livy.LivyHook.post_batch")
-    @patch("airflow.providers.apache.livy.operators.livy.LivyHook.get_batch", return_value=GET_BATCH)
+    @patch("airflow.providers.apache.livy.operators.livy.LivyHook.post_batch", autospec=True)
+    @patch(
+        "airflow.providers.apache.livy.operators.livy.LivyHook.get_batch",
+        return_value=GET_BATCH,
+        autospec=True,
+    )
     def test_execution_with_extra_options(self, mock_get_batch, mock_post):
         extra_options = {"check_response": True}
         task = LivyOperator(
@@ -138,9 +154,17 @@ class TestLivyOperator:
 
         assert task.hook.extra_options == extra_options
 
-    @patch("airflow.providers.apache.livy.operators.livy.LivyHook.delete_batch")
-    @patch("airflow.providers.apache.livy.operators.livy.LivyHook.post_batch", return_value=BATCH_ID)
-    @patch("airflow.providers.apache.livy.operators.livy.LivyHook.get_batch", return_value=GET_BATCH)
+    @patch("airflow.providers.apache.livy.operators.livy.LivyHook.delete_batch", autospec=True)
+    @patch(
+        "airflow.providers.apache.livy.operators.livy.LivyHook.post_batch",
+        return_value=BATCH_ID,
+        autospec=True,
+    )
+    @patch(
+        "airflow.providers.apache.livy.operators.livy.LivyHook.get_batch",
+        return_value=GET_BATCH,
+        autospec=True,
+    )
     def test_deletion(self, mock_get_batch, mock_post, mock_delete):
         task = LivyOperator(
             livy_conn_id="livyunittest", file="sparkapp", dag=self.dag, task_id="livy_example"
@@ -148,17 +172,18 @@ class TestLivyOperator:
         task.execute(context=self.mock_context)
         task.kill()
 
-        mock_delete.assert_called_once_with(BATCH_ID)
+        mock_delete.assert_called_once_with(ANY, BATCH_ID)
 
     @patch(
         "airflow.providers.apache.livy.operators.livy.LivyHook.dump_batch_logs",
         return_value=None,
+        autospec=True,
     )
-    @patch("airflow.providers.apache.livy.operators.livy.LivyHook.get_batch_state")
+    @patch("airflow.providers.apache.livy.operators.livy.LivyHook.get_batch_state", autospec=True)
     def test_poll_for_termination_deferrable(self, mock_livy, mock_dump_logs):
         state_list = 2 * [BatchState.RUNNING] + [BatchState.SUCCESS]
 
-        def side_effect(_, retry_args):
+        def side_effect(hook, session_id, retry_args=None):
             if state_list:
                 return state_list.pop(0)
             # fail if does not stop right before
@@ -171,19 +196,20 @@ class TestLivyOperator:
         )
         task.poll_for_termination(BATCH_ID)
 
-        mock_livy.assert_called_with(BATCH_ID, retry_args=None)
-        mock_dump_logs.assert_called_with(BATCH_ID)
+        mock_livy.assert_called_with(ANY, BATCH_ID, retry_args=None)
+        mock_dump_logs.assert_called_with(ANY, BATCH_ID)
         assert mock_livy.call_count == 3
 
     @patch(
         "airflow.providers.apache.livy.operators.livy.LivyHook.dump_batch_logs",
         return_value=None,
+        autospec=True,
     )
-    @patch("airflow.providers.apache.livy.operators.livy.LivyHook.get_batch_state")
+    @patch("airflow.providers.apache.livy.operators.livy.LivyHook.get_batch_state", autospec=True)
     def test_poll_for_termination_fail_deferrable(self, mock_livy, mock_dump_logs):
         state_list = 2 * [BatchState.RUNNING] + [BatchState.ERROR]
 
-        def side_effect(_, retry_args):
+        def side_effect(hook, session_id, retry_args=None):
             if state_list:
                 return state_list.pop(0)
             # fail if does not stop right before
@@ -198,21 +224,31 @@ class TestLivyOperator:
         with pytest.raises(AirflowException):
             task.poll_for_termination(BATCH_ID)
 
-        mock_livy.assert_called_with(BATCH_ID, retry_args=None)
-        mock_dump_logs.assert_called_with(BATCH_ID)
+        mock_livy.assert_called_with(ANY, BATCH_ID, retry_args=None)
+        mock_dump_logs.assert_called_with(ANY, BATCH_ID)
         assert mock_livy.call_count == 3
 
-    @patch("airflow.providers.apache.livy.operators.livy.LivyOperator.defer")
+    @patch("airflow.providers.apache.livy.operators.livy.LivyOperator.defer", autospec=True)
     @patch(
         "airflow.providers.apache.livy.operators.livy.LivyHook.dump_batch_logs",
         return_value=None,
+        autospec=True,
     )
     @patch(
         "airflow.providers.apache.livy.operators.livy.LivyHook.get_batch_state",
         return_value=BatchState.SUCCESS,
+        autospec=True,
     )
-    @patch("airflow.providers.apache.livy.operators.livy.LivyHook.post_batch", return_value=BATCH_ID)
-    @patch("airflow.providers.apache.livy.operators.livy.LivyHook.get_batch", return_value=GET_BATCH)
+    @patch(
+        "airflow.providers.apache.livy.operators.livy.LivyHook.post_batch",
+        return_value=BATCH_ID,
+        autospec=True,
+    )
+    @patch(
+        "airflow.providers.apache.livy.operators.livy.LivyHook.get_batch",
+        return_value=GET_BATCH,
+        autospec=True,
+    )
     def test_execution_deferrable(self, mock_get_batch, mock_post, mock_get, mock_dump_logs, mock_defer):
         task = LivyOperator(
             livy_conn_id="livyunittest",
@@ -226,9 +262,9 @@ class TestLivyOperator:
         assert not mock_defer.called
         call_args = {k: v for k, v in mock_post.call_args[1].items() if v}
         assert call_args == {"file": "sparkapp"}
-        mock_get.assert_called_once_with(BATCH_ID, retry_args=None)
-        mock_dump_logs.assert_called_once_with(BATCH_ID)
-        mock_get_batch.assert_called_once_with(BATCH_ID)
+        mock_get.assert_called_once_with(ANY, BATCH_ID, retry_args=None)
+        mock_dump_logs.assert_called_once_with(ANY, BATCH_ID)
+        mock_get_batch.assert_called_once_with(ANY, BATCH_ID)
         self.mock_context["ti"].xcom_push.assert_called_once_with(key="app_id", value=APP_ID)
 
     @patch("airflow.providers.apache.livy.operators.livy.LivyOperator.defer", autospec=True)
@@ -261,13 +297,23 @@ class TestLivyOperator:
     @patch(
         "airflow.providers.apache.livy.operators.livy.LivyHook.dump_batch_logs",
         return_value=None,
+        autospec=True,
     )
     @patch(
         "airflow.providers.apache.livy.operators.livy.LivyHook.get_batch_state",
         return_value=BatchState.SUCCESS,
+        autospec=True,
     )
-    @patch("airflow.providers.apache.livy.operators.livy.LivyHook.post_batch", return_value=BATCH_ID)
-    @patch("airflow.providers.apache.livy.operators.livy.LivyHook.get_batch", return_value=GET_BATCH)
+    @patch(
+        "airflow.providers.apache.livy.operators.livy.LivyHook.post_batch",
+        return_value=BATCH_ID,
+        autospec=True,
+    )
+    @patch(
+        "airflow.providers.apache.livy.operators.livy.LivyHook.get_batch",
+        return_value=GET_BATCH,
+        autospec=True,
+    )
     def test_execution_with_extra_options_deferrable(
         self, mock_get_batch, mock_post, mock_get_batch_state, mock_dump_logs
     ):
@@ -283,7 +329,7 @@ class TestLivyOperator:
         task.execute(context=self.mock_context)
         assert task.hook.extra_options == extra_options
 
-    @patch("airflow.providers.apache.livy.operators.livy.LivyHook.delete_batch")
+    @patch("airflow.providers.apache.livy.operators.livy.LivyHook.delete_batch", autospec=True)
     def test_when_kill_is_called_right_after_construction_it_should_not_raise_attribute_error(
         self, mock_delete_batch
     ):
@@ -296,16 +342,26 @@ class TestLivyOperator:
         task.kill()
         mock_delete_batch.assert_not_called()
 
-    @patch("airflow.providers.apache.livy.operators.livy.LivyHook.delete_batch")
-    @patch("airflow.providers.apache.livy.operators.livy.LivyHook.post_batch", return_value=BATCH_ID)
-    @patch("airflow.providers.apache.livy.operators.livy.LivyHook.get_batch", return_value=GET_BATCH)
+    @patch("airflow.providers.apache.livy.operators.livy.LivyHook.delete_batch", autospec=True)
+    @patch(
+        "airflow.providers.apache.livy.operators.livy.LivyHook.post_batch",
+        return_value=BATCH_ID,
+        autospec=True,
+    )
+    @patch(
+        "airflow.providers.apache.livy.operators.livy.LivyHook.get_batch",
+        return_value=GET_BATCH,
+        autospec=True,
+    )
     @patch(
         "airflow.providers.apache.livy.operators.livy.LivyHook.get_batch_state",
         return_value=BatchState.SUCCESS,
+        autospec=True,
     )
     @patch(
         "airflow.providers.apache.livy.operators.livy.LivyHook.dump_batch_logs",
         return_value=None,
+        autospec=True,
     )
     def test_deletion_deferrable(
         self, mock_dump_logs, mock_get_batch_state, mock_get_batch, mock_post, mock_delete
@@ -320,10 +376,18 @@ class TestLivyOperator:
         task.execute(context=self.mock_context)
         task.kill()
 
-        mock_delete.assert_called_once_with(BATCH_ID)
+        mock_delete.assert_called_once_with(ANY, BATCH_ID)
 
-    @patch("airflow.providers.apache.livy.operators.livy.LivyHook.get_batch", return_value={"appId": APP_ID})
-    @patch("airflow.providers.apache.livy.operators.livy.LivyHook.post_batch", return_value=BATCH_ID)
+    @patch(
+        "airflow.providers.apache.livy.operators.livy.LivyHook.get_batch",
+        return_value={"appId": APP_ID},
+        autospec=True,
+    )
+    @patch(
+        "airflow.providers.apache.livy.operators.livy.LivyHook.post_batch",
+        return_value=BATCH_ID,
+        autospec=True,
+    )
     def test_execute_complete_success(self, mock_post, mock_get):
         task = LivyOperator(
             livy_conn_id="livyunittest",
@@ -346,7 +410,11 @@ class TestLivyOperator:
         assert result == BATCH_ID
         self.mock_context["ti"].xcom_push.assert_called_once_with(key="app_id", value=APP_ID)
 
-    @patch("airflow.providers.apache.livy.operators.livy.LivyHook.post_batch", return_value=BATCH_ID)
+    @patch(
+        "airflow.providers.apache.livy.operators.livy.LivyHook.post_batch",
+        return_value=BATCH_ID,
+        autospec=True,
+    )
     def test_execute_complete_error(self, mock_post):
         task = LivyOperator(
             livy_conn_id="livyunittest",
@@ -368,8 +436,12 @@ class TestLivyOperator:
             )
         self.mock_context["ti"].xcom_push.assert_not_called()
 
-    @patch("airflow.providers.apache.livy.operators.livy.LivyHook.post_batch", return_value=BATCH_ID)
-    @patch("airflow.providers.apache.livy.operators.livy.LivyHook.delete_batch")
+    @patch(
+        "airflow.providers.apache.livy.operators.livy.LivyHook.post_batch",
+        return_value=BATCH_ID,
+        autospec=True,
+    )
+    @patch("airflow.providers.apache.livy.operators.livy.LivyHook.delete_batch", autospec=True)
     def test_execute_complete_timeout(self, mock_delete, mock_post):
         task = LivyOperator(
             livy_conn_id="livyunittest",
@@ -389,11 +461,11 @@ class TestLivyOperator:
                     "response": "mock timeout",
                 },
             )
-        mock_delete.assert_called_once_with(BATCH_ID)
+        mock_delete.assert_called_once_with(ANY, BATCH_ID)
         self.mock_context["ti"].xcom_push.assert_not_called()
 
-    @patch.object(LivyOperator, "hook", new_callable=MagicMock)
-    @patch("airflow.providers.openlineage.utils.spark.get_openlineage_listener")
+    @patch.object(LivyOperator, "hook", spec=LivyHook)
+    @patch("airflow.providers.openlineage.utils.spark.get_openlineage_listener", autospec=True)
     def test_inject_simple_openlineage_config_to_spark(self, mock_get_openlineage_listener, mock_hook):
         # Given / When
         from openlineage.client.transport.http import (
@@ -427,7 +499,7 @@ class TestLivyOperator:
         )
         operator.hook.get_batch_state.return_value = BatchState.SUCCESS
         operator.hook.TERMINAL_STATES = [BatchState.SUCCESS]
-        operator.execute(MagicMock())
+        operator.execute(self.mock_context)
 
         assert operator.spark_params["conf"] == {
             "spark.openlineage.transport.type": "http",
@@ -440,9 +512,9 @@ class TestLivyOperator:
             "spark.openlineage.transport.headers.X-OpenLineage-Custom-Header": "airflow",
         }
 
-    @patch.object(LivyOperator, "hook", new_callable=MagicMock)
-    @patch("airflow.providers.apache.livy.hooks.livy.LivyAsyncHook.get_batch_state")
-    @patch("airflow.providers.openlineage.utils.spark.get_openlineage_listener")
+    @patch.object(LivyOperator, "hook", spec=LivyHook)
+    @patch("airflow.providers.apache.livy.hooks.livy.LivyAsyncHook.get_batch_state", autospec=True)
+    @patch("airflow.providers.openlineage.utils.spark.get_openlineage_listener", autospec=True)
     def test_inject_composite_openlineage_config_to_spark(
         self, mock_get_openlineage_listener, mock_get_batch_state, mock_hook
     ):
@@ -472,7 +544,21 @@ class TestLivyOperator:
             )
         )
 
-        mock_ti = MagicMock()
+        mock_ti = MagicMock(
+            spec=[
+                "dag_id",
+                "dag_run",
+                "get_template_context",
+                "logical_date",
+                "map_index",
+                "stats_tags",
+                "task_id",
+                "try_number",
+                "xcom_push",
+            ],
+            dag_run=MagicMock(spec=["clear_number", "conf", "logical_date", "run_after"], conf={}),
+            stats_tags={},
+        )
         mock_ti.dag_id = "test_dag_id"
         mock_ti.task_id = "spark_submit_job"
         mock_ti.try_number = 1
@@ -521,9 +607,9 @@ class TestLivyOperator:
             "spark.openlineage.transport.transports.test2.timeoutInMillis": "5000",
         }
 
-    @patch.object(LivyOperator, "hook", new_callable=MagicMock)
-    @patch("airflow.providers.apache.livy.hooks.livy.LivyAsyncHook.get_batch_state")
-    @patch("airflow.providers.openlineage.utils.spark.get_openlineage_listener")
+    @patch.object(LivyOperator, "hook", spec=LivyHook)
+    @patch("airflow.providers.apache.livy.hooks.livy.LivyAsyncHook.get_batch_state", autospec=True)
+    @patch("airflow.providers.openlineage.utils.spark.get_openlineage_listener", autospec=True)
     def test_inject_openlineage_composite_config_wrong_transport_to_spark(
         self, mock_get_openlineage_listener, mock_get_batch_state, mock_hook, caplog
     ):
@@ -548,7 +634,7 @@ class TestLivyOperator:
             )
             operator.hook.get_batch_state.return_value = BatchState.SUCCESS
             operator.hook.TERMINAL_STATES = [BatchState.SUCCESS]
-            operator.execute(MagicMock())
+            operator.execute(self.mock_context)
 
             assert (
                 "OpenLineage transport type `composite` does not contain http transport. Skipping injection of OpenLineage transport information into Spark properties."
@@ -556,9 +642,9 @@ class TestLivyOperator:
             )
         assert operator.spark_params["conf"] == {}
 
-    @patch.object(LivyOperator, "hook", new_callable=MagicMock)
-    @patch("airflow.providers.apache.livy.hooks.livy.LivyAsyncHook.get_batch_state")
-    @patch("airflow.providers.openlineage.utils.spark.get_openlineage_listener")
+    @patch.object(LivyOperator, "hook", spec=LivyHook)
+    @patch("airflow.providers.apache.livy.hooks.livy.LivyAsyncHook.get_batch_state", autospec=True)
+    @patch("airflow.providers.openlineage.utils.spark.get_openlineage_listener", autospec=True)
     def test_inject_openlineage_simple_config_wrong_transport_to_spark(
         self, mock_get_openlineage_listener, mock_get_batch_state, mock_hook, caplog
     ):
@@ -583,7 +669,7 @@ class TestLivyOperator:
             )
             operator.hook.get_batch_state.return_value = BatchState.SUCCESS
             operator.hook.TERMINAL_STATES = [BatchState.SUCCESS]
-            operator.execute(MagicMock())
+            operator.execute(self.mock_context)
 
             assert (
                 "OpenLineage transport type `console` does not support automatic injection of OpenLineage transport information into Spark properties."
@@ -664,7 +750,7 @@ class TestLivyOperatorResumable:
         return LivyOperator(task_id="livy_resumable", file="sparkapp.jar", polling_interval=1, **kwargs)
 
     def _make_hook(self, batch_id: int = BATCH_ID) -> MagicMock:
-        hook = MagicMock()
+        hook = MagicMock(spec=LivyHook)
         hook.post_batch.return_value = batch_id
         hook.get_batch.return_value = GET_BATCH
         hook.TERMINAL_STATES = LivyHook.TERMINAL_STATES
@@ -679,7 +765,12 @@ class TestLivyOperatorResumable:
             task_store.get("livy_batch_id")
         )
 
-        operator.execute(context={"task_state_store": task_store, "ti": MagicMock()})
+        operator.execute(
+            context={
+                "task_state_store": task_store,
+                "ti": MagicMock(spec=["stats_tags", "xcom_push"], stats_tags={}),
+            }
+        )
 
         operator.hook.post_batch.assert_called_once()
         assert persisted_before_poll == [42]
@@ -703,7 +794,12 @@ class TestLivyOperatorResumable:
         polled = []
         operator.poll_until_complete = lambda external_id, context: polled.append(external_id)
 
-        operator.execute(context={"task_state_store": task_store, "ti": MagicMock()})
+        operator.execute(
+            context={
+                "task_state_store": task_store,
+                "ti": MagicMock(spec=["stats_tags", "xcom_push"], stats_tags={}),
+            }
+        )
 
         if expect_submit:
             operator.hook.post_batch.assert_called_once()
@@ -717,7 +813,7 @@ class TestLivyOperatorResumable:
         polled = []
         operator.poll_until_complete = lambda external_id, context: polled.append(external_id)
 
-        operator.execute(context={"ti": MagicMock()})
+        operator.execute(context={"ti": MagicMock(spec=["stats_tags", "xcom_push"], stats_tags={})})
 
         operator.hook.post_batch.assert_called_once()
         assert polled == [7]
@@ -729,7 +825,12 @@ class TestLivyOperatorResumable:
         polled = []
         operator.poll_until_complete = lambda external_id, context: polled.append(external_id)
 
-        operator.execute(context={"task_state_store": task_store, "ti": MagicMock()})
+        operator.execute(
+            context={
+                "task_state_store": task_store,
+                "ti": MagicMock(spec=["stats_tags", "xcom_push"], stats_tags={}),
+            }
+        )
 
         operator.hook.post_batch.assert_called_once()
         assert polled == [7]

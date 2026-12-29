@@ -26,6 +26,7 @@ from unittest.mock import PropertyMock
 import pytest
 from azure.cosmos import PartitionKey
 from azure.cosmos.cosmos_client import CosmosClient
+from azure.mgmt.cosmosdb.operations import DatabaseAccountsOperations
 
 from airflow.models import Connection
 from airflow.providers.common.compat.sdk import AirflowException
@@ -83,10 +84,11 @@ class TestAzureCosmosDbHook:
         ],
         indirect=True,
     )
-    @mock.patch(f"{MODULE}.get_sync_default_azure_credential")
-    @mock.patch(f"{MODULE}.CosmosDBManagementClient")
-    @mock.patch(f"{MODULE}.CosmosClient")
+    @mock.patch(f"{MODULE}.get_sync_default_azure_credential", autospec=True)
+    @mock.patch(f"{MODULE}.CosmosDBManagementClient", autospec=True)
+    @mock.patch(f"{MODULE}.CosmosClient", autospec=True)
     def test_get_conn(self, mock_cosmos, mock_cosmos_db, mock_default_azure_credential, mocked_connection):
+        mock_cosmos_db.return_value.database_accounts = mock.MagicMock(spec=DatabaseAccountsOperations)
         mock_cosmos_db.return_value.database_accounts.list_keys.return_value.primary_master_key = "master-key"
 
         hook = AzureCosmosDBHook(azure_cosmos_conn_id="azure_cosmos_test_default_credential")
@@ -102,7 +104,7 @@ class TestAzureCosmosDbHook:
         hook = AzureCosmosDBHook(azure_cosmos_conn_id="azure_cosmos_test_key_id")
         assert isinstance(hook.get_conn(), CosmosClient)
 
-    @mock.patch(f"{MODULE}.CosmosClient")
+    @mock.patch(f"{MODULE}.CosmosClient", autospec=True)
     def test_create_database(self, mock_cosmos):
         hook = AzureCosmosDBHook(azure_cosmos_conn_id="azure_cosmos_test_key_id")
         hook.create_database(self.test_database_name)
@@ -110,19 +112,19 @@ class TestAzureCosmosDbHook:
         mock_cosmos.assert_any_call(self.test_end_point, {"masterKey": self.test_master_key})
         mock_cosmos.assert_has_calls(expected_calls)
 
-    @mock.patch(f"{MODULE}.CosmosClient")
+    @mock.patch(f"{MODULE}.CosmosClient", autospec=True)
     def test_create_database_exception(self, mock_cosmos):
         hook = AzureCosmosDBHook(azure_cosmos_conn_id="azure_cosmos_test_key_id")
         with pytest.raises(AirflowException):
             hook.create_database(None)
 
-    @mock.patch(f"{MODULE}.CosmosClient")
+    @mock.patch(f"{MODULE}.CosmosClient", autospec=True)
     def test_create_container_exception(self, mock_cosmos):
         hook = AzureCosmosDBHook(azure_cosmos_conn_id="azure_cosmos_test_key_id")
         with pytest.raises(AirflowException):
             hook.create_collection(None)
 
-    @mock.patch(f"{MODULE}.CosmosClient")
+    @mock.patch(f"{MODULE}.CosmosClient", autospec=True)
     def test_create_container(self, mock_cosmos):
         hook = AzureCosmosDBHook(azure_cosmos_conn_id="azure_cosmos_test_key_id")
         hook.create_collection(self.test_collection_name, self.test_database_name, partition_key="/id")
@@ -134,7 +136,7 @@ class TestAzureCosmosDbHook:
         mock_cosmos.assert_any_call(self.test_end_point, {"masterKey": self.test_master_key})
         mock_cosmos.assert_has_calls(expected_calls)
 
-    @mock.patch(f"{MODULE}.CosmosClient")
+    @mock.patch(f"{MODULE}.CosmosClient", autospec=True)
     def test_create_container_default(self, mock_cosmos):
         hook = AzureCosmosDBHook(azure_cosmos_conn_id="azure_cosmos_test_key_id")
         hook.create_collection(self.test_collection_name)
@@ -148,7 +150,7 @@ class TestAzureCosmosDbHook:
         mock_cosmos.assert_any_call(self.test_end_point, {"masterKey": self.test_master_key})
         mock_cosmos.assert_has_calls(expected_calls)
 
-    @mock.patch(f"{MODULE}.CosmosClient")
+    @mock.patch(f"{MODULE}.CosmosClient", autospec=True)
     def test_upsert_document_default(self, mock_cosmos):
         test_id = str(uuid.uuid4())
 
@@ -169,7 +171,7 @@ class TestAzureCosmosDbHook:
         logging.getLogger().info(returned_item)
         assert returned_item["id"] == test_id
 
-    @mock.patch(f"{MODULE}.CosmosClient")
+    @mock.patch(f"{MODULE}.CosmosClient", autospec=True)
     def test_upsert_document(self, mock_cosmos):
         test_id = str(uuid.uuid4())
 
@@ -197,7 +199,7 @@ class TestAzureCosmosDbHook:
         logging.getLogger().info(returned_item)
         assert returned_item["id"] == test_id
 
-    @mock.patch(f"{MODULE}.CosmosClient")
+    @mock.patch(f"{MODULE}.CosmosClient", autospec=True)
     def test_insert_documents(self, mock_cosmos):
         test_id1 = str(uuid.uuid4())
         test_id2 = str(uuid.uuid4())
@@ -228,7 +230,7 @@ class TestAzureCosmosDbHook:
         mock_cosmos.assert_any_call(self.test_end_point, {"masterKey": self.test_master_key})
         mock_cosmos.assert_has_calls(expected_calls, any_order=True)
 
-    @mock.patch(f"{MODULE}.CosmosClient")
+    @mock.patch(f"{MODULE}.CosmosClient", autospec=True)
     def test_delete_database(self, mock_cosmos):
         hook = AzureCosmosDBHook(azure_cosmos_conn_id="azure_cosmos_test_key_id")
         hook.delete_database(self.test_database_name)
@@ -236,19 +238,19 @@ class TestAzureCosmosDbHook:
         mock_cosmos.assert_any_call(self.test_end_point, {"masterKey": self.test_master_key})
         mock_cosmos.assert_has_calls(expected_calls)
 
-    @mock.patch(f"{MODULE}.CosmosClient")
+    @mock.patch(f"{MODULE}.CosmosClient", autospec=True)
     def test_delete_database_exception(self, mock_cosmos):
         hook = AzureCosmosDBHook(azure_cosmos_conn_id="azure_cosmos_test_key_id")
         with pytest.raises(AirflowException):
             hook.delete_database(None)
 
-    @mock.patch("azure.cosmos.cosmos_client.CosmosClient")
+    @mock.patch("azure.cosmos.cosmos_client.CosmosClient", autospec=True)
     def test_delete_container_exception(self, mock_cosmos):
         hook = AzureCosmosDBHook(azure_cosmos_conn_id="azure_cosmos_test_key_id")
         with pytest.raises(AirflowException):
             hook.delete_collection(None)
 
-    @mock.patch(f"{MODULE}.CosmosClient")
+    @mock.patch(f"{MODULE}.CosmosClient", autospec=True)
     def test_delete_container(self, mock_cosmos):
         hook = AzureCosmosDBHook(azure_cosmos_conn_id="azure_cosmos_test_key_id")
         hook.delete_collection(self.test_collection_name, self.test_database_name)
@@ -258,7 +260,7 @@ class TestAzureCosmosDbHook:
         mock_cosmos.assert_any_call(self.test_end_point, {"masterKey": self.test_master_key})
         mock_cosmos.assert_has_calls(expected_calls)
 
-    @mock.patch(f"{MODULE}.CosmosClient")
+    @mock.patch(f"{MODULE}.CosmosClient", autospec=True)
     def test_delete_container_default(self, mock_cosmos):
         hook = AzureCosmosDBHook(azure_cosmos_conn_id="azure_cosmos_test_key_id")
         hook.delete_collection(self.test_collection_name)
@@ -268,7 +270,7 @@ class TestAzureCosmosDbHook:
         mock_cosmos.assert_any_call(self.test_end_point, {"masterKey": self.test_master_key})
         mock_cosmos.assert_has_calls(expected_calls)
 
-    @mock.patch(f"{MODULE}.CosmosClient")
+    @mock.patch(f"{MODULE}.CosmosClient", autospec=True)
     def test_connection_success(self, mock_cosmos):
         hook = AzureCosmosDBHook(azure_cosmos_conn_id="azure_cosmos_test_key_id")
         hook.get_conn().list_databases.return_value = {"id": self.test_database_name}
@@ -276,7 +278,7 @@ class TestAzureCosmosDbHook:
         assert status is True
         assert msg == "Successfully connected to Azure Cosmos."
 
-    @mock.patch(f"{MODULE}.CosmosClient")
+    @mock.patch(f"{MODULE}.CosmosClient", autospec=True)
     def test_connection_failure(self, mock_cosmos):
         hook = AzureCosmosDBHook(azure_cosmos_conn_id="azure_cosmos_test_key_id")
         hook.get_conn().list_databases = PropertyMock(side_effect=Exception("Authentication failed."))

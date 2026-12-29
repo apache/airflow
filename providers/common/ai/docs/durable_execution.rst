@@ -447,10 +447,10 @@ than its connections, and a recorded response replays only if the model that ans
 it is still in the chain; see :doc:`recovery`.
 
 A changed agent costs a re-run; it never replays results that belong to another
-conversation. Settings that only affect transport, ``timeout`` and the prompt cache
-settings, are left out of the fingerprint, so changing them does not cause a re-run.
-Replay compares requests only: editing a tool's implementation does not invalidate a
-recorded result for an identical call.
+conversation. Settings that only affect transport, ``timeout``, ``request_timeout``,
+``max_retries`` and the prompt cache settings, are left out of the fingerprint, so changing
+them does not cause a re-run. Replay compares requests only: editing a tool's implementation
+does not invalidate a recorded result for an identical call.
 
 When a run fails, the journal notes where. The retry runs the step that failed again,
 and runs live everything the failed attempt did after it, such as the error handling of

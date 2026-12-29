@@ -38,6 +38,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple, cast
 from uuid import UUID
 
 from sqlalchemy import (
+    Interval,
     Text,
     and_,
     case,
@@ -132,7 +133,7 @@ from airflow.observability.metrics import stats_utils
 from airflow.partition_mappers.base import is_rollup
 from airflow.serialization.definitions.assets import SerializedAssetUniqueKey
 from airflow.serialization.definitions.notset import NOTSET
-from airflow.ti_deps.dependencies_states import ACTIVE_STATES, EXECUTION_STATES
+from airflow.ti_deps.dependencies_states import ACTIVE_STATES, EXECUTION_STATES, SCHEDULEABLE_STATES
 from airflow.timetables.base import Timetable, compute_rollup_fingerprint
 from airflow.triggers.base import TriggerEvent
 from airflow.utils.event_scheduler import EventScheduler
@@ -160,7 +161,7 @@ if TYPE_CHECKING:
     from sqlalchemy.orm import Session
     from sqlalchemy.orm.interfaces import LoaderOption
     from sqlalchemy.sql.elements import ColumnElement
-    from sqlalchemy.sql.selectable import Subquery
+    from sqlalchemy.sql.selectable import Exists, Subquery
 
     from airflow._shared.logging.types import Logger
     from airflow.executors.base_executor import BaseExecutor
@@ -225,6 +226,11 @@ _ADOPTED_TI_UPDATE_CHUNK_SIZE = 250
 # backlogged without letting the log field or the per-run row count run away.
 # Internal constant, not a user setting, for the same reason as the constant above.
 MAX_PARTITION_CAP_BACKLOG_DAG_IDS_LOGGED = 20
+
+# Absorbs clock differences between the scheduler that examined a Dag run and the hosts that set updated_at and
+# scheduled_dttm (API server, also for workers, triggerer, other schedulers), and the time between setting them and
+# committing: a miss would be permanent, as each skipped examination moves last_scheduling_decision forward.
+EXAMINATION_SKIP_CLOCK_SLACK = timedelta(seconds=5)
 
 MAX_TI_REFILL_QUERIES_PER_LOOP = 3
 """
@@ -4634,6 +4640,20 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
             latest_versions,
             session=session,
         )
+        # Before the query: a task instance written after it is newer than the recorded examination, so the run
+        # is examined in full next time.
+        examined_at = timezone.utcnow()
+        # A run whose Dag changed is examined even when it has no task instance waiting: checking its integrity
+        # can add task instances that are ready at once. A versioned run whose Dag version is gone follows the
+        # latest one without that check, so it is always examined.
+        runs_that_cannot_progress = self._find_runs_that_cannot_progress(
+            [
+                run.id
+                for run in dag_runs
+                if (run.bundle_version and run.created_dag_version_id) or run.id in runs_on_latest
+            ],
+            session=session,
+        )
         for run in dag_runs:
             try:
                 callback = self._schedule_dag_run(
@@ -4642,6 +4662,7 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                     dag_model=dag_models.get(run.dag_id),
                     latest_versions=latest_versions,
                     runs_on_latest=runs_on_latest,
+                    skipped_examination_at=examined_at if run.id in runs_that_cannot_progress else None,
                 )
                 if callback is not None:
                     callback_tuples.append((run, callback))
@@ -4649,6 +4670,10 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                 raise  # let @retry_db_transaction handle DB errors
             except Exception:
                 self.log.exception("Error scheduling DAG run %s of %s", run.run_id, run.dag_id)
+                # DagRun.update_state records the examination before it starts, and that record also orders the
+                # runs to examine, so it stays. No scheduling job marks it as incomplete for
+                # _find_runs_that_cannot_progress.
+                run.scheduled_by_job_id = None
         guard.commit()
         return callback_tuples
 
@@ -4705,6 +4730,82 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
             )
         )
 
+    @staticmethod
+    def _find_runs_that_cannot_progress(run_ids: Collection[int], *, session: Session) -> set[int]:
+        """
+        Return the Dag runs of ``run_ids`` that examining again cannot change.
+
+        Every unfinished task instance of such a run is scheduled, queued, running, deferred, etc.: none can
+        become ready, and the run cannot finish until one of them changes state. No finished task instance
+        of the run changed since its last examination either (task instances in flight update ``updated_at``
+        on every heartbeat): an upstream task marked failed by hand, for example, makes the examination set
+        its downstream task instances in flight to ``upstream_failed``.
+
+        No task instance of the run was scheduled since its last examination either. With nothing to schedule,
+        an examination also runs ``DagRun._are_premature_tis``, which can set task instances in flight to
+        ``upstream_failed`` or ``skipped`` after an upstream changed. ``DagRun.update_state`` leaves that check
+        out when it schedules task instances, or while one is deferred or awaiting input; scheduling a task
+        instance, or resuming a deferred or awaiting-input one, sets its ``scheduled_dttm``, so the examination
+        after either is full. The other ways it leaves that check out show up in the conditions above: a task
+        instance it changed, or an empty task it marked successful, is finished with a newer ``updated_at``, and
+        one it started from a trigger is deferred.
+
+        No task instance of the run is restarting either. Clearing a running task instance sets it to restarting
+        without setting its ``scheduled_dttm``, and a clear with ``run_on_latest_version`` can move the run to a
+        Dag version without some of its tasks: the examination marks their task instances in flight removed.
+
+        Its last examination completed: one that raised leaves the run with no ``scheduled_by_job_id``.
+
+        Both times are compared with the run's ``last_scheduling_decision`` less ``EXAMINATION_SKIP_CLOCK_SLACK``.
+        """
+        if not run_ids:
+            return set()
+        dialect_name = get_dialect_name(session)
+        if dialect_name == "sqlite":
+            # Drops the fraction of a second, which only lowers the bound.
+            since: ColumnElement[Any] = func.datetime(
+                DagRun.last_scheduling_decision,
+                f"-{EXAMINATION_SKIP_CLOCK_SLACK.total_seconds()} seconds",
+            )
+        elif dialect_name in ("mysql", "mariadb"):
+            since = func.timestampadd(
+                text("MICROSECOND"),
+                -EXAMINATION_SKIP_CLOCK_SLACK // timedelta(microseconds=1),
+                DagRun.last_scheduling_decision,
+            )
+        else:
+            since = DagRun.last_scheduling_decision - literal(EXAMINATION_SKIP_CLOCK_SLACK, Interval())
+
+        def has_ti(*criteria: ColumnElement[bool]) -> Exists:
+            return (
+                select(TI.id)
+                .where(TI.dag_id == DagRun.dag_id, TI.run_id == DagRun.run_id, *criteria)
+                .exists()
+            )
+
+        return set(
+            session.scalars(
+                select(DagRun.id).where(
+                    DagRun.id.in_(run_ids),
+                    DagRun.last_scheduling_decision.is_not(None),
+                    DagRun.scheduled_by_job_id.is_not(None),
+                    has_ti(TI.state.in_(State.unfinished - SCHEDULEABLE_STATES)),
+                    ~has_ti(
+                        or_(
+                            TI.state.is_(None),
+                            TI.state.in_((SCHEDULEABLE_STATES - {None}) | {TaskInstanceState.RESTARTING}),
+                        )
+                    ),
+                    ~has_ti(
+                        or_(
+                            and_(TI.state.in_(State.finished), TI.updated_at >= since),
+                            TI.scheduled_dttm >= since,
+                        )
+                    ),
+                )
+            )
+        )
+
     def _schedule_dag_run(
         self,
         dag_run: DagRun,
@@ -4713,6 +4814,7 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
         dag_model: DagModel | None = None,
         latest_versions: Mapping[str, UUID] | None = None,
         runs_on_latest: set[int] | None = None,
+        skipped_examination_at: datetime | None = None,
     ) -> DagCallbackRequest | None:
         """
         Make scheduling decisions about an individual dag run.
@@ -4722,6 +4824,9 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
         :param latest_versions: The latest version id of each Dag, when read in advance for several runs.
         :param runs_on_latest: The ids of the runs with a task instance on their Dag's latest version, read
             along with ``latest_versions``.
+        :param skipped_examination_at: Set for a run that ``_find_runs_that_cannot_progress`` found, to
+            the time before that query. The run is then only checked for its timeout and logical date, and
+            recorded as examined at that time.
         :return: Callback that needs to be executed
         """
         callback: DagCallbackRequest | None = None
@@ -4813,6 +4918,11 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
 
         if dag_run.logical_date and dag_run.logical_date > timezone.utcnow():
             self.log.error("Logical date is in future: %s", dag_run.logical_date)
+            return callback
+
+        if skipped_examination_at is not None:
+            dag_run.scheduled_by_job_id = self.job.id
+            dag_run.last_scheduling_decision = skipped_examination_at
             return callback
 
         if not dag_run.bundle_version and not self._verify_integrity_if_dag_changed(
@@ -5869,6 +5979,7 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
         self._orphan_unreferenced_assets(orphan_query, session=session)
         self._activate_referenced_assets(activate_query, session=session)
         self._cleanup_orphaned_asset_state_store(session=session)
+        self._remove_watchers_of_unscheduled_assets(session=session)
 
     @staticmethod
     def _orphan_unreferenced_assets(assets_query: Subquery, *, session: Session) -> None:
@@ -5990,6 +6101,30 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
         )
         session.execute(
             delete(AssetStateStoreModel).where(AssetStateStoreModel.asset_id.not_in(active_asset_ids))
+        )
+
+    @staticmethod
+    def _remove_watchers_of_unscheduled_assets(*, session: Session) -> None:
+        """
+        Delete the watchers of assets that only stale Dags, or no Dag at all, are scheduled on.
+
+        The Dag processor updates an asset's watchers while it parses a Dag file, so once the file is
+        removed no parse may come to drop them, and their triggers would keep running.
+        :meth:`_remove_unreferenced_triggers` then cleans up the triggers.
+
+        A Dag that is stale because its file fails to import still counts: the next good parse brings
+        it back, and its watchers keep their state, such as being paused, in the meantime.
+        """
+        session.execute(
+            delete(AssetWatcherModel)
+            .where(
+                ~exists().where(
+                    DagScheduleAssetReference.asset_id == AssetWatcherModel.asset_id,
+                    DagScheduleAssetReference.dag_id == DagModel.dag_id,
+                    or_(~DagModel.is_stale, DagModel.has_import_errors.is_(True)),
+                )
+            )
+            .execution_options(synchronize_session=False)
         )
 
     def _enqueue_connection_tests(self, *, session: Session) -> None:

@@ -23,6 +23,7 @@ from unittest.mock import Mock, patch
 import pytest
 
 from airflow.providers.common.compat.sdk import AirflowOptionalProviderFeatureException
+from airflow.providers.pgvector.hooks.pgvector import PgVectorHook
 from airflow.providers.pgvector.operators.pgvector import PgVectorIngestOperator
 
 
@@ -36,13 +37,13 @@ def pg_vector_ingest_operator():
 
 
 @patch("airflow.providers.postgres.hooks.postgres.USE_PSYCOPG3", False)
-@patch("airflow.providers.pgvector.operators.pgvector.PgVectorIngestOperator.get_db_hook")
+@patch("airflow.providers.pgvector.operators.pgvector.PgVectorIngestOperator.get_db_hook", autospec=True)
 def test_register_vector_psycopg2(mock_get_db_hook, monkeypatch, pg_vector_ingest_operator):
     # psycopg2 is optional (see providers/postgres's [psycopg2] extra), so patch the module
     # via sys.modules instead of `@patch("pgvector.psycopg2...")`, which would import it for real.
-    mock_psycopg2 = Mock()
+    mock_psycopg2 = Mock(spec=["register_vector"])
     monkeypatch.setitem(sys.modules, "pgvector.psycopg2", mock_psycopg2)
-    mock_db_hook = Mock()
+    mock_db_hook = Mock(spec=PgVectorHook)
     mock_get_db_hook.return_value = mock_db_hook
 
     pg_vector_ingest_operator._register_vector()
@@ -50,10 +51,10 @@ def test_register_vector_psycopg2(mock_get_db_hook, monkeypatch, pg_vector_inges
 
 
 @patch("airflow.providers.postgres.hooks.postgres.USE_PSYCOPG3", True)
-@patch("pgvector.psycopg.register_vector")
-@patch("airflow.providers.pgvector.operators.pgvector.PgVectorIngestOperator.get_db_hook")
+@patch("pgvector.psycopg.register_vector", autospec=True)
+@patch("airflow.providers.pgvector.operators.pgvector.PgVectorIngestOperator.get_db_hook", autospec=True)
 def test_register_vector_psycopg3(mock_get_db_hook, mock_register_vector, pg_vector_ingest_operator):
-    mock_db_hook = Mock()
+    mock_db_hook = Mock(spec=PgVectorHook)
     mock_get_db_hook.return_value = mock_db_hook
 
     pg_vector_ingest_operator._register_vector()
@@ -61,15 +62,15 @@ def test_register_vector_psycopg3(mock_get_db_hook, mock_register_vector, pg_vec
 
 
 @patch("airflow.providers.postgres.hooks.postgres.USE_PSYCOPG3", False)
-@patch("airflow.providers.pgvector.operators.pgvector.SQLExecuteQueryOperator.execute")
-@patch("airflow.providers.pgvector.operators.pgvector.PgVectorIngestOperator.get_db_hook")
+@patch("airflow.providers.pgvector.operators.pgvector.SQLExecuteQueryOperator.execute", autospec=True)
+@patch("airflow.providers.pgvector.operators.pgvector.PgVectorIngestOperator.get_db_hook", autospec=True)
 def test_execute(
     mock_get_db_hook, mock_execute_query_operator_execute, monkeypatch, pg_vector_ingest_operator
 ):
     # psycopg2 is optional (see providers/postgres's [psycopg2] extra), so patch the module
     # via sys.modules instead of `@patch("pgvector.psycopg2...")`, which would import it for real.
-    monkeypatch.setitem(sys.modules, "pgvector.psycopg2", Mock())
-    mock_db_hook = Mock()
+    monkeypatch.setitem(sys.modules, "pgvector.psycopg2", Mock(spec=["register_vector"]))
+    mock_db_hook = Mock(spec=PgVectorHook)
     mock_get_db_hook.return_value = mock_db_hook
 
     pg_vector_ingest_operator.execute(None)

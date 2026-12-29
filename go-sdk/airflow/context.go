@@ -32,12 +32,17 @@ type (
 	// DagRun identifies the Dag run the task instance belongs to,
 	// and carries its scheduling timestamps, run type, and configuration.
 	DagRun = sdk.DagRun
+
+	// XComSequence is every value a mapped task or a loop body task stored, fetched as it is
+	// read. See [sdk.XComSequence].
+	XComSequence = sdk.XComSequence
 )
 
 // Context is the first parameter of every task handler.
 // It is a context.Context bound to the running task, so actx.Done() fires when the supervisor
 // asks the task to stop, and it exposes what Airflow gives the task: [Context.Logger],
-// [Context.Client], [Context.TaskInstance] and [Context.DagRun].
+// [Context.Client], [Context.TaskInstance], [Context.DagRun] and, for a task in a loop,
+// [Context.Loop].
 //
 // [NewContext] builds one. The zero Context is not usable.
 type Context struct {

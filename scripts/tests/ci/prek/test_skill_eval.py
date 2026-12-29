@@ -270,3 +270,17 @@ def test_create_arm_baseline_has_no_guidance(skill_eval_module, source_repo, tmp
 
     assert not (arm / "AGENTS.md").exists()
     assert not (arm / "CLAUDE.md").is_symlink()
+
+
+def test_create_arm_links_skill_missing_on_base(skill_eval_module, source_repo, tmp_path):
+    work_dir = tmp_path / "work"
+    work_dir.mkdir()
+    skill_file = tmp_path / "SKILL.md"
+    skill_file.write_text("new skill\n")
+
+    arm = skill_eval_module.create_arm(
+        work_dir, "main", source_repo.sha, source_repo.path / "AGENTS.md", "new-skill", skill_file
+    )
+
+    assert (arm / ".claude" / "skills" / "new-skill").is_symlink()
+    assert (arm / ".claude" / "skills" / "new-skill" / "SKILL.md").read_text() == "new skill\n"

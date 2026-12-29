@@ -111,7 +111,9 @@ export const SearchTasks = ({
   const { t: translate } = useTranslation(["dags", "common"]);
   const [text, setText] = useState("");
   // Its own key, like the Dag search's, so toggling here leaves other searches as they are.
-  const { enabled: matchAnywhere, onToggle } = useAdvancedSearch(ADVANCED_SEARCH_KEY);
+  const { enabled: matchAnywhere, onToggle } = useAdvancedSearch(ADVANCED_SEARCH_KEY, {
+    resetPagination: false,
+  });
   const navigate = useNavigate();
   const { pathname } = useLocation();
   const [searchParams] = useSearchParams();
@@ -178,7 +180,14 @@ export const SearchTasks = ({
 
   return (
     <SearchSelect
-      controlEnd={<AdvancedSearchToggle enabled={matchAnywhere} onToggle={onToggle} variant="addon" />}
+      controlEnd={
+        <AdvancedSearchToggle
+          enabled={matchAnywhere}
+          onToggle={onToggle}
+          roundedRight={false}
+          variant="addon"
+        />
+      }
       formatOptionLabel={formatOptionLabel}
       inputValue={text}
       onChange={onSelect}
