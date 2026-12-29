@@ -52,11 +52,14 @@ Stability covers this provider's own behavior. These can change in any release:
        each platform reads, ``model``, ``anthropic_client_kwargs`` and ``workload_identity``.
    * - Clients from :class:`~airflow.providers.anthropic.hooks.anthropic.AnthropicHook`:
        ``conn``, ``get_conn()``, ``get_async_conn()``, ``platform``, ``default_model`` and
-       ``test_connection()``
+       ``test_connection()``, and the ``AnthropicClient`` and ``AsyncAnthropicClient`` type
+       aliases
      - ``conn`` and ``get_conn()`` give the synchronous ``anthropic`` SDK client for the
        connection's platform, and ``get_async_conn()`` the asynchronous one. ``platform`` and
        ``default_model`` report what the connection selects. ``test_connection()`` returns a
-       success flag and a message.
+       success flag and a message. ``AnthropicClient`` and ``AsyncAnthropicClient`` keep their
+       names; which SDK client classes they cover follows the supported platforms and the
+       installed ``anthropic`` SDK.
    * - Messages on ``AnthropicHook``: ``create_message()`` and ``count_tokens()``
      - ``create_message()`` makes one ``messages.create`` call and returns its result, a
        message object unless you pass ``stream=True``.
@@ -64,12 +67,15 @@ Stability covers this provider's own behavior. These can change in any release:
        arguments are passed to the SDK call.
    * - Message Batches on ``AnthropicHook``: ``create_batch()``, ``get_batch()``,
        ``cancel_batch()``, ``list_batches()``, ``stream_batch_results()``,
-       ``wait_for_batch()``, ``aget_batch()`` and ``acancel_batch()``
+       ``wait_for_batch()``, ``aget_batch()`` and ``acancel_batch()``, and the ``BatchStatus``
+       enum
      - ``create_batch()`` gives the batch's default model to each request that does not name
        one. ``stream_batch_results()`` iterates over the results without loading them all.
        ``wait_for_batch()`` returns the ended batch. It raises ``AnthropicBatchTimeout`` if
        the batch is still running after ``timeout`` seconds, and raises the polling error if
-       polling keeps failing, cannot succeed, or fails after ``timeout``.
+       polling keeps failing, cannot succeed, or fails after ``timeout``. ``BatchStatus`` keeps
+       its existing members and their values, and ``BatchStatus.is_in_progress()`` returns
+       ``True`` for any status other than ``ended``, including ``canceling``.
    * - :class:`~airflow.providers.anthropic.operators.batch.AnthropicBatchOperator`
      - Submits ``requests`` as one batch, pushes its ID to the ``batch_id`` XCom key before
        waiting, and returns the ID, never the results. Each retry submits a new batch.
@@ -101,9 +107,9 @@ Experimental features
    * - Feature
      - Why it is experimental
    * - Managed Agents: :class:`~airflow.providers.anthropic.operators.agent.AnthropicAgentSessionOperator`,
-       the agent, environment and session methods of ``AnthropicHook``, and
-       ``AnthropicAgentSessionError``, ``AnthropicSessionBudgetExceeded`` and
-       ``AnthropicAgentSessionTimeout``
+       the agent, environment and session methods of ``AnthropicHook``, the ``SessionStatus``,
+       ``SessionPollResult`` and ``BudgetSpec`` types, and ``AnthropicAgentSessionError``,
+       ``AnthropicSessionBudgetExceeded`` and ``AnthropicAgentSessionTimeout``
      - Anthropic's `Managed Agents API
        <https://platform.claude.com/docs/en/managed-agents/overview>`__ is in beta, and these
        features follow it.
