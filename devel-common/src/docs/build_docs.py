@@ -44,6 +44,7 @@ from sphinx_exts.docs_build.code_utils import AIRFLOW_CONTENT_ROOT_PATH, CONSOLE
 from sphinx_exts.docs_build.docs_builder import (
     AirflowDocsBuilder,
     get_available_packages,
+    get_deprecated_packages,
     get_long_form,
     get_short_form,
 )
@@ -476,7 +477,9 @@ click.rich_click.OPTION_GROUPS = {
 @click.argument(
     "packages",
     nargs=-1,
-    type=BetterChoice(get_available_packages(short_form=True)),
+    type=BetterChoice(
+        [*get_available_packages(short_form=True), *(get_short_form(p) for p in get_deprecated_packages())]
+    ),
 )
 def build_docs(
     autobuild,
@@ -518,6 +521,8 @@ def build_docs(
                 sys.exit(1)
     if filters_to_add:
         package_filters = tuple(set(package_filters).union(set(filters_to_add)))
+    # Only an exact name selects a deprecated provider, so that a glob for all providers leaves it out.
+    available_packages.extend(p for p in get_deprecated_packages() if p in package_filters)
     packages_to_build = find_packages_to_build(available_packages, package_filters)
     check_pagefind(packages_to_build)
     for package_name in packages_to_build:

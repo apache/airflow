@@ -64,7 +64,9 @@ dependencies = [
     # The mysqlclient package creates friction when installing on MacOS as it needs pkg-config to
     # Install and compile, and it's really only used by MySQL provider, so we can skip it on MacOS
     # Instead, if someone attempts to use it on MacOS, they will get explanatory error on how to install it
-    'mysqlclient>=2.2.5; sys_platform != "darwin"',
+    # 2.3.1 is excluded because it writes (str, Enum) values as the member name instead of the value,
+    # fixed in 2.3.2 by https://github.com/PyMySQL/mysqlclient/pull/814
+    'mysqlclient>=2.2.5,!=2.3.1; sys_platform != "darwin"',
     'mysql-connector-python>=9.1.0; python_version < "3.12"',
     'mysql-connector-python>=9.1.0, !=9.7.0; python_version >= "3.12"',
     "asyncmy>=0.2.16",

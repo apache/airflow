@@ -16,7 +16,7 @@
 # under the License.
 from __future__ import annotations
 
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, create_autospec, patch
 
 import pytest
 from kubernetes.client import (
@@ -47,9 +47,9 @@ def mock_launcher():
     }
 
     custom_object_api = CustomObjectsApi()
-    custom_object_api.create_namespaced_custom_object = MagicMock(
+    custom_object_api.create_namespaced_custom_object = create_autospec(
+        custom_object_api.create_namespaced_custom_object,
         return_value={"spec": spec, "metadata": {"name": name}},
-        spec=CustomObjectsApi.create_namespaced_custom_object,
     )
 
     launcher = CustomObjectLauncher(
@@ -66,9 +66,7 @@ def mock_launcher():
         },
     )
     launcher.pod_spec = V1Pod()
-    launcher.spark_job_not_running = MagicMock(
-        spec=CustomObjectLauncher.spark_job_not_running, return_value=False
-    )
+    launcher.spark_job_not_running = create_autospec(launcher.spark_job_not_running, return_value=False)
     return launcher
 
 
@@ -203,6 +201,29 @@ class TestSparkResources:
         assert spark_resources.driver["gpu"]["quantity"] == 1
         assert spark_resources.executor["gpu"]["quantity"] == 2
 
+    @pytest.mark.parametrize(
+        ("limit", "expected"),
+        [
+            pytest.param("512Mi", "365m", id="mebibytes"),
+            pytest.param("512M", "365m", id="megabytes"),
+            pytest.param("2g", "1462m", id="spark-gigabytes"),
+            pytest.param(".5G", "365m", id="leading-decimal-point"),
+            pytest.param("2.G", "1462m", id="trailing-decimal-point"),
+        ],
+    )
+    def test_spark_resources_memory_limit_units(self, limit, expected):
+        spark_resources = SparkResources(
+            driver={"memory": {"limit": limit}}, executor={"memory": {"limit": limit}}
+        )
+
+        assert spark_resources.driver["memory"]["limit"] == expected
+        assert spark_resources.executor["memory"]["limit"] == expected
+
+    @pytest.mark.parametrize("limit", ["2Ti", "1024"])
+    def test_spark_resources_unsupported_memory_limit(self, limit):
+        with pytest.raises(ValueError, match=f"Unsupported memory limit '{limit}'"):
+            SparkResources(driver={"memory": {"limit": limit}})
+
 
 class TestCustomObjectLauncher:
     def get_pod_status(self, reason: str, message: str | None = None):
@@ -254,10 +275,8 @@ class TestCustomObjectLauncher:
         autospec=True,
     )
     def test_start_spark_job_deletes_on_timeout(self, mock_delete_spark_job, mock_launcher):
-        mock_launcher.spark_job_not_running = MagicMock(
-            spec=CustomObjectLauncher.spark_job_not_running, return_value=True
-        )
-        mock_launcher.check_pod_start_failure = MagicMock(spec=CustomObjectLauncher.check_pod_start_failure)
+        mock_launcher.spark_job_not_running.return_value = True
+        mock_launcher.check_pod_start_failure = create_autospec(mock_launcher.check_pod_start_failure)
 
         with pytest.raises(AirflowException):
             mock_launcher.start_spark_job(startup_timeout=0)

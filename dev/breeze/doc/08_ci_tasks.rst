@@ -170,9 +170,11 @@ installed and authenticated, the ``upstream`` remote pointing at ``apache/airflo
 fork, whether you are a committer, collaborator, member of an exempted organisation, pilot participant or
 external contributor, whether the ``Tests (AMD)`` workflow in your fork is enabled and GitHub Actions lets it
 run, including whether GitHub has paused GitHub Actions in your fork (when your pull requests use fork CI),
-how far your fork's ``main`` is behind, the branch you are on, and which workflows in your fork only start
-runs that fork CI does not need.
-Each failing check prints the command that fixes it; ``--fix`` runs those commands after asking.
+how far your fork's ``main`` is behind, the branch you are on, which workflows in your fork only start
+runs that fork CI does not need, and whether your fork has a ``Tests (AMD)`` run for the latest commit of
+your branch.
+Each failing check prints the command that fixes it; ``--fix`` runs those commands after asking. A fix
+stops at its first command that fails, and ``audit`` then exits non-zero.
 
 These are all available flags of ``audit`` command:
 
@@ -186,7 +188,7 @@ Reconciling pull requests gated to fork CI
 
 Pull requests from external contributors can run their CI in the contributor's fork instead of in
 ``apache/airflow`` (AIP-120). The ``fork-ci-reconcile`` command, run by the ``fork-ci-monitor.yml``
-workflow every 5 minutes and soon after each push to a gated pull request, is the only place that
+workflow on a 5-minute schedule and soon after each push to a gated pull request, is the only place that
 changes those pull requests: their labels, draft state, state comment and commit statuses. With
 ``--dry-run`` it prints the changes instead of applying them. What it does is described in
 `Fork CI for external contributors <ci/08_fork_ci_for_external_contributors.md#reconciler>`_.
@@ -216,6 +218,47 @@ These are all available flags of ``approve-workflow-runs`` command:
   :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/doc/images/output_ci_approve-workflow-runs.svg
   :width: 100%
   :alt: Breeze ci approve-workflow-runs
+
+Moving a pull request between project CI and fork CI
+----------------------------------------------------
+
+A maintainer moves a single pull request to project CI with the ``use project ci`` label, and back
+to fork CI with ``use fork ci`` (AIP-120). The fork CI monitor reacts to the labels only on its next
+run, so a fork ``CI passed`` success posted before ``use project ci`` was added still lets the pull
+request merge until then, and project CI starts only then, if there is a run the monitor can re-run
+or approve. ``use-project-ci`` does both at once and in order, with your own ``gh`` credentials: it
+sets a fork ``CI passed`` success on the head commit to ``pending`` first, then adds
+``use project ci`` (removing ``use fork ci``), and closes and reopens the pull request to start project CI
+(``--no-restart`` leaves that to the monitor or the author's next push). A ``CI passed`` failure
+that asks for ``use project ci`` is set to ``pending`` too, and a success that project CI earned is
+kept. If a monitor run that had not seen the label posts the fork success back, the command
+withholds it again right after adding the label; one posted later is withheld by the monitor's next
+run.
+
+.. code-block:: bash
+
+    breeze ci use-project-ci 12345
+
+These are all available flags of ``use-project-ci`` command:
+
+.. image:: ./images/output_ci_use-project-ci.svg
+  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/images/output_ci_use-project-ci.svg
+  :width: 100%
+  :alt: Breeze ci use-project-ci
+
+``use-fork-ci`` labels the pull request ``use fork ci`` instead of ``use project ci``. The monitor
+gates it on its next run, and fork CI runs on the author's next push to their fork.
+
+.. code-block:: bash
+
+    breeze ci use-fork-ci 12345
+
+These are all available flags of ``use-fork-ci`` command:
+
+.. image:: ./images/output_ci_use-fork-ci.svg
+  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/images/output_ci_use-fork-ci.svg
+  :width: 100%
+  :alt: Breeze ci use-fork-ci
 
 -----
 

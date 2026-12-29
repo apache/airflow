@@ -2641,6 +2641,9 @@ fi
 exec "airflow" "${@}"
 EOF
 
+# SonarQube checks the variable scope even in quoted, runtime-expanded scripts.
+ARG AIRFLOW_HOME
+
 # The content below is automatically copied from scripts/docker/clean-logs.sh
 COPY <<"EOF" /clean-logs.sh
 #!/usr/bin/env bash
@@ -3341,6 +3344,7 @@ ARG BUILD_ID
 ARG COMMIT_SHA
 ARG AIRFLOW_IMAGE_REPOSITORY
 ARG AIRFLOW_IMAGE_DATE_CREATED
+ARG AIRFLOW_IMAGE_FLAVOR
 
 ENV BUILD_ID=${BUILD_ID} COMMIT_SHA=${COMMIT_SHA}
 

@@ -22,7 +22,7 @@ from collections.abc import Mapping
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any
 from unittest import mock
-from unittest.mock import AsyncMock, call
+from unittest.mock import call
 from urllib.parse import urlsplit
 
 import aiohttp
@@ -32,6 +32,8 @@ import tenacity
 from cryptography.hazmat.backends import default_backend
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
+from multidict import CIMultiDict, CIMultiDictProxy
+from yarl import URL
 
 from airflow.exceptions import AirflowProviderDeprecationWarning
 from airflow.models import Connection
@@ -180,23 +182,23 @@ HOOK_PATH = f"{MODULE_PATH}.SnowflakeSqlApiHook"
 
 @pytest.fixture
 def mock_requests():
-    with mock.patch(f"{MODULE_PATH}.requests.Session") as mock_session_cls:
-        mock_session = mock.MagicMock()
+    mock_session = mock.create_autospec(requests.Session, instance=True)
+    with mock.patch(f"{MODULE_PATH}.requests.Session", autospec=True) as mock_session_cls:
         mock_session_cls.return_value.__enter__.return_value = mock_session
         yield mock_session
 
 
 @pytest.fixture
 def mock_async_request():
-    with mock.patch(f"{MODULE_PATH}.aiohttp.ClientSession.request") as mock_session_cls:
-        mock_request = mock.MagicMock()
+    with mock.patch(f"{MODULE_PATH}.aiohttp.ClientSession.request", autospec=True) as mock_session_cls:
+        mock_request = mock.MagicMock(spec=aiohttp.client._RequestContextManager)
         mock_session_cls.return_value = mock_request
         yield mock_request
 
 
 def create_successful_response_mock(content):
     """Create mock response for success state"""
-    response = mock.MagicMock()
+    response = mock.MagicMock(spec=requests.Response)
     response.json.return_value = content
     response.status_code = 200
     return response
@@ -220,7 +222,7 @@ def create_post_response(
       - http_error: explicitly set what raise_for_status raises (overrides default behavior).
       - raise_for_status: force-enable/disable raising regardless of status_code.
     """
-    resp = mock.MagicMock()
+    resp = mock.MagicMock(spec=requests.Response)
     resp.status_code = status_code
     resp.reason = reason
     resp.json.return_value = dict(json_body) if json_body is not None else {}
@@ -242,15 +244,19 @@ def create_post_response(
     return resp
 
 
-def create_async_request_client_response_error(request_info=None, history=None, status_code=429):
+def create_request_info():
+    return aiohttp.RequestInfo(
+        url=URL(API_URL), method="GET", headers=CIMultiDictProxy(CIMultiDict()), real_url=URL(API_URL)
+    )
+
+
+def create_async_request_client_response_error(status_code=429):
     """Create mock response for async request side effect"""
-    response = mock.MagicMock()
-    request_info = mock.MagicMock() if request_info is None else request_info
-    history = mock.MagicMock() if history is None else history
+    response = mock.MagicMock(spec=aiohttp.ClientResponse)
     response.status = status_code
     response.reason = f"{status_code} Error"
     response.raise_for_status.side_effect = aiohttp.ClientResponseError(
-        request_info=request_info, history=history, status=status_code, message=response.reason
+        request_info=create_request_info(), history=(), status=status_code, message=response.reason
     )
     return response
 
@@ -261,10 +267,10 @@ def create_async_connection_error():
 
 def create_async_request_client_response_success(json=GET_RESPONSE, status_code=200):
     """Create mock response for async request side effect"""
-    response = mock.MagicMock()
+    response = mock.MagicMock(spec=aiohttp.ClientResponse)
     response.status = status_code
     response.reason = "test"
-    response.json = AsyncMock(return_value=json)
+    response.json.return_value = json
     response.raise_for_status.side_effect = None
     return response
 
@@ -277,8 +283,8 @@ class TestSnowflakeSqlApiHook:
             (SQL_MULTIPLE_STMTS, 4, {"statementHandles": ["uuid", "uuid1"]}, ["uuid", "uuid1"]),
         ],
     )
-    @mock.patch(f"{HOOK_PATH}._get_conn_params")
-    @mock.patch(f"{HOOK_PATH}.get_headers")
+    @mock.patch(f"{HOOK_PATH}._get_conn_params", autospec=True)
+    @mock.patch(f"{HOOK_PATH}.get_headers", autospec=True)
     def test_execute_query(
         self,
         mock_get_header,
@@ -291,12 +297,9 @@ class TestSnowflakeSqlApiHook:
     ):
         """Test execute_query method, run query by mocking post request method and return the query ids"""
         mock_conn_param.return_value = CONN_PARAMS
-        mock_requests.codes.ok = 200
         mock_requests.request.side_effect = [
             create_successful_response_mock(expected_response),
         ]
-        status_code_mock = mock.PropertyMock(return_value=200)
-        type(mock_requests.request.return_value).status_code = status_code_mock
 
         hook = SnowflakeSqlApiHook("mock_conn_id")
         query_ids = hook.execute_query(sql, statement_count)
@@ -306,9 +309,9 @@ class TestSnowflakeSqlApiHook:
         ("sql", "statement_count", "expected_response", "expected_query_ids"),
         [(SINGLE_STMT, 1, {"statementHandle": "uuid"}, ["uuid"])],
     )
-    @mock.patch(f"{MODULE_PATH}.send_sql_hook_lineage")
-    @mock.patch(f"{HOOK_PATH}._get_conn_params")
-    @mock.patch(f"{HOOK_PATH}.get_headers")
+    @mock.patch(f"{MODULE_PATH}.send_sql_hook_lineage", autospec=True)
+    @mock.patch(f"{HOOK_PATH}._get_conn_params", autospec=True)
+    @mock.patch(f"{HOOK_PATH}.get_headers", autospec=True)
     def test_execute_query_hook_lineage(
         self,
         mock_get_header,
@@ -321,12 +324,9 @@ class TestSnowflakeSqlApiHook:
         mock_requests,
     ):
         mock_conn_param.return_value = CONN_PARAMS
-        mock_requests.codes.ok = 200
         mock_requests.request.side_effect = [
             create_successful_response_mock(expected_response),
         ]
-        status_code_mock = mock.PropertyMock(return_value=200)
-        type(mock_requests.request.return_value).status_code = status_code_mock
 
         hook = SnowflakeSqlApiHook("mock_conn_id")
         hook.execute_query(sql, statement_count)
@@ -337,8 +337,8 @@ class TestSnowflakeSqlApiHook:
         assert call_kw["sql"] == sql
         assert call_kw["job_id"] == expected_query_ids[0]
 
-    @mock.patch(f"{HOOK_PATH}._get_conn_params")
-    @mock.patch(f"{HOOK_PATH}.get_headers")
+    @mock.patch(f"{HOOK_PATH}._get_conn_params", autospec=True)
+    @mock.patch(f"{HOOK_PATH}.get_headers", autospec=True)
     def test_execute_query_multiple_times_give_fresh_query_ids_each_time(
         self, mock_get_header, mock_conn_param, mock_requests
     ):
@@ -351,12 +351,9 @@ class TestSnowflakeSqlApiHook:
             ["uuid2", "uuid3"],
         )
 
-        mock_requests.codes.ok = 200
         mock_requests.request.side_effect = [
             create_successful_response_mock(expected_response),
         ]
-        status_code_mock = mock.PropertyMock(return_value=200)
-        type(mock_requests.request.return_value).status_code = status_code_mock
 
         hook = SnowflakeSqlApiHook("mock_conn_id")
         query_ids = hook.execute_query(sql, statement_count)
@@ -378,9 +375,9 @@ class TestSnowflakeSqlApiHook:
         ("sql", "statement_count", "expected_response", "expected_query_ids"),
         [(SINGLE_STMT, 1, {"statementHandle": "uuid"}, ["uuid"])],
     )
-    @mock.patch(f"{HOOK_PATH}._make_api_call_with_retries")
-    @mock.patch(f"{HOOK_PATH}._get_conn_params")
-    @mock.patch(f"{HOOK_PATH}.get_headers")
+    @mock.patch(f"{HOOK_PATH}._make_api_call_with_retries", autospec=True)
+    @mock.patch(f"{HOOK_PATH}._get_conn_params", autospec=True)
+    @mock.patch(f"{HOOK_PATH}.get_headers", autospec=True)
     def test_execute_query_exception_without_statement_handle(
         self,
         mock_get_header,
@@ -410,8 +407,8 @@ class TestSnowflakeSqlApiHook:
             (SQL_MULTIPLE_STMTS, 4, {"1": {"type": "FIXED", "value": "123"}}),
         ],
     )
-    @mock.patch(f"{HOOK_PATH}._get_conn_params")
-    @mock.patch(f"{HOOK_PATH}.get_headers")
+    @mock.patch(f"{HOOK_PATH}._get_conn_params", autospec=True)
+    @mock.patch(f"{HOOK_PATH}.get_headers", autospec=True)
     def test_execute_query_bindings_warning(
         self,
         mock_get_headers,
@@ -429,14 +426,14 @@ class TestSnowflakeSqlApiHook:
         )
 
         hook = SnowflakeSqlApiHook(snowflake_conn_id="mock_conn_id")
-        with mock.patch.object(hook.log, "warning") as mock_log_warning:
+        with mock.patch.object(hook.log, "warning", autospec=True) as mock_log_warning:
             hook.execute_query(sql, statement_count, bindings=bindings)
             mock_log_warning.assert_called_once_with(
                 "Bindings are not supported for multi-statement queries. Bindings will be ignored."
             )
 
-    @mock.patch(f"{HOOK_PATH}._get_conn_params")
-    @mock.patch(f"{HOOK_PATH}.get_headers")
+    @mock.patch(f"{HOOK_PATH}._get_conn_params", autospec=True)
+    @mock.patch(f"{HOOK_PATH}.get_headers", autospec=True)
     def test_execute_query_with_timeout(
         self,
         mock_get_headers,
@@ -446,7 +443,6 @@ class TestSnowflakeSqlApiHook:
         """Test execute_query method with timeout value set"""
         mock_conn_params.return_value = CONN_PARAMS
         mock_get_headers.return_value = HEADERS
-        mock_requests.codes.ok = 200
         mock_requests.request.side_effect = [
             create_successful_response_mock({"statementHandle": "uuid"}),
         ]
@@ -465,7 +461,7 @@ class TestSnowflakeSqlApiHook:
             (["uuid", "uuid1"]),
         ],
     )
-    @mock.patch(f"{HOOK_PATH}.get_request_url_header_params")
+    @mock.patch(f"{HOOK_PATH}.get_request_url_header_params", autospec=True)
     def test_check_query_output(self, mock_geturl_header_params, query_ids, mock_requests):
         """Test check_query_output by passing query ids as params and mock get_request_url_header_params"""
         req_id = uuid.uuid4()
@@ -475,14 +471,14 @@ class TestSnowflakeSqlApiHook:
         # Make sure status code 200 when query is success.
         mock_requests.request.return_value.status_code = 200
         hook = SnowflakeSqlApiHook("mock_conn_id")
-        with mock.patch.object(hook.log, "info") as mock_log_info:
+        with mock.patch.object(hook.log, "info", autospec=True) as mock_log_info:
             hook.check_query_output(query_ids)
         mock_log_info.assert_called_with(
             "Snowflake SQL API result for query %s: %s", query_ids[-1], GET_RESPONSE
         )
 
     @pytest.mark.parametrize("query_ids", [["uuid", "uuid1"]])
-    @mock.patch(f"{HOOK_PATH}.get_request_url_header_params")
+    @mock.patch(f"{HOOK_PATH}.get_request_url_header_params", autospec=True)
     def test_check_query_output_exception(
         self,
         mock_geturl_header_params,
@@ -504,8 +500,8 @@ class TestSnowflakeSqlApiHook:
         with pytest.raises(requests.exceptions.HTTPError):
             hook.check_query_output(query_ids)
 
-    @mock.patch(f"{HOOK_PATH}._get_conn_params")
-    @mock.patch(f"{HOOK_PATH}.get_headers")
+    @mock.patch(f"{HOOK_PATH}._get_conn_params", autospec=True)
+    @mock.patch(f"{HOOK_PATH}.get_headers", autospec=True)
     def test_get_request_url_header_params(self, mock_get_header, mock_conn_param):
         """Test get_request_url_header_params by mocking _get_conn_params and get_headers"""
         mock_conn_param.return_value = CONN_PARAMS
@@ -554,9 +550,11 @@ class TestSnowflakeSqlApiHook:
         with pytest.raises(ValueError, match="Invalid Snowflake statement handle"):
             hook.get_request_url_header_params(query_id, "/cancel")
 
-    @mock.patch(f"{HOOK_PATH}.get_private_key")
-    @mock.patch(f"{HOOK_PATH}._get_conn_params")
-    @mock.patch("airflow.providers.snowflake.utils.sql_api_generate_jwt.JWTGenerator.get_token")
+    @mock.patch(f"{HOOK_PATH}.get_private_key", autospec=True)
+    @mock.patch(f"{HOOK_PATH}._get_conn_params", autospec=True)
+    @mock.patch(
+        "airflow.providers.snowflake.utils.sql_api_generate_jwt.JWTGenerator.get_token", autospec=True
+    )
     def test_get_headers_should_support_private_key(self, mock_get_token, mock_conn_param, mock_private_key):
         """Test get_headers method by mocking get_private_key and _get_conn_params method"""
         mock_get_token.return_value = "newT0k3n"
@@ -620,7 +618,7 @@ class TestSnowflakeSqlApiHook:
             hook = SnowflakeSqlApiHook(snowflake_conn_id="test_conn")
             assert hook.get_headers() == HEADERS_OAUTH
 
-    @mock.patch(f"{HOOK_PATH}._get_conn_params")
+    @mock.patch(f"{HOOK_PATH}._get_conn_params", autospec=True)
     def test_get_headers_should_support_pat(self, mock_conn_param):
         """Test get_headers returns PROGRAMMATIC_ACCESS_TOKEN headers when authenticator is PAT."""
         mock_conn_param.return_value = CONN_PARAMS_PAT
@@ -628,7 +626,7 @@ class TestSnowflakeSqlApiHook:
         result = hook.get_headers()
         assert result == HEADERS_PAT
 
-    @mock.patch(f"{HOOK_PATH}._get_conn_params")
+    @mock.patch(f"{HOOK_PATH}._get_conn_params", autospec=True)
     def test_get_headers_pat_raises_when_password_missing(self, mock_conn_param):
         """Test get_headers raises ValueError when PAT authenticator is set but password is empty."""
         conn_params_pat_no_password = {**CONN_PARAMS_PAT, "password": ""}
@@ -713,9 +711,9 @@ class TestSnowflakeSqlApiHook:
         with pytest.raises(ValueError, match="key-pair JWT"):
             hook.get_headers()
 
-    @mock.patch("airflow.providers.snowflake.hooks.snowflake.HTTPBasicAuth")
-    @mock.patch("requests.post")
-    @mock.patch(f"{HOOK_PATH}._get_conn_params")
+    @mock.patch("airflow.providers.snowflake.hooks.snowflake.HTTPBasicAuth", autospec=True)
+    @mock.patch("requests.post", autospec=True)
+    @mock.patch(f"{HOOK_PATH}._get_conn_params", autospec=True)
     def test_get_oauth_token(self, mock_conn_param, requests_post, mock_auth):
         """Test get_oauth_token method makes the right http request"""
         basic_auth = {"Authorization": "Basic usernamepassword"}
@@ -921,7 +919,7 @@ class TestSnowflakeSqlApiHook:
             (404, {"status": "error", "message": "test"}, {"status": "error", "message": "test"}),
         ],
     )
-    @mock.patch(f"{HOOK_PATH}.get_request_url_header_params")
+    @mock.patch(f"{HOOK_PATH}.get_request_url_header_params", autospec=True)
     def test_get_sql_api_query_status(
         self, mock_geturl_header_params, status_code, response, expected_response, mock_requests
     ):
@@ -981,7 +979,7 @@ class TestSnowflakeSqlApiHook:
             (404, {"status": "error", "message": "test"}, {"status": "error", "message": "test"}),
         ],
     )
-    @mock.patch(f"{HOOK_PATH}.get_request_url_header_params")
+    @mock.patch(f"{HOOK_PATH}.get_request_url_header_params", autospec=True)
     async def test_get_sql_api_query_status_async(
         self, mock_geturl_header_params, status_code, response, expected_response, mock_async_request
     ):
@@ -990,9 +988,9 @@ class TestSnowflakeSqlApiHook:
         req_id = uuid.uuid4()
         params = {"requestId": str(req_id), "page": 2, "pageSize": 10}
         mock_geturl_header_params.return_value = HEADERS, params, "/test/airflow/"
-        mock_async_request.__aenter__.return_value.status = status_code
-        mock_async_request.__aenter__.return_value.json = AsyncMock(return_value=response)
-        mock_async_request.__aenter__.return_value.raise_for_status = mock.Mock(spec=[])
+        mock_async_request.__aenter__.return_value = create_async_request_client_response_success(
+            json=response, status_code=status_code
+        )
         hook = SnowflakeSqlApiHook(snowflake_conn_id="test_conn")
         response = await hook.get_sql_api_query_status_async("uuid")
         assert response == expected_response
@@ -1089,9 +1087,9 @@ class TestSnowflakeSqlApiHook:
             ),
         ],
     )
-    @mock.patch("uuid.uuid4")
-    @mock.patch(f"{HOOK_PATH}._get_conn_params")
-    @mock.patch(f"{HOOK_PATH}.get_headers")
+    @mock.patch("uuid.uuid4", autospec=True)
+    @mock.patch(f"{HOOK_PATH}._get_conn_params", autospec=True)
+    @mock.patch(f"{HOOK_PATH}.get_headers", autospec=True)
     def test_proper_parametrization_of_execute_query_api_request(
         self,
         mock_get_headers,
@@ -1112,12 +1110,9 @@ class TestSnowflakeSqlApiHook:
         params = {"requestId": "uuid", "async": True, "pageSize": 10}
         mock_conn_param.return_value = CONN_PARAMS
         mock_get_headers.return_value = HEADERS
-        mock_requests.codes.ok = 200
         mock_requests.request.side_effect = [
             create_successful_response_mock(expected_response),
         ]
-        status_code_mock = mock.PropertyMock(return_value=200)
-        type(mock_requests.post.return_value).status_code = status_code_mock
 
         hook = SnowflakeSqlApiHook("mock_conn_id", **test_hook_params)
         url = f"{hook.account_identifier}.snowflakecomputing.com/api/v2/statements"
@@ -1148,13 +1143,13 @@ class TestSnowflakeSqlApiHook:
         hook = SnowflakeSqlApiHook(snowflake_conn_id="test_conn")
 
         # Mock failed response
-        failed_response = mock.MagicMock()
+        failed_response = mock.MagicMock(spec=requests.Response)
         failed_response.status_code = status_code
         failed_response.json.return_value = {"error": "test error"}
         failed_response.raise_for_status.side_effect = requests.exceptions.HTTPError(response=failed_response)
 
         # Mock successful response for retries
-        success_response = mock.MagicMock()
+        success_response = mock.MagicMock(spec=requests.Response)
         success_response.status_code = 200
         success_response.json.return_value = {"statementHandle": "uuid"}
         success_response.raise_for_status.return_value = None
@@ -1213,7 +1208,7 @@ class TestSnowflakeSqlApiHook:
         hook = SnowflakeSqlApiHook(snowflake_conn_id="test_conn")
 
         # Mock connection error then success
-        success_response = mock.MagicMock()
+        success_response = mock.MagicMock(spec=requests.Response)
         success_response.status_code = 200
         success_response.json.return_value = {"statementHandle": "uuid"}
         success_response.raise_for_status.return_value = None
@@ -1245,7 +1240,7 @@ class TestSnowflakeSqlApiHook:
         hook = SnowflakeSqlApiHook(snowflake_conn_id="test_conn")
 
         # Mock timeout error then success
-        success_response = mock.MagicMock()
+        success_response = mock.MagicMock(spec=requests.Response)
         success_response.status_code = 200
         success_response.json.return_value = {"statementHandle": "uuid"}
         success_response.raise_for_status.return_value = None
@@ -1270,7 +1265,7 @@ class TestSnowflakeSqlApiHook:
         )
 
         # Mock response that always fails with retryable error
-        failed_response = mock.MagicMock()
+        failed_response = mock.MagicMock(spec=requests.Response)
         failed_response.status_code = 429
         failed_response.json.return_value = {"error": "rate limited"}
         failed_response.raise_for_status.side_effect = requests.exceptions.HTTPError(response=failed_response)
@@ -1290,7 +1285,7 @@ class TestSnowflakeSqlApiHook:
         hook = SnowflakeSqlApiHook(snowflake_conn_id="test_conn")
 
         # Mock successful response
-        success_response = mock.MagicMock()
+        success_response = mock.MagicMock(spec=requests.Response)
         success_response.status_code = 200
         success_response.json.return_value = {"statementHandle": "uuid"}
         success_response.raise_for_status.return_value = None
@@ -1326,7 +1321,7 @@ class TestSnowflakeSqlApiHook:
         hook = SnowflakeSqlApiHook(snowflake_conn_id="test_conn", api_retry_args=custom_retry_args)
 
         # Mock response that always fails with retryable error
-        failed_response = mock.MagicMock()
+        failed_response = mock.MagicMock(spec=requests.Response)
         failed_response.status_code = 503
         failed_response.json.return_value = {"error": "service unavailable"}
         failed_response.raise_for_status.side_effect = requests.exceptions.HTTPError(response=failed_response)
@@ -1339,11 +1334,11 @@ class TestSnowflakeSqlApiHook:
         # Should attempt only 2 times due to custom config
         assert mock_requests.request.call_count == 2
 
-    @mock.patch(f"{MODULE_PATH}.time.sleep")
+    @mock.patch(f"{MODULE_PATH}.time.sleep", autospec=True)
     def test_wait_for_query_immediate_success(self, sleep_mock):
         hook = SnowflakeSqlApiHook(snowflake_conn_id="test_conn")
-        hook.get_sql_api_query_status = mock.MagicMock(
-            return_value={"status": "success", "results": ["row1", "row2"]}
+        hook.get_sql_api_query_status = mock.create_autospec(
+            hook.get_sql_api_query_status, return_value={"status": "success", "results": ["row1", "row2"]}
         )
 
         result = hook.wait_for_query(query_id="qid-123")
@@ -1351,15 +1346,16 @@ class TestSnowflakeSqlApiHook:
         assert result == {"status": "success", "results": ["row1", "row2"]}
         sleep_mock.assert_not_called()
 
-    @mock.patch(f"{MODULE_PATH}.time.sleep")
+    @mock.patch(f"{MODULE_PATH}.time.sleep", autospec=True)
     def test_wait_for_query_polls_until_done(self, sleep_mock):
         hook = SnowflakeSqlApiHook(snowflake_conn_id="test_conn")
-        hook.get_sql_api_query_status = mock.MagicMock(
+        hook.get_sql_api_query_status = mock.create_autospec(
+            hook.get_sql_api_query_status,
             side_effect=[
                 {"status": "running"},
                 {"status": "running"},
                 {"status": "success", "data": [1, 2, 3]},
-            ]
+            ],
         )
         qid = "qid-456"
 
@@ -1372,43 +1368,49 @@ class TestSnowflakeSqlApiHook:
             [mock.call(query_id=qid), mock.call(query_id=qid), mock.call(query_id=qid)]
         )
 
-    @mock.patch(f"{MODULE_PATH}.time.sleep")
+    @mock.patch(f"{MODULE_PATH}.time.sleep", autospec=True)
     def test_wait_for_query_error_raises_when_requested(self, sleep_mock):
         hook = SnowflakeSqlApiHook(snowflake_conn_id="test_conn")
-        hook.get_sql_api_query_status = mock.MagicMock(return_value={"status": "error", "message": "oh no!"})
+        hook.get_sql_api_query_status = mock.create_autospec(
+            hook.get_sql_api_query_status, return_value={"status": "error", "message": "oh no!"}
+        )
 
         with pytest.raises(RuntimeError) as excinfo:
             hook.wait_for_query("qid-789", raise_error=True)
         assert str(excinfo.value) == "oh no!"
         sleep_mock.assert_not_called()
 
-    @mock.patch(f"{MODULE_PATH}.time.sleep")
+    @mock.patch(f"{MODULE_PATH}.time.sleep", autospec=True)
     def test_wait_for_query_error_returns_when_not_raising(self, sleep_mock):
         hook = SnowflakeSqlApiHook(snowflake_conn_id="test_conn")
-        hook.get_sql_api_query_status = mock.MagicMock(
-            return_value={"status": "error", "message": "still bad"}
+        hook.get_sql_api_query_status = mock.create_autospec(
+            hook.get_sql_api_query_status, return_value={"status": "error", "message": "still bad"}
         )
 
         result = hook.wait_for_query(query_id="qid-000", raise_error=False)
         assert result == {"status": "error", "message": "still bad"}
         sleep_mock.assert_not_called()
 
-    @mock.patch(f"{MODULE_PATH}.time.sleep")
+    @mock.patch(f"{MODULE_PATH}.time.sleep", autospec=True)
     def test_wait_for_query_handles_unknown_status(self, sleep_mock):
         hook = SnowflakeSqlApiHook(snowflake_conn_id="test_conn")
-        hook.get_sql_api_query_status = mock.MagicMock(return_value={"status": "queued", "info": ["a", "b"]})
+        hook.get_sql_api_query_status = mock.create_autospec(
+            hook.get_sql_api_query_status, return_value={"status": "queued", "info": ["a", "b"]}
+        )
 
         result = hook.wait_for_query(query_id="qid-111")
         assert result == {"status": "queued", "info": ["a", "b"]}
         sleep_mock.assert_not_called()
 
-    @mock.patch(f"{MODULE_PATH}.time.monotonic")
-    @mock.patch(f"{MODULE_PATH}.time.sleep")
+    @mock.patch(f"{MODULE_PATH}.time.monotonic", autospec=True)
+    @mock.patch(f"{MODULE_PATH}.time.sleep", autospec=True)
     def test_wait_for_query_timeout_error(self, sleep_mock, monotonic_mock):
         hook = SnowflakeSqlApiHook(snowflake_conn_id="test_conn")
 
         # Simulate a query that keeps running and never finishes
-        hook.get_sql_api_query_status = mock.MagicMock(return_value={"status": "running"})
+        hook.get_sql_api_query_status = mock.create_autospec(
+            hook.get_sql_api_query_status, return_value={"status": "running"}
+        )
 
         qid = "qid-789"
         timeout = 3
@@ -1431,8 +1433,8 @@ class TestSnowflakeSqlApiHook:
         hook.get_sql_api_query_status.assert_has_calls([mock.call(query_id=qid)] * 4)
 
     @pytest.mark.parametrize("final_status", ["success", "error"])
-    @mock.patch(f"{MODULE_PATH}.time.monotonic")
-    @mock.patch(f"{MODULE_PATH}.time.sleep")
+    @mock.patch(f"{MODULE_PATH}.time.monotonic", autospec=True)
+    @mock.patch(f"{MODULE_PATH}.time.sleep", autospec=True)
     def test_wait_for_query_returns_finished_status_after_timeout_elapsed(
         self, sleep_mock, monotonic_mock, final_status
     ):
@@ -1445,16 +1447,18 @@ class TestSnowflakeSqlApiHook:
             clock[0] += 10
             return {"status": final_status, "message": "done"}
 
-        hook.get_sql_api_query_status = mock.MagicMock(side_effect=finish_after_slow_status_call)
+        hook.get_sql_api_query_status = mock.create_autospec(
+            hook.get_sql_api_query_status, side_effect=finish_after_slow_status_call
+        )
 
         result = hook.wait_for_query(query_id="qid-slow", timeout=3, poll_interval=1)
 
         assert result == {"status": final_status, "message": "done"}
         sleep_mock.assert_not_called()
 
-    @mock.patch(f"{HOOK_PATH}._make_api_call_with_retries")
-    @mock.patch(f"{HOOK_PATH}._process_response")
-    @mock.patch(f"{HOOK_PATH}.get_request_url_header_params")
+    @mock.patch(f"{HOOK_PATH}._make_api_call_with_retries", autospec=True)
+    @mock.patch(f"{HOOK_PATH}._process_response", autospec=True)
+    @mock.patch(f"{HOOK_PATH}.get_request_url_header_params", autospec=True)
     def test_get_result_from_successful_sql_api_query_no_data(
         self, mock_get_url, mock_process_response, mock_api_call
     ):
@@ -1467,13 +1471,13 @@ class TestSnowflakeSqlApiHook:
         result = hook.get_result_from_successful_sql_api_query(query_id="qid-1")
 
         assert result == []
-        mock_get_url.assert_called_once_with("qid-1")
-        mock_api_call.assert_called_once_with("GET", "url", "header", "params")
-        mock_process_response.assert_called_once_with(200, {"data": []})
+        mock_get_url.assert_called_once_with(mock.ANY, "qid-1")
+        mock_api_call.assert_called_once_with(mock.ANY, "GET", "url", "header", "params")
+        mock_process_response.assert_called_once_with(mock.ANY, 200, {"data": []})
 
-    @mock.patch(f"{HOOK_PATH}._make_api_call_with_retries")
-    @mock.patch(f"{HOOK_PATH}._process_response")
-    @mock.patch(f"{HOOK_PATH}.get_request_url_header_params")
+    @mock.patch(f"{HOOK_PATH}._make_api_call_with_retries", autospec=True)
+    @mock.patch(f"{HOOK_PATH}._process_response", autospec=True)
+    @mock.patch(f"{HOOK_PATH}.get_request_url_header_params", autospec=True)
     def test_get_result_from_successful_sql_api_query_no_column_metadata(
         self, mock_get_url, mock_process_response, mock_api_call
     ):
@@ -1486,15 +1490,15 @@ class TestSnowflakeSqlApiHook:
         result = hook.get_result_from_successful_sql_api_query(query_id="qid-2")
 
         assert result == []
-        mock_get_url.assert_called_once_with("qid-2")
-        mock_api_call.assert_called_once_with("GET", "url", "header", "params")
+        mock_get_url.assert_called_once_with(mock.ANY, "qid-2")
+        mock_api_call.assert_called_once_with(mock.ANY, "GET", "url", "header", "params")
         mock_process_response.assert_called_once_with(
-            200, {"data": [[1, 2]], "resultSetMetaData": {"rowType": []}}
+            mock.ANY, 200, {"data": [[1, 2]], "resultSetMetaData": {"rowType": []}}
         )
 
-    @mock.patch(f"{HOOK_PATH}._make_api_call_with_retries")
-    @mock.patch(f"{HOOK_PATH}._process_response")
-    @mock.patch(f"{HOOK_PATH}.get_request_url_header_params")
+    @mock.patch(f"{HOOK_PATH}._make_api_call_with_retries", autospec=True)
+    @mock.patch(f"{HOOK_PATH}._process_response", autospec=True)
+    @mock.patch(f"{HOOK_PATH}.get_request_url_header_params", autospec=True)
     def test_get_result_from_successful_sql_api_query_raises_error(
         self, mock_get_url, mock_process_response, mock_api_call
     ):
@@ -1509,13 +1513,13 @@ class TestSnowflakeSqlApiHook:
         ):
             hook.get_result_from_successful_sql_api_query(query_id="qid-3")
 
-        mock_get_url.assert_called_once_with("qid-3")
-        mock_api_call.assert_called_once_with("GET", "url", "header", "params")
-        mock_process_response.assert_called_once_with(400, {"some": "response"})
+        mock_get_url.assert_called_once_with(mock.ANY, "qid-3")
+        mock_api_call.assert_called_once_with(mock.ANY, "GET", "url", "header", "params")
+        mock_process_response.assert_called_once_with(mock.ANY, 400, {"some": "response"})
 
-    @mock.patch(f"{HOOK_PATH}._make_api_call_with_retries")
-    @mock.patch(f"{HOOK_PATH}._process_response")
-    @mock.patch(f"{HOOK_PATH}.get_request_url_header_params")
+    @mock.patch(f"{HOOK_PATH}._make_api_call_with_retries", autospec=True)
+    @mock.patch(f"{HOOK_PATH}._process_response", autospec=True)
+    @mock.patch(f"{HOOK_PATH}.get_request_url_header_params", autospec=True)
     def test_get_result_from_successful_sql_api_query_single_partition(
         self, mock_get_url, mock_process_response, mock_api_call
     ):
@@ -1540,9 +1544,10 @@ class TestSnowflakeSqlApiHook:
         assert result == expected
 
         # Only one API call (no additional partitions)
-        mock_api_call.assert_called_once_with("GET", "url", "header", "params")
-        mock_get_url.assert_called_once_with("qid-4")
+        mock_api_call.assert_called_once_with(mock.ANY, "GET", "url", "header", "params")
+        mock_get_url.assert_called_once_with(mock.ANY, "qid-4")
         mock_process_response.assert_called_once_with(
+            mock.ANY,
             200,
             {
                 "data": [[1, "a"], [2, "b"]],
@@ -1554,9 +1559,9 @@ class TestSnowflakeSqlApiHook:
         )
 
     @mock.patch(f"{HOOK_PATH}.get_headers", autospec=True, return_value="partition-header")
-    @mock.patch(f"{HOOK_PATH}._make_api_call_with_retries")
-    @mock.patch(f"{HOOK_PATH}._process_response")
-    @mock.patch(f"{HOOK_PATH}.get_request_url_header_params")
+    @mock.patch(f"{HOOK_PATH}._make_api_call_with_retries", autospec=True)
+    @mock.patch(f"{HOOK_PATH}._process_response", autospec=True)
+    @mock.patch(f"{HOOK_PATH}.get_request_url_header_params", autospec=True)
     def test_get_result_from_successful_sql_api_query_multiple_partitions(
         self, mock_get_url, mock_process_response, mock_api_call, mock_get_headers
     ):
@@ -1598,17 +1603,17 @@ class TestSnowflakeSqlApiHook:
 
         # Two API calls: first for the initial query, second for partition 1
         assert mock_api_call.call_count == 2
-        mock_api_call.assert_any_call("GET", "https://example.com/api/query", "header", "params")
+        mock_api_call.assert_any_call(mock.ANY, "GET", "https://example.com/api/query", "header", "params")
         mock_api_call.assert_any_call(
-            "GET", "https://example.com/api/query?partition=1", "partition-header", "params"
+            mock.ANY, "GET", "https://example.com/api/query?partition=1", "partition-header", "params"
         )
-        mock_get_url.assert_called_once_with("qid-5")
+        mock_get_url.assert_called_once_with(mock.ANY, "qid-5")
         mock_process_response.assert_called_once()
 
     @mock.patch(f"{HOOK_PATH}.get_headers", autospec=True)
-    @mock.patch(f"{HOOK_PATH}._make_api_call_with_retries")
-    @mock.patch(f"{HOOK_PATH}._process_response")
-    @mock.patch(f"{HOOK_PATH}.get_request_url_header_params")
+    @mock.patch(f"{HOOK_PATH}._make_api_call_with_retries", autospec=True)
+    @mock.patch(f"{HOOK_PATH}._process_response", autospec=True)
+    @mock.patch(f"{HOOK_PATH}.get_request_url_header_params", autospec=True)
     def test_get_result_from_successful_sql_api_query_fetches_fresh_headers_per_partition(
         self, mock_get_url, mock_process_response, mock_api_call, mock_get_headers
     ):
@@ -1630,9 +1635,21 @@ class TestSnowflakeSqlApiHook:
 
         assert result == [{"id": 1}, {"id": 2}, {"id": 3}]
         assert mock_api_call.call_args_list == [
-            call("GET", "https://example.com/api/query", "initial-header", "params"),
-            call("GET", "https://example.com/api/query?partition=1", {"Authorization": "jwt-1"}, "params"),
-            call("GET", "https://example.com/api/query?partition=2", {"Authorization": "jwt-2"}, "params"),
+            call(mock.ANY, "GET", "https://example.com/api/query", "initial-header", "params"),
+            call(
+                mock.ANY,
+                "GET",
+                "https://example.com/api/query?partition=1",
+                {"Authorization": "jwt-1"},
+                "params",
+            ),
+            call(
+                mock.ANY,
+                "GET",
+                "https://example.com/api/query?partition=2",
+                {"Authorization": "jwt-2"},
+                "params",
+            ),
         ]
         assert mock_get_headers.call_count == 2
 
@@ -1747,12 +1764,12 @@ class TestSnowflakeSqlApiHook:
         """
         hook = SnowflakeSqlApiHook(snowflake_conn_id="test_conn")
 
-        failed_response = mock.MagicMock()
+        failed_response = mock.MagicMock(spec=aiohttp.ClientResponse)
         failed_response.status = 500
-        failed_response.json = AsyncMock(side_effect=ValueError("Invalid JSON"))
+        failed_response.json.side_effect = ValueError("Invalid JSON")
         failed_response.raise_for_status.side_effect = aiohttp.ClientResponseError(
-            request_info=mock.MagicMock(),
-            history=mock.MagicMock(),
+            request_info=create_request_info(),
+            history=(),
             status=500,
             message="Internal Server Error",
         )
@@ -1772,7 +1789,7 @@ class TestSnowflakeSqlApiHook:
         """
         hook = SnowflakeSqlApiHook(snowflake_conn_id="test_conn")
 
-        failed_response = mock.MagicMock()
+        failed_response = mock.MagicMock(spec=requests.Response)
         failed_response.status_code = 500
         failed_response.json.side_effect = requests.exceptions.JSONDecodeError("Invalid JSON", "", 0)
         failed_response.raise_for_status.side_effect = requests.exceptions.HTTPError(response=failed_response)
@@ -1785,7 +1802,7 @@ class TestSnowflakeSqlApiHook:
         failed_response.raise_for_status.assert_called_once()
         failed_response.json.assert_not_called()
 
-    @mock.patch(f"{HOOK_PATH}.get_request_url_header_params")
+    @mock.patch(f"{HOOK_PATH}.get_request_url_header_params", autospec=True)
     def test_cancel_sql_api_query_execution(self, mock_get_url_header_params, mock_requests):
         """Test _cancel_sql_api_query_execution makes POST request with /cancel suffix."""
         query_id = "test-query-id"
@@ -1801,7 +1818,7 @@ class TestSnowflakeSqlApiHook:
         hook = SnowflakeSqlApiHook(snowflake_conn_id="test_conn")
         hook._cancel_sql_api_query_execution(query_id)
 
-        mock_get_url_header_params.assert_called_once_with(query_id, "/cancel")
+        mock_get_url_header_params.assert_called_once_with(mock.ANY, query_id, "/cancel")
         mock_requests.request.assert_called_once_with(
             method="post",
             url=f"{API_URL}/{query_id}/cancel",
@@ -1810,7 +1827,7 @@ class TestSnowflakeSqlApiHook:
             json=None,
         )
 
-    @mock.patch(f"{HOOK_PATH}._cancel_sql_api_query_execution")
+    @mock.patch(f"{HOOK_PATH}._cancel_sql_api_query_execution", autospec=True)
     def test_cancel_queries(self, mock_cancel_execution):
         """Test cancel_queries calls _cancel_sql_api_query_execution for each query id."""
         query_ids = ["query-1", "query-2", "query-3"]
@@ -1819,12 +1836,14 @@ class TestSnowflakeSqlApiHook:
         hook.cancel_queries(query_ids)
 
         assert mock_cancel_execution.call_count == 3
-        mock_cancel_execution.assert_has_calls([call("query-1"), call("query-2"), call("query-3")])
+        mock_cancel_execution.assert_has_calls(
+            [call(mock.ANY, "query-1"), call(mock.ANY, "query-2"), call(mock.ANY, "query-3")]
+        )
 
     def test_make_api_call_passes_timeout_to_requests(self, mock_requests):
         """Test that http_request_kwargs are forwarded to requests.request()."""
         hook = SnowflakeSqlApiHook(snowflake_conn_id="test_conn", http_request_kwargs={"timeout": 12.0})
-        resp = mock.MagicMock()
+        resp = mock.MagicMock(spec=requests.Response)
         resp.status_code = 200
         resp.raise_for_status.return_value = None
         resp.json.return_value = {"ok": True}
@@ -1906,18 +1925,13 @@ class TestSnowflakeSqlApiHook:
             aiohttp_session_kwargs={"timeout": aiohttp.ClientTimeout(total=7.0)},
         )
 
-        with mock.patch(f"{MODULE_PATH}.aiohttp.ClientSession") as client_session_cls:
-            session_cm = mock.MagicMock()
-            client_session_cls.return_value.__aenter__ = AsyncMock(return_value=session_cm)
+        session = mock.create_autospec(aiohttp.ClientSession, instance=True)
+        with mock.patch(f"{MODULE_PATH}.aiohttp.ClientSession", autospec=True) as client_session_cls:
+            client_session_cls.return_value.__aenter__.return_value = session
 
-            req_cm = mock.MagicMock()
-            session_cm.request.return_value = req_cm
-
-            resp = mock.MagicMock()
-            resp.status = 200
-            resp.raise_for_status.return_value = None
-            resp.json = AsyncMock(return_value=GET_RESPONSE)
-            req_cm.__aenter__ = AsyncMock(return_value=resp)
+            request_cm = mock.MagicMock(spec=aiohttp.client._RequestContextManager)
+            request_cm.__aenter__.return_value = create_async_request_client_response_success()
+            session.request.return_value = request_cm
 
             await hook._make_api_call_with_retries_async("GET", API_URL, HEADERS)
 
@@ -2002,9 +2016,7 @@ class TestSnowflakeSqlApiHook:
         response = create_async_request_client_response_error(status_code=422)
 
         # 422 should NOT call raise_for_status! We have to provide a valid JSON payload
-        response.json = AsyncMock(
-            return_value={"code": "Query was failed when runtime..", "message": "async job!"}
-        )
+        response.json.return_value = {"code": "Query was failed when runtime..", "message": "async job!"}
 
         # If raise_for_status() is called, this side effect will explode the test!
         response.raise_for_status.side_effect = AssertionError(
@@ -2029,7 +2041,7 @@ class TestSnowflakeSqlApiHook:
         response = create_async_request_client_response_error(status_code=500)
 
         # If json() is called, the test must fail..
-        response.json = AsyncMock(side_effect=AssertionError("json should not be called on 500"))
+        response.json.side_effect = AssertionError("json should not be called on 500")
 
         mock_async_request.__aenter__.return_value = response
 

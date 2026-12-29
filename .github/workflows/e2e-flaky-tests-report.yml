@@ -58,6 +58,7 @@ jobs:
         if: always() && steps.analyze.outcome == 'success'
         uses: slackapi/slack-github-action@0bc3581177d9a0f8d555e07689384b376528e8fa  # v4.1.0
         with:
+          errors: true
           method: chat.postMessage
           token: ${{ secrets.SLACK_BOT_TOKEN }}
           payload-file-path: "slack-message.json"

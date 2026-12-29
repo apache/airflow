@@ -77,6 +77,23 @@ PROVIDER is the name of the provider distribution. It might be single directory 
 cases we have a nested structure one level down (``apache/cassandra``, ``apache/druid``, ``microsoft/winrm``,
 ``common.io`` for example).
 
+Deprecated providers
+--------------------
+
+When a provider is replaced by another one, its last versions can stay as a package that only redirects the
+old import paths. Such a provider is in the top-level ``deprecated-providers`` folder, for example
+``deprecated-providers/oracle``, which redirects to ``oracle.oracledb``. It has the same structure as the other
+providers, but it is not in the uv workspace, so ``uv sync`` does not install it. In CI, the
+``Deprecated providers tests`` job runs its tests when it or the provider it redirects to changes. To run them
+locally, use this command from the root of the repository:
+
+.. code:: bash
+
+    uv run --project deprecated-providers/oracle pytest deprecated-providers/oracle/tests
+
+``breeze`` commands that work on all providers leave it out. Name it to build its docs or its distributions,
+for example ``breeze build-docs oracle``.
+
 What are the pyproject.toml and provider.yaml files
 ---------------------------------------------------
 

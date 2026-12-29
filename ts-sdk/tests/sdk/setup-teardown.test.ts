@@ -785,3 +785,17 @@ describe("the setup and teardown example", () => {
     expect(taskOf(serialized, "delete_cluster")).not.toHaveProperty("on_failure_fail_dagrun");
   });
 });
+
+describe("returnsDagResult on a setup or a teardown", () => {
+  it("is written, as a setup or a teardown can return the Dag result", () => {
+    const dag = new Dag("role_results");
+    const clusterId = dag.setup("create_cluster", startCluster, undefined, {
+      returnsDagResult: true,
+    });
+    dag.teardown("delete_cluster", stopCluster, { clusterId }, { returnsDagResult: true });
+    const serialized = serialize(dag);
+
+    expect(taskOf(serialized, "create_cluster")["returns_dag_result"]).toBe(true);
+    expect(taskOf(serialized, "delete_cluster")["returns_dag_result"]).toBe(true);
+  });
+});

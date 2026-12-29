@@ -113,8 +113,8 @@ class TestResolveLocal:
 class TestResolveGitWithHook:
     """Credentials come from the git connection via GitHook; never the environment."""
 
-    @patch("airflow.providers.git.hooks.git.GitHook")
-    @patch("git.Repo")
+    @patch("airflow.providers.git.hooks.git.GitHook", autospec=True)
+    @patch("git.Repo", autospec=True)
     def test_conn_id_uses_githook_and_scrubs_config(self, mock_repo, mock_githook):
         mock_githook.return_value.repo_url = "https://user:tok@github.com/org/repo"
         mock_githook.return_value.env = {}
@@ -139,8 +139,8 @@ class TestResolveGitWithHook:
         "repo_url",
         ["https://user:tok@github.com/org/repo", "https://tok@github.com/org/repo"],
     )
-    @patch("airflow.providers.git.hooks.git.GitHook")
-    @patch("git.Repo")
+    @patch("airflow.providers.git.hooks.git.GitHook", autospec=True)
+    @patch("git.Repo", autospec=True)
     def test_repo_url_with_embedded_credentials_rejected(self, mock_repo, mock_githook, repo_url):
         # Credentials in the URL would land in the serialized DAG and be written
         # back to .git/config by the scrub -- reject them outright.
@@ -151,8 +151,8 @@ class TestResolveGitWithHook:
         mock_repo.clone_from.assert_not_called()
 
     @pytest.mark.parametrize("bad_path", ["/etc", "../outside", "a/../../b"])
-    @patch("airflow.providers.git.hooks.git.GitHook")
-    @patch("git.Repo")
+    @patch("airflow.providers.git.hooks.git.GitHook", autospec=True)
+    @patch("git.Repo", autospec=True)
     def test_absolute_or_traversing_path_rejected(self, mock_repo, mock_githook, bad_path):
         with pytest.raises(ValueError, match="relative sub-path"):
             with resolve_skills(
@@ -161,8 +161,8 @@ class TestResolveGitWithHook:
                 pass
         mock_repo.clone_from.assert_not_called()
 
-    @patch("airflow.providers.git.hooks.git.GitHook")
-    @patch("git.Repo")
+    @patch("airflow.providers.git.hooks.git.GitHook", autospec=True)
+    @patch("git.Repo", autospec=True)
     def test_http_with_conn_id_is_rejected(self, mock_repo, mock_githook):
         with pytest.raises(ValueError, match="http://"):
             with resolve_skills([GitSkills(repo_url="http://github.com/org/repo", conn_id="git_default")]):
@@ -170,15 +170,15 @@ class TestResolveGitWithHook:
         mock_githook.assert_not_called()
         mock_repo.clone_from.assert_not_called()
 
-    @patch("airflow.providers.git.hooks.git.GitHook")
-    @patch("git.Repo")
+    @patch("airflow.providers.git.hooks.git.GitHook", autospec=True)
+    @patch("git.Repo", autospec=True)
     def test_no_conn_id_clones_anonymously_without_hook(self, mock_repo, mock_githook):
         with resolve_skills([GitSkills(repo_url="https://github.com/org/repo")]):
             pass
         mock_githook.assert_not_called()
         assert mock_repo.clone_from.call_args.args[0] == "https://github.com/org/repo"
 
-    @patch("git.Repo")
+    @patch("git.Repo", autospec=True)
     def test_records_the_cloned_commit(self, mock_repo):
         mock_repo.clone_from.return_value.head.commit.hexsha = "0123abc"
         source = GitSkills(repo_url="https://github.com/org/repo", path="skills")
@@ -201,15 +201,17 @@ class TestResolveGitWithHook:
 
         assert locations[0].commit is None
 
-    @patch("airflow.providers.git.hooks.git.GitHook")
-    @patch("git.Repo")
+    @patch("airflow.providers.git.hooks.git.GitHook", autospec=True)
+    @patch("git.Repo", autospec=True)
     def test_failed_clone_removes_temp_dir(self, mock_repo, mock_githook, tmp_path):
         mock_githook.return_value.repo_url = "https://github.com/org/repo"
         mock_githook.return_value.env = {}
         mock_repo.clone_from.side_effect = RuntimeError("boom")
         created = str(tmp_path / "clone")
         os.makedirs(created)
-        with patch("airflow.providers.common.ai.skills.tempfile.mkdtemp", return_value=created):
+        with patch(
+            "airflow.providers.common.ai.skills.tempfile.mkdtemp", return_value=created, autospec=True
+        ):
             with pytest.raises(RuntimeError):
                 with resolve_skills(
                     [GitSkills(repo_url="https://github.com/org/repo", conn_id="git_default")]
@@ -217,8 +219,8 @@ class TestResolveGitWithHook:
                     pass
         assert not os.path.exists(created)
 
-    @patch("airflow.providers.git.hooks.git.GitHook")
-    @patch("git.Repo")
+    @patch("airflow.providers.git.hooks.git.GitHook", autospec=True)
+    @patch("git.Repo", autospec=True)
     def test_clone_error_scrubs_token_from_message(self, mock_repo, mock_githook):
         mock_githook.return_value.repo_url = "https://user:ghp_secret@github.com/org/repo"
         mock_githook.return_value.env = {}
@@ -232,8 +234,8 @@ class TestResolveGitWithHook:
 
 
 class TestResolveGitCleanup:
-    @patch("airflow.providers.git.hooks.git.GitHook")
-    @patch("git.Repo")
+    @patch("airflow.providers.git.hooks.git.GitHook", autospec=True)
+    @patch("git.Repo", autospec=True)
     def test_clone_dir_removed_on_exit(self, mock_repo, mock_githook):
         mock_githook.return_value.repo_url = "https://github.com/org/repo"
         mock_githook.return_value.env = {}
