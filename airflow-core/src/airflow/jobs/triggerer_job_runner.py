@@ -383,6 +383,10 @@ class TriggererJobRunner(BaseJobRunner, LoggingMixin):
                 # runner writes as it cancels its triggers, so drain the sockets before uploading.
                 self.trigger_runner._shutdown_socket_reads()
                 self.trigger_runner.cleanup_sockets_after_kill()
+                try:
+                    self.trigger_runner.drain_events_and_failures(restart_deadline=True)
+                except Exception:
+                    self.log.exception("Could not handle the trigger events and failures sent while stopping")
                 self.trigger_runner.close_trigger_log_files()
                 self.trigger_runner.drain_log_uploads()
             self.log.info("Exited trigger loop")
@@ -1074,6 +1078,22 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
             with suppress(OSError):
                 sock.shutdown(SHUT_RD)
 
+    def cleanup_sockets_after_kill(self) -> None:
+        """Also handle the requests an exited runner left unread, such as its last state changes."""
+        if self._exit_code is not None:
+            for sock, socket_type in list(self._open_sockets.items()):
+                if socket_type != "requests":
+                    continue
+                try:
+                    socket_handler, _ = self.selector.get_key(sock).data
+                except KeyError:
+                    continue
+                sock.setblocking(False)
+                with suppress(BlockingIOError, InterruptedError, OSError):
+                    while socket_handler(sock):
+                        pass
+        super().cleanup_sockets_after_kill()
+
     def close_trigger_log_files(self) -> None:
         """
         Upload and close every trigger log file still open; call only once the runner has exited.
@@ -1093,6 +1113,9 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
         response until we read its logs. A plain ``sendall()`` would leave both processes waiting on
         each other. EOF on an output socket is left for the main select loop to handle.
         """
+        if self._exit_code is not None:
+            # A request read after the runner exited has nobody to answer.
+            return
         view = memoryview(data)
 
         def send_available() -> None:
@@ -1164,24 +1187,35 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
                     log.error("Trigger runner process has died! Exiting.")
                     break
                 self.run_once()
-            # Keep ownership while draining, without loading more triggers.
-            if self._shutdown_deadline == math.inf:
-                # The runner can also exit without a stop request.
-                self._shutdown_deadline = self.clock() + self._shutdown_drain_timeout
-            while self.events or self.failed_triggers:
-                if self.clock() >= self._shutdown_deadline:
-                    log.warning(
-                        "Trigger shutdown drain timed out",
-                        remaining_events=len(self.events),
-                        remaining_failures=len(self.failed_triggers),
-                    )
-                    break
-                self.heartbeat()
-                self.handle_events()
-                self.handle_failed_triggers()
-            redeliveries = self._events_for_redelivery + sum(e.persist_seq is not None for e in self.events)
-            if redeliveries:
-                log.info("Leaving shared-stream events for redelivery", count=redeliveries)
+            self.drain_events_and_failures()
+
+    def drain_events_and_failures(self, *, restart_deadline: bool = False) -> None:
+        """
+        Handle the queued events and failures within the shutdown deadline, keeping ownership meanwhile.
+
+        Called once the run loop ends, and again after ``kill()`` and ``cleanup_sockets_after_kill()``,
+        which read the state changes the runner sends as it stops. That second drain passes
+        ``restart_deadline``: ``kill()`` waits for the triggers' cleanups, which can outlast the deadline
+        set at the stop request.
+        """
+        if restart_deadline or self._shutdown_deadline == math.inf:
+            # The runner can also exit without a stop request.
+            self._shutdown_deadline = self.clock() + self._shutdown_drain_timeout
+        while self.events or self.failed_triggers:
+            if self.clock() >= self._shutdown_deadline:
+                log.warning(
+                    "Trigger shutdown drain timed out",
+                    remaining_events=len(self.events),
+                    remaining_failures=len(self.failed_triggers),
+                )
+                break
+            self.heartbeat()
+            self.handle_events()
+            self.handle_failed_triggers()
+        redeliveries = self._events_for_redelivery + sum(e.persist_seq is not None for e in self.events)
+        if redeliveries:
+            log.info("Leaving shared-stream events for redelivery", count=redeliveries)
+            self._events_for_redelivery = 0
 
     @contextmanager
     def run_context(self) -> Iterator[None]:
@@ -2258,6 +2292,9 @@ class TriggerRunner:
                     self.log.info("%i watchers currently running", watchers)
                     last_status = now
 
+            # What fired or finished since the last sync would otherwise be lost with this process.
+            if not self.comms_decoder._reader_task.done():
+                await self.sync_state_to_supervisor(await self.cleanup_finished_triggers())
         except Exception:
             with suppress(BrokenPipeError):
                 await log.aexception("Trigger runner failed")
