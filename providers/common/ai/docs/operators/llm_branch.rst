@@ -79,8 +79,8 @@ misspelled key silently turning into an option with no description is
 exactly the problem this parameter exists to prevent. Descriptions support
 Jinja templating, and the mapping works with ``allow_multiple_branches=True``
 and with the ``@task.llm_branch`` decorator. Under the hood the options are
-pydantic-ai's ``Choices`` type, or an equivalent enum on releases that predate
-it, so the model can only answer with one of the task IDs.
+pydantic-ai's ``Choices`` type, so the model can only answer with one of the
+task IDs.
 
 Descriptions explain the choices; they do not make the model more certain,
 and a text model's structured output carries no confidence to read. With a
@@ -282,9 +282,8 @@ How It Works
 At execution time, the operator:
 
 1. Reads ``self.downstream_task_ids`` from the Dag topology.
-2. Builds the option type (pydantic-ai's ``Choices``, or an equivalent enum on
-   releases that predate it) with one option per downstream task ID, in sorted order so every
-   worker presents the options the same way. With
+2. Builds the option type (pydantic-ai's ``Choices``) with one option per
+   downstream task ID, in sorted order so every worker presents the options the same way. With
    descriptions in ``branches``, the schema is an ``anyOf`` of ``{"const":
    <task_id>, "description": <text>}`` entries, which is the one schema shape that
    carries a description per value.
