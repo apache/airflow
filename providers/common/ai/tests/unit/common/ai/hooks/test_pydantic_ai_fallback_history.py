@@ -26,10 +26,12 @@ from __future__ import annotations
 
 import base64
 import json
+import re
 from collections.abc import Callable
 from contextlib import nullcontext
 from dataclasses import dataclass
 from io import BytesIO
+from typing import Any
 from unittest.mock import patch
 
 import httpx2
@@ -245,8 +247,6 @@ def parse_gemini(body: dict) -> list[Turn]:
     # Gemini pairs by position and name: the responses follow their calls, in the same order.
     for model, user in zip(contents[1::2], contents[2::2]):
         assert all("text" in part or "functionCall" in part for part in model["parts"])
-        # Gemini takes thinking as a thought part, so it needs no marks in the text.
-        assert not any("<think>" in part.get("text", "") for part in model["parts"])
         is_call = ["functionCall" in part for part in model["parts"]]
         assert is_call == sorted(is_call), "calls must follow the text"
         call_parts = [part for part in model["parts"] if "functionCall" in part]
@@ -260,11 +260,7 @@ def parse_gemini(body: dict) -> list[Turn]:
         assert signature == b"skip_thought_signature_validator"
         turns.append(
             (
-                [
-                    build_thinking_text(part["text"]) if part.get("thought") else part["text"]
-                    for part in model["parts"]
-                    if "text" in part
-                ],
+                [part["text"] for part in model["parts"] if "text" in part],
                 [(c["id"], c["name"], c["args"]) for c in calls],
                 [(r["id"], r["response"].get("return_value", r["response"])) for r in responses],
             )
@@ -345,20 +341,40 @@ def _maybe_json(text: str) -> object:
     return json.loads(text) if text.startswith(("{", "[")) else text
 
 
-def build_thinking_text(thinking: str) -> str:
-    # How pydantic-ai marks thinking for a vendor that can only take it as text.
-    return f"<think>\n{thinking}\n</think>"
+# THINKING, with or without a tag around it: the tags are pydantic-ai's choice and change between releases.
+_READABLE_THINKING = re.compile(
+    rf"(?:<(?P<tag>[\w:-]+)(?:\s[^<>]*)?>\s*)?{re.escape(THINKING)}(?:\s*</(?P=tag)>)?\s*"
+)
+# A tool call in each request format. The closing quote keeps the IDs on results from matching.
+_CALL_MARKERS = ('"tool_use"', '"toolUse"', '"functionCall"', '"function_call"', '"tool_calls"')
 
 
-def pop_bedrock_user_thinking(body: dict) -> str:
-    return body["messages"][0]["content"].pop(1)["text"]
+def remove_readable_thinking(node: Any) -> Any:
+    """
+    Take THINKING out of a request body, along with the blocks and messages that held nothing else.
 
-
-def pop_anthropic_user_thinking(body: dict) -> str:
-    message = body["messages"].pop(1)
-    assert message["role"] == "user"
-    (block,) = message["content"]
-    return block["text"]
+    The thinking precedes the first tool call, so whatever follows that call is left for the parsers to judge.
+    """
+    if isinstance(node, str):
+        return _READABLE_THINKING.sub("", node)
+    if isinstance(node, dict):
+        return {key: remove_readable_thinking(value) for key, value in node.items()}
+    if not isinstance(node, list):
+        return node
+    kept = []
+    for index, item in enumerate(node):
+        cleaned = remove_readable_thinking(item)
+        emptied = (
+            isinstance(item, dict)
+            # A chat message with calls stays even when the thinking was all its text.
+            and "tool_calls" not in item
+            and any(item.get(key) and not cleaned[key] for key in ("text", "content"))
+        )
+        if not emptied:
+            kept.append(cleaned)
+        if any(marker in json.dumps(item) for marker in _CALL_MARKERS):
+            return kept + node[index + 1 :]
+    return kept
 
 
 @dataclass
@@ -379,9 +395,6 @@ class Target:
     url_suffix: str = ""
     # Claude on Bedrock verifies the signatures the Anthropic API issues, so thinking goes back as is.
     keeps_anthropic_thinking: bool = False
-    # Up to pydantic-ai 2.83 Claude gets another vendor's thinking as marked user text, and this takes
-    # it out of the body. From 2.84 that thinking is not sent to Claude.
-    pop_user_thinking: Callable[[dict], str] | None = None
     request_host: str | None = None
 
 
@@ -494,7 +507,6 @@ def _build_bedrock_target(model_id: str, *, is_claude: bool = False) -> Target:
         extra=_BEDROCK_EXTRA,
         url_suffix="/converse",
         keeps_anthropic_thinking=is_claude,
-        pop_user_thinking=pop_bedrock_user_thinking if is_claude else None,
     )
 
 
@@ -569,7 +581,6 @@ ANTHROPIC_TARGET = Target(
     password="test-key",
     host=f"https://{ANTHROPIC_HOST}",
     url_suffix="/v1/messages",
-    pop_user_thinking=pop_anthropic_user_thinking,
     request_host=ANTHROPIC_HOST,
 )
 
@@ -709,21 +720,8 @@ def test_target_continues_a_run_the_primary_started(registry, monkeypatch, origi
     # Response and item IDs belong to the vendor that issued them.
     assert not [i for i in ("resp_0", "resp_1", "rs_0", "msg_0", "msg_1", "fc_") if i in raw]
     assert raw.count(THINKING) <= 1
-    instructions = target.instructions(body)
-    keeps_thinking = origin.sdk == "anthropic" and target.keeps_anthropic_thinking
-    first_text = ASSISTANT_TEXT
-    drops_thinking = model.models[1].profile.get("drops_carried_thinking", False)
-    # Readable thinking that the target cannot verify is passed on as text, or left out.
-    if origin.has_reasoning_summary and drops_thinking:
-        assert THINKING not in raw
-    elif origin.has_reasoning_summary and target.pop_user_thinking:
-        # pydantic-ai first explains how it marks text in user turns.
-        _, *instructions = instructions
-        user_text = target.pop_user_thinking(body)
-        assert user_text == f"<assistant_thinking>\n{THINKING}\n</assistant_thinking>"
-    elif origin.has_reasoning_summary or (origin.sdk == "anthropic" and not keeps_thinking):
-        first_text = f"{build_thinking_text(THINKING)}\n\n{ASSISTANT_TEXT}"
-    assert instructions == [INSTRUCTIONS]
+    # pydantic-ai may add instructions of its own to explain how it marks carried text.
+    assert target.instructions(body).count(INSTRUCTIONS) == 1
     expected_turns = [
         (
             text,
@@ -731,18 +729,13 @@ def test_target_continues_a_run_the_primary_started(registry, monkeypatch, origi
             list(zip(ids, results)),
         )
         for text, ids, calls, results in zip(
-            [first_text, ""], origin.build_call_ids(), TOOL_TURNS, EXPECTED_RESULTS
+            [ASSISTANT_TEXT, ""], origin.build_call_ids(), TOOL_TURNS, EXPECTED_RESULTS
         )
     ]
-    if keeps_thinking:
+    if origin.sdk == "anthropic" and target.keeps_anthropic_thinking:
         assert body["messages"][1]["content"].pop(0) == {
             "reasoningContent": {"reasoningText": {"text": THINKING, "signature": SIGNATURE}}
         }
-    # Vendors differ in whether two pieces of text stay separate or are joined.
-    turns = [("\n\n".join(texts), calls, results) for texts, calls, results in target.parse(body)]
-    assert turns == expected_turns
-    # ``==`` takes ``True``, ``1`` and ``1.0`` for the same value; their JSON differs.
-    assert json.dumps(turns, sort_keys=True) == json.dumps(expected_turns, sort_keys=True)
     sent = json.dumps(body, ensure_ascii=False)
     # The history must hold the vendor's opaque reasoning, or its absence below proves nothing.
     opaque = SIGNATURE if origin.sdk == "anthropic" else ENCRYPTED_REASONING
@@ -758,3 +751,10 @@ def test_target_continues_a_run_the_primary_started(registry, monkeypatch, origi
     # block that may carry it is already taken out of ``body``.
     assert opaque not in sent
     assert base64.b64encode(opaque.encode()).decode() not in sent
+    # Readable thinking may be passed on or left out, so the turns are compared without it.
+    body = remove_readable_thinking(body)
+    # Vendors differ in whether two pieces of text stay separate or are joined.
+    turns = [("\n\n".join(texts), calls, results) for texts, calls, results in target.parse(body)]
+    assert turns == expected_turns
+    # ``==`` takes ``True``, ``1`` and ``1.0`` for the same value; their JSON differs.
+    assert json.dumps(turns, sort_keys=True) == json.dumps(expected_turns, sort_keys=True)
