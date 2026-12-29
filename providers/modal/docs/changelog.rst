@@ -38,8 +38,8 @@ Changelog
     ``modal>=1.6.3,<1.7.0``. If you still need client-secret OAuth, pin ``modal<1.7.0``
     in your requirements. API token pairs are unaffected.
 
-Breaking changes
-~~~~~~~~~~~~~~~~
+Misc
+~~~~
 
 * ``Allow Modal SDK 1.7.0 and later (#79460)``
 
