@@ -21,10 +21,17 @@ UI_COMMANDS: dict[str, str | list[str]] = {
     "commands": [
         "check-translation-completeness",
         "compile-assets",
+        "translation-diff",
     ],
 }
 
 UI_PARAMETERS: dict[str, list[dict[str, str | list[str]]]] = {
+    "breeze ui translation-diff": [
+        {
+            "name": "Translation review options",
+            "options": ["--language", "--from-ref", "--to-ref", "--format", "--output"],
+        },
+    ],
     "breeze ui check-translation-completeness": [
         {
             "name": "Translation options",
