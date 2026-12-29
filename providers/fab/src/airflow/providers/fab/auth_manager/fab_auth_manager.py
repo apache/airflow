@@ -65,7 +65,10 @@ from airflow.providers.common.compat.security.access_view import (
 )
 from airflow.providers.fab.auth_manager.models import Role, User
 from airflow.providers.fab.auth_manager.models.anonymous_user import AnonymousUser
-from airflow.providers.fab.auth_manager.security_manager.passwords import is_empty_password
+from airflow.providers.fab.auth_manager.security_manager.passwords import (
+    is_empty_password,
+    is_valid_password_format,
+)
 from airflow.providers.fab.version_compat import AIRFLOW_V_3_1_PLUS
 from airflow.providers.fab.www.app import create_app
 from airflow.providers.fab.www.security import permissions
@@ -517,6 +520,8 @@ class FabAuthManager(BaseAuthManager[User]):
             or is_empty_password(password)
         ):
             raise ValueError("Username and password must be provided")
+        if not is_valid_password_format(password):
+            raise ValueError("Password format is invalid")
 
         # Only check the password against the configured authentication type. Other types (OAuth,
         # remote user, ...) do not authenticate with a username and password, so no token is issued.

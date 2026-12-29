@@ -17,6 +17,7 @@
 
 from __future__ import annotations
 
+import json
 from unittest.mock import patch
 
 import pytest
@@ -136,6 +137,44 @@ class TestLogin:
         finally:
             with flask_app.app_context():
                 delete_user(flask_app, "test_logout_user")
+
+
+@pytest.mark.db_test
+class TestLoginPasswordFormat:
+    @pytest.fixture
+    def password_format_user(self, real_app_client):
+        auth_manager, _ = real_app_client
+        with auth_manager.flask_app.app_context():
+            create_user(auth_manager.flask_app, "test_password_format_user")
+        yield
+        with auth_manager.flask_app.app_context():
+            delete_user(auth_manager.flask_app, "test_password_format_user")
+
+    @pytest.mark.usefixtures("password_format_user")
+    @pytest.mark.parametrize("path", ["/token", "/token/cli"])
+    @pytest.mark.parametrize(
+        "username",
+        [
+            pytest.param("test_password_format_user", id="registered-user"),
+            pytest.param("test_password_format_unregistered", id="unregistered-user"),
+        ],
+    )
+    @pytest.mark.parametrize(
+        "password",
+        [
+            pytest.param("\ud800", id="lone-surrogate"),
+            pytest.param("pass\udfff", id="trailing-lone-surrogate"),
+        ],
+    )
+    def test_create_token_rejects_invalid_password_format(self, real_app_client, path, username, password):
+        _, client = real_app_client
+        # httpx's json= sends raw UTF-8, which cannot carry a lone surrogate; the JSON escape can.
+        body = json.dumps({"username": username, "password": password})
+
+        response = client.post(path, content=body, headers={"Content-Type": "application/json"})
+
+        assert response.status_code == 400
+        assert response.json() == {"detail": "Password format is invalid"}
 
 
 @pytest.mark.db_test

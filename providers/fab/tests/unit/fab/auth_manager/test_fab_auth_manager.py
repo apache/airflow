@@ -710,6 +710,29 @@ class TestFabAuthManager:
                 headers={}, body={"username": username, "password": password}
             )
 
+    @pytest.mark.parametrize(
+        "auth_type", [pytest.param(AUTH_DB, id="db"), pytest.param(AUTH_LDAP, id="ldap")]
+    )
+    @pytest.mark.parametrize(
+        "password",
+        [
+            pytest.param("\ud800", id="lone-surrogate"),
+            pytest.param("pass\udfff", id="trailing-lone-surrogate"),
+        ],
+    )
+    def test_create_token_invalid_password_format(self, auth_type, password, auth_manager_with_appbuilder):
+        security_manager = Mock(spec=FabAirflowSecurityManagerOverride)
+        security_manager.auth_type = auth_type
+        auth_manager_with_appbuilder.security_manager = security_manager
+
+        with pytest.raises(ValueError, match="Password format is invalid"):
+            auth_manager_with_appbuilder.create_token(
+                headers={}, body={"username": "test", "password": password}
+            )
+
+        security_manager.auth_user_db.assert_not_called()
+        security_manager.auth_user_ldap.assert_not_called()
+
     @pytest.mark.parametrize("auth_type", [AUTH_OAUTH, AUTH_REMOTE_USER])
     def test_create_token_other_auth_types(self, auth_type, auth_manager_with_appbuilder):
         security_manager = Mock(spec=FabAirflowSecurityManagerOverride)
