@@ -27,6 +27,37 @@
 Changelog
 ---------
 
+3.11.2
+......
+
+.. warning::
+  ``DatadogSensor`` now searches the window from ``from_seconds_ago`` seconds before now up to
+  ``up_to_seconds_from_now`` seconds before now. Previously both values were sent to Datadog as POSIX
+  timestamps, as the old docstring described; if you passed epoch timestamps, pass offsets in seconds
+  instead. Without ``response_check``, the sensor now succeeds only when at least one event matches,
+  and fails when Datadog answers with an error, so a sensor that used to succeed on its first poke may
+  now wait, and time out, until a matching event arrives.
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Fix DatadogSensor succeeding without matching events (#78966)``
+
+Misc
+~~~~
+
+* ``Remove redundant airflow.utils.log.logging_mixin import from Datadog provider (#79083)``
+
+Doc-only
+~~~~~~~~
+
+* ``Normalize the license header format in the provider documentation files (#75838)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Prepare providers release 2026-12-01 (#77912)``
+   * ``[main] Upgrade important CI environment (#76278)``
+
 3.11.1
 ......
 

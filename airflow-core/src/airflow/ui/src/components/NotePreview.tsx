@@ -79,17 +79,7 @@ export const NotePreview = ({ header, isPending, note, onOpen, onSave, setNote }
         ) : null}
 
         {/* Read-only single-line preview — links stay clickable, edits go through the modal */}
-        <Box
-          flex="1"
-          fontSize="sm"
-          overflow="hidden"
-          style={{
-            display: "-webkit-box",
-            WebkitBoxOrient: "vertical",
-            WebkitLineClamp: 1,
-            whiteSpace: "normal",
-          }}
-        >
+        <Box flex="1" fontSize="sm" lineClamp={1} whiteSpace="normal">
           {hasNote ? (
             <ReactMarkdown>{previewContent}</ReactMarkdown>
           ) : (

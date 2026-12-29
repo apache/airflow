@@ -1025,6 +1025,52 @@ class TestCustomJobTrigger:
                 "gcp_conn_id": TEST_CONN_ID,
                 "impersonation_chain": TEST_IMPERSONATION_CHAIN,
                 "poll_interval": TEST_POLL_INTERVAL,
+                "cancel_on_kill": True,
             },
         )
         assert actual_data == expected_data
+
+    @pytest.mark.asyncio
+    @mock.patch(VERTEX_AI_TRIGGER_PATH.format("CustomJobAsyncHook.cancel_custom_job"), autospec=True)
+    async def test_on_kill_cancels_the_job(self, mock_cancel_custom_job, custom_job_trigger):
+        await custom_job_trigger.on_kill()
+
+        mock_cancel_custom_job.assert_awaited_once_with(
+            custom_job_trigger.async_hook,
+            project_id=TEST_PROJECT_ID,
+            location=TEST_LOCATION,
+            job_id=TEST_HPT_JOB_ID,
+        )
+
+    @pytest.mark.parametrize(
+        ("cancel_on_kill", "custom_job_id"),
+        [
+            pytest.param(False, TEST_HPT_JOB_ID, id="cancel-on-kill-disabled"),
+            pytest.param(True, "", id="no-job-id"),
+        ],
+    )
+    @pytest.mark.asyncio
+    @mock.patch(VERTEX_AI_TRIGGER_PATH.format("CustomJobAsyncHook.cancel_custom_job"), autospec=True)
+    async def test_on_kill_does_not_cancel_the_job(
+        self, mock_cancel_custom_job, cancel_on_kill, custom_job_id
+    ):
+        trigger = CustomJobTrigger(
+            project_id=TEST_PROJECT_ID,
+            location=TEST_LOCATION,
+            custom_job_id=custom_job_id,
+            gcp_conn_id=TEST_CONN_ID,
+            cancel_on_kill=cancel_on_kill,
+        )
+
+        await trigger.on_kill()
+
+        mock_cancel_custom_job.assert_not_called()
+
+    @pytest.mark.asyncio
+    @mock.patch(VERTEX_AI_TRIGGER_PATH.format("CustomJobAsyncHook.cancel_custom_job"), autospec=True)
+    async def test_on_kill_swallows_cancel_errors(self, mock_cancel_custom_job, custom_job_trigger):
+        mock_cancel_custom_job.side_effect = RuntimeError("api down")
+
+        await custom_job_trigger.on_kill()
+
+        mock_cancel_custom_job.assert_awaited_once()

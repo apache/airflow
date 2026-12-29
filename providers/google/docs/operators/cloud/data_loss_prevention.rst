@@ -67,7 +67,7 @@ To retrieve a single info-type
 Update Stored Info-Type
 """""""""""""""""""""""
 
-To update a info-type you can use
+To update an info-type you can use
 :class:`~airflow.providers.google.cloud.operators.cloud.dlp.CloudDLPUpdateStoredInfoTypeOperator`.
 
 .. exampleinclude:: /../../google/tests/system/google/cloud/data_loss_prevention/example_dlp_info_types.py
@@ -82,7 +82,7 @@ To update a info-type you can use
 Deleting Stored Info-Type
 """""""""""""""""""""""""
 
-To delete a info-type you can use
+To delete an info-type you can use
 :class:`~airflow.providers.google.cloud.operators.cloud.dlp.CloudDLPDeleteStoredInfoTypeOperator`.
 
 .. exampleinclude:: /../../google/tests/system/google/cloud/data_loss_prevention/example_dlp_info_types.py
@@ -109,7 +109,7 @@ Here we will be using identification template for our example
 Creating Template
 """""""""""""""""
 
-To create a inspection template you can use
+To create an inspection template you can use
 :class:`~airflow.providers.google.cloud.operators.cloud.dlp.CloudDLPCreateInspectTemplateOperator`.
 
 .. exampleinclude:: /../../google/tests/system/google/cloud/data_loss_prevention/example_dlp_inspect_template.py

@@ -16,6 +16,8 @@
 # under the License.
 from __future__ import annotations
 
+from uuid import uuid4
+
 import pytest
 from fastapi import Request
 from sqlalchemy import update
@@ -133,3 +135,49 @@ class TestCallbackTokenTeamVersioning:
             response = getattr(client, method)(f"/execution/xcoms/{dag_id}/runid/task/{key}", **kwargs)
 
         assert response.status_code == expected_status, response.json()
+
+
+class TestRegionFilterParamsVersioning:
+    """``region_id`` and ``region_index`` on Get XCom are part of the API from the 2027-02-28 version on."""
+
+    @staticmethod
+    def _get_xcom_query_params(client, version: str) -> set[str]:
+        schema = client.get(f"/execution/openapi.json?version={version}").json()
+        operation = schema["paths"]["/xcoms/{dag_id}/{run_id}/{task_id}/{key}"]["get"]
+        return {parameter["name"] for parameter in operation["parameters"] if parameter["in"] == "query"}
+
+    @pytest.mark.parametrize(
+        ("version", "expected_params"),
+        [
+            ("2026-12-01", set()),
+            ("2027-02-28", {"region_id", "region_index"}),
+        ],
+    )
+    def test_region_params_versioning(self, client, version, expected_params):
+        assert self._get_xcom_query_params(client, version) & {"region_id", "region_index"} == expected_params
+
+    @pytest.mark.parametrize(
+        ("params", "status_code"),
+        [
+            pytest.param({"region_id": str(uuid4()), "region_index": 1}, 404, id="region-and-pass"),
+            pytest.param({"region_id": str(uuid4())}, 400, id="region-without-a-pass"),
+            pytest.param({"region_index": 1}, 400, id="pass-without-a-region"),
+        ],
+    )
+    def test_a_request_of_the_previous_version_that_names_a_region_is_still_checked(
+        self, client, create_task_instance, session, params, status_code
+    ):
+        """
+        The version change only takes the two parameters out of the previous version's schema. A
+        request that sends them anyway is answered as on this version: dropping them would answer
+        with the task's top-level value, which is not the value the client named.
+        """
+        ti = create_task_instance()
+        session.add(XComModelV2(key="xcom_1", value="top-level", task_instance_id=ti.id))
+        session.commit()
+        client.headers["Airflow-API-Version"] = "2026-12-01"
+
+        response = client.get(f"/execution/xcoms/{ti.dag_id}/{ti.run_id}/{ti.task_id}/xcom_1", params=params)
+
+        assert response.headers["Airflow-API-Version"] == "2026-12-01"
+        assert response.status_code == status_code, response.json()

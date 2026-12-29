@@ -121,7 +121,7 @@ Extra (optional)
 
     * ``config_kwargs``: Additional **kwargs** used to construct a
       `botocore.config.Config <https://botocore.amazonaws.com/v1/documentation/api/latest/reference/config.html>`__.
-      To anonymously access public AWS resources (equivalent of `signature_version=botocore.UNSGINED`), set `"signature_version"="unsigned"` within `config_kwargs`.
+      To anonymously access public AWS resources (equivalent of `signature_version=botocore.UNSIGNED`), set `"signature_version"="unsigned"` within `config_kwargs`.
     * ``endpoint_url``: Global Endpoint URL for the connection. You could specify endpoint url per AWS service by utilize
       ``service_config``, for more details please refer to :ref:`howto/connection:aws:per-service-endpoint-configuration`
 

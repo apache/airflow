@@ -22,13 +22,14 @@ import json
 import logging
 import os
 from unittest import mock
-from unittest.mock import patch
+from unittest.mock import ANY, patch
 from uuid import UUID, uuid4
 
 import pytest
 import yaml
 from botocore.exceptions import ClientError, NoCredentialsError
 from semver import VersionInfo
+from sqlalchemy.orm import Session
 
 from airflow.executors.base_executor import BaseExecutor
 from airflow.models import TaskInstance
@@ -230,7 +231,10 @@ class TestAwsBatchExecutor:
         assert len(mock_executor.active_workers) == 1
 
     @pytest.mark.skipif(not AIRFLOW_V_3_0_PLUS, reason="Test requires Airflow 3+")
-    @mock.patch("airflow.providers.amazon.aws.executors.batch.batch_executor.AwsBatchExecutor.running_state")
+    @mock.patch(
+        "airflow.providers.amazon.aws.executors.batch.batch_executor.AwsBatchExecutor.running_state",
+        autospec=True,
+    )
     def test_task_sdk(self, running_state_mock, mock_airflow_key, mock_executor, mock_cmd):
         """Test task sdk execution from end-to-end."""
         from airflow.executors.workloads import ExecuteTask
@@ -257,7 +261,7 @@ class TestAwsBatchExecutor:
         executor_key = (
             TaskInstanceUuid(workload.ti.id) if mock_executor.supports_task_instance_uuid else workload.ti.key
         )
-        mock_executor.queue_workload(workload, mock.Mock())
+        mock_executor.queue_workload(workload, mock.Mock(spec=Session))
 
         mock_executor.batch.submit_job.return_value = {"jobId": ARN1, "jobName": "some-job-name"}
 
@@ -309,17 +313,22 @@ class TestAwsBatchExecutor:
             job_id for job_id, key in mock_executor.active_workers.id_to_key.items() if key == executor_key
         )
         assert job_id == ARN1
-        running_state_mock.assert_called_once_with(executor_key, ARN1)
+        running_state_mock.assert_called_once_with(ANY, executor_key, ARN1)
 
     @pytest.mark.skipif(not AIRFLOW_V_3_3_PLUS, reason="Test requires Airflow 3.3+")
-    @mock.patch("airflow.providers.amazon.aws.executors.batch.batch_executor.AwsBatchExecutor.running_state")
+    @mock.patch(
+        "airflow.providers.amazon.aws.executors.batch.batch_executor.AwsBatchExecutor.running_state",
+        autospec=True,
+    )
     def test_task_sdk_callback(self, running_state_mock, mock_airflow_key, mock_executor, mock_cmd):
         """Test task sdk execution for callbacks from end-to-end."""
         from airflow.executors.workloads import ExecuteCallback
+        from airflow.executors.workloads.callback import CallbackDTO
 
         workload = mock.Mock(spec=ExecuteCallback)
-        workload.callback = mock.Mock()
+        workload.callback = mock.Mock(spec=CallbackDTO)
         workload.callback.key = mock_airflow_key()
+        workload.callback.data = {}
         workload.key = workload.callback.key
         if AIRFLOW_V_3_4_PLUS:
             from airflow.executors.workloads.base import WorkloadType
@@ -328,7 +337,7 @@ class TestAwsBatchExecutor:
         ser_workload = json.dumps({"test_key": "test_value"})
         workload.model_dump_json.return_value = ser_workload
 
-        mock_executor.queue_workload(workload, mock.Mock())
+        mock_executor.queue_workload(workload, mock.Mock(spec=Session))
 
         mock_executor.batch.submit_job.return_value = {"jobId": ARN1, "jobName": "some-job-name"}
 
@@ -381,16 +390,20 @@ class TestAwsBatchExecutor:
             if key == workload.callback.key
         )
         assert job_id == ARN1
-        running_state_mock.assert_called_once_with(workload.callback.key, ARN1)
+        running_state_mock.assert_called_once_with(ANY, workload.callback.key, ARN1)
 
     @pytest.mark.skipif(not AIRFLOW_V_3_3_PLUS, reason="Test requires Airflow 3.3+")
-    @mock.patch("airflow.providers.amazon.aws.executors.batch.batch_executor.AwsBatchExecutor.running_state")
+    @mock.patch(
+        "airflow.providers.amazon.aws.executors.batch.batch_executor.AwsBatchExecutor.running_state",
+        autospec=True,
+    )
     def test_task_sdk_callback_with_queue(self, running_state_mock, mock_airflow_key, mock_executor):
         """Test task sdk execution for callbacks with queue from end-to-end."""
         from airflow.executors.workloads import ExecuteCallback
+        from airflow.executors.workloads.callback import CallbackDTO
 
         workload = mock.Mock(spec=ExecuteCallback)
-        workload.callback = mock.Mock()
+        workload.callback = mock.Mock(spec=CallbackDTO)
         workload.callback.key = mock_airflow_key()
         workload.callback.data = {"queue": "fast-queue"}
         workload.key = workload.callback.key
@@ -399,7 +412,7 @@ class TestAwsBatchExecutor:
 
             workload.type = WorkloadType.EXECUTE_CALLBACK
 
-        mock_executor.queue_workload(workload, mock.Mock())
+        mock_executor.queue_workload(workload, mock.Mock(spec=Session))
 
         mock_executor.batch.submit_job.return_value = {"jobId": ARN1, "jobName": "some-job-name"}
 
@@ -413,7 +426,104 @@ class TestAwsBatchExecutor:
         assert len(mock_executor.pending_jobs) == 1
         assert mock_executor.pending_jobs[0].queue == "fast-queue"
 
-    @mock.patch.object(batch_executor, "calculate_next_attempt_delay", return_value=dt.timedelta(seconds=0))
+    @pytest.mark.skipif(not AIRFLOW_V_3_3_PLUS, reason="Test requires Airflow 3.3+")
+    @mock.patch(
+        "airflow.providers.amazon.aws.executors.batch.batch_executor.AwsBatchExecutor.running_state",
+        autospec=True,
+    )
+    def test_task_sdk_connection_test(self, running_state_mock, mock_executor):
+        from airflow.executors.workloads import TestConnection
+
+        workload = TestConnection(
+            connection_test_id=uuid4(),
+            connection_id="test_conn",
+            timeout=60,
+            queue="ct-queue",
+            token="test_token",
+        )
+        key = workload.key
+        if AIRFLOW_V_3_4_PLUS:
+            from airflow.executors.workloads.base import WorkloadType
+
+            queued = mock_executor.executor_queues[WorkloadType.TEST_CONNECTION]
+        else:
+            queued = mock_executor.queued_connection_tests
+
+        mock_executor.queue_workload(workload, mock.Mock(spec=Session))
+        mock_executor.batch.submit_job.return_value = {"jobId": ARN1, "jobName": "some-job-name"}
+
+        assert queued[key] is workload
+        assert len(mock_executor.pending_jobs) == 0
+        mock_executor._process_workloads([workload])
+        assert key not in queued
+        assert key in mock_executor.running
+        assert len(mock_executor.pending_jobs) == 1
+        assert mock_executor.pending_jobs[0].queue == "ct-queue"
+        assert mock_executor.pending_jobs[0].command == [
+            "python",
+            "-m",
+            "airflow.sdk.execution_time.execute_workload",
+            "--json-string",
+            workload.model_dump_json(),
+        ]
+
+        mock_executor.attempt_submit_jobs()
+
+        mock_executor.batch.submit_job.assert_called_once()
+        assert len(mock_executor.pending_jobs) == 0
+        assert mock_executor.active_workers.id_to_key[ARN1] == key
+        running_state_mock.assert_called_once_with(mock_executor, key, ARN1)
+
+    @pytest.mark.skipif(not AIRFLOW_V_3_3_PLUS, reason="Test requires Airflow 3.3+")
+    def test_fail_connection_test_drops_pending_job(self, mock_executor):
+        from airflow.executors.workloads import TestConnection
+
+        workload = TestConnection(
+            connection_test_id=uuid4(),
+            connection_id="test_conn",
+            timeout=60,
+            queue="ct-queue",
+            token="test_token",
+        )
+        key = workload.key
+        mock_executor.queue_workload(workload, mock.Mock(spec=Session))
+        mock_executor._process_workloads([workload])
+        assert len(mock_executor.pending_jobs) == 1
+
+        mock_executor.fail_connection_test(key)
+
+        assert len(mock_executor.pending_jobs) == 0
+        assert key not in mock_executor.running
+        mock_executor.attempt_submit_jobs()
+        mock_executor.batch.submit_job.assert_not_called()
+
+    @pytest.mark.skipif(not AIRFLOW_V_3_3_PLUS, reason="Test requires Airflow 3.3+")
+    def test_fail_connection_test_forgets_submitted_job(self, mock_executor):
+        from airflow.executors.workloads import TestConnection
+
+        workload = TestConnection(
+            connection_test_id=uuid4(),
+            connection_id="test_conn",
+            timeout=60,
+            queue="ct-queue",
+            token="test_token",
+        )
+        key = workload.key
+        mock_executor.batch.submit_job.return_value = {"jobId": ARN1, "jobName": "some-job-name"}
+        mock_executor.queue_workload(workload, mock.Mock(spec=Session))
+        mock_executor._process_workloads([workload])
+        mock_executor.attempt_submit_jobs()
+        assert mock_executor.active_workers.key_to_id[key] == ARN1
+
+        mock_executor.fail_connection_test(key)
+
+        assert len(mock_executor.active_workers) == 0
+        assert mock_executor.active_workers.get_all_jobs() == []
+        assert key not in mock_executor.running
+
+    @mock.patch.object(
+        batch_executor, "calculate_next_attempt_delay", return_value=dt.timedelta(seconds=0), autospec=True
+    )
     def test_attempt_all_jobs_when_some_jobs_fail(self, _, mock_executor):
         """
         Test how jobs are tried when one job fails, but others pass.
@@ -481,7 +591,9 @@ class TestAwsBatchExecutor:
             log_record = mock_executor._task_event_logs[0]
             assert log_record.event == "batch job submit failure"
 
-    @mock.patch.object(batch_executor, "calculate_next_attempt_delay", return_value=dt.timedelta(seconds=0))
+    @mock.patch.object(
+        batch_executor, "calculate_next_attempt_delay", return_value=dt.timedelta(seconds=0), autospec=True
+    )
     def test_attempt_all_jobs_when_jobs_fail(self, _, mock_executor):
         """
         Test job retry behaviour when jobs fail validation.
@@ -549,7 +661,9 @@ class TestAwsBatchExecutor:
         assert len(mock_executor.active_workers.get_all_jobs()) == 0
         assert len(mock_executor.pending_jobs) == 1
 
-    @mock.patch.object(batch_executor, "calculate_next_attempt_delay", return_value=dt.timedelta(seconds=0))
+    @mock.patch.object(
+        batch_executor, "calculate_next_attempt_delay", return_value=dt.timedelta(seconds=0), autospec=True
+    )
     def test_task_retry_on_api_failure(self, _, mock_executor, caplog):
         """Test API failure retries"""
         airflow_keys = [
@@ -614,7 +728,9 @@ class TestAwsBatchExecutor:
                 in caplog.text
             )
 
-    @mock.patch("airflow.providers.amazon.aws.executors.batch.batch_executor.exponential_backoff_retry")
+    @mock.patch(
+        "airflow.providers.amazon.aws.executors.batch.batch_executor.exponential_backoff_retry", autospec=True
+    )
     def test_sync_unhealthy_boto_connection(self, mock_exponentional_backoff_retry, mock_executor):
         mock_exponentional_backoff_retry.return_value = None
         mock_executor.IS_BOTO_CONNECTION_HEALTHY = False
@@ -657,8 +773,8 @@ class TestAwsBatchExecutor:
         mock_executor.sync()
         assert f"Failed to sync {mock_executor.__class__.__name__}" in caplog.messages[0]
 
-    @mock.patch.object(BaseExecutor, "fail")
-    @mock.patch.object(BaseExecutor, "success")
+    @mock.patch.object(BaseExecutor, "fail", autospec=True)
+    @mock.patch.object(BaseExecutor, "success", autospec=True)
     def test_sync(self, success_mock, fail_mock, mock_airflow_key, mock_executor):
         """Test sync from end-to-end. Mocks a successful job & makes sure it's removed"""
         self._mock_sync(executor=mock_executor, airflow_key=mock_airflow_key())
@@ -672,9 +788,11 @@ class TestAwsBatchExecutor:
         success_mock.assert_called_once()
         assert fail_mock.call_count == 0
 
-    @mock.patch.object(BaseExecutor, "fail")
-    @mock.patch.object(BaseExecutor, "success")
-    @mock.patch.object(batch_executor, "calculate_next_attempt_delay", return_value=dt.timedelta(seconds=0))
+    @mock.patch.object(BaseExecutor, "fail", autospec=True)
+    @mock.patch.object(BaseExecutor, "success", autospec=True)
+    @mock.patch.object(
+        batch_executor, "calculate_next_attempt_delay", return_value=dt.timedelta(seconds=0), autospec=True
+    )
     def test_failed_sync(self, _, success_mock, fail_mock, mock_airflow_key, mock_executor):
         """Test failure states"""
         self._mock_sync(
@@ -711,8 +829,8 @@ class TestAwsBatchExecutor:
             ]
         }
 
-    @mock.patch.object(BaseExecutor, "fail")
-    @mock.patch.object(BaseExecutor, "success")
+    @mock.patch.object(BaseExecutor, "fail", autospec=True)
+    @mock.patch.object(BaseExecutor, "success", autospec=True)
     def test_sync_evicts_job_that_cannot_be_synced(self, success_mock, fail_mock, mock_executor):
         """
         An error while handling one job must evict that job and fail its workload,
@@ -738,12 +856,12 @@ class TestAwsBatchExecutor:
 
         mock_executor.sync_running_jobs()
 
-        fail_mock.assert_called_once_with(poisoned_key)
-        success_mock.assert_called_once_with(healthy_key)
+        fail_mock.assert_called_once_with(ANY, poisoned_key)
+        success_mock.assert_called_once_with(ANY, healthy_key)
         assert len(mock_executor.active_workers) == 0
         assert mock_executor.active_workers.get_all_jobs() == []
 
-    @mock.patch.object(BaseExecutor, "fail")
+    @mock.patch.object(BaseExecutor, "fail", autospec=True)
     def test_sync_eviction_survives_fail_raising(self, fail_mock, mock_executor, mock_airflow_key):
         """Even fail() blowing up during eviction must not leave the job tracked."""
         airflow_key = mock_airflow_key()
@@ -764,8 +882,8 @@ class TestAwsBatchExecutor:
         assert mock_executor.active_workers.get_all_jobs() == []
         assert "001" not in mock_executor.active_workers.id_to_key
 
-    @mock.patch.object(BaseExecutor, "fail")
-    @mock.patch.object(BaseExecutor, "success")
+    @mock.patch.object(BaseExecutor, "fail", autospec=True)
+    @mock.patch.object(BaseExecutor, "success", autospec=True)
     def test_sync_eviction_fails_workload_already_removed_from_collection(
         self, success_mock, fail_mock, mock_executor, mock_airflow_key
     ):
@@ -789,12 +907,12 @@ class TestAwsBatchExecutor:
 
         mock_executor.sync_running_jobs()
 
-        fail_mock.assert_called_once_with(airflow_key)
+        fail_mock.assert_called_once_with(ANY, airflow_key)
         assert mock_executor.active_workers.get_all_jobs() == []
         assert airflow_key not in mock_executor.active_workers.key_to_id
 
-    @mock.patch.object(BaseExecutor, "fail")
-    @mock.patch.object(BaseExecutor, "success")
+    @mock.patch.object(BaseExecutor, "fail", autospec=True)
+    @mock.patch.object(BaseExecutor, "success", autospec=True)
     def test_sync_reraises_credential_errors_instead_of_evicting(
         self, success_mock, fail_mock, mock_executor, mock_airflow_key
     ):
@@ -821,8 +939,8 @@ class TestAwsBatchExecutor:
 
         fail_mock.assert_not_called()
 
-    @mock.patch.object(AwsBatchExecutor, "attempt_submit_jobs")
-    @mock.patch.object(BaseExecutor, "fail")
+    @mock.patch.object(AwsBatchExecutor, "attempt_submit_jobs", autospec=True)
+    @mock.patch.object(BaseExecutor, "fail", autospec=True)
     def test_sync_submits_pending_jobs_despite_poisoned_job(
         self, fail_mock, attempt_submit_jobs_mock, mock_executor, mock_airflow_key
     ):
@@ -1016,14 +1134,16 @@ class TestAwsBatchExecutor:
             task.priority_weight = 1
             task.context_carrier = {}
             task.queued_dttm = dt.datetime(2024, 1, 1, tzinfo=dt.UTC)
-            task.dag_model = mock.Mock()
+            task.dag_model = mock.Mock(spec=["bundle_name", "relative_fileloc"])
             task.dag_model.bundle_name = "test_bundle"
             task.dag_model.relative_fileloc = "test_dag.py"
-            task.dag_version = mock.Mock(version_data=None)
-            task.dag_run = mock.Mock()
+            task.dag_version = mock.Mock(spec=["version_data"], version_data=None)
+            task.dag_run = mock.Mock(spec=["bundle_version", "context_carrier", "created_dag_version"])
             task.dag_run.bundle_version = "1.0.0"
             # ExecuteTask.make() sources version_data from the run's pinned version.
-            task.dag_run.created_dag_version = mock.Mock(version_data=None)
+            task.dag_run.created_dag_version = mock.Mock(
+                spec=["bundle_version", "version_data"], bundle_version="1.0.0", version_data=None
+            )
             task.dag_run.context_carrier = {}
 
             if not AIRFLOW_V_3_0_PLUS:
@@ -1089,12 +1209,12 @@ class TestAwsBatchExecutor:
         workload.model_dump_json.assert_called_once()
 
     @pytest.mark.skipif(not AIRFLOW_V_3_0_PLUS, reason="Test requires Airflow 3+")
-    @mock.patch("airflow.executors.workloads.ExecuteTask")
+    @mock.patch("airflow.executors.workloads.ExecuteTask", autospec=True)
     def test_build_task_command_airflow3(self, mock_execute_task_class, mock_executor):
         """Test _build_task_command for Airflow 3.x+ using Task SDK."""
         mock_ti = mock.Mock(spec=TaskInstance)
-        mock_workload = mock.Mock()
         ser_workload = json.dumps({"task": "data"})
+        mock_workload = mock.Mock(spec=["model_dump_json"])
         mock_workload.model_dump_json.return_value = ser_workload
         mock_execute_task_class.make.return_value = mock_workload
 
@@ -1176,7 +1296,7 @@ class TestAwsBatchExecutor:
             ),
         ],
     )
-    @mock.patch.object(batch_executor.Stats, "timer")
+    @mock.patch.object(batch_executor.Stats, "timer", autospec=True)
     def test_try_adopt_task_instances_emits_team_name_tag(
         self, mock_timer, mock_executor, team_name, expected_tags
     ):

@@ -84,7 +84,9 @@ class _Stream:
     def __init__(self, events, error: Exception | None = None) -> None:
         self._events = iter(events)
         self._error = error
-        self.cancel = mock.Mock()
+
+    def cancel(self) -> None:
+        pass
 
     def __iter__(self):
         return self
@@ -223,7 +225,7 @@ def _no_sleep():
 @pytest.fixture
 def clock():
     clock = _Clock()
-    with mock.patch(_MONOTONIC_PATH, side_effect=clock):
+    with mock.patch(_MONOTONIC_PATH, side_effect=clock, autospec=True):
         yield clock
 
 
@@ -236,7 +238,7 @@ def test_missing_sdk_error_is_actionable():
         return real_import(name, *args, **kwargs)
 
     backend = OpenShellSandboxBackend()
-    with mock.patch("builtins.__import__", side_effect=blocked_import):
+    with mock.patch("builtins.__import__", side_effect=blocked_import, autospec=True):
         with pytest.raises(SandboxTerminalError, match=r"\[openshell\]"):
             backend.create()
 
@@ -401,7 +403,7 @@ class TestCreate:
     def test_default_spec_is_deny_all_under_hard_landlock(self):
         backend, client = _backend(image="python:3.13-slim", cpu="2", memory="4Gi")
 
-        with mock.patch(f"{_MODULE}.time.time", return_value=1_700_000_000.4):
+        with mock.patch(f"{_MODULE}.time.time", return_value=1_700_000_000.4, autospec=True):
             name = backend.create(spec=SandboxSpec(env={"TOKEN": "value"}))
 
         kwargs = client.create.call_args.kwargs
@@ -482,7 +484,7 @@ class TestCreate:
         backend, client = _backend(ready_timeout=5)
         client._stub.GetSandbox.return_value = _sandbox(openshell_pb2.SANDBOX_PHASE_PROVISIONING)
 
-        with mock.patch(_MONOTONIC_PATH, side_effect=[0.0, 1.0, 6.0]):
+        with mock.patch(_MONOTONIC_PATH, side_effect=[0.0, 1.0, 6.0], autospec=True):
             with pytest.raises(SandboxTerminalError, match="not ready: it is SANDBOX_PHASE_PROVISIONING"):
                 backend.create(spec=SandboxSpec())
 
@@ -606,7 +608,7 @@ class TestRunCommand:
         client._stub.ExecSandbox.return_value = _result(exit_code)
 
         # The policy read before and after the command each take a deadline reading too.
-        with mock.patch(_MONOTONIC_PATH, side_effect=[0.0, 100.0, 100.0 + elapsed, 0.0]):
+        with mock.patch(_MONOTONIC_PATH, side_effect=[0.0, 100.0, 100.0 + elapsed, 0.0], autospec=True):
             result = backend.run_command("box", "sleep 300", timeout=3, max_output_bytes=100)
 
         assert result.timed_out is timed_out
@@ -956,7 +958,7 @@ class TestRunCommand:
 
         client._stub.ExecSandbox.assert_called_once()
 
-    @mock.patch(_MONOTONIC_PATH, side_effect=[0.0, 59.0, 61.0])
+    @mock.patch(_MONOTONIC_PATH, side_effect=[0.0, 59.0, 61.0], autospec=True)
     def test_a_gateway_down_past_the_recovery_window_is_terminal_and_nothing_runs(self, _):
         backend, client = _backend()
         client._stub.GetSandboxConfig.side_effect = [_RpcError(grpc.StatusCode.UNAVAILABLE, "down")] * 3

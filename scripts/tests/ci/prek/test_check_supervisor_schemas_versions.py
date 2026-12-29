@@ -38,7 +38,7 @@ class Snapshots:
         self.dumped: list[str] = []
         self.base_paths: tuple[str, ...] | None = None
         self._at = at
-        monkeypatch.setattr(hook, "_target_ref", lambda: TARGET)
+        monkeypatch.setattr(hook, "fetch_target_branch_ref", lambda: TARGET)
         monkeypatch.setattr(hook, "_has_schema", lambda ref: True)
         monkeypatch.setattr(hook, "dump_snapshot", lambda cwd: current)
         monkeypatch.setattr(hook, "snapshot_at", self._snapshot_at)
@@ -69,6 +69,12 @@ def test_unrelated_change_passes(monkeypatch):
     snapshots = Snapshots(monkeypatch, current="new", at={})
     assert _run(monkeypatch, "README.md") == 0
     assert snapshots.dumped == []
+
+
+def test_retry_policy_change_is_checked_like_a_schema_change(monkeypatch):
+    snapshots = Snapshots(monkeypatch, current="new", at={TARGET: "old"})
+    assert _run(monkeypatch, hook.RETRY_POLICY_PATH) == 1
+    assert snapshots.dumped == [TARGET]
 
 
 def test_change_with_version_update_passes(monkeypatch):

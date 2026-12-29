@@ -926,10 +926,12 @@ GIT_REPO_OVERRIDE_VARIABLES = (
 
 def git_env_without_repo_overrides() -> dict[str, str]:
     """
-    Return an environment for git commands that must not act on the repo being committed.
+    Return an environment for commands whose git calls must not act on the repo being committed.
 
     ``git commit`` exports ``GIT_INDEX_FILE`` (and friends) to hooks; a child ``git worktree add``
-    would otherwise check out into the committing repo's index instead of its own.
+    would otherwise check out into the committing repo's index instead of its own. From a linked
+    worktree it also exports ``GIT_DIR``, and the ``git init --bare`` that ``go`` runs to fetch an
+    uncached module would reinitialize the committing repo as a bare one.
     """
     return {k: v for k, v in os.environ.items() if k not in GIT_REPO_OVERRIDE_VARIABLES}
 
@@ -961,6 +963,32 @@ def get_remote_for_main() -> str:
                 origin_remote = name
 
     return apache_remote or origin_remote or "origin"
+
+
+def get_target_branch() -> str:
+    """Branch to compare against. GITHUB_BASE_REF for PRs, DEFAULT_BRANCH in CI, else main."""
+    return os.environ.get("GITHUB_BASE_REF") or os.environ.get("DEFAULT_BRANCH") or "main"
+
+
+def get_changed_files(filenames: list[str]) -> list[str]:
+    """Get changed files. Uses filenames from prek when provided, else staged files for local runs."""
+    if filenames:
+        return filenames
+    result = subprocess.run(
+        ["git", "diff", "--cached", "--name-only"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return [f for f in result.stdout.splitlines() if f.strip()]
+
+
+def fetch_target_branch_ref() -> str:
+    """Fetch and return the target-branch ref to compare against."""
+    remote = get_remote_for_main()
+    target_branch = get_target_branch()
+    subprocess.run(["git", "fetch", remote, target_branch], capture_output=True, check=False)
+    return f"{remote}/{target_branch}"
 
 
 def get_commit_base_ref(*paths: str) -> str | None:

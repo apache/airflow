@@ -53,6 +53,10 @@ NO_REF: Output = (1, "", "gh: No ref found for: breeze-ci-audit..probe (HTTP 422
 
 PAUSED: Output = (1, "", "gh: Actions has been disabled for this repository. (HTTP 422)")
 
+HEAD_SHA = "c" * 40
+
+RUN_URL = "https://github.com/someone/airflow/actions/runs/1"
+
 
 def _machine(**overrides: Output | None) -> dict[str, Output | None]:
     """Outputs of every command the audit runs, keyed by a short name."""
@@ -70,6 +74,11 @@ def _machine(**overrides: Output | None) -> dict[str, Output | None]:
         "behind": (0, "12"),
         "branch": (0, "my-change"),
         "tracking": (0, "origin/my-change"),
+        "head": (0, HEAD_SHA),
+        "pushed": (0, HEAD_SHA),
+        "tracking_in_head": (0, ""),
+        "head_in_tracking": (1, ""),
+        "fork_run": (0, f"completed\tsuccess\t{RUN_URL}"),
     }
     machine.update(overrides)
     return machine
@@ -84,14 +93,21 @@ def _runner(machine):
         ("gh", "api", "user/memberships/orgs/apache", "--jq", ".state"): "private_membership",
         ("git", "rev-parse", "--abbrev-ref", "HEAD"): "branch",
         ("git", "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"): "tracking",
+        ("git", "rev-parse", "HEAD"): "head",
+        ("git", "merge-base", "--is-ancestor", "origin/my-change", "HEAD"): "tracking_in_head",
+        ("git", "merge-base", "--is-ancestor", "HEAD", "origin/my-change"): "head_in_tracking",
     }
 
     def run(command):
         command = tuple(command)
         key = keys.get(command)
+        if key is None and command[:2] == ("git", "rev-parse") and command[2].startswith("origin/"):
+            key = "pushed"
         if key is None and command[:2] == ("gh", "api"):
             if command[2].endswith("/dispatches"):
                 key = "dispatch"
+            elif "/runs?head_sha=" in command[2]:
+                key = "fork_run"
             elif command[2].endswith("/actions/workflows"):
                 key = "fork_workflows"
             elif "/actions/workflows/" in command[2]:
@@ -133,6 +149,7 @@ def test_healthy_external_setup():
         CheckStatus.OK,
         CheckStatus.OK,
         CheckStatus.INFO,
+        CheckStatus.OK,
         CheckStatus.OK,
     ]
     assert results[4].finding == f"you are a {Role.EXTERNAL.value}"
@@ -617,16 +634,38 @@ def test_fork_main_freshness(behind, status):
 @mock.patch("airflow_breeze.commands.ci_commands.user_confirm", autospec=True, return_value=Answer.YES)
 @mock.patch("airflow_breeze.utils.ci_audit.run_audit", autospec=True)
 @pytest.mark.parametrize(
-    ("args", "second_report", "exit_code", "expected_commands"),
+    ("args", "second_report", "returncode", "exit_code", "expected_commands"),
     [
-        pytest.param([], None, 1, [], id="report-only"),
-        pytest.param(["--fix"], [], 0, [["git", "remote", "add", "upstream", "u"]], id="fixed"),
+        pytest.param([], None, 0, 1, [], id="report-only"),
+        pytest.param(
+            ["--fix"],
+            [],
+            0,
+            0,
+            [["git", "remote", "add", "upstream", "u"], ["git", "fetch", "upstream"]],
+            id="fixed",
+        ),
+        pytest.param(
+            ["--fix"], [], 1, 1, [["git", "remote", "add", "upstream", "u"]], id="fix-command-failed"
+        ),
     ],
 )
 def test_audit_command(
-    mock_run_audit, mock_confirm, mock_run_command, args, second_report, exit_code, expected_commands
+    mock_run_audit,
+    mock_confirm,
+    mock_run_command,
+    args,
+    second_report,
+    returncode,
+    exit_code,
+    expected_commands,
 ):
-    failing = [CheckResult(2, "remotes", CheckStatus.FAIL, "no upstream", ("git remote add upstream u",))]
+    mock_run_command.return_value.returncode = returncode
+    failing = [
+        CheckResult(
+            2, "remotes", CheckStatus.FAIL, "no upstream", ("git remote add upstream u", "git fetch upstream")
+        )
+    ]
     mock_run_audit.side_effect = [failing] if second_report is None else [failing, second_report]
 
     result = CliRunner().invoke(audit, args)
@@ -648,6 +687,130 @@ def test_branch(branch, tracking, expected):
     results = _audit(_machine(branch=branch, tracking=tracking))
 
     assert expected in results[7].finding
+
+
+@pytest.mark.parametrize(
+    ("overrides", "status", "finding", "fix"),
+    [
+        pytest.param(
+            {},
+            CheckStatus.OK,
+            f"finished `success` in someone/airflow for cccccccccc: {RUN_URL}",
+            (),
+            id="passed",
+        ),
+        pytest.param(
+            {"fork_run": (0, f"completed\tfailure\t{RUN_URL}")},
+            CheckStatus.INFO,
+            "finished `failure`",
+            (),
+            id="failed",
+        ),
+        pytest.param(
+            {"fork_run": (0, f"in_progress\t\t{RUN_URL}")}, CheckStatus.OK, "is in_progress", (), id="running"
+        ),
+        pytest.param(
+            {"fork_run": (0, "\t\t")},
+            CheckStatus.FAIL,
+            "has no `Tests (AMD)` run for your latest commit cccccccccc",
+            ('git commit --allow-empty --only -m "Trigger CI"', "git push"),
+            id="no-run",
+        ),
+        pytest.param(
+            {"fork_run": (0, "\t\t")},
+            CheckStatus.FAIL,
+            "if you have just pushed, run the audit again in a minute",
+            ('git commit --allow-empty --only -m "Trigger CI"', "git push"),
+            id="no-run-retry-hint",
+        ),
+        pytest.param(
+            {"fork_run": (0, f"completed\tstartup_failure\t{RUN_URL}")},
+            CheckStatus.FAIL,
+            "the `Tests (AMD)` run in someone/airflow for cccccccccc could not start, so no job ran",
+            ('git commit --allow-empty --only -m "Trigger CI"', "git push"),
+            id="startup-failure",
+        ),
+        pytest.param(
+            {"pushed": (0, "d" * 40)}, CheckStatus.INFO, "not pushed to origin/my-change", (), id="not-pushed"
+        ),
+        pytest.param(
+            {"pushed": (0, "d" * 40), "tracking_in_head": (1, ""), "head_in_tracking": (0, "")},
+            CheckStatus.INFO,
+            "your branch is behind origin/my-change; run `git pull --ff-only`",
+            (),
+            id="behind",
+        ),
+        pytest.param(
+            {"pushed": (0, "d" * 40), "tracking_in_head": (1, ""), "head_in_tracking": (1, "")},
+            CheckStatus.INFO,
+            "your branch and origin/my-change have diverged",
+            (),
+            id="diverged",
+        ),
+        pytest.param(
+            {"pushed": (0, "d" * 40), "tracking_in_head": (128, "", "fatal: bad object")},
+            CheckStatus.INFO,
+            "could not compare your branch with origin/my-change",
+            (),
+            id="compare-failed",
+        ),
+        pytest.param(
+            {"fork_run": (1, "", "gh: HTTP 502")}, CheckStatus.INFO, "could not list", (), id="lookup-failed"
+        ),
+        pytest.param(
+            {"head": (1, "")}, CheckStatus.INFO, "could not read the latest commit", (), id="no-head"
+        ),
+    ],
+)
+def test_fork_run(overrides, status, finding, fix):
+    result = _audit(_machine(**overrides))[9]
+
+    assert result.status == status
+    assert finding in result.finding
+    assert result.fix == fix
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        pytest.param({"tracking": (0, "upstream/my-change")}, id="not-tracking-the-fork"),
+        pytest.param({"branch": (0, "main")}, id="on-main"),
+        pytest.param({"membership": (0, "")}, id="committer"),
+        pytest.param({"repo": (1, "", "gh: Not Found (HTTP 404)")}, id="no-fork"),
+    ],
+)
+def test_fork_run_not_checked(overrides):
+    assert 9 not in _audit(_machine(**overrides))
+
+
+def test_fork_run_reads_only_runs_that_fork_ci_counts():
+    commands = []
+    run = _runner(_machine())
+
+    def recording_run(command):
+        commands.append(tuple(command))
+        return run(command)
+
+    run_audit(run=recording_run, config=ENABLED, collaborators=frozenset(), idle_workflows=frozenset())
+
+    (runs_query,) = [command for command in commands if "/runs?head_sha=" in " ".join(command)]
+    assert runs_query[2].endswith("&per_page=100")
+    assert 'select(.event == "push" or .event == "workflow_dispatch")' in runs_query[4]
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        pytest.param({"workflow": (0, "disabled_manually")}, id="workflow-disabled"),
+        pytest.param({"dispatch": PAUSED}, id="paused-by-github"),
+    ],
+)
+def test_fork_run_offers_no_fix_while_the_fork_workflows_check_fails(overrides):
+    results = _audit(_machine(fork_run=(0, "\t\t"), **overrides))
+
+    assert results[5].status == CheckStatus.FAIL
+    assert (results[9].status, results[9].fix) == (CheckStatus.FAIL, ())
+    assert results[9].finding.endswith("; the commands are offered once `fork workflows` passes")
 
 
 def test_run_tool_reports_a_missing_executable():

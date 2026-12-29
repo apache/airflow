@@ -118,6 +118,10 @@ data class DagRun(
    * rules, including objects in lists and objects that are map values. The keys
    * of a map field stay as written.
    *
+   * A value declared as `Object`, such as the values of a `Map<String, Object>`
+   * field, holds a `java.util.Map` for a JSON object and a `java.util.List` for
+   * an array, whatever Jackson modules the bundle includes.
+   *
    * Keys that match no field are ignored, because other tasks in the run may
    * read them. A field with no matching key keeps its default value. The conf
    * holds only the values that the run was triggered with. This method does not
@@ -191,6 +195,22 @@ data class Context(
 ) {
   /** Registration of the executing task; resolves wired data inputs. */
   internal var taskDef: TaskDef? = null
+
+  // Set by the runtime for a task that runs in a task loop. A failed read is not kept, so a second call asks again.
+  internal var loopReader: Lazy<Loop<Any?>>? = null
+
+  /**
+   * The iteration of a task loop that this task runs in, for a task in a loop's
+   * body or its gate.
+   *
+   * From the second iteration on, the first call reads the previous iteration's
+   * result, and a gate's first call also reads this iteration's result, so it can
+   * fail as a read of an XCom can. Later calls return the same values without a
+   * request.
+   *
+   * @throws IllegalStateException if the task does not run in a task loop.
+   */
+  fun loop(): Loop<Any?> = loopReader?.value ?: throw IllegalStateException("Task '${ti.taskId}' does not run in a task loop")
 
   // Only from() sets this field. A context made in any other way, including with copy(), keeps it null.
   private var cancellation: Cancellation? = null

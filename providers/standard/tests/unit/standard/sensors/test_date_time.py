@@ -82,6 +82,7 @@ class TestDateTimeSensor:
     @patch(
         "airflow.providers.standard.sensors.date_time.timezone.utcnow",
         return_value=timezone.datetime(2020, 1, 1, 23, 0, tzinfo=timezone.utc),
+        autospec=True,
     )
     def test_poke(self, mock_utcnow, task_id, target_time, expected):
         op = DateTimeSensor(task_id=task_id, target_time=target_time, dag=self.dag)
@@ -121,6 +122,7 @@ class TestDateTimeSensor:
     @patch(
         "airflow.providers.standard.sensors.date_time.timezone.utcnow",
         return_value=pendulum.datetime(2020, 1, 2, tz="UTC"),
+        autospec=True,
     )
     def test_poke_with_natively_rendered_datetime(self, mock_utcnow):
         """poke handles a target_time that native rendering resolved to a datetime."""

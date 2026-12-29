@@ -300,16 +300,12 @@ def set_is_paused(is_paused: bool, args, dag: DAG | None = None, *, session: Ses
             print("Operation cancelled by user")
             return
 
-    def _update_is_paused(dag_model: DagModel) -> bool:
-        old_is_paused = dag_model.is_paused
+    updated_dags = []
+    for dag_model in matched_dags:
         dag_model.set_scheduling_state(DagSchedulingState.PAUSED if is_paused else DagSchedulingState.ACTIVE)
-        return old_is_paused
-
-    old_values = [
-        {"dag_id": dag_model.dag_id, "is_paused": _update_is_paused(dag_model)} for dag_model in matched_dags
-    ]
+        updated_dags.append({"dag_id": dag_model.dag_id, "is_paused": dag_model.is_paused})
     session.commit()
-    AirflowConsole().print_as(data=old_values, output=args.output)
+    AirflowConsole().print_as(data=updated_dags, output=args.output)
 
 
 @providers_configuration_loaded
