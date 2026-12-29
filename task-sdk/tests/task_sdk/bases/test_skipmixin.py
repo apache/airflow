@@ -142,6 +142,30 @@ class TestSkipMixin:
             value={XCOM_SKIPMIXIN_FOLLOWED: ["down1"]},
         )
 
+    def test_skip_all_except_records_chosen_tasks_when_more_are_followed(self):
+        """A join that is followed only because it is downstream of the choice is not "chosen"."""
+        mixin = SkipMixin()
+
+        chosen = MagicMock(spec=BaseOperator, task_id="a")
+        chosen.get_flat_relative_ids.return_value = {"join"}
+        join = MagicMock(spec=BaseOperator, task_id="join")
+
+        mock_task = MagicMock(spec=BaseOperator)
+        mock_task.downstream_list = [chosen, join]
+        mock_dag = MagicMock(spec=DAG)
+        mock_dag.task_ids = ["branch", "a", "join"]
+        mock_dag.get_task.return_value = chosen
+        mock_task.dag = mock_dag
+
+        ti = Mock(spec=RuntimeTaskInstanceProtocol, map_index=-1, task=mock_task)
+
+        mixin.skip_all_except(ti=ti, branch_task_ids="a")
+
+        ti.xcom_push.assert_called_once_with(
+            key=XCOM_SKIPMIXIN_KEY,
+            value={XCOM_SKIPMIXIN_FOLLOWED: ["a", "join"], "chosen": ["a"]},
+        )
+
     def test_skip_all_except_invalid_type_raises(self):
         """skip_all_except() should raise when branch_task_ids is an invalid type."""
         mixin = SkipMixin()
