@@ -624,6 +624,36 @@ To delete specific version of model you can use
     :start-after: [START how_to_cloud_vertex_ai_delete_version_operator]
     :end-before: [END how_to_cloud_vertex_ai_delete_version_operator]
 
+Running a Colab Enterprise notebook
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Use :class:`~airflow.providers.google.cloud.operators.vertex_ai.notebook_service.CreateNotebookExecutionJobOperator`
+to run a notebook and wait for it to finish. Pass the fields of the Vertex AI Python SDK's
+``NotebookExecutionJob`` as a dictionary. The operator returns the full job resource name
+through XCom only when the job reaches ``JOB_STATE_SUCCEEDED``. Colab Enterprise writes the
+executed notebook to Cloud Storage.
+
+Upload an ``.ipynb`` file to ``NOTEBOOK_URI`` and choose a Cloud Storage folder for ``OUTPUT_URI``.
+Set ``PROJECT_ID``, ``REGION`` and ``SERVICE_ACCOUNT`` for your environment. The Airflow identity
+needs permission to create and get notebook execution jobs and to act as the service account.
+The service account needs to read the notebook and write the output. See Google's
+`Colab Enterprise prerequisites <https://docs.cloud.google.com/colab/docs/schedule-notebook-run>`__
+for the required APIs and permissions.
+
+This example enables internet access on the execution VM. For a private environment, configure
+a network with access to the Google APIs and any services the notebook uses.
+
+.. exampleinclude:: /../../google/tests/system/google/cloud/vertex_ai/example_vertex_ai_notebook_execution_job.py
+    :language: python
+    :dedent: 4
+    :start-after: [START how_to_cloud_vertex_ai_create_notebook_execution_job]
+    :end-before: [END how_to_cloud_vertex_ai_create_notebook_execution_job]
+
+With ``deferrable=True``, the triggerer monitors the job while the worker slot is free.
+The nested ``execution_timeout`` limits the notebook run. The operator's ``execution_timeout``
+limits the Airflow task. Stopping the task does not cancel the remote job, and each task
+retry submits a new execution.
+
 Running a Pipeline Jobs
 ^^^^^^^^^^^^^^^^^^^^^^^
 

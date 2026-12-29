@@ -41,6 +41,7 @@ from airflow.providers.google.cloud.triggers.vertex_ai import (
     BaseVertexAIJobTrigger,
     CreateBatchPredictionJobTrigger,
     CreateHyperparameterTuningJobTrigger,
+    CreateNotebookExecutionJobTrigger,
     CustomContainerTrainingJobTrigger,
     CustomJobTrigger,
     CustomPythonPackageTrainingJobTrigger,
@@ -1074,3 +1075,22 @@ class TestCustomJobTrigger:
         await custom_job_trigger.on_kill()
 
         mock_cancel_custom_job.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failed", [False, True])
+@mock.patch("airflow.providers.google.cloud.triggers.vertex_ai.NotebookServiceAsyncHook", autospec=True)
+async def test_notebook_execution_job_trigger(hook, failed):
+
+    name = "projects/project/locations/us-central1/notebookExecutionJobs/test"
+    trigger = CreateNotebookExecutionJobTrigger(
+        name=name, region="us-central1", gcp_conn_id="other", impersonation_chain=["account"], poll_interval=5
+    )
+    wait = hook.return_value.wait_for_notebook_execution_job
+    expected = {"status": "success", "name": name}
+    if failed:
+        wait.side_effect = RuntimeError("Job deadline exceeded")
+        expected = {"status": "error", "message": "Job deadline exceeded"}
+    assert [event.payload async for event in trigger.run()] == [expected]
+    hook.assert_called_once_with(gcp_conn_id="other", impersonation_chain=["account"])
+    wait.assert_awaited_once_with(name=name, region="us-central1", poll_interval=5)
