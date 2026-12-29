@@ -72,6 +72,23 @@ def test_llamacpp_waits_for_matching_model_to_be_loaded(monkeypatch):
     assert all(request.url.path == "/v1/models" for request in requests)
 
 
+def test_llamacpp_checks_health_for_single_model_without_status(monkeypatch):
+    now = [0.0]
+    monkeypatch.setattr(llamacpp.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(llamacpp.time, "sleep", lambda delay: now.__setitem__(0, now[0] + delay))
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        if request.url.path == "/v1/models":
+            return httpx2.Response(200, json={"data": [{"id": "model-a"}]})
+        return httpx2.Response(200)
+
+    LlamaCppBackend("http://llama/v1", "model-a", transport=httpx2.MockTransport(handler)).load(timeout=2)
+
+    assert [request.url.path for request in requests] == ["/v1/models", "/health"]
+
+
 @pytest.mark.parametrize(("backend_type", "module"), [(LlamaCppBackend, llamacpp), (SGLangBackend, sglang)])
 def test_backend_does_not_accept_200_after_deadline(backend_type, module, monkeypatch):
     now = [0.0]
