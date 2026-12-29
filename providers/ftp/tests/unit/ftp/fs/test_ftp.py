@@ -129,6 +129,20 @@ class TestFtpFilesystem:
         )
 
     @pytest.mark.parametrize(
+        ("storage_options", "timeout"),
+        [
+            pytest.param({}, 5, id="connection-extra"),
+            pytest.param({"timeout": 60}, 60, id="storage-option"),
+        ],
+    )
+    def test_timeout_extra(self, mock_connect, ftp_connection, storage_options, timeout):
+        ftp_connection("ftp://testuser:testpass@testhost?timeout=5")
+
+        fs = get_fs(conn_id=TEST_CONN_ID, storage_options=storage_options)
+
+        assert fs.timeout == timeout
+
+    @pytest.mark.parametrize(
         ("query", "passive"),
         [
             pytest.param("", True, id="passive-by-default"),

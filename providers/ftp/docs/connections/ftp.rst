@@ -75,8 +75,9 @@ You can specify additional parameters in the extra field of your connection:
 - ``passive``: Set passive mode for FTP transfers (default: true).
 - ``encoding``: Specify the encoding for the FTP connection (e.g., ``cp1251`` for legacy servers).
 - ``timeout``: Socket timeout in seconds for the control and data connections. It applies to each
-  network operation, not to a whole transfer. If not set, there is no timeout, and a task can wait
-  forever for a server that accepts the connection but stops responding.
+  network operation, not to a whole transfer. If not set, the hooks have no timeout, and a task can
+  wait forever for a server that accepts the connection but stops responding. ``ftp://`` paths then
+  use the fsspec default of 30 seconds.
 
 Example::
 
