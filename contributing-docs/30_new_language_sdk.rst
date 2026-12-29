@@ -628,9 +628,10 @@ the other, so each one is declared once per mode. In a Dag definition the tier a
 
 ``task-callbacks`` (MAY)
     Task-level callbacks (``on_failure_callback`` and the rest) run for a task of this SDK.
-    The two authoring modes ask different things of the SDK: in a Dag definition the SDK
-    declares the callback as a function in its own language, while for a ``@task.stub`` task
-    the callback is declared in the Python Dag and the SDK's execution path has to get it run.
+    In a Dag definition the SDK declares the callback as a function in its own language. A
+    ``@task.stub`` task takes no task callbacks for now: ``@task.stub`` rejects one passed to it
+    and drops one it inherits from ``default_args``, so the ``stub-task-handler`` entry stays
+    unsupported.
 
 ``dag-result`` (MAY)
     A task can be the Dag run's result, so the ``/wait`` API of the Dag run returns its value. Core sends ``TIRunContext.returns_dag_result`` only for a stub task marked as a Dag result, and only to clients on Execution API / supervisor schema 2027-02-28 or later. A runtime treats an absent flag as false, and sets ``SetXCom.dag_result`` on the XComs it pushes for a task that returns the Dag result. In a Dag definition the SDK also emits ``returns_dag_result`` on the task, which must not be a loop member and must push an XCom. The Dag processor rejects a result task that has ``do_xcom_push`` off or is inside a loop.
