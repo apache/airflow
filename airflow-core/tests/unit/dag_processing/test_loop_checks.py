@@ -307,17 +307,17 @@ def _serialize_gate_outside_any_loop() -> dict:
     [
         pytest.param(
             lambda: _serialize_expand_over_a_loop_task("body.produce"),
-            "'consume' cannot expand over 'body.produce', a task in loop 'body'",
+            "'consume' cannot expand or iterate over 'body.produce', a task in loop 'body'",
             id="expand-from-outside",
         ),
         pytest.param(
             lambda: _serialize_expand_over_a_loop_task("body.__loop_gate"),
-            "'consume' cannot expand over 'body.__loop_gate', a task in loop 'body'",
+            "'consume' cannot expand or iterate over 'body.__loop_gate', a task in loop 'body'",
             id="expand-over-the-gate-from-outside",
         ),
         pytest.param(
             _serialize_mapped_group_over_a_loop_task,
-            "'consume' cannot expand over 'body.produce', a task in loop 'body'",
+            "'consume' cannot expand or iterate over 'body.produce', a task in loop 'body'",
             id="mapped-group-expands-from-outside",
         ),
         pytest.param(
@@ -377,3 +377,47 @@ def test_a_mapped_task_can_expand_over_a_task_of_its_own_loop():
     _normalize(data)
 
     assert _get_downstream(data)["body.consume"] == ["body.__loop_gate"]
+
+
+def test_a_loop_whose_body_ends_in_a_teardown_picks_the_non_teardown_terminal():
+    @task_group
+    def body():
+        setup = BaseOperator(task_id="setup")
+        work = BaseOperator(task_id="work")
+        first = BaseOperator(task_id="first").as_teardown(setups=setup)
+        second = BaseOperator(task_id="second").as_teardown(setups=setup)
+        setup >> work >> [first, second]
+
+    with DAG("loop_teardowns", schedule=None) as dag:
+        create_loop(body, max_iterations=2) >> BaseOperator(task_id="outside")
+    data = DagSerialization.to_dict(dag)
+    _set_downstream(data, "body.work", ["body.first", "body.second", "outside"])
+    _set_downstream(data, "body.__loop_gate", [])
+
+    _normalize(data)
+
+    assert _get_downstream(data) == {
+        "body.setup": ["body.first", "body.second", "body.work"],
+        "body.work": ["body.__loop_gate", "body.first", "body.second"],
+        "body.first": [],
+        "body.second": [],
+        "body.__loop_gate": ["outside"],
+        "outside": [],
+    }
+
+
+def test_a_loop_with_two_terminals_before_a_teardown_is_refused():
+    @task_group
+    def body():
+        first = BaseOperator(task_id="first")
+        second = BaseOperator(task_id="second")
+        teardown = BaseOperator(task_id="teardown").as_teardown()
+        first >> second >> teardown
+
+    with DAG("loop_two_terminals_before_teardown", schedule=None) as dag:
+        create_loop(body, max_iterations=2)
+    data = DagSerialization.to_dict(dag)
+    _set_downstream(data, "body.first", ["body.teardown"])
+
+    with pytest.raises(ValueError, match=re.escape("but it ends in ['body.first', 'body.second']")):
+        _normalize(data)
