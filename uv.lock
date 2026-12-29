@@ -7465,7 +7465,7 @@ requires-dist = [
     { name = "asyncmy", specifier = ">=0.2.16" },
     { name = "mysql-connector-python", marker = "python_full_version < '3.12'", specifier = ">=9.1.0" },
     { name = "mysql-connector-python", marker = "python_full_version >= '3.12'", specifier = ">=9.1.0,!=9.7.0" },
-    { name = "mysqlclient", marker = "sys_platform != 'darwin'", specifier = ">=2.2.5" },
+    { name = "mysqlclient", marker = "sys_platform != 'darwin'", specifier = ">=2.2.5,!=2.3.1" },
     { name = "pymysql", specifier = ">=1.2.2" },
 ]
 provides-extras = ["aiomysql", "mysql-connector-python", "amazon", "openlineage", "presto", "trino", "vertica"]
