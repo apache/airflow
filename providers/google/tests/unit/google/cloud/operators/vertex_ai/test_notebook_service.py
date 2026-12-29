@@ -104,13 +104,16 @@ def test_execute_deferrable(hook):
 
 def test_execute_complete_success():
     name = "projects/project/locations/us-central1/notebookExecutionJobs/test"
-    assert build_operator().execute_complete(context={}, event={"status": "success", "name": name}) == name
+    event = {"status": "success", "name": name, "message": None}
+    assert build_operator().execute_complete(context={}, event=event) == name
 
 
 def test_execute_complete_failure():
-    with pytest.raises(RuntimeError, match="Job deadline exceeded"):
+    name = "projects/project/locations/us-central1/notebookExecutionJobs/test"
+    message = f"Failed to monitor notebook execution {name}: Job deadline exceeded"
+    with pytest.raises(RuntimeError, match=message):
         build_operator().execute_complete(
-            context={}, event={"status": "error", "message": "Job deadline exceeded"}
+            context={}, event={"status": "error", "name": name, "message": message}
         )
 
 

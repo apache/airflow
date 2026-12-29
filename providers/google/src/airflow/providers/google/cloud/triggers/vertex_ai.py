@@ -542,6 +542,9 @@ class CreateNotebookExecutionJobTrigger(BaseTrigger):
                 name=self.name, region=self.region, poll_interval=self.poll_interval
             )
         except Exception as exc:
-            yield TriggerEvent({"status": "error", "message": str(exc)})
+            message = str(exc)
+            if self.name not in message:
+                message = f"Failed to monitor notebook execution {self.name}: {exc}"
+            yield TriggerEvent({"status": "error", "name": self.name, "message": message})
             return
-        yield TriggerEvent({"status": "success", "name": self.name})
+        yield TriggerEvent({"status": "success", "name": self.name, "message": None})
