@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any
 
 from airflow.providers.common.ai.exceptions import MCPToolCallError
 from airflow.providers.common.ai.utils.coroutines import run_coroutine_sync
+from airflow.providers.common.ai.utils.toolset_base import validate_max_retries
 from airflow.providers.common.compat.sdk import (
     AirflowOptionalProviderFeatureException,
     BaseHook,
@@ -96,7 +97,8 @@ class MCPHook(BaseHook):
         for the ``http``/``sse`` transports.
     :param max_retries: How many times the model may correct a failed call to a tool of the
         :meth:`get_conn` toolset. ``None`` (the default) uses the agent's tool retry budget.
-        Does not apply to :meth:`get_client` or :meth:`call_tool`.
+        Does not apply to :meth:`get_client` or :meth:`call_tool`. A negative value raises
+        ``ValueError``.
     """
 
     conn_name_attr = "mcp_conn_id"
@@ -119,7 +121,7 @@ class MCPHook(BaseHook):
         self.tool_prefix = tool_prefix
         self.token_provider = token_provider
         self.env_provider = env_provider
-        self.max_retries = max_retries
+        self.max_retries = validate_max_retries(max_retries)
         self._server: Any = None
 
     @staticmethod

@@ -234,7 +234,9 @@ class TestMCPHookGetConn:
         ],
     )
     @patch(_MCP_TOOLSET, autospec=True)
-    def test_max_retries(self, mock_toolset_cls, transport_path, extra, max_retries, expected_kwargs):
+    def test_max_retries_is_passed_to_toolset(
+        self, mock_toolset_cls, transport_path, extra, max_retries, expected_kwargs
+    ):
         hook = MCPHook(mcp_conn_id="test_conn", max_retries=max_retries)
         conn = Connection(
             conn_id="test_conn",
@@ -247,6 +249,11 @@ class TestMCPHookGetConn:
                 hook.get_conn()
 
         mock_toolset_cls.assert_called_once_with(mock_transport_cls.return_value, **expected_kwargs)
+
+    @pytest.mark.parametrize("max_retries", [-1, -10])
+    def test_negative_max_retries_is_rejected(self, max_retries):
+        with pytest.raises(ValueError, match=f"max_retries must not be negative, got {max_retries}"):
+            MCPHook(mcp_conn_id="test_conn", max_retries=max_retries)
 
     @patch(_MCP_TOOLSET, autospec=True)
     @patch(_STDIO_TRANSPORT, autospec=True)
