@@ -738,113 +738,6 @@ class TestAssetDeadlineLifecycle:
         ]
 
 
-class TestAssetDeadlinesEndpoint:
-    def test_get_asset_deadlines_endpoint(self, session):
-        from fastapi import HTTPException
-
-        from airflow.api_fastapi.core_api.routes.public.assets import get_asset_deadlines
-
-        asset_model = AssetModel(name="api_asset", uri="s3://bucket/api_asset", active=AssetActive())
-        session.add(asset_model)
-        session.flush()
-
-        sdk_dl = AssetDeadline(cron="0 9 * * *", callback=AsyncCallback(_sample_callback), name="api_sla")
-        encoded = encode_asset_deadline(sdk_dl)
-        alert = DeadlineAlert(
-            asset_id=asset_model.id,
-            is_producer=True,
-            name="api_sla",
-            reference=encoded["reference"],
-            cron="0 9 * * *",
-            interval=None,
-            callback_def=encoded["callback"],
-        )
-        session.add(alert)
-        session.flush()
-
-        Deadline.schedule_asset_deadlines(session=session, asset_id=asset_model.id)
-
-        resp = get_asset_deadlines(asset_id=asset_model.id, session=session)
-        assert len(resp.alerts) == 1
-        assert resp.alerts[0].name == "api_sla"
-        assert resp.alerts[0].is_producer is True
-        assert len(resp.deadlines) == 1
-        assert resp.deadlines[0].missed is False
-        assert resp.deadlines[0].is_late is False
-        assert resp.deadlines[0].resolved_at is None
-
-        with pytest.raises(HTTPException) as exc_info:
-            get_asset_deadlines(asset_id=999999, session=session)
-        assert exc_info.value.status_code == 404
-
-    def test_asset_deadline_alert_response_interval_and_variable_key(self, session):
-        """AssetDeadlineAlertResponse coerces timedelta to seconds and exposes VariableInterval keys."""
-        from airflow.api_fastapi.core_api.datamodels.assets import AssetDeadlineAlertResponse
-        from airflow.api_fastapi.core_api.routes.public.assets import get_asset_deadlines
-        from airflow.sdk.definitions.deadline import VariableInterval
-        from airflow.sdk.serde import serialize
-        from airflow.serialization.definitions.deadline import SerializedVariableInterval
-
-        asset_model = AssetModel(
-            name="api_interval_asset", uri="s3://bucket/api_interval_asset", active=AssetActive()
-        )
-        session.add(asset_model)
-        session.flush()
-
-        td_dl = AssetDeadline(
-            interval=timedelta(minutes=30), callback=AsyncCallback(_sample_callback), name="td_sla"
-        )
-        td_encoded = encode_asset_deadline(td_dl)
-        td_alert = DeadlineAlert(
-            asset_id=asset_model.id,
-            is_producer=True,
-            name="td_sla",
-            reference=td_encoded["reference"],
-            cron=None,
-            interval=td_encoded["interval"],
-            callback_def=td_encoded["callback"],
-        )
-
-        var_dl = AssetDeadline(
-            interval=VariableInterval("asset_sla_seconds"),
-            callback=AsyncCallback(_sample_callback),
-            name="var_sla",
-        )
-        var_encoded = encode_asset_deadline(var_dl)
-        var_alert = DeadlineAlert(
-            asset_id=asset_model.id,
-            is_producer=False,
-            name="var_sla",
-            reference=var_encoded["reference"],
-            cron=None,
-            interval=var_encoded["interval"],
-            callback_def=var_encoded["callback"],
-        )
-        session.add_all([td_alert, var_alert])
-        session.flush()
-
-        resp = get_asset_deadlines(asset_id=asset_model.id, session=session)
-        by_name = {a.name: a for a in resp.alerts}
-        assert by_name["td_sla"].interval == 1800.0
-        assert isinstance(by_name["td_sla"].interval, float)
-        assert by_name["td_sla"].interval_variable_key is None
-
-        assert by_name["var_sla"].interval is None
-        assert by_name["var_sla"].interval_variable_key == "asset_sla_seconds"
-
-        # SerializedVariableInterval dict form is also supported directly.
-        serialized_var_resp = AssetDeadlineAlertResponse.model_validate(
-            {
-                "id": var_alert.id,
-                "name": "serialized_var_sla",
-                "interval": serialize(SerializedVariableInterval("core_var_key")),
-                "created_at": var_alert.created_at,
-            }
-        )
-        assert serialized_var_resp.interval is None
-        assert serialized_var_resp.interval_variable_key == "core_var_key"
-
-
 class TestPartitionedAssetTimetableRunDeadline:
     def test_multi_asset_run_deadline_stored_at_dag_level(self, session):
         from airflow.sdk import DAG, Asset, PartitionedAssetTimetable
@@ -1687,7 +1580,6 @@ class TestAssetDeadlineSyncAndMissChecks:
         self, session, time_machine
     ):
         """Editing a consumer's cron reassigns unresolved late deadlines, fires on_resolve, and stops old cron."""
-        from airflow.api_fastapi.core_api.routes.public.assets import get_asset_deadlines
         from airflow.models.asset import AssetEvent
 
         session.merge(DagBundleModel(name="dags-folder"))
@@ -1785,14 +1677,10 @@ class TestAssetDeadlineSyncAndMissChecks:
         assert [d.deadline_time for d in new_pending] == [timezone.datetime(2026, 11, 15, 10, 0, 0)]
         assert new_pending[0].deadline_alert_id == alert_v2.id
 
-        # Unresolved late window was reassigned to alert_v2 and remains attributed in the REST API.
+        # Unresolved late window was reassigned to alert_v2.
         session.refresh(late_dl)
         assert late_dl.deadline_alert_id == alert_v2.id
-        api_resp = get_asset_deadlines(asset_id=asset_model.id, session=session)
-        assert [a.id for a in api_resp.alerts] == [alert_v2.id]
-        late_api = next(d for d in api_resp.deadlines if d.id == late_dl.id)
-        assert late_api.deadline_alert_id == alert_v2.id
-        assert late_api.is_late is True
+        assert late_dl.is_late is True
 
         # Ensure subsequent scheduling does not schedule anything on the old 09:00 cron.
         assert Deadline.schedule_asset_deadlines(session=session, asset_id=asset_model.id, now=t_edit) == 0
@@ -1818,7 +1706,6 @@ class TestAssetDeadlineSyncAndMissChecks:
         self, session, time_machine
     ):
         """Full removal of a consumer alert retires it without scheduling new windows and preserves on_resolve."""
-        from airflow.api_fastapi.core_api.routes.public.assets import get_asset_deadlines
         from airflow.models.asset import AssetEvent
 
         session.merge(DagBundleModel(name="dags-folder"))
@@ -1891,10 +1778,7 @@ class TestAssetDeadlineSyncAndMissChecks:
             == 0
         )
 
-        # REST API hides retired alerts from the active alerts list while keeping instance attribution.
-        api_resp = get_asset_deadlines(asset_id=asset_model.id, session=session)
-        assert api_resp.alerts == []
-        assert api_resp.deadlines[0].deadline_alert_id == alert_id
+        assert late_dl.deadline_alert_id == alert_id
 
         # Next AssetEvent resolves it and triggers on_resolve.
         t_resolve = timezone.datetime(2026, 11, 15, 9, 30, 0)

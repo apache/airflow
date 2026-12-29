@@ -252,14 +252,6 @@ Stable API Permissions
      - GET
      - Assets.can_read
      - Viewer
-   * - ``/api/v2/assets/{asset_id}/deadlines``
-     - GET
-     - Asset Aliases.can_read
-     - Viewer
-   * - ``/api/v2/assets/{asset_id}/deadlines``
-     - GET
-     - Assets.can_read
-     - Viewer
    * - ``/api/v2/assets/{asset_id}/materialize``
      - POST
      - Assets.can_create
