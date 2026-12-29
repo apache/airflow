@@ -184,7 +184,7 @@ Install them when installing from PyPI. For example:
 Extra                                             Dependencies
 ================================================  ====================================================
 ``amazon``                                        ``apache-airflow-providers-amazon``
-``oracle`` (deprecated, use ``oracle.oracledb``)  ``apache-airflow-providers-oracle-oracledb>=4.8.0``
+``oracle`` (deprecated, use ``oracle.oracledb``)  ``apache-airflow-providers-oracle>=4.8.0``
 ``sftp``                                          ``apache-airflow-providers-sftp``
 ``common.messaging``                              ``apache-airflow-providers-common-messaging>=2.0.0``
 ``google``                                        ``apache-airflow-providers-google``
