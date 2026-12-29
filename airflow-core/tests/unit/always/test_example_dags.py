@@ -246,7 +246,7 @@ TAILWIND_EXAMPLES = sorted(
 TAILWIND_LEVEL_TAGS = {"basic", "scenario"}
 TAILWIND_STORYLINE_TAGS = {"readings-pipeline", "city-reporting"}
 # Each example adds the feature tag it teaches.
-TAILWIND_FEATURE_TAGS = {"retries", "scheduling"}
+TAILWIND_FEATURE_TAGS = {"scheduling", "retries", "taskflow"}
 # Only the walk-through steps get the ``tutorial`` tag; each step adds its dag_id here.
 WALKTHROUGH_DAG_IDS = {"example_readings_ingest", "example_readings_retry"}
 

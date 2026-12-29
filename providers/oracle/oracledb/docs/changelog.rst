@@ -59,7 +59,6 @@ The old import paths keep working, with a deprecation warning, as long as
 version of ``apache-airflow-providers-oracle``: both would then register the ``oracle`` connection type.
 
 .. note::
-  The ``all`` extra of ``apache-airflow`` and the ``oracle`` extras of ``apache-airflow-providers-google`` and
-  ``apache-airflow-providers-microsoft-azure`` now install only this provider. In a new environment created with
-  them, the old import paths raise ``ModuleNotFoundError``. If you use one of these extras, update your import
-  paths, or also install ``apache-airflow-providers-oracle>=4.8.0`` to keep the old ones working for now.
+  The ``all`` extra of ``apache-airflow`` now installs only this provider. In a new environment created
+  with this extra, the old import paths raise ``ModuleNotFoundError``. Update your import paths or install
+  ``apache-airflow-providers-oracle>=4.8.0`` to keep the old ones working for now.

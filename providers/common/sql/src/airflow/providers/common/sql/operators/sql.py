@@ -173,6 +173,11 @@ class SQLCheckResult:
     """Arbitrary key-value pairs with check-specific context, e.g. accept_none or partition_clause."""
 
 
+# Arguments with nested keys that operators look up by name, such as "check_statement", and how many levels of
+# them there are. Those keys are never part of the SQL. A dict anywhere else can end up in the SQL with its keys.
+_NESTED_KEY_LEVELS = {"checks": 1, "column_mapping": 2}
+
+
 def _build_sql_with_variables(
     operator: Any, value_ids: set[int], context: Context, jinja_env: jinja2.Environment
 ) -> tuple[Any, Context]:
@@ -188,26 +193,39 @@ def _build_sql_with_variables(
     """
     sql_values: list[Any] = []
 
-    def replace(value: Any, *, replace_keys: bool = False) -> Any:
-        if isinstance(value, dict):
-            # Top-level keys are check or column names in the SQL. Nested keys, such as "check_statement",
-            # are looked up by name.
-            return {(replace(k) if replace_keys else k): replace(v) for k, v in value.items()}
-        if isinstance(value, list):
-            return [replace(v) for v in value]
+    def replace(value: Any) -> Any:
         # ``if partition_clause`` must stay false for an empty value, and days_back is used inside a Jinja
         # expression.
-        if value is None or isinstance(value, (int, float)) or (isinstance(value, str) and not value):
+        if (
+            value is None
+            or isinstance(value, (int, float))
+            or (isinstance(value, (str, list, dict)) and not value)
+        ):
             return value
         sql_values.append(value)
         # "safe" stops a Dag with autoescape from escaping the value for HTML.
         variable = f"_sql_values[{len(sql_values) - 1}] | safe"
         return f"{jinja_env.variable_start_string} {variable} {jinja_env.variable_end_string}"
 
+    def replace_nested(value: Any, levels: int) -> Any:
+        if levels and isinstance(value, dict):
+            return {k: replace_nested(v, levels - 1) for k, v in value.items()}
+        return replace(value)
+
     operator_copy = copy.copy(operator)
     for name, value in vars(operator).items():
-        if id(value) in value_ids:
-            setattr(operator_copy, name, replace(value, replace_keys=True))
+        if id(value) not in value_ids:
+            continue
+        if name in _NESTED_KEY_LEVELS and isinstance(value, dict):
+            # Top-level keys are check or column names in the SQL.
+            new_value: Any = {
+                replace(k): replace_nested(v, _NESTED_KEY_LEVELS[name]) for k, v in value.items()
+            }
+        elif name == "metrics_sorted":
+            new_value = [replace(v) for v in value]
+        else:
+            new_value = replace(value)
+        setattr(operator_copy, name, new_value)
     context_copy = copy.copy(context)
     context_copy["_sql_values"] = sql_values  # type: ignore[typeddict-unknown-key]
     return operator_copy._build_sql(), context_copy
