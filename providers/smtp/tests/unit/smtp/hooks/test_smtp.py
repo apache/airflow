@@ -24,6 +24,7 @@ import smtplib
 import ssl
 import tempfile
 from contextlib import nullcontext
+from email import message_from_string, policy
 from email.mime.application import MIMEApplication
 from unittest import mock
 from unittest.mock import AsyncMock, Mock, call, patch
@@ -69,6 +70,10 @@ TEST_SUBJECT = "test subject"
 TEST_BODY = "<html>Test</html>"
 
 SERVER_DISCONNECTED_ERROR = aiosmtplib.errors.SMTPServerDisconnected("Server disconnected")
+
+
+def _get_addresses(header):
+    return [(address.display_name, address.addr_spec) for address in header.addresses]
 
 
 def _create_fake_smtp(mock_smtplib, use_ssl=True):
@@ -290,6 +295,20 @@ class TestSmtpHook:
         assert "Reply-To" in msg
         assert [mail_to] == recipients
         assert msg["To"] == ",".join(recipients)
+
+    def test_build_mime_message_encodes_only_non_ascii_display_names(self):
+        msg, _ = SmtpHook()._build_mime_message(
+            mail_from=f"Иван Петров <{FROM_EMAIL}>",
+            to=[f"Анна <{TO_EMAIL}>", "plain@example.com"],
+            subject=TEST_SUBJECT,
+            html_content=TEST_BODY,
+            cc="Олег <cc@example.com>",
+        )
+
+        parsed = message_from_string(msg.as_string(), policy=policy.default)
+        assert _get_addresses(parsed["From"]) == [("Иван Петров", FROM_EMAIL)]
+        assert _get_addresses(parsed["To"]) == [("Анна", TO_EMAIL), ("", "plain@example.com")]
+        assert _get_addresses(parsed["CC"]) == [("Олег", "cc@example.com")]
 
     @patch(smtplib_string)
     def test_build_mime_message_escapes_attachment_filename(self, mock_smtplib, tmp_path):
