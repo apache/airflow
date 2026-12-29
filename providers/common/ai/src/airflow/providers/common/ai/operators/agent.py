@@ -349,6 +349,9 @@ def _flatten_combined(
             yield capability
 
 
+# _combine_same_id and _sort_capabilities mirror pydantic-ai 2.78.0: capabilities/abstract.py
+# (_combine_duplicate_capabilities), capabilities/combined.py and capabilities/_ordering.py.
+# Update them when upstream changes how it merges or orders capabilities.
 def _combine_same_id(capabilities: Iterable[AbstractCapability[Any]]) -> list[AbstractCapability[Any]]:
     """Combine capabilities that share an ``id`` into one, listed where the last of them is, as pydantic-ai does."""
     groups: dict[int | str, list[AbstractCapability[Any]]] = {}
@@ -1133,7 +1136,7 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
             problem = self._durable_problem(check_workspace=self.message_history is None)
             if problem is not None:
                 raise ValueError(f"{problem} Or drop durable=True.")
-        # After the durable=True check, which has its own message for the capability being passed too.
+        # Its own message covers durable=True with the capability passed.
         self._reject_own_durability_over_sandbox(check_workspace=self.message_history is None)
 
         if enable_hitl_review:
@@ -1264,11 +1267,11 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
 
     def _warn_unchecked_sandbox(self, unchecked: str, *, run_id: str | None, advice: str) -> None:
         """Log that a raising ``get_workspace()`` left the sandbox check without an answer."""
+        log = self.log.warning
         if run_id is None:
-            advice = "It is checked again when the task runs."
-        self.log.warning(
-            "%s, so whether it creates a new sandbox for each run was not checked. %s", unchecked, advice
-        )
+            # The Dag processor would repeat a warning on every parse.
+            log, advice = self.log.debug, "It is checked again when the task runs."
+        log("%s, so whether it creates a new sandbox for each run was not checked. %s", unchecked, advice)
 
     def _durable_toolset_id_problem(self) -> str | None:
         """
@@ -1897,9 +1900,7 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
         where a retry can replay the journal and every step can be recorded, and off, with the
         reason in the task log, everywhere else.
         """
-        # A templated agent_params and a message_history were not known when the Dag loaded, nor was
-        # the run id. A retry the operator journals keeps the first attempt's id, but a capability only
-        # sees another string of the same shape here.
+        # agent_params templates, message_history and the run id are only known now.
         run_id = make_task_instance_run_key(context["task_instance"])
         try:
             self._reject_own_durability_over_sandbox(run_id=run_id)

@@ -3835,13 +3835,30 @@ class TestAgentOperatorSandboxContinuityGuards:
             pytest.param(CombinedCapability([WebSearch(), _BrokenSandbox()]), id="combined"),
         ],
     )
-    def test_a_skipped_capability_is_logged_with_the_exception_type_only(self, caplog, capability):
-        with caplog.at_level(logging.WARNING):
-            AgentOperator(task_id="t", prompt="p", llm_conn_id="c", durable=True, capabilities=[capability])
+    @pytest.mark.parametrize("own_durability", [False, True], ids=["durable-true", "own-capability"])
+    def test_a_skipped_capability_is_warned_about_only_when_the_task_runs(
+        self, caplog, capability, own_durability
+    ):
+        capabilities = [AirflowDurability(), capability] if own_durability else [capability]
+        with caplog.at_level(logging.DEBUG):
+            op = AgentOperator(
+                task_id="t",
+                prompt="p",
+                llm_conn_id="c",
+                durable=None if own_durability else True,
+                capabilities=capabilities,
+            )
+        assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
 
-        (message,) = [m for m in caplog.messages if "get_workspace()" in m]
+        with caplog.at_level(logging.WARNING):
+            op._decide_durable(_durable_context(None))
+
+        (message,) = [
+            r.getMessage()
+            for r in caplog.records
+            if r.levelno == logging.WARNING and "get_workspace()" in r.getMessage()
+        ]
         assert "of the _BrokenSandbox capability raised RuntimeError" in message
-        assert "It is checked again when the task runs" in message
         assert not any("no credentials here" in m for m in caplog.messages)
         assert not any(record.exc_info for record in caplog.records)
 
