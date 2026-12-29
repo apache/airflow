@@ -651,9 +651,12 @@ a network with access to the Google APIs and any services the notebook uses.
 
 Set ``deferrable=True`` to let the triggerer monitor the job while the worker slot is free.
 The example allows 600 seconds for the notebook run and 20 minutes for the entire Airflow task,
-including time in the queue at Vertex AI. If you omit the task's ``execution_timeout``, Airflow
-uses its configured task timeout. Stopping the task does not cancel the remote job, and each
-task retry submits a new execution.
+including time in the queue at Vertex AI. By default, Vertex AI limits notebook execution to
+24 hours. Airflow imposes no task timeout unless you set the task's ``execution_timeout`` or
+configure ``[core] default_task_execution_timeout``.
+
+Each request to submit the job or check its state has a 60-second timeout. Stopping the task
+does not cancel the remote job, and each task retry submits a new execution.
 
 Running a Pipeline Jobs
 ^^^^^^^^^^^^^^^^^^^^^^^

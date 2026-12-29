@@ -16,6 +16,7 @@
 # under the License.
 from __future__ import annotations
 
+from contextlib import nullcontext
 from unittest import mock
 
 import pytest
@@ -63,6 +64,7 @@ def test_create_notebook_execution_job(credentials, client):
         parent="projects/project/locations/us-central1",
         notebook_execution_job_id="test",
         notebook_execution_job=NotebookExecutionJob(config),
+        timeout=60.0,
     )
     client.return_value.__exit__.assert_called_once_with(None, None, None)
 
@@ -74,6 +76,16 @@ def client_factory(monkeypatch):
     factory.return_value.__enter__.return_value = factory.return_value
     monkeypatch.setattr(NotebookServiceHook, "get_notebook_service_client", factory)
     return factory
+
+
+@mock.patch.object(NotebookServiceHook, "project_id", "connection-project")
+def test_create_notebook_execution_job_uses_connection_project(client_factory):
+    NotebookServiceHook().create_notebook_execution_job(
+        region="us-central1", notebook_execution_job_id="test", notebook_execution_job={}
+    )
+    client_factory.return_value.common_location_path.assert_called_once_with(
+        "connection-project", "us-central1"
+    )
 
 
 @pytest.mark.parametrize(
@@ -94,7 +106,7 @@ def test_wait_for_notebook_execution_job(mock_time, client_factory, states):
     NotebookServiceHook().wait_for_notebook_execution_job(name=NAME, region="us-central1", poll_interval=7)
     client_factory.assert_called_once_with(mock.ANY, "us-central1")
     client_factory.return_value.__exit__.assert_called_once_with(None, None, None)
-    assert get.call_args_list == [mock.call(name=NAME, retry=mock.ANY)] * (len(states) + 1)
+    assert get.call_args_list == [mock.call(name=NAME, retry=mock.ANY, timeout=60.0)] * (len(states) + 1)
     assert mock_time.sleep.call_args_list == [mock.call(7)] * len(states)
 
 
@@ -126,20 +138,37 @@ def test_unsuccessful_notebook_execution(client_factory, state):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("terminal_job", "expectation"),
+    [
+        (NotebookExecutionJob(job_state=JobState.JOB_STATE_SUCCEEDED), nullcontext()),
+        (
+            NotebookExecutionJob(
+                name=NAME, job_state=JobState.JOB_STATE_FAILED, status={"message": "execution error"}
+            ),
+            pytest.raises(RuntimeError, match="JOB_STATE_FAILED: execution error"),
+        ),
+    ],
+    ids=["success", "failure"],
+)
 @mock.patch(f"{MODULE}.asyncio", autospec=True)
 @mock.patch(f"{MODULE}.NotebookServiceAsyncClient", autospec=True)
 @mock.patch.object(NotebookServiceHook, "get_credentials", autospec=True)
-async def test_async_wait(credentials, client, mock_asyncio):
+async def test_async_wait(credentials, client, mock_asyncio, terminal_job, expectation):
     client.return_value.__aenter__.return_value = client.return_value
     get = client.return_value.get_notebook_execution_job
     get.side_effect = [
         NotebookExecutionJob(job_state=JobState.JOB_STATE_RUNNING),
-        NotebookExecutionJob(job_state=JobState.JOB_STATE_SUCCEEDED),
+        terminal_job,
     ]
-    await NotebookServiceAsyncHook().wait_for_notebook_execution_job(
-        name=NAME, region="us-central1", poll_interval=7
+    with expectation:
+        await NotebookServiceAsyncHook().wait_for_notebook_execution_job(
+            name=NAME, region="us-central1", poll_interval=7
+        )
+    assert (
+        client.call_args.kwargs["client_options"].api_endpoint == "us-central1-aiplatform.googleapis.com:443"
     )
     assert client.call_args.kwargs["credentials"] == credentials.return_value
-    assert get.await_args_list == [mock.call(name=NAME, retry=mock.ANY)] * 2
+    assert get.await_args_list == [mock.call(name=NAME, retry=mock.ANY, timeout=60.0)] * 2
     mock_asyncio.sleep.assert_awaited_once_with(7)
     client.return_value.__aexit__.assert_awaited_once()

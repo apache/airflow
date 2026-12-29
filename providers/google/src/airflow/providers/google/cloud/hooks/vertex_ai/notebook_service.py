@@ -31,7 +31,13 @@ from google.cloud.aiplatform_v1 import (
 )
 
 from airflow.providers.google.common.consts import CLIENT_INFO
-from airflow.providers.google.common.hooks.base_google import GoogleBaseAsyncHook, GoogleBaseHook
+from airflow.providers.google.common.hooks.base_google import (
+    PROVIDE_PROJECT_ID,
+    GoogleBaseAsyncHook,
+    GoogleBaseHook,
+)
+
+_RPC_TIMEOUT = 60.0
 
 
 def _is_notebook_execution_complete(job: NotebookExecutionJob) -> bool:
@@ -63,20 +69,22 @@ class NotebookServiceHook(GoogleBaseHook):
             client_info=CLIENT_INFO,
         )
 
+    @GoogleBaseHook.fallback_to_default_project_id
     def create_notebook_execution_job(
         self,
         *,
-        project_id: str,
+        project_id: str = PROVIDE_PROJECT_ID,
         region: str,
         notebook_execution_job_id: str,
         notebook_execution_job: dict,
     ) -> None:
-        """Submit a notebook execution without waiting for completion."""
+        """Submit a notebook execution without waiting for completion, using the connection project by default."""
         with self.get_notebook_service_client(region) as client:
             client.create_notebook_execution_job(
                 parent=client.common_location_path(project_id, region),
                 notebook_execution_job_id=notebook_execution_job_id,
                 notebook_execution_job=NotebookExecutionJob(notebook_execution_job),
+                timeout=_RPC_TIMEOUT,
             )
 
     def wait_for_notebook_execution_job(self, *, name: str, region: str, poll_interval: int) -> None:
@@ -84,7 +92,7 @@ class NotebookServiceHook(GoogleBaseHook):
         with self.get_notebook_service_client(region) as client:
             retry = Retry()
             while not _is_notebook_execution_complete(
-                client.get_notebook_execution_job(name=name, retry=retry)
+                client.get_notebook_execution_job(name=name, retry=retry, timeout=_RPC_TIMEOUT)
             ):
                 time.sleep(poll_interval)
 
@@ -105,7 +113,9 @@ class NotebookServiceAsyncHook(GoogleBaseAsyncHook):
             client_info=CLIENT_INFO,
         ) as client:
             while True:
-                job = await client.get_notebook_execution_job(name=name, retry=AsyncRetry())
+                job = await client.get_notebook_execution_job(
+                    name=name, retry=AsyncRetry(), timeout=_RPC_TIMEOUT
+                )
                 if _is_notebook_execution_complete(job):
                     return
                 await asyncio.sleep(poll_interval)
