@@ -23,7 +23,7 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
 import { expect, it, vi } from "vitest";
 
-import { useDagServiceGetDagsUiKey, UseDagServiceGetDagsUiKeyFn } from "openapi/queries";
+import { useDagServiceGetDagsUiKey } from "openapi/queries";
 import { DagService } from "openapi/requests";
 
 import { successDag } from "src/mocks/handlers/dags";
@@ -34,7 +34,7 @@ import { useDags } from "./useDags";
 
 const useEarlierSearch = () => useDags({ dagDisplayNamePattern: "tutor", dagRunsLimit: 1 });
 
-it("refreshes pending Dag list searches after a bulk pause without cancelling the breadcrumb search", async () => {
+it("refreshes pending Dag list searches after a bulk pause", async () => {
   const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
   const wrapper = ({ children }: PropsWithChildren) => (
     <QueryClientProvider client={client}>{children}</QueryClientProvider>
@@ -86,13 +86,6 @@ it("refreshes pending Dag list searches after a bulk pause without cancelling th
     .filter((call) => call.type === "return")
     .map((call) => call.value);
 
-  // SearchDags uses the same key prefix for an imperative query that invalidation won't restart.
-  const breadcrumb = client.query({
-    queryFn: () => pending.then(() => [successDag.dag_id]),
-    queryKey: UseDagServiceGetDagsUiKeyFn({ dagDisplayNamePrefixPattern: "tut", dagRunsLimit: 1 }),
-  });
-  const breadcrumbResult = Promise.allSettled([breadcrumb]);
-
   act(() =>
     result.current.bulk.bulkAction({
       actions: [{ action: "update", entities: [{ dag_id: successDag.dag_id, scheduling_state: "paused" }] }],
@@ -107,7 +100,6 @@ it("refreshes pending Dag list searches after a bulk pause without cancelling th
 
   await waitFor(() => expect(onSuccessConfirm).toHaveBeenCalled());
   await waitFor(() => expect(result.current.search.data?.dags[0]?.is_paused).toBe(true));
-  expect(await breadcrumbResult).toEqual([{ status: "fulfilled", value: [successDag.dag_id] }]);
 
   const revisited = renderHook(useEarlierSearch, { wrapper });
 

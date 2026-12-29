@@ -103,7 +103,6 @@ export const useDags = ({
     },
     undefined,
     {
-      meta: { isDagsList: true },
       // Filter changes swap the query key, which would otherwise drop the list to skeletons
       placeholderData: (prev) => prev,
       refetchInterval: (query) =>
