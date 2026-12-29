@@ -34,6 +34,9 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+# The Cohere API rejects embed requests with more texts than this.
+MAX_TEXTS_PER_EMBED_CALL = 96
+
 
 class CohereHook(BaseHook):
     """
@@ -92,23 +95,36 @@ class CohereHook(BaseHook):
     def create_embeddings(
         self, texts: list[str], model: str = "embed-multilingual-v3.0"
     ) -> list[list[float]]:
-        logger.info("Creating embeddings with model: embed-multilingual-v3.0")
-        response = self.get_conn().embed(
-            texts=texts,
-            model=model,
-            input_type="search_document",
-            embedding_types=["float"],
-            request_options=self.request_options,
-        )
+        """
+        Create one embedding per text, in the same order.
+
+        The texts are sent in batches of 96, the most that the Cohere API accepts in one call.
+
+        :param texts: The texts to embed.
+        :param model: The Cohere embedding model to use.
+        """
+        logger.info("Creating embeddings with model: %s", model)
+        client = self.get_conn()
+        embeddings: list[list[float]] = []
+        # An empty list still makes one call, so that the API reports the error.
+        for start in range(0, len(texts) or 1, MAX_TEXTS_PER_EMBED_CALL):
+            response = client.embed(
+                texts=texts[start : start + MAX_TEXTS_PER_EMBED_CALL],
+                model=model,
+                input_type="search_document",
+                embedding_types=["float"],
+                request_options=self.request_options,
+            )
+            if response.embeddings.float_ is None:
+                raise ValueError("Embeddings response is missing float_ field")
+            embeddings.extend(response.embeddings.float_)
         # NOTE: Return type `EmbedByTypeResponseEmbeddings` was removed temporarily due to limitations
         # in XCom serialization/deserialization of complex types like Cohere embeddings and Pydantic models.
         #
         # Tracking issue: https://github.com/apache/airflow/issues/50867
         # Once that issue is resolved, XCom (de)serialization of such types will be supported and
         # we can safely restore the `EmbedByTypeResponseEmbeddings` return type here.
-        if response.embeddings.float_ is None:
-            raise ValueError("Embeddings response is missing float_ field")
-        return response.embeddings.float_
+        return embeddings
 
     def rerank(
         self,
