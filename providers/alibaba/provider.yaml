@@ -184,6 +184,18 @@ connection-types:
             - string
             - 'null'
           format: password
+      auth_type:
+        label: Auth type (AK, RRSA, RAM_ROLE_ARN)
+        schema:
+          type:
+            - string
+            - 'null'
+      role_arn:
+        label: RAM role ARN
+        schema:
+          type:
+            - string
+            - 'null'
       project:
         label: Project
         schema:
