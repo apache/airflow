@@ -16,15 +16,18 @@
 # under the License.
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from copy import copy
 from typing import Any
 from urllib.parse import urlsplit
 
+from asgiref.sync import sync_to_async
 from packaging.version import Version
 
+from airflow.providers.common.compat.module_loading import import_string
 from airflow.providers.common.compat.sdk import AirflowOptionalProviderFeatureException
 from airflow.triggers.base import BaseTrigger, TriggerEvent
 
@@ -36,11 +39,12 @@ try:
             "WebSocketTrigger requires websockets>=17.4. Install apache-airflow-providers-standard[websocket]."
         )
 
-    from websockets.asyncio.client import connect
+    from websockets.asyncio.client import ClientConnection, connect
     from websockets.datastructures import Headers
     from websockets.exceptions import (
         ConnectionClosed,
         InvalidHeaderValue,
+        InvalidProxyStatus,
         InvalidStatus,
         InvalidURI,
         WebSocketException,
@@ -110,9 +114,32 @@ class _SameOriginConnect(connect):
         return target
 
 
+async def _receive_reply(
+    socket: ClientConnection, message_filter: Callable[[str], Awaitable[bool]] | None
+) -> str:
+    while True:
+        reply = await socket.recv()
+        if not isinstance(reply, str):
+            raise TypeError("WebSocketTrigger requires a text reply")
+        # Airflow stores the event in next_kwargs (JSONB on PostgreSQL).
+        if "\x00" in reply:
+            raise ValueError("WebSocket reply contains a NUL character")
+        if message_filter is None:
+            return reply
+        try:
+            matches = await message_filter(reply)
+        except Exception as exc:
+            # A filter error may include the reply or look like a transport failure.
+            raise RuntimeError(f"WebSocket message_filter failed ({type(exc).__name__})") from None
+        if not isinstance(matches, bool):
+            raise TypeError("message_filter must return a bool")
+        if matches:
+            return reply
+
+
 class WebSocketTrigger(BaseTrigger):
     """
-    Open a WebSocket, optionally send a text request, and fire on the first text reply.
+    Open a WebSocket, optionally send a text request, and fire on the first matching text reply.
 
     The event payload is the unmodified reply. The resuming operator decides what it means.
     A triggerer failover can also send the request concurrently, so the server must
@@ -121,6 +148,8 @@ class WebSocketTrigger(BaseTrigger):
     :param url: WebSocket endpoint using ``ws://`` or ``wss://``.
     :param message_to_send: Text to send after connecting. Omit to wait without sending.
     :param headers: Additional HTTP headers for the opening handshake.
+    :param message_filter: Dotted path to a synchronous function taking a text reply and
+        returning a bool. False keeps listening. Omit to accept the first text reply.
     """
 
     def __init__(
@@ -129,11 +158,13 @@ class WebSocketTrigger(BaseTrigger):
         url: str,
         message_to_send: str | None = None,
         headers: dict[str, str] | None = None,
+        message_filter: str | None = None,
     ) -> None:
         super().__init__()
         self.url = url
         self.message_to_send = message_to_send
         self.headers = copy(headers)
+        self.message_filter = message_filter
         self._validate_arguments()
 
     def _validate_arguments(self) -> None:
@@ -141,6 +172,8 @@ class WebSocketTrigger(BaseTrigger):
             raise TypeError("WebSocket URL must be a string")
         if self.message_to_send is not None and not isinstance(self.message_to_send, str):
             raise TypeError("message_to_send must be text")
+        if self.message_filter is not None and not isinstance(self.message_filter, str):
+            raise TypeError("message_filter must be a dotted import path")
         if self.headers is not None and (
             not isinstance(self.headers, dict)
             or any(not isinstance(k, str) or not isinstance(v, str) for k, v in self.headers.items())
@@ -185,12 +218,23 @@ class WebSocketTrigger(BaseTrigger):
         """Return the class path and arguments needed to reopen the connection."""
         return (
             "airflow.providers.standard.triggers.websocket.WebSocketTrigger",
-            {"url": self.url, "message_to_send": self.message_to_send, "headers": copy(self.headers)},
+            {
+                "url": self.url,
+                "message_to_send": self.message_to_send,
+                "headers": copy(self.headers),
+                "message_filter": self.message_filter,
+            },
         )
 
     async def run(self) -> AsyncIterator[TriggerEvent]:
         """Wait for one reply, releasing the connection before handing control back to Airflow."""
         self._validate_request()
+        message_filter = None
+        if self.message_filter is not None:
+            callback = await asyncio.to_thread(import_string, self.message_filter)
+            message_filter = sync_to_async(callback, thread_sensitive=False)
+
+        socket = None
         stage = "connect"
         try:
             async with _SameOriginConnect(
@@ -200,8 +244,13 @@ class WebSocketTrigger(BaseTrigger):
                     stage = "send"
                     await socket.send(self.message_to_send)
                 stage = "receive"
-                reply = await socket.recv()
+                reply = await _receive_reply(socket, message_filter)
                 stage = "close"
+        except asyncio.CancelledError:
+            # Interrupted close handshakes lose their timeout. close() resumes the same deadline.
+            if socket is not None:
+                await socket.close()
+            raise
         except TimeoutError:
             raise TimeoutError(f"WebSocket {stage} timed out") from None
         except (WebSocketException, OSError) as exc:
@@ -209,6 +258,8 @@ class WebSocketTrigger(BaseTrigger):
             detail = type(exc).__name__
             if isinstance(exc, InvalidStatus):
                 detail = f"HTTP {exc.response.status_code}"
+            elif isinstance(exc, InvalidProxyStatus):
+                detail = f"proxy HTTP {exc.response.status_code}"
             elif isinstance(exc, ConnectionClosed):
                 if exc.rcvd is not None:
                     detail += f", received {exc.rcvd.code}"
@@ -216,9 +267,4 @@ class WebSocketTrigger(BaseTrigger):
                     detail += f", sent {exc.sent.code}"
             raise ConnectionError(f"WebSocket {stage} failed ({detail})") from None
 
-        if not isinstance(reply, str):
-            raise TypeError("WebSocketTrigger requires a text reply")
-        # Airflow stores the event in next_kwargs (JSONB on PostgreSQL).
-        if "\x00" in reply:
-            raise ValueError("WebSocket reply contains a NUL character")
         yield TriggerEvent(reply)

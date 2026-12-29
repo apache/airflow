@@ -33,7 +33,7 @@ import websockets
 from websockets.asyncio.client import ClientConnection
 from websockets.asyncio.server import serve
 from websockets.datastructures import Headers
-from websockets.exceptions import ConnectionClosedError, InvalidStatus, WebSocketException
+from websockets.exceptions import ConnectionClosedError, InvalidProxyStatus, InvalidStatus, WebSocketException
 from websockets.frames import Close
 from websockets.http11 import Response
 
@@ -56,12 +56,44 @@ async def websocket_server(handler, **kwargs) -> AsyncIterator[str]:
         yield f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}"
 
 
+@asynccontextmanager
+async def stalled_close_server() -> AsyncIterator[str]:
+    release = asyncio.Event()
+
+    async def handle(socket):
+        socket.transport.pause_reading()
+        try:
+            await socket.send("done")
+            await release.wait()
+        finally:
+            socket.transport.resume_reading()
+
+    async with websocket_server(handle) as url:
+        try:
+            yield url
+        finally:
+            release.set()
+
+
+def _is_result(message: str) -> bool:
+    return message not in {"ack", "progress"}
+
+
+def _raise_timeout(message: str) -> bool:
+    raise TimeoutError(message)
+
+
 class TestWebSocketTrigger:
+    def test_filter_must_be_an_import_path(self):
+        with pytest.raises(TypeError, match="message_filter must be a dotted import path"):
+            WebSocketTrigger(url="ws://example.org", message_filter=_is_result)
+
     def test_serialization(self):
         kwargs = {
             "url": "wss://example.org/jobs?key=private",
             "headers": {"X-Request-ID": "request-7"},
             "message_to_send": "watch job 7",
+            "message_filter": f"{__name__}._is_result",
         }
         trigger = WebSocketTrigger(**kwargs)
         path, serialized = trigger.serialize()
@@ -76,7 +108,10 @@ class TestWebSocketTrigger:
         from airflow.sdk.serde import deserialize, serialize
 
         original = WebSocketTrigger(
-            url="wss://example.org", headers={"X-Request-ID": "R7"}, message_to_send=""
+            url="wss://example.org",
+            headers={"X-Request-ID": "R7"},
+            message_to_send="",
+            message_filter=f"{__name__}._is_result",
         )
         path, kwargs = original.serialize()
         restored = WebSocketTrigger(**deserialize(serialize(kwargs)))
@@ -278,6 +313,72 @@ class TestWebSocketTrigger:
             await anext(events)
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("reply", ["", '  {"status": "failed"} ', "done"])
+    async def test_filter_waits_for_first_match_on_same_connection(self, reply):
+        requests = []
+
+        async def handle(socket):
+            requests.append(await socket.recv())
+            for message in ("ack", "progress", reply, "later"):
+                await socket.send(message)
+
+        async with websocket_server(handle) as url:
+            trigger = WebSocketTrigger(
+                url=url, message_to_send="watch", message_filter=f"{__name__}._is_result"
+            )
+            _, kwargs = trigger.serialize()
+            restored = WebSocketTrigger(**kwargs)
+            assert [event.payload async for event in restored.run()] == [reply]
+        assert requests == ["watch"]
+
+    @pytest.mark.asyncio
+    async def test_close_before_match_fails(self):
+        async def handle(socket):
+            await socket.send("ack")
+
+        async with websocket_server(handle) as url:
+            trigger = WebSocketTrigger(url=url, message_filter=f"{__name__}._is_result")
+            with pytest.raises(ConnectionError, match="receive.*received 1000"):
+                await anext(trigger.run())
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("message_filter", "error"), [("missing_filter", ImportError), ("asyncio.sleep", TypeError)]
+    )
+    @mock.patch("airflow.providers.standard.triggers.websocket._SameOriginConnect", autospec=True)
+    async def test_invalid_filter_fails_before_connecting(self, connect, message_filter, error):
+        trigger = WebSocketTrigger(
+            url="wss://example.org", message_to_send="start", message_filter=message_filter
+        )
+        with pytest.raises(error):
+            await anext(trigger.run())
+        connect.assert_not_called()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("message_filter", "reply", "error", "diagnostic"),
+        [
+            ("json.loads", '"private"', TypeError, "message_filter must return a bool"),
+            (f"{__name__}._raise_timeout", "private", RuntimeError, "message_filter failed.*TimeoutError"),
+            ("json.loads", b"private", TypeError, "text reply"),
+            ("json.loads", "private\x00", ValueError, "NUL"),
+        ],
+    )
+    async def test_filter_failure_does_not_emit_or_expose_reply(
+        self, message_filter, reply, error, diagnostic
+    ):
+        async def handle(socket):
+            await socket.send(reply)
+
+        async with websocket_server(handle) as url:
+            trigger = WebSocketTrigger(url=url, message_filter=message_filter)
+            with pytest.raises(error, match=diagnostic) as exc:
+                await anext(trigger.run())
+        assert "private" not in str(exc.value)
+        if error is RuntimeError:
+            assert exc.value.__suppress_context__
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize("stage", ["connect", "send", "recv"])
     @mock.patch("airflow.providers.standard.triggers.websocket._SameOriginConnect", autospec=True)
     async def test_transport_failure_does_not_retry(self, connect, stage):
@@ -298,6 +399,11 @@ class TestWebSocketTrigger:
         ("stage", "failure", "diagnostic"),
         [
             ("connect", InvalidStatus(Response(403, "private", Headers(), b"private")), "connect.*HTTP 403"),
+            (
+                "connect",
+                InvalidProxyStatus(Response(503, "private", Headers({"X-ID": "private"}), b"private")),
+                r"^WebSocket connect failed \(proxy HTTP 503\)$",
+            ),
             ("send", ConnectionClosedError(None, None), "send.*ConnectionClosedError"),
             ("recv", ConnectionClosedError(None, Close(1009, "private")), "receive.*sent 1009"),
             ("recv", WebSocketException("private"), "receive.*WebSocketException"),
@@ -505,22 +611,27 @@ class TestWebSocketTrigger:
 
     @pytest.mark.asyncio
     async def test_slow_close_does_not_lose_reply(self):
-        release = asyncio.Event()
+        async with stalled_close_server() as url, asyncio.timeout(5):
+            assert (await anext(WebSocketTrigger(url=url).run())).payload == "done"
 
-        async def handle(socket):
-            socket.transport.pause_reading()
-            try:
-                await socket.send("done")
-                await release.wait()
-            finally:
-                socket.transport.resume_reading()
+    @pytest.mark.asyncio
+    async def test_cancellation_during_close_finishes_cleanup(self, monkeypatch):
+        closing = asyncio.get_running_loop().create_future()
+        close = ClientConnection.close
 
-        async with websocket_server(handle) as url:
-            try:
-                async with asyncio.timeout(5):
-                    assert (await anext(WebSocketTrigger(url=url).run())).payload == "done"
-            finally:
-                release.set()
+        async def observe_close(client, *args, **kwargs):
+            if not closing.done():
+                closing.set_result(client)
+            await close(client, *args, **kwargs)
+
+        monkeypatch.setattr(ClientConnection, "close", observe_close)
+        async with stalled_close_server() as url, asyncio.TaskGroup() as group:
+            pending = group.create_task(anext(WebSocketTrigger(url=url).run()))
+            client = await closing
+            pending.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await pending
+            assert client.close_code is not None
 
     @pytest.mark.asyncio
     async def test_nul_in_reply_is_rejected_before_event(self):

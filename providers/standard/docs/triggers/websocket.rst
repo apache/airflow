@@ -20,33 +20,69 @@
 WebSocketTrigger
 ================
 
-Use :class:`~airflow.providers.standard.triggers.websocket.WebSocketTrigger` in a deferrable
-operator when a service sends a single text reply over a WebSocket. The triggerer opens the
-connection, optionally sends a text request and waits for the first message. This frees the
-worker while the service processes the request.
+Use :class:`~airflow.providers.standard.triggers.websocket.WebSocketTrigger` from a
+:ref:`deferrable operator <deferring/writing>` to wait for one text reply. The operator releases
+its worker slot while the triggerer holds the connection open. The trigger can send a request
+on that connection, ignore intermediate messages and pass the first matching reply to the operator.
 
-Install the optional dependency (``websockets>=17.4``) wherever you import or run the trigger,
-including on the triggerer. Make sure the triggerer can reach the service.
+Choose a WebSocket when the service pushes results or requires the request and reply on the
+same connection. If the service keeps a durable status endpoint, polling can be simpler,
+especially when a client that disconnects would miss the result.
 
-.. code-block:: bash
+Set up Airflow
+--------------
 
-    pip install 'apache-airflow-providers-standard[websocket]'
+1. In your Airflow environment, set ``AIRFLOW_VERSION`` to the version you currently run.
+   Install the Standard provider with the ``websocket`` extra wherever the Dag is parsed or
+   executed and on every triggerer. This extra installs ``websockets>=17.4``.
+
+   .. code-block:: bash
+
+       pip install "apache-airflow==${AIRFLOW_VERSION}" 'apache-airflow-providers-standard[websocket]'
+
+2. Run at least one triggerer alongside the scheduler. For a self-managed deployment without
+   a running triggerer, start one with ``airflow triggerer``. Check that the triggerer can
+   reach the endpoint and trusts its TLS certificate.
+3. If the service sends only the final reply, omit ``message_filter`` in the example below.
+   Otherwise, deploy the filter on every triggerer and restart the triggerers after deployment.
 
 Wait for an export
 ------------------
 
-Suppose an export service accepts a request ID and sends a single JSON message when the export
-finishes. The service returns the same result if a client repeats the request. In this Airflow 3
-example the operator passes the expected ID to its resume method, so it can check the reply
-even if a different worker resumes the task.
+In this Airflow 3 example, the export service accepts a request ID and sends JSON text messages
+on the same connection. An acknowledgement and progress update precede the result.
+
+.. code-block:: text
+
+    {"status": "accepted"}
+    {"status": "running", "percent": 60}
+    {"status": "succeeded", "request_id": "<the ID from the request>"}
+
+Define the filter in ``my_project/filters.py`` in a Python package installed on the triggerers.
+The triggerer must be able to import it independently of your Dag bundle.
 
 .. code-block:: python
 
     import json
-    from datetime import timedelta
+
+
+    def is_export_result(message: str) -> bool:
+        return json.loads(message)["status"] in {"succeeded", "failed", "cancelled"}
+
+
+Include terminal failures so the operator can act on them immediately. Returning ``False``
+keeps listening without resending the request. Returning ``True`` delivers the original text.
+
+Save the following as ``websocket_export.py`` in your Dag folder. Replace the example URL
+with your service endpoint and adapt the request and filter to its message format.
+
+.. code-block:: python
+
+    import json
+    from datetime import UTC, datetime, timedelta
 
     from airflow.providers.standard.triggers.websocket import WebSocketTrigger
-    from airflow.sdk import BaseOperator
+    from airflow.sdk import DAG, BaseOperator
 
 
     class ExportOperator(BaseOperator):
@@ -56,6 +92,7 @@ even if a different worker resumes the task.
             self.defer(
                 trigger=WebSocketTrigger(
                     url="wss://exports.example.org/jobs",
+                    message_filter="my_project.filters.is_export_result",
                     message_to_send=json.dumps({"action": "export", "request_id": request_id}),
                 ),
                 method_name="execute_complete",
@@ -71,14 +108,32 @@ even if a different worker resumes the task.
                 raise ValueError("Export did not succeed")
 
 
-The trigger delivers the first text message unchanged, including an empty string. The operator
-decides whether that message indicates success. If your service sends acknowledgements or
-progress updates before the result, use a trigger that understands that protocol.
+    with DAG(
+        dag_id="websocket_export",
+        start_date=datetime(2025, 1, 1, tzinfo=UTC),
+        schedule=None,
+        catchup=False,
+    ):
+        ExportOperator(task_id="export")
 
-Omit ``message_to_send`` to listen without sending a request. An empty string sends an empty
-text message. Use ``wss://`` for encrypted connections and keep sensitive data out of replies
-because Airflow stores the event payload and may log it. The trigger suppresses WebSocket
-protocol debug logs, but this does not prevent Airflow from logging events.
+
+Unpause and trigger ``websocket_export`` in the Airflow UI. The task defers while waiting
+for a result. When a reply matches, Airflow resumes the task in ``execute_complete``.
+The operator checks the original request ID and succeeds only for ``succeeded``.
+Passing the ID through ``kwargs`` makes it available even if a different worker resumes the task.
+
+Configure the exchange
+----------------------
+
+* Omit ``message_to_send`` to listen without sending a request. An empty string sends an empty
+  text message.
+* Omit ``message_filter`` to accept the first text message, including an empty string.
+  Otherwise, supply a dotted import path to a trusted synchronous function. The trigger loads
+  it before connecting and calls it in a worker thread for each text reply. Keep it quick and
+  free of side effects. An exception or a non-boolean return value fails the trigger.
+* Set ``timeout`` on ``defer()`` to bound the wait if the service stays silent or no reply matches.
+* Use ``wss://`` for encrypted connections. Keep sensitive data out of replies because Airflow
+  stores the event payload and may log it even though the trigger suppresses wire debug logs.
 
 Request and connection settings
 -------------------------------
@@ -100,7 +155,9 @@ credentials, omit the ``Authorization`` header. Airflow reserves the keys ``__cl
 ``__id__``, ``__type`` and ``__var`` for serialization.
 
 The trigger closes the connection before delivering the event, with a one-second close timeout.
-Other timeouts use the `websockets client defaults <https://websockets.readthedocs.io/en/stable/reference/asyncio/client.html>`_.
+If cancellation interrupts the closing handshake, the trigger waits for the remainder of
+that timeout before propagating cancellation. Other timeouts use the
+`websockets client defaults <https://websockets.readthedocs.io/en/stable/reference/asyncio/client.html>`_.
 With ``websockets`` 17.4, opening the connection has a 10-second timeout.
 The client sends a ping every 20 seconds and expects a pong within 20 seconds. These timeouts
 do not limit the total duration of a healthy connection. The client uses the triggerer's
@@ -112,11 +169,10 @@ return a file location in the reply and retrieve the file in the operator.
 Failures and retries
 --------------------
 
-A binary reply, invalid UTF-8, an oversized message or a connection that closes before a reply
-fails the trigger. The trigger also rejects text containing a NUL character because PostgreSQL
-cannot store it in the event's JSONB column. Set a timeout on
-``defer()`` to limit the wait for a silent service. Closing the socket does not send a command
-to cancel the remote operation.
+A binary reply, invalid UTF-8, an oversized message or a connection that closes before a
+matching reply fails the trigger. The trigger rejects text containing a NUL character before
+filtering because PostgreSQL cannot store it in the event's JSONB column. Closing the socket
+does not send a command to cancel the remote operation.
 
 .. warning::
 
@@ -125,3 +181,16 @@ to cancel the remote operation.
     must atomically associate each request ID with a single operation. In the example the
     service returns the original export result to every client using the same ID, even if
     the export finished while a client was disconnected.
+
+Troubleshooting
+---------------
+
+* **The task stays deferred.** Check the triggerer's health and available capacity. Confirm
+  that the service sends a final message the filter accepts, including after a reconnect.
+* **The filter cannot be imported.** Test ``from my_project.filters import is_export_result``
+  in the triggerer's Python environment. Installing it only on the worker is insufficient.
+* **The connection fails.** A ``proxy HTTP 503`` error identifies the configured proxy.
+  An ``HTTP 403`` response during the opening handshake is a reason to check the endpoint
+  and its authentication requirements.
+* **The connection closes before the result.** Check the service and proxy idle timeouts.
+  The trigger does not reconnect within the same run. A task retry opens a new connection.
