@@ -2972,9 +2972,7 @@ export const $ConnectionResponse = {
         port: {
             anyOf: [
                 {
-                    type: 'integer',
-                    maximum: 65535,
-                    minimum: 0
+                    type: 'integer'
                 },
                 {
                     type: 'null'
