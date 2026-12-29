@@ -16,21 +16,25 @@
 # under the License.
 from __future__ import annotations
 
+import json
 import warnings
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import pytest
 
 from airflow.exceptions import AirflowProviderDeprecationWarning
 from airflow.providers.common.ai.hooks.llamaindex import LlamaIndexHook
+from airflow.providers.common.compat.sdk import BaseHook, Connection
 
 
-def _conn(password: str = "", host: str = "", extra: dict | None = None) -> MagicMock:
-    mock_conn = MagicMock()
-    mock_conn.password = password
-    mock_conn.host = host
-    mock_conn.extra_dejson = extra or {}
-    return mock_conn
+def _conn(password: str = "", host: str = "", extra: dict | None = None) -> Connection:
+    return Connection(
+        conn_id="llamaindex_default",
+        conn_type="llamaindex",
+        password=password,
+        host=host,
+        extra=json.dumps(extra or {}),
+    )
 
 
 class TestLlamaIndexHookInit:
@@ -177,8 +181,8 @@ class TestResolveModel:
 
 
 class TestGetEmbeddingModel:
-    @patch("llama_index.embeddings.openai.OpenAIEmbedding")
-    @patch.object(LlamaIndexHook, "get_connection")
+    @patch("llama_index.embeddings.openai.OpenAIEmbedding", autospec=True)
+    @patch.object(BaseHook, "get_connection", autospec=True)
     def test_dispatches_with_api_key(self, mock_get_conn, mock_cls):
         mock_get_conn.return_value = _conn(password="sk-test")
         hook = LlamaIndexHook(embed_model="text-embedding-3-small")
@@ -189,8 +193,8 @@ class TestGetEmbeddingModel:
         mock_cls.assert_called_once_with(model="text-embedding-3-small", api_key="sk-test")
         assert result is mock_cls.return_value
 
-    @patch("llama_index.embeddings.openai.OpenAIEmbedding")
-    @patch.object(LlamaIndexHook, "get_connection")
+    @patch("llama_index.embeddings.openai.OpenAIEmbedding", autospec=True)
+    @patch.object(BaseHook, "get_connection", autospec=True)
     def test_dispatches_with_api_base(self, mock_get_conn, mock_cls):
         mock_get_conn.return_value = _conn(password="sk-test", host="http://localhost:11434/v1")
         hook = LlamaIndexHook(embed_model="text-embedding-3-small")
@@ -203,8 +207,8 @@ class TestGetEmbeddingModel:
             api_base="http://localhost:11434/v1",
         )
 
-    @patch("llama_index.embeddings.openai.OpenAIEmbedding")
-    @patch.object(LlamaIndexHook, "get_connection")
+    @patch("llama_index.embeddings.openai.OpenAIEmbedding", autospec=True)
+    @patch.object(BaseHook, "get_connection", autospec=True)
     def test_dispatches_with_embedding_kwargs(self, mock_get_conn, mock_cls, caplog):
         mock_get_conn.return_value = _conn(password="sk-test")
         mock_cls.model_fields = {"api_key": None, "dimensions": None, "timeout": None}
@@ -236,7 +240,7 @@ class TestGetEmbeddingModel:
             ("kwargs", True),
         ],
     )
-    @patch.object(LlamaIndexHook, "get_connection")
+    @patch.object(BaseHook, "get_connection", autospec=True)
     def test_warns_about_unsupported_embedding_kwargs(
         self, mock_get_conn, caplog, embedding_kwarg, expect_warning
     ):
@@ -251,7 +255,7 @@ class TestGetEmbeddingModel:
         warning = f"OpenAIEmbedding ignores unsupported embedding_kwargs: ['{embedding_kwarg}']"
         assert (warning in caplog.messages) is expect_warning
 
-    @patch.object(LlamaIndexHook, "get_connection")
+    @patch.object(BaseHook, "get_connection", autospec=True)
     def test_embedding_kwargs_overrides_model_name(self, mock_get_conn):
         mock_get_conn.return_value = _conn(password="sk-test")
         hook = LlamaIndexHook(
@@ -263,7 +267,7 @@ class TestGetEmbeddingModel:
 
         assert embedding_model.model_name == "custom-value"
 
-    @patch.object(LlamaIndexHook, "get_connection")
+    @patch.object(BaseHook, "get_connection", autospec=True)
     def test_model_in_embedding_kwargs_raises(self, mock_get_conn):
         mock_get_conn.return_value = _conn(password="sk-test")
         hook = LlamaIndexHook(
@@ -274,8 +278,8 @@ class TestGetEmbeddingModel:
         with pytest.raises(TypeError, match="multiple values.*model"):
             hook.get_embedding_model()
 
-    @patch("llama_index.embeddings.openai.OpenAIEmbedding")
-    @patch.object(LlamaIndexHook, "get_connection")
+    @patch("llama_index.embeddings.openai.OpenAIEmbedding", autospec=True)
+    @patch.object(BaseHook, "get_connection", autospec=True)
     def test_resolves_model_from_extra(self, mock_get_conn, mock_cls):
         mock_get_conn.return_value = _conn(
             password="sk-test", extra={"embed_model": "text-embedding-3-large"}
@@ -286,7 +290,7 @@ class TestGetEmbeddingModel:
 
         mock_cls.assert_called_once_with(model="text-embedding-3-large", api_key="sk-test")
 
-    @patch.object(LlamaIndexHook, "get_connection")
+    @patch.object(BaseHook, "get_connection", autospec=True)
     def test_raises_when_no_model_anywhere(self, mock_get_conn):
         mock_get_conn.return_value = _conn(password="sk-test")
         hook = LlamaIndexHook()
@@ -296,8 +300,8 @@ class TestGetEmbeddingModel:
 
 
 class TestGetLlm:
-    @patch("llama_index.llms.openai.OpenAI")
-    @patch.object(LlamaIndexHook, "get_connection")
+    @patch("llama_index.llms.openai.OpenAI", autospec=True)
+    @patch.object(BaseHook, "get_connection", autospec=True)
     def test_dispatches_with_api_key(self, mock_get_conn, mock_cls):
         mock_get_conn.return_value = _conn(password="sk-test")
         hook = LlamaIndexHook(llm_model="gpt-4o")
@@ -307,7 +311,7 @@ class TestGetLlm:
         mock_cls.assert_called_once_with(model="gpt-4o", api_key="sk-test")
         assert result is mock_cls.return_value
 
-    @patch.object(LlamaIndexHook, "get_connection")
+    @patch.object(BaseHook, "get_connection", autospec=True)
     def test_raises_when_no_llm_model(self, mock_get_conn):
         mock_get_conn.return_value = _conn(password="sk-test")
         hook = LlamaIndexHook()
@@ -317,8 +321,8 @@ class TestGetLlm:
 
 
 class TestConnectionTest:
-    @patch("llama_index.llms.openai.OpenAI")
-    @patch.object(LlamaIndexHook, "get_connection")
+    @patch("llama_index.llms.openai.OpenAI", autospec=True)
+    @patch.object(BaseHook, "get_connection", autospec=True)
     def test_successful_connection(self, mock_get_conn, mock_cls):
         mock_get_conn.return_value = _conn(password="sk-test", extra={"llm_model": "gpt-4o"})
 
@@ -328,8 +332,8 @@ class TestConnectionTest:
         assert success is True
         assert message == "Model resolved successfully."
 
-    @patch("llama_index.llms.openai.OpenAI")
-    @patch.object(LlamaIndexHook, "get_connection")
+    @patch("llama_index.llms.openai.OpenAI", autospec=True)
+    @patch.object(BaseHook, "get_connection", autospec=True)
     def test_failed_connection(self, mock_get_conn, mock_cls):
         mock_get_conn.return_value = _conn(password="sk-test", extra={"llm_model": "gpt-4o"})
         mock_cls.side_effect = ValueError("Invalid API key")
@@ -340,7 +344,7 @@ class TestConnectionTest:
         assert success is False
         assert "Invalid API key" in message
 
-    @patch.object(LlamaIndexHook, "get_connection")
+    @patch.object(BaseHook, "get_connection", autospec=True)
     def test_non_openai_model_name_fails(self, mock_get_conn):
         """The real ``OpenAI`` class only rejects a model name once ``.metadata`` is read."""
         mock_get_conn.return_value = _conn(password="sk-test", extra={"llm_model": "llama3.2"})
@@ -350,7 +354,7 @@ class TestConnectionTest:
         assert success is False
         assert "Unknown model 'llama3.2'" in message
 
-    @patch.object(LlamaIndexHook, "get_connection")
+    @patch.object(BaseHook, "get_connection", autospec=True)
     def test_failed_connection_no_model(self, mock_get_conn):
         mock_get_conn.return_value = _conn()
 

@@ -40,7 +40,10 @@ For each listed method, the introspection engine:
 
 1. Builds a JSON Schema from the method signature (``inspect.signature`` +
    ``get_type_hints``).
-2. Extracts the description from the first paragraph of the docstring.
+2. Extracts the description from the first paragraph of the docstring. When the docstring has
+   a Sphinx ``:return:`` or Google ``Returns:`` section, the description is laid out as
+   ``<summary>`` and ``<returns>`` tags, the same way pydantic-ai describes a function tool,
+   and notes that the result is sent back as text.
 3. Enriches parameter descriptions from Sphinx ``:param:`` or Google
    ``Args:`` blocks.
 
@@ -163,6 +166,8 @@ A call to a method that is not listed, such as ``s3_delete_objects``, got
 An exception from the hook is different: it fails the run, and the task with it.
 Reading a key that does not exist ended the run with ``ClientError: An error occurred
 (404) when calling the HeadObject operation: Not Found``.
+The same holds when the model's code calls the method from :doc:`../code_mode`'s
+``run_code``, even if the code catches the exception.
 
 The pin fixes the bucket and leaves every key in it to the model. Give
 ``aws_reports_reader`` credentials that can read only that bucket, so the connection
@@ -178,7 +183,8 @@ chose. ``headers``, ``data`` and any other request keyword (``**request_kwargs``
 open too. ``HttpHook.run`` also returns a ``requests.Response``, which is not
 JSON-compatible, so the model sees only the string form of the ``Response`` object, not
 the body. Do not expose ``HttpHook.run`` through
-``HookToolset``.
+``HookToolset``; use :ref:`HttpToolset <howto/toolset:http>` to give an agent one fixed
+HTTP ``GET`` endpoint.
 
 Parameters
 ----------

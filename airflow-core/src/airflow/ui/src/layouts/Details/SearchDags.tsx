@@ -85,7 +85,7 @@ export const SearchDags = ({
   // it is already showing without waiting for the state it just set.
   const search = useDebouncedCallback((value: string, anywhere: boolean) => {
     void queryClient
-      .fetchQuery({
+      .query({
         queryFn: () =>
           DagService.getDagsUi({
             ...buildNameArg(value, anywhere),
@@ -124,7 +124,12 @@ export const SearchDags = ({
   return (
     <SearchSelect
       controlEnd={
-        <AdvancedSearchToggle enabled={matchAnywhere} onToggle={onToggleMatchAnywhere} variant="addon" />
+        <AdvancedSearchToggle
+          enabled={matchAnywhere}
+          onToggle={onToggleMatchAnywhere}
+          roundedRight={false}
+          variant="addon"
+        />
       }
       formatOptionLabel={formatOptionLabel}
       inputValue={text}

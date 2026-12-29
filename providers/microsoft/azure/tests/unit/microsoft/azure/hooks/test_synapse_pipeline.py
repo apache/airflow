@@ -17,10 +17,11 @@
 from __future__ import annotations
 
 import json
-from unittest.mock import AsyncMock, MagicMock, PropertyMock, patch
+from unittest.mock import ANY, AsyncMock, MagicMock, PropertyMock, patch
 
 import pytest
 from azure.synapse.artifacts import ArtifactsClient
+from azure.synapse.artifacts.aio import ArtifactsClient as AsyncArtifactsClient
 
 from airflow.models.connection import Connection
 from airflow.providers.microsoft.azure.hooks.synapse import (
@@ -81,40 +82,36 @@ class TestAzureSynapsePipelineHook:
 
         return client
 
-    @patch(f"{MODULE}.ClientSecretCredential")
+    @patch(f"{MODULE}.ClientSecretCredential", autospec=True)
     def test_get_connection_by_credential_client_secret(self, mock_credential):
         hook = AzureSynapsePipelineHook(
             azure_synapse_conn_id=DEFAULT_CONNECTION_CLIENT_SECRET,
             azure_synapse_workspace_dev_endpoint=AZURE_SYNAPSE_WORKSPACE_DEV_ENDPOINT,
         )
 
-        with patch.object(hook, "_create_client") as mock_create_client:
-            mock_create_client.return_value = MagicMock()
-
+        with patch.object(hook, "_create_client", autospec=True) as mock_create_client:
             connection = hook.get_conn()
             assert connection is not None
             mock_create_client.assert_called_with(
-                mock_credential(),
+                mock_credential.return_value,
                 AZURE_SYNAPSE_WORKSPACE_DEV_ENDPOINT,
             )
 
-    @patch(f"{MODULE}.get_sync_default_azure_credential")
+    @patch(f"{MODULE}.get_sync_default_azure_credential", autospec=True)
     def test_get_conn_by_default_azure_credential(self, mock_default_azure_credential):
         hook = AzureSynapsePipelineHook(
             azure_synapse_conn_id=DEFAULT_CONNECTION_DEFAULT_CREDENTIAL,
             azure_synapse_workspace_dev_endpoint=AZURE_SYNAPSE_WORKSPACE_DEV_ENDPOINT,
         )
 
-        with patch.object(hook, "_create_client") as mock_create_client:
-            mock_create_client.return_value = MagicMock()
-
+        with patch.object(hook, "_create_client", autospec=True) as mock_create_client:
             connection = hook.get_conn()
             assert connection is not None
             mock_default_azure_credential.assert_called_with(
                 managed_identity_client_id=None, workload_identity_tenant_id=None
             )
             mock_create_client.assert_called_with(
-                mock_default_azure_credential(),
+                mock_default_azure_credential.return_value,
                 AZURE_SYNAPSE_WORKSPACE_DEV_ENDPOINT,
             )
 
@@ -161,7 +158,7 @@ class TestAzureSynapsePipelineHook:
     def test_wait_for_pipeline_run_status(self, hook, pipeline_run_status, expected_status, expected_output):
         config = {"run_id": RUN_ID, "timeout": 3, "check_interval": 1, "expected_statuses": expected_status}
 
-        with patch.object(AzureSynapsePipelineHook, "get_pipeline_run") as mock_pipeline_run:
+        with patch.object(AzureSynapsePipelineHook, "get_pipeline_run", autospec=True) as mock_pipeline_run:
             mock_pipeline_run.return_value.status = pipeline_run_status
 
             if expected_output != "timeout":
@@ -208,9 +205,9 @@ class TestAzureSynapsePipelineAsyncHook:
         )
 
     @pytest.mark.asyncio
-    @patch(f"{MODULE}.AzureSynapsePipelineAsyncHook.get_pipeline_run")
+    @patch(f"{MODULE}.AzureSynapsePipelineAsyncHook.get_pipeline_run", autospec=True)
     async def test_get_pipeline_run_status(self, mock_get_pipeline_run):
-        mock_pipeline = AsyncMock()
+        mock_pipeline = MagicMock(spec=["status"])
         mock_pipeline.status = "InProgress"
         mock_get_pipeline_run.return_value = mock_pipeline
 
@@ -221,12 +218,12 @@ class TestAzureSynapsePipelineAsyncHook:
 
         result = await hook.get_pipeline_run_status(RUN_ID)
 
-        mock_get_pipeline_run.assert_called_once_with(RUN_ID)
+        mock_get_pipeline_run.assert_called_once_with(ANY, RUN_ID)
         assert result == "InProgress"
 
     @pytest.mark.asyncio
-    @patch(f"{MODULE}.AsyncArtifactsClient")
-    @patch(f"{MODULE}.AsyncClientSecretCredential")
+    @patch(f"{MODULE}.AsyncArtifactsClient", autospec=True)
+    @patch(f"{MODULE}.AsyncClientSecretCredential", autospec=True)
     async def test_get_async_conn_client_secret(self, mock_credential, mock_client):
         hook = AzureSynapsePipelineAsyncHook(
             azure_synapse_conn_id=DEFAULT_CONNECTION_CLIENT_SECRET,
@@ -249,10 +246,10 @@ class TestAzureSynapsePipelineAsyncHook:
         )
 
     @pytest.mark.asyncio
-    @patch(f"{MODULE}.AsyncArtifactsClient")
-    @patch(f"{MODULE}.AsyncClientSecretCredential")
+    @patch(f"{MODULE}.AsyncArtifactsClient", autospec=True)
+    @patch(f"{MODULE}.AsyncClientSecretCredential", autospec=True)
     async def test_get_async_conn_does_not_touch_extra_dejson(self, mock_credential, mock_client):
-        conn = MagicMock()
+        conn = MagicMock(spec=["login", "password", "extra"])
         conn.login = "clientId"
         conn.password = "clientSecret"
         conn.extra = json.dumps({"tenantId": "tenantId"})
@@ -263,7 +260,7 @@ class TestAzureSynapsePipelineAsyncHook:
             azure_synapse_conn_id=DEFAULT_CONNECTION_CLIENT_SECRET,
             azure_synapse_workspace_dev_endpoint=AZURE_SYNAPSE_WORKSPACE_DEV_ENDPOINT,
         )
-        with patch(f"{MODULE}.get_async_connection", new=AsyncMock(return_value=conn)):
+        with patch(f"{MODULE}.get_async_connection", autospec=True, return_value=conn):
             result = await hook.get_async_conn()
         assert result is mock_client.return_value
         mock_credential.assert_called_with(
@@ -273,10 +270,10 @@ class TestAzureSynapsePipelineAsyncHook:
         )
 
     @pytest.mark.asyncio
-    @patch(f"{MODULE}.AsyncArtifactsClient")
-    @patch(f"{MODULE}.AsyncClientSecretCredential")
+    @patch(f"{MODULE}.AsyncArtifactsClient", autospec=True)
+    @patch(f"{MODULE}.AsyncClientSecretCredential", autospec=True)
     async def test_get_async_conn_uses_get_async_connection(self, mock_credential, mock_client):
-        conn = MagicMock()
+        conn = MagicMock(spec=["login", "password", "extra"])
         conn.login = "clientId"
         conn.password = "clientSecret"
         conn.extra = json.dumps({"tenantId": "tenantId"})
@@ -284,13 +281,13 @@ class TestAzureSynapsePipelineAsyncHook:
             azure_synapse_conn_id=DEFAULT_CONNECTION_CLIENT_SECRET,
             azure_synapse_workspace_dev_endpoint=AZURE_SYNAPSE_WORKSPACE_DEV_ENDPOINT,
         )
-        with patch(f"{MODULE}.get_async_connection", new=AsyncMock(return_value=conn)) as mock_get:
+        with patch(f"{MODULE}.get_async_connection", autospec=True, return_value=conn) as mock_get:
             await hook.get_async_conn()
         mock_get.assert_awaited_once_with(DEFAULT_CONNECTION_CLIENT_SECRET)
 
     @pytest.mark.asyncio
-    @patch(f"{MODULE}.AsyncArtifactsClient")
-    @patch(f"{MODULE}.AsyncDefaultAzureCredential")
+    @patch(f"{MODULE}.AsyncArtifactsClient", autospec=True)
+    @patch(f"{MODULE}.AsyncDefaultAzureCredential", autospec=True)
     async def test_get_async_conn_default_credential(self, mock_default_credential, mock_client):
         hook = AzureSynapsePipelineAsyncHook(
             azure_synapse_conn_id=DEFAULT_CONNECTION_DEFAULT_CREDENTIAL,
@@ -322,7 +319,7 @@ class TestAzureSynapsePipelineAsyncHook:
             await hook.get_async_conn()
 
     @pytest.mark.asyncio
-    @patch(f"{MODULE}.AzureSynapsePipelineAsyncHook.get_async_conn")
+    @patch(f"{MODULE}.AzureSynapsePipelineAsyncHook.get_async_conn", autospec=True)
     async def test_refresh_conn(self, mock_get_async_conn):
         hook = AzureSynapsePipelineAsyncHook(
             azure_synapse_conn_id=DEFAULT_CONNECTION_CLIENT_SECRET,
@@ -340,7 +337,7 @@ class TestAzureSynapsePipelineAsyncHook:
             azure_synapse_workspace_dev_endpoint=AZURE_SYNAPSE_WORKSPACE_DEV_ENDPOINT,
         )
 
-        mock_conn = AsyncMock()
+        mock_conn = AsyncMock(spec=AsyncArtifactsClient)
         hook._async_conn = mock_conn
 
         await hook.close()
@@ -355,7 +352,7 @@ class TestAzureSynapsePipelineAsyncHook:
             azure_synapse_workspace_dev_endpoint=AZURE_SYNAPSE_WORKSPACE_DEV_ENDPOINT,
         )
 
-        mock_conn = AsyncMock()
+        mock_conn = AsyncMock(spec=AsyncArtifactsClient)
         hook._async_conn = mock_conn
 
         async with hook:

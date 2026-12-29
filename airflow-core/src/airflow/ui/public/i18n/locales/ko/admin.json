@@ -22,12 +22,12 @@
       "port": "포트"
     },
     "connection_one": "커넥션",
-    "connection_other": "커넥션들",
+    "connection_other": "커넥션",
     "delete": {
       "deleteConnection_one": "커넥션 1개 삭제",
       "deleteConnection_other": "커넥션 {{count, number}}개 삭제",
       "firstConfirmMessage_one": "다음 커넥션을 삭제하려고 합니다:",
-      "firstConfirmMessage_other": "다음 커넥션들을 삭제하려고 합니다:",
+      "firstConfirmMessage_other": "다음 커넥션을 삭제하려고 합니다:",
       "title": "커넥션 삭제"
     },
     "duplicate": "커넥션 복제",
@@ -47,7 +47,7 @@
     "nothingFound": {
       "description": "환경 변수나 시크릿 매니저를 통해 정의된 커넥션은 여기에 표시되지 않습니다.",
       "documentationLink": "자세한 내용은 Airflow 문서를 참고하세요.",
-      "learnMore": "이러한 커넥션은 런타임 시점에 해결되며 UI에는 표시되지 않습니다.",
+      "learnMore": "이러한 커넥션은 런타임 시점에 조회되며 UI에는 표시되지 않습니다.",
       "title": "커넥션을 찾을 수 없습니다."
     },
     "searchPlaceholder": "커넥션 검색",
@@ -75,11 +75,11 @@
     "button": "삭제",
     "modal": {
       "confirmButton": "네, 삭제합니다",
-      "secondConfirmMessage": "이 작업은 영구적으로 삭제되며 되돌릴 수 없습니다.",
+      "secondConfirmMessage": "이 작업은 영구적이며 되돌릴 수 없습니다.",
       "thirdConfirmMessage": "정말로 계속하시겠습니까?"
     },
     "selected": "선택됨",
-    "tooltip": "선택된 커넥션들 삭제"
+    "tooltip": "선택된 커넥션 삭제"
   },
   "formActions": {
     "save": "저장"
@@ -108,7 +108,7 @@
       "source": "소스"
     },
     "importError_one": "플러그인 가져오기 오류",
-    "importError_other": "플러그인 가져오기 오류들",
+    "importError_other": "플러그인 가져오기 오류",
     "plugin_one": "플러그인",
     "plugin_other": "플러그인",
     "searchPlaceholder": "파일로 검색"
@@ -122,7 +122,7 @@
     },
     "edit": "풀 편집",
     "form": {
-      "checkbox": "열린 풀 슬롯 계산 시 연기된 태스크 포함",
+      "checkbox": "사용 가능한 풀 슬롯 계산 시 연기된 태스크 포함",
       "description": "설명",
       "includeDeferred": "연기됨 포함",
       "nameMaxLength": "이름은 최대 256자까지 입력할 수 있습니다",
@@ -157,9 +157,9 @@
       "deleteVariable_one": "변수 1개 삭제",
       "deleteVariable_other": "변수 {{count, number}}개 삭제",
       "firstConfirmMessage_one": "다음 변수를 삭제하려고 합니다:",
-      "firstConfirmMessage_other": "다음 변수들을 삭제하려고 합니다:",
+      "firstConfirmMessage_other": "다음 변수를 삭제하려고 합니다:",
       "title": "변수 삭제",
-      "tooltip": "선택된 변수들 삭제"
+      "tooltip": "선택된 변수 삭제"
     },
     "edit": "변수 편집",
     "form": {
@@ -171,7 +171,7 @@
     "import": {
       "button": "가져오기",
       "conflictResolution": "변수 충돌 해결 방법 선택",
-      "errorParsingJsonFile": "JSON 파일 구문 분석 오류: 변수들이 포함된 JSON 파일을 업로드하세요 (예: {\"key\": \"value\", ...}).",
+      "errorParsingJsonFile": "JSON 파일 구문 분석 오류: 변수가 포함된 JSON 파일을 업로드하세요 (예: {\"key\": \"value\", ...}).",
       "options": {
         "fail": {
           "description": "기존 변수가 존재하는 경우 가져오기를 실패합니다.",
@@ -189,11 +189,11 @@
       "parsingFile": "파일 구문 분석 중...",
       "title": "변수 가져오기",
       "upload": "JSON 파일 업로드",
-      "uploadPlaceholder": "변수를 포함한 JSON 파일 업로드 (e.g., {\"key\": \"value\", ...})"
+      "uploadPlaceholder": "변수를 포함한 JSON 파일 업로드 (예: {\"key\": \"value\", ...})"
     },
     "noRowsMessage": "변수를 찾을 수 없습니다",
     "searchPlaceholder": "키 검색",
     "variable_one": "변수",
-    "variable_other": "변수들"
+    "variable_other": "변수"
   }
 }

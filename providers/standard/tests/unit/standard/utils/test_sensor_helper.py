@@ -205,7 +205,7 @@ class TestSensorHelper:
         for dttm in self.DTTM_FILTER:
             self.create_dag_run(dag=dag, execution_date=dttm, session=session)
 
-        with mock.patch.object(DagBag, "get_dag") as mock_get_dag:
+        with mock.patch.object(DagBag, "get_dag", autospec=True) as mock_get_dag:
             mock_get_dag.return_value = dag
 
             dttm_filter = [pendulum.instance(dttm) for dttm in self.DTTM_FILTER]
@@ -394,7 +394,7 @@ class TestSensorHelper:
                 dag=dag, task_states=dttm_to_subtask_state[dttm], execution_date=dttm, session=session
             )
 
-        with mock.patch.object(DagBag, "get_dag") as mock_get_dag:
+        with mock.patch.object(DagBag, "get_dag", autospec=True) as mock_get_dag:
             mock_get_dag.return_value = dag
 
             dttm_filter = [pendulum.instance(dttm) for dttm in self.DTTM_FILTER]
@@ -498,6 +498,52 @@ def test_get_count_by_matched_states(
     from airflow.providers.standard.utils.sensor_helper import _get_count_by_matched_states
 
     count = _get_count_by_matched_states(run_id_task_state_map=run_id_task_state_map, states=states)
+    assert count == expected_count
+
+
+@pytest.mark.parametrize(
+    ("run_id_task_state_map", "states", "any_instance", "expected_count"),
+    [
+        pytest.param(
+            {"r1": {"g.a": "failed", "g.b": "running"}, "r2": {"g.a": "success", "g.b": "success"}},
+            ["failed"],
+            True,
+            1,
+            id="any-instance-one-failed",
+        ),
+        pytest.param({"r1": {}}, ["failed"], True, 0, id="any-instance-no-task-instances"),
+        pytest.param(
+            {"r1": {"g.m_0": "success", "g.m_1": "removed"}},
+            ["success"],
+            False,
+            1,
+            id="removed-map-index-ignored",
+        ),
+        pytest.param(
+            {"r1": {"g.m_0": "removed", "g.m_1": "removed"}},
+            ["success"],
+            False,
+            0,
+            id="only-removed-map-indexes",
+        ),
+        pytest.param(
+            {"r1": {"g.m_0": "removed", "g.m_1": "removed"}},
+            ["removed"],
+            False,
+            1,
+            id="removed-when-asked-for",
+        ),
+    ],
+)
+@pytest.mark.skipif(not AIRFLOW_V_3_0_PLUS, reason="Test only for AF3")
+def test_get_count_by_matched_states_any_instance_and_removed(
+    run_id_task_state_map, states, any_instance, expected_count
+):
+    from airflow.providers.standard.utils.sensor_helper import _get_count_by_matched_states
+
+    count = _get_count_by_matched_states(
+        run_id_task_state_map=run_id_task_state_map, states=states, any_instance=any_instance
+    )
     assert count == expected_count
 
 

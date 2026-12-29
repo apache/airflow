@@ -27,6 +27,57 @@
 Changelog
 ---------
 
+12.1.0
+......
+
+.. note::
+    Deferrable Kubernetes tasks now use the in-cluster configuration when the Kubernetes connection
+    does not choose a configuration source. When none of ``in_cluster``, ``kube_config``,
+    ``kube_config_path`` and ``config_dict`` is set, ``AsyncKubernetesHook`` (used by the triggerer for
+    deferrable ``KubernetesPodOperator``, ``KubernetesJobOperator``, ``SparkKubernetesOperator`` and
+    similar tasks) now tries the pod's service account first and falls back to the default kubeconfig
+    file (``~/.kube/config`` or ``$KUBECONFIG``) only when no in-cluster configuration is available,
+    as the synchronous ``KubernetesHook`` already does. Previously it always loaded the default
+    kubeconfig file. If your triggerer runs inside a cluster and relied on a kubeconfig file in the
+    default location to reach another cluster, user or context, set ``kube_config_path`` or
+    ``kube_config`` on the connection explicitly, and make sure the triggerer's service account has
+    the permissions the deferred tasks need.
+
+Features
+~~~~~~~~
+
+* ``Support connection-test workloads in KubernetesExecutor (#78588)``
+* ``Space out Kubernetes job pod discovery retries (#77272)``
+* ``Add executor callback support to KubernetesExecutor (#77653)``
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Fix exception messages that showed unformatted '%s' placeholders instead of the values (#73827)``
+* ``Fix deferrable Kubernetes tasks not using in-cluster config (#77512)``
+* ``Fix Kueue task failing when the XCom sidecar of a preempted pod is killed (#77298)``
+* ``Fix KubernetesPodOperator failing on an upstream output inside an env_vars dict (#78897)``
+* ``Preserve template container security context with empty overrides (#78385)``
+* ``Reuse the exec token in AsyncKubernetesHook until it expires (#78356)``
+* ``Fix stray blank line and literal None in Kubernetes pod logs (#76369)``
+
+Misc
+~~~~
+
+* ``Use Python 3.11 standard library features internally (#77721)``
+* ``Declare the 'python-slugify' dependency the provider imports directly (#78925)``
+* ``Deprecate success_run_history_limit in SparkKubernetesOperator (#77719)``
+* ``Bump the default XCom sidecar image to alpine 3.25.0 (#78151)``
+
+Doc-only
+~~~~~~~~
+
+* ``Forward log_events_on_startup to GKE and EKS deferrable triggers (#75479)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Give the Kubernetes executor callback watcher tests specced mocks (#78513)``
+
 12.0.0
 ......
 

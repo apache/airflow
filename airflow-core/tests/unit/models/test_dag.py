@@ -22,6 +22,7 @@ import logging
 import os
 import pickle
 import re
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
@@ -2001,12 +2002,16 @@ class TestDag:
     def test_dag_test_threads_of_a_task_push_and_read_xcoms(self, testing_dag_bundle, session):
         """A task's own threads make SDK calls while others are served: each gets its own answer."""
         dag = DAG(dag_id="test_dag_test_xcoms_from_threads", schedule=None, start_date=DEFAULT_DATE)
+        # SQLite takes one writer at a time and a waiting one can run out its lock timeout on a busy
+        # runner, so there only one thread writes at a time. The reads still overlap the writes.
+        one_writer = threading.Lock() if session.get_bind().dialect.name == "sqlite" else nullcontext()
 
         @task_decorator
         def produce(ti=None):
             def work(x):
                 for n in range(5):
-                    ti.xcom_push(key=f"k{n}_{x}", value=x)
+                    with one_writer:
+                        ti.xcom_push(key=f"k{n}_{x}", value=x)
                     assert ti.xcom_pull(task_ids="produce", key=f"k{n}_{x}") == x
                 return x
 
@@ -2038,13 +2043,16 @@ class TestDag:
         Variable.set(key="in_process_db_variable", value="v", session=session)
         session.commit()
         dag = DAG(dag_id="test_dag_test_variables_from_threads", schedule=None, start_date=DEFAULT_DATE)
+        # One writer at a time on SQLite, as in the test above. The lookups still overlap the writes.
+        one_writer = threading.Lock() if session.get_bind().dialect.name == "sqlite" else nullcontext()
 
         @task_decorator
         def read(ti=None):
             def work(x):
                 for _ in range(25):
                     assert SdkVariable.get("in_process_db_variable") == "v"
-                    ti.xcom_push(key=f"k_{x}", value=x)
+                    with one_writer:
+                        ti.xcom_push(key=f"k_{x}", value=x)
                 return x
 
             with ThreadPoolExecutor(max_workers=4) as pool:
@@ -2495,6 +2503,22 @@ class TestDag:
         dag.test()
 
         assert seen_kwargs == ["vpc-abc123"]  # was [""] before the fix
+
+    def test_dag_test_gives_task_runner_the_task_instance_queue(self, testing_dag_bundle):
+        seen_queues = []
+        dag = DAG(dag_id="test_dag_test_ti_queue", schedule=None, start_date=DEFAULT_DATE)
+
+        @task_decorator(queue="other_queue")
+        def read_queue(ti):
+            seen_queues.append(ti.queue)
+
+        with dag:
+            read_queue()
+        sync_dag_to_db(dag)
+
+        dag.test()
+
+        assert seen_queues == ["other_queue"]
 
     def test_dag_connection_file(self, tmp_path, testing_dag_bundle):
         test_connections_string = """

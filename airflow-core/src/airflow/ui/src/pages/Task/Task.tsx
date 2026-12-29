@@ -72,7 +72,7 @@ export const Task = () => {
     {
       dagId,
       dagRunId: runId,
-      taskId: Boolean(groupId) ? undefined : taskId,
+      taskId: groupId ? undefined : taskId,
       taskIdPattern: groupId,
     },
     tabs,
@@ -92,7 +92,7 @@ export const Task = () => {
       {groupId === undefined && task === undefined && Boolean(shownError) ? (
         <HeaderError error={shownError} taskId={taskId ?? ""} />
       ) : undefined}
-      {groupId === undefined && task === undefined && !Boolean(shownError) && isLoading ? (
+      {groupId === undefined && task === undefined && !shownError && isLoading ? (
         <HeaderCardSkeleton stats={TASK_STAT_SKELETON} type="task" />
       ) : undefined}
       {task === undefined ? undefined : <Header error={shownError} task={task} />}

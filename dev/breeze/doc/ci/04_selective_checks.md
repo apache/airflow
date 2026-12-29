@@ -233,8 +233,8 @@ virtualenv, so no image is built there: static checks run on the host (`basic-ch
 airflow-ctl integration tests, the docs and the dependency upgrade check, which need an image, do not run. The PROD image is built for
 the chart's tests only, so `run-generic-prod-image-tests` (Docker
 Compose, image-building examples, basic and canary end-to-end tests) is off, and so is
-`run-generic-basic-tests` (the standalone Airflow test), `run-shared-distributions-tests` and
-`run-translation-check`. Provider tests are skipped, and on `chart/` docs, when they changed, build only the
+`run-generic-basic-tests` (the standalone Airflow test), `run-shared-distributions-tests`,
+`run-deprecated-providers-tests` and `run-translation-check`. Provider tests are skipped, and on `chart/` docs, when they changed, build only the
 chart's package. Static checks, scripts and Breeze integration tests, and the CodeQL scans run as usual. A test
 in `test_selective_checks.py` fails when a new `run_*` output is neither scoped nor listed as a general
 check, so a new job does not start running on these branches by accident.
@@ -602,6 +602,10 @@ together using `pytest-xdist` (pytest-xdist distributes the tests among parallel
     `IMPORT_GRAPH_NARROWING=true` repository variable. Otherwise it runs in shadow mode: the
     `Selective checks` step of `Build info` prints the providers it would drop, and the selection
     stays the same. Integration test selection is not narrowed.
+* `Deprecated providers tests` (the redirect tests of the providers in `deprecated-providers/`, exposed as
+  the `run-deprecated-providers-tests` output) run when `Deprecated providers files` change: the Python
+  files and `pyproject.toml` in `deprecated-providers/`, and those of the providers that the old import
+  paths redirect to (`providers/oracle/oracledb/`). They run on the host with uv, on `main` only.
 * `TS SDK unit tests` (the vitest suite run by `pnpm test` in `ts-sdk/`, exposed as the
   `run-ts-sdk-tests` output) run when `TS SDK files` change: anything under `ts-sdk/` except `.md`
   files, `ts-sdk/api-docs/`, and `ts-sdk/docs/` (the docs toolchain's own package).
@@ -640,10 +644,9 @@ together using `pytest-xdist` (pytest-xdist distributes the tests among parallel
   suites, enabling them forces `PROD Image building`.
 * `Language SDK XCom backend E2E tests` (the `lang_sdk_xcom_object_storage` mode of the deployed-stack
   tests, which runs the configured `[core] xcom_backend` for TypeScript, Go and Java task XComs, exposed
-  as the `run-lang-sdk-xcom-e2e-tests` output) run when the coordinator-side backend
-  (`task-sdk/src/airflow/sdk/coordinators/_xcom_backend.py`), the Python sidecar that runs it
-  (`task-sdk/src/airflow/sdk/coordinators/_sidecar.py` and `_sidecar_comms.py`), the supervisor code that
-  calls the sidecar (`task-sdk/src/airflow/sdk/coordinators/_subprocess.py`), the base XCom class
+  as the `run-lang-sdk-xcom-e2e-tests` output) run when the Python sidecar package that runs the backend
+  (`task-sdk/src/airflow/sdk/coordinators/_sidecar/`, including its XCom backend job), the supervisor code
+  that calls the sidecar (`task-sdk/src/airflow/sdk/coordinators/_subprocess.py`), the base XCom class
   (`task-sdk/src/airflow/sdk/bases/xcom.py`), the object storage backend
   (`providers/common/io/src/airflow/providers/common/io/xcom/`), or the mode's compose override and suite
   (`airflow-e2e-tests/docker/lang-sdk-xcom-object-storage.yml`,
@@ -806,6 +809,7 @@ GitHub Actions to pass the list of parameters to a command to execute
 | ci-image-build                                          | Whether CI image build is needed                                                                        | true                                     |      |
 | core-test-types-list-as-strings-in-json                 | Which test types should be run for unit tests for core (2 slices; 1 on RunsOn)                          | API Always Providers                     | *    |
 | debug-resources                                         | Whether resources usage should be printed during parallel job execution ("true"/ "false")               | false                                    |      |
+| diagnose-test-stalls                                    | Whether unit tests report stalled tests, slow garbage collections and leaks ("true"/ "false")         | false                                    |      |
 | default-branch                                          | Which branch is default for the build ("main" for main branch, "v2-4-test" for 2.4 line etc.)           | main                                     |      |
 | default-constraints-branch                              | Which branch is default for the build ("constraints-main" for main branch, "constraints-2-4" etc.)      | constraints-main                         |      |
 | default-helm-version                                    | Which Helm version to use as default                                                                    | v3.9.4                                   |      |
@@ -860,6 +864,7 @@ GitHub Actions to pass the list of parameters to a command to execute
 | run-api-codegen                                         | Whether "api-codegen" are needed to run ("true"/"false")                                                | true                                     |      |
 | run-api-tests                                           | Whether "api-tests" are needed to run ("true"/"false")                                                  | true                                     |      |
 | run-generic-prod-image-tests                            | Whether the PROD image's own tests run (Docker Compose, examples, basic e2e): off on component branches | true                                     |      |
+| run-deprecated-providers-tests                          | Whether the tests of the deprecated providers run: `deprecated-providers/` or a provider they redirect to changed; only on main, off on component branches | true                                     |      |
 | run-docs-publish                                        | Whether the built docs are published locally and their versions validated: docs, provider versions or docs tooling changed | true                                     |      |
 | run-generic-basic-tests                                 | Whether the standalone Airflow test runs: on for full/canary runs, core packaging changes (`airflow-core/pyproject.toml`, `airflow-core/hatch_build.py`, `uv.lock`), or unit tests; off on component branches and non-canary text-only or doc-only PRs | true                                     |      |
 | run-helm-tests                                          | Whether Helm tests are needed to run ("true"/"false")                                                   | true                                     |      |
@@ -907,8 +912,12 @@ RunsOn (see below). The `runner-type` output is decided as follows, first match 
 3. PRs with the `use public runners` label use public runners.
 4. Any `push`, `schedule` or `workflow_dispatch` in `apache/airflow` (canary runs and the release
    branch pushes, all triggered by people with write access) uses RunsOn.
-5. Other events than `pull_request` use public runners.
-6. PRs with the `use self-hosted runners` label use RunsOn, if a committer's (`COMMITTERS` in
+5. A `workflow_run` uses RunsOn when the run that triggered it was a `push`, `schedule` or
+   `workflow_dispatch` in `apache/airflow`, and public runners otherwise. It runs the workflow as it is
+   on `main`, but on the triggering run's artifacts, so it is routed as that run (e.g. `Publish
+   artifacts to S3` after a dispatched `Publish Docs to S3`).
+6. Other events than `pull_request` use public runners.
+7. PRs with the `use self-hosted runners` label use RunsOn, if a committer's (`COMMITTERS` in
    `global_constants.py`) latest review of the PR's head commit is an approval and no committer's
    request for changes stands. The label outlives the commit it was added for, so on its own it would
    vouch for every later push: a new push sends the PR back to public runners until the head commit is
@@ -917,8 +926,8 @@ RunsOn (see below). The `runner-type` output is decided as follows, first match 
    a merge on GitHub, until that committer reviews again or the review is dismissed. The label must
    also still be on the PR: a re-run reuses the labels of its original event, so they are checked
    against the PR's current ones. If the PR or its reviews cannot be read, the label is ignored as well.
-7. PRs with the `non committer build` label use public runners.
-8. PRs from a branch of `apache/airflow` use RunsOn, whoever opened them; PRs from forks use public
+8. PRs with the `non committer build` label use public runners.
+9. PRs from a branch of `apache/airflow` use RunsOn, whoever opened them; PRs from forks use public
    runners. Only committers, the repository's own workflows and Dependabot can write those branches. Bot
    PRs count too: the backport PRs `cherry_picker` opens as `github-actions[bot]` after a committer's
    merge, the `ci-upgrade-*` PRs of `upgrade-check.yml`, whose scheduled upgrade job has already run the
@@ -1058,6 +1067,7 @@ This table summarizes the labels you can use on PRs to control the selective che
 | canary                           | is-canary-run                    | If set, the PR run from apache/airflow repo behaves as `canary` run.                      |
 | debug ci resources               | debug-ci-resources               | If set, then debugging resources is enabled during parallel tests and you can see them.   |
 | default versions only            | all-versions, *-versions-*       | If set, the number of Python and Kubernetes, DB versions are limited to the default ones. |
+| diagnose test stalls             | diagnose-test-stalls             | If set, unit tests dump the threads of stalled tests, time garbage collections and report what each test module leaves in memory, uploaded as `test-stalls-*` artifacts. |
 | disable image cache              | docker-cache, use-pinned-os-deps-images | If set, the image cache is disabled and the OS dependencies are installed from scratch when building the image. |
 | force pip                        | force-pip                        | If set, the image build uses pip instead of uv.                                           |
 | full tests needed                | full-tests-needed                | If set, complete set of tests are run                                                     |

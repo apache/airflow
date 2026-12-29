@@ -16,7 +16,10 @@
 # under the License.
 from __future__ import annotations
 
+from unittest import mock
+
 import boto3
+import pytest
 from moto import mock_aws
 
 from airflow.providers.amazon.aws.hooks.base_aws import AwsBaseHook
@@ -90,3 +93,17 @@ class TestRedshiftHook:
         hook = RedshiftHook(aws_conn_id="aws_default")
         status = hook.cluster_status("test_cluster")
         assert status == "available"
+
+    @mock_aws
+    def test_get_cluster_snapshot_status_returns_available_snapshot(self):
+        self._create_clusters()
+        hook = RedshiftHook(aws_conn_id="aws_default")
+        hook.create_cluster_snapshot("test_snapshot_3", "test_cluster")
+        assert hook.get_cluster_snapshot_status("test_snapshot_3") == "available"
+
+    @mock_aws
+    @pytest.mark.parametrize("response", [{"Snapshots": []}, {}])
+    def test_get_cluster_snapshot_status_returns_none_when_snapshots_empty_or_missing(self, response):
+        hook = RedshiftHook(aws_conn_id="aws_default")
+        with mock.patch.object(hook.conn, "describe_cluster_snapshots", return_value=response, autospec=True):
+            assert hook.get_cluster_snapshot_status("missing_snapshot") is None

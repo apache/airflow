@@ -297,6 +297,28 @@ def test_partial_evolves_factory():
         del tgp
 
 
+@pytest.mark.parametrize(
+    "consume",
+    [
+        pytest.param(lambda tgp: tgp.expand(nope=[1]), id="expand"),
+        pytest.param(lambda tgp: tgp.expand_kwargs(1), id="expand_kwargs"),
+    ],
+)
+def test_partial_whose_mapping_is_rejected_does_not_warn_never_mapped(consume, recwarn):
+    @task_group()
+    def tg(a, b):
+        pass
+
+    tgp = tg.partial(a=1)
+    with pytest.raises(TypeError):
+        consume(tgp)
+
+    del tgp
+    gc.collect()
+
+    assert not [w for w in recwarn.list if "was never mapped" in str(w.message)]
+
+
 def test_expand_fail_empty():
     @dag(schedule=None, start_date=pendulum.datetime(2022, 1, 1))
     def pipeline():

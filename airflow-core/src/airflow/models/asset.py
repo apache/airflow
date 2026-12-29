@@ -25,6 +25,7 @@ from uuid import UUID
 import sqlalchemy as sa
 from sqlalchemy import (
     JSON,
+    Boolean,
     Column,
     ForeignKey,
     ForeignKeyConstraint,
@@ -144,6 +145,7 @@ class AssetWatcherModel(Base):
     )
     asset_id: Mapped[int] = mapped_column(Integer, primary_key=True, nullable=False)
     trigger_id: Mapped[int] = mapped_column(Integer, primary_key=True, nullable=False)
+    is_paused: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False, server_default=sa.false())
 
     asset = relationship("AssetModel", back_populates="watchers")
     trigger = relationship("Trigger", back_populates="asset_watchers")
@@ -169,7 +171,7 @@ class AssetWatcherModel(Base):
     def __repr__(self):
         return (
             f"{self.__class__.__name__}"
-            f"(name={self.name!r}, asset_id={self.asset_id!r}, trigger_id={self.trigger_id!r})"
+            f"(name={self.name!r}, asset_id={self.asset_id!r}, trigger_id={self.trigger_id!r}, is_paused={self.is_paused!r})"
         )
 
 
@@ -259,6 +261,7 @@ class AssetModel(Base):
 
     :param uri: a string that uniquely identifies the asset
     :param extra: JSON field for arbitrary extra info
+    :param description: what the asset is, as written on its definition
     """
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
@@ -300,6 +303,7 @@ class AssetModel(Base):
         nullable=False,
     )
     extra: Mapped[dict] = mapped_column(sa.JSON(), nullable=False, default={})
+    description: Mapped[str | None] = mapped_column(sa.Text(), nullable=True)
 
     created_at: Mapped[datetime] = mapped_column(UtcDateTime, default=timezone.utcnow, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
@@ -328,6 +332,7 @@ class AssetModel(Base):
             uri=obj.uri,
             group=obj.group,
             extra=dict(obj.extra),
+            description=obj.description or None,
         )
 
     def __init__(self, name: str = "", uri: str = "", **kwargs):
@@ -373,6 +378,7 @@ class AssetModel(Base):
             group=self.group,
             extra=self.extra,
             watchers=[],
+            description=self.description,
         )
 
     def add_trigger(self, trigger: Trigger, watcher_name: str):

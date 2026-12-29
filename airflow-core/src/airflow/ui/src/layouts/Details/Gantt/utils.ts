@@ -97,11 +97,11 @@ export const transformGanttData = ({
   // Pre-index both lookups as Maps to keep the overall transform O(n+m).
   const triesByTask = new Map<string, Array<GanttTaskInstance>>();
 
-  for (const ti of allTries) {
-    const existing = triesByTask.get(ti.task_id) ?? [];
+  for (const taskInstance of allTries) {
+    const existing = triesByTask.get(taskInstance.task_id) ?? [];
 
-    existing.push(ti);
-    triesByTask.set(ti.task_id, existing);
+    existing.push(taskInstance);
+    triesByTask.set(taskInstance.task_id, existing);
   }
 
   const summaryByTaskId = gridSummariesToTaskIdMap(gridSummaries);
@@ -243,7 +243,9 @@ export const transformMappedGanttData = ({
 }): Array<GanttDataItem> =>
   mappedRows.flatMap((row) =>
     transformGanttData({
-      allTries: mappedTries.filter((ti) => ti.task_id === row.mapParent && ti.map_index === row.mapIndex),
+      allTries: mappedTries.filter(
+        (instance) => instance.task_id === row.mapParent && instance.map_index === row.mapIndex,
+      ),
       flatNodes: [{ ...row, id: row.mapParent ?? row.id, is_mapped: false }],
       gridSummaries: [],
     }).map((item) => ({ ...item, isMapped: true, rowId: row.id })),
