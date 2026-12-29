@@ -668,7 +668,7 @@ class Deadline(Base):
 
     @classmethod
     def _enqueue_resolution_callback(
-        cls, *, session: Session, deadline: Deadline, resolved_at: datetime
+        cls, *, session: Session, deadline: Deadline, resolved_at: datetime, dag_id: str | None = None
     ) -> None:
         from airflow.models.deadline_alert import DeadlineAlert
         from airflow.serialization.decoders import _decode_deadline_callback
@@ -682,13 +682,17 @@ class Deadline(Base):
             return
         callback_def = _decode_deadline_callback(alert.on_resolve_callback_def)
         cb = Callback.create_from_sdk_def(callback_def=callback_def, prefix=CALLBACK_METRICS_PREFIX)
-        asset_payload = (
-            {"id": deadline.asset.id, "name": deadline.asset.name, "uri": deadline.asset.uri}
-            if deadline.asset is not None
-            else {"id": deadline.asset_id}
-        )
+        subject: dict[str, Any]
+        if deadline.asset_id is None:
+            subject = {"dag_id": dag_id}
+        elif deadline.asset is not None:
+            subject = {
+                "asset": {"id": deadline.asset.id, "name": deadline.asset.name, "uri": deadline.asset.uri}
+            }
+        else:
+            subject = {"asset": {"id": deadline.asset_id}}
         context = {
-            "asset": asset_payload,
+            **subject,
             "partition_key": deadline.partition_key,
             "resolved": True,
             "resolved_at": resolved_at.isoformat(),
@@ -785,15 +789,15 @@ class Deadline(Base):
             cls.asset_id.is_(None),
             cls.dagrun_id.is_(None),
             cls.deadline_alert_id.in_(dag_alert_ids),
-            ~cls.missed,
-            cls.deadline_time >= run_ts,
         ]
         if dagrun.partition_key is not None:
             base_filter.append((cls.partition_key == dagrun.partition_key) | cls.partition_key.is_(None))
         else:
             base_filter.append(cls.partition_key.is_(None))
 
-        pending = session.scalars(select(cls).where(*base_filter)).all()
+        pending = session.scalars(
+            select(cls).where(*base_filter, ~cls.missed, cls.deadline_time >= run_ts)
+        ).all()
         deleted_count = 0
         for deadline in pending:
             session.delete(deadline)
@@ -803,9 +807,24 @@ class Deadline(Base):
             )
             deleted_count += 1
 
-        if deleted_count:
+        late_deadlines = session.scalars(
+            with_row_locks(
+                select(cls).where(*base_filter, cls.missed.is_(True), cls.resolved_at.is_(None)),
+                of=cls,
+                session=session,
+                skip_locked=True,
+                key_share=False,
+            )
+        ).all()
+        for late_deadline in late_deadlines:
+            late_deadline.resolved_at = run_ts
+            cls._enqueue_resolution_callback(
+                session=session, deadline=late_deadline, resolved_at=run_ts, dag_id=dagrun.dag_id
+            )
+
+        if deleted_count or late_deadlines:
             session.flush()
-            cls.schedule_asset_deadlines(session=session)
+            cls.schedule_asset_deadlines(session=session, dag_id=dagrun.dag_id)
         return deleted_count
 
     @classmethod
@@ -814,6 +833,7 @@ class Deadline(Base):
         *,
         session: Session,
         asset_id: int | None = None,
+        dag_id: str | None = None,
         now: datetime | None = None,
     ) -> int:
         """
@@ -835,6 +855,11 @@ class Deadline(Base):
         For interval deadlines, each static/repeating partition key is measured from its own latest
         event or DagRun, whereas time-based partition keys share one unkeyed deadline: which of them
         is due when the interval ends says nothing about whether the asset is stale.
+
+        :param session: Database session.
+        :param asset_id: If given, only schedule deadlines of this asset.
+        :param dag_id: If given, only schedule the ``run_deadline`` of this Dag.
+        :param now: Time to schedule from, defaults to the current time.
         """
         import json
 
@@ -843,7 +868,7 @@ class Deadline(Base):
         from airflow.models.asset import AssetEvent, AssetModel
         from airflow.models.dag import DagModel
         from airflow.models.dagrun import DagRun
-        from airflow.models.deadline_alert import DeadlineAlert
+        from airflow.models.deadline_alert import ASSET_DEADLINE_REFERENCE_TYPES, DeadlineAlert
         from airflow.models.serialized_dag import SerializedDagModel
         from airflow.serialization.decoders import _decode_deadline_callback, _decode_deadline_interval
         from airflow.serialization.definitions.deadline import SerializedVariableInterval
@@ -859,22 +884,34 @@ class Deadline(Base):
             DeadlineAlert.is_retired.is_(False),
             (DeadlineAlert.asset_id.isnot(None))
             | (DeadlineAlert.cron.isnot(None))
-            | (DeadlineAlert.reference.isnot(None)),
+            | (DeadlineAlert.reference["reference_type"].as_string().in_(ASSET_DEADLINE_REFERENCE_TYPES)),
             (DeadlineAlert.serialized_dag_id.is_(None))
             | (DeadlineAlert.serialized_dag_id.in_(latest_active_sdag_ids)),
         )
         if asset_id is not None:
             alert_query = alert_query.where(DeadlineAlert.asset_id == asset_id)
-
-        alerts = session.scalars(
-            with_row_locks(
-                alert_query,
-                of=DeadlineAlert,
-                session=session,
-                skip_locked=True,
-                key_share=False,
+        if dag_id is not None:
+            alert_query = alert_query.where(
+                DeadlineAlert.asset_id.is_(None),
+                DeadlineAlert.serialized_dag_id.in_(
+                    select(SerializedDagModel.id).where(SerializedDagModel.dag_id == dag_id)
+                ),
             )
-        ).all()
+
+        locked_alert_ids = set(
+            session.scalars(
+                with_row_locks(
+                    alert_query.with_only_columns(DeadlineAlert.id),
+                    of=DeadlineAlert,
+                    session=session,
+                    skip_locked=True,
+                    key_share=False,
+                )
+            )
+        )
+        if not locked_alert_ids:
+            return 0
+        alerts = session.scalars(alert_query).all()
         created_count = 0
         pools: dict[tuple[Any, ...], list[DeadlineAlert]] = {}
 
@@ -896,6 +933,10 @@ class Deadline(Base):
         for pool_alerts in pools.values():
             alert = pool_alerts[0]
             pool_alert_ids = [a.id for a in pool_alerts]
+            if not locked_alert_ids.issuperset(pool_alert_ids):
+                # Another transaction is working on this rule. Its deadline may belong to an alert that is
+                # not locked here, so going on with the others could create it twice.
+                continue
             pool_created_at = min(a.created_at for a in pool_alerts)
 
             latest_event = None
@@ -1198,9 +1239,40 @@ class Deadline(Base):
 
         return session.scalar(satisfied_query.limit(1)) is not None
 
+    def _has_inactive_alert(self, *, session: Session) -> bool:
+        """Return whether the rule behind this deadline was removed, along with its Dag or on its own."""
+        from airflow.models.dag import DagModel
+        from airflow.models.deadline_alert import DeadlineAlert
+        from airflow.models.serialized_dag import SerializedDagModel
+
+        alert = session.get(DeadlineAlert, self.deadline_alert_id) if self.deadline_alert_id else None
+        if alert is None:
+            # Deleting a Dag deletes its alerts, which clears the reference to them.
+            return True
+        if alert.serialized_dag_id is None:
+            return False
+        if alert.is_retired:
+            return True
+        dag_id = session.scalars(
+            select(SerializedDagModel.dag_id).where(SerializedDagModel.id == alert.serialized_dag_id)
+        ).one()
+        active_sdag_id = session.scalar(
+            SerializedDagModel._latest_by_version_select(dag_ids=[dag_id])
+            .join(SerializedDagModel.dag_model)
+            .where(DagModel.is_stale.is_(False))
+            .with_only_columns(SerializedDagModel.id)
+        )
+        return active_sdag_id != alert.serialized_dag_id
+
     def handle_miss(self, session: Session):
         """Handle a missed deadline by queueing the callback."""
         from airflow.models.dag import DagModel  # Avoids circular import
+
+        if self.dagrun_id is None and self._has_inactive_alert(session=session):
+            # If other Dags still declare the rule, scheduling creates a deadline that belongs to one of them.
+            session.delete(self)
+            session.flush()
+            return
 
         if self.asset_id is not None and self._is_satisfied_by_asset_event(session=session):
             session.delete(self)

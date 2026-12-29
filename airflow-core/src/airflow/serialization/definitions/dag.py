@@ -69,6 +69,7 @@ from airflow.serialization.definitions.deadline import DeadlineAlertFields, Seri
 from airflow.serialization.definitions.param import SerializedParamsDict
 from airflow.serialization.helpers import TimetableNotRegistered
 from airflow.timetables.base import DagRunInfo, DataInterval, TimeRestriction
+from airflow.timetables.simple import PartitionedAssetTimetable
 from airflow.utils.helpers import prune_dict
 from airflow.utils.session import NEW_SESSION, provide_session
 from airflow.utils.sqlalchemy import PROHIBIT_COMMIT_ERROR_MESSAGE
@@ -779,6 +780,7 @@ class SerializedDAG:
                 session,
                 evaluation_timings=evaluation_timings,
             )
+        if isinstance(params_dag.timetable, PartitionedAssetTimetable):
             Deadline.prune_run_deadlines(session=session, dagrun=orm_dagrun)
 
         return orm_dagrun
