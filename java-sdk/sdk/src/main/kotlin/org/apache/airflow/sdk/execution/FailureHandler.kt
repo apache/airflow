@@ -39,19 +39,28 @@ import java.time.OffsetDateTime
 import java.time.ZoneOffset
 import java.util.Locale
 
-// What core uses for a Lang SDK task that sets no retries or retry_delay: its serialized operator
-// hard-codes 0 and 300 seconds, and [core] default_task_retries and default_task_retry_delay never
-// reach such a task.
-private const val DEFAULT_TASK_RETRIES = 0
-private val DEFAULT_TASK_RETRY_DELAY: Duration = Duration.ofSeconds(300)
+// [core] default_task_retries and default_task_retry_delay, in seconds, which the coordinator passes
+// once core ADR-0021 decision 6 is in. Airflow fills a task's missing retries and retry_delay from
+// the same options, so the runtime then counts a task's retries as the server does.
+internal const val DEFAULT_TASK_RETRIES_ENV = "AIRFLOW__CORE__DEFAULT_TASK_RETRIES"
+internal const val DEFAULT_TASK_RETRY_DELAY_ENV = "AIRFLOW__CORE__DEFAULT_TASK_RETRY_DELAY"
+
+// TODO: drop the fallback once the coordinator passes these (core ADR-0021 decision 6).
+private const val FALLBACK_TASK_RETRIES = 0
+private const val FALLBACK_TASK_RETRY_DELAY_SECONDS = 300L
+
+/** A `[core]` retry option in the environment that is not a whole number. */
+private class InvalidRetryOption(
+  message: String,
+) : IllegalArgumentException(message)
 
 /** What a Dag says about retrying one of its tasks. */
 internal class RetrySettings(
   /** The task's policy, or else its Dag's; null for a task without one. */
   val policy: RetryPolicy?,
   /**
-   * The task's `retries`, null when it sets none. An explicit 0 stays 0: the serializer leaves it out
-   * as the schema default, and Airflow then reads the task's retries as 0 too.
+   * The task's `retries`, null when it sets none. An explicit 0 stays 0: the serializer writes it, so
+   * Airflow does not replace it with `[core] default_task_retries`.
    */
   val retries: Int?,
   /** The task's `retry_delay`, null when it sets none. */
@@ -90,6 +99,7 @@ internal class FailureHandler(
   /** The task's `execution_timeout`, or null when it has none. */
   private val executionTimeout: ExecutionTimeout? = null,
   private val now: () -> OffsetDateTime = { OffsetDateTime.now(ZoneOffset.UTC) },
+  private val env: (String) -> String? = System::getenv,
 ) {
   private val shouldRetry: Boolean get() = request.tiContext?.shouldRetry == true
 
@@ -171,6 +181,8 @@ internal class FailureHandler(
     val limit =
       try {
         rescheduleLimit(decision)
+      } catch (e: InvalidRetryOption) {
+        return standardFailure(shouldRetry, null, null)
       } catch (e: Exception) {
         // Python would raise here. A failed lookup must not decide the task's fate, so the
         // standard logic applies.
@@ -182,7 +194,13 @@ internal class FailureHandler(
       }
     val at = now()
     if (limit == null) {
-      val date = at.plus(decision.delay ?: retryDelay())
+      val delay =
+        decision.delay ?: try {
+          retryDelay()
+        } catch (e: InvalidRetryOption) {
+          return standardFailure(shouldRetry, null, null)
+        }
+      val date = at.plus(delay)
       TaskRunner.logger.info(
         "Retry policy rescheduled the task",
         mapOf<String, Any>(
@@ -224,9 +242,25 @@ internal class FailureHandler(
 
   private fun rescheduleCount(): Int = request.tiContext?.taskRescheduleCount ?: 0
 
-  private fun retries(): Int = settings.retries ?: DEFAULT_TASK_RETRIES
+  private fun retries(): Int = settings.retries ?: intEnv(DEFAULT_TASK_RETRIES_ENV) ?: FALLBACK_TASK_RETRIES
 
-  private fun retryDelay(): Duration = settings.retryDelay ?: DEFAULT_TASK_RETRY_DELAY
+  private fun retryDelay(): Duration =
+    settings.retryDelay
+      ?: Duration.ofSeconds(intEnv(DEFAULT_TASK_RETRY_DELAY_ENV)?.toLong() ?: FALLBACK_TASK_RETRY_DELAY_SECONDS)
+
+  /**
+   * A whole-number option from the environment (`retries`, or `retry_delay` as a whole number of
+   * seconds), or null when it is unset or empty. Any other value is logged and throws, so the task
+   * ends by the standard logic.
+   */
+  private fun intEnv(name: String): Int? {
+    val raw = env(name)?.trim()
+    if (raw.isNullOrEmpty()) return null
+    raw.toIntOrNull()?.let { return it }
+    val error = InvalidRetryOption("$name is \"$raw\", which is not a whole number")
+    TaskRunner.logger.warning("Cannot read $name, so the standard retry logic applies", mapOf("error" to error))
+    throw error
+  }
 
   private fun standardFailure(
     shouldRetry: Boolean,

@@ -193,8 +193,9 @@ private fun decide(decision: RetryDecision) = RetryPolicy { _, _ -> decision }
 private fun failureHandler(
   settings: RetrySettings,
   client: Client = RescheduleClient { null },
+  env: Map<String, String> = emptyMap(),
   adjust: TIRunContext.() -> Unit = {},
-) = FailureHandler(startupDetails(adjust = adjust), settings, client, now = { FAILED_AT })
+) = FailureHandler(startupDetails(adjust = adjust), settings, client, now = { FAILED_AT }, env = env::get)
 
 private fun policy(p: RetryPolicy) = RetrySettings(p, null, null)
 
@@ -304,23 +305,52 @@ class FailureHandlerTest {
   }
 
   @Test
-  @DisplayName("Should reschedule after the decision's delay, the task's retry_delay or the 300 seconds core uses")
+  @DisplayName("Should reschedule after the decision's delay, the task's retry_delay or [core] default_task_retry_delay")
   fun shouldRescheduleWithinItsBounds() {
     val reschedule = decide(RetryDecision.reschedule(3, null))
+    val configured = mapOf(DEFAULT_TASK_RETRY_DELAY_ENV to "60")
     val cases =
       listOf(
-        RetrySettings(decide(RetryDecision.reschedule(3, null).delay(Duration.ofMinutes(5))), null, null) to Duration.ofMinutes(5),
-        RetrySettings(reschedule, null, Duration.ofMinutes(1)) to Duration.ofMinutes(1),
-        RetrySettings(reschedule, null, null) to Duration.ofSeconds(300),
+        Triple(
+          RetrySettings(decide(RetryDecision.reschedule(3, null).delay(Duration.ofMinutes(5))), null, null),
+          configured,
+          Duration.ofMinutes(5),
+        ),
+        Triple(RetrySettings(reschedule, null, Duration.ofMinutes(1)), configured, Duration.ofMinutes(1)),
+        Triple(RetrySettings(reschedule, null, null), configured, Duration.ofSeconds(60)),
+        Triple(RetrySettings(reschedule, null, null), mapOf(DEFAULT_TASK_RETRY_DELAY_ENV to " "), Duration.ofSeconds(300)),
+        Triple(RetrySettings(reschedule, null, null), emptyMap(), Duration.ofSeconds(300)),
       )
-    cases.forEach { (settings, after) ->
+    cases.forEach { (settings, env, after) ->
       assertMessage(
         RescheduleTask().also {
           it.rescheduleDate = FAILED_AT.plus(after)
           it.endDate = FAILED_AT
         },
-        failureHandler(settings) { taskRescheduleCount = 2 }.fail(IOException()),
+        failureHandler(settings, env = env) { taskRescheduleCount = 2 }.fail(IOException()),
       )
+    }
+  }
+
+  @Test
+  @DisplayName("Should take the standard logic when a [core] retry option is not a whole number")
+  fun shouldTakeTheStandardLogicForABadRetryOption() {
+    val lookUp = RetrySettings(decide(RetryDecision.reschedule(0, Duration.ofHours(1))), null, null)
+    val delayed = RetrySettings(decide(RetryDecision.reschedule(3, null)), null, null)
+    val cases =
+      listOf(
+        Triple(lookUp, DEFAULT_TASK_RETRIES_ENV to "three", 1),
+        Triple(delayed, DEFAULT_TASK_RETRY_DELAY_ENV to "5m", 0),
+        Triple(delayed, DEFAULT_TASK_RETRY_DELAY_ENV to "2147483648", 0),
+      )
+    cases.forEach { (settings, option, count) ->
+      val client = RescheduleClient { OffsetDateTime.parse("2026-03-01T11:30:00Z") }
+      LogCapture.drain()
+      assertMessage(retried(), failureHandler(settings, client, mapOf(option)) { taskRescheduleCount = count }.fail(IOException()))
+      assertEquals(emptyList<Int>(), client.asked)
+      val logs = LogCapture.drain().filter { it.level.value >= Level.WARNING.value }
+      assertEquals(listOf("Cannot read ${option.first}, so the standard retry logic applies"), logs.map { it.event })
+      assertEquals(Level.WARNING, logs.single().level)
     }
   }
 
@@ -362,12 +392,13 @@ class FailureHandlerTest {
   @Test
   @DisplayName("Should ask the supervisor for the first reschedule of try max_tries - retries + 1 when the server sends none")
   fun shouldLookUpTheFirstReschedule() {
-    // A task that sets no retries has 0, as core reads it, so its retries started at try max_tries + 1.
-    val cases = listOf(2 to 2, null to 4)
-    cases.forEach { (retries, wantTry) ->
+    // A task that sets no retries has [core] default_task_retries, as core fills it, or else 0.
+    val configured = mapOf(DEFAULT_TASK_RETRIES_ENV to "1")
+    val cases = listOf(Triple(2, configured, 2), Triple(null, configured, 3), Triple(null, emptyMap(), 4))
+    cases.forEach { (retries, env, wantTry) ->
       val client = RescheduleClient { OffsetDateTime.parse("2026-03-01T10:00:00Z") }
       val got =
-        failureHandler(RetrySettings(decide(RetryDecision.reschedule(0, Duration.ofHours(1))), retries, null), client) {
+        failureHandler(RetrySettings(decide(RetryDecision.reschedule(0, Duration.ofHours(1))), retries, null), client, env) {
           taskRescheduleCount = 1
         }.fail(IOException())
 

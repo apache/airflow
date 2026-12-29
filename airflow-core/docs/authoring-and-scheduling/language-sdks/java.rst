@@ -787,8 +787,8 @@ A task's own policy replaces the Dag's, and ``RetryPolicies.none()`` opts a task
   retries apply.
 * ``RetryDecision.useDefault()`` leaves the task to its ``retries``.
 
-A task that sets no ``retries`` has none, and one that sets no ``retry_delay`` waits 300 seconds, as Airflow reads such
-a task, whatever ``[core] default_task_retries`` and ``[core] default_task_retry_delay`` say.
+A task that sets no ``retries`` or ``retry_delay`` takes ``[core] default_task_retries`` or
+``[core] default_task_retry_delay``, as a Python task does.
 
 ``RetryPolicy``, ``RetryRule`` and ``RetryPolicies`` in the
 `Java SDK API reference <https://airflow.apache.org/docs/java-sdk/stable/>`__ explain how rules match, what a
