@@ -25,7 +25,6 @@ import { useTranslation } from "react-i18next";
 import { useMatches, useNavigate } from "react-router-dom";
 import { useDebouncedCallback } from "use-debounce";
 
-import { UseDagServiceGetDagsUiKeyFn } from "openapi/queries";
 import { DagService } from "openapi/requests/services.gen";
 import type { DAGWithLatestDagRunsCollectionResponse } from "openapi/requests/types.gen";
 
@@ -92,10 +91,7 @@ export const SearchDags = ({
             dagRunsLimit: 1,
             limit: SEARCH_LIMIT,
           }),
-        queryKey: UseDagServiceGetDagsUiKeyFn({
-          ...buildNameArg(value, anywhere),
-          dagRunsLimit: 1,
-        }),
+        queryKey: ["searchDags", buildNameArg(value, anywhere)],
         staleTime: 0,
       })
       .then((matched: DAGWithLatestDagRunsCollectionResponse) => setFound(matched.dags.map(buildDagOption)));
