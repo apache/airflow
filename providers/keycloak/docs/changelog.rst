@@ -28,9 +28,6 @@ Changelog
 0.16.0
 ......
 
-.. TODO before merge — Confirm 0.16.0 without a major bump for #79358 and #79347.
-   Check team admin access to import errors and existing permission mappings.
-
 Features
 ~~~~~~~~
 

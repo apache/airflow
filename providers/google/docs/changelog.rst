@@ -30,17 +30,8 @@ Changelog
 23.3.0
 ......
 
-.. TODO before merge — Confirm 23.3.0 without a major bump for #77881.
-   Check Cloud Run cancellation defaults and the permission needed to cancel executions.
-
-.. TODO before merge — Confirm 23.3.0 without a major bump for #77842.
-   Review cancellation of deferred Vertex AI jobs when task state changes.
-
 .. TODO before merge — Confirm 23.3.0 without a major bump for #79957.
    Check existing Oracle imports after installing the Google oracle extra.
-
-.. TODO before merge — Confirm 23.3.0 without a major bump for #79809.
-   Check object names containing literal # or ? in Cloud Storage URLs.
 
 .. note::
 

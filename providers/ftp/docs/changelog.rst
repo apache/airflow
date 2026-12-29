@@ -30,9 +30,6 @@ Changelog
 3.17.0
 ......
 
-.. TODO before merge — Confirm 3.17.0 without a major bump for #79723.
-   Retest append mode on existing files and confirm the RC2 preserves their contents.
-
 .. note::
 
     **Significant change — Appending to FTP files**

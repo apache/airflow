@@ -29,15 +29,14 @@ Changelog
 7.1.0
 .....
 
-.. TODO before merge — Confirm 7.1.0 without a major bump for #74085.
-   Check consumers that compare boolean URI values and verify the authentication default.
-
 .. note::
 
     **Significant change — Trino connection URIs**
 
-    ``TrinoHook.get_uri()`` now writes boolean extras as ``true`` or ``false``.
-    Update comparisons that expect the Python spellings ``True`` or ``False``.
+    ``TrinoHook.get_uri()`` now writes boolean query parameters as ``true`` or ``false``.
+    This also applies to strings that match either value regardless of case. For example,
+    a connection extra set to ``"TRUE"`` now appears as ``true`` in the URI. Update
+    any comparisons that depend on the original spelling.
 
 Features
 ~~~~~~~~

@@ -29,9 +29,6 @@ Changelog
 6.8.2
 .....
 
-.. TODO before merge — Confirm 6.8.2 without a major bump for #80095.
-   Verify that excluding mysqlclient 2.3.1 still resolves on supported platforms.
-
 Misc
 ~~~~
 

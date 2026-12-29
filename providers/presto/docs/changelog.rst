@@ -30,8 +30,13 @@ Changelog
 6.0.1
 .....
 
-.. TODO before merge — Confirm 6.0.1 without a major bump for #79652 and #79754.
-   Check removal of the unused driver dependency and DataFrame column names.
+.. note::
+
+    **Significant change — PostgreSQL driver dependency**
+
+    The Presto provider no longer installs ``psycopg2-binary``. If your Dags import
+    ``psycopg2`` and relied on Presto to install it, add ``psycopg2-binary`` directly
+    to your requirements before upgrading.
 
 Misc
 ~~~~

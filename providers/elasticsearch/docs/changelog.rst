@@ -30,9 +30,6 @@ Changelog
 6.11.0
 ......
 
-.. TODO before merge — Confirm 6.11.0 without a major bump for #78262.
-   Check log consumers that rely on the unmasked host.
-
 .. note::
 
    **Significant change — Elasticsearch host masking**

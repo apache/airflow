@@ -30,12 +30,6 @@ Changelog
 7.0.1
 .....
 
-.. TODO before merge — Confirm 7.0.1 without a major bump for #78268.
-   Check consumers that expect local symbolic links after a download.
-
-.. TODO before merge — Confirm 7.0.1 without a major bump for #79722.
-   Retest the RC2 download fix when the server omits file size.
-
 .. note::
 
     **Significant change — Downloading symbolic links**

@@ -23,9 +23,6 @@ Changelog
 3.12.2
 ......
 
-.. TODO before merge — Confirm 3.12.2 without a major bump for #79631.
-   Check custom roles that change passwords through the user API.
-
 .. note::
 
     **Significant change — Permissions for password changes**

@@ -30,10 +30,7 @@ Changelog
 4.2.8
 .....
 
-.. TODO before merge — Confirm 4.2.8 without a major bump for #75667.
-   Check downstream tasks that require a successful Jenkins build.
-
-.. note::
+.. warning::
 
     **Significant change — Failed Jenkins builds**
 

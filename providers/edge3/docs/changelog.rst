@@ -30,8 +30,13 @@ Changelog
 5.3.0
 .....
 
-.. TODO before merge — Confirm 5.3.0 without a major bump for #79954 and #75598.
-   Review job visibility for existing roles and connection tests on older workers.
+.. note::
+
+    **Significant change — Connection tests on Edge workers**
+
+    Before running connection tests through ``EdgeExecutor``, upgrade the Edge workers
+    that can receive them to provider version 5.3.0 or later. Older workers may not
+    recognize connection-test jobs. Existing Dag tasks use the same workload format.
 
 Features
 ~~~~~~~~

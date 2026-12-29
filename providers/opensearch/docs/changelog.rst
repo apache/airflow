@@ -30,9 +30,6 @@ Changelog
 1.16.0
 ......
 
-.. TODO before merge — Confirm 1.16.0 without a major bump for #78263.
-   Check deployments that set both http_auth and separate credentials.
-
 .. note::
 
     **Significant change — OpenSearch authentication settings**

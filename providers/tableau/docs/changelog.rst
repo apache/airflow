@@ -30,9 +30,6 @@ Changelog
 5.7.3
 .....
 
-.. TODO before merge — Confirm 5.7.3 without a major bump for #79433.
-   Check delete and remove results and the handling of multiple matches.
-
 .. note::
 
     **Significant change — Deleting and removing Tableau resources**

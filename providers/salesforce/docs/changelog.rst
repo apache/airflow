@@ -30,9 +30,6 @@ Changelog
 5.15.2
 ......
 
-.. TODO before merge — Confirm 5.15.2 without a major bump for #79754.
-   Check DataFrame column names with supported pandas versions.
-
 Misc
 ~~~~
 

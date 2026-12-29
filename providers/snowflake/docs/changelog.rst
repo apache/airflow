@@ -30,16 +30,15 @@ Changelog
 6.22.2
 ......
 
-.. TODO before merge — Confirm 6.22.2 without a major bump for #79801.
-   Check mapped notebook parameters that contain Jinja expressions.
-
 .. note::
 
     **Significant change — Snowflake notebook parameters**
 
     ``SnowflakeNotebookOperator`` now builds the SQL statement after rendering its
     arguments. Jinja expressions in mapped values are passed through as text.
-    Render any expressions that need evaluation in the upstream task.
+    For example, if you map over ``notebook_parameters``, have the upstream task
+    resolve the date and return a value such as ``report_20261229``. Passing
+    ``report_{{ ds_nodash }}`` sends the literal expression to the notebook.
 
 Bug Fixes
 ~~~~~~~~~

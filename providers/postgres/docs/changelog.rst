@@ -30,12 +30,6 @@ Changelog
 7.1.3
 .....
 
-.. TODO before merge — Confirm 7.1.3 without a major bump for #78221 and #79720.
-   Review quoting of COPY targets and retest spaces around quoted columns in RC2.
-
-.. TODO before merge — Confirm 7.1.3 without a major bump for #79652.
-   Check the new psycopg2-binary minimum against supported constraints.
-
 .. note::
 
    **Significant change — Table names in bulk COPY operations**

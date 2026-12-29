@@ -30,9 +30,6 @@ Changelog
 4.8.0
 .....
 
-.. TODO before merge — Confirm 4.8.0 without a major bump for #79957.
-   Test the upgrade from 4.7.1 with legacy imports and a single registered connection type.
-
 .. warning::
 
   **Significant change — Oracle Database provider split**
