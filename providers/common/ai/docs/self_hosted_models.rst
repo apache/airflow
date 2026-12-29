@@ -419,10 +419,12 @@ probe and does not itself request a model load.
     hook.ensure_model_ready(backend_factory=SGLangBackend)
 
 Both accept the connection host ending in ``/v1`` or the server root. The
-llama.cpp backend checks ``GET /health`` with the model name as a query
-parameter; SGLang checks ``GET /ready``. Both retry the not-ready response
-until ``timeout`` expires. The name passed to llama.cpp must match its served
-model identifier.
+llama.cpp backend checks ``GET /v1/models`` for the requested model with
+``status.value`` set to ``loaded``; SGLang checks ``GET /ready``. Both retry
+until ``timeout`` expires. Each HTTP read uses the remaining time as its
+per-read timeout, and the backend checks the monotonic deadline before
+accepting a successful response. The name passed to llama.cpp must match its
+served model identifier.
 
 Runnable CPU examples
 ^^^^^^^^^^^^^^^^^^^^^
@@ -432,11 +434,19 @@ The provider ships one readiness example Dag per server:
 ``example_sglang_readiness`` uses ``SGLangBackend``. Both use the small
 Qwen2.5 0.5B Instruct model.
 
+Install the provider's ``openai`` extra in the environment that runs the Dags.
+It installs the OpenAI SDK version required by Pydantic AI's OpenAI-compatible
+provider:
+
+.. code-block:: bash
+
+    uv pip install -e 'providers/common/ai[openai]'
+
 For llama.cpp, install a CPU build of ``llama-server`` and start the model:
 
 .. code-block:: bash
 
-    llama-server -hf Qwen/Qwen2.5-0.5B-Instruct-GGUF:Q4_K_M --alias qwen --host 0.0.0.0 --port 8080
+    llama-server -hf Qwen/Qwen2.5-0.5B-Instruct-GGUF:Q4_K_M --alias qwen --host 127.0.0.1 --port 8081
 
 For SGLang, the official CPU image currently targets Intel Xeon or Arm64 CPUs.
 This command is for an Intel Xeon host:
@@ -444,7 +454,7 @@ This command is for an Intel Xeon host:
 .. code-block:: bash
 
     mkdir -p "$HOME/.cache/huggingface"
-    docker run --rm --shm-size 8g -p 30000:30000 \
+    docker run --rm --shm-size 8g -p 127.0.0.1:30000:30000 \
         -v "$HOME/.cache/huggingface:/root/.cache/huggingface" \
         lmsysorg/sglang-cpu:v1.0.1-xeon \
         sglang serve Qwen/Qwen2.5-0.5B-Instruct --host 0.0.0.0 --port 30000
@@ -455,7 +465,7 @@ Airflow scheduler and workers can read the environment variable:
 .. code-block:: bash
 
     # llama.cpp
-    export AIRFLOW_CONN_PYDANTICAI_DEFAULT='{"conn_type":"pydanticai","host":"http://localhost:8080/v1","extra":{"model":"openai:qwen"}}'
+    export AIRFLOW_CONN_PYDANTICAI_DEFAULT='{"conn_type":"pydanticai","host":"http://localhost:8081/v1","extra":{"model":"openai:qwen"}}'
 
     # Or SGLang
     export AIRFLOW_CONN_PYDANTICAI_DEFAULT='{"conn_type":"pydanticai","host":"http://localhost:30000/v1","extra":{"model":"openai:Qwen/Qwen2.5-0.5B-Instruct"}}'
@@ -469,8 +479,10 @@ Dag from the UI or run:
 
 .. code-block:: bash
 
-    airflow dags test example_llamacpp_readiness 2026-12-29
-    airflow dags test example_sglang_readiness 2026-12-29
+    airflow dags test example_llamacpp_readiness 2026-12-29 \
+        --dagfile-path providers/common/ai/src/airflow/providers/common/ai/example_dags/example_llamacpp_readiness.py
+    airflow dags test example_sglang_readiness 2026-12-29 \
+        --dagfile-path providers/common/ai/src/airflow/providers/common/ai/example_dags/example_sglang_readiness.py
 
 Each Dag waits for its server's readiness endpoint before sending the model
 request. On non-Xeon/non-Arm CPU hardware, llama.cpp is the more general

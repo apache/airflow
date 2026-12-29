@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import time
+
 import httpx2
 
 from airflow.providers.common.ai.utils.readiness_errors import translate_readiness_errors

@@ -72,9 +72,7 @@ def test_llamacpp_waits_for_matching_model_to_be_loaded(monkeypatch):
     assert all(request.url.path == "/v1/models" for request in requests)
 
 
-@pytest.mark.parametrize(
-    ("backend_type", "module"), [(LlamaCppBackend, llamacpp), (SGLangBackend, sglang)]
-)
+@pytest.mark.parametrize(("backend_type", "module"), [(LlamaCppBackend, llamacpp), (SGLangBackend, sglang)])
 def test_backend_does_not_accept_200_after_deadline(backend_type, module, monkeypatch):
     now = [0.0]
     monkeypatch.setattr(module.time, "monotonic", lambda: now[0])
@@ -93,9 +91,7 @@ def test_backend_does_not_accept_200_after_deadline(backend_type, module, monkey
         backend_type("http://server/v1", "model-a", transport=httpx2.MockTransport(handler)).load(timeout=1)
 
 
-@pytest.mark.parametrize(
-    ("backend_type", "module"), [(LlamaCppBackend, llamacpp), (SGLangBackend, sglang)]
-)
+@pytest.mark.parametrize(("backend_type", "module"), [(LlamaCppBackend, llamacpp), (SGLangBackend, sglang)])
 def test_backend_times_out_after_sustained_503(backend_type, module, monkeypatch):
     now = [0.0]
     monkeypatch.setattr(module.time, "monotonic", lambda: now[0])
@@ -111,9 +107,7 @@ def test_backend_times_out_after_sustained_503(backend_type, module, monkeypatch
     assert len(requests) == 2
 
 
-@pytest.mark.parametrize(
-    ("backend_type", "module"), [(LlamaCppBackend, llamacpp), (SGLangBackend, sglang)]
-)
+@pytest.mark.parametrize(("backend_type", "module"), [(LlamaCppBackend, llamacpp), (SGLangBackend, sglang)])
 def test_backend_raises_non_retryable_error(backend_type, module, monkeypatch):
     monkeypatch.setattr(module.time, "monotonic", lambda: 0.0)
 
