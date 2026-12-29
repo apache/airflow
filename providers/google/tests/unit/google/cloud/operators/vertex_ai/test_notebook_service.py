@@ -46,6 +46,17 @@ def build_operator(**kwargs):
 
 
 @mock.patch(f"{MODULE}.NotebookServiceHook", autospec=True)
+def test_execute_rejects_empty_project_id(hook):
+    operator = build_operator(deferrable=False)
+    operator.project_id = ""
+
+    with pytest.raises(ValueError, match="project_id"):
+        operator.execute(context={})
+
+    hook.return_value.create_notebook_execution_job.assert_not_called()
+
+
+@mock.patch(f"{MODULE}.NotebookServiceHook", autospec=True)
 def test_execute_sync(hook):
     operator = build_operator(deferrable=False, poll_interval=5)
     result = operator.execute(context={})

@@ -81,6 +81,9 @@ class CreateNotebookExecutionJobOperator(GoogleCloudBaseOperator):
         self.deferrable = deferrable
 
     def execute(self, context: Context) -> str:
+        if not self.project_id:
+            raise ValueError("project_id must not be empty")
+
         hook = NotebookServiceHook(gcp_conn_id=self.gcp_conn_id, impersonation_chain=self.impersonation_chain)
         # The create operation can stay pending after the notebook finishes
         # or report success even when the notebook fails.
