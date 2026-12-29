@@ -47,6 +47,7 @@ class RunTrigger(BaseModel):
         None  # Serialized DagRun data in dict format so it can be deserialized in trigger subprocess.
     )
     deadline_data: dict | None = None  # The id and deadline_time of the deadline a callback trigger runs for.
+    dag_tags: list[str] | None = None
 
     # name: uri of all "watched" Assets
     watched_assets: dict[str, str] | None = None  # Set for BaseEventTrigger asset watchers only
