@@ -337,8 +337,8 @@ apache-airflow = "airflow.__main__:main"
 "opsgenie" = [
     "apache-airflow-providers-opsgenie>=5.8.0"
 ]
-"oracle" = [
-    "apache-airflow-providers-oracle>=3.12.0"
+"oracle.oracledb" = [
+    "apache-airflow-providers-oracle-oracledb>=4.8.0"
 ]
 "pagerduty" = [
     "apache-airflow-providers-pagerduty>=3.8.1"
@@ -513,7 +513,7 @@ apache-airflow = "airflow.__main__:main"
     "apache-airflow-providers-openlineage>=2.3.0", # Set from MIN_VERSION_OVERRIDE in update_airflow_pyproject_toml.py
     "apache-airflow-providers-opensearch>=1.9.3", # Set from MIN_VERSION_OVERRIDE in update_airflow_pyproject_toml.py
     "apache-airflow-providers-opsgenie>=5.8.0",
-    "apache-airflow-providers-oracle>=3.12.0",
+    "apache-airflow-providers-oracle-oracledb>=4.8.0",
     "apache-airflow-providers-pagerduty>=3.8.1",
     "apache-airflow-providers-papermill>=3.8.2",
     "apache-airflow-providers-pgvector>=1.4.0",
@@ -575,6 +575,11 @@ apache-airflow = "airflow.__main__:main"
 ]
 "google-auth" = [
     "apache-airflow-providers-fab[oauth]>=3.10.2",
+]
+# The deprecated oracle provider redirects the old import paths to the oracle.oracledb provider. It is in
+# deprecated-providers/, outside the workspace, so the script that generates the provider extras skips it.
+"oracle" = [
+    "apache-airflow-providers-oracle>=4.8.0",
 ]
 "ldap" = [
     "python-ldap>=3.4.4",
@@ -843,6 +848,8 @@ testing = ["dev", "providers.tests", "tests_common", "tests", "system", "unit", 
 
 # Provider's get_provider_info.py files are generated and do not need "from __future__ import annotations"
 "providers/**/get_provider_info.py" = ["I002"]
+"deprecated-providers/**/get_provider_info.py" = ["I002"]
+"deprecated-providers/**/__init__.py" = ["I002"]
 
 # Failing to detect types and functions used in `Annotated[...]` syntax as required at runtime.
 # Annotated is central for FastAPI dependency injection, skipping rules for FastAPI folders.
@@ -873,6 +880,7 @@ testing = ["dev", "providers.tests", "tests_common", "tests", "system", "unit", 
 "kubernetes-tests/*" = ["D", "TID253", "S101", "TRY002"]
 "chart/tests/*" = ["D", "TID253", "S101", "TRY002"]
 "providers/**/tests/*" = ["D", "TID253", "S101", "TRY002"]
+"deprecated-providers/**/tests/*" = ["D", "TID253", "S101", "TRY002"]
 "performance/tests/*" = ["S101"]
 "dev/registry/tests/*" = ["S101"]
 "scripts/tests/*" = ["S101"]
@@ -1295,8 +1303,8 @@ mypy_path = [
     "$MYPY_CONFIG_FILE_DIR/providers/opensearch/tests",
     "$MYPY_CONFIG_FILE_DIR/providers/opsgenie/src",
     "$MYPY_CONFIG_FILE_DIR/providers/opsgenie/tests",
-    "$MYPY_CONFIG_FILE_DIR/providers/oracle/src",
-    "$MYPY_CONFIG_FILE_DIR/providers/oracle/tests",
+    "$MYPY_CONFIG_FILE_DIR/providers/oracle/oracledb/src",
+    "$MYPY_CONFIG_FILE_DIR/providers/oracle/oracledb/tests",
     "$MYPY_CONFIG_FILE_DIR/providers/pagerduty/src",
     "$MYPY_CONFIG_FILE_DIR/providers/pagerduty/tests",
     "$MYPY_CONFIG_FILE_DIR/providers/papermill/src",
@@ -1575,7 +1583,7 @@ apache-airflow-providers-openfaas = false
 apache-airflow-providers-openlineage = false
 apache-airflow-providers-opensearch = false
 apache-airflow-providers-opsgenie = false
-apache-airflow-providers-oracle = false
+apache-airflow-providers-oracle-oracledb = false
 apache-airflow-providers-pagerduty = false
 apache-airflow-providers-papermill = false
 apache-airflow-providers-pgvector = false
@@ -1770,7 +1778,7 @@ apache-airflow-providers-openfaas = false
 apache-airflow-providers-openlineage = false
 apache-airflow-providers-opensearch = false
 apache-airflow-providers-opsgenie = false
-apache-airflow-providers-oracle = false
+apache-airflow-providers-oracle-oracledb = false
 apache-airflow-providers-pagerduty = false
 apache-airflow-providers-papermill = false
 apache-airflow-providers-pgvector = false
@@ -1946,7 +1954,7 @@ apache-airflow-providers-openfaas = { workspace = true }
 apache-airflow-providers-openlineage = { workspace = true }
 apache-airflow-providers-opensearch = { workspace = true }
 apache-airflow-providers-opsgenie = { workspace = true }
-apache-airflow-providers-oracle = { workspace = true }
+apache-airflow-providers-oracle-oracledb = { workspace = true }
 apache-airflow-providers-pagerduty = { workspace = true }
 apache-airflow-providers-papermill = { workspace = true }
 apache-airflow-providers-pgvector = { workspace = true }
@@ -1978,6 +1986,7 @@ apache-airflow-providers-yandex = { workspace = true }
 apache-airflow-providers-ydb = { workspace = true }
 apache-airflow-providers-zendesk = { workspace = true }
 # End of automatically generated provider workspace items
+apache-airflow-providers-oracle = { path = "deprecated-providers/oracle", editable = true }
 
 [tool.uv.workspace]
 members = [
@@ -2095,7 +2104,7 @@ members = [
     "providers/openlineage",
     "providers/opensearch",
     "providers/opsgenie",
-    "providers/oracle",
+    "providers/oracle/oracledb",
     "providers/pagerduty",
     "providers/papermill",
     "providers/pgvector",
@@ -2127,4 +2136,7 @@ members = [
     "providers/ydb",
     "providers/zendesk",
     # End of automatically generated provider workspace members
+]
+exclude = [
+    "deprecated-providers/*",
 ]

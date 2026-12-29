@@ -233,8 +233,8 @@ virtualenv, so no image is built there: static checks run on the host (`basic-ch
 airflow-ctl integration tests, the docs and the dependency upgrade check, which need an image, do not run. The PROD image is built for
 the chart's tests only, so `run-generic-prod-image-tests` (Docker
 Compose, image-building examples, basic and canary end-to-end tests) is off, and so is
-`run-generic-basic-tests` (the standalone Airflow test), `run-shared-distributions-tests` and
-`run-translation-check`. Provider tests are skipped, and on `chart/` docs, when they changed, build only the
+`run-generic-basic-tests` (the standalone Airflow test), `run-shared-distributions-tests`,
+`run-deprecated-providers-tests` and `run-translation-check`. Provider tests are skipped, and on `chart/` docs, when they changed, build only the
 chart's package. Static checks, scripts and Breeze integration tests, and the CodeQL scans run as usual. A test
 in `test_selective_checks.py` fails when a new `run_*` output is neither scoped nor listed as a general
 check, so a new job does not start running on these branches by accident.
@@ -602,6 +602,10 @@ together using `pytest-xdist` (pytest-xdist distributes the tests among parallel
     `IMPORT_GRAPH_NARROWING=true` repository variable. Otherwise it runs in shadow mode: the
     `Selective checks` step of `Build info` prints the providers it would drop, and the selection
     stays the same. Integration test selection is not narrowed.
+* `Deprecated providers tests` (the redirect tests of the providers in `deprecated-providers/`, exposed as
+  the `run-deprecated-providers-tests` output) run when `Deprecated providers files` change: the Python
+  files and `pyproject.toml` in `deprecated-providers/`, and those of the providers that the old import
+  paths redirect to (`providers/oracle/oracledb/`). They run on the host with uv, on `main` only.
 * `TS SDK unit tests` (the vitest suite run by `pnpm test` in `ts-sdk/`, exposed as the
   `run-ts-sdk-tests` output) run when `TS SDK files` change: anything under `ts-sdk/` except `.md`
   files, `ts-sdk/api-docs/`, and `ts-sdk/docs/` (the docs toolchain's own package).
@@ -860,6 +864,7 @@ GitHub Actions to pass the list of parameters to a command to execute
 | run-api-codegen                                         | Whether "api-codegen" are needed to run ("true"/"false")                                                | true                                     |      |
 | run-api-tests                                           | Whether "api-tests" are needed to run ("true"/"false")                                                  | true                                     |      |
 | run-generic-prod-image-tests                            | Whether the PROD image's own tests run (Docker Compose, examples, basic e2e): off on component branches | true                                     |      |
+| run-deprecated-providers-tests                          | Whether the tests of the deprecated providers run: `deprecated-providers/` or a provider they redirect to changed; only on main, off on component branches | true                                     |      |
 | run-docs-publish                                        | Whether the built docs are published locally and their versions validated: docs, provider versions or docs tooling changed | true                                     |      |
 | run-generic-basic-tests                                 | Whether the standalone Airflow test runs: on for full/canary runs, core packaging changes (`airflow-core/pyproject.toml`, `airflow-core/hatch_build.py`, `uv.lock`), or unit tests; off on component branches and non-canary text-only or doc-only PRs | true                                     |      |
 | run-helm-tests                                          | Whether Helm tests are needed to run ("true"/"false")                                                   | true                                     |      |
