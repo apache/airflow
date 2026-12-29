@@ -107,12 +107,18 @@ def test_wait_for_notebook_execution_job(mock_time, client_factory, states):
         JobState.JOB_STATE_PAUSED,
         JobState.JOB_STATE_PARTIALLY_SUCCEEDED,
         JobState.JOB_STATE_UNSPECIFIED,
+        pytest.param(
+            999,
+            id="unrecognized",
+            marks=pytest.mark.filterwarnings("ignore:Unrecognized JobState enum value:UserWarning"),
+        ),
     ],
 )
 def test_unsuccessful_notebook_execution(client_factory, state):
     get = client_factory.return_value.get_notebook_execution_job
     get.return_value = NotebookExecutionJob(name=NAME, job_state=state, status={"message": "execution error"})
-    with pytest.raises(RuntimeError, match=f"{state.name}: execution error"):
+    expected_state = state.name if isinstance(state, JobState) else state
+    with pytest.raises(RuntimeError, match=f"{expected_state}: execution error"):
         NotebookServiceHook().wait_for_notebook_execution_job(
             name=NAME, region="us-central1", poll_interval=7
         )

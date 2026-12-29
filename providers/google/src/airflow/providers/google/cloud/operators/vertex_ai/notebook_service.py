@@ -82,7 +82,8 @@ class CreateNotebookExecutionJobOperator(GoogleCloudBaseOperator):
 
     def execute(self, context: Context) -> str:
         hook = NotebookServiceHook(gcp_conn_id=self.gcp_conn_id, impersonation_chain=self.impersonation_chain)
-        # The creation operation can still be pending after the notebook has finished.
+        # The create operation can stay pending after the notebook finishes
+        # or report success even when the notebook fails.
         job_id = f"airflow-{uuid4().hex}"
         name = NotebookServiceClient.notebook_execution_job_path(self.project_id, self.region, job_id)
         self.log.info("Submitting notebook execution %s", name)

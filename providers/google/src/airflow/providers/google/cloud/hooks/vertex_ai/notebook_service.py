@@ -34,7 +34,7 @@ from airflow.providers.google.common.consts import CLIENT_INFO
 from airflow.providers.google.common.hooks.base_google import GoogleBaseAsyncHook, GoogleBaseHook
 
 
-def is_notebook_execution_complete(job: NotebookExecutionJob) -> bool:
+def _is_notebook_execution_complete(job: NotebookExecutionJob) -> bool:
     """Return True on success and raise on unsuccessful or unknown states."""
     if job.job_state == JobState.JOB_STATE_SUCCEEDED:
         return True
@@ -83,7 +83,7 @@ class NotebookServiceHook(GoogleBaseHook):
         """Wait for successful execution, propagating job failures."""
         with self.get_notebook_service_client(region) as client:
             retry = Retry()
-            while not is_notebook_execution_complete(
+            while not _is_notebook_execution_complete(
                 client.get_notebook_execution_job(name=name, retry=retry)
             ):
                 time.sleep(poll_interval)
@@ -106,6 +106,6 @@ class NotebookServiceAsyncHook(GoogleBaseAsyncHook):
         ) as client:
             while True:
                 job = await client.get_notebook_execution_job(name=name, retry=AsyncRetry())
-                if is_notebook_execution_complete(job):
+                if _is_notebook_execution_complete(job):
                     return
                 await asyncio.sleep(poll_interval)
