@@ -137,26 +137,26 @@ def test_get_conn_caches_autospecced_hf_api(connection_env):
         api.assert_called_once_with(token="test-secret")
 
 
-def test_empty_connection_uses_environment_token(monkeypatch):
+def test_empty_named_connection_disables_ambient_token_fallback(monkeypatch):
     monkeypatch.setenv("AIRFLOW_CONN_HUGGINGFACE_PUBLIC", '{"conn_type":"huggingface"}')
     monkeypatch.setenv("HF_TOKEN", "worker-write-token")
     with patch("airflow.providers.huggingface.hooks.huggingface.HfApi", autospec=True) as api:
         hook = HuggingFaceHook("huggingface_public")
         hook.get_conn()
-        api.assert_called_once_with(token="worker-write-token")
+        api.assert_called_once_with(token=False)
 
         with patch("datasets.load_dataset", autospec=True) as load:
             hook.load_dataset("org/public")
-        load.assert_called_once_with("org/public", token="worker-write-token")
+        load.assert_called_once_with("org/public", token=False)
 
         dataset = Mock(spec=["push_to_hub"])
         hook.push_to_hub(dataset, "org/public")
-        dataset.push_to_hub.assert_called_once_with("org/public", token="worker-write-token")
+        dataset.push_to_hub.assert_called_once_with("org/public", token=False)
 
 
 @requires_async_session
 @pytest.mark.asyncio
-async def test_aget_dataset_info_uses_environment_token_for_empty_connection(monkeypatch, mocker):
+async def test_aget_dataset_info_empty_named_connection_sends_no_authorization_header(monkeypatch, mocker):
     monkeypatch.setenv("AIRFLOW_CONN_HUGGINGFACE_PUBLIC", '{"conn_type":"huggingface"}')
     monkeypatch.setenv("HF_TOKEN", "worker-write-token")
     http = _async_http()
@@ -177,7 +177,7 @@ async def test_aget_dataset_info_uses_environment_token_for_empty_connection(mon
 
     assert info.id == "org/public"
     assert len(requests) == 1
-    assert requests[0].headers["authorization"] == "Bearer worker-write-token"
+    assert "authorization" not in requests[0].headers
 
 
 def test_connection_test_success_and_failure(connection_env):
@@ -189,12 +189,12 @@ def test_connection_test_success_and_failure(connection_env):
         assert hook.test_connection() == (False, "invalid token")
 
 
-def test_no_connection_passes_environment_token_to_huggingface_hub(monkeypatch):
+def test_no_connection_defers_to_huggingface_hub_fallback(monkeypatch):
     monkeypatch.setenv("HF_TOKEN", "ambient-token")
     with patch("airflow.providers.huggingface.hooks.huggingface.HfApi", autospec=True) as api:
         hook = HuggingFaceHook(None)
         hook.get_conn()
-        api.assert_called_once_with(token="ambient-token")
+        api.assert_called_once_with(token=None)
 
 
 def test_default_missing_connection_allows_sdk_fallback(monkeypatch):
@@ -248,11 +248,11 @@ def test_connection_extra_token_is_ignored(monkeypatch):
         "AIRFLOW_CONN_HUGGINGFACE_EXTRA_TEST",
         '{"conn_type":"huggingface","extra":{"token":"ignored"}}',
     )
-    assert HuggingFaceHook("huggingface_extra_test").get_token() is None
+    assert HuggingFaceHook("huggingface_extra_test").get_token() is False
 
 
 @pytest.mark.parametrize("token_name", ["HF_TOKEN", "HF_HUB_TOKEN"])
-def test_environment_token_is_used_when_connection_is_missing(monkeypatch, token_name):
+def test_default_missing_connection_defers_to_huggingface_hub_fallback(monkeypatch, token_name):
     monkeypatch.delenv("AIRFLOW_CONN_HUGGINGFACE_DEFAULT", raising=False)
     monkeypatch.delenv("HF_TOKEN", raising=False)
     monkeypatch.delenv("HF_HUB_TOKEN", raising=False)
@@ -260,7 +260,7 @@ def test_environment_token_is_used_when_connection_is_missing(monkeypatch, token
     with patch.object(
         BaseHook, "get_connection", autospec=True, side_effect=AirflowNotFoundException("missing")
     ):
-        assert HuggingFaceHook().get_token() == "environment-token"
+        assert HuggingFaceHook().get_token() is None
 
 
 def test_connection_password_precedes_environment_token(connection_env, monkeypatch):
