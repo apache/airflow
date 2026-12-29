@@ -66,17 +66,25 @@ def test_create_notebook_execution_job(credentials, client):
     assert operation is client.return_value.create_notebook_execution_job.return_value
 
 
+@pytest.mark.parametrize(
+    "states",
+    [
+        (JobState.JOB_STATE_QUEUED, JobState.JOB_STATE_PENDING, JobState.JOB_STATE_RUNNING),
+        (JobState.JOB_STATE_RUNNING, JobState.JOB_STATE_UPDATING, JobState.JOB_STATE_RUNNING),
+        (JobState.JOB_STATE_RUNNING, JobState.JOB_STATE_CANCELLING),
+    ],
+    ids=["queued", "updating", "cancelling"],
+)
 @mock.patch(f"{MODULE}.time.sleep", autospec=True)
 @mock.patch.object(NotebookServiceHook, "get_notebook_service_client", autospec=True)
-def test_wait_for_notebook_execution_job(client, sleep):
+def test_wait_for_notebook_execution_job(client, sleep, states):
     get = client.return_value.get_notebook_execution_job
     get.side_effect = [
-        NotebookExecutionJob(job_state=state)
-        for state in (JobState.JOB_STATE_PENDING, JobState.JOB_STATE_RUNNING, JobState.JOB_STATE_SUCCEEDED)
+        NotebookExecutionJob(job_state=state) for state in (*states, JobState.JOB_STATE_SUCCEEDED)
     ]
     NotebookServiceHook().wait_for_notebook_execution_job(name=NAME, region="us-central1", poll_interval=7)
-    assert get.call_args_list == [mock.call(name=NAME, retry=mock.ANY)] * 3
-    assert sleep.call_args_list == [mock.call(7)] * 2
+    assert get.call_args_list == [mock.call(name=NAME, retry=mock.ANY)] * (len(states) + 1)
+    assert sleep.call_args_list == [mock.call(7)] * len(states)
 
 
 @pytest.mark.parametrize(
