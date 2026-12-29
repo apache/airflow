@@ -43,6 +43,16 @@ UtcDateTime = Annotated[AwareDatetime, AfterValidator(lambda d: d.astimezone(tim
 """UTCDateTime is a datetime with timezone information"""
 
 
+def _reject_dot_segments(key: str) -> str:
+    if any(segment in (".", "..") for segment in key.split("/")):
+        raise ValueError("must not contain '.' or '..' path segments")
+    return key
+
+
+KeyWithoutDotSegments = Annotated[str, AfterValidator(_reject_dot_segments)]
+"""A key that may contain ``/`` but no ``.`` or ``..`` segment, which secrets backends building a path from the key would resolve."""
+
+
 def _validate_timedelta_field(td: timedelta | None) -> TimeDelta | None:
     """Validate the timedelta field and return it."""
     if td is None:
