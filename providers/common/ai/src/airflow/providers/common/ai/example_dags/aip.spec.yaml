@@ -1,0 +1,74 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+# The rules for Airflow Improvement Proposals (AIPs), as the wiki's AIP process and template define
+# them, in the format airflow.providers.common.ai.document_spec.DocumentSpec reads. Real AIPs miss
+# some of what the template asks for; "if_missing: keep" keeps those and notes what is missing.
+---
+domain: Apache Airflow
+document_type: AIP
+version: "0.1"
+description: Airflow Improvement Proposals, from the Airflow wiki.
+languages: [en]
+
+# From the table under each AIP's Status heading.
+fields:
+  aip_number: {datatype: Integer, count: "1"}
+  title: {datatype: String, count: "1"}
+  state: {datatype: String, count: "1", allowed: [WIP, Under discussion, Accepted, Completed, Abandoned]}
+  authors: {datatype: String, count: "1+"}
+  # The date the wiki page was created, when the table leaves it out.
+  date_created: {datatype: Date, count: "1", default_from: page_created}
+  # An AIP needs a vote once it is accepted, not while it is a work in progress.
+  discussion_thread: {datatype: Url, count: "1+", when: {state: [Under discussion, Accepted, Completed]}}
+  vote_thread: {datatype: Url, count: "1", when: {state: [Accepted, Completed]}}
+  vote_result_thread: {datatype: Url, count: "1", when: {state: [Accepted, Completed]}}
+  # GitHub issues, a project or a label.
+  progress_tracking: {datatype: Url, count: "1+", when: {state: [Accepted, Completed]}}
+  version_released: {datatype: String, count: "1", when: {state: [Completed]}, if_missing: keep}
+  umbrella_aip: {datatype: Integer, count: "0-1"}
+
+# An AIP's document_id is "Apache Airflow/AIP/76".
+primary_key: [aip_number]
+
+# The template's sections have no numbers, so each is found by its title, at whatever heading level
+# an author gave it. An AIP adds headings of its own, so its text has to mark headings the Markdown
+# way ("## Motivation") for a section to end at one of them.
+sections:
+  - {title: Status, count: "1"}
+  - {title: Motivation, other_titles: [Background & Motivation], count: "1"}
+  - {title: Considerations, count: "1+", if_missing: keep}
+  # One sentence can be the whole answer: AIP-99's is "By completing all the phases".
+  - {title: 'What defines this AIP as "done"?', count: "1", min_chars: 50, if_missing: keep}
+  - {title: Relationship to Other AIPs, count: "0-1"}
+  - {title: Out of Scope, count: "0-1"}
+min_section_chars: 100
+
+# The other AIPs an AIP names. An AIP that names itself isn't listed.
+related:
+  umbrella: {document_type: AIP, kind: part_of, count: "0-1", match: {umbrella_aip: aip_number}}
+  related_aips:
+    document_type: AIP
+    kind: cites
+    cited_as: ['AIP-(?P<aip_number>\d+)']
+    in_section: Relationship to Other AIPs
+  mentions: {document_type: AIP, kind: cites, cited_as: ['AIP-(?P<aip_number>\d+)']}
+  superseded_by:
+    document_type: AIP
+    kind: superseded_by
+    count: "0-1"
+    cited_as: ['Superseded by AIP-(?P<aip_number>\d+)']

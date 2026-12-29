@@ -19,7 +19,7 @@ The rules for one type of document, kept in a YAML or JSON spec file apart from 
 
 A spec says what a valid document of its type carries and contains: its fields and how many
 values each takes, the fields that identify it, the sections it must contain and how to find
-them, and the languages it may be written in. :meth:`DocumentSpec.check` checks loaded documents
+them, the documents it relates to, and the languages it may be written in. :meth:`DocumentSpec.check` checks loaded documents
 against it, before they are embedded, and returns what it found in each one, so the task decides
 what to log, report or fail on.
 
@@ -29,6 +29,7 @@ Experimental: the spec format and this API can change in a minor release of this
 from __future__ import annotations
 
 import datetime
+import itertools
 import json
 import re
 from decimal import Decimal, InvalidOperation
@@ -41,7 +42,16 @@ from pydantic import AfterValidator, BaseModel, BeforeValidator, Field, WithJson
 if TYPE_CHECKING:
     import os
 
-__all__ = ["DocumentField", "DocumentResult", "DocumentSpec", "Problem", "Section", "SpecCheck"]
+__all__ = [
+    "DocumentField",
+    "DocumentResult",
+    "DocumentSpec",
+    "Problem",
+    "RelatedDocument",
+    "Relation",
+    "Section",
+    "SpecCheck",
+]
 
 
 def _normalize_count(value: Any) -> Any:
@@ -81,16 +91,23 @@ _LANGUAGE_TAG = re.compile(r"^[A-Za-z]{2,3}(-[A-Za-z0-9]{1,8})*$")
 LanguageTag = Annotated[str, WithJsonSchema({"type": "string", "pattern": _LANGUAGE_TAG.pattern})]
 # Characters that make a heading's ``start`` a regular expression rather than plain text.
 _REGEX_CHARACTERS = frozenset("\\()[]{}*+?|^$")
-# Where a line may start before a heading: spaces, or the start of a table row, as the loader's
-# HTML parser writes a heading laid out as a table, with any empty cells before it
-# ("|  | Item 1A. | Risk Factors |").
-_LINE_START = r"^[ \t]*(?:\|[ \t]*)*"
+# Where a line may start before a heading: spaces, a Markdown heading's marks, or the start of a
+# table row, as the loader's HTML parser writes a heading laid out as a table, with any empty cells
+# before it ("|  | Item 1A. | Risk Factors |").
+_LINE_START = r"^[ \t]*(?:#{1,6}[ \t]+|(?:\|[ \t]*)*)"
 # What may follow a numbered item before its title: spaces, a period, a colon, a dash, or the cell
 # break of a heading laid out as a table row.
 _AFTER_ITEM = r"\b[\s.:|–—-]*"
 # What must follow the next item's number for it to end the item before it, which tells a heading
 # from a reference such as "Item 7 of this report" at the start of a line.
 _AFTER_NEXT = r"[ \t]*[.:|–—-]"
+# What may stand before a title on its heading line: at most three words, one of them numbering (a
+# word with a digit, or one ending in a colon), such as "1. Kapitel:" or "Chapitre 6".
+_NUMBERING = r"(?:(?=(?:\S+[ \t]+){0,2}(?:\S*\d\S*|\S+:)[ \t])(?:\S+[ \t]+){1,3}?)?"
+_MARKDOWN_HEADING = re.compile(r"[ ]{0,3}(#{1,6})[ \t]+\S")
+_MARKDOWN_FENCE = re.compile(r"[ ]{0,3}(`{3,}|~{3,})(.*)")
+# How a citation may write a date, besides 2025-09-27.
+_WRITTEN_DATES = ("%B %d, %Y", "%b %d, %Y", "%d %B %Y", "%d %b %Y")
 
 
 def _bounds(count: str) -> tuple[int, int | None]:
@@ -118,6 +135,27 @@ def _holds_back(item: DocumentField | Section) -> bool:
 def _title_pattern(title: str) -> str:
     """Match a title in any case and spacing, with either kind of apostrophe."""
     return r"\s+".join(re.escape(word).replace("'", "['\u2019]") for word in title.split())
+
+
+def _markdown_levels(text: str) -> dict[int, int]:
+    """
+    Return the level of each Markdown heading in a text, by where its line starts.
+
+    A "#" line inside a fenced code block is a comment, not a heading.
+    """
+    levels: dict[int, int] = {}
+    fence = ""
+    position = 0
+    for line in text.split("\n"):
+        if marks := _MARKDOWN_FENCE.match(line):
+            if not fence:
+                fence = marks[1]
+            elif marks[1].startswith(fence) and not marks[2].strip():
+                fence = ""
+        elif not fence and (heading := _MARKDOWN_HEADING.match(line)):
+            levels[position] = len(heading[1])
+        position += len(line) + 1
+    return levels
 
 
 def _applies(when: dict[str, list[Any]] | None, metadata: dict[str, Any]) -> bool:
@@ -267,13 +305,16 @@ class SectionHeadings(BaseModel, extra="forbid"):
 
 class Section(BaseModel, extra="forbid"):
     """
-    A numbered section a document contains, such as a 10-K's Item 1A, Risk Factors.
+    A section a document contains, such as a 10-K's Item 1A, Risk Factors, or an AIP's Motivation.
 
-    It is found by its number and title, as the spec's ``section_headings`` says headings start.
-    A spec for documents in several languages lists each language's titles in ``other_titles``.
+    A section with an ``item`` is found by its number and title, as the spec's
+    ``section_headings`` says headings start. One without is found by its title alone, on a
+    heading line of its own: a Markdown heading, or else a line that holds only the title, after
+    at most three words of numbering, such as ``1. Kapitel:`` or ``Chapitre 6``. A spec for
+    documents in several languages lists each language's titles in ``other_titles``.
     """
 
-    item: str
+    item: str | None = None
     title: str
     # Other titles writers give the section, such as "Consolidated Financial Statements and
     # Supplementary Data" for a 10-K's Item 8. Reasons and labels still use ``title``.
@@ -289,35 +330,96 @@ class Section(BaseModel, extra="forbid"):
     def titles(self) -> list[str]:
         return [self.title, *self.other_titles]
 
-    def heading(self, headings: SectionHeadings) -> str:
+    def heading(self, headings: SectionHeadings | None) -> str:
         """Return the section's name in results and on its chunks, such as "Item 1A. Risk Factors"."""
+        if self.item is None or headings is None:
+            return self.title
         return f"{headings.name(self.item)}. {self.title}"
 
-    def heading_pattern(self, headings: SectionHeadings) -> re.Pattern[str]:
+    def heading_pattern(self, headings: SectionHeadings | None) -> re.Pattern[str]:
         titles = "|".join(_title_pattern(title) for title in self.titles())
-        return re.compile(
-            rf"{_LINE_START}{headings.start_pattern(self.item)}{_AFTER_ITEM}(?:{titles})",
-            re.IGNORECASE | re.MULTILINE,
-        )
+        if self.item is None or headings is None:
+            pattern = rf"^[ \t]*(?P<marks>#{{1,6}}[ \t]+)?{_NUMBERING}(?:{titles})[ \t]*:?[ \t#]*$"
+        else:
+            pattern = rf"{_LINE_START}{headings.start_pattern(self.item)}{_AFTER_ITEM}(?:{titles})"
+        return re.compile(pattern, re.IGNORECASE | re.MULTILINE)
+
+
+class Relation(BaseModel, extra="forbid"):
+    r"""
+    How a document names other documents, such as the AIPs an AIP cites or a 10-Q's 10-K.
+
+    ``match`` maps this document's fields to the other document's. ``cited_as`` lists regular
+    expressions for how the text cites it, whose named groups are the other document's fields,
+    such as ``AIP-(?P<aip_number>\d+)``; a space matches any spacing. With both, a citation's
+    fields and the matched ones together say which document it is.
+    """
+
+    document_type: str
+    # How this document relates to the other. A label for now: nothing follows it yet.
+    kind: Literal["cites", "part_of", "superseded_by"] | None = None
+    description: str | None = None
+    count: Count = "0+"
+    match: dict[str, str] = {}
+    cited_as: list[str] = []
+    # Look for citations only in this section, by its item, or its title when it has none.
+    in_section: str | None = None
+
+    @model_validator(mode="after")
+    def _check(self) -> Relation:
+        if not self.match and not self.cited_as:
+            raise ValueError("a relation needs 'match' or 'cited_as', to say which document it is")
+        if self.in_section is not None and not self.cited_as:
+            raise ValueError("'in_section' says where to look for citations, so it needs 'cited_as'")
+        for pattern in self.cited_as:
+            if not re.compile(pattern).groupindex:
+                raise ValueError(
+                    f"'cited_as' {pattern!r} has no named group, such as (?P<aip_number>\\d+), to say "
+                    "which document is cited"
+                )
+        return self
+
+    def citations(self, text: str) -> list[re.Match[str]]:
+        """Return each citation in a text, in the order they appear."""
+        patterns = [re.compile(pattern.replace(" ", r"\s+")) for pattern in self.cited_as]
+        found = [match for pattern in patterns for match in pattern.finditer(text)]
+        return sorted(found, key=lambda match: match.start())
 
 
 class Problem(BaseModel, frozen=True):
     """
     One thing a document lacks or gets wrong, with its parts kept apart so a task can count them.
 
-    ``kind`` is ``count`` (a field, section or value missing or too many), ``value_datatype``,
+    ``kind`` is ``count`` (a field, section or related document missing or too many), ``value_datatype``,
     ``value_not_allowed``, ``value_pattern``, ``value_range``, ``short_section``, ``language``,
     ``document_id`` (no ID could be built from the primary key), or ``defaulted`` (a required field
     was missing and got its default, which never holds a document back).
     """
 
     kind: str
-    # What the problem is about: a field, a section's heading, or "language".
+    # What the problem is about: a field, a section's heading, a relation, or "language".
     about: str
     message: str
     found: Any = None
     expected: Any = None
     holds_back: bool
+
+
+class RelatedDocument(BaseModel, frozen=True):
+    """
+    Another document that a document names, whether or not it has been loaded.
+
+    ``values`` are the other document's fields that pick it out, such as ``{"aip_number": 72}``: a
+    metadata filter on them, with ``document_type`` as ``spec_document_type``, finds its chunks.
+    """
+
+    # The relation's name in the spec, such as "umbrella".
+    relation: str
+    kind: str | None = None
+    document_type: str
+    # The citation as the text writes it; None when the document was matched on fields alone.
+    cited: str | None = None
+    values: dict[str, Any]
 
 
 class DocumentResult(BaseModel, frozen=True):
@@ -332,6 +434,7 @@ class DocumentResult(BaseModel, frozen=True):
     # Each section by its item, or its title: the length of each time it appears with at least its
     # minimum length, longest first; [] when it doesn't.
     sections: dict[str, list[int]]
+    related: list[RelatedDocument] = []
     problems: list[Problem]
 
 
@@ -386,6 +489,9 @@ class DocumentSpec(BaseModel, extra="forbid", populate_by_name=True):
     # A section counts only where its text is at least this long, so a table of contents line
     # doesn't. A section's own ``min_chars`` takes its place. Required when the spec has sections.
     min_section_chars: int | None = None
+    # The other documents each document names, by a name for the relation. They are listed in the
+    # results; the check doesn't look for them in the store.
+    related: dict[str, Relation] = {}
 
     @model_validator(mode="after")
     def _check(self) -> DocumentSpec:
@@ -396,9 +502,9 @@ class DocumentSpec(BaseModel, extra="forbid", populate_by_name=True):
                 raise ValueError(
                     f"{name} {part!r} can't hold a '/', which separates the parts of a document's ID"
                 )
-        if self.sections and self.section_headings is None:
+        if self.section_headings is None and any(section.item is not None for section in self.sections):
             raise ValueError(
-                "a spec with sections needs section_headings, which says how their headings start"
+                "a spec whose sections have items needs section_headings, which says how their headings start"
             )
         if self.sections and self.min_section_chars is None:
             raise ValueError(
@@ -407,7 +513,7 @@ class DocumentSpec(BaseModel, extra="forbid", populate_by_name=True):
             )
         keys = [self.section_key(section) for section in self.sections]
         if repeated := sorted({key for key in keys if keys.count(key) > 1}):
-            raise ValueError(f"more than one section has item {', '.join(repeated)}")
+            raise ValueError(f"more than one section has the item or title {', '.join(repeated)}")
         for tag in self.languages:
             if not _LANGUAGE_TAG.match(tag):
                 raise ValueError(f"{tag!r} is not a language tag, such as 'en' or 'de-CH'")
@@ -442,7 +548,24 @@ class DocumentSpec(BaseModel, extra="forbid", populate_by_name=True):
         for section in self.sections:
             for other in section.when or {}:
                 if other not in known:
-                    raise ValueError(f"section {section.item} refers to {other!r}, which is not a field")
+                    raise ValueError(
+                        f"section {self.section_key(section)} refers to {other!r}, which is not a field"
+                    )
+        for name, relation in self.related.items():
+            for field_name in relation.match:
+                if field_name not in known:
+                    raise ValueError(f"related {name!r} matches {field_name!r}, which is not a field")
+            if relation.in_section is not None and relation.in_section not in keys:
+                raise ValueError(f"related {name!r} looks in {relation.in_section!r}, which is not a section")
+            if relation.document_type == self.document_type:
+                # Of this spec's own type, so its fields are known, and a misspelled one is caught.
+                named = {*relation.match.values()}
+                for pattern in relation.cited_as:
+                    named |= re.compile(pattern).groupindex.keys()
+                if unknown := sorted(named - known):
+                    raise ValueError(
+                        f"related {name!r} names {', '.join(unknown)}, which {self.document_type} doesn't have"
+                    )
         return self
 
     @classmethod
@@ -462,8 +585,8 @@ class DocumentSpec(BaseModel, extra="forbid", populate_by_name=True):
         return " ".join(part for part in (self.domain, self.document_type, self.version) if part)
 
     def section_key(self, section: Section) -> str:
-        """Return a section's key in the results: its item, such as "1A"."""
-        return section.item
+        """Return a section's key in the results: its item, such as "1A", or its title when it has none."""
+        return section.item if section.item is not None else section.title
 
     def check(self, documents: list[dict[str, Any]], *, by_section: bool = False) -> SpecCheck:
         """
@@ -531,12 +654,14 @@ class DocumentSpec(BaseModel, extra="forbid", populate_by_name=True):
 
         document_id = self._document_id(values, language, problems)
         sections, bodies = self._check_sections(text, values, problems)
+        related = self._related(text, bodies, values, problems)
         result = DocumentResult(
             document_id=document_id,
             file_name=first.get("file_name"),
             language=language,
             passed=not any(problem.holds_back for problem in problems),
             sections=sections,
+            related=related,
             problems=problems,
         )
         if not result.passed:
@@ -695,20 +820,118 @@ class DocumentSpec(BaseModel, extra="forbid", populate_by_name=True):
         """
         Find each section's text in a document: each time its heading appears, longest first.
 
-        A section runs from its heading to the next numbered heading. Keyed by :meth:`section_key`.
+        A numbered section runs from its heading to the next numbered heading. One without an item
+        runs to the next heading the spec names, or, when its heading is a Markdown one, to the next
+        Markdown heading of its level or a higher one, if that comes first. So it keeps its own
+        subheadings, and no text is in two sections. Keyed by :meth:`section_key`.
         """
         headings = self.section_headings
-        if headings is None:
-            return {}
-        next_item = headings.next_pattern()
-        found = {}
+        next_item = headings.next_pattern() if headings is not None else None
+        levels = _markdown_levels(text) if any(section.item is None for section in self.sections) else {}
+        matches = {}
         for section in self.sections:
+            found = list(section.heading_pattern(headings).finditer(text))
+            if section.item is None:
+                # Where the text marks its headings, a line that only looks like one isn't one.
+                marked = [match for match in found if match.start() in levels]
+                found = marked or [match for match in found if not match["marks"]]
+            matches[self.section_key(section)] = found
+        starts = sorted(match.start() for found in matches.values() for match in found)
+        sections = {}
+        for section in self.sections:
+            key = self.section_key(section)
             spans = []
-            for match in section.heading_pattern(headings).finditer(text):
-                end = next_item.search(text, match.end())
-                spans.append(text[match.start() : end.start() if end else len(text)].strip())
-            found[self.section_key(section)] = sorted(spans, key=len, reverse=True)
-        return found
+            for match in matches[key]:
+                start = match.start()
+                if section.item is not None and next_item is not None:
+                    end = next_item.search(text, match.end())
+                    stop = end.start() if end else len(text)
+                else:
+                    stops = [other for other in starts if other > start]
+                    if start in levels:
+                        stops += [at for at, level in levels.items() if at > start and level <= levels[start]]
+                    stop = min(stops, default=len(text))
+                spans.append(text[start:stop].strip())
+            sections[key] = sorted(spans, key=len, reverse=True)
+        return sections
+
+    def _related(
+        self,
+        text: str,
+        bodies: list[tuple[str, str]],
+        values: dict[str, Any],
+        problems: list[Problem],
+    ) -> list[RelatedDocument]:
+        """
+        List the other documents a document names, each once per relation, leaving out itself.
+
+        One missing or too many is reported and never holds the document back: the other document
+        is often not loaded yet, and this one can be searched without it.
+        """
+        names = {
+            self.section_key(section): section.heading(self.section_headings) for section in self.sections
+        }
+        related: list[RelatedDocument] = []
+        for name, relation in self.related.items():
+            matched = [_values(values.get(field)) for field in relation.match]
+            # A field with several values, such as a list of AIP numbers, names a document for each.
+            bases = [
+                dict(zip(relation.match.values(), combination)) for combination in itertools.product(*matched)
+            ]
+            candidates: list[tuple[str | None, dict[str, Any]]]
+            if relation.cited_as:
+                where = text
+                if relation.in_section is not None:
+                    heading = names[relation.in_section]
+                    where = "\n".join(body for title, body in bodies if title == heading)
+                candidates = [
+                    (match[0], {**base, **self._cited_values(match)})
+                    for match in relation.citations(where)
+                    for base in bases
+                ]
+            else:
+                candidates = [(None, base) for base in bases]
+            found: dict[str, RelatedDocument] = {}
+            for cited, picked in candidates:
+                key = json.dumps({field: _as_text(value) for field, value in picked.items()}, sort_keys=True)
+                if not picked or key in found or self._is_itself(relation, picked, values):
+                    continue
+                found[key] = RelatedDocument(
+                    relation=name,
+                    kind=relation.kind,
+                    document_type=relation.document_type,
+                    cited=" ".join(cited.split()) if cited is not None else None,
+                    values=picked,
+                )
+            related += found.values()
+            low, high = _bounds(relation.count)
+            if len(found) < low or (high is not None and len(found) > high):
+                problems.append(
+                    Problem(
+                        kind="count",
+                        about=name,
+                        message=f"names {len(found)} documents as {name}, expected "
+                        f"{_describe_count(relation.count)}",
+                        found=len(found),
+                        expected=relation.count,
+                        holds_back=False,
+                    )
+                )
+        return related
+
+    def _cited_values(self, citation: re.Match[str]) -> dict[str, Any]:
+        """Read a citation's named groups as this spec's fields of the same name are written."""
+        return {
+            name: _read_as(self.fields[name].datatype, value) if name in self.fields else value
+            for name, value in citation.groupdict().items()
+            if value is not None
+        }
+
+    def _is_itself(self, relation: Relation, picked: dict[str, Any], values: dict[str, Any]) -> bool:
+        return relation.document_type == self.document_type and all(
+            _as_text(value) in [_as_text(own) for own in _values(values.get(field))]
+            for field, value in picked.items()
+        )
 
     def _check_sections(
         self, text: str, values: dict[str, Any], problems: list[Problem]
@@ -716,9 +939,9 @@ class DocumentSpec(BaseModel, extra="forbid", populate_by_name=True):
         """Count each section's appearances; return their lengths, and the text of each one to embed."""
         lengths: dict[str, list[int]] = {}
         bodies: list[tuple[str, str]] = []
-        headings = self.section_headings
-        if headings is None:
+        if not self.sections:
             return lengths, bodies
+        headings = self.section_headings
         all_spans = self.find_sections(text)
         for section in self.sections:
             spans = all_spans[self.section_key(section)]
@@ -786,6 +1009,20 @@ class DocumentSpec(BaseModel, extra="forbid", populate_by_name=True):
 
 def _as_text(value: Any) -> str:
     return value.isoformat() if isinstance(value, datetime.date) else str(value)
+
+
+def _read_as(datatype: Datatype, value: str) -> Any:
+    """Read a value a citation gives as metadata holds it: a whole number, or a date as 2025-09-27."""
+    if datatype == "Integer" and re.fullmatch(r"\d+", value):
+        return int(value)
+    if datatype == "Date" and _as_date(value) is None:
+        written = " ".join(value.split())
+        for form in _WRITTEN_DATES:
+            try:
+                return datetime.datetime.strptime(written, form).date().isoformat()
+            except ValueError:
+                continue
+    return value
 
 
 def _id_part(value: Any) -> str:

@@ -29,8 +29,8 @@ Document specs
     See :ref:`howto/stability`.
 
 A document spec says what a valid document of one type carries and contains: its fields, the
-fields that identify it, the sections it must contain and how to find them, and the languages
-it may be written in. It is a YAML or JSON file kept beside the Dag, so the rules for a 10-K,
+fields that identify it, the sections it must contain and how to find them, the documents it
+relates to, and the languages it may be written in. It is a YAML or JSON file kept beside the Dag, so the rules for a 10-K,
 a court ruling or a building regulation live in one place instead of in Python.
 
 :class:`~airflow.providers.common.ai.document_spec.DocumentSpec` loads a spec, and its
@@ -120,15 +120,15 @@ grouped by the file they came from.
 Sections
 --------
 
-``sections`` lists the numbered sections a document contains, in order. Each has an ``item``,
-its number, such as ``"1A"``; a ``title`` and optionally ``other_titles``, the other titles
+``sections`` lists the sections a document contains, in order. Each has a ``title``; an ``item``,
+its number, such as ``"1A"``, when it has one; and optionally ``other_titles``, the other titles
 writers give it; a ``count``; a ``min_chars``; ``if_missing``; and ``when``. A section counts only
 where its text is at least ``min_chars`` long, or the spec's ``min_section_chars``, which a spec
 with sections must set, so a table of contents line or a one-line pointer doesn't count. Where a section can appear only once (a count of ``"1"`` or ``"0-1"``) and its
 heading appears more than once, as in a table of contents, the longest text is taken. With a
 larger count, every match long enough to count is kept.
 
-A section is found by its number and title, at the start of a line or of a table row, in any
+A numbered section is found by its number and title, at the start of a line or of a table row, in any
 case and spacing, with either kind of apostrophe. The spec's ``section_headings`` says how the
 headings start: ``start`` is a regular expression with ``{item}`` where the number goes, and
 ``next`` matches any numbered heading, which ends the section before it. A section's name in
@@ -137,8 +137,74 @@ plain text, as the 10-K's ``"Item {item}"`` is, ``start`` is the label, so Item 
 "Item 1A. Risk Factors". A document in which none of the spec's sections is found is held back:
 it would pass with nothing to embed.
 
+A section without an ``item``, such as an AIP's Motivation, is found by its title on a heading
+line of its own: a Markdown heading, such as ``## Motivation``, or, in a text that doesn't mark that
+heading, a line that holds only the title. Up to three words of numbering may come first, as in
+``1. Kapitel:`` or ``Chapitre 6``. It ends at the next heading the spec names, or, under a
+Markdown heading, at the next one of its level or a higher one, if that comes first. So in Markdown
+a section keeps its own subheadings and ends where the author starts another, whether or not the
+spec names it. In plain text only a heading the spec names ends it, so a section can take in the
+ones after it: where a page has real headings, write them the Markdown way when you read it. A ``#``
+line inside a fenced code block is not a heading. The spec for Airflow Improvement Proposals finds
+its sections this way:
+
+.. literalinclude:: /../../ai/src/airflow/providers/common/ai/example_dags/aip.spec.yaml
+    :language: yaml
+    :start-after: under the License.
+
 With ``by_section=True``, a document that passes becomes one document per section found, with
 the metadata its pages share and the section's heading as ``section``.
+
+Related documents
+-----------------
+
+``related`` names the other documents a document relates to, each under a name for the relation.
+Declare a link from one side: a 10-Q names its 10-K, and the 10-K doesn't list its 10-Qs. Each has:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 25 75
+
+   * - Key
+     - Meaning
+   * - ``document_type``
+     - Required: the other document's type.
+   * - ``kind``
+     - ``cites``, ``part_of`` or ``superseded_by``: how this document relates to the other. It is a
+       label in the results.
+   * - ``match``
+     - This document's fields mapped to the other's, such as ``{umbrella_aip: aip_number}``. A field
+       with several values names a document for each.
+   * - ``cited_as``
+     - Regular expressions for how the text cites the other document. Their named groups are its
+       fields, as in ``AIP-(?P<aip_number>\d+)``. A space matches any spacing.
+   * - ``in_section``
+     - Look for citations only in this section, by its ``item``, or its ``title`` when it has none.
+   * - ``count``
+     - How many documents it should name; ``"0+"`` by default. A wrong count is reported and never
+       holds the document back.
+   * - ``description``
+     - What the relation means.
+
+A relation needs ``match``, ``cited_as`` or both. With both, a citation's fields and the matched
+ones together say which document it is. A 10-Q points to the last 10-K's risk factors by its date:
+
+.. code-block:: yaml
+
+    related:
+      last_annual_report:
+        document_type: 10-K
+        kind: cites
+        match: {cik: cik}
+        cited_as: ['Form 10-K for the fiscal year ended (?P<fiscal_period_end>[A-Z][a-z]+ \d{1,2}, \d{4})']
+
+Each result lists the documents found as ``related``: the relation, its ``kind``, the
+``document_type``, the citation as written, and ``values``, the fields that pick the other document
+out, here ``{"cik": "0000320193", "fiscal_period_end": "2025-09-27"}``. A cited value is read as this
+spec's field of the same name: an ``Integer`` as a number, and a ``Date`` such as September 27, 2025
+as ``2025-09-27``. Each document is listed once per relation, and a document that names itself is
+left out. The check doesn't look for the others in the store: a filter on ``values``, with the type
+as ``spec_document_type``, finds the ones that have been loaded.
 
 Languages
 ---------
@@ -186,6 +252,8 @@ with the reason:
        a problem of kind ``defaulted``, which never holds a document back.
    * - A required section
      - Held back.
+   * - A related document
+     - Kept: the other document is often not loaded yet.
    * - Every section
      - Held back: there is nothing to embed.
    * - A language the spec lists (the document is in another)
@@ -195,8 +263,10 @@ with the reason:
 
 A field whose only values break its rules counts as missing. ``if_missing: keep`` on a field or
 section keeps a document without it and records the problem, for a rule that real documents often
-miss. A primary-key field can't have it. The 10-K spec needs none: every 10-K has its four
-required items, so a missing one has meant the reader got the filing wrong. Too many values, or a
+miss. A primary-key field can't have it. The AIP spec keeps an AIP without its Considerations, and
+the 10-K spec a filing without its revenue or net income, since the text is still good. A 10-K
+without one of its four required items is held back: every 10-K has them, so a missing one has
+meant the reader got the filing wrong. Too many values, or a
 section that appears more often than its count allows, is reported and doesn't hold a document
 back, except in a primary-key field.
 
@@ -235,7 +305,8 @@ Checking documents
   and any field it defaults. They carry the text, so at scale embed them in the same task, or
   write them to object storage, rather than return them through XCom.
 * ``results``: one per document, with its ``document_id``, ``file_name``, ``language``,
-  whether it ``passed``, the length of each section found, and its ``problems``.
+  whether it ``passed``, the length of each section found, the ``related`` documents it names, and
+  its ``problems``.
 * ``summary``: documents checked, passed and held back, and problems by kind.
 
 Each problem keeps its parts, so a later task can count, report or alert on them without
@@ -268,10 +339,9 @@ test that loads each spec catches a broken one before a Dag does:
 Not yet
 -------
 
-* Documents a document relates to, such as a 10-K's 10-Qs, are planned for the spec format.
+* Retrieval that follows related documents. For now they are listed in the results.
 * Sections are found in text. When parsers report headings, a section will be matched against
   them first.
-* Sections without numbers, found by their title alone, such as an AIP's Motivation.
 * Sections nested inside others, such as a chapter that contains articles.
 * Checking a source ID against the store: a store that already holds it under another
   ``document_id`` points to a document loaded under two specs, or one whose key changed.
