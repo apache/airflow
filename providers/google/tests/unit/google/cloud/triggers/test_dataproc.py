@@ -24,6 +24,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 import pytest
+from asgiref.sync import ThreadSensitiveContext
 from google.api_core.exceptions import AlreadyExists, NotFound, PermissionDenied
 from google.cloud.dataproc_v1 import Batch, Cluster, ClusterStatus, Job, JobStatus
 from google.protobuf.any_pb2 import Any
@@ -867,7 +868,10 @@ class TestDataprocSubmitTrigger:
         )
         mock_get_sync_hook.return_value.cancel_job = mock.MagicMock()
 
-        event = await asyncio.wait_for(trigger.run().asend(None), timeout=5)
+        # Use a thread of its own: sync_to_async otherwise shares one thread per process, and a call left
+        # running there by another test delays the cancellation. The timeout only has to be below 60 seconds.
+        async with ThreadSensitiveContext():
+            event = await asyncio.wait_for(trigger.run().asend(None), timeout=30)
 
         mock_get_sync_hook.return_value.cancel_job.assert_called_once_with(
             job_id=TEST_JOB_ID,

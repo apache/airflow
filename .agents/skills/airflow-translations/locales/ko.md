@@ -30,6 +30,28 @@ Use wording already established in existing `ko` locale files first. If a term h
 "deleteConnection_other": "{{count, number}} 연결들을 삭제"
 ```
 
+## Context and Function
+
+A translation should convey what the string does in the UI, not only what the English words mean. Before translating, find where the key is used under `airflow-core/src/airflow/ui/src/`, and check whether it is a button, a label or a message, what is shown around it, and what its placeholders contain.
+
+**English source:**
+
+```json
+"activeFilter": "Active filter"
+```
+
+**Correct** — a label, shown as `활성 필터: <task>`:
+
+```json
+"activeFilter": "활성 필터"
+```
+
+**Incorrect** — reads as a button that applies a filter:
+
+```json
+"activeFilter": "필터 적용하기"
+```
+
 ## Plural Forms
 
 Korean resolves every count to `_other`, including 1, so an `_other` string is also shown for a single item. Use the same wording for `_one` and `_other`.
@@ -140,4 +162,4 @@ The established Korean translations are defined in existing locale files. Before
 airflow-core/src/airflow/ui/public/i18n/locales/ko/
 ```
 
-Use the translations found in these files as the authoritative glossary. When translating a term, check how it has been translated elsewhere in the locale to maintain consistency. If a term has not been translated yet, refer to the English source in `en/` and apply the rules in this document.
+Use the translations found in these files as the authoritative glossary. When translating a term, check how it has been translated elsewhere in the locale to maintain consistency. If a term has not been translated yet, refer to the English source in `en/` and apply the rules in this document. If an existing translation does not match the English source or its use in the UI, fix it instead of reusing it.

@@ -23,10 +23,13 @@ from collections.abc import Iterable, Sequence
 from typing import TYPE_CHECKING, Any, Literal
 
 from google.cloud.run_v2 import (
+    CancelExecutionRequest,
     CreateJobRequest,
     CreateServiceRequest,
     DeleteJobRequest,
     DeleteServiceRequest,
+    ExecutionsAsyncClient,
+    ExecutionsClient,
     GetJobRequest,
     GetServiceRequest,
     Job,
@@ -127,6 +130,44 @@ class CloudRunHook(GoogleBaseHook):
             )
             self._client = JobsClient(**client_kwargs)  # type: ignore[arg-type]
         return self._client
+
+    def get_executions_client(
+        self, location: str | None = None, use_regional_endpoint: bool | None = False
+    ) -> ExecutionsClient:
+        """Create an ExecutionsClient."""
+        client_kwargs = {
+            "credentials": self.get_credentials(),
+            "client_info": CLIENT_INFO,
+        }
+        if self.transport:
+            client_kwargs["transport"] = self.transport
+        client_kwargs["client_options"] = self.get_client_options(
+            api_endpoint_override=self._get_api_endpoint(
+                location=location, use_regional_endpoint=use_regional_endpoint
+            )
+        )
+        return ExecutionsClient(**client_kwargs)  # type: ignore[arg-type]
+
+    def cancel_execution(
+        self,
+        execution_name: str,
+        region: str,
+        use_regional_endpoint: bool | None = False,
+        timeout: float | None = None,
+    ) -> operation.Operation:
+        """
+        Cancel a job execution, non-blocking.
+
+        :param execution_name: Full resource name of the execution:
+            ``projects/{project}/locations/{region}/jobs/{job}/executions/{execution}``.
+        :param region: The region of the execution.
+        :param use_regional_endpoint: If set to True, regional endpoint will be used while creating Client.
+            If not provided, the default one is global endpoint.
+        :param timeout: Optional. Timeout of the request in seconds. If not set, the request has no timeout.
+        :return: The long-running operation of the cancellation.
+        """
+        client = self.get_executions_client(location=region, use_regional_endpoint=use_regional_endpoint)
+        return client.cancel_execution(request=CancelExecutionRequest(name=execution_name), timeout=timeout)
 
     @GoogleBaseHook.fallback_to_default_project_id
     def delete_job(
@@ -319,6 +360,46 @@ class CloudRunAsyncHook(GoogleBaseAsyncHook):
             # REST client is synchronous — run in a thread to avoid blocking the event loop.
             return await asyncio.to_thread(conn.get_operation, request, timeout=120)
         return await conn.get_operation(request, timeout=120)
+
+    async def cancel_execution(
+        self,
+        execution_name: str,
+        region: str,
+        use_regional_endpoint: bool | None = False,
+        timeout: float | None = None,
+    ) -> None:
+        """
+        Request the cancellation of a job execution, without waiting for the execution to stop.
+
+        :param execution_name: Full resource name of the execution:
+            ``projects/{project}/locations/{region}/jobs/{job}/executions/{execution}``.
+        :param region: The region of the execution.
+        :param use_regional_endpoint: If set to True, regional endpoint will be used while creating Client.
+            If not provided, the default one is global endpoint.
+        :param timeout: Optional. Timeout of the request in seconds. If not set, the request has no timeout.
+        """
+        sync_hook = await self.get_sync_hook()
+        client_kwargs: dict[str, Any] = {
+            "credentials": sync_hook.get_credentials(),
+            "client_info": CLIENT_INFO,
+            "client_options": sync_hook.get_client_options(
+                api_endpoint_override=sync_hook._get_api_endpoint(
+                    location=region, use_regional_endpoint=use_regional_endpoint
+                )
+            ),
+        }
+        request = CancelExecutionRequest(name=execution_name)
+        if self.transport == "rest":
+
+            def cancel() -> None:
+                with ExecutionsClient(transport="rest", **client_kwargs) as client:
+                    client.cancel_execution(request=request, timeout=timeout)
+
+            # REST transport is synchronous-only.
+            await asyncio.to_thread(cancel)
+            return
+        async with ExecutionsAsyncClient(**client_kwargs) as client:
+            await client.cancel_execution(request=request, timeout=timeout)
 
 
 class CloudRunServiceHook(GoogleBaseHook):
