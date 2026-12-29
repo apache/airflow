@@ -265,14 +265,14 @@ export const useDateRangeFilter = ({ onChange, translate, value }: UseDateRangeF
       // Set start date with start of day time
       newStartDate = clickedDay.startOf("day").toISOString();
 
-      if (endDateValue && clickedDate.isAfter(endDateValue, "day")) {
+      if (endDateValue && clickedDay.isAfter(endDateValue, "day")) {
         newEndDate = undefined;
       }
     } else {
       // Set end date with end of day time
       newEndDate = clickedDay.endOf("day").toISOString();
 
-      if (startDateValue && clickedDate.isBefore(startDateValue, "day")) {
+      if (startDateValue && clickedDay.isBefore(startDateValue, "day")) {
         newStartDate = clickedDay.startOf("day").toISOString();
         newEndDate = clickedDay.endOf("day").toISOString();
       }
@@ -363,7 +363,7 @@ export const useDateRangeFilter = ({ onChange, translate, value }: UseDateRangeF
 
     if (startDateValue && endDateValue) {
       // simplified format for same-day ranges
-      if (startDateValue.isSame(endDateValue, "day")) {
+      if (startDateValue.tz(selectedTimezone).isSame(endDateValue, "day")) {
         const dateStr = startDateValue.tz(selectedTimezone).format("MMM DD, YYYY");
         const startTime = startDateValue.tz(selectedTimezone).format("HH:mm");
         const endTime = endDateValue.tz(selectedTimezone).format("HH:mm");

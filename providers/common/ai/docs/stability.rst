@@ -268,6 +268,9 @@ Everything this provider ships that is not in the table above is experimental.
    * - :class:`~airflow.providers.common.ai.toolsets.http.HttpToolset` (:doc:`toolsets/http`)
      - New. The subset of JSON Schema it accepts for ``query_schema`` and its 30 second default
        ``timeout`` may change with use.
+   * - Document specs: :class:`~airflow.providers.common.ai.document_spec.DocumentSpec` and
+       its spec file format (:doc:`document_specs`)
+     - New, and the format is still growing: the documents a document relates to are planned.
    * - :class:`~airflow.providers.common.ai.toolsets.datafusion.DataFusionToolset`
        (:doc:`toolsets/datafusion`)
      - Runs on the DataFusion engine of ``common.sql``, which pins ``datafusion`` below 52

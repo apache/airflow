@@ -928,7 +928,7 @@ repos:
           (?x)
           ^airflow-core/src/.*\.py$|
           ^airflow-ctl/src/.*\.py$|
-          ^providers/.*/src/.*\.py$|
+          ^(deprecated-)?providers/.*/src/.*\.py$|
           ^task-sdk/src/.*\.py$|
           ^shared/.*/src/.*\.py$
       - id: check-secrets-search-path-sync
@@ -1049,7 +1049,7 @@ repos:
             ^airflow-ctl-tests.*\.py|
             ^dev/.*\.py$|
             ^devel-common/.*\.py|
-            ^providers/.*\.py$|
+            ^(deprecated-)?providers/.*\.py$|
             ^task-sdk.*\.py$|
             ^task-sdk-integration-tests.*\.py
         pass_filenames: true
@@ -1247,8 +1247,8 @@ repos:
           ^providers/\.pre-commit-config\.yaml$|
           ^providers/amazon/src/airflow/providers/amazon/aws/hooks/emr\.py$|
           ^providers/amazon/src/airflow/providers/amazon/aws/operators/emr\.py$|
-          ^providers/.*/get_provider_info\.py$|
-          ^providers/.*/provider\.yaml$|
+          ^(deprecated-)?providers/.*/get_provider_info\.py$|
+          ^(deprecated-)?providers/.*/provider\.yaml$|
           ^providers/apache/cassandra/src/airflow/providers/apache/cassandra/hooks/cassandra\.py$|
           ^providers/apache/hdfs/docs/connections\.rst$|
           ^providers/apache/hive/src/airflow/providers/apache/hive/operators/hive_stats\.py$|
@@ -1277,7 +1277,7 @@ repos:
           ^providers/microsoft/winrm/src/airflow/providers/microsoft/winrm/hooks/winrm\.py$|
           ^providers/microsoft/winrm/src/airflow/providers/microsoft/winrm/operators/winrm\.py$|
           ^providers/opsgenie/src/airflow/providers/opsgenie/hooks/opsgenie\.py$|
-          ^providers/.*/tests/|
+          ^(deprecated-)?providers/.*/tests/|
           .rat-excludes|
           ^.*RELEASE_NOTES\.rst$|
           ^scripts/ci/docker-compose/integration-keycloak\.yml$|
@@ -1310,7 +1310,7 @@ repos:
           ^airflow-core/src/airflow/decorators/.*$|
           ^airflow-core/src/airflow/hooks/.*$|
           ^airflow-core/src/airflow/operators/.*$|
-          ^providers/.*$
+          ^(deprecated-)?providers/.*$
       - id: check-base-operator-usage
         env:
           PYTHONPYCACHEPREFIX: .build/pycache
@@ -1325,7 +1325,7 @@ repos:
           ^airflow-core/src/airflow/decorators/.*$|
           ^airflow-core/src/airflow/hooks/.*$|
           ^airflow-core/src/airflow/operators/.*$|
-          ^providers/.*/src/airflow/providers/.*$|
+          ^(deprecated-)?providers/.*/src/airflow/providers/.*$|
           ^providers/.*/src/airflow/providers/standard/sensors/.*$
       - id: check-core-deprecation-classes
         env:
@@ -1337,10 +1337,10 @@ repos:
         exclude: >
           (?x)
           ^airflow-core/tests/.*$|
-          ^providers/.*/src/airflow/providers/|
+          ^(deprecated-)?providers/.*/src/airflow/providers/|
           ^scripts/in_container/verify_providers\.py$|
           ^shared/configuration/src/airflow_shared/configuration/warning_filters\.py$|
-          ^providers/.*/tests/.*$|
+          ^(deprecated-)?providers/.*/tests/.*$|
           ^scripts/tests/.*$|
           ^devel-common/
         pass_filenames: true
@@ -1608,7 +1608,7 @@ repos:
           ^.*/pyproject\.toml$|
           ^scripts/ci/prek/update_airflow_pyproject_toml\.py$|
           ^providers/.*/pyproject\.toml$|
-          ^providers/.*/provider\.yaml$
+          ^(deprecated-)?providers/.*/provider\.yaml$
         pass_filenames: false
         require_serial: true
       - id: check-excluded-provider-markers
@@ -1692,7 +1692,7 @@ repos:
           the current pyproject.toml whenever the latter changes.
         entry: ./scripts/ci/prek/sync_provider_readme.py
         language: python
-        files: ^providers/.*/pyproject\.toml$
+        files: ^(deprecated-)?providers/.*/pyproject\.toml$
         pass_filenames: true
       - id: lint-markdown
         name: Run markdownlint
@@ -1857,7 +1857,7 @@ repos:
           newsfragments/.*\.rst$|
           ^scripts/ci/license-templates/|
           ^(airflow-core|airflow-ctl)/docs/cli-and-env-variables-ref\.rst$|
-          ^providers/.*/README\.rst$
+          ^(deprecated-)?providers/.*/README\.rst$
         entry: ./scripts/ci/prek/check_rst_license_header.py
         pass_filenames: true
       - id: check-newsfragments-are-valid
