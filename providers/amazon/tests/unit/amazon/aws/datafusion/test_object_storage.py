@@ -19,6 +19,7 @@ from __future__ import annotations
 from unittest.mock import MagicMock, patch
 
 import pytest
+from botocore.credentials import ReadOnlyCredentials
 
 from airflow.models import Connection
 from airflow.providers.common.sql.config import ConnectionConfig, StorageType
@@ -52,7 +53,7 @@ class TestS3ObjectStorageProvider:
         """Login/password on the connection override hook credentials."""
         from airflow.providers.amazon.aws.datafusion.object_storage import S3ObjectStorageProvider
 
-        mock_creds = MagicMock()
+        mock_creds = MagicMock(spec=ReadOnlyCredentials)
         mock_creds.access_key = "hook_key"
         mock_creds.secret_key = "hook_secret"
         mock_creds.token = None
@@ -85,7 +86,7 @@ class TestS3ObjectStorageProvider:
         """When login/password are empty, hook credentials are used."""
         from airflow.providers.amazon.aws.datafusion.object_storage import S3ObjectStorageProvider
 
-        mock_creds = MagicMock()
+        mock_creds = MagicMock(spec=ReadOnlyCredentials)
         mock_creds.access_key = "hook_key"
         mock_creds.secret_key = "hook_secret"
         mock_creds.token = "session_tok"
@@ -126,7 +127,7 @@ class TestS3ObjectStorageProvider:
         """Session token from hook is forwarded when present."""
         from airflow.providers.amazon.aws.datafusion.object_storage import S3ObjectStorageProvider
 
-        mock_creds = MagicMock()
+        mock_creds = MagicMock(spec=ReadOnlyCredentials)
         mock_creds.access_key = "hook_key"
         mock_creds.secret_key = "hook_secret"
         mock_creds.token = "my_session_token"
@@ -181,7 +182,7 @@ class TestS3ObjectStorageProvider:
         """Caller-supplied extra_config wins over region/endpoint derived from the connection."""
         from airflow.providers.amazon.aws.datafusion.object_storage import S3ObjectStorageProvider
 
-        mock_creds = MagicMock()
+        mock_creds = MagicMock(spec=ReadOnlyCredentials)
         mock_creds.access_key = "hook_key"
         mock_creds.secret_key = "hook_secret"
         mock_creds.token = None
@@ -245,7 +246,7 @@ class TestS3ObjectStorageProvider:
         """Internal exceptions are wrapped in ObjectStoreCreationException."""
         from airflow.providers.amazon.aws.datafusion.object_storage import S3ObjectStorageProvider
 
-        mock_creds = MagicMock()
+        mock_creds = MagicMock(spec=ReadOnlyCredentials)
         mock_creds.access_key = "k"
         mock_creds.secret_key = "s"
         mock_creds.token = None

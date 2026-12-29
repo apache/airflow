@@ -454,8 +454,8 @@ boundary. For tables in two databases, give the agent two toolsets with differen
     Most hooks ignore a keyword argument they do not know, so a key the hook does not take
     (``dbname`` for ``database``) leaves the agent on the connection's default database without an
     error. A hook that does reject one fails the attempt with a
-    ``SQLToolsetConnectionError`` carrying the hook's own message (inside
-    :doc:`../code_mode` the model gets the error instead).
+    ``SQLToolsetConnectionError`` carrying the hook's own message, inside
+    :doc:`../code_mode` too.
 
 With ``hook_params`` set, the toolset's id ends in a digest of them
 (``sql-snowflake_default-4ed37b2e``). :doc:`../durable_execution` and
@@ -965,9 +965,8 @@ subqueries and joins.
   schedule from other failures. When the driver's message carries a secret the
   masker cannot remove from the exception, the task fails with a ``RuntimeError``
   holding the masked message instead, and a rule on the class does not match it.
-  Inside :doc:`../code_mode` the split does not hold: a
-  tool the model's code calls hands any exception back to the model as a
-  retry, this one included.
+  This holds inside :doc:`../code_mode` too: a ``SQLToolsetConnectionError``
+  from a tool the model's code calls fails the task, even if the code catches it.
   Once connected, an error from the statement becomes a ``ModelRetry`` so the
   model can correct it, bounded by the retry budget
   (:ref:`toolset-retry-budget`). A connection that drops while a ``query``

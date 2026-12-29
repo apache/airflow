@@ -146,7 +146,7 @@ class TestTrigger:
     )
     @pytest.mark.asyncio
     async def test_trigger_run_good(self, mocker, apply_function, expected):
-        mocker.patch.object(KafkaConsumerHook, "get_consumer", return_value=MockedConsumer)
+        mocker.patch.object(KafkaConsumerHook, "get_consumer", return_value=MockedConsumer, autospec=True)
 
         trigger = AwaitMessageTrigger(
             kafka_config_id="kafka_d",
@@ -161,7 +161,7 @@ class TestTrigger:
 
     @pytest.mark.asyncio
     async def test_trigger_run_bad(self, mocker):
-        mocker.patch.object(KafkaConsumerHook, "get_consumer", return_value=MockedConsumer)
+        mocker.patch.object(KafkaConsumerHook, "get_consumer", return_value=MockedConsumer, autospec=True)
 
         trigger = AwaitMessageTrigger(
             kafka_config_id="kafka_d",
@@ -190,9 +190,9 @@ class TestTrigger:
         tombstone = MockedTombstoneMessage()
         regular = MockedMessage()
         consumer = MockedConsumer()
-        mocker.patch.object(consumer, "poll", side_effect=[tombstone, regular])
-        commit_mock = mocker.patch.object(consumer, "commit")
-        mocker.patch.object(KafkaConsumerHook, "get_consumer", return_value=consumer)
+        mocker.patch.object(consumer, "poll", side_effect=[tombstone, regular], autospec=True)
+        commit_mock = mocker.patch.object(consumer, "commit", autospec=True)
+        mocker.patch.object(KafkaConsumerHook, "get_consumer", return_value=consumer, autospec=True)
 
         trigger = AwaitMessageTrigger(
             kafka_config_id="kafka_d",
@@ -214,9 +214,9 @@ class TestTrigger:
     async def test_trigger_run_without_apply_function_yields_message_value(self, mocker):
         """A regular message with no apply_function yields the decoded message value."""
         consumer = MockedConsumer()
-        mocker.patch.object(consumer, "poll", return_value=MockedMessage())
-        mocker.patch.object(consumer, "commit")
-        mocker.patch.object(KafkaConsumerHook, "get_consumer", return_value=consumer)
+        mocker.patch.object(consumer, "poll", return_value=MockedMessage(), autospec=True)
+        mocker.patch.object(consumer, "commit", autospec=True)
+        mocker.patch.object(KafkaConsumerHook, "get_consumer", return_value=consumer, autospec=True)
 
         trigger = AwaitMessageTrigger(
             kafka_config_id="kafka_d",
@@ -232,9 +232,9 @@ class TestTrigger:
     @pytest.mark.asyncio
     async def test_cleanup_closes_consumer(self, mocker):
         consumer = MockedConsumer()
-        close_mock = mocker.patch.object(consumer, "close")
+        close_mock = mocker.patch.object(consumer, "close", autospec=True)
 
-        mocker.patch.object(KafkaConsumerHook, "get_consumer", return_value=consumer)
+        mocker.patch.object(KafkaConsumerHook, "get_consumer", return_value=consumer, autospec=True)
 
         trigger = AwaitMessageTrigger(
             kafka_config_id="kafka_d",

@@ -1991,6 +1991,9 @@ common::show_packaging_tool_version_and_location
 install_additional_dependencies
 EOF
 
+# SonarQube checks the variable scope even in quoted, runtime-expanded scripts.
+ARG AIRFLOW_HOME
+
 # The content below is automatically copied from scripts/docker/entrypoint_ci.sh
 COPY <<"EOF" /entrypoint_ci.sh
 #!/usr/bin/env bash
@@ -2742,6 +2745,8 @@ ARG ADDITIONAL_PIP_INSTALL_FLAGS=""
 
 ARG AIRFLOW_USE_UV="true"
 
+# UV_HTTP_RETRIES: raw.githubusercontent.com answers constraint downloads with 503 when many CI
+# jobs run at once, and uv's default of 3 retries gives up after about 5 seconds.
 ENV AIRFLOW_REPO=${AIRFLOW_REPO}\
     AIRFLOW_BRANCH=${AIRFLOW_BRANCH} \
     AIRFLOW_EXTRAS=${AIRFLOW_EXTRAS}${ADDITIONAL_AIRFLOW_EXTRAS:+,}${ADDITIONAL_AIRFLOW_EXTRAS} \
@@ -2758,6 +2763,7 @@ ENV AIRFLOW_REPO=${AIRFLOW_REPO}\
     AIRFLOW_USE_UV=${AIRFLOW_USE_UV} \
     UV_SYSTEM_PYTHON="true" \
     UV_PROJECT_ENVIRONMENT="/usr/local" \
+    UV_HTTP_RETRIES="8" \
     INSTALL_MYSQL_CLIENT="true" \
     INSTALL_MYSQL_CLIENT_TYPE=${INSTALL_MYSQL_CLIENT_TYPE} \
     INSTALL_MSSQL_CLIENT="true" \
@@ -2871,6 +2877,7 @@ WORKDIR ${AIRFLOW_SOURCES}
 ARG BUILD_ID
 ARG COMMIT_SHA
 ARG AIRFLOW_IMAGE_DATE_CREATED
+ARG AIRFLOW_PYTHON_VERSION
 
 ENV PATH="/files/bin/:/opt/airflow/scripts/in_container/bin/:${PATH}" \
     GUNICORN_CMD_ARGS="--worker-tmp-dir /dev/shm/" \

@@ -17,6 +17,9 @@
 # under the License.
 from __future__ import annotations
 
+import importlib.util
+import sys
+from types import ModuleType
 from unittest import mock
 from unittest.mock import MagicMock
 
@@ -217,3 +220,18 @@ class TestOracleToGoogleCloudStorageOperator:
         assert len(lineage.job_facets) == 1
         assert lineage.job_facets["sql"].query == sql
         assert lineage.run_facets == {}
+
+
+def test_oracle_hook_from_old_path(monkeypatch):
+    """The hook comes from the old path when only an older apache-airflow-providers-oracle is installed."""
+    old_hook_module = ModuleType("airflow.providers.oracle.hooks.oracle")
+    old_hook_module.OracleHook = type("OracleHook", (), {})
+    monkeypatch.setitem(sys.modules, "airflow.providers.oracle.oracledb.hooks.oracle", None)
+    monkeypatch.setitem(sys.modules, old_hook_module.__name__, old_hook_module)
+    # A separate copy, so that the module that the other tests patch stays as it is.
+    spec = importlib.util.find_spec("airflow.providers.google.cloud.transfers.oracle_to_gcs")
+    module = importlib.util.module_from_spec(spec)
+
+    spec.loader.exec_module(module)
+
+    assert module.OracleHook is old_hook_module.OracleHook

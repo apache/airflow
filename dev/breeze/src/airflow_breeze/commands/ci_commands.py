@@ -67,6 +67,7 @@ from airflow_breeze.utils.gh_workflow_utils import mirror_hardened_base_images
 from airflow_breeze.utils.git_remotes import find_remote, find_remote_for_repo, get_remotes
 from airflow_breeze.utils.github import format_github_token_scope_guidance, retrieve_github_token
 from airflow_breeze.utils.path_utils import AIRFLOW_HOME_PATH, AIRFLOW_ROOT_PATH
+from airflow_breeze.utils.reproduce_ci import SKIP_LOCAL_REPRODUCTION
 from airflow_breeze.utils.run_utils import run_command
 
 if TYPE_CHECKING:
@@ -1772,7 +1773,9 @@ def set_milestone(
 @option_github_repository
 @option_verbose
 @option_dry_run
+@click.pass_context
 def fork_ci_reconcile(
+    ctx: click.Context,
     config_path: Path | None,
     output_file: Path,
     reported_file: Path | None,
@@ -1790,6 +1793,8 @@ def fork_ci_reconcile(
     from airflow_breeze.utils.github import get_ga_output
     from airflow_breeze.utils.shared_options import get_dry_run
 
+    # It acts on apache/airflow with the monitor's token, so a local run reproduces nothing.
+    ctx.meta[SKIP_LOCAL_REPRODUCTION] = True
     has_alerts = run_reconcile(
         GitHubClient(github_repository, dry_run=get_dry_run()),
         load_config(config_path or AIRFLOW_ROOT_PATH / ".github" / "fork-ci-gate.toml"),
@@ -1806,6 +1811,60 @@ def fork_ci_reconcile(
     if github_output:
         with open(github_output, "a") as f:
             f.write(get_ga_output("has-alerts", has_alerts) + "\n")
+
+
+def _move_pull_request(move, pr_number: int, github_repository: str) -> None:
+    from airflow_breeze.utils.fork_ci_github import GitHubClient, GitHubError
+    from airflow_breeze.utils.shared_options import get_dry_run
+
+    dry_run = get_dry_run()
+    try:
+        done = move(GitHubClient(github_repository, dry_run=dry_run), pr_number)
+    except (GitHubError, ValueError) as e:
+        console_print(f"[error]#{pr_number}: {e}[/]")
+        sys.exit(1)
+    if not done:
+        console_print(f"[info]#{pr_number}: nothing to change[/]")
+    for action in done:
+        console_print(f"[info]#{pr_number}: {'would have ' if dry_run else ''}{action}[/]")
+
+
+@ci_group.command(
+    name="use-project-ci",
+    help="Move a pull request to project CI (AIP-120): withhold its fork CI `CI passed`, label it "
+    "`use project ci` and close and reopen it to start project CI.",
+)
+@click.argument("pr_number", type=int)
+@click.option(
+    "--restart/--no-restart",
+    default=True,
+    show_default=True,
+    help="Close and reopen the pull request to start project CI at once. Without it, the fork CI "
+    "monitor starts it on its next run if it can, otherwise the author's next push does.",
+)
+@option_github_repository
+@option_verbose
+@option_dry_run
+def use_project_ci(pr_number: int, restart: bool, github_repository: str):
+    import functools
+
+    from airflow_breeze.utils.fork_ci_pr_move import move_to_project_ci
+
+    _move_pull_request(functools.partial(move_to_project_ci, restart=restart), pr_number, github_repository)
+
+
+@ci_group.command(
+    name="use-fork-ci",
+    help="Move a pull request to fork CI (AIP-120): label it `use fork ci` instead of `use project ci`.",
+)
+@click.argument("pr_number", type=int)
+@option_github_repository
+@option_verbose
+@option_dry_run
+def use_fork_ci(pr_number: int, github_repository: str):
+    from airflow_breeze.utils.fork_ci_pr_move import move_to_fork_ci
+
+    _move_pull_request(move_to_fork_ci, pr_number, github_repository)
 
 
 @ci_group.command(
@@ -1850,15 +1909,23 @@ def audit(fix: bool):
         return results
 
     failed = [result for result in report() if result.status == CheckStatus.FAIL]
+    # A fix whose command failed can leave nothing for the second report to fail on, such as an empty
+    # commit whose push was rejected: the commit is then only "not pushed".
+    fix_failed = False
     if fix and any(result.fix for result in failed):
         for result in failed:
             if result.fix and user_confirm(f"Run the fix for '{result.name}': {'; '.join(result.fix)}?") == (
                 Answer.YES
             ):
                 for command in result.fix:
-                    run_command(shlex.split(command), check=False)
+                    if run_command(shlex.split(command), check=False).returncode != 0:
+                        get_console().print(
+                            f"[error]`{command}` failed; the fix for '{result.name}' stopped[/]"
+                        )
+                        fix_failed = True
+                        break
         failed = [result for result in report() if result.status == CheckStatus.FAIL]
-    sys.exit(1 if failed else 0)
+    sys.exit(1 if failed or fix_failed else 0)
 
 
 @ci_group.command(

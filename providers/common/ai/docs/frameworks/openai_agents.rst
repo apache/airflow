@@ -396,10 +396,11 @@ that has an ``arr`` column but no ``revenue`` column:
 
     {"error": "The query tool failed: Statement type 'Delete' is not allowed. Allowed types: Select, Union, Intersect, Except, Describe, Show\nUse the list_tables and get_schema tools to inspect the database, then fix the query and try again."}
 
-A toolset's tool may fail this way once in a row by default; pass ``max_retries`` to the
-toolset to allow more. The count starts over after a call that succeeds and on every run
-of the agent, except that a retry of a durable run counts the failures it replays as well
-(see :ref:`howto/frameworks:openai-agents-durable`). A tool still failing after that raises
+A toolset's tool may fail this way once in a row by default, or twice for
+``SandboxToolset``; pass ``max_retries`` to the toolset to change the limit. The count
+starts over after a call that succeeds and on every run of the agent, except that a retry
+of a durable run counts the failures it replays as well (see
+:ref:`howto/frameworks:openai-agents-durable`). A tool still failing after that raises
 :class:`~airflow.providers.common.ai.tools.ToolCallError` out of ``Runner.run`` and
 ``Runner.run_sync``, so the task fails and Airflow's own retry takes over. Catch it as
 ``ToolCallError``; the traceback names a private subclass of it. For the same query sent

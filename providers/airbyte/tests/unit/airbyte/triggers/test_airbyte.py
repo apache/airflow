@@ -72,7 +72,7 @@ class TestAirbyteSyncTrigger:
         }
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.airbyte.hooks.airbyte.AirbyteHook.get_job_status")
+    @mock.patch("airflow.providers.airbyte.hooks.airbyte.AirbyteHook.get_job_status", autospec=True)
     async def test_airbyte_run_sync_trigger(self, mock_get_job_status, end_time):
         """Test AirbyteSyncTrigger is triggered with mocked details and run successfully."""
         mock_get_job_status.return_value = JobStatusEnum.RUNNING
@@ -97,7 +97,7 @@ class TestAirbyteSyncTrigger:
             (JobStatusEnum.SUCCEEDED, "success", "Job run 1234 has completed successfully."),
         ],
     )
-    @mock.patch("airflow.providers.airbyte.hooks.airbyte.AirbyteHook.get_job_status")
+    @mock.patch("airflow.providers.airbyte.hooks.airbyte.AirbyteHook.get_job_status", autospec=True)
     async def test_airbyte_job_for_terminal_status_success(
         self, mock_get_job_status, mock_value, mock_status, mock_message, end_time
     ):
@@ -126,7 +126,7 @@ class TestAirbyteSyncTrigger:
             (JobStatusEnum.CANCELLED, "cancelled", "Job run 1234 has been cancelled."),
         ],
     )
-    @mock.patch("airflow.providers.airbyte.hooks.airbyte.AirbyteHook.get_job_status")
+    @mock.patch("airflow.providers.airbyte.hooks.airbyte.AirbyteHook.get_job_status", autospec=True)
     async def test_airbyte_job_for_terminal_status_cancelled(
         self, mock_get_job_status, mock_value, mock_status, mock_message, end_time
     ):
@@ -155,7 +155,7 @@ class TestAirbyteSyncTrigger:
             (JobStatusEnum.FAILED, "error", "Job run 1234 has failed."),
         ],
     )
-    @mock.patch("airflow.providers.airbyte.hooks.airbyte.AirbyteHook.get_job_status")
+    @mock.patch("airflow.providers.airbyte.hooks.airbyte.AirbyteHook.get_job_status", autospec=True)
     async def test_airbyte_job_for_terminal_status_error(
         self, mock_get_job_status, mock_value, mock_status, mock_message, end_time
     ):
@@ -178,7 +178,7 @@ class TestAirbyteSyncTrigger:
         assert TriggerEvent(expected_result) == events[0]
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.airbyte.hooks.airbyte.AirbyteHook.get_job_status")
+    @mock.patch("airflow.providers.airbyte.hooks.airbyte.AirbyteHook.get_job_status", autospec=True)
     async def test_airbyte_job_exception(self, mock_get_job_status, end_time):
         """Assert that run catch exception if Airbyte Sync job API throw exception"""
         mock_get_job_status.side_effect = Exception("Test exception")
@@ -202,7 +202,7 @@ class TestAirbyteSyncTrigger:
         assert expected_result in events
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.airbyte.hooks.airbyte.AirbyteHook.get_job_status")
+    @mock.patch("airflow.providers.airbyte.hooks.airbyte.AirbyteHook.get_job_status", autospec=True)
     async def test_airbyte_job_timeout(self, mock_get_job_status, end_time):
         """Assert that run timeout after end_time elapsed"""
         mock_get_job_status.side_effect = JobStatusEnum.RUNNING
@@ -230,7 +230,7 @@ class TestAirbyteSyncTrigger:
         assert expected_result in events
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.airbyte.hooks.airbyte.AirbyteHook.get_job_status")
+    @mock.patch("airflow.providers.airbyte.hooks.airbyte.AirbyteHook.get_job_status", autospec=True)
     async def test_airbyte_job_run_execution_timeout(self, mock_get_job_status, end_time):
         """Assert that run timeout after execution_deadline has elapsed"""
         mock_get_job_status.side_effect = JobStatusEnum.RUNNING
@@ -258,7 +258,7 @@ class TestAirbyteSyncTrigger:
         assert expected_result in events
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.airbyte.hooks.airbyte.AirbyteHook.get_job_status")
+    @mock.patch("airflow.providers.airbyte.hooks.airbyte.AirbyteHook.get_job_status", autospec=True)
     async def test_execution_timeout_takes_precedence_over_success_status(
         self,
         mock_get_job_status,
@@ -290,8 +290,8 @@ class TestAirbyteSyncTrigger:
         assert expected_result in events
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.airbyte.triggers.airbyte.time")
-    @mock.patch("airflow.providers.airbyte.hooks.airbyte.AirbyteHook.get_job_status")
+    @mock.patch("airflow.providers.airbyte.triggers.airbyte.time", autospec=True)
+    @mock.patch("airflow.providers.airbyte.hooks.airbyte.AirbyteHook.get_job_status", autospec=True)
     async def test_airbyte_job_run_trigger_uses_wall_clock_end_time(
         self,
         mock_get_job_status,
@@ -305,7 +305,7 @@ class TestAirbyteSyncTrigger:
 
         polled = threading.Event()
 
-        def get_job_status(job_id):
+        def get_job_status(hook, job_id):
             polled.set()
             return JobStatusEnum.RUNNING
 
@@ -327,7 +327,7 @@ class TestAirbyteSyncTrigger:
 
         mock_time.time.assert_called()
         mock_time.monotonic.assert_not_called()
-        mock_get_job_status.assert_called_once_with(self.JOB_ID)
+        mock_get_job_status.assert_called_once_with(mock.ANY, self.JOB_ID)
 
         task.cancel()
         with suppress(asyncio.CancelledError):
@@ -362,7 +362,7 @@ class TestAirbyteSyncTrigger:
         assert event.payload["status"] == "success"
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.airbyte.hooks.airbyte.AirbyteHook.get_job_status")
+    @mock.patch("airflow.providers.airbyte.hooks.airbyte.AirbyteHook.get_job_status", autospec=True)
     async def test_terminal_yields_only_once(self, mock_get_job_status):
         mock_get_job_status.return_value = JobStatusEnum.SUCCEEDED
 
