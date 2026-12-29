@@ -237,20 +237,21 @@ class TestSmtpHook:
                 healthy_client.login.assert_called_once_with(SMTP_LOGIN, SMTP_PASSWORD)
 
     @pytest.mark.parametrize(
-        ("query", "use_ssl", "use_starttls"),
+        ("port", "query", "use_ssl", "use_starttls"),
         [
-            pytest.param("disable_ssl=false&disable_tls=false", True, True, id="both-false"),
-            pytest.param("disable_ssl=true&disable_tls=false", False, True, id="starttls-only"),
-            pytest.param("disable_ssl=False&disable_tls=True", True, False, id="ssl-only-capitalized"),
-            pytest.param("disable_ssl=1&disable_tls=0", False, True, id="numeric"),
+            pytest.param(465, "disable_ssl=false&disable_tls=false", True, False, id="both-false"),
+            pytest.param(587, "disable_ssl=true&disable_tls=false", False, True, id="starttls-only"),
+            pytest.param(465, "disable_ssl=False&disable_tls=True", True, False, id="ssl-only-capitalized"),
+            pytest.param(587, "disable_ssl=1&disable_tls=0", False, True, id="numeric"),
+            pytest.param(465, "disable_ssl=unknown", True, False, id="unknown-keeps-ssl"),
             pytest.param(
-                "disable_ssl=unknown&disable_tls=unknown", True, True, id="unknown-keeps-encryption"
+                587, "disable_ssl=true&disable_tls=unknown", False, True, id="unknown-keeps-starttls"
             ),
         ],
     )
     @patch(smtplib_string, autospec=True)
-    def test_encryption_extras_from_uri(self, mock_smtplib, monkeypatch, query, use_ssl, use_starttls):
-        monkeypatch.setenv("AIRFLOW_CONN_SMTP_URI", f"smtp://user:password@{SMTP_HOST}:587/?{query}")
+    def test_encryption_extras_from_uri(self, mock_smtplib, monkeypatch, port, query, use_ssl, use_starttls):
+        monkeypatch.setenv("AIRFLOW_CONN_SMTP_URI", f"smtp://user:password@{SMTP_HOST}:{port}/?{query}")
         mock_conn = _create_fake_smtp(mock_smtplib, use_ssl=use_ssl)
 
         with SmtpHook("smtp_uri"):
@@ -517,7 +518,7 @@ class TestSmtpHook:
                 html_content=TEST_BODY,
             )
         assert mock_smtp_ssl.call_count == side_effects.index(final_mock) + 1
-        assert final_mock.starttls.called
+        assert not final_mock.starttls.called
         final_mock.sendmail.assert_called_once_with(from_addr=FROM_EMAIL, to_addrs=[TO_EMAIL], msg="msg")
         assert final_mock.close.called
 

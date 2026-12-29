@@ -135,7 +135,7 @@ class SmtpHook(BaseHook):
                         raise AirflowException("Unable to connect to smtp server")
                 else:
                     try:
-                        if self.smtp_starttls:
+                        if self.smtp_starttls and not self.use_ssl:
                             smtp_client.starttls(context=self._build_ssl_context())
                             smtp_client.ehlo()
 
