@@ -515,8 +515,8 @@ A task's own policy replaces the Dag's, and ``airflow.RetryNone()`` opts a task 
 The reason of a ``DecideRetry`` or ``DecideFail``, set with ``WithRetryReason``, becomes the task instance's
 retry reason. A policy that panics, or returns a decision Airflow cannot use, counts as ``DecideDefault``.
 
-A task that sets no ``Retries`` has none and one that sets no ``RetryDelay`` waits 300 seconds, as Airflow reads
-such a task, whatever ``[core] default_task_retries`` and ``[core] default_task_retry_delay`` say.
+A task that sets no ``Retries`` or ``RetryDelay`` takes ``[core] default_task_retries`` or
+``[core] default_task_retry_delay``, as a Python task does.
 
 ``RetryRules``, ``RetryChain``, the reasons a decision stores, the cases where a policy is not asked and the timing
 of ``RetryContext`` around SIGTERM are described in the Go documentation of the ``airflow`` package.

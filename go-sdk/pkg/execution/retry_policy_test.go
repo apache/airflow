@@ -80,7 +80,13 @@ func newFailureHandler(
 		client:   NewCoordinatorClient(comm, details.TI.ID),
 		logger:   taskLogger(t),
 		now:      func() time.Time { return failedAt },
+		getenv:   envOf(nil),
 	}
+}
+
+// envOf returns a getenv that reads vars.
+func envOf(vars map[string]string) func(string) string {
+	return func(name string) string { return vars[name] }
 }
 
 func durationPtr(d time.Duration) *time.Duration { return &d }
@@ -166,8 +172,98 @@ func TestFailWithoutSettingsTakesTheStandardLogic(t *testing.T) {
 		genmodels.RetryTask{EndDate: genmodels.Time(failedAt)},
 		f.fail(context.Background(), errors.New("x")),
 	)
-	assert.Equal(t, 0, f.retries())
-	assert.Equal(t, defaultTaskRetryDelay, f.retryDelay())
+	retries, err := f.retries()
+	require.Nil(t, err)
+	assert.Equal(t, 0, retries)
+	delay, err := f.rescheduleDelay(retry.Decision{})
+	require.Nil(t, err)
+	assert.Equal(t, 300*time.Second, delay)
+}
+
+func TestATaskWithoutRetrySettingsTakesThemFromTheCoreConfig(t *testing.T) {
+	tests := map[string]struct {
+		settings    retry.Settings
+		retries     string
+		wantRetries int
+		wantDelay   time.Duration
+	}{
+		"a task that sets neither": {retries: " 4 ", wantRetries: 4, wantDelay: 90 * time.Second},
+		"a signed number":          {retries: "+4", wantRetries: 4, wantDelay: 90 * time.Second},
+		"a task that sets both": {
+			settings: retry.Settings{Retries: ptr(0), RetryDelay: durationPtr(0)},
+			retries:  "4", wantRetries: 0, wantDelay: 0,
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			f := newFailureHandler(t, tt.settings, nil, nil)
+			f.getenv = envOf(map[string]string{
+				defaultTaskRetriesEnv: tt.retries, defaultTaskRetryDelayEnv: "90",
+			})
+
+			retries, err := f.retries()
+			require.Nil(t, err)
+			assert.Equal(t, tt.wantRetries, retries)
+			delay, err := f.rescheduleDelay(retry.Decision{})
+			require.Nil(t, err)
+			assert.Equal(t, tt.wantDelay, delay)
+		})
+	}
+}
+
+func TestARescheduleWithoutADelayWaitsTheCoreConfigsRetryDelay(t *testing.T) {
+	f := newFailureHandler(t, retry.Settings{Policy: decideWith(retry.Reschedule(2, 0))}, nil, nil)
+	f.getenv = envOf(map[string]string{defaultTaskRetryDelayEnv: "90"})
+
+	assert.Equal(t,
+		genmodels.RescheduleTask{
+			RescheduleDate: genmodels.Time(failedAt.Add(90 * time.Second)),
+			EndDate:        genmodels.Time(failedAt),
+		},
+		f.fail(context.Background(), errors.New("busy")),
+	)
+}
+
+func TestAnUnreadableCoreConfigTakesTheStandardLogic(t *testing.T) {
+	tests := map[string]struct {
+		env     map[string]string
+		adjust  func(*genmodels.TIRunContext)
+		wantLog string
+	}{
+		"retry delay": {
+			env: map[string]string{defaultTaskRetryDelayEnv: "5m"},
+			wantLog: "Cannot read AIRFLOW__CORE__DEFAULT_TASK_RETRY_DELAY, so the standard retry " +
+				`logic applies error="5m" is not a whole number of seconds`,
+		},
+		"retry delay past the int32 range": {
+			env: map[string]string{defaultTaskRetryDelayEnv: "2147483648"},
+			wantLog: "Cannot read AIRFLOW__CORE__DEFAULT_TASK_RETRY_DELAY, so the standard retry " +
+				`logic applies error="2147483648" is not a whole number of seconds`,
+		},
+		"retries": {
+			env:    map[string]string{defaultTaskRetriesEnv: "three"},
+			adjust: func(c *genmodels.TIRunContext) { c.TaskRescheduleCount = 1 },
+			wantLog: "Cannot read AIRFLOW__CORE__DEFAULT_TASK_RETRIES, so the standard retry " +
+				`logic applies error="three" is not a whole number`,
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			comm := answeringComm(t, func(map[string]any) (map[string]any, map[string]any) {
+				t.Error("the runtime must not ask the supervisor")
+				return nil, nil
+			})
+			f := newFailureHandler(t,
+				retry.Settings{Policy: decideWith(retry.Reschedule(0, time.Hour))}, tt.adjust, comm)
+			f.getenv = envOf(tt.env)
+
+			assert.Equal(t,
+				genmodels.RetryTask{EndDate: genmodels.Time(failedAt)},
+				f.fail(context.Background(), errors.New("busy")),
+			)
+			assert.Contains(t, loggedText(t), tt.wantLog)
+		})
+	}
 }
 
 func TestFailLogsTheDecision(t *testing.T) {
@@ -402,6 +498,7 @@ func answeringComm(
 func TestRescheduleTimeoutAsksTheSupervisorForAServerThatSendsNoDate(t *testing.T) {
 	tests := map[string]struct {
 		settings  retry.Settings
+		env       map[string]string
 		startDate any
 		wantTry   int8
 		wantLimit bool
@@ -410,8 +507,17 @@ func TestRescheduleTimeoutAsksTheSupervisorForAServerThatSendsNoDate(t *testing.
 			settings: retry.Settings{Retries: ptr(2)}, startDate: "2026-03-01T10:00:00Z",
 			wantTry: 2, wantLimit: true,
 		},
-		"the retries Airflow gives a task without them": {
+		"a task without retries, and no [core] default_task_retries": {
 			startDate: "2026-03-01T10:00:00Z", wantTry: 4, wantLimit: true,
+		},
+		"the retries of [core] default_task_retries": {
+			env:       map[string]string{defaultTaskRetriesEnv: "1"},
+			startDate: "2026-03-01T10:00:00Z", wantTry: 3, wantLimit: true,
+		},
+		"the task's retries over [core] default_task_retries": {
+			settings:  retry.Settings{Retries: ptr(2)},
+			env:       map[string]string{defaultTaskRetriesEnv: "1"},
+			startDate: "2026-03-01T10:00:00Z", wantTry: 2, wantLimit: true,
 		},
 		"a try that was never rescheduled": {
 			settings: retry.Settings{Retries: ptr(2)}, startDate: nil, wantTry: 2,
@@ -430,6 +536,7 @@ func TestRescheduleTimeoutAsksTheSupervisorForAServerThatSendsNoDate(t *testing.
 			settings.Policy = decideWith(retry.Reschedule(0, time.Hour))
 			f := newFailureHandler(t, settings,
 				func(c *genmodels.TIRunContext) { c.TaskRescheduleCount = 1 }, comm)
+			f.getenv = envOf(tt.env)
 
 			got := f.fail(context.Background(), errors.New("busy"))
 
@@ -524,6 +631,25 @@ func TestRunTaskAsksTheTasksPolicy(t *testing.T) {
 			assert.Equal(t, tt.want, seen.Error())
 		})
 	}
+}
+
+func TestRunTaskReadsTheCoreConfigsRetryDelayFromTheEnvironment(t *testing.T) {
+	t.Setenv(defaultTaskRetryDelayEnv, "90")
+	b := policyBundle{
+		testBundle: testBundle{"test_dag": testDag{}},
+		settings:   map[string]retry.Settings{"task": {Policy: decideWith(retry.Reschedule(2, 0))}},
+	}
+	b.testBundle["test_dag"].AddTaskWithName("task", func(contexttest.Context) error {
+		return errors.New("busy")
+	})
+	comm := NewCoordinatorComm(bytes.NewReader(nil), io.Discard, discardLogger())
+
+	result := RunTask(context.Background(), b, newStartupDetails("task"), comm, taskLogger(t))
+
+	msg, ok := result.(genmodels.RescheduleTask)
+	require.True(t, ok, "expected RescheduleTask, got %#v", result)
+	assert.Equal(t, 90*time.Second,
+		time.Time(msg.RescheduleDate).Sub(time.Time(msg.EndDate)))
 }
 
 func TestRunTaskAsksTheTasksPolicyWhenItsExecutionTimeoutHasElapsed(t *testing.T) {

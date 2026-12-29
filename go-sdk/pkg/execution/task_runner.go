@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"runtime/debug"
 	"time"
 
@@ -76,6 +77,7 @@ func RunTask(
 		client:   client,
 		logger:   logger,
 		now:      time.Now,
+		getenv:   os.Getenv,
 	}
 
 	// runtimeContext carries the task instance and Dag run that binding puts

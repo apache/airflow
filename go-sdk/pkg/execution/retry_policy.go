@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"strconv"
 	"strings"
 	"time"
 
@@ -31,10 +32,20 @@ import (
 	"github.com/apache/airflow/go-sdk/sdk"
 )
 
-// defaultTaskRetryDelay is the retry_delay of a task whose TaskSpec sets none. Airflow reads a Go
-// task without one as the schema default, whatever [core] default_task_retry_delay says, so the
-// runtime uses the same value.
-const defaultTaskRetryDelay = 300 * time.Second
+// A task whose TaskSpec sets no Retries or RetryDelay takes [core] default_task_retries or
+// [core] default_task_retry_delay, as Airflow does when it loads the Dag. The runtime reads them
+// from these variables, the delay as a whole number of seconds, which the coordinator passes once
+// core ADR-0021 decision 6 is in.
+const (
+	defaultTaskRetriesEnv    = "AIRFLOW__CORE__DEFAULT_TASK_RETRIES"
+	defaultTaskRetryDelayEnv = "AIRFLOW__CORE__DEFAULT_TASK_RETRY_DELAY"
+)
+
+// TODO: drop these fallbacks once the coordinator passes the variables (core ADR-0021 decision 6).
+const (
+	fallbackTaskRetries    = 0
+	fallbackTaskRetryDelay = 300
+)
 
 // failureHandler ends a task that failed. It asks the task's retry policy what to do and builds the
 // message from the decision, as Python's _handle_current_task_failed does. The error itself goes
@@ -47,6 +58,7 @@ type failureHandler struct {
 	client   *CoordinatorClient
 	logger   *slog.Logger
 	now      func() time.Time
+	getenv   func(string) string
 }
 
 // fail returns the message that ends a task that failed with err. A *retry.FailTaskError fails it
@@ -115,6 +127,11 @@ func (f *failureHandler) reschedule(ctx context.Context, d retry.Decision, reaso
 	shouldRetry := f.details.TIContext.ShouldRetry
 	limit, err := f.rescheduleLimit(ctx, d)
 	if err != nil {
+		var settingErr *envSettingError
+		if errors.As(err, &settingErr) {
+			f.warnUnreadableSetting(ctx, settingErr)
+			return standardFailure(shouldRetry, f.now(), nil, "")
+		}
 		// Python would raise here. A failed lookup must not decide the task's fate, so the standard
 		// logic applies.
 		f.logger.WarnContext(ctx,
@@ -125,9 +142,10 @@ func (f *failureHandler) reschedule(ctx context.Context, d retry.Decision, reaso
 	}
 	now := f.now().UTC()
 	if limit == "" {
-		delay := f.retryDelay()
-		if d.Delay != nil {
-			delay = *d.Delay
+		delay, err := f.rescheduleDelay(d)
+		if err != nil {
+			f.warnUnreadableSetting(ctx, err)
+			return standardFailure(shouldRetry, now, nil, "")
 		}
 		date := now.Add(delay)
 		f.logger.InfoContext(ctx, "Retry policy rescheduled the task",
@@ -170,8 +188,12 @@ func (f *failureHandler) rescheduleLimit(ctx context.Context, d retry.Decision) 
 	} else {
 		// A server that does not send the date has the supervisor look it up, for the first try of
 		// the task's current run of retries, as Python's get_first_reschedule_date does.
+		retries, settingErr := f.retries()
+		if settingErr != nil {
+			return "", settingErr
+		}
 		var err error
-		first, err = f.client.taskRescheduleStartDate(ctx, tiContext.MaxTries-f.retries()+1)
+		first, err = f.client.taskRescheduleStartDate(ctx, tiContext.MaxTries-retries+1)
 		if err != nil {
 			return "", err
 		}
@@ -189,20 +211,63 @@ func (f *failureHandler) policy() retry.Policy {
 	return f.settings.Policy
 }
 
-// retries is the task's Retries. Airflow reads a Go task without one as 0, whatever [core]
-// default_task_retries says.
-func (f *failureHandler) retries() int {
-	if f.settings == nil || f.settings.Retries == nil {
-		return 0
+// retries is the task's Retries, or else [core] default_task_retries.
+func (f *failureHandler) retries() (int, *envSettingError) {
+	if f.settings != nil && f.settings.Retries != nil {
+		return *f.settings.Retries, nil
 	}
-	return *f.settings.Retries
+	return envInt(f.getenv, defaultTaskRetriesEnv, "a whole number", fallbackTaskRetries)
 }
 
-func (f *failureHandler) retryDelay() time.Duration {
-	if f.settings != nil && f.settings.RetryDelay != nil {
-		return *f.settings.RetryDelay
+// rescheduleDelay is the delay of d, or else the task's RetryDelay, or else
+// [core] default_task_retry_delay.
+func (f *failureHandler) rescheduleDelay(d retry.Decision) (time.Duration, *envSettingError) {
+	if d.Delay != nil {
+		return *d.Delay, nil
 	}
-	return defaultTaskRetryDelay
+	if f.settings != nil && f.settings.RetryDelay != nil {
+		return *f.settings.RetryDelay, nil
+	}
+	seconds, err := envInt(
+		f.getenv, defaultTaskRetryDelayEnv, "a whole number of seconds", fallbackTaskRetryDelay,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return time.Duration(seconds) * time.Second, nil
+}
+
+// envSettingError is a variable whose value the runtime cannot read.
+type envSettingError struct {
+	name, raw, want string
+}
+
+func (e *envSettingError) Error() string {
+	return fmt.Sprintf("%q is not %s", e.raw, e.want)
+}
+
+// envInt reads a whole number in the int32 range from the variable name, or returns fallback when
+// it is unset. want says what the value has to be, for the error.
+func envInt(
+	getenv func(string) string, name, want string, fallback int,
+) (int, *envSettingError) {
+	raw := strings.TrimSpace(getenv(name))
+	if raw == "" {
+		return fallback, nil
+	}
+	value, err := strconv.ParseInt(raw, 10, 32)
+	if err != nil {
+		return 0, &envSettingError{name: name, raw: raw, want: want}
+	}
+	return int(value), nil
+}
+
+// warnUnreadableSetting logs that err's variable cannot be read, so the standard logic applies.
+func (f *failureHandler) warnUnreadableSetting(ctx context.Context, err *envSettingError) {
+	f.logger.WarnContext(ctx,
+		fmt.Sprintf("Cannot read %s, so the standard retry logic applies", err.name),
+		"error", err,
+	)
 }
 
 // standardFailure is the standard logic of a failure: RetryTask when ti_context.should_retry is
