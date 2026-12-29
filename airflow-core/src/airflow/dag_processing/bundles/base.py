@@ -34,7 +34,6 @@ from typing import TYPE_CHECKING, Any
 
 import pendulum
 import structlog
-from pendulum.parsing import ParserError
 from pydantic import BaseModel, JsonValue
 
 from airflow.configuration import conf
