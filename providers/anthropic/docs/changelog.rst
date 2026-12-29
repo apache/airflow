@@ -20,6 +20,11 @@
 Changelog
 ---------
 
+.. note::
+  On Airflow 3.3 or later, killing a deferred ``AnthropicBatchSensor`` (for example, marking it failed or
+  successful, or clearing it) no longer cancels the Message Batch. To stop the batch, cancel it yourself.
+  Sensors that are already deferred when you upgrade still cancel the batch.
+
 1.2.1
 .....
 
