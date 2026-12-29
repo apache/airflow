@@ -92,7 +92,9 @@ def merge(
 
     # Write merged output
     output_dir.mkdir(parents=True, exist_ok=True)
-    (output_dir / "providers.json").write_text(json.dumps(providers_payload, indent=2) + "\n", encoding="utf-8")
+    (output_dir / "providers.json").write_text(
+        json.dumps(providers_payload, indent=2) + "\n", encoding="utf-8"
+    )
     (output_dir / "modules.json").write_text(json.dumps(modules_payload, indent=2) + "\n", encoding="utf-8")
 
     print(f"Merged {len(new_provider_ids)} updated provider(s) into {len(merged_providers)} total providers")
