@@ -95,7 +95,7 @@ fi
 GOLANG_MAJOR_MINOR_VERSION=${GOLANG_MAJOR_MINOR_VERSION:-1.24.4}
 TEMURIN_VERSION=${TEMURIN_VERSION:-11}
 NODEJS_VERSION=${NODEJS_VERSION:-22.23.1}
-PNPM_VERSION=${PNPM_VERSION:-10.28.1}
+PNPM_VERSION=${PNPM_VERSION:-10.34.9}
 RUSTUP_DEFAULT_TOOLCHAIN=${RUSTUP_DEFAULT_TOOLCHAIN:-stable}
 RUSTUP_VERSION=${RUSTUP_VERSION:-1.29.0}
 AIRFLOW_IMAGE_FLAVOR=${AIRFLOW_IMAGE_FLAVOR:-hardened}
@@ -325,7 +325,7 @@ function align_image_packages_with_hardened_repository() {
     local dhi_version
     local -a downgrades=()
     while read -r package; do
-        dhi_version=$(apt-cache madison "${package}" | awk -F' [|] ' '$3 ~ /dhi\.io/ {print $2; exit}')
+        dhi_version=$(apt-cache madison "${package}" | awk -F' [|] ' '$3 ~ /dhi\.io/ && !found {print $2; found = 1}')
         if [[ -n "${dhi_version}" ]]; then
             downgrades+=("${package}=${dhi_version}")
         fi
@@ -1991,6 +1991,9 @@ common::show_packaging_tool_version_and_location
 install_additional_dependencies
 EOF
 
+# SonarQube checks the variable scope even in quoted, runtime-expanded scripts.
+ARG AIRFLOW_HOME
+
 # The content below is automatically copied from scripts/docker/entrypoint_ci.sh
 COPY <<"EOF" /entrypoint_ci.sh
 #!/usr/bin/env bash
@@ -2632,7 +2635,7 @@ ENV GOLANG_MAJOR_MINOR_VERSION="1.27.4"
 ENV TEMURIN_VERSION="11"
 ENV NODEJS_VERSION="22.23.1"
 # keep this in sync with package.json files
-ENV PNPM_VERSION="10.28.1"
+ENV PNPM_VERSION="10.34.9"
 ENV RUSTUP_HOME="/usr/local/rustup"
 ENV CARGO_HOME="/usr/local/cargo"
 ENV PATH="${CARGO_HOME}/bin:${PATH}"
@@ -2742,6 +2745,8 @@ ARG ADDITIONAL_PIP_INSTALL_FLAGS=""
 
 ARG AIRFLOW_USE_UV="true"
 
+# UV_HTTP_RETRIES: raw.githubusercontent.com answers constraint downloads with 503 when many CI
+# jobs run at once, and uv's default of 3 retries gives up after about 5 seconds.
 ENV AIRFLOW_REPO=${AIRFLOW_REPO}\
     AIRFLOW_BRANCH=${AIRFLOW_BRANCH} \
     AIRFLOW_EXTRAS=${AIRFLOW_EXTRAS}${ADDITIONAL_AIRFLOW_EXTRAS:+,}${ADDITIONAL_AIRFLOW_EXTRAS} \
@@ -2758,6 +2763,7 @@ ENV AIRFLOW_REPO=${AIRFLOW_REPO}\
     AIRFLOW_USE_UV=${AIRFLOW_USE_UV} \
     UV_SYSTEM_PYTHON="true" \
     UV_PROJECT_ENVIRONMENT="/usr/local" \
+    UV_HTTP_RETRIES="8" \
     INSTALL_MYSQL_CLIENT="true" \
     INSTALL_MYSQL_CLIENT_TYPE=${INSTALL_MYSQL_CLIENT_TYPE} \
     INSTALL_MSSQL_CLIENT="true" \
@@ -2871,6 +2877,7 @@ WORKDIR ${AIRFLOW_SOURCES}
 ARG BUILD_ID
 ARG COMMIT_SHA
 ARG AIRFLOW_IMAGE_DATE_CREATED
+ARG AIRFLOW_PYTHON_VERSION
 
 ENV PATH="/files/bin/:/opt/airflow/scripts/in_container/bin/:${PATH}" \
     GUNICORN_CMD_ARGS="--worker-tmp-dir /dev/shm/" \

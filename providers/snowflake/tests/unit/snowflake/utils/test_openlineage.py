@@ -18,10 +18,12 @@ from __future__ import annotations
 
 import copy
 import datetime
+from types import SimpleNamespace
 from unittest import mock
 
 import pytest
 import time_machine
+from snowflake.connector import DictCursor
 
 from airflow.providers.common.compat.openlineage.facet import SQLJobFacet
 from airflow.providers.common.compat.sdk import AirflowOptionalProviderFeatureException, timezone
@@ -154,11 +156,11 @@ def test_process_data_from_api_error():
         _process_data_from_api(data=[{"START_TIME": "1750245171.326000"}])
 
 
-@mock.patch("airflow.providers.snowflake.hooks.snowflake.SnowflakeHook.get_conn")
-@mock.patch("airflow.providers.snowflake.hooks.snowflake.SnowflakeHook.set_autocommit")
-@mock.patch("airflow.providers.snowflake.hooks.snowflake.SnowflakeHook._get_cursor")
+@mock.patch("airflow.providers.snowflake.hooks.snowflake.SnowflakeHook.get_conn", autospec=True)
+@mock.patch("airflow.providers.snowflake.hooks.snowflake.SnowflakeHook.set_autocommit", autospec=True)
+@mock.patch("airflow.providers.snowflake.hooks.snowflake.SnowflakeHook._get_cursor", autospec=True)
 def test_run_single_query_with_hook(mock_get_cursor, mock_set_autocommit, mock_get_conn):
-    mock_cursor = mock.MagicMock()
+    mock_cursor = mock.create_autospec(DictCursor, instance=True)
     mock_cursor.fetchall.return_value = [{"col1": "value1"}, {"col2": "value2"}]
     mock_get_cursor.return_value.__enter__.return_value = mock_cursor
     hook = SnowflakeHook(snowflake_conn_id="test_conn")
@@ -173,10 +175,11 @@ def test_run_single_query_with_hook(mock_get_cursor, mock_set_autocommit, mock_g
 
 
 @mock.patch(
-    "airflow.providers.snowflake.hooks.sql_api.SnowflakeSqlApiHook.get_result_from_successful_sql_api_query"
+    "airflow.providers.snowflake.hooks.sql_api.SnowflakeSqlApiHook.get_result_from_successful_sql_api_query",
+    autospec=True,
 )
-@mock.patch("airflow.providers.snowflake.hooks.sql_api.SnowflakeSqlApiHook.wait_for_query")
-@mock.patch("airflow.providers.snowflake.hooks.sql_api.SnowflakeSqlApiHook.execute_query")
+@mock.patch("airflow.providers.snowflake.hooks.sql_api.SnowflakeSqlApiHook.wait_for_query", autospec=True)
+@mock.patch("airflow.providers.snowflake.hooks.sql_api.SnowflakeSqlApiHook.execute_query", autospec=True)
 def test_run_single_query_with_api_hook_success(mock_execute, mock_wait, mock_get_result):
     hook = SnowflakeSqlApiHook(snowflake_conn_id="test_conn")
     hook.query_ids = ["old-id"]
@@ -192,17 +195,20 @@ def test_run_single_query_with_api_hook_success(mock_execute, mock_wait, mock_ge
     result = _run_single_query_with_api_hook(hook, "SELECT 1")
 
     assert result == [{"col": "value"}]
-    mock_execute.assert_called_once_with(sql="SELECT 1", statement_count=1)
-    mock_wait.assert_called_once_with(query_id="new-id", raise_error=True, poll_interval=1, timeout=3)
-    mock_get_result.assert_called_once_with(query_id="new-id")
+    mock_execute.assert_called_once_with(mock.ANY, sql="SELECT 1", statement_count=1)
+    mock_wait.assert_called_once_with(
+        mock.ANY, query_id="new-id", raise_error=True, poll_interval=1, timeout=3
+    )
+    mock_get_result.assert_called_once_with(mock.ANY, query_id="new-id")
     assert hook.query_ids == ["old-id"]
 
 
 @mock.patch(
-    "airflow.providers.snowflake.hooks.sql_api.SnowflakeSqlApiHook.get_result_from_successful_sql_api_query"
+    "airflow.providers.snowflake.hooks.sql_api.SnowflakeSqlApiHook.get_result_from_successful_sql_api_query",
+    autospec=True,
 )
-@mock.patch("airflow.providers.snowflake.hooks.sql_api.SnowflakeSqlApiHook.wait_for_query")
-@mock.patch("airflow.providers.snowflake.hooks.sql_api.SnowflakeSqlApiHook.execute_query")
+@mock.patch("airflow.providers.snowflake.hooks.sql_api.SnowflakeSqlApiHook.wait_for_query", autospec=True)
+@mock.patch("airflow.providers.snowflake.hooks.sql_api.SnowflakeSqlApiHook.execute_query", autospec=True)
 def test_run_single_query_exception_restores_query_ids(mock_execute, mock_wait, mock_get_result):
     hook = SnowflakeSqlApiHook(snowflake_conn_id="test_conn")
     hook.query_ids = ["persistent-id"]
@@ -219,8 +225,10 @@ def test_run_single_query_exception_restores_query_ids(mock_execute, mock_wait, 
         _run_single_query_with_api_hook(hook, "SELECT 1")
 
     assert hook.query_ids == ["persistent-id"]
-    mock_execute.assert_called_once_with(sql="SELECT 1", statement_count=1)
-    mock_wait.assert_called_once_with(query_id="new-id", raise_error=True, poll_interval=1, timeout=3)
+    mock_execute.assert_called_once_with(mock.ANY, sql="SELECT 1", statement_count=1)
+    mock_wait.assert_called_once_with(
+        mock.ANY, query_id="new-id", raise_error=True, poll_interval=1, timeout=3
+    )
     mock_get_result.assert_not_called()
 
 
@@ -230,7 +238,7 @@ def test_get_queries_details_from_snowflake_empty_query_ids():
 
 
 @time_machine.travel(FROZEN_NOW, tick=False)
-@mock.patch("airflow.providers.snowflake.utils.openlineage._run_single_query_with_hook")
+@mock.patch("airflow.providers.snowflake.utils.openlineage._run_single_query_with_hook", autospec=True)
 def test_get_queries_details_from_snowflake_single_query(mock_run_single_query):
     hook = SnowflakeHook(snowflake_conn_id="test_conn")
     query_ids = ["ABC"]
@@ -258,7 +266,7 @@ def test_get_queries_details_from_snowflake_single_query(mock_run_single_query):
 
 
 @time_machine.travel(FROZEN_NOW, tick=False)
-@mock.patch("airflow.providers.snowflake.utils.openlineage._run_single_query_with_api_hook")
+@mock.patch("airflow.providers.snowflake.utils.openlineage._run_single_query_with_api_hook", autospec=True)
 def test_get_queries_details_from_snowflake_single_query_api_hook(mock_run_single_query_api):
     hook = SnowflakeSqlApiHook(snowflake_conn_id="test_conn")
     query_ids = ["ABC"]
@@ -296,7 +304,7 @@ def test_get_queries_details_from_snowflake_single_query_api_hook(mock_run_singl
 
 
 @time_machine.travel(FROZEN_NOW, tick=False)
-@mock.patch("airflow.providers.snowflake.utils.openlineage._run_single_query_with_hook")
+@mock.patch("airflow.providers.snowflake.utils.openlineage._run_single_query_with_hook", autospec=True)
 def test_get_queries_details_from_snowflake_multiple_queries(mock_run_single_query):
     hook = SnowflakeHook(snowflake_conn_id="test_conn")
     query_ids = ["ABC", "DEF"]
@@ -335,7 +343,7 @@ def test_get_queries_details_from_snowflake_multiple_queries(mock_run_single_que
 
 
 @time_machine.travel(FROZEN_NOW, tick=False)
-@mock.patch("airflow.providers.snowflake.utils.openlineage._run_single_query_with_api_hook")
+@mock.patch("airflow.providers.snowflake.utils.openlineage._run_single_query_with_api_hook", autospec=True)
 def test_get_queries_details_from_snowflake_multiple_queries_api_hook(mock_run_single_query_api):
     hook = SnowflakeSqlApiHook(snowflake_conn_id="test_conn")
     query_ids = ["ABC", "DEF"]
@@ -394,7 +402,7 @@ def test_get_queries_details_from_snowflake_multiple_queries_api_hook(mock_run_s
 
 
 @time_machine.travel(FROZEN_NOW, tick=False)
-@mock.patch("airflow.providers.snowflake.utils.openlineage._run_single_query_with_hook")
+@mock.patch("airflow.providers.snowflake.utils.openlineage._run_single_query_with_hook", autospec=True)
 def test_get_queries_details_from_snowflake_no_data_found(mock_run_single_query):
     hook = SnowflakeHook(snowflake_conn_id="test_conn")
     query_ids = ["ABC", "DEF"]
@@ -413,7 +421,7 @@ def test_get_queries_details_from_snowflake_no_data_found(mock_run_single_query)
 
 
 @time_machine.travel(FROZEN_NOW, tick=False)
-@mock.patch("airflow.providers.snowflake.utils.openlineage._run_single_query_with_api_hook")
+@mock.patch("airflow.providers.snowflake.utils.openlineage._run_single_query_with_api_hook", autospec=True)
 def test_get_queries_details_from_snowflake_no_data_found_api_hook(mock_run_single_query_api):
     hook = SnowflakeSqlApiHook(snowflake_conn_id="test_conn")
     query_ids = ["ABC", "DEF"]
@@ -432,7 +440,7 @@ def test_get_queries_details_from_snowflake_no_data_found_api_hook(mock_run_sing
 
 
 @time_machine.travel(FROZEN_NOW, tick=False)
-@mock.patch("airflow.providers.snowflake.utils.openlineage._run_single_query_with_hook")
+@mock.patch("airflow.providers.snowflake.utils.openlineage._run_single_query_with_hook", autospec=True)
 def test_get_queries_details_from_snowflake_error(mock_run_single_query):
     hook = SnowflakeHook(snowflake_conn_id="test_conn")
     query_ids = ["ABC", "DEF"]
@@ -451,7 +459,7 @@ def test_get_queries_details_from_snowflake_error(mock_run_single_query):
 
 
 @time_machine.travel(FROZEN_NOW, tick=False)
-@mock.patch("airflow.providers.snowflake.utils.openlineage._run_single_query_with_api_hook")
+@mock.patch("airflow.providers.snowflake.utils.openlineage._run_single_query_with_api_hook", autospec=True)
 def test_get_queries_details_from_snowflake_error_api_hook(mock_run_single_query_api):
     hook = SnowflakeSqlApiHook(snowflake_conn_id="test_conn")
     query_ids = ["ABC", "DEF"]
@@ -470,8 +478,8 @@ def test_get_queries_details_from_snowflake_error_api_hook(mock_run_single_query
 
 
 @time_machine.travel(FROZEN_NOW, tick=False)
-@mock.patch("airflow.providers.snowflake.utils.openlineage._process_data_from_api")
-@mock.patch("airflow.providers.snowflake.utils.openlineage._run_single_query_with_api_hook")
+@mock.patch("airflow.providers.snowflake.utils.openlineage._process_data_from_api", autospec=True)
+@mock.patch("airflow.providers.snowflake.utils.openlineage._run_single_query_with_api_hook", autospec=True)
 def test_get_queries_details_from_snowflake_error_api_hook_process_data(
     mock_run_single_query_api, mock_process_data
 ):
@@ -493,15 +501,15 @@ def test_get_queries_details_from_snowflake_error_api_hook_process_data(
     assert details == {}
 
 
-@mock.patch("importlib.metadata.version", return_value="3.0.0")
-@mock.patch("airflow.providers.openlineage.api.emit_query_lineage")
+@mock.patch("importlib.metadata.version", return_value="3.0.0", autospec=True)
+@mock.patch("airflow.providers.openlineage.api.emit_query_lineage", autospec=True)
 @time_machine.travel(FROZEN_NOW, tick=False)
 def test_emit_openlineage_events_for_snowflake_queries_with_extra_metadata(
     mock_emit_query_lineage, mock_version
 ):
     query_ids = ["query1", "query2", "query3"]
     original_query_ids = copy.deepcopy(query_ids)
-    mock_ti = mock.MagicMock(
+    mock_ti = SimpleNamespace(
         dag_id="dag_id",
         task_id="task_id",
         state=TaskInstanceState.FAILED,  # This will be query default state if no metadata found
@@ -534,12 +542,13 @@ def test_emit_openlineage_events_for_snowflake_queries_with_extra_metadata(
     with mock.patch(
         "airflow.providers.snowflake.utils.openlineage._get_queries_details_from_snowflake",
         return_value=fake_metadata,
+        autospec=True,
     ):
         emit_openlineage_events_for_snowflake_queries(
             query_ids=query_ids,
             query_source_namespace="snowflake_ns",
             task_instance=mock_ti,
-            hook=mock.MagicMock(),
+            hook=mock.sentinel.hook,
             query_for_extra_metadata=True,
             default_database=default_database,
             default_schema=default_schema,
@@ -605,15 +614,15 @@ def test_emit_openlineage_events_for_snowflake_queries_with_extra_metadata(
     assert mock_emit_query_lineage.call_args_list == expected_calls
 
 
-@mock.patch("importlib.metadata.version", return_value="3.0.0")
-@mock.patch("airflow.providers.openlineage.api.emit_query_lineage")
+@mock.patch("importlib.metadata.version", return_value="3.0.0", autospec=True)
+@mock.patch("airflow.providers.openlineage.api.emit_query_lineage", autospec=True)
 @time_machine.travel(FROZEN_NOW, tick=False)
 def test_emit_openlineage_events_for_snowflake_queries_without_extra_metadata(
     mock_emit_query_lineage, mock_version
 ):
     query_ids = ["query1"]
     original_query_ids = copy.deepcopy(query_ids)
-    mock_ti = mock.MagicMock(
+    mock_ti = SimpleNamespace(
         dag_id="dag_id",
         task_id="task_id",
         state=TaskInstanceState.SUCCESS,  # This will be query default state if no metadata found
@@ -621,7 +630,7 @@ def test_emit_openlineage_events_for_snowflake_queries_without_extra_metadata(
 
     additional_run_facets = {"custom_run": "value_run"}
     additional_job_facets = {"custom_job": "value_job"}
-    hook = mock.MagicMock()
+    hook = mock.create_autospec(SnowflakeHook, instance=True)
 
     emit_openlineage_events_for_snowflake_queries(
         query_ids=query_ids,
@@ -651,16 +660,16 @@ def test_emit_openlineage_events_for_snowflake_queries_without_extra_metadata(
     )
 
 
-@mock.patch("importlib.metadata.version", return_value="3.0.0")
-@mock.patch("airflow.providers.openlineage.api.emit_query_lineage")
+@mock.patch("importlib.metadata.version", return_value="3.0.0", autospec=True)
+@mock.patch("airflow.providers.openlineage.api.emit_query_lineage", autospec=True)
 @time_machine.travel(FROZEN_NOW, tick=False)
 def test_emit_openlineage_events_for_snowflake_queries_without_query_ids(
     mock_emit_query_lineage, mock_version
 ):
-    hook = mock.MagicMock()
+    hook = mock.create_autospec(SnowflakeHook, instance=True)
     hook.query_ids = ["query1"]
     original_query_ids = copy.deepcopy(hook.query_ids)
-    mock_ti = mock.MagicMock(
+    mock_ti = SimpleNamespace(
         dag_id="dag_id",
         task_id="task_id",
         state=TaskInstanceState.RUNNING,  # Success will be query default state if no metadata found
@@ -697,17 +706,21 @@ def test_emit_openlineage_events_for_snowflake_queries_without_query_ids(
     )
 
 
-@mock.patch("airflow.providers.openlineage.sqlparser.SQLParser.create_namespace", return_value="snowflake_ns")
-@mock.patch("importlib.metadata.version", return_value="3.0.0")
-@mock.patch("airflow.providers.openlineage.api.emit_query_lineage")
+@mock.patch(
+    "airflow.providers.openlineage.sqlparser.SQLParser.create_namespace",
+    return_value="snowflake_ns",
+    autospec=True,
+)
+@mock.patch("importlib.metadata.version", return_value="3.0.0", autospec=True)
+@mock.patch("airflow.providers.openlineage.api.emit_query_lineage", autospec=True)
 @time_machine.travel(FROZEN_NOW, tick=False)
 def test_emit_openlineage_events_for_snowflake_queries_without_query_ids_and_namespace(
     mock_emit_query_lineage, mock_version, mock_parser
 ):
-    hook = mock.MagicMock()
+    hook = mock.create_autospec(SnowflakeHook, instance=True)
     hook.query_ids = ["query1"]
     original_query_ids = copy.deepcopy(hook.query_ids)
-    mock_ti = mock.MagicMock(
+    mock_ti = SimpleNamespace(
         dag_id="dag_id",
         task_id="task_id",
         state="running",  # Success will be query default state if no metadata found
@@ -744,16 +757,16 @@ def test_emit_openlineage_events_for_snowflake_queries_without_query_ids_and_nam
     )
 
 
-@mock.patch("importlib.metadata.version", return_value="3.0.0")
-@mock.patch("airflow.providers.openlineage.api.emit_query_lineage")
+@mock.patch("importlib.metadata.version", return_value="3.0.0", autospec=True)
+@mock.patch("airflow.providers.openlineage.api.emit_query_lineage", autospec=True)
 @time_machine.travel(FROZEN_NOW, tick=False)
 def test_emit_openlineage_events_for_snowflake_queries_with_query_ids_and_hook_query_ids(
     mock_emit_query_lineage, mock_version
 ):
-    hook = mock.MagicMock()
+    hook = mock.create_autospec(SnowflakeHook, instance=True)
     hook.query_ids = ["query1"]
     original_query_ids = copy.deepcopy(hook.query_ids)
-    mock_ti = mock.MagicMock(
+    mock_ti = SimpleNamespace(
         dag_id="dag_id",
         task_id="task_id",
         state="running",  # Success will be query default state if no metadata found
@@ -791,16 +804,18 @@ def test_emit_openlineage_events_for_snowflake_queries_with_query_ids_and_hook_q
     )
 
 
-@mock.patch("importlib.metadata.version", return_value="3.0.0")
+@mock.patch("importlib.metadata.version", return_value="3.0.0", autospec=True)
 def test_emit_openlineage_events_for_snowflake_queries_missing_query_ids_and_hook(mock_version):
-    fake_adapter = mock.MagicMock()
-    fake_adapter.emit = mock.MagicMock()
-    fake_listener = mock.MagicMock()
-    fake_listener.adapter = fake_adapter
+    from airflow.providers.openlineage.plugins.adapter import OpenLineageAdapter
+    from airflow.providers.openlineage.plugins.listener import OpenLineageListener
+
+    fake_adapter = mock.create_autospec(OpenLineageAdapter, instance=True)
+    fake_listener = mock.create_autospec(OpenLineageListener, instance=True, adapter=fake_adapter)
 
     with mock.patch(
         "airflow.providers.openlineage.plugins.listener.get_openlineage_listener",
         return_value=fake_listener,
+        autospec=True,
     ):
         with pytest.raises(ValueError, match="If 'hook' is not provided, 'query_ids' must be set."):
             emit_openlineage_events_for_snowflake_queries(
@@ -810,19 +825,21 @@ def test_emit_openlineage_events_for_snowflake_queries_missing_query_ids_and_hoo
         fake_adapter.emit.assert_not_called()  # No events should be emitted
 
 
-@mock.patch("importlib.metadata.version", return_value="3.0.0")
+@mock.patch("importlib.metadata.version", return_value="3.0.0", autospec=True)
 def test_emit_openlineage_events_for_snowflake_queries_missing_query_namespace_and_hook(mock_version):
+    from airflow.providers.openlineage.plugins.adapter import OpenLineageAdapter
+    from airflow.providers.openlineage.plugins.listener import OpenLineageListener
+
     query_ids = ["1", "2"]
     original_query_ids = copy.deepcopy(query_ids)
 
-    fake_adapter = mock.MagicMock()
-    fake_adapter.emit = mock.MagicMock()
-    fake_listener = mock.MagicMock()
-    fake_listener.adapter = fake_adapter
+    fake_adapter = mock.create_autospec(OpenLineageAdapter, instance=True)
+    fake_listener = mock.create_autospec(OpenLineageListener, instance=True, adapter=fake_adapter)
 
     with mock.patch(
         "airflow.providers.openlineage.plugins.listener.get_openlineage_listener",
         return_value=fake_listener,
+        autospec=True,
     ):
         with pytest.raises(
             ValueError, match="If 'hook' is not provided, 'query_source_namespace' must be set."
@@ -835,21 +852,23 @@ def test_emit_openlineage_events_for_snowflake_queries_missing_query_namespace_a
         fake_adapter.emit.assert_not_called()  # No events should be emitted
 
 
-@mock.patch("importlib.metadata.version", return_value="3.0.0")
+@mock.patch("importlib.metadata.version", return_value="3.0.0", autospec=True)
 def test_emit_openlineage_events_for_snowflake_queries_missing_hook_and_query_for_extra_metadata_true(
     mock_version,
 ):
+    from airflow.providers.openlineage.plugins.adapter import OpenLineageAdapter
+    from airflow.providers.openlineage.plugins.listener import OpenLineageListener
+
     query_ids = ["1", "2"]
     original_query_ids = copy.deepcopy(query_ids)
 
-    fake_adapter = mock.MagicMock()
-    fake_adapter.emit = mock.MagicMock()
-    fake_listener = mock.MagicMock()
-    fake_listener.adapter = fake_adapter
+    fake_adapter = mock.create_autospec(OpenLineageAdapter, instance=True)
+    fake_listener = mock.create_autospec(OpenLineageListener, instance=True, adapter=fake_adapter)
 
     with mock.patch(
         "airflow.providers.openlineage.plugins.listener.get_openlineage_listener",
         return_value=fake_listener,
+        autospec=True,
     ):
         with pytest.raises(
             ValueError, match="If 'hook' is not provided, 'query_for_extra_metadata' must be False."
@@ -865,19 +884,21 @@ def test_emit_openlineage_events_for_snowflake_queries_missing_hook_and_query_fo
         fake_adapter.emit.assert_not_called()  # No events should be emitted
 
 
-@mock.patch("importlib.metadata.version", return_value="1.99.0")
+@mock.patch("importlib.metadata.version", return_value="1.99.0", autospec=True)
 def test_emit_openlineage_events_with_old_openlineage_provider(mock_version):
+    from airflow.providers.openlineage.plugins.adapter import OpenLineageAdapter
+    from airflow.providers.openlineage.plugins.listener import OpenLineageListener
+
     query_ids = ["q1", "q2"]
     original_query_ids = copy.deepcopy(query_ids)
 
-    fake_adapter = mock.MagicMock()
-    fake_adapter.emit = mock.MagicMock()
-    fake_listener = mock.MagicMock()
-    fake_listener.adapter = fake_adapter
+    fake_adapter = mock.create_autospec(OpenLineageAdapter, instance=True)
+    fake_listener = mock.create_autospec(OpenLineageListener, instance=True, adapter=fake_adapter)
 
     with mock.patch(
         "airflow.providers.openlineage.plugins.listener.get_openlineage_listener",
         return_value=fake_listener,
+        autospec=True,
     ):
         expected_err = (
             "OpenLineage provider version `1.99.0` is lower than required `2.16.0`, "

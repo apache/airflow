@@ -29,6 +29,7 @@ import math
 import os
 import subprocess
 import sys
+import threading
 import traceback
 from collections.abc import Collection, Iterator, Mapping, MutableMapping, Sequence
 from concurrent.futures import ProcessPoolExecutor
@@ -39,7 +40,8 @@ from typing import TYPE_CHECKING, Any
 from celery import Celery, states as celery_states
 from celery.backends.base import BaseBackend, BaseKeyValueStoreBackend
 from celery.backends.database import DatabaseBackend, Task as TaskDb, session_cleanup
-from celery.signals import import_modules as celery_import_modules, worker_ready
+from celery.signals import import_modules as celery_import_modules
+from kombu.utils.compat import detect_environment
 from sqlalchemy import select
 from sqlalchemy.exc import DatabaseError, InterfaceError, InvalidRequestError
 from sqlalchemy.orm.exc import StaleDataError
@@ -129,9 +131,17 @@ def get_celery_configuration() -> dict[str, Any]:
 @providers_configuration_loaded
 def _get_celery_app() -> Celery:
     """Init providers before importing the configuration, so the _SECRET and _CMD options work."""
-    celery_app_name = conf.get("celery", "CELERY_APP_NAME")
+    from airflow.providers.celery.executors.default_celery import (
+        DEFAULT_CELERY_CONFIG,
+        drop_unverifiable_amqp_server_hostname,
+    )
 
-    return Celery(celery_app_name, config_source=get_celery_configuration())
+    celery_app_name = conf.get("celery", "CELERY_APP_NAME")
+    config = get_celery_configuration()
+    if config is not DEFAULT_CELERY_CONFIG:
+        config = drop_unverifiable_amqp_server_hostname(config)
+
+    return Celery(celery_app_name, config_source=config)
 
 
 def create_celery_app(team_conf: ExecutorConf | AirflowConfigParser) -> Celery:
@@ -143,6 +153,7 @@ def create_celery_app(team_conf: ExecutorConf | AirflowConfigParser) -> Celery:
     """
     from airflow.providers.celery.executors.default_celery import (
         DEFAULT_CELERY_CONFIG,
+        drop_unverifiable_amqp_server_hostname,
         get_default_celery_config,
     )
 
@@ -166,6 +177,7 @@ def create_celery_app(team_conf: ExecutorConf | AirflowConfigParser) -> Celery:
         user_config = getattr(import_module(module_path), attr_name)
         if user_config is not DEFAULT_CELERY_CONFIG and isinstance(user_config, dict):
             config.update(user_config)
+            config = drop_unverifiable_amqp_server_hostname(config)
 
     celery_app = Celery(celery_app_name, config_source=config)
 
@@ -227,14 +239,34 @@ def on_celery_import_modules(*args, **kwargs):
     with contextlib.suppress(ImportError):
         import kubernetes.client  # noqa: F401
 
-    # To prevent memory increase by COW in celery's ForkPoolWorker.
+    # To prevent memory increase by COW in celery's ForkPoolWorker. Kept frozen for the worker's lifetime: pool
+    # processes forked later (replacing a recycled one, or added by autoscaling) would otherwise copy these objects.
     gc.freeze()
 
 
-@worker_ready.connect
-def on_celery_worker_ready(*args, **kwargs):
-    # Unfreeze the objects from gc freeze when the ForkPoolWorker is all loaded.
-    gc.unfreeze()
+def _shares_process_with_other_workloads() -> bool:
+    """Return whether the worker pool (gevent, eventlet or threads) runs several workloads in this process."""
+    return detect_environment() != "default" or threading.current_thread() is not threading.main_thread()
+
+
+def _reject_connection_test(workload: workloads.TestConnection) -> None:
+    """
+    Report a connection test as failed without running it.
+
+    The scheduler ignores executor events for connection tests, so raising would leave the user waiting for
+    the test to time out, without the actual reason.
+    """
+    from airflow.executors.base_executor import get_execution_api_server_url
+    from airflow.sdk.api.client import Client
+    from airflow.sdk.api.datamodels._generated import ConnectionTestState
+
+    message = (
+        "Connection tests are not supported on Celery workers using the gevent, eventlet or threads pool. "
+        "Use a queue served by a worker with the prefork or solo pool."
+    )
+    log.error("Rejecting connection test %s: %s", workload.connection_test_id, message)
+    client = Client(base_url=get_execution_api_server_url(), token=workload.token)
+    client.connection_tests.update_state(workload.connection_test_id, ConnectionTestState.FAILED, message)
 
 
 # Once Celery 5.5 is out of beta, we can pass `pydantic=True` to the decorator and it will handle the validation
@@ -247,7 +279,7 @@ def execute_workload(input: str) -> None:
     from celery.exceptions import Ignore
     from pydantic import TypeAdapter
 
-    from airflow.executors.workloads import ExecutorWorkload
+    from airflow.executors.workloads import ExecutorWorkload, TestConnection
 
     decoder = TypeAdapter[ExecutorWorkload](ExecutorWorkload)
     workload = decoder.validate_json(input)
@@ -255,6 +287,12 @@ def execute_workload(input: str) -> None:
     celery_task_id = app.current_task.request.id
 
     log.info("[%s] Executing workload in Celery: %s", celery_task_id, workload)
+
+    # A connection test puts the tested credentials in os.environ, where a workload running in the same
+    # process could pick them up instead of the saved connection.
+    if isinstance(workload, TestConnection) and _shares_process_with_other_workloads():
+        _reject_connection_test(workload)
+        return
 
     try:
         subprocess_logs_to_stdout = _celery_task_logs_to_stdout_override()

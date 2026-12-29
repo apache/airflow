@@ -328,6 +328,10 @@ class SerializedMappedOperator(DAGNode):
         return self._get_partial_kwargs_or_operator_default("execution_timeout")
 
     @property
+    def do_xcom_push(self) -> bool:
+        return self._get_partial_kwargs_or_operator_default("do_xcom_push")
+
+    @property
     def inlets(self) -> list[Any]:
         return self._get_partial_kwargs_or_operator_default("inlets")
 

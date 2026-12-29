@@ -31,6 +31,8 @@ from airflow.sdk.exceptions import ParamValidationError, RemovedInAirflow4Warnin
 from airflow.sdk.log import mask_secret
 
 if TYPE_CHECKING:
+    from referencing import Registry
+
     from airflow.sdk.definitions.context import Context
     from airflow.sdk.definitions.dag import DAG
     from airflow.sdk.types import Operator
@@ -67,6 +69,9 @@ class Param:
     __version__: ClassVar[int] = 1
 
     CLASS_IDENTIFIER = "__class"
+
+    # Where a $ref in the schema resolves; None keeps jsonschema's default, which also fetches remote ones.
+    _schema_registry: ClassVar[Registry | None] = None
 
     def __init__(
         self,
@@ -129,12 +134,14 @@ class Param:
                 final_val,
                 self.schema,
                 format_checker=format_checker,
+                **({} if self._schema_registry is None else {"registry": self._schema_registry}),
             )
 
         except ValidationError as err:
             if suppress_exception:
                 return None
-            raise ParamValidationError(err) from None
+            validator = err.validator if isinstance(err.validator, str) else None
+            raise ParamValidationError(err, validator=validator) from None
         self.value = final_val
         return final_val
 
@@ -172,6 +179,19 @@ class Param:
             schema=data["schema"],
             source=data.get("source", None),
         )
+
+
+def _check_dependent_option(name: str, schema: Mapping[str, Any], values: Mapping[str, Any]) -> None:
+    """Raise if the value of a param with ``depends_on`` is not an option for the value of its parent."""
+    parent = schema.get("depends_on")
+    if parent is None or values[name] is None:
+        return
+    if parent not in values:
+        raise ParamValidationError(f"depends_on names {parent!r}, which is not a param")
+    # Match the serialized Dag, which stores the keys of options_map with str()
+    options = {str(k): v for k, v in schema.get("options_map", {}).items()}
+    if values[name] not in options.get(str(values[parent]), []):
+        raise ParamValidationError(f"{values[name]!r} is not an option for {parent}={values[parent]!r}")
 
 
 class ParamsDict(MutableMapping[str, Any]):
@@ -283,6 +303,13 @@ class ParamsDict(MutableMapping[str, Any]):
         try:
             for k, v in self.items():
                 resolved_dict[k] = v.resolve(suppress_exception=self.suppress_exception)
+            for k, v in self.items():
+                try:
+                    _check_dependent_option(k, v.schema, resolved_dict)
+                except ParamValidationError:
+                    if not self.suppress_exception:
+                        raise
+                    resolved_dict[k] = None
         except ParamValidationError as ve:
             raise ParamValidationError(f"Invalid input for param {k}: {ve}") from None
 
@@ -382,23 +409,14 @@ class DagParam(ResolveMixin):
         return cls(current_dag=current_dag, name=data["name"], default=data["default"])
 
 
-def process_params(
-    dag: DAG,
-    task: Operator,
-    dagrun_conf: dict[str, Any] | None,
-    *,
-    suppress_exception: bool,
-) -> dict[str, Any]:
-    """Merge, validate params, and convert them into a simple dict."""
+def merge_conf_and_validate_params(params: ParamsDict, dagrun_conf: dict[str, Any] | None) -> dict[str, Any]:
+    """
+    Overlay ``dagrun_conf`` on *params* and validate them, returning the resolved values.
+
+    The conf only applies when ``[core] dag_run_conf_overrides_params`` is on for this process.
+    String values whose schema has ``format="password"`` are registered with the secrets masker.
+    """
     from airflow.sdk.configuration import conf
-
-    dagrun_conf = dagrun_conf or {}
-
-    params = ParamsDict(suppress_exception=suppress_exception)
-    with contextlib.suppress(AttributeError):
-        params.update(dag.params)
-    if task.params:
-        params.update(task.params)
 
     if dagrun_conf:
         # Mask dagrun_conf's password-format values unconditionally, regardless of
@@ -418,6 +436,22 @@ def process_params(
     resolved_params = params.validate()
     _mask_password_values(params, resolved_params)
     return resolved_params
+
+
+def process_params(
+    dag: DAG,
+    task: Operator,
+    dagrun_conf: dict[str, Any] | None,
+    *,
+    suppress_exception: bool,
+) -> dict[str, Any]:
+    """Merge, validate params, and convert them into a simple dict."""
+    params = ParamsDict(suppress_exception=suppress_exception)
+    with contextlib.suppress(AttributeError):
+        params.update(dag.params)
+    if task.params:
+        params.update(task.params)
+    return merge_conf_and_validate_params(params, dagrun_conf)
 
 
 def _mask_password_values(params: ParamsDict, values: dict[str, Any]) -> None:

@@ -17,13 +17,14 @@
 # under the License.
 from __future__ import annotations
 
+import time
 from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, Any
 
 from datadog import api
 
-from airflow.providers.common.compat.sdk import AirflowException, BaseSensorOperator
-from airflow.providers.datadog.hooks.datadog import DatadogHook
+from airflow.providers.common.compat.sdk import BaseSensorOperator
+from airflow.providers.datadog.hooks.datadog import DatadogApiError, DatadogHook
 
 if TYPE_CHECKING:
     from airflow.providers.common.compat.sdk import Context
@@ -36,8 +37,8 @@ class DatadogSensor(BaseSensorOperator):
     Depends on the datadog API, which has to be deployed on the same server where Airflow runs.
 
     :param datadog_conn_id: The connection to datadog, containing metadata for api keys.
-    :param from_seconds_ago: POSIX timestamp start (default 3600).
-    :param up_to_seconds_from_now: POSIX timestamp end (default 0).
+    :param from_seconds_ago: How many seconds before now the searched window starts (default 3600).
+    :param up_to_seconds_from_now: How many seconds before now the searched window ends (default 0, now).
     :param priority: Priority of your events, either low or normal.
     :param sources: A comma separated list indicating what tags, if any,
         should be used to filter the list of monitors by scope
@@ -81,22 +82,24 @@ class DatadogSensor(BaseSensorOperator):
         # task instance runs in its own process anyway.
         DatadogHook(datadog_conn_id=self.datadog_conn_id)
 
+        now = int(time.time())
         response = api.Event.query(
-            start=self.from_seconds_ago,
-            end=self.up_to_seconds_from_now,
+            start=now - self.from_seconds_ago,
+            end=now - self.up_to_seconds_from_now,
             priority=self.priority,
             sources=self.sources,
             tags=self.tags,
         )
 
-        if isinstance(response, dict) and response.get("status", "ok") != "ok":
+        # Not DatadogHook.validate_response: that requires status == "ok", and a successful
+        # Event.query response has no "status" key.
+        if response.get("errors") or response.get("status", "ok") != "ok":
             self.log.error("Unexpected Datadog result: %s", response)
-            message = "Datadog returned unexpected result"
-            raise AirflowException(message)
+            raise DatadogApiError(f"Datadog returned unexpected result: {response.get('errors') or response}")
 
         if self.response_check:
             # run content check on response
             return self.response_check(response)
 
         # If no check was inserted, assume any event that matched yields true.
-        return bool(response)
+        return bool(response.get("events"))

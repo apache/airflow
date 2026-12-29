@@ -21,7 +21,14 @@ from unittest import mock
 
 import httpx
 import pytest
-from airbyte_api.api import CancelJobRequest, GetJobRequest
+from airbyte_api.api import (
+    CancelJobRequest,
+    CancelJobResponse,
+    CreateJobResponse,
+    GetHealthCheckResponse,
+    GetJobRequest,
+    GetJobResponse,
+)
 from airbyte_api.models import JobResponse, JobStatusEnum, JobTypeEnum
 
 from airflow.models import Connection
@@ -86,7 +93,7 @@ class TestAirbyteHook:
         self.hook_with_proxy = AirbyteHook(airbyte_conn_id=self.airbyte_conn_id_with_proxy)
 
     def return_value_get_job(self, status):
-        response = mock.Mock()
+        response = mock.Mock(spec=GetJobResponse)
         response.job_response = JobResponse.model_construct(
             connection_id="connection-mock",
             job_id=self.job_id,
@@ -96,27 +103,27 @@ class TestAirbyteHook:
         )
         return response
 
-    @mock.patch("airbyte_api.jobs.Jobs.create_job")
+    @mock.patch("airbyte_api.jobs.Jobs.create_job", autospec=True)
     def test_submit_sync_connection(self, create_job_mock):
-        mock_response = mock.Mock()
+        mock_response = mock.Mock(spec=CreateJobResponse)
         mock_response.job_response = self._mock_sync_conn_success_response_body
         create_job_mock.return_value = mock_response
 
         resp = self.hook.submit_sync_connection(connection_id=self.connection_id)
         assert resp == self._mock_sync_conn_success_response_body
 
-    @mock.patch("airbyte_api.jobs.Jobs.create_job")
+    @mock.patch("airbyte_api.jobs.Jobs.create_job", autospec=True)
     def test_submit_reset_connection(self, create_job_mock):
-        mock_response = mock.Mock()
+        mock_response = mock.Mock(spec=CreateJobResponse)
         mock_response.job_response = self._mock_reset_conn_success_response_body
         create_job_mock.return_value = mock_response
 
         resp = self.hook.submit_reset_connection(connection_id=self.connection_id)
         assert resp == self._mock_reset_conn_success_response_body
 
-    @mock.patch("airbyte_api.jobs.Jobs.get_job")
+    @mock.patch("airbyte_api.jobs.Jobs.get_job", autospec=True)
     def test_get_job_status(self, get_job_mock):
-        mock_response = mock.AsyncMock()
+        mock_response = mock.Mock(spec=GetJobResponse)
         mock_response.job_response = JobResponse(
             connection_id="connection-mock",
             job_id=1,
@@ -128,9 +135,9 @@ class TestAirbyteHook:
         resp = self.hook.get_job_status(job_id=self.job_id)
         assert resp == JobStatusEnum.RUNNING
 
-    @mock.patch("airbyte_api.jobs.Jobs.cancel_job")
+    @mock.patch("airbyte_api.jobs.Jobs.cancel_job", autospec=True)
     def test_cancel_job(self, cancel_job_mock):
-        mock_response = mock.Mock()
+        mock_response = mock.Mock(spec=CancelJobResponse)
         mock_response.job_response = JobResponse(
             connection_id="connection-mock",
             job_id=1,
@@ -143,13 +150,13 @@ class TestAirbyteHook:
         resp = self.hook.cancel_job(job_id=self.job_id)
         assert resp.status == JobStatusEnum.CANCELLED
 
-    @mock.patch("airbyte_api.jobs.Jobs.get_job")
+    @mock.patch("airbyte_api.jobs.Jobs.get_job", autospec=True)
     def test_wait_for_job_succeeded(self, mock_get_job):
         mock_get_job.side_effect = [self.return_value_get_job(JobStatusEnum.SUCCEEDED)]
         self.hook.wait_for_job(job_id=self.job_id, wait_seconds=0)
-        mock_get_job.assert_called_once_with(request=GetJobRequest(job_id=self.job_id))
+        mock_get_job.assert_called_once_with(mock.ANY, request=GetJobRequest(job_id=self.job_id))
 
-    @mock.patch("airbyte_api.jobs.Jobs.get_job")
+    @mock.patch("airbyte_api.jobs.Jobs.get_job", autospec=True)
     def test_wait_for_job_error(self, mock_get_job):
         mock_get_job.side_effect = [
             self.return_value_get_job(JobStatusEnum.RUNNING),
@@ -159,12 +166,12 @@ class TestAirbyteHook:
             self.hook.wait_for_job(job_id=self.job_id, wait_seconds=0)
 
         calls = [
-            mock.call(request=GetJobRequest(job_id=self.job_id)),
-            mock.call(request=GetJobRequest(job_id=self.job_id)),
+            mock.call(mock.ANY, request=GetJobRequest(job_id=self.job_id)),
+            mock.call(mock.ANY, request=GetJobRequest(job_id=self.job_id)),
         ]
         mock_get_job.assert_has_calls(calls)
 
-    @mock.patch("airbyte_api.jobs.Jobs.get_job")
+    @mock.patch("airbyte_api.jobs.Jobs.get_job", autospec=True)
     def test_wait_for_job_incomplete_succeeded(self, mock_get_job):
         mock_get_job.side_effect = [
             self.return_value_get_job(JobStatusEnum.INCOMPLETE),
@@ -173,13 +180,13 @@ class TestAirbyteHook:
         self.hook.wait_for_job(job_id=self.job_id, wait_seconds=0)
 
         calls = [
-            mock.call(request=GetJobRequest(job_id=self.job_id)),
-            mock.call(request=GetJobRequest(job_id=self.job_id)),
+            mock.call(mock.ANY, request=GetJobRequest(job_id=self.job_id)),
+            mock.call(mock.ANY, request=GetJobRequest(job_id=self.job_id)),
         ]
         mock_get_job.assert_has_calls(calls)
 
-    @mock.patch("airbyte_api.jobs.Jobs.get_job")
-    @mock.patch("airbyte_api.jobs.Jobs.cancel_job")
+    @mock.patch("airbyte_api.jobs.Jobs.get_job", autospec=True)
+    @mock.patch("airbyte_api.jobs.Jobs.cancel_job", autospec=True)
     def test_wait_for_job_timeout(self, mock_cancel_job, mock_get_job):
         mock_get_job.side_effect = [
             self.return_value_get_job(JobStatusEnum.PENDING),
@@ -189,15 +196,15 @@ class TestAirbyteHook:
             self.hook.wait_for_job(job_id=self.job_id, wait_seconds=2, timeout=1)
 
         get_calls = [
-            mock.call(request=GetJobRequest(job_id=self.job_id)),
+            mock.call(mock.ANY, request=GetJobRequest(job_id=self.job_id)),
         ]
-        cancel_calls = [mock.call(request=CancelJobRequest(job_id=self.job_id))]
+        cancel_calls = [mock.call(mock.ANY, request=CancelJobRequest(job_id=self.job_id))]
         mock_get_job.assert_has_calls(get_calls)
         mock_cancel_job.assert_has_calls(cancel_calls)
         assert mock_get_job.mock_calls == get_calls
         assert mock_cancel_job.mock_calls == cancel_calls
 
-    @mock.patch("airbyte_api.jobs.Jobs.get_job")
+    @mock.patch("airbyte_api.jobs.Jobs.get_job", autospec=True)
     def test_wait_for_job_state_unrecognized(self, mock_get_job):
         mock_get_job.side_effect = [
             self.return_value_get_job(JobStatusEnum.RUNNING),
@@ -207,12 +214,12 @@ class TestAirbyteHook:
             self.hook.wait_for_job(job_id=self.job_id, wait_seconds=0)
 
         calls = [
-            mock.call(request=GetJobRequest(job_id=self.job_id)),
-            mock.call(request=GetJobRequest(job_id=self.job_id)),
+            mock.call(mock.ANY, request=GetJobRequest(job_id=self.job_id)),
+            mock.call(mock.ANY, request=GetJobRequest(job_id=self.job_id)),
         ]
         mock_get_job.assert_has_calls(calls)
 
-    @mock.patch("airbyte_api.jobs.Jobs.get_job")
+    @mock.patch("airbyte_api.jobs.Jobs.get_job", autospec=True)
     def test_wait_for_job_cancelled(self, mock_get_job):
         mock_get_job.side_effect = [
             self.return_value_get_job(JobStatusEnum.RUNNING),
@@ -222,14 +229,14 @@ class TestAirbyteHook:
             self.hook.wait_for_job(job_id=self.job_id, wait_seconds=0)
 
         calls = [
-            mock.call(request=GetJobRequest(job_id=self.job_id)),
-            mock.call(request=GetJobRequest(job_id=self.job_id)),
+            mock.call(mock.ANY, request=GetJobRequest(job_id=self.job_id)),
+            mock.call(mock.ANY, request=GetJobRequest(job_id=self.job_id)),
         ]
         mock_get_job.assert_has_calls(calls)
 
-    @mock.patch("airbyte_api.health.Health.get_health_check")
+    @mock.patch("airbyte_api.health.Health.get_health_check", autospec=True)
     def test_connection_success(self, mock_get_health_check):
-        mock_response = mock.Mock()
+        mock_response = mock.Mock(spec=GetHealthCheckResponse)
         mock_response.status_code = 200
         mock_get_health_check.return_value = mock_response
 
@@ -237,9 +244,9 @@ class TestAirbyteHook:
         assert status is True
         assert msg == "Connection successfully tested"
 
-    @mock.patch("airbyte_api.health.Health.get_health_check")
+    @mock.patch("airbyte_api.health.Health.get_health_check", autospec=True)
     def test_connection_failure(self, mock_get_health_check):
-        mock_response = mock.Mock()
+        mock_response = mock.Mock(spec=GetHealthCheckResponse)
         mock_response.status_code = 502
         mock_response.raw_response = '{"message": "internal server error"}'
         mock_get_health_check.return_value = mock_response
@@ -341,10 +348,10 @@ class TestAirbyteHook:
         assert security.client_credentials.client_id == "test-client-id"
         assert security.client_credentials.client_secret == "test-client-secret"
 
-    @mock.patch("airbyte_api.jobs.Jobs.create_job")
+    @mock.patch("airbyte_api.jobs.Jobs.create_job", autospec=True)
     def test_submit_sync_connection_without_credentials(self, create_job_mock):
         """Test that sync submission works without OAuth credentials."""
-        mock_response = mock.Mock()
+        mock_response = mock.Mock(spec=CreateJobResponse)
         mock_response.job_response = self._mock_sync_conn_success_response_body
         create_job_mock.return_value = mock_response
 

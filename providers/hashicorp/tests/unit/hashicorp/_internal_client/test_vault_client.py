@@ -20,6 +20,7 @@ import json
 from unittest import mock
 from unittest.mock import call, mock_open, patch
 
+import hvac
 import pytest
 from hvac.exceptions import Forbidden, InvalidPath, VaultError
 from requests import Session
@@ -30,31 +31,31 @@ from airflow.providers.hashicorp._internal_client.vault_client import _VaultClie
 
 
 class TestVaultClient:
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
     def test_version_wrong(self, mock_hvac):
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=hvac.Client)
         mock_hvac.Client.return_value = mock_client
         with pytest.raises(VaultError, match="The version is not supported: 4"):
             _VaultClient(auth_type="approle", kv_engine_version=4)
 
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
     def test_custom_mount_point(self, mock_hvac):
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=hvac.Client)
         mock_hvac.Client.return_value = mock_client
         vault_client = _VaultClient(auth_type="userpass", mount_point="custom")
         assert vault_client.mount_point == "custom"
 
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
     def test_version_one_init(self, mock_hvac):
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=hvac.Client)
         mock_hvac.Client.return_value = mock_client
 
         vault_client = _VaultClient(auth_type="userpass", kv_engine_version=1)
         assert vault_client.kv_engine_version == 1
 
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
     def test_default_session_retry(self, mock_hvac):
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=hvac.Client)
         mock_hvac.Client.return_value = mock_client
         vault_client = _VaultClient(
             auth_type="approle",
@@ -73,9 +74,9 @@ class TestVaultClient:
         assert (max_retries.total if max_retries.total else 0) > 1
         mock_hvac.Client.assert_called_with(url="http://localhost:8180", session=default_session)
 
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
     def test_approle(self, mock_hvac):
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=hvac.Client)
         mock_hvac.Client.return_value = mock_client
         vault_client = _VaultClient(
             auth_type="approle", role_id="role", url="http://localhost:8180", secret_id="pass", session=None
@@ -85,9 +86,9 @@ class TestVaultClient:
         client.auth.approle.login.assert_called_with(role_id="role", secret_id="pass")
         assert vault_client.kv_engine_version == 2
 
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
     def test_approle_different_auth_mount_point(self, mock_hvac):
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=hvac.Client)
         mock_hvac.Client.return_value = mock_client
         vault_client = _VaultClient(
             auth_type="approle",
@@ -102,16 +103,16 @@ class TestVaultClient:
         client.auth.approle.login.assert_called_with(role_id="role", secret_id="pass", mount_point="other")
         assert vault_client.kv_engine_version == 2
 
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
     def test_approle_missing_role(self, mock_hvac):
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=hvac.Client)
         mock_hvac.Client.return_value = mock_client
         with pytest.raises(VaultError, match="requires 'role_id'"):
             _VaultClient(auth_type="approle", url="http://localhost:8180", secret_id="pass")
 
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
     def test_aws_iam(self, mock_hvac):
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=hvac.Client)
         mock_hvac.Client.return_value = mock_client
         vault_client = _VaultClient(
             auth_type="aws_iam",
@@ -130,9 +131,9 @@ class TestVaultClient:
         )
         assert vault_client.kv_engine_version == 2
 
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
     def test_aws_iam_different_auth_mount_point(self, mock_hvac):
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=hvac.Client)
         mock_hvac.Client.return_value = mock_client
         vault_client = _VaultClient(
             auth_type="aws_iam",
@@ -150,9 +151,9 @@ class TestVaultClient:
         )
         assert vault_client.kv_engine_version == 2
 
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
     def test_aws_iam_different_region(self, mock_hvac):
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=hvac.Client)
         mock_hvac.Client.return_value = mock_client
         vault_client = _VaultClient(
             auth_type="aws_iam",
@@ -173,9 +174,9 @@ class TestVaultClient:
         )
         assert vault_client.kv_engine_version == 2
 
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
     def test_azure(self, mock_hvac):
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=hvac.Client)
         mock_hvac.Client.return_value = mock_client
         vault_client = _VaultClient(
             auth_type="azure",
@@ -196,9 +197,9 @@ class TestVaultClient:
         )
         assert vault_client.kv_engine_version == 2
 
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
     def test_azure_different_auth_mount_point(self, mock_hvac):
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=hvac.Client)
         mock_hvac.Client.return_value = mock_client
         vault_client = _VaultClient(
             auth_type="azure",
@@ -221,9 +222,9 @@ class TestVaultClient:
         )
         assert vault_client.kv_engine_version == 2
 
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
     def test_azure_missing_resource(self, mock_hvac):
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=hvac.Client)
         mock_hvac.Client.return_value = mock_client
         with pytest.raises(VaultError, match="requires 'azure_resource'"):
             _VaultClient(
@@ -234,9 +235,9 @@ class TestVaultClient:
                 secret_id="pass",
             )
 
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
     def test_azure_missing_tenant_id(self, mock_hvac):
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=hvac.Client)
         mock_hvac.Client.return_value = mock_client
         with pytest.raises(VaultError, match="requires 'azure_tenant_id'"):
             _VaultClient(
@@ -247,16 +248,17 @@ class TestVaultClient:
                 secret_id="pass",
             )
 
-    @mock.patch("airflow.providers.google.cloud.utils.credentials_provider._get_scopes")
-    @mock.patch("airflow.providers.google.cloud.utils.credentials_provider.get_credentials_and_project_id")
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac.Client")
-    @mock.patch("googleapiclient.discovery.build")
-    @mock.patch("time.time")
+    @mock.patch("airflow.providers.google.cloud.utils.credentials_provider._get_scopes", autospec=True)
+    @mock.patch(
+        "airflow.providers.google.cloud.utils.credentials_provider.get_credentials_and_project_id",
+        autospec=True,
+    )
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac.Client", autospec=True)
+    @mock.patch("googleapiclient.discovery.build", autospec=True)
+    @mock.patch("time.time", autospec=True)
     def test_gcp_key(
         self, mock_time, mock_google_build, mock_hvac_client, mock_get_credentials, mock_get_scopes
     ):
-        mock_client = mock.MagicMock()
-        mock_hvac_client.return_value = mock_client
         mock_get_scopes.return_value = ["scope1", "scope2"]
 
         mock_credentials = mock.Mock(spec=[])
@@ -304,16 +306,17 @@ class TestVaultClient:
         client.auth.gcp.login.assert_called_with(role="role", jwt="mocked_jwt")
         assert vault_client.kv_engine_version == 2
 
-    @mock.patch("airflow.providers.google.cloud.utils.credentials_provider._get_scopes")
-    @mock.patch("airflow.providers.google.cloud.utils.credentials_provider.get_credentials_and_project_id")
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac.Client")
-    @mock.patch("googleapiclient.discovery.build")
-    @mock.patch("time.time")
+    @mock.patch("airflow.providers.google.cloud.utils.credentials_provider._get_scopes", autospec=True)
+    @mock.patch(
+        "airflow.providers.google.cloud.utils.credentials_provider.get_credentials_and_project_id",
+        autospec=True,
+    )
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac.Client", autospec=True)
+    @mock.patch("googleapiclient.discovery.build", autospec=True)
+    @mock.patch("time.time", autospec=True)
     def test_gcp_adc(
         self, mock_time, mock_google_build, mock_hvac_client, mock_get_credentials, mock_get_scopes
     ):
-        mock_client = mock.MagicMock()
-        mock_hvac_client.return_value = mock_client
         mock_get_scopes.return_value = ["scope1", "scope2"]
 
         mock_credentials = mock.Mock(spec=[])
@@ -357,18 +360,19 @@ class TestVaultClient:
         client.auth.gcp.login.assert_called_with(role="role", jwt="mocked_jwt")
         assert vault_client.kv_engine_version == 2
 
-    @mock.patch("airflow.providers.google.cloud.utils.credentials_provider._get_scopes")
-    @mock.patch("airflow.providers.google.cloud.utils.credentials_provider.get_credentials_and_project_id")
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac.Client")
-    @mock.patch("googleapiclient.discovery.build")
-    @mock.patch("time.time")
+    @mock.patch("airflow.providers.google.cloud.utils.credentials_provider._get_scopes", autospec=True)
+    @mock.patch(
+        "airflow.providers.google.cloud.utils.credentials_provider.get_credentials_and_project_id",
+        autospec=True,
+    )
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac.Client", autospec=True)
+    @mock.patch("googleapiclient.discovery.build", autospec=True)
+    @mock.patch("time.time", autospec=True)
     def test_gcp_adc_compute_engine_default_email_refresh(
         self, mock_time, mock_google_build, mock_hvac_client, mock_get_credentials, mock_get_scopes
     ):
         from google.auth import compute_engine
 
-        mock_client = mock.MagicMock()
-        mock_hvac_client.return_value = mock_client
         mock_get_scopes.return_value = ["scope1", "scope2"]
 
         mock_credentials = mock.MagicMock(spec=compute_engine.Credentials)
@@ -411,11 +415,14 @@ class TestVaultClient:
         client.auth.gcp.login.assert_called_with(role="role", jwt="mocked_jwt")
         assert vault_client.kv_engine_version == 2
 
-    @mock.patch("airflow.providers.google.cloud.utils.credentials_provider._get_scopes")
-    @mock.patch("airflow.providers.google.cloud.utils.credentials_provider.get_credentials_and_project_id")
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac.Client")
-    @mock.patch("googleapiclient.discovery.build")
-    @mock.patch("time.time")
+    @mock.patch("airflow.providers.google.cloud.utils.credentials_provider._get_scopes", autospec=True)
+    @mock.patch(
+        "airflow.providers.google.cloud.utils.credentials_provider.get_credentials_and_project_id",
+        autospec=True,
+    )
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac.Client", autospec=True)
+    @mock.patch("googleapiclient.discovery.build", autospec=True)
+    @mock.patch("time.time", autospec=True)
     def test_gcp_different_auth_mount_point(
         self,
         mock_time,
@@ -424,8 +431,6 @@ class TestVaultClient:
         mock_get_credentials,
         mock_get_scopes,
     ):
-        mock_client = mock.MagicMock()
-        mock_hvac_client.return_value = mock_client
         mock_get_scopes.return_value = ["scope1", "scope2"]
 
         mock_credentials = mock.Mock(spec=[])
@@ -472,16 +477,17 @@ class TestVaultClient:
         client.auth.gcp.login.assert_called_with(role="role", jwt="mocked_jwt", mount_point="other")
         assert vault_client.kv_engine_version == 2
 
-    @mock.patch("airflow.providers.google.cloud.utils.credentials_provider._get_scopes")
-    @mock.patch("airflow.providers.google.cloud.utils.credentials_provider.get_credentials_and_project_id")
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac.Client")
-    @mock.patch("googleapiclient.discovery.build")
-    @mock.patch("time.time")
+    @mock.patch("airflow.providers.google.cloud.utils.credentials_provider._get_scopes", autospec=True)
+    @mock.patch(
+        "airflow.providers.google.cloud.utils.credentials_provider.get_credentials_and_project_id",
+        autospec=True,
+    )
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac.Client", autospec=True)
+    @mock.patch("googleapiclient.discovery.build", autospec=True)
+    @mock.patch("time.time", autospec=True)
     def test_gcp_dict(
         self, mock_time, mock_google_build, mock_hvac_client, mock_get_credentials, mock_get_scopes
     ):
-        mock_client = mock.MagicMock()
-        mock_hvac_client.return_value = mock_client
         mock_get_scopes.return_value = ["scope1", "scope2"]
 
         mock_credentials = mock.Mock(spec=[])
@@ -527,12 +533,13 @@ class TestVaultClient:
         client.auth.gcp.login.assert_called_with(role="role", jwt="mocked_jwt")
         assert vault_client.kv_engine_version == 2
 
-    @mock.patch("airflow.providers.google.cloud.utils.credentials_provider._get_scopes")
-    @mock.patch("airflow.providers.google.cloud.utils.credentials_provider.get_credentials_and_project_id")
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac.Client")
+    @mock.patch("airflow.providers.google.cloud.utils.credentials_provider._get_scopes", autospec=True)
+    @mock.patch(
+        "airflow.providers.google.cloud.utils.credentials_provider.get_credentials_and_project_id",
+        autospec=True,
+    )
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac.Client", autospec=True)
     def test_gcp_error_wrong_type(self, mock_hvac_client, mock_get_credentials, mock_get_scopes):
-        mock_client = mock.MagicMock()
-        mock_hvac_client.return_value = mock_client
         mock_get_scopes.return_value = ["scope1"]
 
         # Return something that is not a string for client_email
@@ -550,9 +557,9 @@ class TestVaultClient:
         with pytest.raises(VaultError, match="Expected string, got int"):
             _ = vault_client.client
 
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
     def test_github(self, mock_hvac):
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=hvac.Client)
         mock_hvac.Client.return_value = mock_client
         vault_client = _VaultClient(
             auth_type="github", token="s.7AU0I51yv1Q1lxOIg1F3ZRAS", url="http://localhost:8180", session=None
@@ -562,9 +569,9 @@ class TestVaultClient:
         client.auth.github.login.assert_called_with(token="s.7AU0I51yv1Q1lxOIg1F3ZRAS")
         assert vault_client.kv_engine_version == 2
 
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
     def test_github_different_auth_mount_point(self, mock_hvac):
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=hvac.Client)
         mock_hvac.Client.return_value = mock_client
         vault_client = _VaultClient(
             auth_type="github",
@@ -578,17 +585,17 @@ class TestVaultClient:
         client.auth.github.login.assert_called_with(token="s.7AU0I51yv1Q1lxOIg1F3ZRAS", mount_point="other")
         assert vault_client.kv_engine_version == 2
 
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
     def test_github_missing_token(self, mock_hvac):
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=hvac.Client)
         mock_hvac.Client.return_value = mock_client
         with pytest.raises(VaultError, match="'github' authentication type requires 'token'"):
             _VaultClient(auth_type="github", url="http://localhost:8180")
 
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.Kubernetes")
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.Kubernetes", autospec=True)
     def test_kubernetes_default_path(self, mock_kubernetes, mock_hvac):
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=hvac.Client)
         mock_hvac.Client.return_value = mock_client
         vault_client = _VaultClient(
             auth_type="kubernetes", kubernetes_role="kube_role", url="http://localhost:8180", session=None
@@ -601,10 +608,10 @@ class TestVaultClient:
         mock_kubernetes.return_value.login.assert_called_with(role="kube_role", jwt="data")
         assert vault_client.kv_engine_version == 2
 
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.Kubernetes")
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.Kubernetes", autospec=True)
     def test_kubernetes(self, mock_kubernetes, mock_hvac):
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=hvac.Client)
         mock_hvac.Client.return_value = mock_client
         vault_client = _VaultClient(
             auth_type="kubernetes",
@@ -621,10 +628,10 @@ class TestVaultClient:
         mock_kubernetes.return_value.login.assert_called_with(role="kube_role", jwt="data")
         assert vault_client.kv_engine_version == 2
 
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.Kubernetes")
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.Kubernetes", autospec=True)
     def test_kubernetes_different_auth_mount_point(self, mock_kubernetes, mock_hvac):
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=hvac.Client)
         mock_hvac.Client.return_value = mock_client
         vault_client = _VaultClient(
             auth_type="kubernetes",
@@ -644,16 +651,16 @@ class TestVaultClient:
         )
         assert vault_client.kv_engine_version == 2
 
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
     def test_kubernetes_missing_role(self, mock_hvac):
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=hvac.Client)
         mock_hvac.Client.return_value = mock_client
         with pytest.raises(VaultError, match="requires 'kubernetes_role'"):
             _VaultClient(auth_type="kubernetes", kubernetes_jwt_path="path", url="http://localhost:8180")
 
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
     def test_kubernetes_kubernetes_jwt_path_none(self, mock_hvac):
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=hvac.Client)
         mock_hvac.Client.return_value = mock_client
         with pytest.raises(VaultError, match="requires 'kubernetes_jwt_path'"):
             _VaultClient(
@@ -663,9 +670,9 @@ class TestVaultClient:
                 url="http://localhost:8180",
             )
 
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
     def test_jwt_with_token(self, mock_hvac):
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=hvac.Client)
         mock_hvac.Client.return_value = mock_client
         vault_client = _VaultClient(
             auth_type="jwt",
@@ -681,9 +688,9 @@ class TestVaultClient:
         ]
         assert vault_client.kv_engine_version == 2
 
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
     def test_jwt_with_token_path(self, mock_hvac):
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=hvac.Client)
         mock_hvac.Client.return_value = mock_client
         vault_client = _VaultClient(
             auth_type="jwt",
@@ -701,9 +708,9 @@ class TestVaultClient:
         ]
         assert vault_client.kv_engine_version == 2
 
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
     def test_jwt_with_token_strips_whitespace(self, mock_hvac):
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=hvac.Client)
         mock_hvac.Client.return_value = mock_client
         vault_client = _VaultClient(
             auth_type="jwt",
@@ -715,9 +722,9 @@ class TestVaultClient:
         client = vault_client.client
         client.auth.jwt.jwt_login.assert_called_with(role="my-role", jwt="eyJhbGciOiJSUzI1NiJ9.test")
 
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
     def test_jwt_different_auth_mount_point(self, mock_hvac):
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=hvac.Client)
         mock_hvac.Client.return_value = mock_client
         vault_client = _VaultClient(
             auth_type="jwt",
@@ -734,9 +741,9 @@ class TestVaultClient:
         ]
         assert vault_client.kv_engine_version == 2
 
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
     def test_jwt_missing_role(self, mock_hvac):
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=hvac.Client)
         mock_hvac.Client.return_value = mock_client
         with pytest.raises(VaultError, match="requires 'jwt_role'"):
             _VaultClient(
@@ -745,9 +752,9 @@ class TestVaultClient:
                 url="http://localhost:8180",
             )
 
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
     def test_jwt_missing_token_and_path(self, mock_hvac):
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=hvac.Client)
         mock_hvac.Client.return_value = mock_client
         with pytest.raises(VaultError, match="requires 'jwt_token' or 'jwt_token_path'"):
             _VaultClient(
@@ -757,9 +764,9 @@ class TestVaultClient:
                 url="http://localhost:8180",
             )
 
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
     def test_ldap(self, mock_hvac):
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=hvac.Client)
         mock_hvac.Client.return_value = mock_client
         vault_client = _VaultClient(
             auth_type="ldap", username="user", password="pass", url="http://localhost:8180", session=None
@@ -769,9 +776,9 @@ class TestVaultClient:
         client.auth.ldap.login.assert_called_with(username="user", password="pass")
         assert vault_client.kv_engine_version == 2
 
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
     def test_ldap_different_auth_mount_point(self, mock_hvac):
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=hvac.Client)
         mock_hvac.Client.return_value = mock_client
         vault_client = _VaultClient(
             auth_type="ldap",
@@ -786,23 +793,23 @@ class TestVaultClient:
         client.auth.ldap.login.assert_called_with(username="user", password="pass", mount_point="other")
         assert vault_client.kv_engine_version == 2
 
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
     def test_radius_missing_host(self, mock_hvac):
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=hvac.Client)
         mock_hvac.Client.return_value = mock_client
         with pytest.raises(VaultError, match="radius_host"):
             _VaultClient(auth_type="radius", radius_secret="pass", url="http://localhost:8180")
 
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
     def test_radius_missing_secret(self, mock_hvac):
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=hvac.Client)
         mock_hvac.Client.return_value = mock_client
         with pytest.raises(VaultError, match="radius_secret"):
             _VaultClient(auth_type="radius", radius_host="radhost", url="http://localhost:8180")
 
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
     def test_radius(self, mock_hvac):
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=hvac.Client)
         mock_hvac.Client.return_value = mock_client
         vault_client = _VaultClient(
             auth_type="radius",
@@ -816,9 +823,9 @@ class TestVaultClient:
         client.auth.radius.configure.assert_called_with(host="radhost", secret="pass", port=None)
         assert vault_client.kv_engine_version == 2
 
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
     def test_radius_different_auth_mount_point(self, mock_hvac):
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=hvac.Client)
         mock_hvac.Client.return_value = mock_client
         vault_client = _VaultClient(
             auth_type="radius",
@@ -835,9 +842,9 @@ class TestVaultClient:
         )
         assert vault_client.kv_engine_version == 2
 
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
     def test_radius_port(self, mock_hvac):
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=hvac.Client)
         mock_hvac.Client.return_value = mock_client
         vault_client = _VaultClient(
             auth_type="radius",
@@ -852,16 +859,16 @@ class TestVaultClient:
         client.auth.radius.configure.assert_called_with(host="radhost", secret="pass", port=8110)
         assert vault_client.kv_engine_version == 2
 
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
     def test_token_missing_token(self, mock_hvac):
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=hvac.Client)
         mock_hvac.Client.return_value = mock_client
         with pytest.raises(VaultError, match="'token' authentication type requires 'token'"):
             _VaultClient(auth_type="token", url="http://localhost:8180")
 
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
     def test_token(self, mock_hvac):
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=hvac.Client)
         mock_hvac.Client.return_value = mock_client
         vault_client = _VaultClient(
             auth_type="token", token="s.7AU0I51yv1Q1lxOIg1F3ZRAS", url="http://localhost:8180", session=None
@@ -872,10 +879,10 @@ class TestVaultClient:
         assert vault_client.kv_engine_version == 2
         assert vault_client.mount_point == "secret"
 
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
     def test_token_in_env(self, mock_hvac, monkeypatch):
         monkeypatch.setenv("VAULT_TOKEN", "s.7AU0I51yv1Q1lxOIg1F3ZRAS")
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=hvac.Client)
         mock_hvac.Client.return_value = mock_client
         vault_client = _VaultClient(auth_type="token", url="http://localhost:8180", session=None)
         client = vault_client.client
@@ -884,9 +891,9 @@ class TestVaultClient:
         assert vault_client.kv_engine_version == 2
         assert vault_client.mount_point == "secret"
 
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
     def test_token_path(self, mock_hvac):
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=hvac.Client)
         mock_hvac.Client.return_value = mock_client
         with open("/tmp/test_token.txt", "w+") as the_file:
             the_file.write("s.7AU0I51yv1Q1lxOIg1F3ZRAS")
@@ -899,9 +906,9 @@ class TestVaultClient:
         assert vault_client.kv_engine_version == 2
         assert vault_client.mount_point == "secret"
 
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
     def test_token_path_strip(self, mock_hvac):
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=hvac.Client)
         mock_hvac.Client.return_value = mock_client
         with open("/tmp/test_token.txt", "w+") as the_file:
             the_file.write("  s.7AU0I51yv1Q1lxOIg1F3ZRAS\n")
@@ -914,9 +921,9 @@ class TestVaultClient:
         assert vault_client.kv_engine_version == 2
         assert vault_client.mount_point == "secret"
 
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
     def test_default_auth_type(self, mock_hvac):
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=hvac.Client)
         mock_hvac.Client.return_value = mock_client
         vault_client = _VaultClient(
             token="s.7AU0I51yv1Q1lxOIg1F3ZRAS", url="http://localhost:8180", session=None
@@ -928,9 +935,9 @@ class TestVaultClient:
         assert vault_client.kv_engine_version == 2
         assert vault_client.mount_point == "secret"
 
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
     def test_userpass(self, mock_hvac):
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=hvac.Client)
         mock_hvac.Client.return_value = mock_client
         vault_client = _VaultClient(
             auth_type="userpass", username="user", password="pass", url="http://localhost:8180", session=None
@@ -940,9 +947,9 @@ class TestVaultClient:
         client.auth.userpass.login.assert_called_with(username="user", password="pass")
         assert vault_client.kv_engine_version == 2
 
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
     def test_userpass_different_auth_mount_point(self, mock_hvac):
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=hvac.Client)
         mock_hvac.Client.return_value = mock_client
         vault_client = _VaultClient(
             auth_type="userpass",
@@ -957,9 +964,9 @@ class TestVaultClient:
         client.auth.userpass.login.assert_called_with(username="user", password="pass", mount_point="other")
         assert vault_client.kv_engine_version == 2
 
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
     def test_get_non_existing_key_v2(self, mock_hvac):
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=hvac.Client)
         mock_hvac.Client.return_value = mock_client
         # Response does not contain the requested key
         mock_client.secrets.kv.v2.read_secret_version.side_effect = InvalidPath()
@@ -972,9 +979,9 @@ class TestVaultClient:
             mount_point="secret", path="missing", version=None, raise_on_deleted_version=True
         )
 
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
     def test_get_non_existing_key_v2_different_auth(self, mock_hvac):
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=hvac.Client)
         mock_hvac.Client.return_value = mock_client
         # Response does not contain the requested key
         mock_client.secrets.kv.v2.read_secret_version.side_effect = InvalidPath()
@@ -992,9 +999,9 @@ class TestVaultClient:
             mount_point="secret", path="missing", version=None, raise_on_deleted_version=True
         )
 
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
     def test_get_non_existing_key_v1(self, mock_hvac):
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=hvac.Client)
         mock_hvac.Client.return_value = mock_client
         # Response does not contain the requested key
         mock_client.secrets.kv.v1.read_secret.side_effect = InvalidPath()
@@ -1010,9 +1017,9 @@ class TestVaultClient:
         assert secret is None
         mock_client.secrets.kv.v1.read_secret.assert_called_once_with(mount_point="secret", path="missing")
 
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
     def test_get_existing_key_v2(self, mock_hvac):
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=hvac.Client)
         mock_hvac.Client.return_value = mock_client
 
         mock_client.secrets.kv.v2.read_secret_version.return_value = {
@@ -1047,9 +1054,9 @@ class TestVaultClient:
             mount_point="secret", path="path/to/secret", version=None, raise_on_deleted_version=True
         )
 
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
     def test_get_existing_key_v2_without_preconfigured_mount_point(self, mock_hvac):
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=hvac.Client)
         mock_hvac.Client.return_value = mock_client
 
         mock_client.secrets.kv.v2.read_secret_version.return_value = {
@@ -1085,9 +1092,9 @@ class TestVaultClient:
             mount_point="mount_point", path="path/to/secret", version=None, raise_on_deleted_version=True
         )
 
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
     def test_get_existing_key_v2_version(self, mock_hvac):
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=hvac.Client)
         mock_hvac.Client.return_value = mock_client
 
         mock_client.secrets.kv.v2.read_secret_version.return_value = {
@@ -1122,9 +1129,9 @@ class TestVaultClient:
             mount_point="secret", path="missing", version=1, raise_on_deleted_version=True
         )
 
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
     def test_get_existing_key_v1(self, mock_hvac):
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=hvac.Client)
         mock_hvac.Client.return_value = mock_client
 
         mock_client.secrets.kv.v1.read_secret.return_value = {
@@ -1152,9 +1159,9 @@ class TestVaultClient:
             mount_point="secret", path="/path/to/secret"
         )
 
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
     def test_get_existing_key_v1_ssl_verify_false(self, mock_hvac):
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=hvac.Client)
         mock_hvac.Client.return_value = mock_client
 
         mock_client.secrets.kv.v1.read_secret.return_value = {
@@ -1184,9 +1191,9 @@ class TestVaultClient:
             mount_point="secret", path="/path/to/secret"
         )
 
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
     def test_get_existing_key_v1_trust_private_ca(self, mock_hvac):
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=hvac.Client)
         mock_hvac.Client.return_value = mock_client
 
         mock_client.secrets.kv.v1.read_secret.return_value = {
@@ -1216,9 +1223,9 @@ class TestVaultClient:
             mount_point="secret", path="/path/to/secret"
         )
 
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
     def test_get_existing_key_v1_with_proxies_applied(self, mock_hvac):
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=hvac.Client)
         mock_hvac.Client.return_value = mock_client
 
         mock_client.secrets.kv.v1.read_secret.return_value = {
@@ -1253,9 +1260,9 @@ class TestVaultClient:
             mount_point="secret", path="/path/to/secret"
         )
 
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
     def test_get_existing_key_v1_with_client_cert_applied(self, mock_hvac):
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=hvac.Client)
         mock_hvac.Client.return_value = mock_client
 
         mock_client.secrets.kv.v1.read_secret.return_value = {
@@ -1286,9 +1293,9 @@ class TestVaultClient:
             mount_point="secret", path="/path/to/secret"
         )
 
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
     def test_get_existing_key_v1_without_preconfigured_mount_point(self, mock_hvac):
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=hvac.Client)
         mock_hvac.Client.return_value = mock_client
 
         mock_client.secrets.kv.v1.read_secret.return_value = {
@@ -1317,9 +1324,9 @@ class TestVaultClient:
             mount_point="mount_point", path="path/to/secret"
         )
 
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
     def test_get_existing_key_v1_different_auth_mount_point(self, mock_hvac):
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=hvac.Client)
         mock_hvac.Client.return_value = mock_client
 
         mock_client.secrets.kv.v1.read_secret.return_value = {
@@ -1346,9 +1353,9 @@ class TestVaultClient:
         assert secret == {"value": "world"}
         mock_client.secrets.kv.v1.read_secret.assert_called_once_with(mount_point="secret", path="missing")
 
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
     def test_get_existing_key_v1_version(self, mock_hvac):
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=hvac.Client)
         mock_hvac.Client.return_value = mock_client
         vault_client = _VaultClient(
             auth_type="token",
@@ -1359,9 +1366,9 @@ class TestVaultClient:
         with pytest.raises(VaultError, match="Secret version"):
             vault_client.get_secret(secret_path="missing", secret_version=1)
 
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
     def test_get_secret_metadata_v2(self, mock_hvac):
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=hvac.Client)
         mock_hvac.Client.return_value = mock_client
         mock_client.secrets.kv.v2.read_secret_metadata.return_value = {
             "request_id": "94011e25-f8dc-ec29-221b-1f9c1d9ad2ae",
@@ -1411,9 +1418,9 @@ class TestVaultClient:
             mount_point="secret", path="missing"
         )
 
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
     def test_get_secret_metadata_v1(self, mock_hvac):
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=hvac.Client)
         mock_hvac.Client.return_value = mock_client
 
         vault_client = _VaultClient(
@@ -1427,9 +1434,9 @@ class TestVaultClient:
         with pytest.raises(VaultError, match="Metadata might only be used with version 2 of the KV engine."):
             vault_client.get_secret_metadata(secret_path="missing")
 
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
     def test_get_secret_including_metadata_v2(self, mock_hvac):
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=hvac.Client)
         mock_hvac.Client.return_value = mock_client
 
         mock_client.secrets.kv.v2.read_secret_version.return_value = {
@@ -1480,9 +1487,9 @@ class TestVaultClient:
             mount_point="secret", path="missing", version=None, raise_on_deleted_version=True
         )
 
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
     def test_get_secret_including_metadata_v1(self, mock_hvac):
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=hvac.Client)
         mock_hvac.Client.return_value = mock_client
 
         vault_client = _VaultClient(
@@ -1496,9 +1503,9 @@ class TestVaultClient:
         with pytest.raises(VaultError, match="Metadata might only be used with version 2 of the KV engine."):
             vault_client.get_secret_including_metadata(secret_path="missing")
 
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
     def test_create_or_update_secret_v2(self, mock_hvac):
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=hvac.Client)
         mock_hvac.Client.return_value = mock_client
 
         vault_client = _VaultClient(
@@ -1513,9 +1520,9 @@ class TestVaultClient:
             mount_point="secret", path="path", secret={"key": "value"}, cas=None
         )
 
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
     def test_create_or_update_secret_v2_method(self, mock_hvac):
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=hvac.Client)
         mock_hvac.Client.return_value = mock_client
 
         vault_client = _VaultClient(
@@ -1528,9 +1535,9 @@ class TestVaultClient:
         with pytest.raises(VaultError, match="The method parameter is only valid for version 1"):
             vault_client.create_or_update_secret(secret_path="path", secret={"key": "value"}, method="post")
 
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
     def test_create_or_update_secret_v2_cas(self, mock_hvac):
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=hvac.Client)
         mock_hvac.Client.return_value = mock_client
 
         vault_client = _VaultClient(
@@ -1545,9 +1552,9 @@ class TestVaultClient:
             mount_point="secret", path="path", secret={"key": "value"}, cas=10
         )
 
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
     def test_create_or_update_secret_v1(self, mock_hvac):
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=hvac.Client)
         mock_hvac.Client.return_value = mock_client
 
         vault_client = _VaultClient(
@@ -1563,9 +1570,9 @@ class TestVaultClient:
             mount_point="secret", path="path", secret={"key": "value"}, method=None
         )
 
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
     def test_create_or_update_secret_v1_cas(self, mock_hvac):
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=hvac.Client)
         mock_hvac.Client.return_value = mock_client
 
         vault_client = _VaultClient(
@@ -1579,9 +1586,9 @@ class TestVaultClient:
         with pytest.raises(VaultError, match="The cas parameter is only valid for version 2"):
             vault_client.create_or_update_secret(secret_path="path", secret={"key": "value"}, cas=10)
 
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
     def test_create_or_update_secret_v1_post(self, mock_hvac):
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=hvac.Client)
         mock_hvac.Client.return_value = mock_client
 
         vault_client = _VaultClient(
@@ -1608,25 +1615,25 @@ class TestVaultClient:
             url="http://localhost:8180",
         )
 
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
     def test_client_is_cached_and_never_probed(self, mock_hvac):
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=hvac.Client)
         mock_hvac.Client.return_value = mock_client
 
         vault_client = self._radius_client()
         assert vault_client.client == mock_client
 
-        mock_hvac.Client.return_value = mock.MagicMock()
+        mock_hvac.Client.return_value = mock.MagicMock(spec=hvac.Client)
         assert vault_client.client == mock_client
 
         vault_client.get_secret(secret_path="path")
         mock_client.is_authenticated.assert_not_called()
 
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
     def test_get_secret_reauthenticates_and_retries_once_when_token_rejected(self, mock_hvac):
-        rejecting_client = mock.MagicMock()
+        rejecting_client = mock.MagicMock(spec=hvac.Client)
         rejecting_client.secrets.kv.v1.read_secret.side_effect = Forbidden("permission denied")
-        fresh_client = mock.MagicMock()
+        fresh_client = mock.MagicMock(spec=hvac.Client)
         fresh_client.secrets.kv.v1.read_secret.return_value = {"data": {"secret_key": "secret_value"}}
         mock_hvac.Client.side_effect = [rejecting_client, fresh_client]
 
@@ -1636,9 +1643,9 @@ class TestVaultClient:
         rejecting_client.secrets.kv.v1.read_secret.assert_called_once_with(path="path", mount_point="secret")
         fresh_client.secrets.kv.v1.read_secret.assert_called_once_with(path="path", mount_point="secret")
 
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
     def test_get_secret_raises_vault_error_when_retry_is_also_rejected(self, mock_hvac):
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=hvac.Client)
         mock_client.secrets.kv.v1.read_secret.side_effect = Forbidden("permission denied")
         mock_hvac.Client.return_value = mock_client
 
@@ -1647,11 +1654,11 @@ class TestVaultClient:
 
         assert mock_client.secrets.kv.v1.read_secret.call_count == 2
 
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
     def test_create_or_update_secret_reauthenticates_and_retries_once(self, mock_hvac):
-        rejecting_client = mock.MagicMock()
+        rejecting_client = mock.MagicMock(spec=hvac.Client)
         rejecting_client.secrets.kv.v1.create_or_update_secret.side_effect = Forbidden("permission denied")
-        fresh_client = mock.MagicMock()
+        fresh_client = mock.MagicMock(spec=hvac.Client)
         mock_hvac.Client.side_effect = [rejecting_client, fresh_client]
 
         self._radius_client().create_or_update_secret(secret_path="path", secret={"key": "value"})
@@ -1660,9 +1667,9 @@ class TestVaultClient:
             path="path", secret={"key": "value"}, mount_point="secret", method=None
         )
 
-    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac")
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
     def test_auth_method_producing_no_token_raises_error(self, mock_hvac):
-        mock_client = mock.MagicMock()
+        mock_client = mock.MagicMock(spec=hvac.Client)
         mock_client.token = None
         mock_hvac.Client.return_value = mock_client
 
