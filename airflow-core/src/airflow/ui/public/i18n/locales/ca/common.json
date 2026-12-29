@@ -148,7 +148,7 @@
   "filters": {
     "addFilter": "Afegir filtre",
     "allIterations": "Totes",
-    "clearInput": "Netejar el camp «{{label}}»",
+    "clearInput": "Netejar {{label}}",
     "completedAt": "Completat a",
     "date": "Data",
     "durationFrom": "Duració Des de",

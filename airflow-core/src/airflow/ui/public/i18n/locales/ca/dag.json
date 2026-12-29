@@ -24,7 +24,7 @@
     "noData": "No hi ha dades disponibles",
     "noFailedRuns": "No hi ha execucions fallides",
     "noRuns": "No hi ha execucions",
-    "plannedRunsCapped": "Aquest Dag té massa execucions planificades per a mostrar-les totes. Només es mostren les primeres.",
+    "plannedRunsCapped": "Aquest Dag té massa execucions planificades per a mostrar-les totes. Només se'n mostren les primeres.",
     "totalRuns": "Total d'execucions",
     "week": "Setmana {{weekNumber}}",
     "weekdays": {
@@ -122,7 +122,7 @@
         "reconnectedRunning": "S'està esperant que acabi el procés en curs sense tornar-lo a iniciar.",
         "resumed": "Només s'han tornat a executar les parts que havien fallat, sense reiniciar tot el procés.",
         "resumedFailed": "Només s'han tornat a executar les parts que havien fallat, però el procés ha tornat a fallar.",
-        "resumedRunning": "Només es tornen a executar les parts que havien fallat, sense reiniciar tot el procés."
+        "resumedRunning": "Només es tornen a executar les parts que havien fallat, en comptes de reiniciar tot el procés."
       },
       "job": {
         "id": "ID del procés: {{id}}",
@@ -147,7 +147,7 @@
     },
     "settings": "Configuració dels registres",
     "trigger": {
-      "forbidden": "No teniu permís per a llegir els registres d'aquest disparador. Per a llegir-los, cal tenir accés als registres de la tasca, el callback o el Dag per al qual s'executa.",
+      "forbidden": "No teniu permís per a llegir els registres d'aquest trigger. Per a llegir-los, cal tenir accés als registres de la tasca, el callback o el Dag per al qual s'executa.",
       "openOwnerLog": "Obrir el registre complet"
     },
     "tryNotStarted": "Aquest intent encara no ha començat.",
