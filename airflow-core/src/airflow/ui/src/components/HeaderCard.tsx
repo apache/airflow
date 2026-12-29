@@ -18,7 +18,7 @@
  */
 import type { ReactNode } from "react";
 
-import { Box, Flex, Heading, HStack, Text } from "@chakra-ui/react";
+import { Box, Flex, Heading, HStack } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 
 import type { TaskInstanceState } from "openapi/requests/types.gen";
@@ -38,7 +38,7 @@ export type HeaderCardType =
 
 type Props = {
   readonly actions?: ReactNode;
-  readonly description?: string;
+  readonly description?: ReactNode;
   /** Why this object could not be loaded, shown between its name and its stats. */
   readonly error?: unknown;
   /**
@@ -153,11 +153,7 @@ export const HeaderCard = ({
             </Box>
           ))}
         </HStack>
-        {description !== undefined && description !== "" ? (
-          <Text color="fg.muted" fontSize="sm" mb={3} overflowWrap="anywhere">
-            {description}
-          </Text>
-        ) : undefined}
+        {description}
       </div>
     </Box>
   );

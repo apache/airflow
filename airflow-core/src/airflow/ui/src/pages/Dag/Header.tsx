@@ -16,7 +16,7 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { HStack } from "@chakra-ui/react";
+import { HStack, Text } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 import { FiBookOpen } from "react-icons/fi";
 import { useParams } from "react-router-dom";
@@ -75,6 +75,7 @@ export const Header = ({
   const pluginActions = usePluginActions("dag");
   const isStale = dag?.is_stale;
   const dagVersion = dag?.latest_dag_version;
+  const description = dag?.description?.trim();
 
   const nextRunStat = isStale
     ? []
@@ -196,7 +197,22 @@ export const Header = ({
           </>
         )
       }
-      description={dag?.description?.trim()}
+      description={
+        description ? (
+          <HStack alignItems="flex-start" gap={2} mb={3}>
+            <Text color="fg.muted" fontSize="sm" lineClamp={2} minW={0} overflowWrap="anywhere">
+              {description}
+            </Text>
+            <DisplayMarkdownButton
+              header={translate("dagDetails.description")}
+              mdContent={description}
+              size="xs"
+              text={translate("expand.expand")}
+              variant="ghost"
+            />
+          </HStack>
+        ) : undefined
+      }
       error={error}
       errorClosable
       icon={<DagIcon />}
