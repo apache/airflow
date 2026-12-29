@@ -173,13 +173,14 @@ from airflow.sdk import (
 from airflow.sdk.definitions._internal.loop import create_loop
 from airflow.sdk.definitions.callback import AsyncCallback, SyncCallback
 from airflow.sdk.definitions.deadline import (
+    AssetDeadline,
     DeadlineAlert as SDKDeadlineAlert,
     DeadlineReference,
 )
 from airflow.sdk.definitions.timetables.assets import AssetTriggeredTimetable, PartitionedAssetTimetable
 from airflow.serialization.definitions import dag as serialized_dag_definitions
 from airflow.serialization.definitions.dag import SerializedDAG
-from airflow.serialization.encoders import ensure_serialized_asset
+from airflow.serialization.encoders import encode_asset_deadline, ensure_serialized_asset
 from airflow.serialization.serialized_objects import LazyDeserializedDAG
 from airflow.timetables.base import DagRunInfo, DataInterval, Timetable, compute_rollup_fingerprint
 from airflow.timetables.simple import (
@@ -6153,6 +6154,32 @@ class TestSchedulerJob:
         call_regular_interval.assert_any_call(
             mock.ANY, 60.0, self.job_runner._asset_partition_wait_monitor.check, non_fatal=True
         )
+
+    @mock.patch.object(EventScheduler, "call_regular_interval", autospec=True)
+    def test_asset_deadlines_are_scheduled_periodically(self, call_regular_interval, session):
+        asset = AssetModel(name="late", uri="s3://bucket/late")
+        session.add_all([asset, AssetActive.for_asset(asset)])
+        session.flush()
+        encoded = encode_asset_deadline(
+            AssetDeadline(cron="0 9 * * *", callback=AsyncCallback("classpath.notify"))
+        )
+        session.add(DeadlineAlert(asset_id=asset.id, cron="0 9 * * *", callback_def=encoded["callback"]))
+        session.commit()
+        scheduler_job = Job()
+        scheduler_job.heartbeat = mock.create_autospec(scheduler_job.heartbeat)
+        self.job_runner = SchedulerJobRunner(
+            job=scheduler_job, num_runs=1, executors=[MockExecutor(do_update=False)]
+        )
+
+        self.job_runner._run_scheduler_loop()
+
+        call_regular_interval.assert_any_call(
+            mock.ANY, 5.0, self.job_runner._schedule_asset_deadlines, non_fatal=True
+        )
+        pending_query = select(func.count()).select_from(Deadline).where(Deadline.asset_id == asset.id)
+        assert session.scalar(pending_query) == 0
+        self.job_runner._schedule_asset_deadlines()
+        assert session.scalar(pending_query) == 1
 
     @conf_vars({("scheduler", "task_queued_timeout_check_interval"): "123"})
     @mock.patch.object(EventScheduler, "call_regular_interval", autospec=True)

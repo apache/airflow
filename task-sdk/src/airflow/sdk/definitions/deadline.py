@@ -265,9 +265,13 @@ class AssetDeadline:
     skip the lower ``prev_dt`` bound so an already-landed partition does not retrigger on
     faster cron ticks, while static/repeating partition keys keep the per-tick window.
 
-    For ``interval`` deadlines, each static/repeating partition key is measured from its own
-    latest event, whereas time-based partition keys share one deadline satisfied by any
-    arriving key. Use ``cron`` to expect a specific time-based partition.
+    For ``interval`` deadlines, time is measured from the latest event of the asset, or from the
+    latest run of the Dag for ``run_deadline``. Without one, it is measured from when the deadline
+    was added. Each static/repeating partition key is measured separately, whereas time-based
+    partition keys share one deadline satisfied by any arriving key. An ``interval`` deadline
+    therefore does not detect that one time-based partition is missing while others keep arriving,
+    and its callback receives no partition key. Use ``cron`` to expect a specific time-based
+    partition.
 
     For ``PartitionedAtRuntime`` producers or assets without a producer declaring expected
     partition keys, scheduling falls back to a single unkeyed deadline per window satisfied

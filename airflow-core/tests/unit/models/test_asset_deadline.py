@@ -2537,6 +2537,46 @@ class TestAssetDeadlineIntervalAnchors:
 
         assert _get_pending(session, asset_model.id) == [(None, landed_at + timedelta(hours=2))]
 
+    def test_time_based_partitions_share_one_unkeyed_run_deadline(self, session, time_machine):
+        from airflow.sdk import CronPartitionTimetable, PartitionedAssetTimetable
+        from airflow.utils.state import DagRunState
+        from airflow.utils.types import DagRunTriggeredByType, DagRunType
+
+        _register_asset(session, "hourly_input")
+        asset = Asset(name="hourly_input", uri="s3://bucket/hourly_input")
+        time_machine.move_to(self.T0, tick=False)
+        with DAG("hourly_producer", schedule=CronPartitionTimetable("0 * * * *", timezone="UTC")) as producer:
+            _DummyOperator(task_id="produce", outlets=[asset])
+        with DAG(
+            "hourly_consumer",
+            schedule=PartitionedAssetTimetable(
+                assets=asset,
+                run_deadline=AssetDeadline(
+                    interval=timedelta(hours=2), callback=AsyncCallback(_sample_callback)
+                ),
+            ),
+        ) as consumer:
+            _DummyOperator(task_id="consume")
+        _write_dag(session, producer)
+        _write_dag(session, consumer)
+
+        run_at = self.T0 + timedelta(minutes=5)
+        time_machine.move_to(run_at, tick=False)
+        serialized_dag = SerializedDagModel.get("hourly_consumer", session=session)
+        assert serialized_dag is not None
+        serialized_dag.dag.create_dagrun(
+            run_id="run",
+            run_type=DagRunType.ASSET_TRIGGERED,
+            state=DagRunState.QUEUED,
+            run_after=run_at,
+            triggered_by=DagRunTriggeredByType.ASSET,
+            partition_key="2026-11-15T00:00:00",
+            session=session,
+        )
+        session.flush()
+
+        assert _get_pending(session, None) == [(None, run_at + timedelta(hours=2))]
+
 
 class TestAssetDeadlineDiscovery:
     def test_mapped_producer_registers_alert(self, session):

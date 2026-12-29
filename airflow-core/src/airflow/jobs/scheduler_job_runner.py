@@ -3023,6 +3023,12 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
             self.log.exception("Failed to update dag run state for paused dags due to %s", e)
 
     @provide_session
+    def _schedule_asset_deadlines(self, *, session: Session = NEW_SESSION) -> None:
+        # Dag parsing and asset events schedule deadlines too. This adds the window that follows one
+        # which passed without an event.
+        Deadline.schedule_asset_deadlines(session=session)
+
+    @provide_session
     def _finalize_draining_dags(self, *, session: Session = NEW_SESSION) -> None:
         # The backfill row is committed before its Dag runs and associations are created.
         initializing_backfill_exists = exists(
@@ -3128,6 +3134,7 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
         # commit that @provide_session runs after the sweep's own exception handler.
         timers.call_regular_interval(60.0, self._update_dag_run_state_for_paused_dags, non_fatal=True)
         timers.call_regular_interval(5.0, self._finalize_draining_dags)
+        timers.call_regular_interval(5.0, self._schedule_asset_deadlines, non_fatal=True)
         timers.call_regular_interval(60.0, self._asset_partition_wait_monitor.check, non_fatal=True)
         timers.call_regular_interval(60.0, self._report_partition_cap_backlog, non_fatal=True)
         timers.call_regular_interval(
@@ -3232,8 +3239,6 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                     # Lock expired, unhandled deadlines with FOR UPDATE SKIP LOCKED so
                     # concurrent HA scheduler replicas don't both process the same row
                     # and create duplicate callbacks.
-                    Deadline.schedule_asset_deadlines(session=session)
-
                     deadline_query = (
                         select(Deadline)
                         .where(Deadline.deadline_time < datetime.now(timezone.utc))

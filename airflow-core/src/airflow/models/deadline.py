@@ -853,8 +853,10 @@ class Deadline(Base):
         and satisfied by any arriving key.
 
         For interval deadlines, each static/repeating partition key is measured from its own latest
-        event or DagRun, whereas time-based partition keys share one unkeyed deadline: which of them
-        is due when the interval ends says nothing about whether the asset is stale.
+        event or DagRun, or from the creation of the alert if there is none, whereas time-based
+        partition keys share one unkeyed deadline satisfied by any arriving key: which of them is due
+        when the interval ends says nothing about whether the asset is stale. A single missing
+        time-based partition is only detected by cron deadlines.
 
         :param session: Database session.
         :param asset_id: If given, only schedule deadlines of this asset.
