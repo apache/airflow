@@ -397,10 +397,13 @@ class AssetManager(LoggingMixin):
             callback_sink.append(partial(cls.nofity_asset_event_emitted, asset_event=listener_asset_event))
 
         team_name = None
-        if task_instance and conf.getboolean("core", "multi_team"):
-            from airflow.models.dag import DagModel
+        if conf.getboolean("core", "multi_team"):
+            if task_instance:
+                from airflow.models.dag import DagModel
 
-            team_name = DagModel.get_team_name(task_instance.dag_id, session=session)
+                team_name = DagModel.get_team_name(task_instance.dag_id, session=session)
+            elif source_asset_watcher is not None and source_asset_watcher.trigger is not None:
+                team_name = source_asset_watcher.trigger.team_name
         stats.incr("asset.updates", tags=prune_dict({"team_name": team_name}))
 
         dags_to_queue = (
@@ -420,10 +423,14 @@ class AssetManager(LoggingMixin):
                 )
                 resolved_consumer_teams = outlet_ref.allow_consumer_teams if outlet_ref else None
                 resolved_global_consumers = outlet_ref.allow_global_consumers if outlet_ref else True
-            else:
+            elif source_is_api:
                 resolved_source_teams = api_user_teams or set()
                 resolved_consumer_teams = api_allow_consumer_teams
                 resolved_global_consumers = api_allow_global_consumers
+            else:
+                resolved_source_teams = {team_name} if team_name else set()
+                resolved_consumer_teams = None
+                resolved_global_consumers = True
             dags_to_queue = cls._filter_dags_by_team(
                 dags_to_queue=dags_to_queue,
                 source_teams=resolved_source_teams,
