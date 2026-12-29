@@ -545,7 +545,7 @@ class DocumentLoaderOperator(BaseOperator):
 
         text = self._decode(raw, source_hint=source_hint)
         if backend == "csv":
-            return self._parse_csv_text(text)
+            return self._parse_csv_text(text, source_hint=source_hint)
         if backend == "json":
             return self._parse_json_text(text)
         if backend == "jsonl":
@@ -592,17 +592,20 @@ class DocumentLoaderOperator(BaseOperator):
                 f"encoding_errors={self.encoding_errors!r}: {e}"
             ) from e
 
-    def _parse_csv_text(self, text: str) -> list[dict[str, Any]]:
+    def _parse_csv_text(self, text: str, *, source_hint: str) -> list[dict[str, Any]]:
         reader = csv.DictReader(io.StringIO(text))
         documents = []
         for row_idx, row in enumerate(reader):
             # DictReader collects the cells past the last column in a list under the key None.
-            extra_cells = row.pop(None, [])
+            # Extra text can't be placed: an unquoted comma shifts every later cell into the wrong column.
+            if any(row.pop(None, [])):
+                raise ValueError(
+                    f"Failed to parse {source_hint}: more cells than header columns on line {reader.line_num}"
+                )
             # Skip empty cells to avoid noisy "col: ," in the text. A cell missing from the end of
             # a short row is None.
-            parts = [f"{k}: {v}" for k, v in row.items() if v]
-            parts += [cell for cell in extra_cells if cell]
-            documents.append({"text": ", ".join(parts), "metadata": {"row_index": row_idx}})
+            row_text = ", ".join(f"{k}: {v}" for k, v in row.items() if v)
+            documents.append({"text": row_text, "metadata": {"row_index": row_idx}})
         return documents
 
     def _parse_json_text(self, text: str) -> list[dict[str, Any]]:

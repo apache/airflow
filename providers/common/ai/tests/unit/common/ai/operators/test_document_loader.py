@@ -157,18 +157,20 @@ class TestCsvParser:
         assert "age: " not in result[1]["text"]
         assert "Bob" in result[1]["text"]
 
-    @pytest.mark.parametrize(
-        ("row", "expected"),
-        [
-            pytest.param("Alice", "name: Alice", id="missing-cells"),
-            pytest.param("Alice,30,Paris,,x", "name: Alice, age: 30, Paris, x", id="extra-cells"),
-        ],
-    )
-    def test_csv_row_length_differs_from_header(self, row, expected):
+    @pytest.mark.parametrize("row", ["Alice", "Alice,,,"], ids=["missing-cells", "empty-extra-cells"])
+    def test_csv_row_length_differs_from_header(self, row):
         raw = f"name,age\n{row}\n".encode()
         op = DocumentLoaderOperator(task_id="test", source_bytes=raw, file_type=".csv")
 
-        assert op.execute(context={}) == [{"text": expected, "metadata": {"row_index": 0}}]
+        assert op.execute(context={}) == [{"text": "name: Alice", "metadata": {"row_index": 0}}]
+
+    def test_csv_non_empty_extra_cells_raise(self):
+        op = DocumentLoaderOperator(
+            task_id="test", source_bytes=b"name,age\nAlice,30,Paris\n", file_type=".csv"
+        )
+
+        with pytest.raises(ValueError, match="more cells than header columns on line 2"):
+            op.execute(context={})
 
     def test_csv_from_bytes(self):
         raw = b"col1,col2\nval1,val2\n"
