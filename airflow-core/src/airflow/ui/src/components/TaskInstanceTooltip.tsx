@@ -24,6 +24,7 @@ import type {
   LightGridTaskInstanceSummary,
   TaskInstanceHistoryResponse,
   TaskInstanceResponse,
+  TaskInstanceState,
 } from "openapi/requests/types.gen";
 
 import { Tooltip, type TooltipProps } from "src/system-components";
@@ -171,7 +172,9 @@ const TaskInstanceTooltip = ({
                   <Text>
                     {translate("startDate")}: <Time datetime={taskInstance.min_start_date} />
                   </Text>
-                  {childEntries.some(([state]) => isStatePending(state)) ? (
+                  {childEntries.some(([state]) =>
+                    isStatePending(state === "none" ? null : (state as TaskInstanceState)),
+                  ) ? (
                     <Text>
                       {translate("duration")}: {formatElapsed(taskInstance.min_start_date, null)}
                     </Text>
