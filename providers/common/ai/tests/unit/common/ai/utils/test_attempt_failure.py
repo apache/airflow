@@ -51,10 +51,11 @@ from airflow.providers.common.ai.utils.attempt_failure import (
 )
 from airflow.providers.common.compat.sdk import AirflowFailException
 
+from unit.common.ai.code_mode_snippets import AWAIT_SEQUENTIAL
 from unit.common.ai.sqlite_connection import create_orders_table, sqlite_connection, sqlite_connections
 from unit.common.ai.toolsets.test_sandbox import _RecordingBackend
 
-QUERY = "query(sql='SELECT count(*) FROM orders')"
+QUERY = f"{AWAIT_SEQUENTIAL}query(sql='SELECT count(*) FROM orders')"
 SWALLOWED = f"try:\n    {QUERY}\nexcept Exception as e:\n    'ignored: ' + str(e)"
 
 
@@ -146,9 +147,9 @@ class TestSQLToolset:
         path = tmp_path / "warehouse.db"
         create_orders_table(path)
         with sqlite_connection("warehouse", path):
-            result = await agent_with(SQLToolset("warehouse"), "query(sql='SELECT nope FROM orders')").run(
-                "go"
-            )
+            result = await agent_with(
+                SQLToolset("warehouse"), f"{AWAIT_SEQUENTIAL}query(sql='SELECT nope FROM orders')"
+            ).run("go")
 
         assert "no such column: nope" in tool_returns(result)
 
@@ -838,14 +839,16 @@ class TestRetriedNestedCalls:
 class TestHookToolset:
     @pytest.mark.asyncio
     async def test_a_hook_error_fails_the_run(self):
-        agent = agent_with(HookToolset(_Hook(), allowed_methods=["fetch"]), "fetch(name='a')")
+        agent = agent_with(
+            HookToolset(_Hook(), allowed_methods=["fetch"]), f"{AWAIT_SEQUENTIAL}fetch(name='a')"
+        )
 
         with pytest.raises(ConnectionError, match="a: the service is down"):
             await agent.run("go")
 
     @pytest.mark.asyncio
     async def test_a_snippet_that_catches_the_hook_error_still_fails_the_run(self):
-        snippet = "try:\n    fetch(name='a')\nexcept Exception:\n    'ignored'"
+        snippet = f"try:\n    {AWAIT_SEQUENTIAL}fetch(name='a')\nexcept Exception:\n    'ignored'"
         agent = agent_with(HookToolset(_Hook(), allowed_methods=["fetch"]), snippet)
 
         with pytest.raises(ConnectionError):
@@ -877,7 +880,9 @@ class TestSandboxToolset:
         backend = _RecordingBackend(create_error=SandboxError("image pull timed out"))
 
         with pytest.raises(SandboxTerminalError, match="Could not provision.*image pull timed out"):
-            await agent_with(SandboxToolset(backend), "read_file(path='notes.txt')").run("go")
+            await agent_with(SandboxToolset(backend), f"{AWAIT_SEQUENTIAL}read_file(path='notes.txt')").run(
+                "go"
+            )
 
 
 class TestAirflowFailException:
