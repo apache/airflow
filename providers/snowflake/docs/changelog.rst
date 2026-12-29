@@ -40,7 +40,13 @@ Changelog
 Bug Fixes
 ~~~~~~~~~
 
+* ``Skip malformed query IDs when retrieving Snowflake query history for OpenLineage (#78220)``
 * ``Preserve mapped notebook parameters when building SQL in SnowflakeNotebookOperator (#79801)``
+
+Misc
+~~~~
+
+* ``Refactor the Snowpark Container Services trigger's service status lookup (#78534)``
 
 .. Below changes are excluded from the changelog. Move them to
    appropriate section above if needed. Do not delete the lines(!):

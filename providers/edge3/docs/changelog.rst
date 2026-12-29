@@ -48,6 +48,7 @@ Bug Fixes
 Misc
 ~~~~
 
+* ``Pass workloads to new Edge worker subprocesses in a temporary file instead of a command-line argument (#79958)``
 * ``Bump @tanstack/react-query to 5.108.9, react-router-dom to 7.18.8, @trivago/prettier-plugin-sort-imports to 6.1.2, @types/node to 26.6.12, @types/react to 19.3.4, @typescript-eslint/eslint-plugin, @typescript-eslint/parser, @typescript-eslint/utils and typescript-eslint to 8.76.0, @vitejs/plugin-react to 6.3.1, eslint to 10.17.0, eslint-config-prettier to 10.2.0, globals to 17.15.0, prettier to 3.10.3 and vite to 8.4.5 (#79865)``
 * ``Bump axios to 1.22.0 (#79731)``
 

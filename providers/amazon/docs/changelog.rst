@@ -71,6 +71,7 @@ Bug Fixes
 Misc
 ~~~~
 
+* ``Raise the minimum versions of boto3 and botocore to 1.43.39 (#78534)``
 * ``Remove version-gated fallbacks from typing-only executor imports (#79715)``
 
 .. Below changes are excluded from the changelog. Move them to

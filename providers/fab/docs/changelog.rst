@@ -29,9 +29,16 @@ Changelog
     page. ``Admin`` has both by default. Add it to custom roles that change passwords through this
     endpoint.
 
+.. note::
+    OAuth logins now require an exact match between the Airflow username and the username
+    returned by the provider, including case. If a login fails because the names differ, the
+    API server logs both names. Update the Airflow username to match the provider's value.
+    LDAP and ``REMOTE_USER`` logins still ignore case.
+
 Bug Fixes
 ~~~~~~~~~
 
+* ``Require an exact username match for FAB OAuth logins (#79953)``
 * ``Only update stored FAB sessions on save (#79815)``
 * ``Use the Passwords permission for password changes in FAB users API (#79631)``
 

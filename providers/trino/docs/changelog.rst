@@ -35,10 +35,20 @@ Changelog
   a connection extra set to ``"TRUE"`` now appears as ``true`` in the URI. Update
   any comparisons that depend on the original spelling.
 
+.. note::
+  The connection form now masks ``extra_credential``. Enter a JSON list of name and value
+  pairs, such as ``[["name", "value"]]``. Existing lists still work. Each name and value
+  must be a string.
+
 Features
 ~~~~~~~~
 
 * ``Add opt-in allow_insecure_auth extra to Trino connection (#74085)``
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Mask Trino extra_credential values and accept JSON from the connection form (#78245)``
 
 Misc
 ~~~~

@@ -45,6 +45,11 @@ Bug Fixes
 
 * ``Fix Keycloak permission creation on Keycloak 26.8 (#79347)``
 
+Misc
+~~~~
+
+* ``Remove the Keycloak auth manager's dependency on airflow.utils.helpers (#79228)``
+
 .. Below changes are excluded from the changelog. Move them to
    appropriate section above if needed. Do not delete the lines(!):
    * ``Add spec/autospec to mocks in grpc, hashicorp, http, ibm, imap, influxdb, informatica, jdbc, jenkins, keycloak tests (#79546)``

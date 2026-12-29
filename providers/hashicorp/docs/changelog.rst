@@ -38,6 +38,7 @@ Bug Fixes
 Misc
 ~~~~
 
+* ``Require boto3 1.43.39 or later in the optional 'boto3' extra (#78534)``
 * ``Merge Vault client options without importing airflow.utils.helpers (#79462)``
 
 .. Below changes are excluded from the changelog. Move them to

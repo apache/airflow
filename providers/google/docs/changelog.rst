@@ -70,6 +70,11 @@ Bug Fixes
 * ``Fix GCSToBigQueryOperator max_id_key query table reference (#79282)``
 * ``Use regional Vertex AI endpoints on the configured universe domain (#79044)``
 
+Misc
+~~~~
+
+* ``Raise the minimum versions of google-api-python-client and Google Cloud client libraries (#78534)``
+
 .. Below changes are excluded from the changelog. Move them to
    appropriate section above if needed. Do not delete the lines(!):
    * ``Fix flaky Dataproc trigger execution deadline test (#79984)``

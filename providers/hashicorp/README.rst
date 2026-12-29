@@ -83,7 +83,7 @@ Optional dependencies
 ==========  ===================================
 Extra       Dependencies
 ==========  ===================================
-``boto3``   ``boto3>=1.43.26``
+``boto3``   ``boto3>=1.43.39``
 ``google``  ``apache-airflow-providers-google``
 ==========  ===================================
 

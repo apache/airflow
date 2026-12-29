@@ -39,6 +39,7 @@ Bug Fixes
 Misc
 ~~~~
 
+* ``Update the default XCom sidecar image to alpine:3.25.1 (#78534)``
 * ``Remove version-gated fallbacks from typing-only executor imports (#79715)``
 
 .. Below changes are excluded from the changelog. Move them to
