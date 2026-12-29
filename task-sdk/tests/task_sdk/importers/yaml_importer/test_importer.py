@@ -19,9 +19,11 @@ from __future__ import annotations
 
 import datetime
 import functools
+import gc
 import inspect
 import sys
 import textwrap
+import weakref
 import zipfile
 from collections.abc import Mapping
 from types import SimpleNamespace
@@ -2529,6 +2531,97 @@ def test_import_templated_object_nested_plain_object_factory_string_renders(mock
         f"{{payload: {{$import: {M}._make_payload, kwargs: {{body: x}}}}}}}}",
     )
     assert callback.payload.body == "x {{ ds }}"
+
+
+class _Text(str):
+    """A string that can be weakly referenced."""
+
+
+_text_refs: list[weakref.ref[_Text]] = []
+
+
+def _make_text():
+    text = _Text("text")
+    _text_refs.append(weakref.ref(text))
+    return text
+
+
+def _drop_text(text):
+    return _Notifier()
+
+
+def _check_text_is_alive():
+    gc.collect()
+    assert _text_refs
+    assert all(ref() is not None for ref in _text_refs)
+    return _Notifier()
+
+
+def _pair_notifier(first, second):
+    return _Notifier()
+
+
+def test_import_templated_object_keeps_literal_strings_alive(mock_bundle):
+    # Only the id marks a string as the document's, so a freed string's id could
+    # be reused by a string a later call builds, which would then not render.
+    _text_refs.clear()
+    result = _import_one(
+        mock_bundle,
+        f"""\
+- id: a
+  uses: {OP}
+  with:
+    payload:
+      $import: {M}._pair_notifier
+      kwargs:
+        first: {{$import: {M}._drop_text, kwargs: {{text: {{$import: {M}._make_text, kwargs: {{}}}}}}}}
+        second: {{$import: {M}._check_text_is_alive, kwargs: {{}}}}
+""",
+    )
+    assert result.success, result.errors
+
+
+_SHARED = "shared {{ ds }}"
+
+
+def _shared_default_notifier(text=_SHARED):
+    return _Notifier(text=text)
+
+
+def test_import_templated_object_literals_do_not_carry_over_to_another_call(mock_bundle):
+    result = _import_one(
+        mock_bundle,
+        f"""\
+- id: a
+  uses: {OP}
+  with:
+    payload: {{$import: {M}._Notifier, kwargs: {{text: {{$import: {M}._SHARED}}}}}}
+- id: b
+  uses: {OP}
+  with:
+    payload: {{$import: {M}._shared_default_notifier, kwargs: {{}}}}
+""",
+    )
+    assert result.success, result.errors
+    assert result.dags[0].get_task("a").payload.text == LiteralValue(_SHARED)
+    assert result.dags[0].get_task("b").payload.text == _SHARED  # The callee's own default renders.
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        pytest.param("kwargs: {text: {$envsub: '${TPL}'}}", id="keyword"),
+        pytest.param("args: ['#channel', {$envsub: '${TPL}'}]", id="positional"),
+    ],
+)
+def test_import_envsub_argument_of_templated_object_stays_literal(mock_bundle, monkeypatch, arguments):
+    monkeypatch.setenv("TPL", "env {{ ds }}")
+    result = _import_one(
+        mock_bundle,
+        f"- {{id: t, uses: {OP}, with: {{payload: {{$import: {M}._Notifier, {arguments}}}}}}}",
+    )
+    assert result.success, result.errors
+    assert result.dags[0].get_task("t").payload.text == LiteralValue("env {{ ds }}")
 
 
 def test_import_templated_object_plain_result_is_not_marked(mock_bundle):

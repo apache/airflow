@@ -80,7 +80,7 @@ from airflow.sdk.importers.yaml_importer.models import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Iterator, Mapping
+    from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
     from typing import Self, TypeVar
 
     from airflow.dag_processing.bundles.base import BaseDagBundle  # noqa: SDK002
@@ -271,10 +271,14 @@ class _Builder:
     """
 
     _definition: DagDefinition
-    # Ids of the strings the document passed to an $import in this build. An
-    # outer $import needs them to tell a nested call's plain arguments apart
-    # from strings that code built.
-    _literal_ids: set[int] = attrs.field(factory=set, init=False)
+    # The strings the document passed to the $import calls under the outermost
+    # one being built, by id. The outer call needs them to tell a nested call's
+    # plain arguments apart from strings that code built. The strings are kept
+    # so their ids are not reused by a string a later call builds. Cleared when
+    # the outermost call returns, so a value one $import was given is not taken
+    # for the document's in another.
+    _literals: dict[int, str] = attrs.field(factory=dict, init=False)
+    _import_depth: int = attrs.field(default=0, init=False)
 
     def build_xcom_arg(self, ref: XComRef) -> XComArg:
         # Validation rejects $x where there is no Dag (Dag-level values, and
@@ -309,6 +313,15 @@ class _Builder:
         An error raised while importing is left as-is, so a module's own
         failure (e.g. a missing dependency) is reported unchanged.
         """
+        self._import_depth += 1
+        try:
+            return self._evaluate_import(ref)
+        finally:
+            self._import_depth -= 1
+            if not self._import_depth:
+                self._literals.clear()
+
+    def _evaluate_import(self, ref: ImportRef) -> Any:
         if isinstance(ref.target, ImportRef):
             obj = self.evaluate_import(ref.target)
         else:
@@ -349,12 +362,16 @@ class _Builder:
         :class:`TemplateSource`. A result that does not render itself has no
         template fields here.
         """
-        self._literal_ids.update(
-            id(leaf)
-            for leaf in iter_template_leaves(arguments)
+        # A whole-argument $envsub is still an EnvsubValue here; the callee gets its string.
+        leaves = (
+            leaf.value if isinstance(leaf, EnvsubValue) else leaf for leaf in iter_template_leaves(arguments)
+        )
+        self._literals.update(
+            (id(leaf), leaf)
+            for leaf in leaves
             if isinstance(leaf, str) and not isinstance(leaf, TemplateSource)
         )
-        reached = _TemplateMarker(self._literal_ids).mark(result)
+        reached = _TemplateMarker(self._literals).mark(result)
         for label, value in arguments.items():
             if any(
                 isinstance(leaf, TemplateSource) and id(leaf) not in reached
@@ -756,7 +773,7 @@ class _TemplateMarker:
     objects and sources it has seen.
     """
 
-    literal_ids: set[int]
+    literal_ids: Collection[int]
     _reached: set[int] = attrs.field(factory=set, init=False)
     _seen: set[int] = attrs.field(factory=set, init=False)
 

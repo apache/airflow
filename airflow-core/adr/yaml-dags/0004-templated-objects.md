@@ -55,7 +55,7 @@ Trimming `template_fields`, as the importer does for operators, does not work fo
 2. **`$t` is allowed in the arguments of a called `$import` that returns a templated object.** Under any other call, `$t` is an error (ADR-0002, Decision 8). The object renders itself, so this holds wherever the `$import` appears: on a callback key, or under an operator field whether or not the operator templates it.
 
 3. **The importer post-processes the result after the call.** It walks each of the object's `template_fields` along the path Airflow's rendering takes: strings, lists, tuples, dicts, sets, and nested objects with `template_fields`. For each string it finds:
-   - a string that is the same object as one the document passed to the call or to an earlier call in the same file, other than a `$t` source, is marked literal, so it does not render. That is a plain YAML value, the text of a `$f` file, a `$const` value, or the string a nested `$import` returned;
+   - a string that is the same object as one the document passed to the call or to a call nested in it, other than a `$t` source, is marked literal, so it does not render. That is a plain YAML value, the text of a `$f` file, a `$const` value, or the string a nested `$import` returned;
    - a string that is the same object as a `$t` source passed to the call renders;
    - any other string was produced by Python code, such as a template written in a factory, and renders as it would in Python.
 
@@ -101,7 +101,7 @@ A notifier passed to an operator renders when it is called, not when the task st
 ## Consequences
 
 - **Literal by default holds for values passed through unchanged.** If a callee derives a new string from a plain YAML value, such as `f"[{team}] {text}"`, the result renders, and the YAML text in it renders too. The importer cannot follow a value once it has been transformed.
-- **A nested object's own arguments count as the document's.** An outer call does not see the arguments of a call nested in it, so the importer remembers the strings the document passed to every `$import` in the file. A string found in the outer object that matches one of them is literal.
+- **A nested object's own arguments count as the document's.** An outer call does not see the arguments of a call nested in it, so the importer remembers the strings the document passed to the calls nested in it, until the outermost call returns. A string found in the outer object that matches one of them is literal. A value one `$import` was given is not taken for the document's in another.
 - **Matching is by object identity.** CPython shares the empty string and one-character strings, so a constant in the callee could match a YAML value. Neither can contain a template, so this changes nothing.
 - **A YAML anchor used both as a plain value and as a `$t` operand stays literal as the plain value.** `$t` wraps its operand in a new string, so only the `$t` use renders.
 - **A file named by a template extension is read as in Python.** An object reads a file for a field string that ends in one of its `template_ext`, when it is constructed. That happens before the importer marks values literal, so a literal value ending in a template extension is read as a file, and a `$t` one is read when it renders. The importer does not change `template_ext`, as it does for operators.
