@@ -30,10 +30,26 @@ Changelog
 3.17.0
 ......
 
+.. TODO before merge — Confirm 3.17.0 without a major bump for #79723.
+   Retest append mode on existing files and confirm the RC2 preserves their contents.
+
+.. note::
+
+    **Significant change — Appending to FTP files**
+
+    Opening an existing file in append mode through ``ObjectStoragePath`` now keeps
+    the existing contents. Use write mode to replace them. Transactional appends
+    are unsupported.
+
 Features
 ~~~~~~~~
 
 * ``Add FTP support for ObjectStoragePath (#77716)``
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Keep the existing content when appending to a file over FTP (#79723)``
 
 Doc-only
 ~~~~~~~~
@@ -42,6 +58,7 @@ Doc-only
 
 .. Below changes are excluded from the changelog. Move them to
    appropriate section above if needed. Do not delete the lines(!):
+   * ``Prepare providers release 2026-12-18 (#79320)``
    * ``Prepare providers release 2026-12-01 (#77912)``
 
 3.16.3

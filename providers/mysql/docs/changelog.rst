@@ -26,6 +26,20 @@
 Changelog
 ---------
 
+6.8.2
+.....
+
+.. TODO before merge — Confirm 6.8.2 without a major bump for #80095.
+   Verify that excluding mysqlclient 2.3.1 still resolves on supported platforms.
+
+Misc
+~~~~
+
+* ``Exclude mysqlclient 2.3.1 because it writes enum names instead of values (#80095)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+
 6.8.1
 .....
 

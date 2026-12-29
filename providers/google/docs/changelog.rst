@@ -27,6 +27,76 @@
 Changelog
 ---------
 
+23.3.0
+......
+
+.. TODO before merge — Confirm 23.3.0 without a major bump for #77881.
+   Check Cloud Run cancellation defaults and the permission needed to cancel executions.
+
+.. TODO before merge — Confirm 23.3.0 without a major bump for #77842.
+   Review cancellation of deferred Vertex AI jobs when task state changes.
+
+.. TODO before merge — Confirm 23.3.0 without a major bump for #79957.
+   Check existing Oracle imports after installing the Google oracle extra.
+
+.. TODO before merge — Confirm 23.3.0 without a major bump for #79809.
+   Check object names containing literal # or ? in Cloud Storage URLs.
+
+.. note::
+
+    **Significant change — Cloud Run job cancellation**
+
+    When a ``CloudRunExecuteJobOperator`` task is killed, it now requests cancellation of the
+    running execution. For deferred tasks, this requires Airflow 3.3 or later. Grant the
+    task's service account ``run.executions.cancel`` or set ``cancel_on_kill=False`` to let
+    the execution continue.
+
+.. note::
+
+    **Significant change — Deferred Vertex AI custom jobs**
+
+    On Airflow 3.3 and later, clearing a deferred ``CreateCustomJobOperator`` task or
+    manually marking it as successful or failed now cancels the running Vertex AI job.
+    Set ``cancel_on_kill=False`` to let the job continue. This also disables cancellation
+    when the operator runs without deferring.
+
+.. note::
+
+    **Significant change — Oracle imports**
+
+    The ``oracle`` extra now installs ``apache-airflow-providers-oracle-oracledb``.
+    Use the ``oracle.oracledb`` extra and import ``OracleHook`` from
+    ``airflow.providers.oracle.oracledb.hooks.oracle``. If your Dags still use the
+    old imports, install ``apache-airflow-providers-oracle>=4.8.0`` for the compatibility
+    shim. Earlier versions register the same connection type as the new package.
+
+.. note::
+
+    **Significant change — Cloud Storage object names**
+
+    Cloud Storage URLs now preserve literal ``#`` and ``?`` characters in object names.
+    If you used a suffix such as ``#123`` and expected it to be ignored, remove it
+    to keep selecting the same object.
+
+Features
+~~~~~~~~
+
+* ``Cancel the Cloud Run job execution by default when CloudRunExecuteJobOperator is killed (#77881)``
+* ``Add the 'oracle.oracledb' extra and support the new Oracle hook import in OracleToGCSOperator (#79957)``
+* ``Add 'cancel_on_kill' to CreateCustomJobOperator and cancel deferred Vertex AI custom jobs by default (#77842)``
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Keep # and ? in object names when parsing gs:// URLs (#79809)``
+* ``Fix GCSToBigQueryOperator max_id_key query table reference (#79282)``
+* ``Use regional Vertex AI endpoints on the configured universe domain (#79044)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Fix flaky Dataproc trigger execution deadline test (#79984)``
+   * ``Fix google provider dataproc SparkR system test (#79191)``
+
 23.2.0
 ......
 

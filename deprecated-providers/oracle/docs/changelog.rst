@@ -30,11 +30,33 @@ Changelog
 4.8.0
 .....
 
+.. TODO before merge — Confirm 4.8.0 without a major bump for #79957.
+   Test the upgrade from 4.7.1 with legacy imports and a single registered connection type.
+
 .. warning::
+
+  **Significant change — Oracle Database provider split**
+
   This provider is deprecated. All of its code moved to the new ``apache-airflow-providers-oracle-oracledb``
   provider, which this version installs as a dependency. The old ``airflow.providers.oracle`` import paths keep
   working, but emit a deprecation warning. See the
   :doc:`changelog of the new provider <apache-airflow-providers-oracle-oracledb:changelog>` for how to migrate.
+
+Features
+~~~~~~~~
+
+* ``Move Oracle Database support to oracle.oracledb and keep the old imports as deprecated aliases (#79957)``
+
+Doc-only
+~~~~~~~~
+
+* ``Normalize the license header format in the provider documentation files (#75838)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Add spec to unspecced mocks in oracle, pagerduty, papermill, pgvector, pinecone, postgres, presto, qdrant, redis, salesforce, samba, segment and sendgrid tests (#79607)``
+   * ``Prepare providers release 2026-12-01 (#77912)``
+   * ``[main] Upgrade important CI environment (#76278)``
 
 4.7.1
 .....

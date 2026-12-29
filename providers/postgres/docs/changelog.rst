@@ -30,7 +30,15 @@ Changelog
 7.1.3
 .....
 
+.. TODO before merge — Confirm 7.1.3 without a major bump for #78221 and #79720.
+   Review quoting of COPY targets and retest spaces around quoted columns in RC2.
+
+.. TODO before merge — Confirm 7.1.3 without a major bump for #79652.
+   Check the new psycopg2-binary minimum against supported constraints.
+
 .. note::
+
+   **Significant change — Table names in bulk COPY operations**
 
    ``PostgresHook.bulk_load`` and ``PostgresHook.bulk_dump`` now quote the table name they put into
    the ``COPY`` statement, as ``MySqlHook`` does. A plain or schema-qualified table name works as before,
@@ -41,7 +49,13 @@ Changelog
 Bug Fixes
 ~~~~~~~~~
 
+* ``Accept spaces next to quoted columns in PostgresHook bulk COPY (#79720)``
 * ``Quote table name in PostgresHook bulk_load and bulk_dump COPY statements (#78221)``
+
+Misc
+~~~~
+
+* ``Require psycopg2-binary 2.9.13 or later for Postgres (#79652)``
 
 Doc-only
 ~~~~~~~~
@@ -51,6 +65,8 @@ Doc-only
 
 .. Below changes are excluded from the changelog. Move them to
    appropriate section above if needed. Do not delete the lines(!):
+   * ``Add spec to unspecced mocks in oracle, pagerduty, papermill, pgvector, pinecone, postgres, presto, qdrant, redis, salesforce, samba, segment and sendgrid tests (#79607)``
+   * ``Prepare providers release 2026-12-18 (#79320)``
    * ``Prepare providers release 2026-12-01 (#77912)``
 
 7.1.2

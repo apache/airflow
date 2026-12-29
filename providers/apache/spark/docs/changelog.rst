@@ -28,6 +28,26 @@
 Changelog
 ---------
 
+6.4.1
+.....
+
+.. TODO before merge — Confirm 6.4.1 without a major bump for #79412.
+   Verify driver pod tracking in custom and default namespaces.
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Fix Spark driver pod tracking outside the "spark" namespace (#79412)``
+
+Doc-only
+~~~~~~~~
+
+* ``Document missing Apache Spark provider parameters (#79898)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Add specs to mocks in apache, celery and other provider tests (#79790)``
+
 6.4.0
 .....
 

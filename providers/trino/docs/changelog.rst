@@ -26,6 +26,33 @@
 Changelog
 ---------
 
+7.1.0
+.....
+
+.. TODO before merge — Confirm 7.1.0 without a major bump for #74085.
+   Check consumers that compare boolean URI values and verify the authentication default.
+
+.. note::
+
+    **Significant change — Trino connection URIs**
+
+    ``TrinoHook.get_uri()`` now writes boolean extras as ``true`` or ``false``.
+    Update comparisons that expect the Python spellings ``True`` or ``False``.
+
+Features
+~~~~~~~~
+
+* ``Add opt-in allow_insecure_auth extra to Trino connection (#74085)``
+
+Misc
+~~~~
+
+* ``Avoid deprecated in-place column renaming when building pandas DataFrames (#79754)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Add specs to mocks in teradata, standard and other provider tests (#79851)``
+
 7.0.1
 .....
 

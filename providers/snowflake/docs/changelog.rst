@@ -27,6 +27,30 @@
 Changelog
 ---------
 
+6.22.2
+......
+
+.. TODO before merge — Confirm 6.22.2 without a major bump for #79801.
+   Check mapped notebook parameters that contain Jinja expressions.
+
+.. note::
+
+    **Significant change — Snowflake notebook parameters**
+
+    ``SnowflakeNotebookOperator`` now builds the SQL statement after rendering its
+    arguments. Jinja expressions in mapped values are passed through as text.
+    Render any expressions that need evaluation in the upstream task.
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Preserve mapped notebook parameters when building SQL in SnowflakeNotebookOperator (#79801)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Add specs to mocks in common, snowflake and other provider tests (#79912)``
+   * ``Avoid deprecated in-place column renaming when building pandas DataFrames (#79754)``
+
 6.22.1
 ......
 

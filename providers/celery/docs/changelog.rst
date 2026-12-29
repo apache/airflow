@@ -27,7 +27,16 @@
 Changelog
 ---------
 
+4.2.0
+.....
+
+.. TODO before merge — Confirm 4.2.0 without a major bump for #78273.
+   Check Redis and Sentinel certificates against the broker host names.
+
 .. note::
+
+   **Significant change — Redis broker certificate checks**
+
    With ``[celery] ssl_active = True`` and a Redis broker, the host name in the broker certificate
    is now checked against the host in ``broker_url``, as it already is for RabbitMQ (AMQP) brokers.
    If the certificate does not contain that host name or IP address, set ``[celery]
@@ -35,6 +44,28 @@ Changelog
    ``[celery]`` SSL options, ``ssl_check_hostname`` included, and a warning says so; set
    ``ssl_check_hostname`` in the URL then. For Redis Sentinel (``sentinel://``), the certificate is
    checked against the master address that Sentinel reports.
+
+Features
+~~~~~~~~
+
+* ``Support connection-test workloads in CeleryExecutor (#74928)``
+* ``Check the Redis broker host name when Celery SSL is active (#78273)``
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Keep Celery worker's gc frozen after worker_ready (#76298)``
+* ``Fail Celery callbacks stuck in QUEUED instead of leaving them queued forever (#79386)``
+
+Misc
+~~~~
+
+* ``Remove version-gated fallbacks from typing-only executor imports (#79715)``
+* ``Fix overcomplicated import in Celery executor (#79565)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Add specs to mocks in apache, celery and other provider tests (#79790)``
 
 4.1.0
 .....

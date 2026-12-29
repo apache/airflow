@@ -25,6 +25,26 @@
 Changelog
 ---------
 
+0.16.0
+......
+
+.. TODO before merge — Confirm 0.16.0 without a major bump for #79358 and #79347.
+   Check team admin access to import errors and existing permission mappings.
+
+Features
+~~~~~~~~
+
+* ``Let Keycloak team admins see import errors of their own Dag bundles (#79358)``
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Fix Keycloak permission creation on Keycloak 26.8 (#79347)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Add spec/autospec to mocks in grpc, hashicorp, http, ibm, imap, influxdb, informatica, jdbc, jenkins, keycloak tests (#79546)``
+
 0.15.0
 ......
 

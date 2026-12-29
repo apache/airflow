@@ -40,6 +40,28 @@ Changelog
   a rolling upgrade or after a rollback. Clear the task once workers and triggerers run the same version.
   (With ``soft_fail`` or ``never_fail``, the task is skipped instead.)
 
+1.3.0
+.....
+
+.. TODO before merge — Confirm 1.3.0 without a major bump for #79333 and #79331.
+   Verify that async batch and session operations preserve existing hook calls.
+
+Features
+~~~~~~~~
+
+* ``Add asynchronous batch retrieval and cancellation to AnthropicHook and poll batches with the async client (#79333)``
+* ``Add asynchronous session polling and archiving to AnthropicHook for deferred agent runs (#79331)``
+
+Doc-only
+~~~~~~~~
+
+* ``Normalize the license header format in the provider documentation files (#75838)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Add specs to mocks in amazon, anthropic and other provider tests (#79845)``
+   * ``Prepare providers release 2026-12-01 (#77912)``
+
 1.2.1
 .....
 

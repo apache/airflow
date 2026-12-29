@@ -27,13 +27,31 @@
 Changelog
 ---------
 
+0.2.1
+.....
+
+.. TODO before merge — Confirm 0.2.1 without a major bump for #79460.
+   Check OAuth connections that still use a client secret with Modal SDK 1.7 or later.
+
 .. note::
+
+    **Significant change — Modal authentication**
 
     The provider no longer caps ``modal`` below 1.7.0, so a fresh install or an upgrade can pull in
     modal 1.7.0 or later, which removed client-secret OAuth. A connection that sets
     ``oauth_client_secret`` then fails with an error naming the fix: replace it with
     ``oauth_private_key``, or pin ``modal<1.7.0`` in your own requirements. Connections that use a
     token id and secret, or ``oauth_private_key``, are not affected.
+
+Misc
+~~~~
+
+* ``Allow Modal SDK 1.7.0 and later (#79460)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Strengthen unspecced mock validation & fix new entries (#79908)``
+   * ``Add specs to mocks in edge3, duckdb and other provider tests (#79876)``
 
 0.2.0
 .....

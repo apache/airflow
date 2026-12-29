@@ -27,6 +27,28 @@
 Changelog
 ---------
 
+5.15.2
+......
+
+.. TODO before merge — Confirm 5.15.2 without a major bump for #79754.
+   Check DataFrame column names with supported pandas versions.
+
+Misc
+~~~~
+
+* ``Avoid deprecated in-place column renaming when building pandas DataFrames (#79754)``
+
+Doc-only
+~~~~~~~~
+
+* ``Normalize the license header format in the provider documentation files (#75838)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Add spec to unspecced mocks in oracle, pagerduty, papermill, pgvector, pinecone, postgres, presto, qdrant, redis, salesforce, samba, segment and sendgrid tests (#79607)``
+   * ``Prepare providers release 2026-12-01 (#77912)``
+   * ``[main] Upgrade important CI environment (#76278)``
+
 5.15.1
 ......
 

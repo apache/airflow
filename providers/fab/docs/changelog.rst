@@ -20,16 +20,41 @@
 Changelog
 ---------
 
+3.12.2
+......
+
+.. TODO before merge — Confirm 3.12.2 without a major bump for #79631.
+   Check custom roles that change passwords through the user API.
+
 .. note::
+
+    **Significant change — Permissions for password changes**
+
     Changing a password with ``PATCH /auth/fab/v1/users/{username}`` now requires ``can edit`` on
     ``Passwords`` in addition to ``can edit`` on ``Users``, the same permission as the Reset Password
     page. ``Admin`` has both by default. Add it to custom roles that change passwords through this
     endpoint.
 
-    An OAuth login now needs an Airflow user whose username is exactly the one the provider returns,
-    including its case. Before, a user whose username differed only in case was used. If such a user can no
-    longer log in, the API server logs both usernames: change the username of the Airflow user to the one
-    from the provider. LDAP and ``REMOTE_USER`` logins still ignore case.
+Bug Fixes
+~~~~~~~~~
+
+* ``Only update stored FAB sessions on save (#79815)``
+* ``Use the Passwords permission for password changes in FAB users API (#79631)``
+
+Misc
+~~~~
+
+* ``Bump @babel/core to 8.1.9 and webpack to 5.114.1 (#79704)``
+* ``Bump webpack to 5.114.0 (#79621)``
+* ``Bump @babel/core and @babel/eslint-parser to 8.1.8 (#79550)``
+
+Doc-only
+~~~~~~~~
+
+* ``Allow pausing an asset watcher without pausing its Dags (#77465)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
 
 3.12.1
 ......

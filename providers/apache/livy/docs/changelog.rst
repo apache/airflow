@@ -31,9 +31,24 @@ Changelog
 4.6.5
 .....
 
+.. TODO before merge — Confirm 4.6.5 without a major bump for #77584.
+   Check the batch ID and app_id returned after reconnecting.
+
+.. TODO before merge — Confirm 4.6.5 without a major bump for #79721.
+   Retest prefixed Livy endpoints with the RC2 fix.
+
+.. note::
+
+    **Significant change — Reconnecting to a Livy batch**
+
+    After reconnecting to an existing batch, a durable ``LivyOperator`` now returns
+    the batch ID and pushes ``app_id`` to XCom. Downstream tasks can use the same
+    outputs after a retry as after the initial submission.
+
 Bug Fixes
 ~~~~~~~~~
 
+* ``Add the endpoint prefix only once in LivyAsyncHook (#79721)``
 * ``Pass endpoint_prefix to LivyTrigger in deferrable LivyOperator (#79009)``
 * ``Return the batch id and push app_id when a durable LivyOperator reconnects (#77584)``
 
@@ -44,6 +59,9 @@ Doc-only
 
 .. Below changes are excluded from the changelog. Move them to
    appropriate section above if needed. Do not delete the lines(!):
+   * ``Strengthen unspecced mock validation & fix new entries (#79908)``
+   * ``Add specs to mocks in apache, celery and other provider tests (#79790)``
+   * ``Prepare providers release 2026-12-18 (#79320)``
    * ``Prepare providers release 2026-12-01 (#77912)``
    * ``Inject the raw OpenLineage API key into Spark properties (#77627)``
    * ``[main] Upgrade important CI environment (#76278)``

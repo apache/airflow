@@ -25,6 +25,29 @@
 Changelog
 ---------
 
+3.2.2
+.....
+
+.. TODO before merge — Confirm 3.2.2 without a major bump for #79801.
+   Check Dags that expect Jinja evaluation inside mapped SQL values.
+
+.. note::
+
+    **Significant change — Mapped SQL arguments**
+
+    SQL check operators now preserve mapped values from upstream tasks literally.
+    If you expect a Jinja expression inside a mapped value to be evaluated,
+    render that expression in the upstream task before mapping.
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Keep mapped values unchanged in SQL built by operators (#79801)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Add specs to mocks in common, snowflake and other provider tests (#79912)``
+
 3.2.1
 .....
 
