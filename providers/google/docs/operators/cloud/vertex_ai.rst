@@ -634,7 +634,7 @@ through XCom only when the job reaches ``JOB_STATE_SUCCEEDED``. Colab Enterprise
 executed notebook to Cloud Storage.
 
 Upload an ``.ipynb`` file to ``NOTEBOOK_URI`` and choose a Cloud Storage folder for ``OUTPUT_URI``.
-Choose a ``DISPLAY_NAME`` and set ``PROJECT_ID``, ``REGION`` and ``SERVICE_ACCOUNT``. The Airflow identity
+Choose a ``DISPLAY_NAME`` and set ``PROJECT_ID``, ``REGION`` and ``service_account``. The Airflow identity
 needs permission to create and get notebook execution jobs and to act as the service account.
 The service account needs to read the notebook and write the output. See Google's
 `Colab Enterprise prerequisites <https://docs.cloud.google.com/colab/docs/schedule-notebook-run>`__

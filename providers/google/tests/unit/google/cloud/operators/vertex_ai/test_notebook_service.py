@@ -16,13 +16,14 @@
 # under the License.
 from __future__ import annotations
 
+from datetime import timedelta
 from unittest import mock
 
 import pytest
 
 pytest.importorskip("google.cloud.aiplatform_v1")
 
-from airflow.providers.common.compat.sdk import TaskDeferred, conf
+from airflow.providers.common.compat.sdk import TaskDeferred
 from airflow.providers.google.cloud.operators.vertex_ai.notebook_service import (
     CreateNotebookExecutionJobOperator,
 )
@@ -67,7 +68,8 @@ def test_execute_sync(hook):
 
 @mock.patch(f"{MODULE}.NotebookServiceHook", autospec=True)
 def test_execute_deferrable(hook):
-    operator = build_operator(deferrable=True, poll_interval=5)
+    timeout = timedelta(minutes=20)
+    operator = build_operator(deferrable=True, poll_interval=5, execution_timeout=timeout)
     with pytest.raises(TaskDeferred) as exc:
         operator.execute(context={})
 
@@ -75,7 +77,7 @@ def test_execute_deferrable(hook):
     name = f"projects/project/locations/us-central1/notebookExecutionJobs/{job_id}"
     hook.return_value.wait_for_notebook_execution_job.assert_not_called()
     assert exc.value.method_name == "execute_complete"
-    assert exc.value.timeout == conf.gettimedelta("core", "default_task_execution_timeout")
+    assert exc.value.timeout == timeout
     assert isinstance(exc.value.trigger, CreateNotebookExecutionJobTrigger)
     assert exc.value.trigger.serialize() == (
         "airflow.providers.google.cloud.triggers.vertex_ai.CreateNotebookExecutionJobTrigger",

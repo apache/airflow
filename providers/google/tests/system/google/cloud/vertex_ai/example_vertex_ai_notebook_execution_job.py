@@ -45,7 +45,7 @@ def create_bucket() -> str:
 
 
 @task
-def upload_notebook(bucket_name: str) -> str:
+def prepare_notebook(bucket_name: str) -> str:
     with GCSHook().get_conn() as client:
         bucket = client.get_bucket(bucket_name)
         bucket.blob(NOTEBOOK.name).upload_from_filename(str(NOTEBOOK))
@@ -83,7 +83,7 @@ with DAG(
     tags=["example", "google", "vertex_ai"],
 ) as dag:
     bucket_name = create_bucket()
-    SERVICE_ACCOUNT = upload_notebook(bucket_name)
+    service_account = prepare_notebook(bucket_name)
     NOTEBOOK_URI = f"gs://{bucket_name}/{NOTEBOOK.name}"
     OUTPUT_URI = f"gs://{bucket_name}/output/"
     DISPLAY_NAME = bucket_name
@@ -97,7 +97,7 @@ with DAG(
             "display_name": DISPLAY_NAME,
             "gcs_notebook_source": {"uri": NOTEBOOK_URI},
             "gcs_output_uri": OUTPUT_URI,
-            "service_account": SERVICE_ACCOUNT,
+            "service_account": service_account,
             "custom_environment_spec": {
                 "machine_spec": {"machine_type": "e2-standard-4"},
                 "persistent_disk_spec": {"disk_type": "pd-balanced", "disk_size_gb": 100},
