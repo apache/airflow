@@ -87,7 +87,7 @@ class TestFindDisallowedOverlayImages:
 
 
 @mock.patch.object(overlay_commands, "get_kind_cluster_name", autospec=True, return_value="test-cluster")
-@mock.patch.object(overlay_commands, "_docker_pull_with_429_retry", autospec=True, return_value=0)
+@mock.patch.object(overlay_commands, "_docker_pull_with_retry", autospec=True, return_value=0)
 @mock.patch.object(overlay_commands, "run_command", autospec=True)
 @mock.patch.object(overlay_commands, "run_command_with_k8s_env", autospec=True)
 def test_preload_overlay_images_saves_only_host_platform(
@@ -125,7 +125,7 @@ def test_preload_overlay_images_saves_only_host_platform(
 
 
 @mock.patch.object(overlay_commands, "get_kind_cluster_name", autospec=True, return_value="test-cluster")
-@mock.patch.object(overlay_commands, "_docker_pull_with_429_retry", autospec=True, return_value=0)
+@mock.patch.object(overlay_commands, "_docker_pull_with_retry", autospec=True, return_value=0)
 @mock.patch.object(overlay_commands, "run_command", autospec=True)
 @mock.patch.object(overlay_commands, "run_command_with_k8s_env", autospec=True)
 @mock.patch.object(overlay_commands, "console_print", autospec=True)
