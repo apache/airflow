@@ -59,7 +59,7 @@ from airflow.models.callback import Callback, CallbackType
 from airflow.models.dag_version import DagVersion
 from airflow.models.dagrun import DagRun
 from airflow.models.deadline import Deadline
-from airflow.models.deadline_alert import DeadlineAlert
+from airflow.models.deadline_alert import ASSET_DEADLINE_REFERENCE_TYPES, DeadlineAlert
 from airflow.models.serialized_dag import SerializedDagModel
 from airflow.utils.log.path_log_reader import read_logs_at_path, validate_log_path_component
 from airflow.utils.log.trigger_log import get_callback_log_relative_path
@@ -225,6 +225,7 @@ def get_dag_deadline_alerts(
     query = select(DeadlineAlert).where(
         DeadlineAlert.serialized_dag_id == serialized_dag_id,
         DeadlineAlert.is_retired.is_(False),
+        DeadlineAlert.reference["reference_type"].as_string().not_in(ASSET_DEADLINE_REFERENCE_TYPES),
     )
 
     alerts_select, total_entries = paginated_select(

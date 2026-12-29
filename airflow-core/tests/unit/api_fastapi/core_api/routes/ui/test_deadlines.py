@@ -676,6 +676,29 @@ class TestGetDagDeadlineAlerts:
         assert response.status_code == 200
         assert response.json() == {"deadline_alerts": [], "total_entries": 0}
 
+    @pytest.mark.parametrize("is_retired", [False, True])
+    @pytest.mark.parametrize("reference_type", ["AssetScheduleDeadline", "AssetLastEventDeadline"])
+    def test_asset_deadlines_are_not_listed(self, test_client, session, reference_type, is_retired):
+        """The UI shows runs of a Dag with listed alerts as having met their deadline."""
+        serialized_dag_id = session.scalar(
+            select(SerializedDagModel.id).where(SerializedDagModel.dag_id == DAG_ID)
+        )
+        session.add(
+            DeadlineAlert(
+                serialized_dag_id=serialized_dag_id,
+                name="asset_alert",
+                reference={"reference_type": reference_type},
+                is_retired=is_retired,
+                callback_def={"path": _CALLBACK_PATH},
+            )
+        )
+        session.commit()
+
+        data = test_client.get(f"/dags/{DAG_ID}/deadlineAlerts").json()
+
+        assert sorted(alert["name"] for alert in data["deadline_alerts"]) == ["Another Alert", ALERT_NAME]
+        assert data["total_entries"] == 2
+
     def test_should_response_404_for_nonexistent_dag(self, test_client):
         response = test_client.get("/dags/nonexistent_dag/deadlineAlerts")
         assert response.status_code == 404
