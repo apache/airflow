@@ -83,10 +83,11 @@ class SmtpHook(BaseHook):
         return await self.aget_conn()
 
     def __exit__(self, exc_type, exc_val, exc_tb):
-        try:
-            self._smtp_client.close()
-        finally:
-            self._smtp_client = None
+        if self._smtp_client is not None:
+            try:
+                self._smtp_client.close()
+            finally:
+                self._smtp_client = None
 
     async def __aexit__(self, exc_type, exc_val, exc_tb):
         if self._smtp_client:
@@ -316,38 +317,45 @@ class SmtpHook(BaseHook):
             "scope": StringField(lazy_gettext("Scope"), widget=BS3TextFieldWidget()),
         }
 
+    def _check_noop(self) -> tuple[bool, str]:
+        if self._smtp_client is None:
+            return False, "Failed to establish connection"
+        status = cast("smtplib.SMTP_SSL | smtplib.SMTP", self._smtp_client).noop()
+        if status[0] == 250:
+            return True, "Connection successfully tested"
+        return False, "Failed to establish connection"
+
     def test_connection(self) -> tuple[bool, str]:
         """Test SMTP connectivity from UI."""
         try:
-            with self as smtp_hook:
-                smtp_client = smtp_hook._smtp_client
-                if smtp_client is not None:
-                    smtp_client = cast("smtplib.SMTP_SSL | smtplib.SMTP", smtp_client)
-                    status = smtp_client.noop()
-                    if status[0] == 250:
-                        return True, "Connection successfully tested"
+            if isinstance(self._smtp_client, aiosmtplib.SMTP):
+                return False, "An async SMTP connection is already open; use atest_connection() to test it"
+            if self._smtp_client is not None:
+                return self._check_noop()
+            with self:
+                return self._check_noop()
         except Exception as e:
             return False, str(e)
-        return False, "Failed to establish connection"
+
+    async def _acheck_noop(self) -> tuple[bool, str]:
+        if self._smtp_client is None:
+            return False, "SMTP client not initialized"
+        response = await cast("aiosmtplib.SMTP", self._smtp_client).noop()
+        if response.code == 250:
+            return True, "Async connection successfully tested"
+        return False, f"Connection test failed with code: {response.code}"
 
     async def atest_connection(self) -> tuple[bool, str]:
         """Test SMTP connectivity (async)."""
         try:
-            async with self as smtp_hook:
-                smtp_client = smtp_hook._smtp_client
-                if smtp_client is None:
-                    return False, "SMTP client not initialized"
-
-                if isinstance(smtp_client, aiosmtplib.SMTP):
-                    async_client: aiosmtplib.SMTP = smtp_client
-                    response = await async_client.noop()
-                    if response.code == 250:
-                        return True, "Async connection successfully tested"
-                    return False, f"Connection test failed with code: {response.code}"
-
+            if isinstance(self._smtp_client, smtplib.SMTP):
+                return False, "A sync SMTP connection is already open; use test_connection() to test it"
+            if self._smtp_client is not None:
+                return await self._acheck_noop()
+            async with self:
+                return await self._acheck_noop()
         except Exception as e:
             return False, str(e)
-        return False, "Failed to establish connection"
 
     def _build_message(
         self,
