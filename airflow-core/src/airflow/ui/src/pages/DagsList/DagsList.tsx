@@ -16,6 +16,8 @@
  * specific language governing permissions and limitations
  * under the License.
  */
+import { useState } from "react";
+
 import { Box, Flex, HStack, Skeleton, VStack, type SelectValueChangeDetails } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 import { LuFolderInput, LuFolderOutput } from "react-icons/lu";
@@ -186,7 +188,7 @@ export const DagsList = () => {
   const withinHours =
     Number.isFinite(withinHoursParam) && withinHoursParam > 0 ? withinHoursParam : undefined;
   const selectedTags = searchParams.getAll(TAGS);
-  const selectedMatchMode = searchParams.get(TAGS_MATCH_MODE) === "all" ? "all" : "any";
+  const selectedMatchMode: "all" | "any" = searchParams.get(TAGS_MATCH_MODE) === "all" ? "all" : "any";
   const pendingReviews = searchParams.get(NEEDS_REVIEW);
   const owners = searchParams.getAll(OWNERS).filter((value) => value !== "");
   const teams = searchParams.getAll(TEAMS);
@@ -277,11 +279,10 @@ export const DagsList = () => {
     pendingHitl = false;
   }
 
-  const { data, error, isLoading } = useDags({
+  const filters = {
     advancedSearch: advancedSearch.enabled,
     bundleName: selectedBundle,
     dagDisplayNamePattern: dagDisplayNamePattern || undefined,
-    dagRunsLimit,
     dagRunState,
     dagRunStateWithinHours: dagRunState ? withinHours : undefined,
     excludeStale: hasImportErrors !== true,
@@ -289,9 +290,6 @@ export const DagsList = () => {
     hasImportErrors,
     isFavorite,
     lastDagRunState,
-    limit: pagination.pageSize,
-    offset: pagination.pageIndex * pagination.pageSize,
-    orderBy,
     owners,
     paused,
     pendingHitl,
@@ -301,6 +299,14 @@ export const DagsList = () => {
     tagsMatchMode: selectedMatchMode,
     teams: teams.length > 0 ? teams : undefined,
     timetableType: timetableType.length > 0 ? timetableType : undefined,
+  };
+
+  const { data, error, isLoading, isPlaceholderData } = useDags({
+    ...filters,
+    dagRunsLimit,
+    limit: pagination.pageSize,
+    offset: pagination.pageIndex * pagination.pageSize,
+    orderBy,
   });
 
   const { data: runStateCountsData, isLoading: runStateCountsLoading } = useDagRunStateCounts({
@@ -337,6 +343,15 @@ export const DagsList = () => {
     data: data?.dags,
     getKey: getRowKey,
   });
+
+  const filterKey = JSON.stringify(filters);
+  const [appliedFilterKey, setAppliedFilterKey] = useState(filterKey);
+
+  // The previous rows stay on screen, and selectable, until the new results load.
+  if (filterKey !== appliedFilterKey && !isPlaceholderData) {
+    setAppliedFilterKey(filterKey);
+    clearSelections();
+  }
 
   const handleSortChange = ({ value }: SelectValueChangeDetails<Array<string>>) => {
     setTableURLState({

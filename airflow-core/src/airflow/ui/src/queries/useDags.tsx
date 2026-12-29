@@ -74,7 +74,7 @@ export const useDags = ({
 }) => {
   const refetchInterval = useAutoRefresh({});
 
-  const { data, error, isLoading } = useDagServiceGetDagsUi(
+  const { data, error, isLoading, isPlaceholderData } = useDagServiceGetDagsUi(
     {
       ...(advancedSearch
         ? { dagDisplayNamePattern, dagIdPattern }
@@ -121,5 +121,6 @@ export const useDags = ({
     data,
     error,
     isLoading,
+    isPlaceholderData,
   };
 };

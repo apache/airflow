@@ -65,11 +65,11 @@ export const useBulkDagAction = ({ deselectKeys, selectedDags, visibleIds }: Pro
     const request = { action, key: selectionKey };
 
     setConfirmation(request);
-    const refreshed = new Map(selectedDags.map((dag) => [dag.dag_id, dag]));
+    const refreshed = new Map<string, DAGWithLatestDagRunsResponse>();
     const remaining = ids.filter((id) => !visibleIds.has(id));
 
     try {
-      // Off-page rows no longer refresh with the list. Keep the repeated dag_ids query parameters bounded.
+      // Off-page rows do not refresh with the list. Keep the repeated dag_ids query parameters bounded.
       while (remaining.length > 0) {
         const dagIds = remaining.slice(0, 20);
         // eslint-disable-next-line no-await-in-loop
@@ -94,9 +94,7 @@ export const useBulkDagAction = ({ deselectKeys, selectedDags, visibleIds }: Pro
     }
   };
 
-  const targets = selectedDags.map((dag) =>
-    visibleIds.has(dag.dag_id) ? dag : (confirmation?.refreshed?.get(dag.dag_id) ?? dag),
-  );
+  const targets = selectedDags.map((dag) => confirmation?.refreshed?.get(dag.dag_id) ?? dag);
   const details = (
     <>
       <Code display="block" maxH="10rem" overflowY="auto" whiteSpace="pre-wrap">
