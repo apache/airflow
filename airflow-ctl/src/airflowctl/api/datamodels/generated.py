@@ -49,6 +49,56 @@ class AssetAliasResponse(BaseModel):
     group: Annotated[str, Field(title="Group")]
 
 
+class AssetDeadlineAlertResponse(BaseModel):
+    """
+    Configured AssetDeadline rule serializer for responses.
+    """
+
+    id: Annotated[UUID, Field(title="Id")]
+    name: Annotated[str | None, Field(title="Name")] = None
+    cron: Annotated[str | None, Field(title="Cron")] = None
+    interval: Annotated[
+        float | None,
+        Field(
+            description="Interval in seconds between the reference time and the deadline. Null for a dynamic interval (e.g. a VariableInterval) whose value is only resolved at scheduler evaluation time.",
+            title="Interval",
+        ),
+    ] = None
+    interval_variable_key: Annotated[
+        str | None,
+        Field(
+            description="Airflow Variable key when the deadline interval is configured as a dynamic VariableInterval.",
+            title="Interval Variable Key",
+        ),
+    ] = None
+    is_producer: Annotated[bool | None, Field(title="Is Producer")] = False
+    created_at: Annotated[datetime, Field(title="Created At")]
+
+
+class AssetDeadlineInstanceResponse(BaseModel):
+    """
+    Scheduled, late, or resolved Asset Deadline instance serializer for responses.
+    """
+
+    id: Annotated[UUID, Field(title="Id")]
+    deadline_time: Annotated[datetime, Field(title="Deadline Time")]
+    missed: Annotated[bool, Field(title="Missed")]
+    resolved_at: Annotated[datetime | None, Field(title="Resolved At")] = None
+    is_late: Annotated[bool | None, Field(title="Is Late")] = False
+    partition_key: Annotated[str | None, Field(title="Partition Key")] = None
+    deadline_alert_id: Annotated[UUID | None, Field(title="Deadline Alert Id")] = None
+    created_at: Annotated[datetime, Field(title="Created At")]
+
+
+class AssetDeadlinesResponse(BaseModel):
+    """
+    Combined AssetDeadline rules and scheduled/missed instances for an asset.
+    """
+
+    alerts: Annotated[list[AssetDeadlineAlertResponse], Field(title="Alerts")]
+    deadlines: Annotated[list[AssetDeadlineInstanceResponse], Field(title="Deadlines")]
+
+
 class AssetEventAccessControl(BaseModel):
     """
     Access control settings for asset event consumer team filtering.

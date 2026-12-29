@@ -4000,3 +4000,256 @@ class TestPatchAssetWatcher:
             json={"is_paused": True},
         )
         assert response.status_code == 403
+
+
+async def _dummy_asset_deadline_callback(**context):
+    pass
+
+
+class TestGetAssetDeadlines(TestAssets):
+    def test_should_respond_200_with_coerced_interval_and_variable_key(self, test_client, session):
+        from airflow.models.deadline import Deadline
+        from airflow.models.deadline_alert import DeadlineAlert
+        from airflow.sdk import AssetDeadline, AsyncCallback
+        from airflow.sdk.definitions.deadline import VariableInterval
+        from airflow.serialization.encoders import encode_asset_deadline
+
+        (asset,) = self.create_assets(session=session, num=1)
+
+        td_encoded = encode_asset_deadline(
+            AssetDeadline(
+                interval=timedelta(minutes=30),
+                callback=AsyncCallback(_dummy_asset_deadline_callback),
+                name="td_sla",
+            )
+        )
+        var_encoded = encode_asset_deadline(
+            AssetDeadline(
+                interval=VariableInterval("asset_sla_seconds"),
+                callback=AsyncCallback(_dummy_asset_deadline_callback),
+                name="var_sla",
+            )
+        )
+        cron_encoded = encode_asset_deadline(
+            AssetDeadline(
+                cron="0 9 * * *",
+                callback=AsyncCallback(_dummy_asset_deadline_callback),
+                name="cron_sla",
+            )
+        )
+
+        session.add_all(
+            [
+                DeadlineAlert(
+                    asset_id=asset.id,
+                    is_producer=True,
+                    name="td_sla",
+                    reference=td_encoded["reference"],
+                    cron=None,
+                    interval=td_encoded["interval"],
+                    callback_def=td_encoded["callback"],
+                ),
+                DeadlineAlert(
+                    asset_id=asset.id,
+                    is_producer=False,
+                    name="var_sla",
+                    reference=var_encoded["reference"],
+                    cron=None,
+                    interval=var_encoded["interval"],
+                    callback_def=var_encoded["callback"],
+                ),
+                DeadlineAlert(
+                    asset_id=asset.id,
+                    is_producer=False,
+                    name="cron_sla",
+                    reference=cron_encoded["reference"],
+                    cron="0 9 * * *",
+                    interval=None,
+                    callback_def=cron_encoded["callback"],
+                ),
+            ]
+        )
+        session.commit()
+
+        try:
+            response = test_client.get(f"/assets/{asset.id}/deadlines")
+            assert response.status_code == 200
+            body = response.json()
+            by_name = {alert["name"]: alert for alert in body["alerts"]}
+            assert by_name["td_sla"]["interval"] == 1800.0
+            assert by_name["td_sla"]["interval_variable_key"] is None
+            assert by_name["var_sla"]["interval"] is None
+            assert by_name["var_sla"]["interval_variable_key"] == "asset_sla_seconds"
+            assert by_name["cron_sla"]["cron"] == "0 9 * * *"
+            assert by_name["cron_sla"]["interval"] is None
+            assert by_name["cron_sla"]["interval_variable_key"] is None
+        finally:
+            session.execute(delete(Deadline))
+            session.execute(delete(DeadlineAlert))
+            session.commit()
+
+    def test_should_respond_404(self, test_client):
+        response = test_client.get("/assets/999999/deadlines")
+        assert response.status_code == 404
+
+    def test_should_respond_401(self, unauthenticated_test_client):
+        response = unauthenticated_test_client.get("/assets/1/deadlines")
+        assert response.status_code == 401
+
+    def test_should_respond_403(self, unauthorized_test_client):
+        response = unauthorized_test_client.get("/assets/1/deadlines")
+        assert response.status_code == 403
+
+    def test_should_filter_out_retired_prior_version_and_stale_dag_alerts(self, test_client, session):
+        from datetime import datetime
+
+        from airflow.models.dag import DagModel
+        from airflow.models.dag_version import DagVersion
+        from airflow.models.dagbundle import DagBundleModel
+        from airflow.models.dagrun import DagRun
+        from airflow.models.deadline import Deadline
+        from airflow.models.deadline_alert import DeadlineAlert
+        from airflow.sdk import DAG, Asset, AssetDeadline, AsyncCallback
+        from airflow.sdk.bases.operator import BaseOperator
+        from airflow.serialization.encoders import encode_asset_deadline
+        from airflow.serialization.serialized_objects import DagSerialization, LazyDeserializedDAG
+        from airflow.utils.state import DagRunState
+        from airflow.utils.types import DagRunTriggeredByType, DagRunType
+
+        class _DummyOp(BaseOperator):
+            def execute(self, context):
+                pass
+
+        (asset,) = self.create_assets(session=session, num=1)
+        bundle_name = "asset-deadline-filter-bundle"
+        active_dag_id = "asset_deadline_active_dag"
+        stale_dag_id = "asset_deadline_stale_dag"
+
+        session.merge(DagBundleModel(name=bundle_name))
+        session.flush()
+        active_dm = DagModel(dag_id=active_dag_id, bundle_name=bundle_name, is_stale=False)
+        stale_dm = DagModel(dag_id=stale_dag_id, bundle_name=bundle_name, is_stale=False)
+        session.add_all([active_dm, stale_dm])
+        session.flush()
+
+        sdk_asset = Asset(name=asset.name, uri=asset.uri)
+        with DAG(dag_id=active_dag_id, schedule=None, start_date=datetime(2026, 1, 1)) as active_v1:
+            _DummyOp(task_id="t1", outlets=[sdk_asset])
+        with DAG(dag_id=active_dag_id, schedule=None, start_date=datetime(2026, 1, 1)) as active_v2:
+            _DummyOp(task_id="t1", outlets=[sdk_asset])
+            _DummyOp(task_id="t2")
+        with DAG(dag_id=stale_dag_id, schedule=None, start_date=datetime(2026, 1, 1)) as stale_dag:
+            _DummyOp(task_id="t1", outlets=[sdk_asset])
+
+        SerializedDagModel.write_dag(
+            LazyDeserializedDAG(data=DagSerialization.to_dict(active_v1)),
+            bundle_name=bundle_name,
+            session=session,
+        )
+        session.flush()
+        v1_sdag = session.scalar(select(SerializedDagModel).where(SerializedDagModel.dag_id == active_dag_id))
+        assert v1_sdag is not None
+        logical_date = timezone.datetime(2026, 1, 2)
+        v1_sdag.dag.create_dagrun(
+            run_id="run_filter_v1",
+            logical_date=logical_date,
+            run_after=logical_date,
+            state=DagRunState.RUNNING,
+            run_type=DagRunType.MANUAL,
+            triggered_by=DagRunTriggeredByType.TEST,
+            session=session,
+        )
+        session.flush()
+
+        SerializedDagModel.write_dag(
+            LazyDeserializedDAG(data=DagSerialization.to_dict(active_v2)),
+            bundle_name=bundle_name,
+            session=session,
+        )
+        SerializedDagModel.write_dag(
+            LazyDeserializedDAG(data=DagSerialization.to_dict(stale_dag)),
+            bundle_name=bundle_name,
+            session=session,
+        )
+        session.flush()
+
+        v2_sdag = session.scalar(
+            select(SerializedDagModel).where(
+                SerializedDagModel.dag_id == active_dag_id, SerializedDagModel.id != v1_sdag.id
+            )
+        )
+        stale_sdag = session.scalar(
+            select(SerializedDagModel).where(SerializedDagModel.dag_id == stale_dag_id)
+        )
+        assert v2_sdag is not None
+        assert stale_sdag is not None
+
+        stale_dm.is_stale = True
+        encoded = encode_asset_deadline(
+            AssetDeadline(cron="0 9 * * *", callback=AsyncCallback(_dummy_asset_deadline_callback))
+        )
+        session.add_all(
+            [
+                DeadlineAlert(
+                    serialized_dag_id=v2_sdag.id,
+                    asset_id=asset.id,
+                    is_producer=True,
+                    is_retired=False,
+                    name="active_latest_sla",
+                    reference=encoded["reference"],
+                    cron="0 9 * * *",
+                    interval=None,
+                    callback_def=encoded["callback"],
+                ),
+                DeadlineAlert(
+                    serialized_dag_id=v1_sdag.id,
+                    asset_id=asset.id,
+                    is_producer=True,
+                    is_retired=False,
+                    name="prior_version_sla",
+                    reference=encoded["reference"],
+                    cron="0 9 * * *",
+                    interval=None,
+                    callback_def=encoded["callback"],
+                ),
+                DeadlineAlert(
+                    serialized_dag_id=v2_sdag.id,
+                    asset_id=asset.id,
+                    is_producer=True,
+                    is_retired=True,
+                    name="retired_sla",
+                    reference=encoded["reference"],
+                    cron="0 10 * * *",
+                    interval=None,
+                    callback_def=encoded["callback"],
+                ),
+                DeadlineAlert(
+                    serialized_dag_id=stale_sdag.id,
+                    asset_id=asset.id,
+                    is_producer=True,
+                    is_retired=False,
+                    name="stale_dag_sla",
+                    reference=encoded["reference"],
+                    cron="0 9 * * *",
+                    interval=None,
+                    callback_def=encoded["callback"],
+                ),
+            ]
+        )
+        session.commit()
+
+        try:
+            response = test_client.get(f"/assets/{asset.id}/deadlines")
+            assert response.status_code == 200
+            assert [a["name"] for a in response.json()["alerts"]] == ["active_latest_sla"]
+        finally:
+            session.execute(delete(Deadline))
+            session.execute(delete(DeadlineAlert))
+            session.execute(delete(DagRun).where(DagRun.dag_id.in_([active_dag_id, stale_dag_id])))
+            session.execute(
+                delete(SerializedDagModel).where(SerializedDagModel.dag_id.in_([active_dag_id, stale_dag_id]))
+            )
+            session.execute(delete(DagVersion).where(DagVersion.dag_id.in_([active_dag_id, stale_dag_id])))
+            session.execute(delete(DagModel).where(DagModel.dag_id.in_([active_dag_id, stale_dag_id])))
+            session.execute(delete(DagBundleModel).where(DagBundleModel.name == bundle_name))
+            session.commit()

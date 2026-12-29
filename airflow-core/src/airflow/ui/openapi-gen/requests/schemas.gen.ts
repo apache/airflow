@@ -143,6 +143,167 @@ export const $AssetCollectionResponse = {
     description: 'Asset collection response.'
 } as const;
 
+export const $AssetDeadlineAlertResponse = {
+    properties: {
+        id: {
+            type: 'string',
+            format: 'uuid',
+            title: 'Id'
+        },
+        name: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Name'
+        },
+        cron: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Cron'
+        },
+        interval: {
+            anyOf: [
+                {
+                    type: 'number'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Interval',
+            description: 'Interval in seconds between the reference time and the deadline. Null for a dynamic interval (e.g. a VariableInterval) whose value is only resolved at scheduler evaluation time.'
+        },
+        interval_variable_key: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Interval Variable Key',
+            description: 'Airflow Variable key when the deadline interval is configured as a dynamic VariableInterval.'
+        },
+        is_producer: {
+            type: 'boolean',
+            title: 'Is Producer',
+            default: false
+        },
+        created_at: {
+            type: 'string',
+            format: 'date-time',
+            title: 'Created At'
+        }
+    },
+    type: 'object',
+    required: ['id', 'created_at'],
+    title: 'AssetDeadlineAlertResponse',
+    description: 'Configured AssetDeadline rule serializer for responses.'
+} as const;
+
+export const $AssetDeadlineInstanceResponse = {
+    properties: {
+        id: {
+            type: 'string',
+            format: 'uuid',
+            title: 'Id'
+        },
+        deadline_time: {
+            type: 'string',
+            format: 'date-time',
+            title: 'Deadline Time'
+        },
+        missed: {
+            type: 'boolean',
+            title: 'Missed'
+        },
+        resolved_at: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'date-time'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Resolved At'
+        },
+        is_late: {
+            type: 'boolean',
+            title: 'Is Late',
+            default: false
+        },
+        partition_key: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Partition Key'
+        },
+        deadline_alert_id: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'uuid'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Deadline Alert Id'
+        },
+        created_at: {
+            type: 'string',
+            format: 'date-time',
+            title: 'Created At'
+        }
+    },
+    type: 'object',
+    required: ['id', 'deadline_time', 'missed', 'created_at'],
+    title: 'AssetDeadlineInstanceResponse',
+    description: 'Scheduled, late, or resolved Asset Deadline instance serializer for responses.'
+} as const;
+
+export const $AssetDeadlinesResponse = {
+    properties: {
+        alerts: {
+            items: {
+                '$ref': '#/components/schemas/AssetDeadlineAlertResponse'
+            },
+            type: 'array',
+            title: 'Alerts'
+        },
+        deadlines: {
+            items: {
+                '$ref': '#/components/schemas/AssetDeadlineInstanceResponse'
+            },
+            type: 'array',
+            title: 'Deadlines'
+        }
+    },
+    type: 'object',
+    required: ['alerts', 'deadlines'],
+    title: 'AssetDeadlinesResponse',
+    description: 'Combined AssetDeadline rules and scheduled/missed instances for an asset.'
+} as const;
+
 export const $AssetEventAccessControl = {
     properties: {
         consumer_teams: {
