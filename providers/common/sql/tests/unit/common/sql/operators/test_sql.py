@@ -3463,6 +3463,26 @@ class TestSQLInsertRowsOperator:
         _, kwargs = mock_hook.insert_rows.call_args
         assert kwargs["target_fields"] == ["index", "name"]
 
+    @pytest.mark.skipif(not AIRFLOW_V_3_0_PLUS, reason="create_runtime_ti needs the Task SDK")
+    @pytest.mark.parametrize(
+        ("mapped_argument", "field"),
+        [
+            pytest.param("columns", "_columns", id="columns"),
+            pytest.param("ignored_columns", "ignored_columns", id="ignored_columns"),
+        ],
+    )
+    def test_mapped_columns_from_upstream_are_not_rendered(self, create_runtime_ti, mapped_argument, field):
+        with DAG("test_dag", schedule=None, start_date=datetime.datetime(2017, 1, 1)):
+            upstream = EmptyOperator(task_id="upstream").output
+            mapped = SQLInsertRowsOperator.partial(
+                task_id="insert", conn_id="conn", table_name="actors", rows=[(1,)]
+            ).expand(**{mapped_argument: upstream})
+        ti = create_runtime_ti(task=mapped, map_index=0)
+        with mock.patch.object(type(upstream), "resolve", autospec=True, return_value=[["{{ 1 / 0 }}"]]):
+            ti.render_templates(context=ti.get_template_context())
+
+        assert getattr(ti.task, field) == ["{{ 1 / 0 }}"]
+
 
 class TestSQLBulkLoadOperator:
     def _construct_operator(self, table, tmp_file, **kwargs):

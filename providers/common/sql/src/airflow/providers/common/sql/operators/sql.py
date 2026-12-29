@@ -1966,7 +1966,7 @@ class SQLInsertRowsOperator(BaseSQLOperator):
     :param database: name of database (e.g. schema) which overwrite the defined one in connection
     :param columns: (optional) specify a list of columns being used for the insert when passing a list of
         dictionaries.
-    :param ignore_columns: (optional) specify a list of columns being ignored for the insert.  If no columns
+    :param ignored_columns: (optional) specify a list of columns being ignored for the insert.  If no columns
         where specified, the columns will be resolved dynamically from the metadata.
     :param rows: the rows to insert into the table. Rows can be a list of tuples or a list of dictionaries.
         When a list of dictionaries is provided, the column names are inferred from the dictionary keys and
@@ -2026,8 +2026,8 @@ class SQLInsertRowsOperator(BaseSQLOperator):
         )
         self.table_name = table_name
         self.schema = schema
-        self._columns: list | None = list(columns) if columns else None
-        self.ignored_columns = set(ignored_columns or {})
+        self._columns = columns
+        self.ignored_columns = ignored_columns
         self.rows = rows or []
         self._rows_processor = rows_processor
         self.preoperator = preoperator
@@ -2043,14 +2043,15 @@ class SQLInsertRowsOperator(BaseSQLOperator):
 
     @cached_property
     def columns(self):
-        if self._columns is None:
-            self._columns = self.get_db_hook().dialect.get_column_names(self.table_name_with_schema)
-        return self._columns
+        if self._columns:
+            return list(self._columns)
+        return self.get_db_hook().dialect.get_column_names(self.table_name_with_schema)
 
     @property
     def column_names(self) -> list[str]:
         if self.ignored_columns:
-            return [column for column in self.columns if column not in self.ignored_columns]
+            ignored_columns = set(self.ignored_columns)
+            return [column for column in self.columns if column not in ignored_columns]
         return self.columns
 
     def _insert_rows(self, rows: Any | Iterable[Any], context: Context):
