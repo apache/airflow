@@ -45,7 +45,9 @@ A refactor that changes no query, lock or ordering needs only the before/after t
 4. **A recipe.** The commands that set up the environment and run every scenario, and their
    results as a table of base commit against change for each scenario. A reviewer who follows it
    must get the same results. Use breeze for the environment, for example
-   `breeze start-airflow --backend postgres` or `--backend mysql`.
+   `breeze start-airflow --backend postgres` or `--backend mysql`. For a scenario in the harness,
+   name the base commit and the test to run: the harness runs it on the base checkout and on the
+   change without any edit to the code under test.
 
 ## Build on what exists, and converge it
 
@@ -53,7 +55,7 @@ Airflow has several partial performance tools, written at different times:
 
 | Where | What it has |
 |---|---|
-| `airflow-core/tests/integration/performance/` (the `airflow-performance-harness` skill) | a harness in breeze: scheduler, API server and Celery workers as subprocesses, a backlog of Dag runs, base and new code compared behind a flag, a Grafana dashboard |
+| `airflow-core/tests/integration/performance/` (the `airflow-performance-harness` skill) | a harness in breeze: scheduler, API server and Celery workers as subprocesses, a backlog of Dag runs, the same load run with the code of a base checkout and with the change, so migrations and model changes can be compared too, a Grafana dashboard |
 | `performance/` | a Dag generator with configurable shapes, and workflow configurations |
 | `dev/airflow_perf/` | an older scheduler timing script and its Dags |
 | `devel-common/src/tests_common/test_utils/perf/perf_kit/` | timing, profiling and query-count helpers |
@@ -62,9 +64,10 @@ Each time:
 
 1. Read all of them first, as they stand on the base commit, and reuse what fits. This table is a
    starting point, not a substitute for looking.
-2. Add your scenario to the harness as a reusable case, not as a one-off script: a test function
-   that takes its sizes from `PERF_TEST__*` variables, and a Dag file in its `dags/` folder that
-   reads its shape from `params`. When a scenario needs something the harness cannot do yet,
+2. Add your scenario to the harness as a reusable case, not as a one-off script: its own
+   `test_*.py` file with a subclass of `PerformanceHarness`, sizes that `PERF_TEST__*` variables
+   can override, and, if it needs a new Dag shape, a Dag file in the `dags/` folder. The harness
+   README describes how. When a scenario needs something the harness cannot do yet,
    such as a second scheduler, MySQL, concurrent API calls or killing a process, extend the
    harness so that the next PR can use it.
 3. When your scenario overlaps a case in one of the other tools, move that case into the harness
