@@ -175,11 +175,19 @@ Set up your checkout and fork once:
    after another workflow. Fork CI does not need them.
 
 3. Check everything at once. ``breeze ci audit`` prints one row per check and the command that fixes
-   anything missing; ``--fix`` runs those commands after asking:
+   anything missing; ``--fix`` runs those commands after asking. It also checks that your fork has a
+   ``Tests (AMD)`` run for the latest commit of your branch, and offers to push an empty commit when
+   it does not:
 
    .. code-block:: bash
 
       breeze ci audit
+
+   Without Breeze installed, run it with ``uv`` from the root of your checkout:
+
+   .. code-block:: bash
+
+      uv run --project dev/breeze --locked breeze ci audit
 
 GitHub reports a committer whose membership of the ``apache`` GitHub organisation is private as an
 external contributor, so once fork CI is switched on for everyone, their pull requests use it. Make
@@ -190,7 +198,7 @@ What your pull request shows
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 When fork CI applies to your pull request, it is labelled ``fork ci required``. The fork CI monitor
-checks it after each push, and about every 5 minutes for the result of the run in your fork, and
+checks it after each push, and usually every 10 to 15 minutes, sometimes later, for the result of the run in your fork, and
 keeps one comment on the pull request up to date. Its first line says whose turn it is and the one
 thing to do, for example **Author's turn: rebase and push**, **Maintainers' turn: review** or
 **No action needed: CI is running in the fork**. A line for you, with the exact command when there
@@ -224,6 +232,14 @@ When the comment lists the jobs that failed, it also gives the
 ``gh run rerun <run id> --failed -R <your fork>`` command, which runs only those jobs again, for a
 flaky test. The monitor picks up the result of the re-run. Re-running the failed jobs does not help
 with a failure that comes from the target branch, see `When fork CI fails in code you did not change`_.
+When the run was cancelled before any job failed, the comment asks you to re-run the cancelled jobs
+or push again instead.
+
+The comment is edited as CI moves on, and GitHub does not notify you of an edit. When the run in
+your fork fails, the monitor therefore also posts a short new comment, which does notify you. To
+hear about it sooner, from GitHub itself, turn on notifications for failed workflow runs: on your
+GitHub **Notification settings** page, under **System** > **Actions**, choose where to be notified
+and then **Only notify for failed workflows**.
 
 Draft state and labels:
 

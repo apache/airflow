@@ -23,6 +23,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from collections.abc import Callable
 from copy import deepcopy
 from itertools import chain
@@ -749,15 +750,23 @@ K8S_TEST_IMAGES_TO_PRELOAD: tuple[str, ...] = (
 )
 
 
-def _docker_pull_with_429_retry(image: str, output: Output | None, max_attempts: int = 5) -> int:
-    """Run `docker pull <image>` retrying with exponential backoff on Docker Hub 429s.
+# Matched with the reason phrase, because docker's output also holds digests that can contain "502".
+_TRANSIENT_DOCKER_PULL_ERROR = re.compile(
+    r"429|Too Many Requests|toomanyrequests"
+    r"|500 Internal Server Error|502 Bad Gateway|503 Service Unavailable|504 Gateway Time-?out"
+    r"|TLS handshake timeout|i/o timeout|Client\.Timeout exceeded",
+    re.IGNORECASE,
+)
 
-    Returns the final docker exit code (0 on success). Non-429 failures fail
-    fast — only the rate-limit pattern is retried, since for everything else
-    retrying would just amplify a real error.
+
+def _docker_pull_with_retry(image: str, output: Output | None, max_attempts: int = 5) -> int:
+    """Run `docker pull <image>` retrying with exponential backoff on transient registry errors.
+
+    Rate limits (429), 5xx responses and timeouts are retried. Any other failure,
+    such as a missing image, fails fast, since retrying would just delay a real error.
+
+    Returns the final docker exit code (0 on success).
     """
-    import time
-
     delay = 5
     for attempt in range(1, max_attempts + 1):
         result = run_command(
@@ -769,21 +778,19 @@ def _docker_pull_with_429_retry(image: str, output: Output | None, max_attempts:
         )
         if result.returncode == 0:
             return 0
-        stderr = (result.stderr or "") + (result.stdout or "")
-        rate_limited = "429" in stderr or "Too Many Requests" in stderr or "toomanyrequests" in stderr
-        if not rate_limited:
-            get_console(output=output).print(
-                f"[error]docker pull {image} failed (non-rate-limit): {stderr.strip()[:500]}"
-            )
+        docker_output = (result.stderr or "") + (result.stdout or "")
+        error = docker_output.strip()[:500]
+        if not _TRANSIENT_DOCKER_PULL_ERROR.search(docker_output):
+            get_console(output=output).print(f"[error]docker pull {image} failed (not retryable): {error}")
             return result.returncode
         if attempt == max_attempts:
             get_console(output=output).print(
-                f"[error]docker pull {image} hit Docker Hub 429 on every {max_attempts} attempts; giving up."
+                f"[error]docker pull {image} failed on all {max_attempts} attempts; giving up: {error}"
             )
             return result.returncode
         get_console(output=output).print(
-            f"[warning]docker pull {image} hit Docker Hub 429 "
-            f"(attempt {attempt}/{max_attempts}); sleeping {delay}s before retry."
+            f"[warning]docker pull {image} hit a transient registry error "
+            f"(attempt {attempt}/{max_attempts}); sleeping {delay}s before retry: {error}"
         )
         time.sleep(delay)
         delay *= 2
@@ -798,7 +805,7 @@ def _preload_test_images_to_kind(
     """Pre-pull and `kind load` the pinned test-suite images.
 
     See K8S_TEST_IMAGES_TO_PRELOAD for the list and rationale. Each image is
-    pulled once on the host (with retry-on-429), then loaded into every kind
+    pulled once on the host (with retries on transient registry errors), then loaded into every kind
     node. Pods that reference these images then start without kubelet ever
     reaching out to Docker Hub.
     """
@@ -807,7 +814,7 @@ def _preload_test_images_to_kind(
         get_console(output=output).print(
             f"[info]Pre-pulling test image {image} for kind cluster {cluster_name}"
         )
-        pull_rc = _docker_pull_with_429_retry(image, output=output)
+        pull_rc = _docker_pull_with_retry(image, output=output)
         if pull_rc != 0:
             return pull_rc, f"docker pull {image} failed"
         get_console(output=output).print(f"[info]Loading {image} into kind cluster {cluster_name}")

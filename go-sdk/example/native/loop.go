@@ -115,8 +115,9 @@ func newCappedLoopDag() *airflow.DagRef {
 	})
 	poll := dag.TaskGroup("poll")
 	checked := poll.Task(checkOnce)
+	retries := 1
 	capped := poll.Loop(2, airflow.Until(
-		reachedTen, airflow.Inputs(checked), airflow.TaskSpec{Retries: 1},
+		reachedTen, airflow.Inputs(checked), airflow.TaskSpec{Retries: &retries},
 	))
 	capped.Before(dag.Task(afterPoll))
 	return dag
