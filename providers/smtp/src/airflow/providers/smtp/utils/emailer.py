@@ -245,40 +245,44 @@ def send_mime_email(
         else:
             smtp_user = airflow_conn.login
             smtp_password = airflow_conn.password
-            # A configured connection is more specific than the [smtp] section, so
-            # its transport settings win. The extra keys are the ones SmtpHook reads.
+            # The transport settings travel as a group, and only a connection
+            # that sets a host carries them: such a connection was made for
+            # SmtpHook, so it is more specific than the [smtp] section and its
+            # settings win. The extra keys are the ones SmtpHook reads.
+            # A connection without a host only supplies credentials, so its
+            # port and extras are not read at all and the [smtp] transport
+            # settings stay in place: the connection form declares false as
+            # the default for disable_tls/disable_ssl, so honoring them would
+            # turn SSL on for a working STARTTLS setup, and stray port,
+            # timeout or retry_limit values would override the configured
+            # ones (an invalid boolean extra would even raise).
             if airflow_conn.host:
                 smtp_host = airflow_conn.host
-            if airflow_conn.port:
-                smtp_port = int(airflow_conn.port)
-            try:
-                extra = airflow_conn.extra_dejson or {}
-            except (TypeError, ValueError):
-                log.warning("Ignoring unparsable extra for SMTP connection %s", conn_id)
-                extra = None
-            if isinstance(extra, dict):
-                disable_tls = _extra_bool(extra, "disable_tls")
-                disable_ssl = _extra_bool(extra, "disable_ssl")
-                if airflow_conn.host:
-                    # The transport settings travel as a group: a connection that
-                    # sets a host was made for SmtpHook, where a missing
-                    # disable_tls/disable_ssl means STARTTLS/SSL are on. Falling
-                    # back to the [smtp] values (smtp_ssl defaults to off) would
-                    # send a plain connection to an SSL port, e.g. a port 465
-                    # connection with disable_tls set but no disable_ssl.
-                    smtp_starttls = not disable_tls
-                    smtp_ssl = not disable_ssl
-                # A connection without a host only supplies credentials, so its
-                # disable_tls/disable_ssl extras are ignored and the [smtp]
-                # transport settings stay in place: the connection form
-                # declares false as the default for both, so honoring them
-                # would turn SSL on for a working STARTTLS setup.
-                timeout = _extra_int(extra, "timeout")
-                if timeout is not None:
-                    smtp_timeout = timeout
-                retry_limit = _extra_int(extra, "retry_limit")
-                if retry_limit is not None:
-                    smtp_retry_limit = retry_limit
+                if airflow_conn.port:
+                    smtp_port = int(airflow_conn.port)
+                try:
+                    extra = airflow_conn.extra_dejson or {}
+                except (TypeError, ValueError):
+                    log.warning("Ignoring unparsable extra for SMTP connection %s", conn_id)
+                    extra = None
+                if isinstance(extra, dict):
+                    # A missing disable_tls/disable_ssl means STARTTLS/SSL
+                    # are on for SmtpHook. Falling back to the [smtp] values
+                    # (smtp_ssl defaults to off) would send a plain
+                    # connection to an SSL port, e.g. a port 465 connection
+                    # with disable_tls set but no disable_ssl.
+                    smtp_starttls = not _extra_bool(extra, "disable_tls")
+                    smtp_ssl = not _extra_bool(extra, "disable_ssl")
+                    timeout = _extra_int(extra, "timeout")
+                    if timeout is not None:
+                        smtp_timeout = timeout
+                    retry_limit = _extra_int(extra, "retry_limit")
+                    if retry_limit is not None:
+                        smtp_retry_limit = retry_limit
+    if smtp_retry_limit is not None and smtp_retry_limit < 0:
+        # range(smtp_retry_limit + 1) would be empty, so the email would
+        # silently never be attempted. Zero is valid: one attempt, no retry.
+        raise ValueError(f"The SMTP retry limit must not be negative but is {smtp_retry_limit}.")
     if smtp_user is None or smtp_password is None:
         log.debug("No user/password found for SMTP, so logging in with no authentication.")
 
