@@ -18,12 +18,16 @@ from __future__ import annotations
 
 import asyncio
 import importlib
+import inspect
 import logging
 import socket as socket_module
 import ssl
 import sys
+import threading
+import traceback
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from functools import partial, wraps
 from http import HTTPStatus
 from types import SimpleNamespace
 from unittest import mock
@@ -79,8 +83,36 @@ def _is_result(message: str) -> bool:
     return message not in {"ack", "progress"}
 
 
-def _raise_timeout(message: str) -> bool:
-    raise TimeoutError(message)
+class _SyncFilter:
+    def __call__(self, message: str) -> bool:
+        return message == "done"
+
+
+class _OpaqueFilter(_SyncFilter):
+    @property
+    def __signature__(self):
+        raise ValueError("private")
+
+
+class _AsyncFilter:
+    async def __call__(self, message: str) -> bool:
+        return message == "done"
+
+
+def _generator_filter(message):
+    yield message
+
+
+async def _async_generator_filter(message):
+    yield message
+
+
+def _wrapped(callback):
+    @wraps(callback)
+    def wrapper(*args, **kwargs):
+        return callback(*args, **kwargs)
+
+    return wrapper
 
 
 class TestWebSocketTrigger:
@@ -342,41 +374,203 @@ class TestWebSocketTrigger:
                 await anext(trigger.run())
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize(
-        ("message_filter", "error"), [("missing_filter", ImportError), ("asyncio.sleep", TypeError)]
-    )
+    @pytest.mark.parametrize("path", ["missing_filter", "missing_module.filter", "asyncio.missing_filter"])
     @mock.patch("airflow.providers.standard.triggers.websocket._SameOriginConnect", autospec=True)
-    async def test_invalid_filter_fails_before_connecting(self, connect, message_filter, error):
-        trigger = WebSocketTrigger(
-            url="wss://example.org", message_to_send="start", message_filter=message_filter
-        )
-        with pytest.raises(error):
+    async def test_missing_filter_fails_before_connecting(self, connect, path):
+        trigger = WebSocketTrigger(url="wss://example.org", message_to_send="start", message_filter=path)
+        with pytest.raises(ImportError, match="message_filter") as exc:
             await anext(trigger.run())
+        assert path not in str(exc.value)
         connect.assert_not_called()
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
-        ("message_filter", "reply", "error", "diagnostic"),
+        "callback",
         [
-            ("json.loads", '"private"', TypeError, "message_filter must return a bool"),
-            (f"{__name__}._raise_timeout", "private", RuntimeError, "message_filter failed.*TimeoutError"),
-            ("json.loads", b"private", TypeError, "text reply"),
-            ("json.loads", "private\x00", ValueError, "NUL"),
+            None,
+            lambda: True,
+            lambda message, expected_id: True,
+            lambda message, *, expected_id: True,
+            asyncio.sleep,
+            _AsyncFilter(),
+            _generator_filter,
+            _async_generator_filter,
+            _wrapped(asyncio.sleep),
+            _wrapped(lambda message, expected_id: True),
+            wraps(_is_result)(lambda: True),
+            partial(_AsyncFilter()),
+            _OpaqueFilter(),
+        ],
+        ids=[
+            "non-callable",
+            "no-args",
+            "two-args",
+            "keyword-only",
+            "async",
+            "async-call",
+            "generator",
+            "async-generator",
+            "wrapped-async",
+            "wrapped-two-args",
+            "incompatible-wrapper",
+            "partial-async-call",
+            "opaque",
         ],
     )
-    async def test_filter_failure_does_not_emit_or_expose_reply(
-        self, message_filter, reply, error, diagnostic
-    ):
+    @mock.patch("airflow.providers.standard.triggers.websocket._SameOriginConnect", autospec=True)
+    async def test_invalid_filter_fails_before_connecting(self, connect, callback, monkeypatch):
+        monkeypatch.setattr(sys.modules[__name__], "_is_result", callback)
+        trigger = WebSocketTrigger(
+            url="wss://example.org", message_to_send="start", message_filter=f"{__name__}._is_result"
+        )
+        with pytest.raises(TypeError, match="message_filter") as exc:
+            await anext(trigger.run())
+        assert "private" not in "".join(traceback.format_exception(exc.value))
+        connect.assert_not_called()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "callback",
+        [
+            lambda message, expected="done": message == expected,
+            lambda *args: args == ("done",),
+            _SyncFilter(),
+            _wrapped(_is_result),
+        ],
+        ids=["optional", "variadic", "callable", "wrapped"],
+    )
+    async def test_compatible_filter_signatures(self, callback, monkeypatch):
+        monkeypatch.setattr(sys.modules[__name__], "_is_result", callback)
+
+        async def handle(socket):
+            await socket.send("ack")
+            await socket.send("done")
+
+        async with websocket_server(handle) as url:
+            trigger = WebSocketTrigger(url=url, message_filter=f"{__name__}._is_result")
+            assert [event.payload async for event in trigger.run()] == ["done"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("error", [StopIteration, ValueError, TimeoutError, OSError, WebSocketException])
+    async def test_filter_exception_is_sanitized_and_closes_socket(self, error, monkeypatch):
+        def fail(message):
+            raise error(message)
+
+        monkeypatch.setattr(sys.modules[__name__], "_is_result", fail)
+        closed = asyncio.Event()
+
+        async def handle(socket):
+            await socket.send("private")
+            await socket.wait_closed()
+            closed.set()
+
+        async with websocket_server(handle) as url:
+            trigger = WebSocketTrigger(url=url, message_filter=f"{__name__}._is_result")
+            with pytest.raises(RuntimeError) as exc:
+                await anext(trigger.run())
+            await closed.wait()
+        assert str(exc.value) == f"WebSocket message_filter failed ({error.__name__})"
+        assert "private" not in "".join(traceback.format_exception(exc.value))
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("reply", "error", "diagnostic"),
+        [
+            ('"private"', TypeError, "message_filter must return a bool"),
+            ("0", TypeError, "message_filter must return a bool"),
+            (b"private", TypeError, "text reply"),
+            ("private\x00", ValueError, "NUL"),
+        ],
+    )
+    async def test_filter_failure_does_not_emit_or_expose_reply(self, reply, error, diagnostic):
         async def handle(socket):
             await socket.send(reply)
 
         async with websocket_server(handle) as url:
-            trigger = WebSocketTrigger(url=url, message_filter=message_filter)
+            trigger = WebSocketTrigger(url=url, message_filter="json.loads")
             with pytest.raises(error, match=diagnostic) as exc:
                 await anext(trigger.run())
         assert "private" not in str(exc.value)
-        if error is RuntimeError:
-            assert exc.value.__suppress_context__
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("kind", ["coroutine", "awaitable", "generator", "async-generator", "bool-proxy"])
+    async def test_invalid_filter_result_is_never_awaited(self, kind, monkeypatch, recwarn):
+        class Awaitable:
+            def __await__(self):
+                raise AssertionError("unexpected await")
+
+        result = {
+            "coroutine": lambda: asyncio.sleep(0),
+            "awaitable": Awaitable,
+            "bool-proxy": lambda: mock.create_autospec(bool, instance=True),
+            "generator": lambda: _generator_filter("private"),
+            "async-generator": lambda: _async_generator_filter("private"),
+        }[kind]()
+        monkeypatch.setattr(sys.modules[__name__], "_is_result", lambda message: result)
+
+        async def handle(socket):
+            await socket.send("private")
+
+        async with websocket_server(handle) as url:
+            trigger = WebSocketTrigger(url=url, message_filter=f"{__name__}._is_result")
+            with pytest.raises(TypeError, match="message_filter must return a bool"):
+                await anext(trigger.run())
+        if kind == "coroutine":
+            assert inspect.getcoroutinestate(result) == inspect.CORO_CLOSED
+        assert not [w for w in recwarn if issubclass(w.category, RuntimeWarning)]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("block", [False, True], ids=["rejected", "running"])
+    async def test_cancellation_while_filtering(self, block, monkeypatch):
+        loop = asyncio.get_running_loop()
+        loop_thread = threading.get_ident()
+        started, finished, closed = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        release = threading.Event()
+        requests = []
+
+        def check(message):
+            assert threading.get_ident() != loop_thread
+            if message == "ready":
+                return True
+            if message == "progress":
+                loop.call_soon_threadsafe(started.set)
+                if block:
+                    release.wait(timeout=15)
+                loop.call_soon_threadsafe(finished.set)
+                return block
+            return False
+
+        monkeypatch.setattr(sys.modules[__name__], "_is_result", check)
+
+        async def handle(socket):
+            request = await socket.recv()
+            requests.append(request)
+            if request == "wait":
+                await socket.send("ack")
+                await socket.send("progress")
+                await socket.wait_closed()
+                closed.set()
+            else:
+                await socket.send("ready")
+
+        async with websocket_server(handle) as url, asyncio.TaskGroup() as group:
+            path = f"{__name__}._is_result"
+            first = WebSocketTrigger(url=url, message_to_send="wait", message_filter=path)
+            second = WebSocketTrigger(url=url, message_to_send="check", message_filter=path)
+            pending = group.create_task(anext(first.run()))
+            try:
+                await (started if block else finished).wait()
+                assert [event.payload async for event in second.run()] == ["ready"]
+                pending.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await pending
+                await closed.wait()
+                assert finished.is_set() is not block
+            finally:
+                release.set()
+            await finished.wait()
+            assert pending.cancelled()
+        assert requests == ["wait", "check"]
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("stage", ["connect", "send", "recv"])

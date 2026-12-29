@@ -17,14 +17,16 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import logging
 import re
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Callable
 from copy import copy
+from functools import partial
+from types import CoroutineType
 from typing import Any
 from urllib.parse import urlsplit
 
-from asgiref.sync import sync_to_async
 from packaging.version import Version
 
 from airflow.providers.common.compat.module_loading import import_string
@@ -114,9 +116,53 @@ class _SameOriginConnect(connect):
         return target
 
 
-async def _receive_reply(
-    socket: ClientConnection, message_filter: Callable[[str], Awaitable[bool]] | None
-) -> str:
+def _load_message_filter(path: str) -> Callable[[str], object]:
+    """Check the filter before a request can start remote work."""
+    try:
+        callback = import_string(path)
+    except Exception as exc:
+        raise ImportError(f"Cannot import message_filter ({type(exc).__name__})") from None
+    if not callable(callback):
+        raise TypeError("message_filter must be callable")
+
+    try:
+        inspect.signature(callback).bind("")
+        target = callback.func if isinstance(callback, partial) else callback
+        if not inspect.isroutine(target):
+            target = type(target).__call__
+        # A decorator can advertise the wrapped signature while accepting different arguments.
+        if hasattr(target, "__wrapped__"):
+            inspect.signature(callback, follow_wrapped=False).bind("")
+        asynchronous_or_generator = any(
+            inspect.iscoroutinefunction(func)
+            or inspect.isasyncgenfunction(func)
+            or inspect.isgeneratorfunction(func)
+            for func in (target, inspect.unwrap(target))
+        )
+    except Exception:
+        raise TypeError(
+            "message_filter must have an inspectable signature accepting one positional text argument"
+        ) from None
+    if asynchronous_or_generator:
+        raise TypeError("message_filter must be synchronous and cannot be a generator")
+    return callback
+
+
+def _apply_message_filter(callback: Callable[[str], object], reply: str) -> bool:
+    """Keep filter errors, including StopIteration, from crossing the thread boundary."""
+    try:
+        result = callback(reply)
+    except Exception as exc:
+        # The exception may contain the reply or look like a transport failure.
+        raise RuntimeError(f"WebSocket message_filter failed ({type(exc).__name__})") from None
+    if type(result) is CoroutineType and inspect.getcoroutinestate(result) == inspect.CORO_CREATED:
+        result.close()
+    if type(result) is not bool:
+        raise TypeError("message_filter must return a bool synchronously")
+    return result
+
+
+async def _receive_reply(socket: ClientConnection, message_filter: Callable[[str], object] | None) -> str:
     while True:
         reply = await socket.recv()
         if not isinstance(reply, str):
@@ -124,16 +170,7 @@ async def _receive_reply(
         # Airflow stores the event in next_kwargs (JSONB on PostgreSQL).
         if "\x00" in reply:
             raise ValueError("WebSocket reply contains a NUL character")
-        if message_filter is None:
-            return reply
-        try:
-            matches = await message_filter(reply)
-        except Exception as exc:
-            # A filter error may include the reply or look like a transport failure.
-            raise RuntimeError(f"WebSocket message_filter failed ({type(exc).__name__})") from None
-        if not isinstance(matches, bool):
-            raise TypeError("message_filter must return a bool")
-        if matches:
+        if message_filter is None or await asyncio.to_thread(_apply_message_filter, message_filter, reply):
             return reply
 
 
@@ -148,8 +185,10 @@ class WebSocketTrigger(BaseTrigger):
     :param url: WebSocket endpoint using ``ws://`` or ``wss://``.
     :param message_to_send: Text to send after connecting. Omit to wait without sending.
     :param headers: Additional HTTP headers for the opening handshake.
-    :param message_filter: Dotted path to a synchronous function taking a text reply and
-        returning a bool. False keeps listening. Omit to accept the first text reply.
+    :param message_filter: Dotted path to a synchronous callable installed on each triggerer.
+        It receives one positional text reply and must return a bool. False keeps listening.
+        Omit to accept the first text reply. Exceptions fail the trigger. Keep the filter quick
+        and free of side effects because its worker thread can finish after cancellation.
     """
 
     def __init__(
@@ -231,8 +270,7 @@ class WebSocketTrigger(BaseTrigger):
         self._validate_request()
         message_filter = None
         if self.message_filter is not None:
-            callback = await asyncio.to_thread(import_string, self.message_filter)
-            message_filter = sync_to_async(callback, thread_sensitive=False)
+            message_filter = await asyncio.to_thread(_load_message_filter, self.message_filter)
 
         socket = None
         stage = "connect"

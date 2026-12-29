@@ -128,12 +128,20 @@ Configure the exchange
 * Omit ``message_to_send`` to listen without sending a request. An empty string sends an empty
   text message.
 * Omit ``message_filter`` to accept the first text message, including an empty string.
-  Otherwise, supply a dotted import path to a trusted synchronous function. The trigger loads
-  it before connecting and calls it in a worker thread for each text reply. Keep it quick and
-  free of side effects. An exception or a non-boolean return value fails the trigger.
+  Otherwise, supply the dotted import path of a trusted synchronous callable. The trigger
+  checks its signature before connecting. It must accept one positional text argument.
+  Optional arguments and variable-length argument lists are fine. If Python cannot inspect
+  the signature, wrap the callable in a Python function.
+  Return ``True`` to deliver the original reply or ``False`` to keep listening.
+  An exception or any other return value fails the trigger.
 * Set ``timeout`` on ``defer()`` to bound the wait if the service stays silent or no reply matches.
 * Use ``wss://`` for encrypted connections. Keep sensitive data out of replies because Airflow
   stores the event payload and may log it even though the trigger suppresses wire debug logs.
+
+The triggerer runs filters in a shared pool of worker threads. Keep filters thread-safe, quick,
+bounded and free of side effects. Avoid network calls, database queries and sleeps. Cancelling
+the trigger closes the socket, but a filter already running can finish later. Slow filters can
+tie up threads needed by other triggers and delay shutdown.
 
 Request and connection settings
 -------------------------------
