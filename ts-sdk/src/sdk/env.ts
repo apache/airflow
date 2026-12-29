@@ -26,3 +26,18 @@ export function getBooleanEnv(name: string, fallback: boolean): boolean {
   if (value === "f" || value === "false" || value === "0") return false;
   throw new Error(`${name} is ${JSON.stringify(raw)}, which is not a boolean; use true or false`);
 }
+
+/**
+ * Internal: a whole-number Airflow option from the environment, or undefined when it is unset or
+ * empty. A value that is not a whole number in the 32-bit integer range throws an error that says
+ * the option is not `kind`.
+ */
+export function getIntegerEnv(name: string, kind: string): number | undefined {
+  const raw = process.env[name];
+  if (raw === undefined || raw.trim() === "") return undefined;
+  const value = /^[+-]?\d+$/.test(raw.trim()) ? Number(raw.trim()) : Number.NaN;
+  if (!(value >= -2147483648 && value <= 2147483647)) {
+    throw new Error(`${name} is ${JSON.stringify(raw)}, which is not ${kind}`);
+  }
+  return value;
+}

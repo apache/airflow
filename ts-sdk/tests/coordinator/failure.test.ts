@@ -87,6 +87,9 @@ function makeHost(options: HostOptions = {}) {
 beforeEach(() => {
   vi.useFakeTimers();
   vi.setSystemTime(NOW);
+  // The retry defaults come from the environment: keep the host's out of the tests.
+  vi.stubEnv("AIRFLOW__CORE__DEFAULT_TASK_RETRIES", undefined);
+  vi.stubEnv("AIRFLOW__CORE__DEFAULT_TASK_RETRY_DELAY", undefined);
 });
 
 afterEach(() => {
@@ -294,20 +297,33 @@ describe("handleFailure", () => {
       });
     });
 
-    it("takes the delay from the task's retryDelay, else 300 seconds, as core reads the task", async () => {
-      const decision = reschedule({ maxReschedules: 5 });
-      const own = makeHost({ settings: { policy: decision, retryDelay: 11 } });
-      const unset = makeHost({ settings: { policy: decision } });
-      // Core reads a TypeScript task without retry_delay as 300 seconds, whatever this says.
+    it("takes the delay from the task's retryDelay before [core] default_task_retry_delay", async () => {
       vi.stubEnv("AIRFLOW__CORE__DEFAULT_TASK_RETRY_DELAY", "7");
+      const { host } = makeHost({
+        settings: { policy: reschedule({ maxReschedules: 5 }), retryDelay: 11 },
+      });
 
-      expect(await handleFailure(own.host, new Error("x"))).toMatchObject({
+      expect(await handleFailure(host, new Error("x"))).toMatchObject({
         reschedule_date: new Date(NOW.getTime() + 11_000).toISOString(),
       });
-      expect(await handleFailure(unset.host, new Error("x"))).toMatchObject({
-        reschedule_date: new Date(NOW.getTime() + 300_000).toISOString(),
-      });
     });
+
+    it.each([
+      ["7", 7_000],
+      [" +7 ", 7_000],
+      [undefined, 300_000],
+      ["", 300_000],
+    ])(
+      "takes [core] default_task_retry_delay %j for a task that sets no retryDelay",
+      async (value, delay) => {
+        if (value !== undefined) vi.stubEnv("AIRFLOW__CORE__DEFAULT_TASK_RETRY_DELAY", value);
+        const { host } = makeHost({ settings: { policy: reschedule({ maxReschedules: 5 }) } });
+
+        expect(await handleFailure(host, new Error("x"))).toMatchObject({
+          reschedule_date: new Date(NOW.getTime() + delay).toISOString(),
+        });
+      },
+    );
 
     it("stops at max_reschedules, counting the reschedules the run context reports", async () => {
       const { host } = makeHost({
@@ -349,17 +365,81 @@ describe("handleFailure", () => {
       expect(getTaskRescheduleStartDate).toHaveBeenCalledExactlyOnceWith(3);
     });
 
-    it("counts a task that sets no retries as 0, as core reads it", async () => {
-      vi.stubEnv("AIRFLOW__CORE__DEFAULT_TASK_RETRIES", "2");
-      const { host, getTaskRescheduleStartDate } = makeHost({
-        settings: { policy: reschedule({ rescheduleTimeout: 600 }) },
-        maxTries: 2,
+    it.each([
+      ["2", 1],
+      ["2147483647", 2 - 2147483647 + 1],
+      [undefined, 3],
+      ["", 3],
+    ])(
+      "counts a task that sets no retries as [core] default_task_retries %j",
+      async (value, tryNumber) => {
+        if (value !== undefined) vi.stubEnv("AIRFLOW__CORE__DEFAULT_TASK_RETRIES", value);
+        const { host, getTaskRescheduleStartDate } = makeHost({
+          settings: { policy: reschedule({ rescheduleTimeout: 600 }) },
+          maxTries: 2,
+          rescheduleCount: 1,
+        });
+
+        await handleFailure(host, new Error("x"));
+
+        expect(getTaskRescheduleStartDate).toHaveBeenCalledExactlyOnceWith(tryNumber);
+      },
+    );
+
+    it.each([
+      ["AIRFLOW__CORE__DEFAULT_TASK_RETRIES", "two", "a whole number", { rescheduleTimeout: 600 }],
+      [
+        "AIRFLOW__CORE__DEFAULT_TASK_RETRIES",
+        "-2147483649",
+        "a whole number",
+        { rescheduleTimeout: 600 },
+      ],
+      [
+        "AIRFLOW__CORE__DEFAULT_TASK_RETRY_DELAY",
+        "1.5",
+        "a whole number of seconds",
+        { maxReschedules: 5 },
+      ],
+      [
+        "AIRFLOW__CORE__DEFAULT_TASK_RETRY_DELAY",
+        "2147483648",
+        "a whole number of seconds",
+        { maxReschedules: 5 },
+      ],
+      [
+        "AIRFLOW__CORE__DEFAULT_TASK_RETRY_DELAY",
+        "99999999999999999999",
+        "a whole number of seconds",
+        { maxReschedules: 5 },
+      ],
+    ])("applies the standard logic when %s is %j", async (name, value, kind, options) => {
+      vi.stubEnv(name, value);
+      const { host, logs } = makeHost({
+        settings: { policy: reschedule(options) },
         rescheduleCount: 1,
       });
 
-      await handleFailure(host, new Error("x"));
+      expect(await handleFailure(host, new Error("x"))).toEqual({
+        type: "RetryTask",
+        end_date: NOW.toISOString(),
+      });
+      expect(logs.warning).toHaveBeenCalledExactlyOnceWith(
+        `Cannot read ${name}, so the standard retry logic applies`,
+        { error: `${name} is ${JSON.stringify(value)}, which is not ${kind}` },
+      );
+    });
 
-      expect(getTaskRescheduleStartDate).toHaveBeenCalledExactlyOnceWith(3);
+    it("keeps the reached bound as the reason without reading the retry delay", async () => {
+      vi.stubEnv("AIRFLOW__CORE__DEFAULT_TASK_RETRY_DELAY", "soon");
+      const { host } = makeHost({
+        settings: { policy: reschedule({ maxReschedules: 2 }) },
+        rescheduleCount: 2,
+      });
+
+      expect(await handleFailure(host, new Error("x"))).toMatchObject({
+        type: "RetryTask",
+        retry_reason: "Reschedule limit reached (max_reschedules=2)",
+      });
     });
   });
 });

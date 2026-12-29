@@ -468,10 +468,14 @@ const NOW = new Date("2026-12-16T10:00:00.000Z");
 beforeEach(() => {
   vi.useFakeTimers();
   vi.setSystemTime(NOW);
+  // The retry defaults come from the environment: keep the host's out of the tests.
+  vi.stubEnv("AIRFLOW__CORE__DEFAULT_TASK_RETRIES", undefined);
+  vi.stubEnv("AIRFLOW__CORE__DEFAULT_TASK_RETRY_DELAY", undefined);
 });
 
 afterEach(() => {
   vi.useRealTimers();
+  vi.unstubAllEnvs();
 });
 
 interface EnvOverrides {

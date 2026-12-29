@@ -29,6 +29,7 @@ import { types } from "node:util";
 
 import type { LoopDecisionPayload } from "../generated/supervisor.js";
 import { hasBrand } from "../sdk/brand.js";
+import { getIntegerEnv } from "../sdk/env.js";
 import { errorMessage, errorStack } from "../sdk/error-message.js";
 import {
   retryChainOf,
@@ -230,10 +231,45 @@ export function pyTimedelta(seconds: number): string {
   return text;
 }
 
-// Core reads a TypeScript task that sets no `retries` or `retryDelay` as these, whatever
-// `[core] default_task_retries` and `default_task_retry_delay` say, so the runtime does too.
-const DEFAULT_RETRIES = 0;
-const DEFAULT_RETRY_DELAY_SECONDS = 300;
+// A task that sets no `retries` or `retryDelay` takes `[core] default_task_retries` and
+// `default_task_retry_delay`, as Airflow does when it loads the Dag. Core ADR-0021 decision 6 has
+// the coordinator pass them in these variables, the delay in seconds.
+const DEFAULT_RETRIES_ENV = "AIRFLOW__CORE__DEFAULT_TASK_RETRIES";
+const DEFAULT_RETRY_DELAY_ENV = "AIRFLOW__CORE__DEFAULT_TASK_RETRY_DELAY";
+
+/** A `[core]` retry default in the environment that cannot be read. */
+class InvalidRetryDefaultError extends Error {
+  constructor(
+    readonly variable: string,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+function configuredDefault(name: string, kind: string, fallback: number): number {
+  let value: number | undefined;
+  try {
+    value = getIntegerEnv(name, kind);
+  } catch (err) {
+    throw new InvalidRetryDefaultError(name, errorMessage(err));
+  }
+  // TODO: drop the fallback once the coordinator passes these (core ADR-0021 decision 6).
+  return value ?? fallback;
+}
+
+function taskRetries(handler: FailureHandler): number {
+  return (
+    handler.retrySettings?.retries ?? configuredDefault(DEFAULT_RETRIES_ENV, "a whole number", 0)
+  );
+}
+
+function taskRetryDelay(handler: FailureHandler): number {
+  return (
+    handler.retrySettings?.retryDelay ??
+    configuredDefault(DEFAULT_RETRY_DELAY_ENV, "a whole number of seconds", 300)
+  );
+}
 
 /** The message that fails the task, with the policy's reason when it gave one. */
 export function buildFailedState(
@@ -323,9 +359,18 @@ async function rescheduleOutcome(
   const { logs } = handler;
   const shouldRetry = handler.details.ti_context.should_retry === true;
   let limit: string | undefined;
+  // Only a reschedule that goes ahead needs a delay.
+  let delay: number | undefined;
   try {
     limit = await rescheduleLimit(decision, handler);
+    if (limit === undefined) delay = decision.delay ?? taskRetryDelay(handler);
   } catch (err) {
+    if (err instanceof InvalidRetryDefaultError) {
+      logs.warning(`Cannot read ${err.variable}, so the standard retry logic applies`, {
+        error: err.message,
+      });
+      return buildStandardFailure(shouldRetry);
+    }
     // Python would raise here. A failed lookup must not decide the task's fate, so it keeps the
     // standard logic.
     logs.warning(
@@ -337,9 +382,7 @@ async function rescheduleOutcome(
     return buildStandardFailure(shouldRetry);
   }
   const now = new Date();
-  if (limit === undefined) {
-    const delay =
-      decision.delay ?? handler.retrySettings?.retryDelay ?? DEFAULT_RETRY_DELAY_SECONDS;
+  if (delay !== undefined) {
     const date = new Date(now.getTime() + delay * 1000);
     logs.info("Retry policy rescheduled the task", {
       reschedule_date: date.toISOString(),
@@ -373,7 +416,7 @@ async function rescheduleLimit(
     return `max_reschedules=${maxReschedules}`;
   }
   if (rescheduleTimeout === undefined || rescheduleCount === 0) return undefined;
-  const retries = handler.retrySettings?.retries ?? DEFAULT_RETRIES;
+  const retries = taskRetries(handler);
   const first =
     toDate(context.first_task_reschedule_start_date) ??
     (await handler.client.getTaskRescheduleStartDate(context.max_tries - retries + 1));

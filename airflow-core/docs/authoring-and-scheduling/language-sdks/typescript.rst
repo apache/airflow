@@ -642,8 +642,8 @@ four decisions, which ``RetryDecision`` builds, with delays and timeouts in seco
   bound, the task's retries apply.
 * ``RetryDecision.default()`` leaves the task to its ``retries``.
 
-A task that sets no ``retries`` has none and one that sets no ``retryDelay`` waits 300 seconds, as Airflow reads such
-a task, whatever ``[core] default_task_retries`` and ``[core] default_task_retry_delay`` say.
+A task that sets no ``retries`` or ``retryDelay`` takes ``[core] default_task_retries`` or
+``[core] default_task_retry_delay``, as a Python task does.
 
 Throw ``FailTaskError``, or a subclass of it, to fail a task without asking its policy and without using its retries,
 as ``AirflowFailException`` does in Python.

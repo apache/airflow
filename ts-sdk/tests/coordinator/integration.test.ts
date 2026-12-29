@@ -72,6 +72,13 @@ beforeEach(() => {
   testDag = new Dag("test_dag");
   otherDag = new Dag("other_dag");
   bundle = new Bundle(testDag, otherDag);
+  // The retry defaults come from the environment: keep the host's out of the tests.
+  vi.stubEnv("AIRFLOW__CORE__DEFAULT_TASK_RETRIES", undefined);
+  vi.stubEnv("AIRFLOW__CORE__DEFAULT_TASK_RETRY_DELAY", undefined);
+});
+
+afterEach(() => {
+  vi.unstubAllEnvs();
 });
 
 interface MockResult {
