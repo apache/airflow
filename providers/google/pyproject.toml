@@ -178,9 +178,9 @@ dependencies = [
 "leveldb" = [
     "plyvel>=1.5.1; python_version < '3.13'",
 ]
-# Deprecated, use the "oracle.oracledb" extra instead.
+# Keep legacy imports available through the deprecated extra. New Dags should use "oracle.oracledb".
 "oracle" = [
-    "apache-airflow-providers-oracle-oracledb>=4.8.0",
+    "apache-airflow-providers-oracle>=4.8.0",
 ]
 "facebook" = [
     "apache-airflow-providers-facebook>=2.2.0",
