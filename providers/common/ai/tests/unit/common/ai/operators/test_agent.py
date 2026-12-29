@@ -118,7 +118,7 @@ from airflow.providers.common.ai.toolsets.logging import ToolLoggingCapability
 from airflow.providers.common.ai.toolsets.mcp import MCPToolset
 from airflow.providers.common.ai.toolsets.sandbox import SandboxToolset, _SpecFactory
 from airflow.providers.common.ai.toolsets.sql import SQLToolset
-from airflow.providers.common.ai.utils.attempt_failure import fails_attempt, mark_attempt_failing
+from airflow.providers.common.ai.utils.attempt_failure import mark_attempt_failing
 from airflow.providers.common.ai.utils.logging import MODEL_NAME_XCOM_KEY, SKILLS_XCOM_KEY
 from airflow.providers.common.ai.utils.prompt_cache import PromptCaching
 from airflow.providers.common.ai.utils.toolset_base import MaskingToolset
@@ -157,6 +157,7 @@ from unit.common.ai.durable.memory_storage import MemoryStorage
 from unit.common.ai.durable.skill_scripts import load_run_then_answer, write_counting_skill
 from unit.common.ai.durable.test_capability import Calls
 from unit.common.ai.notifiers import RecordingNotifier
+from unit.common.ai.recording_toolset import RecordFromToolsetWrapper
 from unit.common.ai.sandbox.fake_network import refuse_open_network
 from unit.common.ai.sandbox.fake_tags import TaggedBackend
 from unit.common.ai.skills_xcom_parts import GET_CONTEXT, FakeTaskInstance
@@ -5711,41 +5712,6 @@ class _DoesNothing(AbstractCapability):
     """Stands for any other capability a Dag author adds; only the number of them matters."""
 
 
-@dataclasses.dataclass
-class _RecordingToolset(WrapperToolset):
-    """Records what comes back through it, errors included."""
-
-    seen: list = dataclasses.field(default_factory=list)
-
-    async def call_tool(self, name, tool_args, ctx, tool):
-        try:
-            result = await self.wrapped.call_tool(name, tool_args, ctx, tool)
-        except Exception as e:
-            # Read now: a masking layer further out rewrites the same exception object.
-            self.seen.append(
-                SimpleNamespace(
-                    type=type(e),
-                    message=str(e),
-                    cause=e.__cause__,
-                    metadata=getattr(e, "metadata", None),
-                    fails_attempt=fails_attempt(e),
-                )
-            )
-            raise
-        self.seen.append(result)
-        return result
-
-
-@dataclasses.dataclass
-class _RecordFromToolsetWrapper(AbstractCapability):
-    """A Dag author's capability that wraps the toolset, which runs below every capability's tool hooks."""
-
-    seen: list = dataclasses.field(default_factory=list)
-
-    def get_wrapper_toolset(self, toolset):
-        return _RecordingToolset(wrapped=toolset, seen=self.seen)
-
-
 class _OwnLeafToolset(AbstractToolset):
     """A Dag author's own toolset, which pydantic-ai's durable backend does not run as a durable unit."""
 
@@ -5929,7 +5895,7 @@ class TestAgentOperatorMasksToolOutput:
             prompt="hi",
             llm_conn_id="c",
             capabilities=[
-                _RecordFromToolsetWrapper(seen),
+                RecordFromToolsetWrapper(seen),
                 _ToolsFromGetToolset(self._dag_authors_toolset(registered_secret)),
                 *extra_capabilities,
             ],
@@ -5953,7 +5919,7 @@ class TestAgentOperatorMasksToolOutput:
             llm_conn_id="c",
             capabilities=[
                 CodeMode(),
-                _RecordFromToolsetWrapper(seen),
+                RecordFromToolsetWrapper(seen),
                 _ToolsFromGetToolset(self._dag_authors_toolset(registered_secret)),
             ],
         )
@@ -5971,7 +5937,7 @@ class TestAgentOperatorMasksToolOutput:
             task_id="t",
             prompt="hi",
             llm_conn_id="c",
-            capabilities=[_RecordFromToolsetWrapper(seen), _ToolsFromGetToolset(toolset)],
+            capabilities=[RecordFromToolsetWrapper(seen), _ToolsFromGetToolset(toolset)],
         )
         agent = self._agent(op)
         paused = agent.run_sync("hi", output_type=[str, DeferredToolRequests])
@@ -5994,7 +5960,7 @@ class TestAgentOperatorMasksToolOutput:
             prompt="hi",
             llm_conn_id="c",
             capabilities=[
-                _RecordFromToolsetWrapper(seen),
+                RecordFromToolsetWrapper(seen),
                 _ToolsFromGetToolset(FunctionToolset(tools=[read_setting])),
             ],
         )
@@ -6065,7 +6031,7 @@ class TestAgentOperatorMasksToolOutput:
             prompt="hi",
             llm_conn_id="c",
             capabilities=[
-                _RecordFromToolsetWrapper(seen),
+                RecordFromToolsetWrapper(seen),
                 _ToolsFromGetToolset(FunctionToolset(tools=[read_setting])),
             ],
         )
@@ -6089,7 +6055,7 @@ class TestAgentOperatorMasksToolOutput:
             prompt="hi",
             llm_conn_id="c",
             capabilities=[
-                _RecordFromToolsetWrapper(seen),
+                RecordFromToolsetWrapper(seen),
                 _ToolsFromGetToolset(FunctionToolset(tools=[read_setting])),
             ],
         )
@@ -6116,7 +6082,7 @@ class TestAgentOperatorMasksToolOutput:
             prompt="hi",
             llm_conn_id="c",
             capabilities=[
-                _RecordFromToolsetWrapper(seen),
+                RecordFromToolsetWrapper(seen),
                 _ToolsFromGetToolset(FunctionToolset(tools=[read_setting])),
             ],
         )
