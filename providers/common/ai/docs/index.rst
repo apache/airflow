@@ -31,8 +31,7 @@ Start here
 
 - :doc:`why_common_ai`: what this provider handles that an agent in a plain ``@task``
   leaves to you, and when a plain task is enough.
-- :doc:`features`: what the provider can do, with the page, extra, minimum Airflow
-  version and stability of each feature.
+- :doc:`features`: what the provider can do, with the page and extra for each feature.
 - :doc:`quickstart`: install, connect a vendor, run a two-task Dag and check its output.
 - :doc:`use_cases/index`: jobs a data team already has, each with the Dag that does it.
 - :doc:`model_providers`: which vendors work, and the extra, connection and prefix for each.
