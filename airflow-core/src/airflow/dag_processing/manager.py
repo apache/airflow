@@ -1120,7 +1120,15 @@ class DagFileProcessorManager(LoggingMixin):
         self.work_source.callback_queued(request)
         self._add_files_to_queue([file_info], mode="front")
         team_name = self._get_team_name(file_info.bundle_name)
-        stats.incr("dag_processing.other_callback_count", tags=prune_dict({"team_name": team_name}))
+        stats.incr(
+            "dag_processing.other_callback_count",
+            tags=prune_dict(
+                {
+                    "bundle_name": normalize_name_for_stats(file_info.bundle_name),
+                    "team_name": team_name,
+                }
+            ),
+        )
 
     def _log_dropped_lang_sdk_callback(self, request: CallbackRequest) -> None:
         self.log.warning(
@@ -3293,13 +3301,18 @@ def process_parse_results(
     This function handles stat creation and metrics only — database persistence
     is handled separately by ``DagFileProcessorManager.persist_parsing_result``.
     """
+    normalized_bundle: str | None = None
     if is_callback_only:
         # Callback-only processing - don't update timestamps to avoid stale DAG detection issues
         stat = DagFileStat(
             last_duration=run_duration,
             run_count=run_count,  # Don't increment for callback-only processing
         )
-        stats.incr("dag_processing.callback_only_count", tags=prune_dict({"team_name": team_name}))
+        normalized_bundle = normalize_name_for_stats(bundle_name)
+        stats.incr(
+            "dag_processing.callback_only_count",
+            tags=prune_dict({"bundle_name": normalized_bundle, "team_name": team_name}),
+        )
     else:
         # Actual DAG parsing or import error
         stat = DagFileStat(
@@ -3313,7 +3326,8 @@ def process_parse_results(
         # Normalize names to ensure they only contain valid characters for stats (alphanumeric, underscore, dot, dash)
         file_name = normalize_name_for_stats(Path(relative_fileloc).stem)
         # bundle_name is included to distinguish files with the same name across different bundles
-        normalized_bundle = normalize_name_for_stats(bundle_name)
+        if normalized_bundle is None:
+            normalized_bundle = normalize_name_for_stats(bundle_name)
         stats.timing(
             "dag_processing.last_duration",
             timedelta(seconds=stat.last_duration),
