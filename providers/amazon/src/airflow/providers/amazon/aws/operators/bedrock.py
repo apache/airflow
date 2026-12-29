@@ -982,7 +982,9 @@ class BedrockIngestDataOperator(AwsBaseOperator[BedrockAgentHook]):
         def start_ingestion_job():
             try:
                 ingestion_job_id = self.hook.conn.start_ingestion_job(
-                    knowledgeBaseId=self.knowledge_base_id, dataSourceId=self.data_source_id
+                    knowledgeBaseId=self.knowledge_base_id,
+                    dataSourceId=self.data_source_id,
+                    **self.ingest_data_kwargs,
                 )["ingestionJob"]["ingestionJobId"]
 
                 return ingestion_job_id

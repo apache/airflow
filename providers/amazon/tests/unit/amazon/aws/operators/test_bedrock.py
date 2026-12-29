@@ -772,6 +772,18 @@ class TestBedrockIngestDataOperator:
 
         assert result == self.INGESTION_JOB_ID
 
+    def test_ingest_data_kwargs_passed_to_api_call(self, mock_conn):
+        self.operator.ingest_data_kwargs = {"description": "nightly sync", "clientToken": "token"}
+
+        self.operator.execute({})
+
+        mock_conn.start_ingestion_job.assert_called_once_with(
+            knowledgeBaseId="knowledge_base_id",
+            dataSourceId="data_source_id",
+            description="nightly sync",
+            clientToken="token",
+        )
+
     @pytest.mark.parametrize(
         ("wait_for_completion", "deferrable"),
         [
