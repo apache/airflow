@@ -293,8 +293,8 @@ class TestAssetManager:
 
         # An event for every consumer is still queued.
         expected_count = 0 if consumer_dag_id else 1
-        assert session.scalar(select(func.count()).select_from(AssetEvent)) == expected_count
-        assert session.scalar(select(func.count()).select_from(AssetDagRunQueue)) == expected_count
+        for model in (AssetEvent, AssetDagRunQueue):
+            assert session.scalar(select(func.count()).select_from(model)) == expected_count
         assert bool(callbacks) is (consumer_dag_id is None)
 
     @pytest.mark.usefixtures("testing_dag_bundle")
@@ -338,8 +338,8 @@ class TestAssetManager:
         # The API picks the status code by class, so a subclass is not good enough.
         assert type(ctx.value) is error
         assert callbacks == []
-        assert session.scalar(select(func.count()).select_from(AssetEvent)) == 0
-        assert session.scalar(select(func.count()).select_from(AssetDagRunQueue)) == 0
+        for model in (AssetEvent, AssetDagRunQueue):
+            assert session.scalar(select(func.count()).select_from(model)) == 0
         mock_incr.assert_not_called()
 
     @conf_vars({("core", "multi_team"): "true"})
@@ -370,8 +370,8 @@ class TestAssetManager:
                 session=session,
             )
 
-        assert session.scalar(select(func.count()).select_from(AssetEvent)) == 0
-        assert session.scalar(select(func.count()).select_from(AssetDagRunQueue)) == 0
+        for model in (AssetEvent, AssetDagRunQueue):
+            assert session.scalar(select(func.count()).select_from(model)) == 0
 
     @pytest.mark.usefixtures("testing_dag_bundle")
     @pytest.mark.parametrize(
@@ -408,8 +408,8 @@ class TestAssetManager:
             )
 
         assert callbacks == []
-        assert session.scalar(select(func.count()).select_from(AssetEvent)) == 0
-        assert session.scalar(select(func.count()).select_from(AssetDagRunQueue)) == 0
+        for model in (AssetEvent, AssetDagRunQueue):
+            assert session.scalar(select(func.count()).select_from(model)) == 0
 
     @staticmethod
     def _sync_routing_consumer(dag_maker, session, mapper, **timetable_kwargs) -> AssetModel:
@@ -441,8 +441,8 @@ class TestAssetManager:
                 asset=asset_model, consumer_dag_id="routing-consumer", session=session
             )
 
-        assert session.scalar(select(func.count()).select_from(AssetEvent)) == 0
-        assert session.scalar(select(func.count()).select_from(AssetDagRunQueue)) == 0
+        for model in (AssetEvent, AssetDagRunQueue):
+            assert session.scalar(select(func.count()).select_from(model)) == 0
 
     @pytest.mark.need_serialized_dag
     @pytest.mark.usefixtures("testing_dag_bundle", "clear_asset_partition_rows", "clear_audit_log_rows")
@@ -534,8 +534,8 @@ class TestAssetManager:
             )
 
         assert callbacks == []
-        assert session.scalar(select(func.count()).select_from(AssetEvent)) == 0
-        assert session.scalar(select(func.count()).select_from(AssetPartitionDagRun)) == 0
+        for model in (AssetEvent, AssetPartitionDagRun):
+            assert session.scalar(select(func.count()).select_from(model)) == 0
 
     @pytest.mark.need_serialized_dag
     @pytest.mark.usefixtures("testing_dag_bundle", "clear_asset_partition_rows")
@@ -617,8 +617,8 @@ class TestAssetManager:
             )
 
         assert callbacks == []
-        assert session.scalar(select(func.count()).select_from(AssetEvent)) == 0
-        assert session.scalar(select(func.count()).select_from(PartitionedAssetKeyLog)) == 0
+        for model in (AssetEvent, PartitionedAssetKeyLog):
+            assert session.scalar(select(func.count()).select_from(model)) == 0
         assert set(session.scalars(select(AssetPartitionDagRun.id))) == pending_ids
 
     @pytest.mark.need_serialized_dag

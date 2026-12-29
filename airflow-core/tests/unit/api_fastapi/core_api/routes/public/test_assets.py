@@ -84,12 +84,10 @@ from tests_common.test_utils.api_fastapi import iter_api_routes
 from tests_common.test_utils.asserts import assert_queries_count
 from tests_common.test_utils.config import conf_vars
 from tests_common.test_utils.db import (
-    clear_db_apdr,
     clear_db_assets,
     clear_db_dag_bundles,
     clear_db_dags,
     clear_db_logs,
-    clear_db_pakl,
     clear_db_runs,
     clear_db_teams,
     clear_db_triggers,
@@ -3110,18 +3108,11 @@ def _map_allowed_key_lazily(mapper: CoreAllowedKeyMapper, key: str) -> Generator
 
 
 @pytest.mark.need_serialized_dag
+@pytest.mark.usefixtures("clear_asset_partition_rows")
 class TestPostAssetEventsForConsumer(TestAssets):
     TARGET = "scoped-event-consumer"
     SIBLING = "scoped-event-sibling"
     KEY = "2026-11-12"
-
-    @pytest.fixture(autouse=True)
-    def clear_partition_queues(self, setup, dag_maker):
-        clear_db_pakl()
-        clear_db_apdr()
-        yield
-        clear_db_pakl()
-        clear_db_apdr()
 
     @staticmethod
     def _sync_consumer(dag_maker, session, dag_id, condition, *, mapper=None):
@@ -3389,10 +3380,8 @@ class TestPostAssetEventsForConsumer(TestAssets):
 
         assert response.status_code == expected_status, response.text
         assert response.json()["detail"] == detail
-        assert session.scalar(select(func.count()).select_from(AssetEvent)) == 0
-        assert session.scalar(select(func.count()).select_from(AssetDagRunQueue)) == 0
-        assert session.scalar(select(func.count()).select_from(AssetPartitionDagRun)) == 0
-        assert session.scalar(select(func.count()).select_from(PartitionedAssetKeyLog)) == 0
+        for model in (AssetEvent, AssetDagRunQueue, AssetPartitionDagRun, PartitionedAssetKeyLog):
+            assert session.scalar(select(func.count()).select_from(model)) == 0
 
     @conf_vars({("scheduler", "partition_mapper_max_downstream_keys"): "2"})
     @pytest.mark.parametrize(
@@ -3453,9 +3442,8 @@ class TestPostAssetEventsForConsumer(TestAssets):
         assert response.status_code == 400, response.text
         assert response.json()["detail"] == detail
         assert "not in allowed keys" not in response.text
-        assert session.scalar(select(func.count()).select_from(AssetEvent)) == 0
-        assert session.scalar(select(func.count()).select_from(AssetPartitionDagRun)) == 0
-        assert session.scalar(select(func.count()).select_from(PartitionedAssetKeyLog)) == 0
+        for model in (AssetEvent, AssetPartitionDagRun, PartitionedAssetKeyLog):
+            assert session.scalar(select(func.count()).select_from(model)) == 0
 
     @pytest.mark.parametrize("serialized_state", ["asset_added", "not_yet_partitioned"])
     def test_rejects_asset_missing_from_serialized_definition(
@@ -3490,10 +3478,8 @@ class TestPostAssetEventsForConsumer(TestAssets):
             "The serialized definition of Dag `scoped-event-consumer` does not yet schedule partitions "
             "on this asset. Wait until the latest definition is serialized, then send the event again."
         )
-        assert session.scalar(select(func.count()).select_from(AssetEvent)) == 0
-        assert session.scalar(select(func.count()).select_from(AssetDagRunQueue)) == 0
-        assert session.scalar(select(func.count()).select_from(AssetPartitionDagRun)) == 0
-        assert session.scalar(select(func.count()).select_from(PartitionedAssetKeyLog)) == 0
+        for model in (AssetEvent, AssetDagRunQueue, AssetPartitionDagRun, PartitionedAssetKeyLog):
+            assert session.scalar(select(func.count()).select_from(model)) == 0
 
     def test_rejects_asset_missing_from_serialized_unpartitioned_definition(
         self, test_client, session, dag_maker
@@ -3519,8 +3505,8 @@ class TestPostAssetEventsForConsumer(TestAssets):
             "The serialized definition of Dag `scoped-event-consumer` does not match its current schedule "
             "on this asset yet. Wait until the latest definition is serialized, then send the event again."
         )
-        assert session.scalar(select(func.count()).select_from(AssetEvent)) == 0
-        assert session.scalar(select(func.count()).select_from(AssetDagRunQueue)) == 0
+        for model in (AssetEvent, AssetDagRunQueue):
+            assert session.scalar(select(func.count()).select_from(model)) == 0
 
     @pytest.mark.parametrize(
         ("consumer_dag_id", "error_type"),
@@ -3583,8 +3569,8 @@ class TestPostAssetEventsForConsumer(TestAssets):
         assert response.json()["detail"] == (
             "Dag `scoped-event-consumer` is not an eligible consumer of this asset event"
         )
-        assert session.scalar(select(func.count()).select_from(AssetEvent)) == 0
-        assert session.scalar(select(func.count()).select_from(AssetDagRunQueue)) == 0
+        for model in (AssetEvent, AssetDagRunQueue):
+            assert session.scalar(select(func.count()).select_from(model)) == 0
 
     @pytest.mark.parametrize(
         ("partitioned", "partition_key", "detail"),
@@ -3616,9 +3602,8 @@ class TestPostAssetEventsForConsumer(TestAssets):
 
         assert response.status_code == 400
         assert response.json()["detail"] == detail
-        assert session.scalar(select(func.count()).select_from(AssetEvent)) == 0
-        assert session.scalar(select(func.count()).select_from(AssetDagRunQueue)) == 0
-        assert session.scalar(select(func.count()).select_from(AssetPartitionDagRun)) == 0
+        for model in (AssetEvent, AssetDagRunQueue, AssetPartitionDagRun):
+            assert session.scalar(select(func.count()).select_from(model)) == 0
 
     @conf_vars({("core", "multi_team"): "True"})
     @pytest.mark.parametrize(

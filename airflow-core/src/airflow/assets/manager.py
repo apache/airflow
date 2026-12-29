@@ -294,18 +294,18 @@ class AssetManager(LoggingMixin):
         the asset event.
 
         When multi_team mode is enabled, team-based filtering is applied to determine which
-        consumer DAGs should be queued:
-        - For DAG-produced events (task_instance is set), source teams are resolved automatically
-          from the producing DAG's bundle. Consumer-team filtering is resolved from the
+        consumer Dags should be queued:
+        - For Dag-produced events (task_instance is set), source teams are resolved automatically
+          from the producing Dag's bundle. Consumer-team filtering is resolved from the
           TaskOutletAssetReference for the producing task.
         - For API-produced events (source_is_api=True), ``api_user_teams`` must be provided explicitly.
           Consumer-team filtering uses ``api_allow_consumer_teams`` and ``api_allow_global_consumers``.
 
         :param source_is_api: True if the event originates from the REST API rather than
-            a DAG task execution.
+            a Dag task execution.
         :param api_user_teams: Teams of the API user triggering the event. Only used when
             source_is_api=True. Ignored when task_instance is provided (teams are resolved
-            from the DAG's bundle instead).
+            from the Dag's bundle instead).
         :param api_allow_consumer_teams: Consumer teams allowed by an API-triggered event.
             Only used when source_is_api=True.
         :param api_allow_global_consumers: Whether teamless consumers are allowed for an
@@ -337,24 +337,6 @@ class AssetManager(LoggingMixin):
         cls._add_asset_alias_association(
             alias_names=source_alias_names, asset_model=asset_model, session=session
         )
-
-        event_kwargs = {
-            "asset_id": asset_model.id,
-            "extra": extra or {},
-            "partition_key": partition_key,
-        }
-        if task_instance:
-            # TaskInstance imports the asset manager.
-            from airflow.models.task_coordinates import get_public_map_index
-
-            source_map_index = get_public_map_index(task_instance, session=session)
-            event_kwargs.update(
-                source_task_id=task_instance.task_id,
-                source_dag_id=task_instance.dag_id,
-                source_run_id=task_instance.run_id,
-                source_map_index=source_map_index,
-                source_task_instance_id=task_instance.id,
-            )
 
         dags_to_queue_from_asset = {
             ref.dag for ref in asset_model.scheduled_dags if not ref.dag.is_paused and not ref.dag.is_draining
@@ -449,6 +431,24 @@ class AssetManager(LoggingMixin):
             )
             dags_to_queue = {consumer_dag}
 
+        event_kwargs = {
+            "asset_id": asset_model.id,
+            "extra": extra or {},
+            "partition_key": partition_key,
+        }
+        if task_instance:
+            # TaskInstance imports the asset manager.
+            from airflow.models.task_coordinates import get_public_map_index
+
+            source_map_index = get_public_map_index(task_instance, session=session)
+            event_kwargs.update(
+                source_task_id=task_instance.task_id,
+                source_dag_id=task_instance.dag_id,
+                source_run_id=task_instance.run_id,
+                source_map_index=source_map_index,
+                source_task_instance_id=task_instance.id,
+            )
+
         asset_event = AssetEvent(**event_kwargs)
         session.add(asset_event)
         session.flush()
@@ -522,6 +522,7 @@ class AssetManager(LoggingMixin):
         earlier partition definition. For a partitioned consumer, also return the resolved
         partition target so the partition mapper runs only once.
         """
+        # Both modules load TaskInstance (DagModel through DagRun), which imports the asset manager.
         from airflow.models.dag import DagModel
         from airflow.models.serialized_dag import SerializedDagModel
 
@@ -830,6 +831,7 @@ class AssetManager(LoggingMixin):
         With ``require_declared_asset``, raise ``AssetEventConsumerConflict`` if the serialized
         timetable does not schedule partitions on the asset.
         """
+        # SerializedDagModel imports TaskInstance, which imports the asset manager.
         from airflow.models.serialized_dag import SerializedDagModel
 
         if not (serdag := SerializedDagModel.get(dag_id=target_dag.dag_id, session=session)):
@@ -882,8 +884,7 @@ class AssetManager(LoggingMixin):
                 log_extra=log_extra,
             ) from err
 
-        mapper_cap = mapper.max_downstream_keys
-        if mapper_cap is not None:
+        if (mapper_cap := mapper.max_downstream_keys) is not None:
             max_downstream_keys = mapper_cap
             cap_source = f"max_downstream_keys={mapper_cap}"
         else:
