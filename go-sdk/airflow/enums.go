@@ -193,8 +193,9 @@ func checkTeardownSpec(isTeardown bool, spec TaskSpec) error {
 }
 
 // checkDagResultSpec rejects a TaskSpec that sets ReturnsDagResult on a condition, a switch or the
-// gate of a loop. Only a task from Task, Setup or Teardown may return the Dag result.
-func checkDagResultSpec(decider decider, spec TaskSpec) error {
+// gate of a loop. Only a task from Task, Setup or Teardown may return the Dag result, and not one
+// from TriggerDagRun, which returns no value. Loop rejects a result task in a loop's body.
+func checkDagResultSpec(decider decider, isTrigger bool, spec TaskSpec) error {
 	if !spec.ReturnsDagResult {
 		return nil
 	}
@@ -203,6 +204,12 @@ func checkDagResultSpec(decider decider, spec TaskSpec) error {
 		return errors.New(
 			"airflow.TaskSpec.ReturnsDagResult is true, and only a task from Task, Setup or " +
 				"Teardown of a DagRef or a TaskGroupRef may set it",
+		)
+	}
+	if isTrigger {
+		return errors.New(
+			"airflow.TaskSpec.ReturnsDagResult is true, but a task from airflow.TriggerDagRun " +
+				"returns no value, so it has no result",
 		)
 	}
 	return nil

@@ -467,15 +467,15 @@ for a Python :ref:`Dag result <dag-result>`:
 
     {"state": "success", "results": {"total": 16}}
 
-Any number of tasks can be a result. A task from ``Task``, ``Setup`` or ``Teardown`` can be one; ``If``,
-``Switch`` and the ``Until`` of a loop panic when their ``airflow.TaskSpec`` sets ``ReturnsDagResult``. Only the
-return value is part of the result, so a value a task pushes with ``PushXCom`` under another key is not returned. A
-function that returns only ``error``, unless it pushes ``return_value`` itself, and a task from
-``airflow.TriggerDagRun`` add nothing to it. A function that returns a nil pointer is in the result as ``null``,
-where Python leaves out a task that returns ``None``.
+Any number of tasks can be a result. A task from ``Task``, ``Setup`` or ``Teardown`` can be one, unless it comes
+from ``airflow.TriggerDagRun``, which returns no value. ``If``, ``Switch``, the ``Until`` of a loop and a task from
+``airflow.TriggerDagRun`` panic when their ``airflow.TaskSpec`` sets ``ReturnsDagResult``. Only the return value is
+part of the result, so a value a task pushes with ``PushXCom`` under another key is not returned. A function that
+returns only ``error``, unless it pushes ``return_value`` itself, adds nothing to it. A function that returns a nil
+pointer is in the result as ``null``, where Python leaves out a task that returns ``None``.
 
-A result task cannot sit inside a task loop, and it cannot set ``DoXComPush`` to ``false``, because it would
-have nothing to return. The Dag fails to load in both cases.
+A result task cannot sit inside a task loop, as in Python: ``Loop`` panics for a group that holds one. It cannot
+set ``DoXComPush`` to ``false`` either, because it would have nothing to return; the Dag then fails to load.
 
 For a Python Dag, put ``@result`` above ``@task.stub``. The Go function does not change; it returns the value as
 any task does.
