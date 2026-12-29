@@ -63,51 +63,32 @@ By default, omitting ``baseline_version`` and ``target_version`` enrolls the tab
 
 Maintenance operations such as ``OPTIMIZE``, ``VACUUM START``, and ``VACUUM END`` do not alter table data and are automatically skipped when inspecting commit history.
 
-.. code-block:: python
-
-    from airflow.providers.databricks.sensors.databricks_delta_table import (
-        DatabricksDeltaTableVersionSensor,
-    )
-
-    wait_for_updates = DatabricksDeltaTableVersionSensor(
-        task_id="wait_for_table_updates",
-        table_name="main.default.customers",
-        sql_warehouse_name="my_warehouse",
-        baseline_version=42,
-        poke_interval=30,
-    )
-
+.. exampleinclude:: /../../databricks/tests/system/databricks/example_databricks_delta_sensor.py
+    :language: python
+    :start-after: [START howto_delta_sensor_baseline]
+    :end-before: [END howto_delta_sensor_baseline]
 
 Waiting for a target version
 ----------------------------
 
 To wait until the table reaches or exceeds a target Delta version, set ``target_version``:
 
-.. code-block:: python
-
-    from airflow.providers.databricks.sensors.databricks_delta_table import (
-        DatabricksDeltaTableVersionSensor,
-    )
-
-    wait_for_v50 = DatabricksDeltaTableVersionSensor(
-        task_id="wait_for_v50",
-        table_name="main.default.customers",
-        sql_warehouse_name="my_warehouse",
-        target_version=50,
-    )
-
+.. exampleinclude:: /../../databricks/tests/system/databricks/example_databricks_delta_sensor.py
+    :language: python
+    :start-after: [START howto_delta_sensor_target]
+    :end-before: [END howto_delta_sensor_target]
 
 Using the observed version downstream
 -------------------------------------
 
-When a new version is detected, the sensor pushes metadata to XCom under the key ``delta_table_version``, including ``version``, ``timestamp``, ``operation``, and ``table_identity``. If multiple commits occurred between polling checks, the sensor observes and reports the latest commit.
+When a new version is detected, the sensor pushes metadata to XCom under the key ``delta_table_version``, including ``version``, ``timestamp``, ``operation``, and ``table_identity``. If multiple commits occurred between polling checks, the sensor observes and reports the latest relevant non-maintenance commit.
 
 Downstream tasks requiring reproducible reads should pin their queries to the observed version using ``VERSION AS OF``:
 
-.. code-block:: text
-
-    SELECT * FROM main.default.customers
-    VERSION AS OF {{ ti.xcom_pull(task_ids="wait_for_table_updates", key="delta_table_version")["version"] }}
+.. exampleinclude:: /../../databricks/tests/system/databricks/example_databricks_delta_sensor.py
+    :language: python
+    :start-after: [START howto_delta_sensor_pinned_read]
+    :end-before: [END howto_delta_sensor_pinned_read]
 
 When an outlet asset is configured or inferred from ``unity_table``, the sensor also attaches the observed version and table identity to the asset event extra metadata.
 
@@ -116,3 +97,11 @@ Deferrable mode
 ---------------
 
 To avoid consuming worker slots while polling, run the sensor in deferrable mode by setting ``deferrable=True`` (or globally via ``operators.default_deferrable``). The sensor yields execution to the triggerer until a newer version is observed.
+
+
+Continuous external asset events
+--------------------------------
+
+Use this sensor when waiting for a Delta table version inside an existing Dag run.
+To publish asset events continuously from a scheduled Dag, use
+:ref:`howto/operator:DatabricksDeltaTableVersionProducerOperator`.

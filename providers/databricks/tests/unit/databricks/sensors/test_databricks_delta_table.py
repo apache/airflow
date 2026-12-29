@@ -21,12 +21,12 @@ from unittest import mock
 from unittest.mock import MagicMock, patch
 
 import pytest
+from databricks.sql.exc import ServerOperationError
 
 from airflow.exceptions import TaskDeferred
 from airflow.providers.common.compat.assets import Asset
 from airflow.providers.common.compat.sdk import AirflowException
 from airflow.providers.databricks.assets.databricks import UnityTableIdentity
-from airflow.providers.databricks.exceptions import DatabricksDeltaTableConfigurationError
 from airflow.providers.databricks.sensors.databricks_delta_table import DatabricksDeltaTableVersionSensor
 from airflow.providers.databricks.triggers.databricks_delta_table import (
     DatabricksDeltaTableVersionTrigger,
@@ -36,6 +36,7 @@ from airflow.providers.databricks.triggers.databricks_delta_table import (
 TASK_ID = "test-delta-table-sensor"
 DEFAULT_CONN_ID = "databricks_default"
 TABLE_NAME = "main.default.users"
+QUOTED_TABLE_NAME = "`main`.`default`.`users`"
 UNITY_TABLE = UnityTableIdentity(
     host="https://my-workspace.cloud.databricks.com/", catalog="main", schema="default", table="users"
 )
@@ -43,7 +44,7 @@ ASSET_URI = "databricks://my-workspace.cloud.databricks.com/main/default/users"
 
 
 def _make_history_row(version=5, timestamp="2026-10-05 12:00:00", operation="WRITE"):
-    return [[version, timestamp, "user_id", "user_name", operation]]
+    return [{"version": version, "timestamp": timestamp, "operation": operation}]
 
 
 class TestDatabricksDeltaTableVersionSensor:
@@ -128,7 +129,7 @@ class TestDatabricksDeltaTableVersionSensor:
         context = {"ti": MagicMock()}
         assert sensor.poke(context) is True
         mock_hook.run.assert_called_once_with(
-            "DESCRIBE HISTORY main.default.users LIMIT 50", handler=mock.ANY
+            "DESCRIBE HISTORY `main`.`default`.`users` LIMIT 50", handler=mock.ANY
         )
 
     @pytest.mark.parametrize("host", ["other-workspace.cloud.databricks.com", None, ""])
@@ -183,7 +184,9 @@ class TestDatabricksDeltaTableVersionSensor:
         )
         context = {"ti": MagicMock()}
         assert sensor.poke(context) is False
-        mock_hook.run.assert_called_once_with(f"DESCRIBE HISTORY {TABLE_NAME} LIMIT 50", handler=mock.ANY)
+        mock_hook.run.assert_called_once_with(
+            f"DESCRIBE HISTORY {QUOTED_TABLE_NAME} LIMIT 50", handler=mock.ANY
+        )
 
     @patch("airflow.providers.databricks.sensors.databricks_delta_table.DatabricksSqlHook")
     def test_poke_newer_version_returns_true_and_pushes_xcom(self, mock_hook_cls):
@@ -386,7 +389,7 @@ class TestDatabricksDeltaTableVersionSensor:
     @patch("airflow.providers.databricks.sensors.databricks_delta_table.DatabricksSqlHook")
     def test_poke_non_delta_or_inaccessible_table_raises(self, mock_hook_cls):
         mock_hook = mock_hook_cls.return_value
-        mock_hook.run.side_effect = Exception("TABLE_OR_VIEW_NOT_FOUND")
+        mock_hook.run.side_effect = ServerOperationError("TABLE_OR_VIEW_NOT_FOUND")
 
         sensor = DatabricksDeltaTableVersionSensor(
             task_id=TASK_ID,
@@ -508,7 +511,7 @@ class TestDatabricksDeltaTableVersionSensor:
             "does not support mode='reschedule' when neither 'baseline_version' nor "
             "'target_version' is specified"
         )
-        with pytest.raises(DatabricksDeltaTableConfigurationError, match=expected_msg):
+        with pytest.raises(ValueError, match=expected_msg):
             DatabricksDeltaTableVersionSensor(
                 task_id=TASK_ID,
                 table_name=TABLE_NAME,
@@ -624,10 +627,10 @@ class TestDatabricksDeltaTableVersionSensor:
         # version 3: OPTIMIZE
         # version 2: WRITE
         mock_hook.run.return_value = [
-            [5, "2026-10-05 12:05:00", "u1", "user1", "VACUUM END"],
-            [4, "2026-10-05 12:04:00", "u1", "user1", "VACUUM START"],
-            [3, "2026-10-05 12:03:00", "u1", "user1", "OPTIMIZE"],
-            [2, "2026-10-05 12:02:00", "u1", "user1", "WRITE"],
+            {"version": 5, "timestamp": "2026-10-05 12:05:00", "operation": "VACUUM END"},
+            {"version": 4, "timestamp": "2026-10-05 12:04:00", "operation": "VACUUM START"},
+            {"version": 3, "timestamp": "2026-10-05 12:03:00", "operation": "OPTIMIZE"},
+            {"version": 2, "timestamp": "2026-10-05 12:02:00", "operation": "WRITE"},
         ]
         sensor = DatabricksDeltaTableVersionSensor(
             task_id=TASK_ID,
@@ -658,8 +661,8 @@ class TestDatabricksDeltaTableVersionSensor:
         mock_hook = mock_hook_cls.return_value
         mock_hook.host = UNITY_TABLE.host
         mock_hook.run.return_value = [
-            [5, "2026-10-05 12:05:00", "u1", "user1", "WRITE"],
-            [4, "2026-10-05 12:04:00", "u1", "user1", "OPTIMIZE"],
+            {"version": 5, "timestamp": "2026-10-05 12:05:00", "operation": "WRITE"},
+            {"version": 4, "timestamp": "2026-10-05 12:04:00", "operation": "OPTIMIZE"},
         ]
         sensor = DatabricksDeltaTableVersionSensor(
             task_id=TASK_ID,
@@ -678,10 +681,10 @@ class TestDatabricksDeltaTableVersionSensor:
         mock_hook = mock_hook_cls.return_value
         mock_hook.host = UNITY_TABLE.host
         mock_hook.run.return_value = [
-            [5, "2026-10-05 12:05:00", "u1", "user1", "  optimize  "],
-            [4, "2026-10-05 12:04:00", "u1", "user1", "Vacuum Start"],
-            [3, "2026-10-05 12:03:00", "u1", "user1", " vacuum end "],
-            [2, "2026-10-05 12:02:00", "u1", "user1", "WRITE"],
+            {"version": 5, "timestamp": "2026-10-05 12:05:00", "operation": "  optimize  "},
+            {"version": 4, "timestamp": "2026-10-05 12:04:00", "operation": "Vacuum Start"},
+            {"version": 3, "timestamp": "2026-10-05 12:03:00", "operation": " vacuum end "},
+            {"version": 2, "timestamp": "2026-10-05 12:02:00", "operation": "WRITE"},
         ]
         sensor = DatabricksDeltaTableVersionSensor(
             task_id=TASK_ID,
@@ -699,8 +702,8 @@ class TestDatabricksDeltaTableVersionSensor:
         mock_hook = mock_hook_cls.return_value
         mock_hook.host = UNITY_TABLE.host
         mock_hook.run.return_value = [
-            [5, "2026-10-05 12:05:00", "u1", "user1", "VACUUM END"],
-            [4, "2026-10-05 12:04:00", "u1", "user1", "OPTIMIZE"],
+            {"version": 5, "timestamp": "2026-10-05 12:05:00", "operation": "VACUUM END"},
+            {"version": 4, "timestamp": "2026-10-05 12:04:00", "operation": "OPTIMIZE"},
         ]
         sensor = DatabricksDeltaTableVersionSensor(
             task_id=TASK_ID,
@@ -718,10 +721,10 @@ class TestDatabricksDeltaTableVersionSensor:
         mock_hook = mock_hook_cls.return_value
         mock_hook.host = UNITY_TABLE.host
         maint_history = [
-            [5, "2026-10-05 12:05:00", "u1", "user1", "VACUUM END"],
-            [4, "2026-10-05 12:04:00", "u1", "user1", "VACUUM START"],
-            [3, "2026-10-05 12:03:00", "u1", "user1", "OPTIMIZE"],
-            [2, "2026-10-05 12:02:00", "u1", "user1", "WRITE"],
+            {"version": 5, "timestamp": "2026-10-05 12:05:00", "operation": "VACUUM END"},
+            {"version": 4, "timestamp": "2026-10-05 12:04:00", "operation": "VACUUM START"},
+            {"version": 3, "timestamp": "2026-10-05 12:03:00", "operation": "OPTIMIZE"},
+            {"version": 2, "timestamp": "2026-10-05 12:02:00", "operation": "WRITE"},
         ]
         mock_hook.run.return_value = maint_history
 
@@ -740,7 +743,7 @@ class TestDatabricksDeltaTableVersionSensor:
 
         # Third poke: real WRITE v6 arrives
         mock_hook.run.return_value = [
-            [6, "2026-10-05 12:06:00", "u1", "user1", "WRITE"],
+            {"version": 6, "timestamp": "2026-10-05 12:06:00", "operation": "WRITE"},
             *maint_history,
         ]
         assert sensor.poke(context) is True
@@ -756,8 +759,8 @@ class TestDatabricksDeltaTableVersionSensor:
         mock_hook.host = UNITY_TABLE.host
         # Table had baseline 10, was recreated at v0, then optimized at v1
         mock_hook.run.return_value = [
-            [1, "2026-10-05 12:01:00", "u1", "user1", "OPTIMIZE"],
-            [0, "2026-10-05 12:00:00", "u1", "user1", "CREATE TABLE"],
+            {"version": 1, "timestamp": "2026-10-05 12:01:00", "operation": "OPTIMIZE"},
+            {"version": 0, "timestamp": "2026-10-05 12:00:00", "operation": "CREATE TABLE"},
         ]
         sensor = DatabricksDeltaTableVersionSensor(
             task_id=TASK_ID,
@@ -791,9 +794,9 @@ class TestDatabricksDeltaTableVersionSensor:
         # Window contains only maintenance rows:
         # v50 VACUUM END, v49 VACUUM START, v48 OPTIMIZE
         maint_history = [
-            [50, "2026-10-05 12:50:00", "u1", "user1", "VACUUM END"],
-            [49, "2026-10-05 12:49:00", "u1", "user1", "VACUUM START"],
-            [48, "2026-10-05 12:48:00", "u1", "user1", "OPTIMIZE"],
+            {"version": 50, "timestamp": "2026-10-05 12:50:00", "operation": "VACUUM END"},
+            {"version": 49, "timestamp": "2026-10-05 12:49:00", "operation": "VACUUM START"},
+            {"version": 48, "timestamp": "2026-10-05 12:48:00", "operation": "OPTIMIZE"},
         ]
         mock_hook.run.return_value = maint_history
 
@@ -810,7 +813,7 @@ class TestDatabricksDeltaTableVersionSensor:
 
         # 2. Another maintenance commit (v51 OPTIMIZE) arrives -> does NOT fire
         mock_hook.run.return_value = [
-            [51, "2026-10-05 12:51:00", "u1", "user1", "OPTIMIZE"],
+            {"version": 51, "timestamp": "2026-10-05 12:51:00", "operation": "OPTIMIZE"},
             *maint_history,
         ]
         assert sensor.poke(context) is False
@@ -818,8 +821,8 @@ class TestDatabricksDeltaTableVersionSensor:
 
         # 3. First subsequent data-changing commit (v52 WRITE) arrives -> fires immediately
         mock_hook.run.return_value = [
-            [52, "2026-10-05 12:52:00", "u1", "user1", "WRITE"],
-            [51, "2026-10-05 12:51:00", "u1", "user1", "OPTIMIZE"],
+            {"version": 52, "timestamp": "2026-10-05 12:52:00", "operation": "WRITE"},
+            {"version": 51, "timestamp": "2026-10-05 12:51:00", "operation": "OPTIMIZE"},
             *maint_history,
         ]
         assert sensor.poke(context) is True
@@ -846,9 +849,9 @@ class TestDatabricksDeltaTableVersionSensor:
         mock_hook.host = UNITY_TABLE.host
         # Window contains only maintenance rows
         mock_hook.run.return_value = [
-            [50, "2026-10-05 12:50:00", "u1", "user1", "VACUUM END"],
-            [49, "2026-10-05 12:49:00", "u1", "user1", "VACUUM START"],
-            [48, "2026-10-05 12:48:00", "u1", "user1", "OPTIMIZE"],
+            {"version": 50, "timestamp": "2026-10-05 12:50:00", "operation": "VACUUM END"},
+            {"version": 49, "timestamp": "2026-10-05 12:49:00", "operation": "VACUUM START"},
+            {"version": 48, "timestamp": "2026-10-05 12:48:00", "operation": "OPTIMIZE"},
         ]
 
         sensor = DatabricksDeltaTableVersionSensor(
@@ -870,9 +873,9 @@ class TestDatabricksDeltaTableVersionSensor:
         mock_hook.host = UNITY_TABLE.host
         # Monotonic history: v48 WRITE, v49 OPTIMIZE, v50 VACUUM END
         maint_history = [
-            [50, "2026-10-05 12:50:00", "u1", "user1", "VACUUM END"],
-            [49, "2026-10-05 12:49:00", "u1", "user1", "OPTIMIZE"],
-            [48, "2026-10-05 12:48:00", "u1", "user1", "WRITE"],
+            {"version": 50, "timestamp": "2026-10-05 12:50:00", "operation": "VACUUM END"},
+            {"version": 49, "timestamp": "2026-10-05 12:49:00", "operation": "OPTIMIZE"},
+            {"version": 48, "timestamp": "2026-10-05 12:48:00", "operation": "WRITE"},
         ]
         mock_hook.run.return_value = maint_history
         sensor = DatabricksDeltaTableVersionSensor(
@@ -887,7 +890,7 @@ class TestDatabricksDeltaTableVersionSensor:
 
         # Monotonically append v51 WRITE -> succeeds because effective data version 51 >= target 50
         mock_hook.run.return_value = [
-            [51, "2026-10-05 12:51:00", "u1", "user1", "WRITE"],
+            {"version": 51, "timestamp": "2026-10-05 12:51:00", "operation": "WRITE"},
             *maint_history,
         ]
         assert sensor.poke(context) is True
@@ -904,9 +907,12 @@ class TestDatabricksDeltaTableVersionSensor:
         mock_hook = mock_hook_cls.return_value
         mock_hook.host = UNITY_TABLE.host
         # Reviewer scenario: baseline_version=1, WRITE v2, followed by 53 maintenance commits (v3..v55)
-        history = [[v, f"2026-10-05 12:{v:02d}:00", "u1", "user1", "OPTIMIZE"] for v in range(55, 2, -1)] + [
-            [2, "2026-10-05 12:02:00", "u1", "user1", "WRITE"],
-            [1, "2026-10-05 12:01:00", "u1", "user1", "WRITE"],
+        history = [
+            {"version": v, "timestamp": f"2026-10-05 12:{v:02d}:00", "operation": "OPTIMIZE"}
+            for v in range(55, 2, -1)
+        ] + [
+            {"version": 2, "timestamp": "2026-10-05 12:02:00", "operation": "WRITE"},
+            {"version": 1, "timestamp": "2026-10-05 12:01:00", "operation": "WRITE"},
         ]
         mock_hook.run.side_effect = lambda sql, handler=None: history[: int(sql.split("LIMIT ")[1])]
 
@@ -923,8 +929,8 @@ class TestDatabricksDeltaTableVersionSensor:
         assert mock_hook.run.call_count == 2
         calls = [c.args[0] for c in mock_hook.run.call_args_list]
         assert calls == [
-            f"DESCRIBE HISTORY {TABLE_NAME} LIMIT 50",
-            f"DESCRIBE HISTORY {TABLE_NAME} LIMIT 100",
+            f"DESCRIBE HISTORY {QUOTED_TABLE_NAME} LIMIT 50",
+            f"DESCRIBE HISTORY {QUOTED_TABLE_NAME} LIMIT 100",
         ]
         context["ti"].xcom_push.assert_called_once_with(
             key="delta_table_version",
@@ -943,9 +949,12 @@ class TestDatabricksDeltaTableVersionSensor:
         mock_hook = mock_hook_cls.return_value
         mock_hook.host = UNITY_TABLE.host
         # WRITE is within the first 50 rows (v2..v5 OPTIMIZE, v2 WRITE)
-        history = [[v, f"2026-10-05 12:{v:02d}:00", "u1", "user1", "OPTIMIZE"] for v in range(5, 2, -1)] + [
-            [2, "2026-10-05 12:02:00", "u1", "user1", "WRITE"],
-            [1, "2026-10-05 12:01:00", "u1", "user1", "WRITE"],
+        history = [
+            {"version": v, "timestamp": f"2026-10-05 12:{v:02d}:00", "operation": "OPTIMIZE"}
+            for v in range(5, 2, -1)
+        ] + [
+            {"version": 2, "timestamp": "2026-10-05 12:02:00", "operation": "WRITE"},
+            {"version": 1, "timestamp": "2026-10-05 12:01:00", "operation": "WRITE"},
         ]
         mock_hook.run.side_effect = lambda sql, handler=None: history[: int(sql.split("LIMIT ")[1])]
 
@@ -959,16 +968,19 @@ class TestDatabricksDeltaTableVersionSensor:
 
         assert sensor.poke(context) is True
         assert mock_hook.run.call_count == 1
-        assert mock_hook.run.call_args.args[0] == f"DESCRIBE HISTORY {TABLE_NAME} LIMIT 50"
+        assert mock_hook.run.call_args.args[0] == f"DESCRIBE HISTORY {QUOTED_TABLE_NAME} LIMIT 50"
 
     @patch("airflow.providers.databricks.sensors.databricks_delta_table.DatabricksSqlHook")
     def test_poke_adaptive_scan_multiple_expansion_steps(self, mock_hook_cls):
         mock_hook = mock_hook_cls.return_value
         mock_hook.host = UNITY_TABLE.host
         # 120 maintenance commits above v2 WRITE (requires LIMIT 50 -> 100 -> 200)
-        history = [[v, "2026-10-05 12:00:00", "u1", "user1", "OPTIMIZE"] for v in range(122, 2, -1)] + [
-            [2, "2026-10-05 12:02:00", "u1", "user1", "WRITE"],
-            [1, "2026-10-05 12:01:00", "u1", "user1", "WRITE"],
+        history = [
+            {"version": v, "timestamp": "2026-10-05 12:00:00", "operation": "OPTIMIZE"}
+            for v in range(122, 2, -1)
+        ] + [
+            {"version": 2, "timestamp": "2026-10-05 12:02:00", "operation": "WRITE"},
+            {"version": 1, "timestamp": "2026-10-05 12:01:00", "operation": "WRITE"},
         ]
         mock_hook.run.side_effect = lambda sql, handler=None: history[: int(sql.split("LIMIT ")[1])]
 
@@ -984,9 +996,9 @@ class TestDatabricksDeltaTableVersionSensor:
         assert mock_hook.run.call_count == 3
         calls = [c.args[0] for c in mock_hook.run.call_args_list]
         assert calls == [
-            f"DESCRIBE HISTORY {TABLE_NAME} LIMIT 50",
-            f"DESCRIBE HISTORY {TABLE_NAME} LIMIT 100",
-            f"DESCRIBE HISTORY {TABLE_NAME} LIMIT 200",
+            f"DESCRIBE HISTORY {QUOTED_TABLE_NAME} LIMIT 50",
+            f"DESCRIBE HISTORY {QUOTED_TABLE_NAME} LIMIT 100",
+            f"DESCRIBE HISTORY {QUOTED_TABLE_NAME} LIMIT 200",
         ]
 
     @patch("airflow.providers.databricks.sensors.databricks_delta_table.DatabricksSqlHook")
@@ -994,8 +1006,11 @@ class TestDatabricksDeltaTableVersionSensor:
         mock_hook = mock_hook_cls.return_value
         mock_hook.host = UNITY_TABLE.host
         # baseline=1, commits v2..v60 are all OPTIMIZE, v1 is WRITE
-        history = [[v, "2026-10-05 12:00:00", "u1", "user1", "OPTIMIZE"] for v in range(60, 1, -1)] + [
-            [1, "2026-10-05 12:01:00", "u1", "user1", "WRITE"],
+        history = [
+            {"version": v, "timestamp": "2026-10-05 12:00:00", "operation": "OPTIMIZE"}
+            for v in range(60, 1, -1)
+        ] + [
+            {"version": 1, "timestamp": "2026-10-05 12:01:00", "operation": "WRITE"},
         ]
         mock_hook.run.side_effect = lambda sql, handler=None: history[: int(sql.split("LIMIT ")[1])]
 
@@ -1016,9 +1031,12 @@ class TestDatabricksDeltaTableVersionSensor:
         mock_hook = mock_hook_cls.return_value
         mock_hook.host = UNITY_TABLE.host
         # target_version=50 behind 55 maintenance commits (v51..v105 OPTIMIZE, v50 WRITE)
-        history = [[v, "2026-10-05 12:00:00", "u1", "user1", "OPTIMIZE"] for v in range(105, 50, -1)] + [
-            [50, "2026-10-05 12:50:00", "u1", "user1", "WRITE"],
-            [49, "2026-10-05 12:49:00", "u1", "user1", "WRITE"],
+        history = [
+            {"version": v, "timestamp": "2026-10-05 12:00:00", "operation": "OPTIMIZE"}
+            for v in range(105, 50, -1)
+        ] + [
+            {"version": 50, "timestamp": "2026-10-05 12:50:00", "operation": "WRITE"},
+            {"version": 49, "timestamp": "2026-10-05 12:49:00", "operation": "WRITE"},
         ]
         mock_hook.run.side_effect = lambda sql, handler=None: history[: int(sql.split("LIMIT ")[1])]
 
@@ -1034,8 +1052,8 @@ class TestDatabricksDeltaTableVersionSensor:
         assert mock_hook.run.call_count == 2
         calls = [c.args[0] for c in mock_hook.run.call_args_list]
         assert calls == [
-            f"DESCRIBE HISTORY {TABLE_NAME} LIMIT 50",
-            f"DESCRIBE HISTORY {TABLE_NAME} LIMIT 100",
+            f"DESCRIBE HISTORY {QUOTED_TABLE_NAME} LIMIT 50",
+            f"DESCRIBE HISTORY {QUOTED_TABLE_NAME} LIMIT 100",
         ]
 
     @patch("airflow.providers.databricks.sensors.databricks_delta_table.DatabricksSqlHook")
@@ -1043,8 +1061,11 @@ class TestDatabricksDeltaTableVersionSensor:
         mock_hook = mock_hook_cls.return_value
         mock_hook.host = UNITY_TABLE.host
         # Table has historical write at v10, then v11..v15 OPTIMIZE
-        history = [[v, "2026-10-05 12:00:00", "u1", "user1", "OPTIMIZE"] for v in range(15, 10, -1)] + [
-            [10, "2026-10-05 12:10:00", "u1", "user1", "WRITE"],
+        history = [
+            {"version": v, "timestamp": "2026-10-05 12:00:00", "operation": "OPTIMIZE"}
+            for v in range(15, 10, -1)
+        ] + [
+            {"version": 10, "timestamp": "2026-10-05 12:10:00", "operation": "WRITE"},
         ]
         mock_hook.run.side_effect = lambda sql, handler=None: history[: int(sql.split("LIMIT ")[1])]
 
@@ -1062,7 +1083,7 @@ class TestDatabricksDeltaTableVersionSensor:
 
         # Poke 2 with subsequent real WRITE v16 fires
         history_with_v16 = [
-            [16, "2026-10-05 12:16:00", "u1", "user1", "WRITE"],
+            {"version": 16, "timestamp": "2026-10-05 12:16:00", "operation": "WRITE"},
             *history,
         ]
         mock_hook.run.side_effect = lambda sql, handler=None: history_with_v16[: int(sql.split("LIMIT ")[1])]
@@ -1074,9 +1095,10 @@ class TestDatabricksDeltaTableVersionSensor:
         mock_hook.host = UNITY_TABLE.host
         # baseline=10, table recreated at v0 WRITE, followed by 55 maintenance commits (v1..v55 OPTIMIZE)
         recreated_history = [
-            [v, "2026-10-05 12:00:00", "u1", "user1", "OPTIMIZE"] for v in range(55, 0, -1)
+            {"version": v, "timestamp": "2026-10-05 12:00:00", "operation": "OPTIMIZE"}
+            for v in range(55, 0, -1)
         ] + [
-            [0, "2026-10-05 12:00:00", "u1", "user1", "WRITE"],
+            {"version": 0, "timestamp": "2026-10-05 12:00:00", "operation": "WRITE"},
         ]
         mock_hook.run.side_effect = lambda sql, handler=None: recreated_history[: int(sql.split("LIMIT ")[1])]
 
@@ -1106,9 +1128,12 @@ class TestDatabricksDeltaTableVersionSensor:
         mock_hook = mock_hook_cls.return_value
         mock_hook.host = UNITY_TABLE.host
         # baseline=10, commits: v3..v60 OPTIMIZE, v2 WRITE (not recreated, raw version 60 >= 10)
-        history = [[v, "2026-10-05 12:00:00", "u1", "user1", "OPTIMIZE"] for v in range(60, 2, -1)] + [
-            [2, "2026-10-05 12:02:00", "u1", "user1", "WRITE"],
-            [1, "2026-10-05 12:01:00", "u1", "user1", "WRITE"],
+        history = [
+            {"version": v, "timestamp": "2026-10-05 12:00:00", "operation": "OPTIMIZE"}
+            for v in range(60, 2, -1)
+        ] + [
+            {"version": 2, "timestamp": "2026-10-05 12:02:00", "operation": "WRITE"},
+            {"version": 1, "timestamp": "2026-10-05 12:01:00", "operation": "WRITE"},
         ]
         mock_hook.run.side_effect = lambda sql, handler=None: history[: int(sql.split("LIMIT ")[1])]
 
@@ -1138,6 +1163,8 @@ class TestDatabricksDeltaTableVersionSensor:
         with pytest.raises(AirflowException, match="returned empty or malformed history"):
             sensor.poke(context)
 
-        mock_hook.run.return_value = [["not_an_int", "2026-10-05", "u", "u", "WRITE"]]
+        mock_hook.run.return_value = [
+            {"version": "not_an_int", "timestamp": "2026-10-05", "operation": "WRITE"}
+        ]
         with pytest.raises(AirflowException, match="returned empty or malformed history"):
             sensor.poke(context)

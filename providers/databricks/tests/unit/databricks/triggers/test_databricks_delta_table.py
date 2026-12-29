@@ -18,20 +18,29 @@
 from __future__ import annotations
 
 import time
+from collections import namedtuple
 from unittest import mock
 from unittest.mock import patch
 
 import pytest
+from databricks.sql.exc import RequestError, ServerOperationError
 
+from airflow.providers.databricks.exceptions import (
+    DatabricksApiError,
+    DatabricksDeltaTableError,
+    DatabricksSqlExecutionError,
+    DatabricksSqlExecutionTimeout,
+)
 from airflow.providers.databricks.triggers.databricks_delta_table import (
     DatabricksDeltaTableVersionTrigger,
     DeltaVersionInfo,
-    parse_oldest_raw_delta_version,
-    parse_raw_delta_version,
+    scan_delta_history_version,
 )
+from airflow.providers.databricks.utils.delta_table import read_delta_history
 from airflow.triggers.base import TriggerEvent
 
 TABLE_NAME = "main.default.users"
+QUOTED_TABLE_NAME = "`main`.`default`.`users`"
 CONN_ID = "databricks_default"
 
 
@@ -225,7 +234,7 @@ class TestDatabricksDeltaTableVersionTrigger:
     @pytest.mark.asyncio
     @patch.object(DatabricksDeltaTableVersionTrigger, "_get_version")
     async def test_run_permanent_error_missing_table(self, mock_get_version):
-        mock_get_version.side_effect = Exception(
+        mock_get_version.side_effect = ServerOperationError(
             "TABLE_OR_VIEW_NOT_FOUND: The table or view cannot be found."
         )
         trigger = DatabricksDeltaTableVersionTrigger(
@@ -244,7 +253,9 @@ class TestDatabricksDeltaTableVersionTrigger:
     @pytest.mark.asyncio
     @patch.object(DatabricksDeltaTableVersionTrigger, "_get_version")
     async def test_run_permanent_error_permission_denied(self, mock_get_version):
-        mock_get_version.side_effect = Exception("[PERMISSION_DENIED] User lacks SELECT privilege on table.")
+        mock_get_version.side_effect = ServerOperationError(
+            "[PERMISSION_DENIED] User lacks SELECT privilege on table."
+        )
         trigger = DatabricksDeltaTableVersionTrigger(
             table_name=TABLE_NAME,
             databricks_conn_id=CONN_ID,
@@ -262,7 +273,7 @@ class TestDatabricksDeltaTableVersionTrigger:
     @patch.object(DatabricksDeltaTableVersionTrigger, "_get_version")
     async def test_run_transient_error_retries_and_succeeds(self, mock_get_version):
         mock_get_version.side_effect = [
-            Exception("Connection reset by peer"),
+            ConnectionResetError("Connection reset by peer"),
             DeltaVersionInfo(6, "2026-10-05 12:00:00", "WRITE", 6),
         ]
         trigger = DatabricksDeltaTableVersionTrigger(
@@ -322,10 +333,10 @@ class TestDatabricksDeltaTableVersionTrigger:
         # version 3: OPTIMIZE
         # version 2: WRITE
         mock_hook.run.return_value = [
-            [5, "2026-10-05 12:05:00", "u1", "user1", "VACUUM END"],
-            [4, "2026-10-05 12:04:00", "u1", "user1", "VACUUM START"],
-            [3, "2026-10-05 12:03:00", "u1", "user1", "OPTIMIZE"],
-            [2, "2026-10-05 12:02:00", "u1", "user1", "WRITE"],
+            {"version": 5, "timestamp": "2026-10-05 12:05:00", "operation": "VACUUM END"},
+            {"version": 4, "timestamp": "2026-10-05 12:04:00", "operation": "VACUUM START"},
+            {"version": 3, "timestamp": "2026-10-05 12:03:00", "operation": "OPTIMIZE"},
+            {"version": 2, "timestamp": "2026-10-05 12:02:00", "operation": "WRITE"},
         ]
         trigger = DatabricksDeltaTableVersionTrigger(
             table_name=TABLE_NAME,
@@ -337,17 +348,19 @@ class TestDatabricksDeltaTableVersionTrigger:
         assert version_info.timestamp == "2026-10-05 12:02:00"
         assert version_info.operation == "WRITE"
         assert version_info.raw_version == 5
-        mock_hook.run.assert_called_once_with(f"DESCRIBE HISTORY {TABLE_NAME} LIMIT 50", handler=mock.ANY)
+        mock_hook.run.assert_called_once_with(
+            f"DESCRIBE HISTORY {QUOTED_TABLE_NAME} LIMIT 50", handler=mock.ANY
+        )
 
     @pytest.mark.asyncio
     @patch("airflow.providers.databricks.triggers.databricks_delta_table.DatabricksSqlHook")
     async def test_run_skips_maintenance_delta_operations_end_to_end(self, mock_hook_cls):
         mock_hook = mock_hook_cls.return_value
         mock_hook.run.return_value = [
-            [5, "2026-10-05 12:05:00", "u1", "user1", "VACUUM END"],
-            [4, "2026-10-05 12:04:00", "u1", "user1", "VACUUM START"],
-            [3, "2026-10-05 12:03:00", "u1", "user1", "OPTIMIZE"],
-            [2, "2026-10-05 12:02:00", "u1", "user1", "WRITE"],
+            {"version": 5, "timestamp": "2026-10-05 12:05:00", "operation": "VACUUM END"},
+            {"version": 4, "timestamp": "2026-10-05 12:04:00", "operation": "VACUUM START"},
+            {"version": 3, "timestamp": "2026-10-05 12:03:00", "operation": "OPTIMIZE"},
+            {"version": 2, "timestamp": "2026-10-05 12:02:00", "operation": "WRITE"},
         ]
         trigger = DatabricksDeltaTableVersionTrigger(
             table_name=TABLE_NAME,
@@ -368,8 +381,8 @@ class TestDatabricksDeltaTableVersionTrigger:
     async def test_run_only_maintenance_operations_times_out_without_firing(self, mock_hook_cls):
         mock_hook = mock_hook_cls.return_value
         mock_hook.run.return_value = [
-            [5, "2026-10-05 12:05:00", "u1", "user1", "VACUUM END"],
-            [4, "2026-10-05 12:04:00", "u1", "user1", "OPTIMIZE"],
+            {"version": 5, "timestamp": "2026-10-05 12:05:00", "operation": "VACUUM END"},
+            {"version": 4, "timestamp": "2026-10-05 12:04:00", "operation": "OPTIMIZE"},
         ]
         trigger = DatabricksDeltaTableVersionTrigger(
             table_name=TABLE_NAME,
@@ -387,8 +400,8 @@ class TestDatabricksDeltaTableVersionTrigger:
     def test_get_version_latest_row_write_selected_normally(self, mock_hook_cls):
         mock_hook = mock_hook_cls.return_value
         mock_hook.run.return_value = [
-            [5, "2026-10-05 12:05:00", "u1", "user1", "WRITE"],
-            [4, "2026-10-05 12:04:00", "u1", "user1", "OPTIMIZE"],
+            {"version": 5, "timestamp": "2026-10-05 12:05:00", "operation": "WRITE"},
+            {"version": 4, "timestamp": "2026-10-05 12:04:00", "operation": "OPTIMIZE"},
         ]
         trigger = DatabricksDeltaTableVersionTrigger(
             table_name=TABLE_NAME,
@@ -401,10 +414,10 @@ class TestDatabricksDeltaTableVersionTrigger:
     def test_get_version_maintenance_casing_insensitivity(self, mock_hook_cls):
         mock_hook = mock_hook_cls.return_value
         mock_hook.run.return_value = [
-            [5, "2026-10-05 12:05:00", "u1", "user1", "  optimize  "],
-            [4, "2026-10-05 12:04:00", "u1", "user1", "Vacuum Start"],
-            [3, "2026-10-05 12:03:00", "u1", "user1", " vacuum end "],
-            [2, "2026-10-05 12:02:00", "u1", "user1", "WRITE"],
+            {"version": 5, "timestamp": "2026-10-05 12:05:00", "operation": "  optimize  "},
+            {"version": 4, "timestamp": "2026-10-05 12:04:00", "operation": "Vacuum Start"},
+            {"version": 3, "timestamp": "2026-10-05 12:03:00", "operation": " vacuum end "},
+            {"version": 2, "timestamp": "2026-10-05 12:02:00", "operation": "WRITE"},
         ]
         trigger = DatabricksDeltaTableVersionTrigger(
             table_name=TABLE_NAME,
@@ -417,8 +430,8 @@ class TestDatabricksDeltaTableVersionTrigger:
     def test_get_version_only_maintenance_operations_returns_none(self, mock_hook_cls):
         mock_hook = mock_hook_cls.return_value
         mock_hook.run.return_value = [
-            [5, "2026-10-05 12:05:00", "u1", "user1", "VACUUM END"],
-            [4, "2026-10-05 12:04:00", "u1", "user1", "OPTIMIZE"],
+            {"version": 5, "timestamp": "2026-10-05 12:05:00", "operation": "VACUUM END"},
+            {"version": 4, "timestamp": "2026-10-05 12:04:00", "operation": "OPTIMIZE"},
         ]
         trigger = DatabricksDeltaTableVersionTrigger(
             table_name=TABLE_NAME,
@@ -432,13 +445,13 @@ class TestDatabricksDeltaTableVersionTrigger:
     async def test_run_maintenance_commits_then_later_write_fires(self, mock_hook_cls):
         mock_hook = mock_hook_cls.return_value
         maint_history = [
-            [5, "2026-10-05 12:05:00", "u1", "user1", "VACUUM END"],
-            [4, "2026-10-05 12:04:00", "u1", "user1", "VACUUM START"],
-            [3, "2026-10-05 12:03:00", "u1", "user1", "OPTIMIZE"],
-            [2, "2026-10-05 12:02:00", "u1", "user1", "WRITE"],
+            {"version": 5, "timestamp": "2026-10-05 12:05:00", "operation": "VACUUM END"},
+            {"version": 4, "timestamp": "2026-10-05 12:04:00", "operation": "VACUUM START"},
+            {"version": 3, "timestamp": "2026-10-05 12:03:00", "operation": "OPTIMIZE"},
+            {"version": 2, "timestamp": "2026-10-05 12:02:00", "operation": "WRITE"},
         ]
         write_v6_history = [
-            [6, "2026-10-05 12:06:00", "u1", "user1", "WRITE"],
+            {"version": 6, "timestamp": "2026-10-05 12:06:00", "operation": "WRITE"},
             *maint_history,
         ]
         # First query returns maintenance over v2 (same as baseline 2, does not fire)
@@ -464,8 +477,8 @@ class TestDatabricksDeltaTableVersionTrigger:
         mock_hook = mock_hook_cls.return_value
         # Recreated at v0, optimized at v1
         mock_hook.run.return_value = [
-            [1, "2026-10-05 12:01:00", "u1", "user1", "OPTIMIZE"],
-            [0, "2026-10-05 12:00:00", "u1", "user1", "CREATE TABLE"],
+            {"version": 1, "timestamp": "2026-10-05 12:01:00", "operation": "OPTIMIZE"},
+            {"version": 0, "timestamp": "2026-10-05 12:00:00", "operation": "CREATE TABLE"},
         ]
         trigger = DatabricksDeltaTableVersionTrigger(
             table_name=TABLE_NAME,
@@ -487,16 +500,16 @@ class TestDatabricksDeltaTableVersionTrigger:
     ):
         mock_hook = mock_hook_cls.return_value
         maint_history = [
-            [50, "2026-10-05 12:50:00", "u1", "user1", "VACUUM END"],
-            [49, "2026-10-05 12:49:00", "u1", "user1", "VACUUM START"],
-            [48, "2026-10-05 12:48:00", "u1", "user1", "OPTIMIZE"],
+            {"version": 50, "timestamp": "2026-10-05 12:50:00", "operation": "VACUUM END"},
+            {"version": 49, "timestamp": "2026-10-05 12:49:00", "operation": "VACUUM START"},
+            {"version": 48, "timestamp": "2026-10-05 12:48:00", "operation": "OPTIMIZE"},
         ]
         more_maint = [
-            [51, "2026-10-05 12:51:00", "u1", "user1", "OPTIMIZE"],
+            {"version": 51, "timestamp": "2026-10-05 12:51:00", "operation": "OPTIMIZE"},
             *maint_history,
         ]
         write_v52 = [
-            [52, "2026-10-05 12:52:00", "u1", "user1", "WRITE"],
+            {"version": 52, "timestamp": "2026-10-05 12:52:00", "operation": "WRITE"},
             *more_maint,
         ]
         # Query 1: only maintenance (establishes baseline v50, does not fire)
@@ -522,12 +535,12 @@ class TestDatabricksDeltaTableVersionTrigger:
     async def test_run_explicit_target_version_with_maintenance_rows(self, mock_hook_cls):
         mock_hook = mock_hook_cls.return_value
         maint_history = [
-            [50, "2026-10-05 12:50:00", "u1", "user1", "VACUUM END"],
-            [49, "2026-10-05 12:49:00", "u1", "user1", "OPTIMIZE"],
-            [48, "2026-10-05 12:48:00", "u1", "user1", "WRITE"],
+            {"version": 50, "timestamp": "2026-10-05 12:50:00", "operation": "VACUUM END"},
+            {"version": 49, "timestamp": "2026-10-05 12:49:00", "operation": "OPTIMIZE"},
+            {"version": 48, "timestamp": "2026-10-05 12:48:00", "operation": "WRITE"},
         ]
         write_v51 = [
-            [51, "2026-10-05 12:51:00", "u1", "user1", "WRITE"],
+            {"version": 51, "timestamp": "2026-10-05 12:51:00", "operation": "WRITE"},
             *maint_history,
         ]
         # Query 1: maintenance commit v50 over write v48 does not meet target 50
@@ -547,18 +560,40 @@ class TestDatabricksDeltaTableVersionTrigger:
         assert event.payload["operation"] == "WRITE"
         assert event.payload["timestamp"] == "2026-10-05 12:51:00"
 
-    def test_parse_raw_delta_version(self):
-        assert parse_raw_delta_version(None) is None
-        assert parse_raw_delta_version([]) is None
+    def test_read_history_by_column_name(self):
+        row_type = namedtuple("HistoryRow", ["operation", "timestamp", "version"])
 
-        rows = [
-            [50, "2026-10-05 12:50:00", "u1", "user1", "VACUUM END"],
-            [49, "2026-10-05 12:49:00", "u1", "user1", "OPTIMIZE"],
-        ]
-        assert parse_raw_delta_version(rows) == 50
+        hook = mock.Mock()
+        hook.run.return_value = [row_type("WRITE", "2026-10-05 12:50:00", "42")]
 
-        rows_str = [["42", "2026-10-05 12:50:00"]]
-        assert parse_raw_delta_version(rows_str) == 42
+        entries = read_delta_history(hook, QUOTED_TABLE_NAME, limit=50)
+
+        assert entries[0].version == 42
+        assert entries[0].operation == "WRITE"
+        assert entries[0].timestamp == "2026-10-05 12:50:00"
+
+    def test_empty_history(self):
+        hook = mock.Mock()
+
+        for rows in (None, []):
+            hook.run.return_value = rows
+            assert read_delta_history(hook, QUOTED_TABLE_NAME, limit=50) == []
+
+    def test_history_query_quotes_identifiers(self):
+        hook = mock.Mock()
+        hook.run.return_value = [{"version": 9, "operation": "WRITE", "timestamp": None}]
+
+        result = scan_delta_history_version(
+            hook,
+            "my-catalog.default.users",
+            baseline_version=1,
+        )
+
+        assert result.effective_version == 9
+        hook.run.assert_called_once_with(
+            "DESCRIBE HISTORY `my-catalog`.`default`.`users` LIMIT 50",
+            handler=mock.ANY,
+        )
 
     # -------------------------------------------------------------------------
     # Adaptive Delta History Scan Regression Tests (PR #74225 Reviewer Blocker)
@@ -571,9 +606,12 @@ class TestDatabricksDeltaTableVersionTrigger:
     ):
         mock_hook = mock_hook_cls.return_value
         # Reviewer scenario: baseline_version=1, WRITE v2, followed by 53 maintenance commits (v3..v55)
-        history = [[v, f"2026-10-05 12:{v:02d}:00", "u1", "user1", "OPTIMIZE"] for v in range(55, 2, -1)] + [
-            [2, "2026-10-05 12:02:00", "u1", "user1", "WRITE"],
-            [1, "2026-10-05 12:01:00", "u1", "user1", "WRITE"],
+        history = [
+            {"version": v, "timestamp": f"2026-10-05 12:{v:02d}:00", "operation": "OPTIMIZE"}
+            for v in range(55, 2, -1)
+        ] + [
+            {"version": 2, "timestamp": "2026-10-05 12:02:00", "operation": "WRITE"},
+            {"version": 1, "timestamp": "2026-10-05 12:01:00", "operation": "WRITE"},
         ]
         mock_hook.run.side_effect = lambda sql, handler=None: history[: int(sql.split("LIMIT ")[1])]
 
@@ -596,8 +634,8 @@ class TestDatabricksDeltaTableVersionTrigger:
         assert mock_hook.run.call_count == 2
         calls = [c.args[0] for c in mock_hook.run.call_args_list]
         assert calls == [
-            f"DESCRIBE HISTORY {TABLE_NAME} LIMIT 50",
-            f"DESCRIBE HISTORY {TABLE_NAME} LIMIT 100",
+            f"DESCRIBE HISTORY {QUOTED_TABLE_NAME} LIMIT 50",
+            f"DESCRIBE HISTORY {QUOTED_TABLE_NAME} LIMIT 100",
         ]
 
     @pytest.mark.asyncio
@@ -605,9 +643,12 @@ class TestDatabricksDeltaTableVersionTrigger:
     async def test_run_adaptive_scan_write_inside_first_50_rows_single_query(self, mock_hook_cls):
         mock_hook = mock_hook_cls.return_value
         # WRITE is within the first 50 rows (v2..v5 OPTIMIZE, v2 WRITE)
-        history = [[v, f"2026-10-05 12:{v:02d}:00", "u1", "user1", "OPTIMIZE"] for v in range(5, 2, -1)] + [
-            [2, "2026-10-05 12:02:00", "u1", "user1", "WRITE"],
-            [1, "2026-10-05 12:01:00", "u1", "user1", "WRITE"],
+        history = [
+            {"version": v, "timestamp": f"2026-10-05 12:{v:02d}:00", "operation": "OPTIMIZE"}
+            for v in range(5, 2, -1)
+        ] + [
+            {"version": 2, "timestamp": "2026-10-05 12:02:00", "operation": "WRITE"},
+            {"version": 1, "timestamp": "2026-10-05 12:01:00", "operation": "WRITE"},
         ]
         mock_hook.run.side_effect = lambda sql, handler=None: history[: int(sql.split("LIMIT ")[1])]
 
@@ -623,16 +664,19 @@ class TestDatabricksDeltaTableVersionTrigger:
         assert event.payload["status"] == "success"
         assert event.payload["version"] == 2
         assert mock_hook.run.call_count == 1
-        assert mock_hook.run.call_args.args[0] == f"DESCRIBE HISTORY {TABLE_NAME} LIMIT 50"
+        assert mock_hook.run.call_args.args[0] == f"DESCRIBE HISTORY {QUOTED_TABLE_NAME} LIMIT 50"
 
     @pytest.mark.asyncio
     @patch("airflow.providers.databricks.triggers.databricks_delta_table.DatabricksSqlHook")
     async def test_run_adaptive_scan_multiple_expansion_steps(self, mock_hook_cls):
         mock_hook = mock_hook_cls.return_value
         # 120 maintenance commits above v2 WRITE (requires LIMIT 50 -> 100 -> 200)
-        history = [[v, "2026-10-05 12:00:00", "u1", "user1", "OPTIMIZE"] for v in range(122, 2, -1)] + [
-            [2, "2026-10-05 12:02:00", "u1", "user1", "WRITE"],
-            [1, "2026-10-05 12:01:00", "u1", "user1", "WRITE"],
+        history = [
+            {"version": v, "timestamp": "2026-10-05 12:00:00", "operation": "OPTIMIZE"}
+            for v in range(122, 2, -1)
+        ] + [
+            {"version": 2, "timestamp": "2026-10-05 12:02:00", "operation": "WRITE"},
+            {"version": 1, "timestamp": "2026-10-05 12:01:00", "operation": "WRITE"},
         ]
         mock_hook.run.side_effect = lambda sql, handler=None: history[: int(sql.split("LIMIT ")[1])]
 
@@ -650,9 +694,9 @@ class TestDatabricksDeltaTableVersionTrigger:
         assert mock_hook.run.call_count == 3
         calls = [c.args[0] for c in mock_hook.run.call_args_list]
         assert calls == [
-            f"DESCRIBE HISTORY {TABLE_NAME} LIMIT 50",
-            f"DESCRIBE HISTORY {TABLE_NAME} LIMIT 100",
-            f"DESCRIBE HISTORY {TABLE_NAME} LIMIT 200",
+            f"DESCRIBE HISTORY {QUOTED_TABLE_NAME} LIMIT 50",
+            f"DESCRIBE HISTORY {QUOTED_TABLE_NAME} LIMIT 100",
+            f"DESCRIBE HISTORY {QUOTED_TABLE_NAME} LIMIT 200",
         ]
 
     @pytest.mark.asyncio
@@ -660,8 +704,11 @@ class TestDatabricksDeltaTableVersionTrigger:
     async def test_run_adaptive_scan_stops_when_no_commit_newer_than_baseline_times_out(self, mock_hook_cls):
         mock_hook = mock_hook_cls.return_value
         # baseline=1, commits v2..v60 are all OPTIMIZE, v1 is WRITE
-        history = [[v, "2026-10-05 12:00:00", "u1", "user1", "OPTIMIZE"] for v in range(60, 1, -1)] + [
-            [1, "2026-10-05 12:01:00", "u1", "user1", "WRITE"],
+        history = [
+            {"version": v, "timestamp": "2026-10-05 12:00:00", "operation": "OPTIMIZE"}
+            for v in range(60, 1, -1)
+        ] + [
+            {"version": 1, "timestamp": "2026-10-05 12:01:00", "operation": "WRITE"},
         ]
         mock_hook.run.side_effect = lambda sql, handler=None: history[: int(sql.split("LIMIT ")[1])]
 
@@ -684,9 +731,12 @@ class TestDatabricksDeltaTableVersionTrigger:
     async def test_run_adaptive_scan_target_version_behind_50_plus_maintenance(self, mock_hook_cls):
         mock_hook = mock_hook_cls.return_value
         # target_version=50 behind 55 maintenance commits (v51..v105 OPTIMIZE, v50 WRITE)
-        history = [[v, "2026-10-05 12:00:00", "u1", "user1", "OPTIMIZE"] for v in range(105, 50, -1)] + [
-            [50, "2026-10-05 12:50:00", "u1", "user1", "WRITE"],
-            [49, "2026-10-05 12:49:00", "u1", "user1", "WRITE"],
+        history = [
+            {"version": v, "timestamp": "2026-10-05 12:00:00", "operation": "OPTIMIZE"}
+            for v in range(105, 50, -1)
+        ] + [
+            {"version": 50, "timestamp": "2026-10-05 12:50:00", "operation": "WRITE"},
+            {"version": 49, "timestamp": "2026-10-05 12:49:00", "operation": "WRITE"},
         ]
         mock_hook.run.side_effect = lambda sql, handler=None: history[: int(sql.split("LIMIT ")[1])]
 
@@ -704,8 +754,8 @@ class TestDatabricksDeltaTableVersionTrigger:
         assert mock_hook.run.call_count == 2
         calls = [c.args[0] for c in mock_hook.run.call_args_list]
         assert calls == [
-            f"DESCRIBE HISTORY {TABLE_NAME} LIMIT 50",
-            f"DESCRIBE HISTORY {TABLE_NAME} LIMIT 100",
+            f"DESCRIBE HISTORY {QUOTED_TABLE_NAME} LIMIT 50",
+            f"DESCRIBE HISTORY {QUOTED_TABLE_NAME} LIMIT 100",
         ]
 
     @pytest.mark.asyncio
@@ -713,11 +763,14 @@ class TestDatabricksDeltaTableVersionTrigger:
     async def test_run_adaptive_scan_auto_enrollment_does_not_fire_on_historical_write(self, mock_hook_cls):
         mock_hook = mock_hook_cls.return_value
         # Table has historical write at v10, then v11..v15 OPTIMIZE
-        history_init = [[v, "2026-10-05 12:00:00", "u1", "user1", "OPTIMIZE"] for v in range(15, 10, -1)] + [
-            [10, "2026-10-05 12:10:00", "u1", "user1", "WRITE"],
+        history_init = [
+            {"version": v, "timestamp": "2026-10-05 12:00:00", "operation": "OPTIMIZE"}
+            for v in range(15, 10, -1)
+        ] + [
+            {"version": 10, "timestamp": "2026-10-05 12:10:00", "operation": "WRITE"},
         ]
         history_with_v16 = [
-            [16, "2026-10-05 12:16:00", "u1", "user1", "WRITE"],
+            {"version": 16, "timestamp": "2026-10-05 12:16:00", "operation": "WRITE"},
             *history_init,
         ]
 
@@ -745,9 +798,10 @@ class TestDatabricksDeltaTableVersionTrigger:
         mock_hook = mock_hook_cls.return_value
         # baseline=100, table recreated at v0 WRITE, followed by 55 maintenance commits (v1..v55 OPTIMIZE)
         recreated_history = [
-            [v, "2026-10-05 12:00:00", "u1", "user1", "OPTIMIZE"] for v in range(55, 0, -1)
+            {"version": v, "timestamp": "2026-10-05 12:00:00", "operation": "OPTIMIZE"}
+            for v in range(55, 0, -1)
         ] + [
-            [0, "2026-10-05 12:00:00", "u1", "user1", "WRITE"],
+            {"version": 0, "timestamp": "2026-10-05 12:00:00", "operation": "WRITE"},
         ]
         mock_hook.run.side_effect = lambda sql, handler=None: recreated_history[: int(sql.split("LIMIT ")[1])]
 
@@ -777,22 +831,27 @@ class TestDatabricksDeltaTableVersionTrigger:
         assert event.payload["status"] == "error"
         assert "was recreated" in event.payload["message"]
 
-    def test_parse_oldest_raw_delta_version(self):
-        assert parse_oldest_raw_delta_version(None) is None
-        assert parse_oldest_raw_delta_version([]) is None
-
-        rows = [
-            [50, "2026-10-05 12:50:00", "u1", "user1", "VACUUM END"],
-            [49, "2026-10-05 12:49:00", "u1", "user1", "OPTIMIZE"],
-            [48, "2026-10-05 12:48:00", "u1", "user1", "WRITE"],
+    def test_history_sorted_by_version(self):
+        hook = mock.Mock()
+        hook.run.return_value = [
+            {"version": 48, "operation": "WRITE"},
+            {"version": 50, "operation": "OPTIMIZE"},
+            {"version": 49, "operation": "WRITE"},
         ]
-        assert parse_oldest_raw_delta_version(rows) == 48
 
-        rows_with_invalid_tail = [
-            [50, "2026-10-05 12:50:00"],
-            ["not_an_int", "2026-10-05 12:49:00"],
+        entries = read_delta_history(hook, QUOTED_TABLE_NAME, limit=50)
+
+        assert [entry.version for entry in entries] == [50, 49, 48]
+
+    def test_malformed_history_raises(self):
+        hook = mock.Mock()
+        hook.run.return_value = [
+            {"version": 50, "operation": "WRITE"},
+            {"version": "not_an_int", "operation": "WRITE"},
         ]
-        assert parse_oldest_raw_delta_version(rows_with_invalid_tail) == 50
+
+        with pytest.raises(DatabricksDeltaTableError, match="malformed history"):
+            read_delta_history(hook, QUOTED_TABLE_NAME, limit=50)
 
     def test_scan_delta_history_version_parity_with_sensor(self):
         from airflow.providers.databricks.sensors.databricks_delta_table import (
@@ -801,9 +860,9 @@ class TestDatabricksDeltaTableVersionTrigger:
 
         mock_hook = mock.MagicMock()
         history = [
-            [55, "2026-10-05 12:55:00", "u1", "user1", "OPTIMIZE"],
-            [2, "2026-10-05 12:02:00", "u1", "user1", "WRITE"],
-            [1, "2026-10-05 12:01:00", "u1", "user1", "WRITE"],
+            {"version": 55, "timestamp": "2026-10-05 12:55:00", "operation": "OPTIMIZE"},
+            {"version": 2, "timestamp": "2026-10-05 12:02:00", "operation": "WRITE"},
+            {"version": 1, "timestamp": "2026-10-05 12:01:00", "operation": "WRITE"},
         ]
         mock_hook.run.side_effect = lambda sql, handler=None: history[: int(sql.split("LIMIT ")[1])]
 
@@ -825,3 +884,57 @@ class TestDatabricksDeltaTableVersionTrigger:
         sensor_ver = sensor._get_latest_version(TABLE_NAME)
 
         assert trigger_ver == sensor_ver == DeltaVersionInfo(2, "2026-10-05 12:02:00", "WRITE", 55)
+
+    @pytest.mark.parametrize(
+        ("status", "permanent"),
+        [
+            (400, True),
+            (401, True),
+            (403, True),
+            (404, True),
+            (408, False),
+            (429, False),
+            (500, False),
+            (502, False),
+            (503, False),
+            (504, False),
+        ],
+    )
+    def test_request_error_classification(self, status, permanent):
+        error = RequestError(
+            "Request failed",
+            context={"http-code": status},
+        )
+
+        assert DatabricksDeltaTableVersionTrigger._is_permanent_error(error) is permanent
+
+    @pytest.mark.parametrize(
+        ("error", "permanent"),
+        [
+            (ValueError("Invalid warehouse"), True),
+            (PermissionError("Access denied"), True),
+            (ServerOperationError("Missing table"), True),
+            (DatabricksDeltaTableError("Malformed history"), True),
+            (DatabricksApiError("Unauthorized", http_status_code=401), True),
+            (DatabricksApiError("Unavailable", http_status_code=503), False),
+            (ConnectionResetError("Connection lost"), False),
+            (TimeoutError("Network timeout"), False),
+            (DatabricksSqlExecutionTimeout("Query timeout"), False),
+            (Exception("Unknown error"), True),
+        ],
+    )
+    def test_structured_error_classification(self, error, permanent):
+        assert DatabricksDeltaTableVersionTrigger._is_permanent_error(error) is permanent
+
+    @pytest.mark.parametrize(
+        ("cause", "permanent"),
+        [
+            (ServerOperationError("Missing table"), True),
+            (ConnectionResetError("Connection lost"), False),
+        ],
+    )
+    def test_wrapped_sql_error_classification(self, cause, permanent):
+        error = DatabricksSqlExecutionError("SQL execution failed")
+        error.__cause__ = cause
+
+        assert DatabricksDeltaTableVersionTrigger._is_permanent_error(error) is permanent

@@ -19,49 +19,30 @@ from __future__ import annotations
 
 import asyncio
 import time
-from collections.abc import Sequence
 from typing import Any, NamedTuple
 
+import requests
 from asgiref.sync import sync_to_async
+from databricks.sql.exc import RequestError
 
 from airflow.providers.common.compat.sdk import AirflowFailException
-from airflow.providers.common.sql.hooks.handlers import fetch_all_handler
+from airflow.providers.databricks.exceptions import (
+    DatabricksApiError,
+    DatabricksDeltaTableError,
+    DatabricksSqlExecutionError,
+    DatabricksSqlExecutionTimeout,
+)
 from airflow.providers.databricks.hooks.databricks_sql import DatabricksSqlHook
+from airflow.providers.databricks.utils.delta_table import (
+    DEFAULT_IGNORED_OPERATIONS,
+    quote_identifier,
+    read_delta_history,
+)
 from airflow.triggers.base import BaseTrigger, TriggerEvent
 
 DEFAULT_DELTA_HISTORY_LIMIT: int = 50
 
-IGNORED_DELTA_OPERATIONS: frozenset[str] = frozenset(
-    {
-        "OPTIMIZE",
-        "VACUUM START",
-        "VACUUM END",
-    }
-)
-
-
-def parse_raw_delta_version(result: Sequence[Any] | None) -> int | None:
-    """
-    Extract the newest raw Delta version from history rows (row 0), regardless of operation.
-
-    :param result: Sequence of rows returned from DESCRIBE HISTORY.
-    :return: Integer version of the latest commit, or None if history is empty/invalid.
-    """
-    if not isinstance(result, Sequence) or not result:
-        return None
-
-    for row in result:
-        if not isinstance(row, Sequence) or not row:
-            continue
-        version_raw = row[0]
-        if not isinstance(version_raw, (int, str)):
-            continue
-        try:
-            return int(version_raw)
-        except (ValueError, TypeError):
-            continue
-
-    return None
+IGNORED_DELTA_OPERATIONS = frozenset(DEFAULT_IGNORED_OPERATIONS)
 
 
 class DeltaVersionInfo(NamedTuple):
@@ -71,30 +52,6 @@ class DeltaVersionInfo(NamedTuple):
     timestamp: str | None
     operation: str | None
     raw_version: int | None
-
-
-def parse_oldest_raw_delta_version(result: Sequence[Any] | None) -> int | None:
-    """
-    Extract the oldest raw Delta version from the end of history rows.
-
-    :param result: Sequence of rows returned from DESCRIBE HISTORY.
-    :return: Integer version of the oldest commit in the batch, or None if history is empty/invalid.
-    """
-    if not isinstance(result, Sequence) or not result:
-        return None
-
-    for row in reversed(result):
-        if not isinstance(row, Sequence) or not row:
-            continue
-        version_raw = row[0]
-        if not isinstance(version_raw, (int, str)):
-            continue
-        try:
-            return int(version_raw)
-        except (ValueError, TypeError):
-            continue
-
-    return None
 
 
 def scan_delta_history_version(
@@ -127,21 +84,31 @@ def scan_delta_history_version(
     newest_raw_version: int | None = None
 
     while True:
-        sql = f"DESCRIBE HISTORY {table_name} LIMIT {limit}"
-        result = hook.run(sql, handler=fetch_all_handler)
+        quoted_table = ".".join(quote_identifier(part) for part in table_name.split("."))
+        result = read_delta_history(hook, quoted_table, limit=limit)
 
-        if not isinstance(result, Sequence) or not result:
+        if not result:
             if first_query:
                 return DeltaVersionInfo(None, None, None, None)
             return DeltaVersionInfo(None, None, None, newest_raw_version)
 
-        raw_ver = parse_raw_delta_version(result)
+        raw_ver = result[0].version
         if first_query:
             newest_raw_version = raw_ver
             if newest_raw_version is None:
                 return DeltaVersionInfo(None, None, None, None)
 
-        eff_ver, ts, op = parse_effective_delta_version(result)
+        effective = next(
+            (
+                entry
+                for entry in result
+                if entry.operation is None or entry.operation.strip().upper() not in IGNORED_DELTA_OPERATIONS
+            ),
+            None,
+        )
+        eff_ver = effective.version if effective else None
+        ts = effective.timestamp if effective else None
+        op = effective.operation if effective else None
 
         # 1. Automatic enrollment (before baseline is established):
         # We only need the newest raw version from the initial window.
@@ -156,7 +123,7 @@ def scan_delta_history_version(
             if eff_ver is not None:
                 return DeltaVersionInfo(eff_ver, ts, op, newest_raw_version)
 
-            oldest_raw = parse_oldest_raw_delta_version(result)
+            oldest_raw = result[-1].version
             if (oldest_raw is not None and oldest_raw <= target_version) or len(result) < limit:
                 return DeltaVersionInfo(None, None, None, newest_raw_version)
 
@@ -172,7 +139,7 @@ def scan_delta_history_version(
             if eff_ver is not None:
                 return DeltaVersionInfo(eff_ver, ts, op, newest_raw_version)
 
-            oldest_raw = parse_oldest_raw_delta_version(result)
+            oldest_raw = result[-1].version
             reached_boundary = (
                 (
                     oldest_raw is not None
@@ -189,45 +156,6 @@ def scan_delta_history_version(
             limit *= 2
             first_query = False
             continue
-
-
-def parse_effective_delta_version(
-    result: Sequence[Any] | None,
-) -> tuple[int | None, str | None, str | None]:
-    """
-    Extract the newest data-changing Delta version, timestamp, and operation from history rows.
-
-    Inspects recent history rows in reverse chronological order (as returned by
-    ``DESCRIBE HISTORY``) and skips maintenance-only operations such as OPTIMIZE
-    and VACUUM.
-
-    :param result: Sequence of rows returned from ``DESCRIBE HISTORY``.
-    :return: Tuple of ``(version, timestamp, operation)`` for the newest relevant
-        data-changing commit, or ``(None, None, None)`` if no matching commit is found.
-    """
-    if not isinstance(result, Sequence) or not result:
-        return None, None, None
-
-    for row in result:
-        if not isinstance(row, Sequence) or not row:
-            continue
-        version_raw = row[0]
-        if not isinstance(version_raw, (int, str)):
-            continue
-        try:
-            version = int(version_raw)
-        except (ValueError, TypeError):
-            continue
-
-        timestamp = str(row[1]) if len(row) > 1 and row[1] is not None else None
-        operation = str(row[4]) if len(row) > 4 and row[4] is not None else None
-
-        if operation is not None and operation.strip().upper() in IGNORED_DELTA_OPERATIONS:
-            continue
-
-        return version, timestamp, operation
-
-    return None, None, None
 
 
 class DatabricksDeltaTableVersionTrigger(BaseTrigger):
@@ -357,30 +285,44 @@ class DatabricksDeltaTableVersionTrigger(BaseTrigger):
 
     @staticmethod
     def _is_permanent_error(exc: Exception) -> bool:
-        """
-        Check if an error querying Delta table version is permanent.
-
-        Permanent failures include missing table/view errors and authorization/permission failures.
-        Transient failures (e.g. connection drops, network timeouts) should be retried.
-        """
-        if isinstance(exc, (PermissionError, AirflowFailException)):
-            return True
-        msg = str(exc).upper()
-        permanent_patterns = (
-            "TABLE_OR_VIEW_NOT_FOUND",
-            "TABLE OR VIEW NOT FOUND",
-            "PERMISSION_DENIED",
-            "PERMISSION DENIED",
-            "ACCESS_DENIED",
-            "ACCESS DENIED",
-            "DOES NOT EXIST",
-            "NOT FOUND",
-            "UNAUTHORIZED",
-            "FORBIDDEN",
-            "ANALYSISEXCEPTION",
-            "PARSE_SYNTAX_ERROR",
+        """Retry only recognized transient connection and service failures."""
+        transient_errors = (
+            ConnectionError,
+            TimeoutError,
+            requests.exceptions.ConnectionError,
+            requests.exceptions.Timeout,
+            DatabricksSqlExecutionTimeout,
         )
-        return any(pattern in msg for pattern in permanent_patterns)
+
+        while isinstance(exc, DatabricksSqlExecutionError):
+            if isinstance(exc, DatabricksSqlExecutionTimeout):
+                return False
+            if not isinstance(exc.__cause__, Exception):
+                return True
+            exc = exc.__cause__
+
+        if isinstance(exc, (PermissionError, AirflowFailException, DatabricksDeltaTableError)):
+            return True
+
+        if isinstance(exc, transient_errors):
+            return False
+
+        if isinstance(exc, DatabricksApiError):
+            status = exc.http_status_code
+        elif isinstance(exc, RequestError):
+            status = exc.context.get("http-code")
+            if status is None:
+                original = exc.context.get("original-exception")
+                return not (
+                    isinstance(original, transient_errors) or isinstance(exc.__cause__, transient_errors)
+                )
+        else:
+            return True
+
+        try:
+            return int(status) not in {408, 429, 500, 502, 503, 504}
+        except (TypeError, ValueError):
+            return True
 
     async def run(self):
         while time.time() < self.end_time:

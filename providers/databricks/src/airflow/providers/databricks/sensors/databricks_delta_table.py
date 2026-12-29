@@ -28,7 +28,6 @@ from airflow.providers.common.compat.sdk import (
     BaseSensorOperator,
     conf,
 )
-from airflow.providers.databricks.exceptions import DatabricksDeltaTableConfigurationError
 from airflow.providers.databricks.hooks.databricks_sql import DatabricksSqlHook
 from airflow.providers.databricks.triggers.databricks_delta_table import (
     DatabricksDeltaTableVersionTrigger,
@@ -125,7 +124,7 @@ class DatabricksDeltaTableVersionSensor(BaseSensorOperator):
         super().__init__(outlets=outlets, **kwargs)
 
         if self.mode == "reschedule" and baseline_version is None and target_version is None:
-            raise DatabricksDeltaTableConfigurationError(
+            raise ValueError(
                 "DatabricksDeltaTableVersionSensor does not support mode='reschedule' when neither "
                 "'baseline_version' nor 'target_version' is specified. Automatic baseline enrollment "
                 "is lost across reschedules. Provide an explicit baseline_version or target_version, "
