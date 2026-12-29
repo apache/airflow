@@ -38,7 +38,9 @@ deterministic control and agent autonomy.
                                    → build_review_body     (@task)
                                    → review_report         (ApprovalOperator)
 
-The pipeline gathers evidence deterministically, then uses LLMs only for
+The pipeline checks each AIP's wiki page against ``aip.spec.yaml``, which says
+what an AIP must contain, and lists what is missing for the reviewer. It
+gathers evidence deterministically, then uses LLMs only for
 analysis and synthesis -- with a three-layer quality pipeline (structured
 output → AI validation → arithmetic correction) to prevent hallucination.
 
@@ -90,6 +92,8 @@ from typing import Literal
 from pydantic import BaseModel
 from pydantic_ai.usage import UsageLimits
 
+from airflow.providers.common.ai.document_parsers.html import html_to_text
+from airflow.providers.common.ai.document_spec import DocumentSpec
 from airflow.providers.common.ai.operators.agent import AgentOperator
 from airflow.providers.common.ai.operators.llm import LLMOperator
 from airflow.providers.common.ai.skills import AgentSkills
@@ -106,6 +110,8 @@ CONFLUENCE_BASE_URL = "https://cwiki.apache.org/confluence"
 GITHUB_REPO = "apache/airflow"
 GITHUB_API_DELAY = 7  # seconds between unauthenticated GitHub API calls
 DEFAULT_AIP_NUMBERS = "76,99,103,105,108"
+# What an AIP must contain, from the wiki's AIP process and template.
+AIP_SPEC = DocumentSpec.load(Path(__file__).parent / "aip.spec.yaml")
 
 # ---------------------------------------------------------------------------
 # AIP Registry -- page IDs, search aliases, and codebase paths
@@ -307,26 +313,41 @@ def _strip_html_tags(html: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
-def _extract_spec_sections(html: str) -> dict:
-    """Parse Confluence HTML into structured sections by heading."""
-    sections: dict[str, str] = {}
-    current_heading = "introduction"
-    current_text: list[str] = []
+def _read_aip_page(aip_number: int, page: dict) -> dict:
+    """Turn a rendered wiki page into a document: its text, with the Status table's rows as metadata."""
+    html = page["body"]["view"]["value"]
 
-    for part in re.split(r"(<h[1-4][^>]*>.*?</h[1-4]>)", html, flags=re.IGNORECASE | re.DOTALL):
-        heading_match = re.match(r"<h[1-4][^>]*>(.*?)</h[1-4]>", part, re.IGNORECASE | re.DOTALL)
-        if heading_match:
-            if current_text:
-                sections[current_heading] = _strip_html_tags(" ".join(current_text))
-            current_heading = _strip_html_tags(heading_match.group(1)).lower().strip()
-            current_text = []
-        else:
-            current_text.append(part)
+    # The spec finds an AIP's sections by their Markdown headings, so mark the headings, and fence
+    # the code, where a line starting with "#" is a comment.
+    text = re.sub(r"<h([1-6])[^>]*>", lambda tag: tag[0] + "#" * int(tag[1]) + " ", html)
+    text = re.sub(r"(<pre[^>]*>)(.*?)</pre>", r"\1```\n\2\n```</pre>", text, flags=re.DOTALL)
 
-    if current_text:
-        sections[current_heading] = _strip_html_tags(" ".join(current_text))
+    table = html.partition("</table>")[0]
+    cells = re.findall(r"<tr[^>]*>\s*<t[dh][^>]*>(.*?)</t[dh]>\s*<t[dh][^>]*>(.*?)</t[dh]>", table, re.DOTALL)
+    rows = {_strip_html_tags(name): value for name, value in cells}
 
-    return sections
+    def links(row: str) -> list[str]:
+        return re.findall(r'href="(https?://[^"]+)"', rows.get(row, ""))
+
+    # The state is a badge in capitals, such as "COMPLETED", sometimes with a note after it.
+    badge = re.search(r"status-macro[^>]*>(.*?)</span>", rows.get("State", ""))
+    state = badge[1] if badge else ""
+    metadata = {
+        "aip_number": aip_number,
+        "title": page["title"],
+        "state": state if state == "WIP" else state.capitalize(),
+        "authors": re.findall(r'user-mention"[^>]*>(.*?)</a>', rows.get("Authors", "")),
+        "date_created": re.findall(r"\d{4}-\d{2}-\d{2}", rows.get("Date Created", ""))[:1],
+        "page_created": page["history"]["createdDate"][:10],
+        "discussion_thread": links("Discussion Thread"),
+        "vote_thread": links("Vote Thread"),
+        "vote_result_thread": links("Vote Result Thread"),
+        "progress_tracking": links("Progress Tracking (PR/GitHub Project/Issue Label)")
+        + links("GitHub Project"),
+        "version_released": _strip_html_tags(rows.get("Version Released", "")),
+        "umbrella_aip": [int(n) for n in re.findall(r"AIP-(\d+)", rows.get("Umbrella AIP", ""))[:1]],
+    }
+    return {"text": html_to_text(text), "metadata": metadata}
 
 
 # ---------------------------------------------------------------------------
@@ -524,45 +545,23 @@ def example_aip_progress_tracker():
         aip_number = aip["aip_number"]
 
         # --- Confluence spec ---
-        spec_sections: dict[str, str] = {}
-        last_modified = ""
+        expand = "expand=body.view,history,version"
         if aip.get("page_id"):
-            page = _confluence_rest_get(f"/rest/api/content/{aip['page_id']}?expand=body.storage,version")
-            raw_html = page.get("body", {}).get("storage", {}).get("value", "")
-            spec_sections = _extract_spec_sections(raw_html)
-            version_info = page.get("version", {})
-            last_modified = version_info.get("when", "")
+            pages = [_confluence_rest_get(f"/rest/api/content/{aip['page_id']}?{expand}")]
         else:
             cql = urllib.parse.quote(f'space="AIRFLOW" AND title~"AIP-{aip_number}"')
-            results = _confluence_rest_get(f"/rest/api/content/search?cql={cql}&expand=body.storage&limit=1")
-            if results.get("results"):
-                raw_html = results["results"][0].get("body", {}).get("storage", {}).get("value", "")
-                spec_sections = _extract_spec_sections(raw_html)
+            pages = _confluence_rest_get(f"/rest/api/content/search?cql={cql}&{expand}&limit=1")["results"]
 
-        # Build spec text with section budgets
-        spec_parts = []
-        for heading in (
-            "status",
-            "deliverables",
-            "milestones",
-            "phases",
-            "scope",
-            "completion criteria",
-            "definition of done",
-        ):
-            for key, text in spec_sections.items():
-                if heading in key:
-                    spec_parts.append(f"[{key}]: {text[:4000]}")
-                    break
-
-        remaining_budget = 8000 - sum(len(p) for p in spec_parts)
-        for key, text in spec_sections.items():
-            if not any(key in p for p in spec_parts):
-                chunk = text[: min(1000, max(200, remaining_budget))]
-                spec_parts.append(f"[{key}]: {chunk}")
-                remaining_budget -= len(chunk)
-                if remaining_budget <= 0:
-                    break
+        # Check the page against the spec. The tracker reads an AIP whatever its page lacks, so
+        # nothing is held back here: the gaps go to the reviewer. A field that took its default,
+        # such as the date the page was created, isn't a gap.
+        documents = [_read_aip_page(aip_number, page) for page in pages]
+        spec_text = "\n".join(document["text"] for document in documents)
+        results = AIP_SPEC.check(documents).results
+        spec_gaps = [p.message for r in results for p in r.problems if p.kind != "defaulted"]
+        if not pages:
+            spec_gaps = ["no wiki page found"]
+        last_modified = pages[0]["version"]["when"] if pages else ""
 
         # --- GitHub: multi-strategy PR and commit search ---
         seen_pr_numbers: set[int] = set()
@@ -616,7 +615,8 @@ def example_aip_progress_tracker():
             "aip_number": aip_number,
             "title": aip["title"],
             "last_modified": last_modified,
-            "spec_sections": spec_parts,
+            "spec_text": spec_text,
+            "spec_gaps": spec_gaps,
             "prs": prs,
             "commits": commits,
             "file_evidence": file_evidence,
@@ -631,7 +631,7 @@ def example_aip_progress_tracker():
     # ------------------------------------------------------------------
     @task
     def format_analysis_prompt(evidence: dict) -> str:
-        spec_text = "\n".join(evidence.get("spec_sections", [])) or "(spec not available)"
+        spec_text = evidence["spec_text"] or "(spec not available)"
         prs_text = "\n".join(f"  - {pr}" for pr in evidence["prs"]) or "  (none found)"
         commits_text = "\n".join(f"  - {c}" for c in evidence["commits"]) or "  (none found)"
         files_text = "\n".join(evidence.get("file_evidence", [])) or "  (none found)"
@@ -874,10 +874,11 @@ Flag any claims not grounded in the evidence.
 
     # ------------------------------------------------------------------
     # Step 11: Build the review body for the human reviewer, showing
-    # the corrected report, validation verdict, and any flagged claims.
+    # the corrected report, validation verdict, any flagged claims, and
+    # what each AIP's page is missing.
     # ------------------------------------------------------------------
     @task
-    def build_review_body(validated: dict) -> str:
+    def build_review_body(validated: dict, evidence: list[dict]) -> str:
         verdict = validated["verdict"]
         risk = validated["hallucination_risk"]
         flagged = validated["total_claims_flagged"]
@@ -904,12 +905,16 @@ Flag any claims not grounded in the evidence.
                         lines.append(f"  **Replaced with:** {correction}")
                 lines.append("")
 
+        gaps = [f"- {e['title']}: {'; '.join(e['spec_gaps'])}" for e in evidence if e["spec_gaps"]]
+        if gaps:
+            lines += ["## Missing From the AIPs\n", *gaps, ""]
+
         lines.append("---\n")
         lines.append(validated["corrected_report"])
 
         return "\n".join(lines)
 
-    review_body = build_review_body(validated)
+    review_body = build_review_body(validated, evidence)
 
     # ------------------------------------------------------------------
     # Step 12: A maintainer reviews the corrected report.  The DAG

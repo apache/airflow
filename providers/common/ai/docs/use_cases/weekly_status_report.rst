@@ -34,6 +34,8 @@ public, and solves the job a second way with one autonomous agent for comparison
 What this demonstrates
 ----------------------
 
+* :doc:`../document_specs` -- each proposal's wiki page is checked against a spec of what a
+  proposal must contain, and the reviewer sees what is missing.
 * :doc:`../operators/llm` -- mapped ``LLMOperator`` calls with structured output for the
   per-proposal analysis, one bounded by ``UsageLimits`` for the synthesis, and one whose
   only job is validation.
