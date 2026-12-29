@@ -215,6 +215,8 @@ Names are compared as they are written in SQL without quotes. A name that needs 
 Postgres' ``"Orders"`` or the reserved word ``user``, cannot be matched: the warning mode only
 logs a warning or misses the reference, and ``allowed_tables`` refuses the quoted form.
 
+.. _howto/operator:llm_sql_table_warnings:
+
 Warnings from ``table_names``
 """""""""""""""""""""""""""""
 
@@ -233,6 +235,18 @@ too. With ``datasource_config`` set, its table is still compared.
 A warning can name something that is not another table: the ``DUAL`` table, and, in dialects that
 write a recursive CTE without ``RECURSIVE``, such as T-SQL and Oracle, that CTE's reference to
 itself.
+
+When a warning names a table and the query should read it, add the table to ``table_names``.
+In these cases, do something else:
+
+- The names differ only because one has no schema: set ``default_schema``.
+- The name has a catalog, such as ``catalog.schema.table``: it never matches, and listing it in
+  ``table_names`` turns this check off. Ask for names without a catalog in ``system_prompt``.
+- The name differs only in case from a CTE of the query: it was read as a table, because a CTE is
+  matched by its exact spelling. To read the CTE, the query has to spell it as it is defined.
+
+If the query should not read the table and you want the task to fail rather than log, set
+``allowed_tables``.
 
 With ``db_conn_id``, each ``table_names`` entry is passed unchanged to the hook to introspect its
 schema, and most databases do not accept ``schema.table`` there. Describe such tables with

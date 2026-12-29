@@ -929,6 +929,12 @@ class TestLLMSQLQueryOperatorSchemaIntrospection:
 _OUTSIDE = "references tables that are not in table_names or datasource_config: "
 _UNVERIFIABLE = "cannot be checked against table_names and datasource_config"
 _UNQUOTED_HINT = " If a table name does not need quotes, ask for unquoted table names in system_prompt."
+_ADD_TO_TABLE_NAMES = "add them to table_names."
+_ADD_WITH_SCHEMA_CONTEXT = "add them to table_names and describe the tables in schema_context."
+_TABLE_WARNINGS_LINK = (
+    "See https://airflow.apache.org/docs/apache-airflow-providers-common-ai/stable/operators/llm_sql.html"
+    "#howto-operator-llm-sql-table-warnings"
+)
 
 
 def _datasource(table_name: str) -> DataSourceConfig:
@@ -1074,7 +1080,8 @@ class TestLLMSQLQueryOperatorTableScope:
 
         [message] = _get_scope_warnings(caplog)
         assert f"{_OUTSIDE}{table}." in message
-        assert message.endswith("in table_names turns this check off.") is is_catalog_qualified
+        assert ("ask for names without one in system_prompt." in message) is is_catalog_qualified
+        assert ("add them to table_names" in message) is not is_catalog_qualified
 
     def test_unprintable_table_name_is_escaped_in_the_warning(self, caplog):
         op = _make_scoped_operator(table_names=["orders"])
@@ -1086,14 +1093,31 @@ class TestLLMSQLQueryOperatorTableScope:
         assert "write Sal\\u202eary." in message
         assert "\u202e" not in message
 
-    def test_outside_table_warning_explains_a_cte_spelled_in_another_case(self, caplog):
+    @pytest.mark.parametrize(
+        ("sql", "names", "fix"),
+        [
+            pytest.param(
+                "WITH Recent AS (SELECT * FROM orders) SELECT * FROM recent",
+                "recent",
+                "To read the CTE, write Recent.",
+                id="cte-only",
+            ),
+            pytest.param(
+                "WITH Recent AS (SELECT * FROM orders) SELECT * FROM recent, salaries",
+                "recent, salaries",
+                "To read the CTE, write Recent.",
+                id="cte-and-table",
+            ),
+        ],
+    )
+    def test_outside_table_warning_explains_a_cte_spelled_in_another_case(self, caplog, sql, names, fix):
         op = _make_scoped_operator(table_names=["orders"])
 
-        op._check_sql("WITH Recent AS (SELECT * FROM orders) SELECT * FROM recent")
+        op._check_sql(sql)
 
         [message] = _get_scope_warnings(caplog)
-        assert f"{_OUTSIDE}recent." in message
-        assert "To read the CTE, write Recent." in message
+        assert f"{_OUTSIDE}{names}." in message
+        assert f"{fix} {_TABLE_WARNINGS_LINK}" in message
 
     @pytest.mark.parametrize(
         ("sql", "match"),
@@ -1259,9 +1283,23 @@ class TestLLMSQLQueryOperatorTableScope:
 
         [message] = _get_scope_warnings(caplog)
         assert f"{_OUTSIDE}sales.orders." in message
-        # Following "add the table" without a schema_context can fail the task in introspection.
-        assert "needs schema_context when there is no db_conn_id" in message
-        assert "when the name is schema.table" in message
+        assert message.endswith(f"{_ADD_WITH_SCHEMA_CONTEXT} {_TABLE_WARNINGS_LINK}")
+
+    @pytest.mark.parametrize(
+        ("db_conn_id", "table", "fix"),
+        [
+            pytest.param("db", "salaries", _ADD_TO_TABLE_NAMES, id="introspectable"),
+            pytest.param(None, "salaries", _ADD_WITH_SCHEMA_CONTEXT, id="no-db-conn-id"),
+            pytest.param("db", "sales.salaries", _ADD_WITH_SCHEMA_CONTEXT, id="schema-qualified"),
+        ],
+    )
+    def test_add_to_table_names_fix_names_schema_context_when_needed(self, caplog, db_conn_id, table, fix):
+        op = _make_scoped_operator(table_names=["orders"], db_conn_id=db_conn_id)
+
+        op._check_sql(f"SELECT * FROM {table}")
+
+        [message] = _get_scope_warnings(caplog)
+        assert message.endswith(f"{fix} {_TABLE_WARNINGS_LINK}")
 
     def test_default_schema_is_stripped(self):
         op = _make_scoped_operator(allowed_tables=["orders"], default_schema=" public ")

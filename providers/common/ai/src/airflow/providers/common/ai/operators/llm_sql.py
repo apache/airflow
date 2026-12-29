@@ -28,7 +28,6 @@ try:
         DATAFUSION_DIALECT_READINGS,
         DEFAULT_ALLOWED_TYPES,
         SQLSafetyError,
-        _build_cte_case_hint,
         _escape_unprintable,
         canonical_allowed_functions,
         canonical_allowed_tables,
@@ -74,9 +73,9 @@ def _last_sql_refusal(error: BaseException) -> SQLSafetyError | None:
     return None
 
 
-_CATALOG_NAME_HINT = (
-    "A name with a catalog, such as catalog.schema.table, never matches, and listing one in "
-    "table_names turns this check off."
+_TABLE_WARNINGS_URL = (
+    "https://airflow.apache.org/docs/apache-airflow-providers-common-ai/stable/operators/llm_sql.html"
+    "#howto-operator-llm-sql-table-warnings"
 )
 
 
@@ -397,17 +396,26 @@ class LLMSQLQueryOperator(LLMOperator):
                 else "",
             )
         if violations.disallowed_tables:
-            hint = _build_cte_case_hint(violations.near_miss_ctes, violations.disallowed_tables)
+            # Adding a catalog-qualified name to table_names turns the check off, and adding a
+            # misspelled CTE declares a table that does not exist, so both come before adding.
+            misspelled = [name for name in violations.disallowed_tables if name in violations.near_miss_ctes]
             if any(name.count(".") > 1 for name in violations.disallowed_tables):
-                hint = f"{_CATALOG_NAME_HINT} {hint}".rstrip()
+                fix = "A name with a catalog never matches, so ask for names without one in system_prompt."
+            elif misspelled:
+                spellings = ", ".join(" or ".join(violations.near_miss_ctes[name]) for name in misspelled)
+                fix = f"To read the CTE, write {_escape_unprintable(spellings)}."
+            else:
+                fix = "If the query should read them, add them to table_names"
+                # Without these, the added entry can fail the task during schema introspection.
+                if not self.db_conn_id or any("." in name for name in violations.disallowed_tables):
+                    fix += " and describe the tables in schema_context"
+                fix += "."
             self.log.warning(
                 "The generated SQL references tables that are not in table_names or datasource_config: %s. "
-                "The SQL is returned unchanged. Set default_schema if the names differ only because one has no "
-                "schema, otherwise add the table to table_names, or set allowed_tables to reject such SQL. Adding "
-                "to table_names needs schema_context when there is no db_conn_id, and for most databases "
-                "when the name is schema.table.%s",
+                "%s See %s",
                 _escape_unprintable(", ".join(violations.disallowed_tables)),
-                f" {hint}" if hint else "",
+                fix,
+                _TABLE_WARNINGS_URL,
             )
 
     def _find_table_violations(
