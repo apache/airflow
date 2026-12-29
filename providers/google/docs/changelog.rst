@@ -33,10 +33,15 @@ Changelog
 .. TODO before merge — Confirm 23.3.0 without a major bump for #79957.
    Check existing Oracle imports after installing the Google oracle extra.
 
+.. warning::
+    A fresh install with the ``oracle`` extra now provides only the new Oracle Database
+    package. Dags that import ``airflow.providers.oracle.hooks.oracle`` can fail to load.
+    Use the ``oracle.oracledb`` extra and import ``OracleHook`` from
+    ``airflow.providers.oracle.oracledb.hooks.oracle``. To keep the old imports, install
+    or upgrade ``apache-airflow-providers-oracle`` to 4.8.0 or later. Earlier versions
+    register a second hook for the same ``oracle`` connection type.
+
 .. note::
-
-    **Significant change — Cloud Run job cancellation**
-
     When a ``CloudRunExecuteJobOperator`` task is killed, Airflow now requests cancellation
     if it can identify the running execution. For deferred tasks, this requires Airflow 3.3
     or later. Grant the task's service account ``run.executions.cancel``. If the request
@@ -44,9 +49,6 @@ Changelog
     to leave the execution running intentionally.
 
 .. note::
-
-    **Significant change — Deferred Vertex AI custom jobs**
-
     On Airflow 3.3 and later, clearing a deferred ``CreateCustomJobOperator`` task or
     manually marking it as successful or failed now requests cancellation of the Vertex AI
     job if the trigger has its ID. If the request fails, the job may continue running.
@@ -54,19 +56,6 @@ Changelog
     to disable cancellation in both modes.
 
 .. note::
-
-    **Significant change — Oracle imports**
-
-    The ``oracle`` extra now installs ``apache-airflow-providers-oracle-oracledb``.
-    Use the ``oracle.oracledb`` extra and import ``OracleHook`` from
-    ``airflow.providers.oracle.oracledb.hooks.oracle``. If your Dags still use the
-    old imports, install ``apache-airflow-providers-oracle>=4.8.0`` for the compatibility
-    shim. Earlier versions register the same connection type as the new package.
-
-.. note::
-
-    **Significant change — Cloud Storage object names**
-
     Cloud Storage URLs now preserve literal ``#`` and ``?`` characters in object names.
     For example, ``gs://bucket/report#123`` now selects the object ``report#123``.
     To keep reading ``report``, use ``gs://bucket/report``.

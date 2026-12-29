@@ -30,13 +30,10 @@ Changelog
 .....
 
 .. note::
-
-    **Significant change — Trino connection URIs**
-
-    ``TrinoHook.get_uri()`` now writes boolean query parameters as ``true`` or ``false``.
-    This also applies to strings that match either value regardless of case. For example,
-    a connection extra set to ``"TRUE"`` now appears as ``true`` in the URI. Update
-    any comparisons that depend on the original spelling.
+  ``TrinoHook.get_uri()`` now writes boolean query parameters as ``true`` or ``false``.
+  This also applies to strings that match either value regardless of case. For example,
+  a connection extra set to ``"TRUE"`` now appears as ``true`` in the URI. Update
+  any comparisons that depend on the original spelling.
 
 Features
 ~~~~~~~~

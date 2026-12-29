@@ -24,9 +24,6 @@ Changelog
 ......
 
 .. note::
-
-    **Significant change — Permissions for password changes**
-
     Changing a password with ``PATCH /auth/fab/v1/users/{username}`` now requires ``can edit`` on
     ``Passwords`` in addition to ``can edit`` on ``Users``, the same permission as the Reset Password
     page. ``Admin`` has both by default. Add it to custom roles that change passwords through this

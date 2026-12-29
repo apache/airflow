@@ -31,14 +31,11 @@ Changelog
 ......
 
 .. note::
-
-    **Significant change — OpenSearch authentication settings**
-
-    If you set ``[opensearch_configs] http_auth``, leave both ``username`` and ``password``
-    unset in ``[opensearch]``. Combining these settings previously caused a ``TypeError``
-    when creating the client. Airflow now raises a ``ValueError`` naming the conflicting settings.
-    The ``http_auth`` option supports command and secret lookups and is masked in
-    configuration output.
+  If you set ``[opensearch_configs] http_auth``, leave both ``username`` and ``password``
+  unset in ``[opensearch]``. Combining these settings previously caused a ``TypeError``
+  when creating the client. Airflow now raises a ``ValueError`` naming the conflicting settings.
+  The ``http_auth`` option supports command and secret lookups and is masked in
+  configuration output.
 
 Features
 ~~~~~~~~

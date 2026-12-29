@@ -31,14 +31,6 @@ Changelog
 4.6.5
 .....
 
-.. note::
-
-    **Significant change — Reconnecting to a Livy batch**
-
-    After reconnecting to an existing batch, a durable ``LivyOperator`` now returns
-    the batch ID and pushes ``app_id`` to XCom. Downstream tasks can use the same
-    outputs after a retry as after the initial submission.
-
 Bug Fixes
 ~~~~~~~~~
 

@@ -31,14 +31,11 @@ Changelog
 ......
 
 .. note::
-
-    **Significant change — Snowflake notebook parameters**
-
-    ``SnowflakeNotebookOperator`` now builds the SQL statement after rendering its
-    arguments. Jinja expressions in mapped values are passed through as text.
-    For example, if you map over ``notebook_parameters``, have the upstream task
-    resolve the date and return a value such as ``report_20261229``. Passing
-    ``report_{{ ds_nodash }}`` sends the literal expression to the notebook.
+   ``SnowflakeNotebookOperator`` now builds the SQL statement after rendering its
+   arguments. Jinja expressions in mapped values are passed through as text.
+   For example, if you map over ``notebook_parameters``, have the upstream task
+   resolve the date and return a value such as ``report_20261229``. Passing
+   ``report_{{ ds_nodash }}`` sends the literal expression to the notebook.
 
 Bug Fixes
 ~~~~~~~~~

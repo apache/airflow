@@ -31,9 +31,6 @@ Changelog
 .....
 
 .. note::
-
-    **Significant change — Deleting and removing Tableau resources**
-
     ``TableauOperator`` now returns ``None`` after a successful ``delete`` or ``remove``.
     If several resources match, the operator fails before deleting anything.
     Set ``match_with="id"`` and pass the resource ID as ``find`` to select one resource.

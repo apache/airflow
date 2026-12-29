@@ -31,9 +31,6 @@ Changelog
 .....
 
 .. note::
-
-   **Significant change — Redis broker certificate checks**
-
    With ``[celery] ssl_active = True``, Redis workers now check the broker certificate against
    the host in ``broker_url`` by default. A mismatch can prevent workers from connecting.
    Before upgrading, use a broker address covered by the certificate or issue a certificate

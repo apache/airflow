@@ -30,9 +30,6 @@ Changelog
 ......
 
 .. note::
-
-  **Significant change — CloudWatch stream names**
-
   CloudWatch log stream names now percent-encode ``%``, ``:`` and ``*``. For example, a colon
   in a run ID now becomes ``%3A`` instead of ``_``. Airflow shortens encoded base names over
   460 characters and appends a hash. Update external queries and filters that match stream names.
@@ -41,22 +38,16 @@ Changelog
   a rolling upgrade, check both names in CloudWatch if a task's logs appear incomplete.
 
 .. note::
-
-    **Significant change — CloudWatch log delivery**
-
-    The CloudWatch handler now sends buffered logs every five seconds by default.
-    This can increase the number of requests. Set ``send_interval`` to ``60`` in
-    ``[logging] remote_task_handler_kwargs`` to restore the previous interval.
-    A flush timeout logs a warning and leaves the task result unchanged.
+  The CloudWatch handler now sends buffered logs every five seconds by default.
+  This can increase the number of requests. Set ``send_interval`` to ``60`` in
+  ``[logging] remote_task_handler_kwargs`` to restore the previous interval.
+  A flush timeout logs a warning and leaves the task result unchanged.
 
 .. note::
-
-    **Significant change — SQS batch deletion**
-
-    The SQS sensor and trigger now wait for all batches before deleting messages.
-    If a later receive fails, earlier messages remain in the queue. The ``messages`` XCom
-    contains one message per ``MessageId`` with the latest receipt handle, even with
-    ``delete_message_on_reception=False``. Count the returned messages to determine the batch size.
+  The SQS sensor and trigger now wait for all batches before deleting messages.
+  If a later receive fails, earlier messages remain in the queue. The ``messages`` XCom
+  contains one message per ``MessageId`` with the latest receipt handle, even with
+  ``delete_message_on_reception=False``. Count the returned messages to determine the batch size.
 
 Features
 ~~~~~~~~

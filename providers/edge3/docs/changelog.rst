@@ -31,12 +31,9 @@ Changelog
 .....
 
 .. note::
-
-    **Significant change — Connection tests on Edge workers**
-
-    Before running connection tests through ``EdgeExecutor``, upgrade the Edge workers
-    that can receive them to provider version 5.3.0 or later. Older workers may not
-    recognize connection-test jobs. Existing Dag tasks use the same workload format.
+  Before running connection tests through ``EdgeExecutor``, upgrade the Edge workers
+  that can receive them to provider version 5.3.0 or later. Older workers may not
+  recognize connection-test jobs. Existing Dag tasks use the same workload format.
 
 Features
 ~~~~~~~~

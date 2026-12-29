@@ -31,9 +31,6 @@ Changelog
 .....
 
 .. warning::
-
-  **Significant change — Oracle Database provider split**
-
   This provider is deprecated. All of its code moved to the new ``apache-airflow-providers-oracle-oracledb``
   provider, which this version installs as a dependency. The old ``airflow.providers.oracle`` import paths keep
   working, but emit a deprecation warning. See the

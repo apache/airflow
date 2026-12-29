@@ -31,12 +31,9 @@ Changelog
 .....
 
 .. note::
-
-    **Significant change — Downloading symbolic links**
-
-    When the remote path is a symbolic link, ``SFTPHookAsync.retrieve_file`` now
-    downloads the target contents to the local path. If your task needs a local
-    symbolic link, create it explicitly after downloading the file.
+  When the remote path is a symbolic link, ``SFTPHookAsync.retrieve_file`` now
+  downloads the target contents to the local path. If your task needs a local
+  symbolic link, create it explicitly after downloading the file.
 
 Bug Fixes
 ~~~~~~~~~

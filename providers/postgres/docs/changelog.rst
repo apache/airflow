@@ -32,8 +32,6 @@ Changelog
 
 .. note::
 
-   **Significant change — Bulk COPY targets**
-
    ``PostgresHook.bulk_load`` and ``PostgresHook.bulk_dump`` now quote table and column names
    as needed. Plain names, schema-qualified names and column lists such as
    ``public.orders (id, "Order Date")`` still work.
@@ -44,8 +42,6 @@ Changelog
    For custom SQL, pass a complete, trusted ``COPY`` statement to ``PostgresHook.copy_expert``.
 
 .. note::
-
-   **Significant change — Minimum psycopg2-binary version**
 
    This provider now requires ``psycopg2-binary>=2.9.13``, even if your tasks use psycopg 3.
    If your requirements or constraints pin an older version, update the pin before upgrading

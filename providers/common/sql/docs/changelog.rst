@@ -29,9 +29,6 @@ Changelog
 .....
 
 .. note::
-
-    **Significant change — Mapped SQL arguments**
-
     ``SQLColumnCheckOperator``, ``SQLTableCheckOperator`` and ``SQLIntervalCheckOperator``
     now preserve mapped values from upstream tasks literally. For example, if an upstream
     task returns ``orders_{{ ds_nodash }}`` as a table name, the database can receive the

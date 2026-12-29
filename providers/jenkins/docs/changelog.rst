@@ -31,9 +31,6 @@ Changelog
 .....
 
 .. warning::
-
-    **Significant change — Failed Jenkins builds**
-
     By default, ``JenkinsBuildSensor`` now succeeds when Jenkins reports either
     ``SUCCESS`` or ``FAILURE``. Previously a failed build caused the sensor to fail.
     Set ``target_states=["SUCCESS"]`` to run downstream tasks only after a successful build.

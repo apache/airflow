@@ -31,12 +31,9 @@ Changelog
 .....
 
 .. note::
-
-    **Significant change — PostgreSQL driver dependency**
-
-    The Presto provider no longer installs ``psycopg2-binary``. If your Dags import
-    ``psycopg2`` and relied on Presto to install it, add ``psycopg2-binary`` directly
-    to your requirements before upgrading.
+  The Presto provider no longer installs ``psycopg2-binary``. If your Dags import
+  ``psycopg2`` and relied on Presto to install it, add ``psycopg2-binary`` directly
+  to your requirements before upgrading.
 
 Misc
 ~~~~

@@ -30,14 +30,6 @@ Changelog
 3.17.0
 ......
 
-.. note::
-
-    **Significant change — Appending to FTP files**
-
-    Opening an existing file in append mode through ``ObjectStoragePath`` now keeps
-    the existing contents. Use write mode to replace them. Transactional appends
-    are unsupported.
-
 Features
 ~~~~~~~~
 
