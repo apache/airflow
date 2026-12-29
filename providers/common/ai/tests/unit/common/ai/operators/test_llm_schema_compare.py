@@ -423,7 +423,7 @@ class TestLLMSchemaCompareOperator:
         ):
             schema_context = op._build_schema_context()
 
-            db_hook.get_table_schema.assert_called_once_with("orders")
+            db_hook.get_table_schema.assert_called_once_with("orders", schema=None)
             mock_df_introspect.assert_called_once_with(s3_source)
 
             assert "Source: postgres_default (postgresql)" in schema_context
@@ -514,8 +514,8 @@ class TestLLMSchemaCompareOperator:
         assert "STRING" in schema_context
         assert "TIMESTAMP_NTZ" in schema_context
 
-        pg_hook.get_table_schema.assert_called_once_with("customers")
-        sf_hook.get_table_schema.assert_called_once_with("customers")
+        pg_hook.get_table_schema.assert_called_once_with("customers", schema=None)
+        sf_hook.get_table_schema.assert_called_once_with("customers", schema=None)
 
         mock_llm_hook = mock.Mock(spec=PydanticAIHook)
         mock_agent = mock.Mock(spec=["run_sync", "instrument"])
@@ -592,6 +592,16 @@ class TestLLMSchemaCompareOperator:
         assert "Primary Key: id" in result
         assert "Foreign Key: (customer_id) -> customers(id)" in result
         assert "Index: idx_orders_status (status)" in result
+
+    def test_introspect_schema_qualified_table(self, db_hook):
+        op = LLMSchemaCompareOperator(**_BASE_KWARGS, db_conn_ids=["pg", "sf"], table_names=["sales.orders"])
+
+        op._introspect_db_schema(db_hook, "sales.orders")
+
+        db_hook.get_table_schema.assert_called_once_with("orders", schema="sales")
+        db_hook.dialect.get_primary_keys.assert_called_once_with("orders", schema="sales")
+        db_hook.inspector.get_foreign_keys.assert_called_once_with("orders", schema="sales")
+        db_hook.inspector.get_indexes.assert_called_once_with("orders", schema="sales")
 
     def test_introspect_empty_table_returns_empty_string(self, db_hook):
         op = LLMSchemaCompareOperator(**_BASE_KWARGS, db_conn_ids=["pg", "sf"], table_names=["t"])

@@ -662,12 +662,29 @@ class TestLLMSQLQueryOperatorSchemaIntrospection:
             result = op.execute(context=_make_context())
 
         assert result == "SELECT id FROM users"
-        mock_db_hook.get_table_schema.assert_called_once_with("users")
+        mock_db_hook.get_table_schema.assert_called_once_with("users", schema=None)
 
         # Verify the system prompt contains the schema info
         instructions = mock_hook_cls.get_hook.return_value.create_agent.call_args[1]["instructions"]
         assert "users" in instructions
         assert "id INTEGER" in instructions
+
+    def test_introspect_schema_qualified_table(self):
+        mock_db_hook = MagicMock(spec=["get_table_schema", "dialect_name"])
+        mock_db_hook.get_table_schema.return_value = [{"name": "id", "type": "INTEGER"}]
+        op = LLMSQLQueryOperator(
+            task_id="test",
+            prompt="test",
+            llm_conn_id="my_llm",
+            db_conn_id="pg_default",
+            table_names=["sales.orders"],
+        )
+
+        with patch.object(LLMSQLQueryOperator, "db_hook", mock_db_hook):
+            schema_context = op._introspect_schemas()
+
+        mock_db_hook.get_table_schema.assert_called_once_with("orders", schema="sales")
+        assert schema_context == "Table: sales.orders\nColumns: id INTEGER"
 
     def test_introspect_raises_when_no_tables_found(self):
         """Raise ValueError when all requested tables return empty columns."""
