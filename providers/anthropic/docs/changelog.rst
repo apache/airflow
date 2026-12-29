@@ -21,6 +21,14 @@ Changelog
 ---------
 
 .. note::
+  Managed Agents is experimental from this release: ``AnthropicAgentSessionOperator``, the
+  agent, environment and session methods of ``AnthropicHook``, the ``SessionStatus``,
+  ``SessionPollResult`` and ``BudgetSpec`` types, and ``AnthropicAgentSessionError``,
+  ``AnthropicSessionBudgetExceeded`` and ``AnthropicAgentSessionTimeout`` can change or be
+  removed in a minor release. Anthropic's Managed Agents API is in beta, and these features
+  follow it. See :doc:`stability`.
+
+.. note::
   On Airflow 3.3 or later, killing a deferred ``AnthropicBatchSensor`` (for example, marking it failed or
   successful, or clearing it) no longer cancels the Message Batch. Airflow calls a trigger's ``on_kill``
   when a user kills a deferred task (see
