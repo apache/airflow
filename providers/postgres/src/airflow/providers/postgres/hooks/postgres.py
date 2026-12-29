@@ -551,42 +551,18 @@ class PostgresHook(DbApiHook):
         self.copy_expert(f"COPY {_copy_target(table, allow_query=True)} TO STDOUT", tmp_file)
 
     @staticmethod
-    def _serialize_cell_ppg2(cell: object, conn: CompatConnection | None = None) -> Any:
+    def _serialize_cell(cell: object, conn: Any | None = None) -> Any:
         """
-        Serialize a cell using psycopg2.
+        Serialize a cell for ``insert_rows``.
 
-        Psycopg2 adapts all arguments to the ``execute()`` method internally,
-        hence we return the cell without any conversion.
-
-        See https://www.psycopg.org/docs/extensions.html#sql-adaptation-protocol-objects
-        for more information.
-
-        To perform custom type adaptation please use register_adapter function
-        https://www.psycopg.org/docs/extensions.html#psycopg2.extensions.register_adapter.
+        Psycopg adapts all arguments to ``execute()`` internally, hence we
+        return the cell without conversion.
 
         :param cell: The cell to insert into the table
         :param conn: The database connection
         :return: The cell
         """
         return cell
-
-    @staticmethod
-    def _serialize_cell_ppg3(cell: object, conn: CompatConnection | None = None) -> Any:
-        """Serialize a cell using psycopg3."""
-        if isinstance(cell, (dict, list)):
-            try:
-                from psycopg.types.json import Json
-
-                return Json(cell)
-            except ImportError:
-                return cell
-        return cell
-
-    @staticmethod
-    def _serialize_cell(cell: object, conn: Any | None = None) -> Any:
-        if USE_PSYCOPG3:
-            return PostgresHook._serialize_cell_ppg3(cell, conn)
-        return PostgresHook._serialize_cell_ppg2(cell, conn)
 
     def get_iam_token(self, conn: Connection) -> tuple[str, str, int]:
         """Get the IAM token from different identity providers."""

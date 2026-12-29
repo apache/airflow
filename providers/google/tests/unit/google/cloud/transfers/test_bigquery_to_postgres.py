@@ -199,6 +199,33 @@ class TestBigQueryToPostgresOperator:
 
         mock_register_adapter.assert_not_called()
 
+    @mock.patch("airflow.providers.postgres.hooks.postgres.PostgresHook.get_conn", autospec=True)
+    def test_json_dumpers_registered_per_connection_on_psycopg3_path(self, mock_get_conn, monkeypatch):
+        pytest.importorskip("psycopg")
+        from psycopg.types.json import JsonBinaryDumper, JsonDumper
+
+        monkeypatch.setattr(
+            "airflow.providers.google.cloud.transfers.bigquery_to_postgres.USE_PSYCOPG3", True
+        )
+        fake_conn = MagicMock()
+        mock_get_conn.return_value = fake_conn
+
+        operator = BigQueryToPostgresOperator(
+            task_id=TASK_ID,
+            dataset_table=f"{TEST_DATASET}.{TEST_TABLE_ID}",
+            target_table_name=TEST_DESTINATION_TABLE,
+            replace=False,
+        )
+        conn = operator.postgres_hook.get_conn()
+
+        assert conn is fake_conn
+        assert fake_conn.adapters.register_dumper.call_args_list == [
+            mock.call(list, JsonBinaryDumper),
+            mock.call(list, JsonDumper),
+            mock.call(dict, JsonBinaryDumper),
+            mock.call(dict, JsonDumper),
+        ]
+
     @mock.patch("airflow.providers.google.cloud.transfers.bigquery_to_postgres.PostgresHook")
     @mock.patch("airflow.providers.google.cloud.transfers.bigquery_to_sql.BigQueryHook")
     def test_get_openlineage_facets_on_complete_no_selected_fields(self, mock_bq_hook, mock_postgres_hook):

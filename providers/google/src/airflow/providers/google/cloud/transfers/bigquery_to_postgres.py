@@ -21,15 +21,28 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from functools import cached_property
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, cast
 
 from airflow.providers.google.cloud.hooks.bigquery import BigQueryHook
 from airflow.providers.google.cloud.transfers.bigquery_to_sql import BigQueryToSqlBaseOperator
 from airflow.providers.google.cloud.utils.bigquery_get_data import bigquery_get_data
-from airflow.providers.postgres.hooks.postgres import USE_PSYCOPG3, PostgresHook
+from airflow.providers.postgres.hooks.postgres import USE_PSYCOPG3, CompatConnection, PostgresHook
 
 if TYPE_CHECKING:
     from airflow.providers.common.compat.sdk import Context
+
+
+class _BigQueryPostgresHook(PostgresHook):
+    def get_conn(self) -> CompatConnection:
+        conn = super().get_conn()
+        if USE_PSYCOPG3:
+            from psycopg.types.json import JsonBinaryDumper, JsonDumper
+
+            adapters = cast("Any", conn).adapters
+            for cls in (list, dict):
+                adapters.register_dumper(cls, JsonBinaryDumper)
+                adapters.register_dumper(cls, JsonDumper)
+        return conn
 
 
 class BigQueryToPostgresOperator(BigQueryToSqlBaseOperator):
@@ -87,7 +100,7 @@ class BigQueryToPostgresOperator(BigQueryToSqlBaseOperator):
 
             register_adapter(list, Json)
             register_adapter(dict, Json)
-        return PostgresHook(database=self.database, postgres_conn_id=self.postgres_conn_id)
+        return _BigQueryPostgresHook(database=self.database, postgres_conn_id=self.postgres_conn_id)
 
     def get_sql_hook(self) -> PostgresHook:
         return self.postgres_hook
