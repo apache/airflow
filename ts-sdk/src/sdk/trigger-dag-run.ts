@@ -180,6 +180,7 @@ export function triggerDagRun(spec: TriggerDagRunSpec): TriggerDagRunTask {
     taskIdExample:
       'dag.task(triggerDagRun({ dagId: "..." }), undefined, { taskId: "trigger_downstream" })',
     takesNoInputs: true,
+    returnsNoValue: true,
     serialize: (label) => {
       if (task.conf !== undefined) toPlainJson(task.conf, `conf of ${label}`);
       // Makes the UI draw the task as `TriggerDagRunOperator` with its link.

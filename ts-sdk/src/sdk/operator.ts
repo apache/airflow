@@ -134,6 +134,8 @@ export interface Operator<TArgs extends object | void = void, TResult = unknown>
   readonly taskIdExample?: string;
   /** @internal Whether `dag.task` must be given no inputs for it. */
   readonly takesNoInputs?: boolean;
+  /** @internal Whether its task returns no value, so `dag.task` refuses `returnsDagResult` for it. */
+  readonly returnsNoValue?: boolean;
   /**
    * @internal The option that bounds how long it waits, which `dag.task` names when it rejects an
    * `executionTimeout`: the operator does not enforce that one.

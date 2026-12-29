@@ -420,6 +420,55 @@ describe("TaskGroupRef.loop", () => {
     },
   );
 
+  it.each([
+    [
+      "added before loop()",
+      "g.leaf",
+      (group: TaskGroupRef) => {
+        group.task("leaf", async () => 1, undefined, { returnsDagResult: true });
+        group.loop({ maxIterations: 2 });
+      },
+    ],
+    [
+      "added after loop()",
+      "g.leaf",
+      (group: TaskGroupRef) => {
+        group.loop({ maxIterations: 2 });
+        group.task("leaf", async () => 1, undefined, { returnsDagResult: true });
+      },
+    ],
+    [
+      "in a group inside the loop",
+      "g.inner.leaf",
+      (group: TaskGroupRef) => {
+        group.taskGroup("inner").task("leaf", async () => 1, undefined, { returnsDagResult: true });
+        group.loop({ maxIterations: 2 });
+      },
+    ],
+  ])(
+    "rejects a result task %s, as Python's @result refuses a task in a loop",
+    (_, taskId, declare) => {
+      const dag = new Dag("ts_loop_result");
+      declare(dag.taskGroup("g"));
+
+      expect(() => finalizeDag(dag)).toThrow(
+        `Task "${taskId}" of Dag "ts_loop_result" is inside loop "g" and cannot be a Dag result; ` +
+          "publish the result through a task outside the loop",
+      );
+    },
+  );
+
+  it("accepts a result task outside the loop of a Dag that has one", () => {
+    const dag = new Dag("ts_loop_result_outside");
+    const group = dag.taskGroup("g");
+    group.task("leaf", async () => 1);
+    group.loop({ maxIterations: 2 });
+    dag.taskGroup("report").task("summary", async () => 1, undefined, { returnsDagResult: true });
+    dag.task("total", async () => 1, undefined, { returnsDagResult: true });
+
+    expect(() => finalizeDag(dag)).not.toThrow();
+  });
+
   it("falls back to Python's gate name for a handler with no usable name", () => {
     const dag = new Dag("ts_anonymous_gate");
     const group = dag.taskGroup("g");

@@ -176,8 +176,9 @@ export interface TaskSpec extends Omit<
   /**
    * Make the task's return value part of the Dag run's result, as Python's `@result` does. Maps to
    * the schema key `returns_dag_result` (schema default `false`). A task, a setup or a teardown can
-   * set it; a condition from `if`, a switch from `switch` and the gate of a `loop` cannot. A task
-   * in a loop's body, or one that sets `doXcomPush` to `false`, cannot be a result either: the Dag
+   * set it; a condition from `if`, a switch from `switch`, the gate of a `loop` and a task from
+   * `triggerDagRun`, which returns no value, cannot. Nor can a task in a loop's body: reading the
+   * Dag then throws. A task that sets `doXcomPush` to `false` cannot be a result either: the Dag
    * then fails to load.
    */
   readonly returnsDagResult?: boolean;
@@ -1533,6 +1534,16 @@ export class Dag {
       );
     }
     if (
+      operator?.returnsNoValue === true &&
+      spec.returnsDagResult !== undefined &&
+      spec.returnsDagResult !== false
+    ) {
+      throw new Error(
+        `Task "${taskId}" of Dag "${this.dagId}" is a ${operator.label ?? operator.operatorName} ` +
+          "task, which returns no value, so it cannot set returnsDagResult",
+      );
+    }
+    if (
       operator?.executionTimeoutAlternative !== undefined &&
       spec.executionTimeout !== undefined
     ) {
@@ -1965,6 +1976,7 @@ export class Dag {
 
   #checkDependencies(): void {
     this.#checkLoopReads();
+    this.#checkLoopResults();
     for (const { groupId } of this.#loops.values()) {
       const outer = this.#findEnclosingLoop(groupId);
       if (outer !== undefined) {
@@ -2073,6 +2085,22 @@ export class Dag {
               `reference loop() returned for "${loop}"`,
           );
         }
+      }
+    }
+  }
+
+  /** Reject a Dag result task in a loop's body, as Python's `@result` does. */
+  #checkLoopResults(): void {
+    for (const [taskId, record] of this.#tasks) {
+      if (record.spec.returnsDagResult === undefined || record.spec.returnsDagResult === false) {
+        continue;
+      }
+      const loop = this.#findEnclosingLoop(taskId);
+      if (loop !== undefined) {
+        throw new Error(
+          `Task "${taskId}" of Dag "${this.dagId}" is inside loop "${loop}" and cannot be a Dag ` +
+            "result; publish the result through a task outside the loop",
+        );
       }
     }
   }

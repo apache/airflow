@@ -42,7 +42,11 @@ This ADR records the TypeScript spelling.
 3. **Only a task, a setup or a teardown takes the option.** `if` and `switch`, on a Dag and on a
    task group, take the same `TaskArgs` as a task, and declaring a condition or a switch that sets
    it to `true` throws. A loop's `LoopOptions` leave it out for the gate, and a gate given it as
-   `true` from plain JavaScript throws too.
+   `true` from plain JavaScript throws too. So does a task from `triggerDagRun`, which returns no
+   value.
+4. **Reading the Dag throws for a result task in a loop's body**, as Python's `@result` refuses a
+   task in a loop. A task can join a loop group after `loop()` is called, so the check runs where the
+   other loop rules do, when the Dag is read.
 
 ## Signature
 
