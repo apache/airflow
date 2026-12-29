@@ -26,6 +26,7 @@ from urllib.parse import urlsplit
 import alibabacloud_oss_v2 as oss
 from alibabacloud_oss_v2 import exceptions as oss_exceptions
 
+from airflow.providers.alibaba.cloud.hooks._credentials import ROLE_AUTH_TYPES, get_role_provider
 from airflow.providers.common.compat.sdk import AirflowException, BaseHook
 
 if TYPE_CHECKING:
@@ -378,11 +379,24 @@ class OSSHook(BaseHook):
         request = oss.ListObjectsV2Request(bucket=bucket_name, prefix=prefix)
         return [obj.key for page in paginator.iter_page(request) for obj in page.contents or []]
 
-    def get_credential(self) -> oss.credentials.StaticCredentialsProvider:
+    def get_credential(self) -> oss.credentials.CredentialsProvider:
         extra_config = self.oss_conn.extra_dejson
         auth_type = extra_config.get("auth_type", None)
         if not auth_type:
             raise ValueError("No auth_type specified in extra_config. ")
+
+        if auth_type in ROLE_AUTH_TYPES:
+            provider = get_role_provider(extra_config)
+
+            def get_credentials() -> oss.credentials.Credentials:
+                credentials = provider.get_credentials()
+                return oss.credentials.Credentials(
+                    credentials.get_access_key_id(),
+                    credentials.get_access_key_secret(),
+                    credentials.get_security_token(),
+                )
+
+            return oss.credentials.CredentialsProviderFunc(get_credentials)
 
         if auth_type != "AK":
             raise ValueError(f"Unsupported auth_type: {auth_type}")
@@ -402,7 +416,7 @@ class OSSHook(BaseHook):
         if not auth_type:
             raise ValueError("No auth_type specified in extra_config. ")
 
-        if auth_type != "AK":
+        if auth_type != "AK" and auth_type not in ROLE_AUTH_TYPES:
             raise ValueError(f"Unsupported auth_type: {auth_type}")
 
         default_region = extra_config.get("region", None)

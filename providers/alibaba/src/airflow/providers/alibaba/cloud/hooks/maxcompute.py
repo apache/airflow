@@ -21,8 +21,10 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, TypeVar
 
 from odps import ODPS
+from odps.accounts import CredentialProviderAccount
 
 from airflow.providers.alibaba.cloud.exceptions import MaxComputeConfigurationException
+from airflow.providers.alibaba.cloud.hooks._credentials import ROLE_AUTH_TYPES, get_role_provider
 from airflow.providers.alibaba.cloud.hooks.base_alibaba import AlibabaBaseHook
 
 if TYPE_CHECKING:
@@ -85,6 +87,8 @@ class MaxComputeHook(AlibabaBaseHook):
         from wtforms import StringField
 
         connection_form_widgets = super().get_connection_form_widgets()
+        connection_form_widgets["auth_type"] = StringField(lazy_gettext("Auth type (AK, RRSA, RAM_ROLE_ARN)"))
+        connection_form_widgets["role_arn"] = StringField(lazy_gettext("RAM role ARN"))
 
         connection_form_widgets["project"] = StringField(
             lazy_gettext("Project"),
@@ -131,6 +135,13 @@ class MaxComputeHook(AlibabaBaseHook):
         :param project_id: Project ID for the project which the client acts on behalf of.
         :param location: Default location for jobs / datasets / tables.
         """
+        auth_type = self._get_field("auth_type", "AK")
+        if auth_type in ROLE_AUTH_TYPES:
+            account = CredentialProviderAccount(get_role_provider(self.extras))
+            return ODPS(account=account, project=project, endpoint=endpoint)
+        if auth_type != "AK":
+            raise ValueError(f"Unsupported auth_type: {auth_type}")
+
         creds = self.get_access_key_credential()
 
         return ODPS(

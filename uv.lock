@@ -3176,6 +3176,7 @@ version = "4.2.0"
 source = { editable = "providers/alibaba" }
 dependencies = [
     { name = "alibabacloud-adb20211201" },
+    { name = "alibabacloud-credentials" },
     { name = "alibabacloud-oss-v2" },
     { name = "alibabacloud-tea-openapi" },
     { name = "apache-airflow" },
@@ -3197,11 +3198,12 @@ docs = [
 [package.metadata]
 requires-dist = [
     { name = "alibabacloud-adb20211201", specifier = ">=1.0.0" },
+    { name = "alibabacloud-credentials", specifier = ">=1.0.12" },
     { name = "alibabacloud-oss-v2", specifier = ">=1.2.0" },
     { name = "alibabacloud-tea-openapi", specifier = ">=0.3.7" },
     { name = "apache-airflow", editable = "." },
     { name = "apache-airflow-providers-common-compat", editable = "providers/common/compat" },
-    { name = "pyodps", marker = "python_full_version < '3.13'", specifier = ">=0.12.2.2" },
+    { name = "pyodps", marker = "python_full_version < '3.13'", specifier = ">=0.12.5" },
     { name = "pyodps", marker = "python_full_version >= '3.13'", specifier = ">=0.12.5.1" },
 ]
 
