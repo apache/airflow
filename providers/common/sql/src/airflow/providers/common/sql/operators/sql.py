@@ -40,6 +40,8 @@ from airflow.providers.common.sql.hooks.sql import DbApiHook
 from airflow.utils.helpers import merge_dicts
 
 if TYPE_CHECKING:
+    from sqlalchemy.sql.expression import Executable
+
     from airflow.providers.common.compat.sdk import Context
     from airflow.providers.openlineage.extractors import OperatorLineage
 
@@ -487,9 +489,11 @@ class SQLExecuteQueryOperator(BaseSQLOperator):
     the output of your operator to a file.
 
     :param sql: the SQL code or string pointing to a template file to be executed (templated).
-        File must have a '.sql' extension.
+        File must have a '.sql' extension. A SQLAlchemy statement such as ``sqlalchemy.select(...)`` is
+        also accepted; it is compiled for the connection's SQLAlchemy dialect when the task runs.
     :param autocommit: (optional) if True, each command is automatically committed (default: False).
-    :param parameters: (optional) the parameters to render the SQL query with.
+    :param parameters: (optional) the parameters to render the SQL query with (templated). With a
+        SQLAlchemy statement, a mapping of bind parameter names to values.
     :param handler: (optional) the function that will be applied to the cursor (default: fetch_all_handler).
     :param output_processor: (optional) the function that will be applied to the result
         (default: default_output_processor).
@@ -517,7 +521,7 @@ class SQLExecuteQueryOperator(BaseSQLOperator):
     def __init__(
         self,
         *,
-        sql: str | list[str],
+        sql: str | list[str] | Executable,
         autocommit: bool = False,
         parameters: Mapping | Iterable | None = None,
         handler: Callable[[Any], list[tuple] | None] = fetch_all_handler,

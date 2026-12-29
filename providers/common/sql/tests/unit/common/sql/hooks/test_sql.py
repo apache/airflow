@@ -27,7 +27,9 @@ from unittest.mock import MagicMock, PropertyMock, patch
 import pandas as pd
 import polars as pl
 import pytest
+import sqlalchemy as sa
 from sqlalchemy import event
+from sqlalchemy.dialects import mysql, postgresql, sqlite
 from sqlalchemy.engine import Inspector
 
 from airflow.exceptions import AirflowProviderDeprecationWarning
@@ -563,3 +565,64 @@ def test_inspector_closes_its_dbapi_connections_after_each_inspection(tmp_path):
     assert table_names == ["users"]
     assert opened
     assert closed == opened
+
+
+class TestDbApiHookRunSqlAlchemyStatement:
+    STATEMENT = (
+        sa.select(sa.column("id"))
+        .select_from(sa.table("t"))
+        .where(sa.column("day") == sa.bindparam("day"), sa.column("id") > 0)
+    )
+
+    @pytest.mark.parametrize(
+        ("dialect", "expected_where", "expected_parameters"),
+        [
+            pytest.param(
+                postgresql.psycopg2.dialect(),
+                "WHERE day = %(day)s AND id > %(id_1)s",
+                {"day": "2024-01-02", "id_1": 0},
+                id="pyformat",
+            ),
+            pytest.param(sqlite.dialect(), "WHERE day = ? AND id > ?", ["2024-01-02", 0], id="qmark"),
+            pytest.param(
+                mysql.pymysql.dialect(), "WHERE day = %s AND id > %s", ["2024-01-02", 0], id="format"
+            ),
+        ],
+    )
+    @pytest.mark.parametrize("split_statements", [True, False])
+    def test_run_compiles_statement_for_hook_dialect(
+        self, dialect, expected_where, expected_parameters, split_statements
+    ):
+        hook = mock_db_hook(DbApiHook)
+        cursor = hook.get_conn().cursor.return_value
+        with patch.object(hook, "get_sqlalchemy_engine", autospec=True) as mock_get_engine:
+            mock_get_engine.return_value.dialect = dialect
+            hook.run(self.STATEMENT, parameters={"day": "2024-01-02"}, split_statements=split_statements)
+
+        cursor.execute.assert_called_once()
+        sql, parameters = cursor.execute.call_args.args
+        assert sql.splitlines()[-1] == expected_where
+        assert parameters == expected_parameters
+
+    def test_run_rejects_positional_parameters(self):
+        hook = mock_db_hook(DbApiHook)
+        with (
+            patch.object(hook, "get_sqlalchemy_engine", autospec=True),
+            pytest.raises(TypeError, match="must be a mapping of bind parameter names"),
+        ):
+            hook.run(self.STATEMENT, parameters=["2024-01-02"])
+
+    def test_run_executes_statement_on_sqlite(self, tmp_path):
+        db_path = tmp_path / "statement.db"
+        with closing(sqlite3.connect(db_path)) as conn:
+            conn.execute("CREATE TABLE t (id INTEGER, day TEXT)")
+            conn.execute("INSERT INTO t VALUES (1, '2024-01-01'), (2, '2024-01-02')")
+            conn.commit()
+        hook = DBApiHookForTests(conn_id=DEFAULT_CONN_ID)
+        with (
+            patch.object(hook, "get_uri", autospec=True, return_value=f"sqlite:///{db_path}"),
+            patch.object(hook, "get_conn", side_effect=lambda: sqlite3.connect(db_path)),
+        ):
+            result = hook.run(self.STATEMENT, parameters={"day": "2024-01-02"}, handler=fetch_all_handler)
+
+        assert result == [(2,)]

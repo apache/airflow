@@ -17,10 +17,21 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
+from typing import Any
+
+try:
+    from sqlalchemy.sql.expression import Executable
+except ImportError:
+    Executable = None  # type: ignore[assignment,misc]
+
+
+def _is_sqlalchemy_statement(sql: Any) -> bool:
+    """Check whether ``sql`` is a SQLAlchemy statement such as ``sqlalchemy.select(...)``."""
+    return Executable is not None and isinstance(sql, Executable)
 
 
 def return_single_query_results(
-    sql: str | Iterable[str], return_last: bool, split_statements: bool | None
+    sql: str | Iterable[str] | Executable, return_last: bool, split_statements: bool | None
 ) -> bool:
     """
     Determine when results of single query only should be returned.
@@ -34,6 +45,7 @@ def return_single_query_results(
 
     a) sql is string and ``return_last`` is True (regardless what ``split_statements`` value is)
     b) sql is string and ``split_statements`` is False
+    c) sql is a SQLAlchemy statement, which is never split
 
     In all other cases, the results are wrapped in a list, even if there is only one statement to process.
     In particular, the return value will be a list of query results in the following circumstances:
@@ -41,11 +53,13 @@ def return_single_query_results(
     a) when ``sql`` is an iterable of string statements (regardless what ``return_last`` value is)
     b) when ``sql`` is string, ``split_statements`` is True and ``return_last`` is False
 
-    :param sql: sql to run (either string or list of strings)
+    :param sql: sql to run (a string, a list of strings or a SQLAlchemy statement)
     :param return_last: whether last statement output should only be returned
     :param split_statements: whether to split string statements.
     :return: True if the hook should return single query results
     """
+    if _is_sqlalchemy_statement(sql):
+        return True
     if split_statements is not None:
         return isinstance(sql, str) and (return_last or not split_statements)
     return isinstance(sql, str) and return_last
