@@ -59,7 +59,7 @@ import structlog
 from opentelemetry import trace
 from opentelemetry.trace import Status, StatusCode
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
-from pydantic import BaseModel, Field, TypeAdapter, ValidationError
+from pydantic import BaseModel, Field, JsonValue, TypeAdapter, ValidationError
 from sqlalchemy import func, select
 from sqlalchemy.orm import joinedload
 from structlog.contextvars import bind_contextvars as bind_log_contextvars
@@ -167,7 +167,13 @@ from airflow.sdk.execution_time.supervisor import WatchedSubprocess, make_buffer
 # _serialize_rendered_fields is reused so core cannot drift from the worker's redaction.
 from airflow.sdk.execution_time.task_runner import RuntimeTaskInstance, _serialize_rendered_fields
 from airflow.serialization.serialized_objects import DagSerialization
-from airflow.triggers.base import BaseEventTrigger, BaseTrigger, DiscrimatedTriggerEvent, TriggerEvent
+from airflow.triggers.base import (
+    AssetTriggerEvent,
+    BaseEventTrigger,
+    BaseTrigger,
+    DiscrimatedTriggerEvent,
+    TriggerEvent,
+)
 from airflow.triggers.callback import PAYLOAD_BODY_KEY, PAYLOAD_STATUS_KEY, CallbackTrigger
 from airflow.triggers.shared_stream import SharedStreamManager
 from airflow.utils.helpers import prune_dict
@@ -493,6 +499,8 @@ class TriggerEventEntry(NamedTuple):
     trigger_id: int
     event: DiscrimatedTriggerEvent
     persist_seq: int | None  # None when the event does not gate a broker advance
+    # The event's state_updates as the database should hold them, by watched asset name.
+    asset_state_writes: dict[str, dict[str, JsonValue]] | None = None
 
 
 # Using this as a simple namespace
@@ -1372,7 +1380,15 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
                 self._events_for_redelivery += 1
                 continue
             # Tell the model to wake up its tasks
-            persisted = self.on_trigger_event(trigger_id=entry.trigger_id, event=entry.event)
+            if entry.asset_state_writes:
+                persisted = self.on_trigger_event(
+                    trigger_id=entry.trigger_id,
+                    event=entry.event,
+                    asset_state_writes=entry.asset_state_writes,
+                )
+            else:
+                # Without the keyword, so an override that predates it still works.
+                persisted = self.on_trigger_event(trigger_id=entry.trigger_id, event=entry.event)
             # Only reached when on_trigger_event returned; a raise above leaves the seq
             # unconfirmed so the bound shared-stream advance fails out and the broker
             # redelivers. An event discarded because every watcher is paused is dropped:
@@ -1388,10 +1404,21 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
             # Emit stat event
             stats.incr("triggers.succeeded", tags=self._trigger_kind_tags(entry.trigger_id))
 
-    def on_trigger_event(self, trigger_id: int, event: TriggerEvent) -> bool:
+    def on_trigger_event(
+        self,
+        trigger_id: int,
+        event: TriggerEvent,
+        *,
+        asset_state_writes: dict[str, dict[str, JsonValue]] | None = None,
+    ) -> bool:
         """Record that a trigger fired an event; return False if every watcher discarded it as paused."""
         callbacks: list[Callable[[], None]] = []
-        persisted = Trigger.submit_event(trigger_id=trigger_id, event=event, callback_sink=callbacks)
+        persisted = Trigger.submit_event(
+            trigger_id=trigger_id,
+            event=event,
+            callback_sink=callbacks,
+            asset_state_writes=asset_state_writes,
+        )
         # Listeners run after commit so they do not hold row locks, and do not see
         # asset events that are rolled back.
         for callback in callbacks:
@@ -2675,6 +2702,37 @@ class TriggerRunner:
                     tags=prune_dict({"team_name": self.team_name}),
                 )
 
+    async def _extract_asset_state_writes(
+        self, trigger_id: int, trigger: BaseTrigger, event: TriggerEvent
+    ) -> tuple[TriggerEvent, dict[str, dict[str, JsonValue]] | None]:
+        """Split an event's ``state_updates`` into the values the supervisor saves with it."""
+        if not isinstance(event, AssetTriggerEvent) or not event.state_updates:
+            return event, None
+        writes = None
+        store = getattr(trigger, "asset_state_store", None)
+        if isinstance(store, _TriggerAssetStateStoreAccessors):
+            try:
+                writes = store.build_event_writes(event.state_updates)
+                # A value the wire cannot carry, such as an int past 64 bits, would otherwise fail
+                # the whole batch sent to the supervisor.
+                _new_encoder().encode(writes)
+            except Exception as error:
+                writes = None
+                # The trigger may have consumed what it read, so failing it here would lose the
+                # event. Without the writes, a restart reads the older state and sends it again.
+                await self.log.awarning(
+                    "Sending the event without its state_updates: they could not be stored",
+                    name=self.triggers[trigger_id]["name"],
+                    error=str(error),
+                )
+        else:
+            await self.log.awarning(
+                "Ignoring state_updates: the trigger does not watch an asset",
+                name=self.triggers[trigger_id]["name"],
+            )
+        # A worker-side state store backend may have offloaded the values, so send only the writes.
+        return event.model_copy(update={"state_updates": None}), writes
+
     async def run_trigger(
         self,
         trigger_id: int,
@@ -2757,13 +2815,23 @@ class TriggerRunner:
                     )
 
                     self.triggers[trigger_id]["events"] += 1
+                    queued_event, asset_state_writes = await self._extract_asset_state_writes(
+                        trigger_id, trigger, event
+                    )
                     seq: int | None = None
                     if shared_key is not None:
                         # Bind and append back to back with no await in
                         # between, so no other coroutine can observe the
                         # event bound but not yet queued (or vice versa).
                         seq = self._shared_streams.bind_pending_event(trigger_id=trigger_id, key=shared_key)
-                    self.events.append(TriggerEventEntry(trigger_id=trigger_id, event=event, persist_seq=seq))
+                    self.events.append(
+                        TriggerEventEntry(
+                            trigger_id=trigger_id,
+                            event=queued_event,
+                            persist_seq=seq,
+                            asset_state_writes=asset_state_writes,
+                        )
+                    )
                 span.set_status(Status(StatusCode.OK))
             except asyncio.CancelledError as e:
                 # A trigger can be cancelled for four reasons:

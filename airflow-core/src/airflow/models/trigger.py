@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import datetime
+import json
 import logging
 from collections.abc import Callable, Iterable
 from enum import Enum
@@ -39,23 +40,33 @@ from sqlalchemy import (
     select,
     update,
 )
+from sqlalchemy.exc import DBAPIError, OperationalError
 from sqlalchemy.ext.associationproxy import association_proxy
 from sqlalchemy.orm import Mapped, Session, mapped_column, relationship, selectinload
 from sqlalchemy.sql.functions import coalesce
 
+from airflow._shared.state import AssetScope
 from airflow._shared.timezones import timezone
 from airflow.assets.manager import asset_manager
 from airflow.configuration import conf
-from airflow.models.asset import AssetWatcherModel
+from airflow.models.asset import AssetModel, AssetWatcherModel
 from airflow.models.base import Base, StringID
 from airflow.models.taskinstance import TaskInstance
 from airflow.serialization.enums import stringify_encoding_keys
+from airflow.state.metastore import set_watcher_asset_state_store
 from airflow.triggers.base import AssetTriggerEvent, BaseTaskEndEvent
 from airflow.utils.session import NEW_SESSION, provide_session
-from airflow.utils.sqlalchemy import UtcDateTime, with_row_locks
+from airflow.utils.sqlalchemy import (
+    UtcDateTime,
+    get_dialect_name,
+    is_deadlock_error,
+    is_lock_not_available_error,
+    with_row_locks,
+)
 from airflow.utils.state import TaskInstanceState
 
 if TYPE_CHECKING:
+    from pydantic import JsonValue
     from sqlalchemy import Row
     from sqlalchemy.sql import ColumnElement, Select
 
@@ -468,6 +479,7 @@ class Trigger(Base):
         *,
         session: Session = NEW_SESSION,
         callback_sink: list[Callable[[], None]] | None = None,
+        asset_state_writes: dict[str, dict[str, JsonValue]] | None = None,
     ) -> bool:
         """
         Fire an event.
@@ -477,6 +489,9 @@ class Trigger(Base):
 
         :param callback_sink: If specified, asset listener callbacks are added into the
             list instead of executed inline, so the caller can run them after commit.
+        :param asset_state_writes: Asset state store values to save with the event, by asset name
+            and then key. They are written in this transaction, so they commit only with the event.
+            If they cannot be written, the event is saved without them.
         :return: False if the event was discarded because every asset watcher on the trigger is
             paused and no deferred task or callback took it. The caller then reports it discarded,
             not persisted, to a shared stream; the event is dropped, not kept for when a watcher
@@ -506,6 +521,14 @@ class Trigger(Base):
             # Already deleted for some reason
             return True
         active_watchers = [watcher for watcher in trigger.asset_watchers if not watcher.is_paused]
+        discarded = (
+            bool(trigger.asset_watchers)
+            and not active_watchers
+            and not resumed_task
+            and trigger.callback is None
+        )
+        if asset_state_writes and not discarded:
+            _save_event_asset_state(trigger_id, trigger, asset_state_writes, session=session)
         for asset_watcher in active_watchers:
             asset_manager.register_asset_change(
                 asset=asset_watcher.asset.to_serialized(),
@@ -519,7 +542,7 @@ class Trigger(Base):
             trigger.callback.handle_event(event, session)
         # Recorded for every kind of trigger; written with the rest of this transaction.
         trigger.last_event_at = timezone.utcnow()
-        if trigger.asset_watchers and not active_watchers and not resumed_task and trigger.callback is None:
+        if discarded:
             # A trigger that consumes what it reads, as SQS does, has nothing left to redeliver on resume.
             log.warning(
                 "Dropped an event of trigger %s: its asset watchers %s are paused",
@@ -989,6 +1012,73 @@ def _fail_unresumable_task_instance(
     task_instance.state = TaskInstanceState.SCHEDULED
     task_instance.scheduled_dttm = timezone.utcnow()
     session.flush()
+
+
+def _is_transient_db_error(error: BaseException | None) -> bool:
+    # A failed savepoint rollback raises its own error, with the deadlock as its context.
+    while error is not None:
+        if isinstance(error, DBAPIError) and is_deadlock_error(error):
+            return True
+        if isinstance(error, OperationalError) and (
+            error.connection_invalidated or is_lock_not_available_error(error)
+        ):
+            return True
+        error = error.__context__
+    return False
+
+
+def _save_event_asset_state(
+    trigger_id: int,
+    trigger: Trigger,
+    asset_state_writes: dict[str, dict[str, JsonValue]],
+    *,
+    session: Session,
+) -> None:
+    if get_dialect_name(session) == "sqlite":
+        # pysqlite commits a savepoint opened outside a transaction when it is released, which
+        # would save the state before the event. SQLite also has no column limits to refuse it.
+        _save_asset_state_writes(trigger, asset_state_writes, session=session)
+        return
+    try:
+        with session.begin_nested():
+            _save_asset_state_writes(trigger, asset_state_writes, session=session)
+    except Exception as error:
+        if _is_transient_db_error(error):
+            # A MySQL deadlock rolls back the whole transaction, so the event must be retried too.
+            raise
+        # The database or a custom backend refused the values, for example a key the column
+        # cannot hold. Saving the event without them means a restart sends it again, instead of
+        # the same event stopping the triggerer on every retry.
+        reason = error.orig if isinstance(error, DBAPIError) and error.orig is not None else error
+        # Not the SQLAlchemy error itself: its message holds the bound values.
+        log.warning(
+            "Saving an event of trigger %s without its asset state, which could not be written: %s: %s",
+            trigger_id,
+            type(reason).__name__,
+            reason,
+        )
+
+
+def _save_asset_state_writes(
+    trigger: Trigger, asset_state_writes: dict[str, dict[str, JsonValue]], *, session: Session
+) -> None:
+    # Paused watchers too, as asset_state_store.aset writes to every watched asset.
+    names = {watcher.asset.name for watcher in trigger.asset_watchers} & asset_state_writes.keys()
+    # Resolved like the Execution API: by name, among active assets only.
+    # Sorted, so triggerers writing the same rows lock them in the same order.
+    asset_ids = session.execute(
+        select(AssetModel.name, AssetModel.id)
+        .where(AssetModel.name.in_(names), AssetModel.active.has())
+        .order_by(AssetModel.name)
+    ).all()
+    for name, asset_id in asset_ids:
+        # MySQL collations can match a name that differs in trailing spaces.
+        if (values := asset_state_writes.get(name)) is None:
+            continue
+        for key, value in sorted(values.items()):
+            set_watcher_asset_state_store(
+                AssetScope(asset_id=asset_id), key, json.dumps(value), session=session
+            )
 
 
 @singledispatch
