@@ -305,13 +305,15 @@ class RetryRule:
 
         resolved: list[type[BaseException]] = []
         for spec in self._specs:
-            if isinstance(spec, type):
-                resolved.append(spec)
-            else:
-                try:
-                    resolved.append(import_string(spec))
-                except (ImportError, AttributeError):
-                    log.warning("Could not import exception class %r, it will not match", spec)
+            try:
+                exc_class = import_string(spec) if isinstance(spec, str) else spec
+            except (ImportError, AttributeError):
+                log.warning("Could not import exception class %r, it will not match", spec)
+                continue
+            if not isinstance(exc_class, type) or not issubclass(exc_class, BaseException):
+                log.warning("RetryRule: %r is not an exception class, it will not match", spec)
+                continue
+            resolved.append(exc_class)
 
         self._resolved_classes = resolved if resolved else None
         return resolved
