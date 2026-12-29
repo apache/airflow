@@ -70,6 +70,7 @@ def repo(tmp_path: Path) -> Path:
         "airflow-ctl/docs/old.rst",
         "chart/docs/old.rst",
         "providers/apache/spark/docs/old.rst",
+        "deprecated-providers/example/docs/old.rst",
         "docker-stack-docs/old.rst",
         "providers-summary-docs/old.rst",
         "contributing-docs/old.rst",
@@ -159,6 +160,7 @@ def test_cross_tree_move_uses_source_tree(repo: Path, redirect_tree: str, expect
         "airflow-ctl/docs",
         "chart/docs",
         "providers/apache/spark/docs",
+        "deprecated-providers/example/docs",
         "docker-stack-docs",
         "providers-summary-docs",
     ],
@@ -170,6 +172,34 @@ def test_docs_tree_requires_redirect(repo: Path, tree: str):
 
     assert result.returncode == 1
     assert f"{tree}/redirects.txt" in result.stdout
+
+
+def test_provider_moved_to_deprecated_providers_keeps_its_urls(repo: Path):
+    (repo / "deprecated-providers/apache/spark").mkdir(parents=True)
+    run_git(repo, "mv", "providers/apache/spark/docs", "deprecated-providers/apache/spark/docs")
+
+    result = run_hook(repo)
+
+    assert result.returncode == 0
+
+
+@pytest.mark.parametrize(
+    ("redirects", "expected"),
+    [("old.rst ../../other/stable/old.rst\n", 0), ("# Redirects\n", 1)],
+)
+def test_page_moved_out_of_deprecated_provider_needs_redirect_there(
+    repo: Path, redirects: str, expected: int
+):
+    (repo / "providers/other/docs").mkdir(parents=True)
+    run_git(repo, "mv", "providers/apache/spark/docs/old.rst", "providers/other/docs/old.rst")
+    write_file(repo, "deprecated-providers/apache/spark/docs/redirects.txt", redirects)
+    run_git(repo, "add", ".")
+
+    result = run_hook(repo)
+
+    assert result.returncode == expected
+    if expected:
+        assert "deprecated-providers/apache/spark/docs/redirects.txt" in result.stdout
 
 
 def test_unstaged_redirect_does_not_cover_staged_move(repo: Path):
