@@ -235,9 +235,9 @@ def test_workflow_job_run_link_airflow2():
             mock_connection = Mock(spec=["extra_dejson"], extra_dejson={"host": "mockhost"})
 
             with patch(
-                "airflow.providers.databricks.hooks.databricks.DatabricksHook.get_connection",
+                "airflow.providers.databricks.hooks.databricks.DatabricksHook.databricks_conn",
+                new_callable=PropertyMock,
                 return_value=mock_connection,
-                autospec=True,
             ):
                 mock_get_task_instance.return_value = Mock(spec=["key"], key=ti_key)
                 mock_get_xcom_result.return_value = Mock(

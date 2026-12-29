@@ -23,8 +23,7 @@ import pytest
 
 import airflow.providers.fab.www.auth as auth
 from airflow.api_fastapi.auth.managers.models.resource_details import DagAccessEntity
-from airflow.models import Connection, DagRun, Pool, TaskInstance, Variable
-from airflow.models.xcom import XComModel
+from airflow.models import Connection, Pool, Variable
 from airflow.providers.fab.auth_manager.fab_auth_manager import FabAuthManager
 from airflow.providers.fab.www import app as application
 
@@ -215,13 +214,8 @@ class TestHasAccessWithDetails:
 )
 class TestHasAccessDagEntities:
     @pytest.fixture
-    def items(self, dag_access_entity):
-        model = {
-            DagAccessEntity.XCOM: XComModel,
-            DagAccessEntity.RUN: DagRun,
-            DagAccessEntity.TASK_INSTANCE: TaskInstance,
-        }[dag_access_entity]
-        return [Mock(spec=model, dag_id="dag_1"), Mock(spec=model, dag_id="dag_2")]
+    def items(self):
+        return [Mock(spec=["dag_id"], dag_id="dag_1"), Mock(spec=["dag_id"], dag_id="dag_2")]
 
     @patch("airflow.providers.fab.www.auth.get_auth_manager", autospec=True)
     def test_has_access_dag_entities_when_authorized(

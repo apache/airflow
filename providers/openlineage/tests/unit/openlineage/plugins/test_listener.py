@@ -45,6 +45,7 @@ from airflow.providers.common.compat.sdk import (
 from airflow.providers.openlineage.extractors.base import OperatorLineage
 from airflow.providers.openlineage.extractors.manager import ExtractorManager
 from airflow.providers.openlineage.plugins.adapter import OpenLineageAdapter
+from airflow.providers.openlineage.plugins.facets import AirflowDebugRunFacet
 from airflow.providers.openlineage.plugins.listener import OpenLineageListener, _get_task_end_date
 from airflow.providers.openlineage.plugins.macros import lineage_run_id
 from airflow.providers.openlineage.utils.emission_policy import EmissionPolicy
@@ -171,7 +172,7 @@ class TestProcessAdapterReuse:
         assert pid_first == pid_second
         assert adapter_id_first == adapter_id_second
 
-    @patch("airflow.providers.openlineage.plugins.listener.Stats", autospec=True)
+    @patch("airflow.providers.openlineage.plugins.listener.Stats", spec=["gauge"])
     @patch("airflow.providers.openlineage.plugins.listener.Serde", autospec=True)
     @patch("airflow.providers.openlineage.plugins.listener._get_process_adapter", autospec=True)
     def test_pool_wrappers_return_nothing(self, mock_get_adapter, mock_serde, mock_stats):
@@ -209,7 +210,7 @@ class TestExecutorInitializer:
 
     @pytest.mark.skipif(AIRFLOW_V_3_2_PLUS, reason="Testing older Airflow behavior")
     @patch("airflow.settings.configure_orm", autospec=True)
-    @patch("airflow.providers.openlineage.plugins.listener.Stats", autospec=True)
+    @patch("airflow.providers.openlineage.plugins.listener.Stats", spec=["initialize"])
     def test_executor_initializer_skips_stats_on_older_af(self, mock_stats, mock_configure_orm):
         """Test that _executor_initializer skips Stats initialization on Airflow < 3.2."""
         from airflow.providers.openlineage.plugins.listener import _executor_initializer
@@ -223,7 +224,7 @@ class TestExecutorInitializer:
 
     @pytest.mark.skipif(not AIRFLOW_V_3_2_PLUS, reason="Airflow 3.2+ tests")
     @patch("airflow.settings.configure_orm", autospec=True)
-    @patch("airflow.providers.openlineage.plugins.listener.Stats", autospec=True)
+    @patch("airflow.providers.openlineage.plugins.listener.Stats", spec=["initialize"])
     def test_executor_initializer_initializes_stats_on_af32(self, mock_stats, mock_configure_orm):
         """Test that _executor_initializer initializes Stats on Airflow 3.2+."""
         from airflow.providers.openlineage.plugins.listener import _executor_initializer
@@ -455,7 +456,9 @@ class TestOpenLineageListenerAirflow2:
         listener = OpenLineageListener()
         listener.extractor_manager = mock.Mock(spec=ExtractorManager)
 
-        metadata = OperatorLineage(run_facets={"run_facet": 1})
+        metadata: OperatorLineage = OperatorLineage(
+            run_facets={"run_facet": AirflowDebugRunFacet(packages={})}
+        )
         listener.extractor_manager.extract_metadata.return_value = metadata
 
         adapter = mock.Mock(spec=OpenLineageAdapter)
@@ -469,7 +472,7 @@ class TestOpenLineageListenerAirflow2:
                 dag_version_id=uuid7(),
             )
         elif AIRFLOW_V_3_0_PLUS:
-            task_instance = TaskInstance(task=EmptyOperator(task_id="task_id"), dag_version_id=uuid7())
+            task_instance = TaskInstance(task=EmptyOperator(task_id="task_id"), dag_version_id=uuid7())  # type: ignore[arg-type]
         else:
             task_instance = TaskInstance(task=EmptyOperator(task_id="task_id"))  # type: ignore
         task_instance.dag_run = DagRun()
@@ -1563,7 +1566,7 @@ class TestOpenLineageListenerAirflow3:
                     dag_version_id=uuid7(),
                 )
             else:
-                task_instance = TaskInstance(task=EmptyOperator(task_id="task_id"), dag_version_id=uuid7())
+                task_instance = TaskInstance(task=EmptyOperator(task_id="task_id"), dag_version_id=uuid7())  # type: ignore[arg-type]
 
             dag = DAG(
                 dag_id="dag_id_from_dag_not_ti",
@@ -1659,7 +1662,9 @@ class TestOpenLineageListenerAirflow3:
         listener = OpenLineageListener()
         listener.extractor_manager = mock.Mock(spec=ExtractorManager)
 
-        metadata = OperatorLineage(run_facets={"run_facet": 1})
+        metadata: OperatorLineage = OperatorLineage(
+            run_facets={"run_facet": AirflowDebugRunFacet(packages={})}
+        )
         listener.extractor_manager.extract_metadata.return_value = metadata
 
         adapter = mock.Mock(spec=OpenLineageAdapter)
@@ -1696,7 +1701,7 @@ class TestOpenLineageListenerAirflow3:
     )
     @mock.patch("airflow.providers.openlineage.plugins.listener.Serde.to_json", autospec=True)
     @mock.patch("airflow.providers.openlineage.plugins.listener.DagRunInfo.team_name", autospec=True)
-    @mock.patch("airflow.providers.openlineage.plugins.listener.Stats", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.Stats", spec=["timer", "gauge"])
     @mock.patch("airflow.providers.openlineage.conf.debug_mode", autospec=True, return_value=True)
     @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_debug_facet", autospec=True)
     @mock.patch("airflow.providers.openlineage.plugins.listener.resolve_task_emission_policy", autospec=True)
@@ -2061,7 +2066,7 @@ class TestOpenLineageListenerAirflow3:
     )
     @mock.patch("airflow.providers.openlineage.plugins.listener.Serde.to_json", autospec=True)
     @mock.patch("airflow.providers.openlineage.plugins.listener.DagRunInfo.team_name", autospec=True)
-    @mock.patch("airflow.providers.openlineage.plugins.listener.Stats", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.Stats", spec=["timer", "gauge"])
     @mock.patch("airflow.providers.openlineage.conf.debug_mode", autospec=True, return_value=True)
     @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_debug_facet", autospec=True)
     @mock.patch("airflow.providers.openlineage.plugins.listener.resolve_task_emission_policy", autospec=True)
@@ -2322,7 +2327,7 @@ class TestOpenLineageListenerAirflow3:
     )
     @mock.patch("airflow.providers.openlineage.plugins.listener.Serde.to_json", autospec=True)
     @mock.patch("airflow.providers.openlineage.plugins.listener.DagRunInfo.team_name", autospec=True)
-    @mock.patch("airflow.providers.openlineage.plugins.listener.Stats", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.Stats", spec=["timer", "gauge"])
     @mock.patch("airflow.providers.openlineage.conf.debug_mode", autospec=True, return_value=True)
     @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_debug_facet", autospec=True)
     @mock.patch("airflow.providers.openlineage.plugins.listener.resolve_task_emission_policy", autospec=True)
@@ -2877,7 +2882,7 @@ class TestOpenLineageListenerAirflow3:
     )
     @mock.patch("airflow.providers.openlineage.plugins.listener.Serde.to_json", autospec=True)
     @mock.patch("airflow.providers.openlineage.plugins.listener.DagRunInfo.team_name", autospec=True)
-    @mock.patch("airflow.providers.openlineage.plugins.listener.Stats", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.Stats", spec=["timer", "gauge"])
     @mock.patch("airflow.providers.openlineage.conf.debug_mode", autospec=True, return_value=True)
     @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_debug_facet", autospec=True)
     @mock.patch("airflow.providers.openlineage.plugins.listener.resolve_task_emission_policy", autospec=True)

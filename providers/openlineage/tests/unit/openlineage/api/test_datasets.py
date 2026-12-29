@@ -33,9 +33,13 @@ from airflow.providers.openlineage.utils.emission_policy import DatasetFilter, E
 from tests_common.test_utils.version_compat import AIRFLOW_V_3_0_PLUS
 
 if AIRFLOW_V_3_0_PLUS:
-    from airflow.sdk.execution_time.task_runner import RuntimeTaskInstance as TaskInstance
+    from airflow.sdk.execution_time.task_runner import RuntimeTaskInstance
+
+    TASK_INSTANCE_CLASS: type = RuntimeTaskInstance
 else:
     from airflow.models import TaskInstance
+
+    TASK_INSTANCE_CLASS = TaskInstance
 
 _MODULE = "airflow.providers.openlineage.api.datasets"
 _CORE = "airflow.providers.openlineage.api.core"
@@ -44,22 +48,22 @@ _UTILS = "airflow.providers.openlineage.utils.utils"
 
 def _make_task_instance():
     ti = mock.MagicMock(
-        spec=TaskInstance,
+        spec=TASK_INSTANCE_CLASS,
         dag_id="dag_id",
         task_id="task_id",
         try_number=1,
         map_index=-1,
         logical_date=datetime(2024, 1, 1, tzinfo=UTC),
     )
-    dag_run = mock.MagicMock(
-        spec=DagRun,
-        logical_date=datetime(2024, 1, 1, tzinfo=UTC),
-        clear_number=0,
-        run_after=datetime(2024, 1, 1, tzinfo=UTC),
-        conf={},
-        data_interval_start=datetime(2024, 1, 1, tzinfo=UTC),
-        data_interval_end=datetime(2024, 1, 2, tzinfo=UTC),
-    )
+    dag_run = DagRun(conf={})
+    if AIRFLOW_V_3_0_PLUS:
+        dag_run.logical_date = datetime(2024, 1, 1, tzinfo=UTC)
+    else:
+        dag_run.execution_date = datetime(2024, 1, 1, tzinfo=UTC)  # type: ignore[attr-defined]
+    dag_run.clear_number = 0
+    dag_run.run_after = datetime(2024, 1, 1, tzinfo=UTC)
+    dag_run.data_interval_start = datetime(2024, 1, 1, tzinfo=UTC)
+    dag_run.data_interval_end = datetime(2024, 1, 2, tzinfo=UTC)
     task = mock.MagicMock(
         spec=BaseOperator,
         owner="alice,bob",

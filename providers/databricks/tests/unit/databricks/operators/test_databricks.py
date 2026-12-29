@@ -1166,7 +1166,8 @@ class TestDatabricksSubmitRunOperator:
                 new_cluster={**NEW_CLUSTER, "spark_version": "{{ ds }}"},
                 wait_for_termination=False,
             )
-        ti = Mock(spec=["xcom_pull", "task"], task=op)
+        ti = Mock(spec=["xcom_pull", "task", "get_relevant_upstream_map_indexes"], task=op)
+        ti.get_relevant_upstream_map_indexes.return_value = None
         ti.xcom_pull.return_value = {
             "new_cluster": {"spark_version": "old", "node_type_id": "old", "num_workers": 1},
             "notebook_task": NOTEBOOK_TASK,
