@@ -204,7 +204,7 @@ const ClearRunDialog = ({ dagRun, onClose, open }: Props) => {
       {isFinishedDagRun ? (
         <Alert my={3} status="warning">
           {translate("dags:runAndTaskActions.clear.finishedRunWarning", {
-            state: dagRun.state,
+            state: translate(`common:states.${dagRun.state}`),
           })}
         </Alert>
       ) : undefined}
