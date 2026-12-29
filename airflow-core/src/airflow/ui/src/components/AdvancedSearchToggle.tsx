@@ -26,7 +26,8 @@ export type AdvancedSearchToggleProps = {
   readonly enabled: boolean;
   readonly onToggle: (enabled: boolean) => void;
   // For the "addon" variant: whether this toggle is the last addon, owning the pill's
-  // rounded right corner. False when another addon (e.g. the match-mode toggle) follows.
+  // rounded right corner. False when another addon (e.g. the match-mode toggle) follows, or when
+  // the input is not a pill and clips the corner itself (the breadcrumb switchers).
   readonly roundedRight?: boolean;
   readonly size?: "2xs" | "sm" | "xs";
   // "standalone" → free-floating IconButton next to a SearchBar.

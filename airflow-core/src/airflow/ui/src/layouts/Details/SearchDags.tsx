@@ -124,7 +124,12 @@ export const SearchDags = ({
   return (
     <SearchSelect
       controlEnd={
-        <AdvancedSearchToggle enabled={matchAnywhere} onToggle={onToggleMatchAnywhere} variant="addon" />
+        <AdvancedSearchToggle
+          enabled={matchAnywhere}
+          onToggle={onToggleMatchAnywhere}
+          roundedRight={false}
+          variant="addon"
+        />
       }
       formatOptionLabel={formatOptionLabel}
       inputValue={text}
