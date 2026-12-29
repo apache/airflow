@@ -21,23 +21,24 @@
 
 ## Status
 
-Proposed. The library and the packaging option wait for the spike in core ADR-0031.
+Proposed. The library behind each backend waits for the spike in core ADR-0031.
 
 ## Context
 
-Core ADR-0031 defines the path value, its XCom shape, the filesystem interface and the two packaging options. This
-ADR records the TypeScript spelling.
+Core ADR-0031 defines the path value, its XCom shape, the filesystem interface and how a provider plugs in a backend.
+This ADR records the TypeScript spelling.
 
 ## Decision
 
-1. `ObjectStoragePath`, `FileSystem`, `StorageBackend` and `registerStorageBackend` are exported from
-   `@apache-airflow/ts-sdk`. I/O methods return promises and stream with web streams. A path reads connections
-   through `getClient()`, so its methods take no client argument.
-2. On the first I/O call for a scheme, the SDK uses a backend registered with `registerStorageBackend`. If there is
-   none, it loads the package of the chosen option with `await import()`: `@apache-airflow/ts-sdk-storage` for
-   option A, or the provider named in ADR-0026 metadata for option B.
+1. `ObjectStoragePath`, `FileSystem` and `StorageBackend` are exported from `@apache-airflow/ts-sdk`. I/O methods return
+   promises and stream with web streams. A path reads connections through `getClient()`, so its methods take no client
+   argument.
+2. A provider lists its backends by scheme in the `storage` map of `registerProvider()` (TS ADR-0011). The SDK loads a
+   backend on the first I/O call for its scheme.
 3. `toJSON()` writes the Python envelope, so a returned path is pushed as one. The runtime decodes envelopes in XCom
    pulls and argument bindings.
+4. The stream of `openWrite()` publishes the object on `close()` and drops it on `abort()`. The SDK aborts it when
+   `getContext().signal` aborts, and `close()` then rejects.
 
 ## Signature
 
@@ -77,8 +78,8 @@ export class ObjectStoragePath {
   openWrite(): Promise<WritableStream<Uint8Array>>;
   mkdir(options?: { existOk?: boolean }): Promise<void>;
   unlink(options?: { recursive?: boolean }): Promise<void>;
-  copy(dst: ObjectStoragePath): Promise<void>;
-  move(dst: ObjectStoragePath): Promise<void>;
+  copy(dst: ObjectStoragePath, options?: { recursive?: boolean }): Promise<void>;
+  move(dst: ObjectStoragePath, options?: { recursive?: boolean }): Promise<void>;
 }
 
 export interface FileInfo {
@@ -97,17 +98,14 @@ export interface FileSystem {
   openWrite(path: string): Promise<WritableStream<Uint8Array>>;
   delete(path: string, options?: { recursive?: boolean }): Promise<void>;
   mkdir(path: string, options?: { existOk?: boolean }): Promise<void>;
-  copy(src: string, dst: string): Promise<void>;
-  move(src: string, dst: string): Promise<void>;
+  copy(src: string, dst: string, options?: { recursive?: boolean }): Promise<void>;
+  move(src: string, dst: string, options?: { recursive?: boolean }): Promise<void>;
 }
 
-/** Serves one storage service; `schemes` lists its aliases, such as s3, s3a and s3n. */
+/** Serves one storage service. A provider registers it under each scheme, such as s3, s3a and s3n. */
 export interface StorageBackend {
-  readonly schemes: readonly string[];
   getFs(connId: string | null, storageOptions: Readonly<Record<string, unknown>>): Promise<FileSystem>;
 }
-
-export function registerStorageBackend(backend: StorageBackend): void;
 
 export class NoStorageBackendError extends Error {
   readonly scheme: string;
@@ -118,6 +116,7 @@ export class NoStorageBackendError extends Error {
 
 ```ts
 import { Dag, ObjectStoragePath } from "@apache-airflow/ts-sdk";
+import "@apache-airflow/providers-amazon"; // registers the s3 backend
 
 const base = new ObjectStoragePath("s3://aws_default@airflow-tutorial-data/");
 
@@ -131,60 +130,20 @@ dag.task("get_air_quality_data", async (): Promise<ObjectStoragePath> => {
 });
 ```
 
-With no backend for `s3`, `writeText` throws `NoStorageBackendError`, which names the package to install.
+The Dag definition imports `@apache-airflow/providers-amazon` once, which registers the backend. Without it, `writeText`
+throws `NoStorageBackendError`, which names the package to install.
 
-## Options
+## Storage backend
 
-Option A, `@apache-airflow/ts-sdk-storage`: one generic backend per OpenDAL service. A service lists the connection
-`extra` keys it maps in `extraFields`. `openDalBackend` throws an error that names any other key or any storage option,
-as core ADR-0031 requires.
-
-```ts
-import type { ConnectionResult, StorageBackend } from "@apache-airflow/ts-sdk";
-
-/** Maps Airflow connections to one OpenDAL service. */
-export interface OpenDalService {
-  readonly schemes: readonly string[];
-  /** OpenDAL scheme, such as "s3", "gcs" or "azdls". */
-  readonly service: string;
-  readonly connTypes: readonly string[];
-  /** The connection `extra` keys that `config` maps. */
-  readonly extraFields: readonly string[];
-  config(conn: ConnectionResult | null, container: string): Record<string, string>;
-}
-
-export function openDalBackend(service: OpenDalService): StorageBackend;
-```
+`@apache-airflow/providers-amazon` builds its backend on the provider's hook (TS ADR-0011) and `@aws-sdk/client-s3`:
 
 ```ts
-import type { OpenDalService } from "@apache-airflow/ts-sdk-storage";
-
-export const s3: OpenDalService = {
-  schemes: ["s3", "s3a", "s3n"],
-  service: "s3",
-  connTypes: ["aws"],
-  extraFields: ["region_name"],
-  config: (conn, container) => {
-    const extra = JSON.parse(conn?.extra ?? "{}");
-    return {
-      bucket: container,
-      region: extra.region_name ?? "",
-      access_key_id: conn?.login ?? "",
-      secret_access_key: conn?.password ?? "",
-    };
-  },
-};
-```
-
-Option B, `@apache-airflow/providers-amazon`: a backend built on the provider's hook (ADR-0011) and
-`@aws-sdk/client-s3`.
-
-```ts
+// storage/s3.ts
 import type { StorageBackend } from "@apache-airflow/ts-sdk";
-import { S3Hook } from "@apache-airflow/providers-amazon/hooks/s3";
+import { S3Hook } from "../hooks/s3.js";
+import { S3FileSystem } from "./s3-file-system.js";
 
 export const s3Backend: StorageBackend = {
-  schemes: ["s3", "s3a", "s3n"],
   async getFs(connId, storageOptions) {
     const client = await new S3Hook(connId ?? undefined).getConn();
     return new S3FileSystem(client, storageOptions);
@@ -192,11 +151,31 @@ export const s3Backend: StorageBackend = {
 };
 ```
 
+```ts
+// index.ts
+import { registerProvider } from "@apache-airflow/ts-sdk";
+
+const s3 = () => import("./storage/s3.js").then((m) => m.s3Backend);
+
+registerProvider({ provider: "ts.amazon", storage: { s3, s3a: s3, s3n: s3 } });
+```
+
+A backend on OpenDAL returns the filesystem of the optional adapter package, `@apache-airflow/ts-sdk-opendal`. It asks
+its hook for the region, endpoint and credentials, and passes them as OpenDAL config:
+
+```ts
+import type { FileSystem } from "@apache-airflow/ts-sdk";
+
+/** `service` is the OpenDAL scheme, such as "s3" or "azdls". `config` returns the service's config for a container. */
+export function openDalFileSystem(service: string, config: (container: string) => Record<string, string>): FileSystem;
+```
+
 ## Spike
 
-- Build both options for `s3`, `gcs` and `abfs`. The `opendal` package for `linux-x64-gnu` is about 95 MB unpacked.
+- Build the `s3`, `gcs` and `abfs` backends on both libraries. The `opendal` package for `linux-x64-gnu` is about 95 MB
+  unpacked.
 - Check that the task's `AbortSignal` stops a running transfer.
-- Check that `airflow-ts-pack` keeps the dynamic import of the storage or provider package.
+- Check that `airflow-ts-pack` keeps the provider's lazy `import()` of its backend.
 
 ## Consequences
 

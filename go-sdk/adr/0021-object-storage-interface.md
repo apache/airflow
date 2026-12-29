@@ -23,27 +23,27 @@ Date: 2026-12-14
 
 ## Status
 
-Proposed. The library and the packaging option wait for the spike in core ADR-0031.
+Proposed. The library behind each backend waits for the spike in core ADR-0031.
 
 ## Context
 
-Core ADR-0031 defines the path value, its XCom shape, the filesystem interface and the two packaging options. This
-ADR records the Go spelling.
+Core ADR-0031 defines the path value, its XCom shape, the filesystem interface and how a provider plugs in a backend.
+This ADR records the Go spelling.
 
 ## Decision
 
-1. `ObjectStoragePath`, `FileSystem`, `StorageBackend` and `RegisterStorageBackend` live in the `airflow` package.
-   I/O methods take the task's `airflow.Context`, which carries the client that reads connections and cancels the
-   transfer when the task is killed.
+1. `ObjectStoragePath`, `FileSystem` and `StorageBackend` live in the `airflow` package. I/O methods take the task's
+   `airflow.Context`, which carries the client that reads connections and cancels the transfer when the task is killed.
 2. `airflow.ObjectStoragePath(url)` returns a `*ObjectStoragePathRef`, like `airflow.Dag` returns a `*DagRef`. It
    panics on a URL it cannot parse, as `airflow.Dag` panics on a bad `DagSpec`. The runtime turns a panic inside a
    task into a failed try.
-3. Go cannot load code at run time, so a backend registers its schemes in `init()` and a blank import enables it, as
-   `database/sql` drivers do. For option A, `github.com/apache/airflow/go-sdk/storage` is a module of its own, so the
-   SDK never links OpenDAL, with one subpackage per OpenDAL service, such as `.../storage/s3`. An executable links
-   only the services it imports. For option B, the import is a provider package such as
-   `github.com/apache/airflow/go-sdk/providers/amazon/s3fs`.
+3. Go cannot load code at run time, so a Dag definition enables a backend with a blank import of its provider, as
+   `database/sql` drivers do. The provider lists its backends by scheme in the `Storage` map of `provider.Register`
+   (Go ADR 17).
 4. `MarshalJSON` and `UnmarshalJSON` read and write the Python envelope.
+5. `OpenWrite` returns an `ObjectWriter`. `Close` publishes the object, and `Abort` drops it. After `Abort`, `Close`
+   does nothing, so a task can `defer w.Close()`. Once the task's context is cancelled, `Close` aborts and returns an
+   error.
 
 ## Signature
 
@@ -76,13 +76,13 @@ func (p *ObjectStoragePathRef) Exists(actx Context) (bool, error)
 func (p *ObjectStoragePathRef) Stat(actx Context) (FileInfo, error)
 func (p *ObjectStoragePathRef) List(actx Context) iter.Seq2[*ObjectStoragePathRef, error]
 func (p *ObjectStoragePathRef) OpenRead(actx Context) (io.ReadCloser, error)
-func (p *ObjectStoragePathRef) OpenWrite(actx Context) (io.WriteCloser, error)
+func (p *ObjectStoragePathRef) OpenWrite(actx Context) (ObjectWriter, error)
 func (p *ObjectStoragePathRef) ReadBytes(actx Context) ([]byte, error)
 func (p *ObjectStoragePathRef) WriteBytes(actx Context, b []byte) error
 func (p *ObjectStoragePathRef) Mkdir(actx Context, existOK bool) error
 func (p *ObjectStoragePathRef) Remove(actx Context, recursive bool) error
-func (p *ObjectStoragePathRef) CopyTo(actx Context, dst *ObjectStoragePathRef) error
-func (p *ObjectStoragePathRef) MoveTo(actx Context, dst *ObjectStoragePathRef) error
+func (p *ObjectStoragePathRef) CopyTo(actx Context, dst *ObjectStoragePathRef, recursive bool) error
+func (p *ObjectStoragePathRef) MoveTo(actx Context, dst *ObjectStoragePathRef, recursive bool) error
 
 // FileInfo describes one object or directory.
 type FileInfo struct {
@@ -92,27 +92,29 @@ type FileInfo struct {
     ModTime time.Time
 }
 
+// ObjectWriter writes one object. Close publishes it. Abort drops it.
+type ObjectWriter interface {
+    io.WriteCloser
+    Abort() error
+}
+
 // FileSystem is what a StorageBackend returns. Paths are container/key, as in fsspec.
 type FileSystem interface {
     Stat(ctx context.Context, path string) (FileInfo, error)
     Exists(ctx context.Context, path string) (bool, error)
     List(ctx context.Context, path string) iter.Seq2[FileInfo, error]
     OpenRead(ctx context.Context, path string) (io.ReadCloser, error)
-    OpenWrite(ctx context.Context, path string) (io.WriteCloser, error)
+    OpenWrite(ctx context.Context, path string) (ObjectWriter, error)
     Delete(ctx context.Context, path string, recursive bool) error
     Mkdir(ctx context.Context, path string, existOK bool) error
-    Copy(ctx context.Context, src, dst string) error
-    Move(ctx context.Context, src, dst string) error
+    Copy(ctx context.Context, src, dst string, recursive bool) error
+    Move(ctx context.Context, src, dst string, recursive bool) error
 }
 
-// StorageBackend serves one storage service. Schemes lists its aliases, such as s3, s3a and s3n.
+// StorageBackend serves one storage service. A provider registers it under each scheme, such as s3, s3a and s3n.
 type StorageBackend interface {
-    Schemes() []string
     FileSystem(actx Context, connID string, storageOptions map[string]any) (FileSystem, error)
 }
-
-// RegisterStorageBackend is called from a backend package's init.
-func RegisterStorageBackend(b StorageBackend)
 
 // ErrNoStorageBackend is wrapped by the error an I/O call returns when no backend serves its scheme.
 var ErrNoStorageBackend = errors.New("airflow: no storage backend for scheme")
@@ -127,7 +129,7 @@ import (
     "log"
 
     "github.com/apache/airflow/go-sdk/airflow"
-    _ "github.com/apache/airflow/go-sdk/storage/s3" // option A; option B imports .../providers/amazon/s3fs
+    _ "github.com/apache/airflow/go-sdk/providers/amazon" // registers the s3 backend
 )
 
 var base = airflow.ObjectStoragePath("s3://aws_default@airflow-tutorial-data/")
@@ -155,108 +157,73 @@ func main() {
 Without the blank import, `WriteBytes` returns an error that wraps `airflow.ErrNoStorageBackend` and names the
 module to import.
 
-## Options
+## Storage backend
 
-Option A, `github.com/apache/airflow/go-sdk/storage`: the mapping type, plus one subpackage per OpenDAL service. A
-service lists the connection `extra` keys it maps in `ExtraFields`. `Backend` returns an error that names any other key
-or any storage option, as core ADR-0031 requires.
+`github.com/apache/airflow/go-sdk/providers/amazon` builds its backend on the provider's hook (Go ADR 17):
 
 ```go
-// Package storage maps Airflow connections to OpenDAL services. Each service is
-// a subpackage that registers its backend when imported, so an executable links
-// only the OpenDAL services it imports.
+// Package storage has the amazon provider's storage backends.
 package storage
-
-import (
-    "github.com/apache/airflow/go-sdk/airflow"
-    "github.com/apache/airflow/go-sdk/sdk"
-)
-
-// Service maps Airflow connections to one OpenDAL service.
-type Service struct {
-    Schemes     []string
-    Service     string // OpenDAL scheme, such as "s3", "gcs" or "azblob"
-    ConnTypes   []string
-    ExtraFields []string // the connection extra keys that Config maps
-    Config      func(conn *sdk.Connection, container string) (map[string]string, error)
-}
-
-// Backend returns a StorageBackend that builds an OpenDAL operator per container.
-func Backend(s Service) airflow.StorageBackend
-```
-
-```go
-// Package s3 registers the OpenDAL s3 service for s3, s3a and s3n.
-package s3
-
-import (
-    "github.com/apache/airflow/go-sdk/airflow"
-    "github.com/apache/airflow/go-sdk/sdk"
-    "github.com/apache/airflow/go-sdk/storage"
-)
-
-var Service = storage.Service{
-    Schemes:     []string{"s3", "s3a", "s3n"},
-    Service:     "s3",
-    ConnTypes:   []string{"aws"},
-    ExtraFields: []string{"region_name"},
-    Config: func(conn *sdk.Connection, container string) (map[string]string, error) {
-        region, _ := conn.Extra["region_name"].(string)
-        return map[string]string{
-            "bucket":            container,
-            "region":            region,
-            "access_key_id":     deref(conn.Login),
-            "secret_access_key": deref(conn.Password),
-        }, nil
-    },
-}
-
-func init() {
-    airflow.RegisterStorageBackend(storage.Backend(Service))
-}
-
-func deref(s *string) string {
-    if s == nil {
-        return ""
-    }
-    return *s
-}
-```
-
-Option B, `github.com/apache/airflow/go-sdk/providers/amazon/s3fs`: a backend built on the provider's hook
-(ADR-0017).
-
-```go
-package s3fs
 
 import (
     "github.com/apache/airflow/go-sdk/airflow"
     "github.com/apache/airflow/go-sdk/providers/amazon/hooks"
 )
 
-type backend struct{}
+type S3Backend struct{}
 
-func (backend) Schemes() []string { return []string{"s3", "s3a", "s3n"} }
-
-func (backend) FileSystem(actx airflow.Context, connID string, storageOptions map[string]any) (airflow.FileSystem, error) {
+func (S3Backend) FileSystem(
+    actx airflow.Context, connID string, storageOptions map[string]any,
+) (airflow.FileSystem, error) {
     client, err := hooks.NewS3Hook(connID).Conn(actx)
     if err != nil {
         return nil, err
     }
     return newS3FileSystem(client, storageOptions), nil
 }
+```
+
+```go
+// Package amazon registers the provider.
+package amazon
+
+import (
+    "github.com/apache/airflow/go-sdk/provider"
+    "github.com/apache/airflow/go-sdk/providers/amazon/storage"
+)
 
 func init() {
-    airflow.RegisterStorageBackend(backend{})
+    s3 := func() any { return storage.S3Backend{} }
+    provider.Register(provider.Registration{
+        ID:      "go.amazon",
+        Storage: map[string]func() any{"s3": s3, "s3a": s3, "s3n": s3},
+    })
 }
+```
+
+A backend on OpenDAL returns the filesystem of the optional adapter module,
+`github.com/apache/airflow/go-sdk/opendalfs`. The module is separate, so the SDK never links OpenDAL. The backend asks
+its hook for the region, endpoint and credentials, and passes them as OpenDAL config:
+
+```go
+package opendalfs
+
+import (
+    "github.com/apache/airflow/go-sdk/airflow"
+    opendal "github.com/apache/opendal/bindings/go"
+)
+
+// New returns a filesystem on an OpenDAL service, such as "s3" or "azblob".
+// config returns the service's config for a container.
+func New(service string, config func(container string) opendal.OperatorOptions) airflow.FileSystem
 ```
 
 ## Spike
 
-- Build both options. Check OpenDAL's native library against the self-contained executable bundle
+- Build the backends on both libraries. Check OpenDAL's native library against the self-contained executable bundle
   ([ADR-0004](0004-self-contained-executable-bundle.md)) and cross-compilation.
-- Check that a backend registered in `init()` also works in a provider executable under `go_providers_path`.
+- Check that a backend registered by an imported provider also works in a provider executable under `go_providers_path`.
 
 ## Consequences
 
-- One import is the only setup step. An executable that imports no backend links no storage library.
+- One import is the only setup step. An executable that imports no storage provider links no storage library.

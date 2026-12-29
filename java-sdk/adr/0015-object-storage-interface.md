@@ -21,27 +21,26 @@
 
 ## Status
 
-Proposed. The library and the packaging option wait for the spike in core ADR-0031.
+Proposed. The library behind each backend waits for the spike in core ADR-0031.
 
 ## Context
 
-Core ADR-0031 defines the path value, its XCom shape, the filesystem interface and the two packaging options. This
-ADR records the Java spelling.
+Core ADR-0031 defines the path value, its XCom shape, the filesystem interface and how a provider plugs in a backend.
+This ADR records the Java spelling.
 
 ## Decision
 
 1. `ObjectStoragePath`, `FileSystem` and `StorageBackend` live in `org.apache.airflow.sdk`. I/O methods take the
    task's `Client`, because Java has no ambient client to read connections from. Methods that move bytes also take its
    `Context`, for the stop check in decision 3.
-2. Backends are found with `ServiceLoader` through `org.apache.airflow.sdk.StorageBackend`, from the
-   `org.apache.airflow:airflow-sdk-storage` artifact for option A or a provider artifact such as
-   `org.apache.airflow:airflow-provider-amazon` for option B.
-3. Streams are `InputStream` and `OutputStream`, and failures are `IOException`. The runtime does not interrupt a
-   killed task, so in a `StoppableTask` the SDK checks `Context.isCancelled()` between the chunks of a path's streams
-   and throws `IOException`. Once the task is cancelled, the write stream's `close()` aborts the upload instead of
-   publishing it and throws `IOException`. A killed task then leaves no truncated object, and a task cancelled just
-   before `close()` cannot return a path to an object that does not exist. A plain task's JVM exits on SIGTERM, which
-   ends the transfer.
+2. A provider lists its backends by scheme in the `storage` map of `META-INF/airflow/provider.json` (Java ADR-0011). The
+   registry loads the class on the first I/O call for its scheme. The class has a public constructor without arguments.
+3. Streams are `InputStream` and `OutputStream`, and failures are `IOException`. The runtime does not interrupt a killed
+   task, so in a `StoppableTask` or a `StoppableOperator` the SDK checks `Context.isCancelled()` between the chunks of a
+   path's streams and throws `IOException`. The write stream is an `AbortableOutputStream`, whose `close()` aborts and
+   throws once the task is cancelled, as core ADR-0031 requires. A plain task's JVM exits on SIGTERM, which ends the
+   transfer before anything is published. try-with-resources closes the stream when its body throws, so a task that
+   writes to one itself calls `abort()` in a `catch` inside the `try`. After `abort()`, `close()` does nothing.
 4. The runtime writes a returned or pushed path as the Python envelope, and decodes envelopes in XCom pulls and
    argument bindings.
 
@@ -67,13 +66,13 @@ public final class ObjectStoragePath {
   public FileInfo stat(Client client) throws IOException;
   public Stream<ObjectStoragePath> list(Client client) throws IOException;
   public InputStream openInputStream(Context context, Client client) throws IOException;
-  public OutputStream openOutputStream(Context context, Client client) throws IOException;
+  public AbortableOutputStream openOutputStream(Context context, Client client) throws IOException;
   public byte[] readBytes(Context context, Client client) throws IOException;
   public void writeBytes(Context context, Client client, byte[] data) throws IOException;
   public void mkdir(Client client, boolean existOk) throws IOException;
   public void delete(Client client, boolean recursive) throws IOException;
-  public void copyTo(Context context, Client client, ObjectStoragePath dst) throws IOException;
-  public void moveTo(Context context, Client client, ObjectStoragePath dst) throws IOException;
+  public void copyTo(Context context, Client client, ObjectStoragePath dst, boolean recursive) throws IOException;
+  public void moveTo(Context context, Client client, ObjectStoragePath dst, boolean recursive) throws IOException;
 }
 
 public final class FileInfo {
@@ -85,7 +84,7 @@ public final class FileInfo {
 }
 
 /**
- * The write stream of a FileSystem. close() publishes the object, abort() drops the upload. Once the task is
+ * The write stream of a path or a FileSystem. close() publishes the object, abort() drops the upload. Once the task is
  * cancelled, the stream the SDK returns calls abort() from close() and throws IOException.
  */
 public abstract class AbortableOutputStream extends OutputStream {
@@ -101,13 +100,12 @@ public interface FileSystem {
   AbortableOutputStream openOutputStream(String path) throws IOException;
   void delete(String path, boolean recursive) throws IOException;
   void mkdir(String path, boolean existOk) throws IOException;
-  void copy(String src, String dst) throws IOException;
-  void move(String src, String dst) throws IOException;
+  void copy(String src, String dst, boolean recursive) throws IOException;
+  void move(String src, String dst, boolean recursive) throws IOException;
 }
 
-/** Serves one storage service; found with ServiceLoader. schemes() lists its aliases, such as s3, s3a and s3n. */
+/** Serves one storage service. A provider registers it under each scheme, such as s3, s3a and s3n. */
 public interface StorageBackend {
-  Set<String> schemes();
   FileSystem fileSystem(Client client, String connId, Map<String, Object> storageOptions) throws IOException;
 }
 
@@ -168,82 +166,46 @@ public class AirQualityInterface {
 Without a backend for `s3` on the classpath, `writeBytes` throws `NoStorageBackendException`, which names the
 artifact to add.
 
-## Options
+## Storage backend
 
-Option A, `org.apache.airflow:airflow-sdk-storage`: one generic backend per OpenDAL service, each listed in
-`META-INF/services/org.apache.airflow.sdk.StorageBackend`. A service lists the connection `extra` keys it maps in
-`extraFields()`. `fileSystem` parses `extra` for `config` and throws an error that names any other key or any storage
-option, as core ADR-0031 requires.
+`org.apache.airflow:airflow-provider-amazon` builds its backend on the provider's hook (Java ADR-0011):
 
 ```java
-/** Maps Airflow connections to one OpenDAL service. */
-public abstract class OpenDalBackend implements StorageBackend {
-  /** OpenDAL scheme, such as "s3", "gcs" or "azblob". */
-  protected abstract String service();
-  protected abstract Set<String> connTypes();
-  /** The connection extra keys that config maps. */
-  protected abstract Set<String> extraFields();
-  protected abstract Map<String, String> config(
-      Connection conn, Map<String, Object> extra, String container);
-  @Override
-  public final FileSystem fileSystem(Client client, String connId, Map<String, Object> storageOptions) throws IOException;
-}
-```
+package org.apache.airflow.providers.amazon.storage;
 
-```java
-public final class S3Backend extends OpenDalBackend {
-  @Override
-  public Set<String> schemes() {
-    return Set.of("s3", "s3a", "s3n");
-  }
-
-  @Override
-  protected String service() {
-    return "s3";
-  }
-
-  @Override
-  protected Set<String> connTypes() {
-    return Set.of("aws");
-  }
-
-  @Override
-  protected Set<String> extraFields() {
-    return Set.of("region_name");
-  }
-
-  @Override
-  protected Map<String, String> config(Connection conn, Map<String, Object> extra, String container) {
-    return Map.of(
-        "bucket", container,
-        "region", Objects.toString(extra.get("region_name"), ""),
-        "access_key_id", Objects.toString(conn.login, ""),
-        "secret_access_key", Objects.toString(conn.password, ""));
-  }
-}
-```
-
-Option B, `org.apache.airflow:airflow-provider-amazon`: a backend built on the provider's hook (ADR-0011).
-
-```java
 public final class S3StorageBackend implements StorageBackend {
   @Override
-  public Set<String> schemes() {
-    return Set.of("s3", "s3a", "s3n");
-  }
-
-  @Override
-  public FileSystem fileSystem(Client client, String connId, Map<String, Object> storageOptions) {
+  public FileSystem fileSystem(Client client, String connId, Map<String, Object> storageOptions) throws IOException {
     return S3FileSystem.create(new S3Hook(client, connId).getConn(), storageOptions);
   }
 }
 ```
 
+`META-INF/airflow/provider.json`:
+
+```json
+{"provider": "java.amazon",
+ "storage": {"s3": "org.apache.airflow.providers.amazon.storage.S3StorageBackend",
+             "s3a": "org.apache.airflow.providers.amazon.storage.S3StorageBackend",
+             "s3n": "org.apache.airflow.providers.amazon.storage.S3StorageBackend"}}
+```
+
+A backend on OpenDAL returns the filesystem of the optional adapter artifact, `org.apache.airflow:airflow-sdk-opendal`.
+It asks its hook for the region, endpoint and credentials, and passes them as OpenDAL config:
+
+```java
+public final class OpenDalFileSystem implements FileSystem {
+  /** service is the OpenDAL scheme, such as "s3" or "azdls". config returns the service's config for a container. */
+  public static OpenDalFileSystem of(String service, Function<String, Map<String, String>> config);
+}
+```
+
 ## Spike
 
-- Compare OpenDAL (`org.apache.opendal:opendal` with a jar per platform, about 26 MB for `linux-x86_64`) with the NIO
-  providers (`aws-java-nio-spi-for-s3`, `google-cloud-nio`, `azure-storage-blob-nio`).
-- Check that the bundle jar and the provider directory both serve `ServiceLoader` lookups.
+- Build the backends on both libraries. Compare OpenDAL (`org.apache.opendal:opendal` with a jar per platform, about 26
+  MB for `linux-x86_64`) with the NIO providers (`aws-java-nio-spi-for-s3`, `google-cloud-nio`,
+  `azure-storage-blob-nio`).
+- Check that the registry finds a backend in the bundle jar and in the provider directory.
 - Check that a transfer in a `StoppableTask` stops when `Context.isCancelled()` turns true, and that `close()` then
   throws `IOException` and leaves no object in the store.
 
