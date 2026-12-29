@@ -35,13 +35,11 @@ try:
     from sqlalchemy.engine import make_url
     from sqlalchemy.exc import ArgumentError, NoSuchModuleError
     from sqlalchemy.pool import NullPool
-    from sqlalchemy.sql.expression import Executable
 except ImportError:
     create_engine = None  # type: ignore[assignment]
     inspect = None  # type: ignore[assignment]
     make_url = None  # type: ignore[assignment]
     NullPool = None  # type: ignore[assignment,misc]
-    Executable = None  # type: ignore[assignment,misc]
     ArgumentError = Exception  # type: ignore[misc,assignment]
     NoSuchModuleError = Exception  # type: ignore[misc,assignment]
 
@@ -754,7 +752,7 @@ class DbApiHook(BaseHook):
     @overload
     def run(
         self,
-        sql: str | Iterable[str] | Executable,
+        sql: str | Iterable[str],
         autocommit: bool = ...,
         parameters: Iterable | Mapping[str, Any] | None = ...,
         handler: None = ...,
@@ -765,7 +763,7 @@ class DbApiHook(BaseHook):
     @overload
     def run(
         self,
-        sql: str | Iterable[str] | Executable,
+        sql: str | Iterable[str],
         autocommit: bool = ...,
         parameters: Iterable | Mapping[str, Any] | None = ...,
         handler: Callable[[Any], T] = ...,
@@ -775,7 +773,7 @@ class DbApiHook(BaseHook):
 
     def run(
         self,
-        sql: str | Iterable[str] | Executable,
+        sql: str | Iterable[str],
         autocommit: bool = False,
         parameters: Iterable | Mapping[str, Any] | None = None,
         handler: Callable[[Any], T] | None = None,
@@ -823,24 +821,17 @@ class DbApiHook(BaseHook):
         You can use pre-defined handles (``fetch_all_handler``, ``fetch_one_handler``) or implement your
         own handler.
 
-        :param sql: the sql statement to be executed (str), a list of
-            sql statements to execute, or a SQLAlchemy statement such as ``sqlalchemy.select(...)``.
-            A SQLAlchemy statement is compiled for this hook's SQLAlchemy dialect, so its bind
-            parameters use the placeholder style of the underlying DB-API driver.
+        :param sql: the sql statement to be executed (str) or a list of
+            sql statements to execute
         :param autocommit: What to set the connection's autocommit setting to
             before executing the query.
-        :param parameters: The parameters to render the SQL query with. With a SQLAlchemy
-            statement, a mapping of bind parameter names to values.
+        :param parameters: The parameters to render the SQL query with.
         :param handler: The result handler which is called with the result of each statement.
         :param split_statements: Whether to split a single SQL string into statements and run separately
         :param return_last: Whether to return result for only last statement or for all after split
         :return: if handler provided, returns query results (may be list of results depending on params)
         """
         self.descriptions = []
-
-        if Executable is not None and isinstance(sql, Executable):
-            sql, parameters = self._compile_sqlalchemy_statement(sql, parameters)
-            split_statements = False
 
         if isinstance(sql, str):
             if split_statements:
@@ -851,7 +842,7 @@ class DbApiHook(BaseHook):
             else:
                 sql_list = [sql] if sql.strip() else []
         else:
-            sql_list = cast("Iterable[str]", sql)
+            sql_list = sql
 
         if sql_list:
             self.log.debug("Executing following statements against DB: %s", sql_list)
@@ -901,20 +892,6 @@ class DbApiHook(BaseHook):
         if isinstance(result, Sequence):
             return cast("list[tuple]", result)
         return cast("tuple", result)
-
-    def _compile_sqlalchemy_statement(
-        self, statement: Executable, parameters: Iterable | Mapping[str, Any] | None
-    ) -> tuple[str, list | dict]:
-        if parameters is not None and not isinstance(parameters, Mapping):
-            raise TypeError(
-                "Parameters for a SQLAlchemy statement must be a mapping of bind parameter names to values, "
-                f"got {type(parameters).__name__}"
-            )
-        compiled = statement.compile(dialect=self.get_sqlalchemy_engine().dialect)  # type: ignore[attr-defined]
-        params = compiled.construct_params(parameters)
-        if compiled.positional:
-            return str(compiled), [params[name] for name in compiled.positiontup]
-        return str(compiled), params
 
     def _run_command(self, cur, sql_statement, parameters):
         """Run a statement using an already open cursor."""
