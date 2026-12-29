@@ -4271,6 +4271,144 @@ class TestGetAssetDeadlines(TestAssets):
         assert deadlines[0]["dag_ids"] == ["consumer_cb_a"]
         assert deadlines[1]["dag_ids"] == ["consumer_cb_b"]
 
+    @pytest.fixture
+    def add_dag_rule(self, dag_maker, session, configure_git_connection_for_dag_bundle):
+        """Add a rule declared by a Dag, optionally with a window that belongs to it."""
+        from airflow.models.deadline import Deadline
+        from airflow.sdk import AsyncCallback
+
+        def _add(asset, dag_id: str, *, cron: str, window_day: int | None = None, **alert_kwargs):
+            with dag_maker(dag_id, serialized=True):
+                EmptyOperator(task_id="task")
+            alert = DeadlineAlert(
+                asset_id=asset.id,
+                serialized_dag_id=session.scalar(
+                    select(SerializedDagModel.id).where(SerializedDagModel.dag_id == dag_id)
+                ),
+                name=f"{dag_id}_rule",
+                cron=cron,
+                callback_def={"path": "example.cb"},
+                **alert_kwargs,
+            )
+            session.add(alert)
+            session.flush()
+            if window_day is not None:
+                session.add(
+                    Deadline(
+                        deadline_time=timezone.datetime(2026, 1, window_day, 9, 0, 0),
+                        callback=AsyncCallback(_dummy_asset_deadline_callback),
+                        asset_id=asset.id,
+                        partition_key=f"{dag_id}_key",
+                        deadline_alert_id=alert.id,
+                    )
+                )
+            session.commit()
+            return alert
+
+        return _add
+
+    @pytest.mark.parametrize("authorized_dag_ids", [set(), {"other_dag"}], ids=["none", "other"])
+    @mock.patch(
+        "airflow.api_fastapi.auth.managers.base_auth_manager.BaseAuthManager.get_authorized_dag_ids",
+        autospec=True,
+    )
+    def test_should_hide_rules_and_windows_of_unreadable_dags(
+        self, mock_get_authorized_dag_ids, test_client, session, add_dag_rule, authorized_dag_ids
+    ):
+        mock_get_authorized_dag_ids.return_value = authorized_dag_ids
+        (asset,) = self.create_assets(session=session, num=1)
+        add_dag_rule(asset, "secret_producer", cron="1 2 * * *", window_day=1, is_producer=True)
+        add_dag_rule(asset, "secret_consumer", cron="3 4 * * *", window_day=2)
+        add_dag_rule(asset, "secret_retired", cron="5 6 * * *", window_day=3, is_retired=True)
+
+        response = test_client.get(f"/assets/{asset.id}/deadlines")
+
+        assert response.status_code == 200
+        assert response.json() == {"alerts": [], "deadlines": []}
+
+    @mock.patch(
+        "airflow.api_fastapi.auth.managers.base_auth_manager.BaseAuthManager.get_authorized_dag_ids",
+        autospec=True,
+    )
+    def test_should_attribute_shared_window_to_readable_dag(
+        self, mock_get_authorized_dag_ids, test_client, session, add_dag_rule
+    ):
+        """The window of a shared rule belongs to one Dag, which the user may not be able to read."""
+        mock_get_authorized_dag_ids.return_value = {"readable_dag"}
+        (asset,) = self.create_assets(session=session, num=1)
+        secret_alert = add_dag_rule(asset, "secret_dag", cron="0 9 * * *", window_day=1, is_producer=True)
+        readable_alert = add_dag_rule(asset, "readable_dag", cron="0 9 * * *")
+
+        response = test_client.get(f"/assets/{asset.id}/deadlines")
+
+        assert response.status_code == 200
+        body = response.json()
+        assert [alert["name"] for alert in body["alerts"]] == ["readable_dag_rule"]
+        (window,) = body["deadlines"]
+        assert window["dag_ids"] == ["readable_dag"]
+        assert window["deadline_alert_id"] == str(readable_alert.id)
+        assert window["is_producer"] is False
+        assert "secret_dag_rule" not in response.text
+        assert str(secret_alert.id) not in response.text
+
+    def test_should_hide_windows_of_deleted_rules(self, test_client, session, add_dag_rule):
+        (asset,) = self.create_assets(session=session, num=1)
+        alert = add_dag_rule(asset, "deleted_dag", cron="0 9 * * *", window_day=1)
+        session.delete(alert)
+        session.commit()
+
+        response = test_client.get(f"/assets/{asset.id}/deadlines")
+
+        assert response.status_code == 200
+        assert response.json() == {"alerts": [], "deadlines": []}
+
+    @pytest.mark.parametrize(
+        ("missed", "resolved_at", "expected"),
+        [
+            pytest.param(False, None, (False, None, False), id="scheduled"),
+            pytest.param(True, None, (True, None, True), id="late"),
+            pytest.param(
+                True,
+                timezone.datetime(2026, 1, 1, 10),
+                (True, "2026-01-01T10:00:00Z", False),
+                id="resolved",
+            ),
+        ],
+    )
+    def test_should_return_window_state(
+        self, test_client, session, add_dag_rule, missed, resolved_at, expected
+    ):
+        from airflow.models.deadline import Deadline
+
+        (asset,) = self.create_assets(session=session, num=1)
+        alert = add_dag_rule(asset, "window_dag", cron="0 9 * * *", window_day=1)
+        session.execute(update(Deadline).values(missed=missed, resolved_at=resolved_at))
+        session.commit()
+
+        (window,) = test_client.get(f"/assets/{asset.id}/deadlines").json()["deadlines"]
+
+        assert (window["missed"], window["resolved_at"], window["is_late"]) == expected
+        assert window["deadline_time"] == "2026-01-01T09:00:00Z"
+        assert window["partition_key"] == "window_dag_key"
+        assert window["deadline_alert_id"] == str(alert.id)
+
+    def test_alert_response_reads_core_variable_interval(self):
+        """The Task SDK and core serialize a ``VariableInterval`` under different class names."""
+        from airflow.api_fastapi.core_api.datamodels.assets import AssetDeadlineAlertResponse
+        from airflow.sdk.serde import serialize
+        from airflow.serialization.definitions.deadline import SerializedVariableInterval
+
+        response = AssetDeadlineAlertResponse.model_validate(
+            {
+                "id": "018d9f3a-0000-7000-8000-000000000000",
+                "interval": serialize(SerializedVariableInterval("core_var_key")),
+                "created_at": timezone.datetime(2026, 1, 1),
+            }
+        )
+
+        assert response.interval is None
+        assert response.interval_variable_key == "core_var_key"
+
     @pytest.mark.usefixtures("configure_git_connection_for_dag_bundle")
     def test_should_exclude_retired_and_non_latest_alerts_from_active_pool(
         self, test_client, dag_maker, session

@@ -1169,8 +1169,12 @@ paths:
       tags:
       - Asset
       summary: Get Asset Deadlines
-      description: Get configured deadline rules and scheduled/missed deadline instances
+      description: 'Get configured deadline rules and scheduled/missed deadline instances
         for an asset.
+
+
+        Only rules declared by Dags the user can read, and the instances of these
+        rules, are returned.'
       operationId: get_asset_deadlines
       security:
       - OAuth2PasswordBearer: []

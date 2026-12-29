@@ -1044,9 +1044,14 @@ def patch_asset_watcher(
 )
 def get_asset_deadlines(
     asset_id: int,
+    readable_dags_filter: ReadableDagsFilterDep,
     session: SessionDep,
 ) -> AssetDeadlinesResponse:
-    """Get configured deadline rules and scheduled/missed deadline instances for an asset."""
+    """
+    Get configured deadline rules and scheduled/missed deadline instances for an asset.
+
+    Only rules declared by Dags the user can read, and the instances of these rules, are returned.
+    """
     from airflow.models.dag import DagModel
     from airflow.models.deadline import Deadline
     from airflow.models.deadline_alert import DeadlineAlert
@@ -1080,11 +1085,14 @@ def get_asset_deadlines(
         else set()
     )
 
+    readable_dag_ids = readable_dags_filter.value or set()
+
+    def _is_readable(dag_id: str | None) -> bool:
+        return dag_id is None or dag_id in readable_dag_ids
+
     # Mirror Deadline.schedule_asset_deadlines pool key so shared windows list every active Dag.
-    def _alert_pool_key(alert: DeadlineAlert) -> tuple[int | None, None, str | None, str, str, str]:
+    def _get_alert_pool_key(alert: DeadlineAlert) -> tuple[str | None, str, str, str]:
         return (
-            alert.asset_id,
-            None,
             alert.cron,
             json.dumps(alert.interval, sort_keys=True, default=str),
             json.dumps(alert.callback_def, sort_keys=True, default=str),
@@ -1097,33 +1105,45 @@ def get_asset_deadlines(
         )
 
     alert_by_id: dict[UUID, tuple[DeadlineAlert, str | None]] = {}
-    pool_dag_ids: dict[tuple[int | None, None, str | None, str, str, str], set[str]] = {}
+    pools: dict[tuple[str | None, str, str, str], list[tuple[DeadlineAlert, str | None]]] = {}
     for a, dag_id in alert_rows:
         alert_by_id[a.id] = (a, dag_id)
-        if _is_active_alert(a) and dag_id is not None:
-            pool_dag_ids.setdefault(_alert_pool_key(a), set()).add(dag_id)
+        if _is_active_alert(a):
+            pools.setdefault(_get_alert_pool_key(a), []).append((a, dag_id))
+    for pool in pools.values():
+        pool.sort(key=lambda entry: entry[1] or "")
 
-    def _resolve_deadline_dag_ids(deadline: Deadline) -> list[str]:
-        entry = (
-            alert_by_id.get(deadline.deadline_alert_id) if deadline.deadline_alert_id is not None else None
-        )
-        if entry is None:
+    def _find_readable_alerts(deadline: Deadline) -> list[tuple[DeadlineAlert, str | None]]:
+        """Return the alerts sharing the deadline that the user can read, its own alert first."""
+        if deadline.deadline_alert_id not in alert_by_id:
             return []
-        alert, primary_dag_id = entry
-        if not _is_active_alert(alert):
-            return [primary_dag_id] if primary_dag_id is not None else []
-        pooled = pool_dag_ids.get(_alert_pool_key(alert), set())
-        if primary_dag_id is None:
-            return sorted(pooled)
-        return [primary_dag_id, *sorted(d_id for d_id in pooled if d_id != primary_dag_id)]
+        own_entry = alert_by_id[deadline.deadline_alert_id]
+        entries = [own_entry]
+        if _is_active_alert(own_entry[0]):
+            entries += [
+                entry for entry in pools[_get_alert_pool_key(own_entry[0])] if entry[0] is not own_entry[0]
+            ]
+        return [entry for entry in entries if _is_readable(entry[1])]
 
-    def _resolve_deadline_is_producer(deadline: Deadline) -> bool | None:
-        entry = (
-            alert_by_id.get(deadline.deadline_alert_id) if deadline.deadline_alert_id is not None else None
+    instances = []
+    for d in deadlines:
+        readable_alerts = _find_readable_alerts(d)
+        if not readable_alerts:
+            continue
+        instances.append(
+            AssetDeadlineInstanceResponse(
+                id=d.id,
+                deadline_time=d.deadline_time,
+                missed=d.missed,
+                resolved_at=d.resolved_at,
+                is_late=d.is_late,
+                partition_key=d.partition_key,
+                deadline_alert_id=readable_alerts[0][0].id,
+                dag_ids=list(dict.fromkeys(dag_id for _, dag_id in readable_alerts if dag_id is not None)),
+                is_producer=readable_alerts[0][0].is_producer,
+                created_at=d.created_at,
+            )
         )
-        if entry is None:
-            return None
-        return entry[0].is_producer
 
     return AssetDeadlinesResponse(
         alerts=[
@@ -1137,21 +1157,7 @@ def get_asset_deadlines(
                 created_at=a.created_at,
             )
             for a, dag_id in alert_rows
-            if _is_active_alert(a)
+            if _is_active_alert(a) and _is_readable(dag_id)
         ],
-        deadlines=[
-            AssetDeadlineInstanceResponse(
-                id=d.id,
-                deadline_time=d.deadline_time,
-                missed=d.missed,
-                resolved_at=d.resolved_at,
-                is_late=d.is_late,
-                partition_key=d.partition_key,
-                deadline_alert_id=d.deadline_alert_id,
-                dag_ids=_resolve_deadline_dag_ids(d),
-                is_producer=_resolve_deadline_is_producer(d),
-                created_at=d.created_at,
-            )
-            for d in deadlines
-        ],
+        deadlines=instances,
     )

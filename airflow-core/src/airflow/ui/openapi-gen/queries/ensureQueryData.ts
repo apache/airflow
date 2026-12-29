@@ -167,6 +167,8 @@ export const ensureUseAssetServiceGetDagAssetQueuedEventData = (queryClient: Que
 /**
 * Get Asset Deadlines
 * Get configured deadline rules and scheduled/missed deadline instances for an asset.
+*
+* Only rules declared by Dags the user can read, and the instances of these rules, are returned.
 * @param data The data for the request.
 * @param data.assetId
 * @returns AssetDeadlinesResponse Successful Response
