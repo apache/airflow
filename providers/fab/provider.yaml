@@ -297,13 +297,17 @@ config:
         default: "1"
       proxy_fix_x_port:
         description: |
-          Number of values to trust for ``X-Forwarded-Port``.
+          Number of values to trust for ``X-Forwarded-Port``. Defaults to ``0`` so the port from
+          the ``Host`` header is kept unless the proxy is trusted to send the public port in
+          ``X-Forwarded-Port``. Gateways may send their internal listener port instead, which makes
+          Flask-WTF reject valid CSRF referrers. Set to ``1`` when ``X-Forwarded-Port`` reflects the
+          port clients use to reach Airflow.
           See `Werkzeug: X-Forwarded-For Proxy Fix
           <https://werkzeug.palletsprojects.com/en/2.3.x/middleware/proxy_fix/>`__ for more details.
         version_added: 2.1.0
         type: integer
         example: ~
-        default: "1"
+        default: "0"
       proxy_fix_x_prefix:
         description: |
           Number of values to trust for ``X-Forwarded-Prefix``.

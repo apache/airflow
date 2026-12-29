@@ -88,7 +88,7 @@ def init_wsgi_middleware(flask_app: Flask) -> None:
                 x_for=conf.getint("fab", "PROXY_FIX_X_FOR", fallback=1),
                 x_proto=conf.getint("fab", "PROXY_FIX_X_PROTO", fallback=1),
                 x_host=conf.getint("fab", "PROXY_FIX_X_HOST", fallback=1),
-                x_port=conf.getint("fab", "PROXY_FIX_X_PORT", fallback=1),
+                x_port=conf.getint("fab", "PROXY_FIX_X_PORT", fallback=0),
                 x_prefix=conf.getint("fab", "PROXY_FIX_X_PREFIX", fallback=1),
             ),
             mount_path=get_auth_mount_path(),

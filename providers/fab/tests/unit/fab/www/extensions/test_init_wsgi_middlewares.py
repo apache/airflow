@@ -18,7 +18,8 @@
 from __future__ import annotations
 
 import pytest
-from flask import Flask, url_for
+from flask import Flask, request, url_for
+from flask_wtf.csrf import CSRFProtect, generate_csrf
 
 from airflow.providers.fab.www.extensions.init_wsgi_middlewares import (
     get_auth_mount_path,
@@ -28,15 +29,20 @@ from airflow.providers.fab.www.extensions.init_wsgi_middlewares import (
 from tests_common.test_utils.config import conf_vars
 
 
-def build_client(enable_proxy_fix: bool):
-    """Return a test client whose only view reports the URL ``url_for`` builds for it."""
+def build_client(enable_proxy_fix: bool, extra_conf: dict[tuple[str, str], str] | None = None):
+    """Return a test client whose views report the URL and host built from forwarded headers."""
     app = Flask(__name__)
 
     @app.route("/roles/add")
     def add_role():
         return url_for("add_role")
 
-    with conf_vars({("fab", "enable_proxy_fix"): str(enable_proxy_fix)}):
+    @app.route("/host")
+    def host():
+        return request.host
+
+    conf = {("fab", "enable_proxy_fix"): str(enable_proxy_fix), **(extra_conf or {})}
+    with conf_vars(conf):
         init_wsgi_middleware(app)
     return app.test_client()
 
@@ -87,3 +93,61 @@ def test_proxy_fix_disabled_ignores_forwarded_prefix():
     )
 
     assert response.get_data(as_text=True) == "/auth/roles/add"
+
+
+@pytest.mark.parametrize(
+    ("proxy_fix_x_port", "expected_host"),
+    [
+        pytest.param(None, "airflow.example.com", id="default-does-not-trust-forwarded-port"),
+        pytest.param("1", "airflow.example.com:8443", id="explicitly-trusted-forwarded-port"),
+    ],
+)
+def test_proxy_fix_x_port(proxy_fix_x_port, expected_host):
+    extra_conf = {("fab", "proxy_fix_x_port"): proxy_fix_x_port} if proxy_fix_x_port is not None else None
+    client = build_client(enable_proxy_fix=True, extra_conf=extra_conf)
+
+    response = client.get(
+        "/host",
+        base_url="https://airflow.example.com",
+        headers={
+            "X-Forwarded-Proto": "https",
+            "X-Forwarded-Host": "airflow.example.com",
+            # A gateway sending its internal listener port instead of the public HTTPS port.
+            "X-Forwarded-Port": "8443",
+        },
+    )
+
+    assert response.get_data(as_text=True) == expected_host
+
+
+def test_proxy_fix_default_does_not_break_csrf_referrer():
+    app = Flask(__name__)
+    app.config["SECRET_KEY"] = "test"
+    CSRFProtect(app)
+
+    @app.route("/login", methods=["GET", "POST"])
+    def login():
+        if request.method == "GET":
+            return generate_csrf()
+        return "ok"
+
+    with conf_vars({("fab", "enable_proxy_fix"): "True"}):
+        init_wsgi_middleware(app)
+
+    client = app.test_client()
+    base_url = "https://airflow.example.com"
+    headers = {
+        "X-Forwarded-Proto": "https",
+        "X-Forwarded-Host": "airflow.example.com",
+        "X-Forwarded-Port": "8443",
+    }
+    token = client.get("/login", base_url=base_url, headers=headers).get_data(as_text=True)
+
+    response = client.post(
+        "/login",
+        base_url=base_url,
+        headers={**headers, "Referer": f"{base_url}/login"},
+        data={"csrf_token": token},
+    )
+
+    assert response.status_code == 200
