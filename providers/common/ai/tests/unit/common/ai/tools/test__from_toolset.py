@@ -222,6 +222,26 @@ class TestToolReturnResult:
         )
         assert "sent beside the result" not in str(caplog.messages)
 
+    def test_dropped_content_is_logged_once_per_tool(self, caplog):
+        def first() -> ToolReturn:
+            """Return content beside the value."""
+            return ToolReturn(return_value="ok", content="extra")
+
+        def second() -> ToolReturn:
+            """Return content beside the value."""
+            return ToolReturn(return_value="ok", content="extra")
+
+        tools = _by_name(airflow_tools_from_toolset(FunctionToolset([first, second])))
+
+        for name in ("first", "first", "second", "second"):
+            asyncio.run(tools[name].call({}))
+
+        assert [m for m in caplog.messages if "ToolReturn.content" in m] == [
+            f"Tool {name}: ToolReturn.content is not sent to this framework's model; "
+            "put any text it needs in return_value"
+            for name in ("first", "second")
+        ]
+
 
 class TestRetryBudget:
     def test_a_success_resets_the_budget(self):
