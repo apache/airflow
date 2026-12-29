@@ -28,6 +28,13 @@ Changelog
 0.16.0
 ......
 
+.. note::
+
+    In multi-team mode, re-run ``airflow keycloak-auth-manager create-team <team>`` for each
+    existing team to create its ``AdminView:<team>`` resource. This lets team admins see import
+    errors in their team's Dag bundles even when a file registers no Dag. Until then, only
+    ``SuperAdmin`` can see those errors.
+
 Features
 ~~~~~~~~
 

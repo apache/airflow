@@ -31,15 +31,15 @@ Changelog
 .....
 
 .. note::
-   With ``[celery] ssl_active = True``, Redis workers now check the broker certificate against
-   the host in ``broker_url`` by default. A mismatch can prevent workers from connecting.
-   Before upgrading, use a broker address covered by the certificate or issue a certificate
-   that includes the host name or IP address. For Redis Sentinel (``sentinel://``), check the
-   master address that Sentinel reports.
+   With ``[celery] ssl_active = True`` and a Redis broker, the scheduler and workers now check
+   the broker certificate against the host in ``broker_url`` by default. A mismatch can prevent
+   them from connecting. Before upgrading, use a broker address covered by the certificate or
+   issue a certificate that includes the host name or IP address. For Redis Sentinel
+   (``sentinel://``), check the master address that Sentinel reports.
 
-   If the broker URL includes any ``ssl_*`` query parameters, they replace all ``[celery]`` SSL
-   options. Configure ``ssl_check_hostname`` in the URL in that case. Setting it to ``False``
-   disables host name verification.
+   If neither fix is possible, set ``[celery] ssl_check_hostname = False`` to disable host name
+   verification. If the broker URL includes any ``ssl_*`` query parameters, they replace all
+   ``[celery]`` SSL options. In that case, set ``ssl_check_hostname`` in the URL instead.
 
 Features
 ~~~~~~~~

@@ -45,7 +45,7 @@ Misc
 Doc-only
 ~~~~~~~~
 
-* ``Allow pausing an asset watcher without pausing its Dags (#77465)``
+* ``Document the permission required to pause asset watchers (#77465)``
 
 .. Below changes are excluded from the changelog. Move them to
    appropriate section above if needed. Do not delete the lines(!):
