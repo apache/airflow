@@ -408,7 +408,9 @@ async function handleTask(
 ): Promise<OperatorOutcome> {
   const ti = details.ti;
   const ctx = buildContext(details, timeout.signal, logs);
-  const client = createCoordinatorClient(comm, ctx, ti.id, clientLogs);
+  const client = createCoordinatorClient(comm, ctx, ti.id, clientLogs, {
+    returnsDagResult: details.ti_context.returns_dag_result === true,
+  });
   let task: BundleTask | undefined;
   let lookupFailure: { readonly error: unknown } | undefined;
   try {

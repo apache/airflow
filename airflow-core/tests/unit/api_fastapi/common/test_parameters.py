@@ -36,6 +36,7 @@ from airflow.api_fastapi.common.parameters import (
     _SearchParam,
     datetime_range_filter_factory,
     filter_param_factory,
+    float_range_filter_factory,
 )
 from airflow.api_fastapi.common.parameters.asset import _AssetDependencyFilter, _ConsumingAssetFilter
 from airflow.api_fastapi.common.parameters.dag import _OwnersFilter
@@ -663,6 +664,24 @@ class TestDatetimeRangeFilterFactory:
         rf = _make_datetime_filter("start_date", upper_bound_lte=bound)
         sql = _compile(rf.to_orm(select(TaskInstance)))
         assert "coalesce" not in sql
+
+
+class TestNumericRangeFilterFactory:
+    @pytest.mark.parametrize(
+        ("bound_name", "operator"),
+        [
+            ("lower_bound_gte", ">="),
+            ("lower_bound_gt", ">"),
+            ("upper_bound_lte", "<="),
+            ("upper_bound_lt", "<"),
+        ],
+    )
+    def test_zero_bound_is_applied(self, bound_name, operator):
+        bounds = dict(lower_bound_gte=None, lower_bound_gt=None, upper_bound_lte=None, upper_bound_lt=None)
+        bounds[bound_name] = 0
+        rf = float_range_filter_factory("duration", TaskInstance)(**bounds)
+        sql = _compile(rf.to_orm(select(TaskInstance)))
+        assert f"task_instance.duration {operator} 0" in sql
 
 
 class TestRegexParamFactory:

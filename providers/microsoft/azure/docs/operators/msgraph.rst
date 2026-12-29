@@ -166,9 +166,25 @@ Or on a task that calls the hook itself:
     :start-after: [START howto_msgraph_retry_after_task]
     :end-before: [END howto_msgraph_retry_after_task]
 
-This needs Airflow 3.3 or later, which added retry policies; async tasks need Airflow 3.2 or later. A
-throttled request without a ``Retry-After`` header falls through to the task's ``retries`` and
-``retry_delay``.
+This needs Airflow 3.4 or later, which added ``RetryDecision.reschedule``. Airflow 3.3 has retry policies
+without it: return ``RetryDecision.retry`` there. The scheduler still waits the ``Retry-After``, but each wait
+uses one of the task's ``retries``, so the policy needs no ``timeout``:
+
+.. code-block:: python
+
+    class RetryAfterPolicy(RetryPolicy):
+        """Retry a throttled task once its ``Retry-After`` has passed."""
+
+        def evaluate(self, exception, try_number, max_tries, context=None):
+            if isinstance(exception, ThrottledRequestError) and exception.retry_after is not None:
+                return RetryDecision.retry(
+                    timedelta(seconds=exception.retry_after),
+                    reason=f"{exception.status_code.phrase}, Retry-After {exception.retry_after:.0f}s",
+                )
+            return RetryDecision.default()
+
+On either version, a throttled request without a ``Retry-After`` header falls through to the task's
+``retries`` and ``retry_delay``.
 
 Cross-References
 ----------------

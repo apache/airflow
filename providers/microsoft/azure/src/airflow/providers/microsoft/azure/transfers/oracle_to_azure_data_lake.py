@@ -25,7 +25,12 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from airflow.providers.common.compat.sdk import BaseOperator
 from airflow.providers.microsoft.azure.hooks.data_lake import AzureDataLakeHook
-from airflow.providers.oracle.hooks.oracle import OracleHook
+
+try:
+    from airflow.providers.oracle.oracledb.hooks.oracle import OracleHook
+except ImportError:
+    # apache-airflow-providers-oracle older than 4.8.0
+    from airflow.providers.oracle.hooks.oracle import OracleHook  # type: ignore[no-redef]
 
 if TYPE_CHECKING:
     from airflow.sdk import Context
