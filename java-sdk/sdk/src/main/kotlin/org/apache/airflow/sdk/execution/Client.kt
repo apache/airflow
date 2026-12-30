@@ -94,6 +94,7 @@ interface Client {
     taskId: String,
     runId: String,
     mapIndex: Int,
+    dagResult: Boolean,
   )
 
   /** Returns `null` when the key is not stored for the task instance. */
@@ -249,6 +250,7 @@ class CoordinatorClient(
     taskId: String,
     runId: String,
     mapIndex: Int,
+    dagResult: Boolean,
   ) {
     val message =
       SetXCom().also {
@@ -258,6 +260,7 @@ class CoordinatorClient(
         it.taskId = taskId
         it.runId = runId
         it.mapIndex = mapIndex
+        it.dagResult = dagResult
       }
     runBlocking { exec.communicate<Unit>(message) }
   }
