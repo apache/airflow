@@ -115,6 +115,7 @@ import org.apache.airflow.sdk.internal.builderName as generatedBuilderName
   "org.apache.airflow.sdk.Airflow.Deps",
   "org.apache.airflow.sdk.Airflow.OnKill",
   "org.apache.airflow.sdk.Airflow.Params",
+  "org.apache.airflow.sdk.Airflow.Result",
 )
 @SupportedSourceVersion(SourceVersion.RELEASE_11)
 class AirflowProcessor : AbstractProcessor() {
@@ -175,6 +176,9 @@ class AirflowProcessor : AbstractProcessor() {
         )
       }
     }
+    roundEnv.getElementsAnnotatedWith(Airflow.Result::class.java).forEach { el ->
+      checkResult(el)?.let { processingEnv.messager.printMessage(Diagnostic.Kind.ERROR, it, el) }
+    }
     roundEnv.getElementsAnnotatedWith(Airflow.OnKill::class.java).filterIsInstance<ExecutableElement>().forEach { el ->
       runCatching { checkKillHook(el) }.onFailure { e ->
         processingEnv.messager.printMessage(Diagnostic.Kind.ERROR, e.message ?: "Unknown error", el)
@@ -224,6 +228,40 @@ class AirflowProcessor : AbstractProcessor() {
       }
     }
     return true
+  }
+
+  /**
+   * Why [el] cannot carry [Airflow.Result], or null when it can. The annotation marks a task that a
+   * Java Dag declares with [Airflow.Task], [Airflow.Setup] or [Airflow.Teardown]. A condition, a switch
+   * or a loop's gate cannot be a result, nor can a task in a loop's body, as Python's `@result` refuses
+   * one, or a task that triggers another Dag, which returns no value. A task handler's task belongs to a
+   * Python Dag, which marks it with `@result` itself.
+   */
+  private fun checkResult(el: Element): String? {
+    val kinds = TaskKind.declaring.filter { kind -> el.annotationMirrors.any { it.names(kind.annotation) } }
+    val other = kinds.firstOrNull { it !in TaskKind.result }
+    val loop =
+      generateSequence(el.enclosingElement) { it.enclosingElement }
+        .filterIsInstance<TypeElement>()
+        .firstOrNull { it.getAnnotation(Airflow.Loop::class.java) != null }
+    return when {
+      el.getAnnotation(Airflow.TaskHandler::class.java) != null ->
+        "@Airflow.Result cannot go on task handler '${el.simpleName}'; its task belongs to the Python Dag, " +
+          "so put @result on the @task.stub there"
+      other != null ->
+        "@Airflow.Result cannot go on ${other.spelling} method '${el.simpleName}'; only a task from " +
+          "@Airflow.Task, @Airflow.Setup or @Airflow.Teardown can be a Dag result"
+      kinds.isEmpty() ->
+        "@Airflow.Result on '${el.simpleName}' needs @Airflow.Task, @Airflow.Setup or @Airflow.Teardown " +
+          "beside it, to declare the task whose return value is the result"
+      el is ExecutableElement && with(processingEnv) { isType(el.returnType, TRIGGER_TYPE) } ->
+        "@Airflow.Result cannot go on '${el.simpleName}', which returns a TriggerDagRun; that task returns no " +
+          "value, so it has no result"
+      loop != null ->
+        "@Airflow.Result cannot go on '${el.simpleName}', which is inside @Airflow.Loop class ${loop.simpleName}; " +
+          "a task in a loop cannot be a Dag result, so publish the result through a task outside the loop"
+      else -> null
+    }
   }
 
   /**
@@ -658,6 +696,9 @@ class AirflowProcessor : AbstractProcessor() {
       taskDef.add($$".config($S, $L)", key, value)
     }
     var code = taskDef.build()
+    if (decl.method.getAnnotation(Airflow.Result::class.java) != null) {
+      code = CodeBlock.of($$"$T.returnsDagResult($L)", REFS_TYPE, code)
+    }
     val sequences = decl.dataParams.filter { with(processingEnv) { isSequence(it.type) } }
     if (sequences.isNotEmpty()) {
       code =
@@ -1595,6 +1636,9 @@ private enum class TaskKind(
      * [TASK]'s annotation and is told apart by the method's return type.
      */
     val declaring = listOf(TASK, SETUP, TEARDOWN, CONDITION, SWITCH, UNTIL)
+
+    /** The kinds that [Airflow.Result] can mark. */
+    val result = listOf(TASK, SETUP, TEARDOWN)
   }
 }
 
