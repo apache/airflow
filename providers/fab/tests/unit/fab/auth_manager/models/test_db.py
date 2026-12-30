@@ -34,6 +34,8 @@ from airflow.utils.db import (
     compare_type,
 )
 
+from tests_common.test_utils.version_compat import AIRFLOW_V_3_2_PLUS
+
 pytestmark = [pytest.mark.db_test]
 
 
@@ -291,6 +293,9 @@ try:
             else:
                 mock_initdb.assert_called_once()
 
+        @pytest.mark.skipif(
+            not AIRFLOW_V_3_2_PLUS, reason="Test DB has FAB migrations applied only on Airflow 3.2+"
+        )
         def test_upgradedb_removes_permissions_withdrawn_from_default_roles(
             self, session, minimal_app_for_auth_api
         ):
