@@ -103,14 +103,14 @@ See `java-sdk/DEVELOPMENT.md#testing` for the full list of Gradle commands.
 For the Python coordinator, use Breeze (never `pytest` directly on the host):
 
 ```bash
-breeze testing task-sdk-tests -- task_sdk/coordinators/java
+breeze testing task-sdk-tests task-sdk/tests/task_sdk/coordinators/java
 ```
 
 End-to-end test suite:
 
 ```bash
 E2E_TEST_MODE=java_sdk uv run --project airflow-e2e-tests pytest \
-    tests/airflow_e2e_tests/java_sdk_tests/ -xvs
+    airflow-e2e-tests/tests/airflow_e2e_tests/java_sdk_tests/ -xvs
 ```
 
 ---

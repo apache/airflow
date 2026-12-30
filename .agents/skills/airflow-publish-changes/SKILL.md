@@ -59,7 +59,7 @@ before running them. Examples:
 - Fork is missing entirely:
 
   ```bash
-  gh repo fork apache/airflow --remote --remote-name origin
+  gh repo fork --remote --remote-name origin
   ```
 
 After any rename/add, re-run `git remote -v` to confirm the new state before
@@ -94,7 +94,7 @@ conventions" — ask the user to confirm before running them.
 If the fork remote does not exist at all, create one:
 
 ```bash
-gh repo fork apache/airflow --remote --remote-name origin
+gh repo fork --remote --remote-name origin
 ```
 
 Before pushing, perform a self-review of your changes following the Gen-AI review guidelines

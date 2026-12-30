@@ -340,7 +340,7 @@ For EACH commit above:
    `gh pr view <NNNN> --json title,body,labels,files`
 2. Read the diff for the slice of the PR that touched
    providers/<provider-path>/ only:
-   `gh pr diff <NNNN> -- 'providers/<provider-path>/**'`
+   `git show <full-hash> -- providers/<provider-path>/`
    (When the PR touches multiple providers, you only care about the slice
    for THIS provider — ignore the others when classifying.)
 3. Decide a single classification:
@@ -1113,7 +1113,7 @@ When a single PR touches several providers (e.g.
 per-provider sub-agent) to the current provider's path:
 
 ```bash
-gh pr diff <NNNN> -- 'providers/<provider-path>/**'
+git show <full-hash> -- providers/<provider-path>/
 ```
 
 If the per-provider classifications come back different, do NOT try to

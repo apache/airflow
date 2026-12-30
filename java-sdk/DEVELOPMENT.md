@@ -500,7 +500,7 @@ The Python coordinator that launches the JVM subprocess lives outside this direc
 
 ```
 task-sdk/src/airflow/sdk/coordinators/java/   # JavaCoordinator (SubprocessCoordinator subclass)
-task-sdk/tests/coordinators/java/             # Python-side unit and integration tests
+task-sdk/tests/task_sdk/coordinators/java/    # Python-side unit and integration tests
 ```
 
 ### Testing
@@ -516,14 +516,14 @@ task-sdk/tests/coordinators/java/             # Python-side unit and integration
 For the Python coordinator, use Breeze (never run pytest on the host directly):
 
 ```bash
-breeze testing task-sdk-tests -- task_sdk/coordinators/java
+breeze testing task-sdk-tests task-sdk/tests/task_sdk/coordinators/java
 ```
 
 End-to-end tests that exercise a real Airflow environment:
 
 ```bash
 E2E_TEST_MODE=java_sdk uv run --project airflow-e2e-tests pytest \
-    tests/airflow_e2e_tests/java_sdk_tests/ -xvs
+    airflow-e2e-tests/tests/airflow_e2e_tests/java_sdk_tests/ -xvs
 ```
 
 ### Coding conventions
