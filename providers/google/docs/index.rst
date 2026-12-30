@@ -90,7 +90,7 @@ Google services including:
   - `Google Workspace <https://workspace.google.com/>`__ (formerly Google Suite)
 
 
-Release: 23.1.0
+Release: 23.2.0
 
 Provider package
 ----------------
@@ -114,7 +114,7 @@ The minimum Apache Airflow version supported by this provider distribution is ``
 PIP package                                 Version required
 ==========================================  ==================================================================
 ``apache-airflow``                          ``>=2.11.0``
-``apache-airflow-providers-common-compat``  ``>=1.23.0``
+``apache-airflow-providers-common-compat``  ``>=1.24.0``
 ``apache-airflow-providers-common-sql``     ``>=1.32.0``
 ``asgiref``                                 ``>=3.5.2; python_version < "3.14"``
 ``asgiref``                                 ``>=3.11.1; python_version >= "3.14"``
@@ -126,7 +126,7 @@ PIP package                                 Version required
 ``google-ads``                              ``>=26.0.0,!=28.0.0.post2``
 ``google-analytics-admin``                  ``>=0.9.0``
 ``google-api-core``                         ``>=2.30.3``
-``google-api-python-client``                ``>=2.197.0``
+``google-api-python-client``                ``>=2.198.0``
 ``google-auth``                             ``>=2.29.0``
 ``google-auth-httplib2``                    ``>=0.0.1``
 ``google-genai``                            ``>=2.8.0``
@@ -143,41 +143,41 @@ PIP package                                 Version required
 ``ray[default]``                            ``>=2.55.0; python_version >= "3.14" and python_version < "3.15"``
 ``google-cloud-bigquery-storage``           ``>=2.39.0; python_version < "3.13"``
 ``google-cloud-bigquery-storage``           ``>=2.39.0; python_version >= "3.13"``
-``google-cloud-alloydb``                    ``>=0.10.0``
-``google-cloud-bigquery``                   ``>=3.41.0``
+``google-cloud-alloydb``                    ``>=0.11.0``
+``google-cloud-bigquery``                   ``>=3.42.1``
 ``google-cloud-bigquery-datatransfer``      ``>=3.23.0``
-``google-cloud-bigtable``                   ``>=2.38.0``
-``google-cloud-build``                      ``>=3.37.0``
-``google-cloud-compute``                    ``>=1.48.0``
+``google-cloud-bigtable``                   ``>=2.40.0``
+``google-cloud-build``                      ``>=3.38.0``
+``google-cloud-compute``                    ``>=1.49.0``
 ``google-cloud-container``                  ``>=2.65.0``
 ``google-cloud-dataflow-client``            ``>=0.13.0``
-``google-cloud-dataform``                   ``>=0.11.0``
+``google-cloud-dataform``                   ``>=0.11.1``
 ``google-cloud-dataplex``                   ``>=2.20.0``
 ``google-cloud-dataproc``                   ``>=5.32.0``
 ``google-cloud-dataproc-metastore``         ``>=1.23.0``
-``google-cloud-dlp``                        ``>=3.37.0``
-``google-cloud-kms``                        ``>=3.13.0``
-``google-cloud-language``                   ``>=2.20.0``
+``google-cloud-dlp``                        ``>=3.38.0``
+``google-cloud-kms``                        ``>=3.14.0``
+``google-cloud-language``                   ``>=2.21.0``
 ``google-cloud-logging``                    ``>=3.16.0``
-``google-cloud-managedkafka``               ``>=0.4.0``
-``google-cloud-memcache``                   ``>=1.15.0``
+``google-cloud-managedkafka``               ``>=0.4.1``
+``google-cloud-memcache``                   ``>=1.16.0``
 ``google-cloud-monitoring``                 ``>=2.31.0``
-``google-cloud-orchestration-airflow``      ``>=1.21.0``
-``google-cloud-os-login``                   ``>=2.21.0``
+``google-cloud-orchestration-airflow``      ``>=1.22.0``
+``google-cloud-os-login``                   ``>=2.22.0``
 ``google-cloud-pubsub``                     ``>=2.39.0``
-``google-cloud-redis``                      ``>=2.21.0``
+``google-cloud-redis``                      ``>=2.22.0``
 ``google-cloud-secret-manager``             ``>=2.29.0``
-``google-cloud-spanner``                    ``>=3.67.0``
+``google-cloud-spanner``                    ``>=3.69.0``
 ``google-cloud-speech``                     ``>=2.40.0``
-``google-cloud-storage``                    ``>=3.11.0``
+``google-cloud-storage``                    ``>=3.12.0``
 ``google-cloud-storage-transfer``           ``>=1.21.0``
-``google-cloud-tasks``                      ``>=2.22.0``
-``google-cloud-texttospeech``               ``>=2.36.0``
-``google-cloud-translate``                  ``>=3.26.0``
-``google-cloud-videointelligence``          ``>=2.19.0``
-``google-cloud-vision``                     ``>=3.14.0``
-``google-cloud-workflows``                  ``>=1.22.0``
-``google-cloud-run``                        ``>=0.16.0``
+``google-cloud-tasks``                      ``>=2.23.0``
+``google-cloud-texttospeech``               ``>=2.37.0``
+``google-cloud-translate``                  ``>=3.27.0``
+``google-cloud-videointelligence``          ``>=2.20.0``
+``google-cloud-vision``                     ``>=3.15.0``
+``google-cloud-workflows``                  ``>=1.23.0``
+``google-cloud-run``                        ``>=0.16.1``
 ``google-cloud-batch``                      ``>=0.22.0``
 ``httpx2``                                  ``>=2.0.0``
 ``looker-sdk``                              ``>=22.4.0,!=24.18.0``
@@ -194,6 +194,7 @@ PIP package                                 Version required
 ``sqlalchemy-spanner``                      ``>=1.6.2``
 ``tenacity``                                ``>=8.3.0``
 ``immutabledict``                           ``>=4.2.0``
+``deprecated``                              ``>=1.2.13``
 ==========================================  ==================================================================
 
 Optional cross provider package dependencies
@@ -225,7 +226,7 @@ Dependent package                                                               
 `apache-airflow-providers-mongo <https://airflow.apache.org/docs/apache-airflow-providers-mongo>`_                        ``mongo``
 `apache-airflow-providers-mysql <https://airflow.apache.org/docs/apache-airflow-providers-mysql>`_                        ``mysql``
 `apache-airflow-providers-openlineage <https://airflow.apache.org/docs/apache-airflow-providers-openlineage>`_            ``openlineage``
-`apache-airflow-providers-oracle <https://airflow.apache.org/docs/apache-airflow-providers-oracle>`_                      ``oracle``
+`apache-airflow-providers-oracle-oracledb <https://airflow.apache.org/docs/apache-airflow-providers-oracle-oracledb>`_    ``oracle.oracledb``
 `apache-airflow-providers-postgres <https://airflow.apache.org/docs/apache-airflow-providers-postgres>`_                  ``postgres``
 `apache-airflow-providers-presto <https://airflow.apache.org/docs/apache-airflow-providers-presto>`_                      ``presto``
 `apache-airflow-providers-salesforce <https://airflow.apache.org/docs/apache-airflow-providers-salesforce>`_              ``salesforce``
@@ -246,34 +247,35 @@ Install them when installing from PyPI. For example:
     pip install apache-airflow-providers-google[apache.beam]
 
 
-====================  ===============================================================================
-Extra                 Dependencies
-====================  ===============================================================================
-``apache.beam``       ``apache-airflow-providers-apache-beam>=6.2.2``
-``cncf.kubernetes``   ``apache-airflow-providers-cncf-kubernetes>=11.1.0``
-``fab``               ``apache-airflow-providers-fab>=2.0.0``
-``leveldb``           ``plyvel>=1.5.1; python_version < '3.13'``
-``oracle``            ``apache-airflow-providers-oracle>=3.1.0``
-``facebook``          ``apache-airflow-providers-facebook>=2.2.0``
-``amazon``            ``apache-airflow-providers-amazon>=2.6.0``
-``apache.cassandra``  ``apache-airflow-providers-apache-cassandra``
-``microsoft.azure``   ``apache-airflow-providers-microsoft-azure>=13.0.0``
-``microsoft.mssql``   ``apache-airflow-providers-microsoft-mssql``
-``mongo``             ``apache-airflow-providers-mongo``
-``mysql``             ``apache-airflow-providers-mysql``
-``openlineage``       ``apache-airflow-providers-openlineage``
-``postgres``          ``apache-airflow-providers-postgres``
-``presto``            ``apache-airflow-providers-presto``
-``salesforce``        ``apache-airflow-providers-salesforce``
-``sftp``              ``apache-airflow-providers-sftp>=5.3.3``
-``ssh``               ``apache-airflow-providers-ssh``
-``trino``             ``apache-airflow-providers-trino``
-``http``              ``apache-airflow-providers-http``
-``standard``          ``apache-airflow-providers-standard``
-``common.ai``         ``apache-airflow-providers-common-ai>=0.11.0``
-``common.messaging``  ``apache-airflow-providers-common-messaging>=2.0.0``
-``datafusion``        ``datafusion>=50.0.0,<52.0.0``, ``apache-airflow-providers-common-sql>=1.33.0``
-====================  ===============================================================================
+================================================  ===============================================================================
+Extra                                             Dependencies
+================================================  ===============================================================================
+``apache.beam``                                   ``apache-airflow-providers-apache-beam>=6.2.2``
+``cncf.kubernetes``                               ``apache-airflow-providers-cncf-kubernetes>=11.1.0``
+``fab``                                           ``apache-airflow-providers-fab>=2.0.0``
+``leveldb``                                       ``plyvel>=1.5.1; python_version < '3.13'``
+``oracle`` (deprecated, use ``oracle.oracledb``)  ``apache-airflow-providers-oracle>=4.8.0``
+``facebook``                                      ``apache-airflow-providers-facebook>=2.2.0``
+``amazon``                                        ``apache-airflow-providers-amazon>=2.6.0``
+``apache.cassandra``                              ``apache-airflow-providers-apache-cassandra``
+``microsoft.azure``                               ``apache-airflow-providers-microsoft-azure>=13.0.0``
+``microsoft.mssql``                               ``apache-airflow-providers-microsoft-mssql``
+``mongo``                                         ``apache-airflow-providers-mongo``
+``mysql``                                         ``apache-airflow-providers-mysql``
+``openlineage``                                   ``apache-airflow-providers-openlineage``
+``postgres``                                      ``apache-airflow-providers-postgres``
+``presto``                                        ``apache-airflow-providers-presto``
+``salesforce``                                    ``apache-airflow-providers-salesforce``
+``sftp``                                          ``apache-airflow-providers-sftp>=5.3.3``
+``ssh``                                           ``apache-airflow-providers-ssh``
+``trino``                                         ``apache-airflow-providers-trino``
+``http``                                          ``apache-airflow-providers-http``
+``standard``                                      ``apache-airflow-providers-standard``
+``common.ai``                                     ``apache-airflow-providers-common-ai>=0.11.0``
+``common.messaging``                              ``apache-airflow-providers-common-messaging>=2.0.0``
+``datafusion``                                    ``datafusion>=50.0.0,<52.0.0``, ``apache-airflow-providers-common-sql>=1.33.0``
+``oracle.oracledb``                               ``apache-airflow-providers-oracle-oracledb``
+================================================  ===============================================================================
 
 Downloading official packages
 -----------------------------
@@ -281,5 +283,5 @@ Downloading official packages
 You can download officially released packages and verify their checksums and signatures from the
 `Official Apache Download site <https://downloads.apache.org/airflow/providers/>`_
 
-* `The apache-airflow-providers-google 23.1.0 sdist package <https://downloads.apache.org/airflow/providers/apache_airflow_providers_google-23.1.0.tar.gz>`_ (`asc <https://downloads.apache.org/airflow/providers/apache_airflow_providers_google-23.1.0.tar.gz.asc>`__, `sha512 <https://downloads.apache.org/airflow/providers/apache_airflow_providers_google-23.1.0.tar.gz.sha512>`__)
-* `The apache-airflow-providers-google 23.1.0 wheel package <https://downloads.apache.org/airflow/providers/apache_airflow_providers_google-23.1.0-py3-none-any.whl>`_ (`asc <https://downloads.apache.org/airflow/providers/apache_airflow_providers_google-23.1.0-py3-none-any.whl.asc>`__, `sha512 <https://downloads.apache.org/airflow/providers/apache_airflow_providers_google-23.1.0-py3-none-any.whl.sha512>`__)
+* `The apache-airflow-providers-google 23.2.0 sdist package <https://downloads.apache.org/airflow/providers/apache_airflow_providers_google-23.2.0.tar.gz>`_ (`asc <https://downloads.apache.org/airflow/providers/apache_airflow_providers_google-23.2.0.tar.gz.asc>`__, `sha512 <https://downloads.apache.org/airflow/providers/apache_airflow_providers_google-23.2.0.tar.gz.sha512>`__)
+* `The apache-airflow-providers-google 23.2.0 wheel package <https://downloads.apache.org/airflow/providers/apache_airflow_providers_google-23.2.0-py3-none-any.whl>`_ (`asc <https://downloads.apache.org/airflow/providers/apache_airflow_providers_google-23.2.0-py3-none-any.whl.asc>`__, `sha512 <https://downloads.apache.org/airflow/providers/apache_airflow_providers_google-23.2.0-py3-none-any.whl.sha512>`__)

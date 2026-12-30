@@ -65,7 +65,17 @@ from uuid import UUID
 import attrs
 import msgspec
 import structlog
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, JsonValue, TypeAdapter
+from pydantic import (
+    AwareDatetime,
+    BaseModel,
+    ConfigDict,
+    Field,
+    JsonValue,
+    SerializerFunctionWrapHandler,
+    TypeAdapter,
+    model_serializer,
+    model_validator,
+)
 
 from airflow.sdk.api.datamodels._generated import (
     AssetEventDagRunReference,
@@ -81,6 +91,7 @@ from airflow.sdk.api.datamodels._generated import (
     HITLDetailRequest,
     HITLDetailResponse,
     InactiveAssetsResponse,
+    LiteralArgBinding,
     LoopDecisionPayload,
     PreviousTIResponse,
     PrevSuccessfulDagRunResponse,
@@ -100,9 +111,11 @@ from airflow.sdk.api.datamodels._generated import (
     UpdateHITLDetailPayload,
     VariableResponse,
     XComResponse,
+    XComSequenceArgBinding,
     XComSequenceIndexResponse,
     XComSequenceSliceResponse,
 )
+from airflow.sdk.definitions.retry_policy import RetryAction
 from airflow.sdk.exceptions import ErrorType
 
 try:
@@ -645,6 +658,104 @@ class XComResult(XComResponse):
         return cls(**xcom_response.model_dump(exclude_defaults=True), type="XComResult")
 
 
+class ResolvedLiteralArgBinding(LiteralArgBinding):
+    """A task argument at one map index, with what the runtime still has to do to it."""
+
+    apply_map: bool = False
+    """Run this argument's ``map()`` callables on the value, which are the Dag definition's own."""
+
+    kwarg: str | None = None
+    """
+    ``expand_kwargs()`` only: take this key of the value, after any ``map()`` callables.
+
+    Set for a parameter ``partial()`` does not set, and with ``strict=False`` for one it does too.
+    """
+
+    fallback: JsonValue | None = None
+    """
+    The value when the dict has no ``kwarg`` key.
+
+    The signature default, or with ``strict=False`` the ``partial()`` value. Present exactly when
+    there is one, so ``null`` is a fallback of ``None``.
+    """
+
+    spread: bool = False
+    """
+    ``expand_kwargs()`` on a Dag definition's own task only: spread the value into the arguments.
+
+    The value, after any ``map()`` callables, is a dict the runtime spreads into the handler's
+    arguments. ``name`` is then ``**``.
+    """
+
+    # No return annotation: with one, the generated schema of this model would be that type instead.
+    @model_serializer(mode="wrap")
+    def _keep_fallback_presence(self, handler: SerializerFunctionWrapHandler):
+        # Here rather than in a message's dump, so every dump path keeps it, a nesting model included.
+        data = handler(self)
+        if "fallback" not in self.model_fields_set:
+            data.pop("fallback", None)
+        return data
+
+
+class ArgBindingsResult(BaseModel):
+    """A mapped task's arguments at this map index, as the Python sidecar resolved them."""
+
+    type: Literal["ArgBindingsResult"] = "ArgBindingsResult"
+    bindings: list[Annotated[ResolvedLiteralArgBinding | XComSequenceArgBinding, Field(discriminator="kind")]]
+
+
+class ArgBindingsFailed(BaseModel):
+    """The Python sidecar could not resolve a mapped task's arguments, and what to do about it."""
+
+    type: Literal["ArgBindingsFailed"] = "ArgBindingsFailed"
+    outcome: Literal["skip", "fail", "fail_without_retry"]
+    """
+    How to end the task.
+
+    ``skip`` when a ``map()`` callable skipped the instance, ``fail_without_retry`` when the task's
+    parameters disagree with its stored bindings, and ``fail`` for any other error.
+    """
+
+    error: str
+
+
+class RetryDecisionResult(BaseModel):
+    """
+    The supervisor's reply to ``EvaluateRetryPolicy``: what to do with the failed task.
+
+    It checks the reschedule bounds as ``RetryDecision`` does, and is stricter about the delay: a delay is only
+    for ``retry`` and ``reschedule``, and has to be finite and at least 0.
+    """
+
+    type: Literal["RetryDecisionResult"] = "RetryDecisionResult"
+    action: RetryAction
+    retry_delay_seconds: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    """Seconds to wait before the next try, instead of the task's ``retry_delay``."""
+    reason: str | None = None
+    """Why, for any action. For a ``default`` it only explains the decision."""
+    max_reschedules: int | None = Field(default=None, ge=1)
+    """For ``reschedule``: how many reschedules of this try are allowed, at least 1."""
+    reschedule_timeout_seconds: float | None = Field(default=None, gt=0, allow_inf_nan=False)
+    """For ``reschedule``: seconds after the try's first reschedule when the bound is reached, above 0."""
+
+    @model_validator(mode="after")
+    def _check_decision(self) -> RetryDecisionResult:
+        if self.retry_delay_seconds is not None and self.action not in (
+            RetryAction.RETRY,
+            RetryAction.RESCHEDULE,
+        ):
+            raise ValueError(f"retry_delay_seconds only applies to retry and reschedule, not {self.action}")
+        if self.action is not RetryAction.RESCHEDULE:
+            if self.max_reschedules is not None or self.reschedule_timeout_seconds is not None:
+                raise ValueError(
+                    f"max_reschedules and reschedule_timeout_seconds only apply to reschedule, not {self.action}"
+                )
+            return self
+        if self.max_reschedules is None and self.reschedule_timeout_seconds is None:
+            raise ValueError("reschedule needs max_reschedules, reschedule_timeout_seconds, or both")
+        return self
+
+
 class XComCountResponse(BaseModel):
     len: int
     type: Literal["XComCountResponse"] = "XComCountResponse"
@@ -930,7 +1041,9 @@ class DagResult(DagResponse):
 
 
 ToTask = Annotated[
-    AssetResult
+    ArgBindingsFailed
+    | ArgBindingsResult
+    | AssetResult
     | AssetsByAliasResult
     | AssetEventsResult
     | AssetStateStoreResult
@@ -942,6 +1055,7 @@ ToTask = Annotated[
     | ErrorResponse
     | PrevSuccessfulDagRunResult
     | PreviousTIResult
+    | RetryDecisionResult
     | SentFDs
     | StartupDetails
     | TaskRescheduleStartDate
@@ -1030,7 +1144,49 @@ class GetXCom(BaseModel):
     task_id: str
     map_index: int | None = None
     include_prior_dates: bool = False
+    # The producer's region and pass, named explicitly instead of resolved from the reader's.
+    region_id: UUID | None = None
+    region_index: int | None = None
     type: Literal["GetXCom"] = "GetXCom"
+
+
+class ResolveArgBindings(BaseModel):
+    """Have the Python sidecar resolve a Dag definition's task arguments at this map index."""
+
+    type: Literal["ResolveArgBindings"] = "ResolveArgBindings"
+
+    dag: dict[str, JsonValue] = Field(repr=False)
+    """
+    The serialized Dag document as the runtime writes it for the Dag processor: ``{"__version": ..., "dag": {...}}``.
+    """
+
+
+class LangSdkError(BaseModel):
+    """An error a Lang SDK runtime caught, as much of it as a Python retry policy may see."""
+
+    language: str = Field(min_length=1)
+    """The runtime's own name for its language. The comms layer does not limit the names."""
+    error_types: list[Annotated[str, Field(min_length=1)]] = Field(min_length=1)
+    """The error's own type first, then what the language's matching would also accept, such as base classes."""
+    message: str = Field(repr=False)
+    stack: str | None = Field(None, repr=False)
+
+
+class PythonRetryPolicyRef(BaseModel):
+    """A Python retry policy the Dag names by import path."""
+
+    path: str
+    """Import path of a ``RetryPolicy`` instance or subclass, or of a function that returns a policy."""
+    kwargs: dict[str, JsonValue] = {}
+    """Keyword arguments for the class or function. A policy instance takes none."""
+
+
+class EvaluateRetryPolicy(BaseModel):
+    """Ask a Python retry policy what to do with a failed task. The reply is ``RetryDecisionResult``."""
+
+    type: Literal["EvaluateRetryPolicy"] = "EvaluateRetryPolicy"
+    error: LangSdkError
+    ref: PythonRetryPolicyRef
 
 
 class GetXComCount(BaseModel):
@@ -1388,6 +1544,7 @@ class GetDag(BaseModel):
 
 ToSupervisor = Annotated[
     AwaitInputTask
+    | ResolveArgBindings
     | ClearAssetStateStoreByName
     | ClearAssetStateStoreByUri
     | ClearTaskStateStore
@@ -1396,6 +1553,7 @@ ToSupervisor = Annotated[
     | DeleteAssetStateStoreByUri
     | DeleteTaskStateStore
     | DeleteXCom
+    | EvaluateRetryPolicy
     | GetAssetByName
     | GetAssetByUri
     | GetAssetsByAlias

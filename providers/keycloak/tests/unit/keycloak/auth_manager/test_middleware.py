@@ -21,7 +21,7 @@ import re
 import threading
 from http.cookies import SimpleCookie
 from typing import TYPE_CHECKING
-from unittest.mock import ANY, AsyncMock, MagicMock, Mock, call, create_autospec, patch
+from unittest.mock import ANY, MagicMock, Mock, call, create_autospec, patch
 
 import pytest
 from fastapi import Depends, FastAPI, HTTPException, Request
@@ -246,9 +246,13 @@ def mock_auth_manager(mock_get_auth_manager, mock_user, token_validator):
 def mock_get_cookie_path():
     cookie_path = "/team-a/"
     with (
-        patch(f"{MODULE}.get_cookie_path", return_value=cookie_path),
-        patch("airflow.api_fastapi.auth.middlewares.refresh_token.get_cookie_path", return_value=cookie_path),
-        patch("airflow.api_fastapi.app.get_cookie_path", return_value=cookie_path),
+        patch(f"{MODULE}.get_cookie_path", return_value=cookie_path, autospec=True),
+        patch(
+            "airflow.api_fastapi.auth.middlewares.refresh_token.get_cookie_path",
+            return_value=cookie_path,
+            autospec=True,
+        ),
+        patch("airflow.api_fastapi.app.get_cookie_path", return_value=cookie_path, autospec=True),
     ):
         yield
 
@@ -505,7 +509,7 @@ class TestKeycloakJWTMiddleware:
             (COOKIE_NAME_REFRESH_TOKEN, "/team-a/"): "issued_refresh_token",
         }
 
-    @patch(f"{MODULE}.KeycloakAuthManager._attach_keycloak_tokens")
+    @patch(f"{MODULE}.KeycloakAuthManager._attach_keycloak_tokens", autospec=True)
     def test_refresh_user_runs_off_the_event_loop(self, _mock_attach_tokens, mock_auth_manager):
         """``refresh_user`` is synchronous and may do blocking I/O, so it must not block the loop."""
 
@@ -678,10 +682,10 @@ class TestKeycloakJWTMiddleware:
         mock_user = KeycloakAuthManagerUser(
             user_id="user_id", name="name", access_token="", refresh_token=None
         )
-        mock_auth_manager.get_user_from_token = AsyncMock(return_value=mock_user)
+        mock_auth_manager.get_user_from_token.return_value = mock_user
         mock_auth_manager.refresh_user.side_effect = AuthManagerRefreshTokenExpiredException
 
-        with patch.object(KeycloakAuthManager, "_token_expired", return_value=True):
+        with patch.object(KeycloakAuthManager, "_token_expired", return_value=True, autospec=True):
             app, _ = _build_app()
 
             response = TestClient(
@@ -913,7 +917,7 @@ class TestKeycloakJWTMiddleware:
         """A Keycloak token naming a different subject must not attach to this session."""
         caplog.set_level(logging.WARNING, logger=MODULE)
         mock_user = _build_user("user_id", "name", access_token, refresh_token)
-        mock_auth_manager.get_user_from_token = AsyncMock(return_value=mock_user)
+        mock_auth_manager.get_user_from_token.return_value = mock_user
 
         app, _ = _build_app()
         response = TestClient(
@@ -985,7 +989,7 @@ class TestKeycloakJWTMiddlewareInTheApiServer:
             patch(
                 "airflow.providers.keycloak.auth_manager.middleware.get_auth_manager", mock_get_auth_manager
             ),
-            patch.object(KeycloakAuthManager, "_get_token_validator", return_value=token_validator),
+            patch.object(auth_manager, "_get_token_validator", return_value=token_validator, autospec=True),
             patch.object(KeycloakAuthManager, "get_keycloak_client", autospec=True),
             patch.object(
                 KeycloakAuthManager,

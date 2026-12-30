@@ -20,13 +20,18 @@ import type { PropsWithChildren } from "react";
 
 import { act, renderHook } from "@testing-library/react";
 import { MemoryRouter, useSearchParams } from "react-router-dom";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { advancedSearchKey, DEFAULT_MATCH_ANYWHERE_KEY } from "src/constants/localStorage";
 import { SearchParamsKeys } from "src/constants/searchParams";
+import { useConfig } from "src/queries/useConfig";
 import { BaseWrapper } from "src/utils/Wrapper";
 
 import { isPrefixSearch, useAdvancedSearch } from "./useAdvancedSearch";
+
+vi.mock("src/queries/useConfig", () => ({
+  useConfig: vi.fn(() => undefined),
+}));
 
 const createWrapper =
   (initialEntries: Array<string> = ["/dags"]) =>
@@ -48,6 +53,7 @@ const renderAdvancedSearch = (key: string, initialEntries?: Array<string>) =>
 
 afterEach(() => {
   localStorage.clear();
+  vi.mocked(useConfig).mockReturnValue(undefined);
 });
 
 describe("useAdvancedSearch reads", () => {
@@ -138,6 +144,23 @@ describe("useAdvancedSearch toggle", () => {
     expect(result.current.searchParams.getAll(SearchParamsKeys.ADVANCED_SEARCH)).toEqual(["dags"]);
   });
 
+  it("goes back to the first page and keeps the page size", () => {
+    const { result } = renderAdvancedSearch("dags", ["/dags?limit=10&offset=3"]);
+
+    act(() => result.current.advanced.onToggle(true));
+
+    expect(result.current.searchParams.get(SearchParamsKeys.OFFSET)).toBe("0");
+    expect(result.current.searchParams.get(SearchParamsKeys.LIMIT)).toBe("10");
+  });
+
+  it("drops the pagination cursor", () => {
+    const { result } = renderAdvancedSearch("task_id", ["/task_instances?cursor=abc"]);
+
+    act(() => result.current.advanced.onToggle(true));
+
+    expect(result.current.searchParams.has(SearchParamsKeys.CURSOR)).toBe(false);
+  });
+
   it("persists the toggle to localStorage as well", () => {
     const { result } = renderAdvancedSearch("dags");
 
@@ -154,6 +177,24 @@ describe("useAdvancedSearch global default", () => {
     const { result } = renderAdvancedSearch("dags");
 
     expect(result.current.advanced.enabled).toBe(true);
+  });
+
+  it("follows the server-side default when this browser never saved one", () => {
+    vi.mocked(useConfig).mockReturnValue(true);
+
+    const { result } = renderAdvancedSearch("dags");
+
+    expect(result.current.advanced.enabled).toBe(true);
+    expect(localStorage.getItem(DEFAULT_MATCH_ANYWHERE_KEY)).toBeNull();
+  });
+
+  it("keeps the saved setting over the server-side default", () => {
+    vi.mocked(useConfig).mockReturnValue(true);
+    localStorage.setItem(DEFAULT_MATCH_ANYWHERE_KEY, JSON.stringify(false));
+
+    const { result } = renderAdvancedSearch("dags");
+
+    expect(result.current.advanced.enabled).toBe(false);
   });
 
   it("lets an explicit per-searchbar choice override the global default", () => {

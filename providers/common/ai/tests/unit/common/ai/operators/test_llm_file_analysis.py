@@ -406,7 +406,7 @@ class TestLLMFileAnalysisOperatorUsageBudget:
 )
 class TestLLMFileAnalysisOperatorApproval:
     @patch("airflow.providers.standard.triggers.hitl.HITLTrigger", autospec=True)
-    @patch("airflow.sdk.execution_time.hitl.upsert_hitl_detail")
+    @patch("airflow.sdk.execution_time.hitl.upsert_hitl_detail", autospec=True)
     @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
     @patch(
         "airflow.providers.common.ai.operators.llm_file_analysis.build_file_analysis_request", autospec=True
@@ -440,7 +440,7 @@ class TestLLMFileAnalysisOperatorApproval:
         mock_upsert.assert_called_once()
 
     @patch("airflow.providers.standard.triggers.hitl.HITLTrigger", autospec=True)
-    @patch("airflow.sdk.execution_time.hitl.upsert_hitl_detail")
+    @patch("airflow.sdk.execution_time.hitl.upsert_hitl_detail", autospec=True)
     @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
     @patch(
         "airflow.providers.common.ai.operators.llm_file_analysis.build_file_analysis_request", autospec=True
@@ -516,7 +516,7 @@ class TestLLMFileAnalysisOperatorApproval:
         assert result.findings == ["reviewed output"]
 
     @patch("airflow.providers.standard.triggers.hitl.HITLTrigger", autospec=True)
-    @patch("airflow.sdk.execution_time.hitl.upsert_hitl_detail")
+    @patch("airflow.sdk.execution_time.hitl.upsert_hitl_detail", autospec=True)
     @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
     @patch(
         "airflow.providers.common.ai.operators.llm_file_analysis.build_file_analysis_request", autospec=True

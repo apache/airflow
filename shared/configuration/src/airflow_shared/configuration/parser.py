@@ -152,14 +152,26 @@ def expand_env_var(env_var: str | None) -> str | None:
         env_var = interpolated
 
 
-def run_command(command: str) -> str:
-    """Run command and returns stdout."""
-    process = subprocess.Popen(
-        shlex.split(command), stdout=subprocess.PIPE, stderr=subprocess.PIPE, close_fds=True
-    )
+def run_command(command: str, *, redact: bool = False) -> str:
+    """
+    Run command and returns stdout.
+
+    :param redact: report only the exit status of a failed command, because the command, its
+        output or its errors can contain the sensitive value.
+    """
+    try:
+        process = subprocess.Popen(
+            shlex.split(command), stdout=subprocess.PIPE, stderr=subprocess.PIPE, close_fds=True
+        )
+    except OSError as e:
+        if not redact:
+            raise
+        raise AirflowConfigException(f"Could not start the configured command: {e.strerror}") from None
     output, stderr = (stream.decode(sys.getdefaultencoding(), "ignore") for stream in process.communicate())
 
     if process.returncode != 0:
+        if redact:
+            raise AirflowConfigException(f"The configured command exited with status {process.returncode}")
         raise AirflowConfigException(
             f"Cannot execute {command}. Error code is: {process.returncode}. "
             f"Output: {output}, Stderr: {stderr}"
@@ -235,6 +247,28 @@ def create_provider_cfg_config_fallback_defaults(
     config_parser = ConfigParser()
     config_parser.read(provider_config_fallback_defaults_cfg_path)
     return config_parser
+
+
+def get_dynamic_option_reader(
+    parser: AirflowConfigParser, section: str, key: str
+) -> Callable[[], str | None] | None:
+    """
+    Select the configured command or secret for a canonical, unaliased option without reading it.
+
+    A selected reader returns its own result, including an empty or missing value. Reload callers
+    must distinguish a failed read from the defaults that ``get()`` could otherwise return. Read
+    errors are safe to log: a failed command reports only its exit status, and secrets backend
+    errors are not included.
+    """
+    if parser._env_var_name(section, key) in os.environ:
+        return None
+    if (reader := parser._find_env_var_reader(section, key, redact=True)) is not None:
+        return reader
+    if ConfigParser.has_option(parser, section, key):
+        return None
+    return parser._find_cmd_reader(section, key, redact=True) or parser._find_secret_reader(
+        section, key, redact=True
+    )
 
 
 class AirflowConfigParser(ConfigParser):
@@ -657,9 +691,17 @@ class AirflowConfigParser(ConfigParser):
                     continue
                 if (base_section, key.removesuffix(fallback_suffix)) in self.sensitive_config_values:
                     return True
+        env_var = self._env_var_name(section, key)
+        # Other spellings of a sensitive option read its environment variable too (``api.auth`` for
+        # ``api_auth``, or a non-ASCII letter upper-casing to an ASCII one), and its ``_cmd`` /
+        # ``_secret`` fallbacks are readable as options of their own.
+        for sensitive_section, sensitive_key in self.sensitive_config_values:
+            sensitive_env_var = self._env_var_name(sensitive_section, sensitive_key)
+            if env_var in (sensitive_env_var, f"{sensitive_env_var}_CMD", f"{sensitive_env_var}_SECRET"):
+                return True
         # A team scoped environment variable is reported under the section and key its name splits
         # into, which is neither the base nor the team scoped section name.
-        return self._names_sensitive_team_env_var(self._env_var_name(section, key))
+        return self._names_sensitive_team_env_var(env_var)
 
     def _update_defaults_from_string(self, config_string: str) -> None:
         """
@@ -889,7 +931,8 @@ class AirflowConfigParser(ConfigParser):
                 if self._names_sensitive_team_env_var(env_var):
                     # Covers the cmd/secret variants too; see is_sensitive_option.
                     opt = "< hidden >"
-                # Don't hide cmd/secret values here
+                # Don't hide cmd/secret values here: _include_commands and _include_secrets still have
+                # to resolve them. Any left unresolved are hidden at the end of as_dict.
                 elif not env_var.lower().endswith(("cmd", "secret")):
                     if (section, key) in self.sensitive_config_values:
                         opt = "< hidden >"
@@ -1140,51 +1183,86 @@ class AirflowConfigParser(ConfigParser):
         team_component: str = f"{team_name.upper()}___" if team_name else ""
         return f"{ENV_VAR_PREFIX}{team_component}{section.replace('.', '_').upper()}__{key.upper()}"
 
-    def _get_env_var_option(self, section: str, key: str, team_name: str | None = None):
-        """Get config option from environment variable."""
-        env_var: str = self._env_var_name(section, key, team_name=team_name)
+    def _find_env_var_reader(
+        self, section: str, key: str, team_name: str | None = None, *, redact: bool = False
+    ) -> Callable[[], str | None] | None:
+        """
+        Find the environment variable that sets the option, without running a command or reading a secret.
+
+        :param redact: make the errors of a command or secret read safe to log.
+        """
+        env_var = self._env_var_name(section, key, team_name=team_name)
         if env_var in os.environ:
-            return expand_env_var(os.environ[env_var])
+            value = os.environ[env_var]
+            return lambda: expand_env_var(value)
         # alternatively AIRFLOW__{SECTION}__{KEY}_CMD (for a command)
         env_var_cmd = env_var + "_CMD"
-        if env_var_cmd in os.environ:
-            # if this is a valid command key...
-            if (section, key) in self.sensitive_config_values:
-                return run_command(os.environ[env_var_cmd])
+        if env_var_cmd in os.environ and (section, key) in self.sensitive_config_values:
+            command = os.environ[env_var_cmd]
+            return lambda: run_command(command, redact=redact)
         # alternatively AIRFLOW__{SECTION}__{KEY}_SECRET (to get from Secrets Backend)
         env_var_secret_path = env_var + "_SECRET"
-        if env_var_secret_path in os.environ:
-            # if this is a valid secret path...
-            if (section, key) in self.sensitive_config_values:
-                return self._get_config_value_from_secret_backend(os.environ[env_var_secret_path])
+        if env_var_secret_path in os.environ and (section, key) in self.sensitive_config_values:
+            secrets_path = os.environ[env_var_secret_path]
+            return lambda: self._read_secret(secrets_path, redact=redact)
         return None
+
+    def _find_cmd_reader(self, section: str, key: str, *, redact: bool = False) -> Callable[[], str] | None:
+        """Find the ``{key}_cmd`` option of a sensitive option, without running the command."""
+        fallback_key = key + "_cmd"
+        if (section, key) not in self.sensitive_config_values or not super().has_option(
+            section, fallback_key
+        ):
+            return None
+        command = super().get(section, fallback_key)
+
+        def read() -> str:
+            try:
+                return run_command(command, redact=redact)
+            except AirflowConfigException:
+                raise
+            except Exception as e:
+                raise AirflowConfigException(
+                    f"Cannot run the command for the config section [{section}]{fallback_key}_cmd."
+                    f" Please check the {fallback_key} value."
+                ) from e
+
+        return read
+
+    def _find_secret_reader(
+        self, section: str, key: str, *, redact: bool = False
+    ) -> Callable[[], str | None] | None:
+        """Find the ``{key}_secret`` option of a sensitive option, without reading the secret."""
+        fallback_key = key + "_secret"
+        if (section, key) not in self.sensitive_config_values or not super().has_option(
+            section, fallback_key
+        ):
+            return None
+        secrets_path = super().get(section, fallback_key)
+        return lambda: self._read_secret(secrets_path, redact=redact)
+
+    def _read_secret(self, secrets_path: str, *, redact: bool) -> str | None:
+        try:
+            return self._get_config_value_from_secret_backend(secrets_path)
+        except Exception:
+            if not redact:
+                raise
+            raise AirflowConfigException("Could not read the value from the secrets backend") from None
+
+    def _get_env_var_option(self, section: str, key: str, team_name: str | None = None):
+        """Get config option from environment variable."""
+        reader = self._find_env_var_reader(section, key, team_name=team_name)
+        return None if reader is None else reader()
 
     def _get_cmd_option(self, section: str, key: str):
         """Get config option from command execution."""
-        fallback_key = key + "_cmd"
-        if (section, key) in self.sensitive_config_values:
-            if super().has_option(section, fallback_key):
-                command = super().get(section, fallback_key)
-                try:
-                    cmd_output = run_command(command)
-                except AirflowConfigException as e:
-                    raise e
-                except Exception as e:
-                    raise AirflowConfigException(
-                        f"Cannot run the command for the config section [{section}]{fallback_key}_cmd."
-                        f" Please check the {fallback_key} value."
-                    ) from e
-                return cmd_output
-        return None
+        reader = self._find_cmd_reader(section, key)
+        return None if reader is None else reader()
 
     def _get_secret_option(self, section: str, key: str) -> str | None:
         """Get Config option values from Secret Backend."""
-        fallback_key = key + "_secret"
-        if (section, key) in self.sensitive_config_values:
-            if super().has_option(section, fallback_key):
-                secrets_path = super().get(section, fallback_key)
-                return self._get_config_value_from_secret_backend(secrets_path)
-        return None
+        reader = self._find_secret_reader(section, key)
+        return None if reader is None else reader()
 
     def _get_environment_variables(
         self,

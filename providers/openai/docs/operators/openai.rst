@@ -264,13 +264,8 @@ Managed Agents sessions
 Use :class:`~airflow.providers.openai.operators.agent.OpenAIAgentSessionOperator`
 to submit a message to OpenAI's Managed Agents service. The service runs the agent
 loop. Airflow waits for the first turn to complete, optionally releasing the worker
-with ``deferrable=True``. This requires OpenAI Python SDK 3.13.0 or newer and access
-to the beta Agents API on your configured endpoint.
-
-The provider's base dependency still permits older SDKs for other OpenAI APIs.
-Install ``openai>=3.13.0`` on both workers and triggerers to use Managed Agents.
-Libraries that require ``openai<3`` (including current LlamaIndex OpenAI LLM
-integrations) cannot share that environment.
+with ``deferrable=True``. This requires access to the beta Agents API on your
+configured endpoint.
 
 .. exampleinclude:: /../../openai/tests/system/openai/example_openai_agent.py
     :language: python

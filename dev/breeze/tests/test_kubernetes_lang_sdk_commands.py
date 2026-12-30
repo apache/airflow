@@ -650,7 +650,7 @@ class TestRunCompleteTestsLangSdkSetupFailure:
         run_tests, logs = mocks[-1], mocks[-2]
         returncode, message = kubernetes_commands._run_complete_tests(
             python="3.11",
-            kubernetes_version="v1.31.12",
+            kubernetes_version="v1.32.11",
             include_success_outputs=False,
             executor=kubernetes_commands.KUBERNETES_EXECUTOR,
             rebuild_base_image=False,
@@ -670,5 +670,5 @@ class TestRunCompleteTestsLangSdkSetupFailure:
 
         assert returncode == 1
         assert "Lang-SDK test setup failed" in message
-        logs.assert_called_once_with(python="3.11", kubernetes_version="v1.31.12")
+        logs.assert_called_once_with(python="3.11", kubernetes_version="v1.32.11")
         run_tests.assert_not_called()

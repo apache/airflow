@@ -17,7 +17,7 @@
  * under the License.
  */
 import "@testing-library/jest-dom/vitest";
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { LoopSummaryResponse, TaskInstanceResponse } from "openapi/requests/types.gen";
@@ -27,19 +27,15 @@ import { Wrapper } from "src/utils/Wrapper";
 
 import commonLocale from "../../../public/i18n/locales/en/common.json";
 import { Header, HistoryHeader } from "./Header";
+import { TaskInstance } from "./TaskInstance";
 
-// Action buttons and note preview pull in mutation/permission wiring that is
-// unrelated to the team stat under test; stub them out so the test only
-// depends on the stats rendered by Header itself.
+// The action buttons pull in mutation and permission checks unrelated to the header stats and notes.
 vi.mock("src/components/Clear", () => ({
   ClearTaskInstanceButton: () => <button type="button">Clear task</button>,
 }));
 vi.mock("src/components/Clear/TaskInstance/ClearTaskInstanceDialog", () => ({ default: () => undefined }));
 vi.mock("src/components/MarkAs", () => ({
   MarkTaskInstanceAsButton: () => <button type="button">Mark task</button>,
-}));
-vi.mock("src/components/NotePreview", () => ({
-  NotePreview: () => <button type="button">Edit note</button>,
 }));
 
 const gridSelection = vi.hoisted(() => ({ hasSelection: false }));
@@ -65,6 +61,7 @@ const baseTaskInstance = {
   dag_version: null,
   duration: null,
   end_date: null,
+  id: "first-instance",
   map_index: -1,
   note: null,
   operator_name: "PythonOperator",
@@ -76,7 +73,63 @@ const baseTaskInstance = {
   try_number: 1,
 } satisfies Partial<TaskInstanceResponse> as unknown as TaskInstanceResponse;
 
+vi.mock(import("src/utils/query"), async (importOriginal) => ({
+  ...(await importOriginal()),
+  useAutoRefresh: () => false,
+}));
+
+let selectedTaskInstance: TaskInstanceResponse;
+
+vi.mock("src/hooks/useTaskInstanceView", () => ({
+  useTaskInstanceView: () => ({ liveTaskInstance: selectedTaskInstance, taskInstance: selectedTaskInstance }),
+}));
+
+const renderTaskInstance = (first: TaskInstanceResponse) => {
+  selectedTaskInstance = first;
+  const { rerender } = render(<TaskInstance />, { wrapper: Wrapper });
+
+  return (next: TaskInstanceResponse) => {
+    selectedTaskInstance = next;
+    rerender(<TaskInstance />);
+  };
+};
+
 describe("Header", () => {
+  it("shows the selected task instance's note when switching back from one without a note", () => {
+    const first = { ...baseTaskInstance, note: "First note" };
+    const second = { ...baseTaskInstance, id: "second-instance", task_id: "other_task" };
+    const select = renderTaskInstance(first);
+
+    expect(screen.getByText("First note")).toBeVisible();
+    select(second);
+    expect(screen.getByRole("button", { name: i18n.t("common:note.placeholder") })).toBeVisible();
+    select(first);
+    expect(screen.getByText("First note")).toBeVisible();
+  });
+
+  it.each([{ task_id: "other_task" }, { dag_run_id: "run_2" }, { map_index: 1 }, { region_index: 2 }])(
+    "keeps a draft across attempts but closes it when switching to %o",
+    async (selection) => {
+      const first = {
+        ...baseTaskInstance,
+        map_index: 0,
+        region_id: "11111111-1111-4111-8111-111111111111",
+        region_index: 1,
+      };
+      const refreshed = { ...first, id: "next-attempt", note: "Saved note", try_number: 2 };
+      const select = renderTaskInstance(first);
+
+      fireEvent.click(screen.getByRole("button", { name: i18n.t("common:note.placeholder") }));
+      fireEvent.change(await screen.findByTestId("markdown-input"), { target: { value: "Draft" } });
+      select(refreshed);
+      expect(screen.getByTestId("markdown-input")).toHaveValue("Draft");
+
+      select({ ...first, ...selection, id: "second-instance" });
+      expect(screen.queryByTestId("markdown-input")).not.toBeInTheDocument();
+      expect(screen.getByRole("button", { name: i18n.t("common:note.placeholder") })).toBeVisible();
+    },
+  );
+
   it("keeps historical notes visible without exposing mutations", () => {
     render(
       <HistoryHeader
@@ -93,7 +146,7 @@ describe("Header", () => {
     expect(screen.getByText("Investigating this pass")).toBeVisible();
     expect(screen.queryByRole("button", { name: "Clear task" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Mark task" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Edit note" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: i18n.t("common:note.edit") })).not.toBeInTheDocument();
   });
   beforeEach(() => {
     mockConfig.multi_team = false;
@@ -182,18 +235,32 @@ describe("Header state reason banner", () => {
   );
 
   it.each([
-    { maxTries: 2, state: "failed", titleKey: "failed", totalTries: 3, tryNumber: 3 },
-    // Differing numbers are what make a swapped or off-by-one interpolation visible.
-    { maxTries: 3, state: "up_for_retry", titleKey: "upForRetry", totalTries: 4, tryNumber: 2 },
-  ] as const)("labels the stat for a $state task", ({ maxTries, state, titleKey, totalTries, tryNumber }) => {
-    renderHeader({ max_tries: maxTries, state, state_reason: "auth error", try_number: tryNumber });
+    { failedTry: 3, maxTries: 2, state: "failed", titleKey: "failed", totalTries: 3, tryNumber: 3 },
+    // Differing numbers are what make a swapped or off-by-one interpolation visible. An
+    // up_for_retry row is already the next attempt, so the try that failed is the one before it.
+    {
+      failedTry: 2,
+      maxTries: 3,
+      state: "up_for_retry",
+      titleKey: "upForRetry",
+      totalTries: 4,
+      tryNumber: 3,
+    },
+  ] as const)(
+    "labels the stat for a $state task",
+    ({ failedTry, maxTries, state, titleKey, totalTries, tryNumber }) => {
+      renderHeader({ max_tries: maxTries, state, state_reason: "auth error", try_number: tryNumber });
 
-    // The summary is the stat's label and the reason its value, so they are separate elements.
-    expect(
-      screen.getByText(
-        i18n.t(`common:taskInstance.stateReasonSummary.${titleKey}`, { totalTries, tryNumber }),
-      ),
-    ).toBeInTheDocument();
-    expect(screen.getByTestId("state-reason-stat")).toHaveTextContent("auth error");
-  });
+      // The summary is the stat's label and the reason its value, so they are separate elements.
+      expect(
+        screen.getByText(
+          i18n.t(`common:taskInstance.stateReasonSummary.${titleKey}`, {
+            totalTries,
+            tryNumber: failedTry,
+          }),
+        ),
+      ).toBeInTheDocument();
+      expect(screen.getByTestId("state-reason-stat")).toHaveTextContent("auth error");
+    },
+  );
 });

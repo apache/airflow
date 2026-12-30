@@ -29,8 +29,8 @@ import { StateBadge } from "src/components/StateBadge";
 
 // Keyed by coordinate rather than row id: a retry of the same execution comes back with a new
 // id, and an exclusion the user ticked should survive that.
-export const taskInstanceKey = (ti: TaskInstanceResponse): string =>
-  `${ti.dag_id}:${ti.dag_run_id}:${ti.task_id}:${ti.map_index}:${ti.region_id}:${ti.region_index}`;
+export const taskInstanceKey = (taskInstance: TaskInstanceResponse): string =>
+  `${taskInstance.dag_id}:${taskInstance.dag_run_id}:${taskInstance.task_id}:${taskInstance.map_index}:${taskInstance.region_id}:${taskInstance.region_index}`;
 
 // When provided, rows render a leading checkbox so the user can exclude individual
 // task instances from the action. Excluded keys are tracked by the caller.

@@ -30,20 +30,19 @@ import { RouterLink, ActionBar } from "src/system-components";
 import { ClearTaskInstanceButton } from "src/components/Clear";
 import { DagVersion } from "src/components/DagVersion";
 import { DataTable } from "src/components/DataTable";
-import type { DataTableFeatures } from "src/components/DataTable/features";
 import {
   SelectionHeaderCheckbox,
   SelectionProvider,
   SelectionRowCheckbox,
-  useRowSelection,
-  type GetColumnsParams,
-} from "src/components/DataTable/useRowSelection";
+} from "src/components/DataTable/RowSelection";
+import type { DataTableFeatures } from "src/components/DataTable/features";
+import { useRowSelection, type GetColumnsParams } from "src/components/DataTable/useRowSelection";
 import { useTableURLState } from "src/components/DataTable/useTableUrlState";
 import { DurationCell } from "src/components/DurationCell";
 import { ErrorAlert } from "src/components/ErrorAlert";
 import { MarkTaskInstanceAsButton } from "src/components/MarkAs";
 import { PluginActions } from "src/components/PluginActions";
-import { PluginActionsProvider } from "src/components/PluginActions/PluginActionsContext";
+import { PluginActionsProvider } from "src/components/PluginActions/PluginActionsProvider";
 import { StateBadge } from "src/components/StateBadge";
 import { TeamName } from "src/components/TeamName";
 import Time from "src/components/Time";
@@ -73,8 +72,10 @@ type TaskInstanceRow = { row: { original: TaskInstanceResponse } };
 
 // Matches the identifier the bulk task-instance endpoint echoes back in its
 // ``success`` / ``errors`` lists, so the bulk response can deselect rows directly.
-const getRowKey = (ti: TaskInstanceResponse) =>
-  ti.region_id === undefined ? `${ti.dag_id}.${ti.dag_run_id}.${ti.task_id}[${ti.map_index}]` : ti.id;
+const getRowKey = (taskInstance: TaskInstanceResponse) =>
+  taskInstance.region_id === undefined
+    ? `${taskInstance.dag_id}.${taskInstance.dag_run_id}.${taskInstance.task_id}[${taskInstance.map_index}]`
+    : taskInstance.id;
 
 const {
   DAG_VERSION: DAG_VERSION_PARAM,
@@ -94,7 +95,7 @@ const {
 
 type ColumnProps = {
   readonly dagId?: string;
-  readonly getLink: (ti: TaskInstanceResponse) => string;
+  readonly getLink: (taskInstance: TaskInstanceResponse) => string;
   readonly hasLoopIteration: boolean;
   readonly runId?: string;
   readonly taskId?: string;
@@ -120,7 +121,7 @@ const taskInstanceColumns = ({
       skeletonWidth: 10,
     },
   },
-  ...(Boolean(dagId)
+  ...(dagId
     ? []
     : [
         {
@@ -134,13 +135,13 @@ const taskInstanceColumns = ({
           header: translate("dagId"),
         },
       ]),
-  ...(Boolean(runId)
+  ...(runId
     ? []
     : [
         {
           accessorKey: "run_after",
           cell: ({ row: { original } }: TaskInstanceRow) =>
-            Boolean(taskId) ? (
+            taskId ? (
               <RouterLink fontWeight="bold" to={getLink(original)}>
                 <Time datetime={original.run_after} />
               </RouterLink>
@@ -160,7 +161,7 @@ const taskInstanceColumns = ({
           header: translate("dagRunId"),
         },
       ]),
-  ...(Boolean(taskId)
+  ...(taskId
     ? []
     : [
         {
@@ -389,7 +390,7 @@ export const TaskInstances = () => {
       startDateGte: startDate ?? undefined,
       state: hasFilteredState ? filteredState : undefined,
       taskGroupId: groupId ?? undefined,
-      taskId: Boolean(groupId) ? undefined : taskId,
+      taskId: groupId ? undefined : taskId,
       teams: teams.length > 0 ? teams : undefined,
       tryNumber: tryNumberFilter !== null && tryNumberFilter !== "" ? [Number(tryNumberFilter)] : undefined,
       versionNumber:
@@ -399,7 +400,7 @@ export const TaskInstances = () => {
     {
       placeholderData: (prev) => prev,
       refetchInterval: (query) =>
-        query.state.data?.task_instances.some((ti) => isStatePending(ti.state)) ? refetchInterval : false,
+        query.state.data?.task_instances.some(({ state }) => isStatePending(state)) ? refetchInterval : false,
     },
   );
 
@@ -424,8 +425,8 @@ export const TaskInstances = () => {
   const persistentKeys = usePersistentSearchParamKeys();
   // Inside a Dag the grid and the log panel stay on screen, so a row link keeps their filters
   // the way a tab link does.
-  const getLink = (ti: TaskInstanceResponse) => {
-    const link = getTaskInstanceLink(ti);
+  const getLink = (taskInstance: TaskInstanceResponse) => {
+    const link = getTaskInstanceLink(taskInstance);
 
     if (dagId === undefined) {
       return link;
@@ -440,11 +441,11 @@ export const TaskInstances = () => {
     dagId,
     getLink,
     hasLoopIteration: (data?.task_instances ?? []).some(
-      (ti) => ti.loop_iteration !== null && ti.loop_iteration !== undefined,
+      (taskInstance) => taskInstance.loop_iteration !== null && taskInstance.loop_iteration !== undefined,
     ),
     multiTeam: multiTeamEnabled,
     runId,
-    taskId: Boolean(groupId) ? undefined : taskId,
+    taskId: groupId ? undefined : taskId,
     translate,
   });
 

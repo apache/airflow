@@ -180,14 +180,22 @@ class AddConsumedAssetEventPartitionKeyField(VersionChange):
         schema(AssetEventDagRunReference).field("partition_key").didnt_exist,
     )
 
-    # Only ``TIRunContext`` can carry these events: ``DagRun.safe_extract_from_orm`` defaults
-    # ``consumed_asset_events`` to ``[]`` whenever the relationship is not already loaded, and
-    # ``/run`` is the only route that loads it -- so bare ``DagRun`` responses never carry one.
+    # ``DagRun.safe_extract_from_orm`` defaults ``consumed_asset_events`` to ``[]`` whenever the
+    # relationship is not already loaded. ``/run`` and ``GET /dag-runs/{dag_id}/{run_id}`` load it;
+    # ``/dag-runs/previous`` does not, so it never carries one.
     @convert_response_to_previous_version_for(TIRunContext)  # type: ignore[arg-type]
     def remove_partition_key_from_consumed_asset_events(response: ResponseInfo) -> None:
         """Strip ``partition_key`` from each consumed asset event for older clients."""
         dag_run = response.body.get("dag_run")
         if isinstance(dag_run, dict):
             for event in dag_run.get("consumed_asset_events") or ():
+                if isinstance(event, dict):
+                    event.pop("partition_key", None)
+
+    @convert_response_to_previous_version_for(DagRun)  # type: ignore[arg-type]
+    def remove_partition_key_from_dag_run_consumed_asset_events(response: ResponseInfo) -> None:
+        """Strip ``partition_key`` from the consumed asset events of a DagRun response."""
+        if isinstance(response.body, dict):
+            for event in response.body.get("consumed_asset_events") or ():
                 if isinstance(event, dict):
                     event.pop("partition_key", None)

@@ -15,14 +15,17 @@
   "requiredActionState": "Estat de l'acció requerida",
   "response": {
     "created": "Resposta creada a ",
+    "defaultOnTimeout": "Si s'esgota el temps d'espera d'aquesta sol·licitud, s'aplicaran les opcions següents: {{options}}.",
     "error": "Resposta fallida",
     "optionsDescription": "Escull les teves opcions per a aquesta instància de tasca",
     "optionsLabel": "Opcions",
+    "outcome": "Opcions escollides: {{options}}",
     "received": "Resposta rebuda a ",
     "respond": "Respondre",
     "responded_by_user_name": "Respost per (usuari)",
     "selectAtLeastOne": "Seleccioneu almenys una opció",
     "success": "Resposta de {{taskId}} exitosa",
+    "timedOut": "S'ha esgotat el temps d'espera sense rebre cap resposta. Opcions aplicades: {{options}}",
     "title": "Instància de tasca humana - {{taskId}}"
   },
   "review": {

@@ -24,11 +24,15 @@ from unittest.mock import patch
 import pytest
 import structlog
 from sqlalchemy import select
+from uuid6 import uuid7
 
 from airflow._shared.module_loading import accepts_context
-from airflow._shared.timezones import timezone
 from airflow.callbacks.callback_requests import DagCallbackRequest
-from airflow.executors.workloads.callback import CALLBACK_KWARGS_ENCODING_KEY, CallbackDTO
+from airflow.executors.workloads.callback import (
+    CALLBACK_KWARGS_ENCODING_KEY,
+    DEADLINE_CONTEXT_KEY,
+    CallbackDTO,
+)
 from airflow.models import Trigger
 from airflow.models.callback import (
     Callback,
@@ -182,7 +186,15 @@ class TestCallback:
             Callback.create_from_sdk_def(unknown_callback)
 
     def test_get_metric_info(self):
-        callback = TriggererCallback(TEST_ASYNC_CALLBACK, prefix="deadline_alerts", dag_id=TEST_DAG_ID)
+        ids = {
+            DEADLINE_CONTEXT_KEY: {
+                "run_id": "r",
+                "deadline_id": "d",
+                "deadline_time": "2025-01-01T00:00:00+00:00",
+                "multi_team": True,
+            }
+        }
+        callback = TriggererCallback(TEST_ASYNC_CALLBACK, prefix="deadline_alerts", dag_id=TEST_DAG_ID, **ids)
         callback.data["kwargs"] = {"context": {"dag_id": TEST_DAG_ID}, "email": "test@example.com"}
         metric_info = callback.get_metric_info(CallbackState.SUCCESS, "0")
 
@@ -323,17 +335,8 @@ class TestTriggererCallback:
         assert callback.state == CallbackState.QUEUED
         assert callback.trigger.used_by_ref == {"callback_id": str(callback.id)}
 
-    @pytest.mark.parametrize(
-        ("callback_kwargs", "data_dag_id"),
-        [
-            pytest.param({}, TEST_DAG_ID, id="dag-id-in-data"),
-            pytest.param({"context": {"dag_run": {"dag_id": TEST_DAG_ID}}}, None, id="dag-id-in-context"),
-        ],
-    )
-    def test_queue_records_its_dag_on_the_trigger(self, session, callback_kwargs, data_dag_id):
-        callback = TriggererCallback(TEST_ASYNC_CALLBACK)
-        callback.data["kwargs"] = callback_kwargs
-        callback.data["dag_id"] = data_dag_id
+    def test_queue_records_its_dag_on_the_trigger(self, session):
+        callback = TriggererCallback(TEST_ASYNC_CALLBACK, dag_id=TEST_DAG_ID)
 
         callback.queue(session=session)
 
@@ -350,9 +353,6 @@ class TestTriggererCallback:
         session.commit()
         session.expunge_all()
         callback = session.get(Callback, callback.id)
-        deadline_time = timezone.datetime(2025, 1, 1)
-        context = {"deadline": {"id": "1", "deadline_time": deadline_time}}
-        callback.data = {**callback.data, "kwargs": {**callback.data["kwargs"], "context": context}}
 
         callback.queue(session=session)
 
@@ -363,7 +363,6 @@ class TestTriggererCallback:
         trigger = CallbackTrigger(**{k: smart_decode_trigger_kwargs(v) for k, v in trigger_kwargs.items()})
 
         assert trigger.callback_path == callback_def.path
-        assert trigger.callback_kwargs.pop("context") == context
         _assert_decoded(trigger.callback_kwargs)
 
     def test_queue_populates_trigger_queue(self, session):
@@ -452,6 +451,28 @@ class TestTriggererCallback:
             assert callback.output == event.payload[PAYLOAD_BODY_KEY]
 
     @pytest.mark.parametrize(
+        ("result", "expected"),
+        [
+            pytest.param({"ok": True, "n": 1}, '{"ok": true, "n": 1}', id="dict"),
+            pytest.param([1, "a"], '[1, "a"]', id="list"),
+        ],
+    )
+    def test_handle_event_stores_a_non_string_result_as_text(self, session, result, expected):
+        callback = TriggererCallback(TEST_ASYNC_CALLBACK)
+        callback.queue(session=session)
+        session.add(callback)
+        session.flush()
+
+        callback.handle_event(
+            TriggerEvent({PAYLOAD_STATUS_KEY: CallbackState.SUCCESS, PAYLOAD_BODY_KEY: result}), session
+        )
+        session.flush()
+        session.expire(callback)
+
+        assert callback.state == CallbackState.SUCCESS
+        assert callback.output == expected
+
+    @pytest.mark.parametrize(
         ("multi_team", "team_name", "expect_tag"),
         [
             pytest.param("true", "team_alpha", True, id="with_team"),
@@ -498,6 +519,12 @@ class TestExecutorCallback:
         assert retrieved.priority_weight == 1
         assert retrieved.created_at is not None
         assert retrieved.trigger_id is None
+
+    def test_key_matches_the_key_of_its_workload(self):
+        callback = ExecutorCallback(TEST_SYNC_CALLBACK, fetch_method=CallbackFetchMethod.IMPORT_PATH)
+        callback.id = uuid7()
+
+        assert callback.key == CallbackDTO.model_validate(callback, from_attributes=True).key
 
     def test_queue(self, session):
         callback = ExecutorCallback(TEST_SYNC_CALLBACK, fetch_method=CallbackFetchMethod.DAG_ATTRIBUTE)

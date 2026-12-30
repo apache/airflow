@@ -25,6 +25,22 @@
 Changelog
 ---------
 
+3.2.1
+.....
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Fail SQLIntervalCheckOperator cleanly on NULL metrics (#78944)``
+
+Doc-only
+~~~~~~~~
+
+* ``Fix typos and grammar errors across documentation (#78438)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+
 3.2.0
 .....
 

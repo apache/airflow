@@ -17,6 +17,7 @@
 # under the License.
 from __future__ import annotations
 
+import logging
 import socket
 import threading
 from unittest import mock
@@ -161,7 +162,7 @@ class TestSSHTunnel:
                 client.close()
 
     def test_custom_logger(self, mock_ssh_client):
-        custom_logger = mock.MagicMock()
+        custom_logger = mock.MagicMock(spec=logging.Logger)
         tunnel = SSHTunnel(mock_ssh_client, "remotehost", 5432, logger=custom_logger)
         try:
             assert tunnel._logger is custom_logger

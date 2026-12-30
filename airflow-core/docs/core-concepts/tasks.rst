@@ -324,8 +324,8 @@ is periodically executed and rescheduled until it succeeds.
   does not appear on the SFTP server within 3600 seconds, the sensor will raise ``AirflowSensorTimeout``.
   It will not retry when this error is raised.
 - If the sensor fails due to other reasons such as network outages during the 3600 seconds interval,
-  it can retry up to 2 times as defined by ``retries``. Retrying does not reset the ``timeout``. It will
-  still have up to 3600 seconds in total for it to succeed.
+  it can retry up to 2 times as defined by ``retries``. Each retry starts the ``timeout`` again, so the
+  new try has another 3600 seconds to succeed.
 
 .. code-block:: python
 
@@ -620,6 +620,10 @@ number, max tries, and the full Airflow context (``dag_run``, ``params``, etc.):
                 if 400 <= status < 500:  # client error -- not retryable
                     return RetryDecision.fail(reason=f"HTTP {status}")
             return RetryDecision.default()
+
+For ``HttpOperator`` and the HTTP hooks, whose failures carry no ``response``, the HTTP provider ships
+:class:`~airflow.providers.http.policies.retry.HttpStatusRetryPolicy`. It differs from this example: it leaves a
+``5xx`` to the task's own ``retries`` and follows ``Retry-After`` on any error status.
 
 A second pattern uses the run ``context`` to make decisions based on how the
 DAG was triggered:

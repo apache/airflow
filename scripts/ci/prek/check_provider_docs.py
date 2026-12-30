@@ -19,7 +19,7 @@
 # requires-python = ">=3.11,<3.12"
 # dependencies = [
 #   "jinja2>=3.1.2",
-#   "pyyaml>=6.0.4",
+#   "pyyaml>=6.0.5",
 #   "rich>=13.6.0",
 # ]
 # ///

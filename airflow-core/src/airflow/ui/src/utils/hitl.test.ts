@@ -21,7 +21,7 @@ import { describe, it, expect, vi } from "vitest";
 
 import type { HITLDetail, TaskInstanceState } from "openapi/requests/types.gen";
 
-import { getHITLFormData, getHITLParamsDict, getHITLState, isHITLPending } from "./hitl";
+import { getHITLFormData, getHITLParamsDict, getHITLState, isHighlightOption, isHITLPending } from "./hitl";
 
 const mockTranslate = vi.fn((key: string) => key) as unknown as TFunction;
 
@@ -62,6 +62,40 @@ describe("isHITLPending", () => {
     expect(isHITLPending("success")).toBe(false);
     expect(isHITLPending(undefined)).toBe(false);
     expect(isHITLPending(null)).toBe(false);
+  });
+});
+
+describe("isHighlightOption", () => {
+  it("styles every option alike before a response, even when one is the default", () => {
+    const hitlDetail = createMockHITLDetail({ defaults: ["Reject"], options: ["Approve", "Reject"] });
+
+    expect(isHighlightOption("Approve", hitlDetail, [])).toBe(true);
+    expect(isHighlightOption("Reject", hitlDetail, [])).toBe(true);
+  });
+
+  it("highlights only the options preloaded through the URL before a response", () => {
+    const hitlDetail = createMockHITLDetail({ defaults: ["Reject"], options: ["Approve", "Reject"] });
+
+    expect(isHighlightOption("Approve", hitlDetail, ["Approve"])).toBe(true);
+    expect(isHighlightOption("Reject", hitlDetail, ["Approve"])).toBe(false);
+  });
+
+  it("styles every option alike for a pending request with an empty chosen_options", () => {
+    const hitlDetail = createMockHITLDetail({ chosen_options: [], options: ["Approve", "Reject"] });
+
+    expect(isHighlightOption("Approve", hitlDetail, [])).toBe(true);
+    expect(isHighlightOption("Reject", hitlDetail, [])).toBe(true);
+  });
+
+  it("highlights no option after a response, even one preloaded through the URL", () => {
+    const hitlDetail = createMockHITLDetail({
+      chosen_options: ["Reject"],
+      options: ["Approve", "Reject"],
+      response_received: true,
+    });
+
+    expect(isHighlightOption("Approve", hitlDetail, ["Approve"])).toBe(false);
+    expect(isHighlightOption("Reject", hitlDetail, ["Approve"])).toBe(false);
   });
 });
 

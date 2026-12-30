@@ -318,22 +318,6 @@ func (c *CoordinatorClient) PushXCom(
 	return err
 }
 
-// deleteXCom asks the supervisor to delete the XCom of ti with the given key. Like PushXCom, it
-// leaves map_index out for an unmapped task instance, and the Execution API then deletes the XCom
-// with map_index -1.
-func (c *CoordinatorClient) deleteXCom(ctx context.Context, ti sdk.TaskInstance, key string) error {
-	msg := genmodels.DeleteXCom{
-		Key:    key,
-		DagID:  ti.DagID,
-		TaskID: ti.TaskID,
-		RunID:  ti.RunID,
-	}
-	msg.MapIndex = omittedMapIndex(ti.MapIndex)
-
-	_, err := c.comm.Communicate(ctx, msg)
-	return err
-}
-
 // omittedMapIndex returns mapIndex, or nil for the unmapped sentinel -1, so that msgpack omits
 // map_index from the payload instead of sending it. An explicit index 0 survives omitempty because
 // the pointer, not the dereferenced int, is returned (see GetXCom).
@@ -435,11 +419,16 @@ func (s taskStateStore) UnmarshalJSONValue(
 	if err != nil {
 		return err
 	}
-	// The value arrives already decoded from msgpack, not as JSON text, so it
-	// is re-marshaled before encoding/json can fill a typed pointer.
+	return unmarshalDecoded(val, pointer, "task state value")
+}
+
+// unmarshalDecoded fills pointer from a value the supervisor sent, which what names in an error.
+// The value arrives already decoded from msgpack, not as JSON text, so it is re-marshaled before
+// encoding/json can fill a typed pointer.
+func unmarshalDecoded(val, pointer any, what string) error {
 	b, err := json.Marshal(val)
 	if err != nil {
-		return fmt.Errorf("marshaling task state value: %w", err)
+		return fmt.Errorf("marshaling %s: %w", what, err)
 	}
 	return json.Unmarshal(b, pointer)
 }

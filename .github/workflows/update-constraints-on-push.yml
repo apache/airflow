@@ -267,6 +267,7 @@ jobs:
 
   notify-on-failure:
     name: "Notify on failure"
+    environment: slack-notify
     runs-on: ["ubuntu-slim"]
     needs: [build-info, build-ci-images, generate-constraints, update-constraints]
     if: failure()
@@ -276,6 +277,7 @@ jobs:
       - name: "Send Slack notification"
         uses: slackapi/slack-github-action@0bc3581177d9a0f8d555e07689384b376528e8fa  # v4.1.0
         with:
+          errors: true
           method: chat.postMessage
           token: ${{ env.SLACK_BOT_TOKEN }}
           # yamllint disable rule:line-length

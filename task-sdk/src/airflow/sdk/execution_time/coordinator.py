@@ -38,7 +38,7 @@ import attrs
 import pydantic
 import structlog
 
-from airflow.dag_processing.bundles.manager import DagBundlesManager  # noqa: SDK002
+from airflow.dag_processing.bundles.manager import _get_bundle_config_source  # noqa: SDK002
 from airflow.sdk._shared.module_loading import import_string
 from airflow.sdk.configuration import conf
 from airflow.sdk.exceptions import AirflowConfigException
@@ -243,7 +243,8 @@ class CoordinatorManager:
                 raise ValueError(f"[sdk] queue_to_coordinator references invalid coordinator key: {key!r}")
             bundle_name = spec.kwargs.get("task_handler_bundle_name")
             if bundle_name is not None and (
-                not isinstance(bundle_name, str) or not DagBundlesManager.is_bundle_configured(bundle_name)
+                not isinstance(bundle_name, str)
+                or not _get_bundle_config_source().is_handler_bundle_valid(bundle_name)
             ):
                 raise InvalidCoordinatorError(
                     f"[sdk] coordinators {key!r} sets task_handler_bundle_name={bundle_name!r}, "
