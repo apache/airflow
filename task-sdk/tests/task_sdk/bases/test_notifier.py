@@ -285,6 +285,45 @@ class TestNestedLiteralsInContext:
         assert rendered.payload.body == "{{ 1 + 1 }}"
 
 
+class _Report:
+    template_fields = ("title", "body")
+
+    def __init__(self, title, body):
+        self.title = title
+        self.body = body
+
+    def __str__(self):
+        return f"report {self.title}"
+
+
+class TestNestedLiteralsInContextLiveView:
+    @pytest.mark.parametrize(
+        ("fields", "expected"),
+        [
+            pytest.param(("payload", "message"), "2024-01-01 report|raw {{ x }}", id="payload-first"),
+            pytest.param(("message", "payload"), "{{ ds }} report|raw {{ x }}", id="payload-last"),
+        ],
+    )
+    def test_templated_field_of_mixed_object_is_live(self, fields, expected, monkeypatch):
+        monkeypatch.setattr(_NestedNotifier, "template_fields", fields)
+        payload = _Report("{{ ds }} report", literal("raw {{ x }}"))
+        notifier = _NestedNotifier("{{ payload.title }}|{{ payload.body }}", payload)
+        rendered, _ = render_notifier(notifier, {"ds": "2024-01-01"})
+        assert rendered.message == expected
+
+    def test_view_prints_as_the_original(self):
+        payload = _Report("t", literal("raw"))
+        notifier = _NestedNotifier("{{ payload }}", payload)
+        rendered, _ = render_notifier(notifier, {})
+        assert rendered.message == "report t"
+
+    def test_view_is_read_only(self):
+        notifier = _NestedNotifier("m", _Report("t", literal("raw")))
+        notifier._update_context(context := {})
+        with pytest.raises(AttributeError, match="read-only"):
+            context["payload"].title = "x"
+
+
 class TestNestedLiteralsInContextIsolation:
     def test_notifier_is_left_as_written(self):
         payload = _Body(literal("raw"))

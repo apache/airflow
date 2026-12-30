@@ -17,7 +17,6 @@
 
 from __future__ import annotations
 
-import copy
 import datetime
 import logging
 import os
@@ -119,38 +118,58 @@ def _has_nested_literal(value: Any, seen: set[int]) -> bool:
     return False
 
 
+class _UnwrappedView:
+    """
+    A read-only view of an object, with the literals on its template fields unwrapped.
+
+    Attributes are read from the original at access time, so a field that renders
+    in place later shows its rendered value, as it does on the original.
+    """
+
+    __slots__ = ("_original",)
+
+    def __init__(self, original: HasTemplateFields) -> None:
+        object.__setattr__(self, "_original", original)
+
+    def __getattr__(self, name: str) -> Any:
+        original = self._original
+        value = getattr(original, name)
+        if name in original.template_fields:
+            return unwrap_literals(value)
+        return value
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        raise AttributeError(f"{type(self).__name__!r} object is read-only")
+
+    def __repr__(self) -> str:
+        return repr(self._original)
+
+    def __str__(self) -> str:
+        return str(self._original)
+
+
 def unwrap_literals(value: Any) -> Any:
     """
     Replace each :class:`LiteralValue` in *value* with what it wraps.
 
     This goes into the collections :func:`map_template_leaves` walks, and into the
     template fields of nested :class:`HasTemplateFields` objects. Those objects render in
-    place and keep their wrappers, so an object that holds a literal is shallow-copied
-    with its template fields unwrapped, and *value* is not changed. An object that holds
-    none is returned as it is.
+    place and keep their wrappers, so an object that holds a literal is replaced by a
+    read-only view of it that unwraps on access, and *value* is not changed. The view reads
+    the original live, so what rendering has already done to the object shows through. An
+    object that holds no literal is returned as it is.
 
     Use this on a template field's value before it goes into a render context, so a
     template that reads from it sees the value and not the wrapper.
     """
-    return _unwrap_literals(value, {})
 
-
-def _unwrap_literals(value: Any, copies: dict[int, Any]) -> Any:
     def unwrap_leaf(leaf: Any) -> Any:
         if isinstance(leaf, LiteralValue):
             return leaf.value
-        if not isinstance(leaf, HasTemplateFields) or isinstance(leaf, type):
-            return leaf
-        if id(leaf) in copies:
-            return copies[id(leaf)]
-        if not _has_nested_literal(leaf, set()):
-            return leaf
-        clone = copy.copy(leaf)
-        copies[id(leaf)] = clone
-        for name in leaf.template_fields:
-            if hasattr(leaf, name):
-                object.__setattr__(clone, name, _unwrap_literals(getattr(leaf, name), copies))
-        return clone
+        if isinstance(leaf, HasTemplateFields) and not isinstance(leaf, type):
+            if _has_nested_literal(leaf, set()):
+                return _UnwrappedView(leaf)
+        return leaf
 
     return map_template_leaves(value, unwrap_leaf)
 
