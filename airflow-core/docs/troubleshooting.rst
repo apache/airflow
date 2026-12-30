@@ -58,6 +58,18 @@ Both commands run in your current process, so you can also attach a debugger to 
 Dag the Dag processor has already parsed. If the Dag fails to parse, start with
 ``airflow dags list-import-errors`` instead.
 
+To test a task that pulls XCom from an upstream task without running the upstream task, pass
+``--xcoms`` as a JSON list of objects with ``task_id`` and ``value``, and optionally ``key``
+(default ``return_value``). For example, to run map index 0 of a mapped task that expands over the
+upstream task's result::
+
+    airflow tasks test my_dag multiply_by_two --map-index 0 \
+        --xcoms '[{"task_id": "get_numbers", "value": [1, 2, 3]}]'
+
+The values are stored through the configured XCom backend and are available only in the
+throw-away test Dag run, then removed after the task finishes. Upstream tasks supplied this way
+must be unmapped, and ``--xcoms`` cannot be used with an existing Dag run.
+
 Quit thinking and look
 -----------------------
 

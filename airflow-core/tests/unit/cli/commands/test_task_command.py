@@ -25,7 +25,7 @@ import os
 from argparse import ArgumentParser
 from contextlib import redirect_stdout
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 from unittest import mock
 
 import pytest
@@ -39,7 +39,7 @@ from airflow.dag_processing.bundles.base import BaseDagBundle
 from airflow.dag_processing.dagbag import DagBag
 from airflow.dag_processing.lang_sdk_processor import LangSDKDagFileProcessorProcess
 from airflow.dag_processing.processor import DagFileParsingResult
-from airflow.exceptions import DagRunNotFound
+from airflow.exceptions import AirflowException, DagRunNotFound
 from airflow.models import DagModel, DagRun, TaskInstance
 from airflow.models.dag_version import DagVersion
 from airflow.models.dagbag import DBDagBag
@@ -47,7 +47,7 @@ from airflow.models.dynamic_region import SENTINEL_REGION_ID, DynamicRegion
 from airflow.models.serialized_dag import SerializedDagModel
 from airflow.providers.standard.operators.bash import BashOperator
 from airflow.providers.standard.operators.python import PythonOperator
-from airflow.sdk import DAG as SdkDAG, BaseOperator, task_group
+from airflow.sdk import DAG as SdkDAG, BaseOperator, XComArg, task, task_group
 from airflow.sdk.definitions._internal.loop import create_loop
 from airflow.serialization.serialized_objects import DagSerialization, LazyDeserializedDAG
 from airflow.utils.session import create_session
@@ -67,6 +67,22 @@ pytestmark = pytest.mark.db_test
 
 DEFAULT_DATE = timezone.datetime(2022, 1, 1)
 ROOT_FOLDER = Path(__file__).parents[4].resolve()
+
+_RECORDED_MAPPED_VALUES: list[Any] = []
+
+
+def _get_numbers() -> list[int]:
+    return [1, 2, 3]
+
+
+def _record_value(value: Any) -> Any:
+    _RECORDED_MAPPED_VALUES.append(value)
+    return value
+
+
+@task
+def _record_mapped_value(value: Any) -> Any:
+    return _record_value(value)
 
 
 def reset(dag_id):
@@ -351,6 +367,139 @@ def test_ad_hoc_mapped_task_gets_root_region(dag_maker, session, mocker, command
     if command == "render":
         assert session.get(DynamicRegion, ti.region_id) is None
         assert not session.scalars(select(DagRun).where(DagRun.dag_id == "ad_hoc_mapping")).all()
+
+
+def test_task_test_with_xcoms_runs_mapped_task(dag_maker, mocker, session):
+    from airflow.sdk.execution_time.xcom import XCom
+
+    _RECORDED_MAPPED_VALUES.clear()
+    purge = mocker.spy(XCom, "purge")
+    xcoms = [{"task_id": "get_numbers", "value": [1, 2, 3]}]
+    with dag_maker(dag_id="test_xcoms_mapped", serialized=True) as dag:
+        upstream = PythonOperator(task_id="get_numbers", python_callable=_get_numbers)
+        _record_mapped_value.override(task_id="mapped").expand(value=upstream.output)
+    mocker.patch.object(task_command, "get_db_dag", autospec=True, return_value=dag_maker.serialized_dag)
+    mocker.patch.object(task_command, "get_bagged_dag", autospec=True, return_value=dag_maker.dag)
+    args = cli_parser.get_parser().parse_args(
+        [
+            "tasks",
+            "test",
+            dag.dag_id,
+            "mapped",
+            "--map-index",
+            "0",
+            "--xcoms",
+            json.dumps(xcoms),
+        ]
+    )
+
+    task_command.task_test(args)
+
+    assert _RECORDED_MAPPED_VALUES == [1]
+    purge.assert_called_once()
+    assert purge.call_args.args[0].key == "return_value"
+    session.expire_all()
+    assert not session.scalars(select(DagRun).where(DagRun.dag_id == dag.dag_id)).all()
+    assert not session.scalars(select(TaskInstance).where(TaskInstance.dag_id == dag.dag_id)).all()
+
+
+def test_task_test_with_xcoms_uses_custom_key(dag_maker, mocker, session):
+    _RECORDED_MAPPED_VALUES.clear()
+    xcoms = [{"task_id": "get_numbers", "key": "numbers", "value": [4, 5]}]
+    with dag_maker(dag_id="test_xcoms_custom_key", serialized=True) as dag:
+        upstream = PythonOperator(task_id="get_numbers", python_callable=_get_numbers)
+        PythonOperator(
+            task_id="consume",
+            python_callable=_record_value,
+            op_args=[XComArg(upstream, key="numbers")],
+        )
+    mocker.patch.object(task_command, "get_db_dag", autospec=True, return_value=dag_maker.serialized_dag)
+    mocker.patch.object(task_command, "get_bagged_dag", autospec=True, return_value=dag_maker.dag)
+    args = cli_parser.get_parser().parse_args(
+        [
+            "tasks",
+            "test",
+            dag.dag_id,
+            "consume",
+            "--xcoms",
+            json.dumps(xcoms),
+        ]
+    )
+
+    task_command.task_test(args)
+
+    assert _RECORDED_MAPPED_VALUES == [[4, 5]]
+    session.expire_all()
+    assert not session.scalars(select(DagRun).where(DagRun.dag_id == dag.dag_id)).all()
+    assert not session.scalars(select(TaskInstance).where(TaskInstance.dag_id == dag.dag_id)).all()
+
+
+def test_task_test_with_xcoms_rejects_unknown_task(dag_maker, mocker):
+    with dag_maker(dag_id="test_xcoms_unknown_task", serialized=True) as dag:
+        BashOperator(task_id="work", bash_command="true")
+    mocker.patch.object(task_command, "get_db_dag", autospec=True, return_value=dag_maker.serialized_dag)
+    mocker.patch.object(task_command, "get_bagged_dag", autospec=True, return_value=dag_maker.dag)
+    args = cli_parser.get_parser().parse_args(
+        [
+            "tasks",
+            "test",
+            dag.dag_id,
+            "work",
+            "--xcoms",
+            '[{"task_id": "missing", "value": 1}]',
+        ]
+    )
+
+    with pytest.raises(AirflowException, match="task not found in Dag"):
+        task_command.task_test(args)
+
+
+def test_task_test_with_xcoms_rejects_mapped_task(dag_maker, mocker):
+    with dag_maker(dag_id="test_xcoms_mapped_upstream", serialized=True) as dag:
+        PythonOperator.partial(task_id="mapped", python_callable=str).expand(op_args=[[1], [2]])
+    mocker.patch.object(task_command, "get_db_dag", autospec=True, return_value=dag_maker.serialized_dag)
+    mocker.patch.object(task_command, "get_bagged_dag", autospec=True, return_value=dag_maker.dag)
+    args = cli_parser.get_parser().parse_args(
+        [
+            "tasks",
+            "test",
+            dag.dag_id,
+            "mapped",
+            "--map-index",
+            "0",
+            "--xcoms",
+            '[{"task_id": "mapped", "value": 1}]',
+        ]
+    )
+
+    with pytest.raises(AirflowException, match="mapped task"):
+        task_command.task_test(args)
+
+
+def test_task_test_with_xcoms_rejects_existing_dag_run(dag_maker, mocker, session):
+    with dag_maker(dag_id="test_xcoms_existing_run", serialized=True) as dag:
+        BashOperator(task_id="upstream", bash_command="true")
+        BashOperator(task_id="downstream", bash_command="true")
+    dr = dag_maker.create_dagrun(run_id="existing")
+    mocker.patch.object(task_command, "get_db_dag", autospec=True, return_value=dag_maker.serialized_dag)
+    mocker.patch.object(task_command, "get_bagged_dag", autospec=True, return_value=dag_maker.dag)
+    args = cli_parser.get_parser().parse_args(
+        [
+            "tasks",
+            "test",
+            dag.dag_id,
+            "downstream",
+            dr.run_id,
+            "--xcoms",
+            '[{"task_id": "upstream", "value": 1}]',
+        ]
+    )
+
+    with pytest.raises(AirflowException, match="temporary test Dag run"):
+        task_command.task_test(args)
+
+    session.expire_all()
+    assert session.scalars(select(DagRun).where(DagRun.dag_id == dag.dag_id)).one().run_id == dr.run_id
 
 
 @pytest.mark.parametrize("ti_exists", [True, False])
