@@ -32,7 +32,8 @@ Follow [Publish a wave voted on in ATR](../dev/README_RELEASE_PROVIDERS.md#publi
 First establish from the vote result whether any provider was excluded:
 
 - None was excluded: emit the steps that publish from ATR.
-- Some were excluded: emit the steps that commit the files by hand. Do not emit
+- Some were excluded: tell the release manager to cancel the vote in ATR once the voted files are
+  downloaded, and emit the steps that commit the files by hand. Do not emit
   `atr vote resolve ... passed`, `atr announce` or a publish from ATR, because ATR cannot leave out the
   excluded providers.
 

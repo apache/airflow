@@ -2390,8 +2390,10 @@ which still holds the latest version of every provider that is not in the new on
 
 #### Some providers were excluded: commit the files by hand
 
-This is how the 2026-12-20 wave was published. Do not resolve the vote as passed in ATR, because ATR
-would then expect to publish the whole candidate itself. Send the `[RESULT][VOTE]` email yourself, as
+This is how the 2026-12-20 wave was published. Once the vote has passed on the dev list and you have
+downloaded the voted files, cancel the vote in ATR. Do not resolve it as passed, because ATR would then
+expect to publish the whole candidate itself. Cancelling only takes the release out of ATR: the vote on
+the dev list still stands, so send the `[RESULT][VOTE]` email yourself, as
 [described above](#summarize-the-voting-for-the-apache-airflow-release). Then, from your Airflow
 checkout, in the same terminal as above:
 
