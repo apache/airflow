@@ -1073,6 +1073,9 @@ Only ``text`` renders here. The called object may be a function that makes the n
 and passes some arguments on, as long as it passes a ``$t`` value on unchanged.
 A string the function builds itself, such as ``f"[{team}] {text}"``, renders
 as a template, and so does any text in it that came from YAML.
+A path object does not stay literal either: a notifier renders an
+``ObjectStoragePath`` in a template field, so one built with ``$import`` renders
+its path, whether or not the text came from YAML.
 
 ``$t`` is an error if the call does not return a templated object, or if the
 value does not reach one of its template fields unchanged. In both cases, remove
