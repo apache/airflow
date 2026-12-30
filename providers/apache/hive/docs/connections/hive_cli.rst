@@ -54,7 +54,8 @@ Login (optional)
 Password (optional)
     Specify your Beeline CLI password. It is passed to Beeline on its standard input, with
     ``-w /dev/stdin`` (Beeline 1.2.0 or later). Beeline removes spaces, tabs and newlines at both ends of it.
-    If ``hive_cli_params`` contains ``-w``, the file named there is used instead.
+    If the ``hive_cli_params`` argument of ``HiveCliHook`` or ``HiveOperator`` contains ``-w``, the file named
+    there is used instead.
 
 Host (optional)
     Specify your JDBC Hive host that is used for Hive Beeline.

@@ -683,7 +683,7 @@ class TestHiveCliHookPasswordFile:
         [cmd] = beeline.commands
         [(stdin, file_stat, content)] = beeline.password_files
         assert cmd[cmd.index("-w") + 1] == "/dev/stdin"
-        assert password not in cmd
+        assert not any(password in arg for arg in cmd)
         assert content == password.encode("utf-8")
         assert stat.S_IMODE(file_stat.st_mode) == 0o600
         assert file_stat.st_nlink == 0
