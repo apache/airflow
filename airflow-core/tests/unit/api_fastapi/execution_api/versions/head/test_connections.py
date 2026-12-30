@@ -137,6 +137,20 @@ class TestGetConnection:
             "extra": '{"headers": "header"}',
         }
 
+    @mock.patch(
+        "airflow.api_fastapi.execution_api.routes.connections.Connection.get_connection_from_secrets",
+        autospec=True,
+    )
+    def test_connection_get_rejects_dot_segments(self, get_connection_from_secrets, client):
+        # Percent-encoded, as the Task SDK client sends it, so the client does not collapse the dot segments.
+        response = client.get("/execution/connections/..%2Fconfig%2Fdb")
+
+        assert response.status_code == 422
+        assert (
+            response.json()["detail"][0]["msg"] == "Value error, must not contain '.' or '..' path segments"
+        )
+        get_connection_from_secrets.assert_not_called()
+
     def test_connection_get_not_found(self, client):
         response = client.get("/execution/connections/non_existent_test_conn")
 
