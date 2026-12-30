@@ -42,11 +42,9 @@ class CronDataIntervalTimetable(CronMixin, BaseTimetable):
 
     Don't pass ``@once`` in here; use ``OnceTimetable`` instead.
 
-    Optional ``seed``/``max_jitter`` jitter (see ``CronMixin``) shifts every cron boundary by a
-    fixed per-Dag offset. Because the boundaries define the data interval, the whole window moves
-    by that offset: it keeps its length and consecutive runs stay contiguous, but it no longer
-    starts exactly on the cron time (e.g. 00:35 to 00:35 instead of 00:00 to 00:00). Keep
-    ``max_jitter`` small relative to the schedule period.
+    Optional ``seed``/``max_jitter`` jitter (see ``CronMixin``) delays each run by a fixed
+    per-Dag offset. The data interval stays on the cron boundaries (e.g. 00:00 to 00:00); only
+    the time the run is created moves, to the end of the interval plus the offset.
     """
 
 

@@ -46,7 +46,7 @@ class CronMixin:
     Mixin to provide interface to work with croniter.
 
     Optionally applies a deterministic, per-Dag jitter: when ``max_jitter`` is set, every
-    cron boundary is shifted by a fixed offset derived from ``seed`` and spread across
+    run is delayed by a fixed offset derived from ``seed``, a whole number of seconds in
     ``[0, max_jitter)``, so Dags sharing a cron expression no longer all fire at the same
     instant. The offset is computed scheduler-side; this class only carries and validates
     the settings.
@@ -67,6 +67,11 @@ class CronMixin:
         # in-place. After this point the original preset string is lost;
         # attrs.evolve, equality, and serialisation all see the resolved form.
         self.expression = CRON_PRESETS.get(self.expression, self.expression)
+        if not isinstance(self.seed, str):
+            raise TypeError(f"seed must be a string, not {type(self.seed).__name__}")
+        if not self.max_jitter:
+            # The seed has no effect without jitter, and the scheduler drops it too.
+            self.seed = ""
         if self.max_jitter < datetime.timedelta(0):
             raise ValueError("max_jitter must not be negative")
         if self.max_jitter > datetime.timedelta(0) and not self.seed:

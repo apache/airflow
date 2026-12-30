@@ -68,8 +68,8 @@ class CronTriggerTimetable(CronMixin, BaseTimetable):
     :param interval: timedelta that defines the data interval start. Default 0.
     :param seed: stable, unique-per-Dag string the jitter offset is derived from; must be
         non-empty when ``max_jitter`` is set. See ``CronMixin``.
-    :param max_jitter: upper bound of the jitter window; the run is shifted by a fixed offset
-        in ``[0, max_jitter)``. Default 0 (no jitter). See ``CronMixin``.
+    :param max_jitter: upper bound of the jitter window; each run is created later by a fixed
+        offset in ``[0, max_jitter)``. Default 0 (no jitter). See ``CronMixin``.
 
     *run_immediately* controls, if no *start_time* is given to the Dag, when
     the first run of the Dag should be scheduled. It has no effect if there
@@ -101,8 +101,8 @@ class MultipleCronTriggerTimetable(BaseTimetable):
     Only at most one run is triggered for any given time, even if more than one
     timetable fires at the same time.
 
-    All cron expressions share the same optional ``seed``/``max_jitter`` jitter settings, so the
-    whole Dag is shifted by one common offset and its fire times keep their relative spacing.
+    All cron expressions share the same optional ``seed``/``max_jitter`` jitter settings, so
+    every run of the Dag is delayed by one common offset.
     See ``CronTriggerTimetable``.
     """
 
@@ -156,8 +156,8 @@ class CronPartitionTimetable(CronTriggerTimetable):
     :param key_format: How to translate the partition date into a string partition key.
     :param seed: stable, unique-per-Dag string the jitter offset is derived from; must be
         non-empty when ``max_jitter`` is set. See ``CronMixin``.
-    :param max_jitter: upper bound of the jitter window; the run is shifted by a fixed offset
-        in ``[0, max_jitter)``. Default 0 (no jitter). See ``CronMixin``.
+    :param max_jitter: upper bound of the jitter window; each run is created later by a fixed
+        offset in ``[0, max_jitter)``. Default 0 (no jitter). See ``CronMixin``.
 
     *run_immediately* controls, if no *start_time* is given to the Dag, when
     the first run of the Dag should be scheduled. It has no effect if there already exist runs for this Dag.

@@ -163,9 +163,11 @@ MultipleCronTriggerTimetable_, CronDataIntervalTimetable_ and ``CronPartitionTim
 optional arguments to spread these runs out:
 
 * ``seed``: a stable, unique-per-Dag string (the Dag id is a natural choice).
-* ``max_jitter``: a :class:`datetime.timedelta` upper bound for the shift.
+* ``max_jitter``: a :class:`datetime.timedelta` upper bound for the delay.
 
-Each run is then shifted by a fixed offset derived from the seed and spread across ``[0, max_jitter)``.
+Each run is then created later by a fixed offset derived from the seed, a whole number of seconds in
+``[0, max_jitter)``. Only the moment the run is created moves. Its ``logical_date``, data interval and
+partition key are the same as without jitter, so tasks see the same dates either way.
 The offset is deterministic, so runs stay predictable across scheduler restarts and serialization, and
 different seeds land in different slots. With ``max_jitter`` left at its default of zero the timetable
 behaves exactly as before.
@@ -177,7 +179,7 @@ behaves exactly as before.
     from airflow.timetables.trigger import CronTriggerTimetable
 
 
-    # Fires daily, shifted by a fixed amount in [0, 1h) that is unique to this Dag.
+    # Runs daily, delayed by a fixed amount in [0, 1h) that is unique to this Dag.
     @dag(
         schedule=CronTriggerTimetable(
             "0 0 * * *",
@@ -194,13 +196,14 @@ A few things to keep in mind:
 
 * ``seed`` must be non-empty whenever ``max_jitter`` is set; otherwise every Dag would receive the
   same offset and the herd would simply move instead of spreading out.
-* The offset shifts the fire time and, with it, the run's ``logical_date`` and ``data_interval``. For
-  CronDataIntervalTimetable_ this means the whole data interval moves by the offset: it keeps its
-  length and consecutive runs stay contiguous, but it no longer starts exactly on the cron time
-  (e.g. 00:35 to 00:35 instead of 00:00 to 00:00). Keep ``max_jitter`` well within the gap between
-  cron boundaries.
-* MultipleCronTriggerTimetable_ applies one common offset to all of its cron expressions, so the
-  Dag's fire times keep their relative spacing.
+* Jitter can be turned on, changed or turned off on an existing Dag without skipping or repeating a
+  run, because the runs themselves do not change.
+* Start dates, end dates and backfill ranges select the same runs as without jitter.
+* A run is always created before the next one is due. If the offset is as long as the gap to the next
+  cron boundary or longer, the delay wraps around within that gap (the offset modulo the gap), so
+  ``max_jitter`` works best when it is smaller than the gap between runs.
+* MultipleCronTriggerTimetable_ applies one common offset to all of its cron expressions, and the gap is
+  the time to the next run of the Dag, whichever expression it comes from.
 
 
 .. _MultipleCronTriggerTimetable:

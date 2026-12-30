@@ -16,6 +16,7 @@
 # under the License.
 from __future__ import annotations
 
+import re
 from datetime import timedelta
 
 import pendulum
@@ -23,6 +24,7 @@ import pytest
 import time_machine
 
 from airflow._shared.timezones.timezone import utc
+from airflow.models.dagrun import RUN_ID_REGEX
 from airflow.sdk import (
     CronDataIntervalTimetable as SdkCronDataIntervalTimetable,
     CronPartitionTimetable as SdkCronPartitionTimetable,
@@ -31,478 +33,329 @@ from airflow.sdk import (
 )
 from airflow.serialization.decoders import decode_timetable
 from airflow.serialization.encoders import encode_timetable
-from airflow.timetables.base import DagRunInfo, DataInterval, TimeRestriction
+from airflow.timetables.base import TimeRestriction
 from airflow.timetables.interval import CronDataIntervalTimetable
 from airflow.timetables.trigger import (
     CronPartitionTimetable,
     CronTriggerTimetable,
     MultipleCronTriggerTimetable,
 )
+from airflow.utils.types import DagRunType
 
-CRON = "0 0 * * *"  # daily at midnight
-START_DATE = pendulum.DateTime(2021, 9, 4, tzinfo=utc)
-# seed/window known to produce a non-zero offset (used across the behavioural tests)
+DAILY = "0 0 * * *"
+HOURLY = "0 * * * *"
 SEED = "my_dag"
 MAX_JITTER = timedelta(hours=1)
+JITTER = {"seed": SEED, "max_jitter": MAX_JITTER}  # an offset of 0:35:22
+# A window far longer than the gap between hourly ticks; this seed gives an offset of 2:52:07.
+OVERSIZED_JITTER = {"seed": "dag_0", "max_jitter": timedelta(hours=3)}
+DAY = pendulum.datetime(2026, 10, 1, tz="UTC")
 
 
-def _catchup_run_afters(timetable, count, *, earliest):
-    """Return the ``run_after`` of the first ``count`` catchup runs, feeding each back in."""
-    run_afters = []
-    last = None
-    for _ in range(count):
-        info = timetable.next_dagrun_info(
-            last_automated_data_interval=last,
-            restriction=TimeRestriction(earliest=earliest, latest=None, catchup=True),
-        )
-        assert info is not None
-        run_afters.append(info.run_after)
-        last = DataInterval.exact(info.run_after)
-    return run_afters
+def _multiple(cron, **kwargs):
+    # A second cron 15 minutes after the first, so two ticks fall within one jitter offset.
+    return MultipleCronTriggerTimetable(cron, cron.replace("0 ", "15 ", 1), **kwargs)
 
 
+def _partition_with_run_offset(run_offset):
+    def make(cron, **kwargs):
+        return CronPartitionTimetable(cron, run_offset=run_offset, **kwargs)
+
+    return make
+
+
+KINDS = [
+    pytest.param(CronTriggerTimetable, id="trigger"),
+    pytest.param(CronDataIntervalTimetable, id="data-interval"),
+    pytest.param(CronPartitionTimetable, id="partition"),
+    pytest.param(_partition_with_run_offset(1), id="partition-run-offset-1"),
+    pytest.param(_partition_with_run_offset(-1), id="partition-run-offset-minus-1"),
+    pytest.param(_multiple, id="multiple"),
+]
+CORE_AND_SDK_CLASSES = [
+    CronTriggerTimetable,
+    CronDataIntervalTimetable,
+    CronPartitionTimetable,
+    MultipleCronTriggerTimetable,
+    SdkCronTriggerTimetable,
+    SdkCronDataIntervalTimetable,
+    SdkCronPartitionTimetable,
+    SdkMultipleCronTriggerTimetable,
+]
+
+
+def _offset(timetable):
+    if isinstance(timetable, MultipleCronTriggerTimetable):
+        timetable = timetable._timetables[0]
+    return timetable._offset
+
+
+def _tick(info):
+    """Identify the cron tick a run belongs to, whatever its ``run_after``."""
+    return info.partition_date or info.data_interval.end
+
+
+def _walk(timetables, restriction):
+    """Get the runs the scheduler would create, asking each timetable in turn for the run after the last."""
+    infos, info = [], None
+    for timetable in timetables:
+        info = timetable.next_dagrun_info_v2(last_dagrun_info=info, restriction=restriction)
+        if info is None:
+            break
+        infos.append(info)
+    return infos
+
+
+def _expected(plain, offsets, restriction):
+    """
+    Get the runs of the plain timetable, each delayed by its offset.
+
+    A delay is always shorter than the gap to the next tick: a longer offset wraps around within it.
+    """
+    infos = _walk([plain] * len(offsets), restriction)
+    ticks = _walk([plain] * (len(infos) + 1), restriction._replace(latest=None))
+    return [
+        info._replace(run_after=info.run_after + offset % (following.run_after - info.run_after))
+        for info, offset, following in zip(infos, offsets, ticks[1:])
+    ]
+
+
+@pytest.mark.parametrize("make", KINDS)
 @pytest.mark.parametrize(
-    "timezone_name",
+    ("cron", "jitter"),
+    [pytest.param(DAILY, JITTER, id="daily"), pytest.param(HOURLY, OVERSIZED_JITTER, id="oversized-jitter")],
+)
+@pytest.mark.parametrize("timezone", ["UTC", "America/New_York"])  # 2026-03-08 is a DST change there
+def test_jitter_only_delays_run_after(make, cron, jitter, timezone):
+    """Logical date, data interval and partition are the same as without jitter; only ``run_after`` moves."""
+    restriction = TimeRestriction(pendulum.datetime(2026, 3, 6, tz=timezone), None, catchup=True)
+    plain, jittered = make(cron, timezone=timezone), make(cron, timezone=timezone, **jitter)
+    assert _offset(jittered) > timedelta(minutes=15)
+    expected = _expected(plain, [_offset(jittered)] * 8, restriction)
+    assert len(expected) == 8
+    assert _walk([jittered] * 8, restriction) == expected
+
+
+@pytest.mark.parametrize("make", KINDS)
+@pytest.mark.parametrize(
+    "now",
     [
-        pytest.param("UTC", id="utc"),
-        # Daily runs across the 2026-03-08 spring-forward in this zone: the offset must be
-        # applied identically on both sides of the transition.
-        pytest.param("America/New_York", id="dst-spring-forward"),
+        pytest.param(DAY + timedelta(minutes=5), id="before-the-delayed-run"),
+        pytest.param(DAY + timedelta(minutes=20), id="between-close-ticks"),
+        pytest.param(DAY + timedelta(hours=3), id="after-the-delayed-run"),
     ],
 )
-def test_jittered_runs_equal_base_runs_plus_offset(timezone_name):
-    """Every jittered run is the plain-cron run shifted by the fixed per-Dag offset.
-
-    Cron/DST correctness is delegated to the un-jittered timetable; this asserts the offset is
-    applied consistently across a catchup sequence (including a DST transition), i.e. the
-    strip -> cron -> apply wrappers never drift.
-    """
-    earliest = pendulum.datetime(2026, 3, 6, tz=timezone_name)
-    base = CronTriggerTimetable(CRON, timezone=timezone_name)
-    jittered = CronTriggerTimetable(CRON, timezone=timezone_name, seed=SEED, max_jitter=MAX_JITTER)
-    offset = jittered._offset
-    assert offset > timedelta(0), "seed/window must produce a real shift, else the test is vacuous"
-
-    base_runs = _catchup_run_afters(base, 5, earliest=earliest)
-    jittered_runs = _catchup_run_afters(jittered, 5, earliest=earliest)
-
-    assert jittered_runs == [run + offset for run in base_runs]
+@pytest.mark.parametrize("earliest", [DAY - timedelta(days=30), None], ids=["start-date", "no-start-date"])
+def test_jitter_only_delays_run_after_without_catchup(make, now, earliest):
+    restriction = TimeRestriction(earliest, None, catchup=False)
+    plain, jittered = make(DAILY, timezone=utc), make(DAILY, timezone=utc, **JITTER)
+    with time_machine.travel(now, tick=False):
+        expected = _expected(plain, [_offset(jittered)] * 3, restriction)
+        assert len(expected) == 3
+        assert _walk([jittered] * 3, restriction) == expected
 
 
-@pytest.mark.parametrize("catchup", [True, False])
-def test_zero_max_jitter_matches_plain_cron(catchup):
-    """A zero window yields a zero offset, so the timetable behaves exactly like a plain cron one."""
-    base = CronTriggerTimetable(CRON, timezone=utc)
-    jittered = CronTriggerTimetable(CRON, timezone=utc, seed=SEED, max_jitter=timedelta(0))
-    assert jittered._offset == timedelta(0)
+@pytest.mark.parametrize("make", KINDS)
+@pytest.mark.parametrize(
+    ("earliest", "latest"),
+    [
+        pytest.param(DAY, DAY + timedelta(days=4), id="bounds-on-ticks"),
+        pytest.param(
+            DAY + timedelta(minutes=20),
+            DAY + timedelta(days=4, minutes=20),
+            id="bounds-within-the-offset-after-a-tick",
+        ),
+    ],
+)
+def test_start_and_end_dates_select_the_same_runs_with_jitter(make, earliest, latest):
+    """A start date, end date or backfill range covers the same cron ticks whether or not jitter is on."""
+    restriction = TimeRestriction(earliest, latest, catchup=True)
+    plain, jittered = make(DAILY, timezone=utc), make(DAILY, timezone=utc, **JITTER)
+    assert _offset(jittered) > timedelta(minutes=20)
+    expected = _expected(plain, [_offset(jittered)] * 20, restriction)
+    assert 4 <= len(expected) < 20
+    assert _walk([jittered] * 20, restriction) == expected
 
-    last = DataInterval.exact(pendulum.DateTime(2022, 7, 26, tzinfo=utc))
-    restriction = TimeRestriction(earliest=START_DATE, latest=None, catchup=catchup)
-    # travel so the no-catchup branch (which reads utcnow()) is deterministic
-    with time_machine.travel(pendulum.DateTime(2022, 7, 27, 5, 30, tzinfo=utc)):
-        assert jittered.next_dagrun_info(
-            last_automated_data_interval=last, restriction=restriction
-        ) == base.next_dagrun_info(last_automated_data_interval=last, restriction=restriction)
+
+@pytest.mark.parametrize("make", KINDS)
+@pytest.mark.parametrize(
+    ("cron", "first", "second", "order"),
+    [
+        pytest.param(DAILY, {}, JITTER, "aabbaa", id="off-on-off"),
+        pytest.param(DAILY, JITTER, {"seed": "other", "max_jitter": MAX_JITTER}, "aabbaa", id="changed-seed"),
+        pytest.param(
+            DAILY, JITTER, {"seed": SEED, "max_jitter": timedelta(hours=2)}, "aabbaa", id="changed-max-jitter"
+        ),
+        pytest.param(HOURLY, {}, OVERSIZED_JITTER, "aabbaa", id="off-on-off-oversized-jitter"),
+    ],
+)
+def test_changing_jitter_settings_neither_skips_nor_repeats_a_run(make, cron, first, second, order):
+    """Each run is planned from the previous one, which was created under the earlier settings."""
+    restriction = TimeRestriction(DAY, None, catchup=True)
+    timetables = {"a": make(cron, timezone=utc, **first), "b": make(cron, timezone=utc, **second)}
+    assert _offset(timetables["a"]) != _offset(timetables["b"])
+    phases = [timetables[name] for name in order]
+    expected = _expected(make(cron, timezone=utc), [_offset(timetable) for timetable in phases], restriction)
+    assert _walk(phases, restriction) == expected
 
 
-def test_offsets_are_deterministic_bounded_and_spread():
-    """Same seed -> same offset (stable hash, not process-salted); offsets stay in [0, max_jitter) and spread."""
-    assert (
-        CronTriggerTimetable(CRON, timezone=utc, seed="dag_a", max_jitter=MAX_JITTER)._offset
-        == CronTriggerTimetable(CRON, timezone=utc, seed="dag_a", max_jitter=MAX_JITTER)._offset
+@pytest.mark.parametrize("make", KINDS)
+@pytest.mark.parametrize(
+    ("cron", "jitter"),
+    [pytest.param(DAILY, JITTER, id="daily"), pytest.param(HOURLY, OVERSIZED_JITTER, id="oversized-jitter")],
+)
+def test_a_jittered_run_is_created_before_the_next_tick(make, cron, jitter):
+    restriction = TimeRestriction(DAY, None, catchup=True)
+    plain, jittered = make(cron, timezone=utc), make(cron, timezone=utc, **jitter)
+    ticks = [info.run_after for info in _walk([plain] * 9, restriction)]
+    created = [info.run_after for info in _walk([jittered] * 8, restriction)]
+    assert all(tick <= run_after < following for tick, run_after, following in zip(ticks, created, ticks[1:]))
+    assert any(run_after > tick for tick, run_after in zip(ticks, created))
+
+
+@pytest.mark.parametrize("make", KINDS)
+@pytest.mark.parametrize("second", [{}, JITTER], ids=["turned-off", "kept-on"])
+def test_no_tick_is_skipped_without_catchup_when_a_delayed_run_is_due(make, second):
+    """Without catchup the newest tick wins, so a run delayed past the next tick would lose its turn."""
+    restriction = TimeRestriction(DAY - timedelta(days=1), None, catchup=False)
+    plain = make(HOURLY, timezone=utc)
+    first, later = make(HOURLY, timezone=utc, **OVERSIZED_JITTER), make(HOURLY, timezone=utc, **second)
+    infos, info = [], None
+    with time_machine.travel(DAY, tick=False) as clock:
+        for timetable in [first, first, later, later, later]:
+            info = timetable.next_dagrun_info_v2(last_dagrun_info=info, restriction=restriction)
+            infos.append(info)
+            # The scheduler plans the next run when it creates this one.
+            clock.move_to(info.run_after)
+        clock.move_to(DAY)
+        expected = _walk([plain] * 5, restriction)
+    assert [_tick(info) for info in infos] == [_tick(info) for info in expected]
+
+
+@pytest.mark.parametrize("make", KINDS)
+@pytest.mark.parametrize("run_after", [DAY, DAY + timedelta(minutes=5), DAY + timedelta(hours=7)])
+def test_manual_run_data_interval_ignores_jitter(make, run_after):
+    plain, jittered = make(DAILY, timezone=utc), make(DAILY, timezone=utc, **JITTER)
+    assert jittered.infer_manual_data_interval(run_after=run_after) == plain.infer_manual_data_interval(
+        run_after=run_after
     )
 
-    offsets = [
-        CronTriggerTimetable(CRON, timezone=utc, seed=f"dag_{i}", max_jitter=MAX_JITTER)._offset
-        for i in range(25)
-    ]
-    assert all(timedelta(0) <= offset < MAX_JITTER for offset in offsets)
-    assert len(set(offsets)) > 1, "distinct seeds should not all collide on one slot"
+
+def test_partition_backfill_ignores_jitter():
+    window = {"earliest": DAY, "latest": DAY + timedelta(days=2)}
+    plain = CronPartitionTimetable(DAILY, timezone=utc)
+    jittered = CronPartitionTimetable(DAILY, timezone=utc, **JITTER)
+    expected = list(plain.iter_partition_dagrun_infos(**window))
+    assert len(expected) == 3
+    assert list(jittered.iter_partition_dagrun_infos(**window)) == expected
 
 
-def test_serialize_round_trip_preserves_offset():
-    """The core ``serialize``/``deserialize`` round-trips seed + window (as seconds) and the derived offset."""
-    tt = CronTriggerTimetable(CRON, timezone=utc, seed=SEED, max_jitter=MAX_JITTER)
-    data = tt.serialize()
-    assert data["seed"] == SEED
-    assert data["max_jitter"] == 3600.0  # serialized as plain seconds
+def test_offset_is_stable_per_seed_and_spread_within_the_window():
+    def offset(seed):
+        return CronTriggerTimetable(DAILY, timezone=utc, seed=seed, max_jitter=MAX_JITTER)._offset
 
-    restored = CronTriggerTimetable.deserialize(data)
-    assert isinstance(restored, CronTriggerTimetable)
-    assert restored._seed == tt._seed
-    assert restored._max_jitter == tt._max_jitter
-    assert restored._offset == tt._offset
+    assert offset("dag_a") == offset("dag_a")
+    offsets = [offset(f"dag_{i}") for i in range(50)]
+    assert all(timedelta(0) <= o < MAX_JITTER for o in offsets)
+    assert len(set(offsets)) > 40
 
 
-def test_encode_decode_round_trip_across_layers():
-    """SDK class -> encode_timetable (dispatch keyed on the SDK class) -> decode_timetable -> core class."""
-    sdk_tt = SdkCronTriggerTimetable(CRON, timezone="UTC", seed=SEED, max_jitter=MAX_JITTER)
+def test_offset_is_whole_seconds_so_run_ids_match_the_default_pattern():
+    """A fractional offset would put fractions of a second into the run id, which ``RUN_ID_REGEX`` rejects."""
+    for i in range(50):
+        timetable = CronTriggerTimetable(
+            DAILY, timezone=utc, seed=f"dag_{i}", max_jitter=timedelta(minutes=7)
+        )
+        assert timetable._offset.microseconds == 0
+    timetable = CronTriggerTimetable(DAILY, timezone=utc, **JITTER)
+    info = timetable.next_dagrun_info_v2(
+        last_dagrun_info=None, restriction=TimeRestriction(DAY, None, catchup=True)
+    )
+    run_id = timetable.generate_run_id(
+        run_type=DagRunType.SCHEDULED, run_after=info.run_after, data_interval=info.data_interval
+    )
+    assert re.match(RUN_ID_REGEX, run_id), run_id
 
-    restored = decode_timetable(encode_timetable(sdk_tt))
 
-    assert isinstance(restored, CronTriggerTimetable)  # rebuilt as the core scheduler-side class
-    assert restored._max_jitter == MAX_JITTER
-    expected_offset = CronTriggerTimetable(CRON, timezone=utc, seed=SEED, max_jitter=MAX_JITTER)._offset
-    assert restored._offset == expected_offset
+def test_max_jitter_under_one_second_means_no_jitter():
+    timetable = CronTriggerTimetable(DAILY, timezone=utc, seed=SEED, max_jitter=timedelta(milliseconds=500))
+    assert timetable._offset == timedelta(0)
 
 
-def test_sub_second_max_jitter_is_bounded_and_does_not_divide_by_zero():
-    """A sub-second window keeps full precision (microsecond math) instead of truncating to a 0s divisor."""
-    window = timedelta(milliseconds=500)
-    offset = CronTriggerTimetable(CRON, timezone=utc, seed=SEED, max_jitter=window)._offset
-    assert timedelta(0) <= offset < window
+def test_multiple_cron_uses_one_offset_for_every_cron():
+    timetable = MultipleCronTriggerTimetable("10 1 * * *", "40 2 * * *", timezone=utc, **JITTER)
+    single = CronTriggerTimetable(DAILY, timezone=utc, **JITTER)
+    assert {t._offset for t in timetable._timetables} == {single._offset}
+
+
+@pytest.mark.parametrize("timetable_cls", CORE_AND_SDK_CLASSES)
+def test_invalid_jitter_settings_are_rejected(timetable_cls):
+    with pytest.raises(ValueError, match="seed"):
+        timetable_cls(DAILY, timezone="UTC", seed="", max_jitter=MAX_JITTER)
+    with pytest.raises(ValueError, match="negative"):
+        timetable_cls(DAILY, timezone="UTC", seed=SEED, max_jitter=timedelta(hours=-1))
+    with pytest.raises(TypeError, match="seed must be a string"):
+        timetable_cls(DAILY, timezone="UTC", seed=42, max_jitter=MAX_JITTER)
+    timetable_cls(DAILY, timezone="UTC", seed="", max_jitter=timedelta(0))
+
+
+@pytest.mark.parametrize("make", KINDS)
+def test_serialize_round_trip_keeps_jitter(make):
+    timetable = make(DAILY, timezone=utc, **JITTER)
+    data = timetable.serialize()
+    assert (data["seed"], data["max_jitter"]) == (SEED, 3600.0)
+    restored = type(timetable).deserialize(data)
+    assert restored.serialize() == data
+    assert _offset(restored) == _offset(timetable)
+
+
+@pytest.mark.parametrize("make", KINDS)
+def test_serialized_form_is_unchanged_without_jitter(make):
+    """Existing Dags are not re-serialized on upgrade, and a seed alone does not count as jitter."""
+    plain = make(DAILY, timezone=utc).serialize()
+    assert "seed" not in plain
+    assert "max_jitter" not in plain
+    assert make(DAILY, timezone=utc, seed=SEED).serialize() == plain
 
 
 @pytest.mark.parametrize(
-    "timetable_cls",
+    ("sdk_timetable", "core_timetable"),
     [
-        pytest.param(CronTriggerTimetable, id="trigger-core"),
-        pytest.param(SdkCronTriggerTimetable, id="trigger-sdk"),
-        pytest.param(CronDataIntervalTimetable, id="interval-core"),
-        pytest.param(SdkCronDataIntervalTimetable, id="interval-sdk"),
-        pytest.param(CronPartitionTimetable, id="partition-core"),
-        pytest.param(SdkCronPartitionTimetable, id="partition-sdk"),
-        pytest.param(MultipleCronTriggerTimetable, id="multiple-core"),
-        pytest.param(SdkMultipleCronTriggerTimetable, id="multiple-sdk"),
+        pytest.param(
+            sdk_cls(*crons, timezone="UTC", **JITTER), core_cls(*crons, timezone=utc, **JITTER), id=name
+        )
+        for name, sdk_cls, core_cls, crons in [
+            ("trigger", SdkCronTriggerTimetable, CronTriggerTimetable, [DAILY]),
+            ("data-interval", SdkCronDataIntervalTimetable, CronDataIntervalTimetable, [DAILY]),
+            ("partition", SdkCronPartitionTimetable, CronPartitionTimetable, [DAILY]),
+            ("multiple", SdkMultipleCronTriggerTimetable, MultipleCronTriggerTimetable, [DAILY, HOURLY]),
+        ]
     ],
 )
-def test_empty_seed_requires_zero_jitter(timetable_cls):
-    """An empty seed with a real window would give every Dag the same offset -> reject in both layers."""
-    with pytest.raises(ValueError, match="seed"):
-        timetable_cls(CRON, timezone="UTC", seed="", max_jitter=MAX_JITTER)
-
-    # ...but an empty seed is fine when jitter is off (degrades to a plain cron timetable).
-    timetable_cls(CRON, timezone="UTC", seed="", max_jitter=timedelta(0))
+def test_sdk_timetable_decodes_to_core_timetable_with_the_same_offset(sdk_timetable, core_timetable):
+    restored = decode_timetable(encode_timetable(sdk_timetable))
+    assert type(restored) is type(core_timetable)
+    assert _offset(restored) == _offset(core_timetable) > timedelta(0)
 
 
 def test_jitter_is_part_of_equality():
-    """Timetables differing only in jitter produce different schedules, so they must not compare equal."""
-    plain = CronTriggerTimetable(CRON, timezone=utc)
-    jittered = CronTriggerTimetable(CRON, timezone=utc, seed=SEED, max_jitter=MAX_JITTER)
+    plain = CronTriggerTimetable(DAILY, timezone=utc)
+    jittered = CronTriggerTimetable(DAILY, timezone=utc, **JITTER)
+    same = CronTriggerTimetable(DAILY, timezone=utc, **JITTER)
     assert plain != jittered
-
-    # Identical jitter settings are equal and hash-consistent (the eq/hash invariant).
-    same = CronTriggerTimetable(CRON, timezone=utc, seed=SEED, max_jitter=MAX_JITTER)
     assert jittered == same
     assert hash(jittered) == hash(same)
+    # The seed is not serialized when jitter is off, so on its own it must not make timetables differ.
+    seed_only = CronTriggerTimetable(DAILY, timezone=utc, seed=SEED)
+    assert seed_only == plain
+    assert hash(seed_only) == hash(plain)
 
 
-def test_data_interval_jitter_shifts_whole_window_uniformly():
-    """For a data-interval timetable the offset moves both bounds and the fire time equally.
-
-    The window keeps its length and consecutive runs stay contiguous; only the calendar
-    alignment of the boundaries shifts (00:35 -> 00:35 instead of 00:00 -> 00:00).
-    """
-    restriction = TimeRestriction(
-        earliest=pendulum.DateTime(2026, 3, 6, tzinfo=utc), latest=None, catchup=True
-    )
-    plain = CronDataIntervalTimetable(CRON, timezone=utc)
-    jittered = CronDataIntervalTimetable(CRON, timezone=utc, seed=SEED, max_jitter=MAX_JITTER)
-    offset = jittered._offset
-    assert offset > timedelta(0)
-
-    p = plain.next_dagrun_info(last_automated_data_interval=None, restriction=restriction)
-    j = jittered.next_dagrun_info(last_automated_data_interval=None, restriction=restriction)
-    assert j.data_interval.start == p.data_interval.start + offset
-    assert j.data_interval.end == p.data_interval.end + offset
-    assert j.run_after == j.data_interval.end
-    # pendulum ``DateTime - DateTime`` is an Interval compared by endpoints, so compare durations
-    assert (j.data_interval.end - j.data_interval.start).total_seconds() == (
-        p.data_interval.end - p.data_interval.start
-    ).total_seconds()
-
-    following = jittered.next_dagrun_info(
-        last_automated_data_interval=j.data_interval, restriction=restriction
-    )
-    assert following.data_interval.start == j.data_interval.end
-
-
-def test_data_interval_serialize_round_trip_preserves_offset():
-    """``CronDataIntervalTimetable`` persists seed + window and rebuilds the same offset."""
-    tt = CronDataIntervalTimetable(CRON, timezone=utc, seed=SEED, max_jitter=MAX_JITTER)
-    data = tt.serialize()
-    assert data["seed"] == SEED
-    assert data["max_jitter"] == 3600.0
-
-    restored = CronDataIntervalTimetable.deserialize(data)
-    assert isinstance(restored, CronDataIntervalTimetable)
-    assert restored._offset == tt._offset
-
-
-@pytest.mark.parametrize(
-    "timetable_cls", [CronTriggerTimetable, CronDataIntervalTimetable, CronPartitionTimetable]
-)
-def test_unjittered_timetable_serializes_without_jitter_keys(timetable_cls):
-    """Without jitter the serialized form is unchanged, so existing Dags are not re-serialized on upgrade."""
-    data = timetable_cls(CRON, timezone=utc).serialize()
-    assert "seed" not in data
-    assert "max_jitter" not in data
-    assert timetable_cls.deserialize(data)._offset == timedelta(0)
-
-
-def test_data_interval_encode_decode_round_trip_across_layers():
-    """SDK ``CronDataIntervalTimetable`` -> encode -> decode -> core class with the same offset."""
-    sdk_tt = SdkCronDataIntervalTimetable(CRON, timezone="UTC", seed=SEED, max_jitter=MAX_JITTER)
-    restored = decode_timetable(encode_timetable(sdk_tt))
-    assert isinstance(restored, CronDataIntervalTimetable)
-    expected = CronDataIntervalTimetable(CRON, timezone=utc, seed=SEED, max_jitter=MAX_JITTER)._offset
-    assert restored._offset == expected
-
-
-def test_cron_partition_serialize_round_trip_preserves_offset():
-    """``CronPartitionTimetable`` persists seed + window and rebuilds the same offset."""
-    tt = CronPartitionTimetable(CRON, timezone=utc, seed=SEED, max_jitter=MAX_JITTER)
-    data = tt.serialize()
-    assert data["seed"] == SEED
-    assert data["max_jitter"] == 3600.0
-    assert CronPartitionTimetable.deserialize(data)._offset == tt._offset
-
-
-def test_multiple_cron_children_share_one_offset():
-    """Every cron in a ``MultipleCronTriggerTimetable`` gets the same seed, so the whole Dag shifts in lockstep.
-
-    The offset depends only on the seed, not the cron expression, so it also equals the offset a
-    single ``CronTriggerTimetable`` with the same seed would get.
-    """
-    tt = MultipleCronTriggerTimetable(
-        "10 1 * * *", "40 2 * * *", timezone=utc, seed=SEED, max_jitter=MAX_JITTER
-    )
-    offsets = {t._offset for t in tt._timetables}
-    assert len(offsets) == 1
-    assert offsets.pop() == CronTriggerTimetable(CRON, timezone=utc, seed=SEED, max_jitter=MAX_JITTER)._offset
-
-
-def test_multiple_cron_serialize_round_trip_preserves_offset():
-    """``MultipleCronTriggerTimetable`` persists the shared seed + window and rebuilds the same child offsets."""
-    tt = MultipleCronTriggerTimetable(
-        "10 1 * * *", "40 2 * * *", timezone=utc, seed=SEED, max_jitter=MAX_JITTER
-    )
-    data = tt.serialize()
-    assert data["seed"] == SEED
-    assert data["max_jitter"] == 3600.0
-    restored = MultipleCronTriggerTimetable.deserialize(data)
-    assert [t._offset for t in restored._timetables] == [t._offset for t in tt._timetables]
-
-    unjittered = MultipleCronTriggerTimetable("10 1 * * *", "40 2 * * *", timezone=utc).serialize()
-    assert "seed" not in unjittered
-    assert "max_jitter" not in unjittered
-
-
-@pytest.mark.parametrize(
-    ("sdk_timetable", "core_cls"),
-    [
-        pytest.param(
-            SdkCronPartitionTimetable(CRON, timezone="UTC", seed=SEED, max_jitter=MAX_JITTER),
-            CronPartitionTimetable,
-            id="partition",
-        ),
-        pytest.param(
-            SdkMultipleCronTriggerTimetable(
-                "10 1 * * *", "40 2 * * *", timezone="UTC", seed=SEED, max_jitter=MAX_JITTER
-            ),
-            MultipleCronTriggerTimetable,
-            id="multiple",
-        ),
-    ],
-)
-def test_partition_and_multiple_encode_decode_round_trip_across_layers(sdk_timetable, core_cls):
-    """SDK class -> encode -> decode -> core class, with the jitter offset intact."""
-    restored = decode_timetable(encode_timetable(sdk_timetable))
-    assert isinstance(restored, core_cls)
-    expected = CronTriggerTimetable(CRON, timezone=utc, seed=SEED, max_jitter=MAX_JITTER)._offset
-    if core_cls is MultipleCronTriggerTimetable:
-        offsets = [t._offset for t in restored._timetables]
-    else:
-        offsets = [restored._offset]
-    assert offsets == [expected] * len(offsets)
-
-
-def test_partition_key_stays_on_cron_boundary_with_jitter():
-    """Jitter moves when a run fires, not which period it is for: the partition key must not absorb the offset."""
-    plain = CronPartitionTimetable(CRON, timezone=utc)
-    jittered = CronPartitionTimetable(CRON, timezone=utc, seed=SEED, max_jitter=MAX_JITTER)
-    probe = pendulum.datetime(2026, 3, 5, 12, tz="UTC")
-    plain_run, jittered_run = plain._get_next(probe), jittered._get_next(probe)
-    assert jittered_run == plain_run + jittered._offset
-    assert jittered._get_partition_info(jittered_run) == plain._get_partition_info(plain_run)
-    assert jittered._get_partition_info(jittered_run)[1] == "2026-03-06T00:00:00"
-
-    # A late-evening cron plus a jitter larger than the gap to midnight fires on the next calendar day;
-    # with a coarse key_format the date in the key must still be the cron tick's, not the fire time's.
-    plain = CronPartitionTimetable("0 23 * * *", timezone=utc, key_format="%Y-%m-%d")
-    jittered = CronPartitionTimetable(
-        "0 23 * * *", timezone=utc, key_format="%Y-%m-%d", seed="dag_4", max_jitter=timedelta(hours=2)
-    )
-    assert jittered._offset > timedelta(hours=1), "seed/window must push the fire time past midnight"
-    probe = pendulum.datetime(2026, 3, 6, 12, tz="UTC")
-    jittered_run = jittered._get_next(probe)
-    assert jittered_run.date() > plain._get_next(probe).date()
-    assert jittered._get_partition_info(jittered_run)[1] == "2026-03-06"
-
-
-def test_iter_partition_dagrun_infos_unaffected_by_jitter():
-    """Backfill iteration walks the cron boundaries, so the partitions are identical with and without jitter."""
-    plain = CronPartitionTimetable(CRON, timezone=utc)
-    jittered = CronPartitionTimetable(CRON, timezone=utc, seed=SEED, max_jitter=MAX_JITTER)
-    window = {
-        "earliest": pendulum.datetime(2026, 3, 6, tz="UTC"),
-        "latest": pendulum.datetime(2026, 3, 8, tz="UTC"),
-    }
-    expected = [
-        (i.partition_date, i.run_after, i.partition_key) for i in plain.iter_partition_dagrun_infos(**window)
-    ]
-    actual = [
-        (i.partition_date, i.run_after, i.partition_key)
-        for i in jittered.iter_partition_dagrun_infos(**window)
-    ]
-    assert len(expected) == 3
-    assert actual == expected
-
-
-@pytest.mark.parametrize(
-    "timetable_cls",
-    [pytest.param(CronTriggerTimetable, id="core"), pytest.param(SdkCronTriggerTimetable, id="sdk")],
-)
-def test_negative_max_jitter_is_rejected(timetable_cls):
-    """A negative window would silently do nothing while still being serialized, so reject it outright."""
-    with pytest.raises(ValueError, match="negative"):
-        timetable_cls(CRON, timezone="UTC", seed=SEED, max_jitter=timedelta(hours=-1))
-
-
-def test_description_mentions_jitter_offset():
-    """The UI text reflects the shifted fire time, so the schedule shown matches the schedule run."""
-    plain = CronTriggerTimetable(CRON, timezone=utc)
-    jittered = CronTriggerTimetable(CRON, timezone=utc, seed=SEED, max_jitter=MAX_JITTER)
+def test_description_mentions_the_offset_once():
+    plain = CronTriggerTimetable(DAILY, timezone=utc)
+    jittered = CronTriggerTimetable(DAILY, timezone=utc, **JITTER)
     assert jittered.summary == plain.summary
-    assert plain.description
-    assert "jittered" not in plain.description
-    rounded = timedelta(seconds=int(jittered._offset.total_seconds()))
-    assert jittered.description == f"{plain.description}, jittered by {rounded}"
-
-
-@pytest.mark.parametrize("run_offset", [1, -1])
-def test_partition_info_with_run_offset_steps_cron_ticks(run_offset):
-    """With a run offset the partition is still counted in cron ticks, so jitter must not shift it."""
-    plain = CronPartitionTimetable(CRON, timezone=utc, run_offset=run_offset)
-    jittered = CronPartitionTimetable(
-        CRON, timezone=utc, run_offset=run_offset, seed=SEED, max_jitter=MAX_JITTER
-    )
-    plain_run = pendulum.datetime(2026, 3, 6, tz="UTC")
-    assert jittered._get_partition_info(plain_run + jittered._offset) == plain._get_partition_info(plain_run)
-
-
-# The last run happened on the plain cron tick, before jitter was switched on.
-UNJITTERED_LAST_RUN = pendulum.datetime(2026, 10, 1, tz="UTC")
-# Shortly after that tick, but before the jittered fire time for the same day.
-NOW_BEFORE_JITTERED_RUN = UNJITTERED_LAST_RUN + timedelta(minutes=25)
-
-
-@pytest.mark.parametrize("catchup", [True, False])
-def test_enabling_jitter_does_not_rerun_last_trigger_tick(catchup):
-    timetable = CronTriggerTimetable(CRON, timezone=utc, seed=SEED, max_jitter=MAX_JITTER)
-    assert timetable._offset > NOW_BEFORE_JITTERED_RUN - UNJITTERED_LAST_RUN
-    with time_machine.travel(NOW_BEFORE_JITTERED_RUN, tick=False):
-        info = timetable.next_dagrun_info(
-            last_automated_data_interval=DataInterval.exact(UNJITTERED_LAST_RUN),
-            restriction=TimeRestriction(earliest=START_DATE, latest=None, catchup=catchup),
-        )
-    assert info is not None
-    assert info.run_after == UNJITTERED_LAST_RUN + timedelta(days=1) + timetable._offset
-
-
-def test_enabling_jitter_does_not_overlap_last_data_interval():
-    timetable = CronDataIntervalTimetable(CRON, timezone=utc, seed=SEED, max_jitter=MAX_JITTER)
-    last = DataInterval(UNJITTERED_LAST_RUN - timedelta(days=1), UNJITTERED_LAST_RUN)
-    info = timetable.next_dagrun_info(
-        last_automated_data_interval=last,
-        restriction=TimeRestriction(earliest=START_DATE, latest=None, catchup=True),
-    )
-    assert info is not None
-    assert info.data_interval.start >= last.end
-    assert info.data_interval == DataInterval(
-        UNJITTERED_LAST_RUN + timetable._offset,
-        UNJITTERED_LAST_RUN + timedelta(days=1) + timetable._offset,
-    )
-
-
-@pytest.mark.parametrize("catchup", [True, False])
-def test_enabling_jitter_does_not_duplicate_last_partition(catchup):
-    timetable = CronPartitionTimetable(CRON, timezone=utc, seed=SEED, max_jitter=MAX_JITTER)
-    with time_machine.travel(NOW_BEFORE_JITTERED_RUN, tick=False):
-        info = timetable.next_dagrun_info_v2(
-            last_dagrun_info=DagRunInfo.exact(UNJITTERED_LAST_RUN),
-            restriction=TimeRestriction(earliest=START_DATE, latest=None, catchup=catchup),
-        )
-    assert info is not None
-    assert info.run_after == UNJITTERED_LAST_RUN + timedelta(days=1) + timetable._offset
-    assert info.partition_key == "2026-10-02T00:00:00"
-
-
-def test_raising_max_jitter_does_not_rerun_last_tick():
-    old = CronTriggerTimetable(CRON, timezone=utc, seed="other", max_jitter=timedelta(hours=1))
-    new = CronTriggerTimetable(CRON, timezone=utc, seed="other", max_jitter=timedelta(hours=2))
-    assert new._offset > old._offset, "seed/windows must move the fire time later"
-    info = new.next_dagrun_info(
-        last_automated_data_interval=DataInterval.exact(UNJITTERED_LAST_RUN + old._offset),
-        restriction=TimeRestriction(earliest=START_DATE, latest=None, catchup=True),
-    )
-    assert info is not None
-    assert info.run_after == UNJITTERED_LAST_RUN + timedelta(days=1) + new._offset
-
-
-def test_multiple_cron_description_mentions_jitter_once():
-    timetable = MultipleCronTriggerTimetable(
-        "0 0 * * *", "0 12 * * *", timezone=utc, seed=SEED, max_jitter=MAX_JITTER
-    )
-    assert timetable.description.count("jittered by") == 1
-    assert timetable.description.endswith(
-        f", jittered by {timedelta(seconds=int(timetable._timetables[0]._offset.total_seconds()))}"
-    )
-
-
-def test_seed_without_jitter_round_trips_to_an_equal_timetable():
-    """The seed is not serialized when jitter is off, so it must not affect equality or hashing either."""
-    timetable = CronTriggerTimetable(CRON, timezone=utc, seed=SEED)
-    restored = CronTriggerTimetable.deserialize(timetable.serialize())
-    assert restored == timetable
-    assert hash(restored) == hash(timetable)
-
-
-def test_disabling_jitter_returns_to_plain_schedule_without_duplicate_runs():
-    """Off, on, off again: one run per day throughout, and the last runs are back on the plain cron ticks."""
-    restriction = TimeRestriction(earliest=START_DATE, latest=None, catchup=True)
-    plain_days = [START_DATE + timedelta(days=i) for i in range(6)]
-
-    def phases(cls):
-        plain = cls(CRON, timezone=utc)
-        jittered = cls(CRON, timezone=utc, seed=SEED, max_jitter=MAX_JITTER)
-        return [plain, plain, jittered, jittered, plain, plain], jittered._offset
-
-    trigger_runs = []
-    last = None
-    timetables, offset = phases(CronTriggerTimetable)
-    for timetable in timetables:
-        info = timetable.next_dagrun_info(last_automated_data_interval=last, restriction=restriction)
-        trigger_runs.append(info.run_after)
-        last = DataInterval.exact(info.run_after)
-    assert trigger_runs == [
-        day + (offset if i in (2, 3) else timedelta()) for i, day in enumerate(plain_days)
-    ]
-
-    partition_keys = []
-    last_info = None
-    timetables, _ = phases(CronPartitionTimetable)
-    for timetable in timetables:
-        last_info = timetable.next_dagrun_info_v2(last_dagrun_info=last_info, restriction=restriction)
-        partition_keys.append(last_info.partition_key)
-    assert partition_keys == [day.strftime("%Y-%m-%dT%H:%M:%S") for day in plain_days]
-
-    interval_starts = []
-    last = None
-    timetables, _ = phases(CronDataIntervalTimetable)
-    for timetable in timetables:
-        info = timetable.next_dagrun_info(last_automated_data_interval=last, restriction=restriction)
-        interval_starts.append(info.data_interval.start)
-        last = info.data_interval
-    assert interval_starts == sorted(set(interval_starts)), "a run was repeated or went backwards"
-    assert interval_starts[-2:] == plain_days[-2:]
+    assert jittered.description == f"{plain.description}, jittered by 0:35:22"
+    multiple = MultipleCronTriggerTimetable(DAILY, "0 12 * * *", timezone=utc, **JITTER)
+    assert multiple.description.count("jittered by") == 1
+    assert multiple.description.endswith(", jittered by 0:35:22")

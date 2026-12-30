@@ -84,3 +84,10 @@ def test_empty_seed_with_jitter_is_rejected(timetable_cls):
 def test_negative_max_jitter_is_rejected(timetable_cls):
     with pytest.raises(ValueError, match="negative"):
         timetable_cls("0 0 * * *", timezone="UTC", seed="my_dag", max_jitter=datetime.timedelta(hours=-1))
+
+
+@pytest.mark.parametrize("timetable_cls", [CronTriggerTimetable, CronDataIntervalTimetable])
+def test_seed_is_dropped_without_jitter(timetable_cls):
+    timetable = timetable_cls("0 0 * * *", timezone="UTC", seed="my_dag")
+    assert timetable.seed == ""
+    assert timetable == timetable_cls("0 0 * * *", timezone="UTC")

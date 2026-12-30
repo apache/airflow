@@ -162,6 +162,13 @@ def encode_interval(interval: datetime.timedelta | relativedelta) -> float | dic
     return encode_relativedelta(interval)
 
 
+def encode_jitter(timetable: Any) -> dict[str, Any]:
+    """Encode a cron timetable's jitter settings, which are left out when jitter is off."""
+    if not timetable.max_jitter:
+        return {}
+    return {"seed": timetable.seed, "max_jitter": timetable.max_jitter.total_seconds()}
+
+
 def encode_run_immediately(value: bool | datetime.timedelta) -> bool | float:
     if isinstance(value, datetime.timedelta):
         return value.total_seconds()
@@ -441,16 +448,11 @@ class _Serializer:
 
     @serialize_timetable.register
     def _(self, timetable: CronDataIntervalTimetable) -> dict[str, Any]:
-        data: dict[str, Any] = {
+        return {
             "expression": timetable.expression,
             "timezone": encode_timezone(timetable.timezone),
+            **encode_jitter(timetable),
         }
-
-        if timetable.max_jitter:
-            data["seed"] = timetable.seed
-            data["max_jitter"] = timetable.max_jitter.total_seconds()
-
-        return data
 
     @serialize_timetable.register
     def _(self, timetable: DeltaDataIntervalTimetable) -> dict[str, Any]:
@@ -458,30 +460,24 @@ class _Serializer:
 
     @serialize_timetable.register
     def _(self, timetable: CronTriggerTimetable) -> dict[str, Any]:
-        data = {
+        return {
             "expression": timetable.expression,
             "timezone": encode_timezone(timetable.timezone),
             "interval": encode_interval(timetable.interval),
             "run_immediately": encode_run_immediately(timetable.run_immediately),
+            **encode_jitter(timetable),
         }
-        if timetable.max_jitter:
-            data["seed"] = timetable.seed
-            data["max_jitter"] = timetable.max_jitter.total_seconds()
-        return data
 
     @serialize_timetable.register
     def _(self, timetable: CronPartitionTimetable) -> dict[str, Any]:
-        data: dict[str, Any] = {
+        return {
             "expression": timetable.expression,
             "timezone": encode_timezone(timetable.timezone),
             "run_immediately": encode_run_immediately(timetable.run_immediately),
             "run_offset": timetable.run_offset,
             "key_format": timetable.key_format,
+            **encode_jitter(timetable),
         }
-        if timetable.max_jitter:
-            data["seed"] = timetable.seed
-            data["max_jitter"] = timetable.max_jitter.total_seconds()
-        return data
 
     @serialize_timetable.register
     def _(self, timetable: DeltaTriggerTimetable) -> dict[str, Any]:
@@ -495,16 +491,13 @@ class _Serializer:
         # All timetables share the same timezone, interval, and run_immediately
         # values, so we can just use the first to represent them.
         representitive = timetable.timetables[0]
-        data: dict[str, Any] = {
+        return {
             "expressions": [t.expression for t in timetable.timetables],
             "timezone": encode_timezone(representitive.timezone),
             "interval": encode_interval(representitive.interval),
             "run_immediately": encode_run_immediately(representitive.run_immediately),
+            **encode_jitter(representitive),
         }
-        if representitive.max_jitter:
-            data["seed"] = representitive.seed
-            data["max_jitter"] = representitive.max_jitter.total_seconds()
-        return data
 
     @serialize_timetable.register
     def _(self, timetable: AssetAndTimeSchedule) -> dict[str, Any]:
