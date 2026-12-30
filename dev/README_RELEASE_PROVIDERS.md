@@ -2317,16 +2317,16 @@ This is simply by removing the relevant files locally.
 
 ### Publish a wave voted on in ATR
 
-Commit the voted files to `dist/release` by hand, as was done for the 2026-12-20 wave. ATR can only
-publish everything that was voted on, so it cannot leave out a provider that was excluded during the
-vote ([apache/tooling-trusted-releases#2005](https://github.com/apache/tooling-trusted-releases/issues/2005)).
+How to publish depends on whether any provider was excluded during the vote. ATR can only publish
+everything that was voted on
+([apache/tooling-trusted-releases#2005](https://github.com/apache/tooling-trusted-releases/issues/2005)):
 
-Do not resolve the vote as passed in ATR, because ATR would then expect to publish the whole candidate
-itself. Send the `[RESULT][VOTE]` email yourself, as
-[described above](#summarize-the-voting-for-the-apache-airflow-release). Once the files are in
-`dist/release`, ATR shows the release as completed.
+* No provider was excluded: [publish from ATR](#no-provider-was-excluded-publish-from-atr).
+* Some providers were excluded:
+  [commit the accepted files by hand](#some-providers-were-excluded-commit-the-files-by-hand).
 
-First [download the voted files from ATR](#getting-the-files-from-atr) into an empty folder, and run the
+In both cases, do this before you resolve the vote:
+[download the voted files from ATR](#getting-the-files-from-atr) into an empty folder, and run the
 [signature check](#signature-check) and the [SHA512 check](#sha512-check) on them. Then, from your
 Airflow checkout:
 
@@ -2343,7 +2343,50 @@ rm "${SOURCE_DIR}"/apache_airflow_providers_<provider>-*
 # the final tags are made from the wheels in dist/
 rm -rf "${AIRFLOW_REPO_ROOT}"/dist/*
 cp "${SOURCE_DIR}"/* "${AIRFLOW_REPO_ROOT}/dist/"
+```
 
+#### No provider was excluded: publish from ATR
+
+These steps follow the ATR documentation. No providers wave has been published this way yet, so check
+each result.
+
+1. Resolve the vote as passed with `atr vote resolve airflow-providers ${RELEASE_DATE} passed`. ATR
+   replies to the vote thread with the result, so do not send a second `[RESULT][VOTE]` email.
+2. Publish the files to `dist/release` from
+   `https://releases.apache.org/finish/airflow-providers/${RELEASE_DATE}`. They must go directly into
+   `airflow/providers`, not into a subfolder.
+3. Check the published files and remove the old packages, from your Airflow checkout, in the same
+   terminal as above:
+
+```shell script
+cd ..
+export ASF_DIST_PARENT="$(pwd -P)"
+[ -d asf-dist ] || svn checkout --depth=immediates https://dist.apache.org/repos/dist asf-dist
+svn update --set-depth=infinity asf-dist/release/airflow
+
+cd "${ASF_DIST_PARENT}/asf-dist/release/airflow/providers"
+# This must print nothing: every voted file is published and identical
+diff -rq "${SOURCE_DIR}" . | grep -v '^Only in \.'
+
+# Check which old packages will be removed using dry run, then remove them
+breeze release-management clean-old-provider-artifacts --directory "$(pwd -P)" --dry-run
+breeze release-management clean-old-provider-artifacts --directory "$(pwd -P)"
+
+svn commit -m "Remove provider packages replaced by the ${RELEASE_DATE} wave"
+cd "${AIRFLOW_REPO_ROOT}"
+```
+
+When you reach [Notify developers of release](#notify-developers-of-release), either announce with
+`atr announce` or send the email yourself, not both: `atr announce` always sends an email.
+
+#### Some providers were excluded: commit the files by hand
+
+This is how the 2026-12-20 wave was published. Do not resolve the vote as passed in ATR, because ATR
+would then expect to publish the whole candidate itself. Send the `[RESULT][VOTE]` email yourself, as
+[described above](#summarize-the-voting-for-the-apache-airflow-release). Then, from your Airflow
+checkout, in the same terminal as above:
+
+```shell script
 cd ..
 export ASF_DIST_PARENT="$(pwd -P)"
 [ -d asf-dist ] || svn checkout --depth=immediates https://dist.apache.org/repos/dist asf-dist
@@ -2364,9 +2407,13 @@ svn commit -m "Release Airflow Providers on $(date "+%Y-%m-%d"): release prepara
 cd "${AIRFLOW_REPO_ROOT}"
 ```
 
+Leave the excluded providers out of the list of distributions to publish to PyPI.
+
+#### After publishing an ATR wave
+
 Verify the packages in [providers](https://dist.apache.org/repos/dist/release/airflow/providers) as
 above. There is no folder to remove from `dist/dev`. The rest of the release is the same as for a wave
-staged in `dist/dev`. Leave the excluded providers out of the list of distributions to publish to PyPI.
+staged in `dist/dev`.
 
 ## Publish the packages to PyPI
 

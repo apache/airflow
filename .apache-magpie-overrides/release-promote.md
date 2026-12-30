@@ -22,16 +22,21 @@
 ## What this overrides
 
 Adds the `dist/dev` cleanup to the promotion of an Airflow providers wave, as described in
-[Publish release to SVN](../dev/README_RELEASE_PROVIDERS.md#publish-release-to-svn), and promotes a
-wave voted on in ATR by hand. Everything
+[Publish release to SVN](../dev/README_RELEASE_PROVIDERS.md#publish-release-to-svn), and chooses how to
+promote a wave voted on in ATR. Everything
 else in the skill, including its golden rules and hard rules, still applies.
 
 ## Waves voted on in ATR
 
-Do not emit `atr vote resolve ... passed`, `atr announce` or a publish from ATR: ATR cannot leave out the
-providers that were excluded during the vote. Emit the commands in
-[Publish a wave voted on in ATR](../dev/README_RELEASE_PROVIDERS.md#publish-a-wave-voted-on-in-atr)
-instead. Such a wave has no folder in `dist/dev`, so skip the next section.
+Follow [Publish a wave voted on in ATR](../dev/README_RELEASE_PROVIDERS.md#publish-a-wave-voted-on-in-atr).
+First establish from the vote result whether any provider was excluded:
+
+- None was excluded: emit the steps that publish from ATR.
+- Some were excluded: emit the steps that commit the files by hand. Do not emit
+  `atr vote resolve ... passed`, `atr announce` or a publish from ATR, because ATR cannot leave out the
+  excluded providers.
+
+Such a wave has no folder in `dist/dev`, so skip the next section.
 
 ## Remove the wave's folder from dist/dev
 
