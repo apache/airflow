@@ -23,7 +23,9 @@ from airflow.providers.cncf.kubernetes.hooks.kubernetes import AsyncKubernetesHo
 from airflow.providers.cncf.kubernetes.triggers.spark_kubernetes_sensor import SparkKubernetesSensorTrigger
 from airflow.triggers.base import TriggerEvent
 
-TRIGGER_CLASS = "airflow.providers.cncf.kubernetes.triggers.spark_kubernetes_sensor.SparkKubernetesSensorTrigger"
+TRIGGER_CLASS = (
+    "airflow.providers.cncf.kubernetes.triggers.spark_kubernetes_sensor.SparkKubernetesSensorTrigger"
+)
 
 
 @pytest.fixture
