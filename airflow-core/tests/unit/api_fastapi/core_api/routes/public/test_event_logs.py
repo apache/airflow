@@ -633,6 +633,18 @@ class TestGetEventLogs(TestEventLogsEndpoint):
                 [EVENT_NORMAL, EVENT_WITH_OWNER, TASK_INSTANCE_EVENT, EVENT_WITH_OWNER_AND_TASK_INSTANCE],
             ),
             (
+                {"before": "2024-06-15"},
+                200,
+                0,
+                [],
+            ),
+            (
+                {"after": "2024-06-15"},
+                200,
+                4,
+                [EVENT_NORMAL, EVENT_WITH_OWNER, TASK_INSTANCE_EVENT, EVENT_WITH_OWNER_AND_TASK_INSTANCE],
+            ),
+            (
                 {"offset": 1, "excluded_events": ["non_existed_event"], "order_by": "event"},
                 200,
                 4,

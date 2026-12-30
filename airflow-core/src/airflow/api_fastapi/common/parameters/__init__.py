@@ -124,6 +124,7 @@ from airflow.api_fastapi.common.parameters.misc import (
 )
 from airflow.api_fastapi.common.parameters.range import (
     DateTimeQuery as DateTimeQuery,
+    LocalizedDateTimeQuery as LocalizedDateTimeQuery,
     OptionalDateTimeQuery as OptionalDateTimeQuery,
     Range as Range,
     RangeFilter as RangeFilter,

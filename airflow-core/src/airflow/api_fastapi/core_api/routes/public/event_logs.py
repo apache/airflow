@@ -40,6 +40,7 @@ from airflow.api_fastapi.common.parameters import (
     FilterOptionEnum,
     FilterParam,
     LimitFilter,
+    LocalizedDateTimeQuery,
     QueryLimit,
     QueryOffset,
     SortParam,
@@ -169,11 +170,19 @@ def get_event_logs(
     ],
     before: Annotated[
         FilterParam[datetime | None],
-        Depends(filter_param_factory(Log.dttm, datetime | None, FilterOptionEnum.LESS_THAN, "before")),
+        Depends(
+            filter_param_factory(
+                Log.dttm, LocalizedDateTimeQuery | None, FilterOptionEnum.LESS_THAN, "before"
+            )
+        ),
     ],
     after: Annotated[
         FilterParam[datetime | None],
-        Depends(filter_param_factory(Log.dttm, datetime | None, FilterOptionEnum.GREATER_THAN, "after")),
+        Depends(
+            filter_param_factory(
+                Log.dttm, LocalizedDateTimeQuery | None, FilterOptionEnum.GREATER_THAN, "after"
+            )
+        ),
     ],
     # Pattern search filters (substring match, ILIKE)
     dag_id_pattern: Annotated[_SearchParam, Depends(search_param_factory(Log.dag_id, "dag_id_pattern"))],

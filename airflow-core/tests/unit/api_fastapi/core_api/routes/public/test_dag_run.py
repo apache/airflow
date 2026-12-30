@@ -1114,6 +1114,11 @@ class TestGetDagRuns:
                 },
                 [DAG2_RUN1_ID, DAG2_RUN2_ID],
             ),
+            (
+                "~",
+                {"start_date_gte": "2024-01-15", "start_date_lt": "2024-01-16"},
+                [DAG1_RUN1_ID, DAG1_RUN2_ID],
+            ),
             (DAG1_ID, {"state": DagRunState.SUCCESS.value}, [DAG1_RUN1_ID]),
             (DAG2_ID, {"state": DagRunState.FAILED.value}, []),
             (
