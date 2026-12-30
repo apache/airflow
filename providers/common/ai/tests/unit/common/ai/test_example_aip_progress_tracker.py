@@ -18,6 +18,13 @@ from __future__ import annotations
 
 from unittest import mock
 
+import pytest
+
+from tests_common.test_utils.version_compat import AIRFLOW_V_3_1_PLUS
+
+if not AIRFLOW_V_3_1_PLUS:
+    pytest.skip("The example's approval step needs Airflow 3.1+", allow_module_level=True)
+
 from airflow.providers.common.ai.example_dags import example_aip_progress_tracker as tracker
 from airflow.providers.common.ai.example_dags.example_aip_progress_tracker import AIP_SPEC, _read_aip_page
 
