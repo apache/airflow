@@ -53,7 +53,7 @@ class TestMCPToolsetGetServer:
         server = ts._get_server()
 
         mock_hook_cls.assert_called_once_with(
-            mcp_conn_id="mcp_conn", tool_prefix="", token_provider=None, env_provider=None
+            mcp_conn_id="mcp_conn", tool_prefix="", token_provider=None, env_provider=None, max_retries=None
         )
         mock_hook_cls.return_value.get_conn.assert_called_once()
         assert server is mock_server
@@ -64,7 +64,11 @@ class TestMCPToolsetGetServer:
         ts._get_server()
 
         mock_hook_cls.assert_called_once_with(
-            mcp_conn_id="mcp_conn", tool_prefix="weather", token_provider=None, env_provider=None
+            mcp_conn_id="mcp_conn",
+            tool_prefix="weather",
+            token_provider=None,
+            env_provider=None,
+            max_retries=None,
         )
 
     @patch(_HOOK_PATH, autospec=True)
@@ -76,7 +80,11 @@ class TestMCPToolsetGetServer:
         ts._get_server()
 
         mock_hook_cls.assert_called_once_with(
-            mcp_conn_id="mcp_conn", tool_prefix="", token_provider=provider, env_provider=None
+            mcp_conn_id="mcp_conn",
+            tool_prefix="",
+            token_provider=provider,
+            env_provider=None,
+            max_retries=None,
         )
 
     @patch(_HOOK_PATH, autospec=True)
@@ -88,8 +96,23 @@ class TestMCPToolsetGetServer:
         ts._get_server()
 
         mock_hook_cls.assert_called_once_with(
-            mcp_conn_id="mcp_conn", tool_prefix="", token_provider=None, env_provider=env_provider
+            mcp_conn_id="mcp_conn",
+            tool_prefix="",
+            token_provider=None,
+            env_provider=env_provider,
+            max_retries=None,
         )
+
+    @pytest.mark.parametrize("max_retries", [0, 5])
+    @patch(_HOOK_PATH, autospec=True)
+    def test_passes_max_retries_to_hook(self, mock_hook_cls, max_retries):
+        MCPToolset("mcp_conn", max_retries=max_retries)._get_server()
+
+        assert mock_hook_cls.call_args.kwargs["max_retries"] == max_retries
+
+    def test_rejects_negative_max_retries(self):
+        with pytest.raises(ValueError, match="max_retries"):
+            MCPToolset("mcp_conn", max_retries=-1)
 
     @patch(_HOOK_PATH, autospec=True)
     def test_caches_server(self, mock_hook_cls):
