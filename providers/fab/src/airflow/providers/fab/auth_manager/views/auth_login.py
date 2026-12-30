@@ -63,7 +63,9 @@ class EndSessionOnLogoutMixin(AuthView):
 
     @expose("/logout/")
     def logout(self):
-        revoke_api_tokens(request.cookies.getlist(COOKIE_NAME_JWT_TOKEN))
+        scheme, _, bearer = request.headers.get("Authorization", "").partition(" ")
+        bearer_tokens = [bearer.strip()] if scheme.lower() == "bearer" else []
+        revoke_api_tokens([*bearer_tokens, *request.cookies.getlist(COOKIE_NAME_JWT_TOKEN)])
         super().logout()
         session.clear()
         response = flask_redirect(

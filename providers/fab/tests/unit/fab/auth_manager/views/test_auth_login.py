@@ -189,6 +189,31 @@ class TestEndSessionOnLogout:
         assert "Max-Age=0" in token_cookies[0]
         assert "HttpOnly" in token_cookies[0]
 
+    @pytest.mark.parametrize(
+        ("authorization", "expected_tokens"),
+        [
+            pytest.param("Bearer api", ["api", "cookie"], id="bearer"),
+            pytest.param("bearer api", ["api", "cookie"], id="lowercase-scheme"),
+            pytest.param("Basic dXNlcjpwYXNz", ["cookie"], id="basic"),
+            pytest.param(None, ["cookie"], id="no-header"),
+        ],
+    )
+    @mock.patch.object(AuthView, "logout", autospec=True, return_value=Response(status=302))
+    @mock.patch(f"{MODULE}.revoke_api_tokens", autospec=True)
+    def test_logout_revokes_the_bearer_token(
+        self, revoke_api_tokens, parent_logout, flask_app, authorization, expected_tokens
+    ):
+        flask_app.secret_key = "test-secret"
+        view = CustomAuthDBView()
+        view.appbuilder = mock.Mock(spec=AppBuilder, get_url_for_login="/login/")
+        headers = {"Cookie": "_token=cookie"}
+        if authorization:
+            headers["Authorization"] = authorization
+        with flask_app.test_request_context("/logout/", headers=headers):
+            view.logout()
+
+        revoke_api_tokens.assert_called_once_with(expected_tokens)
+
 
 def test_module_uses_token_setting_redirect():
     from airflow.providers.fab.www import views
