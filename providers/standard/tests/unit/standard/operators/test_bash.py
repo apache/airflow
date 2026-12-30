@@ -303,6 +303,22 @@ class TestBashOperator:
         mock_run_rendered_script_file.assert_called_once()
         mock_run_inline_command.assert_not_called()
 
+    @mock.patch.object(
+        BashOperator, "_run_inline_command", return_value=SubprocessResult(exit_code=0, output="ok")
+    )
+    @mock.patch.object(BashOperator, "_run_rendered_script_file")
+    def test_execute_respects_instance_template_ext(
+        self, mock_run_rendered_script_file, mock_run_inline_command, context
+    ):
+        op = BashOperator(task_id="abc", bash_command="cat script.sh")
+        op.template_ext = ()
+
+        result = op.execute(context)
+
+        assert result == "ok"
+        mock_run_inline_command.assert_called_once()
+        mock_run_rendered_script_file.assert_not_called()
+
     @pytest.mark.db_test
     def test_templated_bash_script(self, dag_maker, create_task_instance_of_operator, tmp_path, session):
         """
