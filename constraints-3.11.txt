@@ -1,6 +1,6 @@
 
 #
-# This constraints file was automatically generated on 2026-12-29T20:59:53.022722
+# This constraints file was automatically generated on 2026-12-30T00:16:54.360373
 # via `uv pip install --resolution highest` for the "main" branch of Airflow.
 # This variant of constraints install uses the HEAD of the branch version for 'apache-airflow' but installs
 # the providers from PIP-released packages at the moment of the constraint generation.
@@ -286,7 +286,7 @@ colorlog==6.12.0
 comm==0.2.3
 confluent-kafka==2.16.2
 crcmod-plus==2.3.7
-cron_descriptor==2.3.23
+cron_descriptor==2.3.24
 croniter==8.0.1
 cryptography==51.0.1
 curlify==3.0.0
@@ -319,7 +319,7 @@ facebook_business==27.0.2
 fastapi-cli==0.0.35
 fastapi==0.168.5
 fastavro==1.14.0
-fastcore==2.3.41
+fastcore==2.3.42
 fasteners==0.20
 fastjsonschema==2.22.3
 filelock==4.7.0
