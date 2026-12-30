@@ -25,6 +25,16 @@ from airflow.utils.event_scheduler import EventScheduler
 
 
 class TestEventScheduler:
+    @pytest.mark.parametrize("delay", [0, -1])
+    def test_call_regular_interval_rejects_non_positive_delay(self, delay):
+        timers = EventScheduler()
+        action = mock.Mock(spec=lambda: None)
+
+        with pytest.raises(ValueError, match="delay must be greater than zero"):
+            timers.call_regular_interval(delay, action)
+
+        assert timers.empty()
+
     def test_call_regular_interval(self):
         somefunction = mock.MagicMock()
 
