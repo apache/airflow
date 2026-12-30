@@ -105,3 +105,34 @@ def test_invalidate_drops_mapped_ti_counts():
     dep_context.invalidate_upstream_task_id_counts()
 
     assert dep_context.mapped_ti_counts == {}
+
+
+def _build_ti(*is_setup_flags: bool, dag_present: bool = True) -> mock.Mock:
+    tasks = {f"t{i}": mock.Mock(spec=["is_setup"], is_setup=flag) for i, flag in enumerate(is_setup_flags)}
+    dag = mock.Mock(spec=["task_dict"], task_dict=tasks) if dag_present else None
+    return mock.Mock(spec=["task"], task=mock.Mock(spec=["dag"], dag=dag))
+
+
+class TestHasSetupTasks:
+    @pytest.mark.parametrize(
+        ("is_setup_flags", "expected"),
+        [
+            pytest.param((False, False), False, id="no-setup"),
+            pytest.param((False, True), True, id="one-setup"),
+        ],
+    )
+    def test_reflects_setup_tasks_in_dag(self, is_setup_flags, expected):
+        assert DepContext().has_setup_tasks(_build_ti(*is_setup_flags)) is expected
+
+    def test_is_memoized_per_dag_for_the_pass(self):
+        ti = _build_ti(False)
+        dep_context = DepContext()
+        assert dep_context.has_setup_tasks(ti) is False
+
+        ti.task.dag.task_dict["t0"].is_setup = True
+
+        assert dep_context.has_setup_tasks(ti) is False
+        assert DepContext().has_setup_tasks(ti) is True
+
+    def test_task_without_dag_keeps_setup_lookup(self):
+        assert DepContext().has_setup_tasks(_build_ti(dag_present=False)) is True
