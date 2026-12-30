@@ -98,11 +98,12 @@ class Dag {
     poke: PokeFunction<TArgs, TValue>,
     ...args: SensorArgs<NoInfer<TArgs>>
   ): TaskRef<TValue | undefined>;
-  /** The operator overload of `task`, with options widened to take sensor settings. */
-  task<TArgs extends object | void = void, TResult = unknown>(
+  /** The provider-operator overload of `task` (TS ADR-0011), with options widened to take sensor settings. */
+  task<TArgs extends object, TResult>(
     taskId: string,
-    operator: Operator<TArgs, TResult>,
-    ...args: SensorArgs<NoInfer<TArgs>>
+    operator: ProviderOperator<TArgs, TResult>,
+    inputs: OperatorInputs<TArgs>,
+    options?: SensorOptions,
   ): TaskRef<TResult>;
 }
 

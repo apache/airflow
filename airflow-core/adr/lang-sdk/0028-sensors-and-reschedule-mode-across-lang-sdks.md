@@ -53,6 +53,8 @@ task instance to `up_for_reschedule` until `reschedule_date`, and the run contex
      and `never_fail` each skip the task. Without either flag, `execution_timeout` fails the task and retries apply,
      and the fail-fast error fails it without retry. If `execution_timeout` fires while the sensor waits between
      pokes, no flag applies and the task fails.
+   - A skip from `poke`, the SDK's form of `AirflowSkipException` (Go's `airflow.SkipTask`), skips the task
+     whatever the flags. `silent_fail` does not catch it.
    - Any other error from `poke`: `silent_fail` is checked first, so the sensor logs the error and pokes again, even
      when `never_fail` is set. Without `silent_fail`, `never_fail` skips the task. With `soft_fail` or no
      flag, the task fails and retries apply.
