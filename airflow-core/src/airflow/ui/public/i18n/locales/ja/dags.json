@@ -6,6 +6,11 @@
       "warning": "実行履歴やタスクを含め、Dag に関連するメタデータはすべて削除されます"
     }
   },
+  "draining": {
+    "badgeTooltip": "この Dag は、実行中の Dag 実行が終わると一時停止します。",
+    "label": "ドレイン中",
+    "tooltip": "{{dagDisplayName}} をドレイン中 — 実行中の Dag 実行が終わると一時停止します。クリックで再開します。"
+  },
   "favoriteDag": "お気に入りの Dag",
   "filters": {
     "allRunTypes": "すべての実行タイプ",
@@ -15,14 +20,37 @@
       "favorite": "お気に入り",
       "unfavorite": "お気に入り以外"
     },
+    "favoriteState": "お気に入りの状態",
+    "favoriteStatePlaceholder": "お気に入りの状態を選択…",
+    "hasImportErrors": "インポートエラーあり",
+    "noTimetableTypesFound": "タイムテーブルタイプが見つかりません",
     "paused": {
       "active": "アクティブ",
       "all": "すべて",
       "paused": "停止済"
     },
-    "runIdPatternFilter": "Dag 実行を検索"
+    "pausedPlaceholder": "一時停止の状態を選択…",
+    "pausedState": "一時停止の状態",
+    "requiresHitlAction": "HITL アクションが必要",
+    "runIdPatternFilter": "Dag 実行を検索",
+    "runState": "実行の状態",
+    "runStatePlaceholder": "実行の状態を選択…",
+    "timetableType": "タイムテーブルタイプ"
+  },
+  "folders": {
+    "all": "すべての Dag",
+    "empty": "フォルダはありません",
+    "hide": "フォルダを隠す",
+    "show": "フォルダを表示",
+    "title": "フォルダ"
   },
   "ownerLink": "Owner link for {{owner}}",
+  "recentTaskStateCounts": {
+    "description": "実行中のすべての Dag 実行のタスクの状態、または実行中のものがない場合は直近の実行のタスクの状態です。ユーザー設定でオフにできます。",
+    "label": "最近のタスク",
+    "loading": "最近のタスクの状態数を読み込んでいます",
+    "tooltip": "{{state}}: {{formattedCount}} — クリックでタスクを絞り込み"
+  },
   "runAndTaskActions": {
     "affectedTasks": {
       "noItemsFound": "タスクが見つかりません",
@@ -33,6 +61,11 @@
       "buttonTooltip": "消去するには shift+c を押してください",
       "error": "{{type}} の消去に失敗しました",
       "title": "{{type}} を消去"
+    },
+    "clearAllMapped": {
+      "button": "すべてのマッピング済みタスクをクリア",
+      "buttonTooltip": "Shift+c を押すとすべてのマッピング済みタスクインスタンスをクリアします",
+      "title": "すべてのマッピング済みタスクインスタンスをクリア"
     },
     "confirmationDialog": {
       "description": "ユーザ {{user}} により {{time}} に開始されたタスクが現在、 {{state}} 状態にあります。\nこのタスクは、実行が完了するか、タスククリアダイアログで「タスクが実行中の場合、再実行を防止する」オプションを外すまで、ユーザがクリアできません",
@@ -57,25 +90,48 @@
         "failed": "失敗とマークするには shift+f を押してください",
         "success": "成功とマークするには shift+s を押してください"
       },
+      "skippedInfo": "タスクインスタンスをスキップ済みとしてマークすると、意図的に実行されなかったことが記録されます。下流のタスクはトリガールールによって評価されます: デフォルトの \"all_success\" ルールでは、それらもスキップされます。スキップできるのは実行を開始していないタスクインスタンスのみで、影響を受けるのはこのタスクインスタンスだけです。",
       "title": "{{type}} を {{state}} とマーク"
     },
     "options": {
       "downstream": "下流",
       "existingTasks": "存在するタスクを消去",
       "future": "未来",
+      "includeDependentDags": "依存する Dag のタスクをクリア",
+      "keepTaskState": "タスクの状態を保持して再開",
+      "laterIterations": "後続のイテレーション",
       "onlyFailed": "失敗したタスクのみを消去",
       "past": "過去",
       "preventRunningTasks": "タスクが実行中の場合、再実行を防止する",
       "queueNew": "新しいタスクを準備",
       "runOnLatestVersion": "最新のバンドルバージョンで実行",
-      "upstream": "上流"
+      "runOnLatestVersionForced": "常に最新バージョンを使用します — 戻れる以前のバージョンがありません",
+      "upstream": "上流",
+      "wholeExpansion": "展開全体"
     }
+  },
+  "runStateCounts": {
+    "label": "実行の状態",
+    "loading": "実行の状態数を読み込んでいます",
+    "tooltip": "{{state}}: {{formattedCount}} — クリックで実行を絞り込み"
+  },
+  "schedulingActions": {
+    "cancelDrain": "ドレインをキャンセル",
+    "drain": "ドレインしてから一時停止",
+    "drainPrompt": "この Dag には進行中の Dag 実行があります。ドレインすると、それらが終わってから Dag が一時停止します。今すぐ一時停止すると、終わるのを待たずにスケジューリングが即座に停止します。",
+    "pauseNow": "今すぐ一時停止",
+    "pauseSelected": "一時停止 / ドレイン"
+  },
+  "schedulingBanner": {
+    "message": "この Dag はドレイン中です。実行中の Dag 実行が終わると一時停止します。"
   },
   "search": {
     "advanced": "高度な検索",
     "clear": "検索条件を消去",
+    "dagRuns": "Dag 実行を検索",
     "dags": "Dag を検索",
     "hotkey": "+K",
+    "mapIndexes": "マップインデックスを検索",
     "tasks": "タスクを検索"
   },
   "sort": {
@@ -83,9 +139,9 @@
       "asc": "表示名で並び替え (A-Z)",
       "desc": "表示名で並び替え (Z-A)"
     },
-    "lastRunStartDate": {
-      "asc": "最新の実行開始日時で並び替え (旧-新)",
-      "desc": "最新の実行開始日時で並び替え (新-旧)"
+    "lastRunAfter": {
+      "asc": "最終実行日時の後で並べ替え (早い順)",
+      "desc": "最終実行日時の後で並べ替え (遅い順)"
     },
     "lastRunState": {
       "asc": "最新の実行状態で並び替え (A-Z)",
@@ -95,7 +151,11 @@
       "asc": "次の Dag 実行で並び替え (旧-新)",
       "desc": "次の Dag 実行で並び替え (新-旧)"
     },
-    "placeholder": "以下で並び替え"
+    "placeholder": "以下で並び替え",
+    "lastRunStartDate": {
+      "asc": "最新の実行開始日時で並び替え (旧-新)",
+      "desc": "最新の実行開始日時で並び替え (新-旧)"
+    }
   },
   "unfavoriteDag": "お気に入り以外の Dag"
 }
