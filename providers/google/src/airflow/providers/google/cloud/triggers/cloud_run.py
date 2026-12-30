@@ -84,7 +84,7 @@ class CloudRunJobFinishedTrigger(BaseTrigger):
         Service Account Token Creator IAM role to the directly preceding identity, with first
         account from the list granting this role to the originating account (templated).
     :param polling_period_seconds: Polling period in seconds to check for the status.
-    :timeout: The time to wait before failing the operation.
+    :param timeout: The time to wait before failing the operation.
     :param transport: Optional. The transport to use for API requests. Can be 'rest' or 'grpc'.
         Defaults to 'grpc'. Use 'rest' if gRPC is not available or fails in your environment
         (e.g., Docker containers with certain network configurations).
