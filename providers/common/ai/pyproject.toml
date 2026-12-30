@@ -251,6 +251,8 @@ dev = [
     "google-genai>=2.30.0",
     # The memory tests import FileMemoryStore, a name added in 0.69.0.
     "pydantic-ai-harness[codemode,skills]>=0.69.0",
+    # The tests that run pydantic-evals' OnlineEvaluation through AgentOperator.
+    "pydantic-evals>=2.66.0",
     "boat-sdk>=1.9.3",
     "islo>=0.3.19",
     "opensandbox>=1.1.0",
