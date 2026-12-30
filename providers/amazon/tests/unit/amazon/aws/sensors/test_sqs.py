@@ -27,6 +27,8 @@ from airflow.providers.amazon.aws.hooks.sqs import SqsHook
 from airflow.providers.amazon.aws.sensors.sqs import SqsSensor
 from airflow.providers.common.compat.sdk import AirflowException, TaskDeferred
 
+from unit.amazon.aws.utils.boto_specs import get_client_class
+
 REGION_NAME = "eu-central-1"
 QUEUE_NAME = "test-queue"
 QUEUE_URL = f"https://{QUEUE_NAME}"
@@ -34,14 +36,12 @@ QUEUE_URL = f"https://{QUEUE_NAME}"
 
 @pytest.fixture
 def mocked_context():
-    return mock.MagicMock(name="FakeContext")
+    return {"ti": mock.MagicMock(spec=["xcom_push"])}
 
 
 @pytest.fixture
 def mocked_client():
-    with mock.patch(
-        "airflow.providers.amazon.aws.hooks.sqs.SqsHook.conn", new_callable=mock.PropertyMock
-    ) as m:
+    with mock.patch("airflow.providers.amazon.aws.hooks.sqs.SqsHook.conn", spec=get_client_class("sqs")) as m:
         yield m
 
 
@@ -128,8 +128,8 @@ class TestSqsSensor:
                 "RetryAttempts": 0,
             },
         }
-        mocked_client.return_value.receive_message.return_value = message
-        mocked_client.return_value.delete_message_batch.return_value = {
+        mocked_client.receive_message.return_value = message
+        mocked_client.delete_message_batch.return_value = {
             "Failed": [{"Id": "22f67273-4dbc-4c19-83b5-aee71bfeb832"}]
         }
 
@@ -137,7 +137,7 @@ class TestSqsSensor:
             self.sensor.poke({})
 
     def test_poke_receive_raise_exception(self, mocked_client):
-        mocked_client.return_value.receive_message.side_effect = Exception("test exception")
+        mocked_client.receive_message.side_effect = Exception("test exception")
         with pytest.raises(Exception, match="test exception"):
             self.sensor.poke({})
 
@@ -145,14 +145,14 @@ class TestSqsSensor:
         # Check without visibility_timeout parameter
         self.sensor.poke(mocked_context)
         calls_receive_message = [
-            mock.call().receive_message(QueueUrl=QUEUE_URL, MaxNumberOfMessages=5, WaitTimeSeconds=1)
+            mock.call.receive_message(QueueUrl=QUEUE_URL, MaxNumberOfMessages=5, WaitTimeSeconds=1)
         ]
         mocked_client.assert_has_calls(calls_receive_message)
 
         # Check with visibility_timeout parameter
         SqsSensor(**self.default_op_kwargs, visibility_timeout=42).poke(mocked_context)
         calls_receive_message = [
-            mock.call().receive_message(
+            mock.call.receive_message(
                 QueueUrl=QUEUE_URL, MaxNumberOfMessages=5, WaitTimeSeconds=1, VisibilityTimeout=42
             )
         ]
@@ -183,12 +183,12 @@ class TestSqsSensor:
                 )
             return {"Messages": messages}
 
-        mocked_client.return_value.receive_message.side_effect = mock_receive_message
+        mocked_client.receive_message.side_effect = mock_receive_message
 
         def mock_delete_message_batch(**kwargs):
             return {"Successful"}
 
-        mocked_client.return_value.delete_message_batch.side_effect = mock_delete_message_batch
+        mocked_client.delete_message_batch.side_effect = mock_delete_message_batch
 
         # Test that messages are filtered
         sensor = SqsSensor(
@@ -201,7 +201,7 @@ class TestSqsSensor:
         # Test that only filtered messages are deleted
         delete_entries = [{"Id": x["id"], "ReceiptHandle": 100 + x["id"]} for x in matching]
         calls_delete_message_batch = [
-            mock.call().delete_message_batch(QueueUrl=QUEUE_URL, Entries=delete_entries)
+            mock.call.delete_message_batch(QueueUrl=QUEUE_URL, Entries=delete_entries)
         ]
         mocked_client.assert_has_calls(calls_delete_message_batch)
 
@@ -228,12 +228,12 @@ class TestSqsSensor:
                 )
             return {"Messages": messages}
 
-        mocked_client.return_value.receive_message.side_effect = mock_receive_message
+        mocked_client.receive_message.side_effect = mock_receive_message
 
         def mock_delete_message_batch(**kwargs):
             return {"Successful"}
 
-        mocked_client.return_value.delete_message_batch.side_effect = mock_delete_message_batch
+        mocked_client.delete_message_batch.side_effect = mock_delete_message_batch
 
         # Test that messages are filtered
         sensor = SqsSensor(
@@ -244,7 +244,7 @@ class TestSqsSensor:
         # Test that only filtered messages are deleted
         delete_entries = [{"Id": x["id"], "ReceiptHandle": 100 + x["id"]} for x in matching]
         calls_delete_message_batch = [
-            mock.call().delete_message_batch(QueueUrl=QUEUE_URL, Entries=delete_entries)
+            mock.call.delete_message_batch(QueueUrl=QUEUE_URL, Entries=delete_entries)
         ]
         mocked_client.assert_has_calls(calls_delete_message_batch)
 
@@ -272,12 +272,12 @@ class TestSqsSensor:
                 )
             return {"Messages": messages}
 
-        mocked_client.return_value.receive_message.side_effect = mock_receive_message
+        mocked_client.receive_message.side_effect = mock_receive_message
 
         def mock_delete_message_batch(**kwargs):
             return {"Successful"}
 
-        mocked_client.return_value.delete_message_batch.side_effect = mock_delete_message_batch
+        mocked_client.delete_message_batch.side_effect = mock_delete_message_batch
 
         # Test that messages are filtered
         sensor = SqsSensor(
@@ -291,7 +291,7 @@ class TestSqsSensor:
         # Test that only filtered messages are deleted
         delete_entries = [{"Id": x["id"], "ReceiptHandle": 100 + x["id"]} for x in matching]
         calls_delete_message_batch = [
-            mock.call().delete_message_batch(QueueUrl="https://test-queue", Entries=delete_entries)
+            mock.call.delete_message_batch(QueueUrl="https://test-queue", Entries=delete_entries)
         ]
         mocked_client.assert_has_calls(calls_delete_message_batch)
 
@@ -316,12 +316,12 @@ class TestSqsSensor:
                 )
             return {"Messages": messages}
 
-        mocked_client.return_value.receive_message.side_effect = mock_receive_message
+        mocked_client.receive_message.side_effect = mock_receive_message
 
         def mock_delete_message_batch(**kwargs):
             return {"Successful"}
 
-        mocked_client.return_value.delete_message_batch.side_effect = mock_delete_message_batch
+        mocked_client.delete_message_batch.side_effect = mock_delete_message_batch
 
         # Test that messages are filtered
         sensor = SqsSensor(
@@ -334,7 +334,7 @@ class TestSqsSensor:
         # Test that only filtered messages are deleted
         delete_entries = [{"Id": x["id"], "ReceiptHandle": 100 + x["id"]} for x in matching]
         calls_delete_message_batch = [
-            mock.call().delete_message_batch(QueueUrl=QUEUE_URL, Entries=delete_entries)
+            mock.call.delete_message_batch(QueueUrl=QUEUE_URL, Entries=delete_entries)
         ]
         mocked_client.assert_has_calls(calls_delete_message_batch)
 
@@ -359,12 +359,12 @@ class TestSqsSensor:
                 )
             return {"Messages": messages}
 
-        mocked_client.return_value.receive_message.side_effect = mock_receive_message
+        mocked_client.receive_message.side_effect = mock_receive_message
 
         def mock_delete_message_batch(**kwargs):
             return {"Successful"}
 
-        mocked_client.return_value.delete_message_batch.side_effect = mock_delete_message_batch
+        mocked_client.delete_message_batch.side_effect = mock_delete_message_batch
 
         # Test that messages are filtered
         sensor = SqsSensor(
@@ -378,7 +378,7 @@ class TestSqsSensor:
         # Test that only filtered messages are deleted
         delete_entries = [{"Id": x["id"], "ReceiptHandle": 100 + x["id"]} for x in matching]
         calls_delete_message_batch = [
-            mock.call().delete_message_batch(QueueUrl="https://test-queue", Entries=delete_entries)
+            mock.call.delete_message_batch(QueueUrl="https://test-queue", Entries=delete_entries)
         ]
         mocked_client.assert_has_calls(calls_delete_message_batch)
 
@@ -440,7 +440,7 @@ class TestSqsSensor:
 
     @mock.patch("airflow.providers.amazon.aws.sensors.sqs.SqsSensor.poll_sqs", autospec=True)
     @mock.patch("airflow.providers.amazon.aws.sensors.sqs.process_response", autospec=True)
-    @mock.patch("airflow.providers.amazon.aws.hooks.sqs.SqsHook.conn")
+    @mock.patch("airflow.providers.amazon.aws.hooks.sqs.SqsHook.conn", spec=get_client_class("sqs"))
     def test_fail_poke(self, mocked_client, process_response, poll_sqs):
         response = "error message"
         messages = [{"MessageId": "1", "ReceiptHandle": "test"}]

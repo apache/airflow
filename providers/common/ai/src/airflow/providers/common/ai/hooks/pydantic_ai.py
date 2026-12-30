@@ -37,6 +37,7 @@ from pydantic_ai.providers import infer_provider_class
 from airflow.providers.common.ai.durable.member_stamp import MemberStampingModel
 from airflow.providers.common.ai.hooks.ollama import OllamaBackend
 from airflow.providers.common.ai.observability import genai_instrumentation_settings
+from airflow.providers.common.ai.utils.attempt_failure import AttemptFailureCapability
 from airflow.providers.common.ai.utils.toolset_base import MaskingCapability
 from airflow.providers.common.compat.module_loading import import_string
 from airflow.providers.common.compat.sdk import BaseHook
@@ -1018,7 +1019,10 @@ class PydanticAIHook(BaseHook):
         masker before the model sees it, whichever toolset or capability supplied the
         tool: the agent gets a
         :class:`~airflow.providers.common.ai.utils.toolset_base.MaskingCapability` after
-        any ``capabilities`` passed in.
+        any ``capabilities`` passed in. A
+        :class:`~airflow.providers.common.ai.utils.attempt_failure.AttemptFailureCapability`
+        before it makes a tool error that has to fail the attempt do so from ``CodeMode``'s
+        ``run_code`` too.
 
         :param output_type: The expected output type from the agent (default: ``str``).
         :param instructions: System-level instructions for the agent.
@@ -1042,8 +1046,13 @@ class PydanticAIHook(BaseHook):
         # still wins over the provider's auto-instrumentation.
         caller_instrument = agent_kwargs.pop("instrument", _UNSET)
 
-        # Last, so it is the innermost capability; see MaskingCapability.
-        agent_kwargs["capabilities"] = [*(agent_kwargs.get("capabilities") or ()), MaskingCapability()]
+        # MaskingCapability last, so it is the innermost; see its docstring. AttemptFailureCapability
+        # is added to every agent because a capability function can build CodeMode when the run starts.
+        agent_kwargs["capabilities"] = [
+            *(agent_kwargs.get("capabilities") or ()),
+            AttemptFailureCapability(),
+            MaskingCapability(),
+        ]
 
         if spec_file is not None:
             from_file_kwargs = dict(agent_kwargs)

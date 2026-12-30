@@ -40,6 +40,7 @@ from pydantic_ai.toolsets.abstract import AbstractToolset
 from pydantic_ai.toolsets.wrapper import WrapperToolset
 
 from airflow.providers.common.ai.tools._from_toolset import airflow_tools_from_toolset
+from airflow.providers.common.ai.utils.attempt_failure import fails_attempt, mark_attempt_failing
 from airflow.providers.common.ai.utils.masking import mask_secrets
 from airflow.providers.common.ai.utils.tool_metrics import record_tool_call
 
@@ -154,6 +155,9 @@ def _strip(error: Exception) -> Exception:
             stripped = RuntimeError(f"{type(error).__name__}: {masked}")
     except Exception:
         stripped = RuntimeError(f"{type(error).__name__}: details withheld, they could not be masked")
+    if stripped is not error and fails_attempt(error):
+        # The replacement is no longer the type that told the attempt to fail.
+        mark_attempt_failing(stripped)
     setattr(stripped, _STRIPPED, True)
     return stripped
 

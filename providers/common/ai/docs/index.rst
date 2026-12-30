@@ -31,8 +31,7 @@ Start here
 
 - :doc:`why_common_ai`: what this provider handles that an agent in a plain ``@task``
   leaves to you, and when a plain task is enough.
-- :doc:`features`: what the provider can do, with the page, extra, minimum Airflow
-  version and stability of each feature.
+- :doc:`features`: what the provider can do, with the page and extra for each feature.
 - :doc:`quickstart`: install, connect a vendor, run a two-task Dag and check its output.
 - :doc:`use_cases/index`: jobs a data team already has, each with the Dag that does it.
 - :doc:`model_providers`: which vendors work, and the extra, connection and prefix for each.
@@ -241,6 +240,7 @@ Extra                 Dependencies
 ``openshell``         ``openshell>=0.1.2,<0.2``, ``grpcio>=1.78.0``, ``protobuf>=6.31.1``
 ``code-mode``         ``pydantic-ai-harness[codemode]>=0.35.0``
 ``memory``            ``pydantic-ai-harness>=0.69.0``
+``memory-git``        ``apache-airflow-providers-git>=1.0.1``, ``GitPython>=3.1.44``, ``psutil>=5.8.0``, ``pydantic-ai-harness>=0.69.0``
 ``shields``           ``pydantic-ai-shields>=0.3.4``
 ``skills``            ``apache-airflow-providers-git>=0.4.0``, ``pydantic-ai-harness[skills]>=0.69.0``, ``pydantic-ai-skills>=1.2.0,<2``
 ``islo``              ``islo>=0.3.19``

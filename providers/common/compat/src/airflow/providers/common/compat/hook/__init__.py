@@ -20,6 +20,7 @@ from __future__ import annotations
 import logging
 
 from airflow.providers.common.compat.sdk import BaseHook
+from airflow.providers.common.compat.version_compat import AIRFLOW_V_3_0_PLUS
 
 log = logging.getLogger(__name__)
 
@@ -37,6 +38,13 @@ async def get_async_hook(conn_id: str, hook_params: dict | None = None) -> BaseH
     if hasattr(BaseHook, "aget_hook"):
         log.debug("Get hook using `BaseHook.aget_hook()`.")
         return await BaseHook.aget_hook(conn_id=conn_id, hook_params=hook_params)
+    if not AIRFLOW_V_3_0_PLUS:
+        log.debug("Get hook using `Connection.get_hook()`.")
+
+        def get_legacy_hook():
+            return BaseHook.get_connection(conn_id).get_hook(hook_params=hook_params)
+
+        return await sync_to_async(get_legacy_hook)()
     log.debug("Get hook using `BaseHook.get_hook()`.")
     return await sync_to_async(BaseHook.get_hook)(conn_id=conn_id, hook_params=hook_params)
 

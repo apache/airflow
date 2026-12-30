@@ -21,6 +21,7 @@ from unittest import mock
 
 import pytest
 
+from airflow.models import TaskInstance
 from airflow.providers.common.compat.sdk import TaskDeferred
 from airflow.providers.microsoft.azure.hooks.analysis_services import (
     AzureAnalysisServicesHook,
@@ -70,7 +71,7 @@ def build_operator(
 
 def build_context() -> dict:
     """Build a context whose task instance records XCom pushes."""
-    return {"ti": mock.MagicMock()}
+    return {"ti": mock.MagicMock(spec=TaskInstance)}
 
 
 def success_event(refresh_status: str | None) -> dict:

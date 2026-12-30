@@ -114,6 +114,8 @@ import org.apache.airflow.sdk.internal.builderName as generatedBuilderName
   "org.apache.airflow.sdk.Airflow.TaskHandler",
   "org.apache.airflow.sdk.Airflow.Deps",
   "org.apache.airflow.sdk.Airflow.OnKill",
+  "org.apache.airflow.sdk.Airflow.Params",
+  "org.apache.airflow.sdk.Airflow.Result",
 )
 @SupportedSourceVersion(SourceVersion.RELEASE_11)
 class AirflowProcessor : AbstractProcessor() {
@@ -164,6 +166,19 @@ class AirflowProcessor : AbstractProcessor() {
         )
       }
     }
+    roundEnv.getElementsAnnotatedWith(Airflow.Params::class.java).forEach { el ->
+      val owner = el.enclosingElement
+      if (owner !is TypeElement || owner.getAnnotation(Airflow.Dag::class.java) == null) {
+        processingEnv.messager.printMessage(
+          Diagnostic.Kind.ERROR,
+          "@Airflow.Params method '${el.simpleName}' must be declared in an @Airflow.Dag class",
+          el,
+        )
+      }
+    }
+    roundEnv.getElementsAnnotatedWith(Airflow.Result::class.java).forEach { el ->
+      checkResult(el)?.let { processingEnv.messager.printMessage(Diagnostic.Kind.ERROR, it, el) }
+    }
     roundEnv.getElementsAnnotatedWith(Airflow.OnKill::class.java).filterIsInstance<ExecutableElement>().forEach { el ->
       runCatching { checkKillHook(el) }.onFailure { e ->
         processingEnv.messager.printMessage(Diagnostic.Kind.ERROR, e.message ?: "Unknown error", el)
@@ -197,8 +212,9 @@ class AirflowProcessor : AbstractProcessor() {
           val depsName = ClassName.get(packageName, "${el.simpleName}Deps")
           val deps = findDeps(el, depsName)
           checkViewNames(scope)
+          val params = findParams(el, scope)
           JavaFile
-            .builder(packageName, buildBuilder(el, scope, deps, builderName))
+            .builder(packageName, buildBuilder(el, scope, deps, builderName, params))
             .build()
             .writeTo(filer)
           JavaFile.builder(packageName, buildDeps(el, scope, builderName, depsName)).build().writeTo(filer)
@@ -206,12 +222,46 @@ class AirflowProcessor : AbstractProcessor() {
           messager.printMessage(
             Diagnostic.Kind.ERROR,
             e.message ?: "Unknown error",
-            el,
+            (e as? ElementError)?.element ?: el,
           )
         }
       }
     }
     return true
+  }
+
+  /**
+   * Why [el] cannot carry [Airflow.Result], or null when it can. The annotation marks a task that a
+   * Java Dag declares with [Airflow.Task], [Airflow.Setup] or [Airflow.Teardown]. A condition, a switch
+   * or a loop's gate cannot be a result, nor can a task in a loop's body, as Python's `@result` refuses
+   * one, or a task that triggers another Dag, which returns no value. A task handler's task belongs to a
+   * Python Dag, which marks it with `@result` itself.
+   */
+  private fun checkResult(el: Element): String? {
+    val kinds = TaskKind.declaring.filter { kind -> el.annotationMirrors.any { it.names(kind.annotation) } }
+    val other = kinds.firstOrNull { it !in TaskKind.result }
+    val loop =
+      generateSequence(el.enclosingElement) { it.enclosingElement }
+        .filterIsInstance<TypeElement>()
+        .firstOrNull { it.getAnnotation(Airflow.Loop::class.java) != null }
+    return when {
+      el.getAnnotation(Airflow.TaskHandler::class.java) != null ->
+        "@Airflow.Result cannot go on task handler '${el.simpleName}'; its task belongs to the Python Dag, " +
+          "so put @result on the @task.stub there"
+      other != null ->
+        "@Airflow.Result cannot go on ${other.spelling} method '${el.simpleName}'; only a task from " +
+          "@Airflow.Task, @Airflow.Setup or @Airflow.Teardown can be a Dag result"
+      kinds.isEmpty() ->
+        "@Airflow.Result on '${el.simpleName}' needs @Airflow.Task, @Airflow.Setup or @Airflow.Teardown " +
+          "beside it, to declare the task whose return value is the result"
+      el is ExecutableElement && with(processingEnv) { isType(el.returnType, TRIGGER_TYPE) } ->
+        "@Airflow.Result cannot go on '${el.simpleName}', which returns a TriggerDagRun; that task returns no " +
+          "value, so it has no result"
+      loop != null ->
+        "@Airflow.Result cannot go on '${el.simpleName}', which is inside @Airflow.Loop class ${loop.simpleName}; " +
+          "a task in a loop cannot be a Dag result, so publish the result through a task outside the loop"
+      else -> null
+    }
   }
 
   /**
@@ -275,6 +325,7 @@ class AirflowProcessor : AbstractProcessor() {
     scope: Scope,
     deps: TypeElement,
     builderName: ClassName,
+    params: ParamMethods,
   ): TypeSpec {
     val declarations = scope.allTasks()
     val ann = dagAnnotation(el)
@@ -302,9 +353,12 @@ class AirflowProcessor : AbstractProcessor() {
     val taskIds = CodeBlock.join(declarations.map { CodeBlock.of($$"$S", it.id) }, ", ")
     val groupIds = CodeBlock.join(scope.allGroups().map { CodeBlock.of($$"$S", it.fullId) }, ", ")
     val loops = scope.allGroups().filter { it.maxIterations != null }
+    // A Dag with params records its tasks first and sets the params after, then returns.
+    val record = if (params.isEmpty) "return " else ""
     if (loops.isEmpty()) {
       buildMethod.addStatement(
-        $$"return $T.record(dag, $T.of($L), $T.of($L), new $T()::depends)",
+        $$"$L$T.record(dag, $T.of($L), $T.of($L), new $T()::depends)",
+        record,
         REFS_TYPE,
         LIST_TYPE,
         taskIds,
@@ -315,7 +369,8 @@ class AirflowProcessor : AbstractProcessor() {
     } else {
       val entries = CodeBlock.join(loops.map { CodeBlock.of($$"$T.entry($S, $L)", MAP_TYPE, it.fullId, it.maxIterations) }, ", ")
       buildMethod.addStatement(
-        $$"return $T.record(dag, $T.of($L), $T.of($L), $T.ofEntries($L), new $T()::depends)",
+        $$"$L$T.record(dag, $T.of($L), $T.of($L), $T.ofEntries($L), new $T()::depends)",
+        record,
         REFS_TYPE,
         LIST_TYPE,
         taskIds,
@@ -326,10 +381,98 @@ class AirflowProcessor : AbstractProcessor() {
         ClassName.get(deps),
       )
     }
+    if (!params.isEmpty) {
+      params.dag?.let { buildMethod.addStatement($$"$T.dagParams(dag, $T.$N())", REFS_TYPE, ClassName.get(el), it.simpleName) }
+      params.tasks.forEach { (taskId, method) ->
+        buildMethod.addStatement(
+          $$"$T.taskParams(dag, $S, $T.$N())",
+          REFS_TYPE,
+          taskId,
+          ClassName.get(el),
+          method.simpleName,
+        )
+      }
+      buildMethod.addStatement("return dag")
+    }
     builderClass.addMethod(buildMethod.build())
 
     declarations.filterNot { it.kind == TaskKind.TRIGGER }.forEach { builderClass.addType(buildTask(it)) }
     return builderClass.build()
+  }
+
+  /**
+   * The [Airflow.Params] methods of the Dag class [el]: the one that gives the Dag's params, and the one that
+   * gives the params of each task.
+   */
+  private fun findParams(
+    el: TypeElement,
+    scope: Scope,
+  ): ParamMethods {
+    val taskIds = scope.allTasks().map { it.id }.toSet()
+    var dag: ExecutableElement? = null
+    val tasks = linkedMapOf<String, ExecutableElement>()
+    el.enclosedElements.filterIsInstance<ExecutableElement>().forEach { method ->
+      val ann = method.getAnnotation(Airflow.Params::class.java) ?: return@forEach
+      checkParamsMethod(method)
+      if (ann.task.isEmpty()) {
+        if (dag != null) {
+          throw ElementError(
+            "Class ${el.simpleName} declares more than one @Airflow.Params method for the Dag",
+            method,
+          )
+        }
+        dag = method
+      } else {
+        if (ann.task !in taskIds) {
+          throw ElementError(
+            "@Airflow.Params method '${method.simpleName}' names task '${ann.task}', but Dag class " +
+              "${el.simpleName} declares no such task; the tasks are ${taskIds.joinToString { "'$it'" }}",
+            method,
+          )
+        }
+        if (tasks.putIfAbsent(ann.task, method) != null) {
+          throw ElementError(
+            "Class ${el.simpleName} declares more than one @Airflow.Params method for task '${ann.task}'",
+            method,
+          )
+        }
+      }
+    }
+    return ParamMethods(dag, tasks)
+  }
+
+  /**
+   * Rejects an [Airflow.Params] method the generated builder cannot call to get a `Map<String, Param>`, such as
+   * one that throws a checked exception, naming the method as the culprit. A return type that is assignable to
+   * it, such as `LinkedHashMap<String, Param>`, is fine.
+   */
+  private fun checkParamsMethod(method: ExecutableElement) {
+    val name = method.simpleName
+    if (Modifier.STATIC !in method.modifiers || Modifier.PRIVATE in method.modifiers) {
+      throw ElementError(
+        "@Airflow.Params method '$name' must be static and not private, because the generated builder calls it",
+        method,
+      )
+    }
+    if (method.parameters.isNotEmpty()) {
+      throw ElementError("@Airflow.Params method '$name' must take no parameters", method)
+    }
+    val checked = method.thrownTypes.filterNot { isUnchecked(it) }
+    if (checked.isNotEmpty()) {
+      throw ElementError(
+        "@Airflow.Params method '$name' must not throw checked exceptions, because the generated builder calls it " +
+          "where they cannot be thrown: ${checked.joinToString()}",
+        method,
+      )
+    }
+    with(processingEnv) {
+      val params = elementUtils.getTypeElement(PARAM_TYPE.canonicalName()).asType()
+      val string = elementUtils.getTypeElement("java.lang.String").asType()
+      val expected = typeUtils.getDeclaredType(elementUtils.getTypeElement("java.util.Map"), string, params)
+      if (!typeUtils.isAssignable(method.returnType, expected)) {
+        throw ElementError("@Airflow.Params method '$name' must return Map<String, Param>, not ${method.returnType}", method)
+      }
+    }
   }
 
   /**
@@ -553,6 +696,9 @@ class AirflowProcessor : AbstractProcessor() {
       taskDef.add($$".config($S, $L)", key, value)
     }
     var code = taskDef.build()
+    if (decl.method.getAnnotation(Airflow.Result::class.java) != null) {
+      code = CodeBlock.of($$"$T.returnsDagResult($L)", REFS_TYPE, code)
+    }
     val sequences = decl.dataParams.filter { with(processingEnv) { isSequence(it.type) } }
     if (sequences.isNotEmpty()) {
       code =
@@ -893,7 +1039,7 @@ class AirflowProcessor : AbstractProcessor() {
    * Lowers the explicitly-written configuration attributes of [element]'s
    * [annotationName] annotation into (schema key, value code) pairs. Only
    * attributes present at the use site are lowered, so annotation defaults
-   * never override the schema's own defaults.
+   * never override the defaults Airflow fills from its config.
    */
   private fun explicitConfig(
     element: Element,
@@ -1335,6 +1481,20 @@ private class Scope(
   fun allGroups(): List<GroupDeclaration> = groups.flatMap { listOf(it) + it.scope.allGroups() }
 }
 
+/** A processing error that the compiler reports on [element], rather than on the Dag class being processed. */
+private class ElementError(
+  message: String,
+  val element: Element,
+) : IllegalArgumentException(message)
+
+/** The [Airflow.Params] methods of a Dag class: the Dag's own, and each task's by task ID. */
+private class ParamMethods(
+  val dag: ExecutableElement?,
+  val tasks: Map<String, ExecutableElement>,
+) {
+  val isEmpty: Boolean get() = dag == null && tasks.isEmpty()
+}
+
 /** One `@Airflow.TaskGroup` class, and what it declares. */
 private class GroupDeclaration(
   val element: TypeElement,
@@ -1395,6 +1555,7 @@ private val TYPE_REF_TYPE = ClassName.get(TypeRef::class.java)
 private val ARG_VALUES_TYPE = ClassName.get(ArgValues::class.java)
 private val DAG_SOURCE_TYPE = ClassName.get(DagSource::class.java)
 private val REFS_TYPE = ClassName.get(Refs::class.java)
+private val PARAM_TYPE = ClassName.get(Param::class.java)
 private val ARG_TYPE = ClassName.get(Arg::class.java)
 private val TASK_HANDLE_TYPE = ClassName.get(TaskRef::class.java)
 private val TASK_TYPE = ClassName.get(Task::class.java)
@@ -1475,6 +1636,9 @@ private enum class TaskKind(
      * [TASK]'s annotation and is told apart by the method's return type.
      */
     val declaring = listOf(TASK, SETUP, TEARDOWN, CONDITION, SWITCH, UNTIL)
+
+    /** The kinds that [Airflow.Result] can mark. */
+    val result = listOf(TASK, SETUP, TEARDOWN)
   }
 }
 

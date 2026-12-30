@@ -16,8 +16,10 @@
 # under the License.
 from __future__ import annotations
 
+import logging
 from decimal import Decimal
-from unittest.mock import ANY, MagicMock, patch
+from enum import Enum
+from unittest.mock import ANY, MagicMock, patch, sentinel
 from uuid import uuid4
 
 import pytest
@@ -33,6 +35,8 @@ from airflow.providers.common.ai.operators.llm import LLMOperator
 from airflow.providers.common.ai.operators.llm_branch import BranchOption, DecisionPolicy, LLMBranchOperator
 from airflow.providers.common.ai.utils.usage_budget import USAGE_BUDGET_KEY
 from airflow.providers.common.compat.sdk import (
+    DAG,
+    BaseOperator,
     Param,
     ParamValidationError,
     TaskDeferred,
@@ -41,6 +45,7 @@ from airflow.providers.standard.exceptions import HITLRejectException
 from airflow.providers.standard.operators.empty import EmptyOperator
 
 from tests_common.test_utils.version_compat import AIRFLOW_V_3_1_PLUS, AIRFLOW_V_3_3_PLUS
+from unit.common.ai.notifiers import RecordingNotifier
 
 if AIRFLOW_V_3_3_PLUS:
     # On Airflow 3.3+ require_approval pauses the task in AWAITING_INPUT; older Airflow versions defer to
@@ -49,6 +54,14 @@ if AIRFLOW_V_3_3_PLUS:
     from airflow.sdk.exceptions import DownstreamTasksSkipped, TaskAwaitingInput as ApprovalPauseSignal
 else:
     ApprovalPauseSignal = TaskDeferred  # type: ignore[assignment, misc]
+
+
+class StrTask(str, Enum):
+    A = "task_a"
+
+
+class PlainTask(Enum):
+    A = "task_a"
 
 
 class TestLLMBranchOperator:
@@ -67,7 +80,7 @@ class TestLLMBranchOperator:
                 output_type=int,
             )
 
-    @patch.object(LLMBranchOperator, "do_branch")
+    @patch.object(LLMBranchOperator, "do_branch", autospec=True)
     @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
     def test_execute_builds_agent_with_model_settings_and_output_retries_only(
         self, mock_hook_cls, mock_do_branch, make_mock_run_result
@@ -85,17 +98,41 @@ class TestLLMBranchOperator:
             output_retries=2,
         )
         op.downstream_task_ids = {"task_a", "task_b"}
-        op.execute(MagicMock())
+        op.execute(_make_context())
 
         create_agent_kwargs = mock_hook_cls.get_hook.return_value.create_agent.call_args.kwargs
         assert set(create_agent_kwargs) == {"output_type", "instructions", "model_settings", "retries"}
         assert create_agent_kwargs["model_settings"] == {"temperature": 0}
         assert create_agent_kwargs["retries"] == 2
 
-    @patch.object(LLMBranchOperator, "do_branch")
+    @pytest.mark.parametrize(
+        ("output", "expected"),
+        [
+            pytest.param(StrTask.A, "task_a", id="str_enum"),
+            pytest.param(PlainTask.A, "task_a", id="enum"),
+            pytest.param([PlainTask.A], ["task_a"], id="enum_list"),
+        ],
+    )
+    @patch.object(LLMBranchOperator, "do_branch", autospec=True)
+    @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
+    def test_enum_answers_branch_on_the_plain_task_id(
+        self, mock_hook_cls, mock_do_branch, output, expected, make_mock_run_result
+    ):
+        mock_agent = MagicMock(spec=["run_sync", "instrument"])
+        mock_agent.run_sync.return_value = make_mock_run_result(output)
+        mock_hook_cls.get_hook.return_value.create_agent.return_value = mock_agent
+        op = LLMBranchOperator(task_id="test", prompt="Pick", llm_conn_id="my_llm")
+        op.downstream_task_ids = {"task_a", "task_b"}
+
+        op.execute(_make_context())
+
+        # Compared by repr: a ``str`` Enum member equals its plain value.
+        assert repr(mock_do_branch.call_args.args[2]) == repr(expected)
+
+    @patch.object(LLMBranchOperator, "do_branch", autospec=True)
     @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
     def test_execute_single_branch(self, mock_hook_cls, mock_do_branch, make_mock_run_result):
-        """LLM returns a single enum member → do_branch receives a string."""
+        """LLM returns a task ID → do_branch receives it."""
 
         mock_agent = MagicMock(spec=["run_sync", "instrument"])
         mock_agent.run_sync.return_value = make_mock_run_result("task_a")
@@ -109,18 +146,18 @@ class TestLLMBranchOperator:
         )
         op.downstream_task_ids = {"task_a", "task_b"}
 
-        ctx = MagicMock()
+        ctx = _make_context()
         result = op.execute(ctx)
 
         assert result == "task_a"
-        mock_do_branch.assert_called_once_with(ctx, "task_a")
+        mock_do_branch.assert_called_once_with(ANY, ctx, "task_a")
         mock_agent.run_sync.assert_called_once_with(
             "Pick a branch", usage=ANY, usage_limits=None, run_id=ANY, cancellation_token=ANY
         )
 
     @pytest.mark.parametrize("model_name", ["gpt-5", None])
     @patch("airflow.providers.common.ai.operators.llm.stamp_identity_on_agent_spans", autospec=True)
-    @patch.object(LLMBranchOperator, "do_branch")
+    @patch.object(LLMBranchOperator, "do_branch", autospec=True)
     @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
     def test_run_usage_run_id_and_model_name_pushed_to_xcom(
         self, mock_hook_cls, mock_do_branch, mock_stamp, make_reporting_agent, model_name
@@ -144,7 +181,7 @@ class TestLLMBranchOperator:
         assert agent_arg is mock_agent
         assert attrs["airflow.task_instance.id"] == "ti-1"
 
-    @patch.object(LLMBranchOperator, "do_branch")
+    @patch.object(LLMBranchOperator, "do_branch", autospec=True)
     @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
     def test_execute_coerces_usage_limits_dict_before_run_sync(
         self, mock_hook_cls, mock_do_branch, make_mock_run_result, usage_budget_context
@@ -169,10 +206,10 @@ class TestLLMBranchOperator:
         _, kwargs = mock_agent.run_sync.call_args
         assert kwargs["usage_limits"].cost_limit == Decimal("0.5")
 
-    @patch.object(LLMBranchOperator, "do_branch")
+    @patch.object(LLMBranchOperator, "do_branch", autospec=True)
     @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
     def test_execute_multi_branch(self, mock_hook_cls, mock_do_branch, make_mock_run_result):
-        """allow_multiple_branches=True → LLM returns list of enums → do_branch receives list."""
+        """allow_multiple_branches=True → LLM returns a list of task IDs → do_branch receives list."""
 
         mock_agent = MagicMock(spec=["run_sync", "instrument"])
         mock_agent.run_sync.return_value = make_mock_run_result(["task_a", "task_c"])
@@ -187,13 +224,13 @@ class TestLLMBranchOperator:
         )
         op.downstream_task_ids = {"task_a", "task_b", "task_c"}
 
-        ctx = MagicMock()
+        ctx = _make_context()
         result = op.execute(ctx)
 
         assert result == ["task_a", "task_c"]
-        mock_do_branch.assert_called_once_with(ctx, ["task_a", "task_c"])
+        mock_do_branch.assert_called_once_with(ANY, ctx, ["task_a", "task_c"])
 
-    @patch.object(LLMBranchOperator, "do_branch")
+    @patch.object(LLMBranchOperator, "do_branch", autospec=True)
     @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
     def test_execute_rejects_empty_branch_selection(
         self, mock_hook_cls, mock_do_branch, make_mock_run_result
@@ -215,7 +252,7 @@ class TestLLMBranchOperator:
             op.execute(MagicMock(spec=dict))
         mock_do_branch.assert_not_called()
 
-    @patch.object(LLMBranchOperator, "do_branch")
+    @patch.object(LLMBranchOperator, "do_branch", autospec=True)
     @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
     def test_system_prompt_forwarded(self, mock_hook_cls, mock_do_branch, make_mock_run_result):
         """system_prompt is passed to create_agent(instructions=...)."""
@@ -237,10 +274,10 @@ class TestLLMBranchOperator:
         call_kwargs = mock_hook_cls.get_hook.return_value.create_agent.call_args
         assert call_kwargs.kwargs["instructions"] == "Route tickets to the right team."
 
-    @patch.object(LLMBranchOperator, "do_branch")
+    @patch.object(LLMBranchOperator, "do_branch", autospec=True)
     @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
     def test_downstream_task_ids_used_for_enum(self, mock_hook_cls, mock_do_branch, make_mock_run_result):
-        """The dynamic enum is built from self.downstream_task_ids."""
+        """The output options are built from self.downstream_task_ids."""
 
         mock_agent = MagicMock(spec=["run_sync", "instrument"])
         mock_agent.run_sync.return_value = make_mock_run_result("billing")
@@ -258,7 +295,7 @@ class TestLLMBranchOperator:
         output_type = mock_hook_cls.get_hook.return_value.create_agent.call_args.kwargs["output_type"]
         assert set(TypeAdapter(output_type).json_schema()["enum"]) == {"billing", "auth", "general"}
 
-    @patch.object(LLMBranchOperator, "do_branch")
+    @patch.object(LLMBranchOperator, "do_branch", autospec=True)
     @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
     def test_enum_options_are_sorted_regardless_of_downstream_order(
         self, mock_hook_cls, mock_do_branch, make_mock_run_result
@@ -283,7 +320,7 @@ class TestLLMBranchOperator:
         output_type = mock_hook_cls.get_hook.return_value.create_agent.call_args.kwargs["output_type"]
         assert TypeAdapter(output_type).json_schema()["enum"] == ["task_a", "task_b", "task_c"]
 
-    @patch.object(LLMBranchOperator, "do_branch")
+    @patch.object(LLMBranchOperator, "do_branch", autospec=True)
     @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
     def test_branch_descriptions_land_in_the_output_schema(
         self, mock_hook_cls, mock_do_branch, make_mock_run_result
@@ -309,7 +346,8 @@ class TestLLMBranchOperator:
         )
         op.downstream_task_ids = {"handle_general", "handle_billing", "handle_auth"}
 
-        op.execute(MagicMock(spec=dict))
+        context = _make_context()
+        op.execute(context)
 
         output_type = mock_hook_cls.get_hook.return_value.create_agent.call_args.kwargs["output_type"]
         schema = TypeAdapter(output_type).json_schema()
@@ -322,9 +360,9 @@ class TestLLMBranchOperator:
         # Validation is the Choices type: an answer outside the task ids is rejected by pydantic-ai.
         with pytest.raises(ValidationError, match="handle_nothing"):
             TypeAdapter(output_type).validate_python("handle_nothing")
-        mock_do_branch.assert_called_once_with(mock_do_branch.call_args.args[0], "handle_auth")
+        mock_do_branch.assert_called_once_with(ANY, context, "handle_auth")
 
-    @patch.object(LLMBranchOperator, "do_branch")
+    @patch.object(LLMBranchOperator, "do_branch", autospec=True)
     @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
     def test_branch_descriptions_reach_the_model(self, mock_hook_cls, mock_do_branch):
         """Through a real pydantic-ai Agent, the descriptions are in the request the model receives.
@@ -354,16 +392,17 @@ class TestLLMBranchOperator:
         )
         op.downstream_task_ids = {"handle_auth", "handle_billing"}
 
-        op.execute(MagicMock(spec=dict))
+        context = _make_context()
+        op.execute(context)
 
         options = _resolve(seen["schema"], seen["schema"]["properties"]["response"])["anyOf"]
         assert {o["const"]: o.get("description") for o in options} == {
             "handle_auth": None,
             "handle_billing": "Invoices, charges, refunds.",
         }
-        mock_do_branch.assert_called_once_with(mock_do_branch.call_args.args[0], "handle_billing")
+        mock_do_branch.assert_called_once_with(ANY, context, "handle_billing")
 
-    @patch.object(LLMBranchOperator, "do_branch")
+    @patch.object(LLMBranchOperator, "do_branch", autospec=True)
     @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
     def test_branch_descriptions_with_multiple_branches(self, mock_hook_cls, mock_do_branch):
         """With allow_multiple_branches the descriptions sit on the list's items."""
@@ -390,15 +429,14 @@ class TestLLMBranchOperator:
         )
         op.downstream_task_ids = {"handle_shipping", "handle_packaging"}
 
-        op.execute(MagicMock(spec=dict))
+        context = _make_context()
+        op.execute(context)
 
         items = _resolve(seen["schema"], seen["schema"]["properties"]["response"]["items"])
         options = items["anyOf"]
         assert [o["const"] for o in options] == ["handle_packaging", "handle_shipping"]
         assert options[1]["description"] == "Late or lost deliveries."
-        mock_do_branch.assert_called_once_with(
-            mock_do_branch.call_args.args[0], ["handle_shipping", "handle_packaging"]
-        )
+        mock_do_branch.assert_called_once_with(ANY, context, ["handle_shipping", "handle_packaging"])
 
     @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
     def test_branch_descriptions_unknown_key_fails_before_the_model_call(self, mock_hook_cls):
@@ -419,7 +457,7 @@ class TestLLMBranchOperator:
 
         mock_hook_cls.get_hook.return_value.create_agent.assert_not_called()
 
-    @patch.object(LLMBranchOperator, "do_branch")
+    @patch.object(LLMBranchOperator, "do_branch", autospec=True)
     @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
     def test_no_branch_descriptions_keeps_the_plain_enum_schema(
         self, mock_hook_cls, mock_do_branch, make_mock_run_result
@@ -458,40 +496,6 @@ class TestLLMBranchOperator:
             "b": BranchOption("Other 2026-09-20", min_confidence=0.9),
         }
         assert "template_fields" not in {f.name for f in __import__("dataclasses").fields(BranchOption)}
-
-    @patch("airflow.providers.common.ai.utils.decision.Choices", None)
-    @patch("airflow.providers.common.ai.utils.decision.Choice", None)
-    @patch.object(LLMBranchOperator, "do_branch")
-    @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
-    def test_enum_fallback_emits_the_same_schema_and_branches_on_the_member(
-        self, mock_hook_cls, mock_do_branch, make_mock_run_result
-    ):
-        """On pydantic-ai without ``Choices`` the Enum fallback carries the same anyOf and the pick unwraps."""
-        mock_agent = MagicMock(spec=["run_sync", "instrument"])
-        mock_hook_cls.get_hook.return_value.create_agent.return_value = mock_agent
-        op = LLMBranchOperator(
-            task_id="route",
-            prompt="Pick",
-            llm_conn_id="my_llm",
-            branches={"handle_billing": "Invoices, charges, refunds."},
-        )
-        op.downstream_task_ids = {"handle_auth", "handle_billing"}
-
-        def capture(**kwargs):
-            mock_agent.run_sync.return_value = make_mock_run_result(kwargs["output_type"]("handle_billing"))
-            return mock_agent
-
-        mock_hook_cls.get_hook.return_value.create_agent.side_effect = capture
-
-        op.execute(MagicMock(spec=dict))
-
-        output_type = mock_hook_cls.get_hook.return_value.create_agent.call_args.kwargs["output_type"]
-        schema = TypeAdapter(output_type).json_schema()
-        assert [(o["const"], o.get("description")) for o in schema["anyOf"]] == [
-            ("handle_auth", None),
-            ("handle_billing", "Invoices, charges, refunds."),
-        ]
-        mock_do_branch.assert_called_once_with(mock_do_branch.call_args.args[0], "handle_billing")
 
     def test_branches_must_be_a_mapping(self):
         with pytest.raises(TypeError, match="branches must be a mapping"):
@@ -555,9 +559,16 @@ def _decision_pushes(context):
 
 def _make_context(ti_id=None):
     ti_id = ti_id or uuid4()
-    ti = MagicMock()
-    ti.id = ti_id
-    return MagicMock(**{"__getitem__": lambda self, key: {"task_instance": ti}[key]})
+    ti = MagicMock(
+        spec=["id", "dag_id", "task_id", "run_id", "map_index", "try_number", "xcom_push"],
+        id=ti_id,
+        dag_id="dag",
+        task_id="task",
+        run_id="run",
+        map_index=-1,
+        try_number=1,
+    )
+    return {"task_instance": ti}
 
 
 @pytest.mark.skipif(not AIRFLOW_V_3_3_PLUS, reason="usage budget needs Airflow >= 3.3")
@@ -592,7 +603,7 @@ class TestLLMBranchOperatorUsageBudget:
 
         assert calls == []
 
-    @patch.object(LLMBranchOperator, "do_branch")
+    @patch.object(LLMBranchOperator, "do_branch", autospec=True)
     @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
     def test_budget_is_cleared_before_do_branch_raises_the_skip(
         self,
@@ -609,7 +620,7 @@ class TestLLMBranchOperatorUsageBudget:
         mock_hook_cls.get_hook.return_value.create_agent.return_value = mock_agent
         key_present_in_do_branch = []
 
-        def do_branch(context, branches):
+        def do_branch(operator, context, branches):
             key_present_in_do_branch.append(task_state_store_accessor.get(USAGE_BUDGET_KEY) is not None)
             raise DownstreamTasksSkipped(tasks=[("task_b", -1)])
 
@@ -620,20 +631,20 @@ class TestLLMBranchOperatorUsageBudget:
 
         assert key_present_in_do_branch == [False]
 
-    @patch.object(LLMBranchOperator, "skip")
+    @patch.object(LLMBranchOperator, "skip", autospec=True)
     def test_budget_is_cleared_before_a_rejection_skips_downstream(
         self, mock_skip, task_state_store_accessor, seed_usage_budget, usage_budget_context
     ):
         seed_usage_budget(task_state_store_accessor, requests=1)
         key_present_in_skip = []
 
-        def skip(**kwargs):
+        def skip(operator, **kwargs):
             key_present_in_skip.append(task_state_store_accessor.get(USAGE_BUDGET_KEY) is not None)
             raise DownstreamTasksSkipped(tasks=[("task_b", -1)])
 
         mock_skip.side_effect = skip
         op = self._make_operator(require_approval=True, fail_on_reject=False)
-        ctx = {**usage_budget_context, "task": MagicMock(), "ti": MagicMock()}
+        ctx = {**usage_budget_context, "task": MagicMock(spec=BaseOperator), "ti": sentinel.ti}
         event = {"chosen_options": ["Reject"], "responded_by_user": {"id": "u1", "name": "admin"}}
 
         with pytest.raises(DownstreamTasksSkipped):
@@ -641,14 +652,14 @@ class TestLLMBranchOperatorUsageBudget:
 
         assert key_present_in_skip == [False]
 
-    @patch.object(LLMBranchOperator, "do_branch")
+    @patch.object(LLMBranchOperator, "do_branch", autospec=True)
     def test_budget_is_cleared_before_an_approval_branches(
         self, mock_do_branch, task_state_store_accessor, seed_usage_budget, usage_budget_context
     ):
         seed_usage_budget(task_state_store_accessor, requests=1)
         key_present_in_do_branch = []
 
-        def do_branch(context, branches):
+        def do_branch(operator, context, branches):
             key_present_in_do_branch.append(task_state_store_accessor.get(USAGE_BUDGET_KEY) is not None)
             raise DownstreamTasksSkipped(tasks=[("task_b", -1)])
 
@@ -698,7 +709,7 @@ class TestLLMBranchOperatorConfidenceGate:
     @pytest.mark.skipif(
         not AIRFLOW_V_3_1_PLUS, reason="a reviewing decision_policy needs the HITL flow, Airflow >= 3.1"
     )
-    @patch.object(LLMBranchOperator, "do_branch")
+    @patch.object(LLMBranchOperator, "do_branch", autospec=True)
     @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
     def test_confident_pick_branches_and_records_the_decision(
         self, mock_hook_cls, mock_do_branch, make_mock_run_result
@@ -718,7 +729,7 @@ class TestLLMBranchOperatorConfidenceGate:
 
         op.execute(context)
 
-        mock_do_branch.assert_called_once_with(context, "rerun")
+        mock_do_branch.assert_called_once_with(ANY, context, "rerun")
         (record,) = _decision_pushes(context)
         assert record == {
             "model": "jev-1.13.0",
@@ -739,7 +750,7 @@ class TestLLMBranchOperatorConfidenceGate:
     @pytest.mark.skipif(not AIRFLOW_V_3_1_PLUS, reason="review needs the HITL flow, Airflow >= 3.1")
     @patch("airflow.providers.standard.triggers.hitl.HITLTrigger", autospec=True)
     @patch("airflow.sdk.execution_time.hitl.upsert_hitl_detail", autospec=True)
-    @patch.object(LLMBranchOperator, "do_branch")
+    @patch.object(LLMBranchOperator, "do_branch", autospec=True)
     @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
     def test_pick_below_the_bar_goes_to_review_before_branching(
         self, mock_hook_cls, mock_do_branch, mock_upsert, mock_trigger_cls, make_mock_run_result
@@ -780,10 +791,32 @@ class TestLLMBranchOperatorConfidenceGate:
         # The same record rides the continuation, so the resume does not depend on the XCom.
         assert exc_info.value.kwargs["decision"] == record
 
+    @pytest.mark.skipif(not AIRFLOW_V_3_1_PLUS, reason="review needs the HITL flow, Airflow >= 3.1")
+    @patch("airflow.sdk.execution_time.hitl.upsert_hitl_detail", autospec=True)
+    @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
+    def test_a_notifier_that_cannot_render_finalises_the_record_before_raising(
+        self, mock_hook_cls, mock_upsert, make_mock_run_result
+    ):
+        mock_agent = MagicMock(spec=["run_sync", "instrument"])
+        mock_agent.run_sync.return_value = _jev_result(make_mock_run_result, "page_oncall")
+        mock_hook_cls.get_hook.return_value.create_agent.return_value = mock_agent
+        op = self._op(require_approval=True, approval_notifiers=RecordingNotifier(message="{{ 1 // 0 }}"))
+        ti = _make_context()["task_instance"]
+        context = {"task_instance": ti, "dag": DAG("d")}
+
+        with pytest.raises(ZeroDivisionError):
+            op.execute(context)
+
+        record = _decision_pushes(context)[-1]
+        assert record["decided_by"] == "error"
+        assert record["proposed"] == "page_oncall"
+        assert record["action"] is None
+        mock_upsert.assert_not_called()
+
     @pytest.mark.skipif(
         not AIRFLOW_V_3_1_PLUS, reason="a reviewing decision_policy needs the HITL flow, Airflow >= 3.1"
     )
-    @patch.object(LLMBranchOperator, "do_branch")
+    @patch.object(LLMBranchOperator, "do_branch", autospec=True)
     @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
     def test_per_branch_bar_applies_to_the_picked_branch_only(
         self, mock_hook_cls, mock_do_branch, make_mock_run_result
@@ -800,7 +833,7 @@ class TestLLMBranchOperatorConfidenceGate:
 
         op.execute(context)
 
-        mock_do_branch.assert_called_once_with(context, "rerun")
+        mock_do_branch.assert_called_once_with(ANY, context, "rerun")
         (record,) = _decision_pushes(context)
         assert record["min_confidence"] == 0.6
         assert record["review"] is None
@@ -811,7 +844,7 @@ class TestLLMBranchOperatorConfidenceGate:
     @pytest.mark.skipif(not AIRFLOW_V_3_1_PLUS, reason="review needs the HITL flow, Airflow >= 3.1")
     @patch("airflow.providers.standard.triggers.hitl.HITLTrigger", autospec=True)
     @patch("airflow.sdk.execution_time.hitl.upsert_hitl_detail", autospec=True)
-    @patch.object(LLMBranchOperator, "do_branch")
+    @patch.object(LLMBranchOperator, "do_branch", autospec=True)
     @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
     def test_picked_branch_absent_from_the_overrides_inherits_the_default(
         self, mock_hook_cls, mock_do_branch, mock_upsert, mock_trigger_cls, make_mock_run_result
@@ -840,7 +873,7 @@ class TestLLMBranchOperatorConfidenceGate:
     @pytest.mark.skipif(not AIRFLOW_V_3_1_PLUS, reason="review needs the HITL flow, Airflow >= 3.1")
     @patch("airflow.providers.standard.triggers.hitl.HITLTrigger", autospec=True)
     @patch("airflow.sdk.execution_time.hitl.upsert_hitl_detail", autospec=True)
-    @patch.object(LLMBranchOperator, "do_branch")
+    @patch.object(LLMBranchOperator, "do_branch", autospec=True)
     @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
     def test_text_model_with_a_bar_goes_to_review_by_default(
         self, mock_hook_cls, mock_do_branch, mock_upsert, mock_trigger_cls, make_mock_run_result
@@ -862,7 +895,7 @@ class TestLLMBranchOperatorConfidenceGate:
         assert record["confidence"] == {}
         assert record["review"] == "missing_confidence"
 
-    @patch.object(LLMBranchOperator, "do_branch")
+    @patch.object(LLMBranchOperator, "do_branch", autospec=True)
     @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
     def test_low_confidence_can_fail_the_task(self, mock_hook_cls, mock_do_branch, make_mock_run_result):
         """on_uncertain="fail": the record is written first so the failure is explained."""
@@ -882,7 +915,7 @@ class TestLLMBranchOperatorConfidenceGate:
         assert record["decided_by"] == "policy"
         assert record["policy"]["on_uncertain"] == "fail"
 
-    @patch.object(LLMBranchOperator, "do_branch")
+    @patch.object(LLMBranchOperator, "do_branch", autospec=True)
     @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
     def test_text_model_with_a_bar_can_fail(self, mock_hook_cls, mock_do_branch, make_mock_run_result):
         mock_agent = MagicMock(spec=["run_sync", "instrument"])
@@ -895,7 +928,7 @@ class TestLLMBranchOperatorConfidenceGate:
 
         mock_do_branch.assert_not_called()
 
-    @patch.object(LLMBranchOperator, "do_branch")
+    @patch.object(LLMBranchOperator, "do_branch", autospec=True)
     @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
     def test_no_bar_and_no_confidence_is_todays_behaviour(
         self, mock_hook_cls, mock_do_branch, make_mock_run_result
@@ -908,7 +941,7 @@ class TestLLMBranchOperatorConfidenceGate:
 
         op.execute(context)
 
-        mock_do_branch.assert_called_once_with(context, "rerun")
+        mock_do_branch.assert_called_once_with(ANY, context, "rerun")
         (record,) = _decision_pushes(context)
         assert record == {
             "model": "claude-sonnet-5",
@@ -926,7 +959,7 @@ class TestLLMBranchOperatorConfidenceGate:
     @pytest.mark.skipif(
         not AIRFLOW_V_3_1_PLUS, reason="a reviewing decision_policy needs the HITL flow, Airflow >= 3.1"
     )
-    @patch.object(LLMBranchOperator, "do_branch")
+    @patch.object(LLMBranchOperator, "do_branch", autospec=True)
     @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
     def test_do_xcom_push_false_suppresses_the_record(
         self, mock_hook_cls, mock_do_branch, make_mock_run_result
@@ -944,7 +977,7 @@ class TestLLMBranchOperatorConfidenceGate:
     @pytest.mark.skipif(
         not AIRFLOW_V_3_1_PLUS, reason="a reviewing decision_policy needs the HITL flow, Airflow >= 3.1"
     )
-    @patch.object(LLMBranchOperator, "do_branch")
+    @patch.object(LLMBranchOperator, "do_branch", autospec=True)
     @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
     def test_multiple_branches_use_the_strictest_picked_bar(
         self, mock_hook_cls, mock_do_branch, make_mock_run_result
@@ -963,7 +996,7 @@ class TestLLMBranchOperatorConfidenceGate:
 
         op.execute(context)
 
-        mock_do_branch.assert_called_once_with(context, ["rerun", "page_oncall"])
+        mock_do_branch.assert_called_once_with(ANY, context, ["rerun", "page_oncall"])
         (record,) = _decision_pushes(context)
         assert record["min_confidence"] == 0.9
         assert record["proposed"] == ["rerun", "page_oncall"]
@@ -974,7 +1007,7 @@ class TestLLMBranchOperatorConfidenceGate:
     @pytest.mark.skipif(not AIRFLOW_V_3_1_PLUS, reason="review needs the HITL flow, Airflow >= 3.1")
     @patch("airflow.providers.standard.triggers.hitl.HITLTrigger", autospec=True)
     @patch("airflow.sdk.execution_time.hitl.upsert_hitl_detail", autospec=True)
-    @patch.object(LLMBranchOperator, "do_branch")
+    @patch.object(LLMBranchOperator, "do_branch", autospec=True)
     @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
     def test_require_approval_still_asks_at_high_confidence(
         self, mock_hook_cls, mock_do_branch, mock_upsert, mock_trigger_cls, make_mock_run_result
@@ -995,7 +1028,7 @@ class TestLLMBranchOperatorConfidenceGate:
     @pytest.mark.skipif(
         not AIRFLOW_V_3_1_PLUS, reason="a reviewing decision_policy needs the HITL flow, Airflow >= 3.1"
     )
-    @patch.object(LLMBranchOperator, "do_branch")
+    @patch.object(LLMBranchOperator, "do_branch", autospec=True)
     def test_execute_complete_records_the_human_decision(self, mock_do_branch):
         """The final record is built from the continuation; the task instance has no xcom_pull at all."""
         op = self._op(decision_policy=DecisionPolicy(min_confidence=0.7), allow_modifications=True)
@@ -1020,14 +1053,14 @@ class TestLLMBranchOperatorConfidenceGate:
 
         op.execute_complete(context, generated_output="page_oncall", event=event, decision=pending)
 
-        mock_do_branch.assert_called_once_with(context, "rerun")
+        mock_do_branch.assert_called_once_with(ANY, context, "rerun")
         final = ti.xcom_push.call_args.kwargs["value"]
         assert final == {**pending, "action": "rerun", "decided_by": "human"}
 
     @pytest.mark.skipif(
         not AIRFLOW_V_3_1_PLUS, reason="a reviewing decision_policy needs the HITL flow, Airflow >= 3.1"
     )
-    @patch.object(LLMBranchOperator, "skip")
+    @patch.object(LLMBranchOperator, "skip", autospec=True)
     def test_execute_complete_records_a_rejection_before_skipping(self, mock_skip):
         """skip() raises on the Task SDK to hand the skip to the supervisor, so the record must be written first."""
         mock_skip.side_effect = RuntimeError("DownstreamTasksSkipped stands in here")
@@ -1049,7 +1082,7 @@ class TestLLMBranchOperatorConfidenceGate:
     @pytest.mark.skipif(
         not AIRFLOW_V_3_1_PLUS, reason="a reviewing decision_policy needs the HITL flow, Airflow >= 3.1"
     )
-    @patch.object(LLMBranchOperator, "do_branch")
+    @patch.object(LLMBranchOperator, "do_branch", autospec=True)
     def test_execute_complete_records_a_timeout_default(self, mock_do_branch):
         op = self._op(decision_policy=DecisionPolicy(min_confidence=0.7))
         ti = MagicMock(spec=["id", "xcom_push"])
@@ -1083,7 +1116,7 @@ class TestLLMBranchOperatorConfidenceGate:
         assert ti.xcom_push.call_args.kwargs["value"] == {**pending, "decided_by": "human"}
 
     @pytest.mark.skipif(not AIRFLOW_V_3_1_PLUS, reason="require_approval needs the HITL flow, Airflow >= 3.1")
-    @patch.object(LLMBranchOperator, "do_branch")
+    @patch.object(LLMBranchOperator, "do_branch", autospec=True)
     def test_execute_complete_without_a_carried_decision_writes_no_record(self, mock_do_branch):
         """A pause that carried no record (require_approval on an older checkpoint) resumes without one."""
         op = self._op(require_approval=True)
@@ -1093,7 +1126,7 @@ class TestLLMBranchOperatorConfidenceGate:
 
         op.execute_complete(context, generated_output="rerun", event=event)
 
-        mock_do_branch.assert_called_once_with(context, "rerun")
+        mock_do_branch.assert_called_once_with(ANY, context, "rerun")
         ti.xcom_push.assert_not_called()
 
 
@@ -1106,9 +1139,9 @@ class TestLLMBranchOperatorApproval:
     def test_inherits_llm_approval_mixin(self):
         assert issubclass(LLMBranchOperator, LLMApprovalMixin)
 
-    @patch.object(LLMBranchOperator, "do_branch")
+    @patch.object(LLMBranchOperator, "do_branch", autospec=True)
     @patch("airflow.providers.standard.triggers.hitl.HITLTrigger", autospec=True)
-    @patch("airflow.sdk.execution_time.hitl.upsert_hitl_detail")
+    @patch("airflow.sdk.execution_time.hitl.upsert_hitl_detail", autospec=True)
     @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
     def test_execute_with_approval_pauses_before_branching(
         self, mock_hook_cls, mock_upsert, mock_trigger_cls, mock_do_branch, make_mock_run_result
@@ -1135,9 +1168,9 @@ class TestLLMBranchOperatorApproval:
         mock_upsert.assert_called_once()
         mock_do_branch.assert_not_called()
 
-    @patch.object(LLMBranchOperator, "do_branch")
+    @patch.object(LLMBranchOperator, "do_branch", autospec=True)
     @patch("airflow.providers.standard.triggers.hitl.HITLTrigger", autospec=True)
-    @patch("airflow.sdk.execution_time.hitl.upsert_hitl_detail")
+    @patch("airflow.sdk.execution_time.hitl.upsert_hitl_detail", autospec=True)
     @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
     def test_execute_with_approval_serializes_multiple_branches(
         self, mock_hook_cls, mock_upsert, mock_trigger_cls, mock_do_branch, make_mock_run_result
@@ -1163,9 +1196,9 @@ class TestLLMBranchOperatorApproval:
         assert exc_info.value.kwargs["generated_output"] == '["task_a","task_c"]'
         mock_do_branch.assert_not_called()
 
-    @patch.object(LLMBranchOperator, "do_branch")
+    @patch.object(LLMBranchOperator, "do_branch", autospec=True)
     @patch("airflow.providers.standard.triggers.hitl.HITLTrigger", autospec=True)
-    @patch("airflow.sdk.execution_time.hitl.upsert_hitl_detail")
+    @patch("airflow.sdk.execution_time.hitl.upsert_hitl_detail", autospec=True)
     @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
     def test_review_form_lists_choices_and_renders_enum_dropdown(
         self, mock_hook_cls, mock_upsert, mock_trigger_cls, mock_do_branch, make_mock_run_result
@@ -1195,9 +1228,9 @@ class TestLLMBranchOperatorApproval:
             "enum": ["task_a", "task_b"],
         }
 
-    @patch.object(LLMBranchOperator, "do_branch")
+    @patch.object(LLMBranchOperator, "do_branch", autospec=True)
     @patch("airflow.providers.standard.triggers.hitl.HITLTrigger", autospec=True)
-    @patch("airflow.sdk.execution_time.hitl.upsert_hitl_detail")
+    @patch("airflow.sdk.execution_time.hitl.upsert_hitl_detail", autospec=True)
     @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
     def test_review_form_multi_branch_renders_multiselect(
         self, mock_hook_cls, mock_upsert, mock_trigger_cls, mock_do_branch, make_mock_run_result
@@ -1236,7 +1269,7 @@ class TestLLMBranchOperatorApproval:
             Param(schema=schema).resolve(["task_x"])
 
     @patch("airflow.providers.standard.triggers.hitl.HITLTrigger", autospec=True)
-    @patch("airflow.sdk.execution_time.hitl.upsert_hitl_detail")
+    @patch("airflow.sdk.execution_time.hitl.upsert_hitl_detail", autospec=True)
     @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
     def test_execute_with_approval_reviews_a_sequence_prompt(
         self, mock_hook_cls, mock_upsert, mock_trigger_cls, make_mock_run_result
@@ -1258,7 +1291,7 @@ class TestLLMBranchOperatorApproval:
 
         assert "Prompt: Pick a branch for\n[image/png, 4 bytes]" in mock_upsert.call_args.kwargs["body"]
 
-    @patch.object(LLMBranchOperator, "do_branch")
+    @patch.object(LLMBranchOperator, "do_branch", autospec=True)
     def test_execute_complete_approved_single_branch(self, mock_do_branch):
         """execute_complete branches into the approved task."""
         mock_do_branch.return_value = "task_a"
@@ -1270,9 +1303,9 @@ class TestLLMBranchOperatorApproval:
         result = op.execute_complete(ctx, generated_output="task_a", event=event)
 
         assert result == "task_a"
-        mock_do_branch.assert_called_once_with(ctx, "task_a")
+        mock_do_branch.assert_called_once_with(ANY, ctx, "task_a")
 
-    @patch.object(LLMBranchOperator, "do_branch")
+    @patch.object(LLMBranchOperator, "do_branch", autospec=True)
     def test_execute_complete_approved_multiple_branches(self, mock_do_branch):
         """execute_complete parses the JSON list back before branching."""
         mock_do_branch.return_value = ["task_a", "task_c"]
@@ -1284,7 +1317,7 @@ class TestLLMBranchOperatorApproval:
         result = op.execute_complete(ctx, generated_output='["task_a","task_c"]', event=event)
 
         assert result == ["task_a", "task_c"]
-        mock_do_branch.assert_called_once_with(ctx, ["task_a", "task_c"])
+        mock_do_branch.assert_called_once_with(ANY, ctx, ["task_a", "task_c"])
 
     @pytest.mark.db_test
     @pytest.mark.parametrize(
@@ -1296,8 +1329,8 @@ class TestLLMBranchOperatorApproval:
             (True, False, {"op2", "op3", "op4"}),
         ],
     )
-    @patch.object(LLMBranchOperator, "skip")
-    @patch.object(LLMBranchOperator, "do_branch")
+    @patch.object(LLMBranchOperator, "skip", autospec=True)
+    @patch.object(LLMBranchOperator, "do_branch", autospec=True)
     def test_execute_complete_reject_skips_downstream_except_teardowns(
         self, mock_do_branch, mock_skip, dag_maker, ignore_downstream_trigger_rules, with_teardown, expected
     ):
@@ -1316,29 +1349,28 @@ class TestLLMBranchOperatorApproval:
                 op4.as_teardown()
             op1 >> op2 >> op3 >> op4
         event = {"chosen_options": ["Reject"], "responded_by_user": {"id": "u1", "name": "admin"}}
-        ti = MagicMock()
-        ctx = MagicMock(**{"__getitem__": lambda self, key: {"task": op1, "ti": ti}[key]})
+        ctx = {"task": op1, "ti": sentinel.ti}
 
         result = op1.execute_complete(ctx, generated_output="op2", event=event)
 
         assert result is None
         mock_skip.assert_called_once()
-        assert mock_skip.call_args.kwargs["ti"] is ti
+        assert mock_skip.call_args.kwargs["ti"] is sentinel.ti
         assert {t.task_id for t in mock_skip.call_args.kwargs["tasks"]} == expected
         mock_do_branch.assert_not_called()
 
-    @patch.object(LLMBranchOperator, "log")
-    @patch.object(LLMBranchOperator, "skip")
-    @patch.object(LLMBranchOperator, "do_branch")
+    @patch.object(LLMBranchOperator, "log", spec=logging.Logger)
+    @patch.object(LLMBranchOperator, "skip", autospec=True)
+    @patch.object(LLMBranchOperator, "do_branch", autospec=True)
     def test_execute_complete_timed_out_reject_logs_the_approval_timeout(
         self, mock_do_branch, mock_skip, mock_log
     ):
         op = LLMBranchOperator(task_id="t", prompt="p", llm_conn_id="c")
         op.downstream_task_ids = {"task_a"}
         event = {"chosen_options": ["Reject"], "responded_by_user": None, "timedout": True}
-        task = MagicMock()
+        task = MagicMock(spec=BaseOperator)
         task.get_direct_relatives.return_value = []
-        ctx = MagicMock(**{"__getitem__": lambda self, key: {"task": task, "ti": MagicMock()}[key]})
+        ctx = {"task": task, "ti": sentinel.ti}
 
         op.execute_complete(ctx, generated_output="task_a", event=event)
 
@@ -1347,7 +1379,7 @@ class TestLLMBranchOperatorApproval:
         assert message == "%s Skipping downstream tasks..."
         assert "approval_timeout expired with on_approval_timeout='reject'" in str(error)
 
-    @patch.object(LLMBranchOperator, "do_branch")
+    @patch.object(LLMBranchOperator, "do_branch", autospec=True)
     def test_execute_complete_reject_fails_with_fail_on_reject(self, mock_do_branch):
         op = LLMBranchOperator(task_id="t", prompt="p", llm_conn_id="c", fail_on_reject=True)
         op.downstream_task_ids = {"task_a", "task_b"}
@@ -1358,7 +1390,7 @@ class TestLLMBranchOperatorApproval:
 
         mock_do_branch.assert_not_called()
 
-    @patch.object(LLMBranchOperator, "do_branch")
+    @patch.object(LLMBranchOperator, "do_branch", autospec=True)
     def test_execute_complete_with_modified_branch(self, mock_do_branch):
         """A reviewer-modified branch is used when it is a valid downstream task."""
         mock_do_branch.return_value = "task_b"
@@ -1374,9 +1406,9 @@ class TestLLMBranchOperatorApproval:
         result = op.execute_complete(ctx, generated_output="task_a", event=event)
 
         assert result == "task_b"
-        mock_do_branch.assert_called_once_with(ctx, "task_b")
+        mock_do_branch.assert_called_once_with(ANY, ctx, "task_b")
 
-    @patch.object(LLMBranchOperator, "do_branch")
+    @patch.object(LLMBranchOperator, "do_branch", autospec=True)
     def test_execute_complete_with_multiselect_modified_branches(self, mock_do_branch):
         """A list submitted by the multi-select review form branches into those tasks."""
         mock_do_branch.return_value = ["task_b", "task_c"]
@@ -1398,9 +1430,9 @@ class TestLLMBranchOperatorApproval:
         result = op.execute_complete(ctx, generated_output='["task_a"]', event=event)
 
         assert result == ["task_b", "task_c"]
-        mock_do_branch.assert_called_once_with(ctx, ["task_b", "task_c"])
+        mock_do_branch.assert_called_once_with(ANY, ctx, ["task_b", "task_c"])
 
-    @patch.object(LLMBranchOperator, "do_branch")
+    @patch.object(LLMBranchOperator, "do_branch", autospec=True)
     def test_execute_complete_rejects_invalid_modified_branch(self, mock_do_branch):
         """A reviewer-modified branch outside downstream_task_ids fails validation."""
         op = LLMBranchOperator(task_id="t", prompt="p", llm_conn_id="c", allow_modifications=True)
@@ -1416,7 +1448,7 @@ class TestLLMBranchOperatorApproval:
 
         mock_do_branch.assert_not_called()
 
-    @patch.object(LLMBranchOperator, "do_branch")
+    @patch.object(LLMBranchOperator, "do_branch", autospec=True)
     def test_execute_complete_rejects_empty_branch_list(self, mock_do_branch):
         """A reviewed empty list would skip every downstream task and must be rejected."""
         op = LLMBranchOperator(
@@ -1443,7 +1475,7 @@ class TestLLMBranchOperatorApproval:
         ["not json", '{"task_a": 1}', '["task_a", 2]'],
         ids=["malformed-json", "not-a-list", "non-string-item"],
     )
-    @patch.object(LLMBranchOperator, "do_branch")
+    @patch.object(LLMBranchOperator, "do_branch", autospec=True)
     def test_execute_complete_rejects_invalid_multi_branch_shapes(self, mock_do_branch, modified):
         """With allow_multiple_branches=True the reviewed output must be a JSON list of strings."""
         op = LLMBranchOperator(

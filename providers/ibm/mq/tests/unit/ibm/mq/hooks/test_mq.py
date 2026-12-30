@@ -1026,23 +1026,26 @@ class TestIBMMQConsumer:
         if consume_outcome == "mq_error":
             import ibmmq
 
-            consume_patch_kwargs = {
-                "side_effect": IBMMQError(
+            consume_patch = patch.object(
+                consumer,
+                "consume",
+                autospec=True,
+                side_effect=IBMMQError(
                     reason=ibmmq.CMQC.MQRC_CONNECTION_BROKEN,
                     comp=ibmmq.CMQC.MQCC_FAILED,
                     transient=False,
                     message="Connection failed",
-                )
-            }
+                ),
+            )
             resolved_exception = IBMMQError
         elif isinstance(consume_outcome, Exception):
-            consume_patch_kwargs = {"side_effect": consume_outcome}
+            consume_patch = patch.object(consumer, "consume", autospec=True, side_effect=consume_outcome)
             resolved_exception = type(consume_outcome)
         else:
-            consume_patch_kwargs = {"return_value": consume_outcome}
+            consume_patch = patch.object(consumer, "consume", autospec=True, return_value=consume_outcome)
             resolved_exception = None
 
-        with patch.object(consumer, "consume", **consume_patch_kwargs):
+        with consume_patch:
             consumer.run()
             event_loop.run_until_complete(asyncio.sleep(0))
 
@@ -1068,11 +1071,11 @@ class TestIBMMQConsumer:
         consumer.future.cancel()
 
         if exception_msg:
-            consume_kwargs = {"side_effect": consume_outcome}
+            consume_patch = patch.object(consumer, "consume", autospec=True, side_effect=consume_outcome)
         else:
-            consume_kwargs = {"return_value": consume_outcome}
+            consume_patch = patch.object(consumer, "consume", autospec=True, return_value=consume_outcome)
 
-        with patch.object(consumer, "consume", **consume_kwargs):
+        with consume_patch:
             with patch.object(consumer.loop, "call_soon_threadsafe", autospec=True) as mock_call:
                 consumer.run()
                 event_loop.run_until_complete(asyncio.sleep(0))
@@ -1092,11 +1095,12 @@ class TestIBMMQConsumer:
         self, consumer, event_loop, consume_outcome, expected_result, expected_error
     ):
         if isinstance(consume_outcome, Exception):
-            consume_kwargs = {"side_effect": consume_outcome}
-        else:
-            consume_kwargs = {"return_value": consume_outcome}
+            consume_patch = patch.object(consumer, "consume", autospec=True, side_effect=consume_outcome)
 
-        with patch.object(consumer, "consume", **consume_kwargs):
+        else:
+            consume_patch = patch.object(consumer, "consume", autospec=True, return_value=consume_outcome)
+
+        with consume_patch:
             with patch.object(
                 consumer.loop, "call_soon_threadsafe", wraps=consumer.loop.call_soon_threadsafe, autospec=True
             ) as mock_call:

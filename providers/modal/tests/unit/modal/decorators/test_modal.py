@@ -16,6 +16,7 @@
 # under the License.
 from __future__ import annotations
 
+import logging
 from datetime import timedelta
 from unittest import mock
 
@@ -127,10 +128,10 @@ class TestModalTask:
 
             operator = _operator(chatty())
 
-        with mock.patch.object(type(operator), "log", new_callable=mock.PropertyMock) as log:
+        with mock.patch.object(type(operator), "log", spec=logging.Logger) as log:
             run_task(operator)
 
-        logged = [call.args for call in log.return_value.info.call_args_list]
+        logged = [call.args for call in log.info.call_args_list]
         output_lines = [args for args in logged if args[0] == "%s"]
         assert output_lines == [("%s", "loading the model")], "only the function's output is logged"
 
@@ -422,7 +423,7 @@ class TestOnKill:
             operator = _operator(train())
         operator._sandbox = LocalSandbox(*ENTRYPOINT, tmp_path=tmp_path)
 
-        with mock.patch.object(type(operator), "log", new_callable=mock.PropertyMock) as log:
+        with mock.patch.object(type(operator), "log", spec=logging.Logger) as log:
             operator.on_kill()
 
-        assert "Failed to terminate" in log.return_value.warning.call_args.args[0]
+        assert "Failed to terminate" in log.warning.call_args.args[0]

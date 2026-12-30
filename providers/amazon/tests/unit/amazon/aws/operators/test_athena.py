@@ -89,7 +89,9 @@ class TestAthenaOperator:
             **self.default_op_kwargs, output_location="s3://test_s3_bucket/", aws_conn_id=None, dag=self.dag
         )
 
-        with mock.patch("airflow.providers.amazon.aws.links.athena.AthenaQueryResultsLink.persist") as m:
+        with mock.patch(
+            "airflow.providers.amazon.aws.links.athena.AthenaQueryResultsLink.persist", autospec=True
+        ) as m:
             self.mocked_athena_result_link = m
             yield
 
@@ -403,11 +405,9 @@ class TestAthenaOperator:
         mock_get_dataset.assert_any_call(ANY, "TEST_DATABASE", "DISCOUNTS")
         mock_get_dataset.assert_any_call(ANY, "TEST_DATABASE", "TEST_TABLE")
 
-    @mock.patch.object(AthenaHook, "region_name", new_callable=mock.PropertyMock)
+    @mock.patch.object(AthenaHook, "region_name", new="eu-west-1")
     @mock.patch.object(AthenaHook, "get_conn", autospec=True)
-    def test_operator_openlineage_data(self, mock_conn, mock_region_name):
-        mock_region_name.return_value = "eu-west-1"
-
+    def test_operator_openlineage_data(self, mock_conn):
         def mock_get_table_metadata(CatalogName, DatabaseName, TableName):
             with open(os.path.dirname(__file__) + "/athena_metadata.json") as f:
                 return json.load(f)[TableName]

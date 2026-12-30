@@ -29,6 +29,7 @@ import math
 import os
 import subprocess
 import sys
+import threading
 import traceback
 from collections.abc import Collection, Iterator, Mapping, MutableMapping, Sequence
 from concurrent.futures import ProcessPoolExecutor
@@ -40,6 +41,7 @@ from celery import Celery, states as celery_states
 from celery.backends.base import BaseBackend, BaseKeyValueStoreBackend
 from celery.backends.database import DatabaseBackend, Task as TaskDb, session_cleanup
 from celery.signals import import_modules as celery_import_modules
+from kombu.utils.compat import detect_environment
 from sqlalchemy import select
 from sqlalchemy.exc import DatabaseError, InterfaceError, InvalidRequestError
 from sqlalchemy.orm.exc import StaleDataError
@@ -242,6 +244,31 @@ def on_celery_import_modules(*args, **kwargs):
     gc.freeze()
 
 
+def _shares_process_with_other_workloads() -> bool:
+    """Return whether the worker pool (gevent, eventlet or threads) runs several workloads in this process."""
+    return detect_environment() != "default" or threading.current_thread() is not threading.main_thread()
+
+
+def _reject_connection_test(workload: workloads.TestConnection) -> None:
+    """
+    Report a connection test as failed without running it.
+
+    The scheduler ignores executor events for connection tests, so raising would leave the user waiting for
+    the test to time out, without the actual reason.
+    """
+    from airflow.executors.base_executor import get_execution_api_server_url
+    from airflow.sdk.api.client import Client
+    from airflow.sdk.api.datamodels._generated import ConnectionTestState
+
+    message = (
+        "Connection tests are not supported on Celery workers using the gevent, eventlet or threads pool. "
+        "Use a queue served by a worker with the prefork or solo pool."
+    )
+    log.error("Rejecting connection test %s: %s", workload.connection_test_id, message)
+    client = Client(base_url=get_execution_api_server_url(), token=workload.token)
+    client.connection_tests.update_state(workload.connection_test_id, ConnectionTestState.FAILED, message)
+
+
 # Once Celery 5.5 is out of beta, we can pass `pydantic=True` to the decorator and it will handle the validation
 # and deserialization for us.
 @app.task(name="execute_workload")
@@ -252,7 +279,7 @@ def execute_workload(input: str) -> None:
     from celery.exceptions import Ignore
     from pydantic import TypeAdapter
 
-    from airflow.executors.workloads import ExecutorWorkload
+    from airflow.executors.workloads import ExecutorWorkload, TestConnection
 
     decoder = TypeAdapter[ExecutorWorkload](ExecutorWorkload)
     workload = decoder.validate_json(input)
@@ -260,6 +287,12 @@ def execute_workload(input: str) -> None:
     celery_task_id = app.current_task.request.id
 
     log.info("[%s] Executing workload in Celery: %s", celery_task_id, workload)
+
+    # A connection test puts the tested credentials in os.environ, where a workload running in the same
+    # process could pick them up instead of the saved connection.
+    if isinstance(workload, TestConnection) and _shares_process_with_other_workloads():
+        _reject_connection_test(workload)
+        return
 
     try:
         subprocess_logs_to_stdout = _celery_task_logs_to_stdout_override()

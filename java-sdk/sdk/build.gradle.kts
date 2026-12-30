@@ -275,7 +275,6 @@ abstract class GenerateDagDslTask : DefaultTask() {
         val fieldType: String,
         val attrType: String,
         val attrDefault: String,
-        val defaultJson: String?,
         val doc: String,
         val notBlank: Boolean = false,
     )
@@ -321,7 +320,6 @@ abstract class GenerateDagDslTask : DefaultTask() {
                     "STRING",
                     "String",
                     quote(default.asText("")),
-                    defaultJson,
                     "Airflow's `$key` setting.",
                 )
             "boolean" ->
@@ -331,7 +329,6 @@ abstract class GenerateDagDslTask : DefaultTask() {
                     "BOOLEAN",
                     "Boolean",
                     default.asBoolean(false).toString(),
-                    defaultJson,
                     "Airflow's `$key` setting.",
                 )
             "integer", "number" ->
@@ -342,7 +339,6 @@ abstract class GenerateDagDslTask : DefaultTask() {
                         "NUMBER",
                         "Double",
                         if (defaultJson != null) default.asDouble().toString() else "-1.0",
-                        defaultJson,
                         "Airflow's `$key` setting.",
                     )
                 } else {
@@ -352,7 +348,6 @@ abstract class GenerateDagDslTask : DefaultTask() {
                         "INTEGER",
                         "Int",
                         if (defaultJson != null) default.asInt().toString() else "-1",
-                        defaultJson,
                         "Airflow's `$key` setting.",
                     )
                 }
@@ -367,7 +362,6 @@ abstract class GenerateDagDslTask : DefaultTask() {
                     } else {
                         quote("")
                     },
-                    defaultJson,
                     "Airflow's `$key` setting; an ISO-8601 duration such as `\"PT5M\"`.",
                 )
             "datetime" ->
@@ -377,7 +371,6 @@ abstract class GenerateDagDslTask : DefaultTask() {
                     "DATETIME",
                     "String",
                     quote(""),
-                    defaultJson,
                     "Airflow's `$key` setting; an ISO-8601 date-time such as `\"2026-01-01T00:00:00Z\"`.",
                 )
             "array" ->
@@ -388,7 +381,6 @@ abstract class GenerateDagDslTask : DefaultTask() {
                         "STRING_ARRAY",
                         "Array<String>",
                         "[]",
-                        defaultJson,
                         "Airflow's `$key` setting.",
                     )
                 } else {
@@ -400,8 +392,10 @@ abstract class GenerateDagDslTask : DefaultTask() {
 
     @TaskAction
     fun generate() {
-        // Python-only "operator" keys deliberately not exposed, mirroring the
-        // Go SDK's TaskSpec generator exclusion list.
+        // Keys left out of the generated @Airflow.Task attributes and SchemaFields.TASK: Python-only
+        // "operator" keys, keys a method or annotation of their own sets (is_setup through
+        // @Airflow.Setup, returns_dag_result through @Airflow.Result), and on_failure_fail_dagrun,
+        // which only a teardown takes.
         val excludedTaskKeys =
             setOf(
                 "doc",
@@ -415,6 +409,8 @@ abstract class GenerateDagDslTask : DefaultTask() {
                 "is_teardown",
                 "on_failure_fail_dagrun",
                 "returns_dag_result",
+                // The flag marks a task that has a retry policy, so an author cannot set it.
+                "has_retry_policy",
                 // Edges come from before/after, never from configuration.
                 "downstream_task_ids",
             )
@@ -457,7 +453,6 @@ abstract class GenerateDagDslTask : DefaultTask() {
                         "STRING",
                         "String",
                         quote(""),
-                        null,
                         "`\"@once\"`, `\"@continuous\"`, a cron expression, or empty for no schedule.",
                     ),
                 )
@@ -473,7 +468,6 @@ abstract class GenerateDagDslTask : DefaultTask() {
                         "STRING",
                         "String",
                         quote(""),
-                        null,
                         "Queue each task of the Dag runs on, unless the task sets its own `queue`. It cannot be blank.",
                     ),
                 )
@@ -647,6 +641,27 @@ abstract class GenerateDagDslTask : DefaultTask() {
             |  )
             |
             |  /**
+            |   * Marks a task method whose return value is part of the Dag run's result, as Python's
+            |   * `@result` does. It goes on a method that [Task], [Setup] or [Teardown] declares, and
+            |   * `GET /api/v2/dags/{dag_id}/dagRuns/{run_id}/wait?interval=1` then returns the value
+            |   * under the task's ID:
+            |   *
+            |   * ```java
+            |   * @Airflow.Result
+            |   * @Airflow.Task(id = "total")
+            |   * public long total(long rows) { return rows * 2; }
+            |   * ```
+            |   *
+            |   * A Dag built with [DagDef] calls `result()` on the task's handle instead. Beside [If],
+            |   * [Switch] or [Until], on a method that returns a `TriggerDagRun` or on one inside a
+            |   * [Loop] class, it fails the build. A task that sets `do_xcom_push` to `false` cannot be a
+            |   * result either: the Dag then fails to load.
+            |   */
+            |  @Target(AnnotationTarget.FUNCTION)
+            |  @MustBeDocumented
+            |  annotation class Result
+            |
+            |  /**
             |   * Marks a task method whose `boolean` picks one of two tasks; the
             |   * other is skipped.
             |   *
@@ -789,6 +804,54 @@ abstract class GenerateDagDslTask : DefaultTask() {
             |  )
             |
             |  /**
+            |   * Marks a static method of the [Dag] class that returns the params of the Dag
+            |   * or of one of its tasks, as a `Map<String, Param>`.
+            |   *
+            |   * Annotation attributes have to be constants, so a map of params cannot be an
+            |   * attribute. The generated builder calls the method instead. The trigger
+            |   * form lists the params in the map's iteration order, and the Dag version's
+            |   * hash depends on that order. A `LinkedHashMap` or a `SortedMap` keeps its
+            |   * order, so use a `LinkedHashMap` to choose it. Any other map is sorted by
+            |   * name, including a wrapper such as `Collections.unmodifiableMap(linked)`,
+            |   * which loses its order. A param name cannot be empty.
+            |   *
+            |   * A Dag with a schedule cannot have a `Param.required()` param, as in Python:
+            |   * serializing it fails, and Airflow shows an import error. The SDK does not
+            |   * check a default against its schema, which Airflow does only when a run is
+            |   * created, so a scheduled Dag with a default that does not match fails every run.
+            |   *
+            |   * ```java
+            |   * @Airflow.Params
+            |   * static Map<String, Param> params() {
+            |   *   var params = new LinkedHashMap<String, Param>();
+            |   *   params.put("region", Param.of("us").schema(Map.of("enum", List.of("us", "eu"))));
+            |   *   params.put("owner", Param.required().schema(Map.of("type", "string")));
+            |   *   return params;
+            |   * }
+            |   *
+            |   * @Airflow.Params(task = "report")
+            |   * static Map<String, Param> reportParams() {
+            |   *   // One param, so there is no order to choose.
+            |   *   return Map.of("dry_run", Param.of(false));
+            |   * }
+            |   * ```
+            |   *
+            |   * The method takes no parameters, is static and is not private, and its return type
+            |   * is assignable to `Map<String, Param>`, such as `LinkedHashMap<String, Param>`.
+            |   * A Dag class has at most one method for the Dag and one for each task. The
+            |   * compiler reports an error on the method.
+            |   *
+            |   * @param task ID of the task whose own params the method returns, which override
+            |   *    the Dag's for that task. A task inside a task group or a loop is named by its full
+            |   *    dotted ID, such as `extract.load`. Empty means the Dag's params.
+            |   */
+            |  @Target(AnnotationTarget.FUNCTION)
+            |  @MustBeDocumented
+            |  annotation class Params(
+            |    val task: String = "",
+            |  )
+            |
+            |  /**
             |   * Marks the nested class that declares this Dag's task graph.
             |   *
             |   * Declare it as a `static` nested class that implements the generated
@@ -917,14 +980,12 @@ abstract class GenerateDagDslTask : DefaultTask() {
 
         fun tableLines(fields: List<DslField>): String =
             fields.joinToString("\n") { f ->
-                val defaultRepr = f.defaultJson?.let { quote(it) } ?: "null"
                 listOf(
                     "      \"${f.key}\" to",
                     "        Field(",
                     "          \"${f.key}\",",
                     "          \"${f.attribute}\",",
                     "          FieldType.${f.fieldType},",
-                    "          $defaultRepr,",
                     "          ${f.notBlank},",
                     "        ),",
                 ).joinToString("\n")
@@ -936,13 +997,11 @@ abstract class GenerateDagDslTask : DefaultTask() {
             indent: Int,
         ): String {
             val pad = " ".repeat(indent)
-            val defaultRepr = f.defaultJson?.let { quote(it) } ?: "null"
             return listOf(
                 "${pad}Field(",
                 "$pad  \"${f.key}\",",
                 "$pad  \"${f.attribute}\",",
                 "$pad  FieldType.${f.fieldType},",
-                "$pad  $defaultRepr,",
                 "$pad  ${f.notBlank},",
                 "$pad)",
             ).joinToString("\n")

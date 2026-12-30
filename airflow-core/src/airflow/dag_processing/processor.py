@@ -42,6 +42,7 @@ from airflow.callbacks.callback_requests import (
 from airflow.configuration import conf
 from airflow.dag_processing.bundles.base import BundleParseContext, BundleVersionLock
 from airflow.dag_processing.dagbag import BundleDagBag, DagBag, LangSDKSerializedDAG
+from airflow.sdk._shared.secrets_masker import redact  # noqa: SDK001
 from airflow.sdk.exceptions import TaskNotFound
 from airflow.sdk.execution_time import supervisor, task_runner
 from airflow.sdk.execution_time.comms import (
@@ -291,7 +292,8 @@ def _parse_file(
     result = DagFileParsingResult(
         fileloc=msg.file,
         serialized_dags=serialized_dags,
-        import_errors=bag.import_errors,
+        # Redact here: only this process has registered every connection and variable the file read.
+        import_errors={path: str(redact(error)) for path, error in bag.import_errors.items()},
         warnings=[
             *stability_check_result.get_formatted_warnings(bag.dag_ids),
             *(
@@ -755,16 +757,17 @@ class BaseDagFileProcessorProcess(WatchedSubprocess, LoggingMixin):
     """
     Parse one Dag file in a child process for the Dag processor manager.
 
-    The child's output goes to the file's parse log, and its requests are answered with
+    The child's output goes to the file's parse log, or to stdout when
+    ``[logging] dag_processor_log_target`` is ``stdout``, and its requests are answered with
     :attr:`client`. The parse is done once the child has exited and all its sockets are closed;
     :attr:`parsing_result` then holds what it sent. Subclasses start the child and send it the
     parse request.
     """
 
-    logger_filehandle: BinaryIO = attrs.field(  # type: ignore[assignment]  # mypy picks the text overload
+    logger_filehandle: BinaryIO | None = attrs.field(  # type: ignore[assignment]  # mypy picks the text overload
         factory=functools.partial(open, os.devnull, "wb")
     )
-    """The file's parse log, which the process closes. Without one, the output is discarded."""
+    """The file's parse log, which the process closes, or ``None`` when the logs go to stdout."""
     parsing_result: DagFileParsingResult | None = None
     parse_source: DagParseSource = attrs.field(factory=DagParseSource)
     dispatch_sequence: int = 0
@@ -787,14 +790,6 @@ class BaseDagFileProcessorProcess(WatchedSubprocess, LoggingMixin):
     _api_parse_context: DagParseContext | None = attrs.field(init=False, default=None)
     api_request_error: str | None = attrs.field(init=False, default=None)
     """The Execution API request that failed while parsing; Dag code may then have used a fallback value."""
-
-    def _get_target_loggers(self) -> tuple[FilteringBoundLogger, ...]:
-        base = super()._get_target_loggers()
-        if not self.subprocess_logs_to_stdout:
-            return base
-        return tuple(
-            logger.bind(dag_file=self.dag_file_rel_path, bundle_name=self.bundle_name) for logger in base
-        )
 
     def _create_log_forwarder(
         self,
@@ -946,6 +941,8 @@ class BaseDagFileProcessorProcess(WatchedSubprocess, LoggingMixin):
 
     def close(self):
         self.cleanup_sockets_after_kill()
+        if self.logger_filehandle is None:
+            return
         try:
             self.logger_filehandle.close()
         except OSError:

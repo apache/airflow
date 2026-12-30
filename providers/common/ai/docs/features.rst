@@ -61,6 +61,9 @@ Run a model or an agent
      - Sends many prompts through the OpenAI, Anthropic or Gemini batch API at about half the
        per-token price.
      - None
+   * - :doc:`MCPToolOperator <operators/mcp>`
+     - Calls one tool you name on an MCP server, without a model.
+     - ``mcp``
    * - :doc:`Document and RAG pipelines <rag_pipelines>`
      - Loads documents, embeds them and retrieves the passages closest to a question.
      - ``llamaindex``, and install the vendor's package for vendors other than OpenAI;
@@ -193,7 +196,7 @@ These configure ``@task.agent`` and ``AgentOperator``.
    * - :doc:`Agent memory <memory>`
      - Pydantic AI's ``Memory`` capability keeps notes the agent writes in one Dag run
        and reads in the next.
-     - ``memory``
+     - ``memory``, ``memory-git``
    * - :ref:`Prompt caching <agent-prompt-caching>`
      - Marks the repeated start of each request for caching on Anthropic, and on the
        Bedrock and OpenRouter models that support it, so later requests pay less for it;

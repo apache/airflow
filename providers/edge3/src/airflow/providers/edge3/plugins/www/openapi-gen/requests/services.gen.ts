@@ -290,7 +290,7 @@ export class UiService {
     
     /**
      * Jobs
-     * Return Edge Jobs.
+     * Return Edge Jobs of the Dags the user can read, and those that belong to no Dag.
      * @param data The data for the request.
      * @param data.dagIdPattern
      * @param data.runIdPattern
