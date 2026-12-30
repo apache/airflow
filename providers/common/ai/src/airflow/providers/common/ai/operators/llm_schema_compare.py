@@ -98,9 +98,10 @@ class LLMSchemaCompareOperator(LLMOperator):
        across multiple database connections (all must resolve to ``DbApiHook``).
 
     ``data_sources``, ``db_conn_ids`` and ``table_names`` are template fields and also accept
-    an upstream task's output. Their contents are validated when the task runs, after rendering.
-    ``data_sources`` or ``db_conn_ids`` rendering to ``None`` fails the task; use ``[]`` for no
-    sources.
+    an upstream task's output. A list, tuple or set is counted when the task is created. An argument
+    that is itself a template or an upstream output is checked when the task runs, after rendering,
+    and so are types and items. ``data_sources`` or ``db_conn_ids`` rendering to ``None`` fails the
+    task; use ``[]`` for no sources.
 
     :param prompt: Instructions for the LLM on what to compare and flag.
     :param llm_conn_id: Connection ID for the LLM provider.
@@ -177,15 +178,53 @@ class LLMSchemaCompareOperator(LLMOperator):
         self.context_strategy = context_strategy
         self.system_prompt = system_prompt
 
-        if data_sources is None and db_conn_ids is None:
+        # Template fields are not rendered yet, so read only the type and length of literal containers:
+        # rendering keeps the length (a set can only shrink). _validate_sources checks again after rendering.
+        self._check_source_counts(
+            self._get_literal_length(self.data_sources),
+            self._get_literal_length(self.db_conn_ids),
+            self._get_literal_length(self.table_names),
+        )
+
+    @staticmethod
+    def _get_literal_length(value: object) -> int | None:
+        """Return the length of a literal container, or None for a value only known when the task runs."""
+        return len(value) if isinstance(value, (list, tuple, set, frozenset)) else None
+
+    @staticmethod
+    def _check_source_counts(
+        data_source_count: int | None, db_conn_count: int | None, table_count: int | None
+    ) -> None:
+        """
+        Check how many sources there are; ``None`` is a count that is not known yet.
+
+        Raises only when no value of the unknown counts could pass.
+        """
+        if data_source_count == 0 and db_conn_count == 0:
             raise ValueError("Provide at least one of 'data_sources' or 'db_conn_ids'.")
 
-        # With data_sources, db_conn_ids may render empty and then needs no table_names.
-        if data_sources is None and table_names is None:
+        # An unknown db_conn_ids can still be empty, which passes only with two or more data_sources.
+        if table_count == 0 and (
+            db_conn_count
+            or (db_conn_count is None and data_source_count is not None and data_source_count < 2)
+        ):
             raise ValueError("'table_names' is required when using 'db_conn_ids'.")
 
+        if data_source_count is None or db_conn_count is None:
+            return
+        db_source_count = 0
+        if db_conn_count:
+            if table_count is None:
+                return
+            db_source_count = db_conn_count * table_count
+        if data_source_count + db_source_count < 2:
+            raise ValueError(
+                "Provide at-least two combinations of 'db_conn_ids' and 'table_names' or 'data_sources' "
+                "to compare."
+            )
+
     def _validate_sources(self) -> None:
-        """Validate the data source arguments, which are only final once templates are rendered."""
+        """Validate the data source arguments after templates are rendered."""
         # Native rendering returns a generator for filters such as map and select.
         for name in ("data_sources", "db_conn_ids", "table_names"):
             value = getattr(self, name)
@@ -225,21 +264,12 @@ class LLMSchemaCompareOperator(LLMOperator):
                         f"'data_sources[{index}]' must be a DataSourceConfig, got {type(source).__name__}."
                     )
 
-        if not self.data_sources and not self.db_conn_ids:
-            raise ValueError("Provide at least one of 'data_sources' or 'db_conn_ids'.")
-
-        if self.db_conn_ids and not self.table_names:
-            raise ValueError("'table_names' is required when using 'db_conn_ids'.")
-
-        total_sources = len(self.data_sources)
         # table_names is unused, and not type-checked, without db_conn_ids.
-        if self.db_conn_ids:
-            total_sources += len(self.db_conn_ids) * len(self.table_names)
-        if total_sources < 2:
-            raise ValueError(
-                "Provide at-least two combinations of 'db_conn_ids' and 'table_names' or 'data_sources' "
-                "to compare."
-            )
+        self._check_source_counts(
+            len(self.data_sources),
+            len(self.db_conn_ids),
+            len(self.table_names) if self.db_conn_ids else None,
+        )
 
     @staticmethod
     def _get_db_hook(conn_id: str) -> DbApiHook:

@@ -47,13 +47,17 @@ Provide ``db_conn_ids`` pointing to two or more database connections and
     :end-before: [END howto_operator_llm_schema_compare_basic]
 
 ``db_conn_ids``, ``table_names`` and ``data_sources`` can be Jinja templates or an
-upstream task's output. Their contents and the number of sources are checked when the
-task runs, after rendering. A Jinja template renders a list only with
+upstream task's output. A list, tuple or set is counted when the task is created, even if its
+items are templates, so the Dag import fails if the counts are already wrong, whatever the
+templates and upstream outputs resolve to. An argument that is itself a template or an upstream
+output is counted when the task runs, after rendering. Types and items are also checked then.
+A Jinja template renders a list only with
 ``render_template_as_native_obj=True``, set on the Dag, or on the task from Airflow 3.2; a
 string value fails the task. So does ``data_sources`` or ``db_conn_ids`` rendering to
 ``None``: an upstream task with no sources to add must return ``[]``. A mapped task is
 different: a ``None`` passed through ``.expand()`` counts as omitting the argument, so the
-task compares only the remaining sources, and fails if there are fewer than two.
+task compares only the remaining sources, and fails if there are fewer than two. A mapped task
+is created when it runs, so these checks fail that task instead of the Dag import.
 ``table_names`` is ignored when there are no ``db_conn_ids``. Fields inside a
 ``DataSourceConfig`` are not rendered; template the whole list instead.
 

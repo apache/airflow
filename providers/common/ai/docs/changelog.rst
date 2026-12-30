@@ -26,14 +26,19 @@ Changelog
 ---------
 
 .. warning::
-  ``LLMSchemaCompareOperator`` **checks its sources when the task runs**
+  ``LLMSchemaCompareOperator`` **checks templated sources when the task runs**
 
-  The number of sources and the contents of ``data_sources``, ``db_conn_ids`` and
-  ``table_names`` are now checked after rendering, so a mistake in them fails the task instead of
-  the Dag import. This also applies to ``@task.llm_schema_compare``. Some inputs that used to run
-  now fail:
+  A list, tuple or set passed as ``data_sources``, ``db_conn_ids`` or ``table_names`` is still
+  counted at Dag import, as before, even when its items are templates. A mapped task is created
+  when it runs, so its checks fail that task, as before. An argument that is itself a template or
+  an upstream task's output is checked after rendering, so a mistake in it fails the task instead
+  of the Dag import. The type of each argument and of the ``data_sources`` items is also checked
+  when the task runs, so a wrong type written directly, such as a single ``DataSourceConfig``
+  without a list, can now fail the task instead of the Dag import. This also applies to
+  ``@task.llm_schema_compare``. Some inputs that used to run now fail:
 
-  * a native template that leaves only one source in total;
+  * a native template, or a set whose items render to the same value, that leaves only one source
+    in total;
   * a native template that renders empty ``table_names`` next to ``db_conn_ids`` when
     ``data_sources`` has entries. The connections were silently skipped before;
   * a dict for any of the three arguments in use;
