@@ -5058,7 +5058,7 @@ docs = [{ name = "apache-airflow-devel-common", extras = ["docs"], editable = "d
 
 [[package]]
 name = "apache-airflow-providers-common-compat"
-version = "1.24.0"
+version = "1.24.1"
 source = { editable = "providers/common/compat" }
 dependencies = [
     { name = "apache-airflow" },

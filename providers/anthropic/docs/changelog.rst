@@ -28,26 +28,29 @@ Changelog
   removed in a minor release. Anthropic's Managed Agents API is in beta, and these features
   follow it. See :doc:`stability`.
 
-.. note::
-  On Airflow 3.3 or later, killing a deferred ``AnthropicBatchSensor`` (for example, marking it failed or
-  successful, or clearing it) no longer cancels the Message Batch. Airflow calls a trigger's ``on_kill``
-  when a user kills a deferred task (see
-  :ref:`Writing Deferrable Operators <apache-airflow:deferring/writing>`), and the sensor's trigger used to
-  cancel the batch there. The sensor does not own the batch it waits for, so it now leaves the batch
-  running. To stop the batch, cancel it yourself.
-  Sensors that are already deferred when you upgrade still cancel the batch.
-  A sensor deferred by an upgraded worker fails if a triggerer on an older provider picks it up, either during
-  a rolling upgrade or after a rollback. Clear the task once workers and triggerers run the same version.
-  (With ``soft_fail`` or ``never_fail``, the task is skipped instead.)
-
 1.3.0
 .....
+
+.. note::
+    On Airflow 3.3 or later, marking a deferred ``AnthropicBatchSensor`` failed or successful,
+    or clearing it, no longer cancels the Message Batch. The sensor only monitors the batch.
+    To stop it, cancel the batch separately. Sensors already deferred at upgrade time still
+    cancel the batch when killed (see :ref:`Writing Deferrable Operators <apache-airflow:deferring/writing>`).
+
+    Upgrade triggerers before workers. During a rolling upgrade or rollback, an older triggerer
+    cannot load a sensor deferred by an upgraded worker. The task fails or, with ``soft_fail``
+    or ``never_fail``, is skipped. Clear the task once workers and triggerers run the same version.
 
 Features
 ~~~~~~~~
 
 * ``Add asynchronous batch retrieval and cancellation to AnthropicHook and poll batches with the async client (#79333)``
 * ``Add asynchronous session polling and archiving to AnthropicHook for deferred agent runs (#79331)``
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Keep the batch running when a deferred AnthropicBatchSensor is killed (#80113)``
 
 Doc-only
 ~~~~~~~~
