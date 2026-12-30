@@ -301,6 +301,14 @@ class TestResolveVersionData:
         assert _resolve_version_data(dag_version, bundle_version) == expected
 
 
+def _withhold_callback_message(definition: dict) -> dict:
+    """Return the definition as a diff shows it, without the message its callback is called with."""
+    encoded = json.dumps(definition)
+    for message in ("original", "changed"):
+        encoded = encoded.replace(f'"{message}"', '"***"')
+    return json.loads(encoded)
+
+
 class TestDagVersionGetDiff:
     @pytest.fixture
     def dag_id(self, dag_maker, session):
@@ -609,8 +617,8 @@ class TestDagVersionGetDiff:
             assert change["category"] == "deadline"
             assert change["impact"] == "execution"
             if values_status == "available":
-                assert change["before_value"] == [definitions[0]]
-                assert change["after_value"] == [definitions[1]]
+                assert change["before_value"] == [_withhold_callback_message(definitions[0])]
+                assert change["after_value"] == [_withhold_callback_message(definitions[1])]
         assert [version.serialized_dag.data for version in versions] == stored_payloads
 
     @pytest.mark.parametrize(
@@ -689,8 +697,8 @@ class TestDagVersionGetDiff:
             assert deadline_changes == []
         else:
             assert len(deadline_changes) == 1
-            assert deadline_changes[0]["before_value"] == [definitions[0]]
-            assert deadline_changes[0]["after_value"] == [definitions[1]]
+            assert deadline_changes[0]["before_value"] == [_withhold_callback_message(definitions[0])]
+            assert deadline_changes[0]["after_value"] == [_withhold_callback_message(definitions[1])]
         assert DagVersion.get_version(dag_id, 1, session=session).serialized_dag.data == inline_data
 
     @pytest.mark.parametrize("missing_version", [1, 2])

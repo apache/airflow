@@ -48,6 +48,7 @@ from airflow.serialization.dag_version_diff import (
     _DIFF_V1_PUBLIC_TASK_GROUP_FIELDS,
     _DIFF_V1_REDACTED_SCHEMA_TASK_FIELDS,
     _DIFF_V1_TASK_GROUP_METADATA_FIELDS,
+    _DIFF_V1_WITHHELD_VALUE_FIELDS,
     MAX_ALLOWED_CHANGES,
     SUPPORTED_SERIALIZED_DAG_SCHEMA_VERSIONS,
     build_serialized_dag_diff,
@@ -294,7 +295,11 @@ def test_build_diff_exposes_serializer_only_field_names_without_private_values(
     assert change["category"] == expected_category
     assert change["impact"] == ("metadata" if field == "_operator_name" else "execution")
     if include_values:
-        assert change["after_value"] == stored_fields[field]
+        if field in _DIFF_V1_WITHHELD_VALUE_FIELDS:
+            assert "private_before" not in json.dumps([change["before_value"], change["after_value"]])
+            assert json.dumps(change["after_value"]).count("***") == 3  # The kind of input and both values.
+        else:
+            assert change["after_value"] == stored_fields[field]
         assert change["before_digest"] != change["after_digest"]
     else:
         assert "private_" not in json.dumps(result)
@@ -1477,6 +1482,67 @@ def test_build_diff_reports_categories_digests_and_values() -> None:
     assert changes["/dag/tags/old"]["category"] == "metadata"
     assert changes["/provenance/bundle_version"]["category"] == "provenance"
     assert changes["/provenance/bundle_version"]["impact"] == "provenance"
+
+
+@pytest.mark.enable_redact
+def test_build_diff_masks_values_under_sensitive_keys_and_of_fields_a_task_needs() -> None:
+    def build_payload(value: str) -> dict[str, Any]:
+        with DAG("dag", schedule=None, default_args={"env": {"password": value}, "retries": 1}) as dag:
+            BashOperator(
+                task_id="get_token",
+                bash_command="run",
+                env={"api_key": value, "REGION": value},
+                executor_config={"image": value, "privileged": False, "extra": {"__type": value}},
+            )
+            BashOperator.partial(task_id="mapped").expand(bash_command=[value])
+        return _serialize_dag(dag)
+
+    base, target = build_payload("old"), build_payload("new")
+    changes = {
+        change["path"]: change
+        for change in build_serialized_dag_diff(base_data=base, target_data=target, include_values=True)[
+            "changes"
+        ]
+    }
+
+    def get_values(path: str) -> list[Any]:
+        return [changes[path]["before_value"], changes[path]["after_value"]]
+
+    assert get_values("/dag/tasks/get_token/custom_fields") == [
+        {"bash_command": "run", "env": {"REGION": "old", "api_key": "***"}},
+        {"bash_command": "run", "env": {"REGION": "new", "api_key": "***"}},
+    ]
+    executor_config = {
+        "__type": "dict",
+        "__var": {
+            "image": "***",
+            "privileged": False,
+            "extra": {"__type": "dict", "__var": {"__type": "***"}},
+        },
+    }
+    assert get_values("/dag/tasks/get_token/executor_config") == [executor_config, executor_config]
+    for path in (
+        "/dag/tasks/get_token/executor_config",
+        "/dag/tasks/mapped/expand_input",
+        "/dag/default_args/custom_fields",
+    ):
+        assert changes[path]["operation"] == "changed"
+        assert changes[path]["before_digest"] == changes[path]["after_digest"]
+        assert '"old"' not in json.dumps(changes[path])
+
+    # A task that was added is reported whole.
+    base["dag"]["tasks"] = []
+    [added] = [
+        change
+        for change in build_serialized_dag_diff(base_data=base, target_data=target, include_values=True)[
+            "changes"
+        ]
+        if change["path"] == "/dag/tasks/get_token"
+    ]
+    task = added["after_value"]["__var"]
+    assert task["task_id"] == "get_token"
+    assert task["env"] == {"REGION": "new", "api_key": "***"}
+    assert task["executor_config"] == executor_config
 
 
 def test_build_diff_digests_escaped_surrogates() -> None:
