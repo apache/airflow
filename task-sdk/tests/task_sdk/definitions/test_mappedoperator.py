@@ -457,20 +457,21 @@ def test_mapped_render_nested_template_fields(create_runtime_ti, mock_supervisor
 
 
 @pytest.mark.parametrize(
-    ("map_index", "expected"),
+    ("in_list", "xcom_values", "map_index", "expected"),
     [
-        pytest.param(0, "{{ ds }}", id="0"),
-        pytest.param(1, 2, id="1"),
+        pytest.param(True, {"arg1": "{{ ds }}"}, 0, "2024-12-01", id="literal-dict"),
+        pytest.param(True, {"arg1": "{{ ds }}"}, 1, "{{ ds }}", id="upstream-dict-in-list"),
+        pytest.param(False, [{"arg1": "{{ ds }}"}, {"arg1": 2}], 0, "{{ ds }}", id="upstream-list"),
+        pytest.param(False, [{"arg1": "{{ ds }}"}, {"arg1": 2}], 1, 2, id="upstream-list-second-dict"),
     ],
 )
-def test_expand_kwargs_render_template_fields_validating_operator(
-    map_index, expected, create_runtime_ti, mock_supervisor_comms
+def test_expand_kwargs_renders_only_literal_dicts(
+    in_list, xcom_values, map_index, expected, create_runtime_ti, mock_supervisor_comms
 ):
     with DAG("test_dag"):
         task1 = BaseOperator(task_id="op1")
-        mapped = MockOperator.partial(task_id="a", arg2="{{ ti.task_id }}").expand_kwargs(task1.output)
-
-    xcom_values = [{"arg1": "{{ ds }}"}, {"arg1": 2}]
+        kwargs = [{"arg1": "{{ ds }}"}, task1.output] if in_list else task1.output
+        mapped = MockOperator.partial(task_id="a", arg2="{{ ti.task_id }}").expand_kwargs(kwargs)
 
     def mock_comms(msg):
         if isinstance(msg, GetXCom):
@@ -789,29 +790,6 @@ def test_expand_kwargs_literal_row_renders_upstream_output(create_runtime_ti, mo
     ti.task.render_template_fields(context=ti.get_template_context())
     assert ti.task.arg1 == "{{ ti.task_id }}"  # Resolved when the field renders, as when passed directly.
     assert ti.task.arg2 == "2024-12-01"
-
-
-@pytest.mark.parametrize(
-    ("map_index", "expected"),
-    [
-        pytest.param(0, "2024-12-01", id="literal-dict"),
-        pytest.param(1, "{{ ds }}", id="upstream-dict"),
-    ],
-)
-def test_expand_kwargs_renders_only_literal_dicts(
-    map_index, expected, create_runtime_ti, mock_supervisor_comms
-):
-    with DAG("test_dag"):
-        task1 = BaseOperator(task_id="op1")
-        mapped = MockOperator.partial(task_id="a").expand_kwargs([{"arg1": "{{ ds }}"}, task1.output])
-
-    mock_supervisor_comms.send.return_value = XComResult(
-        key=BaseXCom.XCOM_RETURN_KEY, value={"arg1": "{{ ds }}"}
-    )
-
-    ti = create_runtime_ti(task=mapped, map_index=map_index)
-    ti.task.render_template_fields(context=ti.get_template_context())
-    assert ti.task.arg1 == expected
 
 
 def test_expand_kwargs_decorated_upstream_dict_is_not_rendered(create_runtime_ti, mock_supervisor_comms):
