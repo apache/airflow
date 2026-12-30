@@ -25,7 +25,7 @@ import { useDashboardServiceDagStats } from "openapi/queries";
 import { NeedsReviewButtonWithModal } from "src/components/NeedsReviewButton";
 import { StatsCard } from "src/components/StatsCard";
 
-import { useAutoRefresh } from "src/utils";
+import { getErrorStatus, useAutoRefresh } from "src/utils";
 
 import { DagImportErrors } from "./DagImportErrors";
 import { FailingTriggers } from "./FailingTriggers";
@@ -33,10 +33,15 @@ import { PluginImportErrors } from "./PluginImportErrors";
 
 export const Stats = () => {
   const refetchInterval = useAutoRefresh({ checkPendingRuns: true });
-  const { data: statsData, isLoading: isStatsLoading } = useDashboardServiceDagStats(undefined, {
-    refetchInterval,
+  const {
+    data: statsData,
+    error: statsError,
+    isLoading: isStatsLoading,
+  } = useDashboardServiceDagStats(undefined, {
+    refetchInterval: ({ state }) => getErrorStatus(state.error) !== 403 && refetchInterval,
   });
 
+  const isDagStatsForbidden = getErrorStatus(statsError) === 403;
   const failedDagsCount = statsData?.failed_dag_count ?? 0;
   const queuedDagsCount = statsData?.queued_dag_count ?? 0;
   const runningDagsCount = statsData?.running_dag_count ?? 0;
@@ -57,15 +62,17 @@ export const Stats = () => {
       <Flex flexWrap="wrap" gap={4}>
         <NeedsReviewButtonWithModal />
 
-        <StatsCard
-          colorScheme="failed"
-          count={failedDagsCount}
-          isLoading={isStatsLoading}
-          isRTL={isRTL}
-          label={translate("stats.failedDags")}
-          link="/dags?last_dag_run_state=failed"
-          state="failed"
-        />
+        {isDagStatsForbidden ? undefined : (
+          <StatsCard
+            colorScheme="failed"
+            count={failedDagsCount}
+            isLoading={isStatsLoading}
+            isRTL={isRTL}
+            label={translate("stats.failedDags")}
+            link="/dags?last_dag_run_state=failed"
+            state="failed"
+          />
+        )}
 
         <FailingTriggers />
 
@@ -73,7 +80,7 @@ export const Stats = () => {
 
         <PluginImportErrors />
 
-        {queuedDagsCount > 0 ? (
+        {!isDagStatsForbidden && queuedDagsCount > 0 ? (
           <StatsCard
             colorScheme="queued"
             count={queuedDagsCount}
@@ -85,25 +92,29 @@ export const Stats = () => {
           />
         ) : undefined}
 
-        <StatsCard
-          colorScheme="running"
-          count={runningDagsCount}
-          isLoading={isStatsLoading}
-          isRTL={isRTL}
-          label={translate("stats.runningDags")}
-          link="/dags?dag_run_state=running"
-          state="running"
-        />
+        {isDagStatsForbidden ? undefined : (
+          <>
+            <StatsCard
+              colorScheme="running"
+              count={runningDagsCount}
+              isLoading={isStatsLoading}
+              isRTL={isRTL}
+              label={translate("stats.runningDags")}
+              link="/dags?dag_run_state=running"
+              state="running"
+            />
 
-        <StatsCard
-          colorScheme="active"
-          count={activeDagsCount}
-          icon={<FiZap />}
-          isLoading={isStatsLoading}
-          isRTL={isRTL}
-          label={translate("stats.activeDags")}
-          link="/dags?scheduling_state=active"
-        />
+            <StatsCard
+              colorScheme="active"
+              count={activeDagsCount}
+              icon={<FiZap />}
+              isLoading={isStatsLoading}
+              isRTL={isRTL}
+              label={translate("stats.activeDags")}
+              link="/dags?scheduling_state=active"
+            />
+          </>
+        )}
       </Flex>
     </Box>
   );

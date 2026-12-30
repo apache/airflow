@@ -21,22 +21,27 @@ import type { PropsWithChildren } from "react";
 import "@testing-library/jest-dom/vitest";
 import { render, screen } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import type * as Utils from "src/utils";
 import { BaseWrapper } from "src/utils/Wrapper";
 
 import { Stats } from "./Stats";
 
+const mocks = vi.hoisted(() => ({
+  useAutoRefresh: vi.fn<() => number | false>(() => false),
+  useDashboardServiceDagStats: vi.fn(),
+}));
+
+const defaultDagStats = {
+  active_dag_count: 1,
+  failed_dag_count: 2,
+  queued_dag_count: 3,
+  running_dag_count: 4,
+};
+
 vi.mock("openapi/queries", () => ({
-  useDashboardServiceDagStats: () => ({
-    data: {
-      active_dag_count: 1,
-      failed_dag_count: 2,
-      queued_dag_count: 3,
-      running_dag_count: 4,
-    },
-    isLoading: false,
-  }),
+  useDashboardServiceDagStats: mocks.useDashboardServiceDagStats,
 }));
 
 vi.mock("react-i18next", () => ({
@@ -47,11 +52,14 @@ vi.mock("react-i18next", () => ({
 }));
 
 vi.mock("src/components/NeedsReviewButton", () => ({ NeedsReviewButtonWithModal: () => null }));
-vi.mock("src/utils", () => ({
+vi.mock("src/utils", async (importOriginal) => ({
+  ...(await importOriginal<typeof Utils>()),
   formatNumber: String,
-  useAutoRefresh: () => false,
+  useAutoRefresh: mocks.useAutoRefresh,
 }));
-vi.mock("./DagImportErrors", () => ({ DagImportErrors: () => null }));
+vi.mock("./DagImportErrors", () => ({
+  DagImportErrors: () => <div data-testid="dag-import-errors" />,
+}));
 vi.mock("./FailingTriggers", () => ({ FailingTriggers: () => null }));
 vi.mock("./PluginImportErrors", () => ({ PluginImportErrors: () => null }));
 
@@ -68,6 +76,17 @@ const wrapperAtHome = ({ children }: PropsWithChildren) => (
 );
 
 describe("Dashboard stats", () => {
+  beforeEach(() => {
+    mocks.useAutoRefresh.mockReset();
+    mocks.useAutoRefresh.mockReturnValue(false);
+    mocks.useDashboardServiceDagStats.mockReset();
+    mocks.useDashboardServiceDagStats.mockReturnValue({
+      data: defaultDagStats,
+      error: null,
+      isLoading: false,
+    });
+  });
+
   it.each([
     { href: "/dags?last_dag_run_state=failed", label: "stats.failedDags" },
     { href: "/dags?dag_run_state=queued", label: "stats.queuedDags" },
@@ -77,5 +96,41 @@ describe("Dashboard stats", () => {
     render(<Stats />, { wrapper: wrapperAtHome });
 
     expect(screen.getByText(label).closest("a")).toHaveAttribute("href", href);
+  });
+
+  it.each([
+    { data: undefined, error: { status: 403 }, name: "an API error" },
+    { data: undefined, error: { response: { status: 403 } }, name: "an Axios error" },
+    { data: defaultDagStats, error: { status: 403 }, name: "a 403 error with stale data" },
+  ])("hides Dag stats cards on 403 from $name while keeping sibling stats", ({ data, error }) => {
+    mocks.useDashboardServiceDagStats.mockReturnValue({
+      data,
+      error,
+      isLoading: false,
+    });
+
+    render(<Stats />, { wrapper: wrapperAtHome });
+
+    expect(screen.queryByText("stats.failedDags")).not.toBeInTheDocument();
+    expect(screen.queryByText("stats.queuedDags")).not.toBeInTheDocument();
+    expect(screen.queryByText("stats.runningDags")).not.toBeInTheDocument();
+    expect(screen.queryByText("stats.activeDags")).not.toBeInTheDocument();
+    expect(screen.getByTestId("dag-import-errors")).toBeInTheDocument();
+  });
+
+  it("stops refetching dag_stats after a 403 error", () => {
+    mocks.useAutoRefresh.mockReturnValue(3000);
+
+    render(<Stats />, { wrapper: wrapperAtHome });
+
+    const [, options] = mocks.useDashboardServiceDagStats.mock.lastCall as [
+      unknown,
+      { refetchInterval: (query: { state: { error: unknown } }) => number | false },
+    ];
+
+    expect(options.refetchInterval({ state: { error: { status: 403 } } })).toBe(false);
+    expect(options.refetchInterval({ state: { error: { response: { status: 403 } } } })).toBe(false);
+    expect(options.refetchInterval({ state: { error: { status: 500 } } })).toBe(3000);
+    expect(options.refetchInterval({ state: { error: null } })).toBe(3000);
   });
 });
