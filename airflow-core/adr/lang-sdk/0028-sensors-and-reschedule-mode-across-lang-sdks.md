@@ -85,14 +85,19 @@ task instance to `up_for_reschedule` until `reschedule_date`, and the run contex
    (`mode`, `poke_interval`, ...), and the operator spec exports them, so a Dag, or a binding in another
    language, reads the default `mode` there without loading the sensor. A task's options override them with
    fields that can be unset. The effective value is Python's default, then `sensorDefaults`, then the task's
-   options. The Dag resolves it when it is built and serializes it.
+   options. The Dag resolves every setting when it is built and serializes each one as a task field under its
+   Python name, as it does `retries`. `TIRunContext.provider_operator` (ADR-0025) carries them with the task's
+   BaseOperator arguments, and the runtime gives them to the sensor; a Python one passes them to the constructor.
+   `BaseSensorOperator.SENSOR_ARGS` names them. Python sensors still serialize only `reschedule` and `_is_sensor`.
+   A `useOperator` task cannot read a sensor's defaults, so it serializes only the settings it is given, and
+   writes `_is_sensor` and `reschedule` only when `mode` is set.
 
 Deferrable sensors are out of scope (ADR-0029).
 
 ## Consequences
 
 Each SDK runtime gets the poke loop, and the coordinator passes one more config value. The
-scheduler and the Execution API do not change. A reschedule-mode sensor starts a new runtime
-process for every poke, which costs more for the JVM than for Go, so short `poke_interval` values
-fit poke mode better. The TypeScript and Go runtimes change so that a sensor with `soft_fail` or `never_fail` ends
+scheduler and the Execution API do not change. Python's `BaseSensorOperator` gains only `SENSOR_ARGS`.
+A reschedule-mode sensor starts a new runtime process for every poke, which costs more for the JVM than
+for Go, so short `poke_interval` values fit poke mode better. The TypeScript and Go runtimes change so that a sensor with `soft_fail` or `never_fail` ends
 skipped when `execution_timeout` fires during a poke. Today they fail a timed-out task whatever it returns.
