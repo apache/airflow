@@ -364,6 +364,13 @@ class _PlainWithFields:
     template_fields = ("a",)
 
 
+def test_iter_template_leaves_walks_a_collection_that_holds_itself_once():
+    value = {"a": 1, "b": [2]}
+    value["self"] = value
+    value["b"].append(value)
+    assert sorted(iter_template_leaves(value), key=str) == [1, 2]
+
+
 class TestHasTemplateFields:
     @pytest.mark.parametrize(
         ("obj", "expected"),

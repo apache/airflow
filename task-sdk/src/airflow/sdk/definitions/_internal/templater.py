@@ -72,16 +72,21 @@ class HasTemplateFields(Protocol):
 
 
 def iter_template_leaves(value: Any) -> Iterator[Any]:
-    """Yield each leaf of *value*, walking the collections :func:`map_template_leaves` does."""
-    match value:
-        case list() | tuple() | set():
-            for item in value:
-                yield from iter_template_leaves(item)
-        case dict():
-            for item in value.values():
-                yield from iter_template_leaves(item)
-        case _:
-            yield value
+    """Yield the leaves of *value*, walking each collection once."""
+    seen: set[int] = set()
+
+    def walk(value: Any) -> Iterator[Any]:
+        match value:
+            case list() | tuple() | set() | dict():
+                if id(value) in seen:
+                    return
+                seen.add(id(value))
+                for item in value.values() if isinstance(value, dict) else value:
+                    yield from walk(item)
+            case _:
+                yield value
+
+    return walk(value)
 
 
 def map_template_leaves(value: Any, func: Callable[[Any], Any]) -> Any:

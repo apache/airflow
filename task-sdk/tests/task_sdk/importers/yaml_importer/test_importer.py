@@ -2663,6 +2663,21 @@ def test_import_t_same_object_returned_twice_renders_both_times(mock_bundle):
     assert first.text == "{{ ds }}"
 
 
+def _make_cyclic():
+    value = {}
+    value["self"] = value
+    return value
+
+
+def test_import_argument_that_holds_itself_is_accepted(mock_bundle):
+    result = _import_one(
+        mock_bundle,
+        f"- {{id: t, uses: {OP}, with: {{payload: "
+        f"{{$import: {M}._drop_text, kwargs: {{text: {{$import: {M}._make_cyclic, kwargs: {{}}}}}}}}}}}}",
+    )
+    assert result.success, result.errors
+
+
 def test_import_templated_object_plain_result_is_not_marked(mock_bundle):
     result = _import_one(
         mock_bundle,
