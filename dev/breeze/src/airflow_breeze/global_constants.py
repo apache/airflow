@@ -240,7 +240,6 @@ DEFAULT_LOG_LEVEL = ALLOWED_LOG_LEVELS[0]
 #   - https://endoflife.date/azure-kubernetes-service
 #   - https://endoflife.date/google-kubernetes-engine
 ALLOWED_KUBERNETES_VERSIONS = [
-    "v1.31.12",
     "v1.32.11",
     "v1.33.12",
     "v1.34.11",
