@@ -41,9 +41,10 @@ This ADR records the Go spelling.
    `database/sql` drivers do. The provider lists its backends by scheme in the `Storage` map of `provider.Register`
    (Go ADR 17).
 4. `MarshalJSON` and `UnmarshalJSON` read and write the Python envelope.
-5. `OpenWrite` returns an `ObjectWriter`. `Close` publishes the object, and `Abort` drops it. After `Abort`, `Close`
-   does nothing, so a task can `defer w.Close()`. Once the task's context is cancelled, `Close` aborts and returns an
-   error.
+5. `OpenWrite` returns an `ObjectWriter`. `Close` publishes the object, and `Abort` drops it. `Abort` does nothing
+   after a successful `Close`, so a task calls `defer w.Abort()` and ends with `return w.Close()`. Every early return
+   then drops the object, and a failed publish fails the task. Once the task's context is cancelled, `Close` aborts and
+   returns an error.
 
 ## Signature
 
@@ -126,6 +127,7 @@ var ErrNoStorageBackend = errors.New("airflow: no storage backend for scheme")
 package main
 
 import (
+    "compress/gzip"
     "log"
 
     "github.com/apache/airflow/go-sdk/airflow"
@@ -142,9 +144,27 @@ func getAirQualityData(actx airflow.Context) (*airflow.ObjectStoragePathRef, err
     return path, path.WriteBytes(actx, fetchRows()) // returned as the Python envelope
 }
 
+func archiveAirQualityData(actx airflow.Context) (*airflow.ObjectStoragePathRef, error) {
+    path := base.Join("archive/air_quality.json.gz")
+    w, err := path.OpenWrite(actx)
+    if err != nil {
+        return nil, err
+    }
+    defer w.Abort() // does nothing after a successful Close
+    zw := gzip.NewWriter(w)
+    if _, err := zw.Write(fetchRows()); err != nil {
+        return nil, err
+    }
+    if err := zw.Close(); err != nil {
+        return nil, err
+    }
+    return path, w.Close()
+}
+
 func main() {
     dag := airflow.Dag("air_quality", airflow.DagSpec{Queue: "golang"})
     dag.Task(getAirQualityData)
+    dag.Task(archiveAirQualityData)
 
     bundle := airflow.Bundle()
     bundle.Register(dag)
