@@ -174,6 +174,23 @@ def _build_connection_header_middleware(names: set[str]) -> ClientMiddlewareType
     return middleware
 
 
+class _ResponseTracker:
+    """
+    Client middleware that records whether a server answered during the current attempt.
+
+    aiohttp calls it once per hop. If a server answered with a redirect and the redirect target cannot
+    be reached, the error looks like the request was never sent, but the first server already handled it.
+    """
+
+    def __init__(self) -> None:
+        self.answered = False
+
+    async def __call__(self, req: ClientRequest, handler: ClientHandlerType) -> ClientResponse:
+        response = await handler(req)
+        self.answered = True
+        return response
+
+
 def _parse_retry_after(value: str | None) -> float | None:
     """
     Return the wait a ``Retry-After`` header asks for, in seconds.
@@ -697,6 +714,8 @@ class AsyncHttpSession(LoggingMixin):
             base_urls = await self._hook._get_srv_base_urls_async()
         else:
             base_urls = [self.base_url]
+        # Sending an idempotent request again is safe, so only the other methods need tracking.
+        tracker = None if self.method.upper() in _IDEMPOTENT_METHODS else _ResponseTracker()
 
         for target_number, base_url in enumerate(base_urls, start=1):
             url = _url_from_endpoint(base_url, endpoint)
@@ -709,9 +728,10 @@ class AsyncHttpSession(LoggingMixin):
                     extra_options,
                     connection_header_names=connection_header_names,
                     can_fail_over=target_number < len(base_urls),
+                    tracker=tracker,
                 )
             except _CONNECT_ERRORS:
-                if target_number == len(base_urls):
+                if target_number == len(base_urls) or (tracker and tracker.answered):
                     raise
                 self.log.warning("Could not connect to %s, failing over to the next SRV target", url)
 
@@ -727,17 +747,20 @@ class AsyncHttpSession(LoggingMixin):
         *,
         connection_header_names: set[str],
         can_fail_over: bool = False,
+        tracker: _ResponseTracker | None = None,
     ) -> ClientResponse:
         """
         Send the request, retrying errors that may succeed on a later attempt.
 
         :param can_fail_over: Whether another SRV target is left to try. If so, errors raised while
             opening the connection are not retried here, so the caller can fail over at once.
+        :param tracker: Set for non-idempotent methods. Once a server has answered an attempt, a later
+            connection error in it (an unreachable redirect target) is not retried.
         """
         from tenacity import AsyncRetrying, stop_after_attempt, wait_fixed
 
         def should_retry(exception: BaseException) -> bool:
-            if can_fail_over and isinstance(exception, _CONNECT_ERRORS):
+            if isinstance(exception, _CONNECT_ERRORS) and (can_fail_over or (tracker and tracker.answered)):
                 return False
             return _retryable_error_async(exception, method=self.method)
 
@@ -752,6 +775,8 @@ class AsyncHttpSession(LoggingMixin):
                 extra_options.pop(option)
 
         async def request_func() -> ClientResponse:
+            if tracker:
+                tracker.answered = False
             response = await self._send(
                 url,
                 data=data,
@@ -759,6 +784,7 @@ class AsyncHttpSession(LoggingMixin):
                 headers=merged_headers,
                 extra_options=extra_options,
                 connection_header_names=connection_header_names,
+                tracker=tracker,
             )
             if check_response:
                 response.raise_for_status()
@@ -802,18 +828,26 @@ class AsyncHttpSession(LoggingMixin):
         headers: dict[str, Any],
         extra_options: dict[str, Any],
         connection_header_names: set[str],
+        tracker: _ResponseTracker | None = None,
     ) -> ClientResponse:
         extra_options = dict(extra_options)
-        if connection_header_names:
+        if connection_header_names or tracker:
             # A per-request middlewares= replaces the session's (except None), middlewares=() included; keep that.
             request_middlewares = extra_options.get("middlewares")
             if request_middlewares is None:
                 other_middlewares = tuple(self._session._middlewares) if self._session is not None else ()
             else:
                 other_middlewares = tuple(request_middlewares)
+            header_middlewares = (
+                (_build_connection_header_middleware(connection_header_names),)
+                if connection_header_names
+                else ()
+            )
+            # The tracker goes last, closest to the network, so it sees every response.
             extra_options["middlewares"] = (
-                _build_connection_header_middleware(connection_header_names),
+                *header_middlewares,
                 *other_middlewares,
+                *((tracker,) if tracker else ()),
             )
         return await self._request(
             url,
@@ -838,7 +872,8 @@ class HttpAsyncHook(BaseHook):
     :param retry_limit: Maximum number of times to retry this job if it fails  (default is 3).
         Connection errors and timeouts that can happen after the request was sent, such as a server
         disconnect, are retried only for idempotent methods (``GET``, ``HEAD``, ``OPTIONS``, ``TRACE``,
-        ``PUT``, ``DELETE``), so a ``POST`` is not sent twice.
+        ``PUT``, ``DELETE``), so a ``POST`` is not sent twice. The same applies when a server answers with
+        a redirect and the redirect target cannot be reached.
     :param retry_delay: Delay between retry attempts (default is 1.0)
 
     Extra also supports resolving ``host`` via a DNS SRV record:
