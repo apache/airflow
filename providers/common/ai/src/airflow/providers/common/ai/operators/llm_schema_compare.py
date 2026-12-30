@@ -22,6 +22,7 @@ import json
 from collections import Counter
 from collections.abc import Collection, Iterator, Mapping, Sequence
 from functools import cached_property
+from numbers import Number
 from typing import TYPE_CHECKING, Any, ClassVar, Literal
 
 from pydantic import BaseModel, Field
@@ -98,10 +99,14 @@ class LLMSchemaCompareOperator(LLMOperator):
        across multiple database connections (all must resolve to ``DbApiHook``).
 
     ``data_sources``, ``db_conn_ids`` and ``table_names`` are template fields and also accept
-    an upstream task's output. A list, tuple or set is counted when the task is created. An argument
-    that is itself a template or an upstream output is checked when the task runs, after rendering,
-    and so are types and items. ``data_sources`` or ``db_conn_ids`` rendering to ``None`` fails the
-    task; use ``[]`` for no sources.
+    an upstream task's output. A list, tuple or set is counted when the task is created. A non-empty
+    dict, a non-zero number, ``True`` or a single ``DataSourceConfig`` in place of a list is rejected
+    then too (for ``table_names``, when ``db_conn_ids`` is a non-empty list, tuple or set). A value
+    written as ``None``, ``0``, ``False`` or an empty container means the argument is not given. An
+    argument that is itself a template or an upstream output is checked after rendering. When the
+    task runs, the type of every argument in use and of each ``data_sources`` item is checked.
+    ``data_sources`` or ``db_conn_ids`` rendering to ``None`` fails the task; use ``[]`` for no
+    sources.
 
     :param prompt: Instructions for the LLM on what to compare and flag.
     :param llm_conn_id: Connection ID for the LLM provider.
@@ -172,19 +177,52 @@ class LLMSchemaCompareOperator(LLMOperator):
         # execute() always returns a dict, so the approval resume path must too
         kwargs["serialize_output"] = True
         super().__init__(**kwargs)
-        self.data_sources = [] if data_sources is None else data_sources
-        self.db_conn_ids = [] if db_conn_ids is None else db_conn_ids
+        self.data_sources = data_sources or []
+        self.db_conn_ids = db_conn_ids or []
         self.table_names = table_names or []
         self.context_strategy = context_strategy
         self.system_prompt = system_prompt
 
-        # Template fields are not rendered yet, so read only the type and length of literal containers:
-        # rendering keeps the length (a set can only shrink). _validate_sources checks again after rendering.
+        # Template fields are not rendered yet, so judge only what rendering cannot turn into a valid value:
+        # the type of a dict, number or DataSourceConfig, and the length of a literal container (a set can
+        # only shrink). Strings may be templates. _validate_sources checks again after rendering.
+        self._reject_literal_non_list("data_sources", self.data_sources)
+        self._reject_literal_non_list("db_conn_ids", self.db_conn_ids)
+        db_conn_count = self._get_literal_length(self.db_conn_ids)
+        # Without db_conn_ids, table_names is unused and may hold anything.
+        if db_conn_count:
+            self._reject_literal_non_list("table_names", self.table_names)
         self._check_source_counts(
             self._get_literal_length(self.data_sources),
-            self._get_literal_length(self.db_conn_ids),
+            db_conn_count,
             self._get_literal_length(self.table_names),
         )
+
+    @classmethod
+    def _reject_literal_non_list(cls, name: str, value: object) -> None:
+        """Raise for a dict, a number or a single DataSourceConfig; empty values are already ``[]``."""
+        if isinstance(value, (Mapping, Number)) or cls._is_data_source_config(value):
+            raise cls._build_not_a_list_error(name, value)
+
+    @staticmethod
+    def _is_data_source_config(value: object) -> bool:
+        """Check for a DataSourceConfig without requiring common.sql to be installed."""
+        try:
+            from airflow.providers.common.sql.config import DataSourceConfig
+        except ImportError:
+            return False
+        return isinstance(value, DataSourceConfig)
+
+    @staticmethod
+    def _build_not_a_list_error(name: str, value: object) -> ValueError:
+        """Build the error for a source argument that is not a list."""
+        hint = (
+            " A Jinja template renders a list only with render_template_as_native_obj=True "
+            "on the Dag, or on the task from Airflow 3.2."
+            if isinstance(value, str)
+            else ""
+        )
+        return ValueError(f"'{name}' must be a list, got {type(value).__name__}.{hint}")
 
     @staticmethod
     def _get_literal_length(value: object) -> int | None:
@@ -246,13 +284,7 @@ class LLMSchemaCompareOperator(LLMOperator):
             value = getattr(self, name)
             # A string or a mapping is a collection too, but of characters or keys.
             if isinstance(value, (str, bytes, Mapping)) or not isinstance(value, Collection):
-                hint = (
-                    " A Jinja template renders a list only with render_template_as_native_obj=True "
-                    "on the Dag, or on the task from Airflow 3.2."
-                    if isinstance(value, str)
-                    else ""
-                )
-                raise ValueError(f"'{name}' must be a list, got {type(value).__name__}.{hint}")
+                raise self._build_not_a_list_error(name, value)
 
         if self.data_sources:
             # common.sql is an optional dependency of this provider.

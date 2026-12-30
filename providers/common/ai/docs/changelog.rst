@@ -29,21 +29,29 @@ Changelog
   ``LLMSchemaCompareOperator`` **checks templated sources when the task runs**
 
   A list, tuple or set passed as ``data_sources``, ``db_conn_ids`` or ``table_names`` is still
-  counted at Dag import, as before, even when its items are templates. A mapped task is created
-  when it runs, so its checks fail that task, as before. An argument that is itself a template or
-  an upstream task's output is checked after rendering, so a mistake in it fails the task instead
-  of the Dag import. The type of each argument and of the ``data_sources`` items is also checked
-  when the task runs, so a wrong type written directly, such as a single ``DataSourceConfig``
-  without a list, can now fail the task instead of the Dag import. This also applies to
+  counted at Dag import, as before, even when its items are templates. A non-empty dict, a
+  non-zero number, ``True`` or a single ``DataSourceConfig`` written directly in place of a list
+  fails the Dag import with ``ValueError``; for ``table_names`` this applies when ``db_conn_ids``
+  is a non-empty list, tuple or set. Some dicts passed the Dag import before. A value written as
+  ``None``, ``0``, ``False`` or an empty container still means the argument is not given. An
+  argument that is itself a template or an upstream task's output is checked after rendering, so
+  a mistake in it fails the task instead of the Dag import. Other types, such as strings, and the
+  ``data_sources`` items are checked when the task runs, so a mistake in them can now fail the
+  task instead of the Dag import. A mapped task is created when it runs, so the checks made at
+  creation fail that task rather than the Dag import. This also applies to
   ``@task.llm_schema_compare``. Some inputs that used to run now fail:
 
   * a native template, or a set whose items render to the same value, that leaves only one source
     in total;
   * a native template that renders empty ``table_names`` next to ``db_conn_ids`` when
     ``data_sources`` has entries. The connections were silently skipped before;
-  * a dict for any of the three arguments in use;
-  * an empty string for ``data_sources`` or ``db_conn_ids`` next to enough other sources;
-  * ``data_sources`` items that are not ``DataSourceConfig``.
+  * a template that renders an empty string or dict for ``data_sources`` or ``db_conn_ids`` next
+    to other sources. The empty argument was silently skipped before;
+  * a non-empty dict for ``db_conn_ids``, or for ``table_names`` when ``db_conn_ids`` is in use,
+    whose keys were used as the items. Written directly, it now fails the Dag import (for
+    ``table_names``, when ``db_conn_ids`` is written as a non-empty list, tuple or set);
+    otherwise it fails the task;
+  * ``data_sources`` items that are not ``DataSourceConfig`` but have the same attributes.
 
 .. warning::
   **More tool output is now masked before other capabilities see it**

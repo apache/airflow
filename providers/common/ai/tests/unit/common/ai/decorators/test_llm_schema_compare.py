@@ -68,6 +68,14 @@ class TestLLMSchemaCompareDecoratedOperator:
         with DAG(dag_id="dag"), pytest.raises(ValueError, match="at-least two combinations"):
             my_prompt_fn()
 
+    def test_literal_source_types_checked_when_task_is_created(self):
+        @task.llm_schema_compare(llm_conn_id="my_llm", db_conn_ids={"a": 1, "b": 2}, table_names=["t"])
+        def my_prompt_fn():
+            return "Compare schemas"
+
+        with DAG(dag_id="dag"), pytest.raises(ValueError, match="'db_conn_ids' must be a list, got dict"):
+            my_prompt_fn()
+
     @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
     @patch.object(
         LLMSchemaCompareOperator, "_build_schema_context", return_value="mocked schema", autospec=True
