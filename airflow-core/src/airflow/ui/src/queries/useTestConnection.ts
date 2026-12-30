@@ -51,14 +51,14 @@ export const useTestConnection = (setConnected: (status: ConnectionStatus) => vo
     },
   });
 
-  const { data } = useConnectionServiceGetConnectionTest(
-    { airflowConnectionTestToken: token ?? "" },
-    undefined,
-    {
-      enabled: token !== undefined,
-      refetchInterval: (query) => isActive(query.state.data?.state) && refetchInterval,
-    },
-  );
+  const {
+    data,
+    error: statusError,
+    isError,
+  } = useConnectionServiceGetConnectionTest({ airflowConnectionTestToken: token ?? "" }, undefined, {
+    enabled: token !== undefined,
+    refetchInterval: (query) => isActive(query.state.data?.state) && refetchInterval,
+  });
 
   const state = data?.state;
   const resultMessage = data?.result_message;
@@ -81,6 +81,16 @@ export const useTestConnection = (setConnected: (status: ConnectionStatus) => vo
 
     setToken(undefined);
   }, [state, resultMessage, setConnected, translate]);
+
+  useEffect(() => {
+    if (!isError) {
+      return;
+    }
+
+    setConnected(false);
+    createErrorToaster(statusError, { titleKey: "connections.testError.title" }, translate);
+    setToken(undefined);
+  }, [isError, setConnected, statusError, translate]);
 
   const mutate = (requestBody: ConnectionTestRequestBody) => {
     setConnected(undefined);

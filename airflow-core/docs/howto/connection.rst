@@ -274,22 +274,24 @@ will be disabled (if you are testing in the UI).
 
 .. note::
 
-    When testing in the Airflow UI, the test executes from the webserver so this feature is subject to network
-    egress rules setup for your webserver.
+    When testing in the Airflow UI, the test runs on a worker, so it is subject to the network egress rules of
+    your workers. See :ref:`howto/connection:async-test`.
 
 .. note::
 
-    If webserver & worker machines (if testing via the Airflow UI) or machines/pods (if testing via the
-    Airflow CLI) have different libs or providers installed, test results *might* differ.
+    If the machine or pod that runs the test (the API server for ``POST /connections/test``, or the one where you
+    run the Airflow CLI) and your workers have different libs or providers installed, test results *might* differ.
 
+
+.. _howto/connection:async-test:
 
 Asynchronous (worker-dispatched) connection testing
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-The test described above runs on the API server. Airflow can also run the test on a worker instead, so
+``POST /connections/test`` runs the test on the API server. Airflow can also run the test on a worker instead, so
 that connection credentials are only ever used on a worker -- the same place your tasks use them -- rather
 than on the API server. This is useful when a connection is only reachable from workers, or when you would
-rather not have credentials exercised on the API server.
+rather not have credentials exercised on the API server. The Test Connection button in the UI works this way.
 
 This uses the same ``[core] test_connection`` enablement flag as the synchronous test and is driven through
 the :doc:`Connections REST API </stable-rest-api-ref/>`: submit a test with ``POST /connections/enqueue-test``

@@ -17,7 +17,7 @@
  * under the License.
  */
 import "@testing-library/jest-dom/vitest";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { ConnectionResponse } from "openapi/requests/types.gen";
@@ -33,6 +33,7 @@ const { create, mutate } = vi.hoisted(() => ({ create: vi.fn(), mutate: vi.fn() 
 
 let enqueueOptions: { onError: (error: unknown) => void; onSuccess: (response: { token: string }) => void };
 let testStatus: { result_message?: string | null; state: string } | undefined;
+let testStatusError: { message: string; status: number } | undefined;
 let configValue = "Enabled";
 
 vi.mock("openapi/queries", () => ({
@@ -41,7 +42,11 @@ vi.mock("openapi/queries", () => ({
 
     return { isPending: false, mutate };
   }),
-  useConnectionServiceGetConnectionTest: vi.fn(() => ({ data: testStatus })),
+  useConnectionServiceGetConnectionTest: vi.fn(() => ({
+    data: testStatus,
+    error: testStatusError,
+    isError: testStatusError !== undefined,
+  })),
 }));
 
 vi.mock("src/queries/useConfig", () => ({
@@ -67,7 +72,7 @@ const connection = {
   extra: "{}",
   host: "example.com",
   login: "",
-  password: "",
+  password: "***",
   port: 443,
   schema: "",
 } as ConnectionResponse;
@@ -77,6 +82,7 @@ const renderButton = () => render(<TestConnectionButton connection={connection} 
 describe("TestConnectionButton", () => {
   beforeEach(() => {
     testStatus = undefined;
+    testStatusError = undefined;
     configValue = "Enabled";
   });
 
@@ -84,23 +90,13 @@ describe("TestConnectionButton", () => {
     vi.clearAllMocks();
   });
 
-  it("enqueues a worker test on click", () => {
+  it("enqueues a worker test of the stored connection on click", () => {
     renderButton();
 
     fireEvent.click(screen.getByRole("button"));
 
     expect(mutate).toHaveBeenCalledWith({
-      requestBody: {
-        conn_type: "http",
-        connection_id: "my_conn",
-        description: "",
-        extra: "{}",
-        host: "example.com",
-        login: "",
-        password: "",
-        port: 443,
-        schema: "",
-      },
+      requestBody: { connection_id: "my_conn" },
     });
   });
 
@@ -144,6 +140,21 @@ describe("TestConnectionButton", () => {
         title: "connections.testError.title",
         type: "error",
       }),
+    );
+  });
+
+  it("stops loading and shows the error when the status cannot be read", () => {
+    const { rerender } = renderButton();
+
+    act(() => enqueueOptions.onSuccess({ token: "token" }));
+    expect(screen.getByRole("button")).toBeDisabled();
+
+    testStatusError = { message: "Internal Server Error", status: 500 };
+    rerender(<TestConnectionButton connection={{ ...connection }} />);
+
+    expect(screen.getByRole("button")).toBeEnabled();
+    expect(create).toHaveBeenCalledWith(
+      expect.objectContaining({ description: "Internal Server Error", type: "error" }),
     );
   });
 
