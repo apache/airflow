@@ -201,13 +201,14 @@ class TestBigQueryToPostgresOperator:
 
     @mock.patch("airflow.providers.postgres.hooks.postgres.PostgresHook.get_conn", autospec=True)
     def test_json_dumpers_registered_per_connection_on_psycopg3_path(self, mock_get_conn, monkeypatch):
-        pytest.importorskip("psycopg")
+        psycopg = pytest.importorskip("psycopg")
         from psycopg.types.json import JsonBinaryDumper, JsonDumper
 
         monkeypatch.setattr(
             "airflow.providers.google.cloud.transfers.bigquery_to_postgres.USE_PSYCOPG3", True
         )
-        fake_conn = MagicMock()
+        fake_conn = MagicMock(spec=psycopg.Connection)
+        fake_conn.adapters = MagicMock(spec=psycopg.adapt.AdaptersMap)
         mock_get_conn.return_value = fake_conn
 
         operator = BigQueryToPostgresOperator(
