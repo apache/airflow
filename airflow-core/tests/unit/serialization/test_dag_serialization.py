@@ -2347,6 +2347,63 @@ class TestStringifiedDAGs:
                 }
             ]
 
+    @pytest.mark.db_test
+    @pytest.mark.parametrize(
+        ("operator_path", "dag_id_arg", "mapped_arg"),
+        [
+            pytest.param(
+                "airflow.providers.standard.operators.trigger_dagrun.TriggerDagRunOperator",
+                "trigger_dag_id",
+                "trigger_run_id",
+                id="trigger",
+            ),
+            pytest.param(
+                "airflow.providers.standard.sensors.external_task.ExternalTaskSensor",
+                "external_dag_id",
+                "external_task_id",
+                id="sensor",
+            ),
+        ],
+    )
+    @pytest.mark.parametrize("dag_id_source", ["mapped_task_group", "xcom", "xcom_in_partial", "dag_param"])
+    def test_dag_deps_skip_dag_id_known_only_at_runtime(
+        self, operator_path, dag_id_arg, mapped_arg, dag_id_source
+    ):
+        """A Dag ID that is only known at runtime is left out, and fixed Dag IDs are still detected."""
+        module_path, class_name = operator_path.rsplit(".", 1)
+        operator_class = getattr(importlib.import_module(module_path), class_name)
+
+        with DAG(
+            dag_id="test_runtime_dag_id",
+            schedule=None,
+            start_date=datetime(2020, 1, 1),
+            params={"dag_id": "param_dag"},
+        ) as dag:
+            operator_class(task_id="fixed", **{dag_id_arg: "fixed_dag"})
+
+            if dag_id_source == "mapped_task_group":
+
+                @task_group
+                def group(dag_id):
+                    operator_class(task_id="runtime", **{dag_id_arg: dag_id})
+
+                group.expand(dag_id=["dag_1", "dag_2"])
+            elif dag_id_source == "dag_param":
+                operator_class(task_id="runtime", **{dag_id_arg: dag.param("dag_id")})
+            else:
+                upstream = BashOperator(task_id="upstream", bash_command="echo dag_1")
+                if dag_id_source == "xcom":
+                    operator_class(task_id="runtime", **{dag_id_arg: upstream.output})
+                else:
+                    operator_class.partial(task_id="runtime", **{dag_id_arg: upstream.output}).expand(
+                        **{mapped_arg: ["one", "two"]}
+                    )
+
+        serialized = DagSerialization.to_dict(dag)
+
+        json.dumps(serialized)
+        assert [dep["dependency_id"] for dep in serialized["dag"]["dag_dependencies"]] == ["fixed"]
+
     def test_task_group_sorted(self):
         """
         Tests serialize_task_group, make sure the list is in order
