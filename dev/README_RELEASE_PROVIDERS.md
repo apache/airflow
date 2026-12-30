@@ -2353,8 +2353,11 @@ each result.
 1. Resolve the vote as passed with `atr vote resolve airflow-providers ${RELEASE_DATE} passed`. ATR
    replies to the vote thread with the result, so do not send a second `[RESULT][VOTE]` email.
 2. Publish the files to `dist/release` from
-   `https://releases.apache.org/finish/airflow-providers/${RELEASE_DATE}`. They must go directly into
-   `airflow/providers`, not into a subfolder.
+   `https://releases.apache.org/finish/airflow-providers/${RELEASE_DATE}`. Before you confirm, check
+   that "Publish location" is `providers` and that the full path shown below it is
+   `dist/release/airflow/providers/`. ATR's own default is a new folder for each version, and a wrong
+   location cannot be fixed by moving the files, because
+   [ATR does not follow moved files](https://github.com/apache/tooling-trusted-releases/blob/main/atr/docs/promoting-to-release.md#choosing-the-published-layout).
 3. Check the published files and remove the old packages, from your Airflow checkout, in the same
    terminal as above:
 
@@ -2378,6 +2381,12 @@ cd "${AIRFLOW_REPO_ROOT}"
 
 When you reach [Notify developers of release](#notify-developers-of-release), either announce with
 `atr announce` or send the email yourself, not both: `atr announce` always sends an email.
+
+Keep "Auto archive prior release" off, both when you start the release in ATR and when you announce it.
+It
+[archives the whole previous wave](https://github.com/apache/tooling-trusted-releases/blob/main/atr/docs/archiving-and-lifecycle.md#archiving-the-prior-release-automatically),
+which still holds the latest version of every provider that is not in the new one.
+`clean-old-provider-artifacts` removes old packages for each provider separately instead.
 
 #### Some providers were excluded: commit the files by hand
 
