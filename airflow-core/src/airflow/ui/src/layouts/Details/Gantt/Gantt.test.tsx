@@ -26,6 +26,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type * as OpenapiQueries from "openapi/queries";
 
 import { TimezoneProvider } from "src/context/timezone";
+import type * as Utils from "src/utils";
 import { BaseWrapper } from "src/utils/Wrapper";
 
 import { Gantt } from "./Gantt";
@@ -34,6 +35,7 @@ const {
   mockGroups,
   mockMappedTaskInstances,
   mockStructure,
+  mockUseDeadlines,
   mockUseGanttServiceGetGanttData,
   mockUseGridRuns,
   mockUseGridTiSummariesStream,
@@ -45,6 +47,7 @@ const {
   },
   mockMappedTaskInstances: vi.fn(() => [] as Array<unknown>),
   mockStructure: { nodes: [] as Array<unknown> },
+  mockUseDeadlines: vi.fn(() => ({ data: undefined })),
   mockUseGanttServiceGetGanttData: vi.fn(() => ({ data: undefined, isLoading: false })),
   mockUseGridRuns: vi.fn(() => ({
     data: [
@@ -65,7 +68,13 @@ const {
 
 vi.mock("openapi/queries", async (importOriginal) => ({
   ...(await importOriginal<typeof OpenapiQueries>()),
+  useDeadlinesServiceGetDeadlines: mockUseDeadlines,
   useGanttServiceGetGanttData: mockUseGanttServiceGetGanttData,
+}));
+
+vi.mock("src/utils", async (importOriginal) => ({
+  ...(await importOriginal<typeof Utils>()),
+  useAutoRefresh: () => 3000,
 }));
 
 vi.mock("src/queries/useGridRuns", () => ({
@@ -95,7 +104,7 @@ const createWrapper =
       <MemoryRouter initialEntries={initialEntries}>
         <TimezoneProvider>
           <Routes>
-            <Route element={children} path="/dags/:dagId/runs/:runId" />
+            <Route element={children} path="/dags/:dagId/runs/:runId/*" />
           </Routes>
         </TimezoneProvider>
       </MemoryRouter>
@@ -114,6 +123,26 @@ beforeEach(() => {
 });
 
 afterEach(cleanup);
+
+describe("Gantt deadlines", () => {
+  it.each([
+    { interval: 3000, state: "running" },
+    { interval: false, state: "success" },
+  ])("fetches the deadline on a direct task link for a $state run", ({ interval, state }) => {
+    const { data } = mockUseGridRuns();
+
+    mockUseGridRuns.mockReturnValue({ data: data.map((run) => ({ ...run, state })), isLoading: false });
+    render(<Gantt limit={10} />, {
+      wrapper: createWrapper(["/dags/test_dag/runs/run_1/tasks/task_1"]),
+    });
+
+    expect(mockUseDeadlines).toHaveBeenCalledWith(
+      { dagId: "test_dag", dagRunId: "run_1", limit: 1 },
+      undefined,
+      { enabled: true, refetchInterval: interval },
+    );
+  });
+});
 
 describe("Gantt time range filter params", () => {
   it("shares the Grid's run query in the combined view", () => {

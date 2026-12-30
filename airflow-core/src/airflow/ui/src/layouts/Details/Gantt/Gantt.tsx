@@ -22,7 +22,7 @@ import type { RefObject } from "react";
 import { Box, Flex } from "@chakra-ui/react";
 import { useParams, useSearchParams } from "react-router-dom";
 
-import { useDeadlinesServiceGetDeadlines, useGanttServiceGetGanttData } from "openapi/queries";
+import { useGanttServiceGetGanttData } from "openapi/queries";
 import type { DagRunState, DagRunType } from "openapi/requests/types.gen";
 
 import {
@@ -38,6 +38,7 @@ import { SearchParamsKeys } from "src/constants/searchParams";
 import { useGroups } from "src/context/groups";
 import { useTimezone } from "src/context/timezone";
 import { NavigationModes, useNavigation } from "src/hooks/navigation";
+import { useFirstRunDeadline } from "src/queries/useDeadlines";
 import { useGridRuns } from "src/queries/useGridRuns";
 import { useGridStructure } from "src/queries/useGridStructure";
 import { useGridTiSummariesStream } from "src/queries/useGridTISummaries";
@@ -194,11 +195,10 @@ export const Gantt = ({
   const allDataItems = [...ganttDataItems, ...mappedDataItems];
   const rowSegments = buildGanttRowSegments(rows, allDataItems);
 
-  // Reuse the earliest deadline requested by the Run page for its Callbacks tab.
-  const { data: deadlines } = useDeadlinesServiceGetDeadlines(
-    { dagId, dagRunId: runId, limit: 1 },
-    undefined,
-    { enabled: false },
+  const { data: deadlines } = useFirstRunDeadline(
+    dagId,
+    runId,
+    isStatePending(selectedRun?.state) && refetchInterval,
   );
   const first = deadlines?.deadlines[0];
   const deadline =

@@ -21,13 +21,14 @@ import { FiCode, FiDatabase, FiPhoneCall } from "react-icons/fi";
 import { MdDetails, MdOutlineEventNote, MdOutlineTask } from "react-icons/md";
 import { useParams } from "react-router-dom";
 
-import { useDagRunServiceGetDagRun, useDeadlinesServiceGetDeadlines } from "openapi/queries";
+import { useDagRunServiceGetDagRun } from "openapi/queries";
 
 import { DetailsPanel } from "src/layouts/Details/DetailsPanel";
 
 import { HeaderCardSkeleton } from "src/components/HeaderCardSkeleton";
 
 import { usePluginTabs } from "src/hooks/usePluginTabs";
+import { useFirstRunDeadline } from "src/queries/useDeadlines";
 import { isStatePending, useAutoRefresh, useDocumentTitle, useStickyError } from "src/utils";
 
 import { Header, HeaderError } from "./Header";
@@ -56,12 +57,10 @@ export const Run = () => {
   );
 
   // Like Required Actions, the Callbacks tab only shows when the run has callbacks (one per deadline).
-  const { data: deadlines } = useDeadlinesServiceGetDeadlines(
-    { dagId, dagRunId: runId, limit: 1 },
-    undefined,
-    {
-      refetchInterval: isStatePending(dagRun?.state) && refetchInterval,
-    },
+  const { data: deadlines } = useFirstRunDeadline(
+    dagId,
+    runId,
+    isStatePending(dagRun?.state) && refetchInterval,
   );
   const hasCallbacks = (deadlines?.total_entries ?? 0) > 0;
 

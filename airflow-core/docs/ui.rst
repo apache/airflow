@@ -205,7 +205,8 @@ Gantt View
 When the panel is wide enough, the Duration column shows the elapsed time of the latest
 attempt or loop iteration. Hover over an earlier bar to inspect its timing. Tasks that
 have not started show a gray label. The chart header displays the earliest available
-Dag run deadline. A dashed line marks its position on the timeline and turns red when
+Dag run deadline, even when you open a task instance directly. The deadline refreshes
+while the run is active. A dashed line marks its position on the timeline and turns red when
 Airflow reports a missed deadline. Distant deadlines stay in the header to keep short
 runs readable.
 
