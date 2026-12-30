@@ -834,6 +834,29 @@ class TestGitDagBundle:
         with pytest.raises(GitCommandError, match="reference is not a tree|unable to read tree"):
             bundle.initialize()
 
+    @mock.patch("airflow.providers.git.bundles.git.GitHook", autospec=True)
+    def test_versioned_clone_with_leftover_index_lock_is_recovered(self, mock_githook, git_repo):
+        """A versioned clone killed during its final reset keeps HEAD at the version and leaves index.lock."""
+        repo_path, repo = git_repo
+        mock_githook.return_value.repo_url = repo_path
+        mock_githook.return_value.env = {}
+        version = repo.head.commit.hexsha
+        bundle = GitDagBundle(
+            name="test", git_conn_id=CONN_HTTPS, tracking_ref=GIT_DEFAULT_BRANCH, version=version
+        )
+        Repo.clone_from(repo_path, bundle.bare_repo_path, bare=True).close()
+        clone = Repo.clone_from(bundle.bare_repo_path, bundle.repo_path)
+        clone.head.set_reference(version)
+        clone.close()
+        (bundle.repo_path / ".git" / "index.lock").touch()
+        (bundle.repo_path / "test_dag.py").write_text("partial")
+
+        bundle.initialize()
+
+        assert _version_str(bundle.get_current_version()) == version
+        assert (bundle.path / "test_dag.py").read_text() == "hello world"
+        assert_repo_is_closed(bundle)
+
     @mock.patch("airflow.providers.git.bundles.git.GitHook")
     def test_tracking_ref_commit_sha_promote_succeeds_with_fresh_storage(self, mock_githook, git_repo):
         """Promoting a SHA-pinned tracking_ref to a new commit succeeds once local storage

@@ -166,6 +166,24 @@ class GitDagBundle(BaseDagBundle):
             if repo is not None:
                 repo.close()
 
+    def _discard_working_tree_changes(self, repo: Repo) -> None:
+        """
+        Reset a reused versioned clone to its HEAD.
+
+        A process killed during an earlier reset leaves ``.git/index.lock`` behind, and git then refuses
+        every later reset, so all tasks pinned to this version fail until the storage is cleared by hand.
+        Every git operation on a versioned clone runs under ``lock()``, so a lock file found here belongs
+        to a process that no longer exists.
+        """
+        index_lock = Path(repo.git_dir) / "index.lock"
+        if index_lock.exists():
+            self._log.warning("Removing index.lock left by an interrupted git process", path=index_lock)
+            index_lock.unlink()
+        # Discard any working-tree mutations a previous task left behind
+        # so the bundle is the clean state callers expect.
+        repo.git.reset("--hard", "HEAD")
+        repo.git.clean("-fd")
+
     def _get_log_context(self) -> dict[str, Any]:
         return {
             "bare_repo_path": self.bare_repo_path,
@@ -206,10 +224,7 @@ class GitDagBundle(BaseDagBundle):
                     )
                 else:
                     try:
-                        # Discard any working-tree mutations a previous task left behind
-                        # so the bundle is the clean state callers expect.
-                        repo.git.reset("--hard", "HEAD")
-                        repo.git.clean("-fd")
+                        self._discard_working_tree_changes(repo)
                     finally:
                         repo.close()
                     if self.prune_dotgit_folder:
