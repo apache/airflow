@@ -17,6 +17,8 @@
  * under the License.
  */
 import type { languages } from "monaco-editor";
+import * as monaco from "monaco-editor/editor";
+import { conf, language } from "monaco-editor/languages/definitions/python/python";
 import { beforeAll, describe, expect, it } from "vitest";
 
 import { patchPythonFStrings } from "./pythonFStrings";
@@ -126,10 +128,7 @@ describe("patchPythonFStrings (tokenized)", () => {
   let lines: Array<Array<string>> = [];
   let singleLineTokens: Array<{ offset: number; type: string }> = [];
 
-  beforeAll(async () => {
-    const monaco = await import("monaco-editor/editor");
-    const { conf, language } = await import("monaco-editor/languages/definitions/python/python");
-
+  beforeAll(() => {
     monaco.languages.register({ id: "python" });
     monaco.languages.setLanguageConfiguration("python", conf);
     monaco.languages.setMonarchTokensProvider("python", patchPythonFStrings(language));
@@ -148,7 +147,7 @@ describe("patchPythonFStrings (tokenized)", () => {
     // Single-line f-string: `{{` at offset 2 (after `f"`) is a literal brace,
     // `{var}` is a real interpolation.
     singleLineTokens = monaco.editor.tokenize('f"{{lit}} {var}"', "python")[0] ?? [];
-  }, 30_000);
+  });
 
   it("keeps the whole multi-line f-string body string-colored", () => {
     // A plain SQL line and the interpolation line both stay inside the string,
