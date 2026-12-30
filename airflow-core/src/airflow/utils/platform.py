@@ -74,7 +74,7 @@ def getuser() -> str:
     """
     try:
         return getpass.getuser()
-    except KeyError:
+    except (KeyError, OSError):
         # Inner import to avoid circular import
         from airflow.exceptions import AirflowConfigException
 
