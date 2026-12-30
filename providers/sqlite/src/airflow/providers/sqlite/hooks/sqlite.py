@@ -31,6 +31,18 @@ class SqliteHook(DbApiHook):
     conn_type = "sqlite"
     hook_name = "Sqlite"
 
+    @classmethod
+    def get_ui_field_behaviour(cls) -> dict:
+        """Return custom UI field behaviour for the SQLite connection."""
+        return {
+            "hidden_fields": ["port", "schema", "login", "password"],
+            "relabeling": {"host": "File path"},
+            "placeholders": {
+                "host": "/path/to/database.db",
+                "extra": '{"mode": "ro"}',
+            },
+        }
+
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self._placeholder: str = "?"
