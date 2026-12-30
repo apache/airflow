@@ -4535,10 +4535,15 @@ class TestTIUpdateState:
             pytest.param({"rows": [_nest(MAX_ASSET_EVENT_EXTRA_DEPTH)]}, 422, id="list_over_limit_rejected"),
         ],
     )
+    @mock.patch("airflow.api_fastapi.execution_api.routes.task_instances.stats", autospec=True)
     def test_ti_update_state_to_success_outlet_event_extra_depth_validation(
-        self, client, session, create_task_instance, extra, expected_status
+        self, mock_stats, client, session, create_task_instance, extra, expected_status
     ):
-        """An outlet event's extra deeper than the tasks it triggers can read is refused; the task stays running."""
+        """
+        An outlet event's extra deeper than the tasks it triggers can read is refused; the task stays running.
+
+        A refused task is not counted as a success.
+        """
         ti = create_task_instance(
             task_id="test_outlet_event_extra_depth_validation",
             start_date=DEFAULT_START_DATE,
@@ -4559,10 +4564,14 @@ class TestTIUpdateState:
         )
 
         assert response.status_code == expected_status
+        counted = [call.args[0] for call in mock_stats.incr.call_args_list]
         if expected_status == 422:
             assert response.json()["detail"]["reason"] == "invalid_asset_event_extra"
+            assert counted == []
             session.expire_all()
             assert session.get(TaskInstance, ti.id).state == State.RUNNING
+        else:
+            assert "ti_successes" in counted
 
     def test_ti_update_state_not_found(self, client, session):
         """
