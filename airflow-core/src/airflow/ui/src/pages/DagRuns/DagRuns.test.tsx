@@ -20,6 +20,8 @@ import "@testing-library/jest-dom/vitest";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
+import { DagRunService } from "openapi/requests";
+
 import { AppWrapper } from "src/utils/AppWrapper";
 import { preloadAppRoutes } from "src/utils/preloadAppRoutes";
 
@@ -152,5 +154,104 @@ describe("DagRuns conf expand/collapse", () => {
 
     expect(screen.queryByTestId("expand-all-button")).toBeNull();
     expect(screen.queryByTestId("collapse-all-button")).toBeNull();
+  });
+});
+
+describe("DagRuns conf sorting and password-param exclusion", () => {
+  afterEach(() => {
+    globalThis.localStorage.clear();
+    vi.restoreAllMocks();
+  });
+
+  it("disables sorting on the conf column while keeping other columns sortable", async () => {
+    render(<AppWrapper initialEntries={["/dag_runs"]} />);
+
+    await waitFor(() => expect(screen.getByText("run_in_range")).toBeInTheDocument());
+
+    const confHeader = screen.getByRole("columnheader", { name: "dagRun.conf" });
+
+    expect(within(confHeader).queryByRole("button")).toBeNull();
+
+    const runAfterHeader = screen.getByRole("columnheader", { name: /dagRun\.runAfter/u });
+
+    expect(within(runAfterHeader).getByRole("button")).toBeInTheDocument();
+  });
+
+  it.each([false, true])(
+    "ignores and clears a conf sort already saved in localStorage (desc=%s)",
+    async (desc) => {
+      const storageKey = "dag_runs-table-sort";
+
+      globalThis.localStorage.setItem(storageKey, JSON.stringify([{ desc, id: "conf" }]));
+      const getDagRunsSpy = vi.spyOn(DagRunService, "getDagRuns");
+
+      render(<AppWrapper initialEntries={["/dag_runs"]} />);
+
+      await waitFor(() => expect(screen.getByText("run_in_range")).toBeInTheDocument());
+
+      expect(getDagRunsSpy).toHaveBeenCalled();
+      expect(
+        getDagRunsSpy.mock.calls.every(
+          ([params]) => !params.orderBy?.some((item) => item === "conf" || item === "-conf"),
+        ),
+      ).toBe(true);
+      expect(getDagRunsSpy.mock.lastCall?.[0]).toMatchObject({ orderBy: ["-run_after"] });
+      await waitFor(() => expect(globalThis.localStorage.getItem(storageKey)).toEqual("[]"));
+    },
+  );
+
+  it("ignores a conf sort from the URL while keeping other filters active", async () => {
+    const getDagRunsSpy = vi.spyOn(DagRunService, "getDagRuns");
+
+    render(<AppWrapper initialEntries={["/dag_runs?sort=-conf&tags=example_tag"]} />);
+
+    await waitFor(() => expect(screen.getByText("run_tagged_dag")).toBeInTheDocument());
+
+    expect(
+      getDagRunsSpy.mock.calls.every(
+        ([params]) => !params.orderBy?.some((item) => item === "conf" || item === "-conf"),
+      ),
+    ).toBe(true);
+    expect(getDagRunsSpy.mock.lastCall?.[0]).toMatchObject({
+      orderBy: ["-run_after"],
+      tags: ["example_tag"],
+    });
+  });
+
+  it("shows an info alert when conf filtering excludes Dags with password-format parameters", async () => {
+    vi.spyOn(DagRunService, "getDagRuns").mockResolvedValue({
+      conf_filter_excluded_dag_count: 2,
+      dag_runs: [],
+      next_cursor: null,
+      previous_cursor: null,
+      total_entries: 0,
+      total_entries_limit: 50_000,
+    });
+
+    render(<AppWrapper initialEntries={["/dag_runs?conf_contains=secret"]} />);
+
+    await waitFor(() => expect(screen.getByTestId("table-no-rows")).toBeInTheDocument());
+
+    const alert = screen.getByTestId("conf-filter-excluded-alert");
+
+    expect(alert).toBeInTheDocument();
+    expect(alert).toHaveTextContent("dagRun.confFilterExcluded");
+  });
+
+  it("hides the excluded-Dags alert when conf filtering excludes zero Dags", async () => {
+    vi.spyOn(DagRunService, "getDagRuns").mockResolvedValue({
+      conf_filter_excluded_dag_count: 0,
+      dag_runs: [],
+      next_cursor: null,
+      previous_cursor: null,
+      total_entries: 0,
+      total_entries_limit: 50_000,
+    });
+
+    render(<AppWrapper initialEntries={["/dag_runs?conf_contains=nomatch"]} />);
+
+    await waitFor(() => expect(screen.getByTestId("table-no-rows")).toBeInTheDocument());
+
+    expect(screen.queryByTestId("conf-filter-excluded-alert")).toBeNull();
   });
 });

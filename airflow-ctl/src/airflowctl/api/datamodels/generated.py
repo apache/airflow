@@ -3529,6 +3529,13 @@ class DAGRunCollectionResponse(BaseModel):
             title="Previous Cursor",
         ),
     ] = None
+    conf_filter_excluded_dag_count: Annotated[
+        int | None,
+        Field(
+            description='Number of matching readable Dags excluded from ``conf_contains`` filtering because they declare a ``format="password"`` parameter in a stored Dag version. ``null`` when ``conf_contains`` is not applied.',
+            title="Conf Filter Excluded Dag Count",
+        ),
+    ] = None
 
 
 class DAGWarningCollectionResponse(BaseModel):

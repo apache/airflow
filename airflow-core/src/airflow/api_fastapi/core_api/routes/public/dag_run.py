@@ -25,7 +25,7 @@ from fastapi import Depends, HTTPException, Query, Request, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import StreamingResponse
 from pydantic import ValidationError
-from sqlalchemy import select
+from sqlalchemy import exists, select
 from sqlalchemy.orm import joinedload, subqueryload
 
 from airflow.api_fastapi.app import get_auth_manager
@@ -132,7 +132,7 @@ from airflow.utils.state import DagRunState
 from airflow.utils.types import DagRunTriggeredByType, DagRunType
 
 if TYPE_CHECKING:
-    from collections.abc import Collection
+    from collections.abc import Collection, Sequence
 
     from sqlalchemy.orm import Session
     from sqlalchemy.sql import Select
@@ -167,24 +167,64 @@ def _is_sorting_by_conf(order_by_value: str | list[str] | None) -> bool:
     return any(value.lstrip("-") == "conf" for value in values)
 
 
-def _has_password_params(serdag: SerializedDagModel) -> bool:
-    data = serdag.data
-    if isinstance(data, dict) and not data.get("dag", {}).get("params"):
-        return False
-    return bool(password_conf_keys(serdag.dag))
+def _dag_has_password_params(dag_id: str, latest_dag: SerializedDAG, *, session: Session) -> bool:
+    """Return True if ``dag_id`` declares any ``format="password"`` param in its latest or any stored version."""
+    return bool(password_conf_keys(latest_dag)) or bool(
+        session.scalar(
+            select(
+                exists().where(
+                    SerializedDagModel.dag_id == dag_id,
+                    SerializedDagModel.has_password_params.is_(True),
+                )
+            )
+        )
+    )
 
 
-def _get_dag_ids_with_password_params(dag_ids: Collection[str], *, session: Session) -> set[str]:
+def _build_dag_model_filters(
+    *,
+    dag_id_pattern: _SearchParam | None = None,
+    dag_id_prefix_pattern: _PrefixSearchParam | None = None,
+    tags: _DagIdTagsFilter | None = None,
+    teams: _DagIdTeamsFilter | None = None,
+) -> list[OrmClause]:
+    """Mirror Dag-level filters onto ``DagModel.dag_id`` for narrowing password-param Dags."""
+    dag_filters: list[OrmClause] = []
+    if dag_id_pattern is not None and dag_id_pattern.value is not None:
+        dag_filters.append(_SearchParam(DagModel.dag_id).set_value(dag_id_pattern.value))
+    if dag_id_prefix_pattern is not None and dag_id_prefix_pattern.value is not None:
+        dag_filters.append(_PrefixSearchParam(DagModel.dag_id).set_value(dag_id_prefix_pattern.value))
+    if tags is not None and tags.value and tags.value.tags:
+        dag_filters.append(_DagIdTagsFilter(DagModel.dag_id, tags.value))
+    if teams is not None and teams.value:
+        dag_filters.append(_DagIdTeamsFilter(DagModel.dag_id, teams.value))
+    return dag_filters
+
+
+def _get_dag_ids_with_password_params(
+    dag_ids: Collection[str],
+    *,
+    session: Session,
+    dag_filters: Sequence[OrmClause] = (),
+) -> set[str]:
     """Return the subset of ``dag_ids`` declaring any ``format="password"`` param in any stored Dag version."""
     if not dag_ids:
         return set()
-    protected: set[str] = set()
-    for serdag in session.scalars(select(SerializedDagModel).where(SerializedDagModel.dag_id.in_(dag_ids))):
-        if serdag.dag_id in protected:
-            continue
-        if _has_password_params(serdag):
-            protected.add(serdag.dag_id)
-    return protected
+    # Query only the indexed boolean flag so wildcard requests never load or deserialize serialized_dag blobs.
+    protected = set(
+        session.scalars(
+            select(SerializedDagModel.dag_id)
+            .where(SerializedDagModel.has_password_params.is_(True))
+            .distinct()
+        )
+    ) & set(dag_ids)
+    if not protected or not dag_filters:
+        return protected
+    filtered_stmt = apply_filters_to_select(
+        statement=select(DagModel.dag_id).where(DagModel.dag_id.in_(protected)),
+        filters=dag_filters,
+    )
+    return set(session.scalars(filtered_stmt))
 
 
 def _apply_password_conf_guards(
@@ -194,18 +234,19 @@ def _apply_password_conf_guards(
     sorting_by_conf: bool,
     filtering_by_conf: bool,
     session: Session,
-) -> Select:
+    dag_filters: Sequence[OrmClause] = (),
+) -> tuple[Select, int | None]:
     if not (sorting_by_conf or filtering_by_conf):
-        return query
-    protected_dag_ids = _get_dag_ids_with_password_params(dag_ids, session=session)
+        return query, None
+    protected_dag_ids = _get_dag_ids_with_password_params(dag_ids, session=session, dag_filters=dag_filters)
     if not protected_dag_ids:
-        return query
+        return query, 0 if filtering_by_conf else None
     if sorting_by_conf:
         raise HTTPException(
             status.HTTP_400_BAD_REQUEST,
             "Sorting by `conf` is not supported when matching Dags have password-format parameters",
         )
-    return query.where(DagRun.dag_id.notin_(protected_dag_ids))
+    return query.where(DagRun.dag_id.notin_(protected_dag_ids)), len(protected_dag_ids)
 
 
 @dag_run_router.get(
@@ -726,6 +767,7 @@ def get_dag_runs(
 
     has_partition_date_filter = partition_date_gte is not None or partition_date_lte is not None
     latest_dag: SerializedDAG | None = None
+    conf_filter_excluded_dag_count: int | None = 0 if filtering_by_conf else None
 
     if dag_id == "~":
         if has_partition_date_filter:
@@ -733,18 +775,23 @@ def get_dag_runs(
                 status.HTTP_400_BAD_REQUEST,
                 "partition_date_gte and partition_date_lte require a specific dag_id.",
             )
-        query = _apply_password_conf_guards(
+        query, conf_filter_excluded_dag_count = _apply_password_conf_guards(
             query,
             readable_dag_runs_filter.value or set(),
             sorting_by_conf=sorting_by_conf,
             filtering_by_conf=filtering_by_conf,
             session=session,
+            dag_filters=_build_dag_model_filters(
+                dag_id_pattern=dag_id_pattern,
+                dag_id_prefix_pattern=dag_id_prefix_pattern,
+                tags=tags,
+                teams=teams,
+            ),
         )
     else:
         latest_dag = get_latest_version_of_dag(dag_bag, dag_id, session)  # Check if the Dag exists.
-        if (sorting_by_conf or filtering_by_conf) and (
-            password_conf_keys(latest_dag)
-            or dag_id in _get_dag_ids_with_password_params({dag_id}, session=session)
+        if (sorting_by_conf or filtering_by_conf) and _dag_has_password_params(
+            dag_id, latest_dag, session=session
         ):
             raise HTTPException(
                 status.HTTP_400_BAD_REQUEST,
@@ -854,6 +901,7 @@ def get_dag_runs(
             previous_cursor=(
                 make_backward_cursor(encode_cursor(dag_runs[0], order_by)) if has_prev and dag_runs else None
             ),
+            conf_filter_excluded_dag_count=conf_filter_excluded_dag_count,
         )
 
     dag_run_select, total_entries = paginated_select(
@@ -870,6 +918,7 @@ def get_dag_runs(
     return DAGRunCollectionResponse(
         dag_runs=_with_dags(dag_runs, dag_bag, session, latest_dag=latest_dag),
         total_entries=total_entries,
+        conf_filter_excluded_dag_count=conf_filter_excluded_dag_count,
     )
 
 
@@ -1153,7 +1202,7 @@ def get_list_dag_runs_batch(
     readable_dag_ids = readable_dag_runs_filter.value or set()
     # FilterParam ignores empty lists, so both None and [] match every readable Dag.
     candidate_dag_ids = readable_dag_ids & set(body.dag_ids) if body.dag_ids else readable_dag_ids
-    base_query = _apply_password_conf_guards(
+    base_query, conf_filter_excluded_dag_count = _apply_password_conf_guards(
         base_query,
         candidate_dag_ids,
         sorting_by_conf=_is_sorting_by_conf(body.order_by),
@@ -1186,4 +1235,5 @@ def get_list_dag_runs_batch(
     return DAGRunCollectionResponse(
         dag_runs=_with_dags(dag_runs, dag_bag, session),
         total_entries=total_entries,
+        conf_filter_excluded_dag_count=conf_filter_excluded_dag_count,
     )

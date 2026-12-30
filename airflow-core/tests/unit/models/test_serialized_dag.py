@@ -36,7 +36,10 @@ from airflow.models.asset import AssetActive, AssetAliasModel, AssetModel
 from airflow.models.dag import DagModel
 from airflow.models.dag_version import DagVersion
 from airflow.models.deadline_alert import DeadlineAlert as DAM
-from airflow.models.serialized_dag import SerializedDagModel as SDM
+from airflow.models.serialized_dag import (
+    SerializedDagModel as SDM,
+    serialized_params_have_password_format,
+)
 from airflow.providers.standard.operators.bash import BashOperator
 from airflow.providers.standard.operators.empty import EmptyOperator
 from airflow.providers.standard.operators.python import PythonOperator
@@ -1525,3 +1528,82 @@ class TestSerializedDagModel:
         assert all(isinstance(ref, str) for ref in returned_uuids)
         assert len(returned_uuids) == len(set(returned_uuids))
         assert set(returned_uuids) == persisted_uuids
+
+    @pytest.mark.parametrize(
+        ("params", "expected"),
+        [
+            pytest.param(None, False, id="no-params"),
+            pytest.param({"note": "plain"}, False, id="plain-param"),
+            pytest.param({"pin": ("integer", "password")}, False, id="non-string-password-format"),
+            pytest.param({"token": ("string", "password")}, True, id="string-password-format"),
+            pytest.param(
+                {"token": (["string", "null"], "password")}, True, id="nullable-string-password-format"
+            ),
+        ],
+    )
+    def test_has_password_params_set_on_write(self, testing_dag_bundle, session, params, expected):
+        from airflow.sdk import Param
+
+        dag_params = None
+        if params is not None:
+            dag_params = {
+                key: Param("", type=val[0], format=val[1])
+                if isinstance(val, tuple)
+                else Param(val, type="string")
+                for key, val in params.items()
+            }
+        dag = DAG(dag_id=f"test_has_password_params_{expected}_{id(params)}", params=dag_params)
+        EmptyOperator(task_id="task1", dag=dag)
+        sync_dag_to_db(dag, session=session)
+        session.commit()
+
+        serdag = SDM.get(dag.dag_id, session=session)
+        assert serdag is not None
+        assert serdag.has_password_params is expected
+
+    def test_has_password_params_updated_in_place_and_when_compressed(
+        self, testing_dag_bundle, session, monkeypatch
+    ):
+        from airflow.sdk import Param
+
+        dag_id = "test_has_password_params_inplace"
+        dag = DAG(dag_id=dag_id, params={"note": Param("", type="string")})
+        EmptyOperator(task_id="task1", dag=dag)
+        sync_dag_to_db(dag, session=session)
+        session.commit()
+        assert SDM.get(dag_id, session=session).has_password_params is False
+
+        # No task instances exist, so write_dag updates the row in place.
+        dag_with_pw = DAG(dag_id=dag_id, params={"secret": Param("", type="string", format="password")})
+        EmptyOperator(task_id="task1", dag=dag_with_pw)
+        SDM.write_dag(LazyDeserializedDAG.from_dag(dag_with_pw), bundle_name="testing", session=session)
+        session.commit()
+        assert session.scalar(select(func.count()).where(SDM.dag_id == dag_id)) == 1
+        assert SDM.get(dag_id, session=session).has_password_params is True
+
+        # Compressed serialized DAG rows also persist has_password_params without deserialization.
+        monkeypatch.setattr(serialized_dag_module, "_COMPRESS_SERIALIZED_DAGS", True)
+        compressed_dag = DAG(
+            dag_id="test_has_password_params_compressed",
+            params={"secret": Param("", type="string", format="password")},
+        )
+        EmptyOperator(task_id="task1", dag=compressed_dag)
+        sync_dag_to_db(compressed_dag, session=session)
+        session.commit()
+        serdag = SDM.get(compressed_dag.dag_id, session=session)
+        assert serdag is not None
+        assert serdag._data is None
+        assert serdag._data_compressed is not None
+        assert serdag.has_password_params is True
+
+    def test_serialized_params_have_password_format_legacy_dict(self):
+        legacy_password = {
+            "secret": {
+                "__class": "airflow.sdk.definitions.param.Param",
+                "default": "",
+                "schema": {"type": "string", "format": "password"},
+            }
+        }
+        legacy_plain = {"plain": "value"}
+        assert serialized_params_have_password_format(legacy_password) is True
+        assert serialized_params_have_password_format(legacy_plain) is False

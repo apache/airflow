@@ -71,6 +71,8 @@
   "dagId": "Dag ID",
   "dagRun": {
     "conf": "Conf",
+    "confFilterExcluded_one": "Runs from {{count, number}} Dag with password-format parameters are excluded from Conf filtering.",
+    "confFilterExcluded_other": "Runs from {{count, number}} Dags with password-format parameters are excluded from Conf filtering.",
     "dagVersions": "Dag Version(s)",
     "dataIntervalEnd": "Data Interval End",
     "dataIntervalStart": "Data Interval Start",

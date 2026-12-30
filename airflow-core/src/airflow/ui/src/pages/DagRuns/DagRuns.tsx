@@ -25,7 +25,7 @@ import { useParams, useSearchParams } from "react-router-dom";
 import { useDagRunServiceGetDagRuns } from "openapi/queries";
 import type { DAGRunResponse } from "openapi/requests/types.gen";
 
-import { RouterLink, ActionBar } from "src/system-components";
+import { ActionBar, Alert, RouterLink } from "src/system-components";
 
 import { ClearRunButton } from "src/components/Clear";
 import { DagVersion } from "src/components/DagVersion";
@@ -68,6 +68,9 @@ import RunNoteButton from "./RunNoteButton";
 // Matches the identifier the bulk Dag Run endpoint echoes back in its ``success`` /
 // ``errors`` lists, so the bulk response can deselect rows directly.
 const getRowKey = (dagRun: DAGRunResponse) => `${dagRun.dag_id}.${dagRun.dag_run_id}`;
+
+// Cursor pagination rejects order_by=conf, so drop any stale conf sort saved in localStorage or URL.
+const DISALLOWED_SORT_IDS = ["conf"] as const;
 
 type DagRunRow = { row: { original: DAGRunResponse } };
 const {
@@ -231,6 +234,7 @@ const runColumns = ({
       hasDagRunConfig(original.conf) ? (
         <RenderedJsonField collapsed={!open} content={original.conf} />
       ) : undefined,
+    enableSorting: false,
     header: translate("dagRun.conf"),
   },
   {
@@ -264,14 +268,17 @@ export const DagRuns = () => {
   const { onClose, onOpen, open } = useDisclosure();
   const multiTeamEnabled = Boolean(useConfig("multi_team"));
 
-  const { setTableURLState, tableURLState } = useTableURLState({
-    columnVisibility: {
-      dag_version: false,
-      end_date: false,
-      logical_date: false,
-      partition_key: false,
+  const { setTableURLState, tableURLState } = useTableURLState(
+    {
+      columnVisibility: {
+        dag_version: false,
+        end_date: false,
+        logical_date: false,
+        partition_key: false,
+      },
     },
-  });
+    { disallowedSortIds: DISALLOWED_SORT_IDS },
+  );
   const { cursor, pagination, sorting } = tableURLState;
   const [sort] = sorting;
   const orderBy = sort ? [`${sort.desc ? "-" : ""}${sort.id}`] : ["-run_after"];
@@ -370,6 +377,8 @@ export const DagRuns = () => {
   const dagRuns = data?.dag_runs ?? [];
   const nextCursor = data?.next_cursor ?? undefined;
   const previousCursor = data?.previous_cursor ?? undefined;
+  const excludedDagCount =
+    confContains !== null && confContains !== "" && !error ? (data?.conf_filter_excluded_dag_count ?? 0) : 0;
 
   const { allRowsSelected, clearSelections, deselectKeys, handleRowSelect, handleSelectAll, selectedRows } =
     useRowSelection({
@@ -399,7 +408,19 @@ export const DagRuns = () => {
         <DataTable
           columns={columns}
           data={dagRuns}
-          errorMessage={<ErrorAlert error={error} />}
+          errorMessage={
+            <>
+              <ErrorAlert error={error} />
+              {excludedDagCount > 0 ? (
+                <Alert
+                  data-testid="conf-filter-excluded-alert"
+                  mb={2}
+                  status="info"
+                  title={translate("dagRun.confFilterExcluded", { count: excludedDagCount })}
+                />
+              ) : undefined}
+            </>
+          }
           filterActions={<DagRunsFilters dagId={dagId} />}
           initialState={tableURLState}
           isLoading={isLoading}

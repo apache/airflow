@@ -292,6 +292,12 @@ class DAGRunCollectionResponse(BaseModel):
         description="Token pointing to the previous page. Populated for cursor pagination, "
         "``null`` when using offset pagination or when on the first page.",
     )
+    conf_filter_excluded_dag_count: int | None = Field(
+        default=None,
+        description="Number of matching readable Dags excluded from ``conf_contains`` filtering because "
+        'they declare a ``format="password"`` parameter in a stored Dag version. ``null`` when '
+        "``conf_contains`` is not applied.",
+    )
 
 
 class TriggerDAGRunPostBody(StrictBaseModel):
