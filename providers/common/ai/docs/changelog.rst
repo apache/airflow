@@ -48,6 +48,22 @@ Changelog
     notifier's own client.
 
 .. warning::
+  **A** ``ToolReturn`` **now reaches another framework's agent as its** ``return_value`` **only**
+
+  When a toolset used through ``airflow_tools()`` or the LangChain bridge returned pydantic-ai's
+  ``ToolReturn``, the whole object was handed on, and in most frameworks the model saw it as
+  text, ``content`` and ``metadata`` included. An ``MCPToolset`` used through the LangChain
+  bridge returns one for a tool that declares an MCP Apps UI resource, and from pydantic-ai
+  2.84.0 also for a result that carries application ``_meta`` or a block meant only for the
+  user. The model now gets ``return_value``. ``metadata`` is not sent, and neither is
+  ``content``: a custom toolset has to put any text the model needs in ``return_value``.
+  pydantic-ai's own media types, such as ``BinaryContent``, cannot be passed this way,
+  because these adapters do not turn them into media. A ``ToolReturn`` nested inside another
+  value, such as a list, a dict or another ``ToolReturn``'s ``return_value``, is still handed
+  on as before.
+  ``AgentOperator`` does not use these adapters, so its behavior does not change.
+
+.. warning::
   ``ModalSandboxBackend`` **no longer runs the image's default command**
 
   Modal shuts a sandbox down when the command it was started with exits, so an image whose
