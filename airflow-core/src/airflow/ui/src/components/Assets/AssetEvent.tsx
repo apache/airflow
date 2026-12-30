@@ -103,6 +103,16 @@ export const AssetEvent = ({
           source
         )}
       </HStack>
+      {event.source_dag_run === null || event.source_dag_run === undefined ? undefined : (
+        <HStack flexWrap="wrap">
+          <Box>{translate("sourceDagRun")}: </Box>
+          <Link to={`/dags/${event.source_dag_run.dag_id}/runs/${event.source_dag_run.run_id}`}>
+            <Box color="fg.info" overflowWrap="anywhere" padding={0}>
+              <Time datetime={event.source_dag_run.logical_date ?? event.source_dag_run.run_after} />
+            </Box>
+          </Link>
+        </HStack>
+      )}
       <HStack>
         <TriggeredRuns dagRuns={event.created_dagruns} />
       </HStack>

@@ -73,6 +73,7 @@
     "placeholder": "Sort by"
   },
   "source": "Source",
+  "sourceDagRun": "Source Dag Run",
   "stats": {
     "activeDags": "Active Dags",
     "failedDags": "Failed Dags",

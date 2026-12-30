@@ -24,6 +24,7 @@ from sqlalchemy.orm import joinedload
 from airflow.api_fastapi.common.db.assets import resolve_triggering_event_refs
 from airflow.api_fastapi.core_api.datamodels.assets import AssetEventResponse
 from airflow.models.asset import AssetEvent
+from airflow.models.dagrun import DagRun
 from airflow.models.taskinstance import TaskInstance
 
 if TYPE_CHECKING:
@@ -31,10 +32,15 @@ if TYPE_CHECKING:
     from sqlalchemy.orm.strategy_options import _AbstractLoad
 
 
-def load_source_region() -> _AbstractLoad:
-    """Load the source task instance's coordinates that ``AssetEventResponse`` reports, in the same query."""
-    return joinedload(AssetEvent.source_task_instance).load_only(
-        TaskInstance.region_id, TaskInstance.region_index
+def load_source_details() -> tuple[_AbstractLoad, _AbstractLoad]:
+    """Load the source task instance coordinates and Dag run that ``AssetEventResponse`` reports."""
+    return (
+        joinedload(AssetEvent.source_task_instance).load_only(
+            TaskInstance.region_id, TaskInstance.region_index
+        ),
+        joinedload(AssetEvent.source_dag_run).load_only(
+            DagRun.dag_id, DagRun.run_id, DagRun.logical_date, DagRun.run_after
+        ),
     )
 
 
