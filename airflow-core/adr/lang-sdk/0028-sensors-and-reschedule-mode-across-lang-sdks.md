@@ -37,8 +37,7 @@ task instance to `up_for_reschedule` until `reschedule_date`, and the run contex
 
 1. **A sensor is an operator (ADR-0027), as `BaseSensorOperator` is a `BaseOperator`.** Each SDK has a base
    sensor whose `execute` runs the poke loop, and the author writes only `poke`. A function sensor, like
-   `@task.sensor`, is a base sensor made from a poke function. A provider sensor is a provider operator built
-   on the base sensor.
+   `@task.sensor`, is a base sensor made from a poke function.
 2. **`poke` returns done or not done, and may carry a value when done.** The value is pushed as
    `return_value`, as with `PokeReturnValue`.
 3. **Sensor settings keep Python's names, defaults and meaning:** `poke_interval` (60 seconds),
@@ -82,23 +81,13 @@ task instance to `up_for_reschedule` until `reschedule_date`, and the run contex
    writes `_is_sensor: true` and `reschedule` on the task, as Python does. A Python stub task needs no flag: the
    scheduler checks `reschedule_date` for every task instance in `up_for_reschedule`, and reads `reschedule` only
    to skip that check for a task in no state.
-8. **A provider sensor declares its defaults in its provider meta.** The meta carries `sensorDefaults`
-   (`mode`, `poke_interval`, ...), and the operator spec exports them, so a Dag, or a binding in another
-   language, reads the default `mode` there without loading the sensor. A task's options override them with
-   fields that can be unset. The effective value is Python's default, then `sensorDefaults`, then the task's
-   options. The Dag resolves every setting when it is built and serializes each one as a task field under its
-   Python name, as it does `retries`. `TIRunContext.provider_operator` (ADR-0025) carries them with the task's
-   BaseOperator arguments, and the runtime gives them to the sensor; a Python one passes them to the constructor.
-   `BaseSensorOperator.SENSOR_ARGS` names them. Python sensors still serialize only `reschedule` and `_is_sensor`.
-   A `useOperator` task cannot read a sensor's defaults, so it serializes only the settings it is given, and
-   writes `_is_sensor` and `reschedule` only when `mode` is set.
-
-Deferrable sensors are out of scope (ADR-0029).
+Deferrable sensors are out of scope (ADR-0029). Provider sensors are also out of scope. They build on the base sensor,
+and the providers ADRs will add them.
 
 ## Consequences
 
 Each SDK runtime gets the poke loop, and the coordinator passes one more config value. The
-scheduler and the Execution API do not change. Python's `BaseSensorOperator` gains only `SENSOR_ARGS`.
+scheduler, the Execution API and Python's `BaseSensorOperator` do not change.
 A reschedule-mode sensor starts a new runtime process for every poke, which costs more for the JVM than
 for Go, so short `poke_interval` values fit poke mode better. The TypeScript and Go runtimes change so that a sensor with `soft_fail` or `never_fail` ends
 skipped when `execution_timeout` fires during a poke. Today they fail a timed-out task whatever it returns.

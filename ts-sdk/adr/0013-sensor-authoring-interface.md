@@ -38,10 +38,7 @@ loop. This ADR records the TypeScript spelling.
 3. **`BaseSensor` is `BaseSensorOperator`.** It is an abstract class that extends `BaseOperator` from TS ADR-0012.
    Its `execute` is the poke loop. A subclass writes `poke`. `dag.sensor` and `TaskHandler.sensor` build one from
    the poke function.
-4. **A provider sensor is a `BaseSensor` subclass declared with `defineProviderOperator`**, with `isSensor: true`
-   and its defaults in `sensorDefaults` in its meta. Its task options take the sensor settings too, which override
-   those defaults. Sensor settings on a task that is not a sensor fail when the Dag is built.
-5. **Settings are Python's sensor arguments, camel-cased.** Durations are seconds, like `executionTimeout`.
+4. **Settings are Python's sensor arguments, camel-cased.** Durations are seconds, like `executionTimeout`.
 
 ## Signature
 
@@ -80,12 +77,6 @@ export abstract class BaseSensor<TArgs = void, TValue = unknown> extends BaseOpe
   execute(args: TArgs): Promise<TValue | undefined>;
 }
 
-// Added to ProviderOperatorMeta (TS ADR-0011), next to `isSensor`
-interface ProviderOperatorMeta<TArgs extends object> {
-  /** A provider sensor's defaults, exported in the operator spec. Task options override them. */
-  readonly sensorDefaults?: SensorSettings;
-}
-
 // Added to the existing classes
 class Dag {
   sensor<TArgs extends object | void = void, TValue = unknown>(
@@ -98,13 +89,6 @@ class Dag {
     poke: PokeFunction<TArgs, TValue>,
     ...args: SensorArgs<NoInfer<TArgs>>
   ): TaskRef<TValue | undefined>;
-  /** The provider-operator overload of `task` (TS ADR-0011), with options widened to take sensor settings. */
-  task<TArgs extends object, TResult>(
-    taskId: string,
-    operator: ProviderOperator<TArgs, TResult>,
-    inputs: OperatorInputs<TArgs>,
-    options?: SensorOptions,
-  ): TaskRef<TResult>;
 }
 
 class TaskHandler<TArgs = void, TReturn = unknown> {
@@ -121,11 +105,9 @@ class TaskHandler<TArgs = void, TReturn = unknown> {
 
 ```ts
 import {
-  BaseSensor,
   Bundle,
   Dag,
   TaskHandler,
-  defineProviderOperator,
   getClient,
   type PokeResult,
   type SensorSettings,
@@ -145,38 +127,8 @@ dag.task("load", async ({ path }: { path: string | undefined }) => loadReport(pa
 
 // Python Dag with a stub task
 new Bundle().register(TaskHandler.sensor("reports", "wait_for_report_file", waitForReport, settings));
-
-// A provider sensor
-export interface S3KeySensorArgs {
-  readonly bucketName: string;
-  readonly bucketKey: string;
-}
-
-class S3KeySensorOperator extends BaseSensor<S3KeySensorArgs, string> {
-  async poke({ bucketName, bucketKey }: S3KeySensorArgs): Promise<PokeResult<string>> {
-    return (await headObject(bucketName, bucketKey)) ? { done: true, value: bucketKey } : false;
-  }
-}
-
-export const S3KeySensor = defineProviderOperator<S3KeySensorArgs, string | undefined>(
-  {
-    module: "airflow.providers.ts.amazon.sensors.s3",
-    className: "S3KeySensor",
-    params: {
-      bucketName: { name: "bucket_name", required: true },
-      bucketKey: { name: "bucket_key", required: true },
-    },
-    templateFields: ["bucket_name", "bucket_key"],
-    isSensor: true,
-    sensorDefaults: { mode: "reschedule" },
-  },
-  S3KeySensorOperator,
-);
-
-dag.task("wait_for_key", S3KeySensor, { bucketName: "data", bucketKey: "{{ ds }}/in.csv" }, { pokeInterval: 120 });
 ```
 
 ## Consequences
 
-The runtime gains the poke loop and the `RescheduleTask` outcome. A function sensor reads like a task function, and
-a provider sensor like any provider operator.
+The runtime gains the poke loop and the `RescheduleTask` outcome. A function sensor reads like a task function.

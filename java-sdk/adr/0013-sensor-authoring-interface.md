@@ -51,14 +51,11 @@ loop. This ADR records the Java spelling on both surfaces of [ADR-0002](0002-nat
    same erasure. So both methods, and `TaskGroupRef.task`, take a `Class<? extends TaskDefinition>`, a new marker
    interface that `Task` extends and `BaseSensor` implements. The runtime runs the sensor as an operator, so the poke
    value becomes `return_value`.
-6. **A provider sensor is a `@ProviderOperator` class that extends `BaseSensor`.** The spec generator marks it a
-   sensor and writes its Dag-side binding, as for any provider operator. Its defaults are `sensorDefaults` in the
-   annotation, not `settings()`, which the processor cannot run. The processor writes them into the operator spec.
-7. **Settings are Python's sensor arguments.** Durations are ISO-8601 strings in the annotations, as `retryDelay`
+6. **Settings are Python's sensor arguments.** Durations are ISO-8601 strings in the annotations, as `retryDelay`
    is, and `Duration` values in `SensorSettings`.
-8. **`config(...)` overrides a sensor's settings.** On a sensor task it takes Python's sensor argument names, with
+7. **`config(...)` overrides a sensor's settings.** On a sensor task it takes Python's sensor argument names, with
    `Duration` and `SensorMode` values, such as `config("poke_interval", Duration.ofMinutes(2))`. It wins over
-   `sensorDefaults` and `settings()`. On any other task these keys throw, as an unknown key does.
+   `settings()`. On any other task these keys throw, as an unknown key does.
 
 ## Signature
 
@@ -70,7 +67,7 @@ public abstract class BaseSensor<R> implements Operator<R>, TaskDefinition {
   /** What the author writes in place of execute. */
   public abstract PokeResult<R> poke(Context context, Client client) throws Exception;
 
-  /** Override to change a default. A provider sensor sets `sensorDefaults` instead. */
+  /** Override to change a default. */
   public SensorSettings settings();
 
   /** The poke loop. */
@@ -171,22 +168,6 @@ public final class Airflow {
 }
 ```
 
-```java
-package org.apache.airflow.sdk.provider;
-
-/** The type of the new `SensorDefaults sensorDefaults() default @SensorDefaults;` member of @ProviderOperator. */
-public @interface SensorDefaults {
-  SensorMode mode() default SensorMode.POKE;
-  String pokeInterval() default "PT1M";
-  String timeout() default "";
-  String maxWait() default "";
-  boolean exponentialBackoff() default false;
-  boolean softFail() default false;
-  boolean neverFail() default false;
-  boolean silentFail() default false;
-}
-```
-
 Method bodies are left out.
 
 ## Example
@@ -252,34 +233,6 @@ public class InterfaceReports {
     bundle.register("reports", "wait_for_report_file", WaitForReport.class);
   }
 }
-```
-
-A provider sensor. The processor generates the `S3KeySensor` binding, so the class has another name:
-
-```java
-@ProviderOperator(
-    module = "airflow.providers.java.amazon.sensors.s3",
-    name = "S3KeySensor",
-    sensorDefaults = @SensorDefaults(mode = SensorMode.RESCHEDULE))
-public class S3KeySensorImpl extends BaseSensor<String> {
-  @Param(required = true, templated = true)
-  public String bucketName;
-
-  @Param(required = true, templated = true)
-  public String bucketKey;
-
-  @Override
-  public PokeResult<String> poke(Context context, Client client) {
-    return headObject(bucketName, bucketKey) ? PokeResult.done(bucketKey) : PokeResult.notDone();
-  }
-}
-```
-
-A Dag adds the binding and overrides a default with `config`:
-
-```java
-dag.task("wait_for_key", S3KeySensor.builder().bucketName("data").bucketKey("{{ ds }}/in.csv").build())
-    .config("poke_interval", Duration.ofMinutes(2));
 ```
 
 ## Consequences

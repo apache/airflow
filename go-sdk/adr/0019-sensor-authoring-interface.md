@@ -37,15 +37,12 @@ loop. This ADR records the Go spelling.
    comes from the function name, as for `Task`. `TaskGroupRef.Sensor` is the same.
 2. **`SensorSpec` is a `TaskOption`.** It holds Python's sensor arguments as pointers, as `TaskSpec.RetryDelay` is.
    A nil field is unset and takes the sensor's default, so a task can set `Timeout` to 0 or turn a flag off. `Sensor`
-   takes it next to `TaskSpec` and `Inputs`. `Task` takes it only for a provider sensor, where it overrides
-   `provider.Meta.SensorDefaults`, and panics for any other task.
+   takes it next to `TaskSpec` and `Inputs`. `Task` panics when given one.
 3. **A stub sensor is `airflow.TaskHandler(dagID, taskID, airflow.Sensor(poke, spec))`.** `TaskHandler` takes the
    `SensorFunc` that `Sensor` returns in place of a task function, so there is no sensor-specific handler.
 4. **`BaseSensor[A, V]` is `BaseSensorOperator`.** It implements `airflow.Operator[A, V]` from Go ADR 18, and its
-   `Execute` runs the poke loop over a `Poker`. A provider sensor is a `BaseSensor` that `provider.Define`
-   returns from its constructor, with `IsSensor` and its defaults in `SensorDefaults` set in `provider.Meta`. The
-   operator spec exports the defaults, so the Dag, or a binding in another language, reads them without calling
-   the constructor.
+   `Execute` runs the poke loop over a `Poker`. `DagRef.Sensor` and `airflow.Sensor` build one from the poke
+   function.
 5. **`BaseSensor` forwards `PreExecute`, `PostExecute` and `OnKill` to the `Poker`.** The runtime finds them with a
    type assertion on the operator (Go ADR 18), and the operator is the `BaseSensor`, so a method that only the
    `Poker` has would never run. `BaseSensor` implements all three. Each calls the `Poker` when it implements
@@ -90,7 +87,7 @@ type SensorFunc struct {
 // Sensor makes poke a stub sensor for TaskHandler. poke has the shape that DagRef.Sensor takes.
 func Sensor(poke any, spec SensorSpec) SensorFunc
 
-// Poker is what a provider sensor writes in place of Execute. It may also implement PreExecuter[A],
+// Poker is what a sensor writes in place of Execute. It may also implement PreExecuter[A],
 // PostExecuter[A, V] and Killer (Go ADR 18), which BaseSensor calls.
 type Poker[A, V any] interface {
     Poke(actx Context, args A) (value V, done bool, err error)
@@ -109,16 +106,6 @@ func (s *BaseSensor[A, V]) Execute(actx Context, args A) (V, error)
 func (s *BaseSensor[A, V]) PreExecute(actx Context, args A) error
 func (s *BaseSensor[A, V]) PostExecute(actx Context, args A, result V) error
 func (s *BaseSensor[A, V]) OnKill(ctx context.Context)
-```
-
-```go
-package provider
-
-// Added to Meta (Go ADR 17), next to IsSensor.
-type Meta struct {
-    // SensorDefaults are a provider sensor's defaults, exported in the operator spec. SensorSpec overrides them.
-    SensorDefaults airflow.SensorSpec
-}
 ```
 
 ## Example
@@ -148,11 +135,6 @@ func reportsDag() *airflow.DagRef {
     dag := airflow.Dag("reports", airflow.DagSpec{Schedule: "@daily"})
     report := dag.Sensor(waitForReport, reportSpec, airflow.TaskSpec{TaskID: "wait_for_report_file", Retries: 1})
     dag.Task(load, airflow.Inputs(report))
-    dag.Task(
-        S3KeySensor(S3KeySensorArgs{BucketName: airflow.Of("data"), BucketKey: airflow.Of("{{ ds }}/in.csv")}),
-        airflow.TaskSpec{TaskID: "wait_for_key"},
-        airflow.SensorSpec{PokeInterval: ptr(2 * time.Minute)},
-    )
     return dag
 }
 
@@ -160,26 +142,6 @@ func reportsDag() *airflow.DagRef {
 func registerHandlers(bundle *airflow.BundleRef) {
     bundle.Register(airflow.TaskHandler("reports", "wait_for_report_file", airflow.Sensor(waitForReport, reportSpec)))
 }
-
-// A provider sensor
-type S3KeySensorArgs struct {
-    BucketName airflow.Templated[string] `airflow:"bucket_name,required"`
-    BucketKey  airflow.Templated[string] `airflow:"bucket_key,required"`
-}
-
-type s3KeyPoker struct{}
-
-func (s3KeyPoker) Poke(actx airflow.Context, args S3KeySensorArgs) (string, bool, error) {
-    found, err := headObject(actx, args.BucketName.Value(), args.BucketKey.Value())
-    return args.BucketKey.Value(), found, err
-}
-
-var S3KeySensor = provider.Define(provider.Meta{
-    Module: "airflow.providers.go.amazon.sensors.s3", ClassName: "S3KeySensor", IsSensor: true,
-    SensorDefaults: airflow.SensorSpec{Mode: ptr(airflow.SensorModeReschedule)},
-}, func() airflow.Operator[S3KeySensorArgs, string] {
-    return &airflow.BaseSensor[S3KeySensorArgs, string]{Poker: s3KeyPoker{}}
-})
 ```
 
 ## Consequences
