@@ -20,16 +20,18 @@
 Changelog
 ---------
 
-.. note::
-  Managed Agents is experimental from this release: ``AnthropicAgentSessionOperator``, the
-  agent, environment and session methods of ``AnthropicHook``, the ``SessionStatus``,
-  ``SessionPollResult`` and ``BudgetSpec`` types, and ``AnthropicAgentSessionError``,
-  ``AnthropicSessionBudgetExceeded`` and ``AnthropicAgentSessionTimeout`` can change or be
-  removed in a minor release. Anthropic's Managed Agents API is in beta, and these features
-  follow it. See :doc:`stability`.
-
 1.3.0
 .....
+
+.. note::
+    Starting with this release, Managed Agents is experimental because Anthropic's API is in beta.
+    The following features can change or be removed in a minor release of the provider.
+
+    * ``AnthropicAgentSessionOperator`` and the agent, environment and session methods of ``AnthropicHook``
+    * The ``SessionStatus``, ``SessionPollResult`` and ``BudgetSpec`` types
+    * ``AnthropicAgentSessionError``, ``AnthropicSessionBudgetExceeded`` and ``AnthropicAgentSessionTimeout``
+
+    See :doc:`stability` for details about which features are stable or experimental.
 
 .. note::
     On Airflow 3.3 or later, marking a deferred ``AnthropicBatchSensor`` failed or successful,
@@ -55,6 +57,7 @@ Bug Fixes
 Doc-only
 ~~~~~~~~
 
+* ``Document which Anthropic provider features are stable (#80112)``
 * ``Normalize the license header format in the provider documentation files (#75838)``
 
 .. Below changes are excluded from the changelog. Move them to
