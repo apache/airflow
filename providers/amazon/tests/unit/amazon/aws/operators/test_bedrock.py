@@ -817,7 +817,7 @@ class TestBedrockIngestDataOperator:
         self.operator.fail_on_document_failures = fail_on_document_failures
 
         assert self._finish_job(deferrable=deferrable) == self.INGESTION_JOB_ID
-        assert "could not be ingested" not in caplog.text
+        assert "not all of its documents were ingested" not in caplog.text
 
     @pytest.mark.parametrize("deferrable", [False, True])
     def test_failed_documents_log_a_warning_by_default(self, deferrable, mock_conn, caplog):
@@ -832,7 +832,7 @@ class TestBedrockIngestDataOperator:
             dataSourceId="data_source_id",
             ingestionJobId=self.INGESTION_JOB_ID,
         )
-        assert "5 of 6 scanned documents could not be ingested" in caplog.text
+        assert "not all of its documents were ingested. Failed documents: 5 of 6 scanned" in caplog.text
         assert "Metadata too large" in caplog.text
 
     @pytest.mark.parametrize("deferrable", [False, True])
@@ -841,10 +841,27 @@ class TestBedrockIngestDataOperator:
         reasons = [f"reason {i}" for i in range(7)]
         mock_conn.get_ingestion_job.return_value = self._completed_job(failed=5, reasons=reasons)
 
-        with pytest.raises(RuntimeError, match="5 of 6 scanned documents") as exc:
+        with pytest.raises(RuntimeError, match="Failed documents: 5 of 6 scanned") as exc:
             self._finish_job(deferrable=deferrable)
         assert "reason 4" in str(exc.value)
         assert "reason 5" not in str(exc.value)
+
+    @pytest.mark.parametrize("deferrable", [False, True])
+    @pytest.mark.parametrize("fail_on_document_failures", [False, True])
+    def test_failure_reasons_without_failed_documents(
+        self, fail_on_document_failures, deferrable, mock_conn, caplog
+    ):
+        """Bedrock ignores a file with too much metadata, and does not count it as failed."""
+        self.operator.fail_on_document_failures = fail_on_document_failures
+        reason = "Ignored 1 files as the associated metadata was larger than service limit"
+        mock_conn.get_ingestion_job.return_value = self._completed_job(failed=0, reasons=[reason])
+
+        if fail_on_document_failures:
+            with pytest.raises(RuntimeError, match=f"Failed documents: 0 of 6 scanned.*{reason}"):
+                self._finish_job(deferrable=deferrable)
+        else:
+            assert self._finish_job(deferrable=deferrable) == self.INGESTION_JOB_ID
+            assert reason in caplog.text
 
     def test_failed_documents_are_not_checked_without_waiting(self, mock_conn):
         self.operator.fail_on_document_failures = True

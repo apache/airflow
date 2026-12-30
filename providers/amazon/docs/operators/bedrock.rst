@@ -276,8 +276,8 @@ To add data from an Amazon S3 bucket into an Amazon Bedrock Data Source, you can
 :class:`~airflow.providers.amazon.aws.operators.bedrock.BedrockIngestDataOperator`.
 
 Amazon Bedrock completes an ingestion job even if some or all of its documents could not be ingested. When the
-operator waits for the job, it logs the statistics of the job, and a warning with the reasons if any document failed.
-Set ``fail_on_document_failures=True`` to fail the task instead.
+operator waits for the job, it logs the statistics of the job, and a warning if any document failed or if the job
+returned failure reasons. Set ``fail_on_document_failures=True`` to fail the task instead.
 
 .. exampleinclude:: /../../amazon/tests/system/amazon/aws/example_bedrock_retrieve_and_generate.py
     :language: python
