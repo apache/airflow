@@ -240,10 +240,49 @@ def send_mime_email(
     if conn_id is not None:
         try:
             airflow_conn = BaseHook.get_connection(conn_id)
-            smtp_user = airflow_conn.login
-            smtp_password = airflow_conn.password
         except AirflowException:
             pass
+        else:
+            smtp_user = airflow_conn.login
+            smtp_password = airflow_conn.password
+            # The transport settings travel as a group, and only a connection
+            # that sets a host carries them: such a connection was made for
+            # SmtpHook, so it is more specific than the [smtp] section and its
+            # settings win. The extra keys are the ones SmtpHook reads.
+            # A connection without a host only supplies credentials, so its
+            # port and extras are not read at all and the [smtp] transport
+            # settings stay in place: the connection form declares false as
+            # the default for disable_tls/disable_ssl, so honoring them would
+            # turn SSL on for a working STARTTLS setup, and stray port,
+            # timeout or retry_limit values would override the configured
+            # ones (an invalid boolean extra would even raise).
+            if airflow_conn.host:
+                smtp_host = airflow_conn.host
+                if airflow_conn.port:
+                    smtp_port = int(airflow_conn.port)
+                try:
+                    extra = airflow_conn.extra_dejson or {}
+                except (TypeError, ValueError):
+                    log.warning("Ignoring unparsable extra for SMTP connection %s", conn_id)
+                    extra = None
+                if isinstance(extra, dict):
+                    # A missing disable_tls/disable_ssl means STARTTLS/SSL
+                    # are on for SmtpHook. Falling back to the [smtp] values
+                    # (smtp_ssl defaults to off) would send a plain
+                    # connection to an SSL port, e.g. a port 465 connection
+                    # with disable_tls set but no disable_ssl.
+                    smtp_starttls = not _extra_bool(extra, "disable_tls")
+                    smtp_ssl = not _extra_bool(extra, "disable_ssl")
+                    timeout = _extra_int(extra, "timeout")
+                    if timeout is not None:
+                        smtp_timeout = timeout
+                    retry_limit = _extra_int(extra, "retry_limit")
+                    if retry_limit is not None:
+                        smtp_retry_limit = retry_limit
+    if smtp_retry_limit is not None and smtp_retry_limit < 0:
+        # range(smtp_retry_limit + 1) would be empty, so the email would
+        # silently never be attempted. Zero is valid: one attempt, no retry.
+        raise ValueError(f"The SMTP retry limit must not be negative but is {smtp_retry_limit}.")
     if smtp_user is None or smtp_password is None:
         log.debug("No user/password found for SMTP, so logging in with no authentication.")
 
@@ -256,7 +295,9 @@ def send_mime_email(
                 if attempt == smtp_retry_limit:
                     raise
             else:
-                if smtp_starttls:
+                # STARTTLS upgrades a plain connection; an SSL connection is
+                # already encrypted and its port does not offer STARTTLS.
+                if smtp_starttls and not smtp_ssl:
                     smtp_conn.starttls(context=_get_ssl_context())
                 if smtp_user and smtp_password:
                     smtp_conn.login(smtp_user, smtp_password)
@@ -281,6 +322,38 @@ def get_email_address_list(addresses: str | Iterable[str]) -> list[str]:
             raise TypeError("The items in your iterable must be strings.")
         return list(addresses)
     raise TypeError(f"Unexpected argument type: Received '{type(addresses).__name__}'.")
+
+
+def _extra_bool(extra: dict[str, Any], key: str) -> bool | None:
+    """
+    Return a boolean connection extra, or None when the connection does not set it.
+
+    Extras saved from the connection form are JSON booleans, but a connection
+    created from a URI or the CLI can carry them as strings (``"true"`` /
+    ``"false"``), where plain truthiness would read ``"false"`` as true.
+    """
+    value = extra.get(key)
+    if value is None or isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        normalized = value.strip().lower()
+        if normalized in ("true", "1", "yes", "on"):
+            return True
+        if normalized in ("false", "0", "no", "off", ""):
+            return False
+    raise ValueError(f"The connection extra field `{key}` must be a boolean but is '{value}'.")
+
+
+def _extra_int(extra: dict[str, Any], key: str) -> int | None:
+    """
+    Return an integer connection extra, or None when the connection does not set it.
+
+    An empty string counts as unset, as it does for the boolean extras above.
+    """
+    value = extra.get(key)
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return None
+    return int(value)
 
 
 def _get_ssl_context() -> ssl.SSLContext | None:
