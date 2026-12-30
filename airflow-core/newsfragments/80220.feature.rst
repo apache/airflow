@@ -1,0 +1,1 @@
+Add deferrable execution support to ``SparkKubernetesSensor`` so SparkApplication monitoring can run asynchronously in the triggerer.
