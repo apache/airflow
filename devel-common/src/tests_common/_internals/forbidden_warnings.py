@@ -70,8 +70,16 @@ class ForbiddenWarningsPlugin:
         """Remove parametrized parts from node id."""
         return node_id.partition("[")[0]
 
+    def _is_excluded_nodeid(self, node_id: str) -> bool:
+        """Check whether node_id matches any excluded path prefix or test case."""
+        file_part = node_id.partition("::")[0]
+        return any(
+            f"/{case}" in f"/{file_part}" if case.endswith("/") else f"/{case}" in f"/{node_id}"
+            for case in self.excluded_cases
+        )
+
     def pytest_itemcollected(self, item: pytest.Item):
-        if item.nodeid.startswith(self.excluded_cases):
+        if self._is_excluded_nodeid(item.nodeid):
             return
         for fw in self.forbidden_warnings:
             # Add marker at the beginning of the markers list. In this case, it does not conflict with
