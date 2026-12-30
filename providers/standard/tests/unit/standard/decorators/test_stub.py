@@ -127,14 +127,38 @@ def test_stub_rejects_retry_policy():
         stub(fn_pass, retry_policy=ExceptionRetryPolicy(rules=[]))()
 
 
-@pytest.mark.parametrize("hook", ["pre_execute", "post_execute"])
+@pytest.mark.parametrize(
+    "hooks",
+    [["pre_execute"], ["post_execute"], ["pre_execute", "post_execute"]],
+    ids=["pre", "post", "both"],
+)
 @pytest.mark.parametrize("from_default_args", [False, True], ids=["task", "default-args"])
-def test_stub_rejects_execute_hooks(hook, from_default_args):
-    task_kwargs = {} if from_default_args else {hook: lambda *_: None}
-    default_args = {hook: lambda *_: None} if from_default_args else {}
+def test_stub_rejects_execute_hooks(hooks, from_default_args):
+    hook_kwargs = {hook: lambda *_: None for hook in hooks}
+    task_kwargs = {} if from_default_args else hook_kwargs
+    default_args = hook_kwargs if from_default_args else {}
+    names = ", ".join(f"`{hook}`" for hook in hooks)
+    opt_out = ", ".join(f"`{hook}=None`" for hook in hooks)
     with DAG("test_stub_rejects_execute_hooks", default_args=default_args):
-        with pytest.raises(ValueError, match=f"does not support `{hook}`"):
+        with pytest.raises(ValueError, match=f"does not support {names}:.*pass {opt_out} on the stub"):
             stub(fn_pass, **task_kwargs)()
+
+
+@pytest.mark.parametrize("hook", ["pre_execute", "post_execute"])
+def test_stub_opts_out_of_default_args_execute_hook(hook):
+    with DAG("test_stub_opts_out_of_execute_hook", default_args={hook: lambda *_: None}):
+        stub(fn_pass, **{hook: None})()
+
+
+@pytest.mark.parametrize("decorator", ["run_if", "skip_if"])
+def test_stub_rejects_condition_decorators(decorator):
+    from airflow.providers.common.compat.sdk import task
+
+    conditional_stub = getattr(task, decorator)(lambda _: True)(stub(fn_pass))
+
+    with DAG("test_stub_rejects_condition_decorators"):
+        with pytest.raises(ValueError, match="`@task.run_if` and `@task.skip_if` set `pre_execute`"):
+            conditional_stub()
 
 
 def test_stub_allows_retries():
