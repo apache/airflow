@@ -55,15 +55,12 @@ private val DAG_RUN_STATE_NAMES = listOf("queued", "running", "success", "failed
  * @property key Schema property name, e.g. `retry_delay`.
  * @property attribute Annotation attribute name, e.g. `retryDelay`.
  * @property type Accepted value shape.
- * @property defaultJson Schema default as raw JSON, or `null` when the schema
- *    declares no default.
  * @property notBlank Whether a value for this key must not be blank.
  */
 class Field(
   val key: String,
   val attribute: String,
   val type: FieldType,
-  val defaultJson: String?,
   val notBlank: Boolean = false,
 ) {
   /**
@@ -79,6 +76,12 @@ class Field(
     require(!notBlank || text.isNotBlank()) { "${describe()} must not be blank" }
   }
 }
+
+/**
+ * The trigger rule of every teardown, as Python's `as_teardown` sets it. The schema types `trigger_rule`
+ * as a free string, so this one value has no schema source to derive it from.
+ */
+internal const val TEARDOWN_TRIGGER_RULE = "all_done_setup_success"
 
 /**
  * Validates one `config(key, value)` call against a schema field table and

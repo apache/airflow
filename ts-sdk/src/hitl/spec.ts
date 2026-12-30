@@ -97,7 +97,7 @@ export interface ApprovalSpec<
   readonly defaults?: "Approve" | "Reject";
   /**
    * On "Reject", skip every task downstream rather than only the tasks directly downstream.
-   * Defaults to false.
+   * Defaults to false. Either way, a teardown is not skipped.
    */
   readonly ignoreDownstreamTriggerRules?: boolean;
   /**
@@ -186,10 +186,14 @@ const PARAM_KEYS: ReadonlySet<string> = new Set(["value", "description", "schema
  * succeeds. The choice never skips or fails anything by itself.
  *
  * ```ts
- * dag.task("choose_region", hitl({
- *   subject: ({ report }: { report: Report }) => `Pick a region for ${report.version}`,
- *   options: ["us", "eu"],
- * }))({ report });
+ * dag.task(
+ *   "choose_region",
+ *   hitl({
+ *     subject: ({ report }: { report: Report }) => `Pick a region for ${report.version}`,
+ *     options: ["us", "eu"],
+ *   }),
+ *   { report },
+ * );
  * ```
  */
 export function hitl<
@@ -226,7 +230,7 @@ export function hitl<
  * "Reject" it skips what follows, or fails when {@link ApprovalSpec.failOnReject} is set.
  *
  * ```ts
- * dag.task("sign_off", approval({ subject: "Ship it?" }))().before(publish());
+ * dag.task("sign_off", approval({ subject: "Ship it?" })).before(published);
  * ```
  */
 export function approval<

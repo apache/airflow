@@ -31,7 +31,8 @@ a copy of test_dags.yaml and of the JSON file to write appended, and writes each
         pnpm --dir ts-sdk exec tsx tests/conformance/serialize_typescript.ts
 
 A Dag of test_dags.yaml may list the features that it ``requires`` of an SDK. ``--supports`` names the
-features the SDK has, as a comma-separated list or ``all``, and the copy of test_dags.yaml holds only
+features the SDK has, as a comma-separated list where ``all`` stands for every feature and ``-name``
+takes one out, as in ``all,-loops``. The copy of test_dags.yaml holds only
 the Dags whose features are all among them. A Dag that requires nothing is always in it, and the SDK
 has to write exactly the Dags of the copy.
 
@@ -67,24 +68,38 @@ PYTHON_SERIALIZER_VENV = REPO_ROOT / ".build" / "lang-sdk-serialization-venv"
 # The features that a Dag of test_dags.yaml may require of an SDK. The comment at the top of
 # test_dags.yaml says what each one adds to a Dag.
 FEATURES = frozenset(
-    {"branch", "switch", "edge_labels", "group_options", "trigger_dag_run", "literal_inputs"}
+    {
+        "branch",
+        "switch",
+        "edge_labels",
+        "group_options",
+        "trigger_dag_run",
+        "literal_inputs",
+        "loops",
+        "setup_teardown",
+        "derived_gate_names",
+        "params",
+        "retry_policy",
+    }
 )
 
 # Name the file a Dag was declared in: Python's own Dag file, or the SDK's bundle.
 DAG_KEYS_NOT_COMPARED = frozenset({"fileloc", "relative_fileloc", "_processor_dags_folder"})
 
+# Core finds a loop's gate by this task type, whatever language runs it (ADR-0017 decision 2).
+LOOP_GATE_TASK_TYPE = "LoopGateOperator"
+
 TASK_KEYS_NOT_COMPARED = frozenset(
     {
         # Operator identity: Python names the Python class that ran, a language SDK a fixed pair.
-        # Neither is ever imported on the Airflow side.
+        # Neither is ever imported on the Airflow side. A loop's gate is the exception, since core
+        # finds it by this type; compare_dag checks it.
         "task_type",
         "_task_module",
         # The SDK's marker for a task in its language, which Python has no equivalent for.
         "language",
-        # Python bookkeeping for mapped tasks and retry policies, neither of which a language SDK's
-        # Dag can declare.
+        # Python bookkeeping for mapped tasks, which a language SDK's Dag cannot declare.
         "_needs_expansion",
-        "has_retry_policy",
         # The stub contract every language SDK task carries, which the Python operator built here
         # has no counterpart for. Loading the SDK's output through Airflow checks them.
         "is_stub",
@@ -94,13 +109,19 @@ TASK_KEYS_NOT_COMPARED = frozenset(
 
 
 def parse_features(value: str) -> frozenset[str]:
-    """Read the value of ``--supports``: ``all``, or feature names separated by commas."""
-    if value == "all":
-        return FEATURES
-    features = frozenset(name for name in value.split(",") if name)
-    if unknown := features - FEATURES:
+    """
+    Read the value of ``--supports``: names separated by commas, ``all`` for every feature.
+
+    A ``-name`` takes a feature out wherever it stands, so ``-loops,all`` and ``all,-loops`` agree.
+    """
+    names = [name for name in value.split(",") if name]
+    added = {name for name in names if not name.startswith("-")}
+    removed = {name.removeprefix("-") for name in names if name.startswith("-")}
+    if "all" in removed:
+        raise SystemExit("--supports cannot take out `all`; name the features the SDK has instead")
+    if unknown := (added | removed) - FEATURES - {"all"}:
         raise SystemExit(f"--supports names {sorted(unknown)}, which are not among {sorted(FEATURES)}")
-    return features
+    return frozenset(FEATURES if "all" in added else added) - removed
 
 
 CASE_START = re.compile(r"^  - dag_id: (\S+)\s*$")
@@ -150,9 +171,23 @@ def run(command: list[str], env: dict[str, str] | None = None) -> None:
         raise SystemExit(f"`{' '.join(command)}` failed")
 
 
+# Fields the Dag schema gives no default, so that Python writes ``has_retry_policy`` on every task, but
+# that an SDK may leave out at this value: it writes the flag only on a task that has a policy.
+SDK_TASK_DEFAULTS: dict[str, Any] = {"has_retry_policy": False}
+
+
 def get_task_defaults() -> dict[str, Any]:
-    """Map each task field the Dag schema gives a default to that default."""
+    """Map each task field the Dag schema gives a default to that default, plus SDK_TASK_DEFAULTS."""
     fields = json.loads(SCHEMA.read_text())["definitions"]["operator"]["properties"]
+    schema_defaults = {
+        key: field["default"] for key, field in fields.items() if field.get("default") is not None
+    }
+    return {**schema_defaults, **SDK_TASK_DEFAULTS}
+
+
+def get_dag_defaults() -> dict[str, Any]:
+    """Map each Dag field with a schema default to that default."""
+    fields = json.loads(SCHEMA.read_text())["definitions"]["dag"]["properties"]
     return {key: field["default"] for key, field in fields.items() if field.get("default") is not None}
 
 
@@ -206,23 +241,41 @@ def compare_fields(
     """
     Compare two serialized objects key by key.
 
-    A key the SDK leaves out is fine when Python wrote its schema default. Python keeps such a value
-    when its ``client_defaults`` table disagrees with the schema, a table a language SDK is never sent,
-    and Airflow reads a missing field as its default anyway.
+    A key either side leaves out is fine when the value the other side writes equals the schema
+    default: Python omits a value matching its ``client_defaults`` table, and an SDK writes every
+    field the author set, including one that happens to equal the default.
     """
     problems = []
     for key in sorted((python.keys() | sdk.keys()) - not_compared):
         if key in python and key in sdk:
             problems.extend(find_differences(key, python[key], sdk[key]))
         elif key in sdk:
-            problems.append(f"{key} is {sdk[key]!r}, which Python does not write")
+            if key not in defaults or not is_same_json(sdk[key], defaults[key]):
+                problems.append(f"{key} is {sdk[key]!r}, which Python does not write")
         elif key not in defaults or not is_same_json(python[key], defaults[key]):
             problems.append(f"{key} is missing, Python writes {python[key]!r}")
     return problems
 
 
-def compare_dag(python: dict[str, Any], sdk: dict[str, Any], defaults: dict[str, Any]) -> list[str]:
-    problems = compare_fields(python, sdk, DAG_KEYS_NOT_COMPARED | {"tasks"}, {})
+def without_dag_retry_policy_flag(dag: dict[str, Any]) -> dict[str, Any]:
+    """
+    Drop the ``has_retry_policy`` flag Python writes in ``default_args`` for a Dag-level retry policy.
+
+    An SDK writes the flag on each task that has the policy instead, which compare_dag checks.
+    """
+    default_args = dag.get("default_args")
+    if not isinstance(default_args, dict) or "has_retry_policy" not in default_args.get("__var", {}):
+        return dag
+    rest = {key: value for key, value in default_args["__var"].items() if key != "has_retry_policy"}
+    if rest:
+        return {**dag, "default_args": {**default_args, "__var": rest}}
+    return {key: value for key, value in dag.items() if key != "default_args"}
+
+
+def compare_dag(python: dict[str, Any], sdk: dict[str, Any], task_defaults: dict[str, Any]) -> list[str]:
+    problems = compare_fields(
+        without_dag_retry_policy_flag(python), sdk, DAG_KEYS_NOT_COMPARED | {"tasks"}, get_dag_defaults()
+    )
     python_ids = [task["__var"]["task_id"] for task in python["tasks"]]
     sdk_ids = [task["__var"]["task_id"] for task in sdk["tasks"]]
     if sdk_ids != python_ids:
@@ -231,10 +284,13 @@ def compare_dag(python: dict[str, Any], sdk: dict[str, Any], defaults: dict[str,
         task_id = python_task["__var"]["task_id"]
         if sdk_task["__type"] != python_task["__type"]:
             problems.append(f"task {task_id} is a {sdk_task['__type']!r}, not a {python_task['__type']!r}")
+        not_compared = TASK_KEYS_NOT_COMPARED
+        if LOOP_GATE_TASK_TYPE in (python_task["__var"].get("task_type"), sdk_task["__var"].get("task_type")):
+            not_compared -= {"task_type"}
         problems.extend(
             f"task {task_id}: {problem}"
             for problem in compare_fields(
-                python_task["__var"], sdk_task["__var"], TASK_KEYS_NOT_COMPARED, defaults
+                python_task["__var"], sdk_task["__var"], not_compared, task_defaults
             )
         )
     return problems
@@ -267,7 +323,8 @@ def main(argv: list[str] | None = None) -> int:
         "--supports",
         default="",
         type=parse_features,
-        help="the features the SDK has, as names separated by commas or `all`; none by default",
+        help="the features the SDK has, as names separated by commas, where `all` stands for every "
+        "feature and `-name` takes one out; none by default",
     )
     parser.add_argument("command", nargs="+", help="the SDK's serializer, after --")
     args = parser.parse_args(argv)

@@ -28,14 +28,14 @@ import { CancelablePromise } from "openapi/requests/core/CancelablePromise";
 import { BackfillService, DagRunService, DagService } from "openapi/requests/services.gen";
 import type { DAGResponse, TriggerDagRunResponse } from "openapi/requests/types.gen";
 
-import type * as Ui from "src/system-components";
+import type * as SystemComponents from "src/system-components";
 
 import { Wrapper } from "src/utils/Wrapper";
 
 import TriggerDAGModal from "./TriggerDAGModal";
 
 vi.mock("src/system-components", async (importOriginal) => {
-  const actual = await importOriginal<typeof Ui>();
+  const actual = await importOriginal<typeof SystemComponents>();
 
   return {
     ...actual,
@@ -47,7 +47,6 @@ vi.mock("src/system-components", async (importOriginal) => {
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
     i18n: { language: "en" },
-    // eslint-disable-next-line id-length
     t: (key: string) => key,
   }),
 }));
@@ -96,7 +95,7 @@ const createQueryClient = () =>
 describe("TriggerDAGModal", () => {
   beforeEach(() => {
     vi.spyOn(DagService, "getDag").mockResolvedValue(dag);
-    vi.spyOn(BackfillService, "listBackfillsUi").mockResolvedValue({ backfills: [], total_entries: 0 });
+    vi.spyOn(BackfillService, "listBackfills").mockResolvedValue({ backfills: [], total_entries: 0 });
     vi.spyOn(DagRunService, "getDagRuns").mockResolvedValue({ dag_runs: [], total_entries: 0 });
     vi.spyOn(DagRunService, "triggerDagRun").mockResolvedValue({
       dag_id: DAG_ID,

@@ -150,7 +150,8 @@ Human-in-the-Loop Approval
 Set ``require_approval=True`` to pause the task after SQL generation and wait
 for a human reviewer to approve the query before it is returned.
 When ``allow_modifications=True``, the reviewer can also edit the SQL; the
-modified query is re-validated against the same safety rules automatically.
+modified query is re-validated against the same safety rules automatically, unless
+``validate_sql=False``.
 ``approval_timeout`` and ``on_approval_timeout`` behave as on
 :ref:`LLMOperator <howto/operator:llm>`:
 
@@ -172,11 +173,61 @@ By default, the operator validates generated SQL using an allowlist approach:
 
 - Only ``SELECT``, ``UNION``, ``INTERSECT``, and ``EXCEPT`` statements are allowed.
 - Multi-statement SQL (semicolon-separated) is rejected.
+- SQL comments, ``/*+ ... */`` optimizer hints included, and Unicode-escaped identifiers
+  or strings (``U&"..."``, ``U&'...'``) are rejected, also when ``allowed_sql_types`` is customized.
 - Disallowed statements (``INSERT``, ``UPDATE``, ``DELETE``, ``DROP``, etc.) raise
   :class:`~airflow.providers.common.ai.utils.sql_validation.SQLSafetyError`.
 
 You can disable validation with ``validate_sql=False`` or customize the allowed
 statement types with ``allowed_sql_types``.
+
+Restricting the tables a query may reference
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+``table_names`` only selects the schemas shown to the LLM; it does not stop the
+generated SQL from reading other tables. Set ``allowed_tables`` to reject any query
+that references a table outside the list:
+
+.. exampleinclude:: /../../ai/src/airflow/providers/common/ai/example_dags/example_llm_sql.py
+    :language: python
+    :start-after: [START howto_operator_llm_sql_allowed_tables]
+    :end-before: [END howto_operator_llm_sql_allowed_tables]
+
+Every table the query reaches is checked, including tables in subqueries and joins,
+while a CTE defined in the query is not mistaken for a table. Entries are ``table`` or
+``schema.table``, and matching ignores ASCII case. The operator has no default schema, so
+an unqualified entry only matches unqualified references: ``orders`` does not match
+``sales.orders``. Catalog-qualified references never match.
+
+SQL that cannot be checked against the list is refused as well. In practice that
+mostly means:
+
+- quoted identifiers, such as ``FROM "orders"``, because a quoted name is
+  case-sensitive on the database while the list is matched ignoring ASCII case;
+- functions sqlglot does not recognize, such as Postgres' ``age`` or
+  ``json_build_object``. List trusted ones in ``allowed_functions``;
+- table-valued functions such as ``dblink``, and ``x IN`` followed by a name or function
+  rather than a parenthesized list, which SQLite reads as a table.
+
+When ``allowed_tables`` is set, the prompt lists the allowed tables and asks for
+unquoted table names. If the model's answer is still refused, the
+refusal is sent back to the model, which can rewrite the query as many times as
+``output_retries`` allows; if it is refused every time, the task fails with
+:class:`~airflow.providers.common.ai.utils.sql_validation.SQLSafetyError`. SQL edited
+by a reviewer during Human-in-the-Loop approval is checked too, and a refusal raises
+the same error.
+``allowed_tables`` requires ``validate_sql=True`` and a SQL dialect, so the query is
+parsed the way the database reads it: set ``dialect``, or ``db_conn_id`` to detect it
+from the database hook. Omit ``allowed_tables`` for no restriction; an explicit
+``None`` is rejected like an empty list, so a list read from a missing Variable cannot
+turn the check off. It is not a template field, so the list is fixed when the Dag is
+parsed.
+
+The check uses the same matching as ``SQLToolset(allowed_tables=...)``, except that
+``SQLToolset`` resolves unqualified entries through its ``schema`` argument. Like
+``SQLToolset``'s allow-list, it fails closed but is only as exact as the SQL parser,
+so it is not a security boundary: pair it with least-privilege grants for the
+database user that runs the generated query.
 
 Logging
 -------

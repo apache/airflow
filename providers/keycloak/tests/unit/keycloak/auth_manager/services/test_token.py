@@ -19,7 +19,7 @@ from __future__ import annotations
 import logging
 import time
 from functools import partial
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, create_autospec, patch
 
 import fastapi
 import jwt
@@ -28,7 +28,6 @@ import time_machine
 from keycloak import KeycloakAuthenticationError, KeycloakOpenID
 from keycloak.exceptions import KeycloakConnectionError, KeycloakGetError, KeycloakPostError
 
-from airflow.providers.common.compat.sdk import conf
 from airflow.providers.keycloak.auth_manager.exceptions import AuthManagerRefreshTokenExpiredException
 from airflow.providers.keycloak.auth_manager.keycloak_auth_manager import KeycloakAuthManager
 from airflow.providers.keycloak.auth_manager.services.token import (
@@ -48,6 +47,10 @@ from tests_common.test_utils.config import conf_vars
 from tests_common.test_utils.version_compat import AIRFLOW_V_3_1_7_PLUS
 
 
+def _revoke_token(token: str) -> None:
+    """Stand-in for ``BaseAuthManager.revoke_token``, which only exists from Airflow 3.2."""
+
+
 class TestTokenService:
     token = "token"
     test_username = "test_user"
@@ -60,17 +63,20 @@ class TestTokenService:
             ("api_auth", "jwt_expiration_time"): "10",
         }
     )
-    @patch("airflow.providers.keycloak.auth_manager.services.token.get_auth_manager")
-    @patch("airflow.providers.keycloak.auth_manager.services.token.KeycloakAuthManager.get_keycloak_client")
+    @patch("airflow.providers.keycloak.auth_manager.services.token.get_auth_manager", autospec=True)
+    @patch(
+        "airflow.providers.keycloak.auth_manager.services.token.KeycloakAuthManager.get_keycloak_client",
+        autospec=True,
+    )
     def test_create_token(self, mock_get_keycloak_client, mock_get_auth_manager):
-        mock_keycloak_client = Mock()
+        mock_keycloak_client = Mock(spec=KeycloakOpenID)
         mock_keycloak_client.token.return_value = {
             "access_token": self.test_access_token,
             "refresh_token": self.test_refresh_token,
         }
         mock_keycloak_client.userinfo.return_value = {"sub": "sub", "preferred_username": "username"}
         mock_get_keycloak_client.return_value = mock_keycloak_client
-        mock_auth_manager = Mock()
+        mock_auth_manager = Mock(spec=KeycloakAuthManager)
         mock_get_auth_manager.return_value = mock_auth_manager
         mock_auth_manager.generate_api_jwt.return_value = self.token
 
@@ -87,17 +93,20 @@ class TestTokenService:
             ("api_auth", "jwt_expiration_time"): "10",
         }
     )
-    @patch("airflow.providers.keycloak.auth_manager.services.token.get_auth_manager")
-    @patch("airflow.providers.keycloak.auth_manager.services.token.KeycloakAuthManager.get_keycloak_client")
+    @patch("airflow.providers.keycloak.auth_manager.services.token.get_auth_manager", autospec=True)
+    @patch(
+        "airflow.providers.keycloak.auth_manager.services.token.KeycloakAuthManager.get_keycloak_client",
+        autospec=True,
+    )
     def test_create_token_without_refresh_token(self, mock_get_keycloak_client, mock_get_auth_manager):
-        mock_keycloak_client = Mock()
+        mock_keycloak_client = Mock(spec=KeycloakOpenID)
         mock_keycloak_client.token.return_value = {
             "access_token": self.test_access_token,
             # no refresh_token key, simulates Keycloak with "Use Refresh Tokens" disabled
         }
         mock_keycloak_client.userinfo.return_value = {"sub": "sub", "preferred_username": "username"}
         mock_get_keycloak_client.return_value = mock_keycloak_client
-        mock_auth_manager = Mock()
+        mock_auth_manager = Mock(spec=KeycloakAuthManager)
         mock_get_auth_manager.return_value = mock_auth_manager
         mock_auth_manager.generate_api_jwt.return_value = self.token
 
@@ -107,24 +116,96 @@ class TestTokenService:
         assert user.access_token == self.test_access_token
         assert user.refresh_token is None
 
-    @conf_vars(
-        {
-            ("api_auth", "jwt_cli_expiration_time"): "10",
-            ("api_auth", "jwt_expiration_time"): "10",
-        }
+    @pytest.mark.parametrize(
+        ("error", "oauth_error", "description", "log_level"),
+        [
+            pytest.param(
+                KeycloakAuthenticationError(
+                    "Unauthorized",
+                    response_code=401,
+                    response_body=b'{"error":"invalid_grant","error_description":"Invalid user credentials"}',
+                ),
+                "invalid_grant",
+                "Invalid user credentials",
+                logging.WARNING,
+                id="wrong-password",
+            ),
+            pytest.param(
+                KeycloakPostError(
+                    "Bad request",
+                    response_code=400,
+                    response_body=b'{"error":"invalid_grant","error_description":"Account disabled"}',
+                ),
+                "invalid_grant",
+                "Account disabled",
+                logging.WARNING,
+                id="account-disabled",
+            ),
+            pytest.param(
+                KeycloakAuthenticationError(
+                    "Unauthorized",
+                    response_code=401,
+                    response_body=(
+                        b'{"error":"unauthorized_client",'
+                        b'"error_description":"Invalid client or Invalid client credentials"}'
+                    ),
+                ),
+                "unauthorized_client",
+                "Invalid client or Invalid client credentials",
+                logging.ERROR,
+                id="wrong-client-secret",
+            ),
+            pytest.param(
+                KeycloakAuthenticationError(
+                    "Unauthorized",
+                    response_code=401,
+                    response_body=(
+                        b'{"error":"invalid_client",'
+                        b'"error_description":"Invalid client or Invalid client credentials"}'
+                    ),
+                ),
+                "invalid_client",
+                "Invalid client or Invalid client credentials",
+                logging.ERROR,
+                id="unknown-client-id",
+            ),
+            pytest.param(
+                KeycloakPostError(
+                    "Not found", response_code=404, response_body=b'{"error":"Realm does not exist"}'
+                ),
+                "Realm does not exist",
+                None,
+                logging.ERROR,
+                id="wrong-realm",
+            ),
+        ],
     )
-    @patch("airflow.providers.keycloak.auth_manager.services.token.KeycloakAuthManager.get_keycloak_client")
-    def test_create_token_with_invalid_creds(self, mock_get_keycloak_client):
-        mock_keycloak_client = Mock()
-        mock_keycloak_client.token.side_effect = KeycloakAuthenticationError()
-        mock_get_keycloak_client.return_value = mock_keycloak_client
+    @patch("airflow.providers.keycloak.auth_manager.services.token.log", spec=logging.Logger)
+    @patch(
+        "airflow.providers.keycloak.auth_manager.services.token.KeycloakAuthManager.get_keycloak_client",
+        autospec=True,
+    )
+    def test_create_token_rejected(
+        self, mock_get_keycloak_client, mock_log, error, oauth_error, description, log_level
+    ):
+        mock_get_keycloak_client.return_value = Mock(spec=KeycloakOpenID)
+        mock_get_keycloak_client.return_value.token.side_effect = error
 
-        with pytest.raises(fastapi.exceptions.HTTPException):
-            create_token_for(
-                username=self.test_username,
-                password=self.test_password,
-                expiration_time_in_seconds=conf.getint("api_auth", "jwt_cli_expiration_time"),
+        with pytest.raises(fastapi.exceptions.HTTPException) as exc_info:
+            create_token_for(username=self.test_username, password=self.test_password)
+
+        assert exc_info.value.status_code == 403
+        assert exc_info.value.detail == "Invalid credentials"
+        assert mock_log.mock_calls == [
+            call.log(
+                log_level,
+                "Keycloak rejected the request (%s, response code %s, error %s, description %s)",
+                type(error).__name__,
+                error.response_code,
+                oauth_error,
+                description,
             )
+        ]
 
     @pytest.mark.parametrize(
         ("failing_call", "error"),
@@ -137,8 +218,11 @@ class TestTokenService:
     )
     @conf_vars({("api_auth", "jwt_expiration_time"): "10"})
     @patch("airflow.providers.keycloak.auth_manager.services.token.log", spec=logging.Logger)
-    @patch("airflow.providers.keycloak.auth_manager.services.token.get_auth_manager")
-    @patch("airflow.providers.keycloak.auth_manager.services.token.KeycloakAuthManager.get_keycloak_client")
+    @patch("airflow.providers.keycloak.auth_manager.services.token.get_auth_manager", autospec=True)
+    @patch(
+        "airflow.providers.keycloak.auth_manager.services.token.KeycloakAuthManager.get_keycloak_client",
+        autospec=True,
+    )
     def test_create_token_keycloak_down(
         self, mock_get_keycloak_client, mock_get_auth_manager, mock_log, failing_call, error
     ):
@@ -157,8 +241,11 @@ class TestTokenService:
         )
 
     @conf_vars({("api_auth", "jwt_expiration_time"): "10"})
-    @patch("airflow.providers.keycloak.auth_manager.services.token.get_auth_manager")
-    @patch("airflow.providers.keycloak.auth_manager.services.token.KeycloakAuthManager.get_keycloak_client")
+    @patch("airflow.providers.keycloak.auth_manager.services.token.get_auth_manager", autospec=True)
+    @patch(
+        "airflow.providers.keycloak.auth_manager.services.token.KeycloakAuthManager.get_keycloak_client",
+        autospec=True,
+    )
     def test_create_token_requires_preferred_username(self, mock_get_keycloak_client, mock_get_auth_manager):
         mock_keycloak_client = Mock(spec=KeycloakOpenID)
         mock_keycloak_client.token.return_value = {"access_token": self.test_access_token}
@@ -183,8 +270,11 @@ class TestTokenService:
             ("keycloak_auth_manager", "client_id"): "test_client",
         }
     )
-    @patch("airflow.providers.keycloak.auth_manager.services.token.get_auth_manager")
-    @patch("airflow.providers.keycloak.auth_manager.services.token.KeycloakAuthManager.get_keycloak_client")
+    @patch("airflow.providers.keycloak.auth_manager.services.token.get_auth_manager", autospec=True)
+    @patch(
+        "airflow.providers.keycloak.auth_manager.services.token.KeycloakAuthManager.get_keycloak_client",
+        autospec=True,
+    )
     def test_create_token_client_credentials_name_fallback(
         self, mock_get_keycloak_client, mock_get_auth_manager, userinfo, expected_name
     ):
@@ -204,14 +294,17 @@ class TestTokenService:
             ("keycloak_auth_manager", "client_id"): "test_client",
         }
     )
-    @patch("airflow.providers.keycloak.auth_manager.services.token.get_auth_manager")
-    @patch("airflow.providers.keycloak.auth_manager.services.token.KeycloakAuthManager.get_keycloak_client")
+    @patch("airflow.providers.keycloak.auth_manager.services.token.get_auth_manager", autospec=True)
+    @patch(
+        "airflow.providers.keycloak.auth_manager.services.token.KeycloakAuthManager.get_keycloak_client",
+        autospec=True,
+    )
     def test_create_token_client_credentials(self, mock_get_keycloak_client, mock_get_auth_manager):
         test_client_id = "test_client"
         test_client_secret = "test_secret"
         test_access_token = "access_token"
 
-        mock_keycloak_client = Mock()
+        mock_keycloak_client = Mock(spec=KeycloakOpenID)
         mock_keycloak_client.token.return_value = {
             "access_token": test_access_token,
         }
@@ -220,7 +313,7 @@ class TestTokenService:
             "preferred_username": "service-account-test_client",
         }
         mock_get_keycloak_client.return_value = mock_keycloak_client
-        mock_auth_manager = Mock()
+        mock_auth_manager = Mock(spec=KeycloakAuthManager)
         mock_get_auth_manager.return_value = mock_auth_manager
         mock_auth_manager.generate_api_jwt.return_value = self.token
 
@@ -239,12 +332,15 @@ class TestTokenService:
             ("keycloak_auth_manager", "client_id"): "invalid_client",
         }
     )
-    @patch("airflow.providers.keycloak.auth_manager.services.token.KeycloakAuthManager.get_keycloak_client")
+    @patch(
+        "airflow.providers.keycloak.auth_manager.services.token.KeycloakAuthManager.get_keycloak_client",
+        autospec=True,
+    )
     def test_create_token_client_credentials_with_invalid_credentials(self, mock_get_keycloak_client):
         test_client_id = "invalid_client"
         test_client_secret = "invalid_secret"
 
-        mock_keycloak_client = Mock()
+        mock_keycloak_client = Mock(spec=KeycloakOpenID)
         mock_keycloak_client.token.side_effect = KeycloakAuthenticationError()
         mock_get_keycloak_client.return_value = mock_keycloak_client
 
@@ -260,7 +356,10 @@ class TestTokenService:
             ("keycloak_auth_manager", "client_id"): "airflow",
         }
     )
-    @patch("airflow.providers.keycloak.auth_manager.services.token.KeycloakAuthManager.get_keycloak_client")
+    @patch(
+        "airflow.providers.keycloak.auth_manager.services.token.KeycloakAuthManager.get_keycloak_client",
+        autospec=True,
+    )
     def test_create_token_client_credentials_rejects_other_client(self, mock_get_keycloak_client):
         """Only the client Airflow is configured with may exchange credentials for a token."""
         with pytest.raises(fastapi.exceptions.HTTPException) as exc_info:
@@ -279,10 +378,13 @@ class TestTokenService:
             ("keycloak_auth_manager", "client_id"): "airflow",
         }
     )
-    @patch("airflow.providers.keycloak.auth_manager.services.token.KeycloakAuthManager.get_keycloak_client")
+    @patch(
+        "airflow.providers.keycloak.auth_manager.services.token.KeycloakAuthManager.get_keycloak_client",
+        autospec=True,
+    )
     def test_create_token_client_credentials_rejection_is_indistinguishable(self, mock_get_keycloak_client):
         """A wrong client id and a wrong secret must not be tellable apart."""
-        mock_keycloak_client = Mock()
+        mock_keycloak_client = Mock(spec=KeycloakOpenID)
         mock_keycloak_client.token.side_effect = KeycloakAuthenticationError()
         mock_get_keycloak_client.return_value = mock_keycloak_client
 
@@ -303,8 +405,11 @@ class TestTokenService:
         ],
     )
     @conf_vars({("keycloak_auth_manager", "client_id"): "airflow"})
-    @patch("airflow.providers.keycloak.auth_manager.services.token.get_auth_manager")
-    @patch("airflow.providers.keycloak.auth_manager.services.token.KeycloakAuthManager.get_keycloak_client")
+    @patch("airflow.providers.keycloak.auth_manager.services.token.get_auth_manager", autospec=True)
+    @patch(
+        "airflow.providers.keycloak.auth_manager.services.token.KeycloakAuthManager.get_keycloak_client",
+        autospec=True,
+    )
     def test_create_token_client_credentials_keycloak_down(
         self, mock_get_keycloak_client, mock_get_auth_manager, failing_call, error
     ):
@@ -334,26 +439,31 @@ class TestCreateJwtFederatedToken:
             ("keycloak_auth_manager", "jwt_federated_client_ids"): "team-platform-admin-sa, other-sa",
         }
     )
-    @patch("airflow.providers.keycloak.auth_manager.services.token.get_auth_manager")
-    @patch("airflow.providers.keycloak.auth_manager.services.token.KeycloakAuthManager.get_keycloak_client")
-    @patch("airflow.providers.keycloak.auth_manager.services.token.jwt.decode")
-    @patch("airflow.providers.keycloak.auth_manager.services.token._get_jwks_client")
+    @patch("airflow.providers.keycloak.auth_manager.services.token.get_auth_manager", autospec=True)
+    @patch(
+        "airflow.providers.keycloak.auth_manager.services.token.KeycloakAuthManager.get_keycloak_client",
+        autospec=True,
+    )
+    @patch("airflow.providers.keycloak.auth_manager.services.token.jwt.decode", autospec=True)
+    @patch("airflow.providers.keycloak.auth_manager.services.token._get_jwks_client", autospec=True)
     def test_create_jwt_federated_token(
         self, mock_jwks_client_cls, mock_jwt_decode, mock_get_keycloak_client, mock_get_auth_manager
     ):
-        mock_jwks_client_cls.return_value.get_signing_key_from_jwt.return_value = Mock(key="fake-key")
+        mock_jwks_client_cls.return_value.get_signing_key_from_jwt.return_value = Mock(
+            spec=jwt.PyJWK, key="fake-key"
+        )
         mock_jwt_decode.return_value = {
             "sub": "service-account-sub",
             "azp": "team-platform-admin-sa",
             "aud": ["airflow"],
         }
-        mock_keycloak_client = Mock()
+        mock_keycloak_client = Mock(spec=KeycloakOpenID)
         mock_keycloak_client.userinfo.return_value = {
             "sub": "service-account-sub",
             "preferred_username": "service-account-team-platform-admin-sa",
         }
         mock_get_keycloak_client.return_value = mock_keycloak_client
-        mock_auth_manager = Mock()
+        mock_auth_manager = Mock(spec=KeycloakAuthManager)
         mock_get_auth_manager.return_value = mock_auth_manager
         mock_auth_manager.generate_api_jwt.return_value = self.token
 
@@ -386,10 +496,13 @@ class TestCreateJwtFederatedToken:
             ("keycloak_auth_manager", "jwt_federated_client_ids"): "team-platform-admin-sa",
         }
     )
-    @patch("airflow.providers.keycloak.auth_manager.services.token.get_auth_manager")
-    @patch("airflow.providers.keycloak.auth_manager.services.token.KeycloakAuthManager.get_keycloak_client")
-    @patch("airflow.providers.keycloak.auth_manager.services.token.jwt.decode")
-    @patch("airflow.providers.keycloak.auth_manager.services.token._get_jwks_client")
+    @patch("airflow.providers.keycloak.auth_manager.services.token.get_auth_manager", autospec=True)
+    @patch(
+        "airflow.providers.keycloak.auth_manager.services.token.KeycloakAuthManager.get_keycloak_client",
+        autospec=True,
+    )
+    @patch("airflow.providers.keycloak.auth_manager.services.token.jwt.decode", autospec=True)
+    @patch("airflow.providers.keycloak.auth_manager.services.token._get_jwks_client", autospec=True)
     def test_create_jwt_federated_token_name_fallback(
         self,
         mock_jwks_client_cls,
@@ -399,7 +512,9 @@ class TestCreateJwtFederatedToken:
         userinfo,
         expected_name,
     ):
-        mock_jwks_client_cls.return_value.get_signing_key_from_jwt.return_value = Mock(key="fake-key")
+        mock_jwks_client_cls.return_value.get_signing_key_from_jwt.return_value = Mock(
+            spec=jwt.PyJWK, key="fake-key"
+        )
         mock_jwt_decode.return_value = {"azp": "team-platform-admin-sa", "aud": ["airflow"]}
         mock_keycloak_client = Mock(spec=KeycloakOpenID)
         mock_keycloak_client.userinfo.return_value = userinfo
@@ -419,13 +534,18 @@ class TestCreateJwtFederatedToken:
             ("keycloak_auth_manager", "jwt_federated_client_ids"): "team-platform-admin-sa",
         }
     )
-    @patch("airflow.providers.keycloak.auth_manager.services.token.KeycloakAuthManager.get_keycloak_client")
-    @patch("airflow.providers.keycloak.auth_manager.services.token.jwt.decode")
-    @patch("airflow.providers.keycloak.auth_manager.services.token._get_jwks_client")
+    @patch(
+        "airflow.providers.keycloak.auth_manager.services.token.KeycloakAuthManager.get_keycloak_client",
+        autospec=True,
+    )
+    @patch("airflow.providers.keycloak.auth_manager.services.token.jwt.decode", autospec=True)
+    @patch("airflow.providers.keycloak.auth_manager.services.token._get_jwks_client", autospec=True)
     def test_create_jwt_federated_token_invalid_signature(
         self, mock_jwks_client_cls, mock_jwt_decode, mock_get_keycloak_client
     ):
-        mock_jwks_client_cls.return_value.get_signing_key_from_jwt.return_value = Mock(key="fake-key")
+        mock_jwks_client_cls.return_value.get_signing_key_from_jwt.return_value = Mock(
+            spec=jwt.PyJWK, key="fake-key"
+        )
         mock_jwt_decode.side_effect = jwt.InvalidSignatureError()
 
         with pytest.raises(fastapi.exceptions.HTTPException) as exc_info:
@@ -442,14 +562,19 @@ class TestCreateJwtFederatedToken:
             ("keycloak_auth_manager", "jwt_federated_client_ids"): "other-sa",
         }
     )
-    @patch("airflow.providers.keycloak.auth_manager.services.token.KeycloakAuthManager.get_keycloak_client")
-    @patch("airflow.providers.keycloak.auth_manager.services.token.jwt.decode")
-    @patch("airflow.providers.keycloak.auth_manager.services.token._get_jwks_client")
+    @patch(
+        "airflow.providers.keycloak.auth_manager.services.token.KeycloakAuthManager.get_keycloak_client",
+        autospec=True,
+    )
+    @patch("airflow.providers.keycloak.auth_manager.services.token.jwt.decode", autospec=True)
+    @patch("airflow.providers.keycloak.auth_manager.services.token._get_jwks_client", autospec=True)
     def test_create_jwt_federated_token_client_not_allowlisted(
         self, mock_jwks_client_cls, mock_jwt_decode, mock_get_keycloak_client
     ):
         """A validly-signed token for an un-allow-listed client must still be rejected."""
-        mock_jwks_client_cls.return_value.get_signing_key_from_jwt.return_value = Mock(key="fake-key")
+        mock_jwks_client_cls.return_value.get_signing_key_from_jwt.return_value = Mock(
+            spec=jwt.PyJWK, key="fake-key"
+        )
         mock_jwt_decode.return_value = {
             "sub": "service-account-sub",
             "azp": "team-platform-admin-sa",
@@ -471,14 +596,19 @@ class TestCreateJwtFederatedToken:
             ("keycloak_auth_manager", "server_url"): "https://keycloak.example.com",
         }
     )
-    @patch("airflow.providers.keycloak.auth_manager.services.token.KeycloakAuthManager.get_keycloak_client")
-    @patch("airflow.providers.keycloak.auth_manager.services.token.jwt.decode")
-    @patch("airflow.providers.keycloak.auth_manager.services.token._get_jwks_client")
+    @patch(
+        "airflow.providers.keycloak.auth_manager.services.token.KeycloakAuthManager.get_keycloak_client",
+        autospec=True,
+    )
+    @patch("airflow.providers.keycloak.auth_manager.services.token.jwt.decode", autospec=True)
+    @patch("airflow.providers.keycloak.auth_manager.services.token._get_jwks_client", autospec=True)
     def test_create_jwt_federated_token_allowlist_unset_fails_closed(
         self, mock_jwks_client_cls, mock_jwt_decode, mock_get_keycloak_client
     ):
         """An unconfigured jwt_federated_client_ids denies every caller, not just none."""
-        mock_jwks_client_cls.return_value.get_signing_key_from_jwt.return_value = Mock(key="fake-key")
+        mock_jwks_client_cls.return_value.get_signing_key_from_jwt.return_value = Mock(
+            spec=jwt.PyJWK, key="fake-key"
+        )
         mock_jwt_decode.return_value = {
             "sub": "service-account-sub",
             "azp": "team-platform-admin-sa",
@@ -507,20 +637,25 @@ class TestCreateJwtFederatedToken:
             ("keycloak_auth_manager", "jwt_federated_client_ids"): "team-platform-admin-sa",
         }
     )
-    @patch("airflow.providers.keycloak.auth_manager.services.token.KeycloakAuthManager.get_keycloak_client")
-    @patch("airflow.providers.keycloak.auth_manager.services.token.jwt.decode")
-    @patch("airflow.providers.keycloak.auth_manager.services.token._get_jwks_client")
+    @patch(
+        "airflow.providers.keycloak.auth_manager.services.token.KeycloakAuthManager.get_keycloak_client",
+        autospec=True,
+    )
+    @patch("airflow.providers.keycloak.auth_manager.services.token.jwt.decode", autospec=True)
+    @patch("airflow.providers.keycloak.auth_manager.services.token._get_jwks_client", autospec=True)
     def test_create_jwt_federated_token_userinfo_rejected(
         self, mock_jwks_client_cls, mock_jwt_decode, mock_get_keycloak_client, userinfo_error
     ):
         """A Keycloak userinfo rejection returns a generic invalid-assertion response."""
-        mock_jwks_client_cls.return_value.get_signing_key_from_jwt.return_value = Mock(key="fake-key")
+        mock_jwks_client_cls.return_value.get_signing_key_from_jwt.return_value = Mock(
+            spec=jwt.PyJWK, key="fake-key"
+        )
         mock_jwt_decode.return_value = {
             "sub": "service-account-sub",
             "azp": "team-platform-admin-sa",
             "aud": ["airflow"],
         }
-        mock_keycloak_client = Mock()
+        mock_keycloak_client = Mock(spec=KeycloakOpenID)
         mock_keycloak_client.userinfo.side_effect = userinfo_error
         mock_get_keycloak_client.return_value = mock_keycloak_client
 
@@ -544,10 +679,13 @@ class TestCreateJwtFederatedToken:
             ("keycloak_auth_manager", "jwt_federated_client_ids"): "team-platform-admin-sa",
         }
     )
-    @patch("airflow.providers.keycloak.auth_manager.services.token.get_auth_manager")
-    @patch("airflow.providers.keycloak.auth_manager.services.token.KeycloakAuthManager.get_keycloak_client")
-    @patch("airflow.providers.keycloak.auth_manager.services.token.jwt.decode")
-    @patch("airflow.providers.keycloak.auth_manager.services.token._get_jwks_client")
+    @patch("airflow.providers.keycloak.auth_manager.services.token.get_auth_manager", autospec=True)
+    @patch(
+        "airflow.providers.keycloak.auth_manager.services.token.KeycloakAuthManager.get_keycloak_client",
+        autospec=True,
+    )
+    @patch("airflow.providers.keycloak.auth_manager.services.token.jwt.decode", autospec=True)
+    @patch("airflow.providers.keycloak.auth_manager.services.token._get_jwks_client", autospec=True)
     def test_create_jwt_federated_token_userinfo_keycloak_down(
         self,
         mock_jwks_client_cls,
@@ -556,7 +694,9 @@ class TestCreateJwtFederatedToken:
         mock_get_auth_manager,
         userinfo_error,
     ):
-        mock_jwks_client_cls.return_value.get_signing_key_from_jwt.return_value = Mock(key="fake-key")
+        mock_jwks_client_cls.return_value.get_signing_key_from_jwt.return_value = Mock(
+            spec=jwt.PyJWK, key="fake-key"
+        )
         mock_jwt_decode.return_value = {"sub": "sub", "azp": "team-platform-admin-sa", "aud": ["airflow"]}
         mock_get_keycloak_client.return_value = Mock(spec=KeycloakOpenID)
         mock_get_keycloak_client.return_value.userinfo.side_effect = userinfo_error
@@ -574,7 +714,7 @@ class TestCreateJwtFederatedToken:
             ("keycloak_auth_manager", "server_url"): "https://keycloak.example.com",
         }
     )
-    @patch("airflow.providers.keycloak.auth_manager.services.token._get_jwks_client")
+    @patch("airflow.providers.keycloak.auth_manager.services.token._get_jwks_client", autospec=True)
     def test_create_jwt_federated_token_jwks_keycloak_down(self, mock_jwks_client_cls):
         mock_jwks_client_cls.return_value.get_signing_key_from_jwt.side_effect = (
             jwt.PyJWKClientConnectionError("Fail to fetch data from the url")
@@ -633,8 +773,11 @@ class TestCliTokenService:
         ],
     )
     @conf_vars({("keycloak_auth_manager", "cli_authorization_code_enabled"): "True"})
-    @patch("airflow.providers.keycloak.auth_manager.services.token.get_auth_manager")
-    @patch("airflow.providers.keycloak.auth_manager.services.token.KeycloakAuthManager.get_keycloak_client")
+    @patch("airflow.providers.keycloak.auth_manager.services.token.get_auth_manager", autospec=True)
+    @patch(
+        "airflow.providers.keycloak.auth_manager.services.token.KeycloakAuthManager.get_keycloak_client",
+        autospec=True,
+    )
     def test_create_token_from_authorization_code(
         self, mock_get_keycloak_client, mock_get_auth_manager, tokens, expected_refresh_token
     ):
@@ -667,8 +810,11 @@ class TestCliTokenService:
         )
 
     @conf_vars({("keycloak_auth_manager", "cli_authorization_code_enabled"): "True"})
-    @patch("airflow.providers.keycloak.auth_manager.services.token.get_auth_manager")
-    @patch("airflow.providers.keycloak.auth_manager.services.token.KeycloakAuthManager.get_keycloak_client")
+    @patch("airflow.providers.keycloak.auth_manager.services.token.get_auth_manager", autospec=True)
+    @patch(
+        "airflow.providers.keycloak.auth_manager.services.token.KeycloakAuthManager.get_keycloak_client",
+        autospec=True,
+    )
     def test_create_token_from_authorization_code_requires_preferred_username(
         self, mock_get_keycloak_client, mock_get_auth_manager
     ):
@@ -695,7 +841,10 @@ class TestCliTokenService:
             ("True", "https://evil.example.com/callback", "Invalid redirect_uri"),
         ],
     )
-    @patch("airflow.providers.keycloak.auth_manager.services.token.KeycloakAuthManager.get_keycloak_client")
+    @patch(
+        "airflow.providers.keycloak.auth_manager.services.token.KeycloakAuthManager.get_keycloak_client",
+        autospec=True,
+    )
     def test_create_token_from_authorization_code_rejected(
         self, mock_get_keycloak_client, enabled, redirect_uri, expected_detail
     ):
@@ -718,7 +867,10 @@ class TestCliTokenService:
         ],
     )
     @conf_vars({("keycloak_auth_manager", "cli_authorization_code_enabled"): "True"})
-    @patch("airflow.providers.keycloak.auth_manager.services.token.KeycloakAuthManager.get_keycloak_client")
+    @patch(
+        "airflow.providers.keycloak.auth_manager.services.token.KeycloakAuthManager.get_keycloak_client",
+        autospec=True,
+    )
     def test_create_token_from_authorization_code_keycloak_error(
         self, mock_get_keycloak_client, error, expected_status
     ):
@@ -732,9 +884,63 @@ class TestCliTokenService:
 
         assert exc_info.value.status_code == expected_status
 
+    @pytest.mark.parametrize(
+        ("response_body", "expected_oauth_error", "expected_description", "log_level"),
+        [
+            pytest.param(
+                b'{"error": "unauthorized_client", "error_description": "Invalid client secret"}',
+                "unauthorized_client",
+                "Invalid client secret",
+                logging.ERROR,
+                id="oauth-error",
+            ),
+            pytest.param(b"<html>Bad request</html>", None, None, logging.WARNING, id="not-json"),
+        ],
+    )
     @conf_vars({("keycloak_auth_manager", "cli_authorization_code_enabled"): "True"})
-    @patch("airflow.providers.keycloak.auth_manager.services.token.get_auth_manager")
-    @patch("airflow.providers.keycloak.auth_manager.services.token.KeycloakAuthManager.get_keycloak_client")
+    @patch("airflow.providers.keycloak.auth_manager.services.token.log", spec=logging.Logger)
+    @patch(
+        "airflow.providers.keycloak.auth_manager.services.token.KeycloakAuthManager.get_keycloak_client",
+        autospec=True,
+    )
+    def test_create_token_from_authorization_code_rejected_logs_keycloak_error(
+        self,
+        mock_get_keycloak_client,
+        mock_log,
+        response_body,
+        expected_oauth_error,
+        expected_description,
+        log_level,
+    ):
+        mock_get_keycloak_client.return_value = Mock(spec=KeycloakOpenID)
+        mock_get_keycloak_client.return_value.token.side_effect = KeycloakPostError(
+            "Bad request", response_code=401, response_body=response_body
+        )
+
+        with pytest.raises(fastapi.exceptions.HTTPException) as exc_info:
+            create_token_from_authorization_code(
+                "code", self.code_verifier, self.redirect_uri, expiration_time_in_seconds=10
+            )
+
+        assert exc_info.value.status_code == 403
+        assert exc_info.value.detail == "Invalid authorization code"
+        assert mock_log.mock_calls == [
+            call.log(
+                log_level,
+                "Keycloak rejected the request (%s, response code %s, error %s, description %s)",
+                "KeycloakPostError",
+                401,
+                expected_oauth_error,
+                expected_description,
+            )
+        ]
+
+    @conf_vars({("keycloak_auth_manager", "cli_authorization_code_enabled"): "True"})
+    @patch("airflow.providers.keycloak.auth_manager.services.token.get_auth_manager", autospec=True)
+    @patch(
+        "airflow.providers.keycloak.auth_manager.services.token.KeycloakAuthManager.get_keycloak_client",
+        autospec=True,
+    )
     @pytest.mark.parametrize(
         "error",
         [
@@ -762,7 +968,7 @@ class TestCliTokenService:
     def mock_auth_manager(mock_get_auth_manager, refresh_token: str | None = "old_refresh") -> Mock:
         auth_manager = Mock(spec=KeycloakAuthManager)
         # BaseAuthManager.revoke_token only exists from Airflow 3.2, so the spec lacks it before.
-        auth_manager.revoke_token = Mock()
+        auth_manager.revoke_token = create_autospec(_revoke_token)
         auth_manager.get_user_from_token.return_value = KeycloakAuthManagerUser(
             user_id="sub", name="username", access_token="old_access", refresh_token=refresh_token
         )
@@ -771,7 +977,7 @@ class TestCliTokenService:
         return auth_manager
 
     @patch("airflow.providers.keycloak.auth_manager.services.token.AIRFLOW_V_3_2_PLUS", False)
-    @patch("airflow.providers.keycloak.auth_manager.services.token.get_auth_manager")
+    @patch("airflow.providers.keycloak.auth_manager.services.token.get_auth_manager", autospec=True)
     def test_refresh_cli_token_before_airflow_3_2_does_not_revoke(self, mock_get_auth_manager):
         auth_manager = self.mock_auth_manager(mock_get_auth_manager)
         auth_manager.refresh_tokens.return_value = {"access_token": "new_access"}
@@ -794,7 +1000,7 @@ class TestCliTokenService:
     )
     @time_machine.travel("2026-01-01 00:00:00", tick=False)
     @patch("airflow.providers.keycloak.auth_manager.services.token.AIRFLOW_V_3_2_PLUS", True)
-    @patch("airflow.providers.keycloak.auth_manager.services.token.get_auth_manager")
+    @patch("airflow.providers.keycloak.auth_manager.services.token.get_auth_manager", autospec=True)
     def test_refresh_cli_token_never_extends_original_expiry(
         self, mock_get_auth_manager, expires_in, expected_expiration
     ):
@@ -816,7 +1022,7 @@ class TestCliTokenService:
         auth_manager.revoke_token.assert_called_once_with(old_token)
 
     @time_machine.travel("2026-01-01 00:00:00", tick=False)
-    @patch("airflow.providers.keycloak.auth_manager.services.token.get_auth_manager")
+    @patch("airflow.providers.keycloak.auth_manager.services.token.get_auth_manager", autospec=True)
     def test_refresh_cli_token_keeps_refresh_token_keycloak_did_not_replace(self, mock_get_auth_manager):
         auth_manager = self.mock_auth_manager(mock_get_auth_manager)
         auth_manager.refresh_tokens.return_value = {"access_token": "new_access"}
@@ -837,7 +1043,7 @@ class TestCliTokenService:
             pytest.param({"return_value": None}, id="no-keycloak-tokens"),
         ],
     )
-    @patch("airflow.providers.keycloak.auth_manager.services.token.get_auth_manager")
+    @patch("airflow.providers.keycloak.auth_manager.services.token.get_auth_manager", autospec=True)
     def test_refresh_cli_token_rejected(self, mock_get_auth_manager, get_user_from_token):
         auth_manager = self.mock_auth_manager(mock_get_auth_manager)
         auth_manager.get_user_from_token.configure_mock(**get_user_from_token)
@@ -849,7 +1055,7 @@ class TestCliTokenService:
         auth_manager.refresh_tokens.assert_not_called()
         auth_manager.revoke_token.assert_not_called()
 
-    @patch("airflow.providers.keycloak.auth_manager.services.token.get_auth_manager")
+    @patch("airflow.providers.keycloak.auth_manager.services.token.get_auth_manager", autospec=True)
     def test_refresh_cli_token_without_refresh_token(self, mock_get_auth_manager):
         auth_manager = self.mock_auth_manager(mock_get_auth_manager, refresh_token=None)
 
@@ -861,7 +1067,7 @@ class TestCliTokenService:
         auth_manager.refresh_tokens.assert_not_called()
 
     @time_machine.travel("2026-01-01 00:00:00", tick=False)
-    @patch("airflow.providers.keycloak.auth_manager.services.token.get_auth_manager")
+    @patch("airflow.providers.keycloak.auth_manager.services.token.get_auth_manager", autospec=True)
     def test_refresh_cli_token_within_leeway_of_expiry(self, mock_get_auth_manager):
         """A token [api_auth] jwt_leeway still accepts must not refresh into a negative lifetime."""
         auth_manager = self.mock_auth_manager(mock_get_auth_manager)
@@ -885,7 +1091,7 @@ class TestCliTokenService:
         ],
     )
     @time_machine.travel("2026-01-01 00:00:00", tick=False)
-    @patch("airflow.providers.keycloak.auth_manager.services.token.get_auth_manager")
+    @patch("airflow.providers.keycloak.auth_manager.services.token.get_auth_manager", autospec=True)
     def test_refresh_cli_token_keycloak_refresh_fails(
         self, mock_get_auth_manager, refresh_tokens, expected_status
     ):
@@ -911,7 +1117,7 @@ class TestCliTokenService:
         ],
     )
     @time_machine.travel("2026-01-01 00:00:00", tick=False)
-    @patch("airflow.providers.keycloak.auth_manager.services.token.get_auth_manager")
+    @patch("airflow.providers.keycloak.auth_manager.services.token.get_auth_manager", autospec=True)
     def test_refresh_cli_token_keycloak_error(self, mock_get_auth_manager, error, expected_status):
         auth_manager = self.mock_auth_manager(mock_get_auth_manager)
         auth_manager.get_keycloak_client.return_value.refresh_token.side_effect = error
@@ -949,7 +1155,10 @@ class TestDeviceCodeService:
         assert _find_oauth_error(error) == expected
 
     @conf_vars({("keycloak_auth_manager", "cli_device_code_enabled"): "True"})
-    @patch("airflow.providers.keycloak.auth_manager.services.token.KeycloakAuthManager.get_keycloak_client")
+    @patch(
+        "airflow.providers.keycloak.auth_manager.services.token.KeycloakAuthManager.get_keycloak_client",
+        autospec=True,
+    )
     def test_start_device_authorization(self, mock_get_keycloak_client):
         mock_get_keycloak_client.return_value = Mock(spec=KeycloakOpenID)
         mock_get_keycloak_client.return_value.device.return_value = {"device_code": "device"}
@@ -966,7 +1175,10 @@ class TestDeviceCodeService:
         ],
     )
     @conf_vars({("keycloak_auth_manager", "cli_device_code_enabled"): "True"})
-    @patch("airflow.providers.keycloak.auth_manager.services.token.KeycloakAuthManager.get_keycloak_client")
+    @patch(
+        "airflow.providers.keycloak.auth_manager.services.token.KeycloakAuthManager.get_keycloak_client",
+        autospec=True,
+    )
     def test_start_device_authorization_keycloak_error(
         self, mock_get_keycloak_client, error, expected_status
     ):
@@ -986,7 +1198,10 @@ class TestDeviceCodeService:
         ],
     )
     @conf_vars({("keycloak_auth_manager", "cli_device_code_enabled"): "False"})
-    @patch("airflow.providers.keycloak.auth_manager.services.token.KeycloakAuthManager.get_keycloak_client")
+    @patch(
+        "airflow.providers.keycloak.auth_manager.services.token.KeycloakAuthManager.get_keycloak_client",
+        autospec=True,
+    )
     def test_device_code_disabled(self, mock_get_keycloak_client, call):
         with pytest.raises(fastapi.exceptions.HTTPException) as exc_info:
             call()
@@ -996,8 +1211,11 @@ class TestDeviceCodeService:
         mock_get_keycloak_client.assert_not_called()
 
     @conf_vars({("keycloak_auth_manager", "cli_device_code_enabled"): "True"})
-    @patch("airflow.providers.keycloak.auth_manager.services.token.get_auth_manager")
-    @patch("airflow.providers.keycloak.auth_manager.services.token.KeycloakAuthManager.get_keycloak_client")
+    @patch("airflow.providers.keycloak.auth_manager.services.token.get_auth_manager", autospec=True)
+    @patch(
+        "airflow.providers.keycloak.auth_manager.services.token.KeycloakAuthManager.get_keycloak_client",
+        autospec=True,
+    )
     def test_create_token_from_device_code(self, mock_get_keycloak_client, mock_get_auth_manager):
         mock_keycloak_client = Mock(spec=KeycloakOpenID)
         mock_keycloak_client.token.return_value = {"access_token": "access", "refresh_token": "refresh"}
@@ -1053,8 +1271,11 @@ class TestDeviceCodeService:
     )
     @conf_vars({("keycloak_auth_manager", "cli_device_code_enabled"): "True"})
     @patch("airflow.providers.keycloak.auth_manager.services.token.log", spec=logging.Logger)
-    @patch("airflow.providers.keycloak.auth_manager.services.token.get_auth_manager")
-    @patch("airflow.providers.keycloak.auth_manager.services.token.KeycloakAuthManager.get_keycloak_client")
+    @patch("airflow.providers.keycloak.auth_manager.services.token.get_auth_manager", autospec=True)
+    @patch(
+        "airflow.providers.keycloak.auth_manager.services.token.KeycloakAuthManager.get_keycloak_client",
+        autospec=True,
+    )
     def test_create_token_from_device_code_keycloak_error(
         self,
         mock_get_keycloak_client,
@@ -1075,7 +1296,10 @@ class TestDeviceCodeService:
         assert mock_log.error.called is (expected_status == 500)
 
     @conf_vars({("keycloak_auth_manager", "cli_device_code_enabled"): "True"})
-    @patch("airflow.providers.keycloak.auth_manager.services.token.KeycloakAuthManager.get_keycloak_client")
+    @patch(
+        "airflow.providers.keycloak.auth_manager.services.token.KeycloakAuthManager.get_keycloak_client",
+        autospec=True,
+    )
     def test_create_token_from_device_code_userinfo_keycloak_down(self, mock_get_keycloak_client):
         mock_keycloak_client = Mock(spec=KeycloakOpenID)
         mock_keycloak_client.token.return_value = {"access_token": "access"}

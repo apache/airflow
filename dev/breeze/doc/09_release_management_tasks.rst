@@ -214,9 +214,9 @@ When we prepare final release, we automate some of the steps we need to do.
      breeze release-management start-release
 
 .. image:: ./images/output_release-management_start-release.svg
-  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/doc/images/output_release-management_start-rc-process.svg
+  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/doc/images/output_release-management_start-release.svg
   :width: 100%
-  :alt: Breeze release-management start-rc-process
+  :alt: Breeze release-management start-release
 
 Generating Airflow core Issue
 """""""""""""""""""""""""
@@ -353,6 +353,33 @@ These are all of the available flags for the ``merge-prod-images`` command:
   :alt: Breeze release management merge prod images
 
 The images are also aliased in dockerhub as appropriate.
+
+Publishing staged Production images
+"""""""""""""""""""""""""""""""""""
+
+The release workflow does not build or merge the images in Docker Hub. It builds them in a staging
+repository in GitHub Container Registry and merges them there with ``--staged-digests-folder``, which
+tags each merged image with a suffix unique to the run, records its digest and skips the aliases. Only then, in a job that needs a release
+manager's approval, it copies the images from the staging repository to Docker Hub, by the recorded
+digests, and creates the aliases:
+
+.. code-block:: bash
+
+     breeze release-management merge-prod-images --airflow-version 3.0.0 --metadata-folder dist \
+         --dockerhub-repo ghcr.io/apache/airflow/release-staging --staged-digests-folder staged \
+         --staging-tag-suffix run-1
+     breeze release-management publish-prod-images --airflow-version 3.0.0 \
+         --staging-repo ghcr.io/apache/airflow/release-staging --staged-digests-folder staged
+
+Copying keeps the digests, so the published images are the ones the release manager approved, along
+with the SBOM and provenance attestations BuildKit stored in them.
+
+These are all of the available flags for the ``publish-prod-images`` command:
+
+.. image:: ./images/output_release-management_publish-prod-images.svg
+  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/doc/images/output_release-management_publish-prod-images.svg
+  :width: 100%
+  :alt: Breeze release management publish prod images
 
 Adding git tags for providers
 """""""""""""""""""""""""""""
@@ -873,7 +900,7 @@ information is written directly to ``docs-archive`` in airflow-site repository.
 These are all of the available flags for the ``update-sbom-information`` command:
 
 .. image:: ./images/output_sbom_update-sbom-information.svg
-  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/doc/images/output_sbomt_update-sbom-information.svg
+  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/doc/images/output_sbom_update-sbom-information.svg
   :width: 100%
   :alt: Breeze update sbom information
 
@@ -1066,7 +1093,7 @@ publishes can sync side by side.
 
 These are all available flags of ``release-management publish-docs-to-s3`` command:
 
-.. image:: ./images/output_release-management_publish-docs.svg
+.. image:: ./images/output_release-management_publish-docs-to-s3.svg
   :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/doc/images/output_release-management_publish-docs-to-s3.svg
   :width: 100%
   :alt: Breeze Publish documentation to S3
@@ -1336,7 +1363,11 @@ Example usage:
 
      breeze release-management mirror-base-images --python 3.10
 
-Without ``--python`` every currently supported Python version is mirrored.
+Without ``--python`` every currently supported Python version is mirrored, and so is every version in
+``PREVIEW_PYTHON_MAJOR_MINOR_VERSIONS`` - a Python version Airflow is about to support. The mirror only
+runs on ``main``, so the change that adds a version to Airflow could not pin a mirrored image without it.
+A preview version is mirrored at the newest patchlevel Docker publishes and skipped until Docker
+publishes one. It has no pin to move past and no OS-dependencies images.
 
 
 Build the OS-dependencies images

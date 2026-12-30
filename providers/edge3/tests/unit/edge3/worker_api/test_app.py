@@ -32,8 +32,7 @@ def app():
     # The React UI bundle (``plugins/www/dist``) is only produced by a JS build step and
     # is not present in a plain source checkout, so the real StaticFiles directory check
     # would fail here regardless of how create_edge_worker_api_app() itself behaves.
-    with mock.patch("airflow.providers.edge3.worker_api.app.StaticFiles") as mocked_static_files:
-        mocked_static_files.side_effect = lambda *args, **kwargs: mock.MagicMock()
+    with mock.patch("airflow.providers.edge3.worker_api.app.StaticFiles", autospec=True):
         yield create_edge_worker_api_app()
 
 

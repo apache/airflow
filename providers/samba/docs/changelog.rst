@@ -27,6 +27,40 @@
 Changelog
 ---------
 
+4.15.0
+......
+
+.. note::
+  ``SambaHook.open_file`` called without ``share_access`` now opens a file for reading shared with
+  other clients instead of exclusively, so it can be read while another program writes it, which can
+  return a partly written file. Pass ``share_access=""`` to open it exclusively, as before.
+
+Features
+~~~~~~~~
+
+* ``Add SMB support for ObjectStoragePath (#77788)``
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Open SMB files for reading without locking out other clients (#78913)``
+* ``Treat backslashes as separators when resolving GCSToSambaOperator paths (#78271)``
+
+Misc
+~~~~
+
+* ``Raise the samba provider's 'common-compat' floor to 1.12.0 (#78851)``
+
+Doc-only
+~~~~~~~~
+
+* ``Normalize the license header format in the provider documentation files (#75838)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Prepare providers release 2026-12-01 (#77912)``
+   * ``[main] Upgrade important CI environment (#76278)``
+
 4.14.1
 ......
 

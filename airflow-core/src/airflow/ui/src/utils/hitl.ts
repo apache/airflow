@@ -39,6 +39,15 @@ export const HITL_PENDING_STATES: Array<TaskInstanceState> = ["deferred", "await
 export const isHITLPending = (state?: TaskInstanceState | null): boolean =>
   state !== undefined && state !== null && HITL_PENDING_STATES.includes(state);
 
+// Defaults apply on timeout, so they are not highlighted. Options preloaded through the URL are, until answered.
+export const isHighlightOption = (
+  option: string,
+  hitlDetail: Pick<HITLDetailHistory, "response_received">,
+  preloadedHITLOptions: Array<string>,
+): boolean =>
+  !hitlDetail.response_received &&
+  (preloadedHITLOptions.length === 0 || preloadedHITLOptions.includes(option));
+
 const getChosenOptionsValue = (hitlDetail: HITLDetailHistory) => {
   // if response_received is true, display the chosen_options, otherwise display the defaults
   const sourceValues = hitlDetail.response_received ? hitlDetail.chosen_options : hitlDetail.defaults;
@@ -95,6 +104,7 @@ export const getHITLParamsDict = (
       description: translate("response.optionsDescription"),
       schema: {
         const: undefined,
+        depends_on: undefined,
         description_md: translate("response.optionsDescription"),
         enum: hitlDetail.options.length > 0 ? hitlDetail.options : undefined,
         examples: undefined,
@@ -104,6 +114,7 @@ export const getHITLParamsDict = (
         maxLength: undefined,
         minimum: undefined,
         minLength: undefined,
+        options_map: undefined,
         section: undefined,
         title: translate("response.optionsLabel"),
         type: hitlDetail.multiple ? "array" : "string",
@@ -155,6 +166,7 @@ export const getHITLParamsDict = (
 
       const schema: ParamSchema = {
         const: undefined,
+        depends_on: undefined,
         description_md: "",
         enum: undefined,
         examples: undefined,
@@ -164,6 +176,7 @@ export const getHITLParamsDict = (
         maxLength: undefined,
         minimum: undefined,
         minLength: undefined,
+        options_map: undefined,
         section: undefined,
         title: key,
         type: valueType,

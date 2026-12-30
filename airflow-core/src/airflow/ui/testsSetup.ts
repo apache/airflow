@@ -17,7 +17,7 @@
  * under the License.
  */
 import "@testing-library/jest-dom/vitest";
-import { cleanup } from "@testing-library/react";
+import { cleanup, configure } from "@testing-library/react";
 import type { SetupServer } from "msw/node";
 import { beforeEach, afterEach, vi } from "vitest";
 
@@ -73,6 +73,10 @@ vi.mock("chart.js", () => ({
   Tooltip: vi.fn(),
 }));
 
+// A page can need several requests and renders before it settles, which a loaded CI runner can take
+// more than the default second to do. A test that fails waits longer before reporting it.
+configure({ asyncUtilTimeout: 3000 });
+
 // Listen at import time rather than in beforeAll: modules such as src/i18n/config send requests
 // while the test file is still being imported.
 //
@@ -102,8 +106,10 @@ const REACT_MARKUP_ERRORS = [
   /Encountered two children with the same key/u,
 ];
 const markupErrors: Array<string> = [];
+// eslint-disable-next-line no-console -- records React markup errors, then still prints them
 const logError = console.error.bind(console);
 
+// eslint-disable-next-line no-console
 console.error = (...args: Array<unknown>) => {
   const message = args.map((arg) => String(arg)).join(" ");
 

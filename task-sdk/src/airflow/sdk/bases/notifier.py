@@ -17,6 +17,7 @@
 
 from __future__ import annotations
 
+import copy
 from collections.abc import Generator, Sequence
 from typing import TYPE_CHECKING
 
@@ -60,15 +61,28 @@ class BaseNotifier(LoggingMixin, Templater):
         self.context = context or {}
         self.resolve_template_files()
 
-    def _update_context(self, context: Context) -> Context:
+    def _update_context(self, context: Context) -> None:
         """
-        Add additional context to the context.
+        Add additional context to the context in place.
 
         :param context: The airflow context
         """
         additional_context = ((f, getattr(self, f)) for f in self.template_fields)
         context_merge(context, additional_context)
-        return context
+
+    def _copy_for_render(self) -> BaseNotifier:
+        """
+        Return a copy of this notifier whose template fields can be rendered without touching ``self``.
+
+        A notifier instance is reused across calls, so rendering must not overwrite its template fields.
+        The templater renders nested templated objects in place, hence template field values are
+        deep-copied. Other attributes (hooks, locks, ...) are shared with the original.
+        """
+        notifier_copy = copy.copy(self)
+        for field in self.template_fields:
+            if hasattr(self, field):
+                setattr(notifier_copy, field, copy.deepcopy(getattr(self, field)))
+        return notifier_copy
 
     def _render(self, template, context, dag: DAG | None = None):
         dag = dag or context.get("dag")
@@ -100,8 +114,6 @@ class BaseNotifier(LoggingMixin, Templater):
         recommended approach for using Deadline Alerts.
 
         :param context: The airflow context
-
-        Note: the context is not available in the current version.
         """
         raise NotImplementedError
 
@@ -132,10 +144,11 @@ class BaseNotifier(LoggingMixin, Templater):
                 "blocking_tis": args[3],
             }
 
-        self._update_context(context)
-        self.render_template_fields(context)
+        notifier = self._copy_for_render()
+        notifier._update_context(context)
+        notifier.render_template_fields(context)
         try:
-            self.notify(context)
+            notifier.notify(context)
         except Exception as e:
             self.log.error("Failed to send notification (sync): %s", e)
             raise
@@ -146,10 +159,30 @@ class BaseNotifier(LoggingMixin, Templater):
 
         Context must be provided as an attribute.
         """
-        self._update_context(self.context)
-        self.render_template_fields(self.context)
+        notifier = self._copy_for_render()
+        notifier._update_context(notifier.context)
+        notifier.render_template_fields(notifier.context)
         try:
-            return self.async_notify(self.context).__await__()
+            return notifier.async_notify(notifier.context).__await__()
         except Exception as e:
             self.log.error("Failed to send notification (async): %s", e)
             raise
+
+
+def render_notifier(notifier: BaseNotifier, context: Context) -> tuple[BaseNotifier, Context]:
+    """
+    Render a copy of *notifier* against *context* without sending it.
+
+    This is for code that renders ahead of sending, such as a provider that
+    writes a request first and delivers the notification later. It does what
+    calling the notifier does before it notifies: copy it so the original
+    stays as written, add its own template fields to the context, and render
+    them. The copy and the context it was rendered with are returned, so the
+    caller can pass both to ``notify``.
+
+    Prefer this over calling the notifier's private methods, which may change.
+    """
+    rendered = notifier._copy_for_render()
+    rendered._update_context(rendered_context := copy.copy(context))
+    rendered.render_template_fields(rendered_context)
+    return rendered, rendered_context

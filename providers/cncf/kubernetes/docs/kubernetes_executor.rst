@@ -279,6 +279,48 @@ Finally, note that it does not have to be either-or; using the `Multiple Executo
 <https://airflow.apache.org/docs/apache-airflow/stable/core-concepts/executor/index.html#using-multiple-executors-concurrently>`_,
 it is possible to use both CeleryExecutor and KubernetesExecutor simultaneously on the same cluster.
 
+Running callbacks
+-----------------
+
+On Airflow 3.3 and later, the KubernetesExecutor also runs executor callbacks, such as the callback of a
+:class:`~airflow.sdk.DeadlineAlert` defined with a :class:`~airflow.sdk.SyncCallback`.  Each callback runs in its own
+pod, built from the same ``pod_template_file`` and image as task pods.  The pod is labeled
+``airflow-workload-type=callback`` and carries a ``callback_id`` annotation instead of task annotations.
+
+:mod:`airflow.providers.cncf.kubernetes.example_dags.example_deadline_callback` is an example Dag that sets a
+deadline which has already passed, so its callback runs in a pod as soon as the Dag run is created.
+
+The ``pod_mutation_hook`` also runs on callback pods.  The executor does not set ``dag_id``, ``task_id`` or ``run_id``
+labels or annotations on them, so a hook that reads those keys, such as ``pod.metadata.labels["dag_id"]``, fails every
+callback with a ``PodMutationHookException``.  Check for the ``airflow-workload-type=callback`` label before
+assuming the task labels exist.
+
+The executor marks a callback as succeeded or failed when its pod succeeds or fails.  On Airflow 3.5 and later the
+callback supervisor in the pod also reports the final state itself, and that report takes precedence.  Callback pods
+are not retried.  As with the other executors that run callbacks, a scheduler that starts after a restart does not
+adopt a callback pod that is still running.  When such a pod has succeeded, the new scheduler records the callback as
+successful and deletes the pod.  A callback pod that fails while no scheduler is tracking it is neither reported nor
+deleted.
+
+Testing connections
+-------------------
+
+On Airflow 3.3 and later, the KubernetesExecutor also runs
+`asynchronous connection tests <https://airflow.apache.org/docs/apache-airflow/stable/howto/connection.html#asynchronous-worker-dispatched-connection-testing>`__.
+Each test runs in its own pod, built from the ``pod_template_file`` and image configured for the executor.  The pod
+is labeled ``airflow-workload-type=connection-test`` and carries the ID of the test in a ``connection_test_id`` label
+and annotation instead of task labels and annotations.  As with callback pods, a ``pod_mutation_hook`` must not assume
+that the task labels exist.
+
+The result is only available after the pod has been scheduled and its image pulled.  The scheduler fails a connection
+test that no worker has picked up within ``[connection_test] timeout`` plus a grace period of half that value (at
+least 30 seconds), which is 90 seconds with the default configuration.  A test whose pod is still starting at that
+point is reported as failed with the message ``Connection test was queued but never started before timeout``, even if
+the connection itself is fine, and the executor deletes the pod.
+
+If you see that message, raise ``[connection_test] timeout`` so that the window covers your slowest pod start, for
+example when the cluster has to add a node first.  The same option also bounds how long the test itself may run.
+
 Fault Tolerance
 ---------------
 

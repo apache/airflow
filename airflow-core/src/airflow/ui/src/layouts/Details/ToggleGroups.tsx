@@ -25,14 +25,16 @@ import { useGroups } from "src/context/groups";
 
 export const ToggleGroups = (props: ButtonGroupProps) => {
   const { t: translate } = useTranslation();
-  const { allGroupIds, openGroupIds, setOpenGroupIds } = useGroups();
+  const { allGroupIds: groupIds, mappedTaskIds, openGroupIds, setOpenGroupIds } = useGroups();
+  // Mapped tasks expand and collapse along with the groups.
+  const allGroupIds = [...groupIds, ...mappedTaskIds];
 
-  // Don't show button if the DAG has no task groups
+  // Don't show button if the Dag has no task groups or mapped tasks
   if (!allGroupIds.length) {
     return undefined;
   }
 
-  const isExpandDisabled = allGroupIds.length === openGroupIds.length;
+  const isExpandDisabled = allGroupIds.every((id) => openGroupIds.includes(id));
   const isCollapseDisabled = !openGroupIds.length;
 
   const onExpand = () => {
