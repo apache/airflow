@@ -46,7 +46,7 @@ class DeclaredAsset:
         """The fields that construct it. The watchers are not among them, since another step builds those."""
         return {name: value for name, value in self.fields.items() if name not in (_TYPE, "watchers")}
 
-    def store(self, stored: dict[str, Any]) -> None:
+    def replace_arguments(self, stored: dict[str, Any]) -> None:
         """Replace what ``arguments`` returns with the fields of *stored*, the form a Python Dag stores."""
         kept = {name: self.fields[name] for name in (_TYPE, "watchers") if self.fields.get(name)}
         self.fields.clear()

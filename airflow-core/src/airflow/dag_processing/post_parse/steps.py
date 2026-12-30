@@ -61,6 +61,8 @@ from airflow.serialization.serialized_objects import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
     from airflow.dag_processing.post_parse.context import PostParseContext
     from airflow.dag_processing.post_parse.sidecar import DagRequests
     from airflow.sdk import DAG
@@ -126,9 +128,9 @@ class NormalizeAssets(RawDagStep):
     def apply(self, data: dict[str, Any], ctx: PostParseContext) -> None:
         drop_null_ports(data["dag"])
         for asset in iter_declared_assets(data["dag"]):
-            asset.store(ctx.sidecar_result(asset.location, NormalizedAsset).asset)
+            asset.replace_arguments(ctx.sidecar_result(asset.location, NormalizedAsset).asset)
         for reference in iter_declared_references(data["dag"]):
-            reference.store(encode_asset_like(_construct_reference(reference)))
+            reference.replace_arguments(encode_asset_like(_construct_reference(reference)))
 
 
 _construct_asset_ref = validate_call(config=ConfigDict(strict=True))(Asset.ref)
@@ -277,20 +279,35 @@ class DeriveDagDependencies(SerializedDagStep):
     """
 
     def apply(self, data: dict[str, Any], dag: SerializedDAG, ctx: PostParseContext) -> None:
-        # The detectors are typed for the objects of a Python Dag file, and read a deserialized Dag as well.
-        derived = [
-            *_DependencyDetector.detect_dag_dependencies(cast("DAG", dag)),
-            *(
-                dep
-                for task in dag.tasks
-                for dep in OperatorSerialization.detect_dependencies(
-                    cast("SdkOperator", _decode_mapped_outlets(task))
-                )
-            ),
-        ]
-        written = [DagDependency(**dep) for dep in data["dag"].get("dag_dependencies") or ()]
-        unique = {(d.source, d.target, d.dependency_type, d.dependency_id): d for d in [*derived, *written]}
-        data["dag"]["dag_dependencies"] = [dataclasses.asdict(dep) for dep in sorted(unique.values())]
+        derived = [*_detect_schedule_dependencies(dag), *_detect_outlet_dependencies(dag)]
+        written = data["dag"].get("dag_dependencies") or ()
+        data["dag"]["dag_dependencies"] = _merge_dependencies(derived, written)
+
+
+def _detect_schedule_dependencies(dag: SerializedDAG) -> list[DagDependency]:
+    """Return the dependencies of the assets that *dag* schedules on."""
+    # The detectors are typed for the objects of a Python Dag file, and read a deserialized Dag as well.
+    return list(_DependencyDetector.detect_dag_dependencies(cast("DAG", dag)))
+
+
+def _detect_outlet_dependencies(dag: SerializedDAG) -> list[DagDependency]:
+    """Return the dependencies of the outlets of each task of *dag*."""
+    return [
+        dep
+        for task in dag.tasks
+        for dep in OperatorSerialization.detect_dependencies(
+            cast("SdkOperator", _decode_mapped_outlets(task))
+        )
+    ]
+
+
+def _merge_dependencies(
+    derived: Iterable[DagDependency], written: Iterable[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """Return the *derived* and *written* dependencies in their stored form, sorted and without duplicates."""
+    dependencies = [*derived, *(DagDependency(**dep) for dep in written)]
+    unique = {(d.source, d.target, d.dependency_type, d.dependency_id): d for d in dependencies}
+    return [dataclasses.asdict(dep) for dep in sorted(unique.values())]
 
 
 def _decode_mapped_outlets(task: SerializedOperator) -> SerializedOperator:

@@ -70,7 +70,7 @@ class DagRequests:
 class SidecarBatch:
     """What the steps ask about each Dag of a file, in the order of the Dags, to send in one call."""
 
-    dags: list[DagRequests] = attrs.field(factory=list, init=False)
+    _dag_requests: list[DagRequests] = attrs.field(factory=list, init=False)
     _requests: list[SidecarRequest] = attrs.field(factory=list, init=False)
     _index_by_identity: dict[str, int] = attrs.field(factory=dict, init=False)
     _result_indexes: list[dict[str, int]] = attrs.field(factory=list, init=False)
@@ -80,10 +80,10 @@ class SidecarBatch:
         """The requests to send, without the ones that differ only in their location."""
         return list(self._requests)
 
-    def add_dag(self, dag: DagRequests) -> None:
-        self.dags.append(dag)
+    def add_dag_requests(self, requests: DagRequests) -> None:
+        self._dag_requests.append(requests)
         indexes: dict[str, int] = {}
-        for location, request in dag.by_location.items():
+        for location, request in requests.by_location.items():
             identity = _get_identity(request)
             if identity not in self._index_by_identity:
                 self._index_by_identity[identity] = len(self._requests)
@@ -102,7 +102,7 @@ class SidecarBatch:
         """
         if len(results) != len(self._requests):
             raise ValueError(f"Expected {len(self._requests)} sidecar results, got {len(results)}")
-        dag = self.dags[position]
+        dag = self._dag_requests[position]
         answers: dict[str, SidecarReply] = {}
         errors = list(dag.errors)
         for location, index in self._result_indexes[position].items():
@@ -130,5 +130,5 @@ def collect_requests(dags: Sequence[LazyDeserializedDAG], steps: Sequence[RawDag
                 step.collect_sidecar_requests(dag.data, requests)
             except Exception as e:
                 requests.errors.append(f"{type(e).__name__}: {e}")
-        batch.add_dag(requests)
+        batch.add_dag_requests(requests)
     return batch
