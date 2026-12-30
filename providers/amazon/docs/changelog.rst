@@ -58,6 +58,7 @@ Features
 Bug Fixes
 ~~~~~~~~~
 
+* ``Omit invalid S3 inputs from S3ToRedshiftOperator OpenLineage events (#80046)``
 * ``Fix SageMakerNotebookSensor failing on every poke (#79847)``
 * ``Fail Glue job tasks when the job run ends in ERROR or EXPIRED (#78909)``
 * ``Build valid, distinct CloudWatch log stream names within 512 chars (#79300)``
@@ -76,6 +77,7 @@ Misc
 
 .. Below changes are excluded from the changelog. Move them to
    appropriate section above if needed. Do not delete the lines(!):
+   * ``Prepare providers release 2026-12-29 (#80137)``
    * ``Fix flaky CloudWatch per-stream flush tests (#80007)``
    * ``Strengthen unspecced mock validation & fix new entries (#79908)``
    * ``Spec hook mocks in Comprehend and ECS operator tests (#79848)``
