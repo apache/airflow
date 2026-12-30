@@ -648,6 +648,24 @@ class TestXComArgSubclassDefaults:
 
 
 class TestXComArg:
+    def test_map_slice_applies_transforms_only_to_selected_items(self):
+        seen = []
+
+        def double(value):
+            seen.append(value)
+            return value * 2
+
+        result = make_xcom_arg([1, 2, 3, 4]).map(double).map(str).resolve({})
+
+        assert result[::-2] == ["8", "4"]
+        assert result[1:1] == []
+        assert seen == [4, 2]
+
+    def test_map_dict_slice_passes_key_value_pairs(self):
+        result = make_xcom_arg({"a": 1, "b": 2, "c": 3}).map(lambda item: item[1]).resolve({})
+
+        assert result[1:] == [2, 3]
+
     @pytest.mark.asyncio
     async def test_map_xcomarg_aresolve(self):
         base = make_xcom_arg([1, 2, 3])
