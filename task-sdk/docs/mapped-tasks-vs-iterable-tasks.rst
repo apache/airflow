@@ -609,16 +609,16 @@ With the task state kept, a clear after a failed attempt runs only the indexed t
 succeed or skip, as a retry does. A clear after an attempt whose indexed tasks all finished runs
 every indexed task again: what they produced was already handed downstream.
 
-Progress in the Grid
---------------------
+Progress in the UI
+------------------
 
-While an iterated task runs, its cell in the Grid view shows how far it got in place of the running
-icon: a pie that fills with the indexed tasks that succeeded, were skipped or failed, out of the
-length of the input. The tooltip of the cell gives the numbers.
+While an iterated task runs, the tooltip of its cell in the Grid view and the header of its task
+instance page show how far it got: how many indexed tasks finished (succeeded, were skipped or
+failed), out of the length of the input once it is known.
 
 The task keeps its progress in the task state store, under the key ``_iterable_progress``, next to
 its checkpoints. It is written when the iteration starts, when the length of the input is known and
-with every round of checkpoints, so the pie moves a round of ``iteration_concurrency`` at a time and
+with every round of checkpoints, so the count moves a round of ``iteration_concurrency`` at a time and
 shows what a retry would resume from. A retry starts from the indexed tasks that already succeeded
 or were skipped since the task was last cleared. A progress that cannot be written is logged and does not fail the task.
 
@@ -713,7 +713,7 @@ Comparison
      - Not run: the callbacks belong to the iterations, which only the worker knows
    * - Observability
      - Per item in UI
-     - Aggregated in a single task, with its progress in the Grid while it runs
+     - Aggregated in a single task, with its progress in the UI while it runs
    * - ``map_index_template``
      - Names each mapped task instance after its item
      - Not applied: the one task instance has no item of its own to be named after

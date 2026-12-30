@@ -200,7 +200,14 @@ export const TaskInstance = () => {
         )
       ) : historicalTaskInstance === undefined ? (
         liveTaskInstance === undefined ? undefined : (
-          <Header error={shownError} taskInstance={liveTaskInstance} />
+          <Header
+            error={shownError}
+            // The summary adds up every instance of a mapped task, so it is not this instance's own.
+            iterationProgress={
+              liveTaskInstance.map_index === -1 ? taskInstanceSummary?.iteration_progress : undefined
+            }
+            taskInstance={liveTaskInstance}
+          />
         )
       ) : (
         <HistoryHeader error={shownError} taskInstance={historicalTaskInstance} />

@@ -27,6 +27,7 @@ export {
 } from "./errorHandling";
 export { useStickyError } from "./useStickyError";
 export { formatNumber } from "./formatNumber";
+export { formatIterationProgress } from "./iterationProgress";
 export { getMetaKey } from "./getMetaKey";
 export { hasDagRunConfig } from "./hasDagRunConfig";
 export { isOneOf } from "./isOneOf";

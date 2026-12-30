@@ -30,7 +30,7 @@ import { Tooltip, type TooltipProps } from "src/system-components";
 
 import Time from "src/components/Time";
 
-import { formatNumber, sortStateEntries, useDurationFormat } from "src/utils";
+import { formatIterationProgress, formatNumber, sortStateEntries, useDurationFormat } from "src/utils";
 
 /** Grid summary plus optional schedule/queue hints (e.g. Gantt segment tooltips). */
 type LightGridTaskInstanceSummaryWithWhen = {
@@ -124,12 +124,7 @@ const TaskInstanceTooltip = ({
               taskInstance.iteration_progress !== undefined ? (
                 <Text>
                   {translate("taskInstance.iterationProgress")}:{" "}
-                  {taskInstance.iteration_progress.succeeded +
-                    taskInstance.iteration_progress.skipped +
-                    taskInstance.iteration_progress.failed}
-                  {taskInstance.iteration_progress.total === null
-                    ? undefined
-                    : `/${taskInstance.iteration_progress.total}`}
+                  {formatIterationProgress(taskInstance.iteration_progress, i18n.language)}
                 </Text>
               ) : undefined}
               {"scheduled_when" in taskInstance &&

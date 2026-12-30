@@ -16,23 +16,16 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { Box } from "@chakra-ui/react";
-
 import type { IterationProgressResponse } from "openapi/requests/types.gen";
 
-import { buildIterationPieBackground } from "./iterationProgress";
+import { formatNumber } from "./formatNumber";
 
-type Props = {
-  readonly progress: IterationProgressResponse;
+/** How many indexed tasks finished, out of the length of the input once it is known: "1,240/3,000" or "1,240". */
+export const formatIterationProgress = (
+  { failed, skipped, succeeded, total }: IterationProgressResponse,
+  locale: string,
+) => {
+  const done = formatNumber(succeeded + skipped + failed, locale);
+
+  return total === null ? done : `${done}/${formatNumber(total, locale)}`;
 };
-
-/** Shown in the Grid cell of a running iterated task in place of its state icon. */
-export const IterationProgressPie = ({ progress }: Props) => (
-  <Box
-    borderRadius="inherit"
-    data-testid="iteration-progress-pie"
-    height="100%"
-    style={{ background: buildIterationPieBackground(progress) }}
-    width="100%"
-  />
-);
