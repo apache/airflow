@@ -127,12 +127,21 @@ class BulkVariableService(BulkService[VariableBody]):
             for variable in action.entities:
                 if variable.key in create_keys:
                     # VariableBody already JSON-encodes non-string values, so no serialize_json here.
-                    Variable.set(
-                        key=variable.key,
-                        value=variable.value,
-                        description=variable.description,
-                        session=self.session,
-                    )
+                    if action.action_on_existence == BulkActionOnExistence.OVERWRITE:
+                        Variable.set(
+                            key=variable.key,
+                            value=variable.value,
+                            description=variable.description,
+                            session=self.session,
+                        )
+                    else:
+                        # Insert, not upsert: a database whose collation finds a row for a key that
+                        # did not match above (MySQL ignores case and trailing spaces) must reject it
+                        # rather than overwrite that row.
+                        self.session.add(
+                            Variable(key=variable.key, val=variable.value, description=variable.description)
+                        )
+                        self.session.flush()
                     results.success.append(variable.key)
 
         except HTTPException as e:
