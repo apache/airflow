@@ -470,6 +470,15 @@ describe("serializeDag", () => {
       });
     });
 
+    it("writes returns_dag_result only when the task sets it", () => {
+      expect(taskVar(serializeWith({}, {}))).not.toHaveProperty("returns_dag_result");
+      for (const value of [true, false]) {
+        expect(taskVar(serializeWith({}, { returnsDagResult: value }))).toMatchObject({
+          returns_dag_result: value,
+        });
+      }
+    });
+
     it("never writes the email flags, which have no recipient to reach", () => {
       const task = taskVar(serializeWith({}, { emailOnFailure: false, emailOnRetry: false }));
       expect(task).not.toHaveProperty("email_on_failure");

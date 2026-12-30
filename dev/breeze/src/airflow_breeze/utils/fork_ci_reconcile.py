@@ -51,6 +51,7 @@ from airflow_breeze.utils.fork_ci_gate import (
     LABEL_USE_FORK_CI,
     LABEL_USE_PROJECT_CI,
     TAMPER_CHECKED_REASONS,
+    TRUSTED_ASSOCIATIONS,
     GateConfig,
     GateEvent,
     decide,
@@ -80,10 +81,12 @@ from airflow_breeze.utils.fork_ci_messages import (
     STATES_WITH_JOB_COUNTS,
     STATUS_CONTEXT,
     STATUS_STATES,
+    TURNS,
     BaseCheck,
     FailedJob,
     JobCounts,
     Marker,
+    Owner,
     TurnCase,
     cancelled_jobs_status,
     ci_passed_description,
@@ -174,6 +177,9 @@ BOT_LOGINS = frozenset(
 )
 DISCOVERY_WINDOW = timedelta(hours=24)
 PASS_TWO_PAGE_SIZE = 25
+# Reviews read for whose turn it is. Every reply in a review thread is a review, so an author's
+# replies can outnumber the maintainer's review before them; without nested comments these are cheap.
+TURN_REVIEWS_READ = 30
 FORK_BATCH_SIZE = 50
 FORK_RUN_WAIT = timedelta(seconds=30)
 FORK_RUN_READ_INTERVAL = timedelta(seconds=15)
@@ -410,6 +416,15 @@ class PullRequestSnapshot:
     last_reopened_by_anyone_at: datetime | None = None
     last_base_change_at: datetime | None = None
     last_comment_at: datetime | None = None
+    # The latest submitted review by someone else than the author with an author association in
+    # TRUSTED_ASSOCIATIONS. A committer whose apache membership is private is reported as CONTRIBUTOR,
+    # so their review does not count.
+    last_maintainer_review_at: datetime | None = None
+    # The `state` of that review, such as APPROVED or CHANGES_REQUESTED.
+    last_maintainer_review_state: str | None = None
+    # The author's latest comment or submitted review; a reply in a review thread is a review.
+    last_author_activity_at: datetime | None = None
+    last_ready_for_review_at: datetime | None = None
     # (changed at, previous base, new base) for each retarget, oldest first.
     base_changes: tuple[tuple[datetime, str, str], ...] = ()
     current_status: tuple[str, str, str] | None = None
@@ -1314,7 +1329,10 @@ fragment PassTwoFields on PullRequest {
       labels(first: 50) { nodes { name } }
       timelineItems(
         last: 100,
-        itemTypes: [CONVERT_TO_DRAFT_EVENT, UNLABELED_EVENT, REOPENED_EVENT, BASE_REF_CHANGED_EVENT]
+        itemTypes: [
+          CONVERT_TO_DRAFT_EVENT, UNLABELED_EVENT, REOPENED_EVENT, BASE_REF_CHANGED_EVENT,
+          READY_FOR_REVIEW_EVENT
+        ]
       ) {
         pageInfo { hasPreviousPage }
         nodes {
@@ -1323,6 +1341,7 @@ fragment PassTwoFields on PullRequest {
           ... on UnlabeledEvent { createdAt label { name } }
           ... on ReopenedEvent { createdAt actor { login } }
           ... on BaseRefChangedEvent { createdAt previousRefName currentRefName }
+          ... on ReadyForReviewEvent { createdAt }
         }
       }
       latestComments: comments(last: 10) {
@@ -1336,6 +1355,9 @@ fragment PassTwoFields on PullRequest {
             nodes { createdAt author { login } }
           }
         }
+      }
+      turnReviews: reviews(last: %(turn_reviews)d) {
+        nodes { submittedAt state author { login } authorAssociation }
       }
       commits(last: 1) { nodes { commit {
         oid
@@ -1377,6 +1399,7 @@ PASS_TWO_CONTEXTS = {
     "context": STATUS_CONTEXT,
     "ci_passed": CI_PASSED_CONTEXT,
     "ci_run_started": CI_RUN_STARTED_CONTEXT,
+    "turn_reviews": TURN_REVIEWS_READ,
 }
 
 
@@ -1417,6 +1440,11 @@ def parse_pull_request(node: dict[str, Any]) -> PullRequestSnapshot:
     last_reopened_by_anyone = None
     last_base_change = None
     last_comment_at = None
+    last_maintainer_review_at = None
+    last_maintainer_review_state = None
+    last_author_activity_at = None
+    last_ready_for_review_at = None
+    author = _login(node.get("author")).casefold()
     base_changes = []
     for item in (node.get("timelineItems") or {}).get("nodes") or []:
         if item["__typename"] == "ConvertToDraftEvent":
@@ -1433,6 +1461,8 @@ def parse_pull_request(node: dict[str, Any]) -> PullRequestSnapshot:
             # and reopening their own pull request must not hide a tampered run from it.
             if _login(item.get("actor")).casefold() != _login(node.get("author")).casefold():
                 last_reopened = last_reopened_by_anyone
+        elif item["__typename"] == "ReadyForReviewEvent":
+            last_ready_for_review_at = parse_github_datetime(item["createdAt"])
         elif item["__typename"] == "UnlabeledEvent":
             label = (item.get("label") or {}).get("name")
             if label == LABEL_USE_PROJECT_CI:
@@ -1443,6 +1473,8 @@ def parse_pull_request(node: dict[str, Any]) -> PullRequestSnapshot:
             t = parse_github_datetime(c["createdAt"])
             if t is not None:
                 last_comment_at = max(filter(None, (last_comment_at, t)), default=t)
+                if _login(c.get("author")).casefold() == author:
+                    last_author_activity_at = max(filter(None, (last_author_activity_at, t)), default=t)
 
     for r in (node.get("latestReviews") or {}).get("nodes") or []:
         if not _is_bot(_login(r.get("author"))) and r.get("createdAt"):
@@ -1454,6 +1486,19 @@ def parse_pull_request(node: dict[str, Any]) -> PullRequestSnapshot:
                 t = parse_github_datetime(rc["createdAt"])
                 if t is not None:
                     last_comment_at = max(filter(None, (last_comment_at, t)), default=t)
+
+    # A pending review has no `submittedAt`; `createdAt` would be when it was started.
+    for r in (node.get("turnReviews") or {}).get("nodes") or []:
+        login = _login(r.get("author"))
+        t = parse_github_datetime(r.get("submittedAt") or "")
+        if t is None or _is_bot(login) or r.get("state") == "DISMISSED":
+            continue
+        if login.casefold() == author:
+            last_author_activity_at = max(filter(None, (last_author_activity_at, t)), default=t)
+        elif r.get("authorAssociation") in TRUSTED_ASSOCIATIONS and (
+            last_maintainer_review_at is None or t >= last_maintainer_review_at
+        ):
+            last_maintainer_review_at, last_maintainer_review_state = t, r.get("state")
 
     current_status = None
     status_created_at = None
@@ -1483,6 +1528,8 @@ def parse_pull_request(node: dict[str, Any]) -> PullRequestSnapshot:
         if not _is_bot(_login(c.get("author"))) and c.get("createdAt"):
             t = parse_github_datetime(c["createdAt"])
             last_comment_at = max(filter(None, (last_comment_at, t)), default=t)
+            if t is not None and _login(c.get("author")).casefold() == author:
+                last_author_activity_at = max(filter(None, (last_author_activity_at, t)), default=t)
     found = find_marker_comment(comments.get("nodes") or [])
     page_info = comments.get("pageInfo") or {}
     comments_cursor = page_info.get("endCursor") if found is None and page_info.get("hasNextPage") else None
@@ -1509,6 +1556,10 @@ def parse_pull_request(node: dict[str, Any]) -> PullRequestSnapshot:
         last_reopened_by_anyone_at=last_reopened_by_anyone,
         last_base_change_at=last_base_change,
         last_comment_at=last_comment_at,
+        last_maintainer_review_at=last_maintainer_review_at,
+        last_maintainer_review_state=last_maintainer_review_state,
+        last_author_activity_at=last_author_activity_at,
+        last_ready_for_review_at=last_ready_for_review_at,
         base_changes=tuple(base_changes),
         current_status=current_status,
         status_created_at=status_created_at,
@@ -3964,15 +4015,116 @@ def _escape_slack(text: str) -> str:
     return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
+# A pull request on the maintainers' turn for longer than this is listed in the daily digest. About
+# two thirds of the pilot's pull requests (November and December 2026) had a first review within three
+# days, so a longer wait is usually one that nobody picked up.
+MAINTAINER_TURN_DIGEST_AFTER = timedelta(days=3)
+# The digest is posted by the first scheduled run at or after this hour (UTC) of each day.
+MAINTAINER_TURN_DIGEST_HOUR = 8
+# A run that could not read every pull request leaves the digest to the next run, but from this hour
+# (UTC) it posts it anyway, saying how many it missed, so one pull request that always fails does
+# not hold it back for the day.
+MAINTAINER_TURN_DIGEST_LATEST_HOUR = 12
+# Longest waits first; the rest are counted. Keeps the message within Slack's limits.
+MAINTAINER_TURN_DIGEST_MAX_ITEMS = 25
+DIGEST_DATE_KEY = "maintainer_turn_digest_date"
+
+
+@dataclass(frozen=True)
+class MaintainerTurnWait:
+    number: int
+    since: datetime
+    action: str
+
+
+def find_maintainer_turn_wait(pr: PullRequestSnapshot, plan: Plan) -> MaintainerTurnWait | None:
+    """
+    When a gated pull request has been on the maintainers' turn since, and what they do next.
+
+    The turn starts when the state comment's state began for the head commit, so a push starts it
+    again, and so do marking the pull request ready for review and a maintainer's review. None when it
+    is not the maintainers' turn, or while a maintainer's review other than an approval is newer than
+    the author's last push, comment, review or ready for review: the author has yet to answer it.
+    """
+    if plan.close:
+        return None
+    try:
+        marker = parse_marker(plan.marker_comment) if plan.marker_comment is not None else pr.marker
+    except ValueError:
+        return None
+    if marker is None or marker.sha != pr.head_sha:
+        return None
+    case = find_turn_case(
+        marker.state,
+        author_draft=_is_author_draft(pr),
+        base=marker.base if marker.state == ForkState.GREEN.value else None,
+    )
+    turn = TURNS.get(case)
+    if turn is None or turn.owner != Owner.MAINTAINERS:
+        return None
+    # The marker does not keep a base judged too old since, so a green run is on the maintainers'
+    # turn only while `CI passed` says success; otherwise it asks the author to rebase.
+    ci_passed_state = plan.ci_passed[0] if plan.ci_passed is not None else pr.ci_passed_state
+    if marker.state == ForkState.GREEN.value and ci_passed_state != "success":
+        return None
+    author_since = max(filter(None, (marker.since, pr.last_author_activity_at, pr.last_ready_for_review_at)))
+    if (
+        pr.last_maintainer_review_at is not None
+        and pr.last_maintainer_review_state != "APPROVED"
+        and pr.last_maintainer_review_at > author_since
+    ):
+        return None
+    since = max(filter(None, (marker.since, pr.last_ready_for_review_at, pr.last_maintainer_review_at)))
+    return MaintainerTurnWait(number=pr.number, since=since, action=turn.action)
+
+
+def read_digest_date(reported_file: Path | None) -> str | None:
+    """The day (UTC, ISO format) of the last posted maintainer turn digest, as the record holds it."""
+    if reported_file is None:
+        return None
+    try:
+        previous = json.loads(reported_file.read_text())
+    except (OSError, ValueError):
+        return None
+    value = previous.get(DIGEST_DATE_KEY) if isinstance(previous, dict) else None
+    return value if isinstance(value, str) else None
+
+
+def build_maintainer_turn_digest(
+    waits: Iterable[MaintainerTurnWait], *, now: datetime
+) -> tuple[list[tuple[int, str]], int]:
+    """The waits longer than ``MAINTAINER_TURN_DIGEST_AFTER``, longest first, and how many more there are."""
+    long_waits = sorted(
+        (wait for wait in waits if now - wait.since > MAINTAINER_TURN_DIGEST_AFTER),
+        key=lambda wait: (wait.since, wait.number),
+    )
+    items = [
+        (wait.number, f"{(now - wait.since).days} days: {wait.action}")
+        for wait in long_waits[:MAINTAINER_TURN_DIGEST_MAX_ITEMS]
+    ]
+    return items, max(len(long_waits) - MAINTAINER_TURN_DIGEST_MAX_ITEMS, 0)
+
+
 def build_slack_payload(
     *,
     unknown: list[tuple[int, str]],
     attention: list[tuple[int, str]],
     notes: Sequence[str] = (),
+    waiting: Sequence[tuple[int, str]] = (),
+    waiting_more: int = 0,
+    waiting_unread: int = 0,
     repo: str,
     run_url: str,
     channel: str,
 ) -> dict[str, Any]:
+    """
+    The Slack message of a run.
+
+    :param waiting: the daily digest of pull requests long on the maintainers' turn, never left out
+        as already reported; ``waiting_more`` counts those beyond it, and ``waiting_unread`` the pull
+        requests the run could not read.
+    """
+
     def shorten(text: str) -> str:
         return text if len(text) <= SLACK_ITEM_LIMIT else f"{text[: SLACK_ITEM_LIMIT - 1]}…"
 
@@ -3985,12 +4137,23 @@ def build_slack_payload(
     for heading, items in (
         ("*Could not classify or update:*", unknown),
         ("*Attention (expected, for a maintainer to see):*", attention),
+        (
+            f"*Waiting for maintainers for more than {MAINTAINER_TURN_DIGEST_AFTER.days} days "
+            "(daily digest, longest first):*",
+            waiting,
+        ),
     ):
         if not items:
             continue
         text = heading
-        for number, reason in items:
-            line = item(number, reason)
+        lines = [item(number, reason) for number, reason in items]
+        if items is waiting and waiting_more:
+            lines.append(f"_and {waiting_more} more_")
+        if items is waiting and waiting_unread:
+            lines.append(
+                f"_{waiting_unread} pull requests could not be read this run, so the list may miss some_"
+            )
+        for line in lines:
             if len(text) + 1 + len(line) > SLACK_SECTION_LIMIT:
                 texts.append(text)
                 text = line
@@ -4017,6 +4180,7 @@ def drop_reported(
     targeted: bool = False,
     rate_limited_runs: int = 0,
     job_status_failure_runs: dict[int, int] | None = None,
+    digest_date: str | None = None,
 ) -> tuple[list[tuple[int, str]], list[tuple[int, str]], list[str]]:
     """
     Leave out the items the previous run already reported, and record this run's items.
@@ -4029,6 +4193,8 @@ def drop_reported(
     :param rate_limited_runs: the consecutive runs GitHub rate-limited, recorded for the next run.
     :param job_status_failure_runs: per pull request, the consecutive runs whose job statuses failed,
         recorded for the next run.
+    :param digest_date: the day this run posts the maintainer turn digest; without it the record
+        keeps the previous one.
     """
     current: dict[str, Any] = {
         "unknown": [list(item) for item in unknown],
@@ -4045,6 +4211,10 @@ def drop_reported(
         previous = {}
     if not isinstance(previous, dict):
         previous = {}
+    if digest_date is not None:
+        current[DIGEST_DATE_KEY] = digest_date
+    elif isinstance(previous.get(DIGEST_DATE_KEY), str):
+        current[DIGEST_DATE_KEY] = previous[DIGEST_DATE_KEY]
     if record:
         recorded = current
         if targeted:
@@ -4588,6 +4758,8 @@ def run_reconcile(
     stale_base_finder = StaleBaseFinder(client, repo)
     plan_budget = initial_plan_budget
     limited_plans: list[int] = []
+    maintainer_turn_waits: list[MaintainerTurnWait] = []
+    unread_pull_requests = 0
     read_rebase_cutoff = functools.cache(functools.partial(find_rebase_cutoff, client, repo))
     for listed in prs:
         try:
@@ -4827,9 +4999,13 @@ def run_reconcile(
                     retained_runs.pop(str(run.id), None)
             unknown.extend((pr.number, reason) for reason in plan.unknown)
             attention.extend((pr.number, item) for item in plan.attention)
+            if wait := find_maintainer_turn_wait(pr, plan):
+                maintainer_turn_waits.append(wait)
         except PullRequestChangedError as e:
+            unread_pull_requests += 1
             console_print(f"[info]#{listed.number}: {e}; checked again on the next run[/]")
         except Exception as e:
+            unread_pull_requests += 1
             console_print(f"[error]#{listed.number}: {e}[/]")
             unknown.append((listed.number, f"{type(e).__name__}: {e}"))
 
@@ -4881,6 +5057,24 @@ def run_reconcile(
         notes.append(RATE_LIMITED_NOTE)
     if draft_changes_file is not None:
         draft_changes_file.write_text(json.dumps([asdict(change) for change in draft_changes]))
+    # Only a scheduled run sees every gated pull request. The day is recorded only when the record is
+    # saved, which the workflow does once Slack has the message, so a failed post is retried.
+    today = now.date().isoformat()
+    digest_due = (
+        scheduled is not None
+        and reported_file is not None
+        and now.hour >= MAINTAINER_TURN_DIGEST_HOUR
+        and (not unread_pull_requests or now.hour >= MAINTAINER_TURN_DIGEST_LATEST_HOUR)
+        and read_digest_date(reported_file) != today
+    )
+    waiting, waiting_more = (
+        build_maintainer_turn_digest(maintainer_turn_waits, now=now) if digest_due else ([], 0)
+    )
+    if digest_due and unread_pull_requests:
+        console_print(
+            f"[warning]The maintainer turn digest leaves out {unread_pull_requests} pull requests "
+            "this run could not read[/]"
+        )
     if reported_file is not None:
         unknown, attention, notes = drop_reported(
             reported_file,
@@ -4891,11 +5085,20 @@ def run_reconcile(
             targeted=targeted,
             rate_limited_runs=rate_limited_runs,
             job_status_failure_runs=job_status_failure_runs,
+            digest_date=today if digest_due else None,
         )
-    has_alerts = bool(unknown or attention or notes)
+    has_alerts = bool(unknown or attention or notes or waiting)
     if has_alerts:
         payload = build_slack_payload(
-            unknown=unknown, attention=attention, notes=notes, repo=repo, run_url=run_url, channel=channel
+            unknown=unknown,
+            attention=attention,
+            notes=notes,
+            waiting=waiting,
+            waiting_more=waiting_more,
+            waiting_unread=unread_pull_requests if waiting else 0,
+            repo=repo,
+            run_url=run_url,
+            channel=channel,
         )
         output_file.write_text(json.dumps(payload, indent=2))
     return has_alerts

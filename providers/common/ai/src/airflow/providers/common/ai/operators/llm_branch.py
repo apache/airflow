@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterable, Mapping, Sequence
+from enum import Enum
 from typing import TYPE_CHECKING, Any
 
 from airflow.providers.common.ai.operators.llm import LLMOperator
@@ -32,7 +33,6 @@ from airflow.providers.common.ai.utils.decision import (
     describe_confidence,
     described_choices,
     initial_decided_by,
-    picked_key,
     policy_record,
     review_reason,
     threshold_for,
@@ -73,6 +73,11 @@ def _branch_choices(
             f"Downstream tasks: {task_ids}."
         )
     return described_choices("DownstreamTasks", {name: descriptions.get(name) for name in task_ids})
+
+
+def _get_task_id(pick: Any) -> str:
+    """Return the plain task ID: ``str`` Enum task IDs and custom Enum output types answer with a member."""
+    return pick.value if isinstance(pick, Enum) else str(pick)
 
 
 class LLMBranchOperator(LLMOperator, BranchMixIn):
@@ -240,9 +245,9 @@ class LLMBranchOperator(LLMOperator, BranchMixIn):
         result = self._run_llm(context, agent, self.prompt, usage_limits=usage_limits)
         output = result.output
 
-        # The output type validated the pick, so it is a task ID (or IDs) in either encoding.
+        # The output type validated the pick, so it is a task ID, or a list of them.
         branches: str | list[str] = (
-            [picked_key(item) for item in output] if isinstance(output, list) else picked_key(output)
+            [_get_task_id(item) for item in output] if isinstance(output, list) else _get_task_id(output)
         )
 
         if not branches:

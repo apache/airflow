@@ -26,6 +26,11 @@ Changelog
     page. ``Admin`` has both by default. Add it to custom roles that change passwords through this
     endpoint.
 
+    An OAuth login now needs an Airflow user whose username is exactly the one the provider returns,
+    including its case. Before, a user whose username differed only in case was used. If such a user can no
+    longer log in, the API server logs both usernames: change the username of the Airflow user to the one
+    from the provider. LDAP and ``REMOTE_USER`` logins still ignore case.
+
 3.12.1
 ......
 

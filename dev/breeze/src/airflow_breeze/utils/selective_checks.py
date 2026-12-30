@@ -203,6 +203,7 @@ class FileGroupForCi(Enum):
     UNIT_TEST_FILES = auto()
     DEVEL_TOML_FILES = auto()
     SCRIPTS_FILES = auto()
+    DEPRECATED_PROVIDERS_FILES = auto()
     UV_LOCK_FILE = auto()
     CORE_PACKAGING_FILES = auto()
     PREK_FILES = auto()
@@ -684,6 +685,12 @@ CI_FILE_GROUP_MATCHES: HashableDict[FileGroupForCi] = HashableDict(
             r"^scripts/cov/.*\.py$",
             r"^scripts/tools/.*\.py$",
             r"^scripts/tests/.*\.py$",
+        ],
+        # Deprecated providers and the providers that their old import paths redirect to.
+        FileGroupForCi.DEPRECATED_PROVIDERS_FILES: [
+            r"^deprecated-providers/.*\.(py|toml)$",
+            r"^providers/oracle/oracledb/src/.*\.py$",
+            r"^providers/oracle/oracledb/pyproject\.toml$",
         ],
         FileGroupForCi.PREK_FILES: [
             r"^scripts/ci/prek",
@@ -1777,6 +1784,14 @@ class SelectiveChecks:
     @cached_property
     def run_scripts_tests(self) -> bool:
         return self._should_be_run(FileGroupForCi.SCRIPTS_FILES)
+
+    @cached_property
+    @_scoped_to_component_branch
+    def run_deprecated_providers_tests(self) -> bool:
+        # Providers are released from main only, as for skip_providers_tests.
+        if self._default_branch != "main":
+            return False
+        return self._should_be_run(FileGroupForCi.DEPRECATED_PROVIDERS_FILES)
 
     @cached_property
     @_scoped_to_component_branch

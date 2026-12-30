@@ -16,7 +16,6 @@
 # under the License.
 from __future__ import annotations
 
-from enum import Enum
 from unittest.mock import ANY, MagicMock, patch
 
 import pytest
@@ -38,8 +37,6 @@ if AIRFLOW_V_3_3_PLUS:
     from airflow.sdk.exceptions import TaskAwaitingInput as ApprovalPauseSignal
 else:
     ApprovalPauseSignal = TaskDeferred  # type: ignore[assignment, misc]
-
-DownstreamTasks = Enum("DownstreamTasks", {"positive": "positive"})
 
 
 class TestLLMDecoratedOperator:
@@ -228,7 +225,7 @@ class TestLLMDecoratedOperator:
         pytest.param(
             _LLMBranchDecoratedOperator,
             {},
-            DownstreamTasks.positive,
+            "positive",
             id="llm_branch",
         ),
         pytest.param(

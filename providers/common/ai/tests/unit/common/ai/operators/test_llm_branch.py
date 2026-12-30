@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import logging
 from decimal import Decimal
+from enum import Enum
 from unittest.mock import ANY, MagicMock, patch, sentinel
 from uuid import uuid4
 
@@ -53,6 +54,14 @@ if AIRFLOW_V_3_3_PLUS:
     from airflow.sdk.exceptions import DownstreamTasksSkipped, TaskAwaitingInput as ApprovalPauseSignal
 else:
     ApprovalPauseSignal = TaskDeferred  # type: ignore[assignment, misc]
+
+
+class StrTask(str, Enum):
+    A = "task_a"
+
+
+class PlainTask(Enum):
+    A = "task_a"
 
 
 class TestLLMBranchOperator:
@@ -96,10 +105,34 @@ class TestLLMBranchOperator:
         assert create_agent_kwargs["model_settings"] == {"temperature": 0}
         assert create_agent_kwargs["retries"] == 2
 
+    @pytest.mark.parametrize(
+        ("output", "expected"),
+        [
+            pytest.param(StrTask.A, "task_a", id="str_enum"),
+            pytest.param(PlainTask.A, "task_a", id="enum"),
+            pytest.param([PlainTask.A], ["task_a"], id="enum_list"),
+        ],
+    )
+    @patch.object(LLMBranchOperator, "do_branch", autospec=True)
+    @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
+    def test_enum_answers_branch_on_the_plain_task_id(
+        self, mock_hook_cls, mock_do_branch, output, expected, make_mock_run_result
+    ):
+        mock_agent = MagicMock(spec=["run_sync", "instrument"])
+        mock_agent.run_sync.return_value = make_mock_run_result(output)
+        mock_hook_cls.get_hook.return_value.create_agent.return_value = mock_agent
+        op = LLMBranchOperator(task_id="test", prompt="Pick", llm_conn_id="my_llm")
+        op.downstream_task_ids = {"task_a", "task_b"}
+
+        op.execute(_make_context())
+
+        # Compared by repr: a ``str`` Enum member equals its plain value.
+        assert repr(mock_do_branch.call_args.args[2]) == repr(expected)
+
     @patch.object(LLMBranchOperator, "do_branch", autospec=True)
     @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
     def test_execute_single_branch(self, mock_hook_cls, mock_do_branch, make_mock_run_result):
-        """LLM returns a single enum member → do_branch receives a string."""
+        """LLM returns a task ID → do_branch receives it."""
 
         mock_agent = MagicMock(spec=["run_sync", "instrument"])
         mock_agent.run_sync.return_value = make_mock_run_result("task_a")
@@ -176,7 +209,7 @@ class TestLLMBranchOperator:
     @patch.object(LLMBranchOperator, "do_branch", autospec=True)
     @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
     def test_execute_multi_branch(self, mock_hook_cls, mock_do_branch, make_mock_run_result):
-        """allow_multiple_branches=True → LLM returns list of enums → do_branch receives list."""
+        """allow_multiple_branches=True → LLM returns a list of task IDs → do_branch receives list."""
 
         mock_agent = MagicMock(spec=["run_sync", "instrument"])
         mock_agent.run_sync.return_value = make_mock_run_result(["task_a", "task_c"])
@@ -244,7 +277,7 @@ class TestLLMBranchOperator:
     @patch.object(LLMBranchOperator, "do_branch", autospec=True)
     @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
     def test_downstream_task_ids_used_for_enum(self, mock_hook_cls, mock_do_branch, make_mock_run_result):
-        """The dynamic enum is built from self.downstream_task_ids."""
+        """The output options are built from self.downstream_task_ids."""
 
         mock_agent = MagicMock(spec=["run_sync", "instrument"])
         mock_agent.run_sync.return_value = make_mock_run_result("billing")
@@ -463,41 +496,6 @@ class TestLLMBranchOperator:
             "b": BranchOption("Other 2026-09-20", min_confidence=0.9),
         }
         assert "template_fields" not in {f.name for f in __import__("dataclasses").fields(BranchOption)}
-
-    @patch("airflow.providers.common.ai.utils.decision.Choices", None)
-    @patch("airflow.providers.common.ai.utils.decision.Choice", None)
-    @patch.object(LLMBranchOperator, "do_branch", autospec=True)
-    @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
-    def test_enum_fallback_emits_the_same_schema_and_branches_on_the_member(
-        self, mock_hook_cls, mock_do_branch, make_mock_run_result
-    ):
-        """On pydantic-ai without ``Choices`` the Enum fallback carries the same anyOf and the pick unwraps."""
-        mock_agent = MagicMock(spec=["run_sync", "instrument"])
-        mock_hook_cls.get_hook.return_value.create_agent.return_value = mock_agent
-        op = LLMBranchOperator(
-            task_id="route",
-            prompt="Pick",
-            llm_conn_id="my_llm",
-            branches={"handle_billing": "Invoices, charges, refunds."},
-        )
-        op.downstream_task_ids = {"handle_auth", "handle_billing"}
-
-        def capture(**kwargs):
-            mock_agent.run_sync.return_value = make_mock_run_result(kwargs["output_type"]("handle_billing"))
-            return mock_agent
-
-        mock_hook_cls.get_hook.return_value.create_agent.side_effect = capture
-
-        context = _make_context()
-        op.execute(context)
-
-        output_type = mock_hook_cls.get_hook.return_value.create_agent.call_args.kwargs["output_type"]
-        schema = TypeAdapter(output_type).json_schema()
-        assert [(o["const"], o.get("description")) for o in schema["anyOf"]] == [
-            ("handle_auth", None),
-            ("handle_billing", "Invoices, charges, refunds."),
-        ]
-        mock_do_branch.assert_called_once_with(ANY, context, "handle_billing")
 
     def test_branches_must_be_a_mapping(self):
         with pytest.raises(TypeError, match="branches must be a mapping"):

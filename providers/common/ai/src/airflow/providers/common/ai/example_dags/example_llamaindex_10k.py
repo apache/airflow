@@ -31,7 +31,7 @@ is supported -- configure via the ``tickers`` Dag parameter.
 
 .. code-block:: text
 
-    download_filings (@task, each company's latest 10-K from SEC EDGAR, saved as a file)
+    download_filings (@task, each company's latest 10-Ks from SEC EDGAR, each saved as a file)
         -> load_filings  (DocumentLoaderOperator, mapped x N filings)
         -> check_filings (@task, checked against the 10-K spec, cut into its items)
         -> build_index   (LlamaIndexEmbeddingOperator, mapped x N filings, into one pgvector table)
@@ -70,9 +70,12 @@ is supported -- configure via the ``tickers`` Dag parameter.
   the reason, and every row is in ``format_report``'s ``checked_findings``
   XCom. The executive summary and the recommendations are not checked, and
   the report says so.
-* Each filing has a ``document_id`` made from its CIK, form type and fiscal
-  period end. Indexing a filing again replaces its chunks instead of adding a
-  second copy, and a new year's filing is added beside the last one.
+* The spec gives each filing a ``document_id`` made from its CIK, form type
+  and fiscal period end, and a ``fiscal_year``. Indexing a filing again
+  replaces its chunks instead of adding a second copy, and a new year's filing
+  is added beside the last one. The
+  ``filings_per_company`` Dag param fetches more than the latest filing, so
+  questions about earlier years have filings to search from the first run.
 * The synthesis step's token budget (``UsageLimits``) and output schema
   (``AnalysisReport``) are auditable in XCom.
 * On Airflow 3.1+, an analyst enters the question and reviews the report
@@ -105,6 +108,7 @@ Before running:
 
 from __future__ import annotations
 
+import logging
 import os
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -112,15 +116,14 @@ from pathlib import Path
 from pydantic import BaseModel
 from pydantic_ai.usage import UsageLimits
 
-from airflow.providers.common.ai.example_dags.document_spec import DocumentSpec
+from airflow.providers.common.ai.document_spec import DocumentSpec
 from airflow.providers.common.ai.example_dags.filings_10k import (
     EMBED_MODEL,
     check_report,
     describe_source,
-    filing_id,
     filings_store,
 )
-from airflow.providers.common.ai.example_dags.sec_edgar import check_filing, download_filing
+from airflow.providers.common.ai.example_dags.sec_edgar import FORM_10K, download_recent_filings
 from airflow.providers.common.ai.operators.document_loader import DocumentLoaderOperator
 from airflow.providers.common.ai.operators.llamaindex_embedding import LlamaIndexEmbeddingOperator
 from airflow.providers.common.ai.operators.llamaindex_retrieval import LlamaIndexRetrievalOperator
@@ -133,6 +136,8 @@ from airflow.providers.common.compat.version_compat import AIRFLOW_V_3_1_PLUS
 if AIRFLOW_V_3_1_PLUS:
     from airflow.providers.standard.operators.hitl import ApprovalOperator, HITLEntryOperator
 
+log = logging.getLogger(__name__)
+
 # ---------------------------------------------------------------------------
 # Configuration
 # ---------------------------------------------------------------------------
@@ -140,14 +145,14 @@ if AIRFLOW_V_3_1_PLUS:
 LLM_CONN_ID = "pydanticai_default"
 LLAMAINDEX_CONN_ID = "llamaindex_default"
 # Both Dags store and search every filing's chunks in one pgvector table, through filings_store;
-# the store, the filing IDs and the checks on the report are in filings_10k.py, which has no Dag.
+# the store and the checks on the report are in filings_10k.py, which has no Dag.
 # Where filings are saved, one file per filing. Use object storage, such as
 # "s3://aws_default@bucket/filings/10k", when tasks run on more than one machine.
 FILINGS_PATH = "/opt/airflow/data/filings/10k"
 DEFAULT_TICKERS = "AAPL,MSFT,UBER,LYFT,AMZN"
 
-# What each filing must contain and carry before it is embedded, and where filings come from:
-# the latest 10-K or 10-KT on SEC EDGAR. See document_spec.py and sec_edgar.py.
+# What each filing must carry and contain before it is embedded, and how it is identified. Where
+# filings come from, each company's latest 10-Ks on SEC EDGAR, is FORM_10K in sec_edgar.py.
 SPEC = DocumentSpec.load(Path(__file__).parent / "filings_10k.spec.yaml")
 
 # SEC EDGAR requires a User-Agent header with your name and email on every request. Set the
@@ -250,6 +255,15 @@ DEFAULT_QUESTION = (
             type="string",
             description="Folder or object storage path where filings are saved, one file per filing",
         ),
+        "filings_per_company": Param(
+            1,
+            type="integer",
+            minimum=1,
+            description=(
+                "How many of each company's latest 10-K filings to fetch and index, newest first. "
+                "1 fetches the latest only; 3 also covers the two fiscal years before it."
+            ),
+        ),
     },
     tags=["example", "llamaindex", "10k"],
 )
@@ -262,7 +276,7 @@ def example_llamaindex_10k_index():
 
     Task graph::
 
-        download_filings (@task, each company's latest 10-K from SEC EDGAR, saved as a file)
+        download_filings (@task, each company's latest 10-Ks from SEC EDGAR, each saved as a file)
             -> load_filings  (DocumentLoaderOperator x N filings)
             -> check_filings (@task, checked against the 10-K spec, cut into its items)
             -> build_index   (LlamaIndexEmbeddingOperator x N filings, into one pgvector table)
@@ -273,11 +287,21 @@ def example_llamaindex_10k_index():
     def download_filings(params: dict) -> list[dict]:
         # A ticker listed twice is fetched once.
         tickers = list(dict.fromkeys(t.strip().upper() for t in params["tickers"].split(",") if t.strip()))
+        # Each filing is saved under its own path and loaded, checked and indexed on its own, under
+        # its own document_id, so each fiscal year's chunks sit beside the others in the table.
         filings = [
-            download_filing(ticker, params["filings_path"], SPEC, EDGAR_USER_AGENT) for ticker in tickers
+            filing
+            for ticker in tickers
+            for filing in download_recent_filings(
+                ticker,
+                params["filings_path"],
+                FORM_10K,
+                EDGAR_USER_AGENT,
+                count=params["filings_per_company"],
+            )
         ]
-        # Two tickers of one company, such as GOOG and GOOGL, share its 10-K and so its document_id,
-        # and their tasks would replace each other's chunks.
+        # Two tickers of one company, such as GOOG and GOOGL, share its 10-Ks and so their
+        # document_ids, and their tasks would replace each other's chunks.
         tickers_by_cik: dict[str, str] = {}
         for filing in filings:
             fields = filing["metadata_fields"]
@@ -300,32 +324,37 @@ def example_llamaindex_10k_index():
 
     @task
     def check_filings(loaded: list[list[dict]], ti) -> list[dict]:
-        result, held_back = [], []
+        result, held_back, noted = [], [], []
         for documents in loaded:
-            # A company whose filing was skipped or breaks the spec is left out, so it keeps the
-            # chunks of its last filing that passed.
+            # A filing that was skipped or breaks the spec is left out. If an earlier run indexed
+            # that fiscal year's filing, its chunks stay; otherwise the year isn't in the table, and
+            # no other year stands in for it.
             if not documents:
                 continue
-            check = check_filing(documents, SPEC)
-            if check.held_back:
-                held_back += [
-                    {
-                        "ticker": documents[0]["metadata"].get("ticker"),
-                        "file_name": file_name,
-                        "reasons": reasons,
-                    }
-                    for file_name, reasons in check.held_back.items()
-                ]
-            else:
-                for document in check.passed:
-                    metadata = document["metadata"]
-                    metadata["document_id"] = filing_id(metadata)
-                    # The year the fiscal year ended, which is how most companies name it: Apple's
-                    # fiscal 2025 ended on 2025-09-27. For filtering by year.
-                    metadata["fiscal_year"] = int(metadata["fiscal_period_end"][:4])
+            # One document per item of a filing that passes, each carrying the filing's
+            # document_id, which the spec builds from its primary key.
+            check = SPEC.check(documents, by_section=True)
+            ticker = documents[0]["metadata"].get("ticker")
+            whose = f"{ticker}'s" if ticker else "a"
+            log.info("Checked %s 10-K against the %s spec: %s", whose, check.spec, check.summary)
+            for filing in check.results:
+                # A problem that doesn't hold a filing back, such as an item that appears twice, is
+                # still worth reading.
+                kept = [problem.message for problem in filing.problems if not problem.holds_back]
+                if kept:
+                    log.warning("Noted in %s 10-K (%s): %s", whose, filing.file_name, "; ".join(kept))
+                    noted.append({"ticker": ticker, "file_name": filing.file_name, "problems": kept})
+            for filing in check.held_back:
+                # Any of these may be what is missing, which is a reason to hold the filing back.
+                reasons = [problem.message for problem in filing.problems if problem.holds_back]
+                log.warning("Held back %s 10-K (%s): %s", whose, filing.file_name, "; ".join(reasons))
+                held_back.append({"ticker": ticker, "file_name": filing.file_name, "reasons": reasons})
+            if check.passed:
                 result.append({"documents": check.passed})
-        # Why each filing was held back, to read without opening the task log.
+        # Why each filing was held back, and what was noted in the ones that weren't, to read
+        # without opening the task log.
         ti.xcom_push(key="held_back", value=held_back)
+        ti.xcom_push(key="noted", value=noted)
         return result
 
     LlamaIndexEmbeddingOperator.partial(
@@ -335,6 +364,22 @@ def example_llamaindex_10k_index():
         vector_store=filings_store,
         chunk_size=512,
         chunk_overlap=50,
+        # The operator's own exclusions, and the keys the spec check adds to say which rules
+        # checked a filing: embedded, a new spec version would change every vector. The filing's
+        # numbers are the same on all of its chunks, so they say nothing about any one of them.
+        excluded_metadata_keys=[
+            "content_sha256",
+            "file_size",
+            "has_text",
+            "document_id",
+            "spec_domain",
+            "spec_document_type",
+            "spec_version",
+            "language",
+            "revenue",
+            "operating_income",
+            "net_income",
+        ],
     ).expand_kwargs(check_filings(load_filings.output))
     # [END 10k_index_dtm]
 
