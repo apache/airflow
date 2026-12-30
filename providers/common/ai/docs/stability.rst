@@ -88,7 +88,7 @@ Pydantic AI toolsets, but the Pydantic AI class they inherit from can change.
        ``AgentOperator`` and ``@task.agent``, replayed steps count nothing against
        ``usage_limits`` or in the ``usage`` XCom, the agent's ``run_id`` stays the first
        attempt's, and the journal is deleted when the task succeeds. A plain ``@task`` that
-       uses ``AirflowDurability`` deletes it then too, except in the cases
+       uses ``AirflowDurability`` by default deletes it then too, except in the cases
        :ref:`durable-plain-task` lists.
    * - ``@task.llm_branch`` and
        :class:`~airflow.providers.common.ai.operators.llm_branch.LLMBranchOperator`

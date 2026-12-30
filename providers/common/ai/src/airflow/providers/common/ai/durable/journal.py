@@ -65,7 +65,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal, TypedDict
 
 from airflow.providers.common.ai.durable.base import RUN_ID_KEY, RUNS_KEY, build_run_meta_key, build_step_key
-from airflow.providers.common.ai.durable.listener import durable_journal_listener
+from airflow.providers.common.ai.durable.listener import _durable_journal_listener
 from airflow.providers.common.ai.durable.storage import DurableStorage
 from airflow.providers.common.ai.exceptions import DurableJournalError
 from airflow.providers.common.ai.observability import make_task_instance_run_key
@@ -354,7 +354,10 @@ class DurableRun:
         # Read with the rest of the run's entry: whether ``_diverge_from`` is where the task paused
         # rather than where an attempt failed.
         self._paused = False
-        # Read with the rest of the run's entry: whether the last attempt to write it succeeded.
+        # Read with the rest of the run's entry: whether a person was ever asked about the run. Never
+        # unset, as a rerun of such a run would ask again, ahead of the answers the task reads after it.
+        self._asked_person = False
+        # Whether the run's entry, as last read or written, says that the run succeeded.
         self._completed = False
         # Read with the rest of the run's entry: the position of the run's last model request, noted
         # by every completion that writes the entry and by a pause that trusts this attempt's steps,
@@ -403,6 +406,7 @@ class DurableRun:
         self._high_water = high_water if isinstance(high_water, int) else 0
         self._model_at_fault = meta.get("model_at_fault") is True
         self._paused = meta.get("paused") is True
+        self._asked_person = meta.get("asked_person") is True
         self._completed = meta.get("completed") is True
         tool_failure = meta.get("tool_failure")
         self._tool_failure = tool_failure if isinstance(tool_failure, dict) else {}
@@ -738,6 +742,20 @@ class DurableRun:
             for cause in causes
         )
 
+    def note_asked_person(self) -> None:
+        """
+        Note that a person is asked about the run, where it does not :meth:`pause` for it.
+
+        Either one of the run's steps stopped the task, a tool that asked itself or one whose own
+        agent run did, and the adapter records that with :meth:`fail` so that the step runs live
+        again, or the run returns or continues deferred tool requests, which the task's own code
+        settles. :meth:`fail` writes the note with the run's entry. :meth:`complete` writes it only
+        when it has something else to write, which is enough: a run that replays is noted again.
+        """
+        if self.journal.runs_can_opt_out:
+            self._load_meta()
+            self._asked_person = True
+
     def pause(self) -> None:
         """
         Record that the task is about to pause, so that resuming it replays what this attempt recorded.
@@ -748,16 +766,20 @@ class DurableRun:
         the earlier entries at positions it left empty (a call still waiting for approval, a
         tool that raised) are deleted. Positions from here on still run live after the pause.
         Otherwise it only notes how far this attempt got, when that is further than any before, or
-        that a run an earlier attempt completed no longer is.
+        that a run an earlier attempt completed no longer is. Where a run may opt out of being kept,
+        its first pause also notes that it asked a person, which :meth:`finish` reads.
         """
         self._load_meta()
+        is_first_ask = self.journal.runs_can_opt_out and not self._asked_person
+        if is_first_ask:
+            self._asked_person = True
         start = min((p for p in (self._diverge_from, self._diverged_at) if p is not None), default=None)
         if start is None or self._position <= start:
             # This attempt has not run anything live past the untrusted entries yet. Past a step
             # it did not record (a tool set to run on every attempt), a later completion or
             # cleanup cannot find how far it got, so note that and leave the rest as it was. A run
             # noted as completed is written without that note, or the resume would skip it.
-            if self._position > self._high_water or self._completed:
+            if is_first_ask or self._position > self._high_water or self._completed:
                 self._save_meta(
                     self._diverge_from,
                     model_at_fault=self._model_at_fault,
@@ -778,6 +800,32 @@ class DurableRun:
             tool_failure=self._tool_failure or None,
             last_model=self._last_model_position,
         )
+
+    def finish(self, *, keep_until_task_succeeds: bool = True) -> None:
+        """
+        Delete the run's steps, or note that it succeeded, once an adapter's run has its result.
+
+        :param keep_until_task_succeeds: With ``False``, delete the run's steps and those of the runs
+            started inside it now, unless a person is asked about the run: the task paused during it,
+            whether one of its own steps asked or a run inside it did, or it returned or continued
+            deferred tool requests (:meth:`note_asked_person`). Without effect in a journal the
+            operator manages.
+        """
+        if self.journal.clean_up_after_run:
+            self.cleanup()
+            return
+        if self.journal.runs_can_opt_out and not keep_until_task_succeeds:
+            self._load_meta()
+            if not self._asked_person:
+                self.journal._delete_run_and_nested(self)
+                return
+            log.info(
+                "Durable: keeping the steps of this agent run until the task succeeds, despite "
+                "keep_until_task_succeeds=False, because a person is asked about it",
+                run=self.key,
+            )
+        # The journal outlives the run: until the task succeeds, or across a review.
+        self.complete()
 
     def complete(self) -> None:
         """
@@ -890,6 +938,7 @@ class DurableRun:
             "tool_failure": tool_failure,
             "last_model": last_model,
             "first_step": self._first_step,
+            **({"asked_person": True} if self._asked_person else {}),
             **({"completed": True} if completed else {}),
         }
         if self.journal._ensure_runs_listed():
@@ -971,7 +1020,7 @@ class DurableJournal:
     :param clean_up_after_run: Delete a run's steps as soon as it succeeds. For a journal nothing
         deletes later. Off for one the operator manages, which calls :meth:`cleanup` after the
         task's own post-run work has succeeded, and for a plain task's, which is deleted when the
-        task succeeds (:func:`delete_ended_task_journal`).
+        task succeeds (``_delete_ended_task_journal``).
     :param fail_on_unrecordable: Fail the task on a step result the journal cannot hold
         (see :meth:`JournalStep.cannot_record`). With ``False`` the step is logged and runs
         again on retry instead.
@@ -980,6 +1029,9 @@ class DurableJournal:
         after a review round.
     :param note_completed_runs: Always note that a top-level run succeeded, which takes one write,
         so that :meth:`skip_earlier_runs` in a later process can tell it from one that was cut short.
+    :param runs_can_opt_out: A run may ask to have its steps deleted as soon as it succeeds (see
+        :meth:`DurableRun.finish`). Only :func:`current_journal` turns it on, for a plain task's
+        journal; one the operator manages keeps them, as it reads them again later.
     """
 
     def __init__(
@@ -990,9 +1042,11 @@ class DurableJournal:
         fail_on_unrecordable: bool = True,
         first_run: int = 0,
         note_completed_runs: bool = False,
+        runs_can_opt_out: bool = False,
     ) -> None:
         self.storage = storage
         self.clean_up_after_run = clean_up_after_run
+        self.runs_can_opt_out = runs_can_opt_out
         self.note_completed_runs = note_completed_runs
         self.fail_on_unrecordable = fail_on_unrecordable
         self.stats = JournalStats()
@@ -1197,19 +1251,13 @@ class DurableJournal:
 
     def skip_earlier_runs(self, *, starts_over: bool = False) -> None:
         """
-        Keep the next top-level runs apart from the ones that finished in earlier processes.
+        Skip the runs that finished before the deferral when numbering a resumed task's runs.
 
-        For a task that goes on after a deferral: its next run is a new one, not a replay of the
-        run that had the same number before the deferral. A run that did not succeed, such as one
-        with a tool that deferred the task, is kept for the run whose first step has the same name
-        and fingerprint. That run takes its number and replays its steps, so that a tool call it
-        had completed does not run again, whichever agent the task runs first.
+        The first new run whose first step matches an unfinished run picks that run up.
 
-        :param starts_over: The task resumed in ``execute``, so it starts the same runs as a retry
-            does. The numbers start from 0 again, so that a retry finds each run under the number it
-            has now. A finished run is deleted, with the runs started inside it, once a new run takes
-            its number; until then it tells a later resume which run had that number. Otherwise the
-            finished runs stay, for a retry that starts in ``execute`` again, and the next runs are
+        :param starts_over: The task resumed in ``execute``, so it starts the same runs as a retry does.
+            The numbers start from 0 again, and a finished run is deleted, with the runs started inside
+            it, once a new run takes its number. Otherwise the finished runs stay, and the next runs are
             numbered after them.
         """
         numbers = sorted(int(key) for key in self._load_known_runs() if "." not in key)
@@ -1256,6 +1304,22 @@ class DurableJournal:
         ]
         self._delete_runs(runs, also=[RUN_ID_KEY])
         log.debug("Durable journal cleaned up")
+
+    def _delete_run_and_nested(self, durable_run: DurableRun) -> None:
+        """Delete ``durable_run`` and the runs started inside it, and forget them."""
+        with self._runs_lock:
+            started = {run.key: run for run in self._runs}
+            # The object this process started knows which positions it wrote.
+            nested = [
+                started.get(key) or DurableRun(self, key)
+                for key in self._load_known_runs()
+                if key.startswith(f"{durable_run.key}.")
+            ]
+            gone = [durable_run, *nested]
+            self._delete_runs(gone)
+            # Otherwise ``cleanup`` would delete their keys again when the task succeeds. By object, not
+            # key: the runs of a resumed task that have no number yet all have an empty one.
+            self._runs = [run for run in self._runs if run not in gone]
 
     def _delete_runs(self, runs: Sequence[DurableRun], *, also: Sequence[str] = ()) -> None:
         """
@@ -1404,7 +1468,9 @@ def current_journal() -> DurableJournal | None:
 
     A journal set with :func:`journal_scope` wins. Otherwise, inside a running task,
     this returns the task attempt's own journal, created on first use. It keeps its steps
-    until the task succeeds, and creating it registers the listener that deletes them then.
+    until the task succeeds, and creating it registers the listener that deletes them then;
+    a run with ``keep_until_task_succeeds=False`` deletes its own as soon as it succeeds,
+    unless a person is asked about it.
     For a sensor, an iteration of ``.iterate()``, a capability given to ``AgentOperator``, and
     ``airflow tasks test`` on Airflow 2, it deletes the steps of each run as soon as that run
     succeeds instead. In a task that resumed after a deferral, its runs do not replay the ones
@@ -1425,7 +1491,10 @@ def current_journal() -> DurableJournal | None:
         ti = context["task_instance"]
         is_kept = _should_keep_until_success(ti)
         journal = DurableJournal(
-            build_task_storage(context), clean_up_after_run=not is_kept, note_completed_runs=is_kept
+            build_task_storage(context),
+            clean_up_after_run=not is_kept,
+            note_completed_runs=is_kept,
+            runs_can_opt_out=is_kept,
         )
         if (next_method := _get_resume_method(ti)) is not None:
             journal.skip_earlier_runs(starts_over=next_method == "execute")
@@ -1449,9 +1518,9 @@ def _should_keep_until_success(ti: Any) -> bool:
     if isinstance(task, BaseSensorOperator):
         return False
     # ``AgentOperator`` sets its own journal with ``journal_scope()``, so this one belongs to a
-    # capability it was given. Kept, it would replay an answer a reviewer turned down. Told by an
-    # attribute, since importing the operator here would be circular.
-    return not hasattr(task, "_is_durable_run")
+    # capability it was given. Kept, it would replay an answer a reviewer turned down. Told by its
+    # ``manages_durable_journal`` class marker, since importing the operator here would be circular.
+    return not getattr(task, "manages_durable_journal", False)
 
 
 def _get_resume_method(ti: Any) -> str | None:
@@ -1467,10 +1536,10 @@ def _register_listener() -> None:
     """Register the listener that deletes the journal when the task succeeds."""
     # Not through a plugin: while a plugin has listeners, Airflow refuses to load any Dag with an
     # operator that sets ``end_from_trigger=True``.
-    get_listener_manager().add_listener(durable_journal_listener)
+    get_listener_manager().add_listener(_durable_journal_listener)
 
 
-def delete_ended_task_journal(ti: Any) -> None:
+def _delete_ended_task_journal(ti: Any) -> None:
     """
     Delete the journal this process opened for a task that succeeded or skipped itself.
 

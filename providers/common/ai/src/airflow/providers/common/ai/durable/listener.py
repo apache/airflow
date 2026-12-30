@@ -21,7 +21,8 @@ A plain ``@task`` cannot tell from inside whether it will succeed: it may still 
 agent has answered. The task runner knows, and tells listeners after it has reported the state.
 
 :func:`~airflow.providers.common.ai.durable.journal.current_journal` registers the listener when it
-opens a journal to keep; no plugin does.
+opens a journal to keep; no plugin does. A run with ``keep_until_task_succeeds=False`` that
+succeeds, with no person asked about it, has deleted its own steps before this runs.
 """
 
 from __future__ import annotations
@@ -34,7 +35,7 @@ from airflow.providers.common.compat.sdk import hookimpl
 log = get_task_logger()
 
 
-class DurableJournalListener:
+class _DurableJournalListener:
     """Delete the journal :func:`~airflow.providers.common.ai.durable.journal.current_journal` kept for a task."""
 
     # First, since an exception in another plugin's listener stops the listeners after it.
@@ -50,13 +51,13 @@ class DurableJournalListener:
     @staticmethod
     def _delete_journal(task_instance: Any) -> None:
         # The journal module imports this one.
-        from airflow.providers.common.ai.durable.journal import delete_ended_task_journal
+        from airflow.providers.common.ai.durable.journal import _delete_ended_task_journal
 
         try:
-            delete_ended_task_journal(task_instance)
+            _delete_ended_task_journal(task_instance)
         except Exception:
             # The task has already succeeded. Airflow 2 does not catch what a listener raises.
             log.warning("Durable: could not delete the task's journal", exc_info=True)
 
 
-durable_journal_listener = DurableJournalListener()
+_durable_journal_listener = _DurableJournalListener()

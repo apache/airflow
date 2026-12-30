@@ -28,7 +28,7 @@ from pydantic_ai.messages import ModelResponse
 from pydantic_ai.run import AgentRunResult
 from pydantic_ai.usage import RunUsage
 
-from airflow.providers.common.ai.durable.listener import durable_journal_listener
+from airflow.providers.common.ai.durable.listener import _durable_journal_listener
 from airflow.providers.common.ai.utils.coroutines import run_coroutine_on_thread_loop
 from airflow.providers.common.ai.utils.logging import MODEL_NAME_XCOM_KEY
 from airflow.providers.common.ai.utils.usage_budget import TaskStateStoreUsageBudget
@@ -91,8 +91,8 @@ def unregister_journal_listener():
     """
     yield
     plugin_manager = get_listener_manager().pm
-    if plugin_manager.is_registered(durable_journal_listener):
-        plugin_manager.unregister(durable_journal_listener)
+    if plugin_manager.is_registered(_durable_journal_listener):
+        plugin_manager.unregister(_durable_journal_listener)
 
 
 @pytest.fixture

@@ -204,8 +204,8 @@ first round still runs without durable execution, since it continues from the co
 repeats none of the first run's steps, and approving the review deletes the journal.
 
 An ``AirflowDurability`` capability you pass yourself journals each agent run on its own,
-deleting the run's steps as soon as it succeeds. The operator then
-adds none of its own, and the task log says so. ``durable=True`` together with the
+deleting the run's steps as soon as it succeeds, whatever its ``keep_until_task_succeeds``
+says. The operator then adds none of its own, and the task log says so. ``durable=True`` together with the
 capability is refused.
 
 A step durable execution cannot record stays live: under the default, a model response
@@ -328,7 +328,9 @@ keys:
 
 - when the agent run succeeds; with ``enable_hitl_review``, when the reviewer approves;
   for durable embedding and in a plain ``@task``, when the task succeeds, except in the cases
-  :ref:`durable-plain-task` lists;
+  :ref:`durable-plain-task` lists; in a plain ``@task``, a run with
+  ``keep_until_task_succeeds=False`` when it succeeds, unless a person is asked about it
+  (:ref:`durable-keep-until-success`);
 - on Airflow 3.4 and later, when the task instance is cleared without keeping its task
   state (:ref:`durable-clear`);
 - with their Dag run, for example when ``airflow db clean`` purges it;
@@ -537,19 +539,25 @@ In a plain ``@task``
 ^^^^^^^^^^^^^^^^^^^^
 
 The same holds for an agent you run in a plain ``@task``, with the ``AirflowDurability``
-capability or with ``run_durably`` for the OpenAI Agents SDK. The journal keeps the steps of
-every agent run until the task succeeds, so a task that fails after an agent has
+capability or with ``run_durably`` for the OpenAI Agents SDK. By default the journal keeps the
+steps of every agent run until the task succeeds, so a task that fails after an agent has
 answered, for example while writing the answer to object storage or in a second agent,
 replays that agent's steps on the retry instead of paying for them again. Things to know:
 
 - The retry gets the same answer. A task that raises because it does not like the answer
   replays it and raises again. Check the answer inside the agent run instead, where a
   rejected one is asked again: with ``output_type`` or an output validator in pydantic-ai, or
-  an output guardrail in the OpenAI Agents SDK.
+  an output guardrail in the OpenAI Agents SDK. Where the check can only run after the agent,
+  pass ``keep_until_task_succeeds=False`` (:ref:`durable-keep-until-success`). An answer that an earlier
+  try recorded under the default is replayed once more before its steps are deleted. The argument
+  has no effect on a run that a person is asked about, so every retry gets that run's answer
+  again: check it inside the agent run.
 - The steps are deleted after the task process has reported the success, even if Airflow
   refuses the report, within the ``[core] task_success_overtime`` seconds the process has left.
   If that fails or is cut short, the task stays successful, and the steps that are left go the
-  way of a failed task's (:ref:`durable-journal-storage`).
+  way of a failed task's (:ref:`durable-journal-storage`). On Airflow 3.3 and later each step is
+  deleted with a call of its own, so a task that ran many agents may not get through them in
+  time, and clearing it can then replay the ones left (:ref:`durable-clear`).
 - A task that skips itself, by raising ``AirflowSkipException``, has its steps deleted too, but
   only on Airflow 3.1.8 and later. Before that the steps stay, and clearing the task replays them.
 - Only a process that ran an agent deletes the steps. They stay when the task succeeds in a
@@ -560,9 +568,9 @@ replays that agent's steps on the retry instead of paying for them again. Things
   with the Dag run; before that, remove the file yourself (:ref:`durable-journal-storage`).
   Until then, clearing the task can replay them (:ref:`durable-clear`).
 - An operator of your own that defers asks the agent again when it resumes, in ``execute`` or in
-  another method: an agent run that finished before the deferral is not replayed. When it resumes
-  in another method, each new run stays in the journal until the task succeeds, so a task that
-  defers over and over keeps adding to it.
+  another method: an agent run that finished before the deferral is not replayed. By default, when
+  it resumes in another method, each new run stays in the journal until the task succeeds, so a
+  task that defers over and over keeps adding to it.
 - A run that did not finish before the deferral, for example because one of its tools raised
   ``TaskDeferred``, goes on where it stopped, whichever agents run before it after the deferral.
   It is recognized by its first step, usually the first model request: the agent run whose first
@@ -574,7 +582,8 @@ replays that agent's steps on the retry instead of paying for them again. Things
   with one prompt that differ only in ``deps``. Put what differs, such as the customer, in the
   prompt or the instructions. Otherwise a run can go on with the steps of another one: it returns
   that one's answer, and the tool calls of the other run are repeated. A task that resumes in
-  ``execute`` tells them apart by their order, so there it is enough to run them in the same order.
+  ``execute`` tells them apart by their order, so there it is enough to run them in the same order,
+  unless one of them has ``keep_until_task_succeeds=False``.
 - When a task resumes in ``execute`` and asks the same agent a new question before the run that did
   not finish, that run can start over and repeat its tool calls. The new question looks like a
   changed prompt.
@@ -588,16 +597,110 @@ replays that agent's steps on the retry instead of paying for them again. Things
   after the deferral and did not finish goes on as above once the retry has deferred and resumed
   too. If the retry runs that agent in ``execute`` instead, the agent can start over and repeat
   its tool calls.
-- A task that waits for ``request_input()`` runs again from the top, so it replays all of its
-  steps.
+- A task that waits for ``request_input()`` runs again from the top and replays its steps. A run
+  with ``keep_until_task_succeeds=False`` that had succeeded, with no person asked about it,
+  is the exception: it runs again.
 - A task that raises ``AirflowRescheduleException`` itself, or that a retry policy reschedules,
   runs again under the same try number and replays its steps, so it gets the same answer each
-  time.
+  time. A run with ``keep_until_task_succeeds=False`` that had succeeded, with no person asked
+  about it, is the exception: it runs again, and so do its tools.
 - A sensor, in any ``mode`` and with ``@task.sensor`` too, deletes each agent run's steps as
   soon as that run succeeds, so every poke asks the agent again, also on a retry.
 - An agent run inside an iteration of a task called with ``.iterate()`` deletes its steps as
   soon as that run succeeds, so an iteration that fails afterwards runs its agent again.
   With ``airflow tasks test`` on Airflow 2 a run's steps are deleted that early too.
+
+.. _durable-keep-until-success:
+
+Deleting a run's steps when it succeeds
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+The steps a plain ``@task`` keeps add up with every agent run it makes. Before Airflow 3.3 the
+journal is one file, rewritten for every step recorded, so while the steps of earlier runs
+stay in it, the data written grows much faster than the number of runs. On object storage each
+of those writes uploads the whole file.
+
+For a task that runs agents in a loop, or that checks an answer after the agent returned it,
+pass ``keep_until_task_succeeds=False`` to delete a run's steps as soon as it succeeds. It is
+an argument of ``AirflowDurability``:
+
+.. code-block:: python
+
+    agent = Agent(
+        "anthropic:claude-sonnet-5-5",
+        name="classifier",
+        capabilities=[AirflowDurability(keep_until_task_succeeds=False)],
+    )
+
+and of ``run_durably`` and ``run_durably_sync``:
+
+.. code-block:: python
+
+    result = run_durably_sync(agent, item, keep_until_task_succeeds=False)
+
+A run that a person is asked about ignores the argument and keeps its steps until the task
+succeeds, so that a later pause or retry replays it instead of running its tools again. That is
+a run:
+
+- during which the task paused, for a tool approval or for ``request_input()`` in one of its
+  tools. This counts for the run that paused and for every run it was started inside, so their
+  steps are kept together.
+- on Airflow 3.4 and later, a pydantic-ai run that returns ``DeferredToolRequests``, for calls to
+  approve or to answer outside the run (``CallDeferred``), or that is given a history with a tool
+  call that has no result yet, as when it continues such a request. The run does not pause while
+  your task gets the approval or the result, so this applies however you get it, also when your
+  code decides with no person involved. This one does not count for the runs it was started
+  inside: if one of those has ``keep_until_task_succeeds=False``, it deletes these steps too, so
+  keep the default on it.
+
+The task log says when this happens. An answer a person gave lasts for the try that asked: on a
+retry, an approved tool call that ran replays its result without asking, and a rejected one,
+which never ran, is asked about again. A question your task's own code asks with
+``request_input()`` is not part of the run, so a retry asks it again, and a tool call that already
+ran is not undone if the answer is no this time.
+
+Keeping a run's steps replays it only while its prompt, instructions and message history are the
+same (``input`` and instructions for the OpenAI Agents SDK), whether or not it had succeeded. If
+they hold the answer of a run that runs again, and that answer differs, the run starts over and
+repeats its tool calls. When the task resumes after a tool approval of the OpenAI Agents SDK, it
+then fails with ``DurableJournalError``, without retrying. A tool that calls ``request_input()``
+with the same ``key`` instead gets the answer already given, and runs again on what is new without
+the task failing. So where an answer goes into the prompt, instructions or message history of a
+run that a person is asked about, keep the default on the run that produces the answer.
+
+An operator of your own that defers is another exception: a run that finished before the deferral
+is not replayed, whether or not a person was asked about it.
+
+For the other runs that succeeded, it gives up replay:
+
+- When the task fails afterwards, each of them runs again on the retry: the model is asked,
+  and paid, again, and its tools run again. A run that did not succeed still replays what it
+  completed, as long as its prompt, instructions and message history are the same.
+- A task that resumes after a tool approval or ``request_input()`` runs them again too.
+- Keep the default for a run whose tools change something outside Airflow if the task pauses or
+  is rescheduled after it. When the task goes on, the run and its tools run again, and the task
+  can still succeed.
+- Keep the default for an answer that a person then reviews with ``request_input()``. When the
+  task resumes, the run can give another answer, while the approval of the first one still
+  counts: the question is matched by its ``key``, which is the ``subject`` unless you pass one,
+  and not by its ``body``. With a hash of the answer in ``key``, the task fails instead of using
+  an answer nobody saw.
+- The steps of the runs its tools started are deleted with it, even those of a run that kept the
+  default.
+- Runs whose first request is the same, for example runs that differ only in ``deps``, are told
+  apart by their order. If an earlier run that runs again changes that order, such as the list
+  of customers to work through, a later run can replay the steps of another item. Put what
+  differs in the prompt or the instructions.
+- A task of your own operator that resumes in ``execute`` can no longer tell runs whose first
+  request is the same apart by their order: a run that did not finish can be picked up by an
+  earlier one, which then returns its answer. Put what differs in the prompt or the
+  instructions.
+
+The argument changes nothing for a sensor or the other cases above where a run's steps are deleted when
+it succeeds anyway, and it has no effect on the journal ``AgentOperator`` manages.
+
+To keep replay and still have a small journal for each item, map the task over the items with
+``.expand()``: each item is then a task instance of its own, with its own journal.
 
 Values that are not plain JSON
 ------------------------------

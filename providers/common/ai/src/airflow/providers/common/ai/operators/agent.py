@@ -866,6 +866,10 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
     # it caches step results via task_state_store for replay on retry.
     __supports_durable_execution: ClassVar[bool] = True
 
+    # Read by the durable journal: a capability given to this operator must not keep its steps past
+    # its run, or a retry would replay an answer a reviewer turned down.
+    manages_durable_journal: ClassVar[bool] = True
+
     template_fields: Sequence[str] = (
         "prompt",
         "llm_conn_id",

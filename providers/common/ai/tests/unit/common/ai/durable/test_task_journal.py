@@ -28,6 +28,7 @@ from unittest import mock
 
 import pytest
 from pydantic_ai import Agent, DeferredToolRequests, DeferredToolResults
+from pydantic_ai.exceptions import CallDeferred
 from pydantic_ai.messages import (
     ModelMessage,
     ModelResponse,
@@ -53,7 +54,7 @@ from airflow.providers.common.ai.durable.base import (
     build_run_meta_key,
     build_step_key,
 )
-from airflow.providers.common.ai.durable.listener import durable_journal_listener
+from airflow.providers.common.ai.durable.listener import _durable_journal_listener
 from airflow.providers.common.ai.operators.agent import AgentOperator
 from airflow.providers.common.compat.sdk import (
     DAG,
@@ -70,7 +71,7 @@ from airflow.providers.standard.triggers.temporal import TimeDeltaTrigger
 from airflow.utils.state import TaskInstanceState
 
 from tests_common.test_utils.db import clear_db_dags, clear_db_runs
-from tests_common.test_utils.version_compat import AIRFLOW_V_3_2_PLUS, AIRFLOW_V_3_3_PLUS
+from tests_common.test_utils.version_compat import AIRFLOW_V_3_2_PLUS, AIRFLOW_V_3_3_PLUS, AIRFLOW_V_3_4_PLUS
 from unit.common.ai.durable.task_journal import open_task_journal
 
 if AIRFLOW_V_3_3_PLUS:
@@ -85,7 +86,8 @@ if TYPE_CHECKING:
 class _Desk:
     """A pydantic-ai agent factory whose model asks for one ``lookup``, then answers; it counts both."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, keep_until_task_succeeds: bool = True) -> None:
+        self.keep_until_task_succeeds = keep_until_task_succeeds
         self.model_calls = 0
         self.lookups: list[str] = []
 
@@ -108,7 +110,7 @@ class _Desk:
             FunctionModel(self._respond),
             name="desk",
             toolsets=[toolset],
-            capabilities=[AirflowDurability()],
+            capabilities=[AirflowDurability(keep_until_task_succeeds=self.keep_until_task_succeeds)],
         )
 
     def ask(self, prompt: str = "go") -> str:
@@ -130,7 +132,14 @@ class _Desk:
 class _Billing:
     """An agent factory whose model charges a card, waits in a tool until the charge is settled, then answers."""
 
-    def __init__(self, wait_signal: BaseException, *, wait_metadata: dict[str, Any] | None = None) -> None:
+    def __init__(
+        self,
+        wait_signal: BaseException,
+        *,
+        wait_metadata: dict[str, Any] | None = None,
+        keep_until_task_succeeds: bool = True,
+    ) -> None:
+        self.keep_until_task_succeeds = keep_until_task_succeeds
         self.wait_signal = wait_signal
         self.wait_metadata = wait_metadata
         self.is_settled = False
@@ -162,7 +171,7 @@ class _Billing:
             FunctionModel(self._respond),
             name="billing",
             toolsets=[toolset],
-            capabilities=[AirflowDurability()],
+            capabilities=[AirflowDurability(keep_until_task_succeeds=self.keep_until_task_succeeds)],
         )
         return agent.run_sync("go").output
 
@@ -180,8 +189,247 @@ def _start_new_process() -> None:
     """
     journal_module._task_journal = None
     plugin_manager = get_listener_manager().pm
-    if plugin_manager.is_registered(durable_journal_listener):
-        plugin_manager.unregister(durable_journal_listener)
+    if plugin_manager.is_registered(_durable_journal_listener):
+        plugin_manager.unregister(_durable_journal_listener)
+
+
+@pytest.mark.db_test
+@pytest.mark.skipif(not AIRFLOW_V_3_4_PLUS, reason="request_input() needs Airflow >= 3.4")
+@pytest.mark.parametrize(
+    "inner_keeps",
+    [
+        pytest.param(None, id="own-tool"),
+        pytest.param(True, id="inner-run"),
+        pytest.param(False, id="inner-run-that-opted-out"),
+    ],
+)
+def test_a_run_that_opted_out_but_paused_to_ask_a_person_keeps_its_steps(
+    create_runtime_ti, mock_supervisor_comms, memory_storage: MemoryStorage, caplog, inner_keeps
+):
+    """Run again, it would repeat a tool call the person had approved."""
+    from airflow.providers.standard.operators.hitl import request_input
+
+    refunds: list[str] = []
+    model_calls = 0
+
+    def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        nonlocal model_calls
+        model_calls += 1
+        if any(isinstance(part, ToolReturnPart) for message in messages for part in message.parts):
+            return ModelResponse(parts=[TextPart("refunded")])
+        return ModelResponse(parts=[ToolCallPart("refund", {})])
+
+    with DAG("asked_inside_a_run"):
+
+        @task
+        def support() -> str:
+            toolset = FunctionToolset(id="payments")
+
+            @toolset.tool_plain
+            def refund() -> str:
+                request_input(subject="Refund?", options=["Approve"], key="refund")
+                refunds.append("refunded")
+                return "ok"
+
+            agent = Agent(
+                FunctionModel(respond),
+                name="support",
+                toolsets=[toolset],
+                capabilities=[AirflowDurability(keep_until_task_succeeds=bool(inner_keeps))],
+            )
+            if inner_keeps is not None:
+                agent = _delegate_to(agent)
+            with journal_module.journal_scope(
+                journal_module.DurableJournal(memory_storage, runs_can_opt_out=True)
+            ):
+                answer = agent.run_sync("go").output
+                request_input(subject="Close the ticket?", options=["Approve"], key="close")
+            return answer
+
+        op = support().operator
+
+    caplog.set_level("INFO")
+    state, error, asked = _run_approving_every_question(create_runtime_ti, op)
+
+    assert (state, error) == (TaskInstanceState.SUCCESS, None)
+    assert asked == ["refund", "close"]
+    assert (refunds, model_calls) == (["refunded"], 2)
+    assert {
+        "event": "Durable: keeping the steps of this agent run until the task succeeds, despite "
+        "keep_until_task_succeeds=False, because a person is asked about it",
+        "run": "0",
+    } in caplog
+
+
+def _run_approving_every_question(create_runtime_ti, op) -> tuple[TaskInstanceState, Any, list[str]]:
+    """Run ``op``, approving each question it pauses on, and return how it ended and the questions' keys."""
+    from airflow.sdk.execution_time.comms import AwaitInputTask
+    from airflow.sdk.execution_time.task_runner import run
+    from airflow.sdk.serde import deserialize, serialize
+
+    ti = create_runtime_ti(task=op)
+    current, asked = ti, []
+    while True:
+        state, msg, error = run(
+            current, context=current.get_template_context(), log=mock.MagicMock(spec=["info"])
+        )
+        if not isinstance(msg, AwaitInputTask):
+            return state, error, asked
+        parked = deserialize(msg.next_kwargs)
+        asked.append(parked["key"])
+        event = {
+            "chosen_options": ["Approve"],
+            "params_input": {},
+            "responded_by_user": None,
+            "responded_at": datetime.datetime(2026, 1, 1, tzinfo=datetime.UTC),
+            "timedout": False,
+        }
+        current = create_runtime_ti(task=op, ti_id=ti.id)
+        current._ti_context_from_server.next_method = msg.next_method
+        current._ti_context_from_server.next_kwargs = serialize({**parked, "event": event})
+
+
+@pytest.mark.db_test
+@pytest.mark.skipif(not AIRFLOW_V_3_4_PLUS, reason="request_input() needs Airflow >= 3.4")
+@pytest.mark.parametrize(
+    ("approves", "first_calls", "expected_model_calls"),
+    [
+        pytest.param(True, ["refund"], 2, id="approved"),
+        pytest.param(False, ["refund"], 2, id="denied"),
+        pytest.param(True, ["find_order", "refund"], 2, id="beside-a-tool-that-ran"),
+        # The task supplies the result itself, and the run that goes on then refunds.
+        pytest.param(True, ["fetch_order"], 3, id="external-call"),
+    ],
+)
+def test_runs_that_opted_out_around_deferred_tool_calls_are_kept(
+    create_runtime_ti,
+    mock_supervisor_comms,
+    memory_storage: MemoryStorage,
+    approves,
+    first_calls,
+    expected_model_calls,
+):
+    """Neither run pauses; run again, the second would act on the earlier answer without asking."""
+    from airflow.providers.standard.operators.hitl import request_input
+
+    refunds: list[str] = []
+    model_calls = 0
+    is_external = first_calls == ["fetch_order"]
+
+    def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        nonlocal model_calls
+        model_calls += 1
+        returned = {
+            part.tool_name
+            for message in messages
+            for part in message.parts
+            if isinstance(part, ToolReturnPart)
+        }
+        if "refund" in returned:
+            return ModelResponse(parts=[TextPart("done")])
+        calls = ["refund"] if "fetch_order" in returned else first_calls
+        return ModelResponse(parts=[ToolCallPart(name, {}) for name in calls])
+
+    with DAG("approval_the_task_asks_for"):
+
+        @task
+        def support() -> str:
+            toolset = FunctionToolset(id="payments")
+
+            @toolset.tool_plain(requires_approval=not is_external)
+            def refund() -> str:
+                refunds.append("refunded")
+                return "ok"
+
+            @toolset.tool_plain
+            def find_order() -> str:
+                return "order 42"
+
+            @toolset.tool_plain
+            def fetch_order() -> str:
+                raise CallDeferred
+
+            agent = Agent(
+                FunctionModel(respond),
+                name="support",
+                output_type=[str, DeferredToolRequests],
+                toolsets=[toolset],
+                capabilities=[AirflowDurability(keep_until_task_succeeds=False)],
+            )
+            with journal_module.journal_scope(
+                journal_module.DurableJournal(memory_storage, runs_can_opt_out=True)
+            ):
+                requested = agent.run_sync("go")
+                request_input(subject="Refund?", options=["Approve"], key="refund")
+                decisions = DeferredToolResults(
+                    approvals={call.tool_call_id: approves for call in requested.output.approvals},
+                    calls={call.tool_call_id: "order 42" for call in requested.output.calls},
+                )
+                answer = agent.run_sync(
+                    message_history=requested.all_messages(), deferred_tool_results=decisions
+                ).output
+                request_input(subject="Close the ticket?", options=["Approve"], key="close")
+            return answer
+
+        op = support().operator
+
+    state, error, asked = _run_approving_every_question(create_runtime_ti, op)
+
+    assert (state, error) == (TaskInstanceState.SUCCESS, None)
+    assert asked == ["refund", "close"]
+    assert refunds == (["refunded"] if approves else [])
+    assert model_calls == expected_model_calls
+
+
+def test_runs_that_opted_out_without_an_open_tool_call_are_deleted(memory_storage: MemoryStorage):
+    """A conversation's next turn has a history, but no call in it awaits a result."""
+
+    def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        if any(isinstance(part, ToolReturnPart) for message in messages for part in message.parts):
+            return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, {"response": 1})])
+        return ModelResponse(parts=[ToolCallPart("find_order", {})])
+
+    toolset = FunctionToolset(id="orders")
+
+    @toolset.tool_plain
+    def find_order() -> str:
+        return "order 42"
+
+    agent = Agent(
+        FunctionModel(respond),
+        name="support",
+        output_type=int,
+        toolsets=[toolset],
+        capabilities=[AirflowDurability(keep_until_task_succeeds=False)],
+    )
+
+    with journal_module.journal_scope(journal_module.DurableJournal(memory_storage, runs_can_opt_out=True)):
+        first = agent.run_sync("go")
+        agent.run_sync("and again", message_history=first.all_messages())
+
+    assert memory_storage.entries == {}
+
+
+def _delegate_to(inner: Agent[None, str]) -> Agent[None, str]:
+    """An agent that opted out, whose tool runs ``inner``."""
+
+    def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        if any(isinstance(part, ToolReturnPart) for message in messages for part in message.parts):
+            return ModelResponse(parts=[TextPart("done")])
+        return ModelResponse(parts=[ToolCallPart("delegate", {})])
+
+    toolset = FunctionToolset(id="delegation")
+
+    @toolset.tool_plain
+    async def delegate() -> str:
+        return (await inner.run("go")).output
+
+    return Agent(
+        FunctionModel(respond),
+        name="lead",
+        toolsets=[toolset],
+        capabilities=[AirflowDurability(keep_until_task_succeeds=False)],
+    )
 
 
 @pytest.mark.db_test
@@ -242,7 +490,31 @@ class TestTaskJournalAcrossAttempts:
         assert desk.lookups == ["k"]
         assert keys_left == []
 
-    def test_an_openai_agents_run_replays_as_a_whole_too(self, run_dag, close_thread_event_loop):
+    def test_a_run_that_opted_out_is_asked_again_when_the_task_fails_after_it(self, run_dag):
+        desk, answers, runs_kept = _Desk(keep_until_task_succeeds=False), [], []
+
+        def work() -> None:
+            _start_new_process()
+            answers.append(desk.ask())
+            runs_kept.append(get_current_context()["task_state_store"].get(RUNS_KEY))
+            if _get_try() == 1:
+                raise ConnectionError("could not write the answer")
+
+        state, keys_left = run_dag(work)
+
+        assert state == TaskInstanceState.SUCCESS
+        assert answers == ["k=42 (answer 2)", "k=42 (answer 4)"]
+        assert desk.model_calls == 4
+        assert runs_kept == [None, None]
+        assert keys_left == []
+
+    @pytest.mark.parametrize(
+        ("keep_until_task_succeeds", "model_calls", "tool_calls"),
+        [pytest.param(True, 2, 1, id="kept"), pytest.param(False, 4, 2, id="opted-out")],
+    )
+    def test_an_openai_agents_run_replays_as_a_whole_too(
+        self, run_dag, close_thread_event_loop, keep_until_task_succeeds, model_calls, tool_calls
+    ):
         agents = pytest.importorskip("agents")
         from airflow.providers.common.ai.durable.openai_agents import run_durably_sync
         from airflow.providers.common.ai.tools.openai_agents import AirflowTools
@@ -253,7 +525,11 @@ class TestTaskJournalAcrossAttempts:
 
         def work() -> None:
             agent = agents.Agent(name="analyst", model=model, tools=AirflowTools(tool.tool()))
-            answers.append(run_durably_sync(agent, "go", run_config=NO_TRACING).final_output)
+            answers.append(
+                run_durably_sync(
+                    agent, "go", run_config=NO_TRACING, keep_until_task_succeeds=keep_until_task_succeeds
+                ).final_output
+            )
             if _get_try() == 1:
                 raise ConnectionError("could not write the answer")
 
@@ -261,15 +537,21 @@ class TestTaskJournalAcrossAttempts:
 
         assert state == TaskInstanceState.SUCCESS
         assert answers == ["answer: k0=42", "answer: k0=42"]
-        assert model.calls == 2
-        assert tool.calls == 1
+        assert model.calls == model_calls
+        assert tool.calls == tool_calls
         assert keys_left == []
 
-    def test_a_journal_in_object_storage_replays_and_goes_too(self, run_dag, monkeypatch, tmp_path):
+    @pytest.mark.parametrize(
+        ("keep_until_task_succeeds", "model_calls", "files_after_each_run"),
+        [pytest.param(True, 2, [1, 1], id="kept"), pytest.param(False, 4, [0, 0], id="opted-out")],
+    )
+    def test_a_journal_in_object_storage_replays_and_goes_too(
+        self, run_dag, monkeypatch, tmp_path, keep_until_task_succeeds, model_calls, files_after_each_run
+    ):
         """What Airflow before 3.3 uses instead of the task state store."""
         monkeypatch.setattr(journal_module, "AIRFLOW_V_3_3_PLUS", False)
         monkeypatch.setattr(storage_module, "_get_base_path", lambda: ObjectStoragePath(f"file://{tmp_path}"))
-        desk, files_seen = _Desk(), []
+        desk, files_seen = _Desk(keep_until_task_succeeds=keep_until_task_succeeds), []
 
         def work() -> None:
             desk.ask()
@@ -280,8 +562,8 @@ class TestTaskJournalAcrossAttempts:
         state, _ = run_dag(work)
 
         assert state == TaskInstanceState.SUCCESS
-        assert desk.model_calls == 2
-        assert files_seen == [1, 1]
+        assert desk.model_calls == model_calls
+        assert files_seen == files_after_each_run
         assert list(tmp_path.iterdir()) == []
 
     def test_two_runs_of_the_same_agent_and_prompt_stay_apart(self, run_dag):
@@ -345,9 +627,10 @@ class TestTaskJournalAcrossAttempts:
         assert refunds == [5]
         assert keys_left == []
 
-    def test_a_run_after_a_failed_one_replays_the_first(self, run_dag):
+    @pytest.mark.parametrize("keep_until_task_succeeds", [True, False])
+    def test_a_run_after_a_failed_one_replays_the_first(self, run_dag, keep_until_task_succeeds):
         """The run that finished replays; the one that failed goes on from where it stopped."""
-        researcher, writer = _Desk(), _Desk()
+        researcher, writer = _Desk(), _Desk(keep_until_task_succeeds=keep_until_task_succeeds)
 
         def work() -> None:
             researcher.ask()
@@ -426,12 +709,16 @@ class TestTaskJournalAcrossAttempts:
         assert run_dag(AskUntilReady, retries=0) == (TaskInstanceState.SUCCESS, [])
         assert len(set(answers)) == len(answers) == 3
 
+    @pytest.mark.parametrize("keep_until_task_succeeds", [True, False])
     @pytest.mark.parametrize("asks_another_agent_first", [False, True])
-    def test_a_run_the_deferral_cut_short_goes_on_where_it_stopped(self, run_dag, asks_another_agent_first):
+    def test_a_run_the_deferral_cut_short_goes_on_where_it_stopped(
+        self, run_dag, asks_another_agent_first, keep_until_task_succeeds
+    ):
         """Started over, it would charge the card again."""
         desk, answers = _Desk(), []
         billing = _Billing(
-            TaskDeferred(trigger=TimeDeltaTrigger(datetime.timedelta(0)), method_name="execute_complete")
+            TaskDeferred(trigger=TimeDeltaTrigger(datetime.timedelta(0)), method_name="execute_complete"),
+            keep_until_task_succeeds=keep_until_task_succeeds,
         )
 
         class ChargeAndWait(BaseOperator):
@@ -673,7 +960,7 @@ class TestCurrentJournalRetention:
         journal, _ = open_task_journal(**ti_fields)
 
         assert journal.clean_up_after_run is True
-        assert not get_listener_manager().pm.is_registered(durable_journal_listener)
+        assert not get_listener_manager().pm.is_registered(_durable_journal_listener)
 
     @pytest.mark.skipif(
         not AIRFLOW_V_3_2_PLUS, reason="tasks have a listener manager of their own from Airflow 3.2"
@@ -683,7 +970,7 @@ class TestCurrentJournalRetention:
         """A listener in the core manager would stop Dags that use ``end_from_trigger=True`` from loading."""
         open_task_journal()
 
-        assert get_listener_manager().pm.is_registered(durable_journal_listener)
+        assert get_listener_manager().pm.is_registered(_durable_journal_listener)
         assert get_core_listener_manager().has_listeners is False
 
     def test_two_threads_of_a_resumed_task_share_a_journal_but_no_run(self, memory_storage: MemoryStorage):
@@ -741,7 +1028,7 @@ class TestCurrentJournalRetention:
             (one, *one_run), (other, *other_run) = pool.map(run_agent, range(2))
 
         assert one is other
-        assert plugin_manager.is_registered(durable_journal_listener)
+        assert plugin_manager.is_registered(_durable_journal_listener)
         [taken_over, new] = sorted([one_run, other_run])
         assert taken_over == ["0", True]
         assert new[0] in ("1", "2")
@@ -1194,6 +1481,103 @@ class TestCurrentJournalRetention:
         journal, _ = open_task_journal(id="next-retry")
         assert journal.start_run().is_completed()
 
+    def test_a_run_that_opted_out_is_deleted_alone_among_the_runs_of_a_task(
+        self, task_storage: MemoryStorage
+    ):
+        def attempt(ti_id: str) -> list[tuple[str, bool]]:
+            journal, _ = open_task_journal(id=ti_id)
+            runs = []
+            for keep_until_task_succeeds in (False, True):
+                durable_run = journal.start_run()
+                step = durable_run.claim("model", kind="model", fingerprint="f")
+                if not step.replayed:
+                    step.record("answer")
+                durable_run.finish(keep_until_task_succeeds=keep_until_task_succeeds)
+                runs.append((durable_run.key, step.replayed))
+            return runs
+
+        assert attempt("first") == [("0", False), ("1", False)]
+        assert set(task_storage.entries) == {RUNS_KEY, build_step_key("1", 0), build_run_meta_key("1")}
+        assert task_storage.entries[RUNS_KEY] == {"runs": ["1"]}
+        # The run that stayed keeps its number, so the retry finds it there.
+        assert attempt("retry") == [("0", False), ("1", True)]
+
+    @pytest.mark.parametrize(
+        ("outer_keeps", "inner_keeps", "runs_left"),
+        [
+            pytest.param(False, True, [], id="outer-opted-out"),
+            pytest.param(False, False, [], id="both-opted-out"),
+            pytest.param(True, False, ["0"], id="inner-opted-out"),
+        ],
+    )
+    def test_a_run_that_opted_out_takes_the_runs_started_inside_it(
+        self, task_storage: MemoryStorage, outer_keeps, inner_keeps, runs_left
+    ):
+        journal, _ = open_task_journal()
+        outer = journal.start_run()
+        step = outer.claim("delegate", kind="tool", fingerprint="o")
+        with step.executing():
+            inner = journal.start_run()
+            inner.claim("model", kind="model", fingerprint="i").record("answer")
+            inner.finish(keep_until_task_succeeds=inner_keeps)
+        step.record("done")
+
+        outer.finish(keep_until_task_succeeds=outer_keeps)
+
+        left = {
+            key for run in runs_left for key in (build_step_key(run, 0), build_run_meta_key(run), RUNS_KEY)
+        }
+        assert set(task_storage.entries) == left
+        assert task_storage.entries.get(RUNS_KEY, {"runs": []}) == {"runs": runs_left}
+
+    def test_a_run_that_opted_out_takes_an_inner_run_an_earlier_attempt_left(
+        self, task_storage: MemoryStorage
+    ):
+        """The retry replays the tool call, so the agent it ran never starts again."""
+        journal, _ = open_task_journal(id="first")
+        outer = journal.start_run()
+        step = outer.claim("delegate", kind="tool", fingerprint="o")
+        with step.executing():
+            journal.start_run().claim("model", kind="model", fingerprint="i").record("answer")
+        step.record("done")
+        outer.fail(ConnectionError("lost"))
+
+        journal, _ = open_task_journal(id="retry")
+        outer = journal.start_run()
+        assert outer.claim("delegate", kind="tool", fingerprint="o").replayed
+        outer.finish(keep_until_task_succeeds=False)
+
+        assert task_storage.entries == {}
+
+    def test_a_run_that_opted_out_is_not_deleted_again_when_the_task_succeeds(
+        self, task_storage: MemoryStorage
+    ):
+        journal, ti = open_task_journal()
+        for _ in range(3):
+            durable_run = journal.start_run()
+            durable_run.claim("model", kind="model", fingerprint="f").record("answer")
+            durable_run.finish(keep_until_task_succeeds=False)
+        task_storage.calls.clear()
+
+        journal_module._delete_ended_task_journal(ti)
+
+        assert task_storage.calls == [("delete", [RUN_ID_KEY])]
+
+    def test_a_replayed_run_that_now_opts_out_is_deleted(self, task_storage: MemoryStorage):
+        """The Dag changed between the attempts: the old steps replay once, then go."""
+        replayed = []
+        for ti_id, keep_until_task_succeeds in (("first", True), ("retry", False)):
+            journal, _ = open_task_journal(id=ti_id)
+            durable_run = journal.start_run()
+            step = durable_run.claim("model", kind="model", fingerprint="f")
+            if not step.replayed:
+                step.record("answer")
+            durable_run.finish(keep_until_task_succeeds=keep_until_task_succeeds)
+            replayed.append(step.replayed)
+
+        assert replayed == [False, True]
+        assert task_storage.entries == {}
+
     def test_a_task_that_opened_no_journal_deletes_none(self, task_storage: MemoryStorage):
         journal, _ = open_task_journal(id="ti-1")
         journal.start_run()
@@ -1201,7 +1585,7 @@ class TestCurrentJournalRetention:
         assert entries
         task_storage.calls.clear()
 
-        journal_module.delete_ended_task_journal(SimpleNamespace(id="ti-2", task=SimpleNamespace()))
+        journal_module._delete_ended_task_journal(SimpleNamespace(id="ti-2", task=SimpleNamespace()))
 
         assert task_storage.entries == entries
         assert task_storage.calls == []

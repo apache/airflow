@@ -54,13 +54,14 @@ from pydantic_ai.messages import (
 )
 from pydantic_ai.models.fallback import FallbackModel
 from pydantic_ai.models.function import AgentInfo, FunctionModel
+from pydantic_ai.models.test import TestModel
 from pydantic_ai.settings import ModelSettings
 from pydantic_ai.toolsets import DynamicToolset, FunctionToolset
 from pydantic_ai.toolsets.wrapper import WrapperToolset
 from pydantic_ai.usage import RequestUsage, RunUsage, UsageLimits
 
 from airflow.providers.common.ai.durable import AirflowDurability
-from airflow.providers.common.ai.durable.base import RUNS_KEY
+from airflow.providers.common.ai.durable.base import RUNS_KEY, build_step_key
 from airflow.providers.common.ai.durable.capability import (
     _get_callable_toolset_id,
     _give_durable_ids,
@@ -2019,6 +2020,33 @@ class TestRuns:
             await agent.run("go")
 
         assert memory_storage.entries == {}
+
+    @pytest.mark.asyncio
+    async def test_a_journal_its_owner_manages_keeps_a_run_that_opted_out(self, memory_storage):
+        """An operator reads the steps again, such as when a reviewer turns the answer down."""
+        toolset = FunctionToolset(id="delegates")
+
+        @toolset.tool_plain
+        async def query(sql: str) -> str:
+            sub_agent = Agent(
+                TestModel(),
+                name="sub",
+                capabilities=[AirflowDurability(keep_until_task_succeeds=False)],
+            )
+            return (await sub_agent.run("go")).output
+
+        agent = Agent(
+            FunctionModel(tool_then_answer(Calls(), "query", fail_final=[False])),
+            name="outer",
+            toolsets=[toolset],
+            capabilities=[AirflowDurability()],
+        )
+
+        with journal_scope(DurableJournal(memory_storage)):
+            await agent.run("go")
+
+        assert memory_storage.entries[RUNS_KEY] == {"runs": ["0", "0.1.1"]}
+        assert memory_storage.load_step(build_step_key("0.1.1", 0)) is not None
 
 
 class TestReplayUsage:

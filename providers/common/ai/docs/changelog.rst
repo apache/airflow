@@ -128,6 +128,15 @@ Changelog
   that resumes after a deferral, unless the deferral cut the agent run short. See
   :ref:`durable-plain-task`.
 
+  To delete a run's steps as soon as it succeeds instead, pass
+  ``keep_until_task_succeeds=False`` to ``AirflowDurability`` or ``run_durably()``. Consider it
+  for a task that checks an answer after the agent returned it, or that runs many agents,
+  especially before Airflow 3.3, where the journal is a file. A run that a person is asked about
+  keeps its steps anyway: one during which the task paused, itself or through a run inside it,
+  or, on Airflow 3.4 and later, a pydantic-ai run that returns or continues deferred tool
+  requests. The latter does not stop a run it was started inside from deleting those steps. See
+  :ref:`durable-keep-until-success` for what it costs.
+
 .. warning::
   **SQL with comments or Unicode escapes now fails SQL validation**
 

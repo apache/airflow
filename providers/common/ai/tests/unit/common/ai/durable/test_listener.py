@@ -24,7 +24,7 @@ from unittest import mock
 import pytest
 
 from airflow.providers.common.ai.durable.journal import DurableJournal
-from airflow.providers.common.ai.durable.listener import DurableJournalListener
+from airflow.providers.common.ai.durable.listener import _DurableJournalListener
 from airflow.providers.common.compat.sdk import get_listener_manager, hookimpl
 from airflow.utils.state import TaskInstanceState
 
@@ -42,7 +42,7 @@ def test_the_listener_deletes_the_journal_of_a_task_that_ran(task_storage: Memor
     journal.start_run()
     assert task_storage.entries
 
-    getattr(DurableJournalListener(), hook)(previous_state=TaskInstanceState.RUNNING, task_instance=ti)
+    getattr(_DurableJournalListener(), hook)(previous_state=TaskInstanceState.RUNNING, task_instance=ti)
 
     assert task_storage.entries == {}
 
@@ -52,7 +52,7 @@ def test_a_failed_delete_does_not_raise():
     journal, ti = open_task_journal()
 
     with mock.patch.object(DurableJournal, "cleanup", autospec=True, side_effect=OSError("gone")) as cleanup:
-        DurableJournalListener().on_task_instance_success(
+        _DurableJournalListener().on_task_instance_success(
             previous_state=TaskInstanceState.RUNNING, task_instance=ti
         )
 

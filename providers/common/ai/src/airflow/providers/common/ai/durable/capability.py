@@ -50,7 +50,7 @@ from pydantic_ai.exceptions import (
     ToolFailed,
     UnexpectedModelBehavior,
 )
-from pydantic_ai.messages import ModelResponse, ToolReturn
+from pydantic_ai.messages import ModelResponse, RetryPromptPart, ToolReturn, ToolReturnPart
 from pydantic_ai.models.fallback import FallbackModel
 from pydantic_ai.tools import AgentDepsT, DeferredToolRequests
 from pydantic_ai.toolsets import AbstractToolset, DynamicToolset, FunctionToolset, ToolsetTool
@@ -76,7 +76,7 @@ from airflow.providers.common.ai.utils.masking import mask_secrets
 from airflow.providers.common.ai.utils.tool_metrics import record_tool_call
 from airflow.providers.common.ai.utils.toolset_base import AirflowToolset
 from airflow.providers.common.ai.utils.toolsets import iter_toolsets
-from airflow.providers.common.compat.version_compat import AIRFLOW_V_3_3_PLUS
+from airflow.providers.common.compat.version_compat import AIRFLOW_V_3_3_PLUS, AIRFLOW_V_3_4_PLUS
 
 if AIRFLOW_V_3_3_PLUS:
     # Waiting for input parks a task in the awaiting_input state, which older Airflow versions do not have.
@@ -265,6 +265,20 @@ class _ActiveRun:
 _ACTIVE_RUN: ContextVar[_ActiveRun | None] = ContextVar("commonai_durability_run", default=None)
 
 
+def _has_unanswered_tool_calls(messages: list[ModelMessage]) -> bool:
+    """Whether the history's last model response has a tool call without a result, such as one awaiting approval."""
+    for index in reversed(range(len(messages))):
+        if isinstance(response := messages[index], ModelResponse):
+            answered = {
+                (part.tool_name, part.tool_call_id)
+                for message in messages[index + 1 :]
+                for part in message.parts
+                if isinstance(part, ToolReturnPart | RetryPromptPart)
+            }
+            return any((call.tool_name, call.tool_call_id) not in answered for call in response.tool_calls)
+    return False
+
+
 @contextmanager
 def _active_run(active: _ActiveRun) -> Iterator[None]:
     token = _ACTIVE_RUN.set(active)
@@ -400,8 +414,8 @@ class AirflowDurability(BaseDurabilityCapability[AgentDepsT]):
             return agent.run_sync(question).output
 
     Outside a running Airflow task the capability does nothing, so the same agent runs
-    normally in a test or a notebook. In a plain ``@task``, the steps are deleted when the
-    task succeeds, so that clearing it later starts it fresh, except in the cases
+    normally in a test or a notebook. In a plain ``@task``, the steps are by default deleted when
+    the task succeeds, so that clearing it later starts it fresh, except in the cases
     :ref:`durable-plain-task` lists. A task that fails after an agent has answered replays that
     agent's steps too, and one that runs several agents replays each of them.
 
@@ -424,6 +438,15 @@ class AirflowDurability(BaseDurabilityCapability[AgentDepsT]):
     :param event_stream_handler: Optional handler for the run's events.
     :param name: Prefix for the names of the agent's steps. Defaults to the agent's
         ``name``; one of the two is required.
+    :param keep_until_task_succeeds: In a plain ``@task``, keep a run's steps until the task
+        succeeds (default), so a retry of a task that failed after the agent answered replays
+        them. With ``False``, a run's steps are deleted as soon as it succeeds, and a retry asks
+        the model again for it, unless a person is asked about the run: the task paused during it,
+        itself or through a run inside it, or, on Airflow 3.4+, it returned or continued deferred
+        tool requests. A run that did not succeed still replays, but only while its prompt,
+        instructions and message history are the same: if they hold the answer of a run that runs
+        again, and that answer differs, it starts over and repeats its tool calls. Without effect
+        under ``AgentOperator``. See :ref:`durable-keep-until-success`.
     """
 
     engine_spec: ClassVar[DurabilityEngineSpec] = DurabilityEngineSpec(
@@ -439,8 +462,10 @@ class AirflowDurability(BaseDurabilityCapability[AgentDepsT]):
         models: Mapping[str, Model] | None = None,
         event_stream_handler: EventStreamHandler[AgentDepsT] | None = None,
         name: str | None = None,
+        keep_until_task_succeeds: bool = True,
     ) -> None:
         super().__init__(models=models, event_stream_handler=event_stream_handler, name=name)
+        self.keep_until_task_succeeds = keep_until_task_succeeds
         # Keyed by agent too: pydantic-ai binds a shallow copy of this capability to each
         # agent it is attached to, and the copies share this dict.
         self._fingerprint_models: dict[tuple[int, str | None], Model] = {}
@@ -489,9 +514,9 @@ class AirflowDurability(BaseDurabilityCapability[AgentDepsT]):
         if journal is None:
             return await super().wrap_run(ctx, handler=handler)
         # The messages as they are now, since the run adds to them.
-        durable_run = journal.start_run(
-            fingerprint_input=partial(fingerprint_run_input, ctx.prompt, list(ctx.messages))
-        )
+        history = list(ctx.messages)
+        durable_run = journal.start_run(fingerprint_input=partial(fingerprint_run_input, ctx.prompt, history))
+        answers_open_calls = _has_unanswered_tool_calls(history)
         # Keeps replays out of the usage the run counts and is limited by, which is the
         # cross-attempt total when AgentOperator passes one as ``usage=``.
         ledger = ReplayUsageLedger(run_usage=ctx.usage, usage_limits=ctx.usage_limits)
@@ -511,11 +536,14 @@ class AirflowDurability(BaseDurabilityCapability[AgentDepsT]):
             raise
         finally:
             ledger.settle()
-        if journal.clean_up_after_run:
-            durable_run.cleanup()
-        else:
-            # The task keeps the journal past the run (until its own work is done, or across a review).
-            durable_run.complete()
+        # The task's own code may ask a person between a run that requests an approval or a result and
+        # the run that continues it, and neither pauses. Run again, the first would make new call ids,
+        # so the second would not replay and would act on the earlier answer without asking. Only
+        # Airflow 3.4+ has request_input() to ask with.
+        defers_tool_calls = isinstance(result.output, DeferredToolRequests)
+        if AIRFLOW_V_3_4_PLUS and (defers_tool_calls or answers_open_calls):
+            durable_run.note_asked_person()
+        durable_run.finish(keep_until_task_succeeds=self.keep_until_task_succeeds)
         return result
 
     async def _model_for_fingerprint(
