@@ -926,6 +926,8 @@ integrations
 ints
 intvl
 io
+IoTDB
+iotdb
 IP
 ip
 ipc
