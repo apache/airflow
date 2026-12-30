@@ -35,13 +35,14 @@ import {
 } from "src/layouts/Details/Grid/constants";
 import { isTaskRowSelected, type GridTask } from "src/layouts/Details/Grid/utils";
 
+import { SegmentedStateBar } from "src/components/Graph/SegmentedStateBar";
 import { StateIcon } from "src/components/StateIcon";
 import TaskInstanceTooltip from "src/components/TaskInstanceTooltip";
 
 import { SearchParamsKeys } from "src/constants/searchParams";
 import { useColorMode } from "src/context/colorMode";
 import { useGroupMembers } from "src/queries/useIsLoopGroup";
-import { useDurationFormat } from "src/utils";
+import { getIterationProgressStates, useDurationFormat } from "src/utils";
 
 import {
   type GanttDataItem,
@@ -95,6 +96,8 @@ const toTooltipSummary = (
 
   return {
     child_states: null,
+    // Only the bar of the running try: an earlier one ended before the progress shown.
+    iteration_progress: segment.state === "running" ? gridSummary?.iteration_progress : undefined,
     loop_iteration: segment.loopIteration,
     max_end_date: segment.end_when ?? dayjs(segment.x[1]).toISOString(),
     min_start_date: segment.start_when ?? dayjs(segment.x[0]).toISOString(),
@@ -360,6 +363,12 @@ export const GanttTimeline = ({
                     });
                     const { state, tryNumber, x } = segment;
                     const tooltipInstance = toTooltipSummary(segment, node, gridSummary);
+                    const iterationProgress =
+                      "iteration_progress" in tooltipInstance &&
+                      node.isGroup !== true &&
+                      node.is_mapped !== true
+                        ? tooltipInstance.iteration_progress
+                        : undefined;
                     const barRadius = "sm";
 
                     // Task groups don't have a try number
@@ -443,6 +452,7 @@ export const GanttTimeline = ({
                               justifyContent="center"
                               minH={0}
                               p={0}
+                              position="relative"
                               // Aggregate task-group and mapped task bars are the envelope of their
                               // children's runtime, not a real running task. Overlay a diagonal stripe
                               // so they read as an aggregate at a glance and don't get mistaken for a
@@ -460,6 +470,15 @@ export const GanttTimeline = ({
                             >
                               {touchesNext ? undefined : (
                                 <StateIcon size={GANTT_STATE_ICON_SIZE_PX} state={state} />
+                              )}
+                              {iterationProgress === null || iterationProgress === undefined ? undefined : (
+                                // The indexed tasks done, as a strip along the foot of the running bar.
+                                <Box bottom={0} left={0} position="absolute" right={0}>
+                                  <SegmentedStateBar
+                                    childStates={getIterationProgressStates(iterationProgress)}
+                                    height="3px"
+                                  />
+                                </Box>
                               )}
                             </Badge>
                           </Link>

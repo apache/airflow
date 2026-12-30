@@ -614,7 +614,9 @@ Progress in the UI
 
 While an iterated task runs, the tooltip of its cell in the Grid view and the header of its task
 instance page show how far it got: how many indexed tasks finished (succeeded, were skipped or
-failed), out of the length of the input once it is known.
+failed), out of the length of the input once it is known. Once that length is known, its node in the
+Graph view and its running bar in the Gantt view also carry a bar of the indexed tasks that failed,
+succeeded, were skipped or are still to do.
 
 The task keeps its progress in the task state store, under the key ``_iterable_progress``, next to
 its checkpoints. It is written when the iteration starts, when the length of the input is known and

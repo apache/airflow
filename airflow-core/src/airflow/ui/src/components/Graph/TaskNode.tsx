@@ -30,6 +30,7 @@ import TaskInstanceTooltip from "src/components/TaskInstanceTooltip";
 import { TaskIcon } from "src/assets/TaskIcon";
 import { useGroups } from "src/context/groups";
 import { useMappedExpansion } from "src/hooks/useMappedExpansion";
+import { getIterationProgressStates } from "src/utils";
 
 import { MappedTaskList } from "./MappedTaskList";
 import { NodeWrapper } from "./NodeWrapper";
@@ -110,6 +111,9 @@ export const TaskNode = ({
   const isMappedOpen = isMappedTask && expandedTaskIds.includes(id);
   // Paged from the list's own total, which also sizes the node, so the pager always fits.
   const mappedPageCount = Math.ceil((mappedTotal ?? 0) / MAPPED_PAGE_SIZE);
+  // A running iterated task gets a bar of the indexed tasks done. A mapped task keeps the bar of its
+  // instances, drawn first below.
+  const iterationProgress = taskInstance?.state === "running" ? taskInstance.iteration_progress : undefined;
   const hasTaskInstance = isGroup
     ? true
     : taskInstance?.dag_version_number !== null && taskInstance?.dag_version_number !== undefined;
@@ -257,7 +261,13 @@ export const TaskNode = ({
                 childStates={taskInstance?.child_states ?? null}
                 fallbackState={taskInstance?.state}
               />
-            ) : undefined}
+            ) : iterationProgress === null || iterationProgress === undefined ? undefined : (
+              // Along the foot of the node, over its padding: the layout leaves no room for a bar on
+              // a task that is not mapped, and does not know which ones iterate.
+              <Box bottom={0} left={0} position="absolute" right={0}>
+                <SegmentedStateBar childStates={getIterationProgressStates(iterationProgress)} height="4px" />
+              </Box>
+            )}
           </Flex>
         </TaskInstanceTooltip>
         {Boolean(isMapped) || Boolean(isGroup && !isOpen) ? (

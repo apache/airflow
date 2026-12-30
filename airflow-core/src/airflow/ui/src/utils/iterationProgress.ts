@@ -29,3 +29,24 @@ export const formatIterationProgress = (
 
   return total === null ? done : `${done}/${formatNumber(total, locale)}`;
 };
+
+/**
+ * The indexed tasks by state for a SegmentedStateBar, the ones still to run as "none".
+ *
+ * Empty while the total is unknown: the bar then shows the task's own state rather than a share of a
+ * length nobody knows yet.
+ */
+export const getIterationProgressStates = ({
+  failed,
+  skipped,
+  succeeded,
+  total,
+}: IterationProgressResponse): Record<string, number> =>
+  total === null
+    ? {}
+    : {
+        failed,
+        none: Math.max(total - succeeded - skipped - failed, 0),
+        skipped,
+        success: succeeded,
+      };
