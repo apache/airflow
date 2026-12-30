@@ -261,11 +261,11 @@ Pre-validate steps, in order:
 
 - **`FillConfigDefaults`** (no sidecar request): fills the Dag config defaults, as
   `DagSerialization.fill_config_defaults` does today.
-- **`NormalizeAssets`** (`NormalizeAssetUri` per concrete asset): runs the checks Python's `Asset`
-  runs. A URI-only asset gets the raw URI as its name, and a name-only asset gets its name as its
+- **`NormalizeAssets`** (`NormalizeAssetUri` per concrete asset and URI ref): runs the checks
+  Python's `Asset` runs. A URI-only asset gets the raw URI as its name, and a name-only asset gets its name as its
   URI, before the URI is normalized, as in Python, so the same asset defined in Python and in a Lang
   SDK gets the same key. Writes the normalized URI back in both asset shapes of decision 1 and in
-  the partition mapper config. An `AssetUriRef` keeps its raw URI, as in Python.
+  the partition mapper config. An `AssetUriRef`'s URI is normalized the same way, as in Python.
 - **`BuildPartitionMappers`** (`BuildPartitionMapperRef` per plugin mapper): builds each built-in
   mapper, window and wait policy in the Dag processor, decodes each plugin mapper's envelope with
   `decode_partition_mapper`, and puts the mapper objects on `ctx` by location.
@@ -439,7 +439,8 @@ class TIRunContext(BaseModel):  # existing Execution API model, one new field
   itself, or checks a concrete asset against the outlets that share its name or URI. A missing ref
   throws when the handler uses it, as Python's accessor raises, and matches no concrete asset. In
   `task_outlets` an outlet ref is sent as it is, and the server skips a missing one with a warning,
-  as for a Python task. An `AssetUriRef` is sent raw, as Python sends it.
+  as for a Python task. An `AssetUriRef`'s URI is normalized, as in Python, both there and in
+  `GetAssetByUri`. One that is not in `task_assets` takes the path in "URIs built at run time".
 - **URIs built at run time.** The runtime sends `NormalizeAssetUris` for a URI that is not in
   `task_assets`, such as an alias destination, and caches each result for the task instance. When
   `task_assets` is `None`, the API server is older than the worker. A task in a Lang SDK Dag then
