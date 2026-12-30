@@ -29,14 +29,51 @@ OTHERS = ["java-sdk/AGENTS.md", "ts-sdk/AGENTS.md"]
 SHARED_SECTION = re.compile(r"^## Shared review conventions\n.*?(?=^## |\Z)", re.DOTALL | re.MULTILINE)
 
 
-def shared_section(path: str) -> str:
-    sections = SHARED_SECTION.findall((ROOT / path).read_text())
-    assert len(sections) == 1, f"{path} must hold exactly one shared Lang SDK review section"
+def shared_section(text: str) -> str:
+    """Return the shared review section of an AGENTS.md text, without trailing whitespace."""
+    sections = SHARED_SECTION.findall(text)
+    if len(sections) != 1:
+        raise ValueError(f"Expected exactly one shared review section, found {len(sections)}")
     return sections[0].rstrip()
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        pytest.param(
+            "# Go\n\n## Shared review conventions\n\n- Rule.\n\n## Go SDK\n\n- Go rule.\n",
+            "## Shared review conventions\n\n- Rule.",
+            id="followed-by-section",
+        ),
+        pytest.param(
+            "# Go\n\n## Go SDK\n\n- Go rule.\n\n## Shared review conventions\n\n- Rule.\n\n",
+            "## Shared review conventions\n\n- Rule.",
+            id="at-end-of-file",
+        ),
+    ],
+)
+def test_shared_section_returns_section(text, expected):
+    assert shared_section(text) == expected
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        pytest.param("# Go\n\n## Go SDK\n\n- Go rule.\n", id="missing"),
+        pytest.param(
+            "## Shared review conventions\n\n- A.\n\n## Shared review conventions\n\n- B.\n",
+            id="duplicated",
+        ),
+    ],
+)
+def test_shared_section_rejects_missing_or_duplicated(text):
+    with pytest.raises(ValueError, match="exactly one shared review section"):
+        shared_section(text)
 
 
 @pytest.mark.parametrize("path", OTHERS)
 def test_shared_section_matches_go_sdk(path):
-    assert shared_section(path) == shared_section(REFERENCE), (
+    expected = shared_section((ROOT / REFERENCE).read_text())
+    assert shared_section((ROOT / path).read_text()) == expected, (
         f"The shared review section in {path} differs from {REFERENCE}. Make it identical in all three files."
     )
