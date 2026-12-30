@@ -135,8 +135,8 @@ Changelog
 .. warning::
   **More tool errors raised inside CodeMode's** ``run_code`` **now fail the attempt**
 
-  With ``CodeMode``, an error from a tool called inside ``run_code`` used to reach the model as
-  a retry, so the task could succeed although a tool could not do its job. These errors now
+  With ``CodeMode`` or ``IPythonCodeMode``, an error from a tool called inside ``run_code``
+  used to reach the model as a retry, so the task could succeed although a tool could not do its job. These errors now
   fail the attempt, with their original type unless secret masking replaces the exception with a
   ``RuntimeError``, even when the snippet catches them:
 
@@ -149,8 +149,12 @@ Changelog
     retrying, as it already did for a direct tool call, even if another tool failed first.
 
   Tools the snippet calls after such an error do not run. A capability of your own recovers
-  the failed call only if it runs the tool again from ``wrap_tool_execute`` and that run succeeds;
-  one that only returns another value or raises ``ModelRetry`` leaves the attempt failing.
+  the failed call if it runs the tool again from ``wrap_tool_execute`` and that run succeeds,
+  or if its ``on_tool_execute_error`` returns a value, or raises ``ModelRetry`` or a new
+  exception that would not fail the attempt itself; raising the error it was handed again does
+  not count (pydantic-ai 2.78.0 runs that hook inside ``wrap_tool_execute``). One that only
+  returns another value or raises ``ModelRetry`` from ``wrap_tool_execute``, without running
+  the tool again, leaves the attempt failing.
   ``PydanticAIHook.create_agent`` adds the ``AttemptFailureCapability`` that fails the attempt
   to every agent it builds, which includes those of ``AgentOperator`` and ``@task.agent``. A
   pydantic-ai ``Agent`` you build with ``Agent(...)`` needs ``AttemptFailureCapability()`` in its
