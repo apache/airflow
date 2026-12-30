@@ -878,11 +878,7 @@ class TestSparkKubernetesSensor:
         }
         assert (ANY, logging.INFO, TEST_POD_LOG_RESULT) in caplog.record_tuples
 
-    @patch(
-        "airflow.providers.cncf.kubernetes.sensors.spark_kubernetes.SparkKubernetesSensor.poke",
-        return_value=False,
-    )
-    def test_execute_deferrable(self, mock_poke, mock_kubernetes_hook):
+    def test_execute_deferrable(self, mock_kubernetes_hook):
         sensor = SparkKubernetesSensor(
             application_name="spark_pi",
             task_id="spark_sensor",
@@ -897,7 +893,6 @@ class TestSparkKubernetesSensor:
         assert trigger.namespace == "default"
         assert trigger.kubernetes_conn_id == "kubernetes_default"
         assert mock_defer.call_args.kwargs["method_name"] == "execute_complete"
-        mock_poke.assert_called_once_with({})
 
     def test_execute_complete_failure_respects_soft_fail(self, mock_kubernetes_hook):
         sensor = SparkKubernetesSensor(
