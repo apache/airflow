@@ -22,6 +22,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Path, status
 
+from airflow.api_fastapi.common.types import KeyWithoutDotSegments
 from airflow.api_fastapi.execution_api.datamodels.connection import ConnectionResponse
 from airflow.api_fastapi.execution_api.security import CurrentTIToken, get_team_name_dep
 from airflow.exceptions import AirflowNotFoundException
@@ -64,7 +65,7 @@ log = logging.getLogger(__name__)
     },
 )
 def get_connection(
-    connection_id: Annotated[str, Path(min_length=1)],
+    connection_id: Annotated[KeyWithoutDotSegments, Path(min_length=1)],
     team_name: Annotated[str | None, Depends(get_team_name_dep)],
 ) -> ConnectionResponse:
     """Get an Airflow connection."""
