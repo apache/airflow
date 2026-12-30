@@ -48,7 +48,7 @@ OPTIONAL_PROVIDERS_DEPENDENCIES: dict[str, dict[str, str | None]] = {
     # value: a dictionary containing package distributions with an optional version specifier, e.g., >=2.3.4
     # yandexcloud is automatically removed in case botocore is upgraded to latest
     r".*example_yandexcloud.*\.py": {"yandexcloud": None},
-    # Every Dag in it uses pydantic-ai-harness Memory, which only the opt-in code-mode extra installs
+    # Every Dag in it uses pydantic-ai-harness Memory, which only the opt-in code-mode, memory and skills extras install
     r".*example_agent_memory\.py": {"pydantic-ai-harness": ">=0.24.0"},
 }
 IGNORE_AIRFLOW_PROVIDER_DEPRECATION_WARNING: tuple[str, ...] = (
@@ -106,6 +106,7 @@ def get_python_excluded_providers_folders() -> list[str]:
 def example_not_excluded_dags(xfail_db_exception: bool = False):
     example_dirs = [
         "airflow-core/**/example_dags/example_*.py",
+        "airflow-core/**/example_dags/tailwind/[!_]*.py",
         "tests/system/**/example_*.py",
         "providers/**/tests/system/**/example_*.py",
         "providers/**/example_dags/example_*.py",
@@ -237,3 +238,34 @@ def test_should_not_run_hook_connections(example: str, patch_get_dagbag_import_t
         "connections are created during DAG parsing. NOTE! Do not set conn_id to None to avoid it, just make "
         "sure that you do not create connection object in the `__init__` method of your operator."
     )
+
+
+TAILWIND_EXAMPLES = sorted(
+    glob(f"{AIRFLOW_ROOT_PATH.as_posix()}/airflow-core/src/airflow/example_dags/tailwind/[!_]*.py")
+)
+TAILWIND_LEVEL_TAGS = {"basic", "scenario"}
+TAILWIND_STORYLINE_TAGS = {"readings-pipeline", "city-reporting"}
+# Each example adds the feature tag it teaches.
+TAILWIND_FEATURE_TAGS = {"scheduling", "retries", "taskflow"}
+# Only the walk-through steps get the ``tutorial`` tag; each step adds its dag_id here.
+WALKTHROUGH_DAG_IDS = {"example_readings_ingest", "example_readings_retry"}
+
+
+def test_tailwind_examples_found():
+    assert TAILWIND_EXAMPLES
+
+
+@pytest.mark.parametrize("example", TAILWIND_EXAMPLES, ids=relative_path)
+def test_tailwind_example_tags(example: str):
+    dagbag = DagBag(dag_folder=example)
+    assert dagbag.dags
+    for dag in dagbag.dags.values():
+        assert dag.doc_md
+        assert "example" in dag.tags
+        assert ("tutorial" in dag.tags) == (dag.dag_id in WALKTHROUGH_DAG_IDS)
+        assert len(dag.tags & TAILWIND_LEVEL_TAGS) == 1
+        assert len(dag.tags & TAILWIND_STORYLINE_TAGS) == 1
+        assert dag.tags & TAILWIND_FEATURE_TAGS
+        assert dag.tags <= (
+            {"example", "tutorial"} | TAILWIND_LEVEL_TAGS | TAILWIND_STORYLINE_TAGS | TAILWIND_FEATURE_TAGS
+        )

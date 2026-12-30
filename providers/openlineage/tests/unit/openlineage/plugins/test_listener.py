@@ -25,7 +25,7 @@ from concurrent.futures import Future, ProcessPoolExecutor
 from contextlib import suppress
 from datetime import datetime
 from types import SimpleNamespace
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 from unittest import mock
 from unittest.mock import MagicMock, patch
 
@@ -1509,7 +1509,7 @@ class TestOpenLineageListenerAirflow3:
         )
         t = PythonOperator(task_id=f"test_task_{scenario_name}", dag=dag, python_callable=python_callable)
         run_id = str(uuid.uuid1())
-        dagrun_kwargs = {
+        dagrun_kwargs: dict[str, Any] = {
             "dag_version": None,
             "logical_date": date,
             "triggered_by": types.DagRunTriggeredByType.TEST,

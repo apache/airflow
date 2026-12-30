@@ -54,7 +54,7 @@ def test_invalid_provider_name():
             pass
 
 
-@patch("importlib.metadata.version", return_value="0.9.9")
+@patch("importlib.metadata.version", return_value="0.9.9", autospec=True)
 def test_provider_version_lower_than_required(mock_version):
     @require_provider_version("apache-airflow-providers-nonexistingprovidermock", "1.0.0")
     def dummy_function():
@@ -68,8 +68,8 @@ def test_provider_version_lower_than_required(mock_version):
         dummy_function()
 
 
-@patch("importlib.import_module", side_effect=ImportError)
-@patch("importlib.metadata.version", side_effect=metadata.PackageNotFoundError)
+@patch("importlib.import_module", side_effect=ImportError, autospec=True)
+@patch("importlib.metadata.version", side_effect=metadata.PackageNotFoundError, autospec=True)
 def test_provider_not_installed(mock_version, mock_import):
     @require_provider_version("apache-airflow-providers-nonexistingprovidermock", "1.0.0")
     def dummy_function():
@@ -82,7 +82,7 @@ def test_provider_not_installed(mock_version, mock_import):
         dummy_function()
 
 
-@patch("importlib.metadata.version", return_value="2.0.0")
+@patch("importlib.metadata.version", return_value="2.0.0", autospec=True)
 def test_provider_version_ok(mock_version):
     @require_provider_version("apache-airflow-providers-nonexistingprovidermock", "1.0.0")
     def dummy_function():
@@ -92,8 +92,8 @@ def test_provider_version_ok(mock_version):
     assert result == "Function Executed"
 
 
-@patch("importlib.import_module", return_value=type("module", (), {"__version__": "1.5.0"}))
-@patch("importlib.metadata.version", side_effect=metadata.PackageNotFoundError)
+@patch("importlib.import_module", return_value=type("module", (), {"__version__": "1.5.0"}), autospec=True)
+@patch("importlib.metadata.version", side_effect=metadata.PackageNotFoundError, autospec=True)
 def test_provider_dynamic_import(mock_version, mock_import):
     @require_provider_version("apache-airflow-providers-nonexistingprovidermock", "1.0.0")
     def dummy_function():

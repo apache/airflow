@@ -153,7 +153,9 @@ What ``execute_tool`` raises decides who deals with it:
 - Any other exception fails the agent run, so the task fails and its Airflow
   ``retries`` apply. The full exception, with its cause, is logged to the task log.
   What leaves the toolset usually keeps its type, but its message is masked and its
-  cause is dropped.
+  cause is dropped. Under :doc:`../code_mode`, a tool the model's code calls hands most of
+  these exceptions back to the model instead; raise ``AirflowFailException`` or a subclass
+  of ``AttemptFailingError`` to fail the task from there too.
 
 Blocking calls
 --------------
@@ -176,4 +178,5 @@ through ``airflow_tools()``, which returns them as framework-neutral
 run there is no real ``RunContext``: ``ctx.deps`` is ``None`` and ``ctx.model`` is a
 stand-in, and only ``ctx.retry`` and ``ctx.max_retries`` are kept per tool, with
 ``max_retries`` set to ``1``. A toolset meant for other frameworks should read nothing
-else from ``ctx``.
+else from ``ctx``. When a tool returns a ``ToolReturn``, only its ``return_value`` is
+passed on; its ``content`` and ``metadata`` are not.

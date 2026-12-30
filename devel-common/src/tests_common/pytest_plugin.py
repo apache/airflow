@@ -2231,17 +2231,16 @@ def clear_lru_cache():
         yield
         return
 
-    try:
-        from airflow_shared.module_loading import _get_grouped_entry_points
-    except ImportError:
-        # compat for airflow < 3.2
-        from airflow.utils.entry_points import _get_grouped_entry_points
+    from tests_common.test_utils.devel_compat import get_grouped_entry_points_caches
 
-    _get_grouped_entry_points.cache_clear()
+    caches = get_grouped_entry_points_caches()
+    for cache in caches:
+        cache.cache_clear()
     try:
         yield
     finally:
-        _get_grouped_entry_points.cache_clear()
+        for cache in caches:
+            cache.cache_clear()
 
 
 @pytest.fixture(autouse=True)
@@ -2313,18 +2312,13 @@ def reset_dag_bundle_config_cache():
         yield
         return
 
-    try:
-        from airflow.dag_processing.bundles.manager import _load_bundle_config_snapshot
-    except ImportError:
-        # compat for airflow versions without the snapshot cache
-        yield
-        return
+    from tests_common.test_utils.config import _clear_dag_bundle_config_cache
 
-    _load_bundle_config_snapshot.cache_clear()
+    _clear_dag_bundle_config_cache()
     try:
         yield
     finally:
-        _load_bundle_config_snapshot.cache_clear()
+        _clear_dag_bundle_config_cache()
 
 
 @pytest.fixture(autouse=True)
@@ -2523,6 +2517,28 @@ def clean_dags_dagruns_and_dagbundles():
 
 
 @pytest.fixture
+def clear_asset_partition_rows():
+    """Fixture that cleans the asset partition tables before and after the test."""
+    from tests_common.test_utils.db import clear_db_apdr, clear_db_pakl
+
+    clear_db_apdr()
+    clear_db_pakl()
+    yield
+    clear_db_apdr()
+    clear_db_pakl()
+
+
+@pytest.fixture
+def clear_audit_log_rows():
+    """Delete all ``Log`` rows before and after the test, for tests that assert on audit entries."""
+    from tests_common.test_utils.db import clear_db_logs
+
+    clear_db_logs()
+    yield
+    clear_db_logs()
+
+
+@pytest.fixture
 def clean_executor_loader():
     """Clean the executor_loader state, as it stores global variables in the module, causing side effects for some tests."""
     from airflow.executors.executor_loader import ExecutorLoader
@@ -2619,8 +2635,8 @@ def cap_structlog(monkeypatch, request):
     >>> def test_something(cap_structlog):
     ...     log.info("some event", field1=False, field2=[1, 2])
     ...     log.info("some event", field1=True)
-    ...     assert "some_event" in cap_structlog  # a string searches on `event` field
-    ...     assert {"event": "some_event", "field1": True} in cap_structlog  # Searches only on passed fields
+    ...     assert "some event" in cap_structlog  # a string searches on `event` field
+    ...     assert {"event": "some event", "field1": True} in cap_structlog  # Searches only on passed fields
     ...     assert {"field2": [1, 2]} in cap_structlog
     ...
     ...     assert "not logged" not in cap_structlog  # not in works too

@@ -172,26 +172,32 @@ class EmrHook(AwsBaseHook):
 
         self.log.info("Steps %s added to JobFlow", response["StepIds"])
         if wait_for_completion:
-            waiter = self.get_conn().get_waiter("step_complete")
-            for step_id in response["StepIds"]:
-                try:
-                    wait(
-                        waiter=waiter,
-                        waiter_max_attempts=waiter_max_attempts,
-                        waiter_delay=waiter_delay,
-                        args={"ClusterId": job_flow_id, "StepId": step_id},
-                        failure_message=f"EMR Steps failed: {step_id}",
-                        status_message="EMR Step status is",
-                        status_args=["Step.Status.State", "Step.Status.StateChangeReason"],
-                    )
-                except AirflowException as ex:
-                    if "EMR Steps failed" in str(ex):
-                        resp = self.get_conn().describe_step(ClusterId=job_flow_id, StepId=step_id)
-                        failure_details = resp["Step"]["Status"].get("FailureDetails", None)
-                        if failure_details:
-                            self.log.error("EMR Steps failed: %s", failure_details)
-                    raise
+            self.wait_for_steps(job_flow_id, response["StepIds"], waiter_delay, waiter_max_attempts)
         return response["StepIds"]
+
+    def wait_for_steps(
+        self, job_flow_id: str, step_ids: list[str], waiter_delay: int = 30, waiter_max_attempts: int = 60
+    ) -> None:
+        """Wait for each step to complete, raising if one fails."""
+        waiter = self.get_conn().get_waiter("step_complete")
+        for step_id in step_ids:
+            try:
+                wait(
+                    waiter=waiter,
+                    waiter_max_attempts=waiter_max_attempts,
+                    waiter_delay=waiter_delay,
+                    args={"ClusterId": job_flow_id, "StepId": step_id},
+                    failure_message=f"EMR Steps failed: {step_id}",
+                    status_message="EMR Step status is",
+                    status_args=["Step.Status.State", "Step.Status.StateChangeReason"],
+                )
+            except AirflowException as ex:
+                if "EMR Steps failed" in str(ex):
+                    resp = self.get_conn().describe_step(ClusterId=job_flow_id, StepId=step_id)
+                    failure_details = resp["Step"]["Status"].get("FailureDetails", None)
+                    if failure_details:
+                        self.log.error("EMR Steps failed: %s", failure_details)
+                raise
 
     def test_connection(self):
         """

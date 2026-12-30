@@ -128,6 +128,17 @@ connection-types:
   - hook-class-name: airflow.providers.trino.hooks.trino.TrinoHook
     hook-name: "Trino"
     connection-type: trino
+    conn-fields:
+      extra_credential:
+        label: Extra Credential
+        schema:
+          type:
+            - string
+            - 'null'
+          format: password
+        description: >-
+          Extra credentials passed to the Trino connector, as a JSON list of name and value pairs,
+          for example [["name", "value"]].
     ui-field-behaviour:
       placeholders:
         extra: |

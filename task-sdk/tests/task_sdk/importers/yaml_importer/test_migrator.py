@@ -17,6 +17,8 @@
 
 from __future__ import annotations
 
+import re
+
 import pytest
 from cadwyn_core import (
     HeadVersion,
@@ -183,7 +185,7 @@ def test_2027_02_28_flattens_xcom_in_run(old):
 
 @pytest.mark.parametrize("field", ["with", "run"])
 def test_2027_02_28_rejects_invalid_operand_against_its_own_version(field):
-    with pytest.raises(ValidationError, match=rf"tasks\.1\.{field}\.v\.\$x\.target\._KeyedXComOperand"):
+    with pytest.raises(ValidationError, match=rf"tasks\.1\.task\.{field}\.v\.\$x\.target\._KeyedXComOperand"):
         _migrate_from_2026_10_30(
             tasks=[{"id": "a"}, {"id": "t", field: {"v": {"$x": {"task": "a", "nope": 1}}}}]
         )
@@ -200,13 +202,63 @@ def test_2027_02_28_rejects_invalid_operand_against_its_own_version(field):
 )
 def test_2027_02_28_rejects_task_mapping_in_older_versions(task):
     with pytest.raises(
-        ValidationError, match=r"tasks\.1\n.*task mapping \(\$expand\) needs \$schema version 2027-02-28"
+        ValidationError,
+        match=r"tasks\.1\.task\n.*task mapping \(\$expand\) needs \$schema version 2027-02-28",
     ):
         _migrate_from_2026_10_30(tasks=[{"id": "a"}, task])
 
 
+@pytest.mark.parametrize("marker", ["$f", "$file", "$t"])
+def test_2027_02_28_rejects_dag_doc_md_marker_in_older_versions(marker):
+    with pytest.raises(
+        ValidationError, match=re.escape(f"marker key {marker!r} may only be used in 'with:'")
+    ):
+        _migrate_from_2026_10_30(tasks=[], doc_md={marker: "notes.md"})
+
+
+@pytest.mark.parametrize(
+    ("body", "message"),
+    [
+        pytest.param({"tasks": [{"group": "g", "tasks": [{"id": "a"}]}]}, "task groups need", id="group"),
+        pytest.param({"tasks": [{"id": "a", "run": {"n": {"$arg": "n"}}}]}, r"\$arg needs", id="arg"),
+        pytest.param(
+            {
+                "templates": {"tpl": {"tasks": [{"group": "g", "tasks": [{"id": "b"}]}]}},
+                "tasks": [{"id": "a"}],
+            },
+            "task groups need",
+            id="group-in-template",
+        ),
+    ],
+)
+def test_2027_02_28_rejects_task_groups_in_older_versions(body, message):
+    with pytest.raises(ValidationError, match=rf"{message} \$schema version 2027-02-28 or later"):
+        _migrate_from_2026_10_30(**body)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        pytest.param({"tasks": [{"id": "a", "run": {"group": "admins"}}]}, id="run"),
+        pytest.param({"tasks": [{"id": "a", "with": {"body": {"spec": {"group": "x"}}}}]}, id="nested"),
+        pytest.param({"tasks": [{"id": "a", "with": {"group": "admins"}}]}, id="with"),
+        pytest.param(
+            {"templates": {"tpl": {"with": {"group": "admins"}}}, "tasks": [{"id": "a", "extends": ["tpl"]}]},
+            id="template",
+        ),
+    ],
+)
+def test_2027_02_28_accepts_group_argument_in_older_versions(body):
+    _migrate_from_2026_10_30(**body)
+
+
+def test_2027_02_28_rejects_dotted_task_id_after_migration():
+    with pytest.raises(ValidationError, match="may not start with a dot"):
+        _migrate_from_2026_10_30(tasks=[{"id": ".a"}])
+
+
 def test_2027_02_28_reports_head_failure_after_migration_as_validation_error():
-    with pytest.raises(ValidationError, match=r"references unknown task\(s\): \['a'\]"):
+    with pytest.raises(ValidationError, match=r"references unknown task or group 'a'"):
         _migrate_from_2026_10_30(tasks=[{"id": "t", "with": {"v": {"$x": {"task": "a", "key": "k"}}}}])
 
 

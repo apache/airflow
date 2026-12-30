@@ -75,7 +75,7 @@ if TYPE_CHECKING:
     from sqlalchemy.orm import Session
 
     from airflow.providers.common.compat.sdk import Context, TaskInstanceKey
-    from airflow.providers.standard.utils.sensor_helper import StatesByRunAndTask
+    from airflow.providers.standard.utils.sensor_helper import StatesByRunAndTask, TaskStatesByRun
 
 XCOM_EXTERNAL_RUN_IDS = "external_run_ids"
 
@@ -177,7 +177,9 @@ class ExternalTaskSensor(BaseSensorOperator):
         indexes are in ``allowed_states`` (``removed`` ones are ignored), and one map index in
         ``failed_states`` or ``skipped_states`` fails or skips the sensor.
     :param external_task_group_id: The task_group_id that contains the task you want to
-        wait for. (templated)
+        wait for. (templated) On Airflow 3 the sensor fails or skips as soon as any task instance of
+        the group is in ``failed_states`` or ``skipped_states``, and succeeds when all of them are in
+        ``allowed_states``; map indexes left ``removed`` by a rerun with fewer items are ignored.
     :param allowed_states: Iterable of allowed states, default is ``['success']``
     :param skipped_states: Iterable of states to make this task mark as skipped, default is ``None``
     :param failed_states: Iterable of failed or dis-allowed states, default is ``None``
@@ -383,15 +385,16 @@ class ExternalTaskSensor(BaseSensorOperator):
         self._has_checked_existence = True
         ti = context["ti"]
         task_states_by_run: StatesByRunAndTask | None = None
+        group_task_states: TaskStatesByRun | None = None
 
         def _get_count(states: list[str], *, any_instance: bool = False) -> int:
             """
             Return how many of the external runs match ``states``.
 
-            ``any_instance`` only applies to ``external_task_ids``: a task group still counts a run only when
-            all of its task instances are in ``states``.
+            With ``any_instance`` (failed and skipped states) a run counts when any of its task instances is
+            in ``states``, otherwise only when all of them are.
             """
-            nonlocal task_states_by_run
+            nonlocal task_states_by_run, group_task_states
             if self.external_task_ids:
                 # States per task instance rather than a count: a mapped task has one task instance per
                 # map index. Read once per poke for the failed, skipped and allowed checks; ids whose state
@@ -412,34 +415,40 @@ class ExternalTaskSensor(BaseSensorOperator):
                     task_states_by_run, self.external_task_ids, states, any_instance=any_instance
                 )
             if self.external_task_group_id:
-                run_id_task_state_map = ti.get_task_states(
-                    dag_id=self.external_dag_id,
-                    task_group_id=self.external_task_group_id,
-                    logical_dates=list(dttm_filter),
-                )
-                return _get_count_by_matched_states(run_id_task_state_map, states)
+                # Read once per poke for the failed, skipped and allowed checks.
+                if group_task_states is None:
+                    group_task_states = ti.get_task_states(
+                        dag_id=self.external_dag_id,
+                        task_group_id=self.external_task_group_id,
+                        logical_dates=list(dttm_filter),
+                    )
+                return _get_count_by_matched_states(group_task_states, states, any_instance=any_instance)
             return ti.get_dr_count(
                 dag_id=self.external_dag_id,
                 logical_dates=list(dttm_filter),
                 states=states,
             )
 
+        def _states_read() -> Mapping[str, typing.Any] | None:
+            """Return the task states this poke has read, keyed by run ID, to take the run IDs from."""
+            return task_states_by_run if self.external_task_ids else group_task_states
+
         if self.failed_states:
             count_failed = _get_count(self.failed_states, any_instance=True)
             if count_failed > 0:
-                self._push_external_run_ids(context, dttm_filter, task_states_by_run)
+                self._push_external_run_ids(context, dttm_filter, _states_read())
             self._handle_failed_states(count_failed)
 
         if self.skipped_states:
             count_skipped = _get_count(self.skipped_states, any_instance=True)
             if count_skipped > 0:
-                self._push_external_run_ids(context, dttm_filter, task_states_by_run)
+                self._push_external_run_ids(context, dttm_filter, _states_read())
             self._handle_skipped_states(count_skipped)
 
         count_allowed = _get_count(self.allowed_states)
         if count_allowed != len(dttm_filter):
             return False
-        self._push_external_run_ids(context, dttm_filter, task_states_by_run)
+        self._push_external_run_ids(context, dttm_filter, _states_read())
         return True
 
     def _push_external_run_ids(

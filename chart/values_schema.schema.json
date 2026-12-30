@@ -25,6 +25,20 @@
                                         "type": {
                                             "const": [
                                                 "array",
+                                                "boolean",
+                                                "null",
+                                                "number",
+                                                "string"
+                                            ]
+                                        },
+                                        "items": false
+                                    }
+                                },
+                                {
+                                    "properties": {
+                                        "type": {
+                                            "const": [
+                                                "array",
                                                 "null"
                                             ]
                                         },
@@ -44,18 +58,6 @@
                                             "const": [
                                                 "boolean",
                                                 "integer",
-                                                "number",
-                                                "string"
-                                            ]
-                                        }
-                                    }
-                                },
-                                {
-                                    "properties": {
-                                        "type": {
-                                            "const": [
-                                                "boolean",
-                                                "null",
                                                 "number",
                                                 "string"
                                             ]
@@ -158,6 +160,20 @@
                             "type": {
                                 "const": [
                                     "array",
+                                    "boolean",
+                                    "null",
+                                    "number",
+                                    "string"
+                                ]
+                            },
+                            "items": false
+                        }
+                    },
+                    {
+                        "properties": {
+                            "type": {
+                                "const": [
+                                    "array",
                                     "null"
                                 ]
                             },
@@ -177,18 +193,6 @@
                                 "const": [
                                     "boolean",
                                     "integer",
-                                    "number",
-                                    "string"
-                                ]
-                            }
-                        }
-                    },
-                    {
-                        "properties": {
-                            "type": {
-                                "const": [
-                                    "boolean",
-                                    "null",
                                     "number",
                                     "string"
                                 ]

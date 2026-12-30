@@ -150,6 +150,7 @@ body:
         - common-sql
         - databricks
         - datadog
+        - datalab
         - dbt-cloud
         - dingding
         - discord
@@ -190,7 +191,7 @@ body:
         - openlineage
         - opensearch
         - opsgenie
-        - oracle
+        - oracle-oracledb
         - pagerduty
         - papermill
         - pgvector

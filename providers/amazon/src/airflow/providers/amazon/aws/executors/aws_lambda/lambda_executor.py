@@ -21,7 +21,7 @@ import time
 import warnings
 from collections import deque
 from collections.abc import Sequence
-from typing import TYPE_CHECKING, TypeAlias, cast
+from typing import TYPE_CHECKING, cast
 from uuid import UUID
 
 from boto3.session import NoCredentialsError
@@ -65,14 +65,8 @@ if TYPE_CHECKING:
     from sqlalchemy.orm import Session
 
     from airflow.executors import workloads
+    from airflow.executors.workloads.types import WorkloadKey
     from airflow.models.taskinstance import TaskInstance
-
-    if AIRFLOW_V_3_3_PLUS:
-        from airflow.executors.workloads.types import WorkloadKey as _WorkloadKey
-
-        WorkloadKey: TypeAlias = _WorkloadKey
-    else:
-        WorkloadKey: TypeAlias = TaskInstanceKey  # type: ignore[no-redef, misc]
 
 
 class AwsLambdaExecutor(BaseExecutor):
@@ -179,7 +173,7 @@ class AwsLambdaExecutor(BaseExecutor):
             # Check Lambda health.
             lambda_get_response = self.lambda_client.get_function(FunctionName=self.lambda_function_name)
             if self.lambda_function_name not in lambda_get_response["Configuration"]["FunctionName"]:
-                raise AirflowException("Lambda function %s not found.", self.lambda_function_name)
+                raise AirflowException(f"Lambda function {self.lambda_function_name} not found.")
             self.log.info(
                 "Lambda connection is healthy and function %s is present.", self.lambda_function_name
             )

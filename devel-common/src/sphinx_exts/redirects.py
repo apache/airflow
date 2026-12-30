@@ -66,7 +66,8 @@ def iter_redirects(app):
 
             # Redirects climb back to the package docs root, or to the shared docs
             # root for provider destinations, which requires one extra parent level.
-            # Core API-to-provider redirects use the package-root depth instead.
+            # Core API-to-provider redirects use the package-root depth instead, and so do
+            # destinations that already climb out of the package docs root themselves.
             depth = len(from_path.split(os.path.sep)) - 1
             if (
                 from_path.startswith("_api/airflow/")
@@ -74,7 +75,7 @@ def iter_redirects(app):
                 and "providers" in to_path
             ):
                 to_path_prefix = f"..{os.path.sep}" * depth
-            elif "providers" in to_path:
+            elif "providers" in to_path and not to_path.startswith("../"):
                 to_path_prefix = f"..{os.path.sep}" * (depth + 1)
             else:
                 to_path_prefix = f"..{os.path.sep}" * depth

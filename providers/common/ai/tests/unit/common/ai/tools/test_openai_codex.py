@@ -292,11 +292,11 @@ class TestTools:
 
     @pytest.mark.asyncio
     async def test_a_schema_without_properties_takes_no_arguments(self):
-        no_arguments = AirflowTool(
+        no_arguments = dataclasses.replace(
+            _build_tool(ToolResult("pong")),
             name="ping",
             description="Ping.",
             parameters={"type": "object"},
-            function=mock.AsyncMock(return_value=ToolResult("pong")),
         )
         tools = AirflowTools(no_arguments)
 
@@ -1025,8 +1025,8 @@ class TestRealMcpServer:
             return created[-1]
 
         with (
-            mock.patch(f"{MODULE}.tempfile.mkdtemp", side_effect=_record_directory),
-            mock.patch(f"{MODULE}.uvicorn.Server.serve", side_effect=OSError("bind failed")),
+            mock.patch(f"{MODULE}.tempfile.mkdtemp", side_effect=_record_directory, autospec=True),
+            mock.patch(f"{MODULE}.uvicorn.Server.serve", side_effect=OSError("bind failed"), autospec=True),
         ):
             with pytest.raises(RuntimeError, match="stopped while starting"):
                 await _serve_and_leave(tools)
@@ -1296,11 +1296,11 @@ class TestOptions:
             "properties": {f"field_{i}": {"type": "string", "description": "d" * 50} for i in range(2000)},
         }
         large = AirflowTools(
-            AirflowTool(
+            dataclasses.replace(
+                _build_tool(ToolResult("ok")),
                 name="large",
                 description="Large.",
                 parameters=large_schema,
-                function=mock.AsyncMock(return_value=ToolResult("ok")),
             )
         )
 

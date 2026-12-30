@@ -17,6 +17,7 @@
 # under the License.
 from __future__ import annotations
 
+import sqlite3
 from unittest.mock import MagicMock
 
 from airflow.providers.common.sql.hooks.handlers import (
@@ -38,7 +39,7 @@ class TestHandlers:
         assert return_single_query_results(["SELECT 1"], return_last=True, split_statements=True) is False
 
     def test_fetch_all_handler(self):
-        cursor = MagicMock()
+        cursor = MagicMock(spec=sqlite3.Cursor)
         cursor.description = [("col1", "int"), ("col2", "string")]
         cursor.fetchall.return_value = [(1, "hello")]
 
@@ -48,7 +49,7 @@ class TestHandlers:
         assert fetch_all_handler(cursor) is None
 
     def test_fetch_one_handler(self):
-        cursor = MagicMock()
+        cursor = MagicMock(spec=sqlite3.Cursor)
         cursor.description = [("col1", "int")]
         cursor.fetchone.return_value = (1,)
 

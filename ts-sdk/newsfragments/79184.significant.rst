@@ -1,0 +1,6 @@
+``dag.if`` and ``dag.switch`` take their task id first, as ``dag.task`` does
+
+``dag.if``, ``dag.switch`` and their task group versions now take the task id as their first argument:
+``dag.if("has_rows", hasRows, { rows })`` and ``dag.switch("pick_path", pickPath)``. Leaving the id out
+still takes it from the handler's function name, and ``taskId`` in the options still sets it; giving both
+is rejected.

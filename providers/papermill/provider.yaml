@@ -23,12 +23,13 @@ description: |
 
 state: ready
 lifecycle: production
-source-date-epoch: 1791328851
+source-date-epoch: 1797560604
 # Note that those versions are maintained by release manager - do not update them manually
 # with the exception of case where other provider in sources has >= new provider version.
 # In such case adding >= NEW_VERSION and bumping to NEW_VERSION in a provider have
 # to be done in the same PR
 versions:
+  - 3.13.4
   - 3.13.3
   - 3.13.2
   - 3.13.1
@@ -96,3 +97,9 @@ connection-types:
   - hook-class-name: airflow.providers.papermill.hooks.kernel.KernelHook
     hook-name: "Jupyter Kernel"
     connection-type: jupyter_kernel
+    conn-fields:
+      session_key:
+        label: Session Key
+        schema:
+          type: ["string", "null"]
+          format: password

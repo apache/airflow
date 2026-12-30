@@ -118,7 +118,7 @@ const runColumns = ({
       skeletonWidth: 10,
     },
   },
-  ...(Boolean(dagId)
+  ...(dagId
     ? []
     : [
         {

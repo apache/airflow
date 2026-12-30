@@ -259,14 +259,20 @@ def _count_runs_by_task_states(
 def _get_count_by_matched_states(
     run_id_task_state_map: TaskStatesByRun,
     states: Collection[str],
-):
-    count = 0
-    for _, task_states in run_id_task_state_map.items():
-        # Create this list such that len() can be checked in the conditional (to handle empty inner)
-        matched_states: list = [state in states for state in task_states.values()]
+    *,
+    any_instance: bool = False,
+) -> int:
+    """
+    Count the runs whose task group task instances match ``states``.
 
-        # An empty inner, such as {"r": {}}, results in count NOT being incremented
-        if len(matched_states) > 0 and all(matched_states):
-            count += 1
-
-    return count
+    :param run_id_task_state_map: the ``get_task_states`` response for the task group.
+    :param states: states to match.
+    :param any_instance: count a run if any of its task instances is in ``states`` (for failed and skipped
+        states); otherwise only if it has task instances and all of them are in ``states``. Map indexes
+        left ``removed`` by a rerun with fewer items are ignored then, unless ``states`` has ``removed``.
+    """
+    # A group is the same question as a single task holding all of the group's task instances.
+    states_by_run: StatesByRunAndTask = {
+        run_id: {"group": list(task_states.values())} for run_id, task_states in run_id_task_state_map.items()
+    }
+    return _count_runs_by_task_states(states_by_run, ["group"], states, any_instance=any_instance)

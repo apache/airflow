@@ -41,16 +41,25 @@ import {
   Label,
   type DagSpec,
   type LoopRef,
+  type Param,
   type TaskGroupOptions,
   type TaskGroupRef,
   type TaskRef,
   type TaskSpec,
+  type TeardownOptions,
 } from "../../src/index.js";
 
 interface TaskCase {
   readonly task_id: string;
   readonly group?: string;
   readonly upstream?: readonly string[];
+  /** Set for a task that `setup` declares, as Python serializes it. */
+  readonly is_setup?: boolean;
+  /** Set for a task that `teardown` declares, as Python serializes it. */
+  readonly is_teardown?: boolean;
+  /** Not built by this serializer, which does not support them; named to reject them. */
+  readonly branch?: unknown;
+  readonly trigger_dag_run?: unknown;
   readonly spec?: Readonly<Record<string, unknown>>;
 }
 
@@ -106,6 +115,23 @@ const GROUP_NAMES = new Map([
   ["ui_fgcolor", "uiFgColor"],
 ]);
 
+/**
+ * The `params` of a spec: a list of `{name, default, required, description, schema}` in the order
+ * the trigger form shows them. `required: true` leaves out the default, and a param with neither a
+ * default nor `required` has a null one, as serialize_python.py builds them.
+ */
+function toParams(entries: readonly Record<string, unknown>[]): Readonly<Record<string, Param>> {
+  const params: Record<string, unknown> = {};
+  for (const entry of entries) {
+    params[entry["name"] as string] = {
+      ...(entry["required"] ? { required: true } : { value: entry["default"] ?? null }),
+      ...(entry["description"] !== undefined && { description: entry["description"] }),
+      ...(entry["schema"] !== undefined && { schema: entry["schema"] }),
+    };
+  }
+  return params as Readonly<Record<string, Param>>;
+}
+
 function toAuthoringSpec(
   spec: Readonly<Record<string, unknown>>,
   names: Map<string, string>,
@@ -113,6 +139,10 @@ function toAuthoringSpec(
 ): Record<string, unknown> {
   const authoring: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(spec)) {
+    if (key === "params" && names !== GROUP_NAMES) {
+      authoring[key] = toParams(value as Record<string, unknown>[]);
+      continue;
+    }
     const name = names.get(key);
     if (name === undefined) throw new Error(`${label}: "${key}" is not an authoring field`);
     authoring[name] = value;
@@ -159,16 +189,33 @@ function buildDag(dagCase: DagCase): Dag {
     groups.set(groupId, scope.taskGroup(groupId.slice(cut + 1), options as TaskGroupOptions));
   }
 
-  const factories = new Map<string, (inputs: Record<string, TaskRef>) => TaskRef>();
-  for (const task of dagCase.tasks) {
+  const declare = (task: TaskCase, inputs: Record<string, TaskRef>): TaskRef => {
     const label = `${dagCase.dag_id}.${qualifiedTaskId(task)}`;
-    const spec = toAuthoringSpec(task.spec ?? {}, TASK_NAMES, label) as TaskSpec;
+    if (task.is_setup === true && task.is_teardown === true)
+      throw new Error(`${label}: is_setup and is_teardown cannot both be set`);
+    if ((task.is_setup === true || task.is_teardown === true) && task.branch !== undefined)
+      throw new Error(`${label}: a setup or a teardown cannot be combined with branch`);
+    if (task.trigger_dag_run !== undefined)
+      throw new Error(`${label}: this serializer does not build a trigger_dag_run task`);
+    // on_failure_fail_dagrun is no task field of the schema table: a teardown takes it as its option.
+    const { on_failure_fail_dagrun: failDagrun, ...taskSpec } = task.spec ?? {};
+    if (failDagrun !== undefined && task.is_teardown !== true)
+      throw new Error(`${label}: only a teardown sets on_failure_fail_dagrun`);
+    const spec = toAuthoringSpec(taskSpec, TASK_NAMES, label) as TaskSpec;
     const scope = task.group === undefined ? dag : groups.get(task.group)!;
-    factories.set(
-      qualifiedTaskId(task),
-      scope.task(task.task_id, async (_inputs: Record<string, TaskRef>) => undefined, spec),
-    );
-  }
+    const handler = async (_inputs: Record<string, TaskRef>) => undefined;
+    if (task.is_setup === true) return scope.setup(task.task_id, handler, inputs, spec);
+    if (task.is_teardown === true) {
+      const options: TeardownOptions = {
+        ...(spec as Omit<TaskSpec, "triggerRule">),
+        ...(failDagrun !== undefined && { onFailureFailDagrun: failDagrun as boolean }),
+      };
+      return scope.teardown(task.task_id, handler, inputs, options);
+    }
+    if (failDagrun !== undefined)
+      throw new Error(`${label}: only a teardown sets on_failure_fail_dagrun`);
+    return scope.task(task.task_id, handler, inputs, spec);
+  };
   const refs = new Map<string, TaskRef>();
   const loopRefs = new Map<string, LoopRef>();
   // A task outside a loop reads a body task through the loop's all(), so it is wired once the loop
@@ -184,15 +231,15 @@ function buildDag(dagCase: DagCase): Dag {
         ? loopRefs.get(enclosingLoopOf(upstream, loopGroupIds)!)!.all(ref)
         : ref;
     }
-    refs.set(qualifiedTaskId(task), factories.get(qualifiedTaskId(task))!(inputs));
+    refs.set(qualifiedTaskId(task), declare(task, inputs));
   };
   for (const task of dagCase.tasks) {
-    const readsLoop = (task.upstream ?? []).some(
-      (upstream) =>
-        deferred.some((each) => qualifiedTaskId(each) === upstream) ||
-        isOutsideRead(upstream, qualifiedTaskId(task), loopGroupIds),
+    const readsLoop = (task.upstream ?? []).some((upstream) =>
+      isOutsideRead(upstream, qualifiedTaskId(task), loopGroupIds),
     );
-    if (readsLoop) deferred.push(task);
+    // A task is declared where it is placed, so every task after a deferred one waits too, which
+    // keeps the tasks in the order Python declares them.
+    if (readsLoop || deferred.length > 0) deferred.push(task);
     else wire(task);
   }
   // After the upstream edges and before the order-only ones, as test_dags.yaml says.

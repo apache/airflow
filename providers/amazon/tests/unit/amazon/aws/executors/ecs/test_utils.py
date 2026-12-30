@@ -567,7 +567,7 @@ class TestCamelizeDictKeys:
         expected = {"testKey": ["list", "values"], "anotherKey": 123}
         assert camelize_dict_keys(input_dict) == expected
 
-    @mock.patch("airflow.providers.amazon.aws.executors.ecs.utils.camelize")
+    @mock.patch("airflow.providers.amazon.aws.executors.ecs.utils.camelize", autospec=True)
     def test_camelize_dict_keys_with_mock(self, mock_camelize):
         """Test camelize_dict_keys with mocked camelize function."""
         mock_camelize.side_effect = lambda x, uppercase_first_letter=False: f"camelized_{x}"

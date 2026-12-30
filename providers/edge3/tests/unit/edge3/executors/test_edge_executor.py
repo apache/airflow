@@ -20,6 +20,7 @@ import logging
 import os
 from datetime import datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 from unittest.mock import MagicMock, patch
 from uuid import UUID, uuid4
@@ -40,7 +41,7 @@ from airflow.providers.edge3.executors.edge_executor import _LOGS_RECHECK_KEY, E
 from airflow.providers.edge3.models.edge_job import EdgeJobModel
 from airflow.providers.edge3.models.edge_logs import EdgeLogsModel
 from airflow.providers.edge3.models.edge_worker import EdgeWorkerModel, EdgeWorkerState
-from airflow.providers.edge3.models.types import EXECUTE_CALLBACK_TAG
+from airflow.providers.edge3.models.types import EXECUTE_CALLBACK_TAG, TEST_CONNECTION_TAG
 from airflow.providers.edge3.worker_api.routes.jobs import state as set_job_state
 from airflow.utils.session import create_session
 from airflow.utils.state import TaskInstanceState
@@ -48,11 +49,17 @@ from airflow.utils.state import TaskInstanceState
 from tests_common.test_utils.asserts import assert_queries_count
 from tests_common.test_utils.compat import EmptyOperator
 from tests_common.test_utils.config import conf_vars
-from tests_common.test_utils.version_compat import AIRFLOW_V_3_2_PLUS, AIRFLOW_V_3_3_PLUS
+from tests_common.test_utils.version_compat import AIRFLOW_V_3_2_PLUS, AIRFLOW_V_3_3_PLUS, AIRFLOW_V_3_4_PLUS
 
 if AIRFLOW_V_3_3_PLUS:
-    from airflow.executors.workloads import CallbackFetchMethod, ExecuteCallback, TaskInstanceDTO
+    from airflow.executors.workloads import (
+        CallbackFetchMethod,
+        ExecuteCallback,
+        TaskInstanceDTO,
+        TestConnection as ConnectionTestWorkload,
+    )
     from airflow.executors.workloads.callback import CallbackDTO
+    from airflow.models.connection_test import ConnectionTestState
     from airflow.utils.state import CallbackState
 
 pytestmark = pytest.mark.db_test
@@ -173,11 +180,10 @@ class TestEdgeExecutor:
         key = TaskInstanceKey(
             dag_id="test_dag", run_id="test_run", task_id="test_task", map_index=-1, try_number=1
         )
-        ti = MagicMock()
-        ti.pool_slots = pool_slots
-        ti.dag_run.dag_id = key.dag_id
-        ti.dag_run.run_id = key.run_id
-        ti.dag_run.start_date = datetime(2021, 1, 1)
+        ti = SimpleNamespace(
+            pool_slots=pool_slots,
+            dag_run=SimpleNamespace(dag_id=key.dag_id, run_id=key.run_id, start_date=datetime(2021, 1, 1)),
+        )
         executor = EdgeExecutor()
         executor.queued_tasks[key] = [None, None, None, ti]
 
@@ -197,7 +203,7 @@ class TestEdgeExecutor:
             ),
         ],
     )
-    @patch(f"{Stats.__module__}.Stats.incr")
+    @patch(f"{Stats.__module__}.Stats.incr", autospec=True)
     def test_sync_orphaned_tasks(self, mock_stats_incr, executor_kwargs, job_team_name, expected_tags):
         executor = EdgeExecutor(**executor_kwargs)
 
@@ -261,16 +267,16 @@ class TestEdgeExecutor:
             (None, {}),
         ],
     )
-    @patch(f"{Stats.__module__}.Stats.timer")
+    @patch(f"{Stats.__module__}.Stats.timer", autospec=True)
     def test_sync_duration_metric_tags_team_name(self, mock_stats_timer, team_name, expected_tags):
         executor = EdgeExecutor(team_name=team_name)
 
         with (
-            mock.patch.object(executor, "_update_orphaned_jobs", return_value=False),
-            mock.patch.object(executor, "_purge_jobs", return_value=False),
-            mock.patch.object(executor, "_check_worker_liveness", return_value=False),
+            mock.patch.object(executor, "_update_orphaned_jobs", return_value=False, autospec=True),
+            mock.patch.object(executor, "_purge_jobs", return_value=False, autospec=True),
+            mock.patch.object(executor, "_check_worker_liveness", return_value=False, autospec=True),
         ):
-            executor.sync(session=MagicMock())
+            executor.sync(session=MagicMock(spec=Session))
 
         mock_stats_timer.assert_called_once_with(
             "edge_executor.sync.duration",
@@ -285,7 +291,7 @@ class TestEdgeExecutor:
             pytest.param((2013, "Lost connection to MySQL server"), {}, False, id="other-error"),
         ],
     )
-    @patch.object(EdgeExecutor, "_purge_jobs")
+    @patch.object(EdgeExecutor, "_purge_jobs", autospec=True)
     def test_sync_survives_only_deadlocks(self, mock_purge_jobs, orig_args, orig_attrs, survives):
         """A deadlock while purging is rolled back and left for the next heartbeat; other errors raise."""
         executor = EdgeExecutor()
@@ -304,13 +310,13 @@ class TestEdgeExecutor:
             session.rollback.assert_not_called()
         session.commit.assert_not_called()
 
-    @patch("airflow.providers.edge3.executors.edge_executor.EdgeExecutor.running_state")
-    @patch("airflow.providers.edge3.executors.edge_executor.EdgeExecutor.success")
-    @patch("airflow.providers.edge3.executors.edge_executor.EdgeExecutor.fail")
+    @patch("airflow.providers.edge3.executors.edge_executor.EdgeExecutor.running_state", autospec=True)
+    @patch("airflow.providers.edge3.executors.edge_executor.EdgeExecutor.success", autospec=True)
+    @patch("airflow.providers.edge3.executors.edge_executor.EdgeExecutor.fail", autospec=True)
     def test_sync(self, mock_fail, mock_success, mock_running_state):
         executor = EdgeExecutor()
 
-        def remove_from_running(key: TaskInstanceKey):
+        def remove_from_running(_, key: TaskInstanceKey):
             executor.running.remove(key)
 
         mock_success.side_effect = remove_from_running
@@ -473,13 +479,14 @@ class TestEdgeExecutor:
         )
 
         # Create a mock task instance
-        ti = MagicMock()
-        ti.key = key
-        ti.dag_id = "test_dag"
-        ti.task_id = "test_task"
-        ti.run_id = "test_run"
-        ti.map_index = -1
-        ti.try_number = 1
+        ti = SimpleNamespace(
+            key=key,
+            dag_id="test_dag",
+            task_id="test_task",
+            run_id="test_run",
+            map_index=-1,
+            try_number=1,
+        )
 
         # Add task to executor's internal state
         executor.running.add(key)
@@ -533,13 +540,14 @@ class TestEdgeExecutor:
         )
 
         # Create a mock task instance
-        ti = MagicMock()
-        ti.key = key
-        ti.dag_id = "nonexistent_dag"
-        ti.task_id = "nonexistent_task"
-        ti.run_id = "nonexistent_run"
-        ti.map_index = -1
-        ti.try_number = 1
+        ti = SimpleNamespace(
+            key=key,
+            dag_id="nonexistent_dag",
+            task_id="nonexistent_task",
+            run_id="nonexistent_run",
+            map_index=-1,
+            try_number=1,
+        )
 
         # Revoke a task that doesn't exist (should not raise error)
         executor.revoke_task(ti=ti)
@@ -781,7 +789,7 @@ class TestEdgeExecutorMultiTeam:
                 with (
                     create_session() as session,
                     patch(
-                        "airflow.providers.edge3.executors.edge_executor.reset_metrics"
+                        "airflow.providers.edge3.executors.edge_executor.reset_metrics", autospec=True
                     ) as mock_reset_metrics,
                 ):
                     executor_a._check_worker_liveness(session)
@@ -1061,6 +1069,15 @@ class _WorkloadFactory:
             log_path="test.log",
         )
 
+    def _make_test_connection(self, queue: str | None = None) -> ConnectionTestWorkload:
+        return ConnectionTestWorkload(
+            connection_test_id=uuid4(),
+            connection_id="test_conn",
+            timeout=60,
+            queue=queue,
+            token="test_token",
+        )
+
 
 class TestQueueWorkload(_WorkloadFactory):
     @pytest.fixture(autouse=True)
@@ -1101,7 +1118,19 @@ class TestQueueWorkload(_WorkloadFactory):
         assert workload.key in executor.running
         assert executor.slots_available == executor.parallelism - 1
 
-    @pytest.mark.parametrize("make_workload", ["_make_execute_task", "_make_execute_callback"])
+    @pytest.mark.parametrize(
+        "make_workload",
+        [
+            "_make_execute_task",
+            "_make_execute_callback",
+            pytest.param(
+                "_make_test_connection",
+                marks=pytest.mark.skipif(
+                    not AIRFLOW_V_3_3_PLUS, reason="TestConnection workload requires Airflow 3.3+"
+                ),
+            ),
+        ],
+    )
     @pytest.mark.parametrize(
         ("job_state", "reported_state"),
         [
@@ -1126,7 +1155,12 @@ class TestQueueWorkload(_WorkloadFactory):
 
         executor.sync()
 
-        reported_states = TaskInstanceState if isinstance(workload, ExecuteTask) else CallbackState
+        if isinstance(workload, ExecuteTask):
+            reported_states = TaskInstanceState
+        elif isinstance(workload, ExecuteCallback):
+            reported_states = CallbackState
+        else:
+            reported_states = ConnectionTestState
         assert executor.get_event_buffer() == {workload.key: (reported_states(reported_state), None)}
 
     def test_sync_keeps_slot_while_worker_claims_job(self):
@@ -1311,6 +1345,52 @@ class TestQueueWorkload(_WorkloadFactory):
             jobs = session.scalars(select(EdgeJobModel)).all()
             assert len(jobs) == 1
             assert jobs[0].state == TaskInstanceState.QUEUED
+
+    @pytest.mark.skipif(not AIRFLOW_V_3_3_PLUS, reason="TestConnection workload requires Airflow 3.3+")
+    @pytest.mark.parametrize(("queue", "expected_queue"), [(None, "default"), ("edge_queue", "edge_queue")])
+    def test_queue_workload_test_connection(self, queue, expected_queue):
+        executor = EdgeExecutor()
+        workload = self._make_test_connection(queue=queue)
+
+        with create_session() as session:
+            executor.queue_workload(workload, session=session)
+
+        with create_session() as session:
+            job = session.scalar(select(EdgeJobModel))
+            assert job is not None
+            assert job.dag_id == TEST_CONNECTION_TAG
+            assert job.task_id == str(workload.connection_test_id)
+            assert job.run_id == f"{TEST_CONNECTION_TAG}-{workload.connection_test_id}"
+            assert job.map_index == -1
+            assert job.try_number == 0
+            assert job.queue == expected_queue
+            assert job.state == TaskInstanceState.QUEUED
+            assert job.key == workload.key
+            assert '"type":"TestConnection"' in job.command or '"type": "TestConnection"' in job.command
+        assert workload.key in executor.running
+
+    @pytest.mark.skipif(not AIRFLOW_V_3_3_PLUS, reason="TestConnection workload requires Airflow 3.3+")
+    def test_fail_connection_test_deletes_job(self):
+        executor = EdgeExecutor()
+        workload = self._make_test_connection()
+
+        with create_session() as session:
+            executor.queue_workload(workload, session=session)
+
+        executor.fail_connection_test(workload.key)
+
+        assert workload.key not in executor.running
+        with create_session() as session:
+            assert session.scalar(select(EdgeJobModel)) is None
+
+    @pytest.mark.skipif(not AIRFLOW_V_3_3_PLUS, reason="TestConnection workload requires Airflow 3.3+")
+    def test_declares_connection_test_support(self):
+        if AIRFLOW_V_3_4_PLUS:
+            from airflow.executors.workloads.base import WorkloadType
+
+            assert WorkloadType.TEST_CONNECTION in EdgeExecutor.supported_workload_types
+        else:
+            assert EdgeExecutor.supports_connection_test is True
 
     def test_queue_workload_unknown_type_raises(self):
         executor = EdgeExecutor()

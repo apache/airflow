@@ -67,7 +67,7 @@ export const estimateTaskNameColumnWidthPx = (nodes: Array<GridTask>): number =>
     // TaskNames uses fontSize="sm" (~14px); average glyph width ~8px for mixed labels.
     const labelChars =
       node.label.length +
-      (Boolean(node.is_mapped) ? 6 : 0) +
+      (node.is_mapped ? 6 : 0) +
       (node.setup_teardown_type === "setup" || node.setup_teardown_type === "teardown" ? 4 : 0);
     const textPx = labelChars * 8;
     const mappedPagerPx = node.mapPageCount !== undefined && node.mapPageCount > 1 ? 56 : 0;
@@ -133,7 +133,7 @@ export const flattenGraphNodes = (
 
       allGroupIds = [...allGroupIds, ...childGroupIds];
       allMappedTaskIds = [...allMappedTaskIds, ...childMappedTaskIds];
-      childOperators.forEach((op) => operators.add(op));
+      childOperators.forEach((operator) => operators.add(operator));
     } else if (node.is_mapped === true) {
       allMappedTaskIds.push(node.id);
     }
@@ -151,12 +151,16 @@ export const flattenGraphNodes = (
 export const findUnexpandedMappedTaskIds = (summaries: Iterable<GridTISummaries>): Set<string> => {
   const mappedSummaries = [...summaries]
     .flatMap((summary) => summary.task_instances)
-    .filter((ti) => ti.mapped_count !== null && ti.mapped_count !== undefined);
+    .filter((taskInstance) => taskInstance.mapped_count !== null && taskInstance.mapped_count !== undefined);
   const expanded = new Set(
-    mappedSummaries.filter((ti) => (ti.mapped_count ?? 0) > 0).map((ti) => ti.task_id),
+    mappedSummaries
+      .filter((taskInstance) => (taskInstance.mapped_count ?? 0) > 0)
+      .map((taskInstance) => taskInstance.task_id),
   );
 
-  return new Set(mappedSummaries.map((ti) => ti.task_id).filter((taskId) => !expanded.has(taskId)));
+  return new Set(
+    mappedSummaries.map((taskInstance) => taskInstance.task_id).filter((taskId) => !expanded.has(taskId)),
+  );
 };
 
 export const findGroupAncestorIds = (nodes: Array<NodeResponse>, nodeId: string): Array<string> => {
