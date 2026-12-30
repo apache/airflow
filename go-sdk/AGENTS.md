@@ -26,8 +26,7 @@ Review conventions for this SDK. The root `AGENTS.md` covers setup and commands.
 - Authoring types live in `airflow/` (`dag.go`, `loop.go`, `task_group.go`). Serialization lives in `airflow/serialize.go`.
 - Error messages name the Go constant, such as `airflow.TriggerRuleAllSuccess`, not Python's `ALL_SUCCESS`.
 - Follow Go initialisms: `TIID`, `TIRunContext`, `GetPreviousTI`.
-- A helper that needs the caller to hold the Dag's lock ends in `Locked` and starts with a verb: `serializeTaskLocked`, `checkLoopExitsLocked`.
+- A helper that needs the caller to hold the Dag's lock ends in `Locked`, such as `serializeTaskLocked`.
 - An exported method on an `internal/` type becomes public API when `airflow/` aliases the type. Keep such a method unexported.
 - Do not name a local variable after a type of the same package, such as `failure`.
-- An explicit ID that clashes panics in `addTask`. A new task kind keeps that rule.
 - Go maps iterate in random order. Sort keys before encoding, and specify the order core reads, since Postgres JSONB reorders object keys.
