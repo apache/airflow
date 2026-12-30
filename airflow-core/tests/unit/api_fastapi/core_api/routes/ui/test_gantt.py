@@ -17,6 +17,7 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
 from operator import attrgetter
 from unittest.mock import ANY
 
@@ -618,3 +619,84 @@ class TestGetGanttDataEndpoint:
                 f"/gantt/{DAG_ID}/invalid_run", params={"start_date_gte": "2025-01-01T00:00:00Z"}
             )
         assert response.status_code == 404
+
+
+class TestGanttForecast:
+    def test_requires_task_and_run_access(self, unauthorized_test_client):
+        response = unauthorized_test_client.get(f"/gantt/{DAG_ID}/run_1/forecast")
+        assert response.status_code == 403
+
+    def test_missing_run(self, test_client):
+        assert test_client.get(f"/gantt/{DAG_ID}/unknown/forecast").status_code == 404
+
+    @pytest.fixture
+    def forecast_run(self, dag_maker, session, time_machine):
+        now = timezone.datetime(2025, 1, 25)
+        time_machine.move_to(now, tick=False)
+        with dag_maker("forecast", serialized=True):
+            EmptyOperator(task_id="left")
+        old = dag_maker.create_dagrun(
+            run_id="old", logical_date=now - timedelta(days=10), state=DagRunState.SUCCESS
+        )
+        old.task_instances[0].state = TaskInstanceState.SUCCESS
+        old.task_instances[0].start_date = old.logical_date
+        old.task_instances[0].end_date = old.logical_date + timedelta(seconds=1)
+        session.flush()
+
+        with dag_maker("forecast", serialized=True):
+            left = EmptyOperator(task_id="left")
+            right = EmptyOperator(task_id="right")
+            [left, right] >> EmptyOperator(task_id="join")
+
+        for days, seconds in [(5, 40), (4, 60), (3, 9000), (2, 1), (-1, 2)]:
+            start = now - timedelta(days=days)
+            history = dag_maker.create_dagrun(
+                run_id=f"history_{days}",
+                logical_date=start,
+                run_after=start,
+                state=DagRunState.FAILED if days == 2 else DagRunState.SUCCESS,
+            )
+            for ti in history.task_instances:
+                ti.state = TaskInstanceState.SUCCESS
+                ti.start_date = start
+                ti.end_date = start + timedelta(seconds=seconds)
+        run = dag_maker.create_dagrun(run_id="active", logical_date=now, run_after=now)
+        session.commit()
+        return run
+
+    def test_versioned_medians_in_dependency_order(self, test_client, forecast_run):
+        response = test_client.get("/gantt/forecast/active/forecast")
+        assert response.status_code == 200, response.text
+        forecast = response.json()
+        assert forecast["minimum_samples"] == 3
+        assert forecast["history_limit"] == 20
+        assert forecast["tasks"][-1] == {
+            "task_id": "join",
+            "upstream_task_ids": ["left", "right"],
+            "median_seconds": 60,
+        }
+        assert {task["task_id"]: task["median_seconds"] for task in forecast["tasks"]} == {
+            "left": 60,
+            "right": 60,
+            "join": 60,
+        }
+
+    def test_insufficient_successful_samples(self, test_client, forecast_run, session):
+        ti = session.scalar(
+            select(TaskInstance).where(
+                TaskInstance.dag_id == "forecast",
+                TaskInstance.run_id == "history_3",
+                TaskInstance.task_id == "left",
+            )
+        )
+        ti.state = TaskInstanceState.SKIPPED
+        session.commit()
+        forecast = test_client.get("/gantt/forecast/active/forecast").json()
+        assert {task["task_id"]: task["median_seconds"] for task in forecast["tasks"]} == {
+            "left": None,
+            "right": 60,
+            "join": 60,
+        }
+
+    def test_completed_run_needs_no_estimate(self, test_client, forecast_run):
+        assert test_client.get("/gantt/forecast/history_3/forecast").json()["tasks"] == []

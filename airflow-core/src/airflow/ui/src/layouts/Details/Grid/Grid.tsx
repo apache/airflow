@@ -67,7 +67,7 @@ type Props = {
   readonly limit: number;
   readonly offset: number;
   readonly onJumpToLatest: () => void;
-  readonly renderGantt?: (history: ReadonlyMap<string, GridTISummaries>) => ReactNode;
+  readonly renderGantt?: (summariesByRunId: ReadonlyMap<string, GridTISummaries>) => ReactNode;
   readonly runAfterGte?: string;
   readonly runAfterLte?: string;
   readonly runIdPattern?: string | undefined;

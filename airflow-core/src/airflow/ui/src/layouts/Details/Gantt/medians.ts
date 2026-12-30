@@ -16,259 +16,133 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import type {
-  EdgeResponse,
-  GridRunsResponse,
-  GridTISummaries,
-  LightGridTaskInstanceSummary,
-} from "openapi/requests";
-
-import { median } from "src/utils/median";
+import type { GanttForecast, GanttTaskInstance, LightGridTaskInstanceSummary } from "openapi/requests";
 
 import type { GanttDataItem } from "./utils";
 
-const collectDurations = (
-  tasks: Array<LightGridTaskInstanceSummary>,
-  samples: Map<string, Array<number>>,
-) => {
-  for (const task of tasks) {
-    const values = samples.get(task.task_id);
-
-    if (
-      values &&
-      values.length < 3 &&
-      task.state === "success" &&
-      task.min_start_date !== null &&
-      task.max_end_date !== null &&
-      (task.mapped_count ?? 0) === 0 &&
-      (task.loop_iterations_count ?? 0) === 0
-    ) {
-      const duration = Date.parse(task.max_end_date) - Date.parse(task.min_start_date);
-
-      if (duration > 0) {
-        values.push(duration);
-      }
-    }
-  }
-};
-
-// Only use successful executions in earlier Grid columns. Queuing time isn't execution time.
-type HistoryRun = Pick<GridRunsResponse, "dag_id" | "run_after" | "run_id" | "state">;
-
-export const getTaskMedians = ({
-  history,
-  items,
-  pending,
-  runs,
-  selectedRun,
-}: {
-  history: ReadonlyMap<string, GridTISummaries> | undefined;
-  items: Array<GanttDataItem>;
-  pending?: ReadonlySet<string>;
-  runs: Array<HistoryRun>;
-  selectedRun: HistoryRun | undefined;
-}): Map<string, number> => {
-  if (!history || !selectedRun || (selectedRun.state !== "running" && selectedRun.state !== "failed")) {
-    return new Map();
-  }
-  const samples = new Map<string, Array<number>>();
-
-  pending?.forEach((id) => samples.set(id, []));
-  for (const item of items) {
-    if (
-      (item.state === "running" || item.state === "failed") &&
-      !item.isGroup &&
-      !item.isMapped &&
-      (item.mapIndex ?? -1) === -1 &&
-      !item.loopIteration
-    ) {
-      samples.set(item.taskId, []);
-    }
-  }
-  if (!samples.size) {
-    return new Map();
-  }
-  const previous = runs
-    .filter((run) => Date.parse(run.run_after) < Date.parse(selectedRun.run_after))
-    .sort((first, second) => Date.parse(second.run_after) - Date.parse(first.run_after));
-
-  for (const run of previous) {
-    const summary = history.get(run.run_id);
-
-    if (summary?.dag_id === selectedRun.dag_id) {
-      collectDurations(summary.task_instances, samples);
-    }
-  }
-
-  const medians = new Map<string, number>();
-
-  for (const [id, values] of samples) {
-    if (values.length > 0) {
-      medians.set(id, median(values));
-    }
-  }
-
-  return medians;
-};
-
-export const withRunningMedians = (items: Array<GanttDataItem>, medians: ReadonlyMap<string, number>) =>
-  items.map((item) => {
-    const medianMs = medians.get(item.taskId);
-
-    return item.state === "running" && medianMs !== undefined ? { ...item, medianMs } : item;
-  });
-
 export type Estimate = { blocked?: boolean; end: number; retryAt?: number; start: number; waitFrom?: number };
 
-// A pending task becomes predictable only when every direct predecessor has a known finish.
-// Missing history, blocked branches and cycles remain unresolved.
-export const estimatePendingTasks = ({
-  edges,
-  failed = new Set<string>(),
+type Attempt = Pick<GanttTaskInstance, "end_date" | "start_date" | "task_id" | "try_number">;
+type Summary = Pick<
+  LightGridTaskInstanceSummary,
+  "loop_iterations_count" | "mapped_count" | "retry_at" | "state" | "task_id"
+>;
+
+// The API returns durations in dependency order. Only live progress changes between chart refreshes.
+export const projectForecast = ({
+  attempts,
+  forecast,
   items,
-  medians,
   now,
-  pending,
-  retries,
-  upstreamFailed,
+  summaries,
 }: {
-  edges: ReadonlyArray<EdgeResponse>;
-  failed?: ReadonlySet<string>;
+  attempts: ReadonlyArray<Attempt>;
+  forecast: GanttForecast | undefined;
   items: Array<GanttDataItem>;
-  medians: ReadonlyMap<string, number>;
   now: number;
-  pending: ReadonlySet<string>;
-  retries?: ReadonlyMap<string, number>;
-  upstreamFailed?: ReadonlySet<string>;
+  summaries: ReadonlyArray<Summary>;
 }) => {
   const estimates = new Map<string, Estimate>();
-  const blocked = new Set(upstreamFailed);
-  const failures = new Map<string, GanttDataItem>();
-  const children = new Map<string, Array<string>>();
-  const remaining = new Map<string, number>();
-  const readyAt = new Map<string, number>();
-  const finish = new Map<string, number>();
-  const lastEnd = new Map<string, number>();
+  const running = new Map<string, number>();
+  const finishes = new Map<string, number>();
+  const blocked = new Set<string>();
+  const current = new Map(summaries.map((task) => [task.task_id, task]));
+  const latest = new Map<string, Attempt>();
 
-  for (const item of items) {
-    if (
-      failed.has(item.taskId) &&
-      item.state === "failed" &&
-      item.x[1] > (failures.get(item.taskId)?.x[1] ?? -Infinity)
-    ) {
-      failures.set(item.taskId, item);
-    }
-    if (retries?.has(item.taskId)) {
-      lastEnd.set(item.taskId, Math.max(lastEnd.get(item.taskId) ?? 0, item.x[1]));
-    }
-    if (item.state === "success" && !pending.has(item.taskId)) {
-      finish.set(item.taskId, now);
-    }
-    if (item.state === "running" && item.medianMs !== undefined) {
-      finish.set(item.taskId, Math.max(now, item.x[0] + item.medianMs));
+  for (const attempt of attempts) {
+    if (attempt.try_number > (latest.get(attempt.task_id)?.try_number ?? -1)) {
+      latest.set(attempt.task_id, attempt);
     }
   }
-  // An archived attempt may precede a successful retry. Only current failures block children.
-  for (const [taskId, item] of failures) {
-    const duration = medians.get(taskId);
 
-    if (duration !== undefined) {
-      const end = item.x[0] + duration;
+  let end = now;
 
-      if (end > item.x[1]) {
-        estimates.set(taskId, { blocked: true, end, start: item.x[1] });
+  for (const { median_seconds: seconds, task_id: id, upstream_task_ids: parents } of forecast?.tasks ?? []) {
+    const task = current.get(id);
+
+    if (!task) {
+      continue;
+    }
+    const { state } = task;
+
+    if (state === "success" || state === "skipped" || state === "removed") {
+      finishes.set(id, now);
+      continue;
+    }
+    if (state === "failed" || state === "upstream_failed") {
+      blocked.add(id);
+    }
+    if (seconds === null || Boolean(task.mapped_count) || Boolean(task.loop_iterations_count)) {
+      continue;
+    }
+    const duration = seconds * 1000;
+    const attempt = latest.get(id);
+    let finish: number;
+
+    if (state === "running" || state === "failed") {
+      if (!attempt?.start_date) {
+        continue;
       }
-      finish.set(taskId, Math.max(now, item.x[1], end));
-    }
-  }
-  for (const { source_id: source, target_id: target } of edges) {
-    if (pending.has(target)) {
-      const next = children.get(source) ?? [];
+      finish = Date.parse(attempt.start_date) + duration;
+      if (state === "running") {
+        // Once the median is exceeded there is no reliable finish for dependent tasks.
+        if (finish <= now) {
+          continue;
+        }
+        running.set(id, duration);
+      } else if (attempt.end_date && Date.parse(attempt.end_date) < finish) {
+        estimates.set(id, { blocked: true, end: finish, start: Date.parse(attempt.end_date) });
+      }
+    } else if (
+      state === null ||
+      state === "queued" ||
+      state === "scheduled" ||
+      state === "up_for_retry" ||
+      state === "upstream_failed"
+    ) {
+      if (parents.some((parent) => !finishes.has(parent)) || (state === "up_for_retry" && !task.retry_at)) {
+        continue;
+      }
+      if (parents.some((parent) => blocked.has(parent))) {
+        blocked.add(id);
+      }
+      const retryAt = state === "up_for_retry" && task.retry_at ? Date.parse(task.retry_at) : undefined;
+      const waitFrom = retryAt !== undefined && attempt?.end_date ? Date.parse(attempt.end_date) : undefined;
+      const start = parents.reduce(
+        (ready, parent) => Math.max(ready, finishes.get(parent) ?? now),
+        Math.max(now, retryAt ?? now, waitFrom ?? now),
+      );
 
-      next.push(target);
-      children.set(source, next);
-      remaining.set(target, (remaining.get(target) ?? 0) + 1);
-    }
-  }
-  const queue = [...finish.keys(), ...[...pending].filter((id) => !remaining.has(id))];
-
-  for (const id of queue) {
-    const duration = medians.get(id);
-
-    if (pending.has(id) && duration !== undefined) {
-      const retryAt = retries?.get(id);
-      const start = Math.max(readyAt.get(id) ?? now, retryAt ?? now, lastEnd.get(id) ?? now);
-      const end = start + duration;
-
+      finish = start + duration;
       estimates.set(id, {
-        ...(blocked.has(id) ? { blocked: true } : {}),
-        end,
+        blocked: blocked.has(id),
+        end: finish,
         retryAt: retryAt !== undefined && retryAt > now ? retryAt : undefined,
         start,
-        waitFrom: lastEnd.get(id),
+        waitFrom,
       });
-      finish.set(id, end);
+    } else {
+      continue;
     }
-    const ready = finish.get(id);
-
-    if (ready !== undefined) {
-      children.get(id)?.forEach((child) => {
-        if (failed.has(id) || blocked.has(id)) {
-          blocked.add(child);
-        }
-        readyAt.set(child, Math.max(readyAt.get(child) ?? now, ready));
-        const count = (remaining.get(child) ?? 0) - 1;
-
-        remaining.set(child, count);
-        if (count === 0) {
-          queue.push(child);
-        }
-      });
-    }
+    finishes.set(id, Math.max(now, finish));
+    end = Math.max(end, finish);
   }
 
-  return estimates;
-};
+  return {
+    blocked: blocked.size > 0,
+    end: !blocked.size && finishes.size === forecast?.tasks.length && end > now ? end : null,
+    estimates,
+    items: items.map((item) => {
+      const medianMs = running.get(item.taskId);
 
-// Parallel branches overlap. The last outstanding task to finish determines the Dag estimate.
-export const estimateDagCompletion = ({
-  estimates,
-  items,
-  now,
-  tasks,
-}: {
-  estimates: ReadonlyMap<string, Estimate>;
-  items: Array<GanttDataItem>;
-  now: number;
-  tasks: ReadonlyArray<Pick<LightGridTaskInstanceSummary, "state" | "task_id">>;
-}): number | null => {
-  const finishes = new Map<string, number>();
-
-  for (const item of items) {
-    if (item.state === "running" && item.medianMs !== undefined) {
-      finishes.set(item.taskId, item.x[0] + item.medianMs);
-    }
-  }
-  let latest = now;
-
-  for (const task of tasks) {
-    if (
-      task.state === "running" ||
-      task.state === "up_for_retry" ||
-      task.state === "queued" ||
-      task.state === "scheduled" ||
-      task.state === null
-    ) {
-      const end = task.state === "running" ? finishes.get(task.task_id) : estimates.get(task.task_id)?.end;
-
-      if (end === undefined) {
-        return null;
-      }
-      latest = Math.max(latest, end);
-    } else if (task.state !== "success" && task.state !== "skipped" && task.state !== "removed") {
-      return null;
-    }
-  }
-
-  return latest > now ? latest : null;
+      return item.state === "running" &&
+        medianMs !== undefined &&
+        !item.isGroup &&
+        !item.isMapped &&
+        (item.mapIndex ?? -1) === -1 &&
+        !item.loopIteration
+        ? { ...item, medianMs }
+        : item;
+    }),
+  };
 };

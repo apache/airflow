@@ -25,7 +25,7 @@ import { useParams, useSearchParams } from "react-router-dom";
 import {
   useDeadlinesServiceGetDeadlines,
   useGanttServiceGetGanttData,
-  useStructureServiceStructureData,
+  useGanttServiceGetGanttForecast,
 } from "openapi/queries";
 import type { DagRunState, DagRunType, GridTISummaries } from "openapi/requests/types.gen";
 
@@ -48,7 +48,7 @@ import { useGridTiSummariesStream } from "src/queries/useGridTISummaries";
 import { isStatePending, useAutoRefresh } from "src/utils";
 
 import { GanttTimeline } from "./GanttTimeline";
-import { estimateDagCompletion, estimatePendingTasks, getTaskMedians, withRunningMedians } from "./medians";
+import { projectForecast } from "./medians";
 import {
   buildGanttRowSegments,
   computeGanttTimeRangeMs,
@@ -60,7 +60,6 @@ const GANTT_STANDALONE_VIRTUALIZER_PADDING_START_PX = GANTT_TOP_PADDING_PX + GAN
 
 type Props = {
   readonly dagRunState?: DagRunState | undefined;
-  readonly history?: ReadonlyMap<string, GridTISummaries>;
   readonly limit: number;
   readonly offset?: number;
   readonly runAfterGte?: string | undefined;
@@ -68,12 +67,12 @@ type Props = {
   readonly runIdPattern?: string | undefined;
   readonly runType?: DagRunType | undefined;
   readonly sharedScrollContainerRef?: RefObject<HTMLDivElement | null>;
+  readonly sharedSummaries?: ReadonlyMap<string, GridTISummaries>;
   readonly triggeringUser?: string | undefined;
 };
 
 export const Gantt = ({
   dagRunState,
-  history,
   limit,
   offset,
   runAfterGte,
@@ -81,6 +80,7 @@ export const Gantt = ({
   runIdPattern,
   runType,
   sharedScrollContainerRef,
+  sharedSummaries,
   triggeringUser,
 }: Props) => {
   const standaloneScrollRef = useRef<HTMLDivElement | null>(null);
@@ -131,15 +131,19 @@ export const Gantt = ({
   const selectedRun = gridRuns?.find((run) => run.run_id === runId);
   const refetchInterval = useAutoRefresh({ dagId });
 
-  const { summariesByRunId } = useGridTiSummariesStream({
+  // Grid's stream contains the selected run already, except when Gantt needs a date window.
+  const dateFiltered = [startDateGte, startDateLte, endDateGte, endDateLte].some(Boolean);
+  const shared = dateFiltered ? undefined : sharedSummaries;
+  const { summariesByRunId: standalone } = useGridTiSummariesStream({
     dagId,
     endDateGte,
     endDateLte,
-    runIds: runId && selectedRun ? [runId] : [],
+    runIds: !shared && runId && selectedRun ? [runId] : [],
     startDateGte,
     startDateLte,
-    states: selectedRun ? [selectedRun.state] : [],
+    states: !shared && selectedRun ? [selectedRun.state] : [],
   });
+  const summariesByRunId = shared ?? standalone;
   const gridTiSummaries = summariesByRunId.get(runId);
   const summariesLoading = Boolean(runId && selectedRun && !summariesByRunId.has(runId));
 
@@ -212,99 +216,35 @@ export const Gantt = ({
   const active = selectedRun?.state === "running" || selectedRun?.state === "failed";
   const now =
     selectedRun?.state === "failed" && selectedRun.end_date ? Date.parse(selectedRun.end_date) : updatedAt;
-  const versionNumber = selectedRun?.dag_versions?.at(-1)?.version_number;
-  const visible = new Set(flatNodes.map((node) => node.id));
-  const waiting = new Set(
-    allTries
-      .filter(
-        (instance) =>
-          !isLoading &&
-          visible.has(instance.task_id) &&
-          instance.start_date === null &&
-          !instance.is_mapped &&
-          !instance.loop_iteration &&
-          (instance.state === null || instance.state === "queued" || instance.state === "scheduled"),
-      )
-      .map((instance) => instance.task_id),
-  );
-  // Gantt returns the failed attempt. Grid carries the time of the next try.
-  const retries = new Map<string, number>();
-
-  const failed = new Set<string>();
-  const upstreamFailed = new Set<string>();
-
-  for (const task of gridSummaries) {
-    if (task.state === "failed") {
-      failed.add(task.task_id);
-    }
-    if (task.state === "upstream_failed" && visible.has(task.task_id)) {
-      upstreamFailed.add(task.task_id);
-      waiting.add(task.task_id);
-    }
-    if (
-      task.state === "up_for_retry" &&
-      visible.has(task.task_id) &&
-      task.retry_at &&
-      !task.mapped_count &&
-      !task.loop_iterations_count
-    ) {
-      const retryAt = Date.parse(task.retry_at);
-
-      if (Number.isFinite(retryAt)) {
-        retries.set(task.task_id, retryAt);
-        waiting.add(task.task_id);
-      }
-    }
-  }
-  const { data: structure } = useStructureServiceStructureData({ dagId, versionNumber }, undefined, {
-    enabled: Boolean(!isLoading && history && active && waiting.size && versionNumber !== undefined),
+  const { data: forecast } = useGanttServiceGetGanttForecast({ dagId, runId }, undefined, {
+    enabled: Boolean(dagId && runId && active),
+    refetchInterval: false,
+    staleTime: Infinity,
   });
-  const pending = new Set(
-    active
-      ? structure?.nodes
-          .filter(
-            (node) =>
-              node.type === "task" &&
-              !node.children &&
-              !node.is_mapped &&
-              !node.is_loop &&
-              waiting.has(node.id),
-          )
-          .map((node) => node.id)
-      : undefined,
-  );
-  const medians = getTaskMedians({
-    history,
+  const snapshot =
+    active && !isLoading && ganttData?.run_id === runId && ganttData.dag_id === dagId ? forecast : undefined;
+  const projection = projectForecast({
+    attempts: allTries,
+    forecast: snapshot,
     items: ganttDataItems,
-    pending,
-    runs: gridRuns ?? [],
-    selectedRun,
-  });
-  const allDataItems = [...withRunningMedians(ganttDataItems, medians), ...mappedDataItems];
-  const estimates = estimatePendingTasks({
-    edges: structure?.edges ?? [],
-    failed,
-    items: allDataItems,
-    medians,
     now,
-    pending,
-    retries,
-    upstreamFailed,
+    summaries: gridSummaries,
   });
-  const filtered = [filterRoot, startDateGte, startDateLte, endDateGte, endDateLte].some(Boolean);
-  const blocked = selectedRun?.state === "failed" || failed.size > 0 || upstreamFailed.size > 0;
+  const allDataItems = [...projection.items, ...mappedDataItems];
+  const visible = new Set(flatNodes.map((node) => node.id));
+  const estimates = new Map([...projection.estimates].filter(([id]) => visible.has(id)));
+  const blocked = selectedRun?.state === "failed" || projection.blocked;
   const completion =
-    active && !isLoading
+    snapshot && selectedRun
       ? {
           blocked,
           deadline:
             deadline?.dag_run_id === runId && deadline.dag_id === dagId
               ? { missed: deadline.missed, time: deadline.deadline_time }
               : undefined,
-          end:
-            filtered || blocked
-              ? null
-              : estimateDagCompletion({ estimates, items: allDataItems, now, tasks: gridSummaries }),
+          end: dateFiltered || blocked ? null : projection.end,
+          historyLimit: snapshot.history_limit,
+          minimumSamples: snapshot.minimum_samples,
           now,
           start: selectedRun.start_date,
         }

@@ -21,6 +21,8 @@ import dayjs from "dayjs";
 import { useTranslation } from "react-i18next";
 import { FiAlertTriangle, FiClock } from "react-icons/fi";
 
+import { Tooltip } from "src/system-components";
+
 import { GANTT_TOP_PADDING_PX } from "src/layouts/Details/Grid/constants";
 
 import { useTimezone } from "src/context/timezone";
@@ -30,6 +32,8 @@ export type Completion = {
   blocked: boolean;
   deadline?: { missed: boolean; time: string };
   end: number | null;
+  historyLimit: number;
+  minimumSamples: number;
   now: number;
   start: string | null;
 };
@@ -103,7 +107,6 @@ export const ForecastHeader = ({ chartWidth, completion }: Props) => {
         ms="auto"
         px={compact ? 1 : 3}
         py={1}
-        title={translate("durationChart.completionHint")}
       >
         {elapsed ? (
           <Flex direction={compact ? "row" : "column"} gap={compact ? 1 : 0}>
@@ -112,10 +115,17 @@ export const ForecastHeader = ({ chartWidth, completion }: Props) => {
           </Flex>
         ) : undefined}
         <Box>
-          <Flex align="center" color="fg.muted" gap={1}>
-            <FiClock aria-hidden />
-            {translate("durationChart.completion")}
-          </Flex>
+          <Tooltip
+            content={translate("durationChart.completionHint", {
+              limit: completion.historyLimit,
+              minimum: completion.minimumSamples,
+            })}
+          >
+            <Flex align="center" as="button" color="fg.muted" cursor="help" gap={1}>
+              <FiClock aria-hidden />
+              {translate("durationChart.completion")}
+            </Flex>
+          </Tooltip>
           {end === null ? (
             <Text color={blocked ? "failed.fg" : "fg.muted"}>
               {translate(blocked ? "durationChart.blocked" : "durationChart.incomplete")}

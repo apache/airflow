@@ -331,10 +331,9 @@ export const DetailsLayout = ({ error }: Props) => {
                           limit={limit}
                           offset={offset}
                           onJumpToLatest={handleJumpToLatest}
-                          renderGantt={(history) => (
+                          renderGantt={(summariesByRunId) => (
                             <Gantt
                               dagRunState={dagRunStateFilter}
-                              history={history}
                               limit={limit}
                               offset={offset}
                               runAfterGte={runAfterGte}
@@ -342,6 +341,7 @@ export const DetailsLayout = ({ error }: Props) => {
                               runIdPattern={runIdPatternFilter}
                               runType={runTypeFilter}
                               sharedScrollContainerRef={sharedGridGanttScrollRef}
+                              sharedSummaries={summariesByRunId}
                               triggeringUser={triggeringUserFilter}
                             />
                           )}

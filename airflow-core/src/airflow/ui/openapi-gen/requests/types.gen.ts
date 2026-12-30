@@ -3590,12 +3590,30 @@ export type ExtraMenuItem = {
 };
 
 /**
+ * Versioned task estimates in dependency order, independent of the visible Grid columns.
+ */
+export type GanttForecast = {
+    history_limit: number;
+    minimum_samples: number;
+    tasks: Array<GanttTaskForecast>;
+};
+
+/**
  * Response for Gantt chart endpoint.
  */
 export type GanttResponse = {
     dag_id: string;
     run_id: string;
     task_instances: Array<GanttTaskInstance>;
+};
+
+/**
+ * Task dependencies and expected execution time, excluding queue delays.
+ */
+export type GanttTaskForecast = {
+    task_id: string;
+    upstream_task_ids: Array<(string)>;
+    median_seconds: number | null;
 };
 
 /**
@@ -6355,6 +6373,13 @@ export type GetGanttDataData = {
 };
 
 export type GetGanttDataResponse = GanttResponse;
+
+export type GetGanttForecastData = {
+    dagId: string;
+    runId: string;
+};
+
+export type GetGanttForecastResponse = GanttForecast;
 
 export type GetCalendarData = {
     dagId: string;
@@ -10968,6 +10993,25 @@ export type $OpenApiTs = {
                  * Successful Response
                  */
                 200: GanttResponse;
+                /**
+                 * Not Found
+                 */
+                404: HTTPExceptionResponse;
+                /**
+                 * Validation Error
+                 */
+                422: HTTPValidationError;
+            };
+        };
+    };
+    '/ui/gantt/{dag_id}/{run_id}/forecast': {
+        get: {
+            req: GetGanttForecastData;
+            res: {
+                /**
+                 * Successful Response
+                 */
+                200: GanttForecast;
                 /**
                  * Not Found
                  */

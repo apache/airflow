@@ -209,13 +209,14 @@ have distinct colors. A dashed line marks the wait before a scheduled retry.
 The chart shows the earliest deadline for the run when available. A warning appears if the
 estimated finish falls after the deadline. A missed deadline uses the error color.
 
-The chart uses up to three recent successful executions of each task from earlier runs visible in
-Grid. With one sample, the estimate is that duration. With two, it is their average. With three,
-it is the median. Changing the visible runs can change the estimates.
+The chart uses the median duration of each task across the last 20 successful runs of the
+same Dag version before the selected run. Each task needs at least three successful executions
+with a positive duration. Changing the visible Grid columns does not change this sample.
+Hover over the estimated completion label to see how Airflow calculates the estimate.
 
 The estimated finish follows the longest remaining branch and includes scheduled retry waits.
-It assumes overdue tasks finish now and excludes future queue delays. If a branch is blocked or
-cannot be estimated, the chart omits the overall finish time.
+It excludes future queue delays. The chart omits the overall finish time if a branch is blocked,
+a running task has exceeded its median duration, or any remaining work cannot be estimated.
 
 .. _ui-graph-view:
 

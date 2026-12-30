@@ -2700,6 +2700,19 @@ export const ensureUseGanttServiceGetGanttDataData = (queryClient: QueryClient, 
   startDateLte?: string | null | undefined;
 }) => queryClient.ensureQueryData({ queryKey: Common.UseGanttServiceGetGanttDataKeyFn({ dagId, endDateGt, endDateGte, endDateLt, endDateLte, mapIndexGte, mapIndexLte, mappedTaskIds, runId, startDateGt, startDateGte, startDateLt, startDateLte }), queryFn: () => GanttService.getGanttData({ dagId, endDateGt, endDateGte, endDateLt, endDateLte, mapIndexGte, mapIndexLte, mappedTaskIds, runId, startDateGt, startDateGte, startDateLt, startDateLte }) });
 /**
+* Get Gantt Forecast
+* Estimate task durations from earlier successful runs of the same Dag version.
+* @param data The data for the request.
+* @param data.dagId
+* @param data.runId
+* @returns GanttForecast Successful Response
+* @throws ApiError
+*/
+export const ensureUseGanttServiceGetGanttForecastData = (queryClient: QueryClient, { dagId, runId }: {
+  dagId: string;
+  runId: string;
+}) => queryClient.ensureQueryData({ queryKey: Common.UseGanttServiceGetGanttForecastKeyFn({ dagId, runId }), queryFn: () => GanttService.getGanttForecast({ dagId, runId }) });
+/**
 * Get Calendar
 * Get calendar data for a Dag including historical and planned Dag runs.
 * @param data The data for the request.

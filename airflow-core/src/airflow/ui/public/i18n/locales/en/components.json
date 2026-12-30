@@ -86,7 +86,7 @@
     "blocked": "Blocked by failed tasks",
     "blockedEstimate": "Blocked · estimate",
     "completion": "Estimated Dag completion",
-    "completionHint": "Based on up to three recent successes per task in Grid. Assumes overdue tasks finish now. Excludes future queue delays.",
+    "completionHint": "Uses the median of at least {{minimum}} successful executions per task from up to {{limit}} earlier successful runs of this Dag version, independent of visible Grid columns. The longest remaining path includes scheduled retries and excludes future queue delays. Failed or overdue tasks can prevent an estimate.",
     "duration": "Duration (seconds)",
     "elapsed": "Elapsed",
     "estimated": "Est. {{duration}}",

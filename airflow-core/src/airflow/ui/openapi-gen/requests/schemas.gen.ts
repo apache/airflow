@@ -13977,6 +13977,30 @@ export const $ExtraMenuItem = {
     description: 'Define a menu item that can be added to the menu by auth managers or plugins.'
 } as const;
 
+export const $GanttForecast = {
+    properties: {
+        history_limit: {
+            type: 'integer',
+            title: 'History Limit'
+        },
+        minimum_samples: {
+            type: 'integer',
+            title: 'Minimum Samples'
+        },
+        tasks: {
+            items: {
+                '$ref': '#/components/schemas/GanttTaskForecast'
+            },
+            type: 'array',
+            title: 'Tasks'
+        }
+    },
+    type: 'object',
+    required: ['history_limit', 'minimum_samples', 'tasks'],
+    title: 'GanttForecast',
+    description: 'Versioned task estimates in dependency order, independent of the visible Grid columns.'
+} as const;
+
 export const $GanttResponse = {
     properties: {
         dag_id: {
@@ -13999,6 +14023,37 @@ export const $GanttResponse = {
     required: ['dag_id', 'run_id', 'task_instances'],
     title: 'GanttResponse',
     description: 'Response for Gantt chart endpoint.'
+} as const;
+
+export const $GanttTaskForecast = {
+    properties: {
+        task_id: {
+            type: 'string',
+            title: 'Task Id'
+        },
+        upstream_task_ids: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Upstream Task Ids'
+        },
+        median_seconds: {
+            anyOf: [
+                {
+                    type: 'number'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Median Seconds'
+        }
+    },
+    type: 'object',
+    required: ['task_id', 'upstream_task_ids', 'median_seconds'],
+    title: 'GanttTaskForecast',
+    description: 'Task dependencies and expected execution time, excluding queue delays.'
 } as const;
 
 export const $GanttTaskInstance = {

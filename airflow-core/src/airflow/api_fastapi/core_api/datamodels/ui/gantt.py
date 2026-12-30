@@ -52,3 +52,19 @@ class GanttResponse(BaseModel):
     dag_id: str
     run_id: str
     task_instances: list[GanttTaskInstance]
+
+
+class GanttTaskForecast(BaseModel):
+    """Task dependencies and expected execution time, excluding queue delays."""
+
+    task_id: str
+    upstream_task_ids: list[str]
+    median_seconds: float | None
+
+
+class GanttForecast(BaseModel):
+    """Versioned task estimates in dependency order, independent of the visible Grid columns."""
+
+    history_limit: int
+    minimum_samples: int
+    tasks: list[GanttTaskForecast]
