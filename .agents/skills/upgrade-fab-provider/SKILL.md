@@ -70,9 +70,8 @@ first when in doubt: `git show c72b6613fd`.
    a green alignment test does not prove the transplant is unnecessary — a
    security fix may live inside a method Airflow vendors (see the 5.2.2 worked
    example below).
-7. `providers/fab/src/airflow/providers/fab/www/**` + `providers/fab/www-hash.txt`
-   — only if the new FAB ships changed static assets / templates that are
-   re-vendored (see Step 6).
+7. `providers/fab/src/airflow/providers/fab/www/**` — only if the new FAB
+   ships changed static assets / templates that are re-vendored (see Step 6).
 8. `providers/fab/src/airflow/providers/fab/migrations/versions/**` — only if the
    new FAB version ships DB migrations (see Step 7).
 
@@ -181,9 +180,11 @@ prek run compile-fab-assets --all-files
 ```
 
 This runs `scripts/ci/prek/compile_provider_assets.py fab` (pnpm build over
-`www/`) and rewrites `providers/fab/www-hash.txt`. A patch bump usually does
-**not** touch assets — skip this step unless FAB's templates/static changed.
-Commit the regenerated `www-hash.txt` if it changed.
+`www/`) and rewrites `providers/fab/www-hash.txt`. That file is a local build
+fingerprint and is git-ignored (`providers/fab/.gitignore`), so there is nothing
+to commit for it: commit the re-vendored sources under `www/`. A patch bump
+usually does **not** touch assets — skip this step unless FAB's
+templates/static changed.
 
 ### Step 7 — DB migrations (only if FAB ships them)
 
