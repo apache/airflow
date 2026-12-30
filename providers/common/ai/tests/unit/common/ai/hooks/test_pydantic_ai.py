@@ -71,9 +71,8 @@ from airflow.providers.common.ai.utils.toolset_base import MaskingCapability
 from airflow.providers.common.compat.module_loading import import_string, qualname
 from airflow.providers.common.compat.sdk import AirflowNotFoundException, BaseHook
 
-from unit.common.ai.hooks.conn_registry import ConnRegistry
-
 from unit.common.ai.code_mode_snippets import AWAIT_SEQUENTIAL
+from unit.common.ai.hooks.conn_registry import ConnRegistry
 
 # Matches the `google...` provider key pydantic-ai expects before the `:model-name`
 # separator, e.g. "google-cloud" out of "google-cloud:gemini-2.5-flash".
