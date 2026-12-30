@@ -209,6 +209,8 @@ class ComputeEngineSSHHook(SSHHook):
 
     @cached_property
     def _oslogin_hook(self) -> OSLoginHook:
+        if self.impersonation_chain:
+            return OSLoginHook(gcp_conn_id=self.gcp_conn_id, impersonation_chain=self.impersonation_chain)
         return OSLoginHook(gcp_conn_id=self.gcp_conn_id)
 
     @cached_property

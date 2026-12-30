@@ -54,6 +54,38 @@ class TestComputeEngineHookWithPassedProjectId:
         assert ComputeEngineSSHHook(gcp_conn_id="gcpssh")._oslogin_hook
         mock_os_login_hook.assert_called_with(gcp_conn_id="gcpssh")
 
+    def test_os_login_hook_with_impersonation_chain(self, mocker):
+        mock_os_login_hook = mocker.patch.object(OSLoginHook, "__init__", return_value=None, spec=OSLoginHook)
+
+        assert ComputeEngineSSHHook(impersonation_chain=IMPERSONATION_CHAIN)._oslogin_hook
+        mock_os_login_hook.assert_called_with(
+            gcp_conn_id="google_cloud_default", impersonation_chain=IMPERSONATION_CHAIN
+        )
+
+    @mock.patch("airflow.providers.google.cloud.hooks.compute_ssh.OSLoginHook", autospec=True)
+    def test_authorize_os_login_uses_impersonated_account(self, mock_os_login_hook):
+        mock_os_login_hook.return_value._get_credentials_email = IMPERSONATION_CHAIN
+        mock_os_login_hook.return_value.import_ssh_public_key.return_value.login_profile.posix_accounts = [
+            mock.MagicMock(spec=["username"], username="sa-username")
+        ]
+
+        hook = ComputeEngineSSHHook(
+            instance_name=TEST_INSTANCE_NAME,
+            zone=TEST_ZONE,
+            project_id=TEST_PROJECT_ID,
+            impersonation_chain=IMPERSONATION_CHAIN,
+        )
+
+        assert hook._authorize_os_login(TEST_PUB_KEY) == "sa-username"
+        mock_os_login_hook.assert_called_once_with(
+            gcp_conn_id="google_cloud_default", impersonation_chain=IMPERSONATION_CHAIN
+        )
+        mock_os_login_hook.return_value.import_ssh_public_key.assert_called_once_with(
+            ssh_public_key={"key": TEST_PUB_KEY, "expiration_time_usec": mock.ANY},
+            project_id=TEST_PROJECT_ID,
+            user=IMPERSONATION_CHAIN,
+        )
+
     @pytest.mark.db_test
     @mock.patch("airflow.providers.google.cloud.hooks.compute_ssh.ComputeEngineHook")
     @mock.patch("airflow.providers.google.cloud.hooks.compute_ssh.paramiko")
