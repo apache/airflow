@@ -800,6 +800,7 @@ class TestCliConfigUpdate:
         written_cfg = cfg_file.read_text()
         assert "S3cr3tPassword" in written_cfg, "--fix must write real values to airflow.cfg."
         assert "< hidden >" not in written_cfg
+
     @conf_vars({("core", "executor"): "SequentialExecutor"})
     def test_update_config_fix_writes_multiline_values_readably(self, tmp_path, monkeypatch, capsys):
         # regression test for https://github.com/apache/airflow/issues/79344:
@@ -839,4 +840,15 @@ class TestCliConfigUpdate:
         assert reparsed.get("dag_processor", "dag_bundle_config_list") == expected.get(
             "dag_processor", "dag_bundle_config_list"
         )
+
+    def test_write_custom_config_handles_empty_value(self, tmp_path):
+        import io
+
+        from airflow.configuration import AirflowConfigParser
+
+        parser = AirflowConfigParser()
+        parser.read_string("[core]\nempty_opt =\n")
+        buf = io.StringIO()
+        parser.write_custom_config(buf)
+        assert "empty_opt = " in buf.getvalue()
 

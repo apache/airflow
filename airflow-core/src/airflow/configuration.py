@@ -360,7 +360,7 @@ class AirflowConfigParser(_SharedAirflowConfigParser):
                     section_buffer.write("\n")
             for option, value_str, is_default, mod_comment in options:
                 key = (section.lower(), option.lower())
-                value_lines = str(value_str).splitlines()
+                value_lines = str(value_str).splitlines() or [""]
                 if key in modifications.default_updates and comment_out_defaults:
                     section_buffer.write(f"# {option} = {value_lines[0]}\n")
                     for line in value_lines[1:]:
