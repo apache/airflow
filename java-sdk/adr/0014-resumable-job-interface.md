@@ -45,12 +45,16 @@ ADR records the Java spelling.
    `StoppableOperator` (Java ADR-0012). In one of those, the poll waits with `context.awaitCancellation(interval)` and
    throws when it returns true. In any other task the JVM exits on SIGTERM, which ends the poll. `awaitCancellation`
    throws `IllegalStateException` there, and the task fails without a retry.
+5. A resumable job runs in a `StoppableTask`, a `StoppableOperator`, or a `@Airflow.Task` method with an
+   `@Airflow.OnKill` method. In any other task a kill during `submitJob` ends the JVM before the helper stores the ID
+   (core decision 8), so the next try submits a second job.
 
 ## Example
 
 A job, used by both authoring styles:
 
 ```java
+import java.time.Duration;
 import org.apache.airflow.sdk.Client;
 import org.apache.airflow.sdk.Context;
 import org.apache.airflow.sdk.ResumableJob;
@@ -72,7 +76,16 @@ class SparkJob implements ResumableJob<String, Void> {
   public boolean isJobSucceeded(String status) { return status.equals("FINISHED"); }
 
   @Override
-  public void pollUntilComplete(Context context, Client client, String id) { spark.waitFor(id); }
+  public void pollUntilComplete(Context context, Client client, String id) throws Exception {
+    var status = getJobStatus(context, client, id);
+    while (isJobActive(status)) {
+      if (context.awaitCancellation(Duration.ofSeconds(10))) {
+        throw new IllegalStateException("Airflow asked the task to stop");
+      }
+      status = getJobStatus(context, client, id);
+    }
+    if (!isJobSucceeded(status)) throw new IllegalStateException("Spark job ended as " + status);
+  }
 
   @Override
   public Void getJobResult(Context context, Client client, String id) { return null; }
@@ -91,6 +104,10 @@ public class SparkAnnotationDag {
     var options = ResumableOptions.defaults().externalIdKey("spark_app_id");
     ResumableJobs.execute(context, client, new SparkJob(), options);
   }
+
+  // Makes run_spark a StoppableTask, so a kill lets the helper store the job ID.
+  @Airflow.OnKill(task = "run_spark")
+  public void stopSpark() {}
 }
 ```
 
@@ -100,12 +117,15 @@ Interface style:
 import org.apache.airflow.sdk.*;
 
 public class SparkInterfaceDag {
-  public static class RunSpark implements Task {
+  public static class RunSpark implements StoppableTask {
     @Override
     public void execute(Context context, Client client) throws Exception {
       var options = ResumableOptions.defaults().externalIdKey("spark_app_id");
       ResumableJobs.execute(context, client, new SparkJob(), options);
     }
+
+    @Override
+    public void onKill(Context context) {}
   }
 
   public static DagDef build() {
@@ -123,32 +143,19 @@ import org.apache.airflow.sdk.Client;
 import org.apache.airflow.sdk.Context;
 import org.apache.airflow.sdk.ResumableJobs;
 import org.apache.airflow.sdk.ResumableOptions;
-import org.apache.airflow.sdk.provider.Operator;
 import org.apache.airflow.sdk.provider.ProviderOperator;
+import org.apache.airflow.sdk.provider.StoppableOperator;
 
 @ProviderOperator(module = "airflow.providers.java.apache.spark.operators.spark", name = "SparkSubmitOperator")
-public class SparkSubmitOperatorImpl implements Operator<Void> {
+public class SparkSubmitOperatorImpl implements StoppableOperator<Void> {
   @Override
   public Void execute(Context context, Client client) throws Exception {
     var options = ResumableOptions.defaults().externalIdKey("spark_app_id");
     return ResumableJobs.execute(context, client, new SparkJob(), options);
   }
-}
-```
 
-A job for a `StoppableTask` or a `StoppableOperator` checks for the stop request between status reads:
-
-```java
-@Override
-public void pollUntilComplete(Context context, Client client, String id) throws Exception {
-  var status = getJobStatus(context, client, id);
-  while (isJobActive(status)) {
-    if (context.awaitCancellation(Duration.ofSeconds(10))) {
-      throw new IllegalStateException("Airflow asked the task to stop");
-    }
-    status = getJobStatus(context, client, id);
-  }
-  if (!isJobSucceeded(status)) throw new IllegalStateException("Spark job ended as " + status);
+  @Override
+  public void onKill(Context context, Client client) {}
 }
 ```
 
