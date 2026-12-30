@@ -1061,8 +1061,8 @@ class PydanticAIHook(BaseHook):
         # still wins over the provider's auto-instrumentation.
         caller_instrument = agent_kwargs.pop("instrument", _UNSET)
 
-        # MaskingCapability last, so it is the innermost; see its docstring. AttemptFailureCapability
-        # is added to every agent because a capability function can build CodeMode when the run starts.
+        # AttemptFailureCapability is added to every agent because a capability function can build
+        # CodeMode when the run starts.
         agent_kwargs["capabilities"] = [
             *(agent_kwargs.get("capabilities") or ()),
             AttemptFailureCapability(),
