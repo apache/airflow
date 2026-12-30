@@ -294,7 +294,7 @@ class EC2TerminateInstanceOperator(AwsBaseOperator[EC2Hook]):
         For more information on how to use this operator, take a look at the guide:
         :ref:`howto/operator:EC2TerminateInstanceOperator`
 
-    :param instance_id: ID of the instance to be terminated.
+    :param instance_ids: ID of the instance(s) to be terminated.
     :param aws_conn_id: The Airflow connection used for AWS credentials.
         If this is ``None`` or empty then the default boto3 behaviour is used. If
         running Airflow in a distributed manner and aws_conn_id is None or

@@ -74,8 +74,8 @@ class AzureBlobStorageToS3Operator(BaseOperator):
         in the destination bucket.
     :param s3_acl_policy: Optional The string to specify the canned ACL policy for the
         object to be uploaded in S3
-    :param wasb_extra_kargs: kwargs to pass to WasbHook
-    :param s3_extra_kargs: kwargs to pass to S3Hook
+    :param wasb_extra_args: kwargs to pass to WasbHook
+    :param s3_extra_args: kwargs to pass to S3Hook
     """
 
     template_fields: Sequence[str] = (
