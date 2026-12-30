@@ -191,6 +191,7 @@ might need to run it from the root of Airflow repository - when you run ``uv run
 for all packages are installed and available.
 
 .. code-block:: bash
+
       cd YOUR_DISTRIBUTION_FOLDER
       uv run --group docs build-docs PACKAGE_1 PACKAGE_2
 

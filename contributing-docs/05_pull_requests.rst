@@ -53,6 +53,7 @@ settings and configure git to use your GitHub-provided ``noreply`` address (typi
 If you use the Git CLI, you can set the appropriate configuration by running the following commands:
 
 .. code-block:: bash
+
    # Replace <id> and <username> accordingly with your GitHub user ID and username (from the GitHub settings page)
    git config user.email "<id>+<username>@users.noreply.github.com"
 
