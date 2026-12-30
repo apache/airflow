@@ -16,7 +16,6 @@
 # under the License.
 from __future__ import annotations
 
-import sys
 import threading
 
 import httpx2
@@ -30,8 +29,6 @@ from tests_common.test_utils.config import conf_vars
 
 XCOM_ROUTE = "/xcoms/{dag_id}/{run_id}/{task_id}/{key:path}"
 COUNT_ROUTE = "GET /task-instances/count"
-PYTHON_DIGIT_LIMIT = sys.int_info.default_max_str_digits
-MORE_DIGITS_THAN_PYTHON_CONVERTS = "9" * (PYTHON_DIGIT_LIMIT + 1)
 
 
 def build_api(own_task: str = "mapped", map_index: int | None = None, **run_context) -> InMemoryExecutionAPI:
@@ -48,15 +45,6 @@ def build_api(own_task: str = "mapped", map_index: int | None = None, **run_cont
 
 def send(api: InMemoryExecutionAPI, method: str, path: str, **kwargs) -> httpx2.Response:
     return api(httpx2.Request(method, f"http://in-memory.invalid{path}", **kwargs))
-
-
-@pytest.fixture
-def python_digit_limit():
-    """Set the limit that Python has by default, whatever ``PYTHONINTMAXSTRDIGITS`` says."""
-    previous = sys.get_int_max_str_digits()
-    sys.set_int_max_str_digits(PYTHON_DIGIT_LIMIT)
-    yield
-    sys.set_int_max_str_digits(previous)
 
 
 @pytest.mark.parametrize(
@@ -221,31 +209,26 @@ def test_own_task_instance_must_be_in_map_indexes(own_task, map_index):
 
 
 @pytest.mark.parametrize(
-    ("run_context", "reschedule_count"),
+    ("run_context", "sent"),
     [
-        pytest.param({}, 0, id="left-out"),
-        pytest.param({"task_reschedule_count": None, "should_retry": None}, 0, id="null-from-the-caller"),
-        pytest.param({"task_reschedule_count": 2}, 2, id="rescheduled-before"),
+        pytest.param({}, {}, id="left-out"),
+        pytest.param({"task_reschedule_count": None, "should_retry": None}, {}, id="null-from-the-caller"),
+        pytest.param(
+            {"task_reschedule_count": 2, "should_retry": True},
+            {"task_reschedule_count": 2, "should_retry": True},
+            id="given",
+        ),
     ],
 )
-def test_start_sends_the_fields_that_are_set_and_those_the_server_always_sends(run_context, reschedule_count):
+def test_start_sends_what_the_caller_supplied(run_context, sent):
     api = build_api("single", **run_context)
     body = {"hostname": "h", "unixname": "u", "pid": 1, "start_date": "2026-03-05T00:00:00Z"}
 
     started = send(api, "PATCH", "/task-instances/ti/run", json=body).json()
 
-    assert started["task_reschedule_count"] == reschedule_count
-    assert started["should_retry"] is False
-    assert started.keys() == {
-        "dag_run",
-        "task_reschedule_count",
-        "max_tries",
-        "variables",
-        "connections",
-        "xcom_keys_to_clear",
-        "should_retry",
-        "multi_team",
-    }
+    always_sent = {"dag_run", "max_tries", "variables", "connections", "xcom_keys_to_clear", "multi_team"}
+    assert {name: value for name, value in started.items() if name not in always_sent} == sent
+    assert always_sent <= started.keys()
 
 
 @conf_vars({("core", "multi_team"): "True"})
@@ -366,39 +349,10 @@ def test_variable_with_an_empty_value_is_found():
     assert api.missing_variables == set()
 
 
-@pytest.mark.parametrize(
-    ("method", "path"),
-    [
-        pytest.param("GET", "/xcoms/d/r/mapped/k?map_index=abc", id="map-index"),
-        pytest.param("POST", "/xcoms/d/r/mapped/k?mapped_length=abc", id="mapped-length"),
-        pytest.param("GET", "/xcoms/d/r/mapped/k/slice?start=1.5", id="slice-start"),
-        pytest.param("GET", "/xcoms/d/r/mapped/k/slice?stop=abc", id="slice-stop"),
-        pytest.param("GET", "/xcoms/d/r/mapped/k/slice?step=abc", id="slice-step"),
-        pytest.param("GET", "/variables/keys?limit=abc", id="variable-keys-limit"),
-        pytest.param("GET", "/variables/keys?offset=abc", id="variable-keys-offset"),
-    ],
-)
-def test_query_parameter_that_is_not_an_integer_is_rejected(method, path):
+def test_xcom_position_that_is_not_an_integer_is_rejected_and_not_a_miss():
     api = build_api()
 
-    assert send(api, method, path).status_code == 422
-    assert api.refusals == []
-
-
-@pytest.mark.parametrize(
-    "path",
-    [
-        pytest.param(
-            f"/xcoms/d/r/mapped/k?map_index={MORE_DIGITS_THAN_PYTHON_CONVERTS}", id="query-parameter"
-        ),
-        pytest.param(f"/xcoms/d/r/mapped/k/item/{MORE_DIGITS_THAN_PYTHON_CONVERTS}", id="xcom-position"),
-    ],
-)
-@pytest.mark.usefixtures("python_digit_limit")
-def test_integer_of_more_digits_than_python_converts_is_rejected(path):
-    api = build_api()
-
-    assert send(api, "GET", path).status_code == 422
+    assert send(api, "GET", "/xcoms/d/r/mapped/k/item/abc").status_code == 422
     assert api.missing_xcoms == set()
 
 
@@ -522,25 +476,10 @@ def test_heartbeat_is_accepted_and_not_kept():
     assert api.state_updates == []
 
 
-@pytest.mark.parametrize(
-    ("update", "expected"),
-    [
-        pytest.param({"state": "success"}, "first", id="report-without-a-label"),
-        pytest.param({"state": "failed", "rendered_map_index": None}, None, id="report-with-a-null-label"),
-    ],
-)
-def test_state_update_preserves_or_clears_map_label(update, expected):
+def test_report_with_a_null_label_clears_the_label():
     api = build_api()
     send(api, "PATCH", "/task-instances/ti/rendered-map-index", json="first")
 
-    body = {"end_date": "2026-03-05T00:00:00Z", **update}
+    body = {"end_date": "2026-03-05T00:00:00Z", "state": "failed", "rendered_map_index": None}
     assert send(api, "PATCH", "/task-instances/ti/state", json=body).status_code == 204
-    assert api.rendered_map_index == expected
-
-
-def test_zero_slice_step_uses_the_server_default():
-    api = build_api()
-    api.xcoms["d", "r", "mapped", "k", 0] = "first"
-
-    with api.build_client() as client:
-        assert client.xcoms.get_sequence_slice("d", "r", "mapped", "k", None, None, 0).root == ["first"]
+    assert api.rendered_map_index is None

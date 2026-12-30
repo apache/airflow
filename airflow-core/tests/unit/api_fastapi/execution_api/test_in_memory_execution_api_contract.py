@@ -25,10 +25,15 @@ the API that answers.
 The two runs must agree on how the task ends and on what it stored. When both APIs reject a request, they
 must agree on the kind of error and its status code. The text of the error may differ.
 
-If a server change breaks a comparison, update ``airflow.sdk.api._in_memory`` in the same PR. Add a
-``@scenario`` for new behaviour. If a request needs the database, declare its route in ``REFUSED_ROUTES``
-or leave its query parameter out of the route's ``query`` instead. A request that the server starts to
-reject needs no change there unless a scenario sends it: ``InMemoryExecutionAPI`` lists what it rejects.
+The in-memory API is not a copy of the server. If a task cannot tell their answers apart, the difference is
+not a mismatch. If a task can, add a ``@scenario`` that shows it. The answer for a missing key and the start
+response of a stub task are compared directly. The start response carries the inputs of the stub task, and no
+scenario can run that task, because its runtime is not Python.
+
+If a server change breaks a comparison, fix it in the same PR. If the server has a new check that needs only
+what the task wrote, put the check in the SDK code that both runs use, such as ``airflow.sdk.api.client``.
+Any other fix belongs in ``airflow.sdk.api._in_memory``. If a request needs the database, declare its route
+in ``REFUSED_ROUTES`` or leave its query parameter out of the route's ``query``.
 """
 
 from __future__ import annotations
@@ -146,6 +151,7 @@ class Scenario:
     removed_map_index: int | None = None
     try_number: int = 1
     task_state: dict[str, TaskStateStorePutBody] = attrs.field(factory=dict)
+    resumed: dict[str, Any] = attrs.field(factory=dict)
     config: dict[tuple[str, str], str] = attrs.field(factory=dict)
     state: TaskInstanceState = TaskInstanceState.SUCCESS
 
@@ -159,6 +165,7 @@ def scenario(
     removed_map_index: int | None = None,
     try_number: int = 1,
     task_state: dict[str, TaskStateStorePutBody] | None = None,
+    resumed: dict[str, Any] | None = None,
     config: dict[tuple[str, str], str] | None = None,
     state: TaskInstanceState = TaskInstanceState.SUCCESS,
 ) -> Callable[[Callable], Callable]:
@@ -174,6 +181,7 @@ def scenario(
     :param removed_map_index: A previous instance of this task outside its current expansion.
     :param try_number: The attempt to run.
     :param task_state: Initial entries in the task state store.
+    :param resumed: What an earlier deferral of this attempt left on the task instance.
     :param config: Configuration overrides for both runs.
     :param state: Expected final state in both runs.
     """
@@ -187,6 +195,7 @@ def scenario(
                 removed_map_index=removed_map_index,
                 try_number=try_number,
                 task_state=task_state or {},
+                resumed=resumed or {},
                 config=config or {},
                 state=state,
             )
@@ -379,10 +388,23 @@ class Wait(BaseOperator):
             timeout=timedelta(hours=1),
         )
 
+    def finish(self, context, **kwargs):
+        return [kwargs, str(context["ti"].start_date)]
+
 
 @scenario(state=TaskInstanceState.DEFERRED)
 def defer():
     return Wait(task_id="wait")
+
+
+@scenario(resumed={"next_method": "finish", "next_kwargs": {"event": "done"}, "start_date": LOGICAL_DATE})
+def resume_a_deferral():
+    @task
+    def push(ti):
+        XCom.set("before", 1, dag_id=ti.dag_id, run_id=ti.run_id, task_id="wait")
+
+    push() >> (op := Wait(task_id="wait"))
+    return op
 
 
 @scenario(
@@ -538,6 +560,17 @@ def return_the_dag_result():
     def summarize(ti):
         ti.xcom_push(key="rows", value=3)
         return {"rows": 3}
+
+    return summarize()
+
+
+@scenario()
+def overwrite_the_dag_result():
+    @result
+    @task
+    def summarize(ti):
+        ti.xcom_push(key=XCOM_RETURN_KEY, value=3)
+        XCom.set(XCOM_RETURN_KEY, 4, dag_id=ti.dag_id, run_id=ti.run_id, task_id=ti.task_id)
 
     return summarize()
 
@@ -922,6 +955,8 @@ def create_server_run(
             task_instance_id=ti.id, key="previous_try", value=ti.try_number, session=session
         )
         ti = ti.prepare_db_for_next_try(session=session)
+    for name, value in scenario.resumed.items():
+        setattr(ti, name, value)
     session.commit()
     for key, entry in scenario.task_state.items():
         client.task_state_store.set(ti.id, key, entry.value, expires_at=entry.expires_at)
@@ -1006,6 +1041,7 @@ def build_api(
     api = InMemoryExecutionAPI(
         TIRunContext(
             dag_run=client.dag_runs.get_detail(dag_run.dag_id, dag_run.run_id),
+            task_reschedule_count=0,
             max_tries=ti.max_tries,
             should_retry=ti.try_number <= ti.max_tries,
             variables=[
@@ -1124,7 +1160,7 @@ def test_in_memory_matches_server(scenario, dag_maker, session, tmp_path, task_s
     requests: list[httpx2.Request] = []
     with conf_vars(scenario.config):
         dag_run, ti = create_server_run(scenario, dag_maker, session, dag_file, task_sdk_client)
-        api = build_api(dag_run, ti, session, task_sdk_client)
+        api = build_api(dag_run, ti, session, task_sdk_client, **scenario.resumed)
         in_memory_client = api.build_client()
         in_memory_client.event_hooks["request"].append(requests.append)
         # A retry gives the task instance a new id.
@@ -1134,7 +1170,7 @@ def test_in_memory_matches_server(scenario, dag_maker, session, tmp_path, task_s
         server_error = run_in_task_process(ti, dag_file, task_sdk_client)
 
     assert api.refusals == []
-    hint = "If the server changed, update task-sdk/src/airflow/sdk/api/_in_memory.py to match."
+    hint = "If the server changed, the docstring of this module says where the fix belongs."
     assert in_memory_error == server_error, hint
     server_result = get_server_result(dag_run, ti, attempt_id, session)
     in_memory_result = get_in_memory_result(api)
@@ -1148,51 +1184,39 @@ def test_in_memory_matches_server(scenario, dag_maker, session, tmp_path, task_s
 
 
 @pytest.mark.parametrize(
-    ("build", "map_index", "resumed", "stub_fields"),
+    ("build", "map_index", "stub_fields"),
     [
         pytest.param(
             stub_with_arguments,
             -1,
-            {},
             {"arg_bindings", "execution_timeout", "needs_mapped_length", "params"},
             id="stub",
         ),
         pytest.param(
-            stub_without_arguments, -1, {}, {"needs_mapped_length", "params"}, id="stub-without-arguments"
+            stub_without_arguments, -1, {"needs_mapped_length", "params"}, id="stub-without-arguments"
         ),
-        pytest.param(mapped_stub, 1, {}, {"arg_bindings", "needs_mapped_length", "params"}, id="mapped-stub"),
+        pytest.param(mapped_stub, 1, {"arg_bindings", "needs_mapped_length", "params"}, id="mapped-stub"),
         pytest.param(
             stub_that_a_task_maps_over,
             -1,
-            {},
             {"needs_mapped_length", "params"},
             id="stub-that-a-task-maps-over",
         ),
         pytest.param(
             stub_that_returns_the_dag_result,
             -1,
-            {},
             {"needs_mapped_length", "params", "returns_dag_result"},
             id="stub-that-returns-the-dag-result",
         ),
-        pytest.param(
-            start_with_own_xcoms,
-            1,
-            {"next_method": "finish", "next_kwargs": {"event": 1}, "start_date": LOGICAL_DATE},
-            set(),
-            id="resumed-after-a-deferral",
-        ),
     ],
 )
-def test_start_response_matches_server(
-    build, map_index, resumed, stub_fields, dag_maker, session, tmp_path, task_sdk_client
+def test_start_response_of_a_stub_task_matches_server(
+    build, map_index, stub_fields, dag_maker, session, tmp_path, task_sdk_client
 ):
     dag_file = write_dag_file(tmp_path, build)
     scenario = Scenario(build, map_index=map_index)
     dag_run, ti = create_server_run(scenario, dag_maker, session, dag_file, task_sdk_client)
-    for name, value in resumed.items():
-        setattr(ti, name, value)
-    api = build_api(dag_run, ti, session, task_sdk_client, **resumed)
+    api = build_api(dag_run, ti, session, task_sdk_client)
     session.commit()
 
     in_memory_start, server_start = (

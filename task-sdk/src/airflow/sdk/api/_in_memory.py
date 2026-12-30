@@ -82,10 +82,6 @@ _NOT_FOUND = {"detail": {"reason": "not_found"}}
 _EXTERNAL_CLEAR_TARGET_XCOM_KEY = "_airflow_external_clear_target"
 _LOOP_XCOM_PREFIX = "_airflow_loop_"
 
-_INTEGER_QUERY_PARAMETERS = frozenset(
-    {"map_index", "mapped_length", "start", "stop", "step", "limit", "offset"}
-)
-
 RefusalReason = Literal[
     "route",
     "query_parameter",
@@ -230,18 +226,6 @@ def get_reserved_xcom_key_error(key: str) -> str | None:
     return None
 
 
-def _parse_integer(text: str) -> int | None:
-    """
-    Return the integer that the text spells, or None if ``int`` does not convert it.
-
-    ``int`` also refuses more digits than the limit of the interpreter.
-    """
-    try:
-        return int(text)
-    except ValueError:
-        return None
-
-
 def _compile_path(template: str) -> re.Pattern[str]:
     """Match a path as Starlette, which the Task SDK does not depend on, matches the template."""
     return re.compile(
@@ -307,9 +291,10 @@ class InMemoryExecutionAPI:
     does.
 
     ``missing_xcoms``, ``missing_variables`` and ``missing_connections`` name what a read did not find. A read
-    with a default counts, and so does a read by an operator link or a listener. The read past the end that
-    stops an iteration over a nonempty sequence does not. A slice or count records a miss only when the
-    key has no values at any map index. Reads without a map index use -1 in ``missing_xcoms``.
+    with a default counts, and so does a read by an operator link or a listener. When remote logging is on,
+    the supervisor's lookup of the log connection counts too. The read past the end that stops an iteration
+    over a nonempty sequence does not. A slice or count records a miss only when the key has no values at any
+    map index. Reads without a map index use -1 in ``missing_xcoms``.
 
     ``state_updates`` can be empty after the run: when the task process dies without a report, the supervisor
     only reports a failure that has no retry left. A report that this API refuses is not kept either. The
@@ -333,23 +318,17 @@ class InMemoryExecutionAPI:
     * A success clears ``task_state`` when ``[state_store] clear_on_success`` is set.
     * A read of an XCom without a map index is redirected to the slice of the mapped instances when only
       they hold the key.
+    * An XCom is in ``dag_result_xcoms`` only if the last write of it said so.
     * It rejects an XCom write or delete with a reserved key, a return value that a downstream task maps
       over and that has more items than ``[core] max_map_length``, and a write for a task instance that
       the Dag run does not have.
     * It rejects an empty path parameter such as an empty XCom key, an XCom position that is not an
       integer, and the null that the client sends for a task state value of NaN.
 
-    The contract scenarios do not cover the rest of what this API repeats. Only the tests of the Task SDK
-    do: a report without a label keeps the stored label, a slice with a step of 0 uses a step of 1, a
-    query parameter such as ``map_index`` that is not an integer is rejected, an XCom is in
-    ``dag_result_xcoms`` only if the last write of it said so, and the keys of Variables are paged by
-    ``limit`` and ``offset``.
-
-    Any other request that the server rejects is accepted.
+    It repeats no other rejection of the server.
 
     :param run_context: What the server tells the task instance at its start. The start response holds
-        the fields that are set here, and ``task_reschedule_count`` and ``should_retry``, which the
-        server always sends. A field that is None counts as not supplied.
+        the fields that are set here. A field that is None counts as not supplied.
         This API sets ``xcom_keys_to_clear`` itself. It takes ``multi_team`` from
         ``[core] multi_team`` and infers ``expanded_ti_count`` from ``map_indexes`` unless they are
         supplied. Set ``expanded_ti_count`` to the live count when the expansion has shrunk.
@@ -390,10 +369,8 @@ class InMemoryExecutionAPI:
         # A field named here counts as set, so the start response holds it also when the caller left it out.
         run_context = run_context.model_copy(
             update={
-                "task_reschedule_count": run_context.task_reschedule_count or 0,
                 "variables": [],
                 "connections": [],
-                "should_retry": bool(run_context.should_retry),
                 "expanded_ti_count": expanded_ti_count,
                 "multi_team": multi_team,
             }
@@ -442,11 +419,9 @@ class InMemoryExecutionAPI:
         if not all(path.values()):
             return self._reject("A path parameter is empty")
         spec = ROUTES[route]
-        for name, value in request.url.params.multi_items():
+        for name in request.url.params:
             if name not in spec.query:
                 return self._refuse(request, route, "query_parameter", name)
-            if name in _INTEGER_QUERY_PARAMETERS and _parse_integer(value) is None:
-                return self._reject(f"The query parameter {name} is not an integer")
         try:
             body = spec.body_adapter.validate_json(request.content or b"null")
         except ValidationError:
@@ -496,10 +471,7 @@ class InMemoryExecutionAPI:
         ):
             return self._refuse(request.http, request.route, "loop_decision")
         self.state_updates.append(update)
-        if (
-            isinstance(update, TITerminalStatePayload | TISuccessStatePayload | TIRetryStatePayload)
-            and "rendered_map_index" in update.model_fields_set
-        ):
+        if isinstance(update, TITerminalStatePayload | TISuccessStatePayload | TIRetryStatePayload):
             self.rendered_map_index = update.rendered_map_index
         if isinstance(update, TISuccessStatePayload) and conf.getboolean("state_store", "clear_on_success"):
             self.task_state.clear()
@@ -586,12 +558,14 @@ class InMemoryExecutionAPI:
     def _get_xcom_slice(self, request: _Request) -> httpx2.Response:
         if (refused := self._refuse_another_run(request)) is not None:
             return refused
-        selected = slice(request.get_int("start"), request.get_int("stop"), request.get_int("step") or 1)
+        selected = slice(request.get_int("start"), request.get_int("stop"), request.get_int("step"))
         return httpx2.Response(200, json=self._get_xcom_values(request)[selected])
 
     def _get_xcom_item(self, request: _Request) -> httpx2.Response:
         # A key that ends in "/item/<text>" reaches this route on the server too, which rejects the offset.
-        if (offset := _parse_integer(request.path["offset"])) is None:
+        try:
+            offset = int(request.path["offset"])
+        except ValueError:
             return self._reject("The position is not an integer")
         if (refused := self._refuse_another_run(request)) is not None:
             return refused
