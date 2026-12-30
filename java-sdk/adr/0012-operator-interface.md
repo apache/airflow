@@ -209,7 +209,10 @@ public class Bash implements StoppableOperator<String> {
   @Override
   public String execute(Context context, Client client) throws Exception {
     var builder = new ProcessBuilder("bash", "-c", bashCommand).redirectErrorStream(true);
-    builder.environment().putAll(env);
+    if (!env.isEmpty()) {
+      builder.environment().clear();
+      builder.environment().putAll(env);
+    }
     process = builder.start();
     if (context.isCancelled()) {
       process.destroy();

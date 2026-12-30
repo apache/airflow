@@ -105,7 +105,7 @@ class Bash extends BaseOperator<BashArgs, string> {
   execute({ bashCommand, env }: BashArgs): Promise<string> {
     return new Promise((resolve, reject) => {
       const child = spawn("bash", ["-c", bashCommand], {
-        env: { ...env },
+        env: env ?? process.env,
         signal: getContext().signal,
         stdio: ["ignore", "pipe", "inherit"],
       });
