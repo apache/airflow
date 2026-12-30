@@ -170,6 +170,7 @@ class TestAttach:
     @pytest.fixture(autouse=True)
     def restore_cache(self):
         cache = _STORE_CACHE.copy()
+        _STORE_CACHE.clear()
         yield
         _STORE_CACHE.clear()
         _STORE_CACHE.update(cache)
