@@ -988,7 +988,7 @@ def requires_access_configuration(method: ResourceMethod) -> Callable[[Request, 
         request: Request,
         user: GetUserDep,
     ) -> None:
-        section: str | None = request.query_params.get("section") or request.path_params.get("section")
+        section: str | None = request.path_params.get("section") or request.query_params.get("section")
 
         _requires_access(
             is_authorized_callback=lambda: get_auth_manager().is_authorized_configuration(
