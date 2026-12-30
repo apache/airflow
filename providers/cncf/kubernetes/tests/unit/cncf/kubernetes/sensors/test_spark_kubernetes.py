@@ -26,7 +26,10 @@ from kubernetes.client.rest import ApiException
 
 from airflow import DAG
 from airflow.models import Connection
-from airflow.providers.cncf.kubernetes.sensors.spark_kubernetes import SparkKubernetesSensor
+from airflow.providers.cncf.kubernetes.sensors.spark_kubernetes import (
+    SparkKubernetesSensor,
+    SparkKubernetesSensorException,
+)
 from airflow.providers.common.compat.sdk import AirflowException, AirflowSkipException, timezone
 
 pytestmark = pytest.mark.db_test
@@ -885,7 +888,7 @@ class TestSparkKubernetesSensor:
             deferrable=True,
         )
 
-        with patch.object(sensor, "defer") as mock_defer:
+        with patch.object(sensor, "defer", autospec=True) as mock_defer:
             sensor.execute({})
 
         trigger = mock_defer.call_args.kwargs["trigger"]
@@ -922,7 +925,7 @@ class TestSparkKubernetesSensor:
             "application_state": "FAILED",
         }
 
-        with pytest.raises(AirflowException, match="Spark application failed"):
+        with pytest.raises(SparkKubernetesSensorException, match="Spark application failed"):
             sensor.execute_complete({}, event)
 
     def test_execute_complete_logs_driver(self, mock_kubernetes_hook):
@@ -943,7 +946,7 @@ class TestSparkKubernetesSensor:
             "application": application,
         }
 
-        with patch.object(sensor, "_log_driver") as log_driver:
+        with patch.object(sensor, "_log_driver", autospec=True) as log_driver:
             sensor.execute_complete({}, event)
 
         log_driver.assert_called_once_with("COMPLETED", application)

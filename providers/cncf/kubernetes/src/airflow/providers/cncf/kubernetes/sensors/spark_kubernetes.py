@@ -24,13 +24,21 @@ from typing import TYPE_CHECKING, Any
 
 from kubernetes import client
 
-from airflow.configuration import conf
 from airflow.providers.cncf.kubernetes.hooks.kubernetes import KubernetesHook
 from airflow.providers.cncf.kubernetes.triggers.spark_kubernetes_sensor import SparkKubernetesSensorTrigger
-from airflow.providers.common.compat.sdk import AirflowException, AirflowSkipException, BaseSensorOperator
+from airflow.providers.common.compat.sdk import (
+    AirflowException,
+    AirflowSkipException,
+    BaseSensorOperator,
+    conf,
+)
 
 if TYPE_CHECKING:
     from airflow.sdk import Context
+
+
+class SparkKubernetesSensorException(AirflowException):
+    """Raised when SparkKubernetesSensor receives an invalid trigger event."""
 
 
 class SparkKubernetesSensor(BaseSensorOperator):
@@ -159,7 +167,7 @@ class SparkKubernetesSensor(BaseSensorOperator):
 
     def execute_complete(self, context: Context, event: dict[str, Any] | None = None) -> None:
         if event is None:
-            raise AirflowException("No event received from SparkKubernetesSensorTrigger.")
+            raise SparkKubernetesSensorException("No event received from SparkKubernetesSensorTrigger.")
 
         application = event.get("application")
         application_state = event.get("application_state")
@@ -174,10 +182,10 @@ class SparkKubernetesSensor(BaseSensorOperator):
             message = event.get("message", "Spark application failed.")
             if self.soft_fail:
                 raise AirflowSkipException(message)
-            raise AirflowException(message)
+            raise SparkKubernetesSensorException(message)
 
         if event.get("status") == "success":
             self.log.info("Spark application ended successfully")
             return None
 
-        raise AirflowException("Unexpected event received from SparkKubernetesSensorTrigger.")
+        raise SparkKubernetesSensorException("Unexpected event received from SparkKubernetesSensorTrigger.")

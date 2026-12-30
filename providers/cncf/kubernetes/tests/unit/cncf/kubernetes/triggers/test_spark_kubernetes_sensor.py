@@ -119,4 +119,3 @@ class TestSparkKubernetesSensorTrigger:
         assert event.payload["status"] == "success"
         assert mock_hook.get_custom_object.await_count == 2
         sleep.assert_awaited_once_with(5)
-

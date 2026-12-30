@@ -2597,7 +2597,8 @@ class TestAsyncKubernetesHook:
     @pytest.mark.asyncio
     @mock.patch(
         "kubernetes_asyncio.client.api.custom_objects_api.CustomObjectsApi.get_namespaced_custom_object",
-        autospec=True,
+        new_callable=mock.AsyncMock,
+        spec=True,
     )
     async def test_get_custom_object(self, mock_get_custom_object, hook):
         hook.config_dict = self.STATIC_AUTH_CONFIG_DICT
