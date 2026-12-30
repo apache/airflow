@@ -325,23 +325,26 @@ class HiveCliHook(BaseHook):
         if schema:
             hql = f"USE {schema};\n{hql}"
 
+        # A password file in hive_cli_params replaces the connection password. Beeline takes it from -w or
+        # -password-file and ignores --password-file.
+        password = None
+        if self.use_beeline and not any(
+            p.startswith(("-w", "-password-file")) for p in self.hive_cli_params.split()
+        ):
+            password = conn.password
         with (
             TemporaryDirectory(prefix="airflow_hiveop_") as tmp_dir,
             NamedTemporaryFile(dir=tmp_dir) as f,
-            contextlib.ExitStack() as stack,
+            # The password file has no name, so none is left behind, even if this process is killed.
+            TemporaryFile(dir=tmp_dir) if password else contextlib.nullcontext() as password_file,
         ):
             hql += "\n"
             f.write(hql.encode("UTF-8"))
             f.flush()
             hive_cmd = self._prepare_cli_cmd()
-            popen_kwargs: dict[str, Any] = {}
-            if self.use_beeline and conn.password:
-                # A file without a name: nothing stays on disk, even if this process is killed.
-                password_file = stack.enter_context(TemporaryFile(dir=tmp_dir))
-                password_file.write(conn.password.encode("utf-8"))
+            if password and password_file:
+                password_file.write(password.encode("utf-8"))
                 password_file.seek(0)
-                popen_kwargs["stdin"] = password_file
-                # Beeline uses the first -w it finds, so one given in hive_cli_params keeps precedence.
                 hive_cmd.extend(["-w", "/dev/stdin"])
             env_context = get_context_from_env_var()
             # Only extend the hive_conf if it is defined.
@@ -373,11 +376,11 @@ class HiveCliHook(BaseHook):
                 self.log.info("%s", " ".join(hive_cmd))
             sub_process: Any = subprocess.Popen(
                 hive_cmd,
+                stdin=password_file,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 cwd=tmp_dir,
                 close_fds=True,
-                **popen_kwargs,
             )
             self.sub_process = sub_process
             stdout = ""

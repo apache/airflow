@@ -128,6 +128,7 @@ class TestHiveCliHook:
 
         mock_popen.assert_called_with(
             hive_cmd,
+            stdin=None,
             stdout=mock_subprocess.PIPE,
             stderr=mock_subprocess.STDOUT,
             cwd="/tmp/airflow_hiveop_test_run_cli",
@@ -688,21 +689,40 @@ class TestHiveCliHookPasswordFile:
         assert file_stat.st_nlink == 0
         assert stdin.closed
 
-    def test_password_file_from_hive_cli_params_comes_first(self, beeline):
-        hook = self.get_hook("secret", hive_cli_params="-w /etc/hive/password")
-
-        hook.run_cli("SHOW DATABASES")
+    @pytest.mark.parametrize(
+        "hive_cli_params",
+        [
+            "-w /etc/hive/password",
+            "-w /dev/stdin",
+            "-w=/etc/hive/password",
+            "-password-file /etc/hive/password",
+        ],
+    )
+    def test_password_file_from_hive_cli_params_is_kept(self, beeline, hive_cli_params):
+        self.get_hook("secret", hive_cli_params=hive_cli_params).run_cli("SHOW DATABASES")
 
         [cmd] = beeline.commands
-        assert cmd.count("-w") == 2
-        assert cmd[cmd.index("-w") + 1] == "/etc/hive/password"
+        assert cmd[cmd.index("user") + 1 : cmd.index("-hiveconf")] == hive_cli_params.split()
+        assert beeline.password_files == []
 
-    def test_password_is_only_passed_to_beeline(self, beeline):
-        self.get_hook("secret").run_cli("SHOW DATABASES")
-        self.get_hook("secret", {"use_beeline": False}).run_cli("SHOW DATABASES")
+    def test_password_is_passed_if_beeline_ignores_the_password_file(self, beeline):
+        self.get_hook("secret", hive_cli_params="--password-file /etc/hive/password").run_cli(
+            "SHOW DATABASES"
+        )
 
-        assert ["-w" in cmd for cmd in beeline.commands] == [True, False]
-        assert len(beeline.password_files) == 1
+        [cmd] = beeline.commands
+        assert cmd[cmd.index("-w") + 1] == "/dev/stdin"
+        assert [content for _, _, content in beeline.password_files] == [b"secret"]
+
+    @pytest.mark.parametrize(
+        ("password", "extra"), [("secret", {"use_beeline": False}), (None, None), ("", None)]
+    )
+    def test_no_password_file_without_beeline_or_password(self, beeline, password, extra):
+        self.get_hook(password, extra).run_cli("SHOW DATABASES")
+
+        [cmd] = beeline.commands
+        assert "-w" not in cmd
+        assert beeline.password_files == []
 
 
 class TestHiveCliHookJdbcParams:
