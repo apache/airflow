@@ -117,10 +117,12 @@ class ExecuteTask(BaseDagBundleWorkload):
             )[ti.id]
         ser_ti = task_instance_to_runtime(ti, model=TaskInstanceDTO, map_index=log_context.map_index)
         if not bundle_info:
-            from airflow.models.dag_version import _resolve_version_data, get_run_bundle_name
+            from airflow.models.dag_version import _resolve_version_data, get_run_file_location
 
+            bundle_name, relative_fileloc = get_run_file_location(ti.dag_run, ti.dag_model)
+            dag_rel_path = dag_rel_path or Path(relative_fileloc or "")
             bundle_info = BundleInfo(
-                name=get_run_bundle_name(ti.dag_run, ti.dag_model),
+                name=bundle_name,
                 version=ti.dag_run.bundle_version,
                 # Source version_data from the run's pinned version (matching ``version`` above),
                 # not the TI's dag_version. A mid-run DAG re-parse can bump the TI's dag_version

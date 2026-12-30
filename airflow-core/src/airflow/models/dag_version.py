@@ -31,7 +31,7 @@ from sqlalchemy.orm import Mapped, joinedload, mapped_column, relationship
 
 from airflow._shared.timezones import timezone
 from airflow.dag_processing.bundles.manager import DagBundlesManager
-from airflow.exceptions import DagRunBundleNotConfiguredError, DagVersionNotFound
+from airflow.exceptions import AirflowConfigException, DagVersionNotFound
 from airflow.models.base import Base, StringID
 from airflow.utils.session import NEW_SESSION, provide_session
 from airflow.utils.sqlalchemy import UtcDateTime, with_row_locks
@@ -431,44 +431,50 @@ def _resolve_version_data(
     return None
 
 
-def get_run_bundle_name(dag_run: DagRun, dag_model: DagModel, *, require_configured: bool = True) -> str:
+def _is_bundle_removed_from_config(bundle_name: str) -> bool:
+    try:
+        return not DagBundlesManager.is_bundle_configured(bundle_name)
+    except AirflowConfigException:
+        # Executors build workloads to adopt running tasks, where an error would stop the scheduler.
+        log.exception("Could not read the configured Dag bundles; assuming %r is one of them", bundle_name)
+        return False
+
+
+def get_run_file_location(dag_run: DagRun, dag_model: DagModel) -> tuple[str, str | None]:
     """
-    Return the bundle a Dag run executes from.
+    Return the bundle a Dag run executes from, and the path of the Dag's file in that bundle.
 
     A run pinned to a bundle version executes from the bundle of the version it was created from, so
-    a Dag that moved to another bundle keeps such runs on the bundle that has that version. When that
-    bundle is no longer configured, raise rather than look for the old version in the new bundle,
-    unless ``require_configured`` is False: an executor callback imported from an installed package
-    runs even when its worker cannot initialize the bundle. An unpinned run follows the latest bundle
-    state, which is in the Dag's current bundle.
+    a Dag that moved to another bundle keeps such runs on the bundle that has that version. An unpinned
+    run follows the latest bundle state, which is in the Dag's current bundle. So does a pinned run whose
+    bundle left the config: if that bundle was only renamed, the current one has the version too.
     """
-    current = dag_model.bundle_name
     dag_version = dag_run.created_dag_version
     if (
         dag_run.bundle_version is None
         or dag_version is None
         or dag_version.bundle_name is None
-        or dag_version.bundle_name == current
+        or dag_version.bundle_name == dag_model.bundle_name
+        or _is_bundle_removed_from_config(dag_version.bundle_name)
     ):
-        return current
-    if require_configured and not DagBundlesManager.is_bundle_configured(dag_version.bundle_name):
-        raise DagRunBundleNotConfiguredError(
-            f"Dag run {dag_run.run_id!r} of Dag {dag_run.dag_id!r} was created from bundle "
-            f"{dag_version.bundle_name!r}, which is no longer configured. The Dag now belongs to bundle "
-            f"{current!r}: clear the run with 'run on latest version' to run it from there."
-        )
-    return dag_version.bundle_name
+        return dag_model.bundle_name, dag_model.relative_fileloc
+    # The Dag row holds the path in the new bundle, and only the version's serialized Dag has the old one.
+    relative_fileloc = dag_model.relative_fileloc
+    serialized_dag = dag_version.serialized_dag
+    if serialized_dag is not None and serialized_dag.data:
+        relative_fileloc = serialized_dag.data["dag"].get("relative_fileloc", relative_fileloc)
+    return dag_version.bundle_name, relative_fileloc
 
 
 def _resolve_ti_callback_bundle_info(
     ti: TaskInstance,
-) -> tuple[str, str | None, dict[str, Any] | None]:
-    """Resolve bundle metadata for task callbacks and emails using the run's execution bundle."""
+) -> tuple[str, str | None, dict[str, Any] | None, str | None]:
+    """Resolve bundle metadata and file path for task callbacks and emails using the run's execution bundle."""
     # The task instance's own DagVersion can name another bundle than the one its task ran from: a
     # move leaves an unpinned run's task instances on the old bundle's version until the scheduler
-    # next moves them to the latest. Callers send the request even for a bundle no longer configured.
-    bundle_name = get_run_bundle_name(ti.dag_run, ti.dag_model, require_configured=False)
+    # next moves them to the latest.
+    bundle_name, relative_fileloc = get_run_file_location(ti.dag_run, ti.dag_model)
     # A code-only update can advance the DagVersion's bundle while the run stays pinned.
     bundle_version = ti.dag_run.bundle_version
     version_data = _resolve_version_data(ti.dag_run.created_dag_version, ti.dag_run.bundle_version)
-    return bundle_name, bundle_version, version_data
+    return bundle_name, bundle_version, version_data, relative_fileloc

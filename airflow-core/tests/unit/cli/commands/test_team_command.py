@@ -253,6 +253,20 @@ class TestCliTeams:
         ):
             team_command.team_delete(self.parser.parse_args(["teams", "delete", "bundle-team", "--yes"]))
 
+    def test_team_delete_ignores_dag_bundles_removed_from_config(self):
+        """A bundle removed from the config keeps its team, which must not block deleting the team."""
+        removed = DagBundleModel(name="test-bundle")
+        removed.active = False
+        removed.teams = [Team(name="bundle-team")]
+        self.session.add(removed)
+        self.session.commit()
+
+        team_command.team_delete(self.parser.parse_args(["teams", "delete", "bundle-team", "--yes"]))
+
+        self.session.expire_all()
+        assert self.session.scalar(select(Team).where(Team.name == "bundle-team")) is None
+        assert self.session.get(DagBundleModel, "test-bundle").team_name is None
+
     def test_team_delete_with_connection_association(self):
         """Test deleting team that has connection associations."""
         # Create team

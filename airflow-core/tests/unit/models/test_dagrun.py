@@ -5633,28 +5633,23 @@ class TestDagRunHandleDagCallback:
         assert context_received["ti"].dag_id == "test_dag"
         assert context_received["ti"].run_id == dr.run_id
 
-    @pytest.mark.parametrize("old_bundle_configured", [True, False])
-    def test_produce_dag_callback_uses_the_bundle_of_the_runs_dag_version(
-        self, dag_maker, session, old_bundle_configured
+    @mock.patch.object(DagBundlesManager, "is_bundle_configured", autospec=True, return_value=True)
+    def test_produce_dag_callback_uses_the_file_of_the_runs_dag_version(
+        self, is_bundle_configured, dag_maker, session
     ):
-        with dag_maker("test_dag", session=session) as dag:
+        with dag_maker("test_dag", session=session, relative_fileloc="old/dag.py") as dag:
             BashOperator(task_id="test_task", bash_command="echo 1")
         dr = dag_maker.create_dagrun()
         dr.bundle_version = "v1"
         session.add(DagBundleModel(name="moved"))
         session.flush()
         dr.dag_model.bundle_name = "moved"
+        dr.dag_model.relative_fileloc = "new/dag.py"
         session.flush()
 
-        with mock.patch.object(
-            DagBundlesManager, "is_bundle_configured", autospec=True, return_value=old_bundle_configured
-        ):
-            callback = dr.produce_dag_callback(dag=dag, success=True, session=session)
+        callback = dr.produce_dag_callback(dag=dag, success=True, session=session)
 
-        if old_bundle_configured:
-            assert callback.bundle_name == "dag_maker"
-        else:
-            assert callback is None
+        assert (callback.bundle_name, callback.filepath) == ("dag_maker", "old/dag.py")
 
     @pytest.mark.parametrize("run_keeps_version", [True, False])
     def test_produce_dag_callback_stands_in_version_for_versionless_last_ti(

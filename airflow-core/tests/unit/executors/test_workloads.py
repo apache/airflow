@@ -30,7 +30,6 @@ from sqlalchemy.orm import object_session
 
 from airflow.api_fastapi.auth.tokens import JWTGenerator
 from airflow.dag_processing.bundles.manager import DagBundlesManager
-from airflow.exceptions import DagRunBundleNotConfiguredError
 from airflow.executors import workloads
 from airflow.executors.workloads import TaskInstance, TaskInstanceDTO, WorkloadType, base as workloads_base
 from airflow.executors.workloads.base import WORKLOAD_TYPE_PRIORITY, BaseWorkloadSchema, BundleInfo
@@ -120,44 +119,40 @@ def test_execute_task_make_preserves_owner_for_lazy_bundle_loading(dag_maker, se
 
 
 def _move_dag_to_another_bundle(dag_maker, session, bundle_version="v1"):
-    with dag_maker(session=session):
+    with dag_maker(session=session, relative_fileloc="old/dag.py"):
         EmptyOperator(task_id="task")
     dag_run = dag_maker.create_dagrun()
     dag_run.bundle_version = bundle_version
     session.add(DagBundleModel(name="moved"))
     session.flush()
     dag_run.dag_model.bundle_name = "moved"
+    dag_run.dag_model.relative_fileloc = "new/dag.py"
     session.flush()
     return dag_run
 
 
 @pytest.mark.db_test
 @pytest.mark.parametrize(
-    ("bundle_version", "old_bundle_configured", "expected"),
+    ("bundle_version", "expected"),
     [
-        pytest.param("v1", True, "dag_maker", id="pinned"),
-        pytest.param(None, False, "moved", id="unpinned"),
+        pytest.param("v1", ("dag_maker", PurePosixPath("old/dag.py")), id="pinned"),
+        pytest.param(None, ("moved", PurePosixPath("new/dag.py")), id="unpinned"),
     ],
 )
-@mock.patch.object(DagBundlesManager, "is_bundle_configured", autospec=True)
-def test_execute_task_uses_the_bundle_of_the_runs_dag_version(
-    is_bundle_configured, dag_maker, session, bundle_version, old_bundle_configured, expected
+@mock.patch.object(DagBundlesManager, "is_bundle_configured", autospec=True, return_value=True)
+def test_execute_task_uses_the_file_of_the_runs_dag_version(
+    is_bundle_configured, dag_maker, session, bundle_version, expected
 ):
-    is_bundle_configured.return_value = old_bundle_configured
     dag_run = _move_dag_to_another_bundle(dag_maker, session, bundle_version)
 
     workload = ExecuteTask.make(dag_run.task_instances[0])
 
-    assert workload.bundle_info.name == expected
+    assert (workload.bundle_info.name, workload.dag_rel_path) == expected
 
 
 @pytest.mark.db_test
-@pytest.mark.parametrize("old_bundle_configured", [True, False], ids=["configured", "not_configured"])
-@mock.patch.object(DagBundlesManager, "is_bundle_configured", autospec=True)
-def test_execute_callback_uses_the_bundle_of_the_runs_dag_version(
-    is_bundle_configured, dag_maker, session, old_bundle_configured
-):
-    is_bundle_configured.return_value = old_bundle_configured
+@mock.patch.object(DagBundlesManager, "is_bundle_configured", autospec=True, return_value=True)
+def test_execute_callback_uses_the_file_of_the_runs_dag_version(is_bundle_configured, dag_maker, session):
     dag_run = _move_dag_to_another_bundle(dag_maker, session)
     callback = mock.create_autospec(
         ExecutorCallback,
@@ -169,16 +164,7 @@ def test_execute_callback_uses_the_bundle_of_the_runs_dag_version(
 
     workload = ExecuteCallback.make(callback=callback, dag_run=dag_run)
 
-    assert workload.bundle_info.name == "dag_maker"
-
-
-@pytest.mark.db_test
-@mock.patch.object(DagBundlesManager, "is_bundle_configured", autospec=True, return_value=False)
-def test_execute_task_refuses_a_run_whose_bundle_is_not_configured(is_bundle_configured, dag_maker, session):
-    dag_run = _move_dag_to_another_bundle(dag_maker, session)
-
-    with pytest.raises(DagRunBundleNotConfiguredError, match="run on latest version"):
-        ExecuteTask.make(dag_run.task_instances[0])
+    assert (workload.bundle_info.name, workload.dag_rel_path) == ("dag_maker", PurePosixPath("old/dag.py"))
 
 
 @pytest.mark.db_test

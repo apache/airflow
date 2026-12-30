@@ -1159,13 +1159,15 @@ def _(
             TaskInstanceState.FAILED,
             TaskInstanceState.UP_FOR_RETRY,
         ):
-            if task_instance.dag_model.relative_fileloc is None:
-                raise RuntimeError("relative_fileloc should not be None for a finished task")
             from airflow.models.dag_version import _resolve_ti_callback_bundle_info
 
-            bundle_name, bundle_version, version_data = _resolve_ti_callback_bundle_info(task_instance)
+            bundle_name, bundle_version, version_data, relative_fileloc = _resolve_ti_callback_bundle_info(
+                task_instance
+            )
+            if relative_fileloc is None:
+                raise RuntimeError("relative_fileloc should not be None for a finished task")
             request = TaskCallbackRequest(
-                filepath=task_instance.dag_model.relative_fileloc,
+                filepath=relative_fileloc,
                 ti=task_instance_to_runtime(
                     task_instance,
                     model=TIDataModel,

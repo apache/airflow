@@ -229,6 +229,7 @@ Or to skip the confirmation prompt:
 .. warning::
 
     A team cannot be deleted if it has associated resources (Dag bundles, Variables, Connections, or Pools). You must remove these associations first.
+    A Dag bundle removed from the configuration keeps its team, but does not prevent the team from being deleted.
 
 .. _multi-team-teams-sync:
 

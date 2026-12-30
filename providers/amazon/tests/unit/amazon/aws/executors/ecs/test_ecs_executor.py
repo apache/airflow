@@ -1355,7 +1355,10 @@ class TestAwsEcsExecutor:
             task.dag_run.bundle_version = "1.0.0"
             # ExecuteTask.make() sources version_data from the run's pinned version.
             task.dag_run.created_dag_version = mock.Mock(
-                spec=["bundle_version", "version_data"], bundle_version="1.0.0", version_data=None
+                spec=["bundle_name", "bundle_version", "version_data"],
+                bundle_name="test_bundle",
+                bundle_version="1.0.0",
+                version_data=None,
             )
             task.dag_run.context_carrier = {}
 

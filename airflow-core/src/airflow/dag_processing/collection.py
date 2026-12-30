@@ -79,7 +79,7 @@ from airflow.utils.sqlalchemy import build_upsert_stmt, get_dialect_name, with_r
 from airflow.utils.types import DagRunType
 
 if TYPE_CHECKING:
-    from collections.abc import Collection, Iterable, Iterator
+    from collections.abc import Collection, Iterable, Iterator, Mapping
 
     from sqlalchemy.sql import Select
 
@@ -140,17 +140,30 @@ def get_dag_ownership_conflict(dag: DagModel, bundle_name: str, *, session: Sess
     """
     if dag.bundle_name == bundle_name:
         return None
+    previous_bundle = None
+    if dag.is_stale:
+        # Lock only a row that may move: lock_publication_bundles usually holds this lock already, taken
+        # before any Dag row. Only a row that went stale or changed owner since that read is locked here,
+        # after its Dag row, against the order every publication takes these locks in.
+        previous_bundle = session.scalar(
+            select(DagBundleModel)
+            .where(DagBundleModel.name == dag.bundle_name)
+            .with_for_update(key_share=True)
+        )
+    if conf.getboolean("core", "multi_team"):
+        teams = DagBundleModel.get_team_names([dag.bundle_name, bundle_name], session=session)
+        if teams.get(dag.bundle_name) != teams.get(bundle_name):
+            # The publishing team reads this, so it must not name the other team or its bundle and files.
+            return (
+                f"Dag {dag.dag_id!r} belongs to a bundle that does not share a team with bundle "
+                f"{bundle_name!r}, so it cannot move here with its run history. Use another dag_id, or "
+                "have that Dag deleted first."
+            )
     if not dag.is_stale:
         return (
             f"Dag {dag.dag_id!r} belongs to bundle {dag.bundle_name!r}, which still publishes it. "
             f"Remove it from bundle {dag.bundle_name!r}; it moves here once that bundle is parsed again."
         )
-    # Lock only a row that may move: lock_publication_bundles usually holds this lock already, taken
-    # before any Dag row. Only a row that went stale or changed owner since that read is locked here,
-    # after its Dag row, against the order every publication takes these locks in.
-    previous_bundle = session.scalar(
-        select(DagBundleModel).where(DagBundleModel.name == dag.bundle_name).with_for_update(key_share=True)
-    )
     previous_active = previous_bundle is not None and previous_bundle.active
     if dag.relative_fileloc is None:
         has_version = session.scalar(select(DagVersion.id).where(DagVersion.dag_id == dag.dag_id).limit(1))
@@ -176,16 +189,6 @@ def get_dag_ownership_conflict(dag: DagModel, bundle_name: str, *, session: Sess
                 f"Dag {dag.dag_id!r} belongs to bundle {dag.bundle_name!r}, where "
                 f"{broken_source!r} has an import error. Fix or remove it in bundle "
                 f"{dag.bundle_name!r}; the Dag moves here once that bundle is parsed again."
-            )
-    if conf.getboolean("core", "multi_team"):
-        previous_team = previous_bundle.team_name if previous_bundle is not None else None
-        team = DagBundleModel.get_team_name(bundle_name, session=session)
-        if previous_team != team:
-            return (
-                f"Dag {dag.dag_id!r} belongs to bundle {dag.bundle_name!r} of "
-                f"{f'team {previous_team!r}' if previous_team else 'no team'}, and moving it would move "
-                "its run history to another team. Delete the Dag first to publish it from bundle "
-                f"{bundle_name!r}."
             )
     return None
 
@@ -232,27 +235,31 @@ def reject_dags_owned_by_other_bundles(
     bundle_name: str,
     dags: Collection[LazyDeserializedDAG],
     existing: Iterable[DagModel],
-    import_errors: dict[tuple[str, str], str],
     *,
     session: Session,
-) -> list[LazyDeserializedDAG]:
-    """Drop the Dags whose locked rows another bundle owns, recording an import error for each."""
-    # A Dag already dropped from the publication needs no check, which would lock its old bundle late.
-    published = {dag.dag_id for dag in dags}
-    conflicts = {
-        row.dag_id: conflict
-        for row in existing
-        if row.dag_id in published
-        and (conflict := get_dag_ownership_conflict(row, bundle_name, session=session)) is not None
-    }
+) -> tuple[list[LazyDeserializedDAG], dict[tuple[str, str], list[str]]]:
+    """
+    Drop the Dags whose locked rows another bundle owns.
+
+    :return: The Dags left, and why each of the others was dropped, by the location of its file.
+    """
+    rows = {row.dag_id: row for row in existing}
     accepted: list[LazyDeserializedDAG] = []
+    ownership_errors: dict[tuple[str, str], list[str]] = {}
+    # Rows of Dags already dropped from the publication are not checked: that would lock their old bundle late.
     for dag in dags:
-        if (conflict := conflicts.get(dag.dag_id)) is None:
+        row = rows.get(dag.dag_id)
+        if row is None or (conflict := get_dag_ownership_conflict(row, bundle_name, session=session)) is None:
             accepted.append(dag)
             continue
-        log.warning("Refusing Dag owned by another bundle", dag_id=dag.dag_id, bundle_name=bundle_name)
-        import_errors[(bundle_name, dag.relative_fileloc)] = conflict
-    return accepted
+        log.warning(
+            "Refusing Dag owned by another bundle",
+            dag_id=dag.dag_id,
+            bundle_name=bundle_name,
+            owner_bundle_name=row.bundle_name,
+        )
+        ownership_errors.setdefault((bundle_name, dag.relative_fileloc), []).append(conflict)
+    return accepted, ownership_errors
 
 
 def _create_orm_dags(
@@ -620,8 +627,13 @@ def _update_import_errors(
     session: Session,
     *,
     resolve_bundle_paths: bool = True,
-    mark_dags_stale: bool = True,
+    stale_files: Collection[tuple[str, str]] | None = None,
 ):
+    """
+    Store the import errors of the parsed files, and mark the Dags defined in the files in error stale.
+
+    :param stale_files: The files whose Dags go stale. If None, every file in ``import_errors``.
+    """
     from airflow.listeners.listener import get_listener_manager
 
     # Errors raised in this process, such as by a timetable rebuilt while saving, were not redacted before.
@@ -683,7 +695,7 @@ def _update_import_errors(
             )
             session.add(import_error)
             new_errors[key] = import_error
-        if mark_dags_stale:
+        if stale_files is None or key in stale_files:
             session.execute(
                 update(DagModel)
                 .where(
@@ -910,6 +922,7 @@ def update_dag_parsing_results_in_db(
     dag_source_codes: dict[str, DagSourceCode] | None = None,
     dags_checked: bool = False,
     mark_errored_dags_stale: bool = True,
+    ownership_errors: Mapping[tuple[str, str], Iterable[str]] | None = None,
 ):
     """
     Update everything to do with DAG parsing in the DB.
@@ -946,6 +959,8 @@ def update_dag_parsing_results_in_db(
         import errors. The API server passes False when a processor has no result for a file: the error
         is still recorded, but the file's Dags keep running until they outlast stale_dag_threshold, as
         after a DB-mode timeout.
+    :param ownership_errors: What ``reject_dags_owned_by_other_bundles`` refused, by file. Recorded as
+        import errors that leave the file's other Dags live: nothing is wrong with the file itself.
     """
     if not dags_checked:
         accepted = _reject_other_teams_plugin_classes(bundle_name, dags, import_errors, session=session)
@@ -1027,6 +1042,10 @@ def update_dag_parsing_results_in_db(
             # Only now we are "complete" do we update import_errors - don't want to record errors from
             # previous failed attempts
             import_errors.update(serialize_errors)
+    stale_files = set(import_errors) if mark_errored_dags_stale else set()
+    for file, errors in (ownership_errors or {}).items():
+        parse_errors = [import_errors[file]] if file in import_errors else []
+        import_errors[file] = "\n".join([*parse_errors, *errors])
     # Record import errors into the ORM - we don't retry on this one as it's not as critical that it works
     try:
         if not import_errors or bundle_name not in DagBundleModel.lock_for_import_error_update(
@@ -1037,7 +1056,7 @@ def update_dag_parsing_results_in_db(
                 import_errors=import_errors,
                 session=session,
                 resolve_bundle_paths=resolve_bundle_paths,
-                mark_dags_stale=mark_errored_dags_stale,
+                stale_files=stale_files,
             )
     except Exception:
         if atomic:

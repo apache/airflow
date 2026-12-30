@@ -125,11 +125,13 @@ class ExecuteCallback(BaseDagBundleWorkload):
     ) -> ExecuteCallback:
         """Create an ExecuteCallback workload from a Callback ORM model."""
         if not bundle_info:
-            from airflow.models.dag_version import _resolve_version_data, get_run_bundle_name
+            from airflow.models.dag_version import _resolve_version_data, get_run_file_location
 
             version_data = _resolve_version_data(dag_run.created_dag_version, dag_run.bundle_version)
+            bundle_name, relative_fileloc = get_run_file_location(dag_run, dag_run.dag_model)
+            dag_rel_path = dag_rel_path or Path(relative_fileloc or "")
             bundle_info = BundleInfo(
-                name=get_run_bundle_name(dag_run, dag_run.dag_model, require_configured=False),
+                name=bundle_name,
                 version=dag_run.bundle_version,
                 version_data=version_data,
             )

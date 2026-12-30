@@ -3007,6 +3007,6 @@ class TestRejectDagsOwnedByOtherBundles:
 
         # Checking the row would lock bundle "old" for a Dag this publication no longer stores.
         with assert_queries_count(0):
-            accepted = reject_dags_owned_by_other_bundles("new", [], [stale], {}, session=session)
+            result = reject_dags_owned_by_other_bundles("new", [], [stale], session=session)
 
-        assert accepted == []
+        assert result == ([], {})

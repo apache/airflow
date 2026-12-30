@@ -899,8 +899,8 @@ class DagBundlesManager(LoggingMixin):
         for name, bundle in stored.items():
             if bundle.active is False and bundle_instances is not None:
                 continue
+            # The team stays: Dags still in the bundle belong to it until they move to another bundle.
             bundle.active = False
-            bundle.teams = []
             deactivated = True
             self.log.warning("Dag bundle %s is no longer found in config and has been disabled", name)
         if bundle_instances is None and stored:

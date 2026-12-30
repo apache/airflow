@@ -51,6 +51,7 @@ from airflow.callbacks.callback_requests import (
     EmailRequest,
     TaskCallbackRequest,
 )
+from airflow.dag_processing.bundles.manager import DagBundlesManager, _get_bundle_config_source
 from airflow.dag_processing.collection import (
     DagModelOperation,
     reject_dags_owned_by_other_bundles,
@@ -359,13 +360,40 @@ def test_dag_moves_to_another_bundle_only_once_the_old_one_drops_it(
     assert session.get(DagModel, "published").bundle_name == ("bundle" if moves else "other")
     neighbour = session.get(DagModel, "neighbour")
     assert neighbour.bundle_name == "bundle"
-    # The refusal's import error names the file, so the Dags defined beside it go stale too.
-    assert neighbour.is_stale is not moves
+    # Unlike an invalid Dag, a refused one does not make the Dags defined beside it stale.
+    assert neighbour.is_stale is False
+    assert neighbour.has_import_errors is False
     import_error = _get_import_error(session)
     if moves:
         assert import_error is None
     else:
         assert "Dag 'published' belongs to bundle 'other'" in import_error
+
+
+def test_refused_dags_are_all_reported_beside_an_invalid_one(client, session, job, body):
+    session.add_all(
+        DagModel(dag_id=dag_id, bundle_name="other", relative_fileloc="old.py", is_stale=False)
+        for dag_id in ("published", "also_refused")
+    )
+    session.commit()
+    invalid = _add_dag("invalid")
+    invalid["dag"]["tasks"] = "invalid"
+    for dag in (_add_dag("also_refused"), invalid, _add_dag("neighbour")):
+        body["serialized_dags"].append(dag)
+        body["dag_source_indexes"][dag["dag"]["dag_id"]] = 0
+
+    response = client.post(f"/execution/jobs/{job.id}/parse-results", json=body)
+
+    assert response.status_code == 200, response.json()
+    import_error = _get_import_error(session)
+    for expected in (
+        "does not match the schema",
+        "Dag 'published' belongs to",
+        "Dag 'also_refused' belongs to",
+    ):
+        assert expected in import_error
+    # The invalid Dag puts the file in error, whatever was refused beside it.
+    assert session.get(DagModel, "neighbour").is_stale is True
 
 
 @pytest.mark.parametrize(
@@ -1092,15 +1120,48 @@ def test_recovers_only_orphaned_legacy_dags(client, session, job, body, ineligib
         assert not dag.is_stale
 
 
+def _delete_teams(teams, *, session) -> None:
+    session.rollback()
+    names = [team.name for team in teams]
+    for bundle_name in ("bundle", "other"):
+        session.get(DagBundleModel, bundle_name).teams = []
+    session.flush()
+    session.execute(delete(Team).where(Team.name.in_(names)))
+    session.commit()
+
+
+def _remove_other_bundle_from_config(publishing_team: str | None, *, session) -> None:
+    config = {
+        "name": "bundle",
+        "classpath": "airflow.dag_processing.bundles.local.LocalDagBundle",
+        "kwargs": {"path": "/dags"},
+        "team_name": publishing_team,
+    }
+    with conf_vars(
+        {
+            ("core", "load_examples"): "False",
+            ("dag_processor", "dag_bundle_config_list"): json.dumps([config]),
+        }
+    ):
+        _get_bundle_config_source.cache_clear()
+        DagBundlesManager().sync_bundles_to_db(session=session)
+    _get_bundle_config_source.cache_clear()
+    session.commit()
+
+
 @conf_vars({("core", "multi_team"): "True"})
-@pytest.mark.parametrize("same_team", [True, False])
+@pytest.mark.parametrize("publishing_team", ["same", "other", None])
 @pytest.mark.parametrize("relative_fileloc", [None, "old.py"], ids=["legacy", "versioned"])
-def test_dag_move_stays_within_a_team(client, session, job, body, same_team, relative_fileloc):
-    publishing_team, other_team = Team(name=f"team_{uuid7().hex}"), Team(name=f"team_{uuid7().hex}")
-    session.get(DagBundleModel, "bundle").teams = [publishing_team]
-    previous_bundle = session.get(DagBundleModel, "other")
-    previous_bundle.active = False
-    previous_bundle.teams = [publishing_team if same_team else other_team]
+def test_dag_move_from_a_removed_bundle_stays_within_a_team(
+    client, session, job, body, publishing_team, relative_fileloc
+):
+    teams = {key: Team(name=f"team_{uuid7().hex}") for key in ("same", "other")}
+    session.get(DagBundleModel, "other").teams = [teams["same"]]
+    session.add_all(teams.values())
+    session.commit()
+    _remove_other_bundle_from_config(
+        teams[publishing_team].name if publishing_team else None, session=session
+    )
     session.add(
         DagModel(
             dag_id="published",
@@ -1119,16 +1180,48 @@ def test_dag_move_stays_within_a_team(client, session, job, body, same_team, rel
 
         assert response.status_code == 200, response.json()
         session.expire_all()
-        assert session.get(DagModel, "published").bundle_name == ("bundle" if same_team else "other")
-        if not same_team:
-            assert "Delete the Dag first" in _get_import_error(session)
+        moves = publishing_team == "same"
+        assert session.get(DagModel, "published").bundle_name == ("bundle" if moves else "other")
+        if not moves:
+            assert "does not share a team with bundle 'bundle'" in _get_import_error(session)
     finally:
-        session.rollback()
-        for name in ("bundle", "other"):
-            session.get(DagBundleModel, name).teams = []
-        session.flush()
-        session.execute(delete(Team).where(Team.name.in_([publishing_team.name, other_team.name])))
-        session.commit()
+        _delete_teams(teams.values(), session=session)
+
+
+@conf_vars({("core", "multi_team"): "True"})
+@pytest.mark.parametrize("state", ["live", "broken", "stale"])
+def test_refusal_does_not_describe_another_teams_dag(client, session, job, body, state):
+    owner, publisher = Team(name=f"owner_{uuid7().hex}"), Team(name=f"publisher_{uuid7().hex}")
+    session.get(DagBundleModel, "other").teams = [owner]
+    session.get(DagBundleModel, "bundle").teams = [publisher]
+    owner_name = owner.name
+    session.add(
+        DagModel(
+            dag_id="published",
+            bundle_name="other",
+            relative_fileloc="payroll/old.py",
+            is_stale=state != "live",
+        )
+    )
+    if state == "broken":
+        session.add(
+            ParseImportError(
+                filename="payroll", bundle_name="other", timestamp=timezone.utcnow(), stacktrace="broken"
+            )
+        )
+    session.commit()
+    try:
+        response = client.post(f"/execution/jobs/{job.id}/parse-results", json=body)
+
+        assert response.status_code == 200, response.json()
+        import_error = session.scalar(
+            select(ParseImportError.stacktrace).where(ParseImportError.bundle_name == "bundle")
+        )
+        assert "Dag 'published' belongs to a bundle that does not share a team" in import_error
+        for private in ("'other'", "payroll", owner_name):
+            assert private not in import_error
+    finally:
+        _delete_teams([owner, publisher], session=session)
 
 
 @conf_vars({("core", "auth_manager"): "airflow.providers.fab.auth_manager.fab_auth_manager.FabAuthManager"})

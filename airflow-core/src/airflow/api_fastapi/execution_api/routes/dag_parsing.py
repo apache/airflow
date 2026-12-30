@@ -231,8 +231,8 @@ def publish_parse_result(
         .order_by(DagModel.dag_id)
         .with_for_update(key_share=True)
     ).all()
-    dags = reject_dags_owned_by_other_bundles(
-        body.bundle_name, dags, existing, import_errors, session=session
+    dags, ownership_errors = reject_dags_owned_by_other_bundles(
+        body.bundle_name, dags, existing, session=session
     )
     accepted_ids = {dag.dag_id for dag in dags}
 
@@ -293,6 +293,7 @@ def publish_parse_result(
             resolve_bundle_paths=False,
             dags_checked=True,
             mark_errored_dags_stale=not body.result_unavailable,
+            ownership_errors=ownership_errors,
             session=session,
         )
     except DagPublicationValidationError as error:

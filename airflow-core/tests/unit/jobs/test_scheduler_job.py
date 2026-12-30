@@ -543,7 +543,14 @@ class TestSchedulerJob:
         return bundle
 
     @pytest.fixture
-    def moved_bundle(self) -> Generator[str, None, None]:
+    def is_bundle_configured(self) -> Generator[MagicMock, None, None]:
+        with mock.patch.object(
+            DagBundlesManager, "is_bundle_configured", autospec=True, return_value=True
+        ) as is_bundle_configured:
+            yield is_bundle_configured
+
+    @pytest.fixture
+    def moved_bundle(self, is_bundle_configured) -> Generator[str, None, None]:
         """Name a second bundle for a Dag to move to; per_test does not clear bundles."""
         with create_session() as session:
             session.add(DagBundleModel(name="moved"))
@@ -1463,36 +1470,6 @@ class TestSchedulerJob:
         session.refresh(stuck)
         assert stuck.state == expected_state
         assert stuck.output == expected_output
-
-    @mock.patch.object(DagBundlesManager, "is_bundle_configured", autospec=True, return_value=False)
-    def test_enqueue_executor_callbacks_queues_callback_whose_run_bundle_is_not_configured(
-        self, is_bundle_configured, dag_maker, session, moved_bundle
-    ):
-        def test_callback():
-            pass
-
-        with dag_maker(dag_id="moved_dag", session=session):
-            pass
-        dag_run = dag_maker.create_dagrun()
-        dag_run.bundle_version = "v1"
-        dag_run.dag_model.bundle_name = moved_bundle
-        callback = Deadline(
-            deadline_time=timezone.utcnow(),
-            callback=SyncCallback(test_callback),
-            dagrun_id=dag_run.id,
-            deadline_alert_id=None,
-        ).callback
-        callback.state = CallbackState.PENDING
-        callback.data["dag_run_id"] = dag_run.id
-        callback.data["dag_id"] = dag_run.dag_id
-        session.add(callback)
-        session.flush()
-        self.job_runner = SchedulerJobRunner(job=Job())
-
-        self.job_runner._enqueue_executor_callbacks(session)
-
-        # A callback imported from an installed package runs even when the worker cannot load the bundle.
-        assert session.get(ExecutorCallback, callback.id).state == CallbackState.QUEUED
 
     @pytest.mark.parametrize(
         ("db_state", "event_state", "event_info", "expected_state", "expected_output"),
@@ -5256,44 +5233,6 @@ class TestSchedulerJob:
         assert ti.state == State.NONE
         mock_queue_workload.assert_not_called()
 
-    @pytest.mark.parametrize(
-        ("state_set_meanwhile", "expected_state"),
-        [(None, State.FAILED), (State.SUCCESS, State.SUCCESS)],
-        ids=["still_queued", "changed_meanwhile"],
-    )
-    @mock.patch.object(DagBundlesManager, "is_bundle_configured", autospec=True, return_value=False)
-    def test_enqueue_task_instances_fails_ti_whose_run_bundle_is_not_configured(
-        self, is_bundle_configured, dag_maker, session, moved_bundle, state_set_meanwhile, expected_state
-    ):
-        with dag_maker(dag_id="moved_dag", session=session):
-            EmptyOperator(task_id="dummy")
-        job = Job()
-        session.add(job)
-        session.flush()
-        self.job_runner = SchedulerJobRunner(job=job, executors=[self.null_exec])
-        dag_run = dag_maker.create_dagrun()
-        dag_run.bundle_version = "v1"
-        dag_run.dag_model.bundle_name = moved_bundle
-        ti = dag_run.get_task_instance("dummy", session=session)
-        ti.state = State.QUEUED
-        ti.queued_by_job_id = job.id
-        session.commit()
-        if state_set_meanwhile:
-            with create_session(scoped=False) as other_session:
-                other_session.execute(
-                    update(TaskInstance).where(TaskInstance.id == ti.id).values(state=state_set_meanwhile)
-                )
-
-        with patch.object(BaseExecutor, "queue_workload", autospec=True) as mock_queue_workload:
-            enqueued = self.job_runner._enqueue_task_instances_with_queued_state(
-                [ti], executor=self.job_runner.executor, session=session
-            )
-
-        assert enqueued == 0
-        mock_queue_workload.assert_not_called()
-        ti.refresh_from_db(session=session)
-        assert ti.state == expected_state
-
     def test_enqueue_task_instances_skips_ti_without_dag_version_id(self, dag_maker, session, caplog):
         """Task instances without dag_version_id are not enqueued and an error is logged."""
         dag_id = "SchedulerJobTest.test_enqueue_task_instances_skips_ti_without_dag_version_id"
@@ -5757,17 +5696,14 @@ class TestSchedulerJob:
         assert self._enqueued_task_instance_ids() == kept_ids
         assert mock_prepare.call_count == 1
 
-    @pytest.mark.parametrize("old_bundle_configured", [True, False], ids=["configured", "not_configured"])
-    @mock.patch.object(DagBundlesManager, "is_bundle_configured", autospec=True)
     @mock.patch(
         "airflow.jobs.scheduler_job_runner.prepare_task_log_contexts",
         autospec=True,
         wraps=prepare_task_log_contexts,
     )
     def test_dag_deleted_while_workloads_are_built_with_a_pinned_bundle_version(
-        self, mock_prepare, is_bundle_configured, dag_maker, session, moved_bundle, old_bundle_configured
+        self, mock_prepare, dag_maker, session, moved_bundle
     ):
-        is_bundle_configured.return_value = old_bundle_configured
         with dag_maker(dag_id="pinned_bundle", session=session):
             EmptyOperator(task_id="t1")
         dr = dag_maker.create_dagrun(run_type=DagRunType.SCHEDULED, session=session)
@@ -5792,22 +5728,48 @@ class TestSchedulerJob:
 
         queued = self.job_runner._do_scheduling(session)
 
-        sent = list(self.null_exec.executor_queues[WorkloadType.EXECUTE_TASK].values())
-        if not old_bundle_configured:
-            # Failing the task instance must not insert it again for the deleted run.
-            assert sent == []
-            assert not session.scalar(select(func.count()).where(TaskInstance.dag_id == "pinned_bundle"))
-            return
         # Everything ExecuteTask.make() reads was loaded with the batch, so building does not fail. The
         # workload is sent, and the server rejects the start of the deleted task instance.
         assert queued == 1
-        (workload,) = sent
+        (workload,) = self.null_exec.executor_queues[WorkloadType.EXECUTE_TASK].values()
         bundle_info = workload.bundle_info
         assert (bundle_info.name, bundle_info.version, bundle_info.version_data) == (
             "dag_maker",
             "v1",
             {"manifest": "v1"},
         )
+
+    @pytest.mark.parametrize(
+        ("old_bundle_configured", "expected_file"),
+        [
+            pytest.param(True, ("dag_maker", "old/dag.py"), id="moved"),
+            pytest.param(False, ("moved", "new/dag.py"), id="bundle_renamed"),
+        ],
+    )
+    def test_pinned_run_is_enqueued_from_the_bundle_that_has_its_version(
+        self, is_bundle_configured, dag_maker, session, moved_bundle, old_bundle_configured, expected_file
+    ):
+        is_bundle_configured.return_value = old_bundle_configured
+        with dag_maker(dag_id="moved_dag", session=session, relative_fileloc="old/dag.py"):
+            EmptyOperator(task_id="t1")
+        dr = dag_maker.create_dagrun(run_type=DagRunType.SCHEDULED, session=session)
+        (ti,) = dr.get_task_instances(session=session)
+        ti.state = TaskInstanceState.SCHEDULED
+        dr.bundle_version = "v1"
+        dr.dag_model.bundle_name = moved_bundle
+        dr.dag_model.relative_fileloc = "new/dag.py"
+        job = Job()
+        session.add(job)
+        session.commit()
+        session.expunge_all()
+        self.job_runner = SchedulerJobRunner(job=job, executors=[self.null_exec])
+
+        assert self.job_runner._do_scheduling(session) == 1
+
+        # The scheduler detaches the task instance before it reads the path off the run's version.
+        (workload,) = self.null_exec.executor_queues[WorkloadType.EXECUTE_TASK].values()
+        assert (workload.bundle_info.name, str(workload.dag_rel_path)) == expected_file
+        assert workload.bundle_info.version == "v1"
 
     @pytest.mark.parametrize(
         "error",
@@ -13980,12 +13942,14 @@ class TestSchedulerJob:
         assert request.bundle_version == expected_bv
 
     @pytest.mark.parametrize("request_type", [TaskCallbackRequest, EmailRequest])
-    def test_external_kill_callback_version_data_follows_dag_run(self, dag_maker, session, request_type):
+    def test_external_kill_callback_version_data_follows_dag_run(
+        self, dag_maker, session, moved_bundle, request_type
+    ):
         """
-        The callback must ship the manifest of the run's pinned Dag version, matching
-        bundle_version, even when the TI was moved to a newer Dag version mid-run.
+        The callback must ship the bundle, file path and manifest of the run's pinned Dag version,
+        matching bundle_version, even when the Dag moved and the TI was moved to a newer Dag version mid-run.
         """
-        with dag_maker(dag_id="ext_kill_version_data", fileloc="/test_path1/"):
+        with dag_maker(dag_id="ext_kill_version_data", fileloc="/test_path1/", relative_fileloc="old/dag.py"):
             EmptyOperator(
                 task_id="t1",
                 on_failure_callback=(lambda ctx: None) if request_type is TaskCallbackRequest else None,
@@ -14001,11 +13965,13 @@ class TestSchedulerJob:
         newer_dag_version = DagVersion(
             dag_id=dr.dag_id,
             version_number=run_dag_version.version_number + 1,
-            bundle_name=run_dag_version.bundle_name,
+            bundle_name=moved_bundle,
             bundle_version="v2-sha",
             version_data={"files": {"dags/my_dag.py": "v2-object-id"}},
         )
         session.add(newer_dag_version)
+        dr.dag_model.bundle_name = moved_bundle
+        dr.dag_model.relative_fileloc = "new/dag.py"
         session.flush()
         dr.bundle_version = "v1-sha"
         ti = dr.get_task_instance(task_id="t1", session=session)
@@ -14026,19 +13992,23 @@ class TestSchedulerJob:
         self.job_runner.executor.callback_sink.send.assert_called_once()
         request = self.job_runner.executor.callback_sink.send.call_args[0][0]
         assert isinstance(request, request_type)
+        assert (request.bundle_name, request.filepath) == ("dag_maker", "old/dag.py")
         assert request.bundle_version == "v1-sha"
         assert request.version_data == run_manifest
 
-    @pytest.mark.parametrize("bundle_version", [None, "old-sha"])
+    @pytest.mark.parametrize(
+        ("bundle_version", "expected_file"),
+        [(None, ("moved", "new/dag.py")), ("old-sha", ("dag_maker", "old/dag.py"))],
+    )
     @time_machine.travel(DEFAULT_DATE, tick=False)
     def test_heartbeat_timeout_callback_bundle_version_follows_dag_run(
-        self, dag_maker, session, bundle_version
+        self, dag_maker, session, moved_bundle, bundle_version, expected_file
     ):
         """
         Same invariant as the external-kill path, exercised through
         _find_and_purge_task_instances_without_heartbeats.
         """
-        with dag_maker(dag_id="hb_timeout_bv", fileloc="/test_path1/"):
+        with dag_maker(dag_id="hb_timeout_bv", fileloc="/test_path1/", relative_fileloc="old/dag.py"):
             EmptyOperator(task_id="t1", email="test@example.com", email_on_failure=True)
         dr = dag_maker.create_dagrun(state=DagRunState.RUNNING)
 
@@ -14050,6 +14020,8 @@ class TestSchedulerJob:
         dag_version = ti.dag_version
         dag_version.bundle_version = "abc123-sha"
         dr.bundle_version = bundle_version
+        dr.dag_model.bundle_name = moved_bundle
+        dr.dag_model.relative_fileloc = "new/dag.py"
         ti.state = TaskInstanceState.RUNNING
         ti.queued_by_job_id = scheduler_job.id
         ti.last_heartbeat_at = timezone.utcnow() - timedelta(seconds=600)
@@ -14064,6 +14036,7 @@ class TestSchedulerJob:
         assert len(requests) == 2
         assert {type(request) for request in requests} == {TaskCallbackRequest, EmailRequest}
         assert all(request.bundle_version == bundle_version for request in requests)
+        assert {(request.bundle_name, request.filepath) for request in requests} == {expected_file}
 
     @time_machine.travel(DEFAULT_DATE, tick=False)
     def test_heartbeat_timeout_preserves_failure_email(self, dag_maker, session):
@@ -14427,17 +14400,20 @@ class TestSchedulerJob:
         assert ti_lock_calls[0].kwargs["session"] is session
 
     @conf_vars({("scheduler", "num_stuck_in_queued_retries"): "1"})
-    @pytest.mark.parametrize("bundle_version", [None, "old-sha"])
+    @pytest.mark.parametrize(
+        ("bundle_version", "expected_file"),
+        [(None, ("moved", "new/dag.py")), ("old-sha", ("dag_maker", "old/dag.py"))],
+    )
     @time_machine.travel(DEFAULT_DATE, tick=False)
     def test_stuck_in_queued_callback_bundle_version_follows_dag_run(
-        self, dag_maker, session, mock_executors, bundle_version
+        self, dag_maker, session, mock_executors, moved_bundle, bundle_version, expected_file
     ):
         """
         Same invariant as the external-kill path, exercised through
         _handle_tasks_stuck_in_queued. With num_stuck_in_queued_retries=1, the
         first stuck detection exhausts the budget and emits the failure callback.
         """
-        with dag_maker(dag_id="stuck_bv"):
+        with dag_maker(dag_id="stuck_bv", relative_fileloc="old/dag.py"):
             EmptyOperator(task_id="op1", on_failure_callback=TestSchedulerJob.mock_failure_callback)
         run_id = str(uuid4())
         dr = dag_maker.create_dagrun(run_id=run_id, state=DagRunState.RUNNING)
@@ -14446,6 +14422,8 @@ class TestSchedulerJob:
         dag_version = ti.dag_version
         dag_version.bundle_version = "abc123-sha"
         dr.bundle_version = bundle_version
+        dr.dag_model.bundle_name = moved_bundle
+        dr.dag_model.relative_fileloc = "new/dag.py"
         ti.state = State.QUEUED
         ti.queued_dttm = timezone.utcnow()
         session.merge(dag_version)
@@ -14472,6 +14450,7 @@ class TestSchedulerJob:
         request = mock_executors[0].send_callback.call_args[0][0]
         assert isinstance(request, TaskCallbackRequest)
         assert request.bundle_version == bundle_version
+        assert (request.bundle_name, request.filepath) == expected_file
 
     def test_stuck_in_queued_failure_callback_for_removed_mapped_task(
         self, dag_maker, session, mock_executors
