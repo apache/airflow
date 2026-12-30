@@ -42,8 +42,9 @@ export const renderMermaidDiagram = async ({
     mermaid.initialize({
       layout: "dagre",
       look: "classic",
-      securityLevel: "strict",
+      securityLevel: "sandbox",
       startOnLoad: false,
+      suppressErrorRendering: true,
       theme,
     });
     initializedTheme = theme;

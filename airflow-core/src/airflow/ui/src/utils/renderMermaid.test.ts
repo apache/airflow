@@ -37,4 +37,14 @@ describe("renderMermaidDiagram", () => {
       expect.objectContaining({ layout: "dagre", look: "classic", theme: "dark" }),
     );
   });
+
+  it("renders in a sandboxed frame and removes its temporary elements when rendering fails", async () => {
+    render.mockResolvedValue({ svg: "<svg></svg>" });
+
+    await renderMermaidDiagram({ chart: "graph TD; A-->B", diagramId: "diagram", theme: "default" });
+
+    expect(initialize).toHaveBeenCalledWith(
+      expect.objectContaining({ securityLevel: "sandbox", suppressErrorRendering: true }),
+    );
+  });
 });

@@ -252,15 +252,14 @@ export const MarkdownMermaid = ({
         ) : (
           <Box
             css={{
-              "& svg": {
+              // The sandboxed document has the light color scheme; a dark one on the frame would
+              // paint an opaque backdrop behind the transparent diagram.
+              "& iframe": {
+                colorScheme: "light",
                 display: "block",
-                height: "auto",
-                marginInline: "auto",
-                maxWidth: "100%",
-                width: "100%",
               },
             }}
-            /* oxlint-disable-next-line react/no-danger -- Trusting mermaid's strict-mode sanitizer */
+            /* oxlint-disable-next-line react/no-danger -- Mermaid's sandbox mode returns an iframe that cannot run scripts */
             dangerouslySetInnerHTML={{ __html: svg }}
             data-testid="markdown-mermaid-diagram"
           />
