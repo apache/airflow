@@ -219,7 +219,6 @@ devel-common/tests/unit/sphinx_exts/test_airflow_spelling.py::1
 kubernetes-tests/tests/kubernetes_tests/test_kubernetes_pod_operator.py::31
 providers/apache/spark/tests/unit/apache/spark/operators/test_spark_submit.py::1
 providers/celery/tests/unit/celery/executors/test_celery_kubernetes_executor.py::1
-providers/common/compat/tests/unit/common/compat/hook/test_hook.py::1
 providers/databricks/tests/unit/databricks/hooks/test_databricks.py::134
 providers/databricks/tests/unit/databricks/hooks/test_databricks_azure_workload_identity.py::3
 providers/databricks/tests/unit/databricks/hooks/test_databricks_azure_workload_identity_async.py::4
