@@ -183,6 +183,9 @@ class TestHelpers:
         for row in itertools.product(range(4), repeat=4):
             assert_exactly_one(*row)
 
+    def test_exactly_one_with_no_args(self):
+        assert exactly_one() is False
+
     def test_exactly_one_should_fail(self):
         with pytest.raises(ValueError, match="Not supported for iterable args"):
             exactly_one([True, False])
