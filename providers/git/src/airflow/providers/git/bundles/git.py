@@ -602,6 +602,11 @@ class GitDagBundle(BaseDagBundle):
         if not host:
             return None
 
+        if parsed_url.scheme in ("ssh", "git+ssh"):
+            # The web page is served over https, and a port in the URL is the port of the SSH server
+            parsed_url = parsed_url._replace(scheme="https", netloc=host)
+            url = parsed_url.geturl()
+
         if parsed_url.username or parsed_url.password:
             new_netloc = host
             if parsed_url.port:

@@ -1133,6 +1133,21 @@ class TestGitDagBundle:
                 None,
                 "https://myorg.github.com/apache/airflow/tree/0f0f0f",
             ),
+            (
+                "ssh://git@github.com/apache/airflow.git",
+                None,
+                "https://github.com/apache/airflow/tree/0f0f0f",
+            ),
+            (
+                "ssh://git@github.com:22/apache/airflow.git",
+                None,
+                "https://github.com/apache/airflow/tree/0f0f0f",
+            ),
+            (
+                "git+ssh://git@gitlab.com/apache/airflow.git",
+                None,
+                "https://gitlab.com/apache/airflow/-/tree/0f0f0f",
+            ),
             ("/dev/null", None, None),
             ("file:///dev/null", None, None),
             (
@@ -1281,6 +1296,11 @@ class TestGitDagBundle:
         [
             (
                 "git@github.com:apache/airflow.git",
+                None,
+                "https://github.com/apache/airflow/tree/{version}/subdir",
+            ),
+            (
+                "ssh://git@github.com/apache/airflow.git",
                 None,
                 "https://github.com/apache/airflow/tree/{version}/subdir",
             ),
