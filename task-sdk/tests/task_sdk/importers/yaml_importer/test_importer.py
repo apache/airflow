@@ -17,6 +17,7 @@
 
 from __future__ import annotations
 
+import copy
 import datetime
 import functools
 import gc
@@ -2622,6 +2623,44 @@ def test_import_envsub_argument_of_templated_object_stays_literal(mock_bundle, m
     )
     assert result.success, result.errors
     assert result.dags[0].get_task("t").payload.text == LiteralValue("env {{ ds }}")
+
+
+_COPIERS = {"deepcopy": copy.deepcopy, "strip": str.strip, "str": str}
+
+
+def _copied_notifier(text, how):
+    return _Notifier(text=_COPIERS[how](text))
+
+
+@pytest.mark.parametrize("how", list(_COPIERS))
+def test_import_t_copied_by_callee_still_renders(mock_bundle, how):
+    callback = _build_callback(
+        mock_bundle,
+        f"{{$import: {M}._copied_notifier, kwargs: {{text: {{$t: '{{{{ ds }}}}'}}, how: {how}}}}}",
+    )
+    assert callback.text == "{{ ds }}"
+    assert not isinstance(callback.text, LiteralValue)
+
+
+@functools.cache
+def _cached_notifier(text):
+    return _Notifier(text=text)
+
+
+def test_import_t_same_object_returned_twice_renders_both_times(mock_bundle):
+    _cached_notifier.cache_clear()
+    result = _import_one(
+        mock_bundle,
+        "\n".join(
+            f"- {{id: {task_id}, uses: {OP}, with: {{payload: "
+            f"{{$import: {M}._cached_notifier, kwargs: {{text: {{$t: '{{{{ ds }}}}'}}}}}}}}}}"
+            for task_id in ("a", "b")
+        ),
+    )
+    assert result.success, result.errors
+    first, second = (result.dags[0].get_task(task_id).payload for task_id in ("a", "b"))
+    assert first is second
+    assert first.text == "{{ ds }}"
 
 
 def test_import_templated_object_plain_result_is_not_marked(mock_bundle):

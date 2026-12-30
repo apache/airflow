@@ -371,10 +371,11 @@ class _Builder:
             for leaf in leaves
             if isinstance(leaf, str) and not isinstance(leaf, TemplateSource)
         )
-        reached = _TemplateMarker(self._literals).mark(result)
+        marker = _TemplateMarker(self._literals)
+        marker.mark(result)
         for label, value in arguments.items():
             if any(
-                isinstance(leaf, TemplateSource) and id(leaf) not in reached
+                isinstance(leaf, TemplateSource) and not marker.has_reached(leaf)
                 for leaf in iter_template_leaves(value)
             ):
                 raise YamlDagBuildError(
@@ -770,29 +771,40 @@ class _TemplateMarker:
     included. A string in *literal_ids* is wrapped, and a
     :class:`TemplateSource` is turned back into a plain string. Both are
     replaced on the object that holds them. Use a marker once: it remembers the
-    objects and sources it has seen.
+    objects and strings it has seen.
     """
 
     literal_ids: Collection[int]
     _reached: set[int] = attrs.field(factory=set, init=False)
+    _rendered: set[str] = attrs.field(factory=set, init=False)
     _seen: set[int] = attrs.field(factory=set, init=False)
 
-    def mark(self, obj: Any) -> set[int]:
-        """Mark the fields of *obj*, and return the ids of the sources found."""
+    def mark(self, obj: Any) -> None:
+        """Mark the fields of *obj*."""
         # Only an object that renders itself is marked as a result. A plain
         # object is marked only when nested in one, which renders it.
         if isinstance(obj, Templater):
             self._mark_fields(obj)
-        return self._reached
+
+    def has_reached(self, source: TemplateSource) -> bool:
+        """
+        Tell whether *source* ended up in a template field.
+
+        The callee may have copied it, as ``copy.deepcopy`` and ``str.strip``
+        do, so the same text in a field that is not literal counts as well.
+        """
+        return id(source) in self._reached or str(source) in self._rendered
 
     def _mark_leaf(self, leaf: Any) -> Any:
         match leaf:
             case TemplateSource():
                 self._reached.add(id(leaf))
+                self._rendered.add(str(leaf))
                 return str(leaf)
             case str() if id(leaf) in self.literal_ids:
                 return literal(leaf)
             case str():
+                self._rendered.add(leaf)
                 return leaf
         self._mark_fields(leaf)
         return leaf
