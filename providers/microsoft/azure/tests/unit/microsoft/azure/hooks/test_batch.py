@@ -21,7 +21,7 @@ from unittest import mock
 from unittest.mock import PropertyMock
 
 import pytest
-from azure.batch import BatchClient, models as batch_models
+from azure.batch import BatchClient, __version__ as batch_version, models as batch_models
 
 from airflow.models import Connection
 from airflow.providers.microsoft.azure.hooks.batch import AzureBatchHook
@@ -35,7 +35,7 @@ class TestAzureBatchHook:
         self.test_vm_conn_id = "test_azure_batch_vm"
         self.test_cloud_conn_id = "test_azure_batch_cloud"
         self.test_account_name = "test_account_name"
-        self.test_account_key = "test_account_key"
+        self.test_account_key = "dGVzdA=="
         self.test_account_url = "http://test-endpoint:29000"
         self.test_vm_size = "test-vm-size"
         self.test_vm_publisher = "test.vm.publisher"
@@ -66,6 +66,17 @@ class TestAzureBatchHook:
         conn = hook.connection
         assert isinstance(conn, BatchClient)
         assert hook.connection is conn, "`connection` property should be cached"
+
+    def test_batch_user_agent(self, monkeypatch, requests_mock):
+        monkeypatch.setenv("AZURE_HTTP_USER_AGENT", "custom-agent")
+        requests_mock.get(f"{self.test_account_url}/pools/mypool", json={"id": "mypool"})
+
+        with AzureBatchHook(azure_batch_conn_id=self.test_vm_conn_id).get_conn() as client:
+            client.get_pool("mypool")
+
+        user_agent = requests_mock.last_request.headers["User-Agent"].split()
+        assert user_agent[:2] == ["apache-airflow", f"azsdk-python-batch/{batch_version}"]
+        assert user_agent[-1] == "custom-agent"
 
     @mock.patch(f"{MODULE}.get_sync_default_azure_credential", autospec=True)
     def test_fallback_to_default_azure_credential_when_name_and_key_is_not_provided(
