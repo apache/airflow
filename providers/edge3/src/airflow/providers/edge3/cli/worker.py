@@ -41,6 +41,7 @@ from aiohttp import ClientResponseError
 from lockfile.pidlockfile import remove_existing_pidfile
 
 from airflow import __version__ as airflow_version
+from airflow.executors.workloads.task import ExecuteTask
 from airflow.providers.common.compat.sdk import conf, timezone
 from airflow.providers.edge3 import __version__ as edge_provider_version
 from airflow.providers.edge3.cli.api_client import (
@@ -540,14 +541,10 @@ class EdgeWorker:
 
         # Manual type checking for attributes if older Airlow Version (<3.3)
         # Note: Airflow 3.3 added some types but we can not test against because in older versions they are not existing.
-        if AIRFLOW_V_3_3_PLUS:
-            display_name = workload.display_name
-        elif not hasattr(workload, "ti") or not hasattr(workload.ti, "id"):
+        if not hasattr(workload, "ti") or not hasattr(workload.ti, "id"):
             logger.error(ERR_UNABLE_TO_HANDLE_WORKLOAD, type(workload))
             exit_code = 1
             sys.exit(exit_code)
-        else:
-            display_name = str(workload.ti.id)
 
         if isinstance(workload, ExecuteTask):
             logger.info(
@@ -555,7 +552,7 @@ class EdgeWorker:
                 process.pid,
                 workload.display_name if AIRFLOW_V_3_3_PLUS else workload.ti.id,
             )
-        return process, stderr_file_path
+        return process, stderr_file_path, workload_file_path
 
     def _launch_job_fork(self, workload: ExecuteTypeBody) -> tuple[Process, Path]:
         """Launch workload by forking the current process (multiprocessing.Process)."""
