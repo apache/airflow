@@ -41,7 +41,7 @@ from airflow_breeze.commands.common_options import (
     option_verbose,
 )
 from airflow_breeze.commands.kubernetes_commands import (
-    _docker_pull_with_429_retry,
+    _docker_pull_with_retry,
     kubernetes_group,
     option_executor,
     option_kubernetes_version,
@@ -457,7 +457,7 @@ def _preload_overlay_images(
         f"[info]Preloading {len(images)} overlay image(s) into kind cluster {cluster_name}: {images}"
     )
     for image in images:
-        pull_rc = _docker_pull_with_429_retry(image, output=None)
+        pull_rc = _docker_pull_with_retry(image, output=None)
         if pull_rc != 0:
             console_print(f"[error]docker pull {image} failed")
             return pull_rc

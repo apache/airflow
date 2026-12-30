@@ -1200,6 +1200,33 @@ describe("coordinator runtime integration", () => {
       ]);
     });
 
+    it("gives two runs triggered in the same millisecond their own run id and logical date", async () => {
+      testDag.task(triggerDagRun({ dagId: "downstream" }), undefined, { taskId: "trigger" });
+      vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-01-01T00:00:00.500Z") });
+      const now = vi.spyOn(performance, "now");
+      const sent: Record<string, unknown>[] = [];
+      try {
+        for (const elapsed of [1000.125, 1000.375]) {
+          now.mockReturnValue(elapsed);
+          const result = await driveSupervisor(
+            makeStartupDetails("trigger"),
+            replies({ TriggerDagRun: [OK] }),
+          );
+          sent.push(...requestsOf(result, "TriggerDagRun"));
+        }
+      } finally {
+        now.mockRestore();
+        vi.useRealTimers();
+      }
+
+      expect(sent).toHaveLength(2);
+      expect(sent[0]!["run_id"]).not.toBe(sent[1]!["run_id"]);
+      expect(sent[0]!["logical_date"]).not.toBe(sent[1]!["logical_date"]);
+      expect(sent.map((msg) => `manual__${msg["logical_date"]}`)).toEqual(
+        sent.map((msg) => msg["run_id"]),
+      );
+    });
+
     it("builds the link on AIRFLOW__API__BASE_URL when the environment sets it", async () => {
       vi.stubEnv("AIRFLOW__API__BASE_URL", "https://airflow.example.com/sub/");
       testDag.task(triggerDagRun({ dagId: "downstream", runId: "given" }), undefined, {
@@ -1897,6 +1924,17 @@ describe("coordinator runtime integration", () => {
       ]);
     });
 
+    it("marks the response as the Dag result when Airflow says the task is one", async () => {
+      testDag.task("decide", approval({ subject: "Go?" }), undefined, { returnsDagResult: true });
+
+      const result = await resumedWith("decide", answer(["Approve"]), { returns_dag_result: true });
+
+      expect(result.firstResponse!.body).toMatchObject({ type: "SucceedTask" });
+      expect(requestsOf(result, "SetXCom")).toEqual([
+        expect.objectContaining({ key: "return_value", dag_result: true }),
+      ]);
+    });
+
     it("pushes no response when the task sets doXcomPush to false", async () => {
       testDag.task("decide", approval({ subject: "Go?" }), undefined, { doXcomPush: false });
 
@@ -2109,6 +2147,109 @@ describe("coordinator runtime integration", () => {
       expect(requestsOf(resumed, "SetXCom")[0]).toMatchObject({
         value: { chosenOptions: ["Approve"], paramsInput: { amount: 80 } },
       });
+    });
+  });
+
+  describe("a Dag result task", () => {
+    const acceptXComs: Responder = (msgType) => (msgType === "SetXCom" ? { body: null } : null);
+    const FLAGGED = { returns_dag_result: true };
+
+    it("marks every XCom the handler writes for itself, the return value included", async () => {
+      testDag.task(
+        "total",
+        async () => {
+          await getClient().setXCom({ key: "extra", value: 1 });
+          return 16;
+        },
+        undefined,
+        { returnsDagResult: true },
+      );
+
+      const result = await driveSupervisor(
+        makeStartupDetails("total", "test_dag", "r1", FLAGGED),
+        acceptXComs,
+      );
+
+      expect(result.firstResponse!.body).toMatchObject({ type: "SucceedTask" });
+      expect(requestsOf(result, "SetXCom")).toEqual([
+        expect.objectContaining({ key: "extra", value: 1, dag_result: true }),
+        expect.objectContaining({ key: "return_value", value: 16, dag_result: true }),
+      ]);
+    });
+
+    it("marks the return value of a stub TaskHandler, which has no Dag to say so", async () => {
+      bundle.register(new TaskHandler("py_dag", "summarize", async () => ({ ok: true })));
+
+      const result = await driveSupervisor(
+        makeStartupDetails("summarize", "py_dag", "r1", FLAGGED),
+        acceptXComs,
+      );
+
+      expect(result.firstResponse!.body).toMatchObject({ type: "SucceedTask" });
+      expect(requestsOf(result, "SetXCom")).toEqual([
+        expect.objectContaining({ key: "return_value", value: { ok: true }, dag_result: true }),
+      ]);
+    });
+
+    it.each([
+      ["sends no flag", {}],
+      ["sends false", { returns_dag_result: false }],
+    ])("pushes an unmarked return value when Airflow %s", async (_label, tiContext) => {
+      testDag.task("total", async () => 16);
+
+      const result = await driveSupervisor(
+        makeStartupDetails("total", "test_dag", "r1", tiContext),
+        acceptXComs,
+      );
+
+      const [push] = requestsOf(result, "SetXCom");
+      expect(push).toMatchObject({ key: "return_value", value: 16 });
+      expect(push).not.toHaveProperty("dag_result");
+    });
+
+    it("reads the flag from what Airflow sent, not from the task's own option", async () => {
+      testDag.task("total", async () => 16, undefined, { returnsDagResult: true });
+
+      const result = await driveSupervisor(makeStartupDetails("total"), acceptXComs);
+
+      expect(requestsOf(result, "SetXCom")[0]).not.toHaveProperty("dag_result");
+    });
+
+    it("leaves an XCom written for another task unmarked", async () => {
+      testDag.task(
+        "total",
+        async () => {
+          await getClient().setXCom({ key: "note", value: "hi", taskId: "other" });
+          return 16;
+        },
+        undefined,
+        { returnsDagResult: true },
+      );
+
+      const result = await driveSupervisor(
+        makeStartupDetails("total", "test_dag", "r1", FLAGGED),
+        acceptXComs,
+      );
+
+      const [note, pushed] = requestsOf(result, "SetXCom");
+      expect(note).toMatchObject({ key: "note", task_id: "other" });
+      expect(note).not.toHaveProperty("dag_result");
+      expect(pushed).toMatchObject({ key: "return_value", dag_result: true });
+    });
+
+    it("pushes nothing when the task sets doXcomPush to false", async () => {
+      testDag.task("quiet", async () => 16, undefined, {
+        returnsDagResult: true,
+        doXcomPush: false,
+      });
+
+      const result = await driveSupervisor(
+        makeStartupDetails("quiet", "test_dag", "r1", FLAGGED),
+        acceptXComs,
+      );
+
+      expect(result.firstResponse!.body).toMatchObject({ type: "SucceedTask" });
+      expect(requestsOf(result, "SetXCom")).toEqual([]);
     });
   });
 

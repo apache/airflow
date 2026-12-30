@@ -18,7 +18,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from cadwyn_core import RequestInfo, VersionChange, convert_request_to_next_version_for, schema
 from pydantic import BaseModel, ConfigDict, model_validator
@@ -27,6 +27,7 @@ from airflow.sdk.importers.yaml_importer.models import (
     ARG_KEY,
     CONST_KEY,
     DAG_CALLBACK_KEYS,
+    ENVSUB_KEY,
     EXPAND_KEY,
     IMPORT_KEY,
     KEYWORD_KEY,
@@ -38,6 +39,9 @@ from airflow.sdk.importers.yaml_importer.models import (
     XComRef,
     is_marker_key,
 )
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 
 class _KeyedXComOperand(BaseModel):
@@ -254,3 +258,114 @@ class AddDagDocMdFile(VersionChange):
     instructions_to_migrate_to_previous_version = (
         schema(DagDocument).validator(_reject_dag_doc_md_marker).existed,
     )
+
+
+def _get_declared_keys(model: type[BaseModel]) -> set[str]:
+    """Get the document keys *model* declares; any other is an untyped argument."""
+    return {field.alias or field.serialization_alias or name for name, field in model.model_fields.items()}
+
+
+_DAG_KEYS = _get_declared_keys(DagDocument)
+_TASK_KEYS = _get_declared_keys(Task)
+
+
+def _iter_markers(value: Any) -> Iterator[str]:
+    """Yield each ``$envsub`` and ``$const`` key in *value*, except inside a ``$const``."""
+    if isinstance(value, list):
+        for item in value:
+            yield from _iter_markers(item)
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            if key in (CONST_KEY, ENVSUB_KEY):
+                yield key
+            if key != CONST_KEY:
+                yield from _iter_markers(item)
+
+
+def _check_new_markers(data: dict[str, Any], declared: set[str], string_keys: tuple[str, ...]) -> None:
+    """Reject ``$envsub`` and ``$const`` on the keys of *data* where this version had no such marker."""
+    if any(ENVSUB_KEY in _iter_markers(data.get(key)) for key in (*string_keys, "with", "run")):
+        raise ValueError("$envsub needs $schema version 2027-02-28 or later")
+    # An $envsub mapping on an undeclared key was a literal; the converter below keeps it one.
+    if key := next(
+        (
+            k
+            for k, v in data.items()
+            if k in string_keys or k not in declared
+            if CONST_KEY in _iter_markers(v)
+        ),
+        None,
+    ):
+        raise ValueError(f"$const in {key!r} needs $schema version 2027-02-28 or later")
+
+
+@model_validator(mode="before")
+def _reject_envsub_marker(cls: type[DagDocument], data: Any) -> Any:
+    """Reject ``$envsub``, and ``$const`` on Dag- and task-level keys, which this version does not have."""
+    if not isinstance(data, dict):
+        return data
+    _check_new_markers(data, _DAG_KEYS, ("dag_id",))
+    if isinstance(schedule := data.get("schedule"), dict):
+        # A timetable's arguments were literal, whatever they held.
+        if marker := next(_iter_markers({k: v for k, v in schedule.items() if k != "with"}), None):
+            raise ValueError(f"{marker} in 'schedule' needs $schema version 2027-02-28 or later")
+    tasks = data.get("tasks")
+    templates = data.get("templates")
+    for task in (
+        *(tasks if isinstance(tasks, list) else ()),
+        *(templates.values() if isinstance(templates, dict) else ()),
+    ):
+        if isinstance(task, dict):
+            _check_new_markers(task, _TASK_KEYS, ("id", "needs", "extends", "uses"))
+    return data
+
+
+def _keep_literal(value: Any, *markers: str) -> Any:
+    """
+    Wrap each mapping in *value* that has one of *markers* as a key in ``$const``.
+
+    New containers are built instead of mutating *value*, since YAML anchors can
+    share one object between several places in a document.
+    """
+    if isinstance(value, list):
+        return [_keep_literal(item, *markers) for item in value]
+    if not isinstance(value, dict):
+        return value
+    if any(marker in value for marker in markers):
+        return {CONST_KEY: value}
+    return {k: _keep_literal(v, *markers) for k, v in value.items()}
+
+
+def _keep_untyped_literal(data: Any, declared: set[str]) -> Any:
+    """Keep ``$envsub`` mappings literal on each key of *data* not in *declared*."""
+    if not isinstance(data, dict):
+        return data
+    return {k: v if k in declared else _keep_literal(v, ENVSUB_KEY) for k, v in data.items()}
+
+
+class AddEnvsubMarker(VersionChange):
+    """
+    Substitute environment variables with ``$envsub``.
+
+    It and ``$const`` are also recognized in Dag- and task-level keys and in a
+    timetable's arguments. A mapping with such a key that was a literal there
+    is wrapped in ``$const``, so it stays one. Anywhere else, a document of an
+    older version that uses them is rejected.
+    """
+
+    description = __doc__
+    instructions_to_migrate_to_previous_version = (
+        schema(DagDocument).validator(_reject_envsub_marker).existed,
+    )
+
+    @convert_request_to_next_version_for(DagDocument)  # type: ignore[arg-type]
+    def keep_envsub_mappings_literal(request: RequestInfo) -> None:
+        body = request.body
+        body.update(_keep_untyped_literal(body, _DAG_KEYS))
+        if isinstance(tasks := body.get("tasks"), list):
+            body["tasks"] = [_keep_untyped_literal(task, _TASK_KEYS) for task in tasks]
+        if isinstance(templates := body.get("templates"), dict):
+            body["templates"] = {k: _keep_untyped_literal(v, _TASK_KEYS) for k, v in templates.items()}
+        if isinstance(schedule := body.get("schedule"), dict) and "with" in schedule:
+            arguments = {k: _keep_literal(v, ENVSUB_KEY, CONST_KEY) for k, v in schedule["with"].items()}
+            body["schedule"] = {**schedule, "with": arguments}

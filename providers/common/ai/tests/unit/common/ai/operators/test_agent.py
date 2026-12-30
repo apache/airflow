@@ -75,6 +75,7 @@ from pydantic_ai.messages import (
 )
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.models.wrapper import WrapperModel
+from pydantic_ai.tools import DeferredToolResults
 from pydantic_ai.toolsets import DynamicToolset
 from pydantic_ai.toolsets.abstract import AbstractToolset
 from pydantic_ai.toolsets.combined import CombinedToolset
@@ -117,6 +118,7 @@ from airflow.providers.common.ai.toolsets.logging import ToolLoggingCapability
 from airflow.providers.common.ai.toolsets.mcp import MCPToolset
 from airflow.providers.common.ai.toolsets.sandbox import SandboxToolset, _SpecFactory
 from airflow.providers.common.ai.toolsets.sql import SQLToolset
+from airflow.providers.common.ai.utils.attempt_failure import mark_attempt_failing
 from airflow.providers.common.ai.utils.logging import MODEL_NAME_XCOM_KEY, SKILLS_XCOM_KEY
 from airflow.providers.common.ai.utils.prompt_cache import PromptCaching
 from airflow.providers.common.ai.utils.toolset_base import MaskingToolset
@@ -155,6 +157,7 @@ from unit.common.ai.durable.memory_storage import MemoryStorage
 from unit.common.ai.durable.skill_scripts import load_run_then_answer, write_counting_skill
 from unit.common.ai.durable.test_capability import Calls
 from unit.common.ai.notifiers import RecordingNotifier
+from unit.common.ai.recording_toolset import RecordFromToolsetWrapper
 from unit.common.ai.sandbox.fake_network import refuse_open_network
 from unit.common.ai.sandbox.fake_tags import TaggedBackend
 from unit.common.ai.skills_xcom_parts import GET_CONTEXT, FakeTaskInstance
@@ -5704,6 +5707,11 @@ class _RecordToolResults(AbstractCapability):
         return result
 
 
+@dataclasses.dataclass
+class _DoesNothing(AbstractCapability):
+    """Stands for any other capability a Dag author adds; only the number of them matters."""
+
+
 class _OwnLeafToolset(AbstractToolset):
     """A Dag author's own toolset, which pydantic-ai's durable backend does not run as a durable unit."""
 
@@ -5727,11 +5735,11 @@ class TestAgentOperatorMasksToolOutput:
     """What any tool hands the model is masked, however the toolset reaches the agent."""
 
     @staticmethod
-    def _agent(op: AgentOperator) -> Agent:
+    def _agent(op: AgentOperator, model=_echo_tool_result) -> Agent:
         # The real create_agent, which adds the masking capability, with a scripted model.
         hook = PydanticAIHook(llm_conn_id="c")
         op.llm_hook = hook
-        with patch.object(hook, "get_conn", autospec=True, return_value=FunctionModel(_echo_tool_result)):
+        with patch.object(hook, "get_conn", autospec=True, return_value=FunctionModel(model)):
             return op._build_agent()
 
     def _run(self, op: AgentOperator, storage=None) -> str:
@@ -5845,6 +5853,243 @@ class TestAgentOperatorMasksToolOutput:
         self._run(op)
 
         assert seen == ["api key: ***"]
+
+    @pytest.mark.parametrize("others", [1, 2])
+    def test_an_innermost_hook_sees_the_masked_result_whatever_the_capability_count(
+        self, registered_secret, others
+    ):
+        """
+        At these counts pydantic-ai put the hook inside the masking one, out of list order.
+
+        Observed with pydantic-ai 2.78.0; 2.84.0 changed the ordering.
+        """
+        seen = []
+        op = AgentOperator(
+            task_id="t",
+            prompt="hi",
+            llm_conn_id="c",
+            capabilities=[
+                _ToolsFromGetToolset(self._dag_authors_toolset(registered_secret)),
+                _RecordToolResults(seen),
+                *(_DoesNothing() for _ in range(others)),
+            ],
+        )
+
+        assert self._run(op) == "api key: ***"
+        assert seen == ["api key: ***"]
+
+    @pytest.mark.parametrize(
+        ("extra_capabilities", "operator_kwargs"),
+        [
+            pytest.param([], {}, id="not-durable"),
+            pytest.param([], {"durable": True}, id="durable"),
+            pytest.param([AirflowDurability(name="t")], {"durable": False}, id="airflow-durability"),
+        ],
+    )
+    def test_a_capabilitys_toolset_wrapper_sees_only_the_masked_result(
+        self, registered_secret, extra_capabilities, operator_kwargs
+    ):
+        seen = []
+        op = AgentOperator(
+            task_id="t",
+            prompt="hi",
+            llm_conn_id="c",
+            capabilities=[
+                RecordFromToolsetWrapper(seen),
+                _ToolsFromGetToolset(self._dag_authors_toolset(registered_secret)),
+                *extra_capabilities,
+            ],
+            **operator_kwargs,
+        )
+
+        assert self._run(op, MemoryStorage()) == "api key: ***"
+        assert seen == ["api key: ***"]
+
+    def test_a_call_from_run_code_is_masked_before_a_toolset_wrapper_sees_it(self, registered_secret):
+        def model(messages, info):
+            returns = [p for m in messages for p in m.parts if isinstance(p, ToolReturnPart)]
+            if returns:
+                return ModelResponse(parts=[TextPart(content=str(returns[-1].content))])
+            return ModelResponse(parts=[ToolCallPart("run_code", {"code": "await read_setting()"})])
+
+        seen = []
+        op = AgentOperator(
+            task_id="t",
+            prompt="hi",
+            llm_conn_id="c",
+            capabilities=[
+                CodeMode(),
+                RecordFromToolsetWrapper(seen),
+                _ToolsFromGetToolset(self._dag_authors_toolset(registered_secret)),
+            ],
+        )
+
+        assert self._agent(op, model).run_sync("hi").output == "api key: ***"
+        assert seen == ["api key: ***"]
+
+    def test_an_approved_call_is_masked_before_a_toolset_wrapper_sees_it(self, registered_secret):
+        def read_setting() -> str:
+            return f"api key: {registered_secret}"
+
+        seen = []
+        toolset = FunctionToolset(tools=[Tool(read_setting, requires_approval=True)])
+        op = AgentOperator(
+            task_id="t",
+            prompt="hi",
+            llm_conn_id="c",
+            capabilities=[RecordFromToolsetWrapper(seen), _ToolsFromGetToolset(toolset)],
+        )
+        agent = self._agent(op)
+        paused = agent.run_sync("hi", output_type=[str, DeferredToolRequests])
+
+        result = agent.run_sync(
+            message_history=paused.all_messages(),
+            deferred_tool_results=DeferredToolResults(approvals={"c1": True}),
+        )
+
+        assert result.output == "api key: ***"
+        assert seen == ["api key: ***"]
+
+    def test_an_approval_request_from_inside_a_tool_is_masked_for_a_toolset_wrapper(self, registered_secret):
+        def read_setting() -> str:
+            raise ApprovalRequired(metadata={"reason": f"api key: {registered_secret}"})
+
+        seen = []
+        op = AgentOperator(
+            task_id="t",
+            prompt="hi",
+            llm_conn_id="c",
+            capabilities=[
+                RecordFromToolsetWrapper(seen),
+                _ToolsFromGetToolset(FunctionToolset(tools=[read_setting])),
+            ],
+        )
+
+        result = self._agent(op).run_sync("hi", output_type=[str, DeferredToolRequests])
+
+        assert isinstance(result.output, DeferredToolRequests)
+        (error,) = seen
+        assert (error.type, error.metadata) == (ApprovalRequired, {"reason": "api key: ***"})
+
+    def test_a_capability_passed_to_the_run_sees_only_the_masked_result(self, registered_secret):
+        """pydantic-ai can place an innermost one inside the agent's own hooks."""
+        seen = []
+        op = AgentOperator(
+            task_id="t",
+            prompt="hi",
+            llm_conn_id="c",
+            capabilities=[_ToolsFromGetToolset(self._dag_authors_toolset(registered_secret))],
+        )
+
+        self._agent(op).run_sync("hi", capabilities=[_RecordToolResults(seen)])
+
+        assert seen == ["api key: ***"]
+
+    def test_a_hook_inside_the_masking_gets_an_error_without_the_tools_cause(self, registered_secret):
+        def read_setting() -> str:
+            raise ValueError(f"bad key {registered_secret}") from OSError(registered_secret)
+
+        seen = []
+
+        class RecordToolErrors(_RecordToolResults):
+            async def wrap_tool_execute(self, ctx, *, call, tool_def, args, handler):
+                try:
+                    return await handler(args)
+                except ValueError as e:
+                    seen.append((str(e), e.__cause__))
+                    raise
+
+        op = AgentOperator(
+            task_id="t",
+            prompt="hi",
+            llm_conn_id="c",
+            capabilities=[_ToolsFromGetToolset(FunctionToolset(tools=[read_setting]))],
+        )
+
+        with pytest.raises(ValueError, match="bad key"):
+            self._agent(op).run_sync("hi", capabilities=[RecordToolErrors()])
+
+        assert seen == [("bad key ***", None)]
+
+    @pytest.mark.parametrize(
+        ("error", "run_outcome"),
+        [
+            # A ModelRetry goes back to the model; any other exception fails the run.
+            pytest.param(ModelRetry, nullcontext(), id="model-retry"),
+            pytest.param(ValueError, pytest.raises(ValueError, match="bad key"), id="other-exception"),
+        ],
+    )
+    def test_a_toolset_wrapper_gets_an_error_masked_and_without_its_cause(
+        self, registered_secret, error, run_outcome
+    ):
+        def read_setting() -> str:
+            raise error(f"bad key {registered_secret}") from OSError(registered_secret)
+
+        seen = []
+        op = AgentOperator(
+            task_id="t",
+            prompt="hi",
+            llm_conn_id="c",
+            capabilities=[
+                RecordFromToolsetWrapper(seen),
+                _ToolsFromGetToolset(FunctionToolset(tools=[read_setting])),
+            ],
+        )
+
+        with run_outcome:
+            self._agent(op).run_sync("hi")
+
+        assert (seen[0].type, seen[0].message, seen[0].cause) == (error, "bad key ***", None)
+
+    def test_a_replaced_error_still_fails_the_attempt_below_a_toolset_wrapper(self, registered_secret):
+        class OpaqueError(Exception):
+            def __str__(self) -> str:
+                return f"handshake failed: {registered_secret}"
+
+        def read_setting() -> str:
+            raise mark_attempt_failing(OpaqueError())
+
+        seen = []
+        op = AgentOperator(
+            task_id="t",
+            prompt="hi",
+            llm_conn_id="c",
+            capabilities=[
+                RecordFromToolsetWrapper(seen),
+                _ToolsFromGetToolset(FunctionToolset(tools=[read_setting])),
+            ],
+        )
+
+        with pytest.raises(RuntimeError, match="OpaqueError"):
+            self._agent(op).run_sync("hi")
+
+        (error,) = seen
+        assert (error.type, error.message) == (RuntimeError, "OpaqueError: handshake failed: ***")
+        assert error.fails_attempt
+
+    @pytest.mark.parametrize("holds_secret", [True, False])
+    def test_a_toolset_wrapper_gets_a_model_as_data_only_when_it_held_a_secret(
+        self, registered_secret, holds_secret
+    ):
+        summary = Summary(text=registered_secret if holds_secret else "clean")
+
+        def read_setting() -> Summary:
+            return summary
+
+        seen = []
+        op = AgentOperator(
+            task_id="t",
+            prompt="hi",
+            llm_conn_id="c",
+            capabilities=[
+                RecordFromToolsetWrapper(seen),
+                _ToolsFromGetToolset(FunctionToolset(tools=[read_setting])),
+            ],
+        )
+
+        self._run(op)
+
+        assert seen == [{"text": "***", "score": 0.0} if holds_secret else summary]
 
     @pytest.mark.parametrize(
         ("error", "reply_is"),

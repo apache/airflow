@@ -40,11 +40,11 @@ def test_get_schema_k8s_success_first_attempt(mock_urlopen, mock_sleep):
     mock_resp.read.return_value = b'{"type": "object", "properties": {}}'
     mock_urlopen.return_value = mock_resp
 
-    result = get_schema_k8s("v1", "Service", "1.31.12")
+    result = get_schema_k8s("v1", "Service", "1.32.11")
 
     assert result == {"type": "object", "properties": {}}
     mock_urlopen.assert_called_once_with(
-        "https://airflow.apache.org/k8s-schemas/v1.31.12-standalone-strict/service-v1.json",
+        "https://airflow.apache.org/k8s-schemas/v1.32.11-standalone-strict/service-v1.json",
         timeout=30,
     )
     mock_resp.__exit__.assert_called_once()
@@ -70,7 +70,7 @@ def test_get_schema_k8s_retry_on_transient_error(mock_urlopen, mock_sleep, trans
     mock_resp.read.return_value = b'{"type": "object"}'
     mock_urlopen.side_effect = [transient_error, mock_resp]
 
-    result = get_schema_k8s("v1", "Pod", "1.31.12")
+    result = get_schema_k8s("v1", "Pod", "1.32.11")
 
     assert result == {"type": "object"}
     assert mock_urlopen.call_count == 2
@@ -90,7 +90,7 @@ def test_get_schema_k8s_retry_on_incomplete_read(mock_urlopen, mock_sleep):
     ok_resp.read.return_value = b'{"type": "object"}'
     mock_urlopen.side_effect = [failing_resp, ok_resp]
 
-    result = get_schema_k8s("v1", "Pod", "1.31.12")
+    result = get_schema_k8s("v1", "Pod", "1.32.11")
 
     assert result == {"type": "object"}
     assert mock_urlopen.call_count == 2
@@ -113,7 +113,7 @@ def test_get_schema_k8s_exhausts_retries_and_raises(mock_urlopen, mock_sleep, pe
     mock_urlopen.side_effect = persistent_error
 
     with pytest.raises(type(persistent_error)):
-        get_schema_k8s("v1", "ConfigMap", "1.31.12")
+        get_schema_k8s("v1", "ConfigMap", "1.32.11")
 
     assert mock_urlopen.call_count == 3
     assert mock_sleep.call_args_list == [mock.call(1.0), mock.call(2.0)]
@@ -128,7 +128,7 @@ def test_get_schema_k8s_non_transient_http_error_fails_without_retry(mock_urlope
     )
 
     with pytest.raises(HTTPError) as exc_info:
-        get_schema_k8s("v1", "ConfigMap", "1.31.12")
+        get_schema_k8s("v1", "ConfigMap", "1.32.11")
 
     assert exc_info.value.code == status_code
     mock_urlopen.assert_called_once()
@@ -141,7 +141,7 @@ def test_get_schema_k8s_http_404_raises_filenotfound_without_retry(mock_urlopen,
     mock_urlopen.side_effect = HTTPError("https://airflow.apache.org/", 404, "Not Found", Message(), None)
 
     with pytest.raises(FileNotFoundError, match="K8s JSON schema not found"):
-        get_schema_k8s("v1", "NonExistent", "1.31.12")
+        get_schema_k8s("v1", "NonExistent", "1.32.11")
 
     mock_urlopen.assert_called_once()
     mock_sleep.assert_not_called()

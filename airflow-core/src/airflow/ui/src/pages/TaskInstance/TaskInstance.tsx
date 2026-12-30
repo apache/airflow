@@ -33,6 +33,7 @@ import { Navigate, useLocation, useParams, useSearchParams } from "react-router-
 import { DetailsPanel } from "src/layouts/Details/DetailsPanel";
 import type { NavTab } from "src/layouts/Details/NavTabs";
 
+import { taskInstanceKey } from "src/components/ActionAccordion/columns";
 import { HeaderCardSkeleton } from "src/components/HeaderCardSkeleton";
 
 import { SearchParamsKeys } from "src/constants/searchParams";
@@ -206,6 +207,7 @@ export const TaskInstance = () => {
             iterationProgress={
               liveTaskInstance.map_index === -1 ? taskInstanceSummary?.iteration_progress : undefined
             }
+            key={taskInstanceKey(liveTaskInstance)}
             taskInstance={liveTaskInstance}
           />
         )

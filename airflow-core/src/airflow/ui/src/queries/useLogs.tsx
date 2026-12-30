@@ -188,7 +188,8 @@ export const parseLogs = ({
           logMessage: datum,
         };
       })
-      .filter(({ element }) => element !== "");
+      // Filtered markers still delimit nested groups, even when only one marker matches.
+      .filter((line) => line.element !== "" || line.lineNumber === undefined);
   } catch (error) {
     const errorMessage = error instanceof Error ? error.message : "An error occurred.";
 
@@ -200,13 +201,14 @@ export const parseLogs = ({
   }
 
   const flatEntries: Array<ParsedLogEntry> = (() => {
-    type Group = { headerIndex: number; id: number; level: number; name: string };
-    const groupStack: Array<Group> = [];
+    type Group = { headerIndex: number; id: number; level: number };
+    const parents: Array<Group | undefined> = [];
+    let currentGroup: Group | undefined;
     const result: Array<ParsedLogEntry> = [];
     let nextGroupId = 0;
 
     parsedLines.forEach(({ element, lineNumber, logMessage }) => {
-      const text = innerText(element);
+      const text = element === "" && typeof logMessage !== "string" ? logMessage.event : innerText(element);
       const getPlainText = () =>
         getLogLineText({
           logLevelFilters,
@@ -219,37 +221,47 @@ export const parseLogs = ({
         });
 
       if (text.includes("::group::")) {
+        // Remember the visible parent even when this header is hidden by a filter.
+        parents.push(currentGroup);
+        if (element === "") {
+          return;
+        }
         const groupName = text.split("::group::")[1] as string;
         const id = nextGroupId;
 
         nextGroupId += 1;
-        const level = groupStack.length;
-        const parentGroup = groupStack[groupStack.length - 1];
+        const level = currentGroup === undefined ? 0 : currentGroup.level + 1;
+        const parentId = currentGroup?.id;
 
-        groupStack.push({ headerIndex: result.length, id, level, name: groupName });
+        currentGroup = { headerIndex: result.length, id, level };
         result.push({
           element: groupName,
-          group: { id, level, parentId: parentGroup?.id, type: "header" },
+          group: { id, level, parentId, type: "header" },
         });
 
         return;
       }
 
       if (text.includes("::endgroup::")) {
-        const closedGroup = groupStack.pop();
+        const closedGroup = currentGroup;
+
+        currentGroup = parents.pop();
 
         // Hide groups that closed with nothing in them.
-        if (closedGroup !== undefined && result.length === closedGroup.headerIndex + 1) {
+        if (
+          closedGroup !== undefined &&
+          closedGroup !== currentGroup &&
+          result.length === closedGroup.headerIndex + 1
+        ) {
           result.pop();
         }
 
         return;
       }
 
-      const currentGroup = groupStack[groupStack.length - 1];
       const timestamp = typeof logMessage === "string" ? undefined : logMessage.timestamp;
 
-      if (groupStack.length > 0 && currentGroup) {
+      if (currentGroup) {
         result.push({
           element,
           getPlainText,

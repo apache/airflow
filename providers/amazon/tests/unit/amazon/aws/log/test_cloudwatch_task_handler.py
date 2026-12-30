@@ -1114,6 +1114,9 @@ class TestCloudWatchPerStreamFlush:
             base_log_folder=tmp_path,
             log_group_arn=TASKS_ARN,
             delete_local_copy=False,
+            # On a loaded CI worker the default interval can pass mid-test and send batches the test
+            # expects only an upload or close to send.
+            send_interval=3600,
         )
         self._ios.append(io)
         return io
@@ -1561,7 +1564,8 @@ class TestCloudWatchPerStreamFlush:
             assert _events(logs) == [f"line-{i}" for i in range(20)]
 
     def test_default_send_interval_is_short_and_configurable(self, tmp_path):
-        default_io = self._make_io(tmp_path)
+        default_io = CloudWatchRemoteLogIO(base_log_folder=tmp_path, log_group_arn=TASKS_ARN)
+        self._ios.append(default_io)
         assert default_io.handler.send_interval == 5
 
         with conf_vars(
