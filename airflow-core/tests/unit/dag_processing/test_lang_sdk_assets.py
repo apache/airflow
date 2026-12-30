@@ -38,7 +38,7 @@ from structlog.typing import FilteringBoundLogger
 from airflow.dag_processing import lang_sdk_processor
 from airflow.dag_processing.collection import AssetModelOperation
 from airflow.dag_processing.lang_sdk_processor import LangSDKDagFileProcessorProcess
-from airflow.dag_processing.post_parse import PostParseContext, collect_requests
+from airflow.dag_processing.post_parse import DagRequests, PostParseContext, collect_requests
 from airflow.dag_processing.post_parse.assets import iter_declared_assets
 from airflow.dag_processing.post_parse.steps import (
     BuildPartitionMappers,
@@ -1274,7 +1274,8 @@ class TestBuildTimetables:
             mappers=[[STOCK, _mapper("temporal.StartOfDayMapper")]],
         )
         dag = _scheduled("scheduled", sent)
-        [requests] = collect_requests([dag], [NormalizeAssets()]).dags
+        requests = DagRequests()
+        NormalizeAssets().collect_sidecar_requests(dag.data, requests)
 
         assert list(requests.by_location) == [
             "/timetable/__kwargs/assets/objects/0",
