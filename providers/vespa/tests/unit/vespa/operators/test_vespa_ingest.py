@@ -85,7 +85,7 @@ class TestVespaIngestOperator:
     )
     def test_execute_defers_to_trigger(self, extra, expected_namespace):
         with patch(
-            "airflow.providers.vespa.operators.vespa_ingest.BaseHook.get_connection"
+            "airflow.providers.vespa.operators.vespa_ingest.BaseHook.get_connection", autospec=True
         ) as mock_get_connection:
             mock_get_connection.return_value = _make_connection(
                 host="https://vespa.test",
@@ -113,7 +113,7 @@ class TestVespaIngestOperator:
         assert trigger.feed_kwargs == {}
         assert exc_info.value.method_name == "execute_complete"
 
-    @patch("airflow.providers.vespa.operators.vespa_ingest.BaseHook.get_connection")
+    @patch("airflow.providers.vespa.operators.vespa_ingest.BaseHook.get_connection", autospec=True)
     def test_execute_forwards_feed_kwargs(self, mock_get_connection):
         mock_get_connection.return_value = _make_connection(
             host="https://vespa.test:8080",
@@ -134,7 +134,7 @@ class TestVespaIngestOperator:
 
         assert exc_info.value.trigger.feed_kwargs == {"auto_assign": False}
 
-    @patch("airflow.providers.vespa.operators.vespa_ingest.BaseHook.get_connection")
+    @patch("airflow.providers.vespa.operators.vespa_ingest.BaseHook.get_connection", autospec=True)
     def test_execute_materializes_iterator(self, mock_get_connection):
         mock_get_connection.return_value = _make_connection(
             host="https://vespa.test:8080",
@@ -189,7 +189,7 @@ class TestVespaIngestOperator:
 
         assert "ConnectionError" in str(exc_info.value)
 
-    @patch("airflow.providers.vespa.operators.vespa_ingest.BaseHook.get_connection")
+    @patch("airflow.providers.vespa.operators.vespa_ingest.BaseHook.get_connection", autospec=True)
     def test_execute_materializes_to_self_docs(self, mock_get_connection):
         """After execute(), self.docs should be a list so execute_complete can use len()."""
         mock_get_connection.return_value = _make_connection(
@@ -207,7 +207,7 @@ class TestVespaIngestOperator:
         assert isinstance(op.docs, list)
         assert len(op.docs) == 2
 
-    @patch("airflow.providers.vespa.operators.vespa_ingest.BaseHook.get_connection")
+    @patch("airflow.providers.vespa.operators.vespa_ingest.BaseHook.get_connection", autospec=True)
     def test_execute_rejects_non_dict_docs(self, mock_get_connection):
         mock_get_connection.return_value = _make_connection(
             host="https://vespa.test:8080",
@@ -224,7 +224,7 @@ class TestVespaIngestOperator:
         with pytest.raises(TypeError, match="docs\\[1\\] must be a dict"):
             op.execute(_make_context())
 
-    @patch("airflow.providers.vespa.operators.vespa_ingest.BaseHook.get_connection")
+    @patch("airflow.providers.vespa.operators.vespa_ingest.BaseHook.get_connection", autospec=True)
     def test_execute_rejects_non_serializable_feed_kwargs(self, mock_get_connection):
         mock_get_connection.return_value = _make_connection(
             host="https://vespa.test:8080",

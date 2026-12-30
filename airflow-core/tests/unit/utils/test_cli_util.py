@@ -19,9 +19,11 @@ from __future__ import annotations
 
 import argparse
 import ast
+import io
 import json
 import os
 import shutil
+import signal
 import sys
 from argparse import Namespace
 from contextlib import contextmanager
@@ -1271,3 +1273,82 @@ def test_should_enable_hot_reload(dev_flag, env_var, expected):
 
     with mock.patch.dict(os.environ, env, clear=True):
         assert cli.should_enable_hot_reload(args) is expected
+
+
+def test_sigquit_handler_writes_to_fd_without_reentering_buffered_writer():
+    r_fd, w_fd = os.pipe()
+    entered_raw_write = False
+
+    class _TriggeringRawWriter(io.RawIOBase):
+        def writable(self) -> bool:
+            return True
+
+        def write(self, b) -> int:
+            nonlocal entered_raw_write
+            entered_raw_write = True
+            cli.sigquit_handler(signal.SIGQUIT, None)
+            return len(b)
+
+        def fileno(self) -> int:
+            return w_fd
+
+    wrapped_stdout = io.TextIOWrapper(
+        io.BufferedWriter(_TriggeringRawWriter()),
+        encoding="utf-8",
+        line_buffering=True,
+    )
+    try:
+        with mock.patch.object(sys, "stdout", wrapped_stdout):
+            wrapped_stdout.write("normal log line\n")
+        wrapped_stdout.detach()
+
+        assert entered_raw_write
+        os.close(w_fd)
+        w_fd = -1
+        with os.fdopen(r_fd, "rb") as reader:
+            output = reader.read().decode("utf-8")
+        r_fd = -1
+        assert f"Dumping stack traces for all threads in PID {os.getpid()}" in output
+        assert "# Thread:" in output
+    finally:
+        if w_fd != -1:
+            os.close(w_fd)
+        if r_fd != -1:
+            os.close(r_fd)
+
+
+def test_write_all_to_fd_handles_partial_writes():
+    chunks: list[bytes] = []
+
+    def fake_write(fd: int, data: memoryview) -> int:
+        part = bytes(data[:5])
+        chunks.append(part)
+        return len(part)
+
+    with mock.patch("airflow.utils.cli.os.write", autospec=True, side_effect=fake_write):
+        cli._write_all_to_fd(1, b"hello world!")
+
+    assert b"".join(chunks) == b"hello world!"
+
+
+def test_sigquit_handler_ignores_os_write_errors():
+    fake_stdout = mock.MagicMock(spec=io.TextIOWrapper)
+    fake_stdout.fileno.return_value = 99
+    with (
+        mock.patch.object(sys, "stdout", fake_stdout),
+        mock.patch("airflow.utils.cli.os.write", autospec=True, side_effect=OSError()) as mock_write,
+    ):
+        cli.sigquit_handler(signal.SIGQUIT, None)
+
+    mock_write.assert_called_once()
+    fake_stdout.write.assert_not_called()
+
+
+def test_sigquit_handler_handles_synthetic_and_none_stdout():
+    synthetic = io.StringIO()
+    with mock.patch.object(sys, "stdout", synthetic):
+        cli.sigquit_handler(signal.SIGQUIT, None)
+    assert f"Dumping stack traces for all threads in PID {os.getpid()}" in synthetic.getvalue()
+
+    with mock.patch.object(sys, "stdout", None):
+        cli.sigquit_handler(signal.SIGQUIT, None)

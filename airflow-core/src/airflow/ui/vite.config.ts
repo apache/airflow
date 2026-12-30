@@ -53,7 +53,7 @@ export default defineConfig({
       cssAssetsFilterFunction: (asset: { fileName: string }) => !asset.fileName.includes("codicon"),
     }),
   ],
-  resolve: { alias: { openapi: "/openapi-gen", src: "/src" } },
+  resolve: { alias: { flo: "/libs/flo", openapi: "/openapi-gen", src: "/src" } },
   server: {
     cors: true, // Only used by the dev server.
     // The dev SPA shell is served by the airflow api-server (a different origin), so
@@ -70,7 +70,7 @@ export default defineConfig({
   },
   test: {
     coverage: {
-      include: ["src/**/*.ts", "src/**/*.tsx"],
+      include: ["libs/**/*.ts", "libs/**/*.tsx", "src/**/*.ts", "src/**/*.tsx"],
     },
     css: true,
     environment: "happy-dom",
@@ -79,5 +79,7 @@ export default defineConfig({
     mockReset: true,
     restoreMocks: true,
     setupFiles: "./testsSetup.ts",
+    // Room for a few of the 3s waits set in testsSetup.ts, where the default 5s fits about one.
+    testTimeout: 15_000,
   },
 });

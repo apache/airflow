@@ -32,7 +32,9 @@ try:
         SQLSafetyError,
         _reject_comments_and_unicode_escapes,
         build_table_key,
-        collect_table_references,
+        canonical_allowed_functions,
+        canonical_allowed_tables,
+        find_allowed_tables_violations,
         find_visible_column_names,
         fold_ascii_case,
         narrow_restricted_tables,
@@ -307,7 +309,9 @@ class SQLToolset(ToolPrefixMixin, AirflowToolset):
         schema and returns the matching tables fully qualified, and ``get_schema``
         routes to the table's own schema. Unqualified entries use ``schema``.
         Matching is case-insensitive, since databases reflect identifiers in their
-        own case.
+        own case. Each entry must be ``TABLE`` or ``SCHEMA.TABLE``: anything else, such
+        as the three-part ``"db.public.orders"``, raises ``ValueError``, and a single
+        string instead of a list raises ``TypeError``.
 
         When set, the list is enforced on the ``query`` and ``check_query`` tools as
         well as on discovery: every table a query reaches -- through subqueries, CTEs,
@@ -316,7 +320,9 @@ class SQLToolset(ToolPrefixMixin, AirflowToolset):
         database/catalog, or the query is rejected before it runs. CTE references are
         excluded by lexical scope (a same-named CTE in another scope never hides a real
         table). Constructs the list cannot describe are rejected outright while it is
-        active: table-valued functions (``dblink``), ``TABLE('name')`` row sources, the
+        active: table-valued functions (``dblink``), including one under ``LATERAL``
+        other than a subquery or a column generator such as ``UNNEST``, ``x IN <name>``
+        sources (on SQLite they read a table), ``TABLE('name')`` row sources, the
         ``TABLE <name>`` shorthand, ``SHOW``, dynamic SQL, ``COPY`` (file/program I/O),
         **inline comments** (where parser-vs-engine differences such as MySQL
         ``/*! ... */`` executable comments hide), and **any function the parser cannot
@@ -325,7 +331,9 @@ class SQLToolset(ToolPrefixMixin, AirflowToolset):
         database) reach data with no table node for the walk to catch. Ordinary builtins
         (``count``, ``lower``) are recognized and pass; a legitimate function sqlglot does
         not recognize (``json_build_object``, a bespoke UDF) is rejected unless named in
-        ``allowed_functions``.
+        ``allowed_functions``. Naming it there only permits calling it on values: a
+        table-valued function, in ``FROM`` or under ``LATERAL``, is refused even when
+        listed.
 
         .. note::
             This is an application-level guardrail, enforced by parsing the SQL with
@@ -335,11 +343,16 @@ class SQLToolset(ToolPrefixMixin, AirflowToolset):
             ``SELECT`` grants are limited to the same tables -- the database role is the
             boundary that holds even when the parser cannot see through a function.
 
-    :param allowed_functions: Names of functions that sqlglot does not recognize as
-        builtins but that are safe to run while ``allowed_tables`` is active -- e.g.
-        ``["json_build_object"]`` or a project UDF. Matching is case-insensitive. Only
-        consulted when ``allowed_tables`` is set; ``None`` (default) rejects every
-        unrecognized function.
+    :param allowed_functions: Names of functions that are safe to run -- e.g.
+        ``["json_build_object"]``, a project UDF, or ``["read_parquet"]`` on DuckDB.
+        Matching is case-insensitive. In read-only mode a function listed here is let
+        through the per-engine list of functions that read files or other servers,
+        change state, take locks or wait (``dbms_lock.sleep`` names an Oracle package
+        member). With ``allowed_tables`` set, it is also let through the check that
+        rejects functions sqlglot does not recognize, but it is still refused when it is
+        used as a table source, in ``FROM`` or under ``LATERAL``, since the tables it reads
+        cannot be checked. ``None`` (default) lets nothing through either check. Every
+        other check still applies.
     :param allowed_columns: Narrow the columns the agent may read on some of the
         ``allowed_tables``, e.g. ``{"customers": ["id", "name"]}`` to keep ``customers.email``
         out of reach. Keys use the same format as ``allowed_tables`` and must be on that list,
@@ -486,9 +499,7 @@ class SQLToolset(ToolPrefixMixin, AirflowToolset):
         self._get_hook_params_id_suffix()
         # ASCII-case-folded so matching a query's function names (folded the same way)
         # ignores ASCII case only, mirroring how allowed_tables is compared.
-        self._allowed_functions: frozenset[str] = (
-            frozenset(fold_ascii_case(f) for f in allowed_functions) if allowed_functions else frozenset()
-        )
+        self._allowed_functions: frozenset[str] = canonical_allowed_functions(allowed_functions)
         self._schema = schema
         self._allow_writes = allow_writes
         self._max_rows = max_rows
@@ -503,17 +514,8 @@ class SQLToolset(ToolPrefixMixin, AirflowToolset):
         # Canonical ``(catalog, schema, table)`` view of allowed_tables for membership
         # tests, plus the schemas to introspect. Built once: every reference -- a
         # discovery hit, a get_schema arg, or a table parsed out of a query -- is
-        # normalised to the same shape and matched against this set.
-        #
-        # Identifiers are ASCII-case-folded: databases reflect them in their own case
-        # (Snowflake stores unquoted names uppercase but reflects them lowercased), so
-        # a byte-exact match against the user's entries would silently miss. Unqualified
-        # entries resolve to the default ``schema`` (``None`` when unset) so that
-        # ``"orders"`` and ``"<schema>.orders"`` denote the same table. Allow-list
-        # entries carry no catalog, so any catalog-qualified reference
-        # (``otherdb.public.orders``) has a non-null catalog in its key and cannot match
-        # -- that closes cross-database access the single-connection allow-list can't
-        # describe.
+        # normalised to the same shape (see ``canonical_allowed_tables``) and matched
+        # against this set.
         self._allowed_canonical: frozenset[tuple[str | None, str | None, str]] | None = None
         # Qualified entries ("SCHEMA.TABLE") are listed under their own schema and
         # returned fully qualified; unqualified entries (and allow-all) use the
@@ -521,20 +523,11 @@ class SQLToolset(ToolPrefixMixin, AirflowToolset):
         self._qualified_schemas: frozenset[str] = frozenset()
         self._include_default_schema: bool = True
         if self._allowed_tables is not None:
-            canonical: set[tuple[str | None, str | None, str]] = set()
-            qualified_schemas: set[str] = set()
-            include_default = False
-            for entry in self._allowed_tables:
-                entry_schema, sep, table = entry.rpartition(".")
-                if sep:
-                    qualified_schemas.add(entry_schema)
-                    canonical.add(self._build_canonical_ref("", entry_schema, table))
-                else:
-                    include_default = True
-                    canonical.add(self._build_canonical_ref("", self._schema, entry))
-            self._allowed_canonical = frozenset(canonical)
-            self._qualified_schemas = frozenset(qualified_schemas)
-            self._include_default_schema = include_default
+            self._allowed_canonical = canonical_allowed_tables(allowed_tables, self._schema)
+            self._qualified_schemas = frozenset(
+                entry.rpartition(".")[0] for entry in self._allowed_tables if "." in entry
+            )
+            self._include_default_schema = any("." not in entry for entry in self._allowed_tables)
 
         self._column_policy: dict[tuple[str | None, str | None, str], frozenset[str]] = {}
         if allowed_columns is not None:
@@ -1008,7 +1001,12 @@ class SQLToolset(ToolPrefixMixin, AirflowToolset):
             # allow_read_only_metadata lets agents inspect schemas with DESCRIBE/SHOW
             # (a common first move) instead of hard-failing; the deep scan still
             # rejects any data-modifying statement, including EXPLAIN <write>.
-            statements = _validate_sql(sql, dialect=dialect, allow_read_only_metadata=True)
+            statements = _validate_sql(
+                sql,
+                dialect=dialect,
+                allow_read_only_metadata=True,
+                allowed_functions=self._allowed_functions,
+            )
         elif require_parse or self._allowed_canonical is not None:
             # Writes are allowed, so only parse: the allow-list, when set, still
             # governs which tables a write may touch. Without one, ``query`` sends the
@@ -1042,8 +1040,10 @@ class SQLToolset(ToolPrefixMixin, AirflowToolset):
 
         No-op when ``allowed_tables`` is unset (allow-all). Otherwise every table the
         query references (resolved scope-correctly, including catalog) must be on the
-        list, and any construct the list cannot describe -- a table-valued function,
-        ``SHOW``, dynamic SQL, an inline comment, the ``TABLE <name>`` shorthand,
+        list, and any construct the list cannot describe -- a table-valued function
+        (including one under ``LATERAL``, even if it is in ``allowed_functions``), an
+        ``x IN <name>`` source, ``SHOW``, dynamic SQL, an inline comment, the
+        ``TABLE <name>`` shorthand,
         ``COPY``, or any function the parser cannot verify (``pg_read_file``,
         ``query_to_xml``, ``dblink``, or any UDF not in ``allowed_functions``) -- is
         refused. Raises :class:`SQLSafetyError` -- ``call_tool`` turns it into a
@@ -1053,24 +1053,25 @@ class SQLToolset(ToolPrefixMixin, AirflowToolset):
         """
         if self._allowed_canonical is None:
             return
-        scan = collect_table_references(statements, allowed_functions=self._allowed_functions)
-        if scan.unverifiable_sources:
+        violations = find_allowed_tables_violations(
+            statements,
+            self._allowed_canonical,
+            default_schema=self._schema,
+            allowed_functions=self._allowed_functions,
+        )
+        if violations.unverifiable_sources:
             raise SQLSafetyError(
                 f"Query uses a data source that cannot be checked against allowed_tables: "
-                f"{'; '.join(scan.unverifiable_sources)}. Query the allowed tables directly: "
+                f"{'; '.join(violations.unverifiable_sources)}. Query the allowed tables directly: "
                 f"use {self._build_tool_name('list_tables')} to see them."
             )
-        disallowed = [
-            ".".join(part for part in (catalog, schema, table) if part)
-            for catalog, schema, table in scan.tables
-            if not self._is_ref_allowed(catalog, schema or self._schema, table)
-        ]
-        if disallowed:
+        if violations.disallowed_tables:
             message = (
                 f"Query references tables that are not in the allowed tables list: "
-                f"{', '.join(sorted(set(disallowed)))}. Use {self._build_tool_name('list_tables')} to see the allowed tables."
+                f"{', '.join(violations.disallowed_tables)}. "
+                f"Use {self._build_tool_name('list_tables')} to see the allowed tables."
             )
-            hint = _build_cte_case_hint(scan.near_miss_ctes, disallowed)
+            hint = _build_cte_case_hint(violations.near_miss_ctes, violations.disallowed_tables)
             raise SQLSafetyError(f"{message} {hint}" if hint else message)
 
     def _narrow_allowed_columns(self, statements: list[Any], *, dialect: str | None, sql: str) -> str:

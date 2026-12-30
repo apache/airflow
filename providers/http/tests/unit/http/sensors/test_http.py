@@ -60,7 +60,7 @@ class RecordingAuth(AuthBase):
 
 
 class TestHttpSensor:
-    @patch("airflow.providers.http.hooks.http.Session.send")
+    @patch("airflow.providers.http.hooks.http.Session.send", autospec=True)
     def test_poke_exception(self, mock_session_send, create_task_of_operator):
         """
         Exception occurs in poke function should not be ignored.
@@ -85,7 +85,7 @@ class TestHttpSensor:
         with pytest.raises(AirflowException, match="AirflowException raised here!"):
             task.execute(context={})
 
-    @patch("airflow.providers.http.hooks.http.Session.send")
+    @patch("airflow.providers.http.hooks.http.Session.send", autospec=True)
     def test_poke_xcom_value(self, mock_session_send, create_task_of_operator):
         """
         XCom value can be generated via response_check
@@ -111,7 +111,7 @@ class TestHttpSensor:
         )
         assert task.execute(context={}) == "somedata"
 
-    @patch("airflow.providers.http.hooks.http.Session.send")
+    @patch("airflow.providers.http.hooks.http.Session.send", autospec=True)
     def test_poke_continues_for_http_500_with_extra_options_check_response_false(
         self,
         mock_session_send,
@@ -142,7 +142,7 @@ class TestHttpSensor:
         with pytest.raises(AirflowSensorTimeout):
             task.execute(context={})
 
-    @patch("airflow.providers.http.hooks.http.Session.send")
+    @patch("airflow.providers.http.hooks.http.Session.send", autospec=True)
     def test_head_method(self, mock_session_send, create_task_of_operator):
         def resp_check(_):
             return True
@@ -161,14 +161,14 @@ class TestHttpSensor:
 
         task.execute(context={})
 
-        received_request = mock_session_send.call_args.args[0]
+        received_request = mock_session_send.call_args.args[1]
 
         prep_request = requests.Request("HEAD", "https://www.httpbin.org", {}).prepare()
 
         assert prep_request.url == received_request.url
         assert prep_request.method, received_request.method
 
-    @patch("airflow.providers.http.hooks.http.Session.send")
+    @patch("airflow.providers.http.hooks.http.Session.send", autospec=True)
     def test_poke_context(self, mock_session_send, dag_maker, create_task_instance_of_operator):
         response = requests.Response()
         response.status_code = 200
@@ -192,7 +192,7 @@ class TestHttpSensor:
 
         dag_maker.dag.get_task(task_instance.task_id).execute(task_instance.get_template_context())
 
-    @patch("airflow.providers.http.hooks.http.Session.send")
+    @patch("airflow.providers.http.hooks.http.Session.send", autospec=True)
     def test_logging_head_error_request(self, mock_session_send, create_task_of_operator):
         def resp_check(_):
             return True
@@ -215,7 +215,7 @@ class TestHttpSensor:
             poke_interval=1,
         )
 
-        with mock.patch("airflow.providers.http.hooks.http.HttpHook.log") as mock_log:
+        with mock.patch("airflow.providers.http.hooks.http.HttpHook.log", autospec=True) as mock_log:
             with pytest.raises(AirflowSensorTimeout):
                 task.execute(None)
 
@@ -228,7 +228,7 @@ class TestHttpSensor:
             ]
             mock_log.error.assert_has_calls(calls)
 
-    @patch("airflow.providers.http.hooks.http.Session.send")
+    @patch("airflow.providers.http.hooks.http.Session.send", autospec=True)
     def test_response_error_codes_allowlist(self, mock_session_send, create_task_of_operator):
         allowed_error_response_gen = iter(
             [
@@ -402,10 +402,11 @@ class TestHttpOpSensor:
 
 
 class TestHttpSensorAsync:
-    @mock.patch("airflow.providers.http.sensors.http.HttpSensor.defer")
+    @mock.patch("airflow.providers.http.sensors.http.HttpSensor.defer", autospec=True)
     @mock.patch(
         "airflow.providers.http.sensors.http.HttpSensor.poke",
         return_value=True,
+        autospec=True,
     )
     def test_execute_finished_before_deferred(
         self,
@@ -424,6 +425,7 @@ class TestHttpSensorAsync:
     @mock.patch(
         "airflow.providers.http.sensors.http.HttpSensor.poke",
         return_value=False,
+        autospec=True,
     )
     def test_execute_is_deferred(self, mock_poke):
         """
@@ -438,11 +440,12 @@ class TestHttpSensorAsync:
 
         assert isinstance(exc.value.trigger, HttpSensorTrigger), "Trigger is not a HttpTrigger"
 
-    @mock.patch("airflow.providers.http.sensors.http.HttpSensor.defer")
+    @mock.patch("airflow.providers.http.sensors.http.HttpSensor.defer", autospec=True)
     @mock.patch(
         "airflow.sdk.bases.sensor.BaseSensorOperator.execute"
         if AIRFLOW_V_3_0_PLUS
-        else "airflow.sensors.base.BaseSensorOperator.execute"
+        else "airflow.sensors.base.BaseSensorOperator.execute",
+        autospec=True,
     )
     @pytest.mark.parametrize(
         "poked_on_the_worker",

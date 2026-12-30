@@ -104,14 +104,17 @@ class SnowparkContainerJobTrigger(BaseTrigger):
 
     async def _describe_status(self, hook: SnowflakeHook) -> str | None:
         """Return the job's current status via ``DESCRIBE SERVICE``, or ``None`` if absent."""
+
+        def describe_service() -> Any:
+            return hook.run(
+                f"DESCRIBE SERVICE {self.job_name}",
+                handler=fetch_one_handler,
+                return_dictionaries=True,
+            )
+
         # SnowflakeHook is synchronous. Run the blocking poll off the event loop so a
         # single query does not stall every other trigger on this triggerer.
-        response: Any = await asyncio.to_thread(
-            hook.run,
-            f"DESCRIBE SERVICE {self.job_name}",
-            handler=fetch_one_handler,
-            return_dictionaries=True,
-        )
+        response = await asyncio.to_thread(describe_service)
         return response.get("status") if response else None
 
     async def run(self) -> AsyncIterator[TriggerEvent]:

@@ -29,6 +29,7 @@ if not AIRFLOW_V_3_0_PLUS:
     pytest.skip("AWS auth manager is only compatible with Airflow >= 3.0.0", allow_module_level=True)
 
 from fastapi.testclient import TestClient
+from onelogin.saml2.auth import OneLogin_Saml2_Auth
 from onelogin.saml2.idp_metadata_parser import OneLogin_Saml2_IdPMetadataParser
 
 from airflow.api_fastapi.app import AUTH_MANAGER_FASTAPI_APP_PREFIX, create_app
@@ -131,9 +132,11 @@ def base_app(region_name, avp_policy_store_id):
         }
     ):
         with (
-            patch.object(OneLogin_Saml2_IdPMetadataParser, "parse_remote") as mock_parse_remote,
+            patch.object(
+                OneLogin_Saml2_IdPMetadataParser, "parse_remote", autospec=True
+            ) as mock_parse_remote,
             patch(
-                "airflow.providers.amazon.aws.auth_manager.routes.login._init_saml_auth"
+                "airflow.providers.amazon.aws.auth_manager.routes.login._init_saml_auth", autospec=True
             ) as mock_init_saml_auth,
         ):
             mock_parse_remote.return_value = SAML_METADATA_PARSED
@@ -141,7 +144,7 @@ def base_app(region_name, avp_policy_store_id):
 
 
 def _saml_auth_mock(nameid: str, attributes: dict) -> Mock:
-    auth = Mock()
+    auth = Mock(spec=OneLogin_Saml2_Auth)
     auth.is_authenticated.return_value = True
     auth.get_nameid.return_value = nameid
     auth.get_attributes.return_value = attributes

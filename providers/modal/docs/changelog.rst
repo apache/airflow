@@ -27,6 +27,27 @@
 Changelog
 ---------
 
+0.3.0
+.....
+
+.. warning::
+    Installing or upgrading this provider can now install Modal SDK 1.7.0 or later.
+    Connections that use ``oauth_client_secret`` fail with these SDK versions.
+    Before upgrading, replace ``oauth_client_secret`` with ``oauth_private_key`` in the
+    connection extra. You can make this change on provider 0.2.0 with
+    ``modal>=1.6.3,<1.7.0``. If you still need client-secret OAuth, pin ``modal<1.7.0``
+    in your requirements. API token pairs are unaffected.
+
+Misc
+~~~~
+
+* ``Allow Modal SDK 1.7.0 and later (#79460)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Strengthen unspecced mock validation & fix new entries (#79908)``
+   * ``Add specs to mocks in edge3, duckdb and other provider tests (#79876)``
+
 0.2.0
 .....
 

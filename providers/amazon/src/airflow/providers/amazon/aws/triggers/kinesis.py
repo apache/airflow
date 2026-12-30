@@ -57,10 +57,14 @@ class KinesisTrigger(BaseEventTrigger):
 
     :param stream_name: Name of the Kinesis Data Stream to watch.
     :param aws_conn_id: AWS connection id.
-    :param shard_iterator_type: Position used when a shard has no checkpoint. ``LATEST`` only sees records
-        that arrive after the watcher starts; ``TRIM_HORIZON`` starts from the oldest retained record.
-        Only these types are supported because ``AT_TIMESTAMP`` requires a timestamp and sequence-number
-        types require a starting sequence number for each shard. Checkpoints handle resuming each shard.
+    :param shard_iterator_type: Starting position for a shard with no valid checkpoint.
+        ``LATEST`` only sees records that arrive after the watcher starts; ``TRIM_HORIZON`` starts from
+        the oldest retained record. Only these types are supported because ``AT_TIMESTAMP`` requires a
+        timestamp and sequence-number types require a starting sequence number for each shard.
+
+        Checkpointed shards resume after their saved sequence number. Their descendants without a
+        checkpoint start at ``TRIM_HORIZON`` to catch records written during downtime.
+        Other shards use the configured iterator type.
     :param batch_size: Maximum records per ``GetRecords`` call and trigger event. Must be between 1 and
         10,000. Record data is base64-encoded before it is stored in the metadata database, so use a
         conservative value for large records.
@@ -202,12 +206,34 @@ class KinesisTrigger(BaseEventTrigger):
                 "Kinesis checkpointing requires a single watched asset; using an in-memory cursor"
             )
 
-    async def _find_shard_ids(self, client: BaseAwsConnection) -> list[str]:
+    async def _find_shards(
+        self, client: BaseAwsConnection, checkpoint: dict[str, str]
+    ) -> tuple[list[str], dict[str, set[str]]]:
+        """Return listed shards and the parents each descendant without a checkpoint must wait for."""
         paginator = client.get_paginator("list_shards")
         shard_ids: list[str] = []
+        children: dict[str, list[str]] = {}
         async for page in paginator.paginate(StreamName=self.stream_name):
-            shard_ids.extend(shard["ShardId"] for shard in page["Shards"])
-        return shard_ids
+            for shard in page["Shards"]:
+                shard_ids.append(shard["ShardId"])
+                for key in ("ParentShardId", "AdjacentParentShardId"):
+                    if parent := shard.get(key):
+                        children.setdefault(parent, []).append(shard["ShardId"])
+
+        # Walk after pagination since children may appear before their parents.
+        pending = list(checkpoint)
+        waiting_parents: dict[str, set[str]] = {}
+        while pending:
+            for child in children.get(pending.pop(), []):
+                if child not in checkpoint and child not in waiting_parents:
+                    waiting_parents[child] = set()
+                    pending.append(child)
+
+        for parent in shard_ids:
+            for child in children.get(parent, []):
+                if child in waiting_parents:
+                    waiting_parents[child].add(parent)
+        return shard_ids, waiting_parents
 
     async def _get_shard_iterator(
         self,
@@ -287,7 +313,7 @@ class KinesisTrigger(BaseEventTrigger):
         loaded_sequence_numbers = await self._load_checkpoint()
 
         async with await self.hook.get_async_conn() as client:
-            shard_ids = await self._find_shard_ids(client)
+            shard_ids, waiting_parents = await self._find_shards(client, loaded_sequence_numbers)
             known_shard_ids = set(shard_ids)
             sequence_numbers = {
                 shard_id: sequence_number
@@ -295,15 +321,22 @@ class KinesisTrigger(BaseEventTrigger):
                 if shard_id in known_shard_ids
             }
             checkpoint_dirty = sequence_numbers != loaded_sequence_numbers
+
             iterators: dict[str, str] = {}
             fallback_iterator_types: dict[str, str] = {}
 
             for shard_id in shard_ids:
+                # Listed parents hand off to their children through GetRecords after draining.
+                if waiting_parents.get(shard_id):
+                    continue
+                after_sequence_number = sequence_numbers.get(shard_id)
+                fallback_type = "TRIM_HORIZON" if shard_id in waiting_parents else self.shard_iterator_type
+                fallback_iterator_types[shard_id] = fallback_type
                 iterators[shard_id] = await self._get_shard_iterator(
                     client,
                     shard_id,
-                    sequence_numbers.get(shard_id),
-                    self.shard_iterator_type,
+                    after_sequence_number,
+                    fallback_type,
                 )
 
             while True:
@@ -335,6 +368,10 @@ class KinesisTrigger(BaseEventTrigger):
                     if next_shard_iterator is None:
                         for child in response.get("ChildShards", []):
                             child_id = child["ShardId"]
+                            if child_id in waiting_parents:
+                                waiting_parents[child_id].discard(shard_id)
+                                if waiting_parents[child_id]:
+                                    continue
                             if child_id not in iterators:
                                 fallback_iterator_types[child_id] = "TRIM_HORIZON"
                                 iterators[child_id] = await self._get_shard_iterator(

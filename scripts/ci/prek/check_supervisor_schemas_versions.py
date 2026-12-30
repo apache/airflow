@@ -66,6 +66,9 @@ SUPERVISOR_SCHEMAS_PREFIX = "task-sdk/src/airflow/sdk/execution_time/schema/"
 VERSIONS_PREFIX = SUPERVISOR_SCHEMAS_PREFIX + "versions/"
 TASK_SDK_COMMS_PATH = "task-sdk/src/airflow/sdk/execution_time/comms.py"
 CORE_PROCESSOR_PATH = "airflow-core/src/airflow/dag_processing/processor.py"
+# RetryDecisionResult.action uses its RetryAction enum in the snapshot.
+RETRY_POLICY_PATH = "task-sdk/src/airflow/sdk/definitions/retry_policy.py"
+SCHEMA_SOURCE_PATHS = frozenset({TASK_SDK_COMMS_PATH, CORE_PROCESSOR_PATH, RETRY_POLICY_PATH})
 
 DUMP_SCRIPT = Path(__file__).parent / "dump_supervisor_schemas.py"
 
@@ -117,12 +120,10 @@ def main() -> int:
 
     # Files under schema/ that reference the bundle's
     # registered models. Schema changes in those models' homes
-    # (``comms.py``, ``processor.py``) trigger this hook too because
+    # (``comms.py``, ``processor.py``, ``retry_policy.py``) trigger this hook too because
     # the snapshot embeds their head shape.
     schema_source_files = [
-        f
-        for f in changed_files
-        if f.startswith(SUPERVISOR_SCHEMAS_PREFIX) or f == TASK_SDK_COMMS_PATH or f == CORE_PROCESSOR_PATH
+        f for f in changed_files if f.startswith(SUPERVISOR_SCHEMAS_PREFIX) or f in SCHEMA_SOURCE_PATHS
     ]
     version_files = [f for f in changed_files if f.startswith(VERSIONS_PREFIX)]
 

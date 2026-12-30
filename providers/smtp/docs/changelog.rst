@@ -27,6 +27,18 @@
 Changelog
 ---------
 
+3.2.4
+.....
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Keep existing SMTP connections open when testing them (#79688)``
+* ``Cache SMTP clients only after setup succeeds and close them on failure (#74185)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+
 3.2.3
 .....
 

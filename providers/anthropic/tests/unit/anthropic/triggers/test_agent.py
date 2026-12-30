@@ -88,7 +88,7 @@ async def test_on_kill_swallows_archive_failure(mock_hook_cls):
 
 
 @pytest.mark.asyncio
-@mock.patch(POLL)
+@mock.patch(POLL, autospec=True)
 async def test_done_success_yields_success(mock_poll):
     mock_poll.return_value = COMPLETED
     event = await _trigger().run().__anext__()
@@ -97,7 +97,7 @@ async def test_done_success_yields_success(mock_poll):
 
 
 @pytest.mark.asyncio
-@mock.patch(POLL)
+@mock.patch(POLL, autospec=True)
 async def test_done_error_yields_error(mock_poll):
     mock_poll.return_value = SessionPollResult(
         done=True, error_message="Session sess_1 terminated.", stop_reason=None
@@ -108,7 +108,7 @@ async def test_done_error_yields_error(mock_poll):
 
 
 @pytest.mark.asyncio
-@mock.patch(POLL)
+@mock.patch(POLL, autospec=True)
 async def test_timeout_yields_timeout(mock_poll, mock_get_async_conn):
     mock_poll.return_value = STILL_RUNNING
     event = await _trigger(end_time=time.time() - 1).run().__anext__()
@@ -117,8 +117,8 @@ async def test_timeout_yields_timeout(mock_poll, mock_get_async_conn):
 
 
 @pytest.mark.asyncio
-@mock.patch(f"{TRIGGER_PATH}.asyncio.sleep")
-@mock.patch(POLL)
+@mock.patch(f"{TRIGGER_PATH}.asyncio.sleep", autospec=True)
+@mock.patch(POLL, autospec=True)
 async def test_polls_until_done(mock_poll, mock_sleep):
     mock_poll.side_effect = [STILL_RUNNING, STILL_RUNNING, COMPLETED]
     event = await _trigger().run().__anext__()
@@ -128,8 +128,8 @@ async def test_polls_until_done(mock_poll, mock_sleep):
 
 
 @pytest.mark.asyncio
-@mock.patch(f"{TRIGGER_PATH}.asyncio.sleep")
-@mock.patch(POLL)
+@mock.patch(f"{TRIGGER_PATH}.asyncio.sleep", autospec=True)
+@mock.patch(POLL, autospec=True)
 async def test_persistent_error_yields_error_after_retries(mock_poll, mock_sleep, mock_get_async_conn):
     mock_poll.side_effect = RuntimeError("kaboom")
     event = await _trigger().run().__anext__()
@@ -139,8 +139,8 @@ async def test_persistent_error_yields_error_after_retries(mock_poll, mock_sleep
 
 
 @pytest.mark.asyncio
-@mock.patch(f"{TRIGGER_PATH}.asyncio.sleep")
-@mock.patch(POLL)
+@mock.patch(f"{TRIGGER_PATH}.asyncio.sleep", autospec=True)
+@mock.patch(POLL, autospec=True)
 async def test_transient_error_then_success(mock_poll, mock_sleep):
     mock_poll.side_effect = [RuntimeError("blip"), COMPLETED]
     event = await _trigger().run().__anext__()
@@ -163,7 +163,7 @@ async def test_budget_stop_carries_stop_reason(mock_poll):
 
 
 @pytest.mark.asyncio
-@mock.patch(POLL)
+@mock.patch(POLL, autospec=True)
 async def test_outcome_failure_yields_error(mock_poll):
     mock_poll.return_value = SessionPollResult(
         done=True,
