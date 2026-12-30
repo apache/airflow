@@ -261,14 +261,15 @@ def test_a_run_that_opted_out_but_paused_to_ask_a_person_keeps_its_steps(
     } in caplog
 
 
-def _run_approving_every_question(create_runtime_ti, op) -> tuple[TaskInstanceState, Any, list[str]]:
+def _run_approving_every_question(create_runtime_ti, op) -> tuple[str, BaseException | None, list[str]]:
     """Run ``op``, approving each question it pauses on, and return how it ended and the questions' keys."""
     from airflow.sdk.execution_time.comms import AwaitInputTask
     from airflow.sdk.execution_time.task_runner import run
     from airflow.sdk.serde import deserialize, serialize
 
     ti = create_runtime_ti(task=op)
-    current, asked = ti, []
+    current = ti
+    asked: list[str] = []
     while True:
         state, msg, error = run(
             current, context=current.get_template_context(), log=mock.MagicMock(spec=["info"])
@@ -276,8 +277,9 @@ def _run_approving_every_question(create_runtime_ti, op) -> tuple[TaskInstanceSt
         if not isinstance(msg, AwaitInputTask):
             return state, error, asked
         parked = deserialize(msg.next_kwargs)
+        assert isinstance(parked, dict)
         asked.append(parked["key"])
-        event = {
+        event: dict[str, Any] = {
             "chosen_options": ["Approve"],
             "params_input": {},
             "responded_by_user": None,
@@ -349,7 +351,7 @@ def test_runs_that_opted_out_around_deferred_tool_calls_are_kept(
             def fetch_order() -> str:
                 raise CallDeferred
 
-            agent = Agent(
+            agent: Agent[object, str | DeferredToolRequests] = Agent(
                 FunctionModel(respond),
                 name="support",
                 output_type=[str, DeferredToolRequests],
@@ -361,6 +363,7 @@ def test_runs_that_opted_out_around_deferred_tool_calls_are_kept(
             ):
                 requested = agent.run_sync("go")
                 request_input(subject="Refund?", options=["Approve"], key="refund")
+                assert isinstance(requested.output, DeferredToolRequests)
                 decisions = DeferredToolResults(
                     approvals={call.tool_call_id: approves for call in requested.output.approvals},
                     calls={call.tool_call_id: "order 42" for call in requested.output.calls},
@@ -369,6 +372,7 @@ def test_runs_that_opted_out_around_deferred_tool_calls_are_kept(
                     message_history=requested.all_messages(), deferred_tool_results=decisions
                 ).output
                 request_input(subject="Close the ticket?", options=["Approve"], key="close")
+            assert isinstance(answer, str)
             return answer
 
         op = support().operator
@@ -410,7 +414,7 @@ def test_runs_that_opted_out_without_an_open_tool_call_are_deleted(memory_storag
     assert memory_storage.entries == {}
 
 
-def _delegate_to(inner: Agent[None, str]) -> Agent[None, str]:
+def _delegate_to(inner: Agent[object, str]) -> Agent[object, str]:
     """An agent that opted out, whose tool runs ``inner``."""
 
     def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:

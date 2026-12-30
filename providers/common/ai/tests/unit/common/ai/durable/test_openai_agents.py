@@ -1592,6 +1592,7 @@ def _call_lookup_once(messages: list[ModelMessage], info: AgentInfo) -> Pydantic
     for message in messages:
         for part in message.parts:
             if isinstance(part, ToolReturnPart):
+                assert isinstance(part.content, str)
                 return PydanticModelResponse(parts=[TextPart(part.content)])
     return PydanticModelResponse(parts=[ToolCallPart("lookup", {"key": "k0"})])
 
