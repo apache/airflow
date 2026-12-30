@@ -21,6 +21,7 @@ from unittest.mock import patch
 
 import pytest
 from azure.core.credentials import AccessToken
+from msgraphfs import MSGDriveFS
 
 from airflow.models.connection import Connection
 from airflow.providers.microsoft.azure.fs.msgraph import get_fs
@@ -95,8 +96,6 @@ class TestMSGraphFS:
         assert result == mock_fs_instance
 
     def test_get_fs_no_connection_with_real_filesystem(self):
-        from msgraphfs import MSGDriveFS
-
         result = get_fs(None)
 
         assert isinstance(result, MSGDriveFS)
