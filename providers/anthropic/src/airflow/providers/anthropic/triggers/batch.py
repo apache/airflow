@@ -42,26 +42,39 @@ class AnthropicBatchTrigger(BaseTrigger):
         ``timeout`` event is emitted. Wall-clock is used deliberately: the trigger is
         serialized to the metadata DB and may resume in a different triggerer process,
         so a per-process ``time.monotonic()`` value would not survive serialization.
+    :param cancel_on_kill: If True (default), cancel the batch when a user kills the deferred
+        task. Set to False when the waiting task does not own the batch.
     """
 
-    def __init__(self, conn_id: str, batch_id: str, poll_interval: float, end_time: float) -> None:
+    def __init__(
+        self,
+        conn_id: str,
+        batch_id: str,
+        poll_interval: float,
+        end_time: float,
+        *,
+        cancel_on_kill: bool = True,
+    ) -> None:
         super().__init__()
         self.conn_id = conn_id
         self.batch_id = batch_id
         self.poll_interval = poll_interval
         self.end_time = end_time
+        self.cancel_on_kill = cancel_on_kill
 
     def serialize(self) -> tuple[str, dict[str, Any]]:
         """Serialize AnthropicBatchTrigger arguments and class path."""
-        return (
-            "airflow.providers.anthropic.triggers.batch.AnthropicBatchTrigger",
-            {
-                "conn_id": self.conn_id,
-                "batch_id": self.batch_id,
-                "poll_interval": self.poll_interval,
-                "end_time": self.end_time,
-            },
-        )
+        kwargs: dict[str, Any] = {
+            "conn_id": self.conn_id,
+            "batch_id": self.batch_id,
+            "poll_interval": self.poll_interval,
+            "end_time": self.end_time,
+        }
+        # Left out when True, so a triggerer on an older provider can still rebuild the operator's trigger.
+        # The sensor's trigger needs this version.
+        if not self.cancel_on_kill:
+            kwargs["cancel_on_kill"] = False
+        return "airflow.providers.anthropic.triggers.batch.AnthropicBatchTrigger", kwargs
 
     async def on_kill(self) -> None:
         """
@@ -69,8 +82,11 @@ class AnthropicBatchTrigger(BaseTrigger):
 
         Runs in the triggerer event loop on Airflow 3.3+ (a no-op override on older
         versions, which never call it). Closes the gap the operator's ``on_kill`` leaves
-        for deferred tasks, which have released their worker slot.
+        for deferred tasks, which have released their worker slot. Does nothing when
+        ``cancel_on_kill`` is False.
         """
+        if not self.cancel_on_kill:
+            return
         hook = AnthropicHook(conn_id=self.conn_id)
         try:
             await hook.acancel_batch(self.batch_id)
