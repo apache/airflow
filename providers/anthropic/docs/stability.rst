@@ -86,10 +86,13 @@ Stability covers this provider's own behavior. These can change in any release:
        canceled skips the task. When the wait reports a failure or reaches ``timeout``, the
        operator asks Anthropic to cancel the batch. In deferrable mode, the
        batch can be left running if the deferral times out first, for example on a shorter
-       ``execution_timeout``, or if the trigger fails.
+       ``execution_timeout``, or if the trigger fails. On Airflow 3.0.4 or later, killing the task
+       (marking it failed or successful, or clearing it) asks Anthropic to cancel the batch. A
+       deferred task does so only on Airflow 3.3 or later.
    * - :class:`~airflow.providers.anthropic.sensors.batch.AnthropicBatchSensor`
      - Waits for an existing ``batch_id``, and succeeds, skips or fails on an ended batch as
-       the operator does. It never submits a batch, so a retry waits for the same one.
+       the operator does. It never submits a batch, so a retry waits for the same one. Killing
+       the task leaves the batch running.
    * - ``AnthropicError``, ``AnthropicBatchJobError``, ``AnthropicBatchTimeout`` and
        ``AnthropicTriggerEventError`` in :mod:`airflow.providers.anthropic.exceptions`
      - Keep their names, and the last three stay subclasses of ``AnthropicError``.
