@@ -42,7 +42,7 @@ from airflow.providers.cncf.kubernetes.operators.pod import (
     PodEventType,
     _optionally_suppress,
 )
-from airflow.providers.cncf.kubernetes.secret import Secret
+from airflow.providers.cncf.kubernetes.secret import KubernetesConnectionSecret, Secret
 from airflow.providers.cncf.kubernetes.triggers.pod import ContainerState, KubernetesPodTrigger
 from airflow.providers.cncf.kubernetes.utils.pod_manager import (
     OnFinishAction,
@@ -5163,3 +5163,384 @@ def test_read_pod_container_states_names_the_stuck_init_container(mock_log, mock
         "ImagePullBackOff",
         "Back-off pulling image",
     )
+
+
+class TestKubernetesPodOperatorConnectionSecrets:
+    @pytest.fixture(autouse=True)
+    def patch_hook(self):
+        with patch(HOOK_CLASS, autospec=True) as mocked_hook:
+            yield mocked_hook
+
+    @patch(f"{KPO_MODULE}.BaseHook.get_connection", autospec=True)
+    @patch(f"{KPO_MODULE}.create_unique_id", autospec=True)
+    def test_build_pod_request_obj_creates_and_attaches_connection_secret(
+        self, mocked_create_unique_id, mocked_get_connection
+    ):
+        mocked_create_unique_id.side_effect = ["pod-name-123", "secret-name-abc"]
+        mocked_get_connection.return_value.get_uri.return_value = "postgresql://user:pass@host/db"
+        connection_secret = KubernetesConnectionSecret(
+            deploy_type="env", deploy_target="MY_CONN", conn_id="my_conn"
+        )
+        client = MagicMock(spec=["create_namespaced_secret", "delete_namespaced_secret"])
+        k = KubernetesPodOperator(
+            task_id="task",
+            namespace="default",
+            connection_secrets=[connection_secret],
+        )
+        k.client = client
+
+        pod = k.build_pod_request_obj()
+
+        mocked_get_connection.assert_called_once_with("my_conn")
+        assert mocked_create_unique_id.call_args.kwargs["max_length"] == 253
+        client.create_namespaced_secret.assert_called_once()
+        _, kwargs = client.create_namespaced_secret.call_args
+        assert kwargs["namespace"] == "default"
+        created_secret = kwargs["body"]
+        assert created_secret.metadata.name == "secret-name-abc"
+        assert created_secret.metadata.namespace == "default"
+        assert created_secret.string_data == {"conn_uri": "postgresql://user:pass@host/db"}
+        assert connection_secret.secret == "secret-name-abc"
+        assert k._created_connection_secrets == [("default", "secret-name-abc")]
+        assert pod.spec.containers[0].env == [
+            k8s.V1EnvVar(
+                name="MY_CONN",
+                value_from=k8s.V1EnvVarSource(
+                    secret_key_ref=k8s.V1SecretKeySelector(name="secret-name-abc", key="conn_uri")
+                ),
+            )
+        ]
+
+    @patch(f"{KPO_MODULE}.BaseHook.get_connection", autospec=True)
+    @patch(f"{KPO_MODULE}.create_unique_id", autospec=True)
+    def test_build_pod_request_obj_creates_one_secret_per_connection_secret(
+        self, mocked_create_unique_id, mocked_get_connection
+    ):
+        mocked_create_unique_id.side_effect = ["secret-a", "secret-b"]
+        mocked_get_connection.return_value.get_uri.return_value = "postgresql://user:pass@host/db"
+        connection_secrets = [
+            KubernetesConnectionSecret(deploy_type="env", deploy_target="CONN_A", conn_id="conn_a"),
+            KubernetesConnectionSecret(deploy_type="env", deploy_target="CONN_B", conn_id="conn_b"),
+        ]
+        client = MagicMock(spec=["create_namespaced_secret", "delete_namespaced_secret"])
+        k = KubernetesPodOperator(
+            task_id="task",
+            namespace="default",
+            name="pod",
+            random_name_suffix=False,
+            connection_secrets=connection_secrets,
+        )
+        k.client = client
+
+        k.build_pod_request_obj()
+
+        assert mocked_get_connection.call_args_list == [mock.call("conn_a"), mock.call("conn_b")]
+        assert client.create_namespaced_secret.call_count == 2
+        created_names = {connection_secret.secret for connection_secret in connection_secrets}
+        assert created_names == {"secret-a", "secret-b"}
+        assert {name for _, name in k._created_connection_secrets} == created_names
+
+    @patch(f"{KPO_MODULE}.BaseHook.get_connection", autospec=True)
+    @patch(f"{KPO_MODULE}.create_unique_id", autospec=True)
+    def test_build_pod_request_obj_dry_run_skips_secret_creation(
+        self, mocked_create_unique_id, mocked_get_connection
+    ):
+        mocked_create_unique_id.return_value = "secret-name-abc"
+        connection_secret = KubernetesConnectionSecret(
+            deploy_type="env", deploy_target="MY_CONN", conn_id="my_conn"
+        )
+        client = MagicMock(spec=["create_namespaced_secret", "delete_namespaced_secret"])
+        k = KubernetesPodOperator(
+            task_id="task",
+            namespace="default",
+            name="pod",
+            random_name_suffix=False,
+            connection_secrets=[connection_secret],
+        )
+        k.client = client
+
+        pod = k.build_pod_request_obj(dry_run=True)
+
+        mocked_get_connection.assert_not_called()
+        client.create_namespaced_secret.assert_not_called()
+        assert k._created_connection_secrets == []
+        assert connection_secret.secret == "secret-name-abc"
+        assert pod.spec.containers[0].env[0].value_from.secret_key_ref.name == "secret-name-abc"
+
+    def test_delete_connection_secrets_removes_all_created_secrets(self):
+        client = MagicMock(spec=["delete_namespaced_secret"])
+        k = KubernetesPodOperator(task_id="task")
+        k.client = client
+        k._created_connection_secrets = [("ns-a", "secret-a"), ("ns-b", "secret-b")]
+
+        k._delete_connection_secrets()
+
+        assert client.delete_namespaced_secret.call_args_list == [
+            mock.call(name="secret-a", namespace="ns-a"),
+            mock.call(name="secret-b", namespace="ns-b"),
+        ]
+        assert k._created_connection_secrets == []
+
+    def test_delete_connection_secrets_logs_and_clears_on_api_exception(self):
+        client = MagicMock(spec=["delete_namespaced_secret"])
+        client.delete_namespaced_secret.side_effect = ApiException(status=404)
+        k = KubernetesPodOperator(task_id="task")
+        k.client = client
+        k._created_connection_secrets = [("ns", "secret-a")]
+
+        k._delete_connection_secrets()
+
+        assert k._created_connection_secrets == []
+
+    def test_delete_connection_secrets_is_noop_without_created_secrets(self):
+        client = MagicMock(spec=["delete_namespaced_secret"])
+        k = KubernetesPodOperator(task_id="task")
+        k.client = client
+
+        k._delete_connection_secrets()
+
+        client.delete_namespaced_secret.assert_not_called()
+
+    def test_cleanup_deletes_connection_secrets_even_when_pod_never_ran(self):
+        client = MagicMock(spec=["delete_namespaced_secret"])
+        k = KubernetesPodOperator(task_id="task")
+        k.client = client
+        k._created_connection_secrets = [("default", "secret-a")]
+
+        k.cleanup(pod=None, remote_pod=None)
+
+        client.delete_namespaced_secret.assert_called_once_with(name="secret-a", namespace="default")
+        assert k._created_connection_secrets == []
+
+    @pytest.mark.parametrize("on_kill_action", ["delete_pod", "keep_pod"])
+    def test_on_kill_deletes_connection_secrets_regardless_of_on_kill_action(self, on_kill_action):
+        client = MagicMock(spec=["delete_namespaced_pod", "delete_namespaced_secret"])
+        k = KubernetesPodOperator(task_id="task", on_kill_action=on_kill_action)
+        k.client = client
+        k.pod = None
+        k._created_connection_secrets = [("default", "secret-a")]
+
+        k.on_kill()
+
+        client.delete_namespaced_secret.assert_called_once_with(name="secret-a", namespace="default")
+        assert k._created_connection_secrets == []
+
+    @patch(KUB_OP_PATH.format("get_or_create_pod"), autospec=True)
+    @patch(f"{KPO_MODULE}.create_unique_id", autospec=True)
+    @patch(f"{KPO_MODULE}.BaseHook.get_connection", autospec=True)
+    def test_execute_async_failure_deletes_connection_secrets(
+        self, mocked_get_connection, mocked_create_unique_id, mocked_get_or_create_pod
+    ):
+        mocked_create_unique_id.side_effect = ["pod-name-123", "secret-name-abc"]
+        mocked_get_connection.return_value.get_uri.return_value = "postgresql://user:pass@host/db"
+        mocked_get_or_create_pod.side_effect = RuntimeError("pod creation failed")
+        connection_secret = KubernetesConnectionSecret(
+            deploy_type="env", deploy_target="MY_CONN", conn_id="my_conn"
+        )
+        client = MagicMock(spec=["create_namespaced_secret", "delete_namespaced_secret"])
+        k = KubernetesPodOperator(
+            task_id="task",
+            namespace="default",
+            connection_secrets=[connection_secret],
+        )
+        k.client = client
+
+        with pytest.raises(RuntimeError, match="pod creation failed"):
+            k.execute_async(create_context(k))
+
+        client.create_namespaced_secret.assert_called_once()
+        client.delete_namespaced_secret.assert_called_once_with(name="secret-name-abc", namespace="default")
+        assert k._created_connection_secrets == []
+
+    @patch(KUB_OP_PATH.format("invoke_defer_method"), autospec=True)
+    @patch(KUB_OP_PATH.format("get_or_create_pod"), autospec=True)
+    @patch(KUB_OP_PATH.format("build_pod_request_obj"), autospec=True)
+    def test_execute_async_defer_keeps_connection_secrets(
+        self, mocked_build_pod_request_obj, mocked_get_or_create_pod, mocked_invoke_defer_method
+    ):
+        pod = k8s.V1Pod(metadata=k8s.V1ObjectMeta(name="pod", namespace="default"))
+        mocked_build_pod_request_obj.return_value = pod
+        mocked_get_or_create_pod.return_value = pod
+        mocked_invoke_defer_method.side_effect = TaskDeferred(
+            trigger=MagicMock(spec=KubernetesPodTrigger), method_name="trigger_reentry"
+        )
+        client = MagicMock(spec=["delete_namespaced_secret"])
+        k = KubernetesPodOperator(task_id="task", namespace="default")
+        k.client = client
+        k._created_connection_secrets = [("default", "secret-a")]
+
+        with pytest.raises(TaskDeferred):
+            k.execute_async({"ti": MagicMock(spec=TaskInstance)})
+
+        client.delete_namespaced_secret.assert_not_called()
+        assert k._created_connection_secrets == [("default", "secret-a")]
+
+    @patch(KUB_OP_PATH.format("convert_config_file_to_dict"), autospec=True)
+    @patch(f"{KPO_MODULE}.BaseHook.get_connection", autospec=True)
+    @patch(f"{TRIGGER_CLASS}.define_pod_container_state", autospec=True, return_value=ContainerState.RUNNING)
+    def test_invoke_defer_method_carries_connection_secrets(
+        self, mocked_container_state, mocked_get_connection, mocked_convert_config
+    ):
+        mocked_get_connection.side_effect = AirflowNotFoundException("connection not found")
+        k = KubernetesPodOperator(
+            task_id="task",
+            namespace="default",
+            image="alpine",
+            name="pod",
+            in_cluster=True,
+            deferrable=True,
+        )
+        k.pod = k8s.V1Pod(metadata=k8s.V1ObjectMeta(name="pod", namespace="default"))
+        k._created_connection_secrets = [("default", "secret-a"), ("other", "secret-b")]
+
+        with pytest.raises(TaskDeferred) as exc:
+            k.invoke_defer_method()
+
+        trigger_kwargs = exc.value.trigger.serialize()[1]["trigger_kwargs"]
+        assert trigger_kwargs["_connection_secrets"] == [
+            {"namespace": "default", "name": "secret-a"},
+            {"namespace": "other", "name": "secret-b"},
+        ]
+
+    def test_trigger_reentry_restores_and_deletes_connection_secrets_when_pod_is_gone(self):
+        client = MagicMock(spec=["delete_namespaced_secret"])
+        hook = MagicMock(spec=["get_pod"])
+        hook.get_pod.side_effect = ApiException(status=404)
+        k = KubernetesPodOperator(task_id="task", namespace="default", do_xcom_push=False)
+        k.client = client
+        k.hook = hook
+
+        k.trigger_reentry(
+            create_context(k),
+            {
+                "name": "pod",
+                "namespace": "default",
+                "status": "success",
+                "message": "pod completed",
+                "_connection_secrets": [{"namespace": "default", "name": "secret-a"}],
+            },
+        )
+
+        client.delete_namespaced_secret.assert_called_once_with(name="secret-a", namespace="default")
+        assert k._created_connection_secrets == []
+
+    def test_trigger_reentry_deletes_connection_secrets_when_get_pod_fails(self):
+        client = MagicMock(spec=["delete_namespaced_secret"])
+        hook = MagicMock(spec=["get_pod"])
+        hook.get_pod.side_effect = ApiException(status=500)
+        k = KubernetesPodOperator(task_id="task", namespace="default")
+        k.client = client
+        k.hook = hook
+
+        with pytest.raises(ApiException):
+            k.trigger_reentry(
+                create_context(k),
+                {
+                    "name": "pod",
+                    "namespace": "default",
+                    "status": "success",
+                    "message": "pod completed",
+                    "_connection_secrets": [{"namespace": "default", "name": "secret-a"}],
+                },
+            )
+
+        client.delete_namespaced_secret.assert_called_once_with(name="secret-a", namespace="default")
+        assert k._created_connection_secrets == []
+
+    def test_trigger_reentry_deletes_connection_secrets_when_hook_returns_no_pod(self):
+        client = MagicMock(spec=["delete_namespaced_secret"])
+        hook = MagicMock(spec=["get_pod"])
+        hook.get_pod.return_value = None
+        k = KubernetesPodOperator(task_id="task", namespace="default")
+        k.client = client
+        k.hook = hook
+
+        with pytest.raises(PodNotFoundException):
+            k.trigger_reentry(
+                create_context(k),
+                {
+                    "name": "pod",
+                    "namespace": "default",
+                    "status": "success",
+                    "message": "pod completed",
+                    "_connection_secrets": [{"namespace": "default", "name": "secret-a"}],
+                },
+            )
+
+        client.delete_namespaced_secret.assert_called_once_with(name="secret-a", namespace="default")
+        assert k._created_connection_secrets == []
+
+    @patch(KUB_OP_PATH.format("invoke_defer_method"), autospec=True)
+    def test_trigger_reentry_redefer_failure_deletes_connection_secrets(self, mock_invoke_defer, patch_hook):
+        mock_invoke_defer.side_effect = RuntimeError("defer failed")
+        base_container = MagicMock(spec=["name", "state", "waiting"])
+        base_container.name = "base"
+        base_container.state.running = MagicMock(spec=[])
+        base_container.state.terminated = None
+        base_container.state.waiting = None
+        remote_pod = MagicMock(spec=k8s.V1Pod())
+        remote_pod.status.phase = "Running"
+        remote_pod.status.container_statuses = [base_container]
+        patch_hook.return_value.get_pod.return_value = remote_pod
+        client = MagicMock(spec=["delete_namespaced_secret"])
+        op = KubernetesPodOperator(task_id="test_task", name="test-pod", deferrable=True)
+        op.client = client
+        context = create_context(op)
+        event = {
+            "status": "error",
+            "message": "some transient error",
+            "name": "test-pod",
+            "namespace": "default",
+            "_connection_secrets": [{"namespace": "default", "name": "secret-a"}],
+        }
+
+        with pytest.raises(RuntimeError, match="defer failed"):
+            op.trigger_reentry(context, event)
+
+        client.delete_namespaced_secret.assert_called_once_with(name="secret-a", namespace="default")
+        assert op._created_connection_secrets == []
+
+    def test_clean_deletes_connection_secrets_when_pod_is_missing(self):
+        client = MagicMock(spec=["delete_namespaced_secret"])
+        k = KubernetesPodOperator(task_id="task")
+        k.client = client
+        k._created_connection_secrets = [("default", "secret-a")]
+
+        k._clean(event={"status": "success"}, result=None, context={})
+
+        client.delete_namespaced_secret.assert_called_once_with(name="secret-a", namespace="default")
+        assert k._created_connection_secrets == []
+
+    @patch(KUB_OP_PATH.format("is_istio_enabled"), autospec=True, return_value=False)
+    def test_clean_deletes_connection_secrets_when_pod_await_returns_404(self, mocked_is_istio_enabled):
+        client = MagicMock(spec=["delete_namespaced_secret"])
+        pod_manager = MagicMock(spec=["await_pod_completion"])
+        pod_manager.await_pod_completion.side_effect = ApiException(status=404)
+        k = KubernetesPodOperator(task_id="task")
+        k.client = client
+        k.pod = k8s.V1Pod()
+        k.pod_manager = pod_manager
+        k._created_connection_secrets = [("default", "secret-a")]
+
+        k._clean(event={"status": "success"}, result=None, context={})
+
+        client.delete_namespaced_secret.assert_called_once_with(name="secret-a", namespace="default")
+        assert k._created_connection_secrets == []
+
+    @patch(KUB_OP_PATH.format("is_istio_enabled"), autospec=True, return_value=False)
+    @patch(KUB_OP_PATH.format("post_complete_action"), autospec=True)
+    def test_clean_leaves_connection_secret_deletion_to_post_complete_action(
+        self, mocked_post_complete_action, mocked_is_istio_enabled
+    ):
+        client = MagicMock(spec=["delete_namespaced_secret"])
+        k = KubernetesPodOperator(task_id="task")
+        k.client = client
+        k.pod = k8s.V1Pod()
+        k._created_connection_secrets = [("default", "secret-a")]
+
+        k._clean(event={"status": "timeout"}, result=None, context={})
+
+        mocked_post_complete_action.assert_called_once_with(
+            k, pod=k.pod, remote_pod=k.pod, context={}, result=None
+        )
+        client.delete_namespaced_secret.assert_not_called()

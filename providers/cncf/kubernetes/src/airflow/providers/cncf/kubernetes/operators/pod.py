@@ -62,6 +62,7 @@ from airflow.providers.cncf.kubernetes.callbacks import ExecutionMode, Kubernete
 from airflow.providers.cncf.kubernetes.hooks.kubernetes import KubernetesHook
 from airflow.providers.cncf.kubernetes.kubernetes_helper_functions import (
     POD_NAME_MAX_LENGTH,
+    SECRET_NAME_MAX_LENGTH,
     add_unique_suffix,
     create_unique_id,
     generic_api_retry,
@@ -92,6 +93,7 @@ from airflow.providers.common.compat.sdk import (
     AirflowSkipException,
     AirflowTaskTimeout,
     Stats,
+    TaskDeferred,
     conf,
 )
 
@@ -113,7 +115,7 @@ if TYPE_CHECKING:
     from urllib3 import HTTPResponse
 
     from airflow.providers.cncf.kubernetes.hooks.kubernetes import PodOperatorHookProtocol
-    from airflow.providers.cncf.kubernetes.secret import Secret
+    from airflow.providers.cncf.kubernetes.secret import KubernetesConnectionSecret, Secret
     from airflow.sdk import Context
 
 log = logging.getLogger(__name__)
@@ -180,6 +182,11 @@ class KubernetesPodOperator(BaseOperator):
     :param env_from: (Optional) List of sources to populate environment variables in the container. (templated)
     :param secrets: Kubernetes secrets to inject in the container.
         They can be exposed as environment vars or files in a volume.
+    :param connection_secrets: Airflow connections to expose to the container as Kubernetes
+        secrets. For each :class:`~airflow.providers.cncf.kubernetes.secret.KubernetesConnectionSecret`,
+        the operator creates a Kubernetes secret containing the connection's URI immediately before
+        the pod is launched, and deletes it once the pod's lifecycle ends (on completion or on kill)
+        so the connection's credentials never outlive the task.
     :param in_cluster: run kubernetes client with in_cluster configuration.
     :param cluster_context: context that points to kubernetes cluster.
         Ignored when in_cluster is True. If None, current-context is used. (templated)
@@ -349,6 +356,7 @@ class KubernetesPodOperator(BaseOperator):
         env_vars: list[k8s.V1EnvVar] | dict[str, str] | None = None,
         env_from: list[k8s.V1EnvFromSource] | None = None,
         secrets: list[Secret] | None = None,
+        connection_secrets: list[KubernetesConnectionSecret] | None = None,
         in_cluster: bool | None = None,
         cluster_context: str | None = None,
         labels: dict | None = None,
@@ -466,6 +474,8 @@ class KubernetesPodOperator(BaseOperator):
         self.volume_mounts = volume_mounts or []
         self.volumes = volumes or []
         self.secrets = secrets or []
+        self.connection_secrets = connection_secrets or []
+        self._created_connection_secrets: list[tuple[str, str]] = []
         self.in_cluster = in_cluster
         self.cluster_context = cluster_context
         self.durable = durable
@@ -1054,47 +1064,55 @@ class KubernetesPodOperator(BaseOperator):
         del self.pod_manager
 
     def execute_async(self, context: Context) -> None:
-        if self.pod_request_obj is None:
-            self.pod_request_obj = self.build_pod_request_obj(context)
-        for callback in self.callbacks:
-            callback.on_pod_manifest_created(
-                pod_request=self.pod_request_obj,
-                client=self.client,
-                mode=ExecutionMode.SYNC,
-                context=context,
-                operator=self,
-            )
-        if self.pod is None:
-            self.pod = self.get_or_create_pod(  # must set `self.pod` for `on_kill`
-                pod_request_obj=self.pod_request_obj,
-                context=context,
-            )
-
-        if self.callbacks:
-            pod = self.find_pod(
-                cast("str", cast("k8s.V1ObjectMeta", self.pod.metadata).namespace), context=context
-            )
+        try:
+            if self.pod_request_obj is None:
+                self.pod_request_obj = self.build_pod_request_obj(context)
             for callback in self.callbacks:
-                callback.on_pod_creation(
-                    pod=pod,
+                callback.on_pod_manifest_created(
+                    pod_request=self.pod_request_obj,
                     client=self.client,
                     mode=ExecutionMode.SYNC,
                     context=context,
                     operator=self,
                 )
-        ti = context["ti"]
-        metadata = cast("k8s.V1ObjectMeta", self.pod.metadata)
-        ti.xcom_push(key="pod_name", value=metadata.name)
-        ti.xcom_push(key="pod_namespace", value=metadata.namespace)
+            if self.pod is None:
+                self.pod = self.get_or_create_pod(  # must set `self.pod` for `on_kill`
+                    pod_request_obj=self.pod_request_obj,
+                    context=context,
+                )
 
-        # Check if invoke_defer_method accepts context parameter
-        # This might happen if the KPO is extended by for example old Google
-        # provider where invoke_defer_method does not accept context parameter
-        sig = inspect.signature(self.invoke_defer_method)
-        if "context" in sig.parameters:
-            self.invoke_defer_method(context=context)
-        else:
-            self.invoke_defer_method()
+            if self.callbacks:
+                pod = self.find_pod(
+                    cast("str", cast("k8s.V1ObjectMeta", self.pod.metadata).namespace), context=context
+                )
+                for callback in self.callbacks:
+                    callback.on_pod_creation(
+                        pod=pod,
+                        client=self.client,
+                        mode=ExecutionMode.SYNC,
+                        context=context,
+                        operator=self,
+                    )
+            ti = context["ti"]
+            metadata = cast("k8s.V1ObjectMeta", self.pod.metadata)
+            ti.xcom_push(key="pod_name", value=metadata.name)
+            ti.xcom_push(key="pod_namespace", value=metadata.namespace)
+
+            # Check if invoke_defer_method accepts context parameter
+            # This might happen if the KPO is extended by for example old Google
+            # provider where invoke_defer_method does not accept context parameter
+            sig = inspect.signature(self.invoke_defer_method)
+            if "context" in sig.parameters:
+                self.invoke_defer_method(context=context)
+            else:
+                self.invoke_defer_method()
+        except TaskDeferred:
+            raise
+        except Exception:
+            # No cleanup() runs when execute_async fails before deferring, so remove any
+            # connection-derived secrets created while building the pod.
+            self._delete_connection_secrets()
+            raise
 
     def convert_config_file_to_dict(self):
         """Convert passed config_file to dict representation."""
@@ -1133,6 +1151,10 @@ class KubernetesPodOperator(BaseOperator):
         # (``logging_interval`` re-entries), since Airflow preserves the
         # original ``start_date`` when a task resumes from defer.
         trigger_kwargs = dict(self.trigger_kwargs or {})
+        if self._created_connection_secrets:
+            trigger_kwargs["_connection_secrets"] = [
+                {"namespace": namespace, "name": name} for namespace, name in self._created_connection_secrets
+            ]
         defer_timeout: datetime.timedelta | None = None
         if self.execution_timeout is not None and context is not None:
             ti_start_date = context["ti"].start_date
@@ -1200,6 +1222,11 @@ class KubernetesPodOperator(BaseOperator):
         If ``logging_interval`` is not None, it could be that the pod is still running, and we'll just
         grab the latest logs and defer back to the trigger again.
         """
+        connection_secrets = event.get("_connection_secrets")
+        if connection_secrets:
+            self._created_connection_secrets = [
+                (cast("str", item["namespace"]), cast("str", item["name"])) for item in connection_secrets
+            ]
         self.pod = None
         xcom_sidecar_output = None
         pod_name = event["name"]
@@ -1209,6 +1236,7 @@ class KubernetesPodOperator(BaseOperator):
             self.pod = self.hook.get_pod(pod_name, pod_namespace)
         except ApiException as e:
             if e.status != 404:
+                self._delete_connection_secrets()
                 raise
             # Pod was GC'd between trigger firing and re-entry. This is common
             # when the cluster reclaims completed pods aggressively or a
@@ -1221,7 +1249,9 @@ class KubernetesPodOperator(BaseOperator):
             if event["status"] == "success" and not self.do_xcom_push:
                 # Trigger already observed the pod completed successfully and no
                 # XCom was expected; logs are unrecoverable but the task itself succeeded.
+                self._delete_connection_secrets()
                 return
+            self._delete_connection_secrets()
             # The pod (and its XCom sidecar) is gone. When XCom was expected, silently
             # succeeding would mark the task SUCCESS with no return_value XCom, breaking
             # downstream tasks. Fail instead so retries recreate the pod and its result.
@@ -1232,6 +1262,7 @@ class KubernetesPodOperator(BaseOperator):
         if not self.pod:
             # Defensive: get_pod is documented to raise on missing pods, but
             # keep this for any subclass override that returns None instead.
+            self._delete_connection_secrets()
             raise PodNotFoundException("Could not find pod after resuming from deferral")
 
         # Must stay ahead of the re-defer branch below so every resume is observable,
@@ -1277,10 +1308,16 @@ class KubernetesPodOperator(BaseOperator):
             # ``execution_deadline`` for this re-deferral. ``ti.start_date`` is
             # preserved across resumes, so the deadline stays anchored to the
             # original task start.
-            self.invoke_defer_method(
-                last_log_time=last_log_time,
-                context=context,
-            )
+            try:
+                self.invoke_defer_method(
+                    last_log_time=last_log_time,
+                    context=context,
+                )
+            except TaskDeferred:
+                raise
+            except Exception:
+                self._delete_connection_secrets()
+                raise
             # invoke_defer_method raises TaskDeferred, execution does not continue here
 
         if event["status"] == "error" and pod_is_not_done:
@@ -1344,32 +1381,39 @@ class KubernetesPodOperator(BaseOperator):
             return xcom_sidecar_output
 
     def _clean(self, event: dict[str, Any], result: dict | None, context: Context) -> None:
-        if self.pod is None:
-            return
+        cleaned_up = False
+        try:
+            if self.pod is None:
+                return
 
-        istio_enabled = self.is_istio_enabled(self.pod)
-        # Skip await_pod_completion when the event is 'timeout' due to the pod can hang
-        # on the ErrImagePull or ContainerCreating step and it will never complete
-        if event["status"] != "timeout":
-            try:
-                self.pod = self.pod_manager.await_pod_completion(
-                    self.pod, istio_enabled, self.base_container_name, self.do_xcom_push
-                )
-            except ApiException as e:
-                if e.status == 404:
-                    self.pod = None
-                    self.log.warning(
-                        "Pod not found while waiting for completion. The last status was %r", event["status"]
+            istio_enabled = self.is_istio_enabled(self.pod)
+            # Skip await_pod_completion when the event is 'timeout' due to the pod can hang
+            # on the ErrImagePull or ContainerCreating step and it will never complete
+            if event["status"] != "timeout":
+                try:
+                    self.pod = self.pod_manager.await_pod_completion(
+                        self.pod, istio_enabled, self.base_container_name, self.do_xcom_push
                     )
-                else:
-                    raise e
-        if self.pod is not None:
-            self.post_complete_action(
-                pod=self.pod,
-                remote_pod=self.pod,
-                context=context,
-                result=result,
-            )
+                except ApiException as e:
+                    if e.status == 404:
+                        self.pod = None
+                        self.log.warning(
+                            "Pod not found while waiting for completion. The last status was %r",
+                            event["status"],
+                        )
+                    else:
+                        raise e
+            if self.pod is not None:
+                self.post_complete_action(
+                    pod=self.pod,
+                    remote_pod=self.pod,
+                    context=context,
+                    result=result,
+                )
+                cleaned_up = True
+        finally:
+            if not cleaned_up:
+                self._delete_connection_secrets()
 
     def _push_xcom_with_fan_out(self, ti: Any, value: Any) -> None:
         """
@@ -1468,6 +1512,11 @@ class KubernetesPodOperator(BaseOperator):
         xcom_result: dict | None = None,
         context: Context | None = None,
     ) -> None:
+        # Connection-derived secrets must be removed even when the pod was never created (e.g.
+        # pod creation failed) or cleanup already ran in on_kill(); the tracking list makes this
+        # idempotent.
+        self._delete_connection_secrets()
+
         # Skip cleaning the pod in the following scenarios.
         # 1. If a task got marked as failed, "on_kill" method would be called and the pod will be cleaned up
         # there. Cleaning it up again will raise an exception (which might cause retry).
@@ -1712,6 +1761,7 @@ class KubernetesPodOperator(BaseOperator):
 
     def on_kill(self) -> None:
         self._killed = True
+        self._delete_connection_secrets()
         if self.on_kill_action == OnKillAction.KEEP_POD:
             self.log.info(
                 "Skipping pod deletion since on_kill_action is set to %r.", self.on_kill_action.value
@@ -1737,6 +1787,57 @@ class KubernetesPodOperator(BaseOperator):
                 self.log.exception(
                     "Unable to delete pod %s", cast("k8s.V1ObjectMeta", self.pod.metadata).name
                 )
+
+    def _materialize_connection_secret(
+        self, connection_secret: KubernetesConnectionSecret, *, namespace: str, dry_run: bool
+    ) -> None:
+        """
+        Create the Kubernetes secret backing a single ``KubernetesConnectionSecret``.
+
+        The generated secret is named like the pod (dag id, task id and a random suffix) and its
+        name is set on ``connection_secret`` so it can be attached to the pod like any other
+        ``Secret``. Unless this is a dry run, the connection is read and the secret is created,
+        and its name is tracked so it can be deleted when the pod's lifecycle ends.
+
+        :param connection_secret: The connection-backed secret to materialize.
+        :param namespace: Namespace in which to create the Kubernetes secret.
+        :param dry_run: If True, only generate the secret name without calling the Kubernetes API.
+        """
+        secret_name = create_unique_id(
+            dag_id=self.dag_id, task_id=self.task_id, max_length=SECRET_NAME_MAX_LENGTH
+        )
+        connection_secret.secret = secret_name
+        if dry_run:
+            return
+
+        connection = BaseHook.get_connection(connection_secret.conn_id)
+        k8s_secret = k8s.V1Secret(
+            metadata=k8s.V1ObjectMeta(name=secret_name, namespace=namespace),
+            string_data={connection_secret.key: connection.get_uri()},
+        )
+
+        @generic_api_retry
+        def _create_with_retry():
+            self.client.create_namespaced_secret(namespace=namespace, body=k8s_secret)
+
+        _create_with_retry()
+        self._created_connection_secrets.append((namespace, secret_name))
+
+    def _delete_connection_secrets(self) -> None:
+        """Delete the Kubernetes secrets created for this task's connection secrets."""
+        for namespace, secret_name in self._created_connection_secrets:
+
+            @generic_api_retry
+            def _delete_with_retry(namespace=namespace, secret_name=secret_name):
+                self.client.delete_namespaced_secret(name=secret_name, namespace=namespace)
+
+            try:
+                _delete_with_retry()
+            except ApiException:
+                self.log.exception(
+                    "Unable to delete Kubernetes secret %s generated from a connection", secret_name
+                )
+        self._created_connection_secrets.clear()
 
     def build_pod_request_obj(self, context: Context | None = None, *, dry_run: bool = False) -> k8s.V1Pod:
         """
@@ -1850,6 +1951,12 @@ class KubernetesPodOperator(BaseOperator):
         for secret in self.secrets:
             self.log.debug("Adding secret to task %s", self.task_id)
             pod = secret.attach_to_pod(pod)
+        for connection_secret in self.connection_secrets:
+            self.log.debug("Adding connection-derived secret to task %s", self.task_id)
+            self._materialize_connection_secret(
+                connection_secret, namespace=cast("str", metadata.namespace), dry_run=dry_run
+            )
+            pod = connection_secret.attach_to_pod(pod)
         if self.do_xcom_push:
             self.log.debug("Adding xcom sidecar to task %s", self.task_id)
             pod = xcom_sidecar.add_xcom_sidecar(

@@ -2074,6 +2074,28 @@ class TestAsyncKubernetesHook:
         lib_method.assert_called_once()
 
     @pytest.mark.asyncio
+    @mock.patch(KUBE_API.format("delete_namespaced_secret"), autospec=True)
+    async def test_delete_secret(self, lib_method, kube_config_loader, hook):
+        lib_method.return_value = self.mock_await_result(None)
+
+        await hook.delete_secret(name="test-secret", namespace=NAMESPACE)
+
+        lib_method.assert_called_once()
+        assert lib_method.call_args.kwargs == {"name": "test-secret", "namespace": NAMESPACE}
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("status", "expect_error"), [(404, False), (500, True)])
+    @mock.patch(KUBE_API.format("delete_namespaced_secret"), autospec=True)
+    async def test_delete_secret_api_error(self, lib_method, kube_config_loader, hook, status, expect_error):
+        lib_method.side_effect = async_client.ApiException(status=status)
+
+        if expect_error:
+            with pytest.raises(async_client.ApiException):
+                await hook.delete_secret(name="test-secret", namespace=NAMESPACE)
+        else:
+            await hook.delete_secret(name="test-secret", namespace=NAMESPACE)
+
+    @pytest.mark.asyncio
     @mock.patch(KUBE_API.format("read_namespaced_pod_log"), autospec=True)
     async def test_read_logs(self, lib_method, kube_config_loader, hook):
         mock_raw_resp = mock.create_autospec(ClientResponse, instance=True)

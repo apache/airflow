@@ -129,3 +129,43 @@ class Secret(K8SModel):
 
     def __repr__(self):
         return f"Secret({self.deploy_type}, {self.deploy_target}, {self.secret}, {self.key})"
+
+
+class KubernetesConnectionSecret(Secret):
+    """
+    Defines a Kubernetes Secret populated from an Airflow connection.
+
+    Unlike :class:`Secret`, which references a Kubernetes secret that already exists,
+    ``KubernetesConnectionSecret`` describes a secret that
+    :class:`~airflow.providers.cncf.kubernetes.operators.pod.KubernetesPodOperator` creates for
+    the task's pod, using the connection's serialized URI as the secret value. The generated
+    Kubernetes secret is given a unique, per-task name and is deleted when the pod's lifecycle
+    ends, so the connection's credentials never outlive the task that used them.
+
+    :param deploy_type: The type of secret deploy in Kubernetes, either ``env`` or ``volume``.
+    :param deploy_target: The environment variable when ``deploy_type`` is ``env``, or file path
+        when ``deploy_type`` is ``volume``, where the connection URI is exposed.
+    :param conn_id: ID of the Airflow connection whose URI is exposed to the pod.
+    :param key: Key under which the connection's URI is stored in the generated Kubernetes
+        secret. Defaults to ``"conn_uri"``.
+    """
+
+    def __init__(self, deploy_type: str, deploy_target: str, conn_id: str, key: str = "conn_uri"):
+        super().__init__(deploy_type=deploy_type, deploy_target=deploy_target, secret=None, key=key)
+        self.conn_id = conn_id
+
+    def __eq__(self, other):
+        return (
+            isinstance(other, KubernetesConnectionSecret)
+            and super().__eq__(other)
+            and self.conn_id == other.conn_id
+        )
+
+    def __hash__(self):
+        return hash((super().__hash__(), self.conn_id))
+
+    def __repr__(self):
+        return (
+            f"KubernetesConnectionSecret({self.deploy_type}, {self.deploy_target}, "
+            f"{self.conn_id}, {self.key})"
+        )

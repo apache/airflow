@@ -25,7 +25,7 @@ from kubernetes.client import ApiClient, models as k8s
 from airflow.exceptions import AirflowConfigException
 from airflow.providers.cncf.kubernetes.k8s_model import append_to_pod
 from airflow.providers.cncf.kubernetes.pod_generator import PodGenerator
-from airflow.providers.cncf.kubernetes.secret import Secret
+from airflow.providers.cncf.kubernetes.secret import KubernetesConnectionSecret, Secret
 
 
 class TestSecret:
@@ -168,3 +168,53 @@ class TestSecret:
                 ],
             },
         }
+
+
+class TestKubernetesConnectionSecret:
+    def test_init_defaults(self):
+        connection_secret = KubernetesConnectionSecret("env", "my_var", "my_conn_id")
+        assert connection_secret.deploy_type == "env"
+        assert connection_secret.deploy_target == "MY_VAR"
+        assert connection_secret.conn_id == "my_conn_id"
+        assert connection_secret.key == "conn_uri"
+        assert connection_secret.secret is None
+
+    def test_init_volume_with_custom_key(self):
+        connection_secret = KubernetesConnectionSecret("volume", "/etc/creds", "my_conn_id", key="uri")
+        assert connection_secret.deploy_type == "volume"
+        assert connection_secret.deploy_target == "/etc/creds"
+        assert connection_secret.conn_id == "my_conn_id"
+        assert connection_secret.key == "uri"
+
+    def test_equality_and_hash(self):
+        secret = KubernetesConnectionSecret("env", "target", "conn_a", "key")
+        same = KubernetesConnectionSecret("env", "TARGET", "conn_a", "key")
+        different_conn = KubernetesConnectionSecret("env", "TARGET", "conn_b", "key")
+        different_key = KubernetesConnectionSecret("env", "TARGET", "conn_a", "other")
+
+        assert secret == same
+        assert hash(secret) == hash(same)
+        assert secret != different_conn
+        assert secret != different_key
+        assert len({secret, same, different_conn, different_key}) == 3
+
+    def test_repr(self):
+        connection_secret = KubernetesConnectionSecret("env", "target", "my_conn_id", "uri")
+        assert repr(connection_secret) == "KubernetesConnectionSecret(env, TARGET, my_conn_id, uri)"
+
+    def test_attach_to_pod_after_materialization(self):
+        pod = k8s.V1Pod(spec=k8s.V1PodSpec(containers=[k8s.V1Container(name="base")]))
+        connection_secret = KubernetesConnectionSecret("env", "target", "my_conn_id", key="source_b")
+        connection_secret.secret = "generated-secret-name"
+
+        result = connection_secret.attach_to_pod(pod)
+
+        assert result.spec.containers[0].env == [
+            k8s.V1EnvVar(
+                name="TARGET",
+                value_from=k8s.V1EnvVarSource(
+                    secret_key_ref=k8s.V1SecretKeySelector(name="generated-secret-name", key="source_b")
+                ),
+            )
+        ]
+        assert pod.spec.containers[0].env is None
