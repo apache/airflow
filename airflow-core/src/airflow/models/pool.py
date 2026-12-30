@@ -280,9 +280,14 @@ class Pool(Base):
         if include_scheduled or not include_deferred_pools:
             state_filter: ColumnElement[bool] = TaskInstance.state.in_(allowed_execution_states)
         else:
-            state_filter = or_(
-                TaskInstance.state.in_(allowed_execution_states),
-                and_(deferred_pool_filter, Pool.get_resuming_scheduled_filter()),
+            # The outer state guard keeps the predicate indexable on MySQL, where the cross-table
+            # OR alone would prevent folding state into an index range.
+            state_filter = and_(
+                TaskInstance.state.in_(allowed_execution_states | {TaskInstanceState.SCHEDULED}),
+                or_(
+                    TaskInstance.state.in_(allowed_execution_states),
+                    and_(deferred_pool_filter, Pool.get_resuming_scheduled_filter()),
+                ),
             )
 
         resuming_scheduled_sum = func.sum(

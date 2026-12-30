@@ -2957,6 +2957,33 @@ class TestSchedulerJob:
         )
         assert queued_tis == []
 
+    def test_resuming_tis_in_overfull_include_deferred_pool_capped_by_execution_headroom(
+        self, dag_maker, session
+    ):
+        # More resuming TIs than pool slots (e.g. start_from_trigger tasks deferred without a
+        # pool check): only as many may queue as can actually execute.
+        set_default_pool_slots(0)
+        session.add(Pool(pool="overfull_pool", slots=2, description="overfull", include_deferred=True))
+        with dag_maker(dag_id="resuming_overfull_pool", session=session):
+            for i in range(5):
+                EmptyOperator(task_id=f"resuming_task_{i}", pool="overfull_pool", priority_weight=10 - i)
+        dr = dag_maker.create_dagrun(run_type=DagRunType.SCHEDULED, session=session)
+        for i in range(5):
+            ti = dr.get_task_instance(f"resuming_task_{i}", session=session)
+            ti.state = State.SCHEDULED
+            ti.next_method = "execute_complete"
+        session.flush()
+
+        self.job_runner = SchedulerJobRunner(job=Job())
+        pools, max_tis, starved_pools = self.job_runner._acquire_pool_capacity(32, session=session)
+
+        assert pools["overfull_pool"]["open"] == -3
+        assert max_tis == 2
+        queued_tis = self.job_runner._select_task_instances_to_queue(
+            max_tis, pools, starved_pools, session=session
+        )
+        assert len(queued_tis) == 2
+
     def test_selection_logs_the_candidates_at_debug_level(self, dag_maker, session, caplog):
         with dag_maker(dag_id="selection_logs", session=session):
             EmptyOperator(task_id="t1")

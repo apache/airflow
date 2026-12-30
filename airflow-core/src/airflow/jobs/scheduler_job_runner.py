@@ -504,10 +504,11 @@ def _get_resuming_scheduled_slots(stats: PoolStats) -> int:
     """Return slots held by post-deferral resuming SCHEDULED TIs in a finite pool."""
     if stats["total"] <= 0 or stats["total"] == float("inf"):
         return 0
-    return max(
-        0,
-        int(stats["total"] - stats["running"] - stats["queued"] - stats["deferred"] - stats["open"]),
-    )
+    resuming = int(stats["total"] - stats["running"] - stats["queued"] - stats["deferred"] - stats["open"])
+    # Cap by execution headroom: an overfull pool (e.g. many start_from_trigger tasks deferred
+    # without a pool check, or a shrunk pool) must not queue more resuming TIs than can execute.
+    headroom = int(stats["total"] - stats["running"] - stats["queued"])
+    return max(0, min(resuming, headroom))
 
 
 def _select_current_dr_task_concurrency() -> Select[str, str, int]:
@@ -1518,6 +1519,13 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
         if self._multi_team:
             pool_to_team_name = Pool.get_name_to_team_name_mapping(list(pools.keys()), session=session)
         include_deferred_pools = Pool.get_include_deferred_pool_names(list(pools.keys()), session=session)
+        # Execution headroom (total - running - queued) bounds how many resuming TIs may queue
+        # in an overfull pool; open_slots alone cannot, since resuming TIs already subtracted
+        # their slots from it.
+        execution_headroom = {
+            pool_name: stats["total"] - stats["running"] - stats["queued"]
+            for pool_name, stats in pools.items()
+        }
 
         concurrency_map = ConcurrencyMap()
         concurrency_map.load(session=session)
@@ -1706,6 +1714,20 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                     starved_tasks.add((task_instance.dag_id, task_instance.task_id))
                     continue
 
+                if is_resuming_occupying and task_instance.pool_slots > execution_headroom[pool_name]:
+                    self.log.info(
+                        "Not executing %s since it requires %s slots "
+                        "but there are %s execution slots in the pool %s.",
+                        task_instance,
+                        task_instance.pool_slots,
+                        execution_headroom[pool_name],
+                        pool_name,
+                    )
+                    pool_num_starving_tasks[pool_name] += 1
+                    num_starving_tasks_total += 1
+                    starved_tasks_pool_slots.add((task_instance.dag_id, task_instance.task_id))
+                    continue
+
                 if not is_resuming_occupying and task_instance.pool_slots > open_slots:
                     self.log.info(
                         "Not executing %s since it requires %s slots "
@@ -1789,6 +1811,7 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                     continue
 
                 executable_tis.append(task_instance)
+                execution_headroom[pool_name] -= task_instance.pool_slots
                 if not is_resuming_occupying:
                     open_slots -= task_instance.pool_slots
                     pool_stats["open"] = open_slots
