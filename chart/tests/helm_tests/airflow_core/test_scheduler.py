@@ -38,13 +38,18 @@ class TestScheduler:
                 "Deployment",
             ),
             ("KubernetesExecutor", {"celery": {"persistence": {"enabled": True}}}, "Deployment"),
-            ("LocalExecutor", {"celery": {"persistence": {"enabled": True}}}, "StatefulSet"),
+            ("LocalExecutor", {"local": {"persistence": {"enabled": True}}}, "StatefulSet"),
             (
                 "LocalExecutor,KubernetesExecutor",
-                {"celery": {"persistence": {"enabled": True}}},
+                {"local": {"persistence": {"enabled": True}}},
                 "StatefulSet",
             ),
-            ("LocalExecutor", {"celery": {"persistence": {"enabled": False}}}, "Deployment"),
+            ("LocalExecutor", {"local": {"persistence": {"enabled": False}}}, "Deployment"),
+            (
+                "LocalExecutor",
+                {"celery": {"persistence": {"enabled": True}}, "local": {"persistence": {"enabled": False}}},
+                "Deployment",
+            ),
         ],
     )
     def test_scheduler_kind(self, executor, workers_values, kind):
@@ -694,7 +699,11 @@ class TestScheduler:
         docs = render_chart(
             values={
                 "executor": executor,
-                "workers": {"celery": {"persistence": {"enabled": persistence}}},
+                "workers": (
+                    {"local": {"persistence": {"enabled": persistence}}}
+                    if "Local" in executor
+                    else {"celery": {"persistence": {"enabled": persistence}}}
+                ),
                 "scheduler": {"updateStrategy": update_strategy},
             },
             show_only=["templates/scheduler/scheduler-deployment.yaml"],
@@ -724,7 +733,11 @@ class TestScheduler:
         docs = render_chart(
             values={
                 "executor": executor,
-                "workers": {"celery": {"persistence": {"enabled": persistence}}},
+                "workers": (
+                    {"local": {"persistence": {"enabled": persistence}}}
+                    if "Local" in executor
+                    else {"celery": {"persistence": {"enabled": persistence}}}
+                ),
                 "scheduler": {"strategy": strategy},
             },
             show_only=["templates/scheduler/scheduler-deployment.yaml"],
@@ -810,7 +823,7 @@ class TestScheduler:
         docs = render_chart(
             values={
                 "executor": "LocalExecutor",
-                "workers": {"celery": {"persistence": {"annotations": {"foo": "bar"}}}},
+                "workers": {"local": {"persistence": {"annotations": {"foo": "bar"}}}},
             },
             show_only=["templates/scheduler/scheduler-deployment.yaml"],
         )
@@ -863,7 +876,7 @@ class TestScheduler:
         docs = render_chart(
             values={
                 "workers": {
-                    "celery": {
+                    "local": {
                         "enabled": True,
                         "persistence": {"storageClassName": "{{ .Release.Name }}-storage-class"},
                     }
@@ -883,7 +896,7 @@ class TestScheduler:
             values={
                 "executor": "LocalExecutor",
                 "workers": {
-                    "celery": {
+                    "local": {
                         "enabled": True,
                         "persistence": {"persistentVolumeClaimRetentionPolicy": {"whenDeleted": "Delete"}},
                     }
@@ -913,7 +926,7 @@ class TestScheduler:
     def test_scheduler_template_storage_size(self):
         docs = render_chart(
             values={
-                "workers": {"celery": {"persistence": {"size": "50Gi"}}},
+                "workers": {"local": {"persistence": {"size": "50Gi"}}},
                 "logs": {"persistence": {"enabled": False}},
                 "executor": "LocalExecutor",
             },
