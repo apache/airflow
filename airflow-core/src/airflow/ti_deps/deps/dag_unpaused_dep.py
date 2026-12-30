@@ -17,10 +17,17 @@
 # under the License.
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 from sqlalchemy import select
 
 from airflow.ti_deps.deps.base_ti_dep import BaseTIDep
 from airflow.utils.session import provide_session
+
+if TYPE_CHECKING:
+    from sqlalchemy.orm import Session
+
+    from airflow.models.taskinstance import TaskInstance
 
 
 class DagUnpausedDep(BaseTIDep):
@@ -30,13 +37,17 @@ class DagUnpausedDep(BaseTIDep):
     IGNORABLE = True
 
     @staticmethod
-    def _is_dag_paused(dag_id: str, session) -> bool:
-        """Check if a dag is paused. Extracted to simplify testing."""
+    def _is_dag_paused(ti: TaskInstance, session: Session) -> bool:
+        """Check if a Dag is paused. Uses the relationship when the caller loaded it with the TI."""
+        dag_model = getattr(ti, "dag_model", None)
+        if dag_model is not None:
+            return dag_model.is_paused
+
         from airflow.models.dag import DagModel
 
-        return session.scalar(select(DagModel.is_paused).where(DagModel.dag_id == dag_id))
+        return bool(session.scalar(select(DagModel.is_paused).where(DagModel.dag_id == ti.dag_id)))
 
     @provide_session
     def _get_dep_statuses(self, ti, dep_context, *, session):
-        if self._is_dag_paused(ti.dag_id, session):
+        if self._is_dag_paused(ti, session):
             yield self._failing_status(reason=f"Task's DAG '{ti.dag_id}' is paused.")
