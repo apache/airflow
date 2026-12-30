@@ -17,12 +17,14 @@
 # under the License.
 from __future__ import annotations
 
+from unittest import mock
+
 import pytest
 from sqlalchemy import select
 
 from airflow import settings
 from airflow.models import Log
-from airflow.utils.session import provide_session
+from airflow.utils.session import NEW_SESSION, provide_session
 
 pytestmark = pytest.mark.db_test
 
@@ -56,6 +58,22 @@ class TestSession:
 
         session = object()
         assert wrapper(session=session) is session
+
+    @pytest.mark.parametrize(
+        "func",
+        [
+            pytest.param(lambda *args, session: (args, session), id="required-session"),
+            pytest.param(lambda *args, session=NEW_SESSION: (args, session), id="default-session"),
+        ],
+    )
+    @mock.patch("airflow.utils.session.create_session", autospec=True)
+    def test_provide_session_with_varargs_and_keyword_only_session(self, mock_create_session, func):
+        session = mock_create_session.return_value.__enter__.return_value
+
+        wrapper = provide_session(func)
+
+        assert wrapper("first", "second") == (("first", "second"), session)
+        mock_create_session.assert_called_once_with()
 
     @pytest.mark.asyncio
     async def test_async_session(self):
