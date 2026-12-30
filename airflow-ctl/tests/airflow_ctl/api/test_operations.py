@@ -91,6 +91,7 @@ from airflowctl.api.datamodels.generated import (
     PoolCollectionResponse,
     PoolPatchBody,
     PoolResponse,
+    Port,
     ProviderCollectionResponse,
     ProviderResponse,
     QueuedEventCollectionResponse,
@@ -802,7 +803,7 @@ class TestConnectionsOperations:
         host=host,
         login=login,
         password=password,
-        port=port,
+        port=Port(port),
         extra=extra,
     )
 

@@ -2732,7 +2732,9 @@ export const $ConnectionBody = {
         port: {
             anyOf: [
                 {
-                    type: 'integer'
+                    type: 'integer',
+                    maximum: 65535,
+                    minimum: 0
                 },
                 {
                     type: 'null'
@@ -2973,7 +2975,9 @@ export const $ConnectionTestBody = {
         port: {
             anyOf: [
                 {
-                    type: 'integer'
+                    type: 'integer',
+                    maximum: 65535,
+                    minimum: 0
                 },
                 {
                     type: 'null'
@@ -3107,7 +3111,9 @@ export const $ConnectionTestRequestBody = {
         port: {
             anyOf: [
                 {
-                    type: 'integer'
+                    type: 'integer',
+                    maximum: 65535,
+                    minimum: 0
                 },
                 {
                     type: 'null'
