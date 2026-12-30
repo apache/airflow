@@ -49,7 +49,7 @@ def safe_load(stream: bytes | str | BinaryIO | TextIO) -> Any:
     return orig(stream, SafeLoader)
 
 
-def dump(data: Any, **kwargs) -> str:
+def dump(data: Any, stream: BinaryIO | TextIO | None = None, **kwargs) -> str:
     """Like yaml.safe_dump, but use the C libyaml for speed where we can."""
     # delay import until use.
     from yaml import dump as orig
@@ -59,7 +59,7 @@ def dump(data: Any, **kwargs) -> str:
     except ImportError:
         from yaml import SafeDumper  # type: ignore[assignment]
 
-    return cast("str", orig(data, Dumper=SafeDumper, **kwargs))
+    return cast("str", orig(data, stream=stream, Dumper=SafeDumper, **kwargs))
 
 
 def __getattr__(name):
