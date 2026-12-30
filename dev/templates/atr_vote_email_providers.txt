@@ -9,9 +9,9 @@ The vote is run with Apache Trusted Releases (ATR). The release candidate, with 
 The list of the files, with their digests, is available at:
 {{MANIFEST_URL}}
 
-*apache-airflow-providers-{{VERSION}}-source.tar.gz* is the full source tarball of airflow repo - snapshot taken at the moment of provider's release.
+*apache_airflow_providers-{{VERSION}}-source.tar.gz* is the full source tarball of airflow repo - snapshot taken at the moment of provider's release.
 
-*apache-airflow-providers-<PROVIDER>-*.tar.gz* are the convenience python "sdist" distributions that we publish in PyPI
+*apache_airflow_providers_<PROVIDER>-*.tar.gz* are the convenience python "sdist" distributions that we publish in PyPI
 
 *apache_airflow_providers_<PROVIDER>-*.whl are the convenience Python "wheel" distributions that we publish in PyPI.
 
