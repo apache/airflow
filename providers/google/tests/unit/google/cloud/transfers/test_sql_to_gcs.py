@@ -86,6 +86,27 @@ class DummySQLToGCSOperator(BaseSQLToGCSOperator):
         pass
 
 
+class TypedSQLToGCSOperator(DummySQLToGCSOperator):
+    """Dummy operator that reports the BigQuery type from the cursor and keeps the DBAPI value."""
+
+    def field_to_bigquery(self, field) -> dict[str, str]:
+        return {"name": field[0], "type": field[1], "mode": "NULLABLE"}
+
+    def convert_type(self, value, schema_type, stringify_dict):
+        return value
+
+
+class DummyCursor:
+    """Minimal DBAPI-like cursor with a typed description."""
+
+    def __init__(self, rows, description):
+        self._rows = rows
+        self.description = description
+
+    def __iter__(self):
+        return iter(self._rows)
+
+
 class TestBaseSQLToGCSOperator:
     @pytest.mark.db_test
     @mock.patch("airflow.providers.google.cloud.transfers.sql_to_gcs.NamedTemporaryFile")
@@ -440,6 +461,36 @@ class TestBaseSQLToGCSOperator:
         file.flush()
         df = pd.read_parquet(file.name)
         assert df.equals(OUTPUT_DF)
+
+    def test__write_local_data_files_parquet_keeps_null_with_null_marker(self):
+        import pyarrow.parquet as pq
+
+        op = TypedSQLToGCSOperator(
+            sql=SQL,
+            bucket=BUCKET,
+            filename=FILENAME,
+            task_id=TASK_ID,
+            export_format="parquet",
+            gzip=False,
+            null_marker="NULL",
+            gcp_conn_id="google_cloud_default",
+        )
+        cursor = DummyCursor(
+            rows=[[None, "school"], [102, "business"]],
+            description=[
+                ("column_a", "INTEGER", 0, 0, 0, 0, False),
+                ("column_b", "STRING", 0, 0, 0, 0, False),
+            ],
+        )
+
+        files = op._write_local_data_files(cursor)
+        file = next(files)["file_handle"]
+        file.flush()
+
+        assert pq.read_table(file.name).to_pydict() == {
+            "column_a": [None, 102],
+            "column_b": ["school", "business"],
+        }
 
     def test__write_local_data_files_parquet_with_row_size(self):
         import math
