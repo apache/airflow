@@ -1801,10 +1801,13 @@ class _InProcessXComBackend:
         self.calls.append(call)
         finish(_answer_in_test_process(self.xcom, call))
 
+    def is_pending(self, call):
+        return False
+
     def check_deadlines(self):
         pass
 
-    def cancel(self, call, error):
+    def cancel(self, call, failure):
         pass
 
     def close(self):
@@ -1824,6 +1827,9 @@ class _DeferredXComBackend:
     def call(self, call, finish):
         self.calls.append((call, finish))
 
+    def is_pending(self, call):
+        return any(waiting[0] is call for waiting in self.calls)
+
     def answer_next(self) -> None:
         """Answer the oldest call that is still waiting."""
         call, finish = self.calls.pop(0)
@@ -1838,11 +1844,11 @@ class _DeferredXComBackend:
         for _, finish in calls:
             finish(SidecarCallFailed(error=error))
 
-    def cancel(self, call, error):
+    def cancel(self, call, failure):
         for waiting in self.calls:
             if waiting[0] is call:
                 self.calls.remove(waiting)
-                waiting[1](SidecarCallFailed(error=error))
+                waiting[1](failure)
                 return
 
     def close(self):
@@ -3048,10 +3054,13 @@ class _ScriptedSidecar:
         self.calls.append(call)
         finish(self.reply)
 
+    def is_pending(self, call):
+        return False
+
     def check_deadlines(self):
         pass
 
-    def cancel(self, call, error):
+    def cancel(self, call, failure):
         pass
 
     def close(self):
@@ -3476,11 +3485,10 @@ class _DeafRetryPolicy(RetryPolicy):
 class _FallbackSidecar(_DeferredXComBackend):
     """Holds each call until the test answers it, and answers a cancelled call with its fallback."""
 
-    def cancel(self, call, error, kind="error"):
+    def cancel(self, call, failure):
         for waiting in self.calls:
             if waiting[0] is call:
                 self.calls.remove(waiting)
-                failure = SidecarCallFailed(error=error, kind=kind)
                 waiting[1](call.get_fallback(failure) or failure)
                 return
 
@@ -3701,6 +3709,7 @@ class TestPopenActivitySubprocessRetryPolicy:
         assert error["error"] == ErrorType.GENERIC_ERROR.value
         assert error["detail"]["exception_type"] == RetryPolicyError.__name__
         assert error["detail"]["message"] == "ZeroDivisionError: boom"
+        proc._prune_retry_calls()
         assert proc._retry_calls == {}
 
     @pytest.mark.enable_redact
@@ -3981,6 +3990,7 @@ class TestPopenActivitySubprocessRetryPolicyCap:
         proc._execution_timeout_sigkill_at = now() + self._CLEANUP
         proc._task_stopping = True
         client = proc._sidecar_client = create_autospec(SidecarClient, instance=True)
+        client.is_pending.return_value = True
 
         now.return_value += self._CLEANUP - 3.5
         self._service(proc)
@@ -3989,7 +3999,9 @@ class TestPopenActivitySubprocessRetryPolicyCap:
         now.return_value += 0.5
         self._service(proc)
 
-        client.cancel.assert_called_once_with(ANY, ANY, "cut_short")
+        client.cancel.assert_called_once_with(
+            ANY, SidecarCallFailed(error="execution_timeout is about to stop the task", kind="cut_short")
+        )
 
     def test_leaves_a_call_alone_without_execution_timeout(self, now, make_proc):
         proc, sidecar = make_proc()
@@ -4026,32 +4038,35 @@ class TestPopenActivitySubprocessRetryPolicyCap:
 
     def test_a_call_that_the_sidecar_answered_is_not_cut_short(self, now, make_proc):
         proc, sidecar = make_proc()
-        proc._execution_timeout_enforce_at = now() + 10.0
+        stop_at = proc._execution_timeout_enforce_at = now() + 10.0
         sidecar.answer_next()
-        assert proc._retry_calls == {}
         cast("MagicMock", proc.stdin).sendall.reset_mock()
 
         now.return_value += 100
         self._service(proc)
 
         cast("MagicMock", proc.stdin).sendall.assert_not_called()
+        assert proc._execution_timeout_enforce_at == stop_at
+        assert proc._retry_calls == {}
 
     def test_a_call_that_failed_is_not_cut_short_afterwards(self, now, make_proc):
         proc, sidecar = make_proc()
-        proc._execution_timeout_enforce_at = now() + 10.0
+        stop_at = proc._execution_timeout_enforce_at = now() + 10.0
         sidecar.fail_all("The Python sidecar exited")
-        assert proc._retry_calls == {}
         cast("MagicMock", proc.stdin).sendall.reset_mock()
 
         now.return_value += 100
         self._service(proc)
 
         cast("MagicMock", proc.stdin).sendall.assert_not_called()
+        assert proc._execution_timeout_enforce_at == stop_at
+        assert proc._retry_calls == {}
 
     def test_a_cut_that_fails_does_not_stop_the_task_loop(self, now, make_proc, captured_logs):
         proc, _ = make_proc()
         proc._execution_timeout_enforce_at = now() + 1.0
         client = proc._sidecar_client = create_autospec(SidecarClient, instance=True)
+        client.is_pending.return_value = True
         client.cancel.side_effect = PermissionError("not allowed")
 
         self._service(proc)
@@ -4186,11 +4201,11 @@ class TestPopenActivitySubprocessRetryPolicyCap:
         proc._task_stopping = True
         if not pending:
             sidecar.answer_next()
-        client = proc._sidecar_client = create_autospec(SidecarClient, instance=True)
 
-        self._service(proc)
+        with patch.object(_FallbackSidecar, "check_deadlines", autospec=True) as check_deadlines:
+            self._service(proc)
 
-        assert client.check_deadlines.called is checked
+        assert check_deadlines.called is checked
 
 
 class TestResolveArtifactBundle:

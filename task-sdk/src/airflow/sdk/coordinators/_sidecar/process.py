@@ -45,7 +45,6 @@ from airflow.sdk.coordinators._sidecar.comms import (
     SidecarCallDone,
     SidecarCallFailed,
     SidecarExit,
-    SidecarFailureKind,
 )
 from airflow.sdk.exceptions import AirflowTaskTimeout
 from airflow.sdk.execution_time.comms import (
@@ -235,8 +234,8 @@ class PendingCall(Generic[ReplyT]):
     call: SidecarCall[ReplyT]
     finish: Callable[[ReplyT | SidecarCallFailed], None]
 
-    def fail(self, error: str, kind: SidecarFailureKind = "error") -> None:
-        self.finish(SidecarCallFailed(error=error, kind=kind))
+    def fail(self, error: str) -> None:
+        self.finish(SidecarCallFailed(error=error))
 
 
 @attrs.define(kw_only=True)

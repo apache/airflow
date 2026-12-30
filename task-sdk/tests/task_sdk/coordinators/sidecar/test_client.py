@@ -433,7 +433,10 @@ class TestLostProcess:
         "lose",
         [
             pytest.param(lambda client, sidecar: _crash(sidecar), id="crashed"),
-            pytest.param(lambda client, sidecar: client.cancel(sidecar.running_call, "stuck"), id="replaced"),
+            pytest.param(
+                lambda client, sidecar: client.cancel(sidecar.running_call, SidecarCallFailed(error="stuck")),
+                id="replaced",
+            ),
         ],
     )
     def test_a_process_that_only_starts_does_not_reset_the_count(self, client, starter, lose):
@@ -551,6 +554,30 @@ class TestExiting:
         assert client._exiting == []
 
 
+class TestIsPending:
+    def test_a_call_is_pending_while_it_is_queued_or_running(self, client, starter):
+        first, second = _KeyCall(key="first"), _KeyCall(key="second")
+        client.call(first, _make_finish())
+        client.call(second, _make_finish())
+        sidecar = starter.sidecars[0]
+        assert client.is_pending(first)
+
+        _ask_for_a_call(sidecar)
+        assert client.is_pending(first)
+        assert client.is_pending(second)
+
+        _answer_running_call(sidecar, req_id=2)
+        assert not client.is_pending(first)
+        assert client.is_pending(second)
+
+    def test_a_refused_call_is_never_pending(self, client):
+        refused = _OtherCall()
+
+        client.call(refused, _make_finish())
+
+        assert not client.is_pending(refused)
+
+
 class TestCancel:
     def test_a_queued_call_fails_and_is_never_sent(self, client, starter):
         on_running, on_queued = _make_finish(), _make_finish()
@@ -559,7 +586,7 @@ class TestCancel:
         client.call(queued, on_queued)
         _ask_for_a_call(starter.sidecars[0])
 
-        client.cancel(queued, "It took too long", "timed_out")
+        client.cancel(queued, SidecarCallFailed(error="It took too long", kind="timed_out"))
 
         on_queued.assert_called_once_with(SidecarCallFailed(error="It took too long", kind="timed_out"))
         _answer_running_call(starter.sidecars[0], req_id=2)
@@ -573,7 +600,7 @@ class TestCancel:
         old = starter.sidecars[0]
         _ask_for_a_call(old)
 
-        client.cancel(running, "It took too long", "cut_short")
+        client.cancel(running, SidecarCallFailed(error="It took too long", kind="cut_short"))
 
         on_running.assert_called_once_with(SidecarCallFailed(error="It took too long", kind="cut_short"))
         _signals(old).assert_called_once_with(signal.SIGKILL)
@@ -588,7 +615,7 @@ class TestCancel:
         _ask_for_a_call(sidecar)
         _answer_running_call(sidecar, req_id=2)
 
-        client.cancel(done, "It took too long")
+        client.cancel(done, SidecarCallFailed(error="It took too long"))
 
         _signals(sidecar).assert_not_called()
 
@@ -691,7 +718,9 @@ class TestFallback:
             ),
             pytest.param(lambda client, sidecar: _crash(sidecar), EXITED_ERROR, id="the-process-crashes"),
             pytest.param(
-                lambda client, sidecar: client.cancel(sidecar.running_call, "cancelled"),
+                lambda client, sidecar: client.cancel(
+                    sidecar.running_call, SidecarCallFailed(error="cancelled")
+                ),
                 "cancelled",
                 id="the-call-is-cancelled",
             ),
