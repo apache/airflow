@@ -18,8 +18,11 @@
 
 from __future__ import annotations
 
+import contextlib
+import os
 import shutil
 import sys
+import tempfile
 from dataclasses import dataclass
 from io import StringIO
 from typing import Any, NamedTuple
@@ -939,6 +942,30 @@ def lint_config(args) -> None:
         console.print("[green]No issues found in your airflow.cfg. It is ready for Airflow 3![/green]")
 
 
+def _write_config_atomically(path: str, content: str) -> None:
+    """
+    Replace ``path`` with ``content`` without ever leaving it truncated or half-written.
+
+    The new content is written to a temporary file in the same directory and then moved over
+    the original with ``os.replace``, so a failure while writing leaves the existing file intact.
+    """
+    target = os.path.abspath(path)
+    fd, tmp_path = tempfile.mkstemp(dir=os.path.dirname(target), prefix=f".{os.path.basename(target)}.")
+    try:
+        with os.fdopen(fd, "w") as tmp:
+            with contextlib.suppress(OSError):
+                # Keep the permissions of the file being replaced (mkstemp creates it as 0600).
+                os.chmod(tmp_path, os.stat(target).st_mode & 0o777)
+            tmp.write(content)
+            tmp.flush()
+            os.fsync(tmp.fileno())
+        os.replace(tmp_path, target)
+    except BaseException:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(tmp_path)
+        raise
+
+
 @providers_configuration_loaded
 def update_config(args) -> None:
     """
@@ -1106,13 +1133,18 @@ def update_config(args) -> None:
             console.print(f"Failed to create backup: {e}")
             raise AirflowConfigException("Backup creation failed. Aborting update_config operation.")
 
-        with open(AIRFLOW_CONFIG, "w") as config_file:
+        # Render the whole file in memory first: if serialising the config fails, airflow.cfg
+        # must be left exactly as it was instead of being truncated by the open below.
+        with StringIO() as config_output:
             conf.write_custom_config(
-                file=config_file,
+                file=config_output,
                 comment_out_defaults=True,
                 include_descriptions=True,
                 modifications=modifications,
             )
+            new_config = config_output.getvalue()
+
+        _write_config_atomically(AIRFLOW_CONFIG, new_config)
 
     if changes_applied:
         console.print("[green]The following are the changes in airflow config:[/green]")

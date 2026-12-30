@@ -852,3 +852,56 @@ class TestCliConfigUpdate:
         parser.write_custom_config(buf)
         assert "empty_opt = " in buf.getvalue()
 
+    def test_write_custom_config_writes_empty_value_as_blank_assignment(self):
+        import io
+
+        from airflow.configuration import AirflowConfigParser
+
+        parser = AirflowConfigParser()
+        parser.read_string("[core]\nempty_opt =\n")
+
+        for comment_out_defaults in (True, False):
+            buf = io.StringIO()
+            parser.write_custom_config(buf, comment_out_defaults=comment_out_defaults)
+            content = buf.getvalue()
+            assert "empty_opt = \n" in content or "empty_opt =\n" in content
+
+    def test_update_config_fix_does_not_truncate_cfg_when_writing_fails(self, tmp_path, monkeypatch, capsys):
+        # regression test: airflow.cfg must never be truncated to 0 bytes if the update fails.
+        cfg_file = tmp_path / "airflow.cfg"
+        initial_config = "[core]\nexecutor = SequentialExecutor\n"
+        cfg_file.write_text(initial_config)
+        monkeypatch.setattr(config_command, "AIRFLOW_CONFIG", str(cfg_file))
+        monkeypatch.setattr(shutil, "copy2", lambda src, dst: None)
+
+        def failing_write_custom_config(file, **kwargs):
+            raise RuntimeError("boom")
+
+        monkeypatch.setattr(conf, "write_custom_config", failing_write_custom_config)
+
+        parser = cli_parser.get_parser()
+        args = parser.parse_args(["config", "update", "--fix"])
+
+        with pytest.raises(RuntimeError, match="boom"):
+            config_command.update_config(args)
+
+        assert cfg_file.read_text() == initial_config, "airflow.cfg must be left untouched on failure."
+        assert cfg_file.stat().st_size > 0
+
+    def test_update_config_fix_writes_through_atomic_replace(self, tmp_path, monkeypatch, capsys):
+        cfg_file = tmp_path / "airflow.cfg"
+        initial_config = "[core]\nexecutor = SequentialExecutor\n"
+        cfg_file.write_text(initial_config)
+        monkeypatch.setattr(config_command, "AIRFLOW_CONFIG", str(cfg_file))
+        monkeypatch.setattr(shutil, "copy2", lambda src, dst: None)
+
+        parser = cli_parser.get_parser()
+        args = parser.parse_args(["config", "update", "--fix"])
+        config_command.update_config(args)
+
+        written = cfg_file.read_text()
+        assert written.strip(), "airflow.cfg must not be empty after --fix."
+        # The temporary file used for the atomic replace must not be left behind.
+        leftovers = [p.name for p in tmp_path.iterdir() if p.name.startswith(".airflow.cfg.")]
+        assert leftovers == []
+
