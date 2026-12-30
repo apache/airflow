@@ -17,6 +17,9 @@
 from __future__ import annotations
 
 import asyncio
+import threading
+from glob import glob
+from unittest import mock
 
 import anyio
 import pytest
@@ -26,6 +29,7 @@ from airflow.providers.standard.triggers.file import (
     FileDeleteTrigger,
     FileTrigger,
 )
+from airflow.triggers.base import TriggerEvent
 
 from tests_common.test_utils.version_compat import AIRFLOW_V_3_0_PLUS
 
@@ -68,6 +72,28 @@ class TestFileTrigger:
         # detect → yield cycle on slow runners (ARM, Pendulum2 special job).
         await asyncio.wait_for(task, timeout=5.0)
         assert task.done() is True
+
+    @pytest.mark.asyncio
+    @mock.patch("airflow.providers.standard.triggers.file.glob", autospec=True)
+    async def test_glob_runs_outside_event_loop_thread(self, mock_glob, tmp_path):
+        """A slow directory scan must not block the other triggers on the same event loop."""
+        nested_file = tmp_path / "nested" / "hello.txt"
+        await anyio.Path(nested_file.parent).mkdir()
+        await anyio.Path(nested_file).touch()
+        glob_threads = []
+
+        def record_thread(*args, **kwargs):
+            glob_threads.append(threading.get_ident())
+            return glob(*args, **kwargs)
+
+        mock_glob.side_effect = record_thread
+        pattern = str(tmp_path / "**" / "*.txt")
+
+        event = await anext(FileTrigger(filepath=pattern, recursive=True).run())
+
+        assert event == TriggerEvent(True)
+        mock_glob.assert_called_once_with(pattern, recursive=True)
+        assert glob_threads != [threading.get_ident()]
 
 
 @pytest.mark.skipif(not AIRFLOW_V_3_0_PLUS, reason="Skip on Airflow < 3.0")
