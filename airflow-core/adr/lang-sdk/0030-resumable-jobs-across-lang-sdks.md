@@ -102,6 +102,9 @@ behavior with no new Execution API endpoint or supervisor message.
    If it returned, the helper would report success for a job that has not finished. After a cancel the helper stops its
    own waits and never submits a job. It does not cancel the external job either. An operator that wants that does it
    in `onKill` (ADR-0027).
+8. Once `submitJob` or `resumeFailedJob` returns an ID, the helper stores it even after a cancel, and only then stops.
+   Otherwise the next try, for example after an `execution_timeout`, submits a second job. For the same reason a
+   `submitJob` should not drop its request on a cancel, since the reply carries the ID.
 
 Out of scope:
 

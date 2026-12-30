@@ -42,17 +42,29 @@ ADR records the Go spelling.
    `airflow.ResumeStatusChecks(n)` and `airflow.ResumeStatusCheckInterval(d)`.
 4. `ID` is any type that encodes to JSON. The helper decodes the stored ID into `ID` with
    [`UnmarshalJSONValue`](https://github.com/apache/airflow/blob/ce43c1301395a8224508aac4335252bcbecb4472/go-sdk/sdk/sdk.go#L184-L191), so the ID has the same type on a retry as on the first try.
+5. The helper stores a new ID with `context.WithoutCancel(actx)` and a 10 second timeout, because
+   `TaskStateStore().Set` with a cancelled context sends nothing. A `SubmitJob` sends its request the same way.
 
 ## Example
 
 ```go
 package main
 
-import "github.com/apache/airflow/go-sdk/airflow"
+import (
+    "context"
+    "time"
+
+    "github.com/apache/airflow/go-sdk/airflow"
+)
 
 type sparkJob struct{ spec AppSpec }
 
-func (j sparkJob) SubmitJob(actx airflow.Context) (string, error) { return spark.Submit(actx, j.spec) }
+func (j sparkJob) SubmitJob(actx airflow.Context) (string, error) {
+    // A cancel during the request would drop the reply and lose the job ID.
+    ctx, stop := context.WithTimeout(context.WithoutCancel(actx), 30*time.Second)
+    defer stop()
+    return spark.Submit(ctx, j.spec)
+}
 
 func (sparkJob) JobStatus(actx airflow.Context, id string) (string, error) {
     return spark.Status(actx, id)
