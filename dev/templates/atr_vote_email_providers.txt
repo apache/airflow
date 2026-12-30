@@ -6,8 +6,11 @@ which will last for at least {{DURATION}} hours and until 3 binding +1 votes hav
 The vote is run with Apache Trusted Releases (ATR). The release candidate, with all the files to download, is available at:
 {{REVIEW_URL}}
 
-The list of the files, with their digests, is available at:
+The vote is on ATR revision {{REVISION}}. The list of its files, with their digests, is available at:
 {{MANIFEST_URL}}
+
+The release candidate was built from commit {{COMMIT}}, which has the wave tag providers/{{VERSION}}:
+https://github.com/apache/airflow/tree/providers/{{VERSION}}
 
 *apache_airflow_providers-{{VERSION}}-source.tar.gz* is the full source tarball of airflow repo - snapshot taken at the moment of provider's release.
 
@@ -30,14 +33,18 @@ Please vote accordingly:
 [ ] +0 no opinion
 [ ] -1 disapprove with the reason
 
+The release candidate page in ATR is:
+{{REVIEW_URL}}
+
 {{VOTE_INSTRUCTIONS}}
+Please vote in one place only.
 
 Only votes from PMC members are binding, but members of the community are
 encouraged to test the release and vote with "(non-binding)".
 
-Please note that the version number excludes the 'rcX' string.
-This will allow us to rename the artifact without modifying
-the artifact checksums when we actually release it.
+The files in ATR already have their final versions. If the vote passes,
+they are released unchanged. The RC packages in PyPI, which have 'rcN' in
+their version, are separate builds from the same sources, for testing only.
 
 {{RELEASE_NOTES}}
 
