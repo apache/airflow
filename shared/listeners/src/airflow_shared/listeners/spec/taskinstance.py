@@ -53,7 +53,13 @@ def on_task_instance_failed(
     task_instance: RuntimeTaskInstance | TaskInstance,
     error: None | str | BaseException,
 ):
-    """Execute when task state changes to FAIL. previous_state can be None."""
+    """
+    Execute when a task instance attempt fails. previous_state can be None.
+
+    This also runs for an attempt that will be retried. ``task_instance.state`` is then
+    ``UP_FOR_RETRY``, and ``FAILED`` when the task instance will not be retried. A listener that
+    should only react to final failures can check ``task_instance.state``.
+    """
 
 
 @hookspec
@@ -78,4 +84,29 @@ def on_task_instance_skipped(
     :param previous_state: Previous state of the task instance (can be None)
     :param task_instance: The task instance object (RuntimeTaskInstance when called
         from task execution context, TaskInstance when called from API server)
+    """
+
+
+@hookspec
+def on_task_instance_awaiting_input(
+    previous_state: TaskInstanceState | None,
+    task_instance: RuntimeTaskInstance,
+):
+    """
+    Execute when a task instance stops to wait for a person, in state ``AWAITING_INPUT``.
+
+    This runs on the worker each time a task parks, for example a Human-in-the-loop operator or
+    ``request_input()`` in a Python task, and once per park for a task that parks more than once.
+    When the answer arrives the task runs again and ``on_task_instance_running`` is called.
+    If the answer arrives before the park is recorded, the task is scheduled again straight
+    away and never shows as ``AWAITING_INPUT``, but this is still called.
+
+    The listener gets the task instance, not the request. The subject, body and assigned users
+    of the request are not passed.
+
+    The task process is stopped ``[core] task_success_overtime`` seconds after the task parks,
+    as it is after a task succeeds. Everything the process still does shares that time, so a
+    listener has less than the full limit. One still running then is ended mid-call, with no
+    exception raised in it. The task is not affected and resumes once it is answered. Give a
+    call to another system a shorter timeout of its own.
     """

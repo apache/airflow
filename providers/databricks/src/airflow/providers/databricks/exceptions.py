@@ -40,6 +40,22 @@ class DatabricksWarehouseError(AirflowException):
     """Raised when a SQL warehouse fails to reach or times out waiting for a target state."""
 
 
+class DatabricksDataQualityError(AirflowException):
+    """Raised when a data quality refresh fails or returns an invalid response."""
+
+
+class DatabricksDataQualityRefreshFailedError(DatabricksDataQualityError):
+    """Raised when Databricks reports a failed or canceled refresh."""
+
+    def __init__(self, refresh_id: int, state: str) -> None:
+        super().__init__(f"Data quality refresh {refresh_id} entered {state}.")
+        self.state = state
+
+
+class DatabricksDataQualityTimeout(DatabricksDataQualityError):
+    """Raised when waiting for a data quality refresh times out."""
+
+
 class DatabricksAgentInvocationError(AirflowException):
     """Raised when an agent invocation fails or cannot be completed."""
 
@@ -57,6 +73,19 @@ class DatabricksApiError(AirflowException):
         super().__init__(message)
         self.http_status_code = http_status_code
         self.error_code = error_code
+
+
+class DatabricksDeltaTableError(AirflowException):
+    """Raised when a Delta table cannot be read or its version cannot be determined."""
+
+
+class DatabricksGenieError(DatabricksApiError):
+    """
+    Raised when a Databricks Genie request fails or returns a result that cannot be used.
+
+    ``http_status_code`` holds the HTTP status Genie answered with, or ``None`` when there was no usable
+    response, for example after a timeout, a connection error or an invalid body.
+    """
 
 
 class DatabricksUnityMCPError(DatabricksApiError):

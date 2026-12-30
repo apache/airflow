@@ -52,7 +52,7 @@ Install into an Airflow environment with Python 3.11 through 3.14:
    pip install apache-airflow-providers-huggingface
 
 The provider requires ``apache-airflow>=3.0,<4``,
-``apache-airflow-providers-common-compat>=1.8.0``, ``datasets>=5.0.0``, and
+``apache-airflow-providers-common-compat>=1.23.0``, ``datasets>=5.0.0``, and
 ``huggingface-hub>=0.24``. For ``s3://`` and ``gs://`` artifacts, install the
 corresponding storage provider and filesystem dependency. Select
 the matching Airflow connection in the URI's user-info section, for example
@@ -62,6 +62,11 @@ ID in the URI, the filesystem uses its default credential chain; configuring
 an Airflow connection alone does not select it. If an operator's
 ``storage_conn_id`` is set, do not also put a connection ID in the URI: which
 one takes precedence differs between supported Airflow versions.
+
+OpenLineage conversion is optional and requires the separate
+``apache-airflow-providers-openlineage`` provider. Install and configure that
+provider to emit Hugging Face asset lineage; the Hugging Face provider alone
+does not install the OpenLineage client or enable lineage emission.
 
 Guides
 ------
@@ -95,6 +100,7 @@ Guides
     :caption: System tests
 
     System Tests <_api/tests/system/huggingface/index>
+    System Tests Dashboard <https://apache-airflow-huggingface.github.io/hf-airflow-system-tests/>
 
 The system-test DAGs under ``tests/system/huggingface/`` also serve as runnable
 examples and are collected with pytest through Airflow's ``get_test_run(dag)``
@@ -125,7 +131,7 @@ apache-airflow-providers-huggingface package
 
 Load, transform, and publish Hugging Face Datasets.
 
-Release: 0.1.0
+Release: 0.2.0
 
 Provider package
 ----------------
@@ -149,12 +155,48 @@ The minimum Apache Airflow version supported by this provider distribution is ``
 PIP package                                 Version required
 ==========================================  ==================
 ``apache-airflow``                          ``>=3.0,<4``
-``apache-airflow-providers-common-compat``  ``>=1.8.0``
+``apache-airflow-providers-common-compat``  ``>=1.24.0``
 ``datasets``                                ``>=5.0.0``
 ``dill``                                    ``>=0.3.8``
 ``huggingface-hub``                         ``>=0.24``
 ``multiprocess``                            ``>=0.70.16``
 ==========================================  ==================
+
+Optional cross provider package dependencies
+--------------------------------------------
+
+Those are dependencies that might be needed in order to use all the features of the package.
+You need to install the specified provider distributions in order to use them.
+
+You can install such cross-provider dependencies when installing from PyPI. For example:
+
+.. code-block:: bash
+
+    pip install apache-airflow-providers-huggingface[openlineage]
+
+
+==============================================================================================================  ===============
+Dependent package                                                                                               Extra
+==============================================================================================================  ===============
+`apache-airflow-providers-openlineage <https://airflow.apache.org/docs/apache-airflow-providers-openlineage>`_  ``openlineage``
+==============================================================================================================  ===============
+
+Optional dependencies
+---------------------
+
+These extras install optional third-party libraries that enable additional features of the provider.
+Install them when installing from PyPI. For example:
+
+.. code-block:: bash
+
+    pip install apache-airflow-providers-huggingface[openlineage]
+
+
+===============  ========================================
+Extra            Dependencies
+===============  ========================================
+``openlineage``  ``apache-airflow-providers-openlineage``
+===============  ========================================
 
 Downloading official packages
 -----------------------------
@@ -162,5 +204,5 @@ Downloading official packages
 You can download officially released packages and verify their checksums and signatures from the
 `Official Apache Download site <https://downloads.apache.org/airflow/providers/>`_
 
-* `The apache-airflow-providers-huggingface 0.1.0 sdist package <https://downloads.apache.org/airflow/providers/apache_airflow_providers_huggingface-0.1.0.tar.gz>`_ (`asc <https://downloads.apache.org/airflow/providers/apache_airflow_providers_huggingface-0.1.0.tar.gz.asc>`__, `sha512 <https://downloads.apache.org/airflow/providers/apache_airflow_providers_huggingface-0.1.0.tar.gz.sha512>`__)
-* `The apache-airflow-providers-huggingface 0.1.0 wheel package <https://downloads.apache.org/airflow/providers/apache_airflow_providers_huggingface-0.1.0-py3-none-any.whl>`_ (`asc <https://downloads.apache.org/airflow/providers/apache_airflow_providers_huggingface-0.1.0-py3-none-any.whl.asc>`__, `sha512 <https://downloads.apache.org/airflow/providers/apache_airflow_providers_huggingface-0.1.0-py3-none-any.whl.sha512>`__)
+* `The apache-airflow-providers-huggingface 0.2.0 sdist package <https://downloads.apache.org/airflow/providers/apache_airflow_providers_huggingface-0.2.0.tar.gz>`_ (`asc <https://downloads.apache.org/airflow/providers/apache_airflow_providers_huggingface-0.2.0.tar.gz.asc>`__, `sha512 <https://downloads.apache.org/airflow/providers/apache_airflow_providers_huggingface-0.2.0.tar.gz.sha512>`__)
+* `The apache-airflow-providers-huggingface 0.2.0 wheel package <https://downloads.apache.org/airflow/providers/apache_airflow_providers_huggingface-0.2.0-py3-none-any.whl>`_ (`asc <https://downloads.apache.org/airflow/providers/apache_airflow_providers_huggingface-0.2.0-py3-none-any.whl.asc>`__, `sha512 <https://downloads.apache.org/airflow/providers/apache_airflow_providers_huggingface-0.2.0-py3-none-any.whl.sha512>`__)

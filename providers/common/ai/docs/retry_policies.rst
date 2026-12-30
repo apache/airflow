@@ -91,9 +91,11 @@ Usage
 
 .. code-block:: python
 
-    from airflow.providers.common.ai.policies.retry import LLMRetryPolicy
-    from airflow.sdk.definitions.retry_policy import RetryAction, RetryRule
     from datetime import timedelta
+
+    from airflow.providers.common.ai.policies.retry import LLMRetryPolicy
+    from airflow.sdk import task
+    from airflow.sdk.definitions.retry_policy import RetryAction, RetryRule
 
     llm_policy = LLMRetryPolicy(
         llm_conn_id="pydanticai_default",
@@ -356,7 +358,7 @@ rules never run. Without ``min_confidence`` the classifier's answer is always
 acted on, and ``fallback_policy`` is consulted only when the classifier call itself
 fails. Both model calls run on the worker at failure time, so a task that
 escalates pays for two before its retry is scheduled; ``timeout`` on each policy
-bounds that.
+bounds that, the provider SDK's own retries included.
 
 When the connection also carries a fallback chain
 --------------------------------------------------
@@ -366,11 +368,10 @@ Either policy builds its hook from ``llm_conn_id`` without passing
 :doc:`provider_fallback`), the policy inherits it silently -- editing the connection changes
 retry behaviour with no change to the Dag. Two things follow:
 
-* ``timeout`` stops bounding the whole classification call. pydantic-ai applies a
-  ``ModelSettings`` timeout to each model in the chain, not to the chain as a whole, so a
-  30-second ``timeout`` across a three-connection chain can take up to 90 seconds before the
-  policy falls back to ``fallback_rules``, or 270 when the connections use the OpenAI or
-  Anthropic SDK, which retry a timed-out request twice.
+* ``timeout`` stops bounding the whole classification call. pydantic-ai applies it to each
+  model in the chain, not to the chain as a whole, so a 30-second ``timeout`` across a
+  three-connection chain can take up to 90 seconds before the policy falls back to
+  ``fallback_rules``.
 * If every connection in the chain fails, the classification call raises
   ``pydantic_ai.exceptions.FallbackExceptionGroup``. ``evaluate()`` still degrades to
   ``fallback_rules`` correctly -- it catches the broad ``Exception``, and an exception group is
@@ -379,15 +380,91 @@ retry behaviour with no change to the Dag. Two things follow:
 Separately, and regardless of this policy: if the connection **the task itself** uses to call
 the LLM (for example ``llm_conn_id`` on ``LLMOperator`` or ``AgentOperator``) carries a fallback
 chain, the exception the task raises once that chain is exhausted is
-``pydantic_ai.exceptions.FallbackExceptionGroup``, not the last provider's own exception.
-``RetryRule`` matches with ``isinstance``, so a rule written as
-``RetryRule(exception=ModelHTTPError, ...)`` -- in ``fallback_rules`` here or in a plain
-``ExceptionRetryPolicy`` -- stops matching. Match ``pydantic_ai.exceptions.FallbackExceptionGroup``
-explicitly as well; its only common ancestor with ``ModelAPIError`` is ``Exception``, too
-broad to write a rule against. The original per-model exceptions are still available on
-``FallbackExceptionGroup.exceptions``, but ``RetryRule`` only compares the top-level
-exception type, so a rule set that told 429s apart from 400s collapses into one rule once
-the chain is in play.
+:class:`~airflow.providers.common.ai.fallback_exceptions.FallbackChainExhaustedError`. It subclasses
+``pydantic_ai.exceptions.FallbackExceptionGroup``, so a rule or ``except`` clause written for the
+group keeps matching, and it is raised ``from`` the group the chain raised. The error each
+connection raised is in ``member_errors``, in chain order. This holds for the operators, their
+subclasses and the ``@task.llm`` and ``@task.agent`` decorators; a plain ``@task`` that runs an
+agent built with ``PydanticAIHook`` raises the bare ``FallbackExceptionGroup``, without
+``member_errors``, and the rules below apply to it the same way (see :doc:`provider_fallback`).
+
+``RetryRule`` still compares one exception type, so the policies here read the members for it:
+in ``fallback_rules``, each rule is tried against the chain's own error and then against the
+error of the **last** connection, rule by rule in the order listed. A rule written as
+``RetryRule(exception=ModelHTTPError, ...)`` therefore matches again, and a rule set that tells
+failures apart by exception type, such as retrying a rate-limit error but failing a bad-request
+error, keeps telling them apart. To separate those two, name ``ModelRateLimitError`` (from
+pydantic-ai-slim 2.59.0) and ``ModelRequestRejectedError`` (from 2.62.0) in the rules. This
+provider supports pydantic-ai-slim from 2.46.0. Before 2.59.0 a 429 is also a plain
+``ModelHTTPError``; from 2.59.0 to 2.61.x a rule can single out a rate limit but not a
+rejected request. When the connections failed with different errors, the last one decides;
+an earlier connection's rate limit does not make a final bad request retryable, and the
+reverse. A decision taken on the last connection's error says so in its reason. A rule
+cannot tell two failures of the same type apart, such as two ``ModelHTTPError`` with
+different status codes; that needs a classifier. Only these policies look at the members: a
+plain ``ExceptionRetryPolicy`` still compares the chain's own error, so match
+``FallbackExceptionGroup`` there.
+
+The model that classifies sees the same detail. The prompt lists each connection's error by
+type and message, redacted like the rest of the error and limited to ``max_exception_length``
+characters each, so a long message from one connection does not push the last one out, and,
+when the attempt kept a durable journal, how many steps the failed attempt replayed and
+recorded (``replayed_steps`` and ``recorded_steps`` on the error, which only the operator
+path sets). A retry still counts as an attempt against ``retries``: a policy can choose a
+longer delay or a different category from that detail, but cannot make a retry free.
+
+.. _retry-policy-spent-usage-budget:
+
+Do not retry a spent usage budget
+---------------------------------
+
+An agent task with ``usage_limits`` fails with
+``pydantic_ai.exceptions.UsageLimitExceeded`` when a limit trips, and with ``retries`` set
+it retries like any other failure. On Airflow 3.3 and later the limits are counted across
+all attempts of the task instance (:ref:`the cross-attempt usage budget <agent-usage-budget>`),
+so the retry starts from what the first attempt spent. The request, input-token, total-token and cost limits are
+checked before each model request. With ``total_tokens_limit=5`` and a first attempt that
+used 66 tokens, each retry makes no model call and fails at once with:
+
+.. code-block:: text
+
+    The next request would exceed the total_tokens_limit of 5 (total_tokens=66).
+
+Each retry waits out ``retry_delay`` for a failure it cannot avoid. A spent
+``output_tokens_limit`` is checked after a response instead, so each of its retries also
+pays for one more model request before it fails.
+
+A rule that fails the task on ``UsageLimitExceeded`` skips those retries. The exception is
+named as a dotted path, so the Dag file needs no ``pydantic_ai`` import:
+
+.. exampleinclude:: /../../ai/src/airflow/providers/common/ai/example_dags/example_agent_usage_budget_retry.py
+    :language: python
+    :start-after: [START howto_retry_policy_spent_budget]
+    :end-before: [END howto_retry_policy_spent_budget]
+
+The task ends ``failed`` on its first try. On Airflow 3.4 and later the rule's ``reason``
+is stored as the task's ``retry_reason``. Retry policies need Airflow 3.3.
+
+The rule matches every ``UsageLimitExceeded``, including two that do not mean the budget
+is spent: a response that asks for more tool calls than ``tool_calls_limit`` has left, and
+a single request over ``per_request_input_tokens_limit``. A retry can get past either, so
+leave the rule out if you set those limits and want the retries. Leave it out as well with
+``usage_limits=None`` or before Airflow 3.3, where each attempt has its own budget.
+
+To keep a ``ClassifierRetryPolicy`` or ``LLMRetryPolicy`` for every other failure, put the
+rule ahead of it in a ``ChainRetryPolicy``, which asks its policies in order and takes the
+first decision that is not DEFAULT:
+
+.. exampleinclude:: /../../ai/src/airflow/providers/common/ai/example_dags/example_agent_usage_budget_retry_chain.py
+    :language: python
+    :start-after: [START howto_retry_policy_spent_budget_chain]
+    :end-before: [END howto_retry_policy_spent_budget_chain]
+
+``ChainRetryPolicy`` is in ``airflow.sdk`` from Airflow 3.4;
+``airflow.providers.common.compat.sdk`` has it on 3.3 as well. ``fallback_rules`` on the
+classifier cannot replace the chain. They run only when the model call
+fails or the classifier is unsure, so a ``UsageLimitExceeded`` the model has classified
+never reaches them.
 
 What the model can and cannot do
 --------------------------------
@@ -527,7 +604,7 @@ Both policies share every parameter below except ``categories``,
      - Airflow connection ID for the LLM provider.
    * - ``model_id``
      - None
-     - Override the model from the connection (e.g., ``"openai:gpt-5-mini"``).
+     - Override the model from the connection (e.g., ``"openai:gpt-6.1-terra"``).
    * - ``instructions``
      - (built-in)
      - Custom system prompt for error classification. On ``LLMRetryPolicy`` it

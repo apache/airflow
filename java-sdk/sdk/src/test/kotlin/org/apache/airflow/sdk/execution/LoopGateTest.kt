@@ -1,0 +1,196 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one
+ * or more contributor license agreements.  See the NOTICE file
+ * distributed with this work for additional information
+ * regarding copyright ownership.  The ASF licenses this file
+ * to you under the Apache License, Version 2.0 (the
+ * "License"); you may not use this file except in compliance
+ * with the License.  You may obtain a copy of the License at
+ *
+ *   http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
+ */
+
+package org.apache.airflow.sdk.execution
+
+import org.apache.airflow.sdk.Bundle
+import org.apache.airflow.sdk.Client
+import org.apache.airflow.sdk.Context
+import org.apache.airflow.sdk.DagDef
+import org.apache.airflow.sdk.LoopDecision
+import org.apache.airflow.sdk.LoopTransport
+import org.apache.airflow.sdk.NoopTask
+import org.apache.airflow.sdk.UntilTask
+import org.apache.airflow.sdk.execution.comm.DagRun
+import org.apache.airflow.sdk.execution.comm.LoopContext
+import org.apache.airflow.sdk.execution.comm.LoopDecisionPayload
+import org.apache.airflow.sdk.execution.comm.RetryTask
+import org.apache.airflow.sdk.execution.comm.StartupDetails
+import org.apache.airflow.sdk.execution.comm.SucceedTask
+import org.apache.airflow.sdk.execution.comm.TIRunContext
+import org.apache.airflow.sdk.execution.comm.TaskInstance
+import org.apache.airflow.sdk.execution.comm.TaskState
+import org.junit.jupiter.api.Assertions
+import org.junit.jupiter.api.Test
+import java.util.UUID
+
+class StopWithReason : UntilTask {
+  override fun check(
+    context: Context,
+    client: Client,
+  ) = LoopDecision(true, "error 1e-07")
+}
+
+class ContinueWithReason : UntilTask {
+  override fun check(
+    context: Context,
+    client: Client,
+  ) = LoopDecision(false, "error 0.5")
+}
+
+class FailingUntil : UntilTask {
+  override fun check(
+    context: Context,
+    client: Client,
+  ): LoopDecision = throw IllegalStateException("model unavailable")
+}
+
+class NulReason : UntilTask {
+  override fun check(
+    context: Context,
+    client: Client,
+  ) = LoopDecision(true, "a\u0000b")
+}
+
+class LoneSurrogateReason : UntilTask {
+  override fun check(
+    context: Context,
+    client: Client,
+  ) = LoopDecision(true, "a\uD800b")
+}
+
+class EmptyReason : UntilTask {
+  override fun check(
+    context: Context,
+    client: Client,
+  ) = LoopDecision(true, "")
+}
+
+/** A gate written in Java can return null although [UntilTask.check] declares a LoopDecision. */
+class NullDecision : UntilTask {
+  override fun check(
+    context: Context,
+    client: Client,
+  ): LoopDecision = nothing()
+
+  @Suppress("UNCHECKED_CAST")
+  private fun <T> nothing(): T = null as T
+}
+
+class LoopGateTest {
+  /** A loop whose gate is [gate], or a counting one when [gate] is null, and the gate's task ID. */
+  private fun bundle(gate: Class<out UntilTask>?): Pair<Bundle, String> {
+    val dag = DagDef("loop_dag")
+    val refine = dag.loop("refine", 3)
+    refine.task<Void>("evaluate", NoopTask::class.java)
+    val gateId = gate?.let { refine.until("check", it).def.id } ?: "refine.__loop_gate"
+    return Bundle(listOf(dag)) to gateId
+  }
+
+  private fun run(
+    gate: Class<out UntilTask>?,
+    index: Int?,
+    shouldRetry: Boolean = false,
+  ): Any {
+    val (bundle, gateId) = bundle(gate)
+    val details =
+      StartupDetails().also {
+        it.ti =
+          TaskInstance().also { ti ->
+            ti.id = UUID.randomUUID()
+            ti.dagId = "loop_dag"
+            ti.runId = "run1"
+            ti.taskId = gateId
+            ti.tryNumber = 1
+          }
+        it.tiContext =
+          TIRunContext().also { context ->
+            context.dagRun =
+              DagRun().also { run ->
+                run.dagId = "loop_dag"
+                run.runId = "run1"
+              }
+            context.shouldRetry = shouldRetry
+            context.loop =
+              index?.let { i ->
+                LoopContext().also { loop ->
+                  loop.index = i
+                  loop.maxIterations = 3
+                  loop.terminalTaskId = "refine.evaluate"
+                }
+              }
+          }
+      }
+    return runTask(bundle, details, Client(details, LoopTransport()))
+  }
+
+  private fun decision(
+    stop: Boolean,
+    reason: String? = null,
+  ) = LoopDecisionPayload().also {
+    it.stop = stop
+    it.reason = reason
+  }
+
+  @Test
+  fun `a counting gate continues until the last iteration`() {
+    for ((index, stop) in listOf(2 to false, 3 to true)) {
+      val result = run(null, index)
+      Assertions.assertInstanceOf(SucceedTask::class.java, result)
+      Assertions.assertEquals(decision(stop), (result as SucceedTask).loopDecision, "iteration $index")
+    }
+  }
+
+  @Test
+  fun `a gate sends the decision of its until task`() {
+    val result = run(StopWithReason::class.java, 1)
+    Assertions.assertInstanceOf(SucceedTask::class.java, result)
+    Assertions.assertEquals(decision(true, "error 1e-07"), (result as SucceedTask).loopDecision)
+  }
+
+  @Test
+  fun `a gate sends an empty reason as no reason`() {
+    val result = run(EmptyReason::class.java, 1)
+    Assertions.assertInstanceOf(SucceedTask::class.java, result)
+    Assertions.assertEquals(decision(true), (result as SucceedTask).loopDecision)
+  }
+
+  @Test
+  fun `a gate fails without a retry when it can decide nothing valid`() {
+    val cases =
+      listOf(
+        Triple(ContinueWithReason::class.java, 3, decision(false, "error 0.5")),
+        Triple(StopWithReason::class.java, null, null),
+        Triple(NullDecision::class.java, 1, null),
+        Triple(NulReason::class.java, 1, null),
+        Triple(LoneSurrogateReason::class.java, 1, null),
+      )
+    for ((gate, index, sent) in cases) {
+      val result = run(gate, index, shouldRetry = true)
+      Assertions.assertInstanceOf(TaskState::class.java, result, "${gate.simpleName} at $index")
+      Assertions.assertEquals(TaskState.State.FAILED, (result as TaskState).state)
+      Assertions.assertEquals(sent, result.loopDecision, "${gate.simpleName} at $index")
+    }
+  }
+
+  @Test
+  fun `a gate whose until task throws retries`() {
+    Assertions.assertInstanceOf(RetryTask::class.java, run(FailingUntil::class.java, 1, shouldRetry = true))
+  }
+}

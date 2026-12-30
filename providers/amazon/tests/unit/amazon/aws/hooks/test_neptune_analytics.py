@@ -25,6 +25,8 @@ from moto import mock_aws
 
 from airflow.providers.amazon.aws.hooks.neptune_analytics import NeptuneAnalyticsHook
 
+from unit.amazon.aws.utils.boto_specs import get_client_class
+
 
 @pytest.fixture
 def neptune_hook() -> Generator[NeptuneAnalyticsHook, None, None]:
@@ -38,7 +40,7 @@ class TestNeptuneAnalyticsHook:
         hook = NeptuneAnalyticsHook(aws_conn_id="aws_default")
         assert hook.get_conn() is not None
 
-    @mock.patch.object(NeptuneAnalyticsHook, "conn")
+    @mock.patch.object(NeptuneAnalyticsHook, "conn", spec=get_client_class("neptune-graph"))
     def test_get_graph_endpoint_id(self, mock_conn):
         mock_conn.get_private_graph_endpoint.return_value = {
             "vpcEndpointId": "vpce-12345",
@@ -52,7 +54,7 @@ class TestNeptuneAnalyticsHook:
         )
         assert result == "vpce-12345"
 
-    @mock.patch.object(NeptuneAnalyticsHook, "conn")
+    @mock.patch.object(NeptuneAnalyticsHook, "conn", spec=get_client_class("neptune-graph"))
     def test_get_graph_endpoint_id_missing_key(self, mock_conn):
         mock_conn.get_private_graph_endpoint.return_value = {}
 

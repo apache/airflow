@@ -27,7 +27,7 @@ import { formatNumber } from "src/utils";
 import type { CalendarCellData, CalendarColorMode } from "./types";
 
 const SQUARE_SIZE = "12px";
-const SQUARE_BORDER_RADIUS = "2px";
+const SQUARE_BORDER_RADIUS = "xs";
 
 type Props = {
   readonly cellData: CalendarCellData | undefined;
@@ -111,7 +111,7 @@ export const CalendarTooltip = ({ cellData, viewMode = "total" }: Props) => {
           </Text>
           {missedDeadlines > 0 && (
             <HStack data-testid="calendar-tooltip-deadline-missed" gap={3}>
-              <Box fontSize="16px" lineHeight={1}>
+              <Box fontSize="md" lineHeight={1}>
                 <FiAlertTriangle />
               </Box>
               <Text fontSize="xs">
@@ -121,7 +121,7 @@ export const CalendarTooltip = ({ cellData, viewMode = "total" }: Props) => {
           )}
           {pendingDeadlines > 0 && (
             <HStack data-testid="calendar-tooltip-deadline-pending" gap={3}>
-              <Box fontSize="16px" lineHeight={1}>
+              <Box fontSize="md" lineHeight={1}>
                 <FiClock />
               </Box>
               <Text fontSize="xs">

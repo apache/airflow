@@ -23,6 +23,9 @@ import pytest
 from flask_appbuilder.security.views import AuthOAuthView
 
 from airflow.providers.fab.auth_manager.views.auth_oauth import CustomAuthOAuthView
+from airflow.providers.fab.www import app as application
+
+from tests_common.test_utils.config import conf_vars
 
 
 class TestCustomAuthOAuthView:
@@ -67,3 +70,60 @@ class TestCustomAuthOAuthView:
         ):
             result = view.oauth_authorized("google")
             assert result == mock_response
+
+
+@pytest.fixture
+def oauth_app_factory(tmp_path):
+    """Build FAB apps with an OAuth provider and dispose their engines afterwards."""
+    config_file = tmp_path / "webserver_config.py"
+    config_file.write_text(
+        "from flask_appbuilder.const import AUTH_OAUTH\n"
+        "AUTH_TYPE = AUTH_OAUTH\n"
+        "OAUTH_PROVIDERS = [{'name': 'azure', 'remote_app': {'client_id': 'id', 'client_secret': 's',"
+        " 'api_base_url': 'https://idp.example.com/', 'authorize_url': 'https://idp.example.com/auth',"
+        " 'access_token_url': 'https://idp.example.com/token'}}]\n"
+    )
+    apps = []
+
+    def factory(*, enable_proxy_fix: bool):
+        with conf_vars(
+            {
+                (
+                    "core",
+                    "auth_manager",
+                ): "airflow.providers.fab.auth_manager.fab_auth_manager.FabAuthManager",
+                ("fab", "config_file"): str(config_file),
+                ("fab", "enable_proxy_fix"): str(enable_proxy_fix),
+            }
+        ):
+            apps.append(application.create_app(enable_plugins=False))
+        return apps[-1]
+
+    yield factory
+    # flask_sqlalchemy creates a per-app engine in init_app(); dispose it so its pool does not leak.
+    for flask_app in apps:
+        with flask_app.app_context():
+            for fab_engine in flask_app.extensions["sqlalchemy"].engines.values():
+                fab_engine.dispose()
+
+
+@pytest.mark.db_test
+@pytest.mark.parametrize(
+    ("enable_proxy_fix", "expected_scheme"),
+    [
+        pytest.param(True, "https", id="proxy-fix-honors-forwarded-proto"),
+        pytest.param(False, "http", id="no-proxy-fix-ignores-forwarded-proto"),
+    ],
+)
+def test_login_redirect_uri_scheme(oauth_app_factory, enable_proxy_fix, expected_scheme):
+    """The ``redirect_uri`` sent to the OAuth provider uses the scheme the user sees."""
+    flask_app = oauth_app_factory(enable_proxy_fix=enable_proxy_fix)
+    remote = flask_app.appbuilder.sm.oauth_remotes["azure"]
+
+    with mock.patch.object(
+        remote, "authorize_redirect", autospec=True, return_value=""
+    ) as authorize_redirect:
+        flask_app.test_client().get("/login/azure", headers={"X-Forwarded-Proto": "https"})
+
+    redirect_uri = authorize_redirect.call_args.kwargs["redirect_uri"]
+    assert redirect_uri == f"{expected_scheme}://localhost/oauth-authorized/azure"

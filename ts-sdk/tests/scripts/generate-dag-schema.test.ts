@@ -123,6 +123,35 @@ describe("task field selection", () => {
     expect(keys).not.toContain(schemaKey);
   });
 
+  it("keeps the retry policy flag off TaskSpec, so an author cannot set it", () => {
+    const flag = "has_retry_policy";
+
+    expect(readSchema().definitions.operator.properties).toHaveProperty(flag);
+    expect(EXCLUDED_TASK_FIELDS).toHaveProperty(flag);
+    expect(selectTaskFields(readSchema()).map((field) => field.key)).not.toContain(flag);
+    expect(Object.keys(TASK_SCHEMA_FIELDS)).not.toContain("hasRetryPolicy");
+    // Without the exclusion the flag is an eligible scalar and would become a field.
+    expect(resolveField(flag, { type: "boolean" })).toMatchObject({ name: "hasRetryPolicy" });
+  });
+
+  it("fails when the schema drops the retry policy flag the exclusion names", () => {
+    const operator = readSchema().definitions.operator;
+    const properties = Object.fromEntries(
+      Object.entries(operator.properties).filter(([key]) => key !== "has_retry_policy"),
+    );
+
+    expect(() =>
+      selectTaskFields({ definitions: { operator: { ...operator, properties } } }),
+    ).toThrowError(
+      /EXCLUDED_TASK_FIELDS entry "has_retry_policy" matches no eligible schema property/,
+    );
+  });
+
+  it("admits the display name Python's task_display_name argument sets", () => {
+    const field = selectTaskFields(readSchema()).find((f) => f.key === "_task_display_name");
+    expect(field).toMatchObject({ name: "taskDisplayName", tsType: "string" });
+  });
+
   it("fails when an exclusion no longer matches an eligible schema key", () => {
     const [excluded] = Object.keys(EXCLUDED_TASK_FIELDS);
     const schema = buildSchema({
@@ -338,6 +367,7 @@ describe("property resolution", () => {
     expect(toCamelCase("max_active_tis_per_dag")).toBe("maxActiveTisPerDag");
     expect(toCamelCase("do_xcom_push")).toBe("doXcomPush");
     expect(toCamelCase("owner")).toBe("owner");
+    expect(toCamelCase("_task_display_name")).toBe("taskDisplayName");
   });
 });
 
@@ -400,6 +430,12 @@ describe("the field table", () => {
       type: "boolean",
       default: true,
     });
+    expect(TASK_SCHEMA_FIELDS.returnsDagResult).toEqual({
+      key: "returns_dag_result",
+      type: "boolean",
+      default: false,
+    });
+    expect(EXCLUDED_TASK_FIELDS).not.toHaveProperty("returns_dag_result");
     expect(DAG_SCHEMA_FIELDS.failFast).toEqual({
       key: "fail_fast",
       type: "boolean",

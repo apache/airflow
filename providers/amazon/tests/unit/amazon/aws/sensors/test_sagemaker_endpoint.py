@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 from unittest import mock
+from unittest.mock import ANY
 
 import pytest
 
@@ -55,8 +56,8 @@ DESCRIBE_ENDPOINT_UPDATING_RESPONSE = {
 
 
 class TestSageMakerEndpointSensor:
-    @mock.patch.object(SageMakerHook, "get_conn")
-    @mock.patch.object(SageMakerHook, "describe_endpoint")
+    @mock.patch.object(SageMakerHook, "get_conn", autospec=True)
+    @mock.patch.object(SageMakerHook, "describe_endpoint", autospec=True)
     def test_sensor_with_failure(self, mock_describe, mock_get_conn):
         mock_describe.side_effect = [DESCRIBE_ENDPOINT_FAILED_RESPONSE]
         sensor = SageMakerEndpointSensor(
@@ -64,11 +65,11 @@ class TestSageMakerEndpointSensor:
         )
         with pytest.raises(AirflowException):
             sensor.execute(None)
-        mock_describe.assert_called_once_with("test_job_name")
+        mock_describe.assert_called_once_with(ANY, "test_job_name")
 
-    @mock.patch.object(SageMakerHook, "get_conn")
-    @mock.patch.object(SageMakerHook, "__init__")
-    @mock.patch.object(SageMakerHook, "describe_endpoint")
+    @mock.patch.object(SageMakerHook, "get_conn", autospec=True)
+    @mock.patch.object(SageMakerHook, "__init__", autospec=True)
+    @mock.patch.object(SageMakerHook, "describe_endpoint", autospec=True)
     def test_sensor(self, mock_describe, hook_init, mock_get_conn):
         hook_init.return_value = None
 
@@ -87,5 +88,5 @@ class TestSageMakerEndpointSensor:
         assert mock_describe.call_count == 3
 
         # make sure the hook was initialized with the specific params
-        calls = [mock.call(aws_conn_id="aws_test", config=None, verify=None, region_name=None)]
+        calls = [mock.call(ANY, aws_conn_id="aws_test", config=None, verify=None, region_name=None)]
         hook_init.assert_has_calls(calls)

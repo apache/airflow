@@ -65,7 +65,7 @@ Batch processing
      - What it shows
    * - :doc:`operators/llm_batch`
      - :doc:`Classify thousands of reviews at half the price <use_cases/classify_reviews_in_bulk>`
-       through one OpenAI or Anthropic batch job, with structured output and results landed on
+       through one OpenAI, Anthropic or Gemini batch job, with structured output and results landed on
        object storage
        (`example_llm_batch.py <https://github.com/apache/airflow/blob/providers-common-ai/|version|/providers/common/ai/src/airflow/providers/common/ai/example_dags/example_llm_batch.py>`__).
 
@@ -92,10 +92,14 @@ Agents & tools
    * - :doc:`connections/mcp`
      - Connecting an agent to an MCP server through an Airflow connection.
    * - :doc:`hitl_review`
-     - Adding a human-in-the-loop review gate to agent output.
+     - Adding a human-in-the-loop review gate to agent output, and notifying the reviewer
+       when an output is waiting
+       (`example_agent_hitl_notifiers.py <https://github.com/apache/airflow/blob/providers-common-ai/|version|/providers/common/ai/src/airflow/providers/common/ai/example_dags/example_agent_hitl_notifiers.py>`__).
    * - :doc:`tool_approval`
      - Pausing an agent before a tool call a person must approve
-       (`example_agent_tool_approval.py <https://github.com/apache/airflow/blob/providers-common-ai/|version|/providers/common/ai/src/airflow/providers/common/ai/example_dags/example_agent_tool_approval.py>`__).
+       (`example_agent_tool_approval.py <https://github.com/apache/airflow/blob/providers-common-ai/|version|/providers/common/ai/src/airflow/providers/common/ai/example_dags/example_agent_tool_approval.py>`__),
+       and notifying the reviewer when it pauses
+       (`example_agent_hitl_notifiers.py <https://github.com/apache/airflow/blob/providers-common-ai/|version|/providers/common/ai/src/airflow/providers/common/ai/example_dags/example_agent_hitl_notifiers.py>`__).
    * - :doc:`use_cases/research_agent_with_review`
      - A LangChain ReAct agent that decides its own tool calls, composed with ``LLMOperator`` for
        report formatting and AIP-90 HITL review

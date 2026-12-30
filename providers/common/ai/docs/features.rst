@@ -58,9 +58,12 @@ Run a model or an agent
      - Compares table schemas across databases and files and grades each mismatch.
      - ``common.sql``; for files, ``apache-airflow-providers-common-sql[datafusion]``
    * - :doc:`@task.llm_batch <operators/llm_batch>`
-     - Sends many prompts through the OpenAI or Anthropic batch API at about half the
+     - Sends many prompts through the OpenAI, Anthropic or Gemini batch API at about half the
        per-token price.
      - None
+   * - :doc:`MCPToolOperator <operators/mcp>`
+     - Calls one tool you name on an MCP server, without a model.
+     - ``mcp``
    * - :doc:`Document and RAG pipelines <rag_pipelines>`
      - Loads documents, embeds them and retrieves the passages closest to a question.
      - ``llamaindex``, and install the vendor's package for vendors other than OpenAI;
@@ -116,6 +119,10 @@ checklist.
    * - :doc:`ObjectStorageToolset <toolsets/object_storage>`
      - Lists and reads files under one object storage path.
      - None
+   * - :doc:`HttpToolset <toolsets/http>`
+     - Calls one fixed HTTP ``GET`` endpoint of an HTTP connection, with only the query
+       parameters you declare.
+     - ``http``
    * - :doc:`MCPToolset <toolsets/mcp>`
      - Gives the agent the tools of an MCP server.
      - ``mcp``
@@ -123,14 +130,19 @@ checklist.
      - Runs SQL over Parquet, CSV and Avro files and Iceberg tables, in the worker.
      - ``sql``, plus ``apache-airflow-providers-common-sql[datafusion]``, and its
        ``apache.iceberg`` extra for Iceberg
-   * - :doc:`AgentSkillsToolset <toolsets/skills>`
-     - Loads ``SKILL.md`` instruction bundles when the model asks for one.
+   * - :doc:`AgentSkillsToolset <toolsets/skills>` (deprecated)
+     - Loads ``SKILL.md`` instruction bundles when the model asks for one. Use ``AgentSkills``.
      - ``skills``; on Airflow 2, install ``pydantic-ai-skills>=1.2.0,<2``
+   * - :ref:`AgentSkills <agent-skills-capability>`
+     - The capability form of the same Agent Skills, built on ``pydantic-ai-harness``'s ``Skills``,
+       with resource and script tools.
+     - ``skills``; on Airflow 2, install ``pydantic-ai-harness[skills]>=0.69.0``, since the Git provider
+       the extra pulls in needs Airflow 3
    * - :doc:`SandboxToolset <sandbox/index>`
      - Gives the agent a shell and a filesystem in an isolated sandbox: a hosted
        service, a server you run, or a microVM on your machine for local development.
-     - ``modal``, ``islo``, ``opensandbox``, ``openshell`` or ``boat``, by backend;
-       none for ``sbx``
+     - ``modal``, ``islo``, ``opensandbox``, ``openshell`` or ``boat``, by
+       :doc:`backend <sandbox/backends/index>`; none for ``sbx``
    * - :doc:`ManagedAgentToolset <toolsets/managed_agent>`
      - Sends a prompt to an agent on Bedrock AgentCore or Vertex AI Agent Engine.
      - The Amazon or Google provider's ``common.ai`` extra
@@ -184,7 +196,7 @@ These configure ``@task.agent`` and ``AgentOperator``.
    * - :doc:`Agent memory <memory>`
      - Pydantic AI's ``Memory`` capability keeps notes the agent writes in one Dag run
        and reads in the next.
-     - None; install ``pydantic-ai-harness``
+     - ``memory``, ``memory-git``
    * - :ref:`Prompt caching <agent-prompt-caching>`
      - Marks the repeated start of each request for caching on Anthropic, and on the
        Bedrock and OpenRouter models that support it, so later requests pay less for it;
@@ -230,9 +242,10 @@ Recover from failures
      - What it does
      - Extra
    * - :doc:`Durable execution <durable_execution>`
-     - With ``durable=True`` on ``@task.agent``, or the ``AirflowDurability`` capability
-       on your own agent, a retry replays the model and tool calls that finished instead
-       of paying for them again.
+     - On by default in ``AgentOperator`` and ``@task.agent`` for a task that can retry on
+       Airflow 3.3 and later, or with the ``AirflowDurability`` capability on your own
+       agent: a retry replays the model and tool calls that finished instead of paying for
+       them again.
      - None
    * - :doc:`Retry policies <retry_policies>`
      - Has a model read a failure and decide whether the task retries, and when. Works
@@ -246,8 +259,8 @@ Recover from failures
 Bring your own agent
 --------------------
 
-The Strands, ADK, Anthropic SDK, OpenAI Agents SDK, Claude Agent SDK and other-framework
-routes get every toolset except
+The Strands, ADK, Anthropic SDK, OpenAI Agents SDK, Claude Agent SDK, OpenAI Codex SDK and
+other-framework routes get every toolset except
 ``MCPToolset`` and ``AgentSkillsToolset``.
 
 .. list-table::
@@ -278,6 +291,10 @@ routes get every toolset except
      - Gives the Claude Agent SDK's agent loop the toolsets through an in-process MCP
        server.
      - ``claude-agent-sdk``
+   * - :doc:`OpenAI Codex SDK <frameworks/openai_codex>`
+     - Gives the OpenAI Codex SDK's agent loop the toolsets through an MCP server on
+       ``127.0.0.1``.
+     - ``openai-codex``
    * - :doc:`LangChain <hooks/langchain>`
      - Builds LangChain chat and embedding models from a connection, and
        :doc:`turns a toolset into LangChain tools <toolsets/langchain>`.

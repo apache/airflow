@@ -1,4 +1,3 @@
-
  .. Licensed to the Apache Software Foundation (ASF) under one
     or more contributor license agreements.  See the NOTICE file
     distributed with this work for additional information
@@ -31,7 +30,7 @@ The image building is usually run for users automatically when needed,
 but sometimes Breeze users might want to manually build, pull or verify the CI images.
 
 .. image:: ./images/output_ci-image.svg
-  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/images/output_ci-image.svg
+  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/doc/images/output_ci-image.svg
   :width: 100%
   :alt: Breeze ci-image
 
@@ -57,7 +56,7 @@ Building CI image
 These are all available flags of ``ci-image build`` command:
 
 .. image:: ./images/output_ci-image_build.svg
-  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/images/output_ci-image_build.svg
+  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/doc/images/output_ci-image_build.svg
   :width: 100%
   :alt: Breeze ci-image build
 
@@ -69,7 +68,7 @@ You can also pull the CI images locally in parallel with optional verification.
 These are all available flags of ``pull`` command:
 
 .. image:: ./images/output_ci-image_pull.svg
-  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/images/output_ci-image_pull.svg
+  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/doc/images/output_ci-image_pull.svg
   :width: 100%
   :alt: Breeze ci-image pull
 
@@ -82,27 +81,27 @@ with an arbitrary image.
 These are all available flags of ``verify`` command:
 
 .. image:: ./images/output_ci-image_verify.svg
-  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/images/output_ci-image_verify.svg
+  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/doc/images/output_ci-image_verify.svg
   :width: 100%
   :alt: Breeze ci-image verify
 
 Loading and saving CI image
 ...........................
 
-You can load and save PROD image - for example to transfer it to another machine or to load an image
+You can load and save CI image - for example to transfer it to another machine or to load an image
 that has been built in our CI.
 
 These are all available flags of ``save`` command:
 
 .. image:: ./images/output_ci-image_save.svg
-  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/images/output_ci-image_save.svg
+  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/doc/images/output_ci-image_save.svg
   :width: 100%
   :alt: Breeze ci-image save
 
 These are all available flags of ``load`` command:
 
 .. image:: ./images/output_ci-image_load.svg
-  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/images/output_ci-image_load.svg
+  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/doc/images/output_ci-image_load.svg
   :width: 100%
   :alt: Breeze ci-image load
 
@@ -112,11 +111,12 @@ environment used during the tests and loaded to the local Docker registry (note 
 to use the same platform as the CI run).
 
 You will find the artifacts for each image in the summary of the CI run. The artifacts are named
-``ci-image-docker-export-<platform>-<python_version>-<PR>_merge``. Those are compressed zip files that
+``ci-image-save-v3-<platform>-<python_version>-<PR>_merge``. Those are zip files that
 contain the ".tar" image that should be used with ``--image-file`` flag of the load method. Make sure to
 use the same ``--python`` version as the image was built with.
 
-To load the image from specific PR, you can use the following command:
+To load the image from a specific PR, you can use the following command. It looks for the image in the CI
+runs of the head commit of the PR, starting with the newest run:
 
 .. code-block:: bash
 
@@ -127,6 +127,16 @@ To load the image from specific job run (for example 12538475388), you can use t
 .. code-block:: bash
 
      breeze ci-image load --from-run 12538475388 --python 3.11 --github-token <your_github_token>
+
+CI builds only ``linux/amd64`` images for pull requests, and ``--platform`` defaults to the platform of your
+machine. On an ARM machine, add ``--platform linux/amd64`` to load the image of a pull request. Docker can run
+that image on an ARM machine only under emulation.
+
+Breeze cannot load an image from a run on our self-hosted RunsOn runners: canary runs, release branch runs and
+runs for pull requests from a branch of ``apache/airflow``. `Selective Checks <ci/04_selective_checks.md#self-hosted-runson-vs-public-runners>`_
+lists all the cases. Each of those runs saves its image in an S3 cache, and its artifact
+``ci-image-save-v3-<platform>-<python_version>-s3-<branch>`` holds only the digest of the image. To get that image,
+check out the commit of the run and build it with ``breeze ci-image build``.
 
 After you load the image, you can reproduce the very exact environment that was used in the CI run by
 entering breeze container without mounting your local sources:
@@ -140,7 +150,7 @@ was used in the failing CI run. This is a powerful tool to debug and fix CI issu
 
 
 .. image:: ./images/image_artifacts.png
-  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/images/output_ci-image_load.svg
+  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/doc/images/image_artifacts.png
   :width: 100%
   :alt: Breeze image artifacts
 
@@ -155,14 +165,14 @@ build.
 These are all available flags of ``export-mount-cache`` command:
 
 .. image:: ./images/output_ci-image_export-mount-cache.svg
-  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/images/output_ci-image_export-mount-cache.svg
+  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/doc/images/output_ci-image_export-mount-cache.svg
   :width: 100%
   :alt: Breeze ci-image
 
 These are all available flags of ``import-mount-cache`` command:
 
 .. image:: ./images/output_ci-image_import-mount-cache.svg
-  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/images/output_ci-image_import-mount-cache.svg
+  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/doc/images/output_ci-image_import-mount-cache.svg
   :width: 100%
   :alt: Breeze ci-image import-mount-cache
 
@@ -174,7 +184,7 @@ use the PROD image, the regular docker build commands are recommended. See
 `building your image <https://airflow.apache.org/docs/docker-stack/build.html>`_
 
 .. image:: ./images/output_prod-image.svg
-  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/images/output_prod-image.svg
+  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/doc/images/output_prod-image.svg
   :width: 100%
   :alt: Breeze prod-image
 
@@ -231,7 +241,7 @@ Building PROD image
 These are all available flags of ``build-prod-image`` command:
 
 .. image:: ./images/output_prod-image_build.svg
-  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/images/output_prod-image_build.svg
+  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/doc/images/output_prod-image_build.svg
   :width: 100%
   :alt: Breeze prod-image build
 
@@ -243,7 +253,7 @@ You can also pull PROD images in parallel with optional verification.
 These are all available flags of ``pull-prod-image`` command:
 
 .. image:: ./images/output_prod-image_pull.svg
-  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/images/output_prod-image_pull.svg
+  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/doc/images/output_prod-image_pull.svg
   :width: 100%
   :alt: Breeze prod-image pull
 
@@ -256,7 +266,7 @@ with an arbitrary image.
 These are all available flags of ``verify-prod-image`` command:
 
 .. image:: ./images/output_prod-image_verify.svg
-  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/images/output_prod-image_verify.svg
+  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/doc/images/output_prod-image_verify.svg
   :width: 100%
   :alt: Breeze prod-image verify
 
@@ -269,14 +279,14 @@ that has been built in our CI.
 These are all available flags of ``save`` command:
 
 .. image:: ./images/output_prod-image_save.svg
-  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/images/output_prod-image_save.svg
+  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/doc/images/output_prod-image_save.svg
   :width: 100%
   :alt: Breeze prod-image save
 
 These are all available flags of ``load`` command:
 
-.. image:: ./images/output-prod-image_load.svg
-  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/images/output_prod-image_load.svg
+.. image:: ./images/output_prod-image_load.svg
+  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/doc/images/output_prod-image_load.svg
   :width: 100%
   :alt: Breeze prod-image load
 
@@ -284,6 +294,14 @@ Similarly as in case of CI images, Images for every build from our CI are upload
 GitHub Action run (in summary) and can be downloaded from there for 2 days in order to reproduce the complete
 environment used during the tests and loaded to the local Docker registry (note that you have
 to use the same platform as the CI run).
+
+The PROD image artifacts of a pull request are named
+``prod-image-save-v3-<platform>-<python_version>-<PR>_merge``. The ``--from-pr`` and ``--from-run`` flags work
+as they do for CI images, with the same limits on the platform and on RunsOn runs:
+
+.. code-block:: bash
+
+     breeze prod-image load --from-pr 12345 --python 3.11 --github-token <your_github_token>
 
 ------
 

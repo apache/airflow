@@ -18,7 +18,7 @@
  */
 import { type ReactNode, useCallback, useRef } from "react";
 
-import { Box, Flex, Heading, HStack, VStack } from "@chakra-ui/react";
+import { Box, Flex, Heading, HStack, Stack, Text, VStack } from "@chakra-ui/react";
 import {
   type ColumnVisibilityState,
   type PaginationState,
@@ -84,6 +84,11 @@ type DataTableProps<TData extends RowData> = {
   readonly onDisplayToggleChange?: (mode: "card" | "table") => void;
   readonly onStateChange?: (state: TableState) => void;
   /**
+   * Whether a search on this table only matches the start of values (match anywhere is off). The
+   * empty state then explains that, since people often expect a search to match anywhere.
+   */
+  readonly prefixSearch?: boolean;
+  /**
    * Controls that change how the returned rows are presented rather than which rows they are —
    * sort selects, expand/collapse toggles. Rendered on the right of the header row immediately
    * before the columns menu and the display toggle, which do the same kind of job.
@@ -148,6 +153,7 @@ export const DataTable = <TData extends RowData>({
   noRowsMessage,
   onDisplayToggleChange,
   onStateChange,
+  prefixSearch = false,
   presentationActions,
   previousCursor,
   primaryActions,
@@ -222,7 +228,7 @@ export const DataTable = <TData extends RowData>({
 
   // Card mode is only reachable with a cardDef; without one the table renders and needs table skeletons
   const display = displayMode === "card" && Boolean(cardDef) ? "card" : "table";
-  const rest = Boolean(isLoading) ? createSkeletonMock(display, skeletonCount, columns) : {};
+  const rest = isLoading ? createSkeletonMock(display, skeletonCount, columns) : {};
 
   const table = useTable({
     // Refetches replace `data`, which would otherwise close every expanded row.
@@ -267,7 +273,17 @@ export const DataTable = <TData extends RowData>({
     (pageIndex !== 0 || rows.length !== rowTotal);
 
   const translateModelName = (count: number) => translate(modelName, { count });
-  const noRowsNode = noRowsMessage ?? translate("noItemsFound", { modelName: translateModelName(0) });
+  const noRowsText = noRowsMessage ?? translate("noItemsFound", { modelName: translateModelName(0) });
+  const noRowsNode = prefixSearch ? (
+    <Stack gap={2}>
+      {noRowsText}
+      <Text color="fg.muted" data-testid="prefix-search-hint" fontSize="sm">
+        {translate("search.advanced.noResultsHint")}
+      </Text>
+    </Stack>
+  ) : (
+    noRowsText
+  );
   // i18next derives the plural form from the count, but in some languages (Russian) no integer count
   // ever selects `_other`, so read the count-free plural key directly instead of passing a stand-in.
   const pluralModelName = translate(`${modelName}_other`);
@@ -280,10 +296,10 @@ export const DataTable = <TData extends RowData>({
     display === "table" &&
     (showColumnsMenu ?? columns.length > 5) &&
     table.getAllLeafColumns().some((column) => column.getCanHide());
-  const hasRowCount = total !== undefined && !Boolean(isLoading);
+  const hasRowCount = total !== undefined && !isLoading;
   // `filterActions` sits directly below this heading, so unmounting it while the count is unknown
   // drags the filter controls up and drops them back once results arrive.
-  const headingNode = Boolean(hideRowCountHeading) ? undefined : (
+  const headingNode = hideRowCountHeading ? undefined : (
     <Heading py={1} size="md">
       {hasRowCount
         ? `${formatNumber(total, i18n.language)}${isCapped ? "+" : ""} ${translateModelName(total)}`

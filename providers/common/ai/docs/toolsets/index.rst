@@ -26,6 +26,9 @@ A toolset is a group of tools an agent may call. Pass toolsets to
 and arguments, and what each call returns. The connection a toolset authenticates
 with is resolved in the worker and is not part of any of that.
 
+``AgentSkills`` is listed below with the toolsets, but it is a capability: pass it in
+``capabilities=[...]``.
+
 .. list-table::
    :widths: 22 40 38
    :header-rows: 1
@@ -46,6 +49,10 @@ with is resolved in the worker and is not part of any of that.
        It cannot write.
      - ``path``, the root every requested path is checked against;
        ``max_read_bytes``, ``max_output_bytes``
+   * - :doc:`HttpToolset <http>`
+     - One fixed HTTP ``GET`` endpoint on an HTTP connection, returning the response body
+     - ``endpoint``, ``query_schema`` (the only arguments the model may pass), ``headers``,
+       ``max_response_bytes``
    * - :doc:`DataFusionToolset <datafusion>`
      - SQL over Parquet, CSV and Avro files and Iceberg tables, run in the worker
      - The tables you register in ``datasource_configs``, ``allow_writes`` (off by
@@ -53,8 +60,15 @@ with is resolved in the worker and is not part of any of that.
    * - :doc:`MCPToolset <mcp>`
      - Every tool the MCP server behind ``mcp_conn_id`` exposes
      - ``.filtered()`` to offer only some of them
-   * - :doc:`AgentSkillsToolset <skills>`
-     - ``SKILL.md`` instruction bundles that the model loads when it needs one
+   * - :doc:`AgentSkills <skills>`
+     - ``SKILL.md`` instruction bundles that the model loads when it needs one, plus tools
+       to read a skill's files and run its scripts. A capability: pass it in
+       ``capabilities=[...]``
+     - ``scripts=None`` to stop skill scripts running on the worker; ``resources=False``;
+       ``inherit_env``; ``exclude_resources``; ``include`` / ``exclude`` to choose the skills
+   * - :doc:`AgentSkillsToolset <skills>` (deprecated)
+     - ``SKILL.md`` instruction bundles that the model loads when it needs one. Use the
+       ``AgentSkills`` capability instead; see :ref:`agent-skills-migration`
      - ``exclude_tools={"run_skill_script"}`` to stop skill scripts running on the
        worker; ``exclude_resources``
    * - :doc:`SandboxToolset <../sandbox/index>`
@@ -70,11 +84,12 @@ with is resolved in the worker and is not part of any of that.
 Three controls work on every toolset. ``.approval_required()`` pauses the task before a
 matching call runs, until a person approves or rejects it on the **Required Actions**
 page. It needs Airflow 3.3 or later, pauses at every step that calls a matching tool on
-Airflow 3.4 and later (once per Dag run on 3.3), and does not combine with ``durable=True`` or a ``SandboxToolset`` that provisions its
-own sandbox (:doc:`../tool_approval` lists every limit). ``.filtered()`` drops tools
-from what the model is offered, as the :ref:`MCP guide <howto/toolset:mcp-filtered>`
-shows. ``.defer_loading()`` hides a toolset's tools from the model until it searches for
-them, which pays off on a toolset with many tools (see :doc:`progressive_disclosure`).
+Airflow 3.4 and later (once per Dag run on 3.3), and does not combine with
+``enable_hitl_review=True`` or a ``SandboxToolset`` that provisions its own sandbox
+(:doc:`../tool_approval` lists every limit). ``.filtered()`` drops tools from what the
+model is offered, as the :ref:`MCP guide <howto/toolset:mcp-filtered>` shows.
+``.defer_loading()`` hides a toolset's tools from the model until it searches for them,
+which pays off on a toolset with many tools (see :doc:`progressive_disclosure`).
 In an agent written for another framework, which gets the toolset through
 ``AirflowTools``, ``.filtered()``, ``.prefixed()`` and ``.renamed()`` carry over;
 ``.approval_required()`` and ``.defer_loading()`` raise a ``TypeError`` (see
@@ -90,10 +105,10 @@ toolset to log its calls, the other converts a toolset for a LangChain agent.
     Airflow hooks as tools <hook>
     SQL databases <sql>
     Files on object storage <object_storage>
+    HTTP endpoints <http>
     Files with DataFusion <datafusion>
     MCP servers <mcp>
     Agent Skills <skills>
-    Sandboxes <../sandbox/index>
     Vendor-managed agents <managed_agent>
     LangChain tools <langchain>
     Tool call logging <logging>
@@ -109,6 +124,7 @@ Every toolset imports from the ``airflow.providers.common.ai.toolsets`` package 
         AgentSkillsToolset,
         DataFusionToolset,
         HookToolset,
+        HttpToolset,
         ManagedAgentToolset,
         MCPToolset,
         ObjectStorageToolset,
@@ -116,9 +132,10 @@ Every toolset imports from the ``airflow.providers.common.ai.toolsets`` package 
         SQLToolset,
     )
 
-``SQLToolset``, ``DataFusionToolset`` and ``MCPToolset`` depend on optional extras. If the
-extra is not installed, they raise ``AirflowOptionalProviderFeatureException``. For
-``SQLToolset`` and ``DataFusionToolset`` this happens on the first access to the name.
+``SQLToolset``, ``HttpToolset``, ``DataFusionToolset`` and ``MCPToolset`` depend on optional
+extras. If the extra is not installed, they raise ``AirflowOptionalProviderFeatureException``.
+For ``SQLToolset``, ``HttpToolset`` and ``DataFusionToolset`` this happens on the first
+access to the name.
 ``MCPToolset`` imports without its extra; it raises only when the toolset first connects
 to the MCP server.
 
@@ -165,6 +182,9 @@ Start with what you have
      - ``HookToolset``
    * - A question that is a query, against a DBAPI database
      - ``SQLToolset``
+   * - One read-only endpoint of a service that has an HTTP connection, where the model
+       fills in a few query parameters you declare
+     - ``HttpToolset``
    * - Files on an object store that the agent should read the way a person would:
        browse a directory, open a report, look at the first rows of a Parquet file
      - ``ObjectStorageToolset``
@@ -176,13 +196,13 @@ Start with what you have
      - ``MCPToolset``
    * - Procedural knowledge (how to carry out a task) rather than an endpoint
        to call
-     - ``AgentSkillsToolset``
+     - ``AgentSkills`` (:doc:`skills`), a capability passed in ``capabilities=[...]``
    * - Work that means running code the model wrote, not calling a tool you chose
      - ``SandboxToolset``
    * - Reasoning that should happen on the vendor's own infrastructure
      - ``ManagedAgentToolset`` over a vendor hook that implements the managed-agent contract
 
-The hook, SQL, object storage, DataFusion, MCP, Agent Skills and managed-agent guides each have a
+The hook, SQL, object storage, HTTP, DataFusion, MCP, Agent Skills and managed-agent guides each have a
 *When to choose it* section giving the case for choosing it, what it cannot do, an
 example that exists in this repository, and where its credentials and its work come
 from. :doc:`../sandbox/index` carries the same section for ``SandboxToolset``.
@@ -213,6 +233,10 @@ making on purpose rather than inheriting.
      - ``conn_id``; with ``conn_id=None``, the store's default credentials, such as
        the worker's AWS role
      - Worker process, against the store
+   * - ``HttpToolset``
+     - ``http_conn_id``: the connection's login, password and extras, as for any
+       ``HttpHook``
+     - Worker process, against the connection's host
    * - ``DataFusionToolset``
      - ``conn_id`` on each ``DataSourceConfig``
      - Worker process (embedded engine)
@@ -220,7 +244,11 @@ making on purpose rather than inheriting.
      - ``mcp_conn_id``, unless ``token_provider`` or ``env_provider`` supplies
        one from elsewhere
      - Remote server, or a child process on the worker host for ``stdio``
-   * - ``AgentSkillsToolset``
+   * - ``AgentSkills`` (a capability)
+     - ``GitSkills.conn_id`` for private repositories; none for local directories
+     - Worker process; a skill script runs as a subprocess of the worker, with only ``PATH``,
+       ``HOME``, locale variables and those named in ``inherit_env``
+   * - ``AgentSkillsToolset`` (deprecated)
      - ``GitSkills.conn_id`` for private repositories; none for local directories
      - Worker process
    * - ``SandboxToolset``
@@ -254,10 +282,10 @@ before it finish first, and tools emitted after it start only once it returns.
 A slow call on any of those four therefore holds up the rest of that step, not
 just its own toolset. Expect this from all four; it is not a reason to prefer
 one of them. ``ManagedAgentToolset`` sets ``sequential=False``
-deliberately, because the wait it introduces is remote. ``ObjectStorageToolset``
-leaves it unset, so its calls are not barriers, but each of them still waits for a
-hook, SQL or DataFusion call in progress: the hook, SQL, DataFusion and object storage
-toolsets run their blocking work in worker threads under one lock per task process.
+deliberately, because the wait it introduces is remote. ``ObjectStorageToolset`` and
+``HttpToolset`` leave it unset, so their calls are not barriers, but each of them still waits
+for a hook, SQL or DataFusion call in progress: the hook, SQL, DataFusion, HTTP and object
+storage toolsets run their blocking work in worker threads under one lock per task process.
 ``MCPToolset`` and ``AgentSkillsToolset`` define no tools of their own: they pass
 through whatever the upstream toolset declares, so the setting is not theirs to
 make.
@@ -285,13 +313,27 @@ the call. What counts differs by toolset:
 - ``ObjectStorageToolset`` counts invalid arguments only. A path that does not exist or
   cannot be read goes back to the model as a failed result without using the budget;
   bound repeated failed reads with ``usage_limits``.
+- ``HttpToolset`` counts invalid arguments, including a value outside the ``enum``,
+  ``pattern`` or range of its ``query_schema``, a response that is not ``2xx``, and a
+  response it cannot read as text. Failing to reach the server fails the run straight away.
+- ``AgentSkills`` counts a failed call to a skills tool, such as a resource name
+  that does not exist.
 - ``AgentSkillsToolset`` counts a failed call to a skills tool, such as a resource name
   that does not exist.
+- ``SandboxToolset`` counts invalid arguments, a sandbox error such as a missing path or a
+  file over the read limit, and a ``timeout_seconds`` that is not a positive finite number.
+  A command that exits non-zero or times out is returned as output and does not use the
+  budget. An error the model cannot fix fails the task straight away, for example a sandbox
+  that cannot be provisioned, or an attached sandbox that stops while a command runs.
+  See :ref:`sandbox-lifecycle`.
 
-These toolsets allow as many corrections as the agent's tool retry budget, pydantic-ai's
-``retries`` (one by default), the same way pydantic-ai's own toolsets do. Pass
-``max_retries`` to a toolset to give its tools a budget of their own. Once the budget is
-used up the run fails, and Airflow's task retries take over.
+Apart from ``SandboxToolset``, these toolsets allow as many corrections as the agent's tool
+retry budget, pydantic-ai's ``retries`` (one by default), the same way pydantic-ai's own
+toolsets do. Pass ``max_retries`` to a toolset, or to ``AgentSkills``, to give its tools a
+budget of their own. Once the budget is used up the run fails, and Airflow's task retries
+take over.
+``SandboxToolset`` also takes ``max_retries``, but defaults to 2 rather than the agent's
+budget; pass ``max_retries=None`` to use the agent's tool retry budget instead.
 
 .. code-block:: python
 
@@ -304,14 +346,16 @@ used up the run fails, and Airflow's task retries take over.
     )
 
 An integer ``retries`` sets both the tool budget and the output-validation budget; a
-dict such as ``{"tools": 3}`` or ``{"output": 3}`` raises only one of them. These toolsets
-used to allow exactly one correction whatever ``retries`` said, so an agent that sets
-``retries`` now applies it to them too: ``retries=0`` fails the run on the first bad
-query, and a large integer ``retries`` meant for output validation also lets a failing
-database be queried that many times. Pass ``max_retries=1`` to a toolset to keep the old
-behaviour. Outside a pydantic-ai agent (the LangChain, Strands, Google ADK, Anthropic
-tool runner, OpenAI Agents SDK and Claude Agent SDK bridges) there is no agent budget, so each tool gets one correction unless its
-toolset sets ``max_retries``.
+dict such as ``{"tools": 3}`` or ``{"output": 3}`` raises only one of them.
+``SQLToolset``, ``HookToolset``, ``DataFusionToolset`` and ``AgentSkillsToolset`` used to
+allow exactly one correction whatever ``retries`` said, so an agent that sets ``retries``
+now applies it to them too: ``retries=0`` fails the run on the first bad query, and a large
+integer ``retries`` meant for output validation also lets a failing database be queried
+that many times. Pass ``max_retries=1`` to a toolset to keep the old behaviour. Outside a
+pydantic-ai agent (the LangChain, Strands, Google ADK, Anthropic tool runner, OpenAI Agents
+SDK, Claude Agent SDK and OpenAI Codex SDK bridges) there is no agent budget, so each tool
+gets one correction unless its toolset sets ``max_retries``. ``SandboxToolset`` sets it to
+2 by default, so its tools get two.
 
 Layering
 --------

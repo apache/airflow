@@ -20,11 +20,12 @@ import asyncio
 import concurrent.futures
 import contextvars
 import functools
+import inspect
 import math
 import re
 import time
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Protocol, TypeVar, overload
+from typing import TYPE_CHECKING, Any, ParamSpec, Protocol, TypeVar, overload
 
 import pydantic_ai
 from pydantic_ai import Agent
@@ -32,10 +33,11 @@ from pydantic_ai.exceptions import ModelAPIError
 from pydantic_ai.models import infer_model
 from pydantic_ai.models.fallback import FallbackModel
 from pydantic_ai.providers import infer_provider_class
-from typing_extensions import ParamSpec
 
+from airflow.providers.common.ai.durable.member_stamp import MemberStampingModel
 from airflow.providers.common.ai.hooks.ollama import OllamaBackend
 from airflow.providers.common.ai.observability import genai_instrumentation_settings
+from airflow.providers.common.ai.utils.attempt_failure import AttemptFailureCapability
 from airflow.providers.common.ai.utils.toolset_base import MaskingCapability
 from airflow.providers.common.compat.module_loading import import_string
 from airflow.providers.common.compat.sdk import BaseHook
@@ -45,6 +47,12 @@ from airflow.providers.common.compat.sdk import BaseHook
 pydantic_ai.BANNER_ENABLED = False
 
 OutputT = TypeVar("OutputT")
+# Providers that take no credential from the connection and authenticate with the worker's ambient
+# OAuth login (Codex CLI ``auth.json`` / ChatGPT sign-in). pydantic-ai-slim 2.77.0 gave them a
+# ``base_url``, so a connection's Host would redirect that login unless the connection opts in.
+_AMBIENT_OAUTH_PROVIDERS = frozenset({"openai-codex", "openai-chatgpt"})
+_ALLOW_AMBIENT_OAUTH_HOST = "allow_ambient_oauth_host"
+
 P = ParamSpec("P")
 R = TypeVar("R")
 
@@ -67,7 +75,8 @@ class ModelReadinessBackendFactory(Protocol):
     Builds the :class:`ModelReadinessBackend` for :meth:`PydanticAIHook.ensure_model_ready`.
 
     Called with the ``model_name`` without its provider prefix and the connection host as
-    ``base_url`` (``None`` when the connection has no host). ``OllamaBackend`` is one.
+    ``base_url`` (``None`` when the connection has no host). ``OllamaBackend`` and
+    ``LMStudioBackend`` are ready-made ones.
     See :ref:`self_hosted_models_readiness_backend`.
     """
 
@@ -81,6 +90,22 @@ _UNSET: Any = object()
 
 FALLBACK_CONN_IDS_EXTRA_KEY = "fallback_conn_ids"
 MODEL_PROVIDER_EXTRA_KEY = "model_provider"
+
+# google-genai sends a request once unless its client gets retry options, while the OpenAI and
+# Anthropic SDKs retry a failed request twice by default. Google providers get the same default.
+# ``google-interactions`` is not listed: it already retries on its own.
+_DEFAULT_REQUEST_RETRIES = 2
+_PROVIDERS_WITHOUT_DEFAULT_RETRIES = frozenset({"google", "google-cloud", "google-decisions"})
+
+# The only Extra keys sent to the provider class (``account`` is Snowflake's); any other key is ignored.
+_PROVIDER_EXTRA_KEYS = frozenset({"account"})
+
+# Names a provider class may use instead of the ``api_key`` / ``base_url`` the connection's
+# password / host map to, tried in order when the class does not accept the default name.
+_CONNECTION_FIELD_ALIASES: dict[str, tuple[str, ...]] = {
+    "base_url": ("api_base", "api_host"),
+    "api_key": ("token",),
+}
 
 if TYPE_CHECKING:
     from collections.abc import Callable, MutableMapping
@@ -168,6 +193,11 @@ class PydanticAIHook(BaseHook):
 
     Covers providers that use a standard ``api_key`` + optional ``base_url``
     (OpenAI, Anthropic, Groq, Mistral, DeepSeek, Ollama, vLLM, GitHub Copilot, …).
+    The password and host are renamed to what the provider class accepts instead
+    (``base_url`` to ``api_base`` / ``api_host``, ``api_key`` to
+    ``token``), and a host the class has no parameter for is rejected with a ``ValueError``.
+    Besides the password and host, only the extra keys in ``_PROVIDER_EXTRA_KEYS``
+    (currently ``account``) are passed to the provider class; every other key is ignored.
 
     For cloud providers with non-standard auth use the dedicated subclasses:
     :class:`PydanticAIAzureHook`, :class:`PydanticAIBedrockHook`,
@@ -176,13 +206,15 @@ class PydanticAIHook(BaseHook):
     Connection fields:
         - **password**: API key
         - **host**: Base URL (optional, e.g. ``https://api.openai.com/v1``)
-        - **extra** JSON: ``{"model": "openai:gpt-5",
+        - **extra** JSON: ``{"model": "openai:gpt-6.1-sol",
           "fallback_conn_ids": ["anthropic_prod", "bedrock_dr"]}``; add
-          ``"model_provider": "openai-chat"`` to resolve bare model names on this connection
+          ``"model_provider": "openai-chat"`` to resolve bare model names on this connection.
+          ``"account"`` is also passed to the provider class as a keyword argument; any other
+          key is ignored.
 
     :param llm_conn_id: Airflow connection ID for the LLM provider.
     :param model_id: Model identifier. A name whose segment before the first ``:``
-        is itself a pydantic-ai provider (e.g. ``"openai:gpt-5"``) pins the
+        is itself a pydantic-ai provider (e.g. ``"openai:gpt-6.1-sol"``) pins the
         platform and is used verbatim -- a plain ``:`` alone is not enough, since
         some vendors' native model ids contain one of their own (e.g. Bedrock's
         version-suffixed ``"us.anthropic.claude-opus-4-6-v1:0"``, which is still a
@@ -236,6 +268,8 @@ class PydanticAIHook(BaseHook):
         self._model: Model | None = None
         self._conn: Connection | None = None
         self._conn_extra_dejson: dict[str, Any] = {}
+        self._logged_explicit_credentials = False
+        self._logged_adapted_fields = False
 
     @classmethod
     def get_hook(cls, conn_id: str, hook_params: dict | None = None):
@@ -248,7 +282,19 @@ class PydanticAIHook(BaseHook):
         :raises ValueError: if the connection's type is registered to a hook that is not a
             ``PydanticAIHook``.
         """
-        conn = cls.get_connection(conn_id)
+        return cls.get_hook_for_connection(cls.get_connection(conn_id), hook_params)
+
+    @classmethod
+    def get_hook_for_connection(cls, conn: Connection, hook_params: dict | None = None):
+        """
+        Return the hook for an already-fetched ``conn``, built with ``hook_params``.
+
+        Does what :meth:`get_hook` does after its lookup, so a caller that holds the
+        connection does not fetch it a second time.
+
+        :raises ValueError: if the connection's type is registered to a hook that is not a
+            ``PydanticAIHook``.
+        """
         hooks = _get_registered_hooks()
         # Resolved from the registry rather than from ``cls.conn_type`` or the subclasses
         # imported so far: operators call this on the base class, and a subclass from another
@@ -264,9 +310,9 @@ class PydanticAIHook(BaseHook):
         ):
             expected_types = sorted(conn_type for conn_type in hooks if conn_type.startswith("pydanticai"))
             raise ValueError(
-                f"Connection {conn_id!r} has type {conn.conn_type!r}, but a Pydantic AI hook needs "
+                f"Connection {conn.conn_id!r} has type {conn.conn_type!r}, but a Pydantic AI hook needs "
                 f"one of {expected_types}. Change the connection type to 'pydanticai', put the API key "
-                "in the API Key field (stored as the password) and the model (e.g. 'openai:gpt-5') in Model."
+                "in the API Key field (stored as the password) and the model (e.g. 'openai:gpt-6.1-sol') in Model."
             )
         # The check above guarantees a ``PydanticAIHook``. Seeding saves the second fetch of
         # this same connection its first ``get_conn`` would make.
@@ -298,7 +344,7 @@ class PydanticAIHook(BaseHook):
             "relabeling": {"password": "API Key"},
             "placeholders": {
                 "host": "https://api.openai.com/v1 (optional, for custom endpoints / Ollama)",
-                "extra": '{"model": "openai:gpt-5"}',
+                "extra": '{"model": "openai:gpt-6.1-sol"}',
             },
         }
 
@@ -321,6 +367,14 @@ class PydanticAIHook(BaseHook):
         used by OpenAI, Anthropic, Groq, Mistral, Ollama, and most other
         providers.
 
+        It also passes the ``extra`` keys listed in ``_PROVIDER_EXTRA_KEYS`` (currently
+        ``account``, when it is a non-empty string) to the provider class and ignores
+        every other ``extra`` key.
+        :meth:`get_conn` then renames ``api_key`` / ``base_url`` to a name the provider
+        class accepts, or raises ``ValueError`` when it has none for ``base_url``
+        (``api_key`` is kept, so the provider rejects it).  That adaptation only applies to this base implementation,
+        not to overrides.
+
         :param api_key: Value of ``conn.password``.
         :param base_url: Value of ``conn.host``.
         :param extra: Deserialized ``conn.extra`` JSON.
@@ -333,7 +387,70 @@ class PydanticAIHook(BaseHook):
             kwargs["api_key"] = api_key
         if base_url:
             kwargs["base_url"] = base_url
+        kwargs.update(
+            {k: extra[k] for k in _PROVIDER_EXTRA_KEYS if isinstance(extra.get(k), str) and extra[k]}
+        )
         return kwargs
+
+    def _adapt_connection_fields(
+        self, provider_name: str, provider_cls: Any, kwargs: dict[str, Any]
+    ) -> dict[str, Any]:
+        """
+        Fit the ``api_key`` / ``base_url`` derived from the connection to *provider_cls*.
+
+        Only those two derived values are touched, and only when this hook uses the base
+        :meth:`_get_provider_kwargs` -- the vendor subclasses build their own kwargs and
+        keep them verbatim.
+
+        :raises ValueError: if the provider class has no parameter the host can be sent as.
+            Skipping it would send the credentials to the provider's default endpoint.
+        """
+        if type(self)._get_provider_kwargs is not PydanticAIHook._get_provider_kwargs:
+            return kwargs
+        init = provider_cls.__init__
+        if init is object.__init__:
+            accepted: set[str] | None = set()
+        else:
+            try:
+                params = list(inspect.signature(init).parameters.values())[1:]
+            except (TypeError, ValueError):
+                return kwargs  # no introspectable signature: pass everything as is
+            accepted = (
+                None
+                if any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params)
+                else {
+                    p.name
+                    for p in params
+                    if p.kind in (inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY)
+                }
+            )
+        if accepted is None:
+            return kwargs
+        adapted = dict(kwargs)
+        for name in ("api_key", "base_url"):
+            if name not in adapted or name in accepted:
+                continue
+            value = adapted.pop(name)
+            alias = next((a for a in _CONNECTION_FIELD_ALIASES[name] if a in accepted), None)
+            if alias:
+                if alias == "api_host" and str(value).lower().startswith(("http://", "https://")):
+                    raise ValueError(
+                        f"Provider '{provider_name}' takes the Host of connection '{self.llm_conn_id}' as "
+                        "a host name, not a URL. Put the host name, with an optional port "
+                        "(e.g. 'api.x.ai' or 'api.x.ai:443'), in Host instead of a URL."
+                    )
+                adapted[alias] = value
+            elif name == "api_key":
+                # Keep the credential so the provider rejects it: skipping it silently would
+                # authenticate as a different identity.
+                adapted[name] = value
+            else:
+                raise ValueError(
+                    f"Provider '{provider_name}' has no parameter for the Host of connection "
+                    f"'{self.llm_conn_id}', so it cannot be sent. Clear Host, or use the dedicated "
+                    "connection type for this provider if there is one."
+                )
+        return adapted
 
     def _get_conn_and_extra(self) -> tuple[Connection, dict[str, Any]]:
         """Return this hook's connection and its deserialized extra, fetching at most once."""
@@ -370,6 +487,12 @@ class PydanticAIHook(BaseHook):
            and wrapped in a ``provider_factory``.
         2. **Default resolution** — delegates to pydantic-ai ``infer_model``
            which reads standard env vars (``OPENAI_API_KEY``, ``AWS_PROFILE``, …).
+           A Google model still goes through a ``provider_factory``, with no
+           credentials, so that it gets its ``retry_options``.
+
+        A Google model retries a failed request twice by default, as the OpenAI and
+        Anthropic SDKs do on their own. ``max_retries`` in ``ModelSettings`` changes
+        the number for these three.
 
         A bare ``model_id`` (one with no recognized platform prefix) is qualified with
         this connection's own platform before either of the above -- see the class
@@ -382,8 +505,9 @@ class PydanticAIHook(BaseHook):
 
         Two costs of that wrapping are worth knowing before configuring a long
         chain.  A ``timeout`` in ``ModelSettings`` is applied by pydantic-ai to
-        every model in the chain rather than to the chain as a whole, so the
-        worst-case wait is the timeout multiplied by the number of connections.
+        every attempt at every model in the chain rather than to the chain as a
+        whole, so the worst-case wait is the timeout multiplied by the number of
+        connections, and by three for each one whose requests are retried twice.
         And there is no circuit breaker: every call retries the primary first,
         so during an outage each task instance pays the primary's timeout again.
         Keep the primary's timeout short to bound both.
@@ -394,15 +518,47 @@ class PydanticAIHook(BaseHook):
             return self._model
 
         model = self._resolve_own_model()
-        fallback_models = self._resolve_fallback_models()
+        fallback_members = self._resolve_fallback_models()
         # Pin pydantic-ai's own default explicitly: the retry-layers docs pin this exact
         # scope (UnexpectedModelBehavior, UsageLimitExceeded, and ContentFilterError are
         # deliberately excluded), and pyproject has no upper bound on pydantic-ai-slim, so
         # an upstream default change would otherwise move that documented behaviour silently.
         self._model = (
-            FallbackModel(model, *fallback_models, fallback_on=(ModelAPIError,)) if fallback_models else model
+            FallbackModel(
+                *(
+                    MemberStampingModel(member, conn_id=conn_id)
+                    for conn_id, member in ((self.llm_conn_id, model), *fallback_members)
+                ),
+                fallback_on=(ModelAPIError,),
+            )
+            if fallback_members
+            else model
         )
         return self._model
+
+    def get_primary_model(self, model_id: str | None = None) -> Model:
+        """
+        Return the concrete ``Model`` for this connection, without the fallback chain.
+
+        :meth:`get_conn` wraps the primary model in a ``FallbackModel`` when fallback
+        connections are configured. A caller that needs the provider's own model class
+        (for the batch methods on ``Model``, which a ``FallbackModel`` does not have) uses
+        this instead. Every call builds a new model, so one model is never shared across
+        event loops.
+
+        :param model_id: Model to build instead of this hook's own. Resolved the same way
+            as the hook's ``model_id``: a bare name takes this connection's platform.
+        """
+        return self._resolve_own_model(model_id=model_id)
+
+    async def aget_primary_model(self, model_id: str | None = None) -> Model:
+        """
+        Return the concrete ``Model`` for this connection, for use inside an async task.
+
+        The async counterpart of :meth:`get_primary_model`; the resolution runs on the hook's
+        own worker thread for the reason given in :meth:`aget_conn`.
+        """
+        return await _run_off_loop(self.get_primary_model, model_id)
 
     async def aget_conn(self) -> Model:
         """
@@ -521,6 +677,7 @@ class PydanticAIHook(BaseHook):
     def _resolve_own_model(
         self,
         *,
+        model_id: str | None = None,
         forwarded_model_id: str | None = None,
         forwarded_from_conn_id: str | None = None,
         forwarded_model_provider: str | None = None,
@@ -528,6 +685,7 @@ class PydanticAIHook(BaseHook):
         """
         Resolve the ``Model`` for this hook's own connection, ignoring any fallback chain.
 
+        :param model_id: Model to resolve instead of the one this hook configures.
         :param forwarded_model_id: The primary connection's configured model name,
             forwarded down a fallback chain by :meth:`_resolve_fallback_models` --
             see that method's docstring for when a name is eligible to forward. A
@@ -545,7 +703,7 @@ class PydanticAIHook(BaseHook):
         # Read up front, so a bad ``model_provider`` in the extra fails even when the model name pins its own.
         model_provider = self._get_model_provider()
 
-        model_name: str | KnownModelName | None = self._get_configured_model_name()
+        model_name: str | KnownModelName | None = model_id or self._get_configured_model_name()
         forwarded = False
         if (
             not model_name
@@ -566,27 +724,65 @@ class PydanticAIHook(BaseHook):
         base_url: str | None = conn.host or None
 
         provider_kwargs = self._get_provider_kwargs(api_key, base_url, extra)
-        if provider_kwargs:
+        # The part before ``:`` keeps a ``gateway/`` prefix, so a gateway model is not built as a direct one.
+        if provider_kwargs or model_name.partition(":")[0] in _PROVIDERS_WITHOUT_DEFAULT_RETRIES:
             _kwargs = provider_kwargs  # capture for closure
-            self.log.info(
-                "Using explicit credentials for provider with model '%s': %s",
-                model_name,
-                list(provider_kwargs),
-            )
+            if provider_kwargs:
+                # Batch polling builds a model per call; the first line says it, the rest would only repeat it.
+                log_credentials = self.log.debug if self._logged_explicit_credentials else self.log.info
+                log_credentials(
+                    "Using explicit credentials for provider with model '%s': %s",
+                    model_name,
+                    list(provider_kwargs),
+                )
+                self._logged_explicit_credentials = True
 
             def _provider_factory(pname: str) -> Any:
+                if (
+                    pname in _AMBIENT_OAUTH_PROVIDERS
+                    and "base_url" in _kwargs
+                    and extra.get(_ALLOW_AMBIENT_OAUTH_HOST) is not True
+                ):
+                    raise ValueError(
+                        f"Connection '{self.llm_conn_id}' sets Host for a '{pname}' model. That provider "
+                        "authenticates with the worker's own OAuth login, not with the connection, so "
+                        "the host would receive that login. Clear Host, or set "
+                        f'"{_ALLOW_AMBIENT_OAUTH_HOST}": true in Extra if the worker\'s login is meant '
+                        "to be sent to it."
+                    )
+                provider_cls = infer_provider_class(pname)
+                kwargs = self._adapt_connection_fields(pname, provider_cls, _kwargs)
+                if kwargs.keys() != _kwargs.keys():
+                    # Same throttle as the credentials line above: batch polling rebuilds per call.
+                    log_adapted = self.log.debug if self._logged_adapted_fields else self.log.info
+                    log_adapted("Passing connection fields to provider '%s' as: %s", pname, ", ".join(kwargs))
+                    self._logged_adapted_fields = True
                 try:
-                    return infer_provider_class(pname)(**_kwargs)
+                    return provider_cls(**{**self._get_retry_kwargs(pname), **kwargs})
                 except TypeError as e:
                     raise ValueError(
                         f"Could not build provider '{pname}' from the fields on connection "
-                        f"'{self.llm_conn_id}' (fields passed: {', '.join(_kwargs)}): {e}. "
+                        f"'{self.llm_conn_id}' (fields passed: {', '.join(kwargs)}): {e}. "
                         "Not falling back to environment-variable auth, which would authenticate as a different identity."
                     ) from e
 
             return infer_model(model_name, provider_factory=_provider_factory)
 
         return infer_model(model_name)
+
+    @staticmethod
+    def _get_retry_kwargs(provider_name: str) -> dict[str, Any]:
+        """
+        Return the default ``retry_options`` for a Google provider, or an empty dict for any other.
+
+        ``max_retries`` in the ``ModelSettings`` of a request replaces the number of retries, and a
+        ``retry_options`` that :meth:`_get_provider_kwargs` returns wins over these.
+        """
+        if provider_name not in _PROVIDERS_WITHOUT_DEFAULT_RETRIES:
+            return {}
+        from google.genai.types import HttpRetryOptions  # lazy: optional dep
+
+        return {"retry_options": HttpRetryOptions(attempts=_DEFAULT_REQUEST_RETRIES + 1)}
 
     def _build_missing_model_error(self) -> ValueError:
         return ValueError(
@@ -609,7 +805,7 @@ class PydanticAIHook(BaseHook):
                 f"ensure_model_ready has no built-in readiness backend for '{model_name}' on "
                 f"connection '{self.llm_conn_id}'; only Ollama is built in. Pass backend_factory= a "
                 "callable taking model_name= and base_url= that returns an object with load(); "
-                "OllamaBackend is available for a model that Ollama serves."
+                "OllamaBackend and LMStudioBackend are available for models that Ollama and LM Studio serve."
             )
         conn, _ = self._get_conn_and_extra()
         base_url = conn.host or None
@@ -630,7 +826,8 @@ class PydanticAIHook(BaseHook):
         Opt-in, blocks the worker slot, and loads only this hook's own connection. Details and
         limits: :ref:`self_hosted_models_ensure_model_ready`.
 
-        :param timeout: Seconds to wait for the load request, passed to the backend as is.
+        :param timeout: Seconds to wait for the load request, passed to the backend as is. A backend
+            may spend it over several requests.
         :param backend_factory: Callable that takes the keyword arguments ``model_name`` (the
             resolved name without its provider prefix) and ``base_url`` (the connection host, or
             ``None``) and returns an object with ``load()`` (see ModelReadinessBackend). When
@@ -638,7 +835,9 @@ class PydanticAIHook(BaseHook):
             raises ``ValueError``. See :ref:`self_hosted_models_readiness_backend`.
         :raises ValueError: If *timeout* is not a positive finite number or no model is configured;
             also from the default ``OllamaBackend`` when neither the connection host nor the
-            ``OLLAMA_BASE_URL`` environment variable is set.
+            ``OLLAMA_BASE_URL`` environment variable is set, and from ``LMStudioBackend`` when the
+            connection has no host, the model list has an unexpected shape, or no listed model has a
+            ``key`` equal to the model name.
         :raises NotImplementedError: If *backend_factory* is not given and the model's provider
             prefix has no built-in backend (only ``ollama`` has one).
         :raises TimeoutError: If a request times out.
@@ -682,9 +881,9 @@ class PydanticAIHook(BaseHook):
             )
         return [stripped for item in raw if (stripped := item.strip())]
 
-    def _resolve_fallback_models(self) -> list[Model]:
+    def _resolve_fallback_models(self) -> list[tuple[str, Model]]:
         """
-        Resolve one ``Model`` per fallback connection, in the configured order.
+        Resolve each fallback connection's ID and ``Model``, in the configured order.
 
         Each connection is resolved through the hook registered for its own
         ``conn_type``, so a chain can mix providers whose credentials live in
@@ -694,7 +893,7 @@ class PydanticAIHook(BaseHook):
         ``model`` in ``extra`` uses that instead, but a fallback with none falls
         back to the forwarded name, qualified with *its own* platform prefix.
         Only a *bare* forwarded name is usable this way -- a forwarded name that
-        already pins a platform (e.g. ``"openai:gpt-5"``) names a model of the
+        already pins a platform (e.g. ``"openai:gpt-6.1-sol"``) names a model of the
         primary's provider, not this fallback's, so it is not applied; that
         fallback still raises "no model specified" unless its own ``extra`` sets
         a ``model``. Whether a name already pins a platform is decided by
@@ -709,7 +908,7 @@ class PydanticAIHook(BaseHook):
 
         self.log.info("Resolving LLM fallback chain: %s", " -> ".join([self.llm_conn_id, *fallback_conn_ids]))
 
-        models: list[Model] = []
+        members: list[tuple[str, Model]] = []
         seen: set[str] = set()
         for conn_id in fallback_conn_ids:
             if conn_id == self.llm_conn_id:
@@ -746,15 +945,18 @@ class PydanticAIHook(BaseHook):
                     f"{FALLBACK_CONN_IDS_EXTRA_KEY}. Chains are not resolved recursively -- list "
                     f"every provider directly on '{self.llm_conn_id}' instead."
                 )
-            models.append(
-                hook._resolve_own_model(
-                    forwarded_model_id=forwarded_model_id,
-                    forwarded_from_conn_id=self.llm_conn_id,
-                    forwarded_model_provider=forwarded_model_provider,
+            members.append(
+                (
+                    conn_id,
+                    hook._resolve_own_model(
+                        forwarded_model_id=forwarded_model_id,
+                        forwarded_from_conn_id=self.llm_conn_id,
+                        forwarded_model_provider=forwarded_model_provider,
+                    ),
                 )
             )
 
-        return models
+        return members
 
     def _get_conn_if_model_configured(self) -> Model | None:
         """Return the hook model only when the hook or connection explicitly configures one."""
@@ -817,7 +1019,10 @@ class PydanticAIHook(BaseHook):
         masker before the model sees it, whichever toolset or capability supplied the
         tool: the agent gets a
         :class:`~airflow.providers.common.ai.utils.toolset_base.MaskingCapability` after
-        any ``capabilities`` passed in.
+        any ``capabilities`` passed in. A
+        :class:`~airflow.providers.common.ai.utils.attempt_failure.AttemptFailureCapability`
+        before it makes a tool error that has to fail the attempt do so from ``CodeMode``'s
+        ``run_code`` too.
 
         :param output_type: The expected output type from the agent (default: ``str``).
         :param instructions: System-level instructions for the agent.
@@ -841,8 +1046,13 @@ class PydanticAIHook(BaseHook):
         # still wins over the provider's auto-instrumentation.
         caller_instrument = agent_kwargs.pop("instrument", _UNSET)
 
-        # Last, so it is the innermost capability; see MaskingCapability.
-        agent_kwargs["capabilities"] = [*(agent_kwargs.get("capabilities") or ()), MaskingCapability()]
+        # MaskingCapability last, so it is the innermost; see its docstring. AttemptFailureCapability
+        # is added to every agent because a capability function can build CodeMode when the run starts.
+        agent_kwargs["capabilities"] = [
+            *(agent_kwargs.get("capabilities") or ()),
+            AttemptFailureCapability(),
+            MaskingCapability(),
+        ]
 
         if spec_file is not None:
             from_file_kwargs = dict(agent_kwargs)

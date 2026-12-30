@@ -1072,3 +1072,25 @@ class TestFabPermissionOptions:
         )
 
         assert _fab_permission_options(entry) == expected
+
+    def test_adds_the_access_a_dependency_also_checks(self):
+        from fab_permissions_doc import _fab_permission_options
+
+        entry = PermissionEntry(
+            full_path="/api/v2/triggers/{trigger_id}/logs",
+            http_method="GET",
+            tag="Trigger",
+            resource="DAG.RUN or Asset",
+            required_permission="GET",
+            source_file="triggers.py",
+            also_requires=("DAG.TASK_LOGS", "on a Dag that uses the trigger"),
+        )
+
+        assert "``DAG.RUN or Asset``, and ``DAG.TASK_LOGS`` on a Dag that uses the trigger" in render_rst(
+            [entry]
+        )
+        assert _fab_permission_options(entry) == (
+            "DAGs.can_read and DAG Runs.can_read and Task Logs.can_read, "
+            "or Assets.can_read and DAGs.can_read and Task Logs.can_read",
+            "Viewer",
+        )

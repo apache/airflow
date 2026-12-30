@@ -18,13 +18,15 @@
 from __future__ import annotations
 
 import json
+import logging
 from collections.abc import Generator
 from io import BytesIO
 from typing import TYPE_CHECKING
 from unittest import mock
+from unittest.mock import ANY
 
 import pytest
-from botocore.exceptions import ClientError
+from botocore.exceptions import ClientError, WaiterError
 from moto import mock_aws
 
 from airflow.providers.amazon.aws.hooks.bedrock import (
@@ -59,6 +61,7 @@ from airflow.providers.amazon.aws.triggers.bedrock import (
     BedrockBatchInferenceScheduledTrigger,
 )
 
+from unit.amazon.aws.utils.boto_specs import get_client_class
 from unit.amazon.aws.utils.test_deferral import expect_deferral_warning
 from unit.amazon.aws.utils.test_template_fields import validate_template_fields
 
@@ -73,7 +76,7 @@ class TestBedrockInvokeModelOperator:
 
     @pytest.fixture
     def mock_runtime_conn(self) -> Generator[BaseAwsConnection, None, None]:
-        with mock.patch.object(BedrockRuntimeHook, "conn") as _conn:
+        with mock.patch.object(BedrockRuntimeHook, "conn", spec=get_client_class("bedrock-runtime")) as _conn:
             _conn.invoke_model.return_value["body"].read.return_value = json.dumps(
                 {
                     "generation": self.GENERATED_RESPONSE,
@@ -115,7 +118,7 @@ class TestBedrockCreateAgentRuntimeOperator:
             network_configuration={"networkMode": "PUBLIC"},
             create_agent_runtime_kwargs={"description": "test runtime"},
         )
-        self.operator.defer = mock.MagicMock()
+        self.operator.defer = mock.create_autospec(self.operator.defer)
 
     @pytest.mark.parametrize(
         ("wait_for_completion", "deferrable"),
@@ -126,8 +129,10 @@ class TestBedrockCreateAgentRuntimeOperator:
             pytest.param(True, True, id="defer_takes_precedence"),
         ],
     )
-    @mock.patch.object(BedrockAgentCoreControlHook, "get_waiter")
-    @mock.patch.object(BedrockAgentCoreControlHook, "conn", new_callable=mock.PropertyMock)
+    @mock.patch.object(BedrockAgentCoreControlHook, "get_waiter", autospec=True)
+    @mock.patch.object(
+        BedrockAgentCoreControlHook, "conn", spec=get_client_class("bedrock-agentcore-control")
+    )
     def test_create_agent_runtime_wait_combinations(
         self,
         mock_conn,
@@ -135,9 +140,7 @@ class TestBedrockCreateAgentRuntimeOperator:
         wait_for_completion,
         deferrable,
     ):
-        mock_client = mock.MagicMock()
-        mock_conn.return_value = mock_client
-        mock_client.create_agent_runtime.return_value = {
+        mock_conn.create_agent_runtime.return_value = {
             "agentRuntimeArn": self.AGENT_RUNTIME_ARN,
             "agentRuntimeId": self.AGENT_RUNTIME_ID,
             "agentRuntimeVersion": self.AGENT_RUNTIME_VERSION,
@@ -150,7 +153,7 @@ class TestBedrockCreateAgentRuntimeOperator:
             response = self.operator.execute({})
 
         assert response == self.AGENT_RUNTIME_ARN
-        mock_client.create_agent_runtime.assert_called_once_with(
+        mock_conn.create_agent_runtime.assert_called_once_with(
             agentRuntimeName="test-runtime",
             agentRuntimeArtifact={"containerConfiguration": {"containerUri": "image_uri"}},
             roleArn="role_arn",
@@ -160,7 +163,7 @@ class TestBedrockCreateAgentRuntimeOperator:
         assert self.operator.defer.call_count == deferrable
 
         if wait_for_completion and not deferrable:
-            mock_get_waiter.assert_called_once_with("agent_runtime_ready")
+            mock_get_waiter.assert_called_once_with(ANY, "agent_runtime_ready")
             mock_get_waiter.return_value.wait.assert_called_once_with(
                 agentRuntimeId=self.AGENT_RUNTIME_ID,
                 agentRuntimeVersion=self.AGENT_RUNTIME_VERSION,
@@ -169,11 +172,11 @@ class TestBedrockCreateAgentRuntimeOperator:
         else:
             mock_get_waiter.assert_not_called()
 
-    @mock.patch.object(BedrockAgentCoreControlHook, "conn", new_callable=mock.PropertyMock)
+    @mock.patch.object(
+        BedrockAgentCoreControlHook, "conn", spec=get_client_class("bedrock-agentcore-control")
+    )
     def test_create_agent_runtime_no_extra_kwargs(self, mock_conn):
-        mock_client = mock.MagicMock()
-        mock_conn.return_value = mock_client
-        mock_client.create_agent_runtime.return_value = {
+        mock_conn.create_agent_runtime.return_value = {
             "agentRuntimeArn": self.AGENT_RUNTIME_ARN,
             "agentRuntimeId": self.AGENT_RUNTIME_ID,
             "agentRuntimeVersion": self.AGENT_RUNTIME_VERSION,
@@ -190,7 +193,7 @@ class TestBedrockCreateAgentRuntimeOperator:
 
         operator.execute({})
 
-        mock_client.create_agent_runtime.assert_called_once_with(
+        mock_conn.create_agent_runtime.assert_called_once_with(
             agentRuntimeName="test-runtime",
             agentRuntimeArtifact={"containerConfiguration": {"containerUri": "image_uri"}},
             roleArn="role_arn",
@@ -219,11 +222,9 @@ class TestBedrockCreateAgentRuntimeOperator:
 class TestBedrockInvokeAgentRuntimeOperator:
     AGENT_RUNTIME_ARN = "arn:aws:bedrock-agentcore:us-east-1:123456789012:runtime/test"
 
-    @mock.patch.object(BedrockAgentCoreHook, "conn", new_callable=mock.PropertyMock)
+    @mock.patch.object(BedrockAgentCoreHook, "conn", spec=get_client_class("bedrock-agentcore"))
     def test_invoke_agent_runtime_json_response(self, mock_conn):
-        mock_client = mock.MagicMock()
-        mock_conn.return_value = mock_client
-        mock_client.invoke_agent_runtime.return_value = {
+        mock_conn.invoke_agent_runtime.return_value = {
             "runtimeSessionId": "session_id",
             "contentType": "application/json",
             "statusCode": 200,
@@ -245,7 +246,7 @@ class TestBedrockInvokeAgentRuntimeOperator:
             "statusCode": 200,
             "response": {"answer": "hello"},
         }
-        mock_client.invoke_agent_runtime.assert_called_once_with(
+        mock_conn.invoke_agent_runtime.assert_called_once_with(
             agentRuntimeArn=self.AGENT_RUNTIME_ARN,
             payload=b'{"prompt": "hello"}',
             contentType="application/json",
@@ -253,11 +254,9 @@ class TestBedrockInvokeAgentRuntimeOperator:
             runtimeSessionId="session_id",
         )
 
-    @mock.patch.object(BedrockAgentCoreHook, "conn", new_callable=mock.PropertyMock)
+    @mock.patch.object(BedrockAgentCoreHook, "conn", spec=get_client_class("bedrock-agentcore"))
     def test_invoke_agent_runtime_text_response(self, mock_conn):
-        mock_client = mock.MagicMock()
-        mock_conn.return_value = mock_client
-        mock_client.invoke_agent_runtime.return_value = {
+        mock_conn.invoke_agent_runtime.return_value = {
             "contentType": "text/plain",
             "statusCode": 200,
             "response": BytesIO(b"hello"),
@@ -273,18 +272,16 @@ class TestBedrockInvokeAgentRuntimeOperator:
         response = operator.execute({})
 
         assert response["response"] == "hello"
-        mock_client.invoke_agent_runtime.assert_called_once_with(
+        mock_conn.invoke_agent_runtime.assert_called_once_with(
             agentRuntimeArn=self.AGENT_RUNTIME_ARN,
             payload=b"hello",
             contentType="text/plain",
             accept="text/plain",
         )
 
-    @mock.patch.object(BedrockAgentCoreHook, "conn", new_callable=mock.PropertyMock)
+    @mock.patch.object(BedrockAgentCoreHook, "conn", spec=get_client_class("bedrock-agentcore"))
     def test_invoke_agent_runtime_prunes_none_content_type_and_accept(self, mock_conn):
-        mock_client = mock.MagicMock()
-        mock_conn.return_value = mock_client
-        mock_client.invoke_agent_runtime.return_value = {
+        mock_conn.invoke_agent_runtime.return_value = {
             "statusCode": 200,
             "response": BytesIO(b"hello"),
         }
@@ -298,7 +295,7 @@ class TestBedrockInvokeAgentRuntimeOperator:
 
         operator.execute({})
 
-        mock_client.invoke_agent_runtime.assert_called_once_with(
+        mock_conn.invoke_agent_runtime.assert_called_once_with(
             agentRuntimeArn=self.AGENT_RUNTIME_ARN,
             payload=b"hello",
         )
@@ -325,8 +322,10 @@ class TestBedrockDeleteAgentRuntimeOperator:
             pytest.param(True, True, id="defer_takes_precedence"),
         ],
     )
-    @mock.patch.object(BedrockAgentCoreControlHook, "get_waiter")
-    @mock.patch.object(BedrockAgentCoreControlHook, "conn", new_callable=mock.PropertyMock)
+    @mock.patch.object(BedrockAgentCoreControlHook, "get_waiter", autospec=True)
+    @mock.patch.object(
+        BedrockAgentCoreControlHook, "conn", spec=get_client_class("bedrock-agentcore-control")
+    )
     def test_delete_agent_runtime_wait_combinations(
         self,
         mock_conn,
@@ -334,25 +333,23 @@ class TestBedrockDeleteAgentRuntimeOperator:
         wait_for_completion,
         deferrable,
     ):
-        mock_client = mock.MagicMock()
-        mock_conn.return_value = mock_client
-        mock_client.delete_agent_runtime.return_value = {}
+        mock_conn.delete_agent_runtime.return_value = {}
         operator = BedrockDeleteAgentRuntimeOperator(
             task_id="delete_agent_runtime",
             agent_runtime_id=self.AGENT_RUNTIME_ID,
             wait_for_completion=wait_for_completion,
             deferrable=deferrable,
         )
-        operator.defer = mock.MagicMock()
+        operator.defer = mock.create_autospec(operator.defer)
 
         with expect_deferral_warning(deferrable=deferrable, wait_for_completion=wait_for_completion):
             operator.execute({})
 
-        mock_client.delete_agent_runtime.assert_called_once_with(agentRuntimeId=self.AGENT_RUNTIME_ID)
+        mock_conn.delete_agent_runtime.assert_called_once_with(agentRuntimeId=self.AGENT_RUNTIME_ID)
         assert operator.defer.call_count == deferrable
 
         if wait_for_completion and not deferrable:
-            mock_get_waiter.assert_called_once_with("agent_runtime_deleted")
+            mock_get_waiter.assert_called_once_with(ANY, "agent_runtime_deleted")
             mock_get_waiter.return_value.wait.assert_called_once_with(
                 agentRuntimeId=self.AGENT_RUNTIME_ID,
                 WaiterConfig={"Delay": 60, "MaxAttempts": 20},
@@ -409,7 +406,7 @@ class TestBedrockCustomizeModelOperator:
 
     @pytest.fixture
     def mock_conn(self) -> Generator[BaseAwsConnection, None, None]:
-        with mock.patch.object(BedrockHook, "conn") as _conn:
+        with mock.patch.object(BedrockHook, "conn", spec=get_client_class("bedrock")) as _conn:
             _conn.create_model_customization_job.return_value = {
                 "ResponseMetadata": {"HTTPStatusCode": 201},
                 "jobArn": self.CUSTOMIZE_JOB_ARN,
@@ -442,7 +439,7 @@ class TestBedrockCustomizeModelOperator:
             training_data_uri="s3://uri",
             output_data_uri="s3://uri/output",
         )
-        self.operator.defer = mock.MagicMock()
+        self.operator.defer = mock.create_autospec(self.operator.defer)
 
     @pytest.mark.parametrize(
         ("wait_for_completion", "deferrable"),
@@ -452,7 +449,7 @@ class TestBedrockCustomizeModelOperator:
             pytest.param(False, True, id="defer_overrides_no_wait"),
         ],
     )
-    @mock.patch.object(BedrockHook, "get_waiter")
+    @mock.patch.object(BedrockHook, "get_waiter", autospec=True)
     def test_customize_model_wait_combinations(
         self, _, wait_for_completion, deferrable, mock_conn, bedrock_hook
     ):
@@ -492,7 +489,7 @@ class TestBedrockCustomizeModelOperator:
             pytest.param([success], False, id="no_conflict_and_not_ensure_unique"),
         ],
     )
-    @mock.patch.object(BedrockHook, "get_waiter")
+    @mock.patch.object(BedrockHook, "get_waiter", autospec=True)
     def test_ensure_unique_job_name(self, _, side_effect, ensure_unique_name, mock_conn, bedrock_hook):
         mock_conn.create_model_customization_job.side_effect = side_effect
         self.operator.ensure_unique_job_name = ensure_unique_name
@@ -521,7 +518,7 @@ class TestBedrockCreateProvisionedModelThroughputOperator:
 
     @pytest.fixture
     def mock_conn(self) -> Generator[BaseAwsConnection, None, None]:
-        with mock.patch.object(BedrockHook, "conn") as _conn:
+        with mock.patch.object(BedrockHook, "conn", spec=get_client_class("bedrock")) as _conn:
             _conn.create_provisioned_model_throughput.return_value = {"provisionedModelArn": self.MODEL_ARN}
             yield _conn
 
@@ -538,7 +535,7 @@ class TestBedrockCreateProvisionedModelThroughputOperator:
             provisioned_model_name="testProvisionedModelName",
             model_id="test_model_arn",
         )
-        self.operator.defer = mock.MagicMock()
+        self.operator.defer = mock.create_autospec(self.operator.defer)
 
     @pytest.mark.parametrize(
         ("wait_for_completion", "deferrable"),
@@ -548,7 +545,7 @@ class TestBedrockCreateProvisionedModelThroughputOperator:
             pytest.param(False, True, id="defer_overrides_no_wait"),
         ],
     )
-    @mock.patch.object(BedrockHook, "get_waiter")
+    @mock.patch.object(BedrockHook, "get_waiter", autospec=True)
     def test_provisioned_model_wait_combinations(
         self, _, wait_for_completion, deferrable, mock_conn, bedrock_hook
     ):
@@ -571,7 +568,7 @@ class TestBedrockCreateKnowledgeBaseOperator:
 
     @pytest.fixture
     def mock_conn(self) -> Generator[BaseAwsConnection, None, None]:
-        with mock.patch.object(BedrockAgentHook, "conn") as _conn:
+        with mock.patch.object(BedrockAgentHook, "conn", spec=get_client_class("bedrock-agent")) as _conn:
             _conn.create_knowledge_base.return_value = {
                 "knowledgeBase": {"knowledgeBaseId": self.KNOWLEDGE_BASE_ID}
             }
@@ -602,7 +599,7 @@ class TestBedrockCreateKnowledgeBaseOperator:
                 },
             },
         )
-        self.operator.defer = mock.MagicMock()
+        self.operator.defer = mock.create_autospec(self.operator.defer)
 
     @pytest.mark.parametrize(
         ("wait_for_completion", "deferrable"),
@@ -612,7 +609,7 @@ class TestBedrockCreateKnowledgeBaseOperator:
             pytest.param(False, True, id="defer_overrides_no_wait"),
         ],
     )
-    @mock.patch.object(BedrockAgentHook, "get_waiter")
+    @mock.patch.object(BedrockAgentHook, "get_waiter", autospec=True)
     def test_create_knowledge_base_wait_combinations(
         self, _, wait_for_completion, deferrable, mock_conn, bedrock_hook
     ):
@@ -684,7 +681,7 @@ class TestBedrockCreateKnowledgeBaseOperator:
             success_response = {"knowledgeBase": {"knowledgeBaseId": self.KNOWLEDGE_BASE_ID}}
             mock_conn.create_knowledge_base.side_effect = [validation_error, success_response]
 
-            with mock.patch("airflow.providers.amazon.aws.operators.bedrock.sleep"):
+            with mock.patch("airflow.providers.amazon.aws.operators.bedrock.sleep", autospec=True):
                 result = self.operator.execute({})
             assert result == self.KNOWLEDGE_BASE_ID
             assert mock_conn.create_knowledge_base.call_count == 2
@@ -694,7 +691,7 @@ class TestBedrockCreateKnowledgeBaseOperator:
                 self.operator.execute({})
             assert mock_conn.create_knowledge_base.call_count == 1
 
-    @mock.patch("airflow.providers.amazon.aws.operators.bedrock.sleep")
+    @mock.patch("airflow.providers.amazon.aws.operators.bedrock.sleep", autospec=True)
     def test_retry_exhaustion_raises_original_error(self, mock_sleep, mock_conn):
         """Test that original error is raised when retries are exhausted."""
         error_403 = self._create_validation_error(
@@ -718,7 +715,7 @@ class TestBedrockCreateDataSourceOperator:
 
     @pytest.fixture
     def mock_conn(self) -> Generator[BaseAwsConnection, None, None]:
-        with mock.patch.object(BedrockAgentHook, "conn") as _conn:
+        with mock.patch.object(BedrockAgentHook, "conn", spec=get_client_class("bedrock-agent")) as _conn:
             _conn.create_data_source.return_value = {"dataSource": {"dataSourceId": self.DATA_SOURCE_ID}}
             yield _conn
 
@@ -750,7 +747,7 @@ class TestBedrockIngestDataOperator:
 
     @pytest.fixture
     def mock_conn(self) -> Generator[BaseAwsConnection, None, None]:
-        with mock.patch.object(BedrockAgentHook, "conn") as _conn:
+        with mock.patch.object(BedrockAgentHook, "conn", spec=get_client_class("bedrock-agent")) as _conn:
             _conn.start_ingestion_job.return_value = {
                 "ingestionJob": {"ingestionJobId": self.INGESTION_JOB_ID}
             }
@@ -783,11 +780,11 @@ class TestBedrockIngestDataOperator:
             pytest.param(False, True, id="defer_overrides_no_wait"),
         ],
     )
-    @mock.patch.object(BedrockAgentHook, "get_waiter")
+    @mock.patch.object(BedrockAgentHook, "get_waiter", autospec=True)
     def test_ingest_data_wait_combinations(self, mock_get_waiter, wait_for_completion, deferrable, mock_conn):
         self.operator.wait_for_completion = wait_for_completion
         self.operator.deferrable = deferrable
-        self.operator.defer = mock.MagicMock()
+        self.operator.defer = mock.create_autospec(self.operator.defer)
 
         with expect_deferral_warning(deferrable=deferrable, wait_for_completion=wait_for_completion):
             response = self.operator.execute({})
@@ -808,8 +805,10 @@ class TestBedrockIngestDataOperator:
             operation_name="StartIngestionJob",
         )
 
-    @mock.patch("airflow.providers.amazon.aws.operators.bedrock.sleep")
-    @mock.patch("airflow.providers.amazon.aws.operators.bedrock.BedrockIngestDataOperator.log")
+    @mock.patch("airflow.providers.amazon.aws.operators.bedrock.sleep", autospec=True)
+    @mock.patch(
+        "airflow.providers.amazon.aws.operators.bedrock.BedrockIngestDataOperator.log", spec=logging.Logger
+    )
     def test_retry_multiple_attempts_with_logging(self, mock_log, mock_sleep, mock_conn):
         """Test multiple retry attempts with proper logging."""
         error_404 = self._create_validation_error("Dependency error document status code: 404")
@@ -835,7 +834,7 @@ class TestBedrockIngestDataOperator:
         ]
         mock_log.info.assert_has_calls(expected_info_calls)
 
-    @mock.patch("airflow.providers.amazon.aws.operators.bedrock.sleep")
+    @mock.patch("airflow.providers.amazon.aws.operators.bedrock.sleep", autospec=True)
     def test_retry_exhaustion_raises_original_error(self, mock_sleep, mock_conn):
         """Test that original error is raised when retries are exhausted."""
         error_404 = self._create_validation_error("Dependency error document status code: 404")
@@ -872,7 +871,7 @@ class TestBedrockIngestDataOperator:
             success_response = {"ingestionJob": {"ingestionJobId": self.INGESTION_JOB_ID}}
             mock_conn.start_ingestion_job.side_effect = [validation_error, success_response]
 
-            with mock.patch("airflow.providers.amazon.aws.operators.bedrock.sleep"):
+            with mock.patch("airflow.providers.amazon.aws.operators.bedrock.sleep", autospec=True):
                 result = self.operator.execute({})
             assert result == self.INGESTION_JOB_ID
             assert mock_conn.start_ingestion_job.call_count == 2
@@ -992,12 +991,10 @@ class TestBedrockRaGOperator:
             with pytest.raises(AttributeError):
                 op.validate_inputs()
 
-    @mock.patch.object(BedrockAgentRuntimeHook, "conn", new_callable=mock.PropertyMock)
+    @mock.patch.object(BedrockAgentRuntimeHook, "conn", spec=get_client_class("bedrock-agent-runtime"))
     def test_source_type_normalized_in_execute_not_init(self, mock_conn):
         """source_type upper-casing must happen in execute(), after templating, not in __init__."""
-        mock_client = mock.MagicMock()
-        mock_client.retrieve_and_generate.return_value = {"output": {"text": "answer"}, "citations": []}
-        mock_conn.return_value = mock_client
+        mock_conn.retrieve_and_generate.return_value = {"output": {"text": "answer"}, "citations": []}
 
         op = BedrockRaGOperator(
             task_id="test_rag",
@@ -1114,7 +1111,7 @@ class TestBedrockBatchInferenceOperator:
 
     @pytest.fixture
     def mock_conn(self) -> Generator[BaseAwsConnection, None, None]:
-        with mock.patch.object(BedrockHook, "conn") as _conn:
+        with mock.patch.object(BedrockHook, "conn", spec=get_client_class("bedrock")) as _conn:
             _conn.create_model_invocation_job.return_value = {"jobArn": self.JOB_ARN}
             yield _conn
 
@@ -1135,7 +1132,7 @@ class TestBedrockBatchInferenceOperator:
             invoke_kwargs=self.INVOKE_KWARGS,
             **kwargs,
         )
-        operator.defer = mock.MagicMock()
+        operator.defer = mock.create_autospec(operator.defer)
         return operator
 
     def setup_method(self):
@@ -1149,7 +1146,7 @@ class TestBedrockBatchInferenceOperator:
             pytest.param(False, True, id="defer_overrides_no_wait"),
         ],
     )
-    @mock.patch.object(BedrockHook, "get_waiter")
+    @mock.patch.object(BedrockHook, "get_waiter", autospec=True)
     def test_customize_model_wait_combinations(
         self, _, wait_for_completion, deferrable, mock_conn, bedrock_hook
     ):
@@ -1200,6 +1197,26 @@ class TestBedrockBatchInferenceOperator:
 
 GUARDRAIL_NAME = "test-guardrail"
 GUARDRAIL_ID = "abc123"
+GUARDRAIL_WAIT_CASES = [
+    pytest.param({}, {"Delay": 2, "MaxAttempts": 60}, id="default_wait"),
+    pytest.param(
+        {"waiter_delay": 1, "waiter_max_attempts": 3}, {"Delay": 1, "MaxAttempts": 3}, id="custom_wait"
+    ),
+    pytest.param({"wait_for_completion": False}, None, id="no_wait"),
+]
+
+
+def _assert_guardrail_waiter_called(mock_get_waiter, expected_waiter_config, call_count=1):
+    if expected_waiter_config is None:
+        mock_get_waiter.assert_not_called()
+    else:
+        wait_call = mock.call(
+            guardrailIdentifier=GUARDRAIL_ID,
+            guardrailVersion="DRAFT",
+            WaiterConfig=expected_waiter_config,
+        )
+        assert mock_get_waiter.call_args_list == [mock.call(mock.ANY, "guardrail_ready")] * call_count
+        assert mock_get_waiter.return_value.wait.call_args_list == [wait_call] * call_count
 
 
 class TestBedrockCreateGuardrailOperator:
@@ -1211,27 +1228,36 @@ class TestBedrockCreateGuardrailOperator:
             blocked_outputs_messaging="Output blocked.",
         )
 
-    @mock.patch.object(BedrockHook, "conn", new_callable=mock.PropertyMock)
-    def test_execute(self, mock_conn):
-        mock_client = mock.MagicMock()
-        mock_client.create_guardrail.return_value = {
+    @pytest.mark.parametrize(("wait_kwargs", "expected_waiter_config"), GUARDRAIL_WAIT_CASES)
+    @mock.patch.object(BedrockHook, "get_waiter", autospec=True)
+    @mock.patch.object(BedrockHook, "conn", spec=get_client_class("bedrock"))
+    def test_execute(self, mock_conn, mock_get_waiter, wait_kwargs, expected_waiter_config):
+        op = BedrockCreateGuardrailOperator(
+            task_id="create_guardrail",
+            guardrail_name=GUARDRAIL_NAME,
+            blocked_input_messaging="Input blocked.",
+            blocked_outputs_messaging="Output blocked.",
+            **wait_kwargs,
+        )
+        mock_conn.create_guardrail.return_value = {
             "guardrailId": GUARDRAIL_ID,
             "guardrailArn": "arn:aws:bedrock:us-east-1:123456789012:guardrail/abc123",
             "version": "DRAFT",
         }
-        mock_conn.return_value = mock_client
 
-        result = self.operator.execute({})
+        result = op.execute({})
 
-        mock_client.create_guardrail.assert_called_once_with(
+        mock_conn.create_guardrail.assert_called_once_with(
             name=GUARDRAIL_NAME,
             blockedInputMessaging="Input blocked.",
             blockedOutputsMessaging="Output blocked.",
         )
         assert result == GUARDRAIL_ID
+        _assert_guardrail_waiter_called(mock_get_waiter, expected_waiter_config)
 
-    @mock.patch.object(BedrockHook, "conn", new_callable=mock.PropertyMock)
-    def test_execute_with_policies(self, mock_conn):
+    @mock.patch.object(BedrockHook, "get_waiter", autospec=True)
+    @mock.patch.object(BedrockHook, "conn", spec=get_client_class("bedrock"))
+    def test_execute_with_policies(self, mock_conn, _):
         op = BedrockCreateGuardrailOperator(
             task_id="create_guardrail",
             guardrail_name=GUARDRAIL_NAME,
@@ -1242,34 +1268,32 @@ class TestBedrockCreateGuardrailOperator:
                 "filtersConfig": [{"type": "HATE", "inputStrength": "HIGH", "outputStrength": "HIGH"}]
             },
         )
-        mock_client = mock.MagicMock()
-        mock_client.create_guardrail.return_value = {"guardrailId": GUARDRAIL_ID}
-        mock_conn.return_value = mock_client
+        mock_conn.create_guardrail.return_value = {"guardrailId": GUARDRAIL_ID}
 
         result = op.execute({})
 
-        call_kwargs = mock_client.create_guardrail.call_args[1]
+        call_kwargs = mock_conn.create_guardrail.call_args[1]
         assert call_kwargs["name"] == GUARDRAIL_NAME
         assert call_kwargs["description"] == "Test guardrail"
         assert "contentPolicyConfig" in call_kwargs
         assert result == GUARDRAIL_ID
 
-    @mock.patch.object(BedrockHook, "get_guardrail_id_by_name", return_value=GUARDRAIL_ID)
-    @mock.patch.object(BedrockHook, "conn", new_callable=mock.PropertyMock)
-    def test_execute_skip_existing(self, mock_conn, mock_get_id):
-        mock_client = mock.MagicMock()
-        mock_client.create_guardrail.side_effect = ClientError(
+    @mock.patch.object(BedrockHook, "get_waiter", autospec=True)
+    @mock.patch.object(BedrockHook, "get_guardrail_id_by_name", return_value=GUARDRAIL_ID, autospec=True)
+    @mock.patch.object(BedrockHook, "conn", spec=get_client_class("bedrock"))
+    def test_execute_skip_existing(self, mock_conn, mock_get_id, mock_get_waiter):
+        mock_conn.create_guardrail.side_effect = ClientError(
             {"Error": {"Code": "ConflictException", "Message": "Already exists"}},
             "CreateGuardrail",
         )
-        mock_conn.return_value = mock_client
 
         result = self.operator.execute({})
 
         assert result == GUARDRAIL_ID
-        mock_get_id.assert_called_once_with(GUARDRAIL_NAME)
+        mock_get_id.assert_called_once_with(ANY, GUARDRAIL_NAME)
+        _assert_guardrail_waiter_called(mock_get_waiter, {"Delay": 2, "MaxAttempts": 60})
 
-    @mock.patch.object(BedrockHook, "conn", new_callable=mock.PropertyMock)
+    @mock.patch.object(BedrockHook, "conn", spec=get_client_class("bedrock"))
     def test_execute_fail_on_conflict(self, mock_conn):
         op = BedrockCreateGuardrailOperator(
             task_id="create_guardrail",
@@ -1278,25 +1302,21 @@ class TestBedrockCreateGuardrailOperator:
             blocked_outputs_messaging="Output blocked.",
             if_exists="fail",
         )
-        mock_client = mock.MagicMock()
-        mock_client.create_guardrail.side_effect = ClientError(
+        mock_conn.create_guardrail.side_effect = ClientError(
             {"Error": {"Code": "ConflictException", "Message": "Already exists"}},
             "CreateGuardrail",
         )
-        mock_conn.return_value = mock_client
 
         with pytest.raises(ClientError):
             op.execute({})
 
-    @mock.patch.object(BedrockHook, "get_guardrail_id_by_name", return_value=None)
-    @mock.patch.object(BedrockHook, "conn", new_callable=mock.PropertyMock)
+    @mock.patch.object(BedrockHook, "get_guardrail_id_by_name", return_value=None, autospec=True)
+    @mock.patch.object(BedrockHook, "conn", spec=get_client_class("bedrock"))
     def test_execute_skip_existing_not_found(self, mock_conn, mock_get_id):
-        mock_client = mock.MagicMock()
-        mock_client.create_guardrail.side_effect = ClientError(
+        mock_conn.create_guardrail.side_effect = ClientError(
             {"Error": {"Code": "ConflictException", "Message": "Already exists"}},
             "CreateGuardrail",
         )
-        mock_conn.return_value = mock_client
 
         with pytest.raises(ClientError):
             self.operator.execute({})
@@ -1308,37 +1328,107 @@ class TestBedrockCreateGuardrailOperator:
 GUARDRAIL_ID = "abc123"
 
 
+def _build_guardrail_in_transition_error(operation_name: str) -> ClientError:
+    return ClientError(
+        {
+            "Error": {
+                "Code": "ValidationException",
+                "Message": "This guardrail can't be modified at this time.",
+            }
+        },
+        operation_name,
+    )
+
+
 class TestBedrockDeleteGuardrailOperator:
+    IN_TRANSITION_ERROR = _build_guardrail_in_transition_error("DeleteGuardrail")
+    CONFLICT_ERROR = ClientError(
+        {"Error": {"Code": "ConflictException", "Message": "Conflict"}}, "DeleteGuardrail"
+    )
+
     def setup_method(self):
         self.operator = BedrockDeleteGuardrailOperator(
             task_id="delete_guardrail",
             guardrail_identifier=GUARDRAIL_ID,
         )
 
-    @mock.patch.object(BedrockHook, "conn", new_callable=mock.PropertyMock)
+    @mock.patch.object(BedrockHook, "conn", spec=get_client_class("bedrock"))
     def test_execute(self, mock_conn):
-        mock_client = mock.MagicMock()
-        mock_conn.return_value = mock_client
 
         self.operator.execute({})
 
-        mock_client.delete_guardrail.assert_called_once_with(guardrailIdentifier=GUARDRAIL_ID)
+        mock_conn.delete_guardrail.assert_called_once_with(guardrailIdentifier=GUARDRAIL_ID)
 
-    @mock.patch.object(BedrockHook, "conn", new_callable=mock.PropertyMock)
+    @mock.patch.object(BedrockHook, "conn", spec=get_client_class("bedrock"))
     def test_execute_with_version(self, mock_conn):
         op = BedrockDeleteGuardrailOperator(
             task_id="delete_guardrail",
             guardrail_identifier=GUARDRAIL_ID,
             guardrail_version="1",
         )
-        mock_client = mock.MagicMock()
-        mock_conn.return_value = mock_client
 
         op.execute({})
 
-        mock_client.delete_guardrail.assert_called_once_with(
+        mock_conn.delete_guardrail.assert_called_once_with(
             guardrailIdentifier=GUARDRAIL_ID, guardrailVersion="1"
         )
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            pytest.param(IN_TRANSITION_ERROR, id="in_transition"),
+            pytest.param(CONFLICT_ERROR, id="conflict"),
+        ],
+    )
+    @mock.patch("time.sleep", return_value=None, autospec=True)
+    @mock.patch.object(BedrockHook, "conn", spec=get_client_class("bedrock"))
+    def test_execute_retries_while_guardrail_is_in_transition(self, mock_conn, mock_sleep, error):
+        mock_conn.delete_guardrail.side_effect = [error, error, {}]
+
+        self.operator.execute({})
+
+        assert mock_conn.delete_guardrail.call_count == 3
+        assert mock_sleep.call_args_list == [mock.call(2), mock.call(2)]
+
+    @mock.patch("time.sleep", return_value=None, autospec=True)
+    @mock.patch.object(BedrockHook, "conn", spec=get_client_class("bedrock"))
+    def test_execute_stops_retrying_after_max_attempts(self, mock_conn, mock_sleep):
+        op = BedrockDeleteGuardrailOperator(
+            task_id="delete_guardrail",
+            guardrail_identifier=GUARDRAIL_ID,
+            waiter_delay=7,
+            waiter_max_attempts=2,
+        )
+        mock_conn.delete_guardrail.side_effect = self.IN_TRANSITION_ERROR
+
+        with pytest.raises(ClientError):
+            op.execute({})
+
+        assert mock_conn.delete_guardrail.call_count == 2
+        mock_sleep.assert_called_once_with(7)
+
+    @pytest.mark.parametrize(
+        ("code", "message"),
+        [
+            pytest.param("ValidationException", "Invalid guardrail identifier", id="other_message"),
+            pytest.param(
+                "AccessDeniedException", "This guardrail can't be modified at this time.", id="other_code"
+            ),
+        ],
+    )
+    @mock.patch("time.sleep", return_value=None, autospec=True)
+    @mock.patch.object(BedrockHook, "conn", spec=get_client_class("bedrock"))
+    def test_execute_does_not_retry_other_errors(self, mock_conn, mock_sleep, code, message):
+        mock_conn.delete_guardrail.side_effect = [
+            self.IN_TRANSITION_ERROR,
+            ClientError({"Error": {"Code": code, "Message": message}}, "DeleteGuardrail"),
+        ]
+
+        with pytest.raises(ClientError, match=message):
+            self.operator.execute({})
+
+        assert mock_conn.delete_guardrail.call_count == 2
+        mock_sleep.assert_called_once_with(2)
 
     def test_template_fields(self):
         validate_template_fields(self.operator)
@@ -1351,40 +1441,79 @@ class TestBedrockCreateGuardrailVersionOperator:
             guardrail_identifier=GUARDRAIL_ID,
         )
 
-    @mock.patch.object(BedrockHook, "conn", new_callable=mock.PropertyMock)
-    def test_execute(self, mock_conn):
-        mock_client = mock.MagicMock()
-        mock_client.create_guardrail_version.return_value = {
+    @pytest.mark.parametrize(("wait_kwargs", "expected_waiter_config"), GUARDRAIL_WAIT_CASES)
+    @mock.patch.object(BedrockHook, "get_waiter", autospec=True)
+    @mock.patch.object(BedrockHook, "conn", spec=get_client_class("bedrock"))
+    def test_execute(self, mock_conn, mock_get_waiter, wait_kwargs, expected_waiter_config):
+        op = BedrockCreateGuardrailVersionOperator(
+            task_id="create_guardrail_version",
+            guardrail_identifier=GUARDRAIL_ID,
+            **wait_kwargs,
+        )
+        mock_conn.create_guardrail_version.return_value = {
             "guardrailId": GUARDRAIL_ID,
             "version": "1",
         }
-        mock_conn.return_value = mock_client
 
-        result = self.operator.execute({})
+        result = op.execute({})
 
-        mock_client.create_guardrail_version.assert_called_once_with(guardrailIdentifier=GUARDRAIL_ID)
+        mock_conn.create_guardrail_version.assert_called_once_with(guardrailIdentifier=GUARDRAIL_ID)
         assert result == "1"
+        _assert_guardrail_waiter_called(mock_get_waiter, expected_waiter_config, call_count=2)
 
-    @mock.patch.object(BedrockHook, "conn", new_callable=mock.PropertyMock)
-    def test_execute_with_description(self, mock_conn):
+    @mock.patch.object(BedrockHook, "get_waiter", autospec=True)
+    @mock.patch.object(BedrockHook, "conn", spec=get_client_class("bedrock"))
+    def test_execute_creates_no_version_when_wait_before_fails(self, mock_conn, mock_get_waiter):
+        mock_get_waiter.return_value.wait.side_effect = WaiterError(
+            name="guardrail_ready", reason="AccessDeniedException", last_response={}
+        )
+
+        with pytest.raises(WaiterError):
+            self.operator.execute({})
+
+        mock_conn.create_guardrail_version.assert_not_called()
+
+    @mock.patch.object(BedrockHook, "get_waiter", autospec=True)
+    @mock.patch.object(BedrockHook, "conn", spec=get_client_class("bedrock"))
+    def test_execute_with_description(self, mock_conn, _):
         op = BedrockCreateGuardrailVersionOperator(
             task_id="create_guardrail_version",
             guardrail_identifier=GUARDRAIL_ID,
             description="Production version",
         )
-        mock_client = mock.MagicMock()
-        mock_client.create_guardrail_version.return_value = {
+        mock_conn.create_guardrail_version.return_value = {
             "guardrailId": GUARDRAIL_ID,
             "version": "2",
         }
-        mock_conn.return_value = mock_client
 
         result = op.execute({})
 
-        mock_client.create_guardrail_version.assert_called_once_with(
+        mock_conn.create_guardrail_version.assert_called_once_with(
             guardrailIdentifier=GUARDRAIL_ID, description="Production version"
         )
         assert result == "2"
+
+    @mock.patch("time.sleep", return_value=None, autospec=True)
+    @mock.patch.object(BedrockHook, "conn", spec=get_client_class("bedrock"))
+    def test_execute_retries_while_guardrail_is_in_transition(self, mock_conn, mock_sleep):
+        op = BedrockCreateGuardrailVersionOperator(
+            task_id="create_guardrail_version",
+            guardrail_identifier=GUARDRAIL_ID,
+            wait_for_completion=False,
+            waiter_delay=7,
+        )
+        error = _build_guardrail_in_transition_error("CreateGuardrailVersion")
+        mock_conn.create_guardrail_version.side_effect = [
+            error,
+            error,
+            {"guardrailId": GUARDRAIL_ID, "version": "1"},
+        ]
+
+        result = op.execute({})
+
+        assert result == "1"
+        assert mock_conn.create_guardrail_version.call_count == 3
+        assert mock_sleep.call_args_list == [mock.call(7), mock.call(7)]
 
     def test_template_fields(self):
         validate_template_fields(self.operator)
@@ -1400,21 +1529,55 @@ class TestBedrockUpdateGuardrailOperator:
             blocked_outputs_messaging="Blocked.",
         )
 
-    @mock.patch.object(BedrockHook, "conn", new_callable=mock.PropertyMock)
-    def test_execute(self, mock_conn):
-        mock_client = mock.MagicMock()
-        mock_client.update_guardrail.return_value = {
+    @pytest.mark.parametrize(("wait_kwargs", "expected_waiter_config"), GUARDRAIL_WAIT_CASES)
+    @mock.patch.object(BedrockHook, "get_waiter", autospec=True)
+    @mock.patch.object(BedrockHook, "conn", spec=get_client_class("bedrock"))
+    def test_execute(self, mock_conn, mock_get_waiter, wait_kwargs, expected_waiter_config):
+        op = BedrockUpdateGuardrailOperator(
+            task_id="update_guardrail",
+            guardrail_identifier=GUARDRAIL_ID,
+            guardrail_name="updated-guardrail",
+            blocked_input_messaging="Blocked.",
+            blocked_outputs_messaging="Blocked.",
+            **wait_kwargs,
+        )
+        mock_conn.update_guardrail.return_value = {
             "guardrailId": GUARDRAIL_ID,
             "guardrailArn": "arn",
             "version": "DRAFT",
             "updatedAt": "now",
         }
-        mock_conn.return_value = mock_client
 
-        result = self.operator.execute({})
+        result = op.execute({})
 
         assert result == GUARDRAIL_ID
-        mock_client.update_guardrail.assert_called_once()
+        mock_conn.update_guardrail.assert_called_once()
+        _assert_guardrail_waiter_called(mock_get_waiter, expected_waiter_config)
+
+    @mock.patch("time.sleep", return_value=None, autospec=True)
+    @mock.patch.object(BedrockHook, "conn", spec=get_client_class("bedrock"))
+    def test_execute_retries_while_guardrail_is_in_transition(self, mock_conn, mock_sleep):
+        op = BedrockUpdateGuardrailOperator(
+            task_id="update_guardrail",
+            guardrail_identifier=GUARDRAIL_ID,
+            guardrail_name="updated-guardrail",
+            blocked_input_messaging="Blocked.",
+            blocked_outputs_messaging="Blocked.",
+            wait_for_completion=False,
+            waiter_delay=7,
+        )
+        error = _build_guardrail_in_transition_error("UpdateGuardrail")
+        mock_conn.update_guardrail.side_effect = [
+            error,
+            error,
+            {"guardrailId": GUARDRAIL_ID, "version": "DRAFT"},
+        ]
+
+        result = op.execute({})
+
+        assert result == GUARDRAIL_ID
+        assert mock_conn.update_guardrail.call_count == 3
+        assert mock_sleep.call_args_list == [mock.call(7), mock.call(7)]
 
     def test_template_fields(self):
         validate_template_fields(self.operator)
@@ -1439,15 +1602,13 @@ class TestBedrockCreateEvaluationJobOperator:
             output_data_config=OUTPUT_CONFIG,
         )
 
-    @mock.patch.object(BedrockHook, "conn", new_callable=mock.PropertyMock)
+    @mock.patch.object(BedrockHook, "conn", spec=get_client_class("bedrock"))
     def test_execute(self, mock_conn):
-        mock_client = mock.MagicMock()
-        mock_client.create_evaluation_job.return_value = {"jobArn": EVAL_JOB_ARN}
-        mock_conn.return_value = mock_client
+        mock_conn.create_evaluation_job.return_value = {"jobArn": EVAL_JOB_ARN}
 
         result = self.operator.execute({})
 
-        mock_client.create_evaluation_job.assert_called_once_with(
+        mock_conn.create_evaluation_job.assert_called_once_with(
             jobName=EVAL_JOB_NAME,
             roleArn=ROLE_ARN,
             evaluationConfig=EVAL_CONFIG,
@@ -1456,11 +1617,9 @@ class TestBedrockCreateEvaluationJobOperator:
         )
         assert result == EVAL_JOB_ARN
 
-    @mock.patch.object(BedrockHook, "conn", new_callable=mock.PropertyMock)
+    @mock.patch.object(BedrockHook, "conn", spec=get_client_class("bedrock"))
     def test_execute_with_description(self, mock_conn):
-        mock_client = mock.MagicMock()
-        mock_client.create_evaluation_job.return_value = {"jobArn": EVAL_JOB_ARN}
-        mock_conn.return_value = mock_client
+        mock_conn.create_evaluation_job.return_value = {"jobArn": EVAL_JOB_ARN}
 
         op = BedrockCreateEvaluationJobOperator(
             task_id="create_eval_job",
@@ -1473,7 +1632,7 @@ class TestBedrockCreateEvaluationJobOperator:
         )
         result = op.execute({})
 
-        call_kwargs = mock_client.create_evaluation_job.call_args[1]
+        call_kwargs = mock_conn.create_evaluation_job.call_args[1]
         assert call_kwargs["jobDescription"] == "Test evaluation"
         assert result == EVAL_JOB_ARN
 

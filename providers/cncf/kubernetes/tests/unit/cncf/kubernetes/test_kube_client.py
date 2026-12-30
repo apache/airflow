@@ -19,12 +19,20 @@ from __future__ import annotations
 from unittest import mock
 
 import pytest
+from kubernetes.client import Configuration
 
 from airflow.providers.cncf.kubernetes.kube_client import (
+    _get_default_configuration,
     _get_executor_async_kube_client,
     _get_executor_kube_client,
+    _get_request_timeout,
     _TimeoutAsyncK8sApiClient,
+    _TimeoutK8sApiClient,
     get_async_kube_client,
+)
+from airflow.providers.cncf.kubernetes.kubernetes_helper_functions import (
+    API_TIMEOUT,
+    API_TIMEOUT_OFFSET_SERVER_SIDE,
 )
 from airflow.providers.common.compat.sdk import AirflowConfigException
 
@@ -183,7 +191,7 @@ class TestGetExecutorAsyncKubeClient:
 
 class TestGetAsyncKubeClient:
     @pytest.mark.asyncio
-    @mock.patch("kubernetes_asyncio.config.load_incluster_config")
+    @mock.patch("kubernetes_asyncio.config.load_incluster_config", autospec=True)
     async def test_wraps_client_with_request_timeout(self, mock_load_incluster):
         """The async client carries the shared client-side request-timeout wrapper."""
         with conf_vars(
@@ -210,7 +218,7 @@ class TestGetAsyncKubeClient:
     )
     @pytest.mark.asyncio
     @mock.patch("airflow.providers.cncf.kubernetes.kube_client._TimeoutAsyncK8sApiClient", autospec=True)
-    @mock.patch("airflow.providers.cncf.kubernetes.kube_client.async_config")
+    @mock.patch("airflow.providers.cncf.kubernetes.kube_client.async_config", autospec=True)
     async def test_team_uses_its_own_connection_settings(
         self,
         mock_async_config,
@@ -221,7 +229,6 @@ class TestGetAsyncKubeClient:
         verify_ssl,
         monkeypatch,
     ):
-        mock_async_config.load_kube_config = mock.AsyncMock()
         monkeypatch.setenv("AIRFLOW__TEAM_A___KUBERNETES_EXECUTOR__IN_CLUSTER", "False")
         monkeypatch.setenv("AIRFLOW__TEAM_A___KUBERNETES_EXECUTOR__CONFIG_FILE", "/team-a/kubeconfig")
         monkeypatch.setenv("AIRFLOW__TEAM_A___KUBERNETES_EXECUTOR__CLUSTER_CONTEXT", "team-a-context")
@@ -249,3 +256,55 @@ class TestGetAsyncKubeClient:
         configuration = mock_api_client.call_args.args[0]
         assert configuration.ssl_ca_cert == ssl_ca_cert
         assert configuration.verify_ssl is verify_ssl
+
+
+class TestGetRequestTimeout:
+    @pytest.mark.parametrize(
+        ("timeout_seconds", "expected"),
+        [
+            (None, API_TIMEOUT),
+            (1, API_TIMEOUT),
+            (API_TIMEOUT - API_TIMEOUT_OFFSET_SERVER_SIDE, API_TIMEOUT),
+            (API_TIMEOUT, API_TIMEOUT + API_TIMEOUT_OFFSET_SERVER_SIDE),
+            (600, 600 + API_TIMEOUT_OFFSET_SERVER_SIDE),
+        ],
+    )
+    def test_client_side_timeout_stays_above_server_side_timeout(self, timeout_seconds, expected):
+        assert _get_request_timeout(timeout_seconds) == expected
+
+
+def test_get_default_configuration_returns_fresh_copy():
+    configuration = _get_default_configuration()
+
+    assert isinstance(configuration, Configuration)
+    assert configuration is not _get_default_configuration()
+
+
+class TestTimeoutK8sApiClient:
+    def test_disable_verify_ssl_turns_off_tls_check_on_given_configuration(self):
+        configuration = Configuration()
+        configuration.verify_ssl = True
+
+        client = _TimeoutK8sApiClient(configuration, disable_verify_ssl=True)
+
+        assert client.configuration.verify_ssl is False
+
+    def test_verify_ssl_kept_by_default(self):
+        configuration = Configuration()
+        configuration.verify_ssl = True
+
+        client = _TimeoutK8sApiClient(configuration)
+
+        assert client.configuration.verify_ssl is True
+
+    @mock.patch("kubernetes.client.ApiClient.call_api", autospec=True)
+    def test_call_api_replaces_explicit_none_request_timeout(self, mock_call_api):
+        _TimeoutK8sApiClient(Configuration()).call_api("/api", "GET", _request_timeout=None)
+
+        assert mock_call_api.call_args.kwargs["_request_timeout"] == API_TIMEOUT
+
+    @mock.patch("kubernetes.client.ApiClient.call_api", autospec=True)
+    def test_call_api_keeps_explicit_request_timeout(self, mock_call_api):
+        _TimeoutK8sApiClient(Configuration()).call_api("/api", "GET", _request_timeout=42)
+
+        assert mock_call_api.call_args.kwargs["_request_timeout"] == 42

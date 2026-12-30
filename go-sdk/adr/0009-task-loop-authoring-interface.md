@@ -207,12 +207,16 @@ type XComSequence interface {
 
 ## Consequences
 
-- **A fixed-count loop needs no runtime support.** `Loop(3)` emits `has_until: false`, which core
-  completes without a worker (ADR-0017 decision 4).
+- **A fixed-count loop's gate only counts.** `Loop(3)` emits `has_until: false`, and its gate runs on
+  a worker and ends the loop once `Index` reaches `MaxIterations` (ADR-0017 decision 4).
 - **The gate is an ordinary task.** `airflow.Until` takes `TaskOption`, so `airflow.TaskSpec{Queue: ...}`
   lands on it, and its task_id defaults to the Go function name under the group's prefix.
   `TaskSpec{TaskID: "accurate_enough"}` is how it gets a snake_case id, as for any task. A loop with
-  no `airflow.Until` has no name to take, so its gate is `__loop_gate`, as Python's is.
+  no `airflow.Until` has no name to take, so its gate is `__loop_gate`, as Python's is. Two things set
+  it apart, as they do the TS gate: `Loop` refuses a `TaskSpec` that sets `TriggerRule`,
+  `DependsOnPast`, `StartDate` or `EndDate`, which would change when the gate runs, and only a name
+  the gate falls back on is numbered when a task already has it, so a `TaskID` the author gave
+  clashes as any task's does.
 - **The body's single leaf is checked twice**: at registration, for the faster message, and by the Dag
   processor, which decides (ADR-0017 decision 3). A nested loop and a loop inside a mapped task group
   are rejected the same way.

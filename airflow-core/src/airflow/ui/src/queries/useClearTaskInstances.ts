@@ -24,7 +24,6 @@ import {
   useTaskInstanceServiceGetMappedTaskInstanceKey,
   UseDagRunServiceGetDagRunKeyFn,
   useDagRunServiceGetDagRunsKey,
-  UseGanttServiceGetGanttDataKeyFn,
   useTaskInstanceServiceGetTaskInstancesKey,
   useTaskInstanceServicePostClearTaskInstances,
 } from "openapi/queries";
@@ -33,7 +32,7 @@ import type { ClearTaskInstancesBody, TaskInstanceCollectionResponse } from "ope
 
 import { toaster } from "src/system-components";
 
-import { dagListQueryKeys, gridQueryKeys, tiPerAttemptQueryKeys } from "./gridViewQueryKeys";
+import { dagListQueryKeys, ganttQueryKey, gridQueryKeys, tiPerAttemptQueryKeys } from "./gridViewQueryKeys";
 import { useClearTaskInstancesDryRunKey } from "./useClearTaskInstancesDryRun";
 import { usePatchTaskInstanceDryRunKey } from "./usePatchTaskInstanceDryRun";
 
@@ -101,7 +100,7 @@ export const useClearTaskInstances = ({
       [useTaskInstanceServiceGetTaskInstancesKey],
       [useClearTaskInstancesDryRunKey, dagId],
       [usePatchTaskInstanceDryRunKey, dagId, runId],
-      UseGanttServiceGetGanttDataKeyFn({ dagId, runId }),
+      ganttQueryKey(dagId, runId),
       ...tiPerAttemptQueryKeys,
       ...dagListQueryKeys,
     ];

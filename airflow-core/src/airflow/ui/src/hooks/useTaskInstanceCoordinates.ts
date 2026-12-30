@@ -20,7 +20,10 @@ import { useSearchParams } from "react-router-dom";
 
 import { SearchParamsKeys } from "src/constants/searchParams";
 
-/** The coordinate naming the task instance a page shows, as the url carries it. */
+/**
+ * The coordinate naming the task instance a page shows, as the url carries it. A map index alone does
+ * not name a mapped task inside a loop, since every iteration restarts its indexes.
+ */
 export const useTaskInstanceCoordinates = () => {
   const [searchParams] = useSearchParams();
   const regionIndex = searchParams.get(SearchParamsKeys.REGION_INDEX);

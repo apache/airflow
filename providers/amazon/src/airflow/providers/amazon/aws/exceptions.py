@@ -50,6 +50,14 @@ class EcsOperatorError(Exception):
         return EcsOperatorError, (self.failures, self.message)
 
 
+class RemovedFeatureError(AirflowException, TypeError):
+    """
+    Raise when code uses something that this version of the Amazon provider has removed.
+
+    ``TypeError`` is what Airflow 3 raises for an operator argument that does not exist.
+    """
+
+
 class S3HookUriParseFailure(AirflowException):
     """When parse_s3_url fails to parse URL, this error is thrown."""
 
@@ -133,3 +141,29 @@ class WaiterMaxAttemptsError(AirflowException):
 
 class WaiterNoCredentialsError(WaiterMaxAttemptsError):
     """Raised when an AWS waiter exhausts all attempts due to missing credentials."""
+
+
+class SensorTriggerFailedError(AirflowException):
+    """Raised when the trigger a deferred sensor was waiting on reports a failure."""
+
+
+class AthenaQueryNotSucceededError(RuntimeError):
+    """
+    Raised when the results of an Athena query are read while the query is not in the ``SUCCEEDED`` state.
+
+    :param message: The error message.
+    :param query_execution_id: Id of the Athena query.
+    :param state: The state of the query, or *None* if Athena reported none.
+    :param reason: The ``StateChangeReason`` of the query, or *None* if Athena reported none.
+    """
+
+    def __init__(self, message: str, query_execution_id: str, state: str | None, reason: str | None = None):
+        super().__init__(message)
+        self.message = message
+        self.query_execution_id = query_execution_id
+        self.state = state
+        self.reason = reason
+
+    def __reduce__(self):
+        """Return the message, the query execution id, the state and the reason."""
+        return AthenaQueryNotSucceededError, (self.message, self.query_execution_id, self.state, self.reason)

@@ -27,6 +27,35 @@
 Changelog
 ---------
 
+3.17.0
+......
+
+Features
+~~~~~~~~
+
+* ``Add FTP support for ObjectStoragePath (#77716)``
+
+Doc-only
+~~~~~~~~
+
+* ``Normalize the license header format in the provider documentation files (#75838)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Prepare providers release 2026-12-01 (#77912)``
+
+3.16.3
+......
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Fix FTP test connection passing without contacting the server (#76355)``
+* ``Return 0 instead of None from FTPHook.get_size for empty files (#76665)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+
 3.16.2
 ......
 

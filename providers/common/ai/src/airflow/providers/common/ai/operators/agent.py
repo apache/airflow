@@ -23,22 +23,24 @@ import hashlib
 import json
 import sys
 import uuid
-from collections.abc import Awaitable, Callable, Iterable, Iterator, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping, MutableMapping, Sequence
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import timedelta
 from functools import cached_property
-from typing import TYPE_CHECKING, Any, ClassVar, Literal, NoReturn, TypeGuard
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, NoReturn, TypeGuard, cast
 
 from pydantic import TypeAdapter
 from pydantic_ai import DeferredToolRequests, DeferredToolResults, ToolDenied
 from pydantic_ai.capabilities import (
     AbstractCapability,
     CapabilityOrdering,
+    ModelFallback,
     Toolset,
     WrapperCapability,
     durable_operation,
 )
+from pydantic_ai.exceptions import UserError
 from pydantic_ai.messages import ModelMessagesTypeAdapter, ModelResponse, ToolCallPart
 
 # Resolved at run time: pydantic-ai reads the durable operation's signature to build its schema.
@@ -63,13 +65,20 @@ from airflow.providers.common.ai.durable.journal import (
     journal_scope,
 )
 from airflow.providers.common.ai.exceptions import (
+    DurableJournalError,
     HITLMaxIterationsError,
     ToolApprovalAlreadyRequestedError,
     ToolApprovalError,
     UnsupportedToolDeferralError,
 )
 from airflow.providers.common.ai.hooks.pydantic_ai import PydanticAIHook
-from airflow.providers.common.ai.mixins.approval import LLMApprovalMixin, normalize_assigned_users
+from airflow.providers.common.ai.mixins.approval import (
+    TOOL_APPROVAL_TIMEOUT_DENIAL,
+    LLMApprovalMixin,
+    normalize_assigned_users,
+    skip_downstream_on_reject,
+    validate_tool_approval_timeout,
+)
 from airflow.providers.common.ai.mixins.cancellable_run import CancellableAgentRunMixin
 from airflow.providers.common.ai.mixins.hitl_review import HITLReviewMixin
 from airflow.providers.common.ai.mixins.usage_budget import UsageBudgetMixin
@@ -78,13 +87,20 @@ from airflow.providers.common.ai.observability import (
     make_task_instance_run_key,
     stamp_identity_on_agent_spans,
 )
+from airflow.providers.common.ai.skills import AgentSkills
 from airflow.providers.common.ai.toolsets.logging import ToolLoggingCapability
-from airflow.providers.common.ai.toolsets.sandbox import SandboxToolset
+from airflow.providers.common.ai.toolsets.sandbox import SandboxToolset, refuse_none_output
 from airflow.providers.common.ai.utils.logging import (
     MODEL_NAME_XCOM_KEY,
     format_usage_for_xcom,
     log_run_summary,
     log_run_usage,
+)
+from airflow.providers.common.ai.utils.notifiers import (
+    check_notifier_templates,
+    normalize_notifiers,
+    render_notifiers,
+    send_notifications,
 )
 from airflow.providers.common.ai.utils.output_type import (
     dump_output_for_xcom,
@@ -104,6 +120,7 @@ from airflow.providers.common.compat.sdk import (
     AirflowOptionalProviderFeatureException,
     BaseOperator,
     BaseOperatorLink,
+    SkipMixin,
     conf,
     redact,
 )
@@ -142,6 +159,7 @@ if TYPE_CHECKING:
     from airflow.providers.common.ai.durable.base import DurableStorageProtocol
     from airflow.providers.common.ai.durable.capability import _GivenIds
     from airflow.providers.common.ai.utils.hitl_review import AgentSessionData
+    from airflow.providers.common.compat.notifier import BaseNotifier
     from airflow.providers.common.compat.sdk import TaskInstanceKey
     from airflow.sdk import Context
     from airflow.sdk.execution_time.context import TaskStateStoreAccessor
@@ -216,6 +234,16 @@ def _resolve_capability_toolset(capability: object) -> AbstractToolset[Any] | No
     return None
 
 
+def _sandboxes_in(toolsets: Iterable[AbstractToolset[Any]]) -> list[SandboxToolset]:
+    """Every ``SandboxToolset`` in ``toolsets``, looked for inside wrappers and combinations."""
+    return [
+        nested
+        for toolset in toolsets
+        for nested in iter_toolsets(toolset)
+        if isinstance(nested, SandboxToolset)
+    ]
+
+
 def _replace_capability_toolset(
     capability: AgentCapability[Any], wrap: Callable[[AbstractToolset[Any]], AbstractToolset[Any]]
 ) -> AgentCapability[Any]:
@@ -225,28 +253,35 @@ def _replace_capability_toolset(
     return capability
 
 
-def _contains_capability(
-    capabilities: Iterable[AgentCapability[Any]], capability_type: type[AbstractCapability[Any]]
-) -> bool:
+def _iter_capabilities(
+    capabilities: Iterable[AgentCapability[Any]],
+) -> Iterator[tuple[AbstractCapability[Any], bool]]:
     """
-    Whether any capability, or one nested inside a combined or wrapper capability, has the given type.
+    Yield every capability, and those nested inside combined or wrapper capabilities, with whether it is top-level.
 
     A capability function, or a ``DynamicCapability``, builds its capability when the run
     starts, so there is nothing to inspect here.
     """
-    pending = [capability for capability in capabilities if isinstance(capability, AbstractCapability)]
+    pending = [
+        (capability, True) for capability in capabilities if isinstance(capability, AbstractCapability)
+    ]
     while pending:
-        capability = pending.pop()
-        if isinstance(capability, capability_type):
-            return True
+        capability, top_level = pending.pop()
+        yield capability, top_level
         if isinstance(capability, WrapperCapability):
             # apply() does not visit a wrapper's single wrapped capability, only a combined one's children.
-            pending.append(capability.wrapped)
+            pending.append((capability.wrapped, False))
         else:
             children: list[AbstractCapability[Any]] = []
             capability.apply(children.append)
-            pending.extend(child for child in children if child is not capability)
-    return False
+            pending.extend((child, False) for child in children if child is not capability)
+
+
+def _contains_capability(
+    capabilities: Iterable[AgentCapability[Any]], capability_type: type[AbstractCapability[Any]]
+) -> bool:
+    """Whether any capability, or one nested inside a combined or wrapper capability, has the given type."""
+    return any(isinstance(capability, capability_type) for capability, _ in _iter_capabilities(capabilities))
 
 
 def _contains_code_mode(capabilities: Iterable[AgentCapability[Any]]) -> bool:
@@ -257,6 +292,58 @@ def _contains_code_mode(capabilities: Iterable[AgentCapability[Any]]) -> bool:
     # ``code-mode`` extra.
     code_mode_cls = getattr(sys.modules.get("pydantic_ai_harness.code_mode"), "CodeMode", None)
     return code_mode_cls is not None and _contains_capability(capabilities, code_mode_cls)
+
+
+def _capability_toolset_without_id(capabilities: Iterable[AgentCapability[Any]]) -> str | None:
+    """
+    Say why a ``Toolset`` capability's steps would have no name under durable execution, or return ``None``.
+
+    The operator gives ids only to a toolset a top-level ``Toolset`` capability holds. One that
+    builds its toolset per run, or sits inside a combined or wrapper capability, keeps what it
+    has, and pydantic-ai refuses to run a durable agent whose toolset has no id.
+    """
+    for capability, top_level in _iter_capabilities(capabilities):
+        if not isinstance(capability, Toolset):
+            continue
+        if (toolset := _resolve_capability_toolset(capability)) is None:
+            return (
+                "a Toolset capability builds its toolset when the run starts, so durable replay "
+                "has no id to record its tool calls under. Pass the toolset in toolsets=... instead."
+            )
+        if not top_level and any(
+            isinstance(leaf, DURABLE_UNIT_TOOLSETS) and _get_chosen_toolset_id(leaf) is None
+            for leaf in iter_toolsets(toolset)
+        ):
+            return (
+                "a toolset without an id sits inside a combined or wrapper capability, so durable "
+                "replay has no id to record its tool calls under. Give it an id, such as "
+                "FunctionToolset(id='orders')."
+            )
+    return None
+
+
+def _get_model_switch_problem(capabilities: Iterable[AgentCapability[Any]]) -> str | None:
+    """
+    Say why a capability may move a request to a model instance, or return ``None``.
+
+    pydantic-ai refuses, once the run reaches it, a request moved to a model the agent was not built
+    with, and the durable journal cannot hold it. That covers a ``ModelFallback`` whatever it holds,
+    and any capability whose ``get_model()`` selects a model instance or a function that picks one
+    per request, such as ``SelectModel``. What a function returns cannot be inspected here.
+    """
+    for capability, _ in _iter_capabilities(capabilities):
+        if isinstance(capability, ModelFallback):
+            return (
+                "a ModelFallback capability moves a request to a model durable execution has not "
+                "registered, which pydantic-ai refuses. A fallback_conn_ids chain keeps durable execution."
+            )
+        selected = capability.get_model()
+        if selected is not None and not isinstance(selected, str):
+            return (
+                f"a {type(capability).__name__} capability picks the model for each request, and durable "
+                "execution cannot record a request moved to a model instance."
+            )
+    return None
 
 
 def _answered_request(event: dict[str, Any]) -> int | None:
@@ -278,6 +365,22 @@ def _answered_request(event: dict[str, Any]) -> int | None:
 def _is_awaiting_input(error: BaseException) -> TypeGuard[TaskAwaitingInput]:
     """Whether ``error`` is the pause for tool approval, which only Airflow 3.3+ raises."""
     return AIRFLOW_V_3_3_PLUS and isinstance(error, TaskAwaitingInput)
+
+
+def _raised_by_durable_execution(error: BaseException) -> bool:
+    """
+    Whether pydantic-ai's durable execution raised ``error`` itself, rather than code it called.
+
+    pydantic-ai raises its refusals of a running durable run as a plain ``UserError``, so only the
+    innermost frame tells them apart. If pydantic-ai moves the raise, this returns ``False`` and the
+    task fails with the refusal, as under ``durable=True``; a test pins where it raises.
+    """
+    traceback = error.__traceback__
+    if traceback is None:
+        return False
+    while traceback.tb_next is not None:
+        traceback = traceback.tb_next
+    return traceback.tb_frame.f_globals.get("__name__", "").startswith("pydantic_ai.durable_exec.")
 
 
 def _refuse_external_calls(requests: DeferredToolRequests) -> None:
@@ -426,6 +529,30 @@ def _filter_results_to_requests(
     )
 
 
+def _render_to_text(value: str, context: MutableMapping[str, Any], jinja_env: jinja2.Environment) -> str:
+    """
+    Render ``value`` to a string, whether or not the Dag renders natively.
+
+    ``BaseOperator.render_template`` picks native rendering from the Dag, not from the
+    environment, so it cannot be used here. This is the rendering step Airflow itself
+    uses for a non-native Dag, kept so that a lazy ``Context`` is not turned into a ``dict``.
+    """
+    template = jinja_env.from_string(value)
+    # Copied, not turned into a ``dict``: that would resolve the context's lazy items. Jinja types the
+    # context as a ``dict``, but only reads it as a mapping.
+    render_context = cast("dict[str, Any]", copy.copy(context))
+    if template.globals:
+        render_context.update((k, v) for k, v in template.globals.items() if k not in render_context)
+    try:
+        return jinja_env.concat(
+            template.root_render_func(
+                jinja_env.context_class(jinja_env, render_context, template.name, template.blocks)
+            )
+        )
+    except Exception:
+        jinja_env.handle_exception()
+
+
 def _declares_agent_template_fields(toolset: Any) -> bool:
     """Whether *toolset*, or a toolset it wraps or combines, has connection IDs to render."""
     return isinstance(toolset, AbstractToolset) and any(
@@ -436,7 +563,7 @@ def _declares_agent_template_fields(toolset: Any) -> bool:
 # CancellableAgentRunMixin must precede BaseOperator so its on_kill overrides BaseOperator's
 # no-op. The other mixins only add methods, so they can trail BaseOperator. See the MRO guard
 # test in tests/unit/common/ai/mixins/test_cancellable_run.py.
-class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, UsageBudgetMixin):
+class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, UsageBudgetMixin, SkipMixin):
     """
     Run a pydantic-ai Agent with tools and multi-turn reasoning.
 
@@ -458,7 +585,7 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
 
     :param prompt: The prompt to send to the agent.
     :param llm_conn_id: Connection ID for the LLM provider.
-    :param model_id: Model identifier (e.g. ``"openai:gpt-5"``).
+    :param model_id: Model identifier (e.g. ``"openai:gpt-6.1-sol"``).
         Overrides the model stored in the connection's extra field.
     :param fallback_conn_ids: Connection IDs to fail over to, in order, when
         the primary provider is unavailable. Overrides the ``fallback_conn_ids``
@@ -481,7 +608,7 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
         cannot be deserialized from XCom.
     :param toolsets: List of pydantic-ai toolsets the agent can use
         (e.g. ``SQLToolset``, ``HookToolset``). The connection IDs of
-        ``SQLToolset``, ``MCPToolset`` and ``HookToolset`` (its hook's
+        ``SQLToolset``, ``MCPToolset``, ``HttpToolset`` and ``HookToolset`` (its hook's
         ``conn_name_attr``) are templated, e.g.
         ``SQLToolset(db_conn_id="warehouse_{{ var.value.environment }}")`` per
         environment, or ``"tenant_{{ task.op_kwargs.customer }}"`` per map index of
@@ -489,9 +616,10 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
         how ``SandboxToolset(attach_to="{{ ti.xcom_pull('provision') }}")``
         receives the sandbox an upstream task created. Each task instance renders
         its own copy and logs the rendered toolset id; the toolset object in the
-        Dag file is not modified. Derive the connection ID from values the Dag
-        controls rather than ``params`` or ``dag_run.conf``, which whoever triggers
-        the Dag controls.
+        Dag file is not modified. ``SQLToolset.hook_params`` is templated the same
+        way and is part of that toolset's id. Derive the connection ID and
+        ``hook_params`` from values the Dag controls rather than ``params`` or
+        ``dag_run.conf``, which whoever triggers the Dag controls.
     :param capabilities: pydantic-ai capabilities for the agent, e.g.
         ``[Thinking(effort="high"), WebSearch()]``. A capability bundles tools,
         instructions, model settings and lifecycle hooks; pydantic-ai wraps their
@@ -547,7 +675,23 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
         :ref:`the cross-attempt usage budget <agent-usage-budget>` for how
         it is persisted, reset, and how ``durable`` replay and HITL
         regeneration interact with it.
-    :param durable: When ``True``, attaches
+    :param durable: Whether a retry replays what earlier attempts completed instead of
+        running it again. ``None`` (default) turns it on on Airflow 3.3+ for a task that
+        can retry (``retries`` above 0, or from Airflow 3.4 a ``retry_policy``), and off for
+        any other task. It also turns it off, with the reason in the task log, where it cannot
+        apply: a ``SandboxToolset``, an ``MCPToolset`` without an ``id``, a toolset without an
+        ``id`` inside a combined or wrapper capability or built by a ``Toolset`` capability, a
+        capability pydantic-ai refuses to run durably (``Capability(toolsets=...)`` with a
+        toolset without an ``id`` among them), a ``ModelFallback`` or a capability that selects
+        the model for each request (``SelectModel``), or a context with no task state store; and
+        it leaves the journal to an ``AirflowDurability`` capability passed in ``capabilities``.
+        If the Dag changed between attempts so that the default now turns it off, and an
+        earlier attempt started an agent run, the task fails instead of running the agent live,
+        since its journal may hold steps, such as tool calls, that a live run would repeat; pass
+        ``durable=False``, or delete the task instance's task state.
+        ``True`` turns it on wherever the task runs. It refuses the first three when the Dag
+        loads; a capability pydantic-ai refuses fails the task when it runs;
+        ``False`` turns it off (:ref:`durable-opt-out`). When on, the operator attaches
         :class:`~airflow.providers.common.ai.durable.AirflowDurability`, which
         records each step the agent completes -- model responses, tool calls from
         any toolset or capability, tool discovery, and other capabilities'
@@ -557,7 +701,7 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
         Each step is replayed only if it matches what the previous attempt did at
         the same point: if the prompt, model, settings, tools, tool arguments or
         message history changed, that step and every step after it run live (with
-        a warning). Default ``False``. A replayed step adds nothing to the usage
+        a warning). A replayed step adds nothing to the usage
         counted against ``usage_limits`` or reported in the ``usage`` XCom -- not
         its request, tokens, cost, or tool calls -- so every attempt counts only
         the model and tool calls it actually makes. Clearing a finished task
@@ -576,7 +720,7 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
         capability (:ref:`durable-toolset-ids`). A tool with the metadata
         ``{"airflow": False}`` runs again on every attempt instead of replaying
         (:ref:`durable-tool-opt-out`).
-        Cannot be combined with a ``SandboxToolset`` (raises), attached or
+        ``durable=True`` cannot be combined with a ``SandboxToolset`` (raises), attached or
         not: a replayed tool result describes a workspace state the replay did
         not reproduce, and the first call that misses the cache runs against
         whatever the sandbox holds now. With a pydantic-ai-harness ``CodeMode``
@@ -610,14 +754,15 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
         ``message_history`` so the next run can resume. Persisting that transcript
         under a session key (e.g. in object storage) is the DAG's responsibility.
         The transcript is cumulative and grows each turn; for long sessions use an
-        object-storage XCom backend or trim old turns. Not supported together with
-        ``enable_hitl_review`` (raises) -- the post-review transcript is not yet
-        recoverable.
+        object-storage XCom backend or trim old turns. With ``enable_hitl_review``,
+        the transcript is pushed once the reviewer approves, and includes each
+        feedback turn and the answers to it.
     :param emit_message_history: Push the post-run transcript to XCom under the key
         ``message_history``. Defaults to ``True`` when ``message_history`` is set and ``False``
         otherwise. Set ``True`` to record a single-turn run without seeding it, or ``False``
-        to keep a seeded run from pushing it. Not supported together with
-        ``enable_hitl_review`` (raises).
+        to keep a seeded run from pushing it. With ``enable_hitl_review``, the transcript
+        of the approved output is pushed, and nothing is pushed when the review ends
+        without an approval.
 
     **HITL Review parameters** (requires the ``hitl_review`` plugin):
 
@@ -648,6 +793,28 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
     :param hitl_poll_interval: Seconds between XCom polls
         while waiting for a human response on Airflow before 3.3; not used
         on Airflow 3.3+, where the task parks instead.  Default ``10``.
+    :param hitl_notifiers: Notifiers called each time an output starts waiting for a
+        review, so the reviewer learns about it without watching the UI. Their templates
+        can read ``{{ task.subject }}`` and ``{{ task.body }}``, the text of the review's
+        Required Actions form on Airflow 3.3+, which does not contain the output. A template
+        with a syntax error or an unknown filter fails the task when it starts, and one that
+        cannot render fails it before the output is shown; a delivery that raises, or on
+        Airflow 3.2.1+ takes more than 30 seconds, is logged and the review stays open.
+        Only called with ``enable_hitl_review=True``.
+    :param hitl_assigned_users: Users allowed to answer the review, as
+        ``{"id": ..., "name": ...}`` dicts where ``id`` is the auth manager's
+        user id.  ``None`` (default) lets any user with the permission respond.
+        On Airflow 3.3 the list is fixed when the review is first created; on
+        3.4+ a cleared or retried task replaces it.  Needs Airflow 3.3+.
+    :param fail_on_reject: If ``False``, a rejected review skips the direct
+        downstream tasks except teardowns and the task succeeds, as
+        :class:`~airflow.providers.standard.operators.hitl.ApprovalOperator`
+        does.  Only takes effect with ``enable_hitl_review``.  Default ``True``:
+        a rejection fails the task.
+    :param ignore_downstream_trigger_rules: If ``True``, a rejected review that
+        does not fail the task skips every downstream task except teardowns
+        rather than only the direct ones.  Only takes effect with
+        ``enable_hitl_review``.  Default ``False``.
 
     **Per-tool approval** (Airflow 3.3+):
 
@@ -678,6 +845,13 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
         approve-on-timeout.
     :param tool_approval_assigned_users: Users allowed to decide. ``None`` (default)
         leaves it to anyone who can act on the task's Required Actions.
+    :param tool_approval_notifiers: Notifiers called each time the task pauses for an
+        approval, so the reviewer learns about it without watching the UI. Their templates
+        can read ``{{ task.subject }}`` and ``{{ task.body }}``, the request as the Required
+        Actions page shows it, with the tool arguments already masked. A template with a
+        syntax error or an unknown filter fails the task when it starts, and one that cannot
+        render fails it before it asks; a delivery that raises, or takes more than 30
+        seconds, is logged and the task keeps waiting.
 
     :param serialize_output: If ``True``, an output that is itself a Pydantic ``BaseModel`` is
         dumped with ``model_dump()`` before being pushed to XCom, so ``date`` and ``Decimal``
@@ -703,6 +877,9 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
         "usage_limits",
     )
 
+    # A mapped task reads this from the class, so it stays True there; __init__ narrows it per task.
+    _can_skip_downstream = True
+
     # HITL review needs Airflow 3.1. Airflow 2 would also log an error for the unregistered
     # link class every time the webserver loads a Dag with this operator.
     operator_extra_links = (HITLReviewLink(),) if AIRFLOW_V_3_1_PLUS else ()
@@ -721,7 +898,7 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
         enable_tool_logging: bool = True,
         agent_params: dict[str, Any] | None = None,
         usage_limits: UsageLimits | dict[str, Any] | None = None,
-        durable: bool = False,
+        durable: bool | None = None,
         cache_prompt: bool = True,
         message_history: list[ModelMessage] | str | bytes | None = None,
         emit_message_history: bool | None = None,
@@ -730,10 +907,15 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
         max_hitl_iterations: int = 5,
         hitl_timeout: timedelta | None = None,
         hitl_poll_interval: float = 10.0,
+        hitl_notifiers: BaseNotifier | Iterable[BaseNotifier] | None = None,
+        hitl_assigned_users: HITLUser | Iterable[HITLUser] | None = None,
+        fail_on_reject: bool = True,
+        ignore_downstream_trigger_rules: bool = False,
         serialize_output: bool = False,
         tool_approval_timeout: timedelta | None = None,
         on_tool_approval_timeout: Literal["fail", "deny"] = "fail",
         tool_approval_assigned_users: HITLUser | Iterable[HITLUser] | None = None,
+        tool_approval_notifiers: BaseNotifier | Iterable[BaseNotifier] | None = None,
         **kwargs: Any,
     ) -> None:
         super().__init__(**kwargs)
@@ -761,8 +943,13 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
 
         self.durable = durable
         self.cache_prompt = cache_prompt
+        # Whether this run is durable. ``durable=None`` leaves it to ``_decide_durable`` when the
+        # task runs, since the task state store and the task log exist only then.
+        self._is_durable_run = durable is True
+        # Set by _decide_durable: why the default turned durable execution off, or None.
+        self._durable_off_reason: str | None = None
 
-        # The task instance's durable journal, set per run in ``execute`` when durable=True.
+        # The task instance's durable journal, set per run in ``execute`` when the run is durable.
         self._durable_journal: DurableJournal | None = None
 
         # Populated in ``execute``; also read (and, if unset, lazily initialized) by
@@ -786,6 +973,10 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
 
         # The answer the HITL reviewer is looking at, as the agent returned it.
         self._output_under_review: Any = None
+        # The conversation that ends with that answer.
+        self._messages_under_review: list[ModelMessage] = []
+        # The agent _record_review_feedback built for the next regeneration, until it takes it.
+        self._regeneration_agent: Agent[object, Any] | None = None
 
         # Checked ahead of the combination rules below. When Airflow is older than 3.1, its version
         # is the real blocker, and reporting a combination error first would send the
@@ -795,58 +986,74 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
                 "Human in the loop functionality needs Airflow 3.1+."
             )
 
-        if durable and any(
-            isinstance(capability, AirflowDurability) for capability in self._declared_capabilities
-        ):
-            raise ValueError(
-                "durable=True attaches AirflowDurability itself; pass durable=True or the capability, not both."
-            )
-
-        if message_history is not None and enable_hitl_review:
-            # The post-review transcript is not recoverable today (run_hitl_review
-            # returns only the final string), so emitting the pre-review transcript
-            # would silently drop the human-approved turns. Block until HITL can
-            # surface the final message history.
-            raise ValueError("message_history and enable_hitl_review=True cannot be used together.")
-
-        if emit_message_history and enable_hitl_review:
-            raise ValueError("emit_message_history and enable_hitl_review=True cannot be used together.")
-
-        if durable or enable_hitl_review:
-            self._reject_sandbox_without_continuity(durable=durable, enable_hitl_review=enable_hitl_review)
+        self._reject_templated_sandbox_outside_rendering()
 
         if durable:
-            self._require_durable_toolset_ids()
+            if _contains_capability(self._declared_capabilities, AirflowDurability):
+                raise ValueError(
+                    "durable=True attaches AirflowDurability itself; "
+                    "pass durable=True or the capability, not both."
+                )
+            if (problem := self._durable_problem()) is not None:
+                raise ValueError(f"{problem} Or drop durable=True.")
+
+        if enable_hitl_review:
+            self._reject_sandbox_without_review_continuity()
 
         self.enable_hitl_review = enable_hitl_review
         self.max_hitl_iterations = max_hitl_iterations
         self.hitl_timeout = hitl_timeout
         self.hitl_poll_interval = hitl_poll_interval
+        self.hitl_notifiers = normalize_notifiers(hitl_notifiers, param="hitl_notifiers")
+        assigned_users = normalize_assigned_users(hitl_assigned_users, param="hitl_assigned_users")
+        if assigned_users and not AIRFLOW_V_3_3_PLUS:
+            raise AirflowOptionalProviderFeatureException("hitl_assigned_users needs Airflow 3.3+.")
+        self.hitl_assigned_users: list[HITLUser] = assigned_users
+        self.fail_on_reject = fail_on_reject
+        self.ignore_downstream_trigger_rules = ignore_downstream_trigger_rules
+        self._can_skip_downstream = enable_hitl_review and not fail_on_reject
 
-        if on_tool_approval_timeout not in ("fail", "deny"):
-            raise ValueError(
-                f"on_tool_approval_timeout must be 'fail' or 'deny', got {on_tool_approval_timeout!r}."
-            )
-        if tool_approval_timeout is not None and tool_approval_timeout <= timedelta(0):
-            raise ValueError(f"tool_approval_timeout must be positive, got {tool_approval_timeout!r}.")
-        if on_tool_approval_timeout == "deny" and tool_approval_timeout is None:
-            raise ValueError("on_tool_approval_timeout='deny' needs a tool_approval_timeout to fire.")
+        validate_tool_approval_timeout(tool_approval_timeout, on_tool_approval_timeout)
         self.tool_approval_timeout = tool_approval_timeout
         self.on_tool_approval_timeout = on_tool_approval_timeout
         self.tool_approval_assigned_users = normalize_assigned_users(
             tool_approval_assigned_users, param="tool_approval_assigned_users"
         )
+        self.tool_approval_notifiers = normalize_notifiers(
+            tool_approval_notifiers, param="tool_approval_notifiers"
+        )
 
-    def _require_durable_toolset_ids(self) -> None:
+    def _durable_problem(self) -> str | None:
         """
-        Refuse a toolset whose steps durable replay would have no name for.
+        Say why this task's agent cannot run durably, or return ``None``.
+
+        ``durable=True`` raises it when the Dag loads; the default turns durable execution off
+        and logs it when the task runs. A ``SandboxToolset`` is refused, attached or not: a
+        replayed tool result is not executed again, so a replayed ``write_file`` leaves no file
+        behind and the first call that is not replayed runs against whatever the sandbox holds.
+        The toolset is looked for inside wrappers, combinations and every capability's toolset;
+        one resolved per run from a callable cannot be inspected here.
+        """
+        if self._durable_sandbox_toolsets():
+            return (
+                "durable execution cannot be used with a SandboxToolset: cached tool results would be "
+                "replayed without touching the sandbox, so the workspace would not match the "
+                "transcript. Move the sandbox work into its own task."
+            )
+        return self._durable_toolset_id_problem() or _capability_toolset_without_id(
+            self._declared_capabilities
+        )
+
+    def _durable_toolset_id_problem(self) -> str | None:
+        """
+        Say why durable replay would have no name for some toolset's steps, or return ``None``.
 
         pydantic-ai names the durable steps of a ``FunctionToolset``, ``MCPToolset`` or
         ``DynamicToolset`` after the toolset's ``id``, and refuses to run one without it. The
         toolsets ``_build_agent`` hands the agent are given ids here as it gives them
-        (``_give_durable_ids``), and a leaf still without one is refused: an ``MCPToolset``, whose
+        (``_give_durable_ids``), and a leaf still without one is a problem: an ``MCPToolset``, whose
         server URL or command can carry credentials, or a function without a qualified name.
-        Checked here so the Dag fails to load rather than at the first run.
+        ``durable=True`` raises it when the Dag loads; the default turns durable execution off.
         """
         given: _GivenIds = {}
         leaves = [
@@ -862,14 +1069,14 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
         duplicates: list[str] = []
         for leaf in leaves:
             if (toolset_id := _get_chosen_toolset_id(leaf)) is None and isinstance(leaf, DynamicToolset):
-                raise ValueError(
-                    "durable=True names the steps of a toolset built per run after the function that "
+                return (
+                    "durable execution names the steps of a toolset built per run after the function that "
                     f"builds it, but {leaf.toolset_func!r} has no __qualname__. Pass it as "
                     "DynamicToolset(function, id=...)."
                 )
             if toolset_id is None:
-                raise ValueError(
-                    "durable=True needs a unique id on every MCPToolset, such as "
+                return (
+                    "durable execution needs a unique id on every MCPToolset, such as "
                     "MCPToolset(..., id='weather'): durable replay records each tool call under it, and "
                     "none is derived from the server's URL or command, which can carry credentials. Set "
                     "it on the toolset itself; the id of a Toolset capability around a toolset does not "
@@ -878,46 +1085,24 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
             if first_by_id.setdefault(toolset_id, leaf) is not leaf and toolset_id not in duplicates:
                 duplicates.append(toolset_id)
         if duplicates:
-            raise ValueError(
-                f"durable=True needs a unique id on each toolset, but more than one toolset has the id "
+            return (
+                f"durable execution needs a unique id on each toolset, but more than one toolset has the id "
                 f"{' or '.join(map(repr, duplicates))}: durable replay records each tool call "
                 "under its toolset's id, so a retry could not tell their calls apart."
             )
+        return None
 
-    def _reject_sandbox_without_continuity(self, *, durable: bool, enable_hitl_review: bool) -> None:
+    def _reject_sandbox_without_review_continuity(self) -> None:
         """
-        Refuse a ``SandboxToolset`` under a feature that assumes the sandbox outlives the run.
+        Refuse a ``SandboxToolset`` that provisions its own sandbox under HITL review.
 
-        A sandbox is provisioned on the first tool call and destroyed when the run
-        ends, so nothing in it survives into a retry or a second run. Two features
-        assume otherwise, and each produces a wrong answer rather than an error:
-
-        * ``durable=True`` replays cached tool results on a retry without calling the
-          backend, so a replayed ``write_file`` reports success while no sandbox exists,
-          and the first call that misses the cache runs against a fresh, empty one.
-        * ``enable_hitl_review=True`` regenerates after reviewer feedback by starting a
-          second agent run, which gets an empty sandbox while its message history still
-          describes the files the first run wrote.
-
-        A toolset attached to a sandbox another task owns (``attach_to``) keeps its
-        files across runs, so HITL review is allowed with it: the regenerated run finds
-        what the first run wrote. Durable replay stays refused even then, because a
-        replayed tool result is not re-executed, so the workspace does not move with the
-        transcript; a cached ``write_file`` on a retry leaves no file behind.
-
-        The toolset is looked for inside wrappers and combinations (``.prefixed()``,
-        ``.filtered()``, several toolsets passed together) and inside ``Toolset``
-        capabilities, since those are the compositions the documentation recommends.
-        A toolset resolved per run from a callable cannot be inspected here.
+        A sandbox is provisioned on the first tool call and destroyed when the run ends.
+        Regeneration after reviewer feedback starts a second agent run, which would get an
+        empty sandbox while its message history still describes the files the first run
+        wrote. A toolset attached to a sandbox another task owns (``attach_to``) keeps its
+        files across runs, so the regenerated run finds what the first run wrote.
         """
-        sandboxes = self._sandbox_toolsets()
-        if durable and sandboxes:
-            raise ValueError(
-                "durable=True cannot be used with a SandboxToolset: cached tool results would be "
-                "replayed without touching the sandbox, so the workspace would not match the "
-                "transcript. Drop durable=True, or move the sandbox work into its own task."
-            )
-        if enable_hitl_review and any(sandbox.attach_to is None for sandbox in sandboxes):
+        if any(sandbox.attach_to is None for sandbox in self._sandbox_toolsets()):
             raise ValueError(
                 "enable_hitl_review=True cannot be used with a SandboxToolset that provisions its own "
                 "sandbox: a regenerated run would start from an empty sandbox while its history "
@@ -926,14 +1111,83 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
                 "into its own task."
             )
 
+    def _reject_templated_sandbox_outside_rendering(self) -> None:
+        """
+        Refuse a ``SandboxToolset`` that needs rendering where the operator does not render it.
+
+        Only a ``Toolset`` capability at the top level of ``capabilities`` is rendered. A
+        toolset a wrapper or any other capability contributes reaches the sandbox with its
+        ``env`` templates as literal text, which for a credential is a wrong value that looks
+        valid. One whose ``env`` has no templates and whose ``spec`` is not a callable is
+        unaffected.
+
+        This runs when the Dag loads, so it calls ``get_toolset()`` on each capability that
+        overrides it, once per operator: a capability that does not override it contributes no
+        toolset and is not called. The cost is whatever those methods do, which is the same
+        call ``_durable_sandbox_toolsets`` makes under ``durable=True``. A capability whose
+        ``get_toolset()`` fails here, such as one that needs the run context, is skipped with a
+        warning: nothing renders a toolset it contributes, so a template in its ``env`` reaches
+        the sandbox as text. The worker repeats this check when it parses the Dag and skips it
+        the same way.
+        """
+        for capability, top_level in _iter_capabilities(self._declared_capabilities):
+            if top_level and isinstance(capability, Toolset):
+                continue
+            if type(capability).get_toolset is AbstractCapability.get_toolset:
+                continue
+            try:
+                toolset = capability.get_toolset()
+            except Exception as err:
+                # Only the exception type: its message can carry a credential.
+                self.log.warning(
+                    "get_toolset() of the %s capability raised %s, so a SandboxToolset it contributes "
+                    "cannot be checked when the Dag loads. If that toolset's SandboxSpec.env has "
+                    "templates, they are not rendered.",
+                    type(capability).__name__,
+                    type(err).__name__,
+                )
+                continue
+            if not isinstance(toolset, AbstractToolset):
+                continue
+            for sandbox in _sandboxes_in([toolset]):
+                if not sandbox.has_templated_spec:
+                    continue
+                templated_keys = sandbox.get_templated_env_keys()
+                reason = (
+                    f"its SandboxSpec.env values for {templated_keys!r} are templates that would reach the "
+                    "sandbox as text"
+                    if templated_keys
+                    else "its spec is a function, which would not be called"
+                )
+                raise ValueError(
+                    f"A SandboxToolset contributed by a {type(capability).__name__} capability is not "
+                    f"rendered, and {reason}. Pass the toolset in toolsets=... or as a top-level "
+                    "Toolset(...) capability, or write its env values without Jinja markers."
+                )
+
     def _sandbox_toolsets(self) -> list[SandboxToolset]:
         """Every ``SandboxToolset`` the agent was given, looked for inside wrappers and combinations."""
-        return [
-            nested
-            for toolset in self._declared_toolsets()
-            for nested in iter_toolsets(toolset)
-            if isinstance(nested, SandboxToolset)
-        ]
+        return _sandboxes_in(self._declared_toolsets())
+
+    def _durable_sandbox_toolsets(self) -> list[SandboxToolset]:
+        """
+        Every ``SandboxToolset`` the agent was given, including those any capability contributes.
+
+        Unlike ``_sandbox_toolsets``, this looks at the toolset of every capability, nested ones
+        included (``Capability(toolsets=...)``, a custom ``get_toolset``). A toolset built per
+        run, by a function or a ``DynamicToolset``, cannot be looked inside.
+        """
+        toolsets = self._declared_toolsets()
+        for capability, _ in _iter_capabilities(self._declared_capabilities):
+            try:
+                toolset = capability.get_toolset()
+            except Exception:
+                # Some capabilities read credentials here that only workers have. The worker parses
+                # the Dag again with them, so the check runs there, before the task does.
+                continue
+            if isinstance(toolset, AbstractToolset):
+                toolsets.append(toolset)
+        return _sandboxes_in(toolsets)
 
     def _do_render_template_fields(
         self,
@@ -956,9 +1210,9 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
         ``toolsets`` is not itself a template field: serializing it would put each
         toolset's repr -- which for pydantic-ai's dataclass toolsets embeds function
         addresses -- into the Dag hash and the rendered-fields view. Instead, each leaf
-        toolset that opts in (``SQLToolset``, ``MCPToolset``, ``HookToolset``, and
-        ``SandboxToolset`` for the handle it attaches to) is rendered here, found with
-        pydantic-ai's ``visit_and_replace`` inside
+        toolset that opts in (``SQLToolset``, ``MCPToolset``, ``HookToolset``, ``HttpToolset``,
+        and ``SandboxToolset``) is rendered here, found with pydantic-ai's
+        ``visit_and_replace`` inside
         ``.prefixed()`` / ``.filtered()`` wrappers, ``Toolset`` capabilities, and a
         ``toolsets`` list passed through ``agent_params``. A ``Toolset`` capability
         backed by a callable factory is resolved per run and is not rendered.
@@ -978,6 +1232,18 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
                 return toolset
             rendered = copy.copy(toolset)
             self._do_render_template_fields(rendered, fields, context, jinja_env, seen_oids)
+            if isinstance(rendered, SandboxToolset):
+                # An env value is always text: a native environment would read ``0x1F`` as 31.
+                dag = self.get_dag()
+                text_jinja_env = (
+                    dag.get_template_env(force_sandboxed=True) if dag else self.get_template_env()
+                )
+                env_jinja_env = text_jinja_env.overlay(finalize=refuse_none_output)
+                rendered.render_env(
+                    lambda value: _render_to_text(
+                        value, cast("MutableMapping[str, Any]", context), env_jinja_env
+                    )
+                )
             # The rendered connection is recorded nowhere else, so this line is the audit trail
             # of which connection this task instance's agent was given.
             if rendered.id != toolset.id:
@@ -1020,6 +1286,24 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
         }
         return PydanticAIHook.get_hook(self.llm_conn_id, hook_params=hook_params)
 
+    def build_agent(self) -> Agent[object, Any]:
+        """
+        Build the pydantic-ai Agent this task runs, from the operator's config.
+
+        An eval or test can call this on a task from a Dag (for example
+        ``dag.get_task("triage").build_agent()``) to run the same agent as ``execute``, with
+        the same connection, instructions, toolsets and capabilities. Each call builds a new
+        agent. A subclass that changes how the agent is built should override
+        ``_build_agent``, which both this and ``execute`` call.
+
+        Template fields are only rendered during a task run, so outside one every template
+        field (``system_prompt``, ``llm_conn_id``, ``model_id`` and the rest) is used as
+        written. Only ``execute`` acts on tool approval, so outside a task, a run that calls a
+        tool requiring approval ends with a ``DeferredToolRequests`` as its output instead of
+        an answer.
+        """
+        return self._build_agent()
+
     def _build_agent(self, *, approval_context: Context | None = None) -> Agent[object, Any]:
         """
         Build and return a pydantic-ai Agent from the operator's config.
@@ -1039,7 +1323,7 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
         given_ids: _GivenIds = {}
 
         def prepare(toolset: AbstractToolset[Any] | ToolsetFunc[Any]) -> AbstractToolset[Any]:
-            return ensure_masked(_give_durable_ids(toolset, given_ids) if self.durable else toolset)
+            return ensure_masked(_give_durable_ids(toolset, given_ids) if self._is_durable_run else toolset)
 
         if self.toolsets:
             toolsets: list[AbstractToolset] = [prepare(ts) for ts in self.toolsets]
@@ -1050,7 +1334,7 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
             _replace_capability_toolset(capability, prepare)
             for capability in self.capabilities or passed_through or []
         ]
-        if self.durable:
+        if self._is_durable_run:
             # Names the agent's steps in the journal; the task id is stable across retries.
             capabilities.append(AirflowDurability(name=extra_kwargs.get("name") or self.task_id))
             if approval_context is not None and self._supports_tool_approval():
@@ -1077,6 +1361,52 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
             output_type=self._agent_output_type(),
             instructions=self.system_prompt,
             **extra_kwargs,
+        )
+
+    def _build_agent_as_decided(self, *, approval_context: Context | None = None) -> Agent[object, Any]:
+        """
+        Build the agent, durable if the run was decided durable.
+
+        pydantic-ai checks a durable agent when it builds it and refuses some shapes the checks in
+        ``_durable_problem`` do not cover, such as a capability with durable operations and no
+        ``id``. Under the default, such an agent is built without durable execution and the task
+        log gives pydantic-ai's reason, unless the task's first run would repeat steps the journal
+        holds, such as a tool call of an earlier attempt of a Dag that changed since.
+        ``durable=True`` keeps the error.
+        """
+        try:
+            return self._build_agent(approval_context=approval_context)
+        except UserError as error:
+            if not self._is_durable_run or self.durable is not None:
+                raise
+            self._is_durable_run = False
+            # Built first: an error unrelated to durable execution raises again here, unlogged.
+            agent = self._build_agent(approval_context=approval_context)
+            # A regeneration after a review round (a later run) continues from the conversation, so it
+            # repeats none of the journal's runs, and the first run's steps stay for a retry.
+            if (journal := self._durable_journal) is not None and journal.next_run_number == 0:
+                if journal.holds_steps():
+                    self._is_durable_run = True
+                    self._log_kept_refusal(
+                        "agent",
+                        "the journal holds steps that running it without durable execution could repeat",
+                        error,
+                    )
+                    raise
+                # What an earlier attempt left before its run started, such as the run's id.
+                journal.cleanup()
+            self._durable_journal = None
+            self.log.info("Durable execution is off for this task: %s", error)
+            return agent
+
+    def _log_kept_refusal(self, refused: str, why: str, error: UserError) -> None:
+        """Log why the default keeps pydantic-ai's refusal of a durable ``refused`` and fails the task."""
+        self.log.warning(
+            "pydantic-ai refused this durable %s, and %s, so the task fails. Pass durable=False to run "
+            "this agent without durable execution: %s",
+            refused,
+            why,
+            error,
         )
 
     def _supports_tool_approval(self) -> bool:
@@ -1106,7 +1436,7 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
         task with ``UnsupportedToolDeferralError`` instead of pydantic-ai's ``UserError``.
         ``self.output_type`` is left alone because it is part of the serialized Dag.
         """
-        if not (self._supports_tool_approval() or self.durable):
+        if not (self._supports_tool_approval() or self._is_durable_run):
             return self.output_type
         declared = self.output_type if isinstance(self.output_type, (list, tuple)) else [self.output_type]
         return [*declared, DeferredToolRequests]
@@ -1115,7 +1445,7 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
         """Toolsets passed via ``toolsets=``, ``agent_params["toolsets"]`` and concrete ``Toolset`` capabilities."""
         candidates = [
             toolset
-            for toolset in (*(self.toolsets or []), *(self.agent_params.get("toolsets") or []))
+            for toolset in (*(self.toolsets or []), *(self._agent_params_mapping.get("toolsets") or []))
             if isinstance(toolset, AbstractToolset)
         ]
         for capability in self._declared_capabilities:
@@ -1128,21 +1458,34 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
         Return the toolsets ``_build_agent`` hands the agent, including functions that build one per run.
 
         Unlike ``_declared_toolsets``, ``agent_params["toolsets"]`` counts only when
-        ``toolsets=`` is empty, because ``_build_agent`` ignores it otherwise.
+        ``toolsets=`` is empty, because ``_build_agent`` ignores it otherwise. It also holds the file
+        toolset of a top-level ``AgentSkills``, which pydantic-ai registers with the other toolsets.
         """
-        candidates = list(self.toolsets or self.agent_params.get("toolsets") or [])
+        candidates = list(self.toolsets or self._agent_params_mapping.get("toolsets") or [])
         for capability in self._declared_capabilities:
             if (toolset := _resolve_capability_toolset(capability)) is not None:
+                candidates.append(toolset)
+            elif isinstance(capability, AgentSkills) and (toolset := capability.get_toolset()) is not None:
                 candidates.append(toolset)
         return candidates
 
     @property
     def _declared_capabilities(self) -> list[AgentCapability[Any]]:
         """Capabilities passed via ``capabilities=`` and ``agent_params["capabilities"]``."""
-        return [*(self.capabilities or ()), *(self.agent_params.get("capabilities") or ())]
+        return [*(self.capabilities or ()), *(self._agent_params_mapping.get("capabilities") or ())]
+
+    @property
+    def _agent_params_mapping(self) -> Mapping[str, Any]:
+        """
+        ``agent_params`` when it is a mapping, else empty.
+
+        ``agent_params`` is a template field, so until the task is rendered it can be a string
+        or an ``XComArg``. Nothing in it can be inspected before then.
+        """
+        return self.agent_params if isinstance(self.agent_params, Mapping) else {}
 
     def _toolset_ids(self) -> list[str]:
-        """Ids of every leaf toolset, which for SQL and MCP toolsets name the connection."""
+        """Ids of every leaf toolset, which for SQL, MCP, Hook and Http toolsets name the connection."""
         # Declared order, not sorted: two toolsets that swapped connections must not compare equal.
         return [
             leaf.id
@@ -1159,6 +1502,20 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
         durable_cache_path`` on older versions.
         """
         return build_task_storage(context)
+
+    def _open_journal(self, context: Context, *, first_run: int = 0) -> DurableJournal:
+        """
+        Open the task instance's durable journal.
+
+        A step result the journal cannot hold fails the task under ``durable=True``. On by
+        default, the step is logged and runs again on retry instead, so turning on the
+        default never fails a task that ran without it.
+        """
+        return DurableJournal(
+            self._build_durable_storage(context),
+            fail_on_unrecordable=self.durable is True,
+            first_run=first_run,
+        )
 
     def _report_failed_run(self, context: Context, run_usage: RunUsage, *, run_id: str | None = None) -> None:
         """
@@ -1219,7 +1576,7 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
         None`` because it is set lazily, but every caller of this method has already
         ensured it is a real ``RunUsage`` by the time it gets here.
 
-        With ``durable=True``, ``AirflowDurability`` keeps replayed steps out of
+        Under durable execution, ``AirflowDurability`` keeps replayed steps out of
         ``run_usage`` and settles its credits before the run returns, so neither reaches
         the persisted total.
         """
@@ -1238,19 +1595,152 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
                 result, _ = self._run_agent_tracked(agent, self.prompt, run_usage=run_usage, **run_kwargs)
             return result
         except BaseException as error:
-            if not _is_awaiting_input(error):
-                self._report_failed_run(context, run_usage, run_id=run_kwargs["run_id"])
-            elif error.method_name == _DURABLE_APPROVAL_RESUME:
-                # The durable run paused for approval. Its usage so far, known only now that the run
-                # has settled it, goes with the pause, so the resume reports both sides of it.
-                error.kwargs = {
-                    **(error.kwargs or {}),
-                    "usage": _RUN_USAGE_ADAPTER.dump_python(run_usage, mode="json"),
-                    "attempt_usage": _RUN_USAGE_ADAPTER.dump_python(
-                        subtract_run_usage(run_usage, self._run_usage_base), mode="json"
-                    ),
-                }
-            raise
+            if self._may_run_again_without_durable(error):
+                refusal = str(error)
+            else:
+                if not _is_awaiting_input(error):
+                    self._report_failed_run(context, run_usage, run_id=run_kwargs["run_id"])
+                elif error.method_name == _DURABLE_APPROVAL_RESUME:
+                    # The durable run paused for approval. Its usage so far, known only now that the run
+                    # has settled it, goes with the pause, so the resume reports both sides of it.
+                    error.kwargs = {
+                        **(error.kwargs or {}),
+                        "usage": _RUN_USAGE_ADAPTER.dump_python(run_usage, mode="json"),
+                        "attempt_usage": _RUN_USAGE_ADAPTER.dump_python(
+                            subtract_run_usage(run_usage, self._run_usage_base), mode="json"
+                        ),
+                    }
+                raise
+        return self._run_again_without_durable(context, run_usage, run_kwargs, reason=refusal)
+
+    def _may_run_again_without_durable(self, error: BaseException) -> bool:
+        """
+        Whether a run pydantic-ai refused under the default can run again without durable execution.
+
+        pydantic-ai refuses some agents only once their durable run has started, such as one a
+        capability moves to a model instance the agent was not built with. ``durable=True`` keeps
+        the error. Under the default, the run goes again without durable execution, unless a step
+        a live run would repeat already ran. A task with a HITL review fails
+        instead: a resumed review decides again, so its regeneration would be refused after the
+        reviewer has answered.
+        """
+        if (
+            self.durable is not None
+            or (journal := self._durable_journal) is None
+            or not isinstance(error, UserError)
+            or not _raised_by_durable_execution(error)
+        ):
+            return False
+        if journal.holds_steps():
+            why = "running it again without durable execution could repeat steps that already ran"
+        elif self.enable_hitl_review:
+            why = "the review's regenerations would be refused the same way"
+        else:
+            return True
+        self._log_kept_refusal("run", why, error)
+        return False
+
+    def _run_again_without_durable(
+        self, context: Context, run_usage: RunUsage, run_kwargs: dict[str, Any], *, reason: str
+    ) -> Any:
+        """Turn durable execution off for this attempt and run the agent again, as the default would have."""
+        self.log.info(
+            "Durable execution is off for this task, and the agent runs again without it: %s", reason
+        )
+        if (journal := self._durable_journal) is not None:
+            # The refused run recorded no step, but left its entry and the run's id.
+            journal.cleanup()
+        self._durable_journal = None
+        self._is_durable_run = False
+        agent = self._build_agent(approval_context=context)
+        ti = context["task_instance"]
+        self._run_identity_attrs = self._span_attributes(ti)
+        stamp_identity_on_agent_spans(agent, self._run_identity_attrs)
+        # The ids a durable run keeps across attempts give way to this attempt's own.
+        run_kwargs = {key: value for key, value in run_kwargs.items() if key != "conversation_id"}
+        run_kwargs["run_id"] = make_task_instance_run_key(ti)
+        return self._run_and_report_on_failure(context, agent, run_usage, run_kwargs)
+
+    def _decide_durable(self, context: Context) -> None:
+        """
+        Decide whether this run is durable, and log why when the default turned it off.
+
+        ``durable=True`` and ``durable=False`` decide it themselves; ``durable=True`` is checked again
+        here, since a templated ``agent_params`` is only known once rendered. The default turns it on
+        where a retry can replay the journal and every step can be recorded, and off, with the
+        reason in the task log, everywhere else.
+        """
+        if self.durable is not None:
+            # A templated ``agent_params`` hid its toolsets and capabilities from the check made
+            # when the Dag loaded; it is rendered by now.
+            if self.durable and (problem := self._durable_problem()) is not None:
+                raise ValueError(f"{problem} Or drop durable=True.")
+            self._is_durable_run = self.durable
+            return
+        if _contains_capability(self._declared_capabilities, AirflowDurability):
+            # Inside a running task the capability opens a journal of its own (current_journal).
+            self._is_durable_run = False
+            self.log.info(
+                "Durable execution is left to the AirflowDurability capability the agent was given, "
+                "which deletes each agent run's steps as soon as that run succeeds."
+            )
+            return
+        reason = self._why_not_durable_by_default(context)
+        self._is_durable_run = reason is None
+        self._durable_off_reason = reason
+        if reason is not None:
+            self.log.info("Durable execution is off for this task: %s", reason)
+
+    def _refuse_live_run_over_journal(self, context: Context) -> None:
+        """
+        Fail the task when the default turned durable execution off but the journal holds steps.
+
+        The Dag can change between attempts, such as a ``SelectModel`` added or ``retries`` lowered
+        after an attempt that called tools. Running live then would repeat those tool calls, as
+        ``_build_agent_as_decided`` and ``_may_run_again_without_durable`` refuse to for a refusal
+        pydantic-ai raises later. Like them, it counts an agent run an earlier attempt started,
+        since a step that raised before it was recorded cannot be told from none.
+        """
+        if (
+            (reason := self._durable_off_reason) is None
+            or not AIRFLOW_V_3_3_PLUS
+            or "task_state_store" not in context
+        ):
+            return
+        if self._open_journal(context).holds_steps():
+            raise DurableJournalError(
+                f"Durable execution is off for this task: {reason} An earlier attempt, or this run before it "
+                "paused, started an agent run, so its journal may hold steps, such as tool calls, that "
+                "running the agent again would repeat. Pass durable=False to run it without durable "
+                "execution, undo the change to the Dag, or delete the task instance's task state "
+                "(clearing it does so on Airflow 3.4+, unless the clear keeps task state)."
+            )
+
+    def _why_not_durable_by_default(self, context: Context) -> str | None:
+        """Say why durable execution cannot be on by default for this task, or return ``None``."""
+        # From 3.4 a retry policy can run a task with no retries again (RetryAction.RESCHEDULE);
+        # before that it cannot, and before 3.3 BaseOperator has no retry_policy.
+        if not self.retries and (not AIRFLOW_V_3_4_PLUS or self.retry_policy is None):
+            return "the task has no retries, so no attempt would replay this one."
+        if not AIRFLOW_V_3_3_PLUS:
+            return (
+                "it is on by default only from Airflow 3.3. Before that, pass durable=True and set "
+                "[common.ai] durable_cache_path."
+            )
+        if "task_state_store" not in context:
+            return "the task's context has no task state store to keep the journal in."
+        # Decided before the run: once steps ran, a run pydantic-ai refuses can only fail, and a
+        # switch to a fallback model is likeliest after the steps of a provider outage.
+        return self._durable_problem() or _get_model_switch_problem(self._declared_capabilities)
+
+    @property
+    def _durable_mode(self) -> str:
+        """How this run's durable execution was turned on, for the summary line."""
+        return "on by default" if self.durable is None else "durable=True"
+
+    def _span_attributes(self, ti: Any) -> dict[str, Any]:
+        """Attributes for every span the agent emits: the task instance, and whether the run is durable."""
+        return {**build_run_identity_attributes(ti), "airflow.common_ai.durable": self._is_durable_run}
 
     def _journal_scope(self) -> AbstractContextManager[DurableJournal | None]:
         """Run the code in the ``with`` block under the task's journal, when the task is durable."""
@@ -1259,15 +1749,17 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
     def execute(self, context: Context) -> Any:
         # Coerced first so a bad rendered value fails before the expensive setup below.
         usage_limits = coerce_usage_limits(self.usage_limits)
+        # A notifier template with a syntax error or an unknown filter fails here, before the
+        # agent has run, and not at the first pause.
+        check_notifier_templates([*self.hitl_notifiers, *self.tool_approval_notifiers], dag=self.get_dag())
+        self._decide_durable(context)
+        self._refuse_live_run_over_journal(context)
 
-        # A try that paused and then ended some other way (marked failed while waiting, a failed
-        # request) leaves its transcript behind; a fresh run never reads it. ``.get``: a context
-        # built by hand in a unit test has no task state store, and nothing to clean up.
-        if (
-            not self.durable
-            and self._supports_tool_approval()
-            and (store := context.get("task_state_store")) is not None
-        ):
+        # A try that paused without durable execution and then ended some other way (marked failed
+        # while waiting, a failed request) leaves its transcript behind; a fresh run never reads it.
+        # A durable run too: a try from before the upgrade that turned the default on may have left
+        # one. ``.get``: a context built by hand in a unit test has no task state store.
+        if self._supports_tool_approval() and (store := context.get("task_state_store")) is not None:
             self._delete_approval_state(store, _TOOL_APPROVAL_TRANSCRIPT_KEY)
 
         ti = context["task_instance"]
@@ -1289,15 +1781,16 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
         # of letting callees read `self._run_usage` (which mypy can't narrow past None).
         run_usage: RunUsage = self._run_usage
 
-        if self.durable:
-            self._durable_journal = DurableJournal(self._build_durable_storage(context))
+        if self._is_durable_run:
+            # Opened before the build, which reads it if pydantic-ai refuses the durable agent.
+            self._durable_journal = self._open_journal(context)
+        agent = self._build_agent_as_decided(approval_context=context)
+        if self._is_durable_run:
             self._approval_steps = 0
             if self._supports_tool_approval() and (store := context.get("task_state_store")) is not None:
                 self._load_tool_approval_answers(store)
 
-        agent = self._build_agent(approval_context=context)
-
-        self._run_identity_attrs = build_run_identity_attributes(ti)
+        self._run_identity_attrs = self._span_attributes(ti)
         stamp_identity_on_agent_spans(agent, self._run_identity_attrs)
 
         # A per-attempt key (the task-instance id on Airflow 3, which is regenerated on
@@ -1309,7 +1802,7 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
         if history is not None:
             run_kwargs["message_history"] = history
         if self._durable_journal is not None:
-            # With durable=True the run keeps the first attempt's id on every retry, because
+            # Under durable execution the run keeps the first attempt's id on every retry, because
             # replayed steps carry it: capabilities that key their own state on the run id
             # (pydantic-ai-harness SpendLimits, StepPersistence) would otherwise look up the
             # retry's id in the previous attempt's records. Attempts still differ in their
@@ -1327,7 +1820,7 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
         finally:
             # Also on a raise: the failed attempt is the one Airflow retries.
             if self._durable_journal is not None:
-                self._durable_journal.log_summary(self.log)
+                self._durable_journal.log_summary(self.log, mode=self._durable_mode)
         if (answer := self._new_tool_approval_answer) is not None and answer.calls:
             # The replay went another way, such as after a change to the Dag, and never reached them.
             self.log.warning(
@@ -1356,21 +1849,28 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
         if self._usage_budget and (run_usage := self._run_usage) is not None:
             self._log_cumulative_usage(run_usage)
 
-        if self.emit_message_history:
-            self._emit_message_history(context, result)
+        if self.emit_message_history and not self.enable_hitl_review:
+            self._emit_message_history(context, result.all_messages())
 
         output = result.output
 
         if self.enable_hitl_review:
             self._output_under_review = output
-            with self._durable_review(context):
-                # On Airflow 3.3+ this parks the task, and the review ends in resume_hitl_review.
-                approved = self.run_hitl_review(
-                    context,
-                    output,
-                    message_history=result.all_messages(),
-                )
-                return self.complete_hitl_review(context, approved, state=None)
+            self._messages_under_review = result.all_messages()
+            try:
+                with self._durable_review(context):
+                    # On Airflow 3.3+ this parks the task, and the review ends in resume_hitl_review.
+                    approved = self.run_hitl_review(
+                        context,
+                        output,
+                        message_history=self._messages_under_review,
+                    )
+                    return self.complete_hitl_review(context, approved, state=None)
+            except HITLRejectException as e:
+                if self.fail_on_reject:
+                    raise
+                self._skip_downstream_on_reject(context, e)
+                return None
 
         output = self._convert_output_for_xcom(output)
 
@@ -1463,12 +1963,20 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
             for call in calls
         )
         pause_number = self._approval_pause_number + 1
+        # Numbered, so each pause of a run looks different on the Required Actions page.
+        subject = f"Approve {pending_names} for task `{self.task_id}` (request {pause_number})"
+        body = f"The agent wants to run:\n\n{pending}"
+        # What notifier templates read as ``{{ task.subject }}`` and ``{{ task.body }}``.
+        self.subject = subject
+        self.body = body
+        # Before the request exists: on Airflow 3.3 a task instance asks once per Dag run, and a
+        # template mistake found after asking would use that request up.
+        notifications = render_notifiers(self.tool_approval_notifiers, context, task=self)
         upsert_hitl_detail(
             ti_id=context["task_instance"].id,
             options=[LLMApprovalMixin.APPROVE, LLMApprovalMixin.REJECT],
-            # Numbered, so each pause of a run looks different on the Required Actions page.
-            subject=f"Approve {pending_names} for task `{self.task_id}` (request {pause_number})",
-            body=f"The agent wants to run:\n\n{pending}",
+            subject=subject,
+            body=body,
             defaults=[LLMApprovalMixin.REJECT] if self.on_tool_approval_timeout == "deny" else None,
             multiple=False,
             params={
@@ -1493,6 +2001,7 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
         if not _REPEAT_APPROVAL_SUPPORTED:
             # Only once the request exists: a failed request must not block the retry from asking.
             context["task_state_store"].set(_TOOL_APPROVAL_REQUESTED_KEY, True, retention=NEVER_EXPIRE)
+        send_notifications(notifications)
         self.log.info("Waiting for approval of %s", pending_names)
         raise TaskAwaitingInput(
             method_name=resume_with,
@@ -1520,6 +2029,9 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
         pause_number: int = 1,
     ) -> Any:
         """Continue a run paused by :meth:`_pause_for_tool_approval` with the reviewer's decision."""
+        # Only a run without durable execution pauses this way, such as one paused before an
+        # upgrade turned the default on, so the resume does not decide it again: its
+        # continuation has no journal to replay from.
         store = context["task_state_store"]
         self._approval_pause_number = pause_number
         try:
@@ -1593,7 +2105,7 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
         )
 
         agent = self._build_agent()
-        self._run_identity_attrs = build_run_identity_attributes(ti)
+        self._run_identity_attrs = self._span_attributes(ti)
         stamp_identity_on_agent_spans(agent, self._run_identity_attrs)
         try:
             # The full transcript, not a trimmed one: pydantic-ai reads its last request to skip
@@ -1654,7 +2166,7 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
                 "Tool calls denied: nobody answered within tool_approval_timeout=%s",
                 self.tool_approval_timeout,
             )
-            return ToolDenied("No reviewer answered within the approval timeout, so this call was not run.")
+            return ToolDenied(TOOL_APPROVAL_TIMEOUT_DENIAL)
         if LLMApprovalMixin.APPROVE in event["chosen_options"]:
             self.log.info("Tool calls approved by %s", LLMApprovalMixin._describe_responder(event))
             return True
@@ -1821,9 +2333,9 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
             return ModelMessagesTypeAdapter.validate_json(raw)
         return ModelMessagesTypeAdapter.validate_python(raw)
 
-    def _emit_message_history(self, context: Context, result: Any) -> None:
+    def _emit_message_history(self, context: Context, messages: list[ModelMessage]) -> None:
         """Push the full post-run transcript to XCom for the next turn to resume."""
-        transcript = ModelMessagesTypeAdapter.dump_json(result.all_messages()).decode()
+        transcript = ModelMessagesTypeAdapter.dump_json(messages).decode()
         context["task_instance"].xcom_push(key="message_history", value=transcript)
 
     def _emit_run_metadata(self, context: Context, result: Any, *, usage: RunUsage) -> None:
@@ -1860,7 +2372,7 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
         # The regeneration shares the budget the paused rounds spent, as it does without a pause.
         self._usage_budget = self._build_usage_budget(context, coerce_usage_limits(self.usage_limits), ti=ti)
         self._run_usage = self._usage_budget.load() if self._usage_budget else None
-        self._run_identity_attrs = build_run_identity_attributes(ti)
+        self._run_identity_attrs = self._span_attributes(ti)
         return ModelMessagesTypeAdapter.validate_python(json.loads(state)["messages"])
 
     def complete_hitl_review(self, context: Context, approved_output: str, *, state: str | None) -> Any:
@@ -1877,12 +2389,44 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
                     self.output_type, saved["output_json"], serialize_output=False, is_edited=False
                 )
             )
+        if self.emit_message_history:
+            messages = (
+                self._messages_under_review
+                if state is None
+                else ModelMessagesTypeAdapter.validate_python(saved["messages"])
+            )
+            self._emit_message_history(context, messages)
+        self._end_review(context)
+        return result
+
+    def _end_review(self, context: Context) -> None:
+        """Delete what the review kept for a retry, once the task ends on the reviewer's answer."""
         if self._durable_journal is not None:
-            # The approved output is the task's result, so nothing replays the review again.
+            # The answer is the task's result, so nothing replays the review again.
             self._durable_journal.cleanup()
             self._delete_review_answers(context)
+        elif self._durable_off_reason is not None and "task_state_store" in context:
+            self._delete_journal_of_changed_dag(context)
         self._clear_usage_budget(context)
-        return result
+
+    def _skip_downstream_on_reject(self, context: Context, error: HITLRejectException) -> None:
+        self._end_review(context)
+        skip_downstream_on_reject(
+            self, context, error, ignore_downstream_trigger_rules=self.ignore_downstream_trigger_rules
+        )
+
+    def _delete_journal_of_changed_dag(self, context: Context) -> None:
+        """
+        Delete a journal the first run left before the default turned durable execution off.
+
+        Left behind, it would make a later clear that keeps task state fail on a task that succeeded.
+        Best effort, like the journal's own deletes: a failed read here must not fail the approved task.
+        """
+        try:
+            self._open_journal(context).cleanup()
+            self._delete_review_answers(context)
+        except Exception:
+            self.log.warning("Could not delete the journal an earlier run of this task left.", exc_info=True)
 
     def resume_hitl_review(
         self,
@@ -1892,20 +2436,30 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
         state_sha256: str,
         event: dict[str, Any],
     ) -> Any:
-        if self.durable:
+        self._decide_durable(context)
+        if self._is_durable_run:
             # The regeneration after round ``iteration`` is the journal's run ``iteration``, in this
             # process as on a retry that replays the rounds before it; run 0 made the first output.
-            self._durable_journal = DurableJournal(self._build_durable_storage(context), first_run=iteration)
-        with self._durable_review(context):
-            return super().resume_hitl_review(context, iteration, deadline, state_sha256, event)
+            self._durable_journal = self._open_journal(context, first_run=iteration)
+        try:
+            with self._durable_review(context):
+                return super().resume_hitl_review(context, iteration, deadline, state_sha256, event)
+        except HITLRejectException as e:
+            if self.fail_on_reject:
+                raise
+            self._skip_downstream_on_reject(context, e)
+            return None
 
     @contextmanager
     def _durable_review(self, context: Context) -> Iterator[None]:
         """Under durable, make a review that ends in a reject or ``max_hitl_iterations`` start over on retry."""
         try:
             yield
-        except (HITLRejectException, HITLMaxIterationsError):
-            if (journal := self._durable_journal) is not None:
+        except (HITLRejectException, HITLMaxIterationsError) as e:
+            # A rejection that skips the downstream tasks ends the task, so no retry starts over.
+            if (journal := self._durable_journal) is not None and (
+                self.fail_on_reject or isinstance(e, HITLMaxIterationsError)
+            ):
                 # Replaying would show the reviewer the outputs of this review again. The retry asks
                 # the model again for the first output, replaying the tool calls before it, and
                 # regenerates from there.
@@ -1941,6 +2495,12 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
 
     def _record_review_feedback(self, context: Context, session: AgentSessionData, feedback: str) -> None:
         if self._durable_journal is None:
+            return
+        # As in execute, building settles the decision before anything depends on it: the answer
+        # stored below, and the span attributes load_review_state snapshots next.
+        self._regeneration_agent = self._build_agent_as_decided()
+        if self._durable_journal is None:
+            # pydantic-ai refused the durable agent, and the default turned durable execution off.
             return
         # The regenerations after this round's earlier answer, on an earlier attempt, followed from
         # that answer; one that replayed a first step with no fingerprint would bring it back.
@@ -1983,7 +2543,8 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
         is gated on >= 3.3, in ``execute()``.
         """
         usage_limits = coerce_usage_limits(self.usage_limits)
-        agent = self._build_agent()
+        agent = self._regeneration_agent or self._build_agent_as_decided()
+        self._regeneration_agent = None
         identity = getattr(self, "_run_identity_attrs", None)
         if identity:
             stamp_identity_on_agent_spans(agent, identity)
@@ -2015,7 +2576,7 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
                 )
         finally:
             if journal is not None:
-                journal.log_summary(self.log)
+                journal.log_summary(self.log, mode=self._durable_mode)
         if isinstance(result.output, DeferredToolRequests):
             # The first run's check in _complete_run: a review cannot pause for tool approval.
             _refuse_external_calls(result.output)
@@ -2025,4 +2586,5 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
         log_run_summary(self.log, result, usage=regen_usage)
 
         self._output_under_review = result.output
-        return self._to_string(result.output), result.all_messages()
+        self._messages_under_review = result.all_messages()
+        return self._to_string(result.output), self._messages_under_review

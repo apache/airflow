@@ -26,7 +26,11 @@ from typing import TYPE_CHECKING, Any, ClassVar, Literal
 from pydantic_ai.usage import RunUsage
 
 from airflow.providers.common.ai.hooks.pydantic_ai import PydanticAIHook
-from airflow.providers.common.ai.mixins.approval import LLMApprovalMixin, normalize_assigned_users
+from airflow.providers.common.ai.mixins.approval import (
+    LLMApprovalMixin,
+    normalize_assigned_users,
+    skip_downstream_on_reject,
+)
 from airflow.providers.common.ai.mixins.cancellable_run import CancellableAgentRunMixin
 from airflow.providers.common.ai.mixins.usage_budget import UsageBudgetMixin
 from airflow.providers.common.ai.observability import (
@@ -42,6 +46,7 @@ from airflow.providers.common.ai.utils.decision import (
     check_uncertain_action,
     decision_record,
     describe_confidence,
+    failed_record,
     finalize_record,
     initial_decided_by,
     policy_record,
@@ -55,6 +60,7 @@ from airflow.providers.common.ai.utils.logging import (
     log_run_summary,
     log_run_usage,
 )
+from airflow.providers.common.ai.utils.notifiers import check_notifier_templates, normalize_notifiers
 from airflow.providers.common.ai.utils.output_type import (
     dump_output_for_xcom,
     dump_output_to_json,
@@ -63,7 +69,6 @@ from airflow.providers.common.ai.utils.output_type import (
 from airflow.providers.common.ai.utils.prompt import describe_prompt
 from airflow.providers.common.ai.utils.usage import coerce_usage_limits
 from airflow.providers.common.ai.utils.usage_budget import copy_run_usage, subtract_run_usage
-from airflow.providers.common.compat.notifier import BaseNotifier
 from airflow.providers.common.compat.sdk import (
     AirflowOptionalProviderFeatureException,
     BaseOperator,
@@ -89,6 +94,7 @@ if TYPE_CHECKING:
     from pydantic_ai.settings import ModelSettings
     from pydantic_ai.usage import UsageLimits
 
+    from airflow.providers.common.compat.notifier import BaseNotifier
     from airflow.sdk import Context
     from airflow.sdk.execution_time.hitl import HITLUser
 
@@ -136,7 +142,7 @@ class LLMOperator(CancellableAgentRunMixin, BaseOperator, LLMApprovalMixin, Usag
 
     :param prompt: The prompt to send to the LLM.
     :param llm_conn_id: Connection ID for the LLM provider.
-    :param model_id: Model identifier (e.g. ``"openai:gpt-5"``).
+    :param model_id: Model identifier (e.g. ``"openai:gpt-6.1-sol"``).
         Overrides the model stored in the connection's extra field.
     :param fallback_conn_ids: Connection IDs to fail over to, in order, when
         the primary provider is unavailable. Overrides the ``fallback_conn_ids``
@@ -205,12 +211,16 @@ class LLMOperator(CancellableAgentRunMixin, BaseOperator, LLMApprovalMixin, Usag
         fails the task with ``ReviewedOutputValidationError``; a retry runs the model again.
         Default ``False``.
     :param approval_notifiers: Notifiers called once the review is open, so a
-        reviewer is told about it.  Only takes effect when a review is
-        opened.  A retry re-notifies with the regenerated output.  On
-        Airflow 3.4+ the reopened review shows it too; on Airflow 3.1 to 3.3
-        the review keeps the original subject, body and editable output, so
-        approving it unedited returns the first attempt's output.  Default
-        ``None``.
+        reviewer is told about it.  They are sent only when a review is opened,
+        but whenever one may open, their template fields are compiled before the
+        model is called, and one that does not compile fails the task, even on a
+        run that would not have opened a review.  Their template fields render
+        before the review is written, so one that cannot render fails the task
+        with no review open.  A retry re-notifies with the
+        regenerated output.  On Airflow 3.4+ the reopened review shows it too;
+        on Airflow 3.1 to 3.3 the review keeps the original subject, body and
+        editable output, so approving it unedited returns the first attempt's
+        output. Default ``None``.
     :param approval_assigned_users: Users allowed to answer the review, as
         ``{"id": ..., "name": ...}`` dicts where ``id`` is the auth manager's
         user id.  ``None`` (default) lets any user with the permission respond.
@@ -340,19 +350,7 @@ class LLMOperator(CancellableAgentRunMixin, BaseOperator, LLMApprovalMixin, Usag
         self.fail_on_reject = fail_on_reject
         self.ignore_downstream_trigger_rules = ignore_downstream_trigger_rules
         self._can_skip_downstream = self._may_review and not fail_on_reject
-        if approval_notifiers is None:
-            approval_notifiers = []
-        elif isinstance(approval_notifiers, BaseNotifier):
-            approval_notifiers = [approval_notifiers]
-        elif isinstance(approval_notifiers, str) or not isinstance(approval_notifiers, Iterable):
-            raise TypeError(
-                "approval_notifiers must be a BaseNotifier or an iterable of BaseNotifier instances, "
-                f"got {approval_notifiers!r}"
-            )
-        self.approval_notifiers = list(approval_notifiers)
-        for notifier in self.approval_notifiers:
-            if not isinstance(notifier, BaseNotifier):
-                raise TypeError(f"approval_notifiers must contain BaseNotifier instances, got {notifier!r}")
+        self.approval_notifiers = normalize_notifiers(approval_notifiers, param="approval_notifiers")
         assigned_users = normalize_assigned_users(approval_assigned_users, param="approval_assigned_users")
         if assigned_users and not AIRFLOW_V_3_1_PLUS:
             raise AirflowOptionalProviderFeatureException("approval_assigned_users needs Airflow 3.1+.")
@@ -389,6 +387,22 @@ class LLMOperator(CancellableAgentRunMixin, BaseOperator, LLMApprovalMixin, Usag
             retries=self.output_retries,
         )
 
+    def build_agent(self) -> Agent[object, Any]:
+        """
+        Build the pydantic-ai Agent this task runs, from the operator's config.
+
+        ``execute`` runs the agent this returns, so an eval or test can call it on a task from
+        a Dag (for example ``dag.get_task("summarize").build_agent()``) to run the same agent,
+        with the same connection, model settings, instructions and output type. Each call
+        builds a new agent. A subclass that builds its agent differently should override
+        this and call it from ``execute``, so both return the same agent.
+
+        Template fields are only rendered during a task run, so outside one every template
+        field (``system_prompt``, ``llm_conn_id``, ``model_id``, ``model_settings`` and the
+        rest) is used as written.
+        """
+        return self._create_agent(output_type=self.output_type, instructions=self.system_prompt)
+
     def execute(self, context: Context) -> Any:
         if self._may_review:
             self.validate_approval_prompt()  # type: ignore[misc]
@@ -396,7 +410,7 @@ class LLMOperator(CancellableAgentRunMixin, BaseOperator, LLMApprovalMixin, Usag
         # Coerced first so a bad rendered value fails before the expensive setup below.
         usage_limits = coerce_usage_limits(self.usage_limits)
 
-        agent = self._create_agent(output_type=self.output_type, instructions=self.system_prompt)
+        agent = self.build_agent()
 
         result = self._run_llm(context, agent, self.prompt, usage_limits=usage_limits)
         output = result.output
@@ -438,7 +452,7 @@ class LLMOperator(CancellableAgentRunMixin, BaseOperator, LLMApprovalMixin, Usag
                     f"```\nPrompt: {describe_prompt(self.prompt)}\n\n{dump_output_to_json(output)}\n```\n\n"
                     + "\n\n".join(describe_confidence(model_confidence, name, threshold) for name in fields)
                 )
-            self.defer_for_approval(context, output, body=body, decision=record)  # type: ignore[misc]
+            self._open_review(context, output, body=body, decision=record)
 
         output = dump_output_for_xcom(output, self.output_type, serialize_output=self._serialize_model_output)
 
@@ -503,6 +517,10 @@ class LLMOperator(CancellableAgentRunMixin, BaseOperator, LLMApprovalMixin, Usag
         Every ``execute`` of this operator and its subclasses runs the agent through here, so they
         all report the same run metadata.
         """
+        # A template that cannot compile is a mistake in the Dag, so fail before paying for the model call.
+        if self._may_review:
+            check_notifier_templates(self.approval_notifiers, dag=self.get_dag())
+
         # A per-attempt key (the task-instance id on Airflow 3, which is regenerated on each
         # retry; dag/run/task/map/try on Airflow 2) ties this run to its GenAI trace, the same
         # join key AgentOperator uses. A hand-built context with no task instance runs untracked.
@@ -594,6 +612,30 @@ class LLMOperator(CancellableAgentRunMixin, BaseOperator, LLMApprovalMixin, Usag
                 threshold,
             )
 
+    def _open_review(
+        self,
+        context: Context,
+        output: Any,
+        *,
+        body: str | None,
+        decision: dict[str, Any],
+        modification_schema: dict[str, Any] | None = None,
+    ) -> None:
+        """
+        Pause for review and, when that fails, finalize the record before the exception leaves.
+
+        A notifier template that cannot render, or a review that cannot be written, fails the task;
+        without this the ``decision`` XCom would stay pending, indistinguishable from a review still open.
+        """
+        try:
+            self.defer_for_approval(  # type: ignore[misc]
+                context, output, body=body, modification_schema=modification_schema, decision=decision
+            )
+        except Exception:
+            # The pause signals are BaseException subclasses, so a task that is pausing does not land here.
+            self._push_decision(context, failed_record(decision))
+            raise
+
     def _resume_after_review(
         self, context: Context, generated_output: str, event: dict[str, Any], decision: dict[str, Any] | None
     ) -> str:
@@ -627,17 +669,11 @@ class LLMOperator(CancellableAgentRunMixin, BaseOperator, LLMApprovalMixin, Usag
         return ti if callable(getattr(ti, "xcom_push", None)) else None
 
     def _skip_downstream_on_reject(self, context: Context, error: HITLRejectException) -> None:
-        self.log.info("%s Skipping downstream tasks...", error)
-        # The record was finalized before the exception. On an unmapped task skip() hands the skip to
-        # the supervisor by raising; on a mapped one it records the skip in XCom and returns.
+        # The record was finalized before the exception.
         self._clear_usage_budget(context)
-        task = context["task"]
-        tasks = (
-            task.get_flat_relatives(upstream=False)
-            if self.ignore_downstream_trigger_rules
-            else task.get_direct_relatives(upstream=False)
+        skip_downstream_on_reject(
+            self, context, error, ignore_downstream_trigger_rules=self.ignore_downstream_trigger_rules
         )
-        self.skip(ti=context["ti"], tasks=(t for t in tasks if not t.is_teardown))
 
     def _push_xcom(self, context: Context, key: str, value: Any) -> None:
         """Push ``value`` under ``key`` on XCom, honoring ``do_xcom_push`` and a missing task instance."""

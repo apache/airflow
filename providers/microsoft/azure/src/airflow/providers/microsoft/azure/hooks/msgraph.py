@@ -35,7 +35,8 @@ from ast import literal_eval
 from base64 import b64encode
 from collections.abc import AsyncIterator, Callable
 from contextlib import suppress
-from email.utils import parseaddr
+from datetime import UTC, datetime
+from email.utils import parseaddr, parsedate_to_datetime
 from http import HTTPStatus
 from io import BytesIO
 from json import JSONDecodeError
@@ -69,6 +70,8 @@ from msgraph_core._enums import NationalClouds
 from airflow.exceptions import AirflowBadRequest, AirflowConfigException, AirflowProviderDeprecationWarning
 from airflow.providers.common.compat.connection import get_async_connection, get_async_extra_dejson
 from airflow.providers.common.compat.sdk import AirflowException, AirflowNotFoundException, BaseHook, redact
+from airflow.providers.microsoft.azure.exceptions import ThrottledRequestError
+from airflow.providers.microsoft.azure.version_compat import AIRFLOW_V_3_0_PLUS
 
 if TYPE_CHECKING:
     from collections.abc import Coroutine, Iterable
@@ -163,6 +166,26 @@ class CachedAsyncTokenCredential(AsyncTokenCredential):  # type: ignore[misc]
         """Intentionally a no-op — the credential session is closed when the adapter is evicted."""
 
 
+def _parse_retry_after(retry_after: str | None) -> float | None:
+    """
+    Return the seconds a ``Retry-After`` header asks to wait, or None when it is absent or unreadable.
+
+    The header holds either a number of seconds or an HTTP date (RFC 9110, section 10.2.3).
+    """
+    if not retry_after:
+        return None
+    with suppress(ValueError):
+        return max(float(retry_after), 0.0)
+    try:
+        moment = parsedate_to_datetime(retry_after)
+    except (TypeError, ValueError):
+        return None
+    if moment.tzinfo is None:
+        # An HTTP date is always GMT; the parser leaves it naive for a "-0000" zone.
+        moment = moment.replace(tzinfo=UTC)
+    return max((moment - datetime.now(UTC)).total_seconds(), 0.0)
+
+
 class DefaultResponseHandler(ResponseHandler):
     """DefaultResponseHandler returns JSON payload or content in bytes or response headers."""
 
@@ -197,6 +220,12 @@ class DefaultResponseHandler(ResponseHandler):
                 raise PermissionError(message)
             if status_code == HTTPStatus.NOT_FOUND:
                 raise AirflowNotFoundException(message)
+            if status_code in ThrottledRequestError.STATUS_CODES:
+                raise ThrottledRequestError(
+                    message,
+                    status_code=resp.status_code,
+                    retry_after=_parse_retry_after(resp.headers.get("Retry-After")),
+                )
             raise AirflowException(message)
         return value
 
@@ -266,9 +295,13 @@ class KiotaRequestAdapterHook(BaseHook):
     @classmethod
     def get_connection_form_widgets(cls) -> dict[str, Any]:
         """Return connection widgets to add to connection form."""
-        from flask_appbuilder.fieldwidgets import BS3TextAreaFieldWidget, BS3TextFieldWidget
+        from flask_appbuilder.fieldwidgets import (
+            BS3PasswordFieldWidget,
+            BS3TextAreaFieldWidget,
+            BS3TextFieldWidget,
+        )
         from flask_babel import lazy_gettext
-        from wtforms.fields import BooleanField, StringField
+        from wtforms.fields import BooleanField, PasswordField, StringField
 
         return {
             "tenant_id": StringField(lazy_gettext("Tenant ID"), widget=BS3TextFieldWidget()),
@@ -278,7 +311,12 @@ class KiotaRequestAdapterHook(BaseHook):
             ),
             "authority": StringField(lazy_gettext("Authority"), widget=BS3TextFieldWidget()),
             "certificate_path": StringField(lazy_gettext("Certificate path"), widget=BS3TextFieldWidget()),
-            "certificate_data": StringField(lazy_gettext("Certificate data"), widget=BS3TextFieldWidget()),
+            # The Airflow 2 edit form drops a password extra that is saved without being retyped.
+            "certificate_data": (
+                PasswordField(lazy_gettext("Certificate data"), widget=BS3PasswordFieldWidget())
+                if AIRFLOW_V_3_0_PLUS
+                else StringField(lazy_gettext("Certificate data"), widget=BS3TextFieldWidget())
+            ),
             "scopes": StringField(
                 lazy_gettext("Scopes"),
                 widget=BS3TextFieldWidget(),
@@ -510,8 +548,13 @@ class KiotaRequestAdapterHook(BaseHook):
             connection = await get_async_connection(conn_id=self.conn_id)
             # Masks the extra's secrets without a synchronous call to the Task SDK on the event loop.
             config = await get_async_extra_dejson(connection)
-            api_version, request_adapter = self._build_request_adapter(connection, config)
-            self.cached_request_adapters[self.conn_id] = (api_version, request_adapter)
+            # Another coroutine may have cached an adapter while this one awaited the connection. Nothing
+            # awaits between this lookup and the write below, so a single adapter is built per connection.
+            api_version, request_adapter = self.cached_request_adapters.get(self.conn_id, (None, None))
+
+            if not request_adapter:
+                api_version, request_adapter = self._build_request_adapter(connection, config)
+                self.cached_request_adapters[self.conn_id] = (api_version, request_adapter)
 
         self.api_version = api_version
         self.allowed_netloc = urlparse(request_adapter.base_url).netloc.lower()

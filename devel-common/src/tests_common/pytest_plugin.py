@@ -59,6 +59,7 @@ if TYPE_CHECKING:
 
     from tests_common._internals.capture_warnings import CaptureWarningsPlugin  # noqa: F401
     from tests_common._internals.forbidden_warnings import ForbiddenWarningsPlugin  # noqa: F401
+    from tests_common._internals.stall_diagnostics import StallDiagnosticsPlugin  # noqa: F401
 
 Dag = TypeVar("Dag", "DAG", "SerializedDAG", covariant=True)
 Op = TypeVar("Op", bound="BaseOperator")
@@ -83,6 +84,7 @@ assert "airflow" not in sys.modules, (
 # https://docs.pytest.org/en/stable/reference/reference.html#stash
 capture_warnings_key = pytest.StashKey["CaptureWarningsPlugin"]()
 forbidden_warnings_key = pytest.StashKey["ForbiddenWarningsPlugin"]()
+stall_diagnostics_key = pytest.StashKey["StallDiagnosticsPlugin"]()
 
 keep_env_variables = "--keep-env-variables" in sys.argv
 
@@ -207,7 +209,14 @@ else:
 # End of copied code from breeze
 
 os.environ["AIRFLOW__CORE__ALLOWED_DESERIALIZATION_CLASSES"] = "airflow.*\nunit.*\n"
-os.environ["AIRFLOW__CORE__PLUGINS_FOLDER"] = os.fspath(AIRFLOW_CORE_TESTS_PATH / "unit" / "plugins")
+# Unit-test plugins register ClassBasedListener, which breaks on system-test task instances.
+# Check sys.argv before pytest parses options, and pass the result via env for xdist workers,
+# since config.option.system is not available this early.
+run_system_tests = "--system" in sys.argv or os.environ.get("_AIRFLOW_SYSTEM_TESTS") == "true"
+if run_system_tests:
+    os.environ["_AIRFLOW_SYSTEM_TESTS"] = "true"
+else:
+    os.environ["AIRFLOW__CORE__PLUGINS_FOLDER"] = os.fspath(AIRFLOW_CORE_TESTS_PATH / "unit" / "plugins")
 
 IS_MOCK_PLUGINS_MANAGER = bool(
     os.environ.get("_AIRFLOW_SKIP_DB_TESTS", "false") == "true" and importlib.util.find_spec("airflow")
@@ -408,6 +417,43 @@ def pytest_addoption(parser: pytest.Parser):
             "Path for resulting captured warnings. Absolute or relative to the `tests` directory. "
             "If not provided or environment variable `CAPTURE_WARNINGS_OUTPUT` not set "
             "then 'warnings.txt' will be used."
+        ),
+    )
+    group.addoption(
+        "--diagnose-test-stalls",
+        action="store_true",
+        dest="diagnose_test_stalls",
+        help=(
+            "Dump the threads of a test that runs too long, time garbage collections and report the "
+            "objects, threads and leak root paths that each test module leaves behind. Also enabled by "
+            "DIAGNOSE_TEST_STALLS=true. See 'Diagnosing test stalls and leaks' in "
+            "contributing-docs/testing/unit_tests.rst."
+        ),
+    )
+    group.addoption(
+        "--diagnose-test-stalls-output",
+        action="store",
+        dest="diagnose_test_stalls_output",
+        metavar="PATH",
+        help="Where --diagnose-test-stalls writes its report. Defaults to files/test-stalls.txt in the sources.",
+    )
+    group.addoption(
+        "--diagnose-test-stalls-after",
+        action="store",
+        dest="diagnose_test_stalls_after",
+        type=float,
+        default=30.0,
+        metavar="SECONDS",
+        help="How long a test runs before --diagnose-test-stalls dumps its threads.",
+    )
+    group.addoption(
+        "--diagnose-test-stalls-track",
+        action="append",
+        dest="diagnose_test_stalls_track",
+        metavar="MODULE.CLASS",
+        help=(
+            "Also find the leak root paths of this class, in addition to FastAPI apps and SQLAlchemy "
+            "engines. Can be given several times."
         ),
     )
     parser.addini(
@@ -747,6 +793,27 @@ def pytest_configure(config: pytest.Config) -> None:
         config.pluginmanager.register(capture_warnings_plugin)
         config.stash[capture_warnings_key] = capture_warnings_plugin
 
+    from tests_common._internals.stall_diagnostics import (
+        DEFAULT_TRACKED_TYPES,
+        StallDiagnosticsPlugin,
+        is_enabled,
+    )
+
+    if is_enabled(config.getoption("diagnose_test_stalls", default=False), os.environ):
+        output = config.getoption("diagnose_test_stalls_output", default=None)
+        stall_diagnostics_plugin = StallDiagnosticsPlugin(
+            output_path=Path(output) if output else AIRFLOW_ROOT_PATH / "files" / "test-stalls.txt",
+            stall_after=config.getoption("diagnose_test_stalls_after", default=30.0),
+            tracked_types=(
+                *DEFAULT_TRACKED_TYPES,
+                *(config.getoption("diagnose_test_stalls_track", default=None) or ()),
+            ),
+            worker_id=getattr(config, "workerinput", {}).get("workerid"),
+        )
+        stall_diagnostics_plugin.start()
+        config.pluginmanager.register(stall_diagnostics_plugin)
+        config.stash[stall_diagnostics_key] = stall_diagnostics_plugin
+
 
 def pytest_unconfigure(config: pytest.Config) -> None:
     os.environ.pop("_AIRFLOW__SKIP_DATABASE_EXECUTOR_COMPATIBILITY_CHECK", None)
@@ -756,6 +823,10 @@ def pytest_unconfigure(config: pytest.Config) -> None:
     if capture_warnings_plugin := config.stash.get(capture_warnings_key, None):
         del config.stash[capture_warnings_key]
         config.pluginmanager.unregister(capture_warnings_plugin)
+    if stall_diagnostics_plugin := config.stash.get(stall_diagnostics_key, None):
+        del config.stash[stall_diagnostics_key]
+        stall_diagnostics_plugin.stop()
+        config.pluginmanager.unregister(stall_diagnostics_plugin)
 
 
 def skip_if_not_marked_with_integration(selected_integrations, item):
@@ -890,26 +961,53 @@ def _is_db_test(item) -> bool:
     return False
 
 
+def _is_distributed_run(config) -> bool:
+    return (
+        getattr(config.option, "dist", "no") != "no"
+        or bool(getattr(config.option, "numprocesses", None))
+        or hasattr(config, "workerinput")
+    )
+
+
+@pytest.hookimpl(trylast=True)
 def pytest_collection_modifyitems(config, items):
-    """Deselect DB/non-DB tests early so pytest-xdist workers never receive them.
+    """Deselect DB/non-DB tests, and quarantined/long-running/system tests during distributed runs.
 
-    Previously these tests were skipped at runtime via pytest_runtest_setup, which
-    still required every xdist worker to import the test modules. With thousands of
-    DB tests being skipped in non-DB runs, this caused excessive memory usage — enough
-    to OOM on Python 3.14 CI runners. Deselecting during collection avoids distributing
-    these items to workers entirely.
+    Deselecting early prevents pytest-xdist workers from importing test modules that will not
+    be executed, avoiding worker memory bloat on CI runners. During non-distributed runs,
+    or when every remaining item would be deselected by marker gating alone, those items remain
+    selected so pytest_runtest_setup can report actionable skip reasons instead of exiting 5.
     """
-    if not skip_db_tests and not run_db_tests_only:
-        return
+    include_quarantined = getattr(config.option, "include_quarantined", False)
+    include_long_running = getattr(config.option, "include_long_running", False)
+    system = getattr(config.option, "system", False)
+    is_distributed = _is_distributed_run(config)
 
-    selected = []
+    db_selected = []
     deselected = []
     for item in items:
         is_db = _is_db_test(item)
         if (skip_db_tests and is_db) or (run_db_tests_only and not is_db):
             deselected.append(item)
         else:
-            selected.append(item)
+            db_selected.append(item)
+
+    selected = db_selected
+    if is_distributed:
+        marker_selected = []
+        marker_deselected = []
+        for item in db_selected:
+            if (
+                (not include_quarantined and item.get_closest_marker("quarantined"))
+                or (not include_long_running and item.get_closest_marker("long_running"))
+                or (not system and item.get_closest_marker("system"))
+            ):
+                marker_deselected.append(item)
+            else:
+                marker_selected.append(item)
+        if marker_selected:
+            selected = marker_selected
+            deselected.extend(marker_deselected)
 
     if deselected:
         config.hook.pytest_deselected(items=deselected)
@@ -2133,17 +2231,16 @@ def clear_lru_cache():
         yield
         return
 
-    try:
-        from airflow_shared.module_loading import _get_grouped_entry_points
-    except ImportError:
-        # compat for airflow < 3.2
-        from airflow.utils.entry_points import _get_grouped_entry_points
+    from tests_common.test_utils.devel_compat import get_grouped_entry_points_caches
 
-    _get_grouped_entry_points.cache_clear()
+    caches = get_grouped_entry_points_caches()
+    for cache in caches:
+        cache.cache_clear()
     try:
         yield
     finally:
-        _get_grouped_entry_points.cache_clear()
+        for cache in caches:
+            cache.cache_clear()
 
 
 @pytest.fixture(autouse=True)
@@ -2215,18 +2312,13 @@ def reset_dag_bundle_config_cache():
         yield
         return
 
-    try:
-        from airflow.dag_processing.bundles.manager import _load_bundle_config_snapshot
-    except ImportError:
-        # compat for airflow versions without the snapshot cache
-        yield
-        return
+    from tests_common.test_utils.config import _clear_dag_bundle_config_cache
 
-    _load_bundle_config_snapshot.cache_clear()
+    _clear_dag_bundle_config_cache()
     try:
         yield
     finally:
-        _load_bundle_config_snapshot.cache_clear()
+        _clear_dag_bundle_config_cache()
 
 
 @pytest.fixture(autouse=True)
@@ -2425,6 +2517,28 @@ def clean_dags_dagruns_and_dagbundles():
 
 
 @pytest.fixture
+def clear_asset_partition_rows():
+    """Fixture that cleans the asset partition tables before and after the test."""
+    from tests_common.test_utils.db import clear_db_apdr, clear_db_pakl
+
+    clear_db_apdr()
+    clear_db_pakl()
+    yield
+    clear_db_apdr()
+    clear_db_pakl()
+
+
+@pytest.fixture
+def clear_audit_log_rows():
+    """Delete all ``Log`` rows before and after the test, for tests that assert on audit entries."""
+    from tests_common.test_utils.db import clear_db_logs
+
+    clear_db_logs()
+    yield
+    clear_db_logs()
+
+
+@pytest.fixture
 def clean_executor_loader():
     """Clean the executor_loader state, as it stores global variables in the module, causing side effects for some tests."""
     from airflow.executors.executor_loader import ExecutorLoader
@@ -2521,8 +2635,8 @@ def cap_structlog(monkeypatch, request):
     >>> def test_something(cap_structlog):
     ...     log.info("some event", field1=False, field2=[1, 2])
     ...     log.info("some event", field1=True)
-    ...     assert "some_event" in cap_structlog  # a string searches on `event` field
-    ...     assert {"event": "some_event", "field1": True} in cap_structlog  # Searches only on passed fields
+    ...     assert "some event" in cap_structlog  # a string searches on `event` field
+    ...     assert {"event": "some event", "field1": True} in cap_structlog  # Searches only on passed fields
     ...     assert {"field2": [1, 2]} in cap_structlog
     ...
     ...     assert "not logged" not in cap_structlog  # not in works too

@@ -58,6 +58,7 @@ class TestSnowparkContainerJobTrigger:
             schema="sc",
             role="r",
             warehouse="wh",
+            cancel_on_kill=False,
         ).serialize()
         assert class_path == CLASSPATH
         assert kwargs == {
@@ -70,6 +71,7 @@ class TestSnowparkContainerJobTrigger:
             "schema": "sc",
             "role": "r",
             "warehouse": "wh",
+            "cancel_on_kill": False,
         }
 
     @mock.patch(HOOK, autospec=True)
@@ -177,7 +179,7 @@ class TestSnowparkContainerJobTrigger:
         assert event == TriggerEvent({"status": "error", "job_name": JOB_NAME, "message": "boom"})
 
     @pytest.mark.asyncio
-    @mock.patch(f"{TRIGGER_PATH}.asyncio.sleep")
+    @mock.patch(f"{TRIGGER_PATH}.asyncio.sleep", autospec=True)
     @mock.patch(HOOK, autospec=True)
     async def test_polls_through_non_terminal_then_terminal(self, mock_hook_cls, mock_sleep):
         mock_hook_cls.return_value.run.side_effect = [
@@ -197,9 +199,15 @@ class TestSnowparkContainerJobTrigger:
 
     @pytest.mark.asyncio
     @mock.patch(HOOK, autospec=True)
+    async def test_on_kill_skips_drop_when_cancel_on_kill_disabled(self, mock_hook_cls):
+        await self._trigger(cancel_on_kill=False).on_kill()
+        mock_hook_cls.return_value.run.assert_not_called()
+
+    @pytest.mark.asyncio
+    @mock.patch(HOOK, autospec=True)
     async def test_on_kill_logs_error_on_failure(self, mock_hook_cls):
         mock_hook_cls.return_value.run.side_effect = RuntimeError("drop failed")
         trigger = self._trigger()
-        with mock.patch.object(trigger.log, "error") as mock_error:
+        with mock.patch.object(trigger.log, "error", autospec=True) as mock_error:
             await trigger.on_kill()
         mock_error.assert_called_once()

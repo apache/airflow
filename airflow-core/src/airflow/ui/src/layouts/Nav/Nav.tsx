@@ -18,7 +18,7 @@
  */
 import { Box, Flex, Text, VStack, useDisclosure } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
-import { FiDatabase, FiGrid, FiClock } from "react-icons/fi";
+import { FiDatabase, FiClock, FiLayout } from "react-icons/fi";
 import { Link } from "react-router-dom";
 
 import {
@@ -176,7 +176,7 @@ export const Nav = () => {
         </Box>
         <NavButton
           data-testid="nav-dashboard-link"
-          icon={FiGrid}
+          icon={FiLayout}
           title={translate("nav.dashboard")}
           to="/home"
         />

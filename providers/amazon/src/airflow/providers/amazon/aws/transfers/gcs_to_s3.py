@@ -143,13 +143,13 @@ class GCSToS3Operator(BaseOperator):
         try:
             from airflow.providers.google import __version__ as _GOOGLE_PROVIDER_VERSION
 
-            if Version(Version(_GOOGLE_PROVIDER_VERSION).base_version) >= Version("10.3.0"):
-                self.__is_match_glob_supported = True
+            if Version(_GOOGLE_PROVIDER_VERSION) >= Version("10.3.0"):
+                self._is_match_glob_supported = True
             else:
-                self.__is_match_glob_supported = False
+                self._is_match_glob_supported = False
         except ImportError:  # __version__ was added in 10.1.0, so this means it's < 10.3.0
-            self.__is_match_glob_supported = False
-        if not self.__is_match_glob_supported and match_glob is not None:
+            self._is_match_glob_supported = False
+        if not self._is_match_glob_supported and match_glob is not None:
             raise ValueError("The 'match_glob' parameter requires 'apache-airflow-providers-google>=10.3.0'.")
         self.match_glob = match_glob
         self.gcp_user_project = gcp_user_project
@@ -183,7 +183,7 @@ class GCSToS3Operator(BaseOperator):
             "prefix": self.prefix,
             "user_project": self.gcp_user_project,
         }
-        if self.__is_match_glob_supported:
+        if self._is_match_glob_supported:
             list_kwargs["match_glob"] = self.match_glob
 
         gcs_files = gcs_hook.list(**list_kwargs)  # type: ignore

@@ -28,11 +28,75 @@ Changelog
 ---------
 
 .. note::
+   With ``[celery] ssl_active = True`` and a Redis broker, the host name in the broker certificate
+   is now checked against the host in ``broker_url``, as it already is for RabbitMQ (AMQP) brokers.
+   If the certificate does not contain that host name or IP address, set ``[celery]
+   ssl_check_hostname`` to ``False``. ``ssl_*`` query parameters in the broker URL replace all
+   ``[celery]`` SSL options, ``ssl_check_hostname`` included, and a warning says so; set
+   ``ssl_check_hostname`` in the URL then. For Redis Sentinel (``sentinel://``), the certificate is
+   checked against the master address that Sentinel reports.
+
+4.1.0
+.....
+
+.. note::
+   With ``[celery] ssl_active = True`` and a RabbitMQ (AMQP) broker, the host name in the broker
+   certificate is now checked against the host in ``broker_url``. If the certificate does not
+   contain that host name or IP address, set the new ``[celery] ssl_check_hostname`` option to
+   ``False``. The check is not made when the broker host is ``localhost``, ``127.0.0.1`` or ``::1``,
+   when ``broker_url``, ``broker_read_url`` or ``broker_write_url`` lists several brokers (separated
+   by ``;`` or given as a list), or when ``broker_read_url`` or ``broker_write_url`` points to a
+   different host. The broker URLs are read from ``[celery]``, ``extra_celery_config``, the
+   ``celery_config_options`` module and the ``CELERY_BROKER_URL``, ``CELERY_BROKER_READ_URL`` and
+   ``CELERY_BROKER_WRITE_URL`` environment variables. A skipped check is logged as a warning unless
+   the broker is local.
+
+Features
+~~~~~~~~
+
+* ``Check the RabbitMQ broker host name when Celery SSL is active (#79013)``
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Read only task state from the Celery result backend (#78087)``
+* ``Fix reading Celery task state from the database result backend with celery 5.7 (#78151)``
+
+Misc
+~~~~
+
+* ``Declare the 'lockfile' dependency the provider imports directly (#78925)``
+
+Doc-only
+~~~~~~~~
+
+* ``Normalize the license header format in the provider documentation files (#75838)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Consolidate Celery default configuration tests (#72857)``
+   * ``Prepare providers release 2026-12-01 (#77912)``
+   * ``Upgrade kubernetes client to version 37 (#77168)``
+
+4.0.1
+.....
+
+.. note::
     An explicit ``[celery] result_backend`` with a driverless ``db+postgresql://`` URL now gets the same
     driver as one derived from ``sql_alchemy_conn``: ``db+postgresql+psycopg://...`` when psycopg (v3) and
     SQLAlchemy 2.0+ are installed, ``db+postgresql+psycopg2://...`` otherwise. Before, the URL went to
     SQLAlchemy unchanged, which picks psycopg2 on SQLAlchemy 2.0 and fails when psycopg2 is not installed.
     To keep psycopg2 with both drivers installed, set ``db+postgresql+psycopg2://`` explicitly.
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Fix driverless PostgreSQL Celery 'result_backend' requiring psycopg2 (#77166)``
+* ``Fix Celery workers rejecting deadline callbacks on Airflow 3.2 (#75438)``
+* ``Fix CeleryExecutor failing to load with Celery 5.7 (#76591)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
 
 4.0.0
 .....

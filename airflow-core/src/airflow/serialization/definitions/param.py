@@ -22,11 +22,16 @@ import collections.abc
 import copy
 from typing import TYPE_CHECKING, Any, Literal
 
+from airflow._shared.timezones.rfc3339 import is_iso8601_datetime, is_rfc3339_datetime
 from airflow.exceptions import ParamValidationError
 from airflow.serialization.definitions.notset import NOTSET, is_arg_set
 
 if TYPE_CHECKING:
     from collections.abc import Iterator, Mapping
+
+
+def _check_date_time(value: Any) -> bool:
+    return is_rfc3339_datetime(value) or is_iso8601_datetime(value)
 
 
 class SerializedParam:
@@ -58,13 +63,15 @@ class SerializedParam:
         """
         from jsonschema import FormatChecker, validate
 
+        format_checker = FormatChecker()
+        format_checker.checks("date-time")(_check_date_time)
         try:
             if not is_arg_set(value := self.value):
                 raise ValueError("No value passed")
             validate(
                 value,
                 self.schema,
-                format_checker=FormatChecker(),
+                format_checker=format_checker,
             )
         except Exception:
             if not raises:
@@ -80,6 +87,19 @@ class SerializedParam:
             "description": self.description,
             "source": self.source,
         }
+
+
+def _check_dependent_option(name: str, schema: Mapping[str, Any], values: Mapping[str, Any]) -> None:
+    """Raise if the value of a param with ``depends_on`` is not an option for the value of its parent."""
+    parent = schema.get("depends_on")
+    if parent is None or values[name] is None:
+        return
+    if parent not in values:
+        raise ParamValidationError(f"depends_on names {parent!r}, which is not a param")
+    # The serialized Dag stores the keys of options_map with str()
+    options = schema.get("options_map", {})
+    if values[name] not in options.get(str(values[parent]), []):
+        raise ParamValidationError(f"{values[name]!r} is not an option for {parent}={values[parent]!r}")
 
 
 def _coerce_param(v: Any) -> SerializedParam:
@@ -150,7 +170,13 @@ class SerializedParamsDict(collections.abc.Mapping[str, Any]):
             except Exception as e:
                 raise ParamValidationError(f"Invalid input for param {k}: {e}") from None
 
-        return {k: _validate_one(k, v) for k, v in self.__dict.items()}
+        resolved = {k: _validate_one(k, v) for k, v in self.__dict.items()}
+        for k, v in self.__dict.items():
+            try:
+                _check_dependent_option(k, v.schema, resolved)
+            except ParamValidationError as e:
+                raise ParamValidationError(f"Invalid input for param {k}: {e}") from None
+        return resolved
 
     def dump(self) -> Mapping[str, Any]:
         """Dump the resolved values as a mapping."""

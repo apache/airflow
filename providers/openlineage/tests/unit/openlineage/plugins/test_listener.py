@@ -25,7 +25,7 @@ from concurrent.futures import Future, ProcessPoolExecutor
 from contextlib import suppress
 from datetime import datetime
 from types import SimpleNamespace
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 from unittest import mock
 from unittest.mock import MagicMock, patch
 
@@ -1509,7 +1509,7 @@ class TestOpenLineageListenerAirflow3:
         )
         t = PythonOperator(task_id=f"test_task_{scenario_name}", dag=dag, python_callable=python_callable)
         run_id = str(uuid.uuid1())
-        dagrun_kwargs = {
+        dagrun_kwargs: dict[str, Any] = {
             "dag_version": None,
             "logical_date": date,
             "triggered_by": types.DagRunTriggeredByType.TEST,
@@ -2289,7 +2289,7 @@ class TestOpenLineageListenerAirflow3:
         expected_args["run_id"] = "9d3b14f7-de91-40b6-aeef-e887e2c7673e"
         adapter = OpenLineageAdapter()
         adapter.fail_task(**expected_args)
-        assert mock_emit.assert_called_once
+        mock_emit.assert_called_once()
 
     @pytest.mark.parametrize(
         ("team_name", "expected_tags"),
@@ -2543,7 +2543,7 @@ class TestOpenLineageListenerAirflow3:
         expected_args["run_id"] = "9d3b14f7-de91-40b6-aeef-e887e2c7673e"
         adapter = OpenLineageAdapter()
         adapter.complete_task(**expected_args)
-        assert mock_emit.assert_called_once
+        mock_emit.assert_called_once()
 
     @mock.patch(
         "airflow.providers.openlineage.plugins.listener.OpenLineageListener._execute", new=regular_call
@@ -3023,7 +3023,7 @@ class TestOpenLineageListenerAirflow3:
         expected_args["run_id"] = "9d3b14f7-de91-40b6-aeef-e887e2c7673e"
         adapter = OpenLineageAdapter()
         adapter.complete_task(**expected_args)
-        assert mock_emit.assert_called_once
+        mock_emit.assert_called_once()
 
     @pytest.mark.parametrize(
         ("max_workers", "expected"),
