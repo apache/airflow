@@ -610,13 +610,21 @@ This will echo "day={{ ds }}" instead of "day=2020-01-01" for a Dag run with a
 By using the ds macros directly in the template_field, the rendered value results in "day=2020-01-01".
 
 
-Why ``next_ds`` or ``prev_ds`` might not contain expected values?
-------------------------------------------------------------------
+Why are ``prev_ds`` and ``next_ds`` no longer available?
+--------------------------------------------------------------
 
-- When scheduling Dag, the ``next_ds`` ``next_ds_nodash`` ``prev_ds`` ``prev_ds_nodash`` are calculated using
-  ``logical_date`` and the Dag's schedule (if applicable). If you set ``schedule`` as ``None`` or ``@once``,
-  the ``next_ds``, ``next_ds_nodash``, ``prev_ds``, ``prev_ds_nodash`` values will be set to ``None``.
-- When manually triggering Dag, the schedule will be ignored, and ``prev_ds == next_ds == ds``.
+The ``prev_ds``, ``prev_ds_nodash``, ``next_ds`` and ``next_ds_nodash`` template variables were
+removed in Airflow 3.0 and are no longer part of the task context. Templates that still use them
+need to be updated:
+
+- Instead of ``next_ds`` / ``next_ds_nodash``, use ``{{ data_interval_end | ds }}`` /
+  ``{{ data_interval_end | ds_nodash }}``.
+- To get the date of the previous Dag run, use ``prev_data_interval_start_success``. Note that it
+  only considers *successful* runs, and it is ``None`` when there is no previous successful run, so
+  guard it before applying a filter, for example:
+  ``{{ prev_data_interval_start_success | ds if prev_data_interval_start_success is not none else '' }}``.
+
+See :ref:`Template variables<templates:variables>` for the full list of available variables.
 
 
 Task execution interactions
