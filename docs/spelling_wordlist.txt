@@ -239,6 +239,7 @@ Cancelled
 cancelled
 Cancelling
 cancelling
+CapabilityState
 cas
 Cassandra
 cassandra
@@ -1992,6 +1993,7 @@ urls
 useHCatalog
 useLogGroups
 useQueryCache
+UserError
 userguide
 userId
 userpass
