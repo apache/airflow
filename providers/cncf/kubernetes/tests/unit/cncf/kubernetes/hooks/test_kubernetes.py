@@ -2593,3 +2593,31 @@ class TestAsyncKubernetesHook:
         async with hook.get_conn() as reopened:
             assert reopened is not cached
             assert not reopened.rest_client.pool_manager.closed
+
+    @pytest.mark.asyncio
+    @mock.patch(
+        "kubernetes_asyncio.client.api.custom_objects_api.CustomObjectsApi.get_namespaced_custom_object",
+        autospec=True,
+    )
+    async def test_get_custom_object(self, mock_get_custom_object, hook):
+        hook.config_dict = self.STATIC_AUTH_CONFIG_DICT
+        expected = {"metadata": {"name": "spark-pi"}}
+        mock_get_custom_object.return_value = expected
+
+        response = await hook.get_custom_object(
+            group="sparkoperator.k8s.io",
+            version="v1beta2",
+            plural="sparkapplications",
+            name="spark-pi",
+            namespace="default",
+        )
+
+        assert response == expected
+        mock_get_custom_object.assert_awaited_once()
+        assert mock_get_custom_object.await_args.kwargs == {
+            "group": "sparkoperator.k8s.io",
+            "version": "v1beta2",
+            "namespace": "default",
+            "plural": "sparkapplications",
+            "name": "spark-pi",
+        }
