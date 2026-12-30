@@ -31,7 +31,10 @@ from airflow.providers.common.compat.sdk import dag, task
 # [START howto_hook_llamaindex_embed]
 @dag(schedule=None, tags=["example"])
 def example_llamaindex_embed():
-    """Chunk + embed a directory of documents and persist the index locally."""
+    """Chunk + embed a directory of documents and persist the index locally.
+
+    With ``durable=True``, a retry reuses the batches an earlier attempt finished.
+    """
 
     load = DocumentLoaderOperator(
         task_id="load",
@@ -47,6 +50,9 @@ def example_llamaindex_embed():
         chunk_size=512,
         chunk_overlap=50,
         persist_dir="/opt/airflow/data/library_index",
+        durable=True,
+        durable_batch_size=100,
+        retries=3,
     )
 
     load >> embed

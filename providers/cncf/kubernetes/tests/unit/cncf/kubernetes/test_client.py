@@ -67,20 +67,20 @@ def restore_default_configuration():
 
 
 class TestClient:
-    @mock.patch("airflow.providers.cncf.kubernetes.kube_client.config")
+    @mock.patch("airflow.providers.cncf.kubernetes.kube_client.config", autospec=True)
     def test_load_cluster_config(self, config):
         get_kube_client(in_cluster=True)
         config.load_incluster_config.assert_called()
         config.load_kube_config.assert_not_called()
 
-    @mock.patch("airflow.providers.cncf.kubernetes.kube_client.config")
+    @mock.patch("airflow.providers.cncf.kubernetes.kube_client.config", autospec=True)
     def test_load_file_config(self, config):
         get_kube_client(in_cluster=False)
         config.load_incluster_config.assert_not_called()
         config.load_kube_config.assert_called()
 
-    @mock.patch("airflow.providers.cncf.kubernetes.kube_client.config")
-    @mock.patch("airflow.providers.cncf.kubernetes.kube_client.conf")
+    @mock.patch("airflow.providers.cncf.kubernetes.kube_client.config", autospec=True)
+    @mock.patch("airflow.providers.cncf.kubernetes.kube_client.conf", autospec=True)
     def test_load_config_disable_ssl(self, conf, config):
         conf.getboolean.return_value = False
         conf.getjson.return_value = {"total": 3, "backoff_factor": 0.5}
@@ -88,8 +88,8 @@ class TestClient:
         conf.getboolean.assert_called_with("kubernetes_executor", "verify_ssl")
         assert not client.api_client.configuration.verify_ssl
 
-    @mock.patch("airflow.providers.cncf.kubernetes.kube_client.config")
-    @mock.patch("airflow.providers.cncf.kubernetes.kube_client.conf")
+    @mock.patch("airflow.providers.cncf.kubernetes.kube_client.config", autospec=True)
+    @mock.patch("airflow.providers.cncf.kubernetes.kube_client.conf", autospec=True)
     def test_load_config_ssl_ca_cert(self, conf, config):
         conf.get.return_value = "/path/to/ca.crt"
         conf.getjson.return_value = {"total": 3, "backoff_factor": 0.5}
@@ -224,7 +224,7 @@ class TestClient:
             configuration = Configuration()
         assert not configuration.verify_ssl
 
-    @mock.patch("kubernetes.config.incluster_config.InClusterConfigLoader")
+    @mock.patch("kubernetes.config.incluster_config.InClusterConfigLoader", spec=True)
     @conf_vars(
         {("kubernetes_executor", "api_client_retry_configuration"): '{"total": 3, "backoff_factor": 0.5}'}
     )
@@ -236,7 +236,7 @@ class TestClient:
 
     @pytest.mark.skipif(not AIRFLOW_V_3_2_PLUS, reason="team config requires Airflow 3.2+")
     @conf_vars(GLOBAL_CONNECTION_SETTINGS)
-    @mock.patch("airflow.providers.cncf.kubernetes.kube_client.config")
+    @mock.patch("airflow.providers.cncf.kubernetes.kube_client.config", autospec=True)
     def test_team_uses_its_own_connection_settings(self, config, monkeypatch):
         for key, value in TEAM_A_CONNECTION_SETTINGS.items():
             monkeypatch.setenv(key, value)
@@ -252,7 +252,7 @@ class TestClient:
 
     @pytest.mark.skipif(not AIRFLOW_V_3_2_PLUS, reason="team config requires Airflow 3.2+")
     @conf_vars(GLOBAL_CONNECTION_SETTINGS)
-    @mock.patch("airflow.providers.cncf.kubernetes.kube_client.config")
+    @mock.patch("airflow.providers.cncf.kubernetes.kube_client.config", autospec=True)
     def test_team_does_not_fall_back_to_the_global_connection_settings(self, config):
         client = get_kube_client(team_name="team_b")
 
@@ -263,7 +263,7 @@ class TestClient:
 
     @pytest.mark.skipif(not AIRFLOW_V_3_2_PLUS, reason="team config requires Airflow 3.2+")
     @conf_vars({("kubernetes_executor", "verify_ssl"): "False"})
-    @mock.patch("airflow.providers.cncf.kubernetes.kube_client.config")
+    @mock.patch("airflow.providers.cncf.kubernetes.kube_client.config", autospec=True)
     def test_team_verify_ssl_does_not_leak_between_clients(
         self, config, monkeypatch, fresh_default_configuration
     ):

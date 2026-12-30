@@ -57,10 +57,11 @@ class AwsToAwsBaseOperator(BaseOperator):
 
     @property
     def dest_aws_conn_id(self) -> str | None:
-        if is_arg_set(self._dest_aws_conn_id):
-            return self._dest_aws_conn_id
-        return self.source_aws_conn_id
+        return self._dest_aws_conn_id
 
     @dest_aws_conn_id.setter
     def dest_aws_conn_id(self, value: str | None | ArgNotSet) -> None:
-        self._dest_aws_conn_id = value
+        # Fall back on assignment, not on read: the templater renders fields in order and writes
+        # each result back, so a getter returning source_aws_conn_id would get its rendered value
+        # and render it again.
+        self._dest_aws_conn_id = value if is_arg_set(value) else self.source_aws_conn_id

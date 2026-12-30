@@ -19,12 +19,13 @@
 import "@testing-library/jest-dom/vitest";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { server } from "src/mocks/server";
-import { AppWrapper, preloadAppRoutes } from "src/utils/AppWrapper";
+import { AppWrapper } from "src/utils/AppWrapper";
+import { preloadAppRoutes } from "src/utils/preloadAppRoutes";
 
-beforeAll(() => preloadAppRoutes(["/dag_bundles"]));
+await preloadAppRoutes(["/dag_bundles"]);
 
 /** Requests the page has made to the bundles endpoint since the last reset. */
 let requestCount = 0;
@@ -77,9 +78,9 @@ const serveAutoRefreshInterval = (seconds: number) => {
  * React Query schedules refetches on `setInterval`, so the tick has to be faked to be observable
  * without waiting in real time. The awaits let the resulting fetch and re-render settle.
  */
-const advance = async (ms: number) => {
+const advance = async (milliseconds: number) => {
   await act(async () => {
-    await vi.advanceTimersByTimeAsync(ms);
+    await vi.advanceTimersByTimeAsync(milliseconds);
   });
 };
 

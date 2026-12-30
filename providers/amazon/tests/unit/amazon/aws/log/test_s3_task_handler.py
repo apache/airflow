@@ -330,7 +330,9 @@ class TestS3RemoteLogIO:
     def test_stream_does_not_fetch_the_object_until_it_is_consumed(self):
         self.conn.put_object(Bucket="bucket", Key=self.remote_log_key, Body=b"Log line\n")
 
-        with mock.patch.object(S3Hook, "get_key", wraps=self.subject.hook.get_key) as get_key:
+        with mock.patch.object(
+            self.subject.hook, "get_key", autospec=True, side_effect=self.subject.hook.get_key
+        ) as get_key:
             _, log_streams = self.subject.stream("1.log", self.ti)
             get_key.assert_not_called()
 
@@ -340,7 +342,7 @@ class TestS3RemoteLogIO:
     def test_read_does_not_load_the_object_as_a_single_string(self):
         self.conn.put_object(Bucket="bucket", Key=self.remote_log_key, Body=b"Log line\nLine 2\n")
 
-        with mock.patch.object(S3RemoteLogIO, "s3_read") as s3_read:
+        with mock.patch.object(S3RemoteLogIO, "s3_read", autospec=True) as s3_read:
             messages, logs = self.subject.read("1.log", self.ti)
 
         s3_read.assert_not_called()
@@ -362,7 +364,7 @@ class TestS3RemoteLogIO:
         self.conn.put_object(Bucket="bucket", Key=self.remote_log_key, Body=b"Log line\n")
         error = ClientError({"Error": {"Code": "403", "Message": "Forbidden"}}, "GetObject")
 
-        with mock.patch.object(S3Hook, "get_key", side_effect=error):
+        with mock.patch.object(S3Hook, "get_key", side_effect=error, autospec=True):
             _, log_streams = self.subject.stream("1.log", self.ti)
             with caplog.at_level(logging.ERROR):
                 lines = list(log_streams[0])
@@ -374,7 +376,7 @@ class TestS3RemoteLogIO:
         assert errors[0].exc_info is not None
 
     def test_write(self):
-        with mock.patch.object(self.subject.log, "error") as mock_error:
+        with mock.patch.object(self.subject.log, "error", autospec=True) as mock_error:
             self.subject.write("text", self.remote_log_location)
             # We shouldn't expect any error logs in the default working case.
             mock_error.assert_not_called()
@@ -407,7 +409,7 @@ class TestS3RemoteLogIO:
     def test_write_with_acl_policy(self):
         self.subject.acl_policy = "bucket-owner-full-control"
         conn = self.subject.hook.get_conn()
-        with mock.patch.object(conn, "put_object", wraps=conn.put_object) as mock_put_object:
+        with mock.patch.object(conn, "put_object", wraps=conn.put_object, autospec=True) as mock_put_object:
             self.subject.write("text", self.remote_log_location)
         assert mock_put_object.call_args.kwargs["ACL"] == "bucket-owner-full-control"
         body = boto3.resource("s3").Object("bucket", self.remote_log_key).get()["Body"].read()
@@ -571,8 +573,10 @@ class TestS3TaskHandler:
     def test_read_when_s3_log_missing(self):
         ti = copy.copy(self.ti)
         ti.state = TaskInstanceState.SUCCESS
-        self.s3_task_handler._read_from_logs_server = mock.Mock(return_value=([], []))
-        log, metadata = self.s3_task_handler.read(ti)
+        with mock.patch.object(
+            self.s3_task_handler, "_read_from_logs_server", autospec=True, return_value=([], [])
+        ):
+            log, metadata = self.s3_task_handler.read(ti)
         if AIRFLOW_V_3_0_PLUS:
             log = list(log)
             assert len(log) == 2
@@ -645,3 +649,50 @@ def test_upload_skips_path_outside_base_log_folder(tmp_path, caplog):
     assert secret.exists()
     assert outside.exists()
     assert "outside base_log_folder" in caplog.text
+
+
+def test_upload_delete_local_copy_preserves_sibling_attempt_logs(tmp_path):
+    """Uploading attempt=1.log with delete_local_copy=True must not delete sibling attempt=2.log."""
+    attempt_dir = tmp_path / "dag" / "run" / "task"
+    attempt_dir.mkdir(parents=True)
+    attempt1 = attempt_dir / "attempt=1.log"
+    attempt2 = attempt_dir / "attempt=2.log"
+    attempt1.write_text("try 1")
+    attempt2.write_text("try 2")
+
+    subject = S3RemoteLogIO(
+        remote_base="s3://bucket/remote",
+        base_log_folder=tmp_path,
+        delete_local_copy=True,
+    )
+    with mock.patch.object(S3RemoteLogIO, "write", autospec=True, return_value=True):
+        subject.upload(attempt1)
+
+    assert not attempt1.exists()
+    assert attempt2.exists()
+    assert attempt2.read_text() == "try 2"
+
+
+def test_upload_delete_local_copy_removes_empty_parent_and_keeps_base_folder(tmp_path):
+    """Empty nested attempt dirs are removed, while base_log_folder itself is never removed."""
+    attempt_dir = tmp_path / "dag" / "run" / "task"
+    attempt_dir.mkdir(parents=True)
+    nested_log = attempt_dir / "attempt=1.log"
+    nested_log.write_text("nested try 1")
+
+    root_log = tmp_path / "attempt=1.log"
+    root_log.write_text("root try 1")
+
+    subject = S3RemoteLogIO(
+        remote_base="s3://bucket/remote",
+        base_log_folder=tmp_path,
+        delete_local_copy=True,
+    )
+    with mock.patch.object(S3RemoteLogIO, "write", autospec=True, return_value=True):
+        subject.upload(nested_log)
+        assert not nested_log.exists()
+        assert not attempt_dir.exists()
+
+        subject.upload(root_log)
+        assert not root_log.exists()
+        assert tmp_path.exists()

@@ -54,6 +54,7 @@ AIRFLOW_TASK_SDK_ROOT_PATH = AIRFLOW_ROOT_PATH / "task-sdk"
 AIRFLOW_TASK_SDK_PYPROJECT_TOML_FILE = AIRFLOW_TASK_SDK_ROOT_PATH / "pyproject.toml"
 
 PROVIDERS_DIR = AIRFLOW_ROOT_PATH / "providers"
+DEPRECATED_PROVIDERS_DIR = AIRFLOW_ROOT_PATH / "deprecated-providers"
 
 START_OPTIONAL_DEPENDENCIES = (
     "# Automatically generated airflow optional dependencies (update_airflow_pyproject_toml.py)"
@@ -122,6 +123,13 @@ file_list = sys.argv[1:]
 
 def _read_toml(path: Path) -> dict[str, Any]:
     return tomllib.loads(path.read_text())
+
+
+def get_deprecated_provider_ids() -> set[str]:
+    return {
+        path.parent.relative_to(DEPRECATED_PROVIDERS_DIR).as_posix().replace("/", ".")
+        for path in DEPRECATED_PROVIDERS_DIR.glob("**/provider.yaml")
+    }
 
 
 def get_all_workspace_component_names() -> list[str]:
@@ -248,6 +256,24 @@ def get_exclusion_marker(provider_dependencies: dict[str, Any]) -> str:
     return ""
 
 
+def build_provider_dependency_entries(
+    provider_id: str,
+    distribution_name: str,
+    min_provider_version: Version | None,
+    comment: str,
+    exclusion_marker: str,
+) -> tuple[str, str]:
+    """Return the provider's own extra and its line in the ``all`` extra, both carrying the marker."""
+    if min_provider_version:
+        requirement = f"{distribution_name}>={min_provider_version}{exclusion_marker}"
+        return (
+            f'"{provider_id}" = [\n    "{requirement}"{comment}\n]\n',
+            f'    "{requirement}",{comment}\n',
+        )
+    requirement = f"{distribution_name}{exclusion_marker}"
+    return f'"{provider_id}" = [\n    "{requirement}"\n]\n', f'    "{requirement}",\n'
+
+
 if __name__ == "__main__":
     console.print("[bright_blue]Updating min-provider versions in apache-airflow\n")
     all_providers_metadata = json.loads(PROVIDER_METADATA_FILE_PATH.read_text())
@@ -280,23 +306,19 @@ if __name__ == "__main__":
         min_provider_version, comment = find_min_provider_version(provider_id, all_providers_metadata)
         exclusion_marker = get_exclusion_marker(all_providers_dependencies.get(provider_id, {}))
 
-        if min_provider_version:
-            all_provider_lines.append(
-                f'    "{distribution_name}>={min_provider_version}{exclusion_marker}",{comment}\n'
-            )
-            all_optional_dependencies.append(
-                f'"{provider_id}" = [\n    "{distribution_name}>={min_provider_version}{exclusion_marker}"{comment}\n]\n'
-            )
-        else:
-            all_optional_dependencies.append(f'"{provider_id}" = [\n    "{distribution_name}"\n]\n')
-            all_provider_lines.append(f'    "{distribution_name}",\n')
+        provider_extra, all_provider_line = build_provider_dependency_entries(
+            provider_id, distribution_name, min_provider_version, comment, exclusion_marker
+        )
+        all_optional_dependencies.append(provider_extra)
+        all_provider_lines.append(all_provider_line)
     all_optional_dependencies.append('"all" = [\n')
     optional_apache_airflow_dependencies = get_optional_dependencies(AIRFLOW_PYPROJECT_TOML_FILE)
     # Filtered against every provider id rather than against `all_providers`: a provider left out of
     # `all_providers` still has an extra named after it, and testing only against the included ones
     # would sweep that extra in here instead of dropping it - which is how a not-ready provider would
     # come back into `all` through the side door.
-    every_provider_id = set(get_all_provider_ids())
+    # Deprecated providers keep a hand-maintained extra, which must not get into `all` either.
+    every_provider_id = set(get_all_provider_ids()) | get_deprecated_provider_ids()
     all_local_extras = [
         extra
         for extra in sorted(optional_apache_airflow_dependencies)

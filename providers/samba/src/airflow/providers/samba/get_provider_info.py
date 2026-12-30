@@ -67,4 +67,5 @@ def get_provider_info():
                 "ui-field-behaviour": {"hidden-fields": [], "relabeling": {"schema": "Share"}},
             }
         ],
+        "filesystems": ["airflow.providers.samba.fs.smb"],
     }

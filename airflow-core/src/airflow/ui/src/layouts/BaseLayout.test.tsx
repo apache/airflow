@@ -45,7 +45,6 @@ vi.mock("react-i18next", () => ({
       off: vi.fn(),
       on: vi.fn(),
     },
-    // eslint-disable-next-line id-length
     t: (key: string) => key,
   }),
 }));

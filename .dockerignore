@@ -36,6 +36,7 @@
 
 # Add all "production" distributions
 !providers/
+!deprecated-providers/
 !task-sdk/
 !airflow-ctl/
 !go-sdk/
@@ -118,6 +119,7 @@ airflow/www/node_modules
 
 # Exclude docs artifacts
 **/_inventory_cache/
+**/_swagger_ui_cache/
 
 # Exclude python generated files
 **/__pycache__/
@@ -153,6 +155,9 @@ airflow/www/node_modules
 # Exclude output files
 **/*.out
 **/hive_scratch_dir/
+
+# Base checkout of the performance harness (airflow-core/tests/integration/performance)
+dev/.perf-base
 
 # Exclude auto-generated Finder files on Mac OS
 **/.DS_Store

@@ -24,13 +24,14 @@ from unittest.mock import MagicMock
 import pytest
 
 from airflow.providers.common.sql.config import DataSourceConfig, StorageType
+from airflow.providers.common.sql.datafusion.engine import DataFusionEngine
 from airflow.providers.common.sql.operators.analytics import AnalyticsOperator
 
 
 class TestAnalyticsOperator:
     @pytest.fixture
     def mock_engine(self):
-        return MagicMock()
+        return MagicMock(spec=DataFusionEngine)
 
     @pytest.fixture
     def operator(self, mock_engine):

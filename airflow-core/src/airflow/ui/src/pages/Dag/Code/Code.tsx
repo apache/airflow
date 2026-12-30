@@ -155,9 +155,9 @@ export const Code = () => {
 
   // Show an empty state on 404 instead of an error
   const displayedCode =
-    codeError?.status === 404 && !Boolean(code?.content) ? translate("code.noCode") : (code?.content ?? "");
+    codeError?.status === 404 && !code?.content ? translate("code.noCode") : (code?.content ?? "");
   const displayedCompareCode =
-    compareCodeError?.status === 404 && !Boolean(compareCode?.content)
+    compareCodeError?.status === 404 && !compareCode?.content
       ? translate("code.noCode")
       : (compareCode?.content ?? "");
 
@@ -203,7 +203,7 @@ export const Code = () => {
       display="flex"
       flex={1}
       flexDirection="column"
-      fontSize="14px"
+      fontSize="sm"
       minH={0}
     >
       {dag?.fileloc !== undefined && (
@@ -262,18 +262,18 @@ export const Code = () => {
     <HStack justifyContent="space-between" mt={2}>
       <HStack gap={5}>
         {dag?.last_parsed_time !== undefined && (
-          <Heading as="h4" fontSize="14px" size="md">
+          <Heading as="h4" fontSize="sm" size="md">
             {translate("code.parsedAt")} <Time datetime={dag.last_parsed_time} />
           </Heading>
         )}
         {dag?.last_parse_duration !== undefined && (
-          <Heading as="h4" fontSize="14px" size="md">
+          <Heading as="h4" fontSize="sm" size="md">
             {translate("code.parseDuration")} {renderDuration(dag.last_parse_duration)}
           </Heading>
         )}
 
         {dagVersion !== undefined && dagVersion.bundle_version !== null ? (
-          <Heading as="h4" fontSize="14px" size="md" wordBreak="break-word">
+          <Heading as="h4" fontSize="sm" size="md" wordBreak="break-word">
             {translate("dagDetails.bundleVersion")}
             {": "}
             {dagVersion.bundle_url === null ? (

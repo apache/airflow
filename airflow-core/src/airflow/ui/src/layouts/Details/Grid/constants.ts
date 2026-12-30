@@ -19,11 +19,15 @@
 
 // Grid layout constants - shared between Grid and Gantt for alignment
 export const ROW_HEIGHT = 20;
+/** Map indexes listed per page when a mapped task is expanded. */
+export const MAPPED_PAGE_SIZE = 10;
 /** Height of a task bar / badge within a row — matches the unmapped GridTI badge height. */
 export const TASK_BAR_HEIGHT_PX = 14;
 export const GRID_HEADER_PADDING_PX = 16; // pt={4} = 4 * 4 = 16px
 /** Narrowest the task name column gets; it also pins the older-runs button when the Grid scrolls. */
 export const TASK_NAME_COLUMN_MIN_WIDTH_PX = 200;
+/** Longer names truncate, so a long label cannot push the Gantt out of view. */
+export const TASK_NAME_COLUMN_MAX_WIDTH_PX = 360;
 /**
  * Strip kept clear at the Grid's inline end, where whatever sits there covers the run columns: the
  * vertical scrollbar, which overlay scrollbars leave inside clientWidth instead of outside it

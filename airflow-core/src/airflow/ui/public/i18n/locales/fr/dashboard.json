@@ -58,6 +58,7 @@
   "history": "Historique",
   "importErrors": {
     "bundle": "Bundle",
+    "copyStackTrace": "Copier la trace d'appels",
     "dagImportError_many": "Erreurs d'importation de Dag",
     "dagImportError_one": "Erreur d'importation de Dag",
     "dagImportError_other": "Erreurs d'importation de Dag",
@@ -76,6 +77,7 @@
   "stats": {
     "activeDags": "Dags actifs",
     "failedDags": "Dags échoués",
+    "failingTriggers": "Déclencheurs en échec",
     "queuedDags": "Dags en attente",
     "requiredActions": "Actions requises",
     "runningDags": "Dags en cours d'exécution",

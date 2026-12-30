@@ -24,9 +24,6 @@ source_files = [
 ]
 """
 Other potential source file packages to scan for coverage.
-You can also compare the stats against those on
-https://app.codecov.io/github/apache/airflow
-(as it combines the coverage from all tests and so may be a bit higher).
 
     "airflow-core/src/airflow/callbacks",
     "airflow-core/src/airflow/config_templates",

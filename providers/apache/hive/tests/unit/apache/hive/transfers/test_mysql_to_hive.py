@@ -55,14 +55,16 @@ class TestTransfer:
 
         class Capturer:
             def __enter__(self):
-                self._patch = mock.patch.object(HiveCliHook, "load_file", side_effect=self.capture_file)
+                self._patch = mock.patch.object(
+                    HiveCliHook, "load_file", side_effect=self.capture_file, autospec=True
+                )
                 self.load_file = self._patch.start()
                 return self
 
             def __exit__(self, *args):
                 self._patch.stop()
 
-            def capture_file(self, file, *args, **kwargs):
+            def capture_file(self, hook, file, *args, **kwargs):
                 with open(file) as fh:
                     self.csv_contents = fh.read()
 
@@ -197,7 +199,7 @@ class TestTransfer:
         )
         op.execute({})
 
-        spy_on_hive.load_file.assert_called_with(mock.ANY, "test_mysql_to_hive", **expected)
+        spy_on_hive.load_file.assert_called_with(mock.ANY, mock.ANY, "test_mysql_to_hive", **expected)
 
         assert spy_on_hive.csv_contents == csv
 

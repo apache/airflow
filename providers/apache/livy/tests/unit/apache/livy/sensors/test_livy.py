@@ -45,7 +45,7 @@ class TestLivySensor:
         sensor = LivySensor(
             livy_conn_id="livyunittest", task_id="livy_sensor_test", dag=self.dag, batch_id=100
         )
-        with patch.object(LivyHook, "get_batch_state", return_value=batch_state):
+        with patch.object(LivyHook, "get_batch_state", return_value=batch_state, autospec=True):
             assert sensor.poke({})
 
     @pytest.mark.parametrize(
@@ -56,5 +56,5 @@ class TestLivySensor:
         sensor = LivySensor(
             livy_conn_id="livyunittest", task_id="livy_sensor_test", dag=self.dag, batch_id=100
         )
-        with patch.object(LivyHook, "get_batch_state", return_value=batch_state):
+        with patch.object(LivyHook, "get_batch_state", return_value=batch_state, autospec=True):
             assert not sensor.poke({})

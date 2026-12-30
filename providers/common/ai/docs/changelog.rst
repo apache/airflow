@@ -26,6 +26,184 @@ Changelog
 ---------
 
 .. warning::
+  **More tool output is now masked before other capabilities see it**
+
+  This affects agents with a capability you add, your own or a library's, that looks at tool
+  calls, built by ``AgentOperator`` or ``PydanticAIHook.create_agent``, or given
+  ``MaskingCapability``. With pydantic-ai 2.78.0, a tool hook on a capability that declares
+  the innermost position could get a result before it was masked, depending on how many
+  capabilities the agent had (without durable execution, with ``AgentOperator``'s other
+  defaults, three capabilities you add were enough); pydantic-ai 2.84.0 changed the
+  ordering. A toolset wrapper added with ``get_wrapper_toolset`` could get it unmasked too.
+  Both concern tools that were not already masked by their toolset, such as those a
+  capability supplies itself.
+
+  Tool results and errors are now also masked by a toolset wrapper, under those hooks. For
+  such tools, a hook or wrapper that used to run inside the masking now gets what it already got
+  for ``toolsets=`` in ``AgentOperator``: an error without the cause the tool raised it from,
+  whether or not it held a secret, and a Pydantic model that holds a registered secret as a
+  ``dict``.
+
+  Two cases are still not covered: a toolset wrapper from a capability that declares the
+  innermost position, and a tool that a capability adds from its own
+  ``get_wrapper_toolset``. In both, other capabilities can still see unmasked values (see
+  :ref:`the capabilities guide <capabilities-secret-masking>`).
+
+.. warning::
+  ``approval_notifiers`` **change how they render, send and time out**
+
+  For ``LLMOperator``, its subclasses and ``@task.llm``:
+
+  * The notifiers' template fields are compiled before the model is called, so a syntax error,
+    or in most cases an unknown filter, fails the task there. With a ``decision_policy`` that
+    reviews, that includes a run whose answer would have been returned without a review. The
+    fields render before the review is written, and any error while rendering fails the task;
+    before, only a Jinja ``TemplateError`` did, after the review was open, and other errors were
+    logged. If a notifier fails to render after the model call, or the review cannot be written,
+    the ``decision`` XCom, where one is written, records ``decided_by: "error"``. Sending never
+    fails the task now.
+  * A notifier is delivered through its ``notify()`` method, so an override of ``__call__`` is
+    no longer called. A notifier that does not implement ``notify()`` sends nothing. On every
+    Airflow version ``notify()`` now runs in a separate thread, so a notifier that relies on
+    thread-local state or on running in the main thread may behave differently.
+  * From Airflow 3.2.1, after 30 seconds the task stops waiting for a notifier and goes on to
+    wait for the review. A message not yet sent can be lost when the task process exits.
+    Before 3.2.1 there is no limit: the task waits for the notifier, so set a timeout on the
+    notifier's own client.
+
+.. warning::
+  **A** ``ToolReturn`` **now reaches another framework's agent as its** ``return_value`` **only**
+
+  When a toolset used through ``airflow_tools()`` or the LangChain bridge returned pydantic-ai's
+  ``ToolReturn``, the whole object was handed on, and in most frameworks the model saw it as
+  text, ``content`` and ``metadata`` included. An ``MCPToolset`` used through the LangChain
+  bridge returns one for a tool that declares an MCP Apps UI resource, and from pydantic-ai
+  2.84.0 also for a result that carries application ``_meta`` or a block meant only for the
+  user. The model now gets ``return_value``. ``metadata`` is not sent, and neither is
+  ``content``: a custom toolset has to put any text the model needs in ``return_value``.
+  pydantic-ai's own media types, such as ``BinaryContent``, cannot be passed this way,
+  because these adapters do not turn them into media. A ``ToolReturn`` nested inside another
+  value, such as a list, a dict or another ``ToolReturn``'s ``return_value``, is still handed
+  on as before.
+  ``AgentOperator`` does not use these adapters, so its behavior does not change.
+
+.. warning::
+  ``ModalSandboxBackend`` **no longer runs the image's default command**
+
+  Modal shuts a sandbox down when the command it was started with exits, so an image whose
+  default command exits at once, such as ``ghcr.io/astral-sh/uv:python3.12-bookworm-slim``,
+  lost its sandbox within seconds. The backend now starts every sandbox with
+  ``sleep infinity``. An image whose default command starts a service the agent uses needs
+  ``command=None`` to keep running it. An image whose ``ENTRYPOINT`` is a program that does
+  not run its arguments still exits, and needs the entrypoint cleared
+  (:ref:`sandbox-backend-modal`).
+
+.. warning::
+  ``DocumentLoaderOperator`` **settings it cannot use now fail the task without retrying**
+
+  A ``parser`` or file type with no parser ("No parser found for backend", "No parser
+  registered for extension") now raises ``AirflowFailException`` instead of ``ValueError``, and
+  an ``encoding`` or ``encoding_errors`` value Python does not know raises it instead of
+  ``LookupError``, since a retry renders the same setting. A file whose content cannot be
+  parsed raises the parser's error as before; the new ``on_file_error`` option can fail
+  without retrying (``"fail"``) or leave such files out (``"skip"``).
+
+.. note::
+  ``invoke_durably()`` for Strands Agents no longer returns the result of an agent that stopped at an interrupt;
+  the task fails with ``UnsupportedToolDeferralError`` instead. The saved state is kept, so clearing
+  the task with its task state kept resumes from the last pause. Earlier versions returned the
+  result with its ``result.interrupts`` and deleted the saved state. Code that answered them after
+  ``invoke_durably()`` should call the agent itself and handle ``result.interrupts``.
+
+.. warning::
+  **SQL with comments or Unicode escapes now fails SQL validation**
+
+  ``LLMSQLQueryOperator`` and ``@task.llm_sql`` with ``validate_sql=True`` (the default),
+  ``SQLToolset`` in read-only mode or with ``allowed_tables`` set, and ``DataFusionToolset``
+  in read-only mode now reject SQL that contains a comment (``--``, ``/* ... */``,
+  ``/*+ ... */`` hints included) or a Unicode-escaped identifier or string (``U&"..."``,
+  ``U&'...'``). Generated SQL, and a reviewer's edit under ``allow_modifications=True``, that
+  used to pass with a comment now fails the task; remove the comment. The checks parse
+  the SQL, but the database runs it as written, and some databases read comments and
+  ``U&`` escapes differently from the parser. Without a ``dialect``, the SQL is also read
+  as MySQL and PostgreSQL would read it.
+
+.. warning::
+  ``SandboxToolset`` **renders** ``SandboxSpec.env`` **values that contain Jinja markers**
+
+  In 1.3.0 an ``env`` value reached the sandbox as written. Under ``AgentOperator`` a value
+  that contains ``{{``, ``{%`` or ``{#`` is now a Jinja template, rendered when the task runs. A
+  literal that has to keep one of them is written ``{% raw %}...{% endraw %}``. A value without
+  these markers is unchanged.
+
+  * A template is always rendered to text, also when the Dag renders templates natively, so a
+    value such as ``{{ '0x1F' }}`` reaches the sandbox as ``0x1F``, not as ``31``.
+  * An expression that evaluates to ``None``, such as the password of a connection that has
+    none, fails the task, when it is a ``{{ }}`` of its own, also inside text such as
+    ``Bearer {{ value }}``. One combined with other values in a single ``{{ }}``, such as
+    ``{{ 'Bearer ' ~ value }}``, renders the text ``None`` and is not refused.
+    ``{{ value | default('') }}`` does not replace ``None``; use ``{{ value or '' }}``.
+  * A ``SandboxToolset`` whose ``env`` has a template, or whose ``spec`` is a function, is
+    refused when the Dag loads if it is not in ``toolsets`` or in a top-level ``Toolset``
+    capability, such as inside a wrapper capability: it is not rendered there. A literal
+    ``{{``, ``{%`` or ``{#`` in such an ``env`` loaded in 1.3.0 and now has to move to
+    ``toolsets``.
+  * An ``env`` value that is not a string, such as a number or the ``None`` a function
+    returns for a connection without a password, is now refused on every backend before the
+    sandbox is created. Before, only some backends refused it. Convert it with ``str()``.
+
+.. warning::
+  **The generic** ``pydanticai`` **connection now passes** ``account`` **from Extra to the provider class**
+
+  The ``account`` key in Extra (a non-empty string) is now sent to the provider class, for
+  example Snowflake's; every other Extra key is still ignored. A provider class that does not
+  accept ``account`` makes ``get_conn()`` raise ``ValueError``. Remove ``account`` from Extra
+  to return to the previous behaviour.
+
+.. note::
+  ``SQLToolset`` now checks the shape of ``allowed_tables`` entries and refuses one more
+  construct it cannot check against the list. An entry that is not ``table`` or
+  ``schema.table``, such as the three-part ``db.public.orders``, raises ``ValueError``, and a
+  single string instead of a list raises ``TypeError``. Both are raised when the toolset is
+  constructed, so such a Dag now fails at import; write each entry as ``table`` or
+  ``schema.table``. While ``allowed_tables`` is set, a query is also refused when it calls a
+  function under ``LATERAL`` other than a subquery or a column generator such as ``UNNEST``,
+  even if the function is listed in ``allowed_functions``. Listing a function in
+  ``allowed_functions`` only permits calling it on values, never reading from it as a table.
+  See :ref:`allowed-tables-enforcement`.
+
+.. warning::
+  **More tool errors raised inside CodeMode's** ``run_code`` **now fail the attempt**
+
+  With ``CodeMode`` or ``IPythonCodeMode``, an error from a tool called inside ``run_code``
+  used to reach the model as a retry, so the task could succeed although a tool could not do its job. These errors now
+  fail the attempt, with their original type unless secret masking replaces the exception with a
+  ``RuntimeError``, even when the snippet catches them:
+
+  * ``SQLToolset`` cannot connect to its database (``SQLToolsetConnectionError``).
+  * A ``SandboxToolset`` backend raises ``SandboxTerminalError``.
+  * A ``HookToolset`` hook raises any exception other than a pydantic-ai control-flow
+    exception. The model used to get these errors back and could work around them in
+    code mode; they now fail the attempt, as they already did for a direct tool call.
+  * Any tool raises ``AirflowFailException`` or a subclass. The task then fails without
+    retrying, as it already did for a direct tool call, even if another tool failed first.
+
+  Tools the snippet calls after such an error do not run. A capability of your own recovers
+  the failed call if it runs the tool again from ``wrap_tool_execute`` and that run succeeds,
+  or if its ``on_tool_execute_error`` returns a value, or raises ``ModelRetry`` or a new
+  exception that would not fail the attempt itself; raising the error it was handed again does
+  not count (pydantic-ai 2.78.0 runs that hook inside ``wrap_tool_execute``). One that only
+  returns another value or raises ``ModelRetry`` from ``wrap_tool_execute``, without running
+  the tool again, leaves the attempt failing.
+  ``PydanticAIHook.create_agent`` adds the ``AttemptFailureCapability`` that fails the attempt
+  to every agent it builds, which includes those of ``AgentOperator`` and ``@task.agent``. A
+  pydantic-ai ``Agent`` you build with ``Agent(...)`` needs ``AttemptFailureCapability()`` in its
+  ``capabilities`` to get the same behavior.
+
+1.3.0
+.....
+
+.. warning::
   **Durable execution is on by default for** ``AgentOperator`` **and** ``@task.agent``
 
   On Airflow 3.3 and later, an agent task that can retry (``retries`` above 0, or from
@@ -153,6 +331,57 @@ Changelog
   ``airflow_hitl_review_human_feedback_<n>`` now hold ``{"text": ..., "dag_id": ...}``; in
   1.2.0 they held the text itself. A task that pulls them reads the text from ``["text"]``.
   See :doc:`hitl_review`.
+
+Breaking changes
+~~~~~~~~~~~~~~~~
+
+* ``Turn on durable execution by default for 'AgentOperator' and '@task.agent' tasks that can retry (#76917)``
+* ``Read experimental human review XComs through the configured XCom backend and store review outputs and feedback as text wrapped with the Dag id (#77198)``
+* ``Run '@task.llm_batch' OpenAI batches through pydantic-ai on the Responses API and raise the openai extra to 'openai>=3.31.0' and 'pydantic-ai-slim[openai]>=2.66.0' (#76975)``
+* ``Run '@task.llm_batch' Anthropic batches through pydantic-ai, add Gemini batch support, and raise pydantic-ai-slim to 2.66.0 and anthropic to 1.15.0 (#76974)``
+
+Features
+~~~~~~~~
+
+* ``Add experimental 'MCPToolOperator' to call a known MCP tool without a model (#77984)``
+* ``Let common.ai load an LM Studio model before a task runs (#76802)``
+* ``Add an OpenAI Codex adapter that lets Codex call common.ai toolsets (#76000)``
+* ``Include tables when 'DocumentLoaderOperator' parses DOCX files (#73926)``
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Stop reading a DOCX at a document-wide limit in 'DocumentLoaderOperator' (#77478)``
+* ``Prevent duplicate durable agent calls after storage read failures (#76381)``
+* ``Fix a second 'run_durably_sync' call in a task failing with "Event loop is closed" (#77384)``
+* ``Keep durable replay of recorded model steps valid when the fallback model chain is edited (#76801)``
+
+Misc
+~~~~
+
+* ``Refer to credentials instead of the token in Modal sandbox error messages (#77829)``
+* ``Build DataFusion table schema text in 'LLMSQLQueryOperator', 'LLMSchemaCompareOperator' and 'DataFusionToolset' from structured column metadata, and require the next common.sql release (#73466)``
+* ``Share the error-detail truncation and stream-closing helpers between the Claude Agent SDK and Codex tool adapters (#77681)``
+* ``Update deprecated default models in openai and 'common.ai' providers (#77266)``
+
+Doc-only
+~~~~~~~~
+
+* ``Add Markdown pages and llms.txt generation for Common AI provider docs (#74536)``
+* ``Import task in the Common AI retry policy example (#77974)``
+* ``Rewrite the Google ADK framework guide around the toolset adapter and add an ADK data access example Dag (#77836)``
+* ``Rewrite the Modal sandbox backend page as a setup and usage guide and add a Modal example Dag (#77838)``
+* ``Rewrite the 'OpenSandbox' backend page as a setup and usage guide and add an OpenSandbox example Dag (#77832)``
+* ``Remove the links to sandbox backend pages from the SandboxToolset row of the supported services table (#77893)``
+* ``Give Common AI sandboxes their own docs section and a shorter overview (#77828)``
+* ``Add Databricks Model Serving as a common.ai model provider (#76797)``
+* ``Show how to build OpenAI Agents SDK example clients with 'OpenAIHook' (#77071)``
+* ``Normalize the license header format in the provider documentation files (#75838)``
+* ``Update durable execution and agent framework docs to say clearing a task deletes its task state by default, and when to keep it (#76968)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Fix the common.ai Toolsets table test failing on main (#77894)``
 
 1.2.0
 .....
