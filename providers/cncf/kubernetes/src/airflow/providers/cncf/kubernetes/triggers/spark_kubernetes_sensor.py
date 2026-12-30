@@ -71,16 +71,13 @@ class SparkKubernetesSensorTrigger(BaseTrigger):
                 namespace=self.namespace,
             )
 
-            application_state = (
-                response.get("status", {}).get("applicationState", {}).get("state")
-            )
+            status = response.get("status") or {}
+            driver_info = status.get("driverInfo") or {}
+            metadata = response.get("metadata") or {}
+            application_state = (status.get("applicationState") or {}).get("state")
             application = {
-                "metadata": {"namespace": response.get("metadata", {}).get("namespace", self.namespace)},
-                "status": {
-                    "driverInfo": {
-                        "podName": response.get("status", {}).get("driverInfo", {}).get("podName")
-                    }
-                },
+                "metadata": {"namespace": metadata.get("namespace", self.namespace)},
+                "status": {"driverInfo": {"podName": driver_info.get("podName")}},
             }
 
             if application_state in ("FAILED", "UNKNOWN"):
