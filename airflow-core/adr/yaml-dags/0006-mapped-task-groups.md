@@ -70,6 +70,7 @@ Python does not yet allow mapping inside a mapped task group, neither a mapped t
 4. **Every task in a mapped group runs once per element. It is built as Python builds it.**
    - `{$arg: name}` of an argument that is mapped reads this instance's value. An argument that is not mapped is passed as in an unmapped group (ADR-0005 Decision 7).
    - `at` on an argument that is mapped is an error. Its value is known only when a task runs, as for a `$x`, which ADR-0005 Decision 7 does not let `at` go into either.
+   - An element of a mapped argument reaches the task as written, without the field conversion a task's own `$expand` applies (ADR-0001). The argument is not tied to one field: tasks may read it into fields of different types, or into a `run:` argument with no field type, and the element is chosen per instance only at run time. A Python `@task_group` passes its elements through the same way. An argument that is not mapped is substituted when the document is parsed, so the field reading it converts it as usual.
    - The group runs after every task it expands over, as Python adds those edges when it creates a mapped group. A group cannot expand over one of its own tasks.
    - The importer builds the group as `@task_group` does: a `MappedTaskGroup` with its expand input, and a `MappedArgument` wherever a task reads a mapped argument. Such an argument serializes as Language SDK ADR-0016's `param` binding with `group_arg`, so nothing new reaches the server.
 
