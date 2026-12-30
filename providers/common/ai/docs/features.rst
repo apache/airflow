@@ -61,6 +61,9 @@ Run a model or an agent
      - Sends many prompts through the OpenAI, Anthropic or Gemini batch API at about half the
        per-token price.
      - None
+   * - :doc:`MCPToolOperator <operators/mcp>`
+     - Calls one tool you name on an MCP server, without a model.
+     - ``mcp``
    * - :doc:`Document and RAG pipelines <rag_pipelines>`
      - Loads documents, embeds them and retrieves the passages closest to a question.
      - ``llamaindex``, and install the vendor's package for vendors other than OpenAI;
@@ -116,6 +119,10 @@ checklist.
    * - :doc:`ObjectStorageToolset <toolsets/object_storage>`
      - Lists and reads files under one object storage path.
      - None
+   * - :doc:`HttpToolset <toolsets/http>`
+     - Calls one fixed HTTP ``GET`` endpoint of an HTTP connection, with only the query
+       parameters you declare.
+     - ``http``
    * - :doc:`MCPToolset <toolsets/mcp>`
      - Gives the agent the tools of an MCP server.
      - ``mcp``
@@ -129,7 +136,7 @@ checklist.
    * - :ref:`AgentSkills <agent-skills-capability>`
      - The capability form of the same Agent Skills, built on ``pydantic-ai-harness``'s ``Skills``,
        with resource and script tools.
-     - ``skills``; on Airflow 2, install ``pydantic-ai-harness[skills]>=0.66.0``, since the Git provider
+     - ``skills``; on Airflow 2, install ``pydantic-ai-harness[skills]>=0.69.0``, since the Git provider
        the extra pulls in needs Airflow 3
    * - :doc:`SandboxToolset <sandbox/index>`
      - Gives the agent a shell and a filesystem in an isolated sandbox: a hosted
@@ -189,7 +196,7 @@ These configure ``@task.agent`` and ``AgentOperator``.
    * - :doc:`Agent memory <memory>`
      - Pydantic AI's ``Memory`` capability keeps notes the agent writes in one Dag run
        and reads in the next.
-     - None; install ``pydantic-ai-harness``
+     - ``memory``, ``memory-git``
    * - :ref:`Prompt caching <agent-prompt-caching>`
      - Marks the repeated start of each request for caching on Anthropic, and on the
        Bedrock and OpenRouter models that support it, so later requests pay less for it;

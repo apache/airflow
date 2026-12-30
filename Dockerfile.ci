@@ -28,8 +28,8 @@
 #
 # The FIPS-validated variants require a paid Docker subscription and cannot be mirrored or made the
 # default, but you can build a FIPS-compliant image by pointing the build at one:
-#   docker build . --build-arg BASE_IMAGE="dhi.io/python:3.14.10-debian13-fips-dev"
-ARG BASE_IMAGE="ghcr.io/apache/airflow/base/python:3.14.10-debian13-dev@sha256:7bf1aa8dfe7e482756010c0eb3c343b51fb0d88492c73019d08ee314ed316f0e"
+#   docker build . --build-arg BASE_IMAGE="dhi.io/python:3.14.11-debian13-fips-dev"
+ARG BASE_IMAGE="ghcr.io/apache/airflow/base/python:3.14.11-debian13-dev@sha256:79fbc1264b8854c34c89be970b48b6b8295ebf486c5ba9922fe1eff6131d5fcc"
 
 # CI_OS_DEPS_IMAGE: the image the OS dependencies are installed on. By default that is BASE_IMAGE and
 # the build installs them from the apt repositories. Breeze passes the pinned OS-dependencies image
@@ -325,7 +325,7 @@ function align_image_packages_with_hardened_repository() {
     local dhi_version
     local -a downgrades=()
     while read -r package; do
-        dhi_version=$(apt-cache madison "${package}" | awk -F' [|] ' '$3 ~ /dhi\.io/ {print $2; exit}')
+        dhi_version=$(apt-cache madison "${package}" | awk -F' [|] ' '$3 ~ /dhi\.io/ && !found {print $2; found = 1}')
         if [[ -n "${dhi_version}" ]]; then
             downgrades+=("${package}=${dhi_version}")
         fi
@@ -1991,6 +1991,9 @@ common::show_packaging_tool_version_and_location
 install_additional_dependencies
 EOF
 
+# SonarQube checks the variable scope even in quoted, runtime-expanded scripts.
+ARG AIRFLOW_HOME
+
 # The content below is automatically copied from scripts/docker/entrypoint_ci.sh
 COPY <<"EOF" /entrypoint_ci.sh
 #!/usr/bin/env bash
@@ -2628,7 +2631,7 @@ ENV DEV_APT_COMMAND=${DEV_APT_COMMAND} \
 # Empty takes the Python of BASE_IMAGE, breeze passes the patchlevel of the image it builds on.
 ARG AIRFLOW_PYTHON_VERSION=""
 ENV AIRFLOW_PYTHON_VERSION=${AIRFLOW_PYTHON_VERSION}
-ENV GOLANG_MAJOR_MINOR_VERSION="1.27.4"
+ENV GOLANG_MAJOR_MINOR_VERSION="1.27.5"
 ENV TEMURIN_VERSION="11"
 ENV NODEJS_VERSION="22.23.1"
 # keep this in sync with package.json files
@@ -2690,7 +2693,7 @@ RUN SYSTEM=$(uname -s | tr '[:upper:]' '[:lower:]') \
     && chmod +x /usr/local/bin/helm
 
 # Install mprocs - a modern process manager for managing multiple Airflow components
-ARG MPROCS_VERSION="0.11.0"
+ARG MPROCS_VERSION="0.12.1"
 
 RUN SYSTEM=$(uname -s | tr '[:upper:]' '[:lower:]') \
     && PLATFORM="$(uname -m)" \
@@ -2742,6 +2745,8 @@ ARG ADDITIONAL_PIP_INSTALL_FLAGS=""
 
 ARG AIRFLOW_USE_UV="true"
 
+# UV_HTTP_RETRIES: raw.githubusercontent.com answers constraint downloads with 503 when many CI
+# jobs run at once, and uv's default of 3 retries gives up after about 5 seconds.
 ENV AIRFLOW_REPO=${AIRFLOW_REPO}\
     AIRFLOW_BRANCH=${AIRFLOW_BRANCH} \
     AIRFLOW_EXTRAS=${AIRFLOW_EXTRAS}${ADDITIONAL_AIRFLOW_EXTRAS:+,}${ADDITIONAL_AIRFLOW_EXTRAS} \
@@ -2758,6 +2763,7 @@ ENV AIRFLOW_REPO=${AIRFLOW_REPO}\
     AIRFLOW_USE_UV=${AIRFLOW_USE_UV} \
     UV_SYSTEM_PYTHON="true" \
     UV_PROJECT_ENVIRONMENT="/usr/local" \
+    UV_HTTP_RETRIES="8" \
     INSTALL_MYSQL_CLIENT="true" \
     INSTALL_MYSQL_CLIENT_TYPE=${INSTALL_MYSQL_CLIENT_TYPE} \
     INSTALL_MSSQL_CLIENT="true" \
@@ -2784,10 +2790,10 @@ COPY --from=scripts common.sh install_packaging_tools.sh install_additional_depe
 # You can swap comments between those two args to test pip from the main version
 # When you attempt to test if the version of `pip` from specified branch works for our builds
 # Also use `force pip` label on your PR to swap all places we use `uv` to `pip`
-ARG AIRFLOW_PIP_VERSION=26.3
+ARG AIRFLOW_PIP_VERSION=26.3.1
 # ARG AIRFLOW_PIP_VERSION="git+https://github.com/pypa/pip.git@main"
-ARG AIRFLOW_UV_VERSION=0.13.13
-ARG AIRFLOW_PREK_VERSION="0.6.0"
+ARG AIRFLOW_UV_VERSION=0.14.0
+ARG AIRFLOW_PREK_VERSION="0.6.2"
 
 # UV_LINK_MODE=copy is needed since we are using cache mounted from the host
 ENV AIRFLOW_PIP_VERSION=${AIRFLOW_PIP_VERSION} \
@@ -2871,6 +2877,7 @@ WORKDIR ${AIRFLOW_SOURCES}
 ARG BUILD_ID
 ARG COMMIT_SHA
 ARG AIRFLOW_IMAGE_DATE_CREATED
+ARG AIRFLOW_PYTHON_VERSION
 
 ENV PATH="/files/bin/:/opt/airflow/scripts/in_container/bin/:${PATH}" \
     GUNICORN_CMD_ARGS="--worker-tmp-dir /dev/shm/" \

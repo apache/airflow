@@ -81,7 +81,7 @@ MOCK_DATA = {
 
 
 @mock_aws
-@mock.patch.object(DataSyncHook, "get_conn")
+@mock.patch.object(DataSyncHook, "get_conn", autospec=True)
 class DataSyncTestCaseBase:
     # Runs once for each test
     def setup_method(self, method):
@@ -159,7 +159,7 @@ def test_generic_params():
 
 
 @mock_aws
-@mock.patch.object(DataSyncHook, "get_conn")
+@mock.patch.object(DataSyncHook, "get_conn", autospec=True)
 class TestDataSyncOperatorCreate(DataSyncTestCaseBase):
     def set_up_operator(
         self,
@@ -381,7 +381,7 @@ class TestDataSyncOperatorCreate(DataSyncTestCaseBase):
         # ### Check mocks:
         mock_get_conn.assert_called()
 
-    @mock.patch.object(DataSyncHook, "create_task", return_value=None)
+    @mock.patch.object(DataSyncHook, "create_task", return_value=None, autospec=True)
     def test_create_task_without_task_arn(self, mock_create_task, mock_get_conn):
         # ### Set up mocks:
         mock_get_conn.return_value = self.client
@@ -460,7 +460,7 @@ class TestDataSyncOperatorCreate(DataSyncTestCaseBase):
 
 
 @mock_aws
-@mock.patch.object(DataSyncHook, "get_conn")
+@mock.patch.object(DataSyncHook, "get_conn", autospec=True)
 class TestDataSyncOperatorGetTasks(DataSyncTestCaseBase):
     def set_up_operator(
         self,
@@ -681,7 +681,7 @@ class TestDataSyncOperatorGetTasks(DataSyncTestCaseBase):
 
 
 @mock_aws
-@mock.patch.object(DataSyncHook, "get_conn")
+@mock.patch.object(DataSyncHook, "get_conn", autospec=True)
 class TestDataSyncOperatorUpdate(DataSyncTestCaseBase):
     def set_up_operator(
         self, task_id="test_datasync_update_task_operator", task_arn="self", update_task_kwargs="default"
@@ -805,7 +805,7 @@ class TestDataSyncOperatorUpdate(DataSyncTestCaseBase):
 
 
 @mock_aws
-@mock.patch.object(DataSyncHook, "get_conn")
+@mock.patch.object(DataSyncHook, "get_conn", autospec=True)
 class TestDataSyncOperator(DataSyncTestCaseBase):
     def set_up_operator(
         self, task_id="test_datasync_task_operator", task_arn="self", wait_for_completion=True
@@ -855,7 +855,7 @@ class TestDataSyncOperator(DataSyncTestCaseBase):
         base_url = f"https://console.{aws_domain}/datasync/home?region={region}#"
         task_url = f"{base_url}/tasks/{task_id}"
 
-        with mock.patch.object(self.datasync.log, "info") as mock_logging:
+        with mock.patch.object(self.datasync.log, "info", autospec=True) as mock_logging:
             result = self.datasync.execute(None)
             task_execution_arn = result["TaskExecutionArn"]
             execution_id = task_execution_arn.split("/")[-1]
@@ -906,7 +906,7 @@ class TestDataSyncOperator(DataSyncTestCaseBase):
         # ### Check mocks:
         mock_get_conn.assert_called()
 
-    @mock.patch.object(DataSyncHook, "wait_for_task_execution")
+    @mock.patch.object(DataSyncHook, "wait_for_task_execution", autospec=True)
     def test_execute_task_without_wait_for_completion(self, mock_wait, mock_get_conn):
         self.set_up_operator(wait_for_completion=False)
 
@@ -918,7 +918,7 @@ class TestDataSyncOperator(DataSyncTestCaseBase):
 
         mock_wait.assert_not_called()
 
-    @mock.patch.object(DataSyncHook, "wait_for_task_execution")
+    @mock.patch.object(DataSyncHook, "wait_for_task_execution", autospec=True)
     def test_failed_task(self, mock_wait, mock_get_conn):
         # ### Set up mocks:
         mock_get_conn.return_value = self.client
@@ -933,14 +933,14 @@ class TestDataSyncOperator(DataSyncTestCaseBase):
         # ### Check mocks:
         mock_get_conn.assert_called()
 
-    @mock.patch.object(DataSyncHook, "wait_for_task_execution")
+    @mock.patch.object(DataSyncHook, "wait_for_task_execution", autospec=True)
     def test_killed_task(self, mock_wait, mock_get_conn):
         # ### Set up mocks:
         mock_get_conn.return_value = self.client
         # ### Begin tests:
 
         # Kill the task when doing wait_for_task_execution
-        def kill_task(*args, **kwargs):
+        def kill_task(_self, *args, **kwargs):
             self.datasync.on_kill()
             return True
 
@@ -1021,7 +1021,7 @@ class TestDataSyncOperator(DataSyncTestCaseBase):
 
 
 @mock_aws
-@mock.patch.object(DataSyncHook, "get_conn")
+@mock.patch.object(DataSyncHook, "get_conn", autospec=True)
 class TestDataSyncOperatorDelete(DataSyncTestCaseBase):
     def set_up_operator(self, task_id="test_datasync_delete_task_operator", task_arn="self"):
         if task_arn == "self":

@@ -18,7 +18,10 @@
 from __future__ import annotations
 
 import csv
+import importlib.util
 import os
+import sys
+from types import ModuleType
 from unittest import mock
 from unittest.mock import MagicMock
 
@@ -45,7 +48,7 @@ class TestOracleToAzureDataLakeTransfer:
             ("description", "<class 'oracledb.STRING'>", 60, 240, None, None, 1),
         ]
         cursor_rows = [[1, "description 1"], [2, "description 2"]]
-        mock_cursor = MagicMock()
+        mock_cursor = MagicMock(spec=["description", "__iter__"])
         mock_cursor.description = cursor_description
         mock_cursor.__iter__.return_value = cursor_rows
 
@@ -90,12 +93,12 @@ class TestOracleToAzureDataLakeTransfer:
             ("description", "<class 'oracledb.STRING'>", 60, 240, None, None, 1),
         ]
         cursor_rows = [[1, "description 1"], [2, "description 2"]]
-        cursor_mock = MagicMock()
-        cursor_mock.description.return_value = cursor_description
+        cursor_mock = MagicMock(spec=["close", "description", "execute", "__iter__"])
+        cursor_mock.description = cursor_description
         cursor_mock.__iter__.return_value = cursor_rows
-        mock_oracle_conn = MagicMock()
-        mock_oracle_conn.cursor().return_value = cursor_mock
-        mock_oracle_hook.get_conn().return_value = mock_oracle_conn
+        mock_oracle_conn = MagicMock(spec=["close", "cursor"])
+        mock_oracle_conn.cursor.return_value = cursor_mock
+        mock_oracle_hook.return_value.get_conn.return_value = mock_oracle_conn
 
         op = OracleToAzureDataLakeOperator(
             task_id=task_id,
@@ -113,3 +116,18 @@ class TestOracleToAzureDataLakeTransfer:
 
         mock_oracle_hook.assert_called_once_with(oracle_conn_id=oracle_conn_id)
         mock_data_lake_hook.assert_called_once_with(azure_data_lake_conn_id=azure_data_lake_conn_id)
+
+
+def test_oracle_hook_from_old_path(monkeypatch):
+    """The hook comes from the old path when only an older apache-airflow-providers-oracle is installed."""
+    old_hook_module = ModuleType("airflow.providers.oracle.hooks.oracle")
+    old_hook_module.OracleHook = type("OracleHook", (), {})
+    monkeypatch.setitem(sys.modules, "airflow.providers.oracle.oracledb.hooks.oracle", None)
+    monkeypatch.setitem(sys.modules, old_hook_module.__name__, old_hook_module)
+    # A separate copy, so that the module that the other tests patch stays as it is.
+    spec = importlib.util.find_spec("airflow.providers.microsoft.azure.transfers.oracle_to_azure_data_lake")
+    module = importlib.util.module_from_spec(spec)
+
+    spec.loader.exec_module(module)
+
+    assert module.OracleHook is old_hook_module.OracleHook

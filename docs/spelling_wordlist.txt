@@ -221,6 +221,7 @@ Boto
 boto
 botocore
 bq
+Broadcom
 bteq
 bugfix
 bugfixes
@@ -238,6 +239,7 @@ Cancelled
 cancelled
 Cancelling
 cancelling
+CapabilityState
 cas
 Cassandra
 cassandra
@@ -426,6 +428,8 @@ Datafusion
 datafusion
 Datagram
 datagram
+Datalab
+datalab
 Datalake
 datamodel
 Datanodes
@@ -1095,6 +1099,7 @@ lowercased
 lshift
 lte
 lxml
+Lyft
 m-NCUs
 machineTypes
 macOS
@@ -1291,6 +1296,7 @@ orm
 os
 OSS
 oss
+Ossie
 ot
 Otari
 OTel
@@ -1987,6 +1993,7 @@ urls
 useHCatalog
 useLogGroups
 useQueryCache
+UserError
 userguide
 userId
 userpass

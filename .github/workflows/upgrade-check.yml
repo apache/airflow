@@ -210,6 +210,7 @@ jobs:
         uses: >-
           slackapi/slack-github-action@0bc3581177d9a0f8d555e07689384b376528e8fa
         with:
+          errors: true
           method: chat.postMessage
           token: ${{ secrets.SLACK_BOT_TOKEN }}
           payload: |
@@ -239,6 +240,7 @@ jobs:
         uses: >-
           slackapi/slack-github-action@0bc3581177d9a0f8d555e07689384b376528e8fa
         with:
+          errors: true
           method: chat.postMessage
           token: ${{ secrets.SLACK_BOT_TOKEN }}
           # yamllint disable rule:line-length

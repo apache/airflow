@@ -23,6 +23,7 @@ from typing import cast, get_args
 
 from keycloak import KeycloakAdmin, KeycloakError
 from keycloak.exceptions import (
+    KeycloakDeleteError,
     KeycloakGetError,
     KeycloakPostError,
     KeycloakPutError,
@@ -44,14 +45,6 @@ from airflow.providers.keycloak.auth_manager.resources import KeycloakResource
 from airflow.utils import cli as cli_utils
 from airflow.utils.providers_configuration_loader import providers_configuration_loaded
 
-try:
-    from airflow.api_fastapi.auth.managers.base_auth_manager import ExtendedResourceMethod
-except ImportError:
-    # Fallback for older Airflow versions where ExtendedResourceMethod doesn't exist
-    from airflow.api_fastapi.auth.managers.base_auth_manager import (
-        ResourceMethod as ExtendedResourceMethod,  # type: ignore[assignment]
-    )
-
 log = logging.getLogger(__name__)
 TEAM_SCOPED_RESOURCE_NAMES = {
     KeycloakResource.CONNECTION.value,
@@ -65,14 +58,18 @@ GLOBAL_SCOPED_RESOURCE_NAMES = {
     KeycloakResource.ASSET_ALIAS.value,
     KeycloakResource.CONFIGURATION.value,
 }
+STANDARD_RESOURCE_SCOPE_NAMES = ("GET", "POST", "PUT", "DELETE", "LIST")
 TEAM_MENU_ITEMS = {
     MenuItem.DAGS,
     MenuItem.ASSETS,
     MenuItem.DOCS,
 }
 # Airflow 3.4.0 has the Dag bundles menu item but not its view, and shows the bundles to anyone who
-# can read a Dag in them, so there every team role keeps the menu entry.
-if hasattr(MenuItem, "DAG_BUNDLES") and not hasattr(AccessView, "DAG_BUNDLES"):
+# can read a Dag in them, so there every role keeps the menu entry.
+IS_DAG_BUNDLES_MENU_FOR_ALL_ROLES = hasattr(MenuItem, "DAG_BUNDLES") and not hasattr(
+    AccessView, "DAG_BUNDLES"
+)
+if IS_DAG_BUNDLES_MENU_FOR_ALL_ROLES:
     TEAM_MENU_ITEMS.add(MenuItem.DAG_BUNDLES)
 TEAM_ADMIN_MENU_ITEMS = TEAM_MENU_ITEMS | {
     MenuItem.CONNECTIONS,
@@ -82,6 +79,17 @@ TEAM_ADMIN_MENU_ITEMS = TEAM_MENU_ITEMS | {
 }
 TEAM_ROLE_NAMES = ("Viewer", "User", "Op", "Admin")
 SUPER_ADMIN_ROLE_NAME = "SuperAdmin"
+# Non-team permission created by earlier versions of the CLI: GET, LIST and MENU on every resource,
+# attached to Viewer, User, Op and Admin.
+LEGACY_READ_ONLY_PERMISSION_NAME = "ReadOnly"
+LEGACY_READ_ONLY_REMAINING_POLICIES_WARNING = (
+    f"Warning: permission '{LEGACY_READ_ONLY_PERMISSION_NAME}' still has policies attached, which keep "
+    "GET, LIST and MENU access to every resource. Review them, or delete the permission."
+)
+LEGACY_READ_ONLY_UNCHANGED_WARNING = (
+    f"Warning: permission '{LEGACY_READ_ONLY_PERMISSION_NAME}' is not the scope permission on no resource "
+    "created by earlier versions and was left unchanged. Review its policies, or delete the permission."
+)
 
 
 def _get_resource_methods() -> list[str]:
@@ -96,16 +104,16 @@ def _get_resource_methods() -> list[str]:
     return list(get_args(ResourceMethod))
 
 
-def _get_extended_resource_methods() -> list[str]:
+def _get_standard_resource_scope_names() -> list[str]:
     """
-    Get list of extended resource method values.
+    Get scope names attached to standard and team-scoped resources.
 
-    Provides backwards compatibility for Airflow <3.2 where ExtendedResourceMethod
-    was a Literal type, and Airflow >=3.2 where it's an Enum.
+    Airflow 3.0.x includes ``MENU`` in ``ResourceMethod``, so the list is fixed rather than derived
+    from it. ``MENU`` is only attached to menu item resources, whose access is granted by separate
+    ``MenuAccess`` permissions. Keycloak 26.8 rejects a scope permission that lists a scope none of
+    its resources has, so resource permissions must not include it.
     """
-    if isinstance(ExtendedResourceMethod, type) and issubclass(ExtendedResourceMethod, Enum):
-        return [method.value for method in ExtendedResourceMethod]
-    return list(get_args(ExtendedResourceMethod))
+    return list(STANDARD_RESOURCE_SCOPE_NAMES)
 
 
 @cli_utils.action_cli
@@ -355,12 +363,29 @@ def _get_default_permission_configs() -> list[dict]:
         KeycloakResource.VARIABLE,
         KeycloakResource.BACKFILL,
     }
+    # As in the FAB auth manager, connections, variables, the configuration and the views on ``OpView``
+    # (e.g. Dag bundles) are read from Op up, and the views on ``AdminView`` (e.g. audit log rows not
+    # tied to a Dag) from Admin up.
+    op_read_resources = {
+        KeycloakResource.CONFIGURATION,
+        KeycloakResource.CONNECTION,
+        KeycloakResource.OP_VIEW,
+        KeycloakResource.VARIABLE,
+    }
+    admin_read_resources = {KeycloakResource.ADMIN_VIEW}
+    view_resources = {KeycloakResource.ADMIN_VIEW, KeycloakResource.OP_VIEW, KeycloakResource.VIEW}
 
     permission_configs = []
 
     for resource in KeycloakResource:
         if resource == KeycloakResource.MENU:
             continue
+        if resource in admin_read_resources:
+            resource_read_roles = admin_roles
+        elif resource in op_read_resources:
+            resource_read_roles = op_roles
+        else:
+            resource_read_roles = read_roles
         if resource in user_resources:
             write_roles = user_roles
         elif resource in op_resources:
@@ -368,34 +393,43 @@ def _get_default_permission_configs() -> list[dict]:
         else:
             write_roles = admin_roles
 
-        permission_configs.extend(
-            [
-                {
-                    "name": f"{resource.value}Read",
-                    "type": "scope-based",
-                    "resources": [resource.value],
-                    "scope_names": ["GET", "LIST"],
-                    "role_names": read_roles,
-                },
+        permission_configs.append(
+            {
+                "name": f"{resource.value}Read",
+                "type": "scope-based",
+                "resources": [resource.value],
+                "scope_names": ["GET", "LIST"],
+                "role_names": resource_read_roles,
+            }
+        )
+        # Views are only checked with ``GET``.
+        if resource not in view_resources:
+            permission_configs.append(
                 {
                     "name": f"{resource.value}Write",
                     "type": "scope-based",
                     "resources": [resource.value],
                     "scope_names": ["POST", "PUT", "DELETE"],
                     "role_names": write_roles,
-                },
-            ]
-        )
+                }
+            )
 
-    permission_configs.append(
-        {
-            "name": "DefaultMenuAccess",
-            "type": "scope-based",
-            "resources": [item.value for item in MenuItem],
-            "scope_names": ["MENU"],
-            "role_names": read_roles,
-        }
-    )
+    op_menu_items = {MenuItem.CONFIG, MenuItem.CONNECTIONS, MenuItem.VARIABLES}
+    if hasattr(MenuItem, "DAG_BUNDLES") and not IS_DAG_BUNDLES_MENU_FOR_ALL_ROLES:
+        op_menu_items.add(MenuItem.DAG_BUNDLES)
+    for name, menu_items, role_names in (
+        ("DefaultMenuAccess", [item for item in MenuItem if item not in op_menu_items], read_roles),
+        ("OpMenuAccess", [item for item in MenuItem if item in op_menu_items], op_roles),
+    ):
+        permission_configs.append(
+            {
+                "name": name,
+                "type": "scope-based",
+                "resources": [item.value for item in menu_items],
+                "scope_names": ["MENU"],
+                "role_names": role_names,
+            }
+        )
 
     return permission_configs
 
@@ -403,9 +437,17 @@ def _get_default_permission_configs() -> list[dict]:
 def _attach_default_role_permissions(
     client: KeycloakAdmin, client_uuid: str, *, _dry_run: bool = False
 ) -> None:
+    """
+    Attach the default role policies to the non-team permissions.
+
+    Also detach them from the legacy ``ReadOnly`` permission, whose grants are narrowed by the
+    generated permissions, and delete that permission when no other policy is attached to it.
+    """
+    permission_configs = _get_default_permission_configs()
+    default_role_names = (*TEAM_ROLE_NAMES, SUPER_ADMIN_ROLE_NAME)
     if _dry_run:
         settings = client.get_client_authz_settings(client_id=client_uuid)
-        for permission in _get_default_permission_configs():
+        for permission in permission_configs:
             _preview_permission_update(
                 settings,
                 permission_name=permission["name"],
@@ -415,9 +457,35 @@ def _attach_default_role_permissions(
                 resource_names=permission["resources"],
                 decision_strategy="AFFIRMATIVE",
             )
+        legacy_permission = next(
+            (
+                item
+                for item in settings.get("policies", [])
+                if item.get("name") == LEGACY_READ_ONLY_PERMISSION_NAME
+            ),
+            None,
+        )
+        if (
+            legacy_permission
+            and legacy_permission.get("type") == "scope"
+            and not _get_exported_permission_names(legacy_permission, "resources")
+        ):
+            attached_policies = _get_exported_permission_names(legacy_permission, "applyPolicies")
+            default_policy_names = {_role_policy_name(role) for role in default_role_names}
+            if not attached_policies - default_policy_names:
+                print(f"Would delete permission '{LEGACY_READ_ONLY_PERMISSION_NAME}'.")
+                return
+            for role_name in default_role_names:
+                if (policy_name := _role_policy_name(role_name)) in attached_policies:
+                    print(
+                        f"Would detach policy '{policy_name}' from permission "
+                        f"'{LEGACY_READ_ONLY_PERMISSION_NAME}'."
+                    )
+            print(LEGACY_READ_ONLY_REMAINING_POLICIES_WARNING)
+        elif legacy_permission:
+            print(LEGACY_READ_ONLY_UNCHANGED_WARNING)
         return
 
-    permission_configs = _get_default_permission_configs()
     permissions = {
         permission["name"]: permission for permission in client.get_client_authz_permissions(client_uuid)
     }
@@ -426,7 +494,7 @@ def _attach_default_role_permissions(
             raise ValueError(f"Permission '{config['name']}' not found.")
 
     role_policy_ids = {}
-    for role_name in (*TEAM_ROLE_NAMES, SUPER_ADMIN_ROLE_NAME):
+    for role_name in default_role_names:
         policy_name = _role_policy_name(role_name)
         policy_id = _get_policy_id(client, client_uuid, policy_name)
         if not policy_id:
@@ -457,6 +525,57 @@ def _attach_default_role_permissions(
             payload=payload, client_id=client_uuid, scope_id=permission_id
         )
 
+    legacy_permission = permissions.get(LEGACY_READ_ONLY_PERMISSION_NAME)
+    if not legacy_permission:
+        return
+    policy_url = f"{_policy_url(client, client_uuid)}/{legacy_permission['id']}"
+    if legacy_permission.get("type") != "scope" or _get_keycloak_list(client, f"{policy_url}/resources"):
+        print(LEGACY_READ_ONLY_UNCHANGED_WARNING)
+        return
+
+    existing_policy_ids = _get_permission_policy_ids(client, client_uuid, legacy_permission["id"])
+    default_policy_ids = set(role_policy_ids.values())
+    remaining_policy_ids = [
+        policy_id for policy_id in existing_policy_ids if policy_id not in default_policy_ids
+    ]
+    if not remaining_policy_ids:
+        raise_error_from_response(
+            client.connection.raw_delete(policy_url), KeycloakDeleteError, expected_codes=[204]
+        )
+        print(f"Deleted permission '{LEGACY_READ_ONLY_PERMISSION_NAME}'.")
+        return
+    if remaining_policy_ids != existing_policy_ids:
+        # An update replaces the scopes and resources of the permission, so send back the scopes.
+        scopes = _get_keycloak_list(client, f"{policy_url}/scopes")
+        payload = {
+            "id": legacy_permission["id"],
+            "name": LEGACY_READ_ONLY_PERMISSION_NAME,
+            "description": legacy_permission.get("description", ""),
+            "type": "scope",
+            "logic": legacy_permission.get("logic", "POSITIVE"),
+            "decisionStrategy": legacy_permission.get("decisionStrategy", "UNANIMOUS"),
+            "scopes": [scope["id"] for scope in scopes],
+            "resources": [],
+            "policies": remaining_policy_ids,
+        }
+        client.update_client_authz_scope_permission(
+            payload=payload, client_id=client_uuid, scope_id=legacy_permission["id"]
+        )
+        for role_name, policy_id in role_policy_ids.items():
+            if policy_id in existing_policy_ids:
+                print(
+                    f"Detached policy '{_role_policy_name(role_name)}' from permission "
+                    f"'{LEGACY_READ_ONLY_PERMISSION_NAME}'."
+                )
+    print(LEGACY_READ_ONLY_REMAINING_POLICIES_WARNING)
+
+
+def _get_keycloak_list(client: KeycloakAdmin, url: str) -> list[dict]:
+    return cast(
+        "list[dict]",
+        raise_error_from_response(client.connection.raw_get(url), KeycloakGetError, expected_codes=[200]),
+    )
+
 
 def _update_read_only_permission_resources(
     client: KeycloakAdmin, client_uuid: str, *, _dry_run: bool = False
@@ -473,7 +592,7 @@ def _update_read_only_permission_resources(
     permission_id = match["id"]
     scopes = client.get_client_authz_scopes(client_uuid)
     resources = client.get_client_authz_resources(client_uuid)
-    scope_ids = [s["id"] for s in scopes if s["name"] in ["GET", "MENU", "LIST"]]
+    scope_ids = [s["id"] for s in scopes if s["name"] in ["GET", "LIST"]]
     resource_names = TEAM_SCOPED_RESOURCE_NAMES | GLOBAL_SCOPED_RESOURCE_NAMES
     resource_ids = [r["_id"] for r in resources if r["name"] in resource_names]
     policy_ids = _get_permission_policy_ids(client, client_uuid, permission_id)
@@ -516,12 +635,19 @@ def _get_resource_names_to_create(
     teams: list[str],
 ) -> tuple[list[str], list[str]]:
     """Build standard and menu resource names without querying Keycloak."""
-    standard_names = [resource.value for resource in KeycloakResource]
+    # ``OpView`` is only checked without multi-team mode.
+    standard_names = [
+        resource.value
+        for resource in KeycloakResource
+        if not (teams and resource == KeycloakResource.OP_VIEW)
+    ]
     existing = set(standard_names)
 
     for team in teams:
-        for resource_name in TEAM_SCOPED_RESOURCE_NAMES:
-            name = f"{resource_name}:{team}"
+        for name in [
+            *(f"{resource_name}:{team}" for resource_name in TEAM_SCOPED_RESOURCE_NAMES),
+            _get_team_admin_view_resource_name(team),
+        ]:
             if name not in existing:
                 standard_names.append(name)
                 existing.add(name)
@@ -577,7 +703,7 @@ def _get_resources_to_create(
     scopes = [
         {"id": scope["id"], "name": scope["name"]}
         for scope in all_scopes
-        if scope["name"] in ["GET", "POST", "PUT", "DELETE", "LIST"]
+        if scope["name"] in STANDARD_RESOURCE_SCOPE_NAMES
     ]
     menu_scopes = [
         {"id": scope["id"], "name": scope["name"]} for scope in all_scopes if scope["name"] == "MENU"
@@ -603,7 +729,7 @@ def _preview_resources(
     else:
         standard_names, menu_names = _get_resource_names_to_create(teams)
         standard_scopes = [
-            scope for scope in planned_scopes if scope["name"] in {"GET", "POST", "PUT", "DELETE", "LIST"}
+            scope for scope in planned_scopes if scope["name"] in STANDARD_RESOURCE_SCOPE_NAMES
         ]
         menu_scopes = [scope for scope in planned_scopes if scope["name"] == "MENU"]
         standard_resources = [(name, standard_scopes) for name in standard_names]
@@ -700,7 +826,7 @@ def _get_permission_configs(
                     {
                         "name": f"Admin-{team}",
                         "type": "scope-based",
-                        "scope_names": _get_extended_resource_methods() + ["LIST"],
+                        "scope_names": _get_standard_resource_scope_names(),
                         "resources": [f"{resource}:{team}" for resource in TEAM_SCOPED_RESOURCE_NAMES],
                     },
                     {
@@ -729,6 +855,12 @@ def _get_permission_configs(
                             f"{KeycloakResource.VARIABLE.value}:{team}",
                         ],
                     },
+                    {
+                        "name": f"AdminViewAccess-{team}",
+                        "type": "scope-based",
+                        "scope_names": ["GET"],
+                        "resources": [_get_team_admin_view_resource_name(team)],
+                    },
                 ]
             )
         if include_global_admin:
@@ -736,7 +868,7 @@ def _get_permission_configs(
                 {
                     "name": "Admin",
                     "type": "scope-based",
-                    "scope_names": _get_extended_resource_methods() + ["LIST"],
+                    "scope_names": _get_standard_resource_scope_names(),
                     "resources": [
                         f"{resource}:{team}" for team in teams for resource in TEAM_SCOPED_RESOURCE_NAMES
                     ],
@@ -1001,7 +1133,7 @@ def _update_admin_permission_resources(
     permission_id = match["id"]
     scopes = client.get_client_authz_scopes(client_uuid)
     resources = client.get_client_authz_resources(client_uuid)
-    scope_names = _get_extended_resource_methods() + ["LIST"]
+    scope_names = _get_standard_resource_scope_names()
     scope_ids = [s["id"] for s in scopes if s["name"] in scope_names]
 
     resource_ids = [
@@ -1153,7 +1285,7 @@ def _attach_team_permissions(
         client_uuid,
         permission_name=f"Admin-{team}",
         policy_name=_team_role_policy_name(team, "Admin"),
-        scope_names=_get_extended_resource_methods() + ["LIST"],
+        scope_names=_get_standard_resource_scope_names(),
         resource_names=team_scoped_resources,
         _dry_run=_dry_run,
         authz_settings=authz_settings,
@@ -1178,6 +1310,17 @@ def _attach_team_permissions(
             f"{KeycloakResource.POOL.value}:{team}",
             f"{KeycloakResource.VARIABLE.value}:{team}",
         ],
+        _dry_run=_dry_run,
+        authz_settings=authz_settings,
+    )
+    _attach_policy_to_scope_permission(
+        client,
+        client_uuid,
+        permission_name=f"AdminViewAccess-{team}",
+        policy_name=_team_role_policy_name(team, "Admin"),
+        scope_names=["GET"],
+        resource_names=[_get_team_admin_view_resource_name(team)],
+        decision_strategy="AFFIRMATIVE",
         _dry_run=_dry_run,
         authz_settings=authz_settings,
     )
@@ -1300,7 +1443,7 @@ def _attach_superadmin_permissions(
             client_uuid,
             permission_name="Admin",
             policy_name=_role_policy_name(SUPER_ADMIN_ROLE_NAME),
-            scope_names=_get_extended_resource_methods() + ["LIST"],
+            scope_names=_get_standard_resource_scope_names(),
             resource_names=team_scoped_resources,
             decision_strategy="AFFIRMATIVE",
             _dry_run=False,
@@ -1331,6 +1474,17 @@ def _attach_superadmin_permissions(
     _attach_policy_to_scope_permission(
         client,
         client_uuid,
+        permission_name=f"AdminViewAccess-{team}",
+        policy_name=_role_policy_name(SUPER_ADMIN_ROLE_NAME),
+        scope_names=["GET"],
+        resource_names=[_get_team_admin_view_resource_name(team)],
+        decision_strategy="AFFIRMATIVE",
+        _dry_run=_dry_run,
+        authz_settings=authz_settings,
+    )
+    _attach_policy_to_scope_permission(
+        client,
+        client_uuid,
         permission_name="MenuAccess",
         policy_name=_role_policy_name(SUPER_ADMIN_ROLE_NAME),
         scope_names=["MENU"],
@@ -1343,6 +1497,11 @@ def _attach_superadmin_permissions(
 
 def _team_group_name(team: str) -> str:
     return team
+
+
+# Not in ``TEAM_SCOPED_RESOURCE_NAMES``: that set also feeds permissions granted to every role.
+def _get_team_admin_view_resource_name(team: str) -> str:
+    return f"{KeycloakResource.ADMIN_VIEW.value}:{team}"
 
 
 def _team_group_policy_name(team: str) -> str:

@@ -112,25 +112,26 @@ class TestOpenSearchServerlessCollectionActiveTrigger:
         )
 
     @pytest.mark.asyncio
-    @mock.patch.object(OpenSearchServerlessHook, "get_waiter")
-    @mock.patch.object(OpenSearchServerlessHook, "get_async_conn")
+    @mock.patch.object(OpenSearchServerlessHook, "get_waiter", autospec=True)
+    @mock.patch.object(OpenSearchServerlessHook, "get_async_conn", autospec=True)
     async def test_run_success(self, mock_async_conn, mock_get_waiter):
-        mock_async_conn.__aenter__.return_value = mock.MagicMock()
-        mock_get_waiter().wait = AsyncMock()
+        mock_async_conn.return_value.__aenter__.return_value = mock.sentinel.client
+        mock_get_waiter.return_value.wait = AsyncMock(spec=["__call__"])
         trigger = OpenSearchServerlessCollectionActiveTrigger(collection_id=self.COLLECTION_ID)
 
         generator = trigger.run()
         response = await generator.asend(None)
 
         assert response == TriggerEvent({"status": "success", "collection_id": self.COLLECTION_ID})
-        assert mock_get_waiter().wait.call_count == 1
+        assert mock_get_waiter.return_value.wait.call_count == 1
 
     @pytest.mark.asyncio
-    @mock.patch.object(OpenSearchServerlessHook, "get_waiter")
-    @mock.patch.object(OpenSearchServerlessHook, "get_async_conn")
+    @mock.patch.object(OpenSearchServerlessHook, "get_waiter", autospec=True)
+    @mock.patch.object(OpenSearchServerlessHook, "get_async_conn", autospec=True)
     async def test_run_failure_message_includes_status(self, mock_async_conn, mock_get_waiter):
-        mock_async_conn.__aenter__.return_value = mock.MagicMock()
-        mock_get_waiter().wait = AsyncMock(
+        mock_async_conn.return_value.__aenter__.return_value = mock.sentinel.client
+        mock_get_waiter.return_value.wait = AsyncMock(
+            spec=["__call__"],
             side_effect=WaiterError(
                 name=self.EXPECTED_WAITER_NAME,
                 reason=(
@@ -148,7 +149,7 @@ class TestOpenSearchServerlessCollectionActiveTrigger:
                     ],
                     "collectionErrorDetails": [],
                 },
-            )
+            ),
         )
         trigger = OpenSearchServerlessCollectionActiveTrigger(collection_id=self.COLLECTION_ID)
 

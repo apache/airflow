@@ -18,10 +18,12 @@ from __future__ import annotations
 
 import asyncio
 import base64
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import MagicMock, patch
 
 import pytest
+from winrm.protocol import Protocol
 
+from airflow.providers.microsoft.winrm.hooks.winrm import WinRMHook
 from airflow.providers.microsoft.winrm.triggers.winrm import WinRMCommandOutputTrigger
 from airflow.triggers.base import TriggerEvent
 
@@ -51,7 +53,7 @@ class TestWinRMCommandOutputTrigger:
         }
 
     @pytest.mark.asyncio
-    @patch("airflow.providers.microsoft.winrm.triggers.winrm.WinRMHook")
+    @patch("airflow.providers.microsoft.winrm.triggers.winrm.WinRMHook", autospec=True)
     async def test_run(self, mock_hook):
         trigger = WinRMCommandOutputTrigger(
             ssh_conn_id="ssh_conn_id",
@@ -60,14 +62,14 @@ class TestWinRMCommandOutputTrigger:
             poll_interval=1,
         )
 
-        mock_hook_instance = MagicMock()
+        mock_hook_instance = MagicMock(spec=WinRMHook)
         mock_hook.return_value = mock_hook_instance
-        mock_conn = MagicMock()
-        mock_hook_instance.get_async_conn = AsyncMock(return_value=mock_conn)
+        mock_conn = MagicMock(spec=Protocol)
+        mock_hook_instance.get_async_conn.return_value = mock_conn
         mock_hook_instance.get_conn.return_value = mock_conn
         mock_hook_instance.get_command_output.return_value = (b"hello", b"", 0, True)
 
-        with patch.object(asyncio, "sleep", return_value=None):
+        with patch.object(asyncio, "sleep", autospec=True, return_value=None):
             events = [event async for event in trigger.run()]
 
         assert len(events) == 1
