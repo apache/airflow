@@ -276,6 +276,18 @@ def test_generate_issue_content_providers_takes_rc_from_packages_file_and_skips_
         body=None,
         user=SimpleNamespace(login="github-actions[bot]"),
     )
+    monkeypatch.setattr(
+        release_management_commands,
+        "get_linked_issues",
+        lambda repo, pr: [
+            SimpleNamespace(
+                number=number,
+                html_url=f"https://github.com/apache/airflow/issues/{number}",
+                user=SimpleNamespace(login=login),
+            )
+            for number, login in ((501, "dependabot[bot]"), (502, "reporter"))
+        ],
+    )
     packages_file = tmp_path / "packages.txt"
     packages_file.write_text("https://pypi.org/project/apache-airflow-providers-google/1.1.0rc2/\n")
     output_file = tmp_path / "issue.md"
@@ -296,6 +308,11 @@ def test_generate_issue_content_providers_takes_rc_from_packages_file_and_skips_
         in (content)
     )
     assert "openlineage" not in content
+    mock_github.return_value.get_repo.return_value.get_pull.assert_called_once_with(16)
+    assert "[PR 16 (#16)](https://github.com/apache/airflow/pull/16)\n" in content
+    assert "[Linked Issue #501](https://github.com/apache/airflow/issues/501)\n" in content
+    assert "[Linked Issue #502](https://github.com/apache/airflow/issues/502): @reporter\n" in content
+    assert "[bot]" not in content
     assert content.endswith("All users involved in the PRs:\n")
 
 

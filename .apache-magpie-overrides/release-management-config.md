@@ -60,9 +60,11 @@ version: one `providers/<YYYY-MM-DD>` tag for the wave plus one
 | `release_approval_mechanism` | `dev-list-vote` |
 | `release_announce_backend` | `announce-list` |
 
-Since the 2026-12-20 wave the candidates are staged, voted on and released through ATR, as the
+Since the 2026-12-20 wave the candidates are staged and voted on through ATR, as the
 `airflow-providers` project, per
 [`README_RELEASE_PROVIDERS.md` § Stage the candidate in ATR instead](../dev/README_RELEASE_PROVIDERS.md#stage-the-candidate-in-atr-instead).
+The voted files are then committed to `dist/release` by hand, per
+[§ Publish a wave voted on in ATR](../dev/README_RELEASE_PROVIDERS.md#publish-a-wave-voted-on-in-atr).
 A wave staged in `dist/dev` instead is configured with `svnpubsub` and `manual` in the personal
 layer.
 

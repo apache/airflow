@@ -3197,8 +3197,28 @@ def generate_issue_content_providers(
         published_versions = (
             get_versions_from_packages_file(packages_file.read_text().splitlines()) if packages_file else None
         )
+        published_suffixes: dict[str, str] = {}
         prepared_package_ids = []
         for provider_id in provider_distributions:
+            if published_versions is not None and (
+                provider_yaml_dict := provider_distributions_metadata.get(provider_id)
+            ):
+                published_version = published_versions.get(provider_yaml_dict["package-name"])
+                if published_version is None:
+                    console_print(
+                        f"[warning]Skipping provider {provider_id}: it is not in {packages_file}, "
+                        "so it was not published to PyPI in this wave.\n"
+                    )
+                    continue
+                published_suffix = get_rc_suffix_from_published_version(
+                    published_version, provider_yaml_dict["versions"][0]
+                )
+                if published_suffix is None:
+                    raise ValueError(
+                        f"{packages_file} has {provider_yaml_dict['package-name']} {published_version}, "
+                        f"but provider.yaml of {provider_id} is at {provider_yaml_dict['versions'][0]}"
+                    )
+                published_suffixes[provider_id] = published_suffix
             if not only_available_in_dist or is_package_in_dist(files_in_dist, provider_id):
                 console_print(f"Extracting PRs for provider {provider_id}")
                 prepared_package_ids.append(provider_id)
@@ -3284,22 +3304,9 @@ def generate_issue_content_providers(
             provider_yaml_dict = provider_distributions_metadata.get(provider_id)
             if not provider_yaml_dict:
                 continue
+            package_suffix: str | None
             if published_versions is not None:
-                published_version = published_versions.get(provider_yaml_dict["package-name"])
-                if published_version is None:
-                    console_print(
-                        f"[warning]Skipping provider {provider_id}: it is not in {packages_file}, "
-                        "so it was not published to PyPI in this wave.\n"
-                    )
-                    continue
-                package_suffix = get_rc_suffix_from_published_version(
-                    published_version, provider_yaml_dict["versions"][0]
-                )
-                if package_suffix is None:
-                    raise ValueError(
-                        f"{packages_file} has {provider_yaml_dict['package-name']} {published_version}, "
-                        f"but provider.yaml of {provider_id} is at {provider_yaml_dict['versions'][0]}"
-                    )
+                package_suffix = published_suffixes[provider_id]
             elif only_available_in_dist:
                 package_suffix = get_suffix_from_package_in_dist(files_in_dist, provider_id)
             else:

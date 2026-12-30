@@ -914,8 +914,9 @@ cd "$AIRFLOW_REPO_ROOT"
 
 Since the 2026-12-20 wave the providers candidates can be staged in
 [Apache Trusted Releases (ATR)](https://releases.apache.org/) instead of `dist/dev`, as the ATR project
-`airflow-providers`. ATR runs signature, checksum and license checks on the upload, holds the vote,
-and later moves the voted files to `dist/release`. Skip the SVN commit above when you use it.
+`airflow-providers`. ATR runs signature, checksum and license checks on the upload and holds the vote.
+Skip the SVN commit above when you use it. After the vote, follow
+[Publish a wave voted on in ATR](#publish-a-wave-voted-on-in-atr).
 
 One-time setup: install the client with `uv tool install apache-trusted-releases`, store an ATR
 personal access token with `atr set tokens.pat` (it prompts for the value, so the token does not
@@ -1852,12 +1853,13 @@ sdist's `pyproject.toml`), and `Project-URL` documentation links that point to
 
 ```shell script
 PROVIDER=amazon VERSION=9.43.0 RC=rc1
-mkdir -p /tmp/cmp/voted /tmp/cmp/pypi
-pip download --no-deps --only-binary :all: -d /tmp/cmp \
+# A new directory each time: files left from an earlier comparison could hide a missing file
+CMP_DIR="$(mktemp -d)"
+pip download --no-deps --only-binary :all: -d "${CMP_DIR}" \
   "apache-airflow-providers-${PROVIDER//_/-}==${VERSION}${RC}"
-unzip -qo "${PATH_TO_AIRFLOW_SVN}/providers/${RELEASE_DATE}/apache_airflow_providers_${PROVIDER}-${VERSION}-py3-none-any.whl" -d /tmp/cmp/voted
-unzip -qo "/tmp/cmp/apache_airflow_providers_${PROVIDER}-${VERSION}${RC}-py3-none-any.whl" -d /tmp/cmp/pypi
-diff -r /tmp/cmp/voted/airflow /tmp/cmp/pypi/airflow && echo "Same code"
+unzip -q "${PATH_TO_AIRFLOW_SVN}/providers/${RELEASE_DATE}/apache_airflow_providers_${PROVIDER}-${VERSION}-py3-none-any.whl" -d "${CMP_DIR}/voted"
+unzip -q "${CMP_DIR}/apache_airflow_providers_${PROVIDER}-${VERSION}${RC}-py3-none-any.whl" -d "${CMP_DIR}/pypi"
+diff -r "${CMP_DIR}/voted/airflow" "${CMP_DIR}/pypi/airflow" && echo "Same code"
 ```
 
 The 2026-12-20 wave matched for all 90 packages once those differences were set aside.
@@ -2219,6 +2221,9 @@ EOF
 > confirmed the vote passed and, if helpful, staged the exact `svn cp`/`clean-old-provider-artifacts`
 > commands below for the PMC member to run.
 
+If the candidate was [staged in ATR](#stage-the-candidate-in-atr-instead), it is not in `dist/dev`, so
+follow [Publish a wave voted on in ATR](#publish-a-wave-voted-on-in-atr) instead of the commands below.
+
 The best way of doing this is to svn cp  between the two repos (this avoids having to upload the binaries
 again, and gives a clearer history in the svn commit logs.
 
@@ -2310,6 +2315,58 @@ Then remove from svn the files of the new provider version that you wanted to ex
 If you had this issue you will need also to make adjustments in the next step to remove the provider from listed in twine check.
 This is simply by removing the relevant files locally.
 
+### Publish a wave voted on in ATR
+
+Commit the voted files to `dist/release` by hand, as was done for the 2026-12-20 wave. ATR can only
+publish everything that was voted on, so it cannot leave out a provider that was excluded during the
+vote ([apache/tooling-trusted-releases#2005](https://github.com/apache/tooling-trusted-releases/issues/2005)).
+
+Do not resolve the vote as passed in ATR, because ATR would then expect to publish the whole candidate
+itself. Send the `[RESULT][VOTE]` email yourself, as
+[described above](#summarize-the-voting-for-the-apache-airflow-release). Once the files are in
+`dist/release`, ATR shows the release as completed.
+
+First [download the voted files from ATR](#getting-the-files-from-atr) into an empty folder, and run the
+[signature check](#signature-check) and the [SHA512 check](#sha512-check) on them. Then, from your
+Airflow checkout:
+
+```shell script
+export AIRFLOW_REPO_ROOT="$(pwd -P)"
+SOURCE_DIR="${PATH_TO_AIRFLOW_SVN}/providers/${RELEASE_DATE}"
+
+# If some providers have been excluded, remove their files now. Check the list first
+# (replace <provider> with the provider id, with underscores, for example apache_livy)
+ls "${SOURCE_DIR}"/apache_airflow_providers_<provider>-*
+rm "${SOURCE_DIR}"/apache_airflow_providers_<provider>-*
+
+# dist/ can still hold the rcN packages from tagging the candidates. Replace them with the voted files:
+# the final tags are made from the wheels in dist/
+rm -rf "${AIRFLOW_REPO_ROOT}"/dist/*
+cp "${SOURCE_DIR}"/* "${AIRFLOW_REPO_ROOT}/dist/"
+
+cd ..
+export ASF_DIST_PARENT="$(pwd -P)"
+[ -d asf-dist ] || svn checkout --depth=immediates https://dist.apache.org/repos/dist asf-dist
+svn update --set-depth=infinity asf-dist/release/airflow
+
+cd "${ASF_DIST_PARENT}/asf-dist/release/airflow/providers"
+cp "${SOURCE_DIR}"/* .
+svn add --force .
+# Both numbers must be the same
+svn status | grep -c '^A'
+ls "${SOURCE_DIR}" | wc -l
+
+# Check which old packages will be removed using dry run, then remove them
+breeze release-management clean-old-provider-artifacts --directory "$(pwd -P)" --dry-run
+breeze release-management clean-old-provider-artifacts --directory "$(pwd -P)"
+
+svn commit -m "Release Airflow Providers on $(date "+%Y-%m-%d"): release preparation date ${RELEASE_DATE}"
+cd "${AIRFLOW_REPO_ROOT}"
+```
+
+Verify the packages in [providers](https://dist.apache.org/repos/dist/release/airflow/providers) as
+above. There is no folder to remove from `dist/dev`. The rest of the release is the same as for a wave
+staged in `dist/dev`. Leave the excluded providers out of the list of distributions to publish to PyPI.
 
 ## Publish the packages to PyPI
 
@@ -2323,8 +2380,9 @@ workflow](#publish-with-the-pypi-publish-workflow) with `release_type=final` ins
 distributions from the wave tag, checks that they are identical to the voted files in SVN, and
 publishes the SVN files. Then download `files/packages.txt` for the announcement as in [After the
 publish run passes](#after-the-publish-run-passes), with `final` in place of `rc` in the artifact
-name. Skip the download into `dist/`: the SVN step above already put the final files there for the
-final tags. Otherwise, upload them with a token as follows.
+name. Skip the download into `dist/`: the SVN step above, or its
+[ATR variant](#publish-a-wave-voted-on-in-atr), already put the final files there for the final tags.
+Otherwise, upload them with a token as follows.
 
 By that time the packages should be in your dist folder.
 
@@ -2419,12 +2477,15 @@ exists locally.
 
 As when [pushing the RC tags](#push-the-rc-tags), check out the wave tag first — `tag-providers`
 tags `HEAD`, so the final tags must be created from the wave commit and not from whatever the
-checkout happens to be on:
+checkout happens to be on. It takes the versions from the wheels in `dist/`, so `dist/` must hold the
+final wheels: with the `rcN` ones it would recreate the RC tags.
 
 ```shell script
 git checkout providers/${RELEASE_DATE}
 # Both SHAs printed here must be identical before you tag
 git rev-parse HEAD "providers/${RELEASE_DATE}^{commit}"
+# This must print nothing
+ls dist | grep -E 'rc[0-9]+-py3'
 breeze release-management tag-providers --release-date ${RELEASE_DATE}
 ```
 
