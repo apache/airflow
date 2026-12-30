@@ -1,0 +1,17 @@
+Deferred sensors apply the same failure flags as poke-mode sensors
+
+When a deferred sensor resumes, ``soft_fail=True`` only skips the task for
+``AirflowSensorTimeout``, ``AirflowTaskTimeout`` and ``AirflowFailException``.
+Other exceptions, including ``AirflowException`` and ``TaskDeferralError``,
+propagate instead of being converted to skips. Tasks that were previously skipped
+on a trigger error can therefore fail or retry after upgrading.
+
+With ``never_fail=True``, exceptions raised while resuming a deferred sensor,
+including ``AirflowTaskTimeout`` and ``ValueError``, skip the task, matching poke
+mode. A deferral timeout is converted to ``AirflowSensorTimeout`` before these
+flags are applied.
+
+Review Dags that use deferred sensors with ``soft_fail=True`` and depend on
+trigger errors being skipped. Use ``never_fail=True`` only when all such errors
+should skip the task, or handle specific exceptions in the sensor's resumed
+method. ``soft_fail`` and ``never_fail`` remain mutually exclusive.
