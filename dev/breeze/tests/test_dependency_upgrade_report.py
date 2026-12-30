@@ -282,7 +282,10 @@ def runs_on_digest_suffix():
     [
         pytest.param(False, "artifact", "ubuntu-22.04", id="github-hosted-canary"),
         pytest.param(
-            True, "s3", RUNS_ON_AMD_RUNNER_TEMPLATE.format(run_id="456").format(8, 32), id="runs-on-canary"
+            True,
+            "s3",
+            RUNS_ON_AMD_RUNNER_TEMPLATE.format(run_id="456", environment="flex", spot="co").format(8, 32),
+            id="runs-on-canary",
         ),
     ],
 )

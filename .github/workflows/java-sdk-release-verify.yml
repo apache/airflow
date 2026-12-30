@@ -75,8 +75,12 @@ jobs:
       !contains(github.event.pull_request.labels.*.name, 'non committer build') &&
       (github.event_name != 'pull_request' ||
       github.event.pull_request.head.repo.full_name == github.repository) && format(
-      'runs-on={0}/env=flex/family=m8a+m8i+m7a+m7i+m6i/{1}', github.run_id,
-      'image=ubuntu24-full-x64/volume=150gb/spot=co/cpu=4+8/ram=16+32') || 'ubuntu-latest' }}
+      'runs-on={0}/{1}/family=m8a+m8i+m7a+m7i+m6i/{2}', github.run_id,
+      (github.event_name != 'pull_request' ||
+      contains(github.event.pull_request.labels.*.name, 'priority:release')) &&
+      (vars.RUNS_ON_RELEASE_ENABLED == 'true' && 'env=release/spot=false' || 'env=flex/spot=false')
+      || 'env=flex/spot=co',
+      'image=ubuntu24-full-x64/volume=150gb/cpu=4+8/ram=16+32') || 'ubuntu-latest' }}
     timeout-minutes: 60
     steps:
       - name: Checkout
@@ -142,8 +146,12 @@ jobs:
       !contains(github.event.pull_request.labels.*.name, 'non committer build') &&
       (github.event_name != 'pull_request' ||
       github.event.pull_request.head.repo.full_name == github.repository) && format(
-      'runs-on={0}/env=flex/family=m8a+m8i+m7a+m7i+m6i/{1}', github.run_id,
-      'image=ubuntu24-full-x64/volume=150gb/spot=co/cpu=4+8/ram=16+32') || 'ubuntu-latest' }}
+      'runs-on={0}/{1}/family=m8a+m8i+m7a+m7i+m6i/{2}', github.run_id,
+      (github.event_name != 'pull_request' ||
+      contains(github.event.pull_request.labels.*.name, 'priority:release')) &&
+      (vars.RUNS_ON_RELEASE_ENABLED == 'true' && 'env=release/spot=false' || 'env=flex/spot=false')
+      || 'env=flex/spot=co',
+      'image=ubuntu24-full-x64/volume=150gb/cpu=4+8/ram=16+32') || 'ubuntu-latest' }}
     timeout-minutes: 60
     steps:
       - name: Checkout tag

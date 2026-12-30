@@ -171,8 +171,13 @@ AMD_ONLY_GATE_BLOCK = """  gate:
     runs-on: >-
       ${{ github.repository == 'apache/airflow' && vars.USE_PUBLIC_RUNNERS != 'true' &&
       !contains(github.event.pull_request.labels.*.name, 'use public runners') && format(
-      'runs-on={0}/env=flex/family=m8a+m8i+m7a+m7i+m6i/{1}', github.run_id,
-      'image=ubuntu24-full-x64/volume=150gb/spot=co/cpu=2+4/ram=8+16') || 'ubuntu-slim' }}
+      'runs-on={0}/{1}/family=m8a+m8i+m7a+m7i+m6i/{2}', github.run_id,
+      github.event.pull_request.head.repo.full_name == 'apache/airflow' &&
+      contains(github.event.pull_request.labels.*.name, 'priority:release') &&
+      !contains(github.event.pull_request.labels.*.name, 'non committer build') &&
+      (vars.RUNS_ON_RELEASE_ENABLED == 'true' && 'env=release/spot=false' || 'env=flex/spot=false')
+      || 'env=flex/spot=co',
+      'image=ubuntu24-full-x64/volume=150gb/cpu=2+4/ram=8+16') || 'ubuntu-slim' }}
     timeout-minutes: 5
     permissions:
       contents: read

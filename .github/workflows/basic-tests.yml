@@ -467,8 +467,10 @@ jobs:
     # it actions/checkout downloads an archive instead, and the clone is not tested.
     runs-on: >-
       ${{ startsWith(fromJSON(inputs.runners)[0], 'runs-on=') && format(
-      'runs-on={0}/env=flex/family=m8i+m8a+m7i+m7a+m6i/{1}', github.run_id,
-      'image=windows25-full-x64/spot=co/cpu=2+4/ram=8+16') || 'windows-2025' }}
+      'runs-on={0}/{1}/family=m8i+m8a+m7i+m7a+m6i/{2}', github.run_id,
+      contains(inputs.runners, '/env=release/') && 'env=release/spot=false' ||
+      contains(inputs.runners, '/spot=false/') && 'env=flex/spot=false' || 'env=flex/spot=co',
+      'image=windows25-full-x64/cpu=2+4/ram=8+16') || 'windows-2025' }}
     steps:
       - name: "Checkout ${{ github.ref }} ( ${{ github.sha }} )"
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1

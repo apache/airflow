@@ -887,7 +887,7 @@ GitHub Actions to pass the list of parameters to a command to execute
 | run-yaml-dag-e2e-tests                                  | Whether YAML Dag e2e tests should be run — on YAML Dag fixture/suite, its Go handler, executable coordinator, or native Lang-SDK Dag parsing changes ("true"/"false") | true                                     |      |
 | amd-runners                                             | List of labels assigned for runners for that build for public AMD runners                               | \["ubuntu-22.04"\]                       |      |
 | arm-runners                                             | List of labels assigned for runners for that build for public ARM runners                               | \["ubuntu-22.04-arm"\]                   |      |
-| runner-type                                             | Runner labels for the CI jobs on this platform: public, or a RunsOn template jobs fill with cpu/ram     | \["ubuntu-22.04"\]                       |      |
+| runner-type                                             | Public label or a normal or release priority RunsOn template with CPU and RAM placeholders              | \["ubuntu-22.04"\]                       |      |
 | selected-providers-list-as-string                       | List of providers affected when they are selectively affected.                                          | airbyte http                             | *    |
 | skip-prek-hooks                                         | Which prek hooks should be skipped during the static-checks run                                         | flynt,identity                           |      |
 | skip-providers-tests                                    | When provider tests should be skipped (on non-main branch, when no provider changes detected, or when unit tests run only because `uv.lock` changed) | true                                     |      |
@@ -940,8 +940,24 @@ its original labels, and "Re-run failed jobs" also reuses that run's runner deci
 approval `use self-hosted runners` needs, so for that label approve the head commit and then close and
 reopen the PR.
 
+**Runner priorities.** After a run qualifies for RunsOn, selective checks choose one of two priorities
+for both `runner-type` and `in-memory-runner-type`. Public runner selection takes precedence.
+
+- **Normal** is the default. It keeps `env=flex` and capacity-optimized Spot (`spot=co`).
+- **Release** uses on-demand instances (`spot=false`). It applies to pushes and dispatches on the
+  release preparation branches in `CANONICAL_PUSH_BRANCH_PATTERNS`, publishing triggered by those runs,
+  the release constraints dispatch, and PRs from `apache/airflow` with the `priority:release` label.
+  For example, a push to `v3-4-test` qualifies automatically. A backport PR targeting that branch
+  stays normal unless explicitly labelled. A fork PR stays normal even with self-hosted approval.
+
+For a release preparation or ATR update PR, apply `priority:release` before the run starts. If the
+PR is already open, follow the label instructions above. The label grants no additional runner access.
+When `RUNS_ON_RELEASE_ENABLED=true` in the repository, release jobs use `env=release`, with its own
+provisioning workers. Otherwise they use on-demand capacity in `env=flex`. Enable this only after
+registering the release stack in `airflow-ci-infra`. Neither mode preempts running jobs.
+
 The RunsOn value is a label template such as
-`["runs-on=<run_id>/family=.../image=ubuntu22-full-x64/volume=150gb/spot=co/cpu={0}/ram={1}"]`. Every job
+`["runs-on=<run_id>/env=flex/family=.../image=ubuntu22-full-x64/volume=150gb/spot=co/cpu={0}/ram={1}"]`. Every job
 picks its size class with `format(fromJSON(inputs.runners)[0], <cpu>, <ram>)` (`'4+8', '16+32'`,
 `'8+16', '32+64'` or `'32+64', '128+256'`), or, for a single-job reusable workflow, its caller passes
 `format(<runners>, <cpu>, <ram>)`. Each class is a range up to twice its size, so Spot can come from

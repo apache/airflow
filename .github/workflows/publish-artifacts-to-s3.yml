@@ -150,6 +150,7 @@ jobs:
             "event": {"workflow_run": {"event": "${{ github.event.workflow_run.event }}",
             "head_repository": {"full_name": "${{ github.event.workflow_run.head_repository.full_name }}"}}}}
           PLATFORM: "linux/amd64"
+          RUNS_ON_RELEASE_ENABLED: "${{ vars.RUNS_ON_RELEASE_ENABLED }}"
           USE_PUBLIC_RUNNERS: "${{ vars.USE_PUBLIC_RUNNERS }}"
         run: breeze ci selective-check 2>> ${GITHUB_OUTPUT}
 
