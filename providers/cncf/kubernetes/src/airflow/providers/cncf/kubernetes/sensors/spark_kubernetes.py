@@ -18,13 +18,16 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from datetime import timedelta
 from functools import cached_property
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from kubernetes import client
 
+from airflow.configuration import conf
 from airflow.providers.cncf.kubernetes.hooks.kubernetes import KubernetesHook
-from airflow.providers.common.compat.sdk import AirflowException, BaseSensorOperator
+from airflow.providers.cncf.kubernetes.triggers.spark_kubernetes_sensor import SparkKubernetesSensorTrigger
+from airflow.providers.common.compat.sdk import AirflowException, AirflowSkipException, BaseSensorOperator
 
 if TYPE_CHECKING:
     from airflow.sdk import Context
@@ -46,6 +49,7 @@ class SparkKubernetesSensor(BaseSensorOperator):
     :param attach_log: determines whether logs for driver pod should be appended to the sensor log
     :param api_group: kubernetes api group of sparkApplication
     :param api_version: kubernetes api version of sparkApplication
+    :param deferrable: If True, defer the task to the triggerer while waiting for the SparkApplication.
     """
 
     template_fields: Sequence[str] = ("application_name", "namespace", "kubernetes_conn_id")
@@ -62,6 +66,7 @@ class SparkKubernetesSensor(BaseSensorOperator):
         kubernetes_conn_id: str = "kubernetes_default",
         api_group: str = "sparkoperator.k8s.io",
         api_version: str = "v1beta2",
+        deferrable: bool = conf.getboolean("operators", "default_deferrable", fallback=False),
         **kwargs,
     ) -> None:
         super().__init__(**kwargs)
@@ -72,6 +77,7 @@ class SparkKubernetesSensor(BaseSensorOperator):
         self.kubernetes_conn_id = kubernetes_conn_id
         self.api_group = api_group
         self.api_version = api_version
+        self.deferrable = deferrable
 
     @cached_property
     def hook(self) -> KubernetesHook:
@@ -132,3 +138,50 @@ class SparkKubernetesSensor(BaseSensorOperator):
             return True
         self.log.info("Spark application is still in state: %s", application_state)
         return False
+
+    def execute(self, context: Context) -> Any:
+        if not self.deferrable:
+            return super().execute(context=context)
+
+        # Complete immediately when the application is already in a terminal state.
+        if self.poke(context):
+            return True
+
+        namespace = self.namespace or self.hook.get_namespace() or self.hook.DEFAULT_NAMESPACE
+        self.defer(
+            timeout=timedelta(seconds=self.timeout),
+            trigger=SparkKubernetesSensorTrigger(
+                application_name=self.application_name,
+                namespace=namespace,
+                kubernetes_conn_id=self.kubernetes_conn_id,
+                api_group=self.api_group,
+                api_version=self.api_version,
+                poke_interval=self.poke_interval,
+            ),
+            method_name="execute_complete",
+        )
+
+    def execute_complete(self, context: Context, event: dict[str, Any] | None = None) -> None:
+        if event is None:
+            raise AirflowException("No event received from SparkKubernetesSensorTrigger.")
+
+        application = event.get("application")
+        application_state = event.get("application_state")
+        if (
+            self.attach_log
+            and application is not None
+            and application_state in self.FAILURE_STATES + self.SUCCESS_STATES
+        ):
+            self._log_driver(application_state, application)
+
+        if event.get("status") == "error":
+            message = event.get("message", "Spark application failed.")
+            if self.soft_fail:
+                raise AirflowSkipException(message)
+            raise AirflowException(message)
+
+        if event.get("status") == "success":
+            self.log.info("Spark application ended successfully")
+            return None
+
+        raise AirflowException("Unexpected event received from SparkKubernetesSensorTrigger.")
