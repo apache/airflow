@@ -36,6 +36,7 @@ class OpenSearchClientArguments(TypedDict, total=False):
     hosts: str | list[dict] | None
     use_ssl: bool
     verify_certs: bool
+    ca_certs: str
     url_prefix: str
     timeout: int
     headers: dict[str, str] | None
@@ -72,7 +73,9 @@ class OpenSearchHook(BaseHook):
 
         extra = self.conn.extra_dejson
         self.use_ssl = to_boolean(str(extra.get("use_ssl", False)))
-        self.verify_certs = to_boolean(str(extra.get("verify_certs", False)))
+        verify_certs = extra.get("verify_certs")
+        self.verify_certs = True if verify_certs is None else to_boolean(str(verify_certs))
+        self.ca_certs = extra.get("ca_certs")
         self.url_prefix = extra.get("url_prefix")
         self.timeout = int(extra["timeout"]) if extra.get("timeout") is not None else None
         self.headers = extra.get("headers")
@@ -98,6 +101,9 @@ class OpenSearchHook(BaseHook):
             verify_certs=self.verify_certs,
             connection_class=self.connection_class,
         )
+        # opensearch-py refuses CA certificates when verification is off.
+        if self.ca_certs and self.verify_certs:
+            client_args["ca_certs"] = self.ca_certs
         if self.scheme:
             client_args["scheme"] = self.scheme
         if self.url_prefix:

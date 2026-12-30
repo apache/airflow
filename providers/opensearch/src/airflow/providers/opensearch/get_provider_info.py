@@ -202,14 +202,14 @@ def get_provider_info():
                         "version_added": "1.5.0",
                         "type": "string",
                         "example": None,
-                        "default": "False",
+                        "default": "True",
                     },
                     "ssl_assert_hostname": {
                         "description": None,
                         "version_added": "1.5.0",
                         "type": "string",
                         "example": None,
-                        "default": "False",
+                        "default": "True",
                     },
                     "ssl_show_warn": {
                         "description": None,

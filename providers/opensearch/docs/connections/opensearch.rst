@@ -34,4 +34,6 @@ Extra (optional)
   The following parameters are all optional:
 
   * ``use_ssl``: Boolean on requiring an ssl connection. Default is false.
-  * ``verify_certs``: Boolean indicating to verify certs for ssl. Default is false.
+  * ``verify_certs``: Boolean indicating to verify certs for ssl. Default is true.
+  * ``ca_certs``: Path to a CA certificate file, for a cluster whose certificate comes from a private
+    certificate authority.

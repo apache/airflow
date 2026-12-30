@@ -725,6 +725,21 @@ class TestTaskHandlerHelpers:
     def test_configured_ca_certs_is_forwarded_to_client(self):
         assert get_os_kwargs_from_config()["ca_certs"] == "/etc/ssl/certs/ca.pem"
 
+    @pytest.mark.parametrize(
+        ("value", "expected"),
+        [
+            pytest.param("True", {}, id="check-against-the-host"),
+            pytest.param("", {}, id="empty"),
+            pytest.param("False", {"ssl_assert_hostname": False}, id="opt-out"),
+            pytest.param("os.internal", {"ssl_assert_hostname": "os.internal"}, id="other-name"),
+        ],
+    )
+    def test_ssl_assert_hostname_is_forwarded_in_the_form_urllib3_takes(self, value, expected):
+        with conf_vars({("opensearch_configs", "ssl_assert_hostname"): value}):
+            os_kwargs = get_os_kwargs_from_config()
+
+        assert {k: v for k, v in os_kwargs.items() if k == "ssl_assert_hostname"} == expected
+
     def test_http_auth_is_sensitive(self):
         assert ("opensearch_configs", "http_auth") in conf.sensitive_config_values
 

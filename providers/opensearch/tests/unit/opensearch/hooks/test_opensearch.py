@@ -96,6 +96,35 @@ class TestOpenSearchHook:
             connection_class=DEFAULT_CONN,
         )
 
+    @pytest.mark.parametrize(
+        ("extra", "expected"),
+        [
+            pytest.param({}, {"verify_certs": True}, id="default"),
+            pytest.param({"verify_certs": None}, {"verify_certs": True}, id="null"),
+            pytest.param(
+                {"ca_certs": "/ca.pem"}, {"verify_certs": True, "ca_certs": "/ca.pem"}, id="private-ca"
+            ),
+            pytest.param(
+                {"verify_certs": "false", "ca_certs": "/ca.pem"}, {"verify_certs": False}, id="opt-out"
+            ),
+        ],
+    )
+    @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection", autospec=True)
+    @mock.patch("airflow.providers.opensearch.hooks.opensearch.OpenSearch", autospec=True)
+    def test_certificate_is_verified_by_default(self, mock_opensearch, mock_get_connection, extra, expected):
+        mock_get_connection.return_value = Connection(
+            conn_id="opensearch_default", host="opensearch.local", port=9200, extra={"use_ssl": True, **extra}
+        )
+
+        OpenSearchHook(open_search_conn_id="opensearch_default", log_query=True).client
+
+        mock_opensearch.assert_called_once_with(
+            hosts=[{"host": "opensearch.local", "port": 9200}],
+            use_ssl=True,
+            connection_class=DEFAULT_CONN,
+            **expected,
+        )
+
     def test_load_conn_param(self, mock_hook):
         hook_default = OpenSearchHook(open_search_conn_id="opensearch_default", log_query=True)
         assert hook_default.connection_class == DEFAULT_CONN
