@@ -132,6 +132,13 @@ class TestReviewReason:
     def test_missing_confidence_counts_as_uncertain(self):
         assert review_reason(require_approval=False, threshold=0.7, confidence=None) == "missing_confidence"
 
+    def test_accept_missing_only_waives_a_missing_confidence(self):
+        waived = review_reason(require_approval=False, threshold=0.7, confidence=None, accept_missing=True)
+        low = review_reason(require_approval=False, threshold=0.7, confidence=0.4, accept_missing=True)
+
+        assert waived is None
+        assert low == "below_threshold"
+
 
 class TestPolicyFails:
     @pytest.mark.parametrize(
@@ -142,6 +149,10 @@ class TestPolicyFails:
             ("below_threshold", "review", False),
             ("below_threshold", "fail", True),
             ("missing_confidence", "fail", True),
+            (None, "fallback", False),
+            ("require_approval", "fallback", False),
+            ("below_threshold", "fallback", True),
+            ("missing_confidence", "fallback", True),
         ],
     )
     def test_predicate(self, review, action, expected):
@@ -159,6 +170,10 @@ class TestInitialDecidedBy:
             ("missing_confidence", "review", None),
             ("below_threshold", "fail", "policy"),
             ("missing_confidence", "fail", "policy"),
+            (None, "fallback", "model"),
+            ("require_approval", "fallback", None),
+            ("below_threshold", "fallback", "policy"),
+            ("missing_confidence", "fallback", "policy"),
         ],
     )
     def test_who_decides_at_first_write(self, review, action, expected):
@@ -181,6 +196,13 @@ class TestCheckUncertainAction:
     def test_fail_on_missing_confidence(self):
         with pytest.raises(LowConfidenceError, match="reported no confidence"):
             check_uncertain_action("missing_confidence", "fail", what="t", confidence=None, threshold=0.7)
+
+    @pytest.mark.parametrize(
+        ("review", "confidence"), [("below_threshold", 0.4), ("missing_confidence", None)]
+    )
+    def test_fallback_message_says_no_connection_is_left(self, review, confidence):
+        with pytest.raises(LowConfidenceError, match="No connection is left in fallback_conn_ids to ask"):
+            check_uncertain_action(review, "fallback", what="t", confidence=confidence, threshold=0.7)
 
 
 class TestDescribeConfidence:
