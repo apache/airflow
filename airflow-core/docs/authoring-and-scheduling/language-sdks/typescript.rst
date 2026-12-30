@@ -629,8 +629,11 @@ configuration file. Read the file relative to the bundle with ``import.meta.url`
 
 Deploy ``dags.yaml`` in the same folder as the bundle. The Dag processor runs the bundle on every parse and the
 worker runs it for every task, and each run reads the file again, so changing only the file changes the Dags
-with no rebuild. A change takes effect at the next parse. A change to a value that only a task reads, with the
-same tasks, creates no new Dag version, but a task that starts after it reads the new value.
+with no rebuild. A new or changed Dag takes effect at the next parse. A Dag removed from the file can stay in
+the Dag list a little longer, until the Dag processor marks it stale (see
+:ref:`[dag_processor] stale_dag_threshold <config:dag_processor__stale_dag_threshold>`).
+A change to a value that only a task reads, with the same tasks, creates no new Dag version, but a task that
+starts after it reads the new value.
 
 ``airflow-ts-pack`` runs the bundle from the output directory to read the Dags it serves, and refuses a bundle
 that serves none. Without the file there, a bundle that only generates Dags fails to build: put a copy of the
