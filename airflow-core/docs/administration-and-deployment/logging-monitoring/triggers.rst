@@ -43,6 +43,14 @@ Status
     Its triggerer stopped sending heartbeats. Another triggerer takes it over within
     ``[triggerer] triggerer_health_check_threshold`` seconds.
 
+``paused``
+    All asset watchers using this trigger are paused, so no triggerer runs it.
+
+    A paused asset watcher drops the events that arrive while it is paused, whether or not its trigger
+    keeps running for other watchers. Resuming it does not replay them. A broker may still deliver some
+    of them again, for example when the watcher's trigger was the only reader of a stream and stopped,
+    but that is not guaranteed.
+
 ``triggerer_hostname`` is the host of the triggerer the trigger is assigned to; each live triggerer's heartbeat is
 on the health endpoint. The failure count is kept on the trigger, so it carries over when the triggerer restarts
 or another triggerer takes the trigger over. ``last_error`` is kept after a recovery.
@@ -111,9 +119,11 @@ to 1,000 characters. The full traceback stays in the logs.
 Identity
 --------
 
-A trigger is the unit: its id changes when its arguments change, when a task defers again, or when all the Dags
-scheduled on an asset are paused and unpaused, and a new trigger starts with no failures recorded. An asset
-watcher is identified by its asset and its name.
+A trigger is the unit: its id changes when its arguments change, when a task defers again, when all the Dags
+scheduled on an asset are paused and unpaused, or when ``airflow db clean -t trigger`` removes the row, and a
+new trigger starts with no failures recorded. Because an asset watcher's pause state is stored per
+``(asset, trigger)`` row, a pause is also cleared whenever the watcher's trigger is replaced under a new id.
+An asset watcher is identified by its asset and its name.
 
 Metrics and logs
 ----------------
@@ -141,7 +151,9 @@ the place to read its whole story.
 Reading a trigger's logs needs the trigger to be visible, by the rules above for its kind, and task log access
 to the Dag of its task instance or callback. An asset watcher's logs need read access to one of its assets and
 task log access to a Dag scheduled on it (directly or on ``Asset.ref(name=...)`` / ``Asset.ref(uri=...)`` of
-it), in the trigger's team. A trigger you can see but whose logs you can't read returns 403.
+it), in the trigger's team. When no Dag of the trigger's team is scheduled on any of its assets any more, as after
+the Dag was deleted, read access to one of its assets is enough. A trigger you can see but whose logs you can't
+read returns 403.
 
 Limits:
 

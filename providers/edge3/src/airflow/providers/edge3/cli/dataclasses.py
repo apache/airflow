@@ -80,6 +80,8 @@ class Job:
     """Last size of log file, point of last chunk push."""
     stderr_file_path: Path | None = None
     """Path to file where error details are written on failure (stderr for subprocess path, traceback text for fork path)."""
+    workload_file_path: Path | None = None
+    """Path to the file that hands the workload to the process (subprocess path only)."""
 
     @property
     def is_running(self) -> bool:
@@ -112,3 +114,6 @@ class Job:
         """Remove transient files owned by this job."""
         if self.stderr_file_path:
             self.stderr_file_path.unlink(missing_ok=True)
+        # A process that is still running may not have read its workload yet
+        if self.workload_file_path and not self.is_running:
+            self.workload_file_path.unlink(missing_ok=True)

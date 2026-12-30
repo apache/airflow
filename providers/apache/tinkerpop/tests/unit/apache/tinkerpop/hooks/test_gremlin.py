@@ -68,7 +68,9 @@ class TestGremlinHook:
         )
         gremlin_hook.get_connection = lambda conn_id: conn
 
-        with mock.patch("airflow.providers.apache.tinkerpop.hooks.gremlin.Client") as mock_client:
+        with mock.patch(
+            "airflow.providers.apache.tinkerpop.hooks.gremlin.Client", autospec=True
+        ) as mock_client:
             gremlin_hook.get_conn()
             expected_uri = "wss://host:1234/"
             expected_username = "/dbs/login/colls/mydb"
@@ -102,7 +104,9 @@ class TestGremlinHook:
         uri = "wss://test.uri"
         traversal_source = "g"
 
-        with mock.patch("airflow.providers.apache.tinkerpop.hooks.gremlin.Client") as mock_client:
+        with mock.patch(
+            "airflow.providers.apache.tinkerpop.hooks.gremlin.Client", autospec=True
+        ) as mock_client:
             gremlin_hook.get_client(conn, traversal_source, uri, message_serializer=serializer)
             call_args = mock_client.call_args.kwargs
             if should_include:
@@ -125,7 +129,9 @@ class TestGremlinHook:
         query = "g.V().limit(1)"
 
         # Mock the client instance
-        with mock.patch("airflow.providers.apache.tinkerpop.hooks.gremlin.Client") as mock_client:
+        with mock.patch(
+            "airflow.providers.apache.tinkerpop.hooks.gremlin.Client", autospec=True
+        ) as mock_client:
             instance = mock_client.return_value
             if side_effect is None:
                 instance.submit.return_value.all.return_value.result.return_value = expected_result

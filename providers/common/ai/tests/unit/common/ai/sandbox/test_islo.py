@@ -139,7 +139,7 @@ class TestCredentials:
             return real_import(name, *args, **kwargs)
 
         backend = IsloSandboxBackend()
-        with mock.patch("builtins.__import__", side_effect=blocked_import):
+        with mock.patch("builtins.__import__", side_effect=blocked_import, autospec=True):
             with pytest.raises(SandboxTerminalError, match=r"\[islo\]"):
                 backend.create()
 

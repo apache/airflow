@@ -68,7 +68,7 @@ Toolsets as capabilities
 ------------------------
 
 pydantic-ai's ``Toolset`` capability holds a toolset, so any toolset from this provider can be
-passed that way. The connection IDs of ``SQLToolset``, ``MCPToolset`` and ``HookToolset``, and
+passed that way. The connection IDs of ``SQLToolset``, ``MCPToolset``, ``HookToolset`` and ``HttpToolset``, and
 ``SQLToolset.hook_params``, are templated inside a ``Toolset`` capability the same way as in
 ``toolsets=``:
 
@@ -93,6 +93,28 @@ toolsets. Output tools and provider-native tools, including native MCP, are not
 covered. See :doc:`toolsets/logging` for configuration details and the complete
 limitations. Put a toolset in the capability list when you need to order it
 against another capability, such as a guardrail.
+
+.. _capabilities-secret-masking:
+
+A capability you add, your own or a library's, gets those results and errors masked
+too: a tool hook sees them masked wherever the capability is listed, and so does a
+toolset wrapper added with ``get_wrapper_toolset``. Two cases are not covered:
+
+* A toolset wrapper from a capability that also declares the innermost position can run
+  inside the masking, and see the unmasked result or error of a tool whose toolset does
+  not mask its own output, such as a tool from ``MCP`` or from a ``Toolset`` inside
+  ``PrefixTools``.
+* A tool that a capability adds from its own ``get_wrapper_toolset``: a hook on an
+  innermost capability, or the toolset wrapper of a capability listed before it, can see
+  its result or error unmasked.
+
+In both cases, what goes back to the model is still masked. In ``AgentOperator``, tools
+from ``toolsets=``, or from a ``Toolset`` holding a toolset object (not a function that
+builds one) passed directly in ``capabilities=``, are masked before any wrapper sees
+them. The provider's log records for a failed call can also be written from inside the
+masking, with the error as the tool raised it. The masking described here does not cover
+those records. Airflow's own secrets masker covers them in the task log a worker writes;
+console output can show them unmasked.
 
 With durable execution
 ----------------------

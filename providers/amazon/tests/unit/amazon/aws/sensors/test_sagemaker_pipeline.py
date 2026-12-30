@@ -20,6 +20,7 @@ from __future__ import annotations
 import copy
 from datetime import datetime
 from unittest import mock
+from unittest.mock import ANY
 
 import pytest
 
@@ -56,8 +57,8 @@ class TestSageMakerPipelineSensor:
         res_copy["PipelineExecutionStatus"] = state
         return res_copy
 
-    @mock.patch.object(SageMakerHook, "get_conn")
-    @mock.patch.object(SageMakerHook, "describe_pipeline_exec")
+    @mock.patch.object(SageMakerHook, "get_conn", autospec=True)
+    @mock.patch.object(SageMakerHook, "describe_pipeline_exec", autospec=True)
     def test_sensor_with_failure(self, mock_describe, _):
         response_failure = self.get_response_with_state("Failed")
         mock_describe.return_value = response_failure
@@ -66,10 +67,10 @@ class TestSageMakerPipelineSensor:
         with pytest.raises(AirflowException):
             sensor.execute(None)
 
-        mock_describe.assert_called_once_with("ARN", True)
+        mock_describe.assert_called_once_with(ANY, "ARN", True)
 
-    @mock.patch.object(SageMakerHook, "get_conn")
-    @mock.patch.object(SageMakerHook, "describe_pipeline_exec")
+    @mock.patch.object(SageMakerHook, "get_conn", autospec=True)
+    @mock.patch.object(SageMakerHook, "describe_pipeline_exec", autospec=True)
     def test_sensor(self, mock_describe, _):
         response_executing = self.get_response_with_state("Executing")
         response_stopping = self.get_response_with_state("Stopping")

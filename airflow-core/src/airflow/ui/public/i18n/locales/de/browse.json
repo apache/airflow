@@ -96,10 +96,14 @@
     },
     "status": {
       "failing": "Fehlgeschlagen",
-      "orphaned": "Verwaist"
+      "finished": "Abgeschlossen",
+      "orphaned": "Verwaist",
+      "paused": "Pausiert"
     },
     "statusHint": {
-      "orphaned": "Der Sender dieser Benachrichtigung wurde gestoppt. Die Benachrichtigung wartet auf einen neuen Benachrichtiger-Prozess um fortgesetzt zu werden."
+      "finished": "Die Benachrichtigung ist fehlgeschlagen und wird nicht mehr benutzt. Sie wird noch eine Zeit lang aufbewahrt und dann gelöscht.",
+      "orphaned": "Der Triggerer-Prozess, auf dem diese Benachrichtigung lief, wurde gestoppt. Die Benachrichtigung wartet auf einen neuen Triggerer-Prozess, um fortgesetzt zu werden.",
+      "paused": "Alle Beobachter dieser Benachrichtigung sind pausiert. Die Benachrichtigung wird nicht ausgeführt, bis mindestens ein Beobachter fortgesetzt wird."
     }
   },
   "xcom": {

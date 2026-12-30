@@ -66,3 +66,5 @@ These options can be set through ``[logging] remote_task_handler_kwargs``:
   read. The local log files are then kept even with ``[logging] delete_local_logs``, so the shipper can finish
   reading them, and deleting them is up to it. For Airflow to read the logs, the shipper has to name each log
   stream after the log file's path relative to ``[logging] base_log_folder``, with ``:`` replaced by ``_``.
+* ``send_interval``: maximum number of seconds watchtower waits before sending a queued batch of log events
+  to CloudWatch (default ``5``). Accepts a positive int or float, for example ``{"send_interval": 15}``.

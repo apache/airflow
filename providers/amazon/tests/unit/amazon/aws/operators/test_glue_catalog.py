@@ -32,6 +32,7 @@ from airflow.providers.amazon.aws.operators.glue_catalog import (
     GlueCatalogDeleteTableOperator,
 )
 
+from unit.amazon.aws.utils.boto_specs import get_client_class
 from unit.amazon.aws.utils.test_template_fields import validate_template_fields
 
 DB_NAME = "test_database"
@@ -43,7 +44,7 @@ class TestGlueCatalogCreateDatabaseOperator:
             task_id="create_db",
             database_name=DB_NAME,
         )
-        mock_conn = MagicMock()
+        mock_conn = MagicMock(spec=get_client_class("glue"))
         op.hook.conn = mock_conn
 
         result = op.execute({})
@@ -61,7 +62,7 @@ class TestGlueCatalogCreateDatabaseOperator:
             catalog_id="123456789012",
             tags={"env": "test"},
         )
-        mock_conn = MagicMock()
+        mock_conn = MagicMock(spec=get_client_class("glue"))
         op.hook.conn = mock_conn
 
         result = op.execute({})
@@ -84,7 +85,7 @@ class TestGlueCatalogCreateDatabaseOperator:
             database_name=DB_NAME,
             if_exists="skip",
         )
-        mock_conn = MagicMock()
+        mock_conn = MagicMock(spec=get_client_class("glue"))
         mock_conn.create_database.side_effect = ClientError(
             {"Error": {"Code": "AlreadyExistsException", "Message": "Already exists"}},
             "CreateDatabase",
@@ -109,7 +110,7 @@ class TestGlueCatalogDeleteDatabaseOperator:
             task_id="delete_db",
             database_name=DB_NAME,
         )
-        mock_conn = MagicMock()
+        mock_conn = MagicMock(spec=get_client_class("glue"))
         op.hook.conn = mock_conn
 
         op.execute({})
@@ -122,7 +123,7 @@ class TestGlueCatalogDeleteDatabaseOperator:
             database_name=DB_NAME,
             catalog_id="123456789012",
         )
-        mock_conn = MagicMock()
+        mock_conn = MagicMock(spec=get_client_class("glue"))
         op.hook.conn = mock_conn
 
         op.execute({})
@@ -162,31 +163,27 @@ class TestGlueCatalogCreateTableOperator:
             table_input=TABLE_INPUT,
         )
 
-    @mock.patch.object(AwsBaseHook, "conn", new_callable=mock.PropertyMock)
+    @mock.patch.object(AwsBaseHook, "conn", spec=get_client_class("glue"))
     def test_execute(self, mock_conn):
-        mock_client = mock.MagicMock()
-        mock_conn.return_value = mock_client
 
         result = self.operator.execute({})
 
-        call_kwargs = mock_client.create_table.call_args[1]
+        call_kwargs = mock_conn.create_table.call_args[1]
         assert call_kwargs["DatabaseName"] == DB_NAME
         assert call_kwargs["TableInput"]["Name"] == TABLE_NAME
         assert result == TABLE_NAME
 
-    @mock.patch.object(AwsBaseHook, "conn", new_callable=mock.PropertyMock)
+    @mock.patch.object(AwsBaseHook, "conn", spec=get_client_class("glue"))
     def test_execute_skip_existing(self, mock_conn):
-        mock_client = mock.MagicMock()
-        mock_client.create_table.side_effect = ClientError(
+        mock_conn.create_table.side_effect = ClientError(
             {"Error": {"Code": "AlreadyExistsException", "Message": "Already exists"}},
             "CreateTable",
         )
-        mock_conn.return_value = mock_client
 
         result = self.operator.execute({})
         assert result == TABLE_NAME
 
-    @mock.patch.object(AwsBaseHook, "conn", new_callable=mock.PropertyMock)
+    @mock.patch.object(AwsBaseHook, "conn", spec=get_client_class("glue"))
     def test_execute_fail_on_conflict(self, mock_conn):
         op = GlueCatalogCreateTableOperator(
             task_id="create_table",
@@ -195,12 +192,10 @@ class TestGlueCatalogCreateTableOperator:
             table_input=TABLE_INPUT,
             if_exists="fail",
         )
-        mock_client = mock.MagicMock()
-        mock_client.create_table.side_effect = ClientError(
+        mock_conn.create_table.side_effect = ClientError(
             {"Error": {"Code": "AlreadyExistsException", "Message": "Already exists"}},
             "CreateTable",
         )
-        mock_conn.return_value = mock_client
 
         with pytest.raises(ClientError):
             op.execute({})
@@ -217,14 +212,12 @@ class TestGlueCatalogDeleteTableOperator:
             table_name=TABLE_NAME,
         )
 
-    @mock.patch.object(AwsBaseHook, "conn", new_callable=mock.PropertyMock)
+    @mock.patch.object(AwsBaseHook, "conn", spec=get_client_class("glue"))
     def test_execute(self, mock_conn):
-        mock_client = mock.MagicMock()
-        mock_conn.return_value = mock_client
 
         self.operator.execute({})
 
-        mock_client.delete_table.assert_called_once_with(DatabaseName=DB_NAME, Name=TABLE_NAME)
+        mock_conn.delete_table.assert_called_once_with(DatabaseName=DB_NAME, Name=TABLE_NAME)
 
     def test_template_fields(self):
         validate_template_fields(self.operator)
@@ -242,24 +235,20 @@ class TestGlueCatalogCreatePartitionOperator:
             partition_input=PARTITION_INPUT,
         )
 
-    @mock.patch.object(AwsBaseHook, "conn", new_callable=mock.PropertyMock)
+    @mock.patch.object(AwsBaseHook, "conn", spec=get_client_class("glue"))
     def test_execute(self, mock_conn):
-        mock_client = mock.MagicMock()
-        mock_conn.return_value = mock_client
 
         self.operator.execute({})
 
-        mock_client.create_partition.assert_called_once_with(
+        mock_conn.create_partition.assert_called_once_with(
             DatabaseName=DB_NAME, TableName=TABLE_NAME, PartitionInput=PARTITION_INPUT
         )
 
-    @mock.patch.object(AwsBaseHook, "conn", new_callable=mock.PropertyMock)
+    @mock.patch.object(AwsBaseHook, "conn", spec=get_client_class("glue"))
     def test_execute_skip_existing(self, mock_conn):
-        mock_client = mock.MagicMock()
-        mock_client.create_partition.side_effect = ClientError(
+        mock_conn.create_partition.side_effect = ClientError(
             {"Error": {"Code": "AlreadyExistsException", "Message": "exists"}}, "CreatePartition"
         )
-        mock_conn.return_value = mock_client
 
         self.operator.execute({})  # Should not raise
 
@@ -279,41 +268,35 @@ class TestGlueCatalogBatchDeletePartitionOperator:
             partitions_to_delete=PARTITIONS_TO_DELETE,
         )
 
-    @mock.patch.object(AwsBaseHook, "conn", new_callable=mock.PropertyMock)
+    @mock.patch.object(AwsBaseHook, "conn", spec=get_client_class("glue"))
     def test_execute(self, mock_conn):
-        mock_client = mock.MagicMock()
-        mock_client.batch_delete_partition.return_value = {"Errors": []}
-        mock_conn.return_value = mock_client
+        mock_conn.batch_delete_partition.return_value = {"Errors": []}
 
         result = self.operator.execute({})
 
-        mock_client.batch_delete_partition.assert_called_once_with(
+        mock_conn.batch_delete_partition.assert_called_once_with(
             DatabaseName=DB_NAME, TableName=TABLE_NAME, PartitionsToDelete=PARTITIONS_TO_DELETE
         )
         assert result == []
 
-    @mock.patch.object(AwsBaseHook, "conn", new_callable=mock.PropertyMock)
+    @mock.patch.object(AwsBaseHook, "conn", spec=get_client_class("glue"))
     def test_execute_with_not_found_errors(self, mock_conn):
         """EntityNotFoundException is expected (idempotent delete) and should not raise."""
-        mock_client = mock.MagicMock()
         errors = [
             {"PartitionValues": ["2024-01-01"], "ErrorDetail": {"ErrorCode": "EntityNotFoundException"}}
         ]
-        mock_client.batch_delete_partition.return_value = {"Errors": errors}
-        mock_conn.return_value = mock_client
+        mock_conn.batch_delete_partition.return_value = {"Errors": errors}
 
         result = self.operator.execute({})
         assert result == errors
 
-    @mock.patch.object(AwsBaseHook, "conn", new_callable=mock.PropertyMock)
+    @mock.patch.object(AwsBaseHook, "conn", spec=get_client_class("glue"))
     def test_execute_with_real_errors(self, mock_conn):
         """Non-EntityNotFoundException errors should raise RuntimeError."""
-        mock_client = mock.MagicMock()
         errors = [
             {"PartitionValues": ["2024-01-01"], "ErrorDetail": {"ErrorCode": "InternalServiceException"}}
         ]
-        mock_client.batch_delete_partition.return_value = {"Errors": errors}
-        mock_conn.return_value = mock_client
+        mock_conn.batch_delete_partition.return_value = {"Errors": errors}
 
         with pytest.raises(RuntimeError, match="Failed to delete 1 partition"):
             self.operator.execute({})

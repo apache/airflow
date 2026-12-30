@@ -33,7 +33,7 @@ import time
 import zipfile
 from collections import Counter, OrderedDict, defaultdict
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager, nullcontext, suppress
 from datetime import datetime, timedelta
 from pathlib import Path
 from socket import socket, socketpair
@@ -46,6 +46,8 @@ import msgspec
 import pytest
 import structlog
 import time_machine
+from pydantic import BaseModel, field_serializer
+from pydantic_core import PydanticSerializationError
 from sqlalchemy import event, func, select
 from sqlalchemy.exc import OperationalError
 from statsd import StatsClient
@@ -165,6 +167,20 @@ DEFAULT_DATE = timezone.datetime(2016, 1, 1)
 
 def _get_file_infos(files: list[str | Path]) -> list[DagFileInfo]:
     return [DagFileInfo(bundle_name="testing", bundle_path=TEST_DAGS_FOLDER, rel_path=Path(f)) for f in files]
+
+
+def _serialize_while_exiting(manager: DagFileProcessorManager) -> str:
+    """Deliver the exit signal during pydantic serialization, as a real SIGTERM can."""
+
+    class Body(BaseModel):
+        value: int = 0
+
+        @field_serializer("value")
+        def deliver_exit_signal(self, value: int) -> int:
+            manager._exit_gracefully(signal.SIGTERM, None)
+            return value
+
+    return Body().model_dump_json()
 
 
 def _get_versioned_file_info(file: str | Path, bundle_version: str = "v1") -> DagFileInfo:
@@ -342,9 +358,10 @@ def _statement_breakdown(counts: Counter[tuple[str, str]]) -> str:
 # content is unchanged; once the hash has moved and [core] min_serialized_dag_update_interval has
 # lapsed it rewrites it, which costs two more statements per Dag and nothing extra per call. The
 # per-call price is a file that parsed cleanly: one reporting import errors also looks up whichever
-# of them are already recorded. One of the ten is the pool lookup behind the non-existent pool
-# warning, which a file with no Dags skips.
-FIXED_PER_CALL = 10
+# of them are already recorded. One of the eleven is the pool lookup behind the non-existent pool
+# warning, which a file with no Dags skips. Another is the lookup of stored inlet references, which
+# has to run without assets in the file too: a Dag that stopped using them leaves stale ones behind.
+FIXED_PER_CALL = 11
 UNCHANGED_PER_DAG = 3
 REWRITE_PER_DAG = 5
 # A file that failed to parse and so defines no Dags. Two of the six are import_error SELECTs: the
@@ -2520,31 +2537,22 @@ class TestDagFileProcessorManager:
         manager.cleanup_stale_bundle_versions()
         mock_bundle_manager.return_value.remove_stale_bundle_versions.assert_called_once_with()
 
-    @pytest.mark.parametrize(
-        ("log_target", "expected_subprocess_logs_to_stdout"),
-        [
-            ("stdout", True),
-            ("file", False),
-        ],
-    )
-    @mock.patch.object(DagFileProcessorManager, "_get_logger_for_dag_file")
-    def test_create_process_subprocess_logs_to_stdout(
-        self, mock_get_logger, log_target, expected_subprocess_logs_to_stdout
-    ):
-        mock_logger = MagicMock()
-        mock_filehandle = MagicMock()
-        mock_get_logger.return_value = [mock_logger, mock_filehandle]
-
-        with conf_vars({("logging", "dag_processor_log_target"): log_target}):
-            manager = DagFileProcessorManager(max_runs=1, processor_timeout=60)
+    def test_create_process_stdout_target_binds_dag_file_context(self, tmp_path):
+        with conf_vars({("logging", "dag_processor_log_target"): "stdout"}):
+            manager = DagFileProcessorManager(max_runs=1, processor_timeout=60, base_log_dir=str(tmp_path))
             dag_file = DagFileInfo(
                 bundle_name="testing", rel_path=Path("my_dag.py"), bundle_path=Path("/tmp")
             )
-            with mock.patch.object(DagFileProcessorProcess, "start") as mock_start:
+            with mock.patch.object(DagFileProcessorProcess, "start", autospec=True) as mock_start:
                 manager._create_process(dag_file, source=DagParseSource(), team_name=None)
 
-        _, kwargs = mock_start.call_args
-        assert kwargs["subprocess_logs_to_stdout"] is expected_subprocess_logs_to_stdout
+        kwargs = mock_start.call_args.kwargs
+        # The process logger already writes to stdout, so nothing should copy its output there again.
+        assert not kwargs.get("subprocess_logs_to_stdout")
+        with structlog.testing.capture_logs() as cap:
+            kwargs["logger"].info("parsing")
+        assert cap[0]["dag_file"] == "my_dag.py"
+        assert cap[0]["bundle_name"] == "testing"
 
     @mock.patch.object(DagFileProcessorManager, "_get_logger_for_dag_file", autospec=True)
     def test_create_process_parses_a_coordinator_file_with_its_runtime(self, mock_get_logger, tmp_path):
@@ -2798,6 +2806,88 @@ class TestDagFileProcessorManager:
             "broken.native",
             "Cannot start the Lang-SDK runtime: RuntimeError: policy bug",
         )
+
+    @pytest.mark.parametrize(
+        ("log_target", "expected_log_files"),
+        [
+            ("file", 1),
+            ("stdout", 0),
+        ],
+    )
+    def test_create_process_writes_parse_log_file_only_for_file_target(
+        self, tmp_path, log_target, expected_log_files
+    ):
+        with conf_vars({("logging", "dag_processor_log_target"): log_target}):
+            manager = DagFileProcessorManager(max_runs=1, processor_timeout=60, base_log_dir=str(tmp_path))
+            dag_file = DagFileInfo(
+                bundle_name="testing", rel_path=Path("my_dag.py"), bundle_path=Path("/tmp")
+            )
+            with mock.patch.object(DagFileProcessorProcess, "start", autospec=True) as mock_start:
+                manager._create_process(dag_file, source=DagParseSource(), team_name=None)
+
+        if (filehandle := mock_start.call_args.kwargs["logger_filehandle"]) is not None:
+            filehandle.close()
+        assert len(list(tmp_path.rglob("*.log"))) == expected_log_files
+
+    @pytest.mark.execution_timeout(60)
+    def test_create_process_stdout_target_logs_once_to_stdout(self, tmp_path, capsys):
+        (tmp_path / "my_dag.py").write_text(
+            textwrap.dedent(
+                """
+                import logging
+
+                from airflow.sdk import DAG
+
+                logging.getLogger(__name__).warning("parse-marker")
+
+                DAG(dag_id="my_dag", schedule=None)
+                """
+            )
+        )
+        with (
+            conf_vars({("logging", "dag_processor_log_target"): "stdout"}),
+            selectors.DefaultSelector() as selector,
+        ):
+            manager = DagFileProcessorManager(max_runs=1, processor_timeout=60, base_log_dir=str(tmp_path))
+            manager.selector = selector
+            dag_file = DagFileInfo(bundle_name="testing", rel_path=Path("my_dag.py"), bundle_path=tmp_path)
+            proc = manager._create_process(dag_file, source=DagParseSource(), team_name=None)
+            while not proc.is_ready:
+                proc._service_subprocess(0.1)
+
+        # The process logger is stdout itself, so a second copy would print every line twice.
+        lines = [line for line in capsys.readouterr().out.splitlines() if "parse-marker" in line]
+        assert len(lines) == 1
+        assert "dag_file=my_dag.py" in lines[0]
+        assert "bundle_name=testing" in lines[0]
+
+    @pytest.mark.execution_timeout(60)
+    def test_create_process_stdout_target_keeps_prints_with_processor_level_warning(self, tmp_path, caplog):
+        (tmp_path / "my_dag.py").write_text(
+            textwrap.dedent(
+                """
+                from airflow.sdk import DAG
+
+                print("print-marker")
+
+                DAG(dag_id="my_dag", schedule=None)
+                """
+            )
+        )
+        with (
+            conf_vars({("logging", "dag_processor_log_target"): "stdout"}),
+            # The same as ``[logging] namespace_levels = processor=WARNING``.
+            caplog.at_level(logging.WARNING, logger="processor"),
+            selectors.DefaultSelector() as selector,
+        ):
+            manager = DagFileProcessorManager(max_runs=1, processor_timeout=60, base_log_dir=str(tmp_path))
+            manager.selector = selector
+            dag_file = DagFileInfo(bundle_name="testing", rel_path=Path("my_dag.py"), bundle_path=tmp_path)
+            proc = manager._create_process(dag_file, source=DagParseSource(), team_name=None)
+            while not proc.is_ready:
+                proc._service_subprocess(0.1)
+
+        assert {"event": "print-marker", "logger": "dag_processor.stdout", "log_level": "info"} in caplog
 
     def test_terminate_orphan_processes_kills_then_closes_processor(self):
         manager = DagFileProcessorManager(max_runs=1)
@@ -5437,7 +5527,6 @@ class TestDagFileProcessorManager:
                     selector=mock.ANY,
                     logger=mock_logger,
                     logger_filehandle=mock_filehandle,
-                    subprocess_logs_to_stdout=False,
                     client=mock.ANY,
                     bundle_config=None,
                     importer_registry=None,
@@ -5455,7 +5544,6 @@ class TestDagFileProcessorManager:
                     selector=mock.ANY,
                     logger=mock_logger,
                     logger_filehandle=mock_filehandle,
-                    subprocess_logs_to_stdout=False,
                     client=mock.ANY,
                     bundle_config=None,
                     importer_registry=None,
@@ -6482,6 +6570,49 @@ class TestDagFileProcessorManager:
             ):
                 manager.run()
             after_run_mock.assert_called_once_with()
+
+    def test_exit_signal_wrapped_by_pydantic_still_exits_cleanly(
+        self, tmp_path, configure_testing_dag_bundle
+    ):
+        with configure_testing_dag_bundle(tmp_path):
+            manager = DagFileProcessorManager(max_runs=1)
+            with (
+                mock.patch.object(manager, "before_run", autospec=True),
+                mock.patch.object(manager, "after_run", autospec=True) as after_run_mock,
+                mock.patch.object(
+                    manager,
+                    "_run_parsing_loop",
+                    autospec=True,
+                    side_effect=lambda: _serialize_while_exiting(manager),
+                ),
+                pytest.raises(SystemExit) as exc_info,
+            ):
+                manager.run()
+            assert exc_info.value.code == os.EX_OK
+            after_run_mock.assert_called_once_with()
+
+    @mock.patch.object(DagFileProcessorManager, "fetch_callbacks", autospec=True, return_value=[])
+    @mock.patch.object(DagFileProcessorManager, "_start_new_processes", autospec=True)
+    @mock.patch.object(DagFileProcessorManager, "_queue_requested_files_for_parsing", autospec=True)
+    @mock.patch.object(DagFileProcessorManager, "_refresh_dag_bundles", autospec=True)
+    def test_exit_signal_caught_inside_the_loop_starts_no_new_work(
+        self, _refresh, _queue, start_new_processes_mock, fetch_callbacks_mock
+    ):
+        client = mock.create_autospec(DagProcessorAPIClient, instance=True)
+        with selectors.DefaultSelector() as selector:
+            manager = create_manager(max_runs=2, api_client=client, selector=selector)
+
+            def heartbeat_that_swallows_the_exit():
+                with suppress(PydanticSerializationError):
+                    _serialize_while_exiting(manager)
+
+            manager.heartbeat = heartbeat_that_swallows_the_exit
+            with pytest.raises(SystemExit) as exc_info:
+                manager._run_parsing_loop()
+        assert exc_info.value.code == os.EX_OK
+        start_new_processes_mock.assert_not_called()
+        fetch_callbacks_mock.assert_not_called()
+        assert manager._num_run == 0
 
     def test_prepare_server_process_context_can_be_skipped(self, tmp_path, configure_testing_dag_bundle):
         """API-backed subclasses can skip server-context setup without losing selector/stats init."""
@@ -9734,6 +9865,23 @@ def test_publication_sends_every_ready_result_within_the_loop_budget():
     assert sent == ["a.py", "b.py"]
     assert not manager._pending_publications
     assert all(manager._file_stats[file].num_dags == 1 for file in files)
+
+
+def test_exit_signal_during_publication_leaves_the_priority_claim_unacknowledged():
+    client = mock.create_autospec(DagProcessorAPIClient, instance=True)
+    client.publish_parse_result.side_effect = lambda body: _serialize_while_exiting(manager)
+    manager = create_manager(max_runs=1, api_client=client)
+    file = _get_file_infos(["a.py"])[0]
+    work = _claim_priority_parse(manager, file)
+    manager._pending_publications[file] = _make_pending_publication(
+        file, attempt_id=get_api_work_source(manager)._priority_claims[work.id, work.claim_id].attempt_id
+    )
+
+    with pytest.raises(PydanticSerializationError):
+        manager._publish_pending_results()
+
+    assert not get_api_work_source(manager)._pending_work_acks
+    assert (work.id, work.claim_id) in get_api_work_source(manager)._priority_claims
 
 
 @conf_vars({("workers", "execution_api_retries"): "1"})

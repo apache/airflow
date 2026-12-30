@@ -661,7 +661,8 @@ paths:
       tags:
       - UI
       summary: Jobs
-      description: Return Edge Jobs.
+      description: Return Edge Jobs of the Dags the user can read, and those that
+        belong to no Dag.
       operationId: jobs
       security:
       - OAuth2PasswordBearer: []
