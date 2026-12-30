@@ -45,6 +45,22 @@ def _email_unique_constraint_names(bind) -> list[str]:
     )
 
 
+def _get_role_grants(bind) -> set[tuple[str, str, str]]:
+    """Return every (role, resource, action) row of ab_permission_view_role."""
+    return {
+        (role, resource, action)
+        for role, resource, action in bind.execute(
+            sa.text(
+                "SELECT r.name, v.name, p.name FROM ab_permission_view_role pvr "
+                "JOIN ab_role r ON r.id = pvr.role_id "
+                "JOIN ab_permission_view pv ON pv.id = pvr.permission_view_id "
+                "JOIN ab_permission p ON p.id = pv.permission_id "
+                "JOIN ab_view_menu v ON v.id = pv.view_menu_id"
+            )
+        )
+    }
+
+
 try:
     from airflow.providers.fab.auth_manager.models.db import FABDBManager
 
@@ -141,6 +157,16 @@ try:
                         "CREATE PROCEDURE CreateIdxRoleId()",
                         "CREATE PROCEDURE DropEmailUqIfExists()",
                         "UPDATE alembic_version_fab SET version_num='02ca36b0235b'",
+                    ),
+                ),
+                (
+                    "upgrade",
+                    "20f2f9e27083:1c043c8da0f3",
+                    (
+                        "DELETE FROM ab_permission_view_role",
+                        "ab_role.name IN ('Viewer', 'User', 'Op')",
+                        "ab_view_menu.name = 'Audit Logs'",
+                        "UPDATE alembic_version_fab SET version_num='1c043c8da0f3'",
                     ),
                 ),
                 (
@@ -264,6 +290,63 @@ try:
                 mock_initdb.assert_not_called()
             else:
                 mock_initdb.assert_called_once()
+
+        def test_upgradedb_removes_permissions_withdrawn_from_default_roles(
+            self, session, minimal_app_for_auth_api
+        ):
+            audit_logs = [("can_read", "Audit Logs"), ("menu_access", "Audit Logs")]
+            plugins = [("can_read", "Plugins"), ("menu_access", "Plugins")]
+            configurations = [("can_read", "Configurations")]
+            withdrawn = {
+                "Viewer": audit_logs + plugins + configurations,
+                "User": audit_logs + plugins + configurations,
+                "Op": audit_logs,
+            }
+            # Grants on the same permissions that the migration must leave alone: Op's own
+            # Plugins/Configurations, Admin, and a custom role an Admin set up on purpose.
+            kept = {
+                "Op": plugins + configurations,
+                "Admin": audit_logs + plugins + configurations,
+                "Auditor": audit_logs + plugins + configurations,
+            }
+            expected_removed = {
+                (role_name, resource, action)
+                for role_name, perms in withdrawn.items()
+                for action, resource in perms
+            }
+            manager = FABDBManager(session=session)
+            original_revision = manager.get_current_revision()
+
+            with minimal_app_for_auth_api.app_context():
+                security_manager = minimal_app_for_auth_api.appbuilder.sm
+                try:
+                    manager.downgrade(to_revision="20f2f9e27083")
+                    security_manager.bulk_sync_roles(
+                        {"role": role_name, "perms": withdrawn.get(role_name, []) + kept.get(role_name, [])}
+                        for role_name in ("Viewer", "User", "Op", "Admin", "Auditor")
+                    )
+                    with engine.connect() as conn:
+                        before = _get_role_grants(conn)
+                    assert expected_removed <= before
+
+                    manager.upgradedb(to_revision="1c043c8da0f3")
+
+                    with engine.connect() as conn:
+                        after = _get_role_grants(conn)
+                    assert before - after == expected_removed
+                    assert after <= before
+                finally:
+                    security_manager.session.expire_all()
+                    for role_name, perms in withdrawn.items():
+                        if role := security_manager.find_role(role_name):
+                            for action, resource in perms:
+                                if perm := security_manager.get_permission(action, resource):
+                                    security_manager.remove_permission_from_role(role, perm)
+                    if security_manager.find_role("Auditor"):
+                        security_manager.delete_role("Auditor")
+                    current_revision = manager.get_current_revision()
+                    if original_revision and current_revision != original_revision:
+                        manager.upgradedb(to_revision=original_revision)
 
         @pytest.mark.backend("mysql")
         def test_upgradedb_mysql_keeps_permission_view_role_indexes_after_fk_recreation(self, session):

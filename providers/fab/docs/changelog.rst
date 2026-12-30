@@ -31,6 +31,11 @@ Changelog
     longer log in, the API server logs both usernames: change the username of the Airflow user to the one
     from the provider. LDAP and ``REMOTE_USER`` logins still ignore case.
 
+    This release includes a database migration that removes, from the default roles, permissions the
+    provider's role lists no longer include. Run ``airflow db migrate`` after upgrading the provider.
+    If you granted one of these permissions to a default role on purpose, check it after the upgrade,
+    preferably granting it on a custom role. Custom roles are not changed.
+
 3.12.1
 ......
 
