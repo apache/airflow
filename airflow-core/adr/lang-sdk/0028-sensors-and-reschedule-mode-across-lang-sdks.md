@@ -65,10 +65,12 @@ task instance to `up_for_reschedule` until `reschedule_date`, and the run contex
 4. **In reschedule mode, a poke that is not done ends the run.** The runtime sends `RescheduleTask`
    with the next poke time and exits, and the scheduler runs the task again after that time. Each
    run is a new process, so a sensor keeps nothing in memory between pokes.
-5. **In reschedule mode, `timeout` counts from the first run.** When `task_reschedule_count` is above zero,
-   the start is `first_task_reschedule_start_date`, or `GetTaskRescheduleStartDate` when the run context
-   lacks it, as in [Python](https://github.com/apache/airflow/blob/ce43c1301395a8224508aac4335252bcbecb4472/task-sdk/src/airflow/sdk/bases/sensor.py#L186-L200). In poke mode it counts from the start of each try, so a retry
-   starts the clock again. A timeout fails the task without retry, or skips it with `soft_fail`.
+5. **In reschedule mode, `timeout` counts from the first run of each try.** When `task_reschedule_count` is above
+   zero, the start is `first_task_reschedule_start_date`, or `GetTaskRescheduleStartDate` when the run context
+   lacks it, as in [Python](https://github.com/apache/airflow/blob/ce43c1301395a8224508aac4335252bcbecb4472/task-sdk/src/airflow/sdk/bases/sensor.py#L186-L200). Both cover only the current try, so a retry
+   starts the clock again in either mode, as in the Python runtime on `main`. The user docs say a retry does not
+   reset `timeout`; that gap is in core and out of scope here. A timeout fails the task without retry, or skips it
+   with `soft_fail`.
    `execution_timeout` still bounds each run. Only the runtime reads `task_reschedule_count`. Unlike Python's
    context, the task context does not expose it to authors.
 6. **Backoff follows Python's formula**, capped by `max_wait` and by the time left before `timeout`.
