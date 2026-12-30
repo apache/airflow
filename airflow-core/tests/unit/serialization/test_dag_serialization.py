@@ -3885,6 +3885,24 @@ def test_mapped_stub_execution_timeout_leaves_unset_to_worker(stub_kwargs, defau
     assert get_execution_timeout(DagSerialization.from_dict(ser_dag).task_dict["stub"]) == sent
 
 
+@pytest.mark.parametrize("hook", ["pre_execute", "post_execute"])
+@pytest.mark.parametrize("from_default_args", [False, True], ids=["task", "default-args"])
+def test_mapped_stub_rejects_execute_hooks(hook, from_default_args):
+    """A mapped stub skips the operator's constructor, so serialization rejects its execute hooks."""
+    task_kwargs = {} if from_default_args else {hook: lambda *_: None}
+    default_args = {hook: lambda *_: None} if from_default_args else {}
+    with DAG(dag_id="mapped_stub_execute_hooks", schedule=None, default_args=default_args) as dag:
+
+        @task_decorator.stub(**task_kwargs)
+        def stub(x): ...
+
+        stub.expand(x=[1, 2])
+
+    with pytest.raises(SerializationError) as ctx:
+        DagSerialization.to_dict(dag)
+    assert f"does not support `{hook}`" in str(ctx.value.__cause__)
+
+
 def test_mapped_stub_arg_bindings_round_trip():
     """A mapped stub's ``param`` bindings, and the fields the server derives them from, survive the round trip."""
     from airflow.models.expandinput import SchedulerDictOfListsExpandInput, SchedulerListOfDictsExpandInput

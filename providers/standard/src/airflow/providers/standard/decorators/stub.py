@@ -81,6 +81,16 @@ class _StubOperator(DecoratedOperator):
                 "tasks execute on a lang-sdk runtime and never evaluate the policy. Use `retries` "
                 "instead."
             )
+        # The same goes for the pre_execute/post_execute hooks, including ones from default_args.
+        if hooks := [
+            name
+            for name, attr in (("pre_execute", "_pre_execute_hook"), ("post_execute", "_post_execute_hook"))
+            if getattr(self, attr, None) is not None
+        ]:
+            raise ValueError(
+                f"@task.stub does not support {', '.join(f'`{h}`' for h in hooks)}: stub tasks "
+                "run only their TaskHandler and never call these hooks."
+            )
         _check_empty_body(self.get_python_source())
 
     def execute(self, context: Context) -> Any:

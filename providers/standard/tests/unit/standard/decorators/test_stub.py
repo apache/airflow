@@ -127,6 +127,16 @@ def test_stub_rejects_retry_policy():
         stub(fn_pass, retry_policy=ExceptionRetryPolicy(rules=[]))()
 
 
+@pytest.mark.parametrize("hook", ["pre_execute", "post_execute"])
+@pytest.mark.parametrize("from_default_args", [False, True], ids=["task", "default-args"])
+def test_stub_rejects_execute_hooks(hook, from_default_args):
+    task_kwargs = {} if from_default_args else {hook: lambda *_: None}
+    default_args = {hook: lambda *_: None} if from_default_args else {}
+    with DAG("test_stub_rejects_execute_hooks", default_args=default_args):
+        with pytest.raises(ValueError, match=f"does not support `{hook}`"):
+            stub(fn_pass, **task_kwargs)()
+
+
 def test_stub_allows_retries():
     stub(fn_pass, retries=5)()
 
