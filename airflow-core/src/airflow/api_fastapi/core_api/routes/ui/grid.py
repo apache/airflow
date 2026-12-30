@@ -82,7 +82,6 @@ from airflow.models.dynamic_region import DynamicRegion, loop_position
 from airflow.models.serialized_dag import SerializedDagModel
 from airflow.models.taskinstance import TaskInstance, TaskInstanceNote
 from airflow.serialization.definitions.taskgroup import SerializedLoopTaskGroup
-from airflow.utils.helpers import chunks
 from airflow.utils.session import create_session
 from airflow.utils.state import TaskInstanceState
 
@@ -141,6 +140,7 @@ def _get_serdag(
 def get_dag_structure(
     dag_id: str,
     session: SessionDep,
+    dag_bag: DagBagDep,
     offset: QueryOffset,
     limit: QueryLimit,
     order_by: Annotated[
@@ -163,10 +163,18 @@ def get_dag_structure(
     root: str | None = None,
 ) -> list[GridNodeResponse]:
     """Return dag structure for grid view."""
-    latest_serdag = _get_latest_serdag(dag_id, session)
-    latest_dag = latest_serdag.dag
-    latest_serdag_id = latest_serdag.id
-    session.expunge(latest_serdag)  # allow GC of serdag; only latest_dag is needed from here
+    latest_version_id = session.scalar(
+        select(SerializedDagModel.dag_version_id)
+        .where(SerializedDagModel.dag_id == dag_id)
+        .order_by(SerializedDagModel.created_at.desc())
+        .limit(1)
+    )
+    latest_dag = dag_bag.get_dag(latest_version_id, session=session) if latest_version_id else None
+    if latest_dag is None:
+        raise HTTPException(
+            status.HTTP_404_NOT_FOUND,
+            f"Dag with id {dag_id} was not found",
+        )
 
     # Apply filtering if root task is specified
     if root:
@@ -206,7 +214,7 @@ def get_dag_structure(
     task_group_sort = get_task_group_children_getter()
     # Built once per render and passed down, intentionally not memoized/LRU-cached: it is a
     # derived view of a mutable task-group tree, so a cache would go stale with no invalidation
-    # and would pin the whole map for the group's lifetime, fighting the streaming/expunge below.
+    # and would pin the whole map for the group's lifetime.
     # It is released when the request returns (explicitly del-eted after the latest serdag is
     # merged on the main path).
     latest_group_dict = latest_dag.task_group.get_task_group_dict()
@@ -226,12 +234,11 @@ def get_dag_structure(
     _merge_node_dicts(merged_nodes, nodes)
     del latest_dag, latest_group_dict
 
-    # we get the ids so that we can split serialization into batches and balance round trips and mem usage
-    serdag_id_query = select(SerializedDagModel.id).where(
+    version_id_query = select(SerializedDagModel.dag_version_id).where(
         # Even though dag_id is filtered in base_query,
         # adding this line here can improve the performance of this endpoint
         SerializedDagModel.dag_id == dag_id,
-        SerializedDagModel.id != latest_serdag_id,
+        SerializedDagModel.dag_version_id != latest_version_id,
         SerializedDagModel.dag_version_id.in_(
             select(TaskInstance.dag_version_id)
             .join(TaskInstance.dag_run)
@@ -241,20 +248,17 @@ def get_dag_structure(
             .distinct()
         ),
     )
-    serdag_ids = list(session.scalars(serdag_id_query))
-    # Release the request session's transaction/connection before the batched work.
+    version_ids = list(session.scalars(version_id_query))
+    # Release the request session's transaction/connection before resolving the historical versions.
     session.close()
 
-    for serdag_id_batch in chunks(serdag_ids, 5):  # balance memory usage and round trips
-        with create_session(scoped=False) as batch_session:
-            serdags = batch_session.scalars(
-                select(SerializedDagModel).where(SerializedDagModel.id.in_(serdag_id_batch))
-            ).all()
-            for serdag in serdags:
-                batch_session.expunge(serdag)  # detach so `.dag` deserializes without the session
-        # Connection is released here; deserialize + merge this batch outside the transaction.
-        for serdag in serdags:
-            filtered_dag = serdag.dag
+    for version_id in version_ids:
+        # These versions have task instances, so they are never rewritten in place, and the grid's
+        # ti_summaries stream resolves the same versions through this cache: serve them from it
+        # instead of deserializing every version again on each grid refresh.
+        with create_session(scoped=False) as version_session:
+            filtered_dag = dag_bag.get_dag(version_id, session=version_session)
+        if filtered_dag is not None:
             # Apply the same filtering to historical Dag versions
             if root:
                 filtered_dag = filtered_dag.partial_subset(

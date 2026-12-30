@@ -37,6 +37,7 @@ from airflow.models.dag_version import DagVersion
 from airflow.models.dagbag import DBDagBag
 from airflow.models.dagrun import DagRun, DagRunNote
 from airflow.models.dynamic_region import DynamicRegion
+from airflow.models.serialized_dag import SerializedDagModel
 from airflow.models.taskinstance import (
     TaskInstance,
     TaskInstanceNote,
@@ -1031,6 +1032,25 @@ class TestGetGridDataEndpoint:
         # Optional None fields are excluded from response due to response_model_exclude_none=True
         assert "is_mapped" not in t4
         assert "children" not in t4
+
+    def test_structure_reuses_cached_dag_versions_across_requests(self, test_client, monkeypatch):
+        deserialized_versions = []
+        dag_property = SerializedDagModel.dag
+
+        def _counting_dag(serdag):
+            deserialized_versions.append(serdag.dag_version_id)
+            return dag_property.fget(serdag)
+
+        monkeypatch.setattr(SerializedDagModel, "dag", property(_counting_dag))
+
+        first = test_client.get(f"/grid/structure/{DAG_ID_3}")
+        deserialized_by_first_request = len(deserialized_versions)
+        second = test_client.get(f"/grid/structure/{DAG_ID_3}")
+
+        assert first.status_code == second.status_code == 200
+        assert second.json() == first.json()
+        assert len(set(deserialized_versions)) == deserialized_by_first_request > 1
+        assert len(deserialized_versions) == deserialized_by_first_request
 
     def test_task_converted_to_task_group_doesnt_crash(self, session, dag_maker, test_client):
         """Test that converting a Task to a TaskGroup with same name doesn't crash grid view.
