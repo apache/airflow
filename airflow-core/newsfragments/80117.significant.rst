@@ -1,18 +1,11 @@
-Values returned by an upstream task to ``expand_kwargs`` are no longer templated
+Fix ``expand_kwargs`` rendering templates in values returned by an upstream task
 
-A task mapped with ``expand_kwargs`` over values returned by upstream tasks now receives those values
-as they are, and Jinja in them is no longer rendered. ``expand`` already treats values returned by an
-upstream task this way. Templates written in your Dag file, for example
-``expand_kwargs([{"val": "{{ ds }}"}])``, are still rendered.
-
-This includes dicts built from an upstream task's values with ``.map()``: a template written in the
-``.map()`` function is not rendered either, as with ``expand``.
-
-A value returned by an upstream task that ends in a template extension of the operator, such as
-``.sql``, is no longer read as a template file either.
-
-If a Dag relies on these values being rendered, render them in the upstream task, for example with
-``context["task"].render_template(...)``, or return the content of the file instead of its name.
+Values returned by an upstream task are passed to a mapped task as they are, but ``expand_kwargs``
+rendered them. This affects Dags where an upstream task returns the dicts for ``expand_kwargs``, or
+they are built from its output with ``.map()``, and a value in them holds a template, such as
+``"{{ ds }}"``, or the name of a template file, such as ``"query.sql"``. The mapped task now gets the
+value as it is, and dicts written in the Dag file still render. To keep the old result, render the
+template or read the file in the upstream task.
 
 * Types of change
 
