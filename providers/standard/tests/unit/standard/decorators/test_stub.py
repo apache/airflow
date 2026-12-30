@@ -22,7 +22,7 @@ import datetime
 import pytest
 
 from airflow.exceptions import SerializationError
-from airflow.providers.common.compat.sdk import DAG, task_group
+from airflow.providers.common.compat.sdk import DAG, task, task_group
 from airflow.providers.standard.decorators.stub import stub
 
 from tests_common.test_utils.version_compat import AIRFLOW_V_3_3_PLUS, AIRFLOW_V_3_4_PLUS, AIRFLOW_V_3_5_PLUS
@@ -140,8 +140,9 @@ def test_stub_rejects_execute_hooks(hooks, from_default_args):
     names = ", ".join(f"`{hook}`" for hook in hooks)
     opt_out = ", ".join(f"`{hook}=None`" for hook in hooks)
     with DAG("test_stub_rejects_execute_hooks", default_args=default_args):
-        with pytest.raises(ValueError, match=f"does not support {names}:.*pass {opt_out} on the stub"):
+        with pytest.raises(ValueError, match=f"does not support {names}:.*pass {opt_out} on the stub") as ctx:
             stub(fn_pass, **task_kwargs)()
+    assert ("`@task.run_if`" in str(ctx.value)) is ("pre_execute" in hooks)
 
 
 @pytest.mark.parametrize("hook", ["pre_execute", "post_execute"])
@@ -152,8 +153,6 @@ def test_stub_opts_out_of_default_args_execute_hook(hook):
 
 @pytest.mark.parametrize("decorator", ["run_if", "skip_if"])
 def test_stub_rejects_condition_decorators(decorator):
-    from airflow.providers.common.compat.sdk import task
-
     conditional_stub = getattr(task, decorator)(lambda _: True)(stub(fn_pass))
 
     with DAG("test_stub_rejects_condition_decorators"):

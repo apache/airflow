@@ -336,8 +336,8 @@ Stub tasks
 ~~~~~~~~~~
 
 A stub task is declared with the :func:`@task.stub <airflow.sdk.task.stub>` decorator. Since it is still a
-Python task declaration, the parameters of a normal Dag or task apply, except those listed below. Task
-dependencies are also defined in the Python Dag file. The scheduler treats a stub like any other task.
+Python task declaration, most parameters of a normal Dag or task apply. Task dependencies are also defined in
+the Python Dag file. The scheduler treats a stub like any other task.
 
 .. code-block:: python
 
@@ -367,14 +367,16 @@ dependencies are also defined in the Python Dag file. The scheduler treats a stu
 
     my_pipeline()
 
-The ``queue`` parameter determines which coordinator handles the task. Apart from the exceptions below, any
-other ``@task`` keyword argument is stored on the task instance and honored by Airflow's scheduler and worker as
-usual.
+The ``queue`` parameter determines which coordinator handles the task. Scheduling arguments such as
+``retries``, ``pool`` and ``trigger_rule`` work as they do on a Python task. Stub tasks do not support every
+task feature. The :ref:`compatibility matrix <language-sdks/compat-matrix>` shows which language SDKs support
+features such as task callbacks and asset ``outlets``.
 
-A stub task runs only its implementation in the target language, so ``pre_execute``, ``post_execute`` and
-``retry_policy`` cause an import error. So do ``@task.run_if`` and ``@task.skip_if``, which set
-``pre_execute``. The same applies to values inherited from ``default_args``. To opt out of one, pass it as
-``None`` to ``@task.stub``. Use ``retries`` to retry a stub task.
+A stub task runs only its implementation in the target language, so it does not support ``pre_execute``,
+``post_execute`` or ``retry_policy``, including values from ``default_args``. Setting ``pre_execute`` or
+``post_execute`` causes an import error. ``@task.run_if`` and ``@task.skip_if`` set ``pre_execute``, so using
+either on a stub is also an import error. To ignore a ``default_args`` value, pass the same argument to
+``@task.stub`` as ``None``, for example ``@task.stub(pre_execute=None)``. Use ``retries`` to retry a stub task.
 
 A stub task that sets no ``execution_timeout`` uses the
 :ref:`[core] default_task_execution_timeout <config:core__default_task_execution_timeout>` of the worker that

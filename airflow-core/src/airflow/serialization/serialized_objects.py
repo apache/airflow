@@ -1045,11 +1045,15 @@ class OperatorSerialization(DAGNode, BaseSerialization):
 
             # A mapped stub never runs _StubOperator.__init__ at parse time, so reject execute hooks here too.
             if hooks := [h for h in ("pre_execute", "post_execute") if op.partial_kwargs.get(h) is not None]:
+                condition_note = (
+                    "`@task.run_if` and `@task.skip_if` set `pre_execute`, so stubs cannot use them. "
+                    if "pre_execute" in hooks
+                    else ""
+                )
                 raise ValueError(
                     f"Task {op.task_id!r}: @task.stub does not support "
                     f"{', '.join(f'`{h}`' for h in hooks)}: stub tasks run only their TaskHandler and never "
-                    "call execute hooks. `@task.run_if` and `@task.skip_if` set `pre_execute`, so stubs "
-                    "cannot use them. To opt out of a `default_args` hook, pass "
+                    f"call execute hooks. {condition_note}To opt out of a `default_args` hook, pass "
                     f"{', '.join(f'`{h}=None`' for h in hooks)} on the stub."
                 )
 

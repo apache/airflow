@@ -3909,6 +3909,7 @@ def test_mapped_stub_rejects_execute_hooks(hooks, from_default_args):
     names = ", ".join(f"`{hook}`" for hook in hooks)
     assert message.startswith(f"Task 'stub': @task.stub does not support {names}:")
     assert f"pass {', '.join(f'`{hook}=None`' for hook in hooks)} on the stub" in message
+    assert ("`@task.run_if`" in message) is ("pre_execute" in hooks)
 
 
 @pytest.mark.parametrize("hook", ["pre_execute", "post_execute"])

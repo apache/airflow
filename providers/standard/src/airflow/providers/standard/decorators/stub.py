@@ -84,11 +84,15 @@ class _StubOperator(DecoratedOperator):
         # The same goes for the pre_execute/post_execute hooks, including ones from default_args.
         execute_hooks = {"pre_execute": self._pre_execute_hook, "post_execute": self._post_execute_hook}
         if hooks := [name for name, hook in execute_hooks.items() if hook is not None]:
+            condition_note = (
+                "`@task.run_if` and `@task.skip_if` set `pre_execute`, so stubs cannot use them. "
+                if "pre_execute" in hooks
+                else ""
+            )
             raise ValueError(
                 f"@task.stub does not support {', '.join(f'`{h}`' for h in hooks)}: stub tasks run only "
-                "their TaskHandler and never call execute hooks. `@task.run_if` and `@task.skip_if` set "
-                "`pre_execute`, so stubs cannot use them. To opt out of a `default_args` hook, pass "
-                f"{', '.join(f'`{h}=None`' for h in hooks)} on the stub."
+                f"their TaskHandler and never call execute hooks. {condition_note}To opt out of a "
+                f"`default_args` hook, pass {', '.join(f'`{h}=None`' for h in hooks)} on the stub."
             )
         _check_empty_body(self.get_python_source())
 
