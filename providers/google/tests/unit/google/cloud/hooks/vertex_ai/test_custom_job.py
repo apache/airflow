@@ -287,131 +287,6 @@ class TestCustomJobWithoutDefaultProjectIdHook:
         ):
             self.hook = CustomJobHook(gcp_conn_id=TEST_GCP_CONN_ID)
 
-    @mock.patch(CUSTOM_JOB_STRING.format("CustomJobHook.get_pipeline_service_client"))
-    def test_cancel_training_pipeline(self, mock_client) -> None:
-        self.hook.cancel_training_pipeline(
-            project_id=TEST_PROJECT_ID,
-            region=TEST_REGION,
-            training_pipeline=TEST_TRAINING_PIPELINE_NAME,
-        )
-        mock_client.assert_called_once_with(TEST_REGION)
-        mock_client.return_value.cancel_training_pipeline.assert_called_once_with(
-            request=dict(
-                name=mock_client.return_value.training_pipeline_path.return_value,
-            ),
-            metadata=(),
-            retry=DEFAULT,
-            timeout=None,
-        )
-        mock_client.return_value.training_pipeline_path.assert_called_once_with(
-            TEST_PROJECT_ID, TEST_REGION, TEST_TRAINING_PIPELINE_NAME
-        )
-
-    @mock.patch(CUSTOM_JOB_STRING.format("CustomJobHook.get_pipeline_service_client"))
-    def test_create_training_pipeline(self, mock_client) -> None:
-        self.hook.create_training_pipeline(
-            project_id=TEST_PROJECT_ID,
-            region=TEST_REGION,
-            training_pipeline=TEST_TRAINING_PIPELINE,
-        )
-        mock_client.assert_called_once_with(TEST_REGION)
-        mock_client.return_value.create_training_pipeline.assert_called_once_with(
-            request=dict(
-                parent=mock_client.return_value.common_location_path.return_value,
-                training_pipeline=TEST_TRAINING_PIPELINE,
-            ),
-            metadata=(),
-            retry=DEFAULT,
-            timeout=None,
-        )
-        mock_client.return_value.common_location_path.assert_called_once_with(TEST_PROJECT_ID, TEST_REGION)
-
-    @mock.patch(CUSTOM_JOB_STRING.format("CustomJobHook.get_pipeline_service_client"))
-    def test_delete_training_pipeline(self, mock_client) -> None:
-        self.hook.delete_training_pipeline(
-            project_id=TEST_PROJECT_ID,
-            region=TEST_REGION,
-            training_pipeline=TEST_TRAINING_PIPELINE_NAME,
-        )
-        mock_client.assert_called_once_with(TEST_REGION)
-        mock_client.return_value.delete_training_pipeline.assert_called_once_with(
-            request=dict(
-                name=mock_client.return_value.training_pipeline_path.return_value,
-            ),
-            metadata=(),
-            retry=DEFAULT,
-            timeout=None,
-        )
-        mock_client.return_value.training_pipeline_path.assert_called_once_with(
-            TEST_PROJECT_ID, TEST_REGION, TEST_TRAINING_PIPELINE_NAME
-        )
-
-    @mock.patch(CUSTOM_JOB_STRING.format("CustomJobHook.get_pipeline_service_client"))
-    def test_get_training_pipeline(self, mock_client) -> None:
-        self.hook.get_training_pipeline(
-            project_id=TEST_PROJECT_ID,
-            region=TEST_REGION,
-            training_pipeline=TEST_TRAINING_PIPELINE_NAME,
-        )
-        mock_client.assert_called_once_with(TEST_REGION)
-        mock_client.return_value.get_training_pipeline.assert_called_once_with(
-            request=dict(
-                name=mock_client.return_value.training_pipeline_path.return_value,
-            ),
-            metadata=(),
-            retry=DEFAULT,
-            timeout=None,
-        )
-        mock_client.return_value.training_pipeline_path.assert_called_once_with(
-            TEST_PROJECT_ID, TEST_REGION, TEST_TRAINING_PIPELINE_NAME
-        )
-
-    @mock.patch(CUSTOM_JOB_STRING.format("CustomJobHook.get_pipeline_service_client"))
-    def test_list_training_pipelines(self, mock_client) -> None:
-        self.hook.list_training_pipelines(
-            project_id=TEST_PROJECT_ID,
-            region=TEST_REGION,
-        )
-        mock_client.assert_called_once_with(TEST_REGION)
-        mock_client.return_value.list_training_pipelines.assert_called_once_with(
-            request=dict(
-                parent=mock_client.return_value.common_location_path.return_value,
-                page_size=None,
-                page_token=None,
-                filter=None,
-                read_mask=None,
-            ),
-            metadata=(),
-            retry=DEFAULT,
-            timeout=None,
-        )
-        mock_client.return_value.common_location_path.assert_called_once_with(TEST_PROJECT_ID, TEST_REGION)
-
-    @pytest.mark.parametrize(
-        "job_state_value",
-        [
-            JobState.JOB_STATE_SUCCEEDED,
-        ],
-    )
-    @mock.patch(CUSTOM_JOB_STRING.format("CustomJobHook.get_custom_job"))
-    def test_wait_for_custom_job(
-        self,
-        mock_get_custom_job,
-        job_state_value,
-        test_custom_job_name,
-    ):
-        expected_obj = types.CustomJob(
-            state=job_state_value,
-            name=test_custom_job_name,
-        )
-        mock_get_custom_job.return_value = expected_obj
-        actual_obj = self.hook.wait_for_custom_job(
-            project_id=TEST_PROJECT_ID,
-            region=TEST_REGION,
-            custom_job_id=TEST_PIPELINE_JOB_ID,
-        )
-        assert actual_obj == expected_obj
-
     @pytest.mark.parametrize(
         ("job_state_value", "error_message"),
         [
@@ -501,6 +376,30 @@ class TestCustomJobAsyncHook:
         )
         mock_get_job_service_client.assert_awaited_once_with(region=TEST_REGION)
         mock_get_job_service_client.return_value.get_custom_job.assert_awaited_once_with(
+            request={"name": test_custom_job_name},
+            retry=DEFAULT,
+            timeout=DEFAULT,
+            metadata=(),
+        )
+
+    @pytest.mark.asyncio
+    @mock.patch(CUSTOM_JOB_STRING.format("CustomJobAsyncHook.get_job_service_client"), autospec=True)
+    async def test_cancel_custom_job(
+        self,
+        mock_get_job_service_client,
+        test_async_hook,
+        test_custom_job_name,
+    ):
+        mock_client = mock.MagicMock(spec=JobServiceAsyncClient)
+        mock_client.custom_job_path.return_value = test_custom_job_name
+        mock_get_job_service_client.return_value = mock_client
+        await test_async_hook.cancel_custom_job(
+            project_id=TEST_PROJECT_ID,
+            location=TEST_REGION,
+            job_id=TEST_PIPELINE_JOB_ID,
+        )
+        mock_get_job_service_client.assert_awaited_once_with(test_async_hook, region=TEST_REGION)
+        mock_client.cancel_custom_job.assert_awaited_once_with(
             request={"name": test_custom_job_name},
             retry=DEFAULT,
             timeout=DEFAULT,

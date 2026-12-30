@@ -17,9 +17,11 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import (
     TYPE_CHECKING,
     Annotated,
+    Any,
 )
 
 from fastapi import Depends, Query
@@ -43,11 +45,13 @@ from airflow.api_fastapi.common.parameters.search import (
     regex_param_factory,
     search_param_factory,
 )
+from airflow.api_fastapi.core_api.security import ReadableDagsFilterDep
 from airflow.models.asset import (
     AssetAliasModel,
     AssetEvent,
     AssetModel,
     AssetPartitionDagRun,
+    AssetWatcherModel,
     DagScheduleAssetReference,
     TaskInletAssetReference,
     TaskOutletAssetReference,
@@ -55,9 +59,10 @@ from airflow.models.asset import (
 )
 from airflow.models.dag import DagModel
 from airflow.models.dagrun import DagRun
+from airflow.typing_compat import Self
 
 if TYPE_CHECKING:
-    from sqlalchemy.sql import Select
+    from sqlalchemy.sql import ColumnElement, Select
 
 
 class _DagIdAssetReferenceFilter(BaseParam[list[str]]):
@@ -67,10 +72,16 @@ class _DagIdAssetReferenceFilter(BaseParam[list[str]]):
         super().__init__(skip_none=skip_none)
 
     @classmethod
-    def depends(cls, dag_ids: list[str] = Query(None)) -> _DagIdAssetReferenceFilter:
+    def depends(
+        cls, readable_dags_filter: ReadableDagsFilterDep, dag_ids: list[str] = Query(None)
+    ) -> _DagIdAssetReferenceFilter:
         # needed to handle cases where dag_ids=a1,b1
         if dag_ids and len(dag_ids) == 1 and "," in dag_ids[0]:
             dag_ids = dag_ids[0].split(",")
+        if dag_ids:
+            # Match only on Dags the caller can read: a Dag they cannot read matches like one that does not exist.
+            readable_dag_ids = readable_dags_filter.value or set()
+            dag_ids = [dag_id for dag_id in dag_ids if dag_id in readable_dag_ids]
         return cls().set_value(dag_ids)
 
     def to_orm(self, select: Select) -> Select:
@@ -280,6 +291,55 @@ QueryAssetDagIdPatternSearch = Annotated[
 ]
 
 QueryAssetEventExtraFilter = Annotated[_JsonKVFilter, Depends(json_kv_filter_factory(AssetEvent.extra))]
+
+
+class _TriggerIdFilter(BaseParam[int]):
+    """Filter on the assets a trigger's watchers watch."""
+
+    def __init__(self, attribute: ColumnElement, skip_none: bool = True) -> None:
+        super().__init__(skip_none=skip_none)
+        self.attribute: ColumnElement = attribute
+
+    def to_orm(self, select: Select) -> Select:
+        if self.value is None:
+            return select
+        return select.where(
+            self.attribute.in_(
+                sql_select(AssetWatcherModel.asset_id).where(AssetWatcherModel.trigger_id == self.value)
+            )
+        )
+
+    @classmethod
+    def depends(cls, *args: Any, **kwargs: Any) -> Self:
+        raise NotImplementedError("Use trigger_id_filter_factory instead.")
+
+
+def trigger_id_filter_factory(
+    attribute: ColumnElement, description: str
+) -> Callable[[int | None], _TriggerIdFilter]:
+    def depends_trigger_id(
+        trigger_id: int | None = Query(default=None, description=description),
+    ) -> _TriggerIdFilter:
+        return _TriggerIdFilter(attribute).set_value(trigger_id)
+
+    return depends_trigger_id
+
+
+QueryAssetTriggerIdFilter = Annotated[
+    _TriggerIdFilter,
+    Depends(
+        trigger_id_filter_factory(AssetModel.id, "Return only the assets this trigger's watchers watch.")
+    ),
+]
+
+QueryAssetEventTriggerIdFilter = Annotated[
+    _TriggerIdFilter,
+    Depends(
+        trigger_id_filter_factory(
+            AssetEvent.asset_id, "Return only the events of the assets this trigger's watchers watch."
+        )
+    ),
+]
 
 QueryPartitionedDagRunHasCreatedDagRunIdFilter = Annotated[
     FilterParam[bool | None],

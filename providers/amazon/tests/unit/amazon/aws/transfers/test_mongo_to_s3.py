@@ -75,16 +75,6 @@ class TestMongoToS3Operator:
         assert self.mock_operator.s3_key == S3_KEY
         assert self.mock_operator.compression == COMPRESSION
 
-    def test_template_field_overrides(self):
-        assert self.mock_operator.template_fields == (
-            "s3_bucket",
-            "s3_key",
-            "mongo_query",
-            "mongo_collection",
-            "mongo_conn_id",
-            "aws_conn_id",
-        )
-
     @pytest.mark.db_test
     def test_render_template(self, session, clean_dags_dagruns_and_dagbundles, testing_dag_bundle):
         if AIRFLOW_V_3_0_PLUS:
@@ -115,8 +105,8 @@ class TestMongoToS3Operator:
         expected_rendered_template = {"$lt": "2017-01-01T00:00:00+00:00Z"}
         assert expected_rendered_template == self.mock_operator.mongo_query
 
-    @mock.patch("airflow.providers.amazon.aws.transfers.mongo_to_s3.MongoHook")
-    @mock.patch("airflow.providers.amazon.aws.transfers.mongo_to_s3.S3Hook")
+    @mock.patch("airflow.providers.amazon.aws.transfers.mongo_to_s3.MongoHook", autospec=True)
+    @mock.patch("airflow.providers.amazon.aws.transfers.mongo_to_s3.S3Hook", autospec=True)
     def test_execute(self, mock_s3_hook, mock_mongo_hook):
         operator = self.mock_operator
 
@@ -142,8 +132,8 @@ class TestMongoToS3Operator:
             string_data=s3_doc_str, key=S3_KEY, bucket_name=S3_BUCKET, replace=False, compression=COMPRESSION
         )
 
-    @mock.patch("airflow.providers.amazon.aws.transfers.mongo_to_s3.MongoHook")
-    @mock.patch("airflow.providers.amazon.aws.transfers.mongo_to_s3.S3Hook")
+    @mock.patch("airflow.providers.amazon.aws.transfers.mongo_to_s3.MongoHook", autospec=True)
+    @mock.patch("airflow.providers.amazon.aws.transfers.mongo_to_s3.S3Hook", autospec=True)
     def test_execute_runs_aggregate_when_query_renders_to_list(self, mock_s3_hook, mock_mongo_hook):
         """
         mongo_query is a template field, so whether to run an aggregate pipeline is decided from
@@ -166,8 +156,8 @@ class TestMongoToS3Operator:
         )
         mock_mongo_hook.return_value.find.assert_not_called()
 
-    @mock.patch("airflow.providers.amazon.aws.transfers.mongo_to_s3.MongoHook")
-    @mock.patch("airflow.providers.amazon.aws.transfers.mongo_to_s3.S3Hook")
+    @mock.patch("airflow.providers.amazon.aws.transfers.mongo_to_s3.MongoHook", autospec=True)
+    @mock.patch("airflow.providers.amazon.aws.transfers.mongo_to_s3.S3Hook", autospec=True)
     def test_execute_compress(self, mock_s3_hook, mock_mongo_hook):
         operator = self.mock_operator
         self.mock_operator.compression = "gzip"

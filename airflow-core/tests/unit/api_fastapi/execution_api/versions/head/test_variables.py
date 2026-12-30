@@ -24,12 +24,25 @@ import pytest
 from fastapi import FastAPI, HTTPException, Request, status
 from fastapi.routing import Mount
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
+from airflow.api_fastapi.execution_api.security import get_team_name_dep
 from airflow.models.variable import Variable
+from airflow.process_context import force_server_context
 
+from tests_common.test_utils.config import conf_vars
 from tests_common.test_utils.db import clear_db_variables
 
 pytestmark = pytest.mark.db_test
+
+
+# Sent percent-encoded, as the Task SDK client does, so the client does not collapse the dot segments.
+DOT_SEGMENT_KEYS = [
+    pytest.param("..%2Fconfig%2Fsecret", id="parent"),
+    pytest.param("a%2F..%2F..%2Fconfig", id="parent-after-a-segment"),
+    pytest.param("%2E%2Fkey", id="current"),
+    pytest.param("%2E%2E", id="parent-alone"),
+]
 
 
 @pytest.fixture(autouse=True)
@@ -66,6 +79,26 @@ def access_denied(client):
 
 
 class TestGetVariable:
+    @mock.patch(
+        "airflow.api_fastapi.execution_api.routes.variables.resolve_variable",
+        autospec=True,
+    )
+    def test_variable_get_awaits_resolver_with_team_and_session(self, resolve_variable, client, exec_app):
+        exec_app.dependency_overrides[get_team_name_dep] = lambda: "analytics"
+        resolve_variable.return_value = "value"
+
+        try:
+            with conf_vars({("core", "multi_team"): "True"}):
+                response = client.get("/execution/variables/key")
+        finally:
+            exec_app.dependency_overrides.pop(get_team_name_dep)
+
+        assert response.status_code == 200
+        resolve_variable.assert_awaited_once()
+        assert resolve_variable.call_args.args == ("key",)
+        assert resolve_variable.call_args.kwargs["team_name"] == "analytics"
+        assert isinstance(resolve_variable.call_args.kwargs["session"], AsyncSession)
+
     @pytest.mark.parametrize(
         ("key", "value"),
         [
@@ -96,6 +129,24 @@ class TestGetVariable:
         assert response.status_code == 200
         assert response.json() == {"key": "key1", "value": "VALUE"}
 
+    @mock.patch.dict("os.environ", {"AIRFLOW_VAR_KEY1": "VALUE"})
+    @mock.patch.dict(
+        "sys.modules",
+        {"airflow.sdk.execution_time.task_runner": mock.Mock(spec=["SUPERVISOR_COMMS"])},
+    )
+    @mock.patch(
+        "airflow.sdk.Variable.get",
+        side_effect=AssertionError(
+            "Execution API should not route through Task SDK Variable.get in server context"
+        ),
+    )
+    def test_variable_get_uses_server_path_when_supervisor_comms_exists(self, mock_sdk_get, client):
+        with force_server_context():
+            response = client.get("/execution/variables/key1")
+
+        assert response.status_code == 200
+        assert response.json() == {"key": "key1", "value": "VALUE"}
+
     @pytest.mark.parametrize(
         "key",
         [
@@ -113,6 +164,20 @@ class TestGetVariable:
                 "reason": "not_found",
             }
         }
+
+    @pytest.mark.parametrize("encoded_key", DOT_SEGMENT_KEYS)
+    @mock.patch(
+        "airflow.api_fastapi.execution_api.routes.variables.resolve_variable",
+        autospec=True,
+    )
+    def test_variable_get_rejects_dot_segments(self, resolve_variable, client, encoded_key):
+        response = client.get(f"/execution/variables/{encoded_key}")
+
+        assert response.status_code == 422
+        assert (
+            response.json()["detail"][0]["msg"] == "Value error, must not contain '.' or '..' path segments"
+        )
+        resolve_variable.assert_not_awaited()
 
     @pytest.mark.usefixtures("access_denied")
     def test_variable_get_access_denied(self, client, caplog):
@@ -157,6 +222,26 @@ class TestPutVariable:
         assert var_from_db.val == payload["value"]
         if "description" in payload:
             assert var_from_db.description == payload["description"]
+
+    @mock.patch.dict(
+        "sys.modules",
+        {"airflow.sdk.execution_time.task_runner": mock.Mock(spec=["SUPERVISOR_COMMS"])},
+    )
+    @mock.patch(
+        "airflow.sdk.Variable.set",
+        side_effect=AssertionError(
+            "Execution API should not route through Task SDK Variable.set in server context"
+        ),
+    )
+    def test_variable_put_uses_server_path_when_supervisor_comms_exists(self, mock_sdk_set, client, session):
+        with force_server_context():
+            response = client.put("/execution/variables/var_server_only", json={"value": "server_value"})
+
+        assert response.status_code == 201
+        assert response.json()["message"] == "Variable successfully set"
+        var_from_db = session.scalars(select(Variable).where(Variable.key == "var_server_only")).first()
+        assert var_from_db is not None
+        assert var_from_db.val == "server_value"
 
     @pytest.mark.parametrize(
         ("key", "payload", "error_type"),
@@ -242,6 +327,15 @@ class TestPutVariable:
             }
         }
         assert any(msg.startswith("Checking write access for task instance") for msg in caplog.messages)
+
+    def test_variable_put_rejects_dot_segments(self, client, session):
+        response = client.put("/execution/variables/..%2Fescaped", json={"value": "value"})
+
+        assert response.status_code == 422
+        assert (
+            response.json()["detail"][0]["msg"] == "Value error, must not contain '.' or '..' path segments"
+        )
+        assert session.scalars(select(Variable)).all() == []
 
 
 class TestGetVariableKeys:
@@ -330,6 +424,17 @@ class TestDeleteVariable:
         vars = session.scalars(select(Variable)).all()
         assert len(vars) == len(keys_to_create) - 1
 
+    def test_should_not_delete_variable_with_dot_segments(self, client, session):
+        Variable.set(key="../escaped", value="value")
+
+        response = client.delete("/execution/variables/..%2Fescaped")
+
+        assert response.status_code == 422
+        assert (
+            response.json()["detail"][0]["msg"] == "Value error, must not contain '.' or '..' path segments"
+        )
+        assert [var.key for var in session.scalars(select(Variable))] == ["../escaped"]
+
     def test_should_not_delete_variable(self, client, session):
         Variable.set(key="key", value="value")
 
@@ -342,3 +447,27 @@ class TestDeleteVariable:
 
         vars = session.scalars(select(Variable)).all()
         assert len(vars) == 1
+
+    def test_variable_delete_uses_server_path_when_supervisor_comms_exists(self, client, session):
+        # Patched below, not by decorator: this setup must run before ``SUPERVISOR_COMMS`` is visible.
+        Variable.set(key="var_server_delete", value="to_delete", session=session)
+        session.commit()
+
+        with (
+            force_server_context(),
+            mock.patch.dict(
+                "sys.modules",
+                {"airflow.sdk.execution_time.task_runner": mock.Mock(spec=["SUPERVISOR_COMMS"])},
+            ),
+            mock.patch(
+                "airflow.sdk.Variable.delete",
+                side_effect=AssertionError(
+                    "Execution API should not route through Task SDK Variable.delete in server context"
+                ),
+            ),
+        ):
+            response = client.delete("/execution/variables/var_server_delete")
+
+        assert response.status_code == 204
+        session.expire_all()
+        assert session.scalar(select(Variable).where(Variable.key == "var_server_delete")) is None

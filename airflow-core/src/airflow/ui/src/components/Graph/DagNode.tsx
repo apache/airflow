@@ -35,7 +35,7 @@ export const DagNode = ({
 }: NodeProps<NodeType<CustomNodeProps, "dag">>) => {
   const refetchInterval = useAutoRefresh({ dagId: label });
   const { data: dag } = useDagServiceGetDag({ dagId: label }, undefined, {
-    refetchInterval: (query) => (query.state.data?.scheduling_state === "draining" ? refetchInterval : false),
+    refetchInterval: (query) => query.state.data?.scheduling_state === "draining" && refetchInterval,
   });
   const { data: unfinishedRuns } = useDagRunServiceGetDagRuns(
     { dagId: label, limit: 1, state: ["queued", "running"] },
@@ -61,7 +61,7 @@ export const DagNode = ({
           <DagIcon />
           <TogglePause
             dagId={dag?.dag_id ?? label}
-            disabled={!Boolean(dag)}
+            disabled={!dag}
             hasUnfinishedRuns={unfinishedRuns === undefined ? undefined : unfinishedRuns.dag_runs.length > 0}
             isPaused={dag?.is_paused}
             schedulingState={dag?.scheduling_state}

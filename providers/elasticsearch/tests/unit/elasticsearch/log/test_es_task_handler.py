@@ -24,9 +24,11 @@ import os
 import re
 from io import StringIO
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 from unittest.mock import Mock, patch
 from urllib.parse import quote
+from uuid import UUID, uuid4
 
 import elasticsearch
 import pendulum
@@ -41,8 +43,10 @@ from airflow.providers.elasticsearch.log.es_task_handler import (
     ElasticsearchRemoteLogIO,
     ElasticsearchTaskHandler,
     _build_log_fields,
+    _build_log_query,
     _clean_date,
     _format_error_detail,
+    _get_ti_id_fields,
     _render_log_id,
     _safe_build_structured_log_message,
     _strip_userinfo,
@@ -54,7 +58,42 @@ from airflow.utils.state import DagRunState, TaskInstanceState
 
 from tests_common.test_utils.config import conf_vars
 from tests_common.test_utils.db import clear_db_dags, clear_db_runs
-from tests_common.test_utils.version_compat import AIRFLOW_V_3_0_PLUS
+from tests_common.test_utils.version_compat import AIRFLOW_V_3_0_PLUS, AIRFLOW_V_3_2_PLUS
+
+
+@pytest.mark.parametrize(
+    ("is_airflow_3_4_plus", "expected"),
+    [(False, {}), (True, {"ti_id": "some-ti-id"})],
+)
+def test_ti_id_is_only_written_from_airflow_3_4(is_airflow_3_4_plus, expected):
+    ti = SimpleNamespace(id="some-ti-id")
+
+    with patch("airflow.providers.elasticsearch.log.es_task_handler.AIRFLOW_V_3_4_PLUS", is_airflow_3_4_plus):
+        assert _get_ti_id_fields(ti) == expected
+
+
+@pytest.mark.parametrize("is_airflow_3_4_plus", [False, True])
+def test_log_query_matches_ti_id_or_documents_without_it(is_airflow_3_4_plus):
+    ti = SimpleNamespace(id=uuid4())
+    log_id_match = {"match_phrase": {"log_id": "some-log-id"}}
+
+    with patch("airflow.providers.elasticsearch.log.es_task_handler.AIRFLOW_V_3_4_PLUS", is_airflow_3_4_plus):
+        must = _build_log_query("some-log-id", ti)
+
+    if not is_airflow_3_4_plus:
+        assert must == [log_id_match]
+        return
+    assert must == [
+        {
+            "bool": {
+                "should": [
+                    {"match_phrase": {"ti_id": str(ti.id)}},
+                    {"bool": {"must": [log_id_match], "must_not": {"exists": {"field": "ti_id"}}}},
+                ],
+                "minimum_should_match": 1,
+            }
+        }
+    ]
 
 
 @dataclasses.dataclass
@@ -64,6 +103,7 @@ class _MockTI:
     run_id: str = "run_for_testing_es_log_handler"
     try_number: int = 1
     map_index: int = -1
+    id: UUID = dataclasses.field(default_factory=uuid4)
 
 
 def get_ti(dag_id, task_id, run_id, logical_date, create_task_instance):
@@ -516,6 +556,12 @@ class TestElasticsearchTaskHandler:
     def test_render_log_id(self, ti):
         assert _render_log_id(self.es_task_handler.log_id_template, ti, 1) == self.LOG_ID
 
+    def test_render_log_id_uses_the_stored_region_index_of_a_loop_pass(self):
+        public = _MockTI(map_index=-1)
+        public.region_index = 3
+        assert _render_log_id("{map_index}", public, 1) == "3"
+        assert _render_log_id("{map_index}", _MockTI(map_index=4), 1) == "4"
+
     def test_clean_date(self):
         clean_logical_date = _clean_date(timezone.datetime(2016, 7, 8, 9, 10, 11, 12))
         assert clean_logical_date == "2016_07_08T09_10_11_000012"
@@ -679,6 +725,60 @@ class TestTaskHandlerHelpers:
     def test_self_not_valid_arg(self):
         assert "self" not in VALID_ES_CONFIG_KEYS
 
+    @pytest.mark.parametrize(
+        ("section", "option"),
+        [
+            ("elasticsearch", "host"),
+            ("elasticsearch_configs", "api_key"),
+            ("elasticsearch_configs", "basic_auth"),
+            ("elasticsearch_configs", "bearer_auth"),
+            ("elasticsearch_configs", "http_auth"),
+        ],
+    )
+    def test_connection_options_are_sensitive(self, section, option):
+        assert (section, option) in conf.sensitive_config_values
+
+    def test_unset_client_auth_options_are_not_passed_to_client(self):
+        args_from_config = get_es_kwargs_from_config().keys()
+        assert args_from_config.isdisjoint({"api_key", "basic_auth", "bearer_auth", "http_auth"})
+
+    @conf_vars({("elasticsearch_configs", "api_key"): "some_api_key"})
+    def test_configured_api_key_is_passed_to_client(self):
+        assert get_es_kwargs_from_config()["api_key"] == "some_api_key"
+
+    @pytest.mark.skipif(
+        not AIRFLOW_V_3_2_PLUS, reason="Secret-backend lookup on conf exists only in Airflow 3.2+"
+    )
+    def test_api_key_secret_env_var_is_resolved(self, monkeypatch):
+        monkeypatch.setenv("AIRFLOW__ELASTICSEARCH_CONFIGS__API_KEY_SECRET", "es/api_key")
+        with mock.patch.object(
+            conf, "_get_config_value_from_secret_backend", autospec=True, return_value="key-from-backend"
+        ) as mock_backend:
+            kwargs = get_es_kwargs_from_config()
+        mock_backend.assert_any_call("es/api_key")
+        assert kwargs["api_key"] == "key-from-backend"
+        assert "api_key_secret" not in kwargs
+
+    @conf_vars({("elasticsearch_configs", "basic_auth_cmd"): "printf user:pass"})
+    def test_basic_auth_cmd_config_option_is_resolved(self):
+        kwargs = get_es_kwargs_from_config()
+        assert kwargs["basic_auth"] == ("user", "pass")
+        assert "basic_auth_cmd" not in kwargs
+
+    @pytest.mark.parametrize("option", ["basic_auth", "http_auth"])
+    @pytest.mark.parametrize(
+        "value",
+        [
+            pytest.param("user:pa:ss", id="plain"),
+            pytest.param("dXNlcjpwYTpzcw==", id="base64-encoded"),
+        ],
+    )
+    def test_basic_auth_sends_encoded_credentials(self, option, value):
+        with conf_vars({("elasticsearch_configs", option): value}):
+            client = elasticsearch.Elasticsearch("http://localhost:9200", **get_es_kwargs_from_config())
+
+        assert client._headers["authorization"] == "Basic dXNlcjpwYTpzcw=="
+
 
 class TestElasticsearchRemoteLogIO:
     @pytest.fixture(autouse=True)
@@ -706,6 +806,7 @@ class TestElasticsearchRemoteLogIO:
         file_path.write_text("\n".join(json.dumps(log) for log in sample_logs) + "\n")
         return file_path
 
+    @patch("airflow.providers.elasticsearch.log.es_task_handler.AIRFLOW_V_3_4_PLUS", True)
     def test_write_to_stdout(self, tmp_json_file, ti, capsys):
         self.elasticsearch_io.write_to_es = False
         self.elasticsearch_io.upload(tmp_json_file, ti)
@@ -714,6 +815,7 @@ class TestElasticsearchRemoteLogIO:
         stdout_lines = captured.out.strip().splitlines()
         log_entries = [json.loads(line) for line in stdout_lines]
         assert [entry["message"] for entry in log_entries] == ["start", "processing", "end"]
+        assert {entry["ti_id"] for entry in log_entries} == {str(ti.id)}
 
     def test_invalid_task_log_file_path(self, ti):
         with (
@@ -816,7 +918,7 @@ class TestElasticsearchRemoteLogIO:
         query = {
             "bool": {
                 "filter": [{"range": {self.elasticsearch_io.offset_field: {"gt": 2}}}],
-                "must": [{"match_phrase": {"log_id": log_id}}],
+                "must": _build_log_query(log_id, ti),
             }
         }
 
@@ -881,6 +983,9 @@ class TestElasticsearchRemoteLogIO:
 
     def test_upload_returns_early_when_ti_is_none(self, tmp_json_file):
         self.elasticsearch_io.upload(tmp_json_file, ti=None)
+
+    def test_read_returns_no_logs_when_ti_is_none(self):
+        assert self.elasticsearch_io.read("executor_callbacks/dag/run/cb", None) == ([], [])
 
 
 class TestFormatErrorDetail:

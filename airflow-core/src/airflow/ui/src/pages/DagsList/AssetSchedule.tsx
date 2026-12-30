@@ -19,18 +19,16 @@
 import { useState } from "react";
 
 import { Button, HStack, Text } from "@chakra-ui/react";
-import dayjs from "dayjs";
 import { useTranslation } from "react-i18next";
 import { FiAlertTriangle, FiDatabase } from "react-icons/fi";
-
-import { useAssetServiceGetDagAssetQueuedEvents, useAssetServiceNextRunAssets } from "openapi/queries";
-import type { NextRunAssetEventResponse } from "openapi/requests/types.gen";
 
 import { Popover, RouterLink, Tooltip } from "src/system-components";
 
 import { AssetExpression, type ExpressionType } from "src/components/AssetExpression";
 import { RollupKeyChecklistPopover } from "src/components/RollupKeyChecklist";
 import { TruncatedText } from "src/components/TruncatedText";
+
+import { useNextRunAssetEvents } from "src/queries/useNextRunAssetEvents";
 
 import { PartitionScheduleModal } from "./PartitionScheduleModal";
 
@@ -72,36 +70,9 @@ const PartitionSchedule = ({ dagId, hasInactiveAsset, isLoading, pendingCount }:
 export const AssetSchedule = ({ assetExpression, dagId, timetablePartitioned, timetableSummary }: Props) => {
   const { t: translate } = useTranslation(["dags", "common"]);
 
-  const { data: nextRun, isLoading: isNextRunLoading } = useAssetServiceNextRunAssets({ dagId });
-  const { data: queuedEventsData, isLoading: isQueuedEventsLoading } = useAssetServiceGetDagAssetQueuedEvents(
-    { dagId },
-    undefined,
-    { enabled: !timetablePartitioned },
-  );
-
-  const nextRunEvents: Array<NextRunAssetEventResponse> = nextRun?.events ?? [];
-  const queuedAssetEvents = new Map<number, string>();
-
-  if (!timetablePartitioned) {
-    for (const event of queuedEventsData?.queued_events ?? []) {
-      // Keep a single event timestamp per asset, using the latest one when duplicates exist.
-      const existingEventDate = queuedAssetEvents.get(event.asset_id);
-
-      if (existingEventDate === undefined || dayjs(event.created_at).isAfter(existingEventDate)) {
-        queuedAssetEvents.set(event.asset_id, event.created_at);
-      }
-    }
-  }
-
-  // Fully satisfied assets (used for the button count label).
-  const pendingEvents = nextRunEvents.flatMap((event) => {
-    if (timetablePartitioned) {
-      return event.last_update === null ? [] : [event];
-    }
-
-    const queuedAt = queuedAssetEvents.get(event.id);
-
-    return queuedAt === undefined ? [] : [{ ...event, last_update: event.last_update ?? queuedAt }];
+  const { isLoading, nextRun, nextRunEvents, pendingEvents } = useNextRunAssetEvents({
+    dagId,
+    timetablePartitioned,
   });
 
   // For partitioned Dags, also include partially-received assets in the popover visualization.
@@ -118,13 +89,15 @@ export const AssetSchedule = ({ assetExpression, dagId, timetablePartitioned, ti
         0,
       )
     : pendingEvents.length;
+  // `events` only carries the assets the caller may read, so the total and the
+  // layout branches below come from `scheduling_asset_count` instead — the schedule
+  // a Dag shows should not change with who is looking at it.
+  const schedulingAssetCount = nextRun?.scheduling_asset_count ?? 0;
   const scheduledTotal = timetablePartitioned
     ? nextRunEvents.reduce((sum, event) => sum + (event.required_count ?? 1), 0)
-    : nextRunEvents.length;
+    : schedulingAssetCount;
 
-  const isLoading = isNextRunLoading || (!timetablePartitioned && isQueuedEventsLoading);
-
-  if (!nextRunEvents.length) {
+  if (!schedulingAssetCount) {
     return (
       <HStack>
         <FiDatabase style={{ display: "inline", flexShrink: 0 }} />
@@ -160,7 +133,7 @@ export const AssetSchedule = ({ assetExpression, dagId, timetablePartitioned, ti
     // pendingCount === 1: render single-asset view with inactive warning.
     const [partitionedAsset] = nextRunEvents;
 
-    if (nextRunEvents.length === 1 && partitionedAsset !== undefined) {
+    if (schedulingAssetCount === 1 && partitionedAsset !== undefined) {
       const requiredCount = partitionedAsset.required_count ?? 1;
       const receivedCount = partitionedAsset.received_count ?? 0;
       const requiredKeys = partitionedAsset.required_keys ?? [];
@@ -214,7 +187,7 @@ export const AssetSchedule = ({ assetExpression, dagId, timetablePartitioned, ti
 
   const [asset] = nextRunEvents;
 
-  if (nextRunEvents.length === 1 && asset !== undefined) {
+  if (schedulingAssetCount === 1 && asset !== undefined) {
     const requiredCount = asset.required_count ?? 1;
     const receivedCount = asset.received_count ?? 0;
     const requiredKeys = asset.required_keys ?? [];
@@ -248,7 +221,6 @@ export const AssetSchedule = ({ assetExpression, dagId, timetablePartitioned, ti
   }
 
   return (
-    // eslint-disable-next-line jsx-a11y/no-autofocus
     <Popover.Root autoFocus={false} lazyMount positioning={{ placement: "bottom-end" }} unmountOnExit>
       <Popover.Trigger asChild>
         <Button loading={isLoading} paddingInline={0} variant="ghost">

@@ -42,6 +42,7 @@ configuring an Airflow environment.
     operator/index
     timetable
     custom-view-plugin
+    custom-action-plugin
     listener-plugin
     customize-ui
     custom-operator
@@ -51,6 +52,7 @@ configuring an Airflow environment.
     connection
     variable
     setup-and-teardown
+    task-group
     run-behind-proxy
     run-with-systemd
     define-extra-link

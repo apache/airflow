@@ -16,7 +16,7 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import "@testing-library/jest-dom";
+import "@testing-library/jest-dom/vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -43,7 +43,6 @@ vi.mock("src/queries/useConfig", () => ({
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
     i18n: { language: "en" },
-    // eslint-disable-next-line id-length
     t: (key: string, options?: Record<string, unknown>) =>
       key === "health.instances.title"
         ? `${options?.title as string} — ${options?.status as string} (${options?.count as number})`

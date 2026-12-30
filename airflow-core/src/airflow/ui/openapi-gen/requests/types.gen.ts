@@ -78,6 +78,9 @@ export type AssetEventResponse = {
     source_dag_id?: string | null;
     source_run_id?: string | null;
     source_map_index: number;
+    source_task_instance_id?: string | null;
+    source_region_id?: string | null;
+    source_region_index?: number | null;
     created_dagruns: Array<DagRunAssetReference>;
     timestamp: string;
     partition_key?: string | null;
@@ -159,6 +162,7 @@ export type AssetResponse = {
     extra?: {
     [key: string]: JsonValue;
 } | null;
+    description?: string | null;
     created_at: string;
     updated_at: string;
     scheduled_dags: Array<DagScheduleAssetReference>;
@@ -193,6 +197,10 @@ export type AssetStateStoreLastUpdatedBy = {
     run_id?: string | null;
     task_id?: string | null;
     map_index?: number | null;
+    task_instance_id?: string | null;
+    region_id?: string;
+    region_index?: number;
+    try_number?: number | null;
 };
 
 /**
@@ -215,12 +223,27 @@ export type AssetStateStoreResponse = {
 export type AssetStateStoreWriterKind = 'task' | 'watcher' | 'api';
 
 /**
+ * Payload for pausing or resuming an asset watcher.
+ */
+export type AssetWatcherPatchBody = {
+    is_paused: boolean;
+};
+
+/**
  * Asset watcher serializer for responses.
  */
 export type AssetWatcherResponse = {
     name: string;
+    /**
+     * The watcher's trigger; `GET /triggers/{trigger_id}` has its state.
+     */
     trigger_id: number;
     created_date: string;
+    /**
+     * Status of the watcher's trigger, as in `GET /triggers`.
+     */
+    status: TriggerStatus;
+    is_paused: boolean;
 };
 
 /**
@@ -282,6 +305,10 @@ export type BackfillPostBody = {
      * Run on the latest bundle version of the Dag for each backfilled run. If not specified, falls back to the DAG-level ``rerun_with_latest_version`` parameter, then the ``[core] rerun_with_latest_version`` config option, and finally ``True`` (the historical default for backfills).
      */
     run_on_latest_version?: boolean | null;
+    /**
+     * Drain the Dag together with the backfill. Draining changes the whole Dag: unfinished runs can start or resume except those held by paused backfills. No scheduled runs are created, and the Dag pauses once all unfinished runs finish. Paused backfills must be resumed for draining to complete. Requires the same permission as pausing the Dag. Ignored by the dry-run endpoint.
+     */
+    drain_dag?: boolean;
 };
 
 /**
@@ -482,6 +509,10 @@ export type BulkDAGRunClearBody = {
      * (Experimental) Run on the latest bundle version of the Dag after clearing. If not specified, falls back to the DAG-level ``rerun_with_latest_version`` parameter, then the ``[core] rerun_with_latest_version`` config option, and finally ``False``.
      */
     run_on_latest_version?: boolean | null;
+    /**
+     * Keep the task state store entries of the cleared task instances so the next attempt resumes from them. By default they are discarded, so the task starts over.
+     */
+    keep_task_state?: boolean;
     note?: string | null;
     dag_runs?: Array<BulkDAGRunBody>;
 };
@@ -585,6 +616,8 @@ export type BulkResponse = {
  */
 export type BulkTaskInstanceBody = {
     new_state?: TaskInstanceState | null;
+    region_id?: string | null;
+    region_index?: number | null;
     note?: string | null;
     include_upstream?: boolean;
     include_downstream?: boolean;
@@ -693,6 +726,11 @@ export type BulkUpdateAction_VariableBody_ = {
 };
 
 /**
+ * All possible states of callbacks.
+ */
+export type CallbackState = 'scheduled' | 'pending' | 'queued' | 'running' | 'success' | 'failed';
+
+/**
  * Request body for the clearPartitions endpoint (column-reset: set partition fields to None).
  */
 export type ClearPartitionsBody = {
@@ -760,9 +798,25 @@ export type ClearTaskInstancesBody = {
      * Clear every task in this task group. Mutually exclusive with `task_ids`. The group's tasks are resolved on the server from the dag structure, so all of them are targeted regardless of how many there are.
      */
     task_group_id?: string | null;
+    /**
+     * Exact current executions in one DAG run. Mutually exclusive with task_ids and task_group_id.
+     */
+    task_instance_ids?: Array<(string)> | null;
+    /**
+     * Selected execution IDs whose entire mapped expansion should be cleared.
+     */
+    whole_expansion_ids?: Array<(string)>;
+    /**
+     * Clear later iterations when the selection includes a loop gate.
+     */
+    include_later_loop_iterations?: boolean;
     dag_run_id?: string | null;
     include_upstream?: boolean;
     include_downstream?: boolean;
+    /**
+     * Also clear the tasks in other Dags that the cleared tasks recorded as external clear targets (for example through ``ExternalTaskMarker``), with their downstream tasks. If not specified, follows ``include_downstream``.
+     */
+    include_dependent_dags?: boolean | null;
     include_future?: boolean;
     include_past?: boolean;
     /**
@@ -775,6 +829,17 @@ export type ClearTaskInstancesBody = {
      */
     keep_task_state?: boolean;
     note?: string | null;
+};
+
+/**
+ * Login methods the auth manager offers to command-line clients, named as in RFC 8414.
+ */
+export type CliLoginMetadataResponse = {
+    grant_types_supported: Array<(string)>;
+    code_challenge_methods_supported: Array<(string)>;
+    authorization_endpoint: string | null;
+    device_authorization_endpoint: string | null;
+    token_endpoint: string | null;
 };
 
 /**
@@ -841,6 +906,26 @@ export type ConnectionResponse = {
     password: string | null;
     extra: string | null;
     team_name: string | null;
+};
+
+/**
+ * Connection to test.
+ *
+ * Either only ``connection_id``, to test the stored connection as it is, or a complete
+ * connection, tested exactly as given. A stored connection's secrets are never
+ * combined with a connection supplied in the request.
+ */
+export type ConnectionTestBody = {
+    connection_id: string;
+    conn_type?: string | null;
+    description?: string | null;
+    host?: string | null;
+    login?: string | null;
+    schema?: string | null;
+    port?: number | null;
+    password?: string | null;
+    extra?: string | null;
+    team_name?: string | null;
 };
 
 /**
@@ -969,6 +1054,7 @@ export type DAGDetailsResponse = {
     is_favorite?: boolean;
     active_runs_count?: number;
     team_name?: string | null;
+    latest_dag_version: DagVersionResponse | null;
     /**
      * Whether this Dag's schedule supports backfilling.
      */
@@ -984,10 +1070,6 @@ export type DAGDetailsResponse = {
      * @deprecated
      */
     readonly concurrency: number;
-    /**
-     * Return the latest DagVersion.
-     */
-    readonly latest_dag_version: DagVersionResponse | null;
 };
 
 /**
@@ -1055,6 +1137,10 @@ export type DAGRunClearBody = {
      * (Experimental) Run on the latest bundle version of the Dag after clearing. If not specified, falls back to the DAG-level ``rerun_with_latest_version`` parameter, then the ``[core] rerun_with_latest_version`` config option, and finally ``False``.
      */
     run_on_latest_version?: boolean | null;
+    /**
+     * Keep the task state store entries of the cleared task instances so the next attempt resumes from them. By default they are discarded, so the task starts over.
+     */
+    keep_task_state?: boolean;
     note?: string | null;
 };
 
@@ -1231,7 +1317,7 @@ export type DagBundleDetailResponse = {
      */
     last_refreshed: string | null;
     /**
-     * A link to view the bundle at ``version``, when one is configured and the caller may read Dag versions.
+     * A link to view the bundle at ``version``. Null when the bundle has no URL template, when the template needs a version and the bundle has not been refreshed yet, or when the template cannot be rendered.
      */
     bundle_url: string | null;
     /**
@@ -1239,11 +1325,11 @@ export type DagBundleDetailResponse = {
      */
     team_name: string | null;
     /**
-     * Number of Dag import errors recorded against this bundle that the caller is permitted to see, counted on the same terms as ``GET /importErrors``. Null when the caller may not read import errors.
+     * Number of Dag import errors recorded against the bundle. Reading the errors themselves is authorized separately, through ``GET /importErrors``.
      */
-    import_error_count: number | null;
+    import_error_count: number;
     /**
-     * Number of live Dags recorded against the bundle that the caller is permitted to see, counted on the same terms as ``GET /dags``.
+     * Number of live Dags recorded against the bundle, including Dags the caller may not read.
      */
     dag_count: number;
 };
@@ -1262,7 +1348,7 @@ export type DagBundleFileCollectionResponse = {
 export type DagBundleFileResponse = {
     relative_fileloc: string;
     /**
-     * Number of live Dags the file defines that the caller may read.
+     * Number of live Dags the file defines, including Dags the caller may not read.
      */
     dag_count: number;
     /**
@@ -1274,9 +1360,13 @@ export type DagBundleFileResponse = {
      */
     last_parse_duration: number | null;
     /**
-     * Number of import errors recorded against the file, which is at most one. Null when the caller may not read import errors -- deliberately not zero, which would read as a file with nothing wrong.
+     * Number of import errors recorded against the file, which is at most one. Reading the error itself is authorized separately, through ``GET /importErrors``.
      */
-    import_error_count: number | null;
+    import_error_count: number;
+    /**
+     * Whether the caller may read the file's import error through ``GET /importErrors``, possibly with its stack trace redacted. Always false when the file has no error.
+     */
+    can_read_import_error: boolean;
 };
 
 /**
@@ -1297,7 +1387,7 @@ export type DagBundleResponse = {
      */
     last_refreshed: string | null;
     /**
-     * A link to view the bundle at ``version``, when one is configured and the caller may read Dag versions.
+     * A link to view the bundle at ``version``. Null when the bundle has no URL template, when the template needs a version and the bundle has not been refreshed yet, or when the template cannot be rendered.
      */
     bundle_url: string | null;
     /**
@@ -1305,9 +1395,9 @@ export type DagBundleResponse = {
      */
     team_name: string | null;
     /**
-     * Number of Dag import errors recorded against this bundle that the caller is permitted to see, counted on the same terms as ``GET /importErrors``. Null when the caller may not read import errors.
+     * Number of Dag import errors recorded against the bundle. Reading the errors themselves is authorized separately, through ``GET /importErrors``.
      */
-    import_error_count: number | null;
+    import_error_count: number;
 };
 
 /**
@@ -1422,6 +1512,100 @@ export type DagTagResponse = {
 };
 
 /**
+ * What part of a Dag a difference belongs to. Mirrors ``DiffCategory``.
+ */
+export type DagVersionDiffCategory = 'asset' | 'authorization' | 'callback' | 'deadline' | 'dependency' | 'metadata' | 'param' | 'provenance' | 'schedule' | 'task' | 'unknown';
+
+/**
+ * One structural difference between two stored Dag versions.
+ */
+export type DagVersionDiffChangeResponse = {
+    path: string;
+    operation: DagVersionDiffOperation;
+    category: DagVersionDiffCategory;
+    impact: DagVersionDiffImpact;
+    /**
+     * How many underlying changes this record stands for. Always 1 when values are disclosed, since each change is then its own record; a redacted record merges every change sharing its path and operation.
+     */
+    occurrence_count: number;
+    /**
+     * SHA-256 over the canonical JSON of `before_value`. Present only when values are disclosed, and null when the change has no before side.
+     */
+    before_digest?: string | null;
+    /**
+     * SHA-256 over the canonical JSON of `after_value`. Present only when values are disclosed, and null when the change has no after side.
+     */
+    after_digest?: string | null;
+    /**
+     * The value this path held in the base version. Present only when values are disclosed, and omitted entirely when the change has no before side — which is how an absent side is told apart from a stored null.
+     */
+    before_value?: unknown;
+    /**
+     * The value this path holds in the target version. Present only when values are disclosed, and omitted entirely when the change has no after side — which is how an absent side is told apart from a stored null.
+     */
+    after_value?: unknown;
+};
+
+/**
+ * What a difference affects. Mirrors ``DiffImpact``.
+ */
+export type DagVersionDiffImpact = 'authorization' | 'execution' | 'metadata' | 'provenance' | 'unknown';
+
+/**
+ * Whether a comparison could be made at all.
+ */
+export type DagVersionDiffMode = 'observed_state' | 'unavailable';
+
+/**
+ * How a difference presents at its path.
+ */
+export type DagVersionDiffOperation = 'added' | 'removed' | 'changed';
+
+/**
+ * Observed-state difference between two stored Dag versions.
+ */
+export type DagVersionDiffResponse = {
+    /**
+     * Wire format of this payload. Incremented when its shape changes.
+     */
+    diff_schema_version: number;
+    base_version_number: number;
+    target_version_number: number;
+    serializer_versions: DagVersionDiffSerializerVersions;
+    mode: DagVersionDiffMode;
+    /**
+     * Why no comparison could be made. Populated only when `mode` is `unavailable`.
+     */
+    unavailable_reason?: string | null;
+    values_status: DagVersionDiffValuesStatus;
+    /**
+     * Whether a change at a path not already in `changes` was dropped to stay within `max_changes`. Paths that are absent are absent, not unchanged.
+     */
+    truncated: boolean;
+    /**
+     * Underlying changes across every disclosed path, not the number of records. Exact when `truncated` is false; a lower bound when it is true, because the changes at dropped paths are not counted.
+     */
+    total_changes: number;
+    changes: Array<DagVersionDiffChangeResponse>;
+};
+
+/**
+ * Which Dag serializer format each compared version was stored under.
+ *
+ * Unrelated to ``diff_schema_version``, which versions this payload rather than the
+ * serialized Dags it describes.
+ */
+export type DagVersionDiffSerializerVersions = {
+    base: number | null;
+    target: number | null;
+};
+
+/**
+ * Whether values were disclosed. Mirrors ``ValuesStatus``.
+ */
+export type DagVersionDiffValuesStatus = 'available' | 'unavailable';
+
+/**
  * Dag Version serializer for responses.
  */
 export type DagVersionResponse = {
@@ -1441,7 +1625,7 @@ export type DagVersionResponse = {
  * This is the set of allowable values for the ``warning_type`` field
  * in the DagWarning model.
  */
-export type DagWarningType = 'asset conflict' | 'duplicate dag id' | 'non-existent pool' | 'runtime varying value';
+export type DagWarningType = 'asset conflict' | 'asset partition pending' | 'duplicate dag id' | 'non-existent pool' | 'runtime varying value' | 'task group cycle';
 
 /**
  * How much of a component's work has a live instance covering it.
@@ -1466,11 +1650,26 @@ export type DryRunBackfillResponse = {
 };
 
 /**
- * Event Log Collection Response.
+ * Event Log collection response supporting both offset and cursor pagination.
  */
 export type EventLogCollectionResponse = {
     event_logs: Array<EventLogResponse>;
+    /**
+     * Number of matching items. For offset pagination this is the exact total. For cursor pagination it is capped at ``total_entries_limit``; a value equal to that limit means at least that many items match.
+     */
     total_entries: number;
+    /**
+     * Cap applied to ``total_entries`` under cursor pagination. ``null`` for offset pagination, where ``total_entries`` is exact.
+     */
+    total_entries_limit?: number | null;
+    /**
+     * Token pointing to the next page. Populated for cursor pagination, ``null`` when using offset pagination or when there is no next page.
+     */
+    next_cursor?: string | null;
+    /**
+     * Token pointing to the previous page. Populated for cursor pagination, ``null`` when using offset pagination or when on the first page.
+     */
+    previous_cursor?: string | null;
 };
 
 /**
@@ -1479,6 +1678,7 @@ export type EventLogCollectionResponse = {
 export type EventLogResponse = {
     event_log_id: number;
     when: string;
+    task_instance_id?: string | null;
     dag_id: string | null;
     task_id: string | null;
     run_id: string | null;
@@ -1492,6 +1692,27 @@ export type EventLogResponse = {
     dag_display_name?: string | null;
     task_display_name?: string | null;
     team_name?: string | null;
+};
+
+/**
+ * Executor info serializer for responses.
+ */
+export type ExecutorInfoResponse = {
+    status: HealthStatus | null;
+    latest_executor_heartbeat: string | null;
+    detailed_status: DetailedHealthStatus | null;
+    instances?: Array<ExecutorInstanceInfoResponse> | null;
+};
+
+/**
+ * Executor instance info serializer for responses.
+ */
+export type ExecutorInstanceInfoResponse = {
+    hostname: string | null;
+    executor: string | null;
+    latest_executor_heartbeat: string | null;
+    team_names: Array<(string)>;
+    health_check_result: HealthCheckResult | null;
 };
 
 /**
@@ -1512,6 +1733,7 @@ export type ExternalViewResponse = {
     category?: string | null;
     nav_top_level?: boolean | null;
     applies_to?: PluginAppliesToResponse | null;
+    show_icon_with_label?: boolean | null;
     href: string;
     destination?: 'nav' | 'dag' | 'dag_run' | 'task' | 'task_instance' | 'asset' | 'base';
     [key: string]: unknown | string;
@@ -1638,6 +1860,17 @@ export type HTTPValidationError = {
 };
 
 /**
+ * Explicit outcome of a component's own last health check.
+ *
+ * Separate from whether the Job row itself is alive: a row can be alive (recent heartbeat) while
+ * this stays UNKNOWN because the check hasn't completed yet, raised, or was never implemented.
+ * Collapsing all of that into "no heartbeat means unhealthy" makes a real failure indistinguishable
+ * from "never checked" or "check is hanging", which is why this is a value of its own rather than
+ * being inferred from heartbeat recency.
+ */
+export type HealthCheckResult = 'healthy' | 'unhealthy' | 'unknown';
+
+/**
  * Health serializer for responses.
  */
 export type HealthInfoResponse = {
@@ -1645,6 +1878,7 @@ export type HealthInfoResponse = {
     scheduler: SchedulerInfoResponse;
     triggerer: TriggererInfoResponse;
     dag_processor?: DagProcessorInfoResponse | null;
+    executor?: ExecutorInfoResponse | null;
 };
 
 /**
@@ -1714,6 +1948,17 @@ export type LastAssetEventResponse = {
 };
 
 /**
+ * A task execution's position in an enclosing loop.
+ */
+export type LoopIterationResponse = {
+    loop_id: string;
+    /**
+     * Position in the enclosing loop, counting from one.
+     */
+    iteration: number;
+};
+
+/**
  * Materialize asset request.
  */
 export type MaterializeAssetBody = {
@@ -1728,6 +1973,10 @@ export type MaterializeAssetBody = {
     note?: string | null;
     partition_key?: string | null;
     bundle_version?: string | null;
+    /**
+     * Drain the Dag together with this run. Draining changes the whole Dag: unfinished runs can start or resume except those held by paused backfills. No scheduled runs are created, and the Dag pauses once all unfinished runs finish. Paused backfills must be resumed for draining to complete. Requires the same permission as pausing the Dag.
+     */
+    drain_dag?: boolean;
 };
 
 /**
@@ -1743,6 +1992,8 @@ export type NewTaskResponse = {
  */
 export type PatchTaskInstanceBody = {
     new_state?: TaskInstanceState | null;
+    region_id?: string | null;
+    region_index?: number | null;
     note?: string | null;
     include_upstream?: boolean;
     include_downstream?: boolean;
@@ -1751,14 +2002,17 @@ export type PatchTaskInstanceBody = {
 };
 
 /**
- * Serializer for the optional Dag/task scoping criteria of a UI plugin.
+ * Serializer for the optional scoping criteria of a UI plugin.
+ *
+ * An open map of dotted field path to the values that path may take -- not a closed set of
+ * criteria. ``{"state": ["failed"], "dag.tags.name": ["ml"]}`` scopes to failed entities of
+ * ml-tagged Dags. An unqualified path is rooted at the entity the ``destination`` is about;
+ * a path may instead name a related record (``dag``, ``dag_run``, ``task``, ``task_instance``)
+ * as its first segment. Matching is equality against the listed values, OR within a path and
+ * AND across paths, and is evaluated client-side.
  */
 export type PluginAppliesToResponse = {
-    dag_tags?: Array<(string)> | null;
-    dag_ids?: Array<(string)> | null;
-    task_ids?: Array<(string)> | null;
-    operators?: Array<(string)> | null;
-    operator_names?: Array<(string)> | null;
+    [key: string]: Array<(string)>;
 };
 
 /**
@@ -1786,6 +2040,36 @@ export type PluginImportErrorResponse = {
 };
 
 /**
+ * Serializer for a UI action that opens a URL.
+ */
+export type PluginLinkActionResponse = {
+    name: string;
+    destination: 'dag' | 'dag_run' | 'task_instance';
+    icon?: string | null;
+    icon_dark_mode?: string | null;
+    applies_to?: PluginAppliesToResponse | null;
+    action_type: "link";
+    href: string;
+    [key: string]: unknown | string | "link";
+};
+
+export type destination2 = 'dag' | 'dag_run' | 'task_instance';
+
+/**
+ * Serializer for a UI action that mounts a React component behind a button.
+ */
+export type PluginReactActionResponse = {
+    name: string;
+    destination: 'dag' | 'dag_run' | 'task_instance';
+    icon?: string | null;
+    icon_dark_mode?: string | null;
+    applies_to?: PluginAppliesToResponse | null;
+    action_type: "react";
+    bundle_url: string;
+    [key: string]: unknown | string | "react";
+};
+
+/**
  * Plugin serializer.
  */
 export type PluginResponse = {
@@ -1800,6 +2084,10 @@ export type PluginResponse = {
      */
     external_views: Array<ExternalViewResponse>;
     react_apps: Array<ReactAppResponse>;
+    /**
+     * User-defined actions rendered on Dag, Dag Run, and Task Instance table rows and header cards.
+     */
+    ui_actions?: Array<(PluginLinkActionResponse | PluginReactActionResponse)>;
     appbuilder_views: Array<AppBuilderViewResponse>;
     /**
      * @deprecated
@@ -1866,11 +2154,184 @@ export type PoolResponse = {
 };
 
 /**
+ * Asset URI scheme handling provided by a provider.
+ */
+export type ProviderAssetUriInfo = {
+    schemes: Array<(string)>;
+    handler?: string | null;
+    factory?: string | null;
+    to_openlineage_converter?: string | null;
+};
+
+/**
  * Provider Collection serializer for responses.
  */
 export type ProviderCollectionResponse = {
     providers: Array<ProviderResponse>;
     total_entries: number;
+};
+
+/**
+ * Configuration option contributed by a provider.
+ */
+export type ProviderConfigOptionInfo = {
+    description?: string | null;
+    version_added?: string | null;
+    type?: string | null;
+    example?: string | number | null;
+    default?: string | number | null;
+    sensitive?: boolean | null;
+    is_template?: boolean | null;
+    see_also?: string | null;
+};
+
+/**
+ * Configuration section contributed by a provider.
+ */
+export type ProviderConfigSectionInfo = {
+    description?: string | null;
+    options?: {
+        [key: string]: ProviderConfigOptionInfo;
+    };
+};
+
+/**
+ * Custom connection field a connection type stores in ``Connection.extra``.
+ */
+export type ProviderConnectionFieldInfo = {
+    label: string;
+    description?: string | null;
+    schema: {
+        [key: string]: unknown;
+    };
+};
+
+/**
+ * Connection type provided by a provider.
+ */
+export type ProviderConnectionTypeInfo = {
+    connection_type: string;
+    hook_class_name: string;
+    hook_name?: string | null;
+    ui_field_behaviour?: ProviderConnectionUiFieldBehaviourInfo | null;
+    conn_fields?: {
+    [key: string]: ProviderConnectionFieldInfo;
+} | null;
+    external_services?: Array<(string)> | null;
+};
+
+/**
+ * Customizations a connection type applies to the standard connection form fields.
+ */
+export type ProviderConnectionUiFieldBehaviourInfo = {
+    hidden_fields?: Array<(string)> | null;
+    relabeling?: {
+    [key: string]: (string);
+} | null;
+    placeholders?: {
+    [key: string]: (string);
+} | null;
+};
+
+/**
+ * Detailed provider serializer for responses.
+ */
+export type ProviderDetailsResponse = {
+    package_name: string;
+    description: string;
+    version: string;
+    documentation_url: string | null;
+    provider_info: ProviderInfoResponse;
+};
+
+/**
+ * SQL dialect provided by a provider.
+ */
+export type ProviderDialectInfo = {
+    dialect_type?: string | null;
+    dialect_class_name?: string | null;
+};
+
+/**
+ * Typed provider metadata (from ``provider.yaml``) exposed by the API.
+ */
+export type ProviderInfoResponse = {
+    package_name?: string | null;
+    name?: string | null;
+    description?: string | null;
+    documentation_url?: string | null;
+    filesystems?: Array<(string)> | null;
+    integrations?: Array<ProviderIntegrationInfo> | null;
+    operators?: Array<ProviderIntegrationModulesInfo> | null;
+    sensors?: Array<ProviderIntegrationModulesInfo> | null;
+    hooks?: Array<ProviderIntegrationModulesInfo> | null;
+    triggers?: Array<ProviderIntegrationModulesInfo> | null;
+    bundles?: Array<ProviderIntegrationModulesInfo> | null;
+    asset_uris?: Array<ProviderAssetUriInfo> | null;
+    dialects?: Array<ProviderDialectInfo> | null;
+    object_storage_providers?: Array<ProviderObjectStorageProviderInfo> | null;
+    transfers?: Array<ProviderTransferInfo> | null;
+    connection_types?: Array<ProviderConnectionTypeInfo> | null;
+    extra_links?: Array<(string)> | null;
+    secrets_backends?: Array<(string)> | null;
+    email_backends?: Array<(string)> | null;
+    logging?: Array<(string)> | null;
+    remote_logging?: Array<ProviderRemoteLoggingInfo> | null;
+    auth_backends?: Array<(string)> | null;
+    auth_managers?: Array<(string)> | null;
+    notifications?: Array<(string)> | null;
+    executors?: Array<(string)> | null;
+    db_managers?: Array<(string)> | null;
+    cli?: Array<(string)> | null;
+    config?: {
+    [key: string]: ProviderConfigSectionInfo;
+} | null;
+    task_decorators?: Array<ProviderTaskDecoratorInfo> | null;
+    plugins?: Array<ProviderPluginInfo> | null;
+    queues?: Array<(string)> | null;
+};
+
+/**
+ * Integration provided by a provider.
+ */
+export type ProviderIntegrationInfo = {
+    integration_name: string;
+    external_doc_url?: string | null;
+    how_to_guide?: Array<(string)> | null;
+    logo?: string | null;
+    tags?: Array<(string)> | null;
+};
+
+/**
+ * Python modules an integration contributes for one kind of functionality.
+ */
+export type ProviderIntegrationModulesInfo = {
+    integration_name: string;
+    python_modules: Array<(string)>;
+};
+
+/**
+ * DataFusion object storage provider provided by a provider.
+ */
+export type ProviderObjectStorageProviderInfo = {
+    storage_type?: string | null;
+    provider_class_name?: string | null;
+};
+
+/**
+ * Plugin provided by a provider.
+ */
+export type ProviderPluginInfo = {
+    name?: string | null;
+    plugin_class?: string | null;
+};
+
+/**
+ * Remote logging IO handler provided by a provider.
+ */
+export type ProviderRemoteLoggingInfo = {
+    classpath: string;
+    scheme: string;
 };
 
 /**
@@ -1881,6 +2342,24 @@ export type ProviderResponse = {
     description: string;
     version: string;
     documentation_url: string | null;
+};
+
+/**
+ * TaskFlow decorator provided by a provider.
+ */
+export type ProviderTaskDecoratorInfo = {
+    name?: string | null;
+    class_name?: string | null;
+};
+
+/**
+ * Transfer operator provided by a provider.
+ */
+export type ProviderTransferInfo = {
+    source_integration_name: string;
+    target_integration_name: string;
+    python_module: string;
+    how_to_guide?: string | null;
 };
 
 /**
@@ -1912,12 +2391,13 @@ export type ReactAppResponse = {
     category?: string | null;
     nav_top_level?: boolean | null;
     applies_to?: PluginAppliesToResponse | null;
+    show_icon_with_label?: boolean | null;
     bundle_url: string;
     destination?: 'nav' | 'dag' | 'dag_run' | 'task' | 'task_instance' | 'asset' | 'base' | 'dashboard' | 'dag_overview' | 'task_overview';
     [key: string]: unknown | string;
 };
 
-export type destination2 = 'nav' | 'dag' | 'dag_run' | 'task' | 'task_instance' | 'asset' | 'base' | 'dashboard' | 'dag_overview' | 'task_overview';
+export type destination3 = 'nav' | 'dag' | 'dag_run' | 'task' | 'task_instance' | 'asset' | 'base' | 'dashboard' | 'dag_overview' | 'task_overview';
 
 /**
  * Internal enum for setting reprocess behavior in a backfill.
@@ -2028,10 +2508,14 @@ export type TaskInstanceHistoryCollectionResponse = {
  * TaskInstanceHistory serializer for responses.
  */
 export type TaskInstanceHistoryResponse = {
+    id: string;
     task_id: string;
     dag_id: string;
     dag_run_id: string;
     map_index: number;
+    region_id?: string;
+    region_index?: number;
+    loop_iteration?: LoopIterationResponse | null;
     start_date: string | null;
     end_date: string | null;
     duration: number | null;
@@ -2054,10 +2538,15 @@ export type TaskInstanceHistoryResponse = {
     executor: string | null;
     executor_config: string;
     dag_version: DagVersionResponse | null;
+    note?: string | null;
     /**
-     * The reason the task instance reached its current state, as recorded by a retry policy. May describe a previous attempt: it is cleared only when the task next starts running, so a task waiting to be retried or re-run can still carry the reason its last attempt ended.
+     * The reason this try ended, as recorded by a retry policy.
      */
     state_reason?: string | null;
+    /**
+     * When a task instance waiting to be retried becomes due. Only set in the up_for_retry state.
+     */
+    retry_at?: string | null;
 };
 
 /**
@@ -2069,6 +2558,10 @@ export type TaskInstanceResponse = {
     dag_id: string;
     dag_run_id: string;
     map_index: number;
+    region_id?: string;
+    region_index?: number;
+    in_loop: boolean;
+    loop_iteration?: LoopIterationResponse | null;
     logical_date: string | null;
     run_after: string;
     start_date: string | null;
@@ -2102,9 +2595,13 @@ export type TaskInstanceResponse = {
     dag_version: DagVersionResponse | null;
     team_name?: string | null;
     /**
-     * The reason the task instance reached its current state, as recorded by a retry policy. May describe a previous attempt: it is cleared only when the task next starts running, so a task waiting to be retried or re-run can still carry the reason its last attempt ended.
+     * The reason the task instance reached its current state, as recorded by a retry policy. May describe a previous attempt: a task waiting to be retried still carries the reason its last attempt ended. It is cleared when the task is cleared and when the next attempt is scheduled or deferred.
      */
     state_reason?: string | null;
+    /**
+     * When a task instance waiting to be retried becomes due. Only set in the up_for_retry state.
+     */
+    retry_at?: string | null;
 };
 
 /**
@@ -2259,6 +2756,39 @@ export type TimeDelta = {
 };
 
 /**
+ * An asset watcher a trigger serves.
+ */
+export type TriggerAssetWatcherReferenceResponse = {
+    asset_id: number;
+    asset_name: string;
+    asset_uri: string;
+    watcher_name: string;
+    is_paused: boolean;
+    /**
+     * The Dags scheduled on the asset (directly or by an asset name or URI reference), which the watcher's events run; only those the caller can read.
+     */
+    scheduled_dag_ids: Array<(string)>;
+};
+
+/**
+ * The callback a trigger runs.
+ */
+export type TriggerCallbackReferenceResponse = {
+    id: string;
+    dag_id: string | null;
+    dag_run_id: string | null;
+    state: CallbackState | null;
+};
+
+/**
+ * Trigger collection response.
+ */
+export type TriggerCollectionResponse = {
+    triggers: Array<TriggerDetailResponse>;
+    total_entries: number;
+};
+
+/**
  * Trigger Dag Run Serializer for POST body.
  */
 export type TriggerDAGRunPostBody = {
@@ -2273,6 +2803,78 @@ export type TriggerDAGRunPostBody = {
     note?: string | null;
     partition_key?: string | null;
     bundle_version?: string | null;
+    /**
+     * Drain the Dag together with this run. Draining changes the whole Dag: unfinished runs can start or resume except those held by paused backfills. No scheduled runs are created, and the Dag pauses once all unfinished runs finish. Paused backfills must be resumed for draining to complete. Requires the same permission as pausing the Dag.
+     */
+    drain_dag?: boolean;
+};
+
+/**
+ * A trigger, who it runs for, and how it is doing; never its kwargs.
+ */
+export type TriggerDetailResponse = {
+    id: number;
+    /**
+     * What the trigger runs for: a deferred `task`, a `callback` or an `asset_watcher`.
+     */
+    kind: TriggerKind;
+    classpath: string;
+    created_date: string;
+    queue: string | null;
+    team_name: string | null;
+    /**
+     * `pending`: not picked up by a triggerer yet. `running`: on a live triggerer and not failed since it last recovered. `failing`: on a live triggerer and failed since it last recovered, that is `consecutive_failures` is above 0; it recovers when it fires an event or stays up for two minutes. `orphaned`: its triggerer stopped sending heartbeats; another triggerer will take it. `finished`: its owner let go, it is kept for the failure-retention window, it will never run again, and it is then deleted.
+     */
+    status: TriggerStatus;
+    /**
+     * When it finished; set only for `finished` triggers.
+     */
+    finished_at?: string | null;
+    /**
+     * Host of the triggerer the trigger is assigned to; whether it is alive is the `orphaned` status.
+     */
+    triggerer_hostname: string | null;
+    /**
+     * Failures since the trigger last recovered.
+     */
+    consecutive_failures: number;
+    /**
+     * When the current run of failures started.
+     */
+    first_failed_at: string | null;
+    last_failed_at: string | null;
+    /**
+     * Exception type and message of the last failure, with secrets masked. It is kept after a recovery; the traceback is in the trigger's logs.
+     */
+    last_error: string | null;
+    /**
+     * When the trigger last fired an event.
+     */
+    last_event_at: string | null;
+    /**
+     * The Dag of the task instance or callback the trigger runs for.
+     */
+    dag_id: string | null;
+    task_instance: TriggerTaskInstanceReferenceResponse | null;
+    callback: TriggerCallbackReferenceResponse | null;
+    /**
+     * The watchers the trigger serves, on the assets the caller can read.
+     */
+    asset_watchers: Array<TriggerAssetWatcherReferenceResponse>;
+};
+
+/**
+ * What a trigger runs for, worked out from what it is used by rather than stored.
+ */
+export type TriggerKind = 'task' | 'callback' | 'asset_watcher';
+
+/**
+ * A trigger's log lines, and whether its continuation token has more to read at once.
+ */
+export type TriggerLogsResponse = {
+    content: Array<StructuredLogMessage> | Array<(string)>;
+    continuation_token: string | null;
+    has_more?: boolean;
 };
 
 /**
@@ -2281,13 +2883,31 @@ export type TriggerDAGRunPostBody = {
 export type TriggerResponse = {
     id: number;
     classpath: string;
-    /**
-     * @deprecated
-     */
-    kwargs: string;
     created_date: string;
     queue: string | null;
     triggerer_id: number | null;
+    /**
+     * Return empty trigger kwargs, kept for backwards compatibility.
+     * @deprecated
+     */
+    readonly kwargs: string;
+};
+
+/**
+ * How a trigger is doing, worked out the same way for every kind from its row and its triggerer's heartbeat.
+ */
+export type TriggerStatus = 'pending' | 'running' | 'failing' | 'orphaned' | 'finished' | 'paused';
+
+/**
+ * The task instance a trigger runs for.
+ */
+export type TriggerTaskInstanceReferenceResponse = {
+    dag_id: string;
+    dag_run_id: string;
+    task_id: string;
+    map_index: number;
+    try_number: number;
+    state: TaskInstanceState | null;
 };
 
 /**
@@ -2317,6 +2937,10 @@ export type UpdateHITLDetailPayload = {
     params_input?: {
         [key: string]: unknown;
     };
+    /**
+     * The ``created_at`` of the request this response answers, exactly as the GET endpoint returned it. When the task has since replaced its request (it asked again after a resume, retry or clear), the response is refused with 409 instead of answering a request the user did not see. Leave it out to answer whatever request is waiting.
+     */
+    request_created_at?: string | null;
 };
 
 export type ValidationError = {
@@ -2381,6 +3005,8 @@ export type XComCreateBody = {
     key: string;
     value: unknown;
     map_index?: number;
+    region_id?: string | null;
+    region_index?: number | null;
 };
 
 /**
@@ -2391,6 +3017,8 @@ export type XComResponse = {
     timestamp: string;
     logical_date: string | null;
     map_index: number;
+    region_id?: string;
+    region_index?: number;
     task_id: string;
     dag_id: string;
     run_id: string;
@@ -2408,6 +3036,8 @@ export type XComResponseNative = {
     timestamp: string;
     logical_date: string | null;
     map_index: number;
+    region_id?: string;
+    region_index?: number;
     task_id: string;
     dag_id: string;
     run_id: string;
@@ -2426,6 +3056,8 @@ export type XComResponseString = {
     timestamp: string;
     logical_date: string | null;
     map_index: number;
+    region_id?: string;
+    region_index?: number;
     task_id: string;
     dag_id: string;
     run_id: string;
@@ -2442,6 +3074,51 @@ export type XComResponseString = {
 export type XComUpdateBody = {
     value: unknown;
     map_index?: number;
+    region_id?: string | null;
+    region_index?: number | null;
+};
+
+/**
+ * Partition keys of an asset with their status.
+ */
+export type AssetPartitionCollectionResponse = {
+    partitions: Array<AssetPartitionResponse>;
+    total_entries: number;
+    status_counts: AssetPartitionStatusCounts;
+};
+
+/**
+ * The latest run of a producing Dag for one partition key.
+ */
+export type AssetPartitionProducerRunResponse = {
+    dag_id: string;
+    run_id: string;
+    state: DagRunState;
+    start_date: string | null;
+    end_date: string | null;
+};
+
+/**
+ * Status of one partition key of an asset.
+ */
+export type AssetPartitionResponse = {
+    partition_key: string;
+    status: 'materialized' | 'in_progress' | 'failed';
+    last_event_id: number | null;
+    last_event_timestamp: string | null;
+    last_producer_run: AssetPartitionProducerRunResponse | null;
+    consumer_runs: Array<DagRunAssetReference>;
+};
+
+export type status = 'materialized' | 'in_progress' | 'failed';
+
+/**
+ * Number of partition keys per status.
+ */
+export type AssetPartitionStatusCounts = {
+    materialized?: number;
+    in_progress?: number;
+    failed?: number;
 };
 
 /**
@@ -2451,9 +3128,22 @@ export type AuthenticatedMeResponse = {
     id: string;
     username: string;
     /**
+     * Human-readable name of the user, as returned by the auth manager.
+     */
+    display_name: string;
+    /**
      * Teams the user has access to. Null when the environment does not run in multi-team mode.
      */
     teams?: Array<(string)> | null;
+};
+
+/**
+ * Dag run progress counts for a backfill.
+ */
+export type BackfillProgressResponse = {
+    success: number;
+    failed: number;
+    total: number;
 };
 
 /**
@@ -2478,12 +3168,14 @@ export type BaseGraphResponse = {
 export type BaseNodeResponse = {
     id: string;
     label: string;
-    type: 'join' | 'task' | 'asset-condition' | 'asset' | 'asset-alias' | 'asset-name-ref' | 'asset-uri-ref' | 'dag' | 'sensor' | 'trigger';
+    type: 'join' | 'task' | 'asset-condition' | 'asset' | 'asset-alias' | 'asset-name-ref' | 'asset-uri-ref' | 'asset-watcher' | 'dag' | 'sensor' | 'trigger';
     team?: string | null;
     asset_condition_type?: 'or-gate' | 'and-gate' | null;
+    trigger_id?: number | null;
+    trigger_status?: TriggerStatus | null;
 };
 
-export type type = 'join' | 'task' | 'asset-condition' | 'asset' | 'asset-alias' | 'asset-name-ref' | 'asset-uri-ref' | 'dag' | 'sensor' | 'trigger';
+export type type = 'join' | 'task' | 'asset-condition' | 'asset' | 'asset-alias' | 'asset-name-ref' | 'asset-uri-ref' | 'asset-watcher' | 'dag' | 'sensor' | 'trigger';
 
 /**
  * Response model for calendar deadline aggregation results.
@@ -2508,6 +3200,7 @@ export type CalendarDeadlineResponse = {
 export type CalendarTimeRangeCollectionResponse = {
     total_entries: number;
     dag_runs: Array<CalendarTimeRangeResponse>;
+    planned_runs_capped: boolean;
 };
 
 /**
@@ -2533,6 +3226,7 @@ export type ConfigResponse = {
     enable_swagger_ui: boolean;
     require_confirmation_dag_change: boolean;
     default_wrap: boolean;
+    default_match_anywhere: boolean;
     test_connection: string;
     dashboard_alert: Array<UIAlert>;
     show_external_log_redirect: boolean;
@@ -2575,6 +3269,21 @@ export type ConnectionHookMetaData = {
     extra_fields: {
     [key: string]: unknown;
 } | null;
+};
+
+/**
+ * Task-instance state counts for a Dag's recent runs.
+ *
+ * The counts cover every running Dag run, or the latest run when none is running;
+ * ``run_ids`` lists those runs. ``state_counts`` only carries states present in them;
+ * task instances without a state yet are keyed as ``no_status``.
+ */
+export type DAGRecentTaskInstanceStateCountsResponse = {
+    dag_id: string;
+    run_ids: Array<(string)>;
+    state_counts: {
+        [key: string]: (number);
+    };
 };
 
 /**
@@ -2670,11 +3379,41 @@ export type DAGWithLatestDagRunsResponse = {
 };
 
 /**
+ * Collection of per-Dag recent task-instance state counts for the Dag list page.
+ */
+export type DAGsRecentTaskInstanceStateCountsCollectionResponse = {
+    dags: Array<DAGRecentTaskInstanceStateCountsResponse>;
+};
+
+/**
  * Collection of per-Dag DagRun-state counts for the Dag list page.
  */
 export type DAGsRunStateCountsCollectionResponse = {
     dags: Array<DAGRunStateCountsResponse>;
     state_count_limit: number;
+};
+
+/**
+ * Number of Dag bundles holding a Dag or an import error the caller may read.
+ */
+export type DagBundleCountResponse = {
+    total_entries: number;
+};
+
+/**
+ * Collection of distinct Dag folders, each scoped to the bundle it belongs to.
+ */
+export type DagFolderCollectionResponse = {
+    folders: Array<DagFolderResponse>;
+    total_entries: number;
+};
+
+/**
+ * A distinct Dag folder (directory of ``relative_fileloc``) within a bundle.
+ */
+export type DagFolderResponse = {
+    bundle_name: string;
+    folder: string;
 };
 
 /**
@@ -2745,7 +3484,37 @@ export type DeadlineResponse = {
     alert_id?: string | null;
     alert_name?: string | null;
     team_name?: string | null;
+    callback_id: string;
+    callback_type: string;
+    callback_state?: CallbackState | null;
+    callback_path?: string | null;
+    /**
+     * The trigger running a triggerer callback, while it runs; see `GET /api/v2/triggers`.
+     */
+    callback_trigger_id?: number | null;
 };
+
+/**
+ * Durable execution history of a task instance, read by the logs banner.
+ */
+export type DurableExecutionResponse = {
+    tries: Array<DurableTryResponse>;
+};
+
+/**
+ * What one try did with the external job.
+ */
+export type DurableTryResponse = {
+    try_number: number | null;
+    decision: 'submitted' | 'resubmitted' | 'reconnected' | 'already_succeeded' | 'resumed';
+    external_id: JsonValue;
+    status: TaskInstanceState | null;
+    submitted_at?: string | null;
+    saved_seconds: number | null;
+    previous_external_id?: JsonValue;
+};
+
+export type decision = 'submitted' | 'resubmitted' | 'reconnected' | 'already_succeeded' | 'resumed';
 
 /**
  * Duration statistics for a DAG across historical runs.
@@ -2770,6 +3539,49 @@ export type EdgeResponse = {
 };
 
 /**
+ * A page of task executions with their region ancestry.
+ */
+export type ExecutionCollectionResponse = {
+    task_instances: Array<ExecutionTaskResponse>;
+    regions: Array<ExecutionRegionResponse>;
+    total_entries: number;
+};
+
+/**
+ * Immutable region structure for interpreting task coordinates.
+ */
+export type ExecutionRegionResponse = {
+    id: string;
+    node_id: string;
+    parent_region_id: string | null;
+    parent_region_index: number | null;
+    forked_from_region_id: string | null;
+    resumes_from_index: number;
+};
+
+/**
+ * A task try together with the coordinates that address it exactly.
+ */
+export type ExecutionTaskResponse = {
+    id: string;
+    dag_id: string;
+    dag_run_id: string;
+    task_id: string;
+    task_display_name: string;
+    region_id?: string;
+    region_index?: number;
+    map_index: number;
+    try_number: number;
+    state: TaskInstanceState | null;
+    start_date: string | null;
+    end_date: string | null;
+    duration: number | null;
+    dag_version_id: string | null;
+    operator: string | null;
+    note?: string | null;
+};
+
+/**
  * Define a menu item that can be added to the menu by auth managers or plugins.
  */
 export type ExtraMenuItem = {
@@ -2790,6 +3602,11 @@ export type GanttResponse = {
  * Task instance data for Gantt chart.
  */
 export type GanttTaskInstance = {
+    id: string;
+    region_id?: string;
+    region_index?: number;
+    loop_iteration?: LoopIterationResponse | null;
+    map_index: number;
     task_id: string;
     task_display_name: string;
     try_number: number;
@@ -2826,6 +3643,10 @@ export type GridNodeResponse = {
     label: string;
     children?: Array<GridNodeResponse> | null;
     is_mapped: boolean | null;
+    is_loop?: boolean | null;
+    loop_max_iterations?: number | null;
+    loop_exit_task_id?: string | null;
+    loop_exit_criteria_doc?: string | null;
     setup_teardown_type?: 'setup' | 'teardown' | null;
     doc_md?: string | null;
 };
@@ -2881,6 +3702,79 @@ export type LightGridTaskInstanceSummary = {
     max_end_date: string | null;
     dag_version_number?: number | null;
     has_note?: boolean;
+    loop_iterations_count?: number | null;
+    latest_region_id?: string | null;
+    latest_region_index?: number | null;
+    retry_at?: string | null;
+    mapped_count?: number | null;
+};
+
+/**
+ * Loop invocations across recent DAG runs.
+ */
+export type LoopHistoryResponse = {
+    dag_id: string;
+    group_id: string;
+    runs: Array<LoopRunSummary>;
+};
+
+/**
+ * One invocation of a loop in a Dag run.
+ */
+export type LoopInvocationResponse = {
+    region_id: string;
+};
+
+/**
+ * Execution state for one existing iteration.
+ */
+export type LoopIterationSummary = {
+    index: number;
+    task_count?: number;
+    state?: TaskInstanceState | null;
+    start_date?: string | null;
+    end_date?: string | null;
+    /**
+     * Why the loop's gate continued or stopped the loop at this iteration, if its until callable said.
+     */
+    decision_reason?: string;
+};
+
+/**
+ * A loop invocation in a recent DAG run.
+ */
+export type LoopRunSummary = {
+    run_id: string;
+    run_after: string;
+    logical_date?: string | null;
+    max_iterations: number;
+    iterations_ran: number;
+    status: 'running' | 'stopped_early' | 'ran_to_cap' | 'failed' | 'skipped' | 'removed';
+    reason?: 'cap_reached' | 'iteration_failed' | null;
+    loop_region_id?: string | null;
+};
+
+export type status2 = 'running' | 'stopped_early' | 'ran_to_cap' | 'failed' | 'skipped' | 'removed';
+
+/**
+ * Runtime state of one loop invocation.
+ */
+export type LoopSummaryResponse = {
+    dag_id: string;
+    run_id: string;
+    group_id: string;
+    max_iterations: number;
+    iterations_ran: number;
+    status: 'running' | 'stopped_early' | 'ran_to_cap' | 'failed' | 'skipped' | 'removed';
+    stopped_at_iteration?: number | null;
+    failed_at_iteration?: number | null;
+    exit_criteria_doc?: string | null;
+    exit_criteria_name?: string | null;
+    reason?: 'cap_reached' | 'iteration_failed' | null;
+    reason_task_id?: string | null;
+    loop_region_id?: string | null;
+    loop_regions?: Array<LoopInvocationResponse>;
+    iterations: Array<LoopIterationSummary>;
 };
 
 /**
@@ -2919,6 +3813,7 @@ export type NextRunAssetEventResponse = {
 export type NextRunAssetsResponse = {
     asset_expression?: AssetExpressionAsset | AssetExpressionAlias | AssetExpressionRef | AssetExpressionAny | AssetExpressionAll | null;
     events: Array<NextRunAssetEventResponse>;
+    scheduling_asset_count?: number;
     pending_partition_count?: number | null;
 };
 
@@ -2928,11 +3823,17 @@ export type NextRunAssetsResponse = {
 export type NodeResponse = {
     id: string;
     label: string;
-    type: 'join' | 'task' | 'asset-condition' | 'asset' | 'asset-alias' | 'asset-name-ref' | 'asset-uri-ref' | 'dag' | 'sensor' | 'trigger';
+    type: 'join' | 'task' | 'asset-condition' | 'asset' | 'asset-alias' | 'asset-name-ref' | 'asset-uri-ref' | 'asset-watcher' | 'dag' | 'sensor' | 'trigger';
     team?: string | null;
     asset_condition_type?: 'or-gate' | 'and-gate' | null;
+    trigger_id?: number | null;
+    trigger_status?: TriggerStatus | null;
     children?: Array<NodeResponse> | null;
     is_mapped?: boolean | null;
+    is_loop?: boolean | null;
+    loop_max_iterations?: number | null;
+    loop_exit_task_id?: string | null;
+    loop_exit_criteria_doc?: string | null;
     tooltip?: string | null;
     setup_teardown_type?: 'setup' | 'teardown' | null;
     operator?: string | null;
@@ -2946,9 +3847,10 @@ export type OklchColor = string;
  * Asset info within a partitioned Dag run detail.
  */
 export type PartitionedDagRunAssetResponse = {
-    asset_id: number;
-    asset_name: string;
-    asset_uri: string;
+    asset_id: number | null;
+    asset_name: string | null;
+    asset_uri: string | null;
+    hidden?: boolean;
     received: boolean;
     received_count: number;
     required_count: number;
@@ -3126,6 +4028,10 @@ export type GetAssetsData = {
      */
     orderBy?: Array<(string)>;
     /**
+     * Return only the assets this trigger's watchers watch.
+     */
+    triggerId?: number | null;
+    /**
      * Exact-match filter on the full asset URI. Compiles to an indexed equality comparison (``uri = ...``). Repeat the parameter (``?uri=a&uri=b``) to match multiple assets.
      */
     uri?: Array<(string)>;
@@ -3195,10 +4101,15 @@ export type GetAssetEventsData = {
     sourceMapIndex?: number | null;
     sourceRunId?: string | null;
     sourceTaskId?: string | null;
+    sourceTaskInstanceId?: string | null;
     timestampGt?: string | null;
     timestampGte?: string | null;
     timestampLt?: string | null;
     timestampLte?: string | null;
+    /**
+     * Return only the events of the assets this trigger's watchers watch.
+     */
+    triggerId?: number | null;
 };
 
 export type GetAssetEventsResponse = AssetEventCollectionResponse;
@@ -3226,6 +4137,10 @@ export type GetAssetQueuedEventsResponse = QueuedEventCollectionResponse;
 export type DeleteAssetQueuedEventsData = {
     assetId: number;
     before?: string | null;
+    /**
+     * Delete queued events of partitioned assets emitted for this partition key whose Dag run has not been created yet, instead of queued events of non-partitioned assets. The key is matched against the partition key the asset event was emitted for, not against the partition keys of the Dag runs the event feeds; a partition mapper can make them differ.
+     */
+    partitionKey?: string | null;
 };
 
 export type DeleteAssetQueuedEventsResponse = void;
@@ -3246,6 +4161,10 @@ export type GetDagAssetQueuedEventsResponse = QueuedEventCollectionResponse;
 export type DeleteDagAssetQueuedEventsData = {
     before?: string | null;
     dagId: string;
+    /**
+     * Delete queued events of partitioned assets emitted for this partition key whose Dag run has not been created yet, instead of queued events of non-partitioned assets. The key is matched against the partition key the asset event was emitted for, not against the partition keys of the Dag runs the event feeds; a partition mapper can make them differ.
+     */
+    partitionKey?: string | null;
 };
 
 export type DeleteDagAssetQueuedEventsResponse = void;
@@ -3262,9 +4181,21 @@ export type DeleteDagAssetQueuedEventData = {
     assetId: number;
     before?: string | null;
     dagId: string;
+    /**
+     * Delete queued events of partitioned assets emitted for this partition key whose Dag run has not been created yet, instead of queued events of non-partitioned assets. The key is matched against the partition key the asset event was emitted for, not against the partition keys of the Dag runs the event feeds; a partition mapper can make them differ.
+     */
+    partitionKey?: string | null;
 };
 
 export type DeleteDagAssetQueuedEventResponse = void;
+
+export type PatchAssetWatcherData = {
+    assetId: number;
+    requestBody: AssetWatcherPatchBody;
+    triggerId: number;
+};
+
+export type PatchAssetWatcherResponse = AssetWatcherResponse;
 
 export type GetAssetsUiData = {
     dagIds?: Array<(string)>;
@@ -3321,14 +4252,66 @@ export type NextRunAssetsData = {
 
 export type NextRunAssetsResponse2 = NextRunAssetsResponse;
 
-export type ListBackfillsData = {
-    dagId: string;
+export type GetAssetPartitionsData = {
+    assetId: number;
     limit?: number;
+    offset?: number;
+    orderBy?: string;
+    partitionKeyPattern?: string | null;
+    status?: Array<('materialized' | 'in_progress' | 'failed')> | null;
+};
+
+export type GetAssetPartitionsResponse = AssetPartitionCollectionResponse;
+
+export type ListBackfillsData = {
+    /**
+     * `true` returns backfills that have not completed yet, `false` returns completed or cancelled ones.
+     */
+    active?: boolean | null;
+    completedAtGt?: string | null;
+    completedAtGte?: string | null;
+    completedAtLt?: string | null;
+    completedAtLte?: string | null;
+    createdAtGt?: string | null;
+    createdAtGte?: string | null;
+    createdAtLt?: string | null;
+    createdAtLte?: string | null;
+    dagId?: string | null;
+    /**
+     * Seconds from creation to completion. Backfills that have not completed have no duration and never match.
+     */
+    durationGt?: number | null;
+    /**
+     * Seconds from creation to completion. Backfills that have not completed have no duration and never match.
+     */
+    durationGte?: number | null;
+    /**
+     * Seconds from creation to completion. Backfills that have not completed have no duration and never match.
+     */
+    durationLt?: number | null;
+    /**
+     * Seconds from creation to completion. Backfills that have not completed have no duration and never match.
+     */
+    durationLte?: number | null;
+    fromDateGt?: string | null;
+    fromDateGte?: string | null;
+    fromDateLt?: string | null;
+    fromDateLte?: string | null;
+    limit?: number;
+    maxActiveRunsGt?: number | null;
+    maxActiveRunsGte?: number | null;
+    maxActiveRunsLt?: number | null;
+    maxActiveRunsLte?: number | null;
     offset?: number;
     /**
      * Attributes to order by, multi criteria sort is supported. Prefix with `-` for descending order. Supported attributes: `id`
      */
     orderBy?: Array<(string)>;
+    reprocessBehavior?: ReprocessBehavior | null;
+    toDateGt?: string | null;
+    toDateGte?: string | null;
+    toDateLt?: string | null;
+    toDateLte?: string | null;
 };
 
 export type ListBackfillsResponse = BackfillCollectionResponse;
@@ -3381,39 +4364,11 @@ export type CreateBackfillDryRunData = {
 
 export type CreateBackfillDryRunResponse = DryRunBackfillCollectionResponse;
 
-export type ListBackfillsUiData = {
-    active?: boolean | null;
-    completedAtGt?: string | null;
-    completedAtGte?: string | null;
-    completedAtLt?: string | null;
-    completedAtLte?: string | null;
-    createdAtGt?: string | null;
-    createdAtGte?: string | null;
-    createdAtLt?: string | null;
-    createdAtLte?: string | null;
-    dagId?: string | null;
-    fromDateGt?: string | null;
-    fromDateGte?: string | null;
-    fromDateLt?: string | null;
-    fromDateLte?: string | null;
-    limit?: number;
-    maxActiveRunsGt?: number | null;
-    maxActiveRunsGte?: number | null;
-    maxActiveRunsLt?: number | null;
-    maxActiveRunsLte?: number | null;
-    offset?: number;
-    /**
-     * Attributes to order by, multi criteria sort is supported. Prefix with `-` for descending order. Supported attributes: `id`
-     */
-    orderBy?: Array<(string)>;
-    reprocessBehavior?: ReprocessBehavior | null;
-    toDateGt?: string | null;
-    toDateGte?: string | null;
-    toDateLt?: string | null;
-    toDateLte?: string | null;
+export type GetBackfillProgressData = {
+    backfillId: number;
 };
 
-export type ListBackfillsUiResponse = BackfillCollectionResponse;
+export type GetBackfillProgressResponse = BackfillProgressResponse;
 
 export type DeleteConnectionData = {
     connectionId: string;
@@ -3479,7 +4434,7 @@ export type BulkConnectionsData = {
 export type BulkConnectionsResponse = BulkResponse;
 
 export type TestConnectionData = {
-    requestBody: ConnectionBody;
+    requestBody: ConnectionTestBody;
 };
 
 export type TestConnectionResponse = ConnectionTestResponse;
@@ -3675,6 +4630,37 @@ export type GetDagRunStatsData = {
 
 export type GetDagRunStatsResponse = DagRunStatsResponse;
 
+export type GetExecutionData = {
+    dagId: string;
+    dagRunId: string;
+    limit?: number;
+    offset?: number;
+    regionId?: string | null;
+    regionIndex?: number | null;
+    taskId?: string | null;
+    tryNumber?: number | null;
+};
+
+export type GetExecutionResponse = ExecutionCollectionResponse;
+
+export type GetDagVersionDiffData = {
+    /**
+     * Version to compare from.
+     */
+    baseVersionNumber: number;
+    dagId: string;
+    /**
+     * Largest number of records `changes` may hold. A repeat of a path already recorded does not count towards it, and `truncated` says whether the bound dropped anything.
+     */
+    maxChanges?: number;
+    /**
+     * Version to compare to.
+     */
+    targetVersionNumber: number;
+};
+
+export type GetDagVersionDiffResponse = DagVersionDiffResponse;
+
 export type GetDagSourceData = {
     accept?: 'application/json' | 'text/plain' | '*/*';
     dagId: string;
@@ -3707,6 +4693,8 @@ export type GetDagBundleFilesData = {
 };
 
 export type GetDagBundleFilesResponse = DagBundleFileCollectionResponse;
+
+export type GetDagBundleCountResponse = DagBundleCountResponse;
 
 export type GetDagStatsData = {
     dagIds?: Array<(string)>;
@@ -3794,7 +4782,7 @@ export type GetDagsData = {
     limit?: number;
     offset?: number;
     /**
-     * Attributes to order by, multi criteria sort is supported. Prefix with `-` for descending order. Supported attributes: `dag_id, dag_display_name, next_dagrun, state, start_date, last_run_state, last_run_start_date`
+     * Attributes to order by, multi criteria sort is supported. Prefix with `-` for descending order. Supported attributes: `dag_id, dag_display_name, next_dagrun, last_run_state, last_run_start_date`
      */
     orderBy?: Array<(string)>;
     owners?: Array<(string)>;
@@ -3939,11 +4927,15 @@ export type GetDagsUiData = {
     limit?: number;
     offset?: number;
     /**
-     * Attributes to order by, multi criteria sort is supported. Prefix with `-` for descending order. Supported attributes: `dag_id, dag_display_name, next_dagrun, state, start_date, last_run_state, last_run_start_date, last_run_run_after`
+     * Attributes to order by, multi criteria sort is supported. Prefix with `-` for descending order. Supported attributes: `dag_id, dag_display_name, next_dagrun, last_run_state, last_run_start_date, last_run_run_after`
      */
     orderBy?: Array<(string)>;
     owners?: Array<(string)>;
     paused?: boolean | null;
+    /**
+     * Filter Dags by the folder (directory of ``relative_fileloc``) they live in. Matches the given folder and all of its subfolders.
+     */
+    relativeFilelocPrefix?: string | null;
     schedulingState?: DagSchedulingState | null;
     tags?: Array<(string)>;
     tagsMatchMode?: 'any' | 'all' | null;
@@ -3964,6 +4956,8 @@ export type GetDagTimetableTypesUiData = {
 
 export type GetDagTimetableTypesUiResponse = DagTimetableTypeCollectionResponse;
 
+export type GetDagFoldersResponse = DagFolderCollectionResponse;
+
 export type GetLatestRunInfoData = {
     dagId: string;
 };
@@ -3976,6 +4970,12 @@ export type GetDagRunStateCountsUiData = {
 
 export type GetDagRunStateCountsUiResponse = DAGsRunStateCountsCollectionResponse;
 
+export type GetRecentTaskInstanceStateCountsUiData = {
+    dagRunIds: Array<(number)>;
+};
+
+export type GetRecentTaskInstanceStateCountsUiResponse = DAGsRecentTaskInstanceStateCountsCollectionResponse;
+
 export type GetEventLogData = {
     eventLogId: number;
 };
@@ -3985,6 +4985,10 @@ export type GetEventLogResponse = EventLogResponse;
 export type GetEventLogsData = {
     after?: string | null;
     before?: string | null;
+    /**
+     * Cursor for keyset-based pagination. Pass an empty string for the first page, then use ``next_cursor`` from the response. When ``cursor`` is provided, ``offset`` is ignored.
+     */
+    cursor?: string | null;
     dagId?: string | null;
     /**
      * Case-insensitive substring match (SQL `ILIKE`). Slower than `dag_id_prefix_pattern` on large tables — see "Filtering with pattern parameters".
@@ -4029,6 +5033,8 @@ export type GetEventLogsData = {
      * Case-sensitive, index-friendly prefix match. See "Filtering with pattern parameters".
      */
     ownerPrefixPattern?: string | null;
+    regionId?: string | null;
+    regionIndex?: number | null;
     runId?: string | null;
     /**
      * Case-insensitive substring match (SQL `ILIKE`). Slower than `run_id_prefix_pattern` on large tables — see "Filtering with pattern parameters".
@@ -4047,6 +5053,7 @@ export type GetEventLogsData = {
      * Case-sensitive, index-friendly prefix match. See "Filtering with pattern parameters".
      */
     taskIdPrefixPattern?: string | null;
+    taskInstanceId?: string | null;
     teams?: Array<(string)>;
     tryNumber?: number | null;
 };
@@ -4057,6 +5064,8 @@ export type GetExtraLinksData = {
     dagId: string;
     dagRunId: string;
     mapIndex?: number;
+    regionId?: string | null;
+    regionIndex?: number | null;
     taskId: string;
     tryNumber?: number | null;
 };
@@ -4066,6 +5075,8 @@ export type GetExtraLinksResponse = ExtraLinkCollectionResponse;
 export type GetTaskInstanceData = {
     dagId: string;
     dagRunId: string;
+    regionId?: string | null;
+    regionIndex?: number | null;
     taskId: string;
 };
 
@@ -4075,6 +5086,8 @@ export type PatchTaskInstanceData = {
     dagId: string;
     dagRunId: string;
     mapIndex?: number | null;
+    regionId?: string | null;
+    regionIndex?: number | null;
     requestBody: PatchTaskInstanceBody;
     taskId: string;
     updateMask?: Array<(string)> | null;
@@ -4086,6 +5099,8 @@ export type DeleteTaskInstanceData = {
     dagId: string;
     dagRunId: string;
     mapIndex?: number;
+    regionId?: string | null;
+    regionIndex?: number | null;
     taskId: string;
 };
 
@@ -4141,6 +5156,8 @@ export type GetMappedTaskInstancesData = {
      * Case-sensitive, index-friendly prefix match. See "Filtering with pattern parameters".
      */
     queueNamePrefixPattern?: string | null;
+    regionId?: string | null;
+    regionIndex?: number | null;
     /**
      * Case-insensitive substring match (SQL `ILIKE`). Slower than `rendered_map_index_prefix_pattern` on large tables — see "Filtering with pattern parameters".
      */
@@ -4173,6 +5190,8 @@ export type GetTaskInstanceDependenciesByMapIndexData = {
     dagId: string;
     dagRunId: string;
     mapIndex: number;
+    regionId?: string | null;
+    regionIndex?: number | null;
     taskId: string;
 };
 
@@ -4182,6 +5201,8 @@ export type GetTaskInstanceDependenciesData = {
     dagId: string;
     dagRunId: string;
     mapIndex?: number;
+    regionId?: string | null;
+    regionIndex?: number | null;
     taskId: string;
 };
 
@@ -4191,6 +5212,8 @@ export type GetTaskInstanceTriesData = {
     dagId: string;
     dagRunId: string;
     mapIndex?: number;
+    regionId?: string | null;
+    regionIndex?: number | null;
     taskId: string;
 };
 
@@ -4200,6 +5223,8 @@ export type GetMappedTaskInstanceTriesData = {
     dagId: string;
     dagRunId: string;
     mapIndex: number;
+    regionId?: string | null;
+    regionIndex?: number | null;
     taskId: string;
 };
 
@@ -4209,6 +5234,8 @@ export type GetMappedTaskInstanceData = {
     dagId: string;
     dagRunId: string;
     mapIndex: number;
+    regionId?: string | null;
+    regionIndex?: number | null;
     taskId: string;
 };
 
@@ -4218,6 +5245,8 @@ export type PatchTaskInstanceByMapIndexData = {
     dagId: string;
     dagRunId: string;
     mapIndex: number | null;
+    regionId?: string | null;
+    regionIndex?: number | null;
     requestBody: PatchTaskInstanceBody;
     taskId: string;
     updateMask?: Array<(string)> | null;
@@ -4249,11 +5278,19 @@ export type GetTaskInstancesData = {
     endDateLt?: string | null;
     endDateLte?: string | null;
     executor?: Array<(string)>;
+    /**
+     * Narrow ``loop_id`` to a single pass of that loop. Iterations count from one.
+     */
+    iteration?: number | null;
     limit?: number;
     logicalDateGt?: string | null;
     logicalDateGte?: string | null;
     logicalDateLt?: string | null;
     logicalDateLte?: string | null;
+    /**
+     * Task group id of a loop; matches every instance it produced.
+     */
+    loopId?: string | null;
     mapIndex?: Array<(number)>;
     offset?: number;
     operator?: Array<(string)>;
@@ -4287,6 +5324,8 @@ export type GetTaskInstancesData = {
      * Case-sensitive, index-friendly prefix match. See "Filtering with pattern parameters".
      */
     queueNamePrefixPattern?: string | null;
+    regionId?: string | null;
+    regionIndex?: number | null;
     /**
      * Case-insensitive substring match (SQL `ILIKE`). Slower than `rendered_map_index_prefix_pattern` on large tables — see "Filtering with pattern parameters".
      */
@@ -4356,6 +5395,8 @@ export type GetTaskInstanceTryDetailsData = {
     dagId: string;
     dagRunId: string;
     mapIndex?: number;
+    regionId?: string | null;
+    regionIndex?: number | null;
     taskId: string;
     taskTryNumber: number;
 };
@@ -4366,6 +5407,8 @@ export type GetMappedTaskInstanceTryDetailsData = {
     dagId: string;
     dagRunId: string;
     mapIndex: number;
+    regionId?: string | null;
+    regionIndex?: number | null;
     taskId: string;
     taskTryNumber: number;
 };
@@ -4383,6 +5426,8 @@ export type PatchTaskGroupInstancesData = {
     dagId: string;
     dagRunId: string;
     groupId: string;
+    regionId?: string | null;
+    regionIndex?: number | null;
     requestBody: PatchTaskInstanceBody;
     updateMask?: Array<(string)> | null;
 };
@@ -4393,6 +5438,8 @@ export type PatchTaskGroupInstancesDryRunData = {
     dagId: string;
     dagRunId: string;
     groupId: string;
+    regionId?: string | null;
+    regionIndex?: number | null;
     requestBody: PatchTaskInstanceBody;
 };
 
@@ -4402,6 +5449,8 @@ export type PatchTaskInstanceDryRunByMapIndexData = {
     dagId: string;
     dagRunId: string;
     mapIndex: number | null;
+    regionId?: string | null;
+    regionIndex?: number | null;
     requestBody: PatchTaskInstanceBody;
     taskId: string;
     updateMask?: Array<(string)> | null;
@@ -4413,6 +5462,8 @@ export type PatchTaskInstanceDryRunData = {
     dagId: string;
     dagRunId: string;
     mapIndex?: number | null;
+    regionId?: string | null;
+    regionIndex?: number | null;
     requestBody: PatchTaskInstanceBody;
     taskId: string;
     updateMask?: Array<(string)> | null;
@@ -4426,6 +5477,8 @@ export type GetLogData = {
     dagRunId: string;
     fullContent?: boolean;
     mapIndex?: number;
+    regionId?: string | null;
+    regionIndex?: number | null;
     taskId: string;
     token?: string | null;
     tryNumber: number;
@@ -4437,6 +5490,8 @@ export type GetExternalLogUrlData = {
     dagId: string;
     dagRunId: string;
     mapIndex?: number;
+    regionId?: string | null;
+    regionIndex?: number | null;
     taskId: string;
     tryNumber: number;
 };
@@ -4447,6 +5502,8 @@ export type UpdateHitlDetailData = {
     dagId: string;
     dagRunId: string;
     mapIndex: number;
+    regionId?: string | null;
+    regionIndex?: number | null;
     requestBody: UpdateHITLDetailPayload;
     taskId: string;
 };
@@ -4457,6 +5514,8 @@ export type GetHitlDetailData = {
     dagId: string;
     dagRunId: string;
     mapIndex: number;
+    regionId?: string | null;
+    regionIndex?: number | null;
     taskId: string;
 };
 
@@ -4466,6 +5525,8 @@ export type GetHitlDetailTryDetailData = {
     dagId: string;
     dagRunId: string;
     mapIndex: number;
+    regionId?: string | null;
+    regionIndex?: number | null;
     taskId: string;
     tryNumber: number | null;
 };
@@ -4498,6 +5559,8 @@ export type GetHitlDetailsData = {
      * Attributes to order by, multi criteria sort is supported. Prefix with `-` for descending order. Supported attributes: `ti_id, subject, responded_at, created_at, responded_by_user_id, responded_by_user_name, dag_id, run_id, task_display_name, run_after, rendered_map_index, task_instance_operator, task_instance_state`
      */
     orderBy?: Array<(string)>;
+    regionId?: string | null;
+    regionIndex?: number | null;
     respondedByUserId?: Array<(string)>;
     respondedByUserName?: Array<(string)>;
     responseReceived?: boolean | null;
@@ -4535,6 +5598,10 @@ export type GetImportErrorsData = {
      * Exact filename match. Returns only the import error for this specific file path.
      */
     filename?: string | null;
+    /**
+     * Filter import errors by the folder (directory of the bundle-relative ``filename``) the file lives in. Matches the given folder and all of its subfolders; files at the bundle root never match. The value is literal (no wildcards or ``|``). The same folder may exist in several bundles, so combine it with ``bundle_name`` to scope to one bundle. Case sensitivity follows the database column collation.
+     */
+    filenameFolder?: string | null;
     /**
      * Case-insensitive substring match (SQL `ILIKE`). Slower than `filename_prefix_pattern` on large tables — see "Filtering with pattern parameters".
      */
@@ -4646,6 +5713,12 @@ export type GetProvidersData = {
 
 export type GetProvidersResponse = ProviderCollectionResponse;
 
+export type GetProviderData = {
+    providerName: string;
+};
+
+export type GetProviderResponse = ProviderDetailsResponse;
+
 export type ListAssetStateStoreData = {
     assetId: number;
     limit?: number;
@@ -4685,9 +5758,15 @@ export type DeleteAssetStateStoreResponse = void;
 export type ListTaskStateStoreData = {
     dagId: string;
     dagRunId: string;
+    /**
+     * Include keys starting with ``__airflow_``, which Airflow writes.
+     */
+    includeReserved?: boolean;
     limit?: number;
     mapIndex?: number;
     offset?: number;
+    regionId?: string | null;
+    regionIndex?: number | null;
     taskId: string;
 };
 
@@ -4698,6 +5777,8 @@ export type ClearTaskStateStoreData = {
     dagId: string;
     dagRunId: string;
     mapIndex?: number;
+    regionId?: string | null;
+    regionIndex?: number | null;
     taskId: string;
 };
 
@@ -4708,6 +5789,8 @@ export type GetTaskStateStoreData = {
     dagRunId: string;
     key: string;
     mapIndex?: number;
+    regionId?: string | null;
+    regionIndex?: number | null;
     taskId: string;
 };
 
@@ -4718,6 +5801,8 @@ export type SetTaskStateStoreData = {
     dagRunId: string;
     key: string;
     mapIndex?: number;
+    regionId?: string | null;
+    regionIndex?: number | null;
     requestBody: TaskStateStoreBody;
     taskId: string;
 };
@@ -4729,6 +5814,8 @@ export type PatchTaskStateStoreData = {
     dagRunId: string;
     key: string;
     mapIndex?: number;
+    regionId?: string | null;
+    regionIndex?: number | null;
     requestBody: TaskStateStorePatchBody;
     taskId: string;
 };
@@ -4740,6 +5827,8 @@ export type DeleteTaskStateStoreData = {
     dagRunId: string;
     key: string;
     mapIndex?: number;
+    regionId?: string | null;
+    regionIndex?: number | null;
     taskId: string;
 };
 
@@ -4750,6 +5839,8 @@ export type GetXcomEntryData = {
     dagRunId: string;
     deserialize?: boolean;
     mapIndex?: number;
+    regionId?: string | null;
+    regionIndex?: number | null;
     stringify?: boolean;
     taskId: string;
     xcomKey: string;
@@ -4771,6 +5862,8 @@ export type DeleteXcomEntryData = {
     dagId: string;
     dagRunId: string;
     mapIndex?: number;
+    regionId?: string | null;
+    regionIndex?: number | null;
     taskId: string;
     xcomKey: string;
 };
@@ -4788,6 +5881,10 @@ export type GetXcomEntriesData = {
     dagDisplayNamePrefixPattern?: string | null;
     dagId: string;
     dagRunId: string;
+    /**
+     * Leave out XComs whose keys Airflow reserves for itself, such as loop decision reasons and cross-Dag clear targets.
+     */
+    excludeInternalKeys?: boolean;
     limit?: number;
     logicalDateGt?: string | null;
     logicalDateGte?: string | null;
@@ -4797,9 +5894,11 @@ export type GetXcomEntriesData = {
     mapIndexFilter?: number | null;
     offset?: number;
     /**
-     * Attributes to order by, multi criteria sort is supported. Prefix with `-` for descending order. Supported attributes: `key, dag_id, run_id, task_id, map_index, timestamp, run_after`
+     * Attributes to order by, multi criteria sort is supported. Prefix with `-` for descending order. Supported attributes: `key, dag_id, run_id, task_id, map_index, region_id, region_index, timestamp, run_after`
      */
     orderBy?: Array<(string)>;
+    regionId?: string | null;
+    regionIndex?: number | null;
     runAfterGt?: string | null;
     runAfterGte?: string | null;
     runAfterLt?: string | null;
@@ -4854,9 +5953,70 @@ export type GetTasksResponse = TaskCollectionResponse;
 export type GetTaskData = {
     dagId: string;
     taskId: unknown;
+    versionNumber?: number | null;
 };
 
 export type GetTaskResponse = TaskResponse;
+
+export type GetTriggersData = {
+    /**
+     * Return only the triggers of this asset's watchers.
+     */
+    assetId?: number | null;
+    /**
+     * Return only the triggers of this Dag's task instances and callbacks.
+     */
+    dagId?: string | null;
+    /**
+     * Return only triggers of these kinds.
+     */
+    kind?: Array<TriggerKind>;
+    limit?: number;
+    offset?: number;
+    /**
+     * Attributes to order by, multi criteria sort is supported. Prefix with `-` for descending order. Supported attributes: `id, created_date, consecutive_failures, last_failed_at, last_event_at`
+     */
+    orderBy?: Array<(string)>;
+    /**
+     * Return only the triggers of watchers on assets this Dag is scheduled on, directly or by an asset name or URI reference. With a status filter that leaves out ``paused``, only the triggers of those watchers that are not paused.
+     */
+    scheduledDagId?: string | null;
+    /**
+     * Return only triggers with one of these statuses.
+     */
+    status?: Array<TriggerStatus>;
+    /**
+     * Return only the triggers of these teams.
+     */
+    teams?: Array<(string)>;
+    /**
+     * Return only the triggers assigned to the triggerer on this host.
+     */
+    triggererHostname?: string | null;
+};
+
+export type GetTriggersResponse = TriggerCollectionResponse;
+
+export type GetTriggerData = {
+    triggerId: number;
+};
+
+export type GetTriggerResponse = TriggerDetailResponse;
+
+export type GetTriggerLogsData = {
+    accept?: 'application/json' | 'application/x-ndjson' | '*/*';
+    /**
+     * Number of most recent log lines to return.
+     */
+    tailLines?: number;
+    /**
+     * The continuation token of an earlier response, to get only the lines logged since.
+     */
+    token?: string | null;
+    triggerId: number;
+};
+
+export type GetTriggerLogsResponse = TriggerLogsResponse;
 
 export type DeleteVariableData = {
     variableKey: string;
@@ -4947,6 +6107,8 @@ export type LoginData = {
 
 export type LoginResponse = unknown;
 
+export type GetCliLoginMetadataResponse = CliLoginMetadataResponse;
+
 export type LogoutResponse = unknown;
 
 export type GetAuthMenusResponse = MenuItemCollectionResponse;
@@ -4970,6 +6132,7 @@ export type GetPartitionedDagRunsResponse = PartitionedDagRunCollectionResponse;
 
 export type GetPendingPartitionedDagRunData = {
     dagId: string;
+    partitionedDagRunId?: number | null;
     partitionKey: string;
 };
 
@@ -5006,7 +6169,7 @@ export type GetDeadlinesData = {
     missed?: boolean | null;
     offset?: number;
     /**
-     * Attributes to order by, multi criteria sort is supported. Prefix with `-` for descending order. Supported attributes: `id, deadline_time, created_at, last_updated_at, missed, dag_id, dag_run_id, alert_name`
+     * Attributes to order by, multi criteria sort is supported. Prefix with `-` for descending order. Supported attributes: `id, deadline_time, created_at, last_updated_at, missed, dag_id, dag_run_id, alert_name, callback_state, callback_type`
      */
     orderBy?: Array<(string)>;
     teams?: Array<(string)>;
@@ -5017,6 +6180,10 @@ export type GetDeadlinesResponse = DeadlineCollectionResponse;
 export type GetDagDeadlineAlertsData = {
     dagId: string;
     limit?: number;
+    /**
+     * Case-insensitive substring match (SQL `ILIKE`). Slower than `name_prefix_pattern` on large tables — see "Filtering with pattern parameters".
+     */
+    namePattern?: string | null;
     offset?: number;
     /**
      * Attributes to order by, multi criteria sort is supported. Prefix with `-` for descending order. Supported attributes: `id, created_at, name`
@@ -5026,6 +6193,26 @@ export type GetDagDeadlineAlertsData = {
 };
 
 export type GetDagDeadlineAlertsResponse = DeadlineAlertCollectionResponse;
+
+export type GetCallbackLogsData = {
+    accept?: 'application/json' | 'application/x-ndjson' | '*/*';
+    callbackId: string;
+    dagId: string;
+    dagRunId: string;
+};
+
+export type GetCallbackLogsResponse = TaskInstancesLogResponse;
+
+export type GetDurableExecutionData = {
+    dagId: string;
+    dagRunId: string;
+    mapIndex?: number;
+    regionId?: string | null;
+    regionIndex?: number | null;
+    taskId: string;
+};
+
+export type GetDurableExecutionResponse = DurableExecutionResponse;
 
 export type StructureDataData = {
     dagId: string;
@@ -5112,14 +6299,59 @@ export type GetGridRunsResponse = Array<GridRunsResponse>;
 
 export type GetGridTiSummariesStreamData = {
     dagId: string;
+    endDateGt?: string | null;
+    endDateGte?: string | null;
+    endDateLt?: string | null;
+    endDateLte?: string | null;
     runIds?: Array<(string)> | null;
+    startDateGt?: string | null;
+    startDateGte?: string | null;
+    startDateLt?: string | null;
+    startDateLte?: string | null;
 };
 
 export type GetGridTiSummariesStreamResponse = string;
 
+export type GetLoopSummaryData = {
+    dagId: string;
+    groupId: string;
+    loopRegionId?: string | null;
+    runId: string;
+};
+
+export type GetLoopSummaryResponse = LoopSummaryResponse;
+
+export type GetLoopHistoryData = {
+    dagId: string;
+    groupId: string;
+    limit?: number;
+};
+
+export type GetLoopHistoryResponse = LoopHistoryResponse;
+
 export type GetGanttDataData = {
     dagId: string;
+    endDateGt?: string | null;
+    endDateGte?: string | null;
+    endDateLt?: string | null;
+    endDateLte?: string | null;
+    /**
+     * Lowest map index returned for `mapped_task_ids`.
+     */
+    mapIndexGte?: number | null;
+    /**
+     * Highest map index returned for `mapped_task_ids`.
+     */
+    mapIndexLte?: number | null;
+    /**
+     * Also return every try of these mapped tasks' instances, one row per map index.
+     */
+    mappedTaskIds?: Array<(string)> | null;
     runId: string;
+    startDateGt?: string | null;
+    startDateGte?: string | null;
+    startDateLt?: string | null;
+    startDateLte?: string | null;
 };
 
 export type GetGanttDataResponse = GanttResponse;
@@ -5289,9 +6521,9 @@ export type $OpenApiTs = {
                  */
                 404: HTTPExceptionResponse;
                 /**
-                 * Validation Error
+                 * Unprocessable Entity
                  */
-                422: HTTPValidationError;
+                422: HTTPExceptionResponse;
             };
         };
     };
@@ -5513,6 +6745,33 @@ export type $OpenApiTs = {
             };
         };
     };
+    '/api/v2/assets/{asset_id}/watchers/{trigger_id}': {
+        patch: {
+            req: PatchAssetWatcherData;
+            res: {
+                /**
+                 * Successful Response
+                 */
+                200: AssetWatcherResponse;
+                /**
+                 * Unauthorized
+                 */
+                401: HTTPExceptionResponse;
+                /**
+                 * Forbidden
+                 */
+                403: HTTPExceptionResponse;
+                /**
+                 * Not Found
+                 */
+                404: HTTPExceptionResponse;
+                /**
+                 * Validation Error
+                 */
+                422: HTTPValidationError;
+            };
+        };
+    };
     '/ui/assets': {
         get: {
             req: GetAssetsUiData;
@@ -5536,6 +6795,29 @@ export type $OpenApiTs = {
                  * Successful Response
                  */
                 200: NextRunAssetsResponse;
+                /**
+                 * Not Found
+                 */
+                404: HTTPExceptionResponse;
+                /**
+                 * Validation Error
+                 */
+                422: HTTPValidationError;
+            };
+        };
+    };
+    '/ui/assets/{asset_id}/partitions': {
+        get: {
+            req: GetAssetPartitionsData;
+            res: {
+                /**
+                 * Successful Response
+                 */
+                200: AssetPartitionCollectionResponse;
+                /**
+                 * Bad Request
+                 */
+                400: HTTPExceptionResponse;
                 /**
                  * Not Found
                  */
@@ -5793,14 +7075,14 @@ export type $OpenApiTs = {
             };
         };
     };
-    '/ui/backfills': {
+    '/ui/backfills/{backfill_id}/progress': {
         get: {
-            req: ListBackfillsUiData;
+            req: GetBackfillProgressData;
             res: {
                 /**
                  * Successful Response
                  */
-                200: BackfillCollectionResponse;
+                200: BackfillProgressResponse;
                 /**
                  * Not Found
                  */
@@ -6027,10 +7309,6 @@ export type $OpenApiTs = {
                  */
                 200: ConnectionTestResponse;
                 /**
-                 * Bad Request
-                 */
-                400: HTTPExceptionResponse;
-                /**
                  * Unauthorized
                  */
                 401: HTTPExceptionResponse;
@@ -6038,6 +7316,10 @@ export type $OpenApiTs = {
                  * Forbidden
                  */
                 403: HTTPExceptionResponse;
+                /**
+                 * Not Found
+                 */
+                404: HTTPExceptionResponse;
                 /**
                  * Validation Error
                  */
@@ -6322,6 +7604,10 @@ export type $OpenApiTs = {
                  */
                 404: HTTPExceptionResponse;
                 /**
+                 * Conflict
+                 */
+                409: HTTPExceptionResponse;
+                /**
                  * Validation Error
                  */
                 422: HTTPValidationError;
@@ -6425,6 +7711,60 @@ export type $OpenApiTs = {
                  * Successful Response
                  */
                 200: DagRunStatsResponse;
+                /**
+                 * Not Found
+                 */
+                404: HTTPExceptionResponse;
+                /**
+                 * Validation Error
+                 */
+                422: HTTPValidationError;
+            };
+        };
+    };
+    '/ui/dags/{dag_id}/dagRuns/{dag_run_id}/execution': {
+        get: {
+            req: GetExecutionData;
+            res: {
+                /**
+                 * Successful Response
+                 */
+                200: ExecutionCollectionResponse;
+                /**
+                 * Bad Request
+                 */
+                400: HTTPExceptionResponse;
+                /**
+                 * Not Found
+                 */
+                404: HTTPExceptionResponse;
+                /**
+                 * Validation Error
+                 */
+                422: HTTPValidationError;
+            };
+        };
+    };
+    '/api/v2/dags/{dag_id}/dagVersions/diff': {
+        get: {
+            req: GetDagVersionDiffData;
+            res: {
+                /**
+                 * Successful Response
+                 */
+                200: DagVersionDiffResponse;
+                /**
+                 * Bad Request
+                 */
+                400: HTTPExceptionResponse;
+                /**
+                 * Unauthorized
+                 */
+                401: HTTPExceptionResponse;
+                /**
+                 * Forbidden
+                 */
+                403: HTTPExceptionResponse;
                 /**
                  * Not Found
                  */
@@ -6545,6 +7885,16 @@ export type $OpenApiTs = {
                  * Validation Error
                  */
                 422: HTTPValidationError;
+            };
+        };
+    };
+    '/ui/dagBundles/count': {
+        get: {
+            res: {
+                /**
+                 * Successful Response
+                 */
+                200: DagBundleCountResponse;
             };
         };
     };
@@ -6992,6 +8342,16 @@ export type $OpenApiTs = {
             };
         };
     };
+    '/ui/dags/folders': {
+        get: {
+            res: {
+                /**
+                 * Successful Response
+                 */
+                200: DagFolderCollectionResponse;
+            };
+        };
+    };
     '/ui/dags/{dag_id}/latest_run': {
         get: {
             req: GetLatestRunInfoData;
@@ -7023,6 +8383,21 @@ export type $OpenApiTs = {
                  * Successful Response
                  */
                 200: DAGsRunStateCountsCollectionResponse;
+                /**
+                 * Validation Error
+                 */
+                422: HTTPValidationError;
+            };
+        };
+    };
+    '/ui/dags/recent_task_instance_state_counts': {
+        get: {
+            req: GetRecentTaskInstanceStateCountsUiData;
+            res: {
+                /**
+                 * Successful Response
+                 */
+                200: DAGsRecentTaskInstanceStateCountsCollectionResponse;
                 /**
                  * Validation Error
                  */
@@ -7066,6 +8441,10 @@ export type $OpenApiTs = {
                  */
                 200: EventLogCollectionResponse;
                 /**
+                 * Bad Request
+                 */
+                400: HTTPExceptionResponse;
+                /**
                  * Unauthorized
                  */
                 401: HTTPExceptionResponse;
@@ -7089,6 +8468,10 @@ export type $OpenApiTs = {
                  */
                 200: ExtraLinkCollectionResponse;
                 /**
+                 * Bad Request
+                 */
+                400: HTTPExceptionResponse;
+                /**
                  * Unauthorized
                  */
                 401: HTTPExceptionResponse;
@@ -7100,6 +8483,10 @@ export type $OpenApiTs = {
                  * Not Found
                  */
                 404: HTTPExceptionResponse;
+                /**
+                 * Conflict
+                 */
+                409: HTTPExceptionResponse;
                 /**
                  * Validation Error
                  */
@@ -7116,6 +8503,10 @@ export type $OpenApiTs = {
                  */
                 200: TaskInstanceResponse;
                 /**
+                 * Bad Request
+                 */
+                400: HTTPExceptionResponse;
+                /**
                  * Unauthorized
                  */
                 401: HTTPExceptionResponse;
@@ -7127,6 +8518,10 @@ export type $OpenApiTs = {
                  * Not Found
                  */
                 404: HTTPExceptionResponse;
+                /**
+                 * Conflict
+                 */
+                409: HTTPExceptionResponse;
                 /**
                  * Validation Error
                  */
@@ -7174,6 +8569,10 @@ export type $OpenApiTs = {
                  */
                 200: unknown;
                 /**
+                 * Bad Request
+                 */
+                400: HTTPExceptionResponse;
+                /**
                  * Unauthorized
                  */
                 401: HTTPExceptionResponse;
@@ -7185,6 +8584,10 @@ export type $OpenApiTs = {
                  * Not Found
                  */
                 404: HTTPExceptionResponse;
+                /**
+                 * Conflict
+                 */
+                409: HTTPExceptionResponse;
                 /**
                  * Validation Error
                  */
@@ -7200,6 +8603,10 @@ export type $OpenApiTs = {
                  * Successful Response
                  */
                 200: TaskInstanceCollectionResponse;
+                /**
+                 * Bad Request
+                 */
+                400: HTTPExceptionResponse;
                 /**
                  * Unauthorized
                  */
@@ -7228,6 +8635,10 @@ export type $OpenApiTs = {
                  */
                 200: TaskDependencyCollectionResponse;
                 /**
+                 * Bad Request
+                 */
+                400: HTTPExceptionResponse;
+                /**
                  * Unauthorized
                  */
                 401: HTTPExceptionResponse;
@@ -7239,6 +8650,10 @@ export type $OpenApiTs = {
                  * Not Found
                  */
                 404: HTTPExceptionResponse;
+                /**
+                 * Conflict
+                 */
+                409: HTTPExceptionResponse;
                 /**
                  * Validation Error
                  */
@@ -7255,6 +8670,10 @@ export type $OpenApiTs = {
                  */
                 200: TaskDependencyCollectionResponse;
                 /**
+                 * Bad Request
+                 */
+                400: HTTPExceptionResponse;
+                /**
                  * Unauthorized
                  */
                 401: HTTPExceptionResponse;
@@ -7266,6 +8685,10 @@ export type $OpenApiTs = {
                  * Not Found
                  */
                 404: HTTPExceptionResponse;
+                /**
+                 * Conflict
+                 */
+                409: HTTPExceptionResponse;
                 /**
                  * Validation Error
                  */
@@ -7282,6 +8705,10 @@ export type $OpenApiTs = {
                  */
                 200: TaskInstanceHistoryCollectionResponse;
                 /**
+                 * Bad Request
+                 */
+                400: HTTPExceptionResponse;
+                /**
                  * Unauthorized
                  */
                 401: HTTPExceptionResponse;
@@ -7293,6 +8720,10 @@ export type $OpenApiTs = {
                  * Not Found
                  */
                 404: HTTPExceptionResponse;
+                /**
+                 * Conflict
+                 */
+                409: HTTPExceptionResponse;
                 /**
                  * Validation Error
                  */
@@ -7309,6 +8740,10 @@ export type $OpenApiTs = {
                  */
                 200: TaskInstanceHistoryCollectionResponse;
                 /**
+                 * Bad Request
+                 */
+                400: HTTPExceptionResponse;
+                /**
                  * Unauthorized
                  */
                 401: HTTPExceptionResponse;
@@ -7320,6 +8755,10 @@ export type $OpenApiTs = {
                  * Not Found
                  */
                 404: HTTPExceptionResponse;
+                /**
+                 * Conflict
+                 */
+                409: HTTPExceptionResponse;
                 /**
                  * Validation Error
                  */
@@ -7336,6 +8775,10 @@ export type $OpenApiTs = {
                  */
                 200: TaskInstanceResponse;
                 /**
+                 * Bad Request
+                 */
+                400: HTTPExceptionResponse;
+                /**
                  * Unauthorized
                  */
                 401: HTTPExceptionResponse;
@@ -7347,6 +8790,10 @@ export type $OpenApiTs = {
                  * Not Found
                  */
                 404: HTTPExceptionResponse;
+                /**
+                 * Conflict
+                 */
+                409: HTTPExceptionResponse;
                 /**
                  * Validation Error
                  */
@@ -7475,6 +8922,10 @@ export type $OpenApiTs = {
                  */
                 200: TaskInstanceHistoryResponse;
                 /**
+                 * Bad Request
+                 */
+                400: HTTPExceptionResponse;
+                /**
                  * Unauthorized
                  */
                 401: HTTPExceptionResponse;
@@ -7486,6 +8937,10 @@ export type $OpenApiTs = {
                  * Not Found
                  */
                 404: HTTPExceptionResponse;
+                /**
+                 * Conflict
+                 */
+                409: HTTPExceptionResponse;
                 /**
                  * Validation Error
                  */
@@ -7502,6 +8957,10 @@ export type $OpenApiTs = {
                  */
                 200: TaskInstanceHistoryResponse;
                 /**
+                 * Bad Request
+                 */
+                400: HTTPExceptionResponse;
+                /**
                  * Unauthorized
                  */
                 401: HTTPExceptionResponse;
@@ -7513,6 +8972,10 @@ export type $OpenApiTs = {
                  * Not Found
                  */
                 404: HTTPExceptionResponse;
+                /**
+                 * Conflict
+                 */
+                409: HTTPExceptionResponse;
                 /**
                  * Validation Error
                  */
@@ -7615,6 +9078,10 @@ export type $OpenApiTs = {
                  */
                 404: HTTPExceptionResponse;
                 /**
+                 * Conflict
+                 */
+                409: HTTPExceptionResponse;
+                /**
                  * Validation Error
                  */
                 422: HTTPValidationError;
@@ -7645,6 +9112,10 @@ export type $OpenApiTs = {
                  * Not Found
                  */
                 404: HTTPExceptionResponse;
+                /**
+                 * Conflict
+                 */
+                409: HTTPExceptionResponse;
                 /**
                  * Validation Error
                  */
@@ -7677,6 +9148,10 @@ export type $OpenApiTs = {
                  */
                 404: HTTPExceptionResponse;
                 /**
+                 * Conflict
+                 */
+                409: HTTPExceptionResponse;
+                /**
                  * Validation Error
                  */
                 422: HTTPValidationError;
@@ -7708,6 +9183,10 @@ export type $OpenApiTs = {
                  */
                 404: HTTPExceptionResponse;
                 /**
+                 * Conflict
+                 */
+                409: HTTPExceptionResponse;
+                /**
                  * Validation Error
                  */
                 422: HTTPValidationError;
@@ -7738,6 +9217,10 @@ export type $OpenApiTs = {
                  * Not Found
                  */
                 404: HTTPExceptionResponse;
+                /**
+                 * Conflict
+                 */
+                409: HTTPExceptionResponse;
                 /**
                  * Validation Error
                  */
@@ -7787,6 +9270,10 @@ export type $OpenApiTs = {
                  */
                 200: HITLDetail;
                 /**
+                 * Bad Request
+                 */
+                400: HTTPExceptionResponse;
+                /**
                  * Unauthorized
                  */
                 401: HTTPExceptionResponse;
@@ -7798,6 +9285,10 @@ export type $OpenApiTs = {
                  * Not Found
                  */
                 404: HTTPExceptionResponse;
+                /**
+                 * Conflict
+                 */
+                409: HTTPExceptionResponse;
                 /**
                  * Validation Error
                  */
@@ -7814,6 +9305,10 @@ export type $OpenApiTs = {
                  */
                 200: HITLDetailHistory;
                 /**
+                 * Bad Request
+                 */
+                400: HTTPExceptionResponse;
+                /**
                  * Unauthorized
                  */
                 401: HTTPExceptionResponse;
@@ -7825,6 +9320,10 @@ export type $OpenApiTs = {
                  * Not Found
                  */
                 404: HTTPExceptionResponse;
+                /**
+                 * Conflict
+                 */
+                409: HTTPExceptionResponse;
                 /**
                  * Validation Error
                  */
@@ -7840,6 +9339,10 @@ export type $OpenApiTs = {
                  * Successful Response
                  */
                 200: HITLDetailCollection;
+                /**
+                 * Bad Request
+                 */
+                400: HTTPExceptionResponse;
                 /**
                  * Unauthorized
                  */
@@ -8150,6 +9653,33 @@ export type $OpenApiTs = {
             };
         };
     };
+    '/api/v2/providers/{provider_name}': {
+        get: {
+            req: GetProviderData;
+            res: {
+                /**
+                 * Successful Response
+                 */
+                200: ProviderDetailsResponse;
+                /**
+                 * Unauthorized
+                 */
+                401: HTTPExceptionResponse;
+                /**
+                 * Forbidden
+                 */
+                403: HTTPExceptionResponse;
+                /**
+                 * Not Found
+                 */
+                404: HTTPExceptionResponse;
+                /**
+                 * Validation Error
+                 */
+                422: HTTPValidationError;
+            };
+        };
+    };
     '/api/v2/assets/{asset_id}/state-store': {
         get: {
             req: ListAssetStateStoreData;
@@ -8288,6 +9818,10 @@ export type $OpenApiTs = {
                  */
                 200: TaskStateStoreCollectionResponse;
                 /**
+                 * Bad Request
+                 */
+                400: HTTPExceptionResponse;
+                /**
                  * Unauthorized
                  */
                 401: HTTPExceptionResponse;
@@ -8295,6 +9829,14 @@ export type $OpenApiTs = {
                  * Forbidden
                  */
                 403: HTTPExceptionResponse;
+                /**
+                 * Not Found
+                 */
+                404: HTTPExceptionResponse;
+                /**
+                 * Conflict
+                 */
+                409: HTTPExceptionResponse;
                 /**
                  * Validation Error
                  */
@@ -8309,6 +9851,10 @@ export type $OpenApiTs = {
                  */
                 204: void;
                 /**
+                 * Bad Request
+                 */
+                400: HTTPExceptionResponse;
+                /**
                  * Unauthorized
                  */
                 401: HTTPExceptionResponse;
@@ -8320,6 +9866,10 @@ export type $OpenApiTs = {
                  * Not Found
                  */
                 404: HTTPExceptionResponse;
+                /**
+                 * Conflict
+                 */
+                409: HTTPExceptionResponse;
                 /**
                  * Validation Error
                  */
@@ -8336,6 +9886,10 @@ export type $OpenApiTs = {
                  */
                 200: TaskStateStoreResponse;
                 /**
+                 * Bad Request
+                 */
+                400: HTTPExceptionResponse;
+                /**
                  * Unauthorized
                  */
                 401: HTTPExceptionResponse;
@@ -8347,6 +9901,10 @@ export type $OpenApiTs = {
                  * Not Found
                  */
                 404: HTTPExceptionResponse;
+                /**
+                 * Conflict
+                 */
+                409: HTTPExceptionResponse;
                 /**
                  * Validation Error
                  */
@@ -8361,6 +9919,10 @@ export type $OpenApiTs = {
                  */
                 204: void;
                 /**
+                 * Bad Request
+                 */
+                400: HTTPExceptionResponse;
+                /**
                  * Unauthorized
                  */
                 401: HTTPExceptionResponse;
@@ -8372,6 +9934,10 @@ export type $OpenApiTs = {
                  * Not Found
                  */
                 404: HTTPExceptionResponse;
+                /**
+                 * Conflict
+                 */
+                409: HTTPExceptionResponse;
                 /**
                  * Validation Error
                  */
@@ -8386,6 +9952,10 @@ export type $OpenApiTs = {
                  */
                 200: unknown;
                 /**
+                 * Bad Request
+                 */
+                400: HTTPExceptionResponse;
+                /**
                  * Unauthorized
                  */
                 401: HTTPExceptionResponse;
@@ -8397,6 +9967,10 @@ export type $OpenApiTs = {
                  * Not Found
                  */
                 404: HTTPExceptionResponse;
+                /**
+                 * Conflict
+                 */
+                409: HTTPExceptionResponse;
                 /**
                  * Validation Error
                  */
@@ -8411,6 +9985,10 @@ export type $OpenApiTs = {
                  */
                 204: void;
                 /**
+                 * Bad Request
+                 */
+                400: HTTPExceptionResponse;
+                /**
                  * Unauthorized
                  */
                 401: HTTPExceptionResponse;
@@ -8422,6 +10000,10 @@ export type $OpenApiTs = {
                  * Not Found
                  */
                 404: HTTPExceptionResponse;
+                /**
+                 * Conflict
+                 */
+                409: HTTPExceptionResponse;
                 /**
                  * Validation Error
                  */
@@ -8454,6 +10036,10 @@ export type $OpenApiTs = {
                  */
                 404: HTTPExceptionResponse;
                 /**
+                 * Conflict
+                 */
+                409: HTTPExceptionResponse;
+                /**
                  * Validation Error
                  */
                 422: HTTPValidationError;
@@ -8483,6 +10069,10 @@ export type $OpenApiTs = {
                  */
                 404: HTTPExceptionResponse;
                 /**
+                 * Conflict
+                 */
+                409: HTTPExceptionResponse;
+                /**
                  * Validation Error
                  */
                 422: HTTPValidationError;
@@ -8511,6 +10101,10 @@ export type $OpenApiTs = {
                  * Not Found
                  */
                 404: HTTPExceptionResponse;
+                /**
+                 * Conflict
+                 */
+                409: HTTPExceptionResponse;
                 /**
                  * Validation Error
                  */
@@ -8641,6 +10235,95 @@ export type $OpenApiTs = {
                  * Validation Error
                  */
                 422: HTTPValidationError;
+            };
+        };
+    };
+    '/api/v2/triggers': {
+        get: {
+            req: GetTriggersData;
+            res: {
+                /**
+                 * Successful Response
+                 */
+                200: TriggerCollectionResponse;
+                /**
+                 * Bad Request
+                 */
+                400: HTTPExceptionResponse;
+                /**
+                 * Unauthorized
+                 */
+                401: HTTPExceptionResponse;
+                /**
+                 * Forbidden
+                 */
+                403: HTTPExceptionResponse;
+                /**
+                 * Validation Error
+                 */
+                422: HTTPValidationError;
+            };
+        };
+    };
+    '/api/v2/triggers/{trigger_id}': {
+        get: {
+            req: GetTriggerData;
+            res: {
+                /**
+                 * Successful Response
+                 */
+                200: TriggerDetailResponse;
+                /**
+                 * Unauthorized
+                 */
+                401: HTTPExceptionResponse;
+                /**
+                 * Forbidden
+                 */
+                403: HTTPExceptionResponse;
+                /**
+                 * Not Found
+                 */
+                404: HTTPExceptionResponse;
+                /**
+                 * Validation Error
+                 */
+                422: HTTPValidationError;
+            };
+        };
+    };
+    '/api/v2/triggers/{trigger_id}/logs': {
+        get: {
+            req: GetTriggerLogsData;
+            res: {
+                /**
+                 * Successful Response
+                 */
+                200: TriggerLogsResponse;
+                /**
+                 * Bad Request
+                 */
+                400: HTTPExceptionResponse;
+                /**
+                 * Unauthorized
+                 */
+                401: HTTPExceptionResponse;
+                /**
+                 * Forbidden
+                 */
+                403: HTTPExceptionResponse;
+                /**
+                 * Not Found
+                 */
+                404: HTTPExceptionResponse;
+                /**
+                 * Validation Error
+                 */
+                422: HTTPValidationError;
+                /**
+                 * Too Many Requests
+                 */
+                429: HTTPExceptionResponse;
             };
         };
     };
@@ -8922,6 +10605,16 @@ export type $OpenApiTs = {
             };
         };
     };
+    '/api/v2/auth/cli/metadata': {
+        get: {
+            res: {
+                /**
+                 * Successful Response
+                 */
+                200: CliLoginMetadataResponse;
+            };
+        };
+    };
     '/api/v2/auth/logout': {
         get: {
             res: {
@@ -9103,6 +10796,44 @@ export type $OpenApiTs = {
             };
         };
     };
+    '/ui/dags/{dag_id}/dagRuns/{dag_run_id}/callbacks/{callback_id}/logs': {
+        get: {
+            req: GetCallbackLogsData;
+            res: {
+                /**
+                 * Successful Response
+                 */
+                200: TaskInstancesLogResponse;
+                /**
+                 * Bad Request
+                 */
+                400: HTTPExceptionResponse;
+                /**
+                 * Not Found
+                 */
+                404: HTTPExceptionResponse;
+                /**
+                 * Validation Error
+                 */
+                422: HTTPValidationError;
+            };
+        };
+    };
+    '/ui/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/durable': {
+        get: {
+            req: GetDurableExecutionData;
+            res: {
+                /**
+                 * Successful Response
+                 */
+                200: DurableExecutionResponse;
+                /**
+                 * Validation Error
+                 */
+                422: HTTPValidationError;
+            };
+        };
+    };
     '/ui/structure/structure_data': {
         get: {
             req: StructureDataData;
@@ -9191,6 +10922,44 @@ export type $OpenApiTs = {
             };
         };
     };
+    '/ui/grid/loop/{dag_id}/{run_id}/{group_id}': {
+        get: {
+            req: GetLoopSummaryData;
+            res: {
+                /**
+                 * Successful Response
+                 */
+                200: LoopSummaryResponse;
+                /**
+                 * Not Found
+                 */
+                404: HTTPExceptionResponse;
+                /**
+                 * Unprocessable Entity
+                 */
+                422: HTTPExceptionResponse;
+            };
+        };
+    };
+    '/ui/grid/loop-history/{dag_id}/{group_id}': {
+        get: {
+            req: GetLoopHistoryData;
+            res: {
+                /**
+                 * Successful Response
+                 */
+                200: LoopHistoryResponse;
+                /**
+                 * Not Found
+                 */
+                404: HTTPExceptionResponse;
+                /**
+                 * Validation Error
+                 */
+                422: HTTPValidationError;
+            };
+        };
+    };
     '/ui/gantt/{dag_id}/{run_id}': {
         get: {
             req: GetGanttDataData;
@@ -9218,6 +10987,10 @@ export type $OpenApiTs = {
                  * Successful Response
                  */
                 200: CalendarTimeRangeCollectionResponse;
+                /**
+                 * Not Found
+                 */
+                404: HTTPExceptionResponse;
                 /**
                  * Validation Error
                  */

@@ -157,6 +157,115 @@ class TestWorkerSets:
             "test"
         ]
 
+    @pytest.mark.parametrize(
+        ("worker_set", "expected"),
+        [
+            ({}, ["celery-repo@sha256:celery", "Never"]),
+            ({"image": {}}, ["celery-repo@sha256:celery", "Never"]),
+            ({"image": {"repository": "set-repo"}}, ["set-repo:celery-tag", "Never"]),
+            ({"image": {"tag": "set-tag"}}, ["celery-repo:set-tag", "Never"]),
+            ({"image": {"digest": "sha256:set"}}, ["celery-repo@sha256:set", "Never"]),
+            ({"image": {"pullPolicy": "Always"}}, ["celery-repo@sha256:celery", "Always"]),
+            ({"image": {"repository": None}}, ["global-repo:celery-tag", "Never"]),
+            (
+                {"image": {"repository": "set-repo", "tag": None, "digest": None, "pullPolicy": None}},
+                ["set-repo:global-tag", "IfNotPresent"],
+            ),
+            (
+                {
+                    "image": {
+                        "repository": "set-repo",
+                        "tag": "set-tag",
+                        "digest": "sha256:set",
+                        "pullPolicy": "Always",
+                    }
+                },
+                ["set-repo@sha256:set", "Always"],
+            ),
+        ],
+    )
+    def test_overwrite_image(self, worker_set, expected):
+        docs = render_chart(
+            values={
+                "images": {
+                    "airflow": {"repository": "global-repo", "tag": "global-tag", "digest": "sha256:global"}
+                },
+                "workers": {
+                    "celery": {
+                        "enableDefault": False,
+                        "image": {
+                            "repository": "celery-repo",
+                            "tag": "celery-tag",
+                            "digest": "sha256:celery",
+                            "pullPolicy": "Never",
+                        },
+                        "sets": [{"name": "set1", **worker_set}],
+                    }
+                },
+            },
+            show_only=["templates/workers/worker-deployment.yaml"],
+        )
+
+        assert (
+            jmespath.search(
+                "spec.template.spec.containers[?name=='worker'] | [0].[image, imagePullPolicy]", docs[0]
+            )
+            == expected
+        )
+
+    @pytest.mark.parametrize(
+        ("set_image", "expected"),
+        [
+            ({}, ["global-repo@sha256:global", "IfNotPresent"]),
+            ({"repository": "set-repo"}, ["set-repo:global-tag", "IfNotPresent"]),
+            ({"tag": "set-tag"}, ["global-repo:set-tag", "IfNotPresent"]),
+        ],
+    )
+    def test_overwrite_image_falls_back_to_global_image(self, set_image, expected):
+        docs = render_chart(
+            values={
+                "images": {
+                    "airflow": {"repository": "global-repo", "tag": "global-tag", "digest": "sha256:global"}
+                },
+                "workers": {
+                    "celery": {"enableDefault": False, "sets": [{"name": "set1", "image": set_image}]}
+                },
+            },
+            show_only=["templates/workers/worker-deployment.yaml"],
+        )
+
+        assert (
+            jmespath.search(
+                "spec.template.spec.containers[?name=='worker'] | [0].[image, imagePullPolicy]", docs[0]
+            )
+            == expected
+        )
+
+    @pytest.mark.parametrize(
+        ("set_image", "expected"),
+        [
+            ({}, "default-repo@sha256:default"),
+            ({"repository": "set-repo"}, "set-repo:default-tag"),
+            ({"tag": "set-tag"}, "default-repo:set-tag"),
+        ],
+    )
+    def test_overwrite_image_falls_back_to_chart_defaults(self, set_image, expected):
+        docs = render_chart(
+            values={
+                "defaultAirflowRepository": "default-repo",
+                "defaultAirflowTag": "default-tag",
+                "defaultAirflowDigest": "sha256:default",
+                "workers": {
+                    "celery": {"enableDefault": False, "sets": [{"name": "set1", "image": set_image}]}
+                },
+            },
+            show_only=["templates/workers/worker-deployment.yaml"],
+        )
+
+        assert (
+            jmespath.search("spec.template.spec.containers[?name=='worker'] | [0].image", docs[0]) == expected
+        )
+
     def test_disable_livenessprobe(self):
         docs = render_chart(
             values={
@@ -546,169 +655,6 @@ class TestWorkerSets:
         )
 
         assert jmespath.search("spec.volumeClaimTemplates[0].metadata.annotations", docs[0]) == {"foo": "bar"}
-
-    def test_overwrite_kerberos_init_container_enabled(self):
-        docs = render_chart(
-            values={
-                "workers": {
-                    "celery": {
-                        "enableDefault": False,
-                        "sets": [{"name": "test", "kerberosInitContainer": {"enabled": True}}],
-                    },
-                }
-            },
-            show_only=["templates/workers/worker-deployment.yaml"],
-        )
-
-        assert (
-            jmespath.search("spec.template.spec.initContainers[?name=='kerberos-init']", docs[0]) is not None
-        )
-
-    def test_overwrite_kerberos_init_container_disable(self):
-        docs = render_chart(
-            values={
-                "workers": {
-                    "celery": {
-                        "enableDefault": False,
-                        "kerberosInitContainer": {"enabled": True},
-                        "sets": [{"name": "test", "kerberosInitContainer": {"enabled": False}}],
-                    }
-                }
-            },
-            show_only=["templates/workers/worker-deployment.yaml"],
-        )
-
-        assert (
-            jmespath.search("spec.template.spec.initContainers[?name=='kerberos-init'] | [0]", docs[0])
-            is None
-        )
-
-    def test_overwrite_kerberos_init_container_resources(self):
-        docs = render_chart(
-            values={
-                "workers": {
-                    "celery": {
-                        "enableDefault": False,
-                        "sets": [
-                            {
-                                "name": "test",
-                                "kerberosInitContainer": {
-                                    "enabled": True,
-                                    "resources": {
-                                        "limits": {"cpu": "3m", "memory": "4Mi"},
-                                    },
-                                },
-                            }
-                        ],
-                    }
-                }
-            },
-            show_only=["templates/workers/worker-deployment.yaml"],
-        )
-
-        assert jmespath.search(
-            "spec.template.spec.initContainers[?name=='kerberos-init'] | [0].resources", docs[0]
-        ) == {
-            "limits": {"cpu": "3m", "memory": "4Mi"},
-        }
-
-    @pytest.mark.parametrize(
-        "workers_values",
-        [
-            {
-                "celery": {
-                    "enableDefault": False,
-                    "sets": [
-                        {
-                            "name": "test",
-                            "kerberosInitContainer": {
-                                "enabled": True,
-                                "securityContexts": {"container": {"runAsUser": 10}},
-                            },
-                        }
-                    ],
-                }
-            },
-            {
-                "celery": {
-                    "kerberosInitContainer": {
-                        "securityContexts": {
-                            "container": {"allowPrivilegeEscalation": False},
-                        }
-                    },
-                    "enableDefault": False,
-                    "sets": [
-                        {
-                            "name": "test",
-                            "kerberosInitContainer": {
-                                "enabled": True,
-                                "securityContexts": {"container": {"runAsUser": 10}},
-                            },
-                        }
-                    ],
-                },
-            },
-        ],
-    )
-    def test_overwrite_kerberos_init_container_security_context(self, workers_values):
-        docs = render_chart(
-            values={"workers": workers_values},
-            show_only=["templates/workers/worker-deployment.yaml"],
-        )
-
-        assert jmespath.search(
-            "spec.template.spec.initContainers[?name=='kerberos-init'] | [0].securityContext", docs[0]
-        ) == {"runAsUser": 10}
-
-    @pytest.mark.parametrize(
-        "workers_values",
-        [
-            {
-                "celery": {
-                    "enableDefault": False,
-                    "sets": [
-                        {
-                            "name": "test",
-                            "kerberosInitContainer": {
-                                "enabled": True,
-                                "containerLifecycleHooks": {
-                                    "postStart": {"exec": {"command": ["echo", "{{ .Release.Name }}"]}},
-                                },
-                            },
-                        }
-                    ],
-                }
-            },
-            {
-                "celery": {
-                    "kerberosInitContainer": {
-                        "containerLifecycleHooks": {"preStop": {"exec": {"command": ["echo", "test"]}}}
-                    },
-                    "enableDefault": False,
-                    "sets": [
-                        {
-                            "name": "test",
-                            "kerberosInitContainer": {
-                                "enabled": True,
-                                "containerLifecycleHooks": {
-                                    "postStart": {"exec": {"command": ["echo", "{{ .Release.Name }}"]}},
-                                },
-                            },
-                        }
-                    ],
-                },
-            },
-        ],
-    )
-    def test_overwrite_kerberos_init_container_lifecycle_hooks(self, workers_values):
-        docs = render_chart(
-            values={"workers": workers_values},
-            show_only=["templates/workers/worker-deployment.yaml"],
-        )
-
-        assert jmespath.search(
-            "spec.template.spec.initContainers[?name=='kerberos-init'] | [0].lifecycle", docs[0]
-        ) == {"postStart": {"exec": {"command": ["echo", "release-name"]}}}
 
     @pytest.mark.parametrize(
         "workers_values",
@@ -1568,7 +1514,11 @@ class TestWorkerSets:
             show_only=["templates/workers/worker-deployment.yaml"],
         )
 
-        assert jmespath.search("spec.template.spec.containers[?name=='worker-kerberos']", docs[0]) is not None
+        sidecar = jmespath.search(
+            "spec.template.spec.initContainers[?name=='worker-kerberos'] | [0]", docs[0]
+        )
+        assert sidecar is not None
+        assert sidecar["restartPolicy"] == "Always"
 
     def test_overwrite_kerberos_sidecar_disable(self):
         docs = render_chart(
@@ -1585,7 +1535,8 @@ class TestWorkerSets:
         )
 
         assert (
-            jmespath.search("spec.template.spec.containers[?name=='worker-kerberos'] | [0]", docs[0]) is None
+            jmespath.search("spec.template.spec.initContainers[?name=='worker-kerberos'] | [0]", docs[0])
+            is None
         )
 
     @pytest.mark.parametrize(
@@ -1602,7 +1553,6 @@ class TestWorkerSets:
                     "failureThreshold": 6,
                 },
             ),
-            ({"enabled": True}, {"enabled": False}, None),
             (
                 {
                     "timeoutSeconds": 1,
@@ -1620,7 +1570,7 @@ class TestWorkerSets:
                 },
             ),
         ],
-        ids=["enabled", "disabled", "custom"],
+        ids=["enabled", "custom"],
     )
     def test_overwrite_kerberos_sidecar_startup_probe(
         self, startup_probe, worker_set_startup_probe, expected
@@ -1643,12 +1593,32 @@ class TestWorkerSets:
             show_only=["templates/workers/worker-deployment.yaml"],
         )
 
-        assert (
-            jmespath.search(
-                "spec.template.spec.containers[?name=='worker-kerberos'] | [0].startupProbe", docs[0]
-            )
-            == expected
+        sidecar = jmespath.search(
+            "spec.template.spec.initContainers[?name=='worker-kerberos'] | [0]", docs[0]
         )
+        assert sidecar is not None
+        assert sidecar["restartPolicy"] == "Always"
+        assert sidecar["startupProbe"] == expected
+
+    def test_overwrite_kerberos_sidecar_startup_probe_disabled(self):
+        docs = render_chart(
+            values={
+                "workers": {
+                    "celery": {
+                        "enableDefault": False,
+                        "kerberosSidecar": {"enabled": True, "startupProbe": {"enabled": True}},
+                        "sets": [{"name": "test", "kerberosSidecar": {"startupProbe": {"enabled": False}}}],
+                    }
+                }
+            },
+            show_only=["templates/workers/worker-deployment.yaml"],
+        )
+
+        sidecar = jmespath.search(
+            "spec.template.spec.initContainers[?name=='worker-kerberos'] | [0]", docs[0]
+        )
+        assert sidecar is not None
+        assert "startupProbe" not in sidecar
 
     @pytest.mark.parametrize(
         "values",
@@ -1699,7 +1669,7 @@ class TestWorkerSets:
         )
 
         assert jmespath.search(
-            "spec.template.spec.containers[?name=='worker-kerberos'] | [0].resources", docs[0]
+            "spec.template.spec.initContainers[?name=='worker-kerberos'] | [0].resources", docs[0]
         ) == {
             "limits": {"cpu": "3m", "memory": "4Mi"},
         }
@@ -1753,7 +1723,7 @@ class TestWorkerSets:
         )
 
         assert jmespath.search(
-            "spec.template.spec.containers[?name=='worker-kerberos'] | [0].securityContext", docs[0]
+            "spec.template.spec.initContainers[?name=='worker-kerberos'] | [0].securityContext", docs[0]
         ) == {"runAsUser": 10}
 
     @pytest.mark.parametrize(
@@ -1803,7 +1773,7 @@ class TestWorkerSets:
         )
 
         assert jmespath.search(
-            "spec.template.spec.containers[?name=='worker-kerberos'] | [0].lifecycle", docs[0]
+            "spec.template.spec.initContainers[?name=='worker-kerberos'] | [0].lifecycle", docs[0]
         ) == {"postStart": {"exec": {"command": ["echo", "release-name"]}}}
 
     @pytest.mark.parametrize(

@@ -16,24 +16,34 @@
  * specific language governing permissions and limitations
  * under the License.
  */
+import type { MouseEvent } from "react";
+
 import { Box, type BoxProps } from "@chakra-ui/react";
 import type { VirtualItem } from "@tanstack/react-virtual";
 import { useParams } from "react-router-dom";
 
 import type { GridRunsResponse, GridTISummaries } from "openapi/requests";
-import type { LightGridTaskInstanceSummary } from "openapi/requests/types.gen";
+import type { LightGridTaskInstanceSummary, TaskInstanceResponse } from "openapi/requests/types.gen";
 
 import { VersionIndicatorOptions } from "src/constants/showVersionIndicatorOptions";
+import type { GridCell } from "src/context/gridSelection";
 
 import { GridTI } from "./GridTI";
+import { MappedGridTI } from "./MappedGridTI";
 import { DagVersionIndicator } from "./VersionIndicator";
 import { ROW_HEIGHT } from "./constants";
-import type { GridTask } from "./utils";
+import { getCellKey } from "./useGridSelection";
+import { getMappedCellKey } from "./useMappedRows";
+import { isMapRowListedFor, type GridTask } from "./utils";
 
 type Props = {
+  /** Task instances of the listed map index rows, by `getMappedCellKey`. */
+  readonly mappedCells?: Map<string, TaskInstanceResponse>;
   readonly nodes: Array<GridTask>;
-  readonly onCellClick?: () => void;
+  readonly onCellClick?: (event: MouseEvent<HTMLAnchorElement>, cell: GridCell) => void;
   readonly run: GridRunsResponse;
+  // Keys of the selected cells and of the cells inside the selected groups.
+  readonly selectedCellKeys?: ReadonlySet<string>;
   readonly showVersionIndicatorMode?: VersionIndicatorOptions;
   readonly tiSummaries?: GridTISummaries;
   readonly virtualItems?: Array<VirtualItem>;
@@ -51,14 +61,16 @@ const taskInstanceCellBorderProps = (hideRowBorders: boolean, rowIndex: number):
       };
 
 export const TaskInstancesColumn = ({
+  mappedCells,
   nodes,
   onCellClick,
   run,
+  selectedCellKeys,
   showVersionIndicatorMode,
   tiSummaries,
   virtualItems,
 }: Props) => {
-  const { dagId = "", runId } = useParams();
+  const { dagId = "", mapIndex: selectedMapIndex, runId } = useParams();
   const isSelected = runId === run.run_id;
 
   const itemsToRender =
@@ -67,12 +79,14 @@ export const TaskInstancesColumn = ({
   const taskInstances = tiSummaries?.task_instances ?? [];
   const taskInstanceMap = new Map<string, LightGridTaskInstanceSummary>();
 
-  for (const ti of taskInstances) {
-    taskInstanceMap.set(ti.task_id, ti);
+  for (const taskInstance of taskInstances) {
+    taskInstanceMap.set(taskInstance.task_id, taskInstance);
   }
 
   const versionNumbers = new Set(
-    taskInstances.map((ti) => ti.dag_version_number).filter((vn) => vn !== null && vn !== undefined),
+    taskInstances
+      .map((taskInstance) => taskInstance.dag_version_number)
+      .filter((versionNumber) => versionNumber !== null && versionNumber !== undefined),
   );
   const hasMixedVersions = versionNumbers.size > 1;
 
@@ -92,6 +106,29 @@ export const TaskInstancesColumn = ({
 
         if (!node) {
           return undefined;
+        }
+
+        if (node.mapParent !== undefined && node.mapIndex !== undefined) {
+          return (
+            <Box
+              {...taskInstanceCellBorderProps(hideRowBorders, virtualItem.index)}
+              height={`${ROW_HEIGHT}px`}
+              key={`${node.id}-${run.run_id}`}
+              left={0}
+              position="absolute"
+              top={0}
+              transform={`translateY(${virtualItem.start}px)`}
+            >
+              <MappedGridTI
+                dagId={dagId}
+                instance={mappedCells?.get(getMappedCellKey(run.run_id, node.mapParent, node.mapIndex))}
+                mapIndex={node.mapIndex}
+                rowId={node.id}
+                runId={run.run_id}
+                taskId={node.mapParent}
+              />
+            </Box>
+          );
         }
 
         const taskInstance = taskInstanceMap.get(node.id);
@@ -147,11 +184,18 @@ export const TaskInstancesColumn = ({
             <GridTI
               dagId={dagId}
               hasNote={taskInstance.has_note ?? false}
+              hasSelectedMapRow={isMapRowListedFor(node, selectedMapIndex)}
               instance={taskInstance}
               isGroup={node.isGroup}
               isMapped={node.is_mapped}
+              isMultiSelected={
+                selectedCellKeys === undefined || selectedCellKeys.size === 0
+                  ? undefined
+                  : selectedCellKeys.has(getCellKey(run.run_id, node.id))
+              }
               label={node.label}
-              onClick={onCellClick}
+              loopMaxIterations={node.loop_max_iterations}
+              onClick={(event) => onCellClick?.(event, { runId: run.run_id, taskId: node.id })}
               runId={run.run_id}
               taskId={node.id}
             />

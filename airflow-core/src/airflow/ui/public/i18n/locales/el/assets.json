@@ -1,5 +1,8 @@
 {
   "additional_data": "Επιπλέον Δεδομένα",
+  "alias_one": "Ψευδώνυμο",
+  "alias_other": "Ψευδώνυμα",
+  "aliases": "Ψευδώνυμα",
   "asset_many": "Οντότητες",
   "asset_one": "Οντότητα",
   "assetStateStore": {
@@ -13,6 +16,8 @@
     "deleteWarning": "Η οντότητα θα χάσει αυτή την αποθηκευμένη εγγραφή κατάστασης.",
     "edit": "Επεξεργασία Αποθήκης Καταστάσεων Οντότητας",
     "emptyState": "Η αποθήκη κατάστασης οντότητας αποθηκεύει τιμές που ανήκουν στην ταυτότητα μιας οντότητας και μοιράζονται σε όλες τις Dag εκτελέσεις. Οι εργάτες μπορούν να γράψουν στην αποθήκη κατάστασης οντότητας μέσω του Task SDK.",
+    "entry_one": "Εγγραφή",
+    "entry_other": "Εγγραφές",
     "lastUpdatedBy": "Τελευταία Ενημέρωση Από",
     "lastUpdatedByApi": "API",
     "lastUpdatedByWatcher": "Παρατηρητής",
@@ -42,13 +47,33 @@
     "title": "Δημιουργία Συμβάντος Οντότητας για {{name}}"
   },
   "events": "Συμβάντα",
-  "extra": "Επιπλέον",
+  "filters": {
+    "groupPlaceholder": "Αναζήτηση ομάδας",
+    "hasEvents": "Έχει Συμβάντα",
+    "lastEventDateRange": "Ημερομηνία Τελευταίου Συμβάντος"
+  },
   "group": "Ομάδα",
   "lastAssetEvent": "Τελευταίο Συμβάν Οντότητας",
   "name": "Όνομα",
+  "partitions": {
+    "consumerRuns": "Εκτελέσεις Καταναλωτών",
+    "consumerRunsHelp": "Εκτελέσεις Dag που κατανάλωσαν το τελευταίο συμβάν οντότητας της κατάτμησης",
+    "lastProducerRun": "Τελευταία Εκτέλεση Παραγωγού",
+    "status": {
+      "in_progress": "Σε Εξέλιξη",
+      "materialized": "Υλοποιήθηκε"
+    }
+  },
   "producingTasks": "Παραγωγή Εργασιών",
   "scheduledDags": "Προγραμματισμένα Dags",
   "scheduling": "Προγραμματισμός",
   "searchPlaceholder": "Αναζήτηση Οντοτήτων",
-  "taskDependencies": "Εξαρτήσεις Εργασιών"
+  "taskDependencies": "Εξαρτήσεις Εργασιών",
+  "watcher_one": "Παρατηρητής",
+  "watcher_other": "Παρατηρητές",
+  "watcherFailing_one": "Παρατηρητής που Αποτυγχάνει",
+  "watcherFailing_other": "Παρατηρητές που Αποτυγχάνουν",
+  "watcherOrphaned_one": "Ορφανός Παρατηρητής",
+  "watcherOrphaned_other": "Ορφανοί Παρατηρητές",
+  "watchers": "Παρατηρητές"
 }

@@ -24,17 +24,20 @@ import { toaster } from "src/system-components";
 
 export type ParamsSpec = Record<string, ParamSpec>;
 
+export type ParamValue = Array<ParamValue> | boolean | number | string | { [key: string]: ParamValue } | null;
+
 export type ParamSpec = {
   description: string | null;
   schema: ParamSchema;
-  value: unknown;
+  value: ParamValue;
 };
 
 export type ParamSchema = {
   // TODO define the structure on API as generated code
   const: string | undefined;
+  depends_on: string | undefined;
   description_md: string | undefined;
-  enum: Array<boolean | number | string | null> | undefined;
+  enum: Array<ParamValue> | undefined;
   examples: Array<string> | undefined;
   format: string | undefined;
   items: Record<string, unknown> | undefined;
@@ -42,6 +45,7 @@ export type ParamSchema = {
   maxLength: number | undefined;
   minimum: number | undefined;
   minLength: number | undefined;
+  options_map: Record<string, Array<boolean | number | string | null>> | undefined;
   section: string | undefined;
   title: string | undefined;
   type: Array<string> | string | undefined;
@@ -54,11 +58,8 @@ export const useDagParams = (dagId: string, open: boolean) => {
     enabled: open,
   });
 
-  if (Boolean(error)) {
-    const errorDescription =
-      typeof error === "object" && error !== null
-        ? JSON.stringify(error, undefined, 2) // Safely stringify the object with pretty-printing
-        : String(Boolean(error) ? error : ""); // Convert other types (e.g., numbers, strings) to string
+  if (error) {
+    const errorDescription = JSON.stringify(error, undefined, 2);
 
     toaster.create({
       description: errorDescription,

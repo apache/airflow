@@ -25,18 +25,10 @@ from airflow.providers.amazon.aws.executors.utils.base_config_keys import BaseCo
 from airflow.utils.state import State
 
 if TYPE_CHECKING:
-    from airflow.models.taskinstance import TaskInstanceKey
-    from airflow.providers.amazon.version_compat import AIRFLOW_V_3_3_PLUS
-
-    if AIRFLOW_V_3_3_PLUS:
-        from airflow.executors.workloads.types import WorkloadKey
-
-        BatchJobWorkloadKey: TypeAlias = WorkloadKey
-    else:
-        BatchJobWorkloadKey: TypeAlias = TaskInstanceKey  # type: ignore[no-redef, misc]
+    from airflow.executors.workloads.types import WorkloadKey as BatchJobWorkloadKey
 
 
-CommandType = list[str]
+CommandType: TypeAlias = list[str]
 ExecutorConfigType = dict[str, Any]
 
 CONFIG_GROUP_NAME = "aws_batch_executor"

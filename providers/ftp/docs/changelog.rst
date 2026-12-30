@@ -27,6 +27,69 @@
 Changelog
 ---------
 
+3.17.0
+......
+
+Features
+~~~~~~~~
+
+* ``Add FTP support for ObjectStoragePath (#77716)``
+
+Doc-only
+~~~~~~~~
+
+* ``Normalize the license header format in the provider documentation files (#75838)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Prepare providers release 2026-12-01 (#77912)``
+
+3.16.3
+......
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Fix FTP test connection passing without contacting the server (#76355)``
+* ``Return 0 instead of None from FTPHook.get_size for empty files (#76665)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+
+3.16.2
+......
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Cache FTPS connections only after setup succeeds (#74183)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``[main] Upgrade important CI environment (#76278)``
+
+3.16.1
+......
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Honor string passive extra in FTPHook and FTPSHook (#73694)``
+
+Misc
+~~~~
+
+* ``Drop support for Python 3.10 (#74157)``
+
+Doc-only
+~~~~~~~~
+
+* ``Update provider READMEs for the Python 3.11 baseline (#74158)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``[main] Upgrade important CI environment (#73629)``
+
 3.16.0
 ......
 

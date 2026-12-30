@@ -20,6 +20,7 @@ from __future__ import annotations
 from unittest.mock import Mock, mock_open, patch
 
 import pytest
+from github import Github
 
 from airflow.models import Connection
 from airflow.models.dag import DAG
@@ -28,7 +29,7 @@ from airflow.providers.github.operators.github import GithubOperator
 from tests_common.test_utils.compat import timezone
 
 DEFAULT_DATE = timezone.datetime(2017, 1, 1)
-github_client_mock = Mock(name="github_client_for_test")
+github_client_mock = Mock(spec=Github, name="github_client_for_test")
 
 
 class TestGithubOperator:

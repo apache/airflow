@@ -33,6 +33,9 @@ from importlib.resources import files as resource_files
 from time import perf_counter
 from typing import TYPE_CHECKING, Any, NamedTuple, ParamSpec, TypeVar, cast
 
+from packaging.utils import canonicalize_name
+from packaging.version import Version
+
 from airflow import DeprecatedImportWarning
 from airflow._shared.module_loading import import_string
 from airflow._shared.providers_discovery import discover_all_providers_from_packages
@@ -40,6 +43,8 @@ from airflow.exceptions import AirflowOptionalProviderFeatureException, AirflowP
 from airflow.utils.log.logging_mixin import LoggingMixin
 
 if TYPE_CHECKING:
+    from importlib.metadata import Distribution
+
     from airflow.cli.cli_config import CLICommand
 
 log = logging.getLogger(__name__)
@@ -51,6 +56,33 @@ RT = TypeVar("RT")
 MIN_PROVIDER_VERSIONS = {
     "apache-airflow-providers-celery": "2.1.0",
 }
+
+BLOCKED_PROVIDER_MIN_VERSIONS = {
+    "apache-airflow-providers-common-ai": "1.0.0",
+}
+
+
+def _is_source_install(dist: Distribution) -> bool:
+    """Whether the distribution was installed from a local directory, editable or not (PEP 610)."""
+    with contextlib.suppress(ValueError):
+        return "dir_info" in json.loads(dist.read_text("direct_url.json") or "{}")
+    return False
+
+
+def provider_incompatibility_reason(dist: Distribution) -> str | None:
+    """Return a reason to skip a provider that cannot run with this Airflow version."""
+    package_name = canonicalize_name(dist.metadata["Name"])
+    minimum_version = BLOCKED_PROVIDER_MIN_VERSIONS.get(package_name)
+    if minimum_version is None or Version(Version(dist.version).base_version) >= Version(minimum_version):
+        return None
+    # A source tree reports the last released version, so version alone can't tell it apart; this
+    # exemption can go as soon as a version > 0.10.0 exists.
+    if _is_source_install(dist):
+        return None
+    return (
+        f"Skipping incompatible provider {package_name} {dist.version}; "
+        f"install {package_name}>={minimum_version} for this version of Airflow."
+    )
 
 
 def _ensure_prefix_for_placeholders(field_behaviors: dict[str, Any], conn_type: str):
@@ -205,6 +237,14 @@ class DialectInfo(NamedTuple):
 
     name: str
     dialect_class_name: str
+    provider_name: str
+
+
+class ObjectStorageProviderInfo(NamedTuple):
+    """Object storage provider class and Provider it comes from."""
+
+    name: str
+    provider_class_name: str
     provider_name: str
 
 
@@ -428,6 +468,7 @@ class ProvidersManager(LoggingMixin):
         # keeps mapping between connection_types and hook class, package they come from
         self._hook_provider_dict: dict[str, HookClassProvider] = {}
         self._dialect_provider_dict: dict[str, DialectInfo] = {}
+        self._object_storage_provider_dict: dict[str, ObjectStorageProviderInfo] = {}
         # Keeps dict of hooks keyed by connection type. They are lazy evaluated at access time
         self._hooks_lazy_dict: LazyDictWithCache[str, HookInfo | Callable] = LazyDictWithCache()
         # Keeps hook display names read from provider.yaml (hook-name field)
@@ -521,7 +562,9 @@ class ProvidersManager(LoggingMixin):
         # Development purpose. In production provider.yaml files are not present in the 'airflow" directory
         # So there is no risk we are going to override package provider accidentally. This can only happen
         # in case of local development
-        discover_all_providers_from_packages(self._provider_dict, self._provider_schema_validator)
+        discover_all_providers_from_packages(
+            self._provider_dict, self._provider_schema_validator, provider_incompatibility_reason
+        )
         self._verify_all_providers_all_compatible()
         self._provider_dict = dict(sorted(self._provider_dict.items()))
 
@@ -789,6 +832,7 @@ class ProvidersManager(LoggingMixin):
             duplicated_connection_types: set[str] = set()
             hook_class_names_registered: set[str] = set()
             self._discover_provider_dialects(package_name, provider)
+            self._discover_object_storage_providers(package_name, provider)
             provider_uses_connection_types = self._discover_hooks_from_connection_types(
                 hook_class_names_registered, duplicated_connection_types, package_name, provider
             )
@@ -813,6 +857,24 @@ class ProvidersManager(LoggingMixin):
                     )
                     for item in dialects
                 }
+            )
+
+    def _discover_object_storage_providers(self, provider_name: str, provider: ProviderInfo):
+        entries = provider.data.get("object-storage-providers", [])
+        for item in entries:
+            storage_type = item["storage-type"]
+            if storage_type in self._object_storage_provider_dict:
+                existing = self._object_storage_provider_dict[storage_type]
+                log.warning(
+                    "ObjectStorageProvider for '%s' already registered by %s, overriding with %s",
+                    storage_type,
+                    existing.provider_name,
+                    provider_name,
+                )
+            self._object_storage_provider_dict[storage_type] = ObjectStorageProviderInfo(
+                name=storage_type,
+                provider_class_name=item["provider-class-name"],
+                provider_name=provider_name,
             )
 
     @provider_info_cache("import_all_hooks")
@@ -1451,6 +1513,12 @@ class ProvidersManager(LoggingMixin):
         return self._dialect_provider_dict
 
     @property
+    def object_storage_providers(self) -> MutableMapping[str, ObjectStorageProviderInfo]:
+        """Return dictionary of storage-type to ObjectStorageProviderInfo mapping."""
+        self.initialize_providers_hooks()
+        return self._object_storage_provider_dict
+
+    @property
     def plugins(self) -> list[PluginInfo]:
         """Returns information about plugins available in providers."""
         self.initialize_providers_plugins()
@@ -1579,6 +1647,7 @@ class ProvidersManager(LoggingMixin):
         self._taskflow_decorators.clear()
         self._hook_provider_dict.clear()
         self._dialect_provider_dict.clear()
+        self._object_storage_provider_dict.clear()
         self._hooks_lazy_dict.clear()
         self._connection_form_widgets.clear()
         self._field_behaviours.clear()

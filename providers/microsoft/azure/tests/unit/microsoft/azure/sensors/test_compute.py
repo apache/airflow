@@ -66,17 +66,6 @@ class TestAzureVirtualMachineStateSensor:
         )
         assert sensor.target_state == "{{ params.state }}"
 
-    def test_template_fields(self):
-        sensor = AzureVirtualMachineStateSensor(
-            task_id="sense_vm",
-            resource_group_name=RESOURCE_GROUP,
-            vm_name=VM_NAME,
-            target_state="running",
-        )
-        assert "resource_group_name" in sensor.template_fields
-        assert "vm_name" in sensor.template_fields
-        assert "target_state" in sensor.template_fields
-
     @pytest.mark.parametrize(
         ("return_value", "expected"),
         [
@@ -84,7 +73,7 @@ class TestAzureVirtualMachineStateSensor:
             ("deallocated", False),
         ],
     )
-    @patch("airflow.providers.microsoft.azure.sensors.compute.AzureComputeHook")
+    @patch("airflow.providers.microsoft.azure.sensors.compute.AzureComputeHook", autospec=True)
     def test_poke(self, mock_hook_cls, return_value, expected):
         mock_hook_cls.return_value.get_power_state.return_value = return_value
 
@@ -96,7 +85,7 @@ class TestAzureVirtualMachineStateSensor:
         )
         assert sensor.poke(context=None) is expected
 
-    @patch("airflow.providers.microsoft.azure.sensors.compute.AzureComputeHook")
+    @patch("airflow.providers.microsoft.azure.sensors.compute.AzureComputeHook", autospec=True)
     def test_deferrable_mode(self, mock_hook_cls):
         mock_hook_cls.return_value.get_power_state.return_value = "deallocated"
 

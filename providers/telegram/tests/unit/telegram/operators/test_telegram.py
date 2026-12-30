@@ -48,9 +48,8 @@ class TestTelegramOperator:
             )
         )
 
-    @mock.patch("airflow.providers.telegram.operators.telegram.TelegramHook")
+    @mock.patch("airflow.providers.telegram.operators.telegram.TelegramHook", autospec=True)
     def test_should_send_message_when_all_parameters_are_provided(self, mock_telegram_hook):
-        mock_telegram_hook.return_value = mock.Mock()
         mock_telegram_hook.return_value.send_message.return_value = True
 
         hook = TelegramOperator(
@@ -76,12 +75,11 @@ class TestTelegramOperator:
 
         assert str(ctx.value) == "No valid Telegram connection id supplied."
 
-    @mock.patch("airflow.providers.telegram.operators.telegram.TelegramHook")
+    @mock.patch("airflow.providers.telegram.operators.telegram.TelegramHook", autospec=True)
     def test_should_throw_exception_if_telegram_hook_throws_any_exception(self, mock_telegram_hook):
         def side_effect(*args, **kwargs):
             raise telegram.error.TelegramError("cosmic rays caused bit flips")
 
-        mock_telegram_hook.return_value = mock.Mock()
         mock_telegram_hook.return_value.send_message.side_effect = side_effect
 
         op = TelegramOperator(
@@ -92,9 +90,8 @@ class TestTelegramOperator:
         with pytest.raises(telegram.error.TelegramError, match="cosmic rays caused bit flips"):
             op.execute({})
 
-    @mock.patch("airflow.providers.telegram.operators.telegram.TelegramHook")
+    @mock.patch("airflow.providers.telegram.operators.telegram.TelegramHook", autospec=True)
     def test_should_forward_all_args_to_telegram(self, mock_telegram_hook):
-        mock_telegram_hook.return_value = mock.Mock()
         mock_telegram_hook.return_value.send_message.return_value = True
 
         hook = TelegramOperator(
@@ -115,9 +112,8 @@ class TestTelegramOperator:
             {"custom_arg": "value", "text": "some non empty text"},
         )
 
-    @mock.patch("airflow.providers.telegram.operators.telegram.TelegramHook")
+    @mock.patch("airflow.providers.telegram.operators.telegram.TelegramHook", autospec=True)
     def test_should_give_precedence_to_text_passed_in_constructor(self, mock_telegram_hook):
-        mock_telegram_hook.return_value = mock.Mock()
         mock_telegram_hook.return_value.send_message.return_value = True
 
         hook = TelegramOperator(
@@ -138,17 +134,7 @@ class TestTelegramOperator:
             {"custom_arg": "value", "text": "some non empty text - higher precedence"},
         )
 
-    def test_should_return_template_fields(self):
-        hook = TelegramOperator(
-            telegram_conn_id="telegram_default",
-            chat_id="-420913222",
-            task_id="telegram",
-            text="some non empty text - higher precedence",
-            telegram_kwargs={"custom_arg": "value", "text": "some text, that will be ignored"},
-        )
-        assert hook.template_fields == ("text", "chat_id", "telegram_conn_id")
-
-    @mock.patch("airflow.providers.telegram.operators.telegram.TelegramHook")
+    @mock.patch("airflow.providers.telegram.operators.telegram.TelegramHook", autospec=True)
     def test_should_return_templatized_text_field(self, mock_hook):
         operator = TelegramOperator(
             telegram_conn_id="telegram_default",
@@ -188,9 +174,6 @@ class TestTelegramOperator:
 
 
 class TestTelegramFileOperator:
-    def test_should_return_template_fields(self):
-        assert TelegramFileOperator.template_fields == ("chat_id", "telegram_conn_id")
-
     def test_should_return_templatized_chat_id_field(self):
         operator = TelegramFileOperator(
             telegram_conn_id="telegram_default",

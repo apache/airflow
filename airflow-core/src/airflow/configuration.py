@@ -32,17 +32,20 @@ from importlib.util import find_spec
 from inspect import ismodule
 from io import StringIO
 from re import Pattern
-from typing import IO, TYPE_CHECKING, Any
+from typing import IO, TYPE_CHECKING, Any, overload
 from urllib.parse import urlsplit
-
-from typing_extensions import overload
 
 from airflow._shared.configuration.parser import (
     AirflowConfigParser as _SharedAirflowConfigParser,
     configure_parser_from_configuration_description,
 )
+from airflow._shared.configuration.warning_filters import show_deprecation_warnings
 from airflow._shared.module_loading import import_string
-from airflow.exceptions import AirflowConfigException, RemovedInAirflow4Warning
+from airflow.exceptions import (
+    AirflowConfigException,
+    AirflowProviderDeprecationWarning,
+    RemovedInAirflow4Warning,
+)
 from airflow.secrets import DEFAULT_SECRETS_SEARCH_PATH
 from airflow.task.weight_rule import WeightRule
 from airflow.utils import yaml
@@ -53,10 +56,7 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
-# show Airflow's deprecation warnings
-if not sys.warnoptions:
-    warnings.filterwarnings(action="default", category=DeprecationWarning, module="airflow")
-    warnings.filterwarnings(action="default", category=PendingDeprecationWarning, module="airflow")
+show_deprecation_warnings(AirflowProviderDeprecationWarning, RemovedInAirflow4Warning)
 
 ConfigType = str | int | float | bool
 ConfigOptionsDictType = dict[str, ConfigType]
@@ -64,6 +64,12 @@ ConfigSectionSourcesType = dict[str, str | tuple[str, str]]
 ConfigSourcesType = dict[str, ConfigSectionSourcesType]
 
 ENV_VAR_PREFIX = "AIRFLOW__"
+
+_AIRFLOW_V2_SENSITIVE_OPTIONS = {
+    ("core", "dataset_manager_kwargs"),
+    ("core", "internal_api_secret_key"),
+    ("smtp", "smtp_password"),
+}
 
 
 class _SecretKeys:
@@ -284,6 +290,7 @@ class AirflowConfigParser(_SharedAirflowConfigParser):
         include_descriptions: bool = True,
         extra_spacing: bool = True,
         modifications: ConfigModifications | None = None,
+        hide_sensitive: bool = False,
     ) -> None:
         """
         Write a configuration file using a ConfigModifications object.
@@ -300,6 +307,8 @@ class AirflowConfigParser(_SharedAirflowConfigParser):
         :param include_descriptions: Whether to include section descriptions.
         :param extra_spacing: Whether to insert an extra blank line after each option.
         :param modifications: ConfigModifications instance with rename, remove, and default updates.
+        :param hide_sensitive: If True, values of options registered as sensitive are written as
+            ``< hidden >``. Only suitable for preview output, never for a real configuration file.
         """
         modifications = modifications or ConfigModifications()
         output: dict[str, list[tuple[str, str, bool, str]]] = {}
@@ -329,8 +338,15 @@ class AirflowConfigParser(_SharedAirflowConfigParser):
 
                 default_value = self.get_default_value(effective_section, effective_option, fallback="")
                 is_default = str(value) == str(default_value)
+                value_to_write = str(value)
+                if hide_sensitive and (
+                    key in _AIRFLOW_V2_SENSITIVE_OPTIONS
+                    or self.is_sensitive_option(section, option)
+                    or self.is_sensitive_option(effective_section, effective_option)
+                ):
+                    value_to_write = "< hidden >"
                 output.setdefault(effective_section.lower(), []).append(
-                    (effective_option, str(value), is_default, mod_comment)
+                    (effective_option, value_to_write, is_default, mod_comment)
                 )
 
         for section, options in output.items():
@@ -361,12 +377,13 @@ class AirflowConfigParser(_SharedAirflowConfigParser):
 
     def _upgrade_postgres_metastore_conn(self):
         """
-        Upgrade SQL schemas.
+        Normalize the metadata DB URL scheme.
 
-        As of SQLAlchemy 1.4, schemes `postgres+psycopg2` and `postgres`
-        must be replaced with `postgresql+psycopg` if the psycopg (v3) driver
-        is installed, or `postgresql+psycopg2` otherwise. The bare `postgresql`
-        scheme is upgraded the same way to make the driver explicit.
+        SQLAlchemy does not accept the schemes `postgres+psycopg2` and `postgres`;
+        they are replaced with `postgresql+psycopg` if the psycopg (v3) driver
+        is installed, or `postgresql+psycopg2` otherwise, and a warning is emitted.
+        The valid bare `postgresql` scheme is rewritten the same way, without a
+        warning, to make the driver explicit.
         """
         section, key = "database", "sql_alchemy_conn"
         old_value = self.get(section, key, _extra_stacklevel=1)
@@ -378,13 +395,17 @@ class AirflowConfigParser(_SharedAirflowConfigParser):
         good_scheme = "postgresql+psycopg" if find_spec("psycopg") is not None else "postgresql+psycopg2"
         parsed = urlsplit(old_value)
         if parsed.scheme in bad_schemes:
-            warnings.warn(
-                f"Bad scheme in Airflow configuration [database] sql_alchemy_conn: `{parsed.scheme}`. "
-                "As of SQLAlchemy 1.4 (adopted in Airflow 2.3) this is no longer supported.  You must "
-                f"change to `{good_scheme}` before the next Airflow release.",
-                FutureWarning,
-                stacklevel=1,
-            )
+            # The bare ``postgresql`` scheme is valid in SQLAlchemy; we only make the driver explicit,
+            # so don't warn about it. ``postgres`` and ``postgres+psycopg2`` are really unsupported.
+            if parsed.scheme != "postgresql":
+                warnings.warn(
+                    f"Unsupported scheme `{parsed.scheme}` in Airflow configuration [database] "
+                    "sql_alchemy_conn: SQLAlchemy no longer accepts it. "
+                    f"Airflow is using `{good_scheme}` instead for now; change the scheme to "
+                    f"`postgresql` (Airflow picks the driver) or `{good_scheme}`.",
+                    FutureWarning,
+                    stacklevel=1,
+                )
             self.upgraded_values[(section, key)] = old_value
             new_value = re.sub("^" + re.escape(f"{parsed.scheme}://"), f"{good_scheme}://", old_value)
             self._update_env_var(section=section, name=key, new_value=new_value)
@@ -442,7 +463,9 @@ class AirflowConfigParser(_SharedAirflowConfigParser):
             try:
                 with self.suppress_future_warnings():
                     value = self.get(section, key, suppress_warnings=True)
-            except AirflowConfigException:
+            except (AirflowConfigException, OSError) as e:
+                if isinstance(e, OSError) and (section, key) != ("dag_processor", "dag_bundle_config_list"):
+                    raise
                 log.debug(
                     "Could not retrieve value from section %s, for key %s. Skipping redaction of this conf.",
                     section,
@@ -483,7 +506,7 @@ class AirflowConfigParser(_SharedAirflowConfigParser):
         # We need those globals before we run "get_all_expansion_variables" because this is where
         # the variables are expanded from in the configuration - set to random values for tests
         _SecretKeys.fernet_key = Fernet.generate_key().decode()
-        _SecretKeys.jwt_secret_key = b64encode(os.urandom(16)).decode("utf-8")
+        _SecretKeys.jwt_secret_key = _generate_secret_key()
         self.expand_all_configuration_values()
         log.info("Unit test configuration loaded from 'config_unit_tests.cfg'")
 
@@ -571,6 +594,12 @@ def get_all_expansion_variables() -> dict[str, Any]:
     }
 
 
+def _generate_secret_key() -> str:
+    # 48 random bytes base64-encode to 64 characters: HS512 requires a 64-byte HMAC key
+    # (RFC 7518 section 3.2), and PyJWT warns on shorter keys.
+    return b64encode(os.urandom(48)).decode("utf-8")
+
+
 def _generate_fernet_key() -> str:
     from cryptography.fernet import Fernet
 
@@ -624,7 +653,7 @@ def write_default_airflow_configuration_if_needed() -> AirflowConfigParser:
             )
             conf._default_values.set("core", "fernet_key", _SecretKeys.fernet_key)
 
-        _SecretKeys.jwt_secret_key = b64encode(os.urandom(16)).decode("utf-8")
+        _SecretKeys.jwt_secret_key = _generate_secret_key()
         conf._configuration_description["api_auth"]["options"]["jwt_secret"]["default"] = (
             _SecretKeys.jwt_secret_key
         )
@@ -814,7 +843,7 @@ if os.path.exists(_TEST_PLUGINS_FOLDER):
 else:
     TEST_PLUGINS_FOLDER = os.path.join(AIRFLOW_HOME, "plugins")
 
-SECRET_KEY = b64encode(os.urandom(16)).decode("utf-8")
+SECRET_KEY = _generate_secret_key()
 
 conf: AirflowConfigParser = initialize_config()
 secrets_backend_list = initialize_secrets_backends()

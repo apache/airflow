@@ -24,8 +24,9 @@ import logging
 import os
 import sys
 import textwrap
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
+from types import ModuleType
 from unittest import mock
 
 import pytest
@@ -43,12 +44,10 @@ from airflow_shared.logging.structlog import (
 # We avoid the caplog fixture for most tests here; the main purpose of this file is to capture the
 # _rendered_ output of the tests to make sure it is correct.
 
-PY_3_11 = sys.version_info >= (3, 11)
-
 
 @pytest.fixture(autouse=True)
 def set_time(time_machine):
-    time_machine.move_to(datetime(1985, 10, 26, microsecond=1, tzinfo=timezone.utc), tick=False)
+    time_machine.move_to(datetime(1985, 10, 26, microsecond=1, tzinfo=UTC), tick=False)
 
 
 @pytest.fixture
@@ -73,6 +72,34 @@ def structlog_config():
             structlog.configure(**prev_config)
 
     return configurer
+
+
+@pytest.mark.parametrize("json_output", [True, False], ids=["json", "rich"])
+@pytest.mark.parametrize(
+    "installed_modules",
+    [
+        pytest.param(("httpx2",), id="httpx2-only"),
+        pytest.param(("httpcore2",), id="httpcore2-only"),
+        pytest.param(("httpcore2", "httpx2"), id="new-stack"),
+        pytest.param(("httpcore", "httpcore2", "httpx", "httpx2"), id="both-stacks"),
+    ],
+)
+@mock.patch("structlog.dev.RichTracebackFormatter", autospec=True)
+@mock.patch("structlog.tracebacks.ExceptionDictTransformer", autospec=True)
+def test_httpx2_tracebacks_are_suppressed(
+    mock_dict_transformer, mock_rich_formatter, monkeypatch, installed_modules, json_output
+):
+    modules = {name: ModuleType(name) for name in installed_modules}
+    for name in ("httpcore", "httpcore2", "httpx", "httpx2"):
+        monkeypatch.setitem(sys.modules, name, modules.get(name))
+    monkeypatch.setenv("DEV", "1")
+
+    structlog_module.structlog_processors.__wrapped__(json_output=json_output)
+
+    formatter = mock_dict_transformer if json_output else mock_rich_formatter
+    formatter.assert_called_once()
+    suppressed = formatter.call_args.kwargs["suppress"]
+    assert {module.__name__ for module in suppressed} == {"click", "contextlib", *installed_modules}
 
 
 @pytest.mark.parametrize(
@@ -368,8 +395,7 @@ def test_precent_fmt_exc(structlog_config, get_logger, monkeypatch):
           File "{__file__}", line {lineno}, in test_precent_fmt_exc
             1 / 0
     """)
-    if PY_3_11:
-        expected += "    ~~^~~\n"
+    expected += "    ~~^~~\n"
     expected += "ZeroDivisionError: division by zero\n"
     assert written == expected
 
@@ -410,6 +436,7 @@ def test_json_exc(structlog_config, get_logger, monkeypatch):
                         "filename": __file__,
                         "lineno": lineno,
                         "name": "test_json_exc",
+                        "line": "1 / 0",
                     },
                 ],
                 "is_cause": False,
@@ -421,6 +448,181 @@ def test_json_exc(structlog_config, get_logger, monkeypatch):
         "logger": "logger",
         "timestamp": "1985-10-26T00:00:00.000001Z",
     }
+
+
+@pytest.mark.parametrize("log_format", ["", "%(message)s"], ids=["default", "percent"])
+def test_serialized_exception_console_output(structlog_config, log_format):
+    """Test that serialized exceptions are rendered as readable tracebacks."""
+    error_detail = [
+        {
+            "exc_notes": [],
+            "exc_type": "ValueError",
+            "exc_value": "Invalid input",
+            "exceptions": [],
+            "frames": [
+                {
+                    "filename": "/tmp/example.py",
+                    "lineno": 42,
+                    "name": "execute",
+                    "line": 'raise ValueError("Invalid input")',
+                },
+            ],
+            "is_cause": False,
+            "is_group": False,
+            "syntax_error": None,
+        },
+    ]
+
+    with structlog_config(colors=False, log_format=log_format) as sio:
+        structlog.get_logger("logger").error("Error", error_detail=error_detail)
+
+    written = sio.getvalue()
+
+    assert "Traceback (most recent call last):" in written
+    assert 'File "/tmp/example.py", line 42, in execute' in written
+    assert 'raise ValueError("Invalid input")' in written
+    assert "ValueError: Invalid input" in written
+    assert "error_detail=" not in written
+
+
+def test_serialized_exception_json_output(structlog_config):
+    """Test that serialized exceptions remain structured in JSON logs."""
+    error_detail = [
+        {
+            "exc_type": "ValueError",
+            "exc_value": "Invalid input",
+            "frames": [],
+        },
+    ]
+
+    with structlog_config(json_output=True) as sio:
+        structlog.get_logger("logger").error("Error", error_detail=error_detail)
+
+    written = json.loads(sio.getvalue())
+    assert written["error_detail"] == error_detail
+    assert "exception" not in written
+
+
+@pytest.mark.parametrize("explicit_cause", [True, False])
+def test_serialized_chained_exception_console_output(structlog_config, explicit_cause):
+    """Test that chained exceptions are rendered in the correct order."""
+    try:
+        try:
+            raise ValueError("Original error")
+        except ValueError as exc:
+            if explicit_cause:
+                raise RuntimeError("Secondary error") from exc
+            raise RuntimeError("Secondary error")
+    except RuntimeError:
+        transformer = structlog.tracebacks.ExceptionDictTransformer(
+            show_locals=False,
+            use_rich=False,
+        )
+        error_detail = transformer(sys.exc_info())
+
+    with structlog_config(colors=False) as sio:
+        structlog.get_logger("logger").error("Error", error_detail=error_detail)
+
+    written = sio.getvalue()
+
+    if explicit_cause:
+        separator = "The above exception was the direct cause of the following exception:"
+    else:
+        separator = "During handling of the above exception, another exception occurred:"
+
+    assert (
+        written.index("ValueError: Original error")
+        < written.index(separator)
+        < written.index("RuntimeError: Secondary error")
+    )
+    assert "error_detail=" not in written
+
+
+@pytest.mark.parametrize(
+    ("exception", "expected_lines"),
+    [
+        pytest.param(
+            ValueError("Invalid input"),
+            ["ValueError: Invalid input", "Additional exception context"],
+            id="notes",
+        ),
+        pytest.param(
+            ExceptionGroup("Multiple errors", [ValueError("First error"), TypeError("Second error")]),
+            [
+                "ExceptionGroup: Multiple errors (2 sub-exceptions)",
+                "--- Sub-exception 1 ---",
+                "ValueError: First error",
+                "--- Sub-exception 2 ---",
+                "TypeError: Second error",
+            ],
+            id="exception-group",
+        ),
+    ],
+)
+def test_serialized_exception_details_console_output(structlog_config, exception, expected_lines):
+    """Test that exception notes and grouped exceptions are rendered in order."""
+    if not isinstance(exception, ExceptionGroup):
+        exception.add_note("Additional exception context")
+
+    try:
+        raise exception
+    except Exception:
+        transformer = structlog.tracebacks.ExceptionDictTransformer(show_locals=False, use_rich=False)
+        error_detail = transformer(sys.exc_info())
+
+    with structlog_config(colors=False) as sio:
+        structlog.get_logger("logger").error("Error", error_detail=error_detail)
+
+    written = sio.getvalue()
+    positions = [written.index(line) for line in expected_lines]
+    assert positions == sorted(positions)
+    assert "error_detail=" not in written
+
+
+def test_serialized_exception_skipped_frames_console_output(structlog_config):
+    """Test that truncated tracebacks render a readable skipped-frame marker."""
+
+    def recurse(depth):
+        if depth:
+            recurse(depth - 1)
+        else:
+            raise ValueError("Deep error")
+
+    try:
+        recurse(10)
+    except ValueError:
+        transformer = structlog.tracebacks.ExceptionDictTransformer(
+            show_locals=False, use_rich=False, max_frames=4
+        )
+        error_detail = transformer(sys.exc_info())
+
+    with structlog_config(colors=False) as sio:
+        structlog.get_logger("logger").error("Error", error_detail=error_detail)
+
+    written = sio.getvalue()
+    assert "... Skipped frames: 8" in written
+    assert 'File "", line -1' not in written
+    assert (
+        written.index("in test_serialized_exception_skipped_frames_console_output")
+        < written.index("... Skipped frames: 8")
+        < written.rindex("in recurse")
+        < written.index("ValueError: Deep error")
+    )
+    assert "error_detail=" not in written
+
+
+def test_malformed_serialized_exception(structlog_config):
+    """Test that malformed serialized exceptions do not prevent logging."""
+    error_detail = [{"unexpected": "value"}]
+
+    with structlog_config(colors=False) as sio:
+        structlog.get_logger("logger").error("Error", error_detail=error_detail)
+
+    written = sio.getvalue()
+
+    assert "Error" in written
+    assert "error_detail=" in written
+    assert "unexpected" in written
 
 
 @pytest.mark.parametrize(
@@ -475,6 +677,21 @@ def test_alembic_runtime_plugin_setup_logs_are_suppressed(structlog_config):
         logger.warning("Visible warning")
 
     assert sio.getvalue() == "[alembic.runtime.plugins] Visible warning\n"
+
+
+def test_httpx2_logs_below_warning_are_suppressed(structlog_config, monkeypatch):
+    logger = logging.getLogger("httpx2")
+    monkeypatch.setattr(logger, "level", logging.INFO)
+
+    with structlog_config(
+        colors=False,
+        log_format="[%(name)s] %(message)s",
+        log_level="INFO",
+    ) as sio:
+        logger.info("Filtered request message")
+        logger.warning("Visible warning")
+
+    assert sio.getvalue() == "[httpx2] Visible warning\n"
 
 
 def test_excepthook_installed_when_json_output_true(structlog_config):

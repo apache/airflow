@@ -19,6 +19,8 @@ package airflow
 
 import (
 	"fmt"
+	"log/slog"
+	"runtime/debug"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -76,14 +78,32 @@ type Registerable interface{ registerable() }
 //
 //	bundle.Register(reports.Handlers()...)
 //
-// Add every task to a Dag before registering the Dag. [DagRef.Task] panics once the Dag is
-// registered.
+// Add every task to a Dag before registering the Dag. [DagRef.Task], [DagRef.If],
+// [DagRef.Switch], [DagRef.TaskGroup], [IfRef.Then], [IfRef.Else], [SwitchRef.Case] and the
+// methods of [TaskGroupRef] panic once the Dag is registered.
+//
+// Register is where a Dag's task dependencies are checked for a cycle, over the whole graph at
+// once: [TaskRef.Before], [TaskRef.After] and [Inputs] each record an edge without walking the
+// graph, so building a Dag stays linear in its edges however many a task has. Register also turns
+// each edge to or from a task group, which [TaskGroupRef.Before] describes, into edges between
+// tasks. It expands those edges one at a time, in the order they were first declared, each
+// against every task, every edge declared between two tasks, and the task edges that earlier
+// group edges expanded into.
 //
 // Register panics if a task handler with the same dag_id and task_id is already registered,
 // if a Dag with the same dag_id is already registered, if a task handler and a Dag have the
-// same dag_id, or if [BundleRef.Serve] has already been called: registration closes when
-// serving starts. A task handler runs a task of a Python Dag, so its dag_id cannot also belong
-// to a Dag authored in Go.
+// same dag_id, if the task dependencies of a Dag contain a cycle, or if [BundleRef.Serve] has
+// already been called: registration closes when serving starts. A task handler runs a task of a
+// Python Dag, so its dag_id cannot also belong to a Dag authored in Go. Register also panics if a
+// Dag has a condition from [DagRef.If] without a task from [IfRef.Then], or a switch from
+// [DagRef.Switch] without a case from [SwitchRef.Case]. It panics, too, for a task directly
+// downstream of a setup from [DagRef.Setup] that is not a teardown and sets a TriggerRule other
+// than all_success, which Python's DAG.validate_setup_teardown rejects, and for an edge out of a
+// task group that finds no task to leave from, whatever it leads to. A group has no task of its own
+// to leave from when each of its last tasks is a teardown that follows only setups. The edge then
+// tries the tasks upstream of the group, then the last tasks of a group that holds it, and so on
+// up. Python leaves from the last tasks of the whole Dag instead, which fails with a cycle error or
+// draws edges from unrelated tasks.
 func (b *BundleRef) Register(items ...Registerable) {
 	if b.closed.Load() {
 		panic(
@@ -182,10 +202,11 @@ func (m *taskHandlerMap) ListTaskHandlers() []bundle.TaskHandlerInfo {
 	return slices.Clone(m.order)
 }
 
-// dagMap holds the registered Dags by dag_id.
+// dagMap holds the registered Dags by dag_id, in registration order.
 type dagMap struct {
-	mu   sync.Mutex
-	dags map[string]*DagRef
+	mu    sync.Mutex
+	dags  map[string]*DagRef
+	order []*DagRef
 }
 
 func (m *dagMap) add(dag *DagRef) {
@@ -200,6 +221,45 @@ func (m *dagMap) add(dag *DagRef) {
 		m.dags = make(map[string]*DagRef)
 	}
 	m.dags[dag.dagID] = dag
+	m.order = append(m.order, dag)
+}
+
+// ListDagSourceFiles returns the file that declared each registered Dag, by dag_id.
+func (m *dagMap) ListDagSourceFiles() map[string]string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	files := make(map[string]string, len(m.dags))
+	for id, dag := range m.dags {
+		files[id] = dag.file
+	}
+	return files
+}
+
+// lookupTask returns the task of a registered Dag. It is the Go function of a task from DagRef.Task,
+// or a bundle.TriggerTask with the options of a task from TriggerDagRun, which the runtime runs
+// itself.
+func (m *dagMap) lookupTask(dagID, taskID string) (bundle.Task, bool) {
+	m.mu.Lock()
+	dag, ok := m.dags[dagID]
+	m.mu.Unlock()
+	if !ok {
+		return nil, false
+	}
+
+	dag.mu.Lock()
+	defer dag.mu.Unlock()
+	ref, ok := dag.tasksByID[taskID]
+	if !ok {
+		return nil, false
+	}
+	if ref.triggerDagRun != nil {
+		return &bundle.TriggerTask{Spec: triggerSpec(*ref.triggerDagRun)}, true
+	}
+	if ref.task == nil {
+		return nil, false
+	}
+	return ref.task, true
 }
 
 func (m *dagMap) has(dagID string) bool {
@@ -208,4 +268,63 @@ func (m *dagMap) has(dagID string) bool {
 
 	_, exists := m.dags[dagID]
 	return exists
+}
+
+// serialize serializes the Dags in registration order. If a Dag panics, the panic becomes that
+// Dag's Err.
+func (m *dagMap) serialize(fileloc, relativeFileloc string) []bundle.SerializedDag {
+	m.mu.Lock()
+	dags := slices.Clone(m.order)
+	m.mu.Unlock()
+
+	serialized := make([]bundle.SerializedDag, len(dags))
+	for i, dag := range dags {
+		serialized[i] = serializeRecovering(dag, fileloc, relativeFileloc)
+	}
+	return serialized
+}
+
+func serializeRecovering(dag *DagRef, fileloc, relativeFileloc string) (s bundle.SerializedDag) {
+	s.DagID = dag.dagID
+	defer func() {
+		if r := recover(); r != nil {
+			slog.Error(
+				"Dag serialization panicked",
+				"dag_id", dag.dagID, "panic", r, "stack", string(debug.Stack()),
+			)
+			s.Data, s.Err = nil, fmt.Errorf("%v", r)
+		}
+	}()
+	s.Data = dag.serialize(fileloc, relativeFileloc)
+	return s
+}
+
+// coordinatorSource is what Serve hands to execution.Serve and execution.DumpAirflowMetadata: the
+// task handlers and the Dags of one bundle.
+type coordinatorSource struct {
+	*taskHandlerMap
+	dags *dagMap
+}
+
+var (
+	_ bundle.Bundle          = coordinatorSource{}
+	_ bundle.DagSerializer   = coordinatorSource{}
+	_ bundle.DagSourceLister = coordinatorSource{}
+)
+
+func (s coordinatorSource) SerializeDags(fileloc, relativeFileloc string) []bundle.SerializedDag {
+	return s.dags.serialize(fileloc, relativeFileloc)
+}
+
+func (s coordinatorSource) ListDagSourceFiles() map[string]string {
+	return s.dags.ListDagSourceFiles()
+}
+
+// LookupTask finds a task of a Dag from airflow.Dag, then a task handler. A dag_id belongs to only
+// one of the two, as Register checks.
+func (s coordinatorSource) LookupTask(dagID, taskID string) (bundle.Task, bool) {
+	if task, ok := s.dags.lookupTask(dagID, taskID); ok {
+		return task, true
+	}
+	return s.taskHandlerMap.LookupTask(dagID, taskID)
 }

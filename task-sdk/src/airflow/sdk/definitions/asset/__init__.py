@@ -32,10 +32,10 @@ from airflow.sdk.providers_manager_runtime import ProvidersManagerTaskRuntime
 
 if TYPE_CHECKING:
     from collections.abc import Collection
+    from typing import Self
     from urllib.parse import SplitResult
 
     from pydantic.types import JsonValue
-    from typing_extensions import Self
 
     from airflow.sdk.api.datamodels._generated import AssetProfile
     from airflow.sdk.io.path import ObjectStoragePath
@@ -62,6 +62,7 @@ __all__ = [
 
 from airflow.sdk.configuration import conf
 from airflow.sdk.definitions.asset.access_control import AssetAccessControl
+from airflow.sdk.serde import OMIT_IF_NONE
 
 log = logging.getLogger(__name__)
 
@@ -231,6 +232,11 @@ class BaseAsset:
     :meta private:
     """
 
+    @property
+    def requires_batching(self) -> bool:
+        """Whether this condition needs multiple asset events to be satisfied."""
+        return False
+
     def __or__(self, other: BaseAsset) -> BaseAsset:
         if not isinstance(other, BaseAsset):
             return NotImplemented
@@ -277,6 +283,11 @@ class Asset(os.PathLike, BaseAsset):
         factory=dict,
         converter=_set_extra_default,
     )
+    description: str | None = attrs.field(
+        default=None,
+        validator=attrs.validators.optional(attrs.validators.instance_of(str)),
+        metadata={OMIT_IF_NONE: True},
+    )
     watchers: list[AssetWatcher] = attrs.field(
         factory=list,
     )
@@ -295,6 +306,7 @@ class Asset(os.PathLike, BaseAsset):
         *,
         group: str = ...,
         extra: dict[str, JsonValue] | None = None,
+        description: str | None = None,
         watchers: list[AssetWatcher] = ...,
         access_control: AssetAccessControl = ...,
     ) -> None:
@@ -307,6 +319,7 @@ class Asset(os.PathLike, BaseAsset):
         *,
         group: str = ...,
         extra: dict[str, JsonValue] | None = None,
+        description: str | None = None,
         watchers: list[AssetWatcher] = ...,
         access_control: AssetAccessControl = ...,
     ) -> None:
@@ -319,6 +332,7 @@ class Asset(os.PathLike, BaseAsset):
         uri: str | ObjectStoragePath,
         group: str = ...,
         extra: dict[str, JsonValue] | None = None,
+        description: str | None = None,
         watchers: list[AssetWatcher] = ...,
         access_control: AssetAccessControl = ...,
     ) -> None:
@@ -331,6 +345,7 @@ class Asset(os.PathLike, BaseAsset):
         *,
         group: str | None = None,
         extra: dict[str, JsonValue] | None = None,
+        description: str | None = None,
         watchers: list[AssetWatcher] | None = None,
         access_control: AssetAccessControl | None = None,
     ) -> None:
@@ -357,7 +372,7 @@ class Asset(os.PathLike, BaseAsset):
         if access_control is not None:
             kwargs["access_control"] = access_control
 
-        self.__attrs_init__(name=name, uri=uri, **kwargs)
+        self.__attrs_init__(name=name, uri=uri, description=description, **kwargs)
 
     @overload
     @staticmethod
@@ -487,6 +502,10 @@ class AssetBooleanCondition(BaseAsset):
     def __hash__(self) -> int:
         return hash(tuple(self.objects))
 
+    @property
+    def requires_batching(self) -> bool:
+        return any(obj.requires_batching for obj in self.objects)
+
 
 class AssetAny(AssetBooleanCondition):
     """Use to combine assets schedule references in an "or" relationship."""
@@ -505,6 +524,10 @@ class AssetAll(AssetBooleanCondition):
     """Use to combine assets schedule references in an "and" relationship."""
 
     agg_func = all  # type: ignore[assignment]
+
+    @property
+    def requires_batching(self) -> bool:
+        return len(self.objects) > 1 or super().requires_batching
 
     def __and__(self, other: BaseAsset) -> BaseAsset:
         if not isinstance(other, BaseAsset):

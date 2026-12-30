@@ -23,17 +23,19 @@ import asyncio
 import pytest
 from pydantic_ai import Agent, RunContext
 from pydantic_ai.exceptions import UnexpectedModelBehavior
-from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart, ToolReturnPart
+from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart
 from pydantic_ai.models.function import FunctionModel
 from pydantic_ai.models.test import TestModel
 from pydantic_ai.usage import RunUsage
 
 from airflow.providers.common.ai.toolsets.datafusion import DataFusionToolset
 from airflow.providers.common.ai.toolsets.hook import HookToolset
+from airflow.providers.common.ai.toolsets.http import HttpToolset
 from airflow.providers.common.ai.toolsets.object_storage import ObjectStorageToolset
 from airflow.providers.common.ai.toolsets.sql import SQLToolset
 from airflow.providers.common.compat.sdk import BaseHook
 
+from unit.common.ai.tool_parts import is_tool_result
 from unit.common.ai.toolsets.test_datafusion import _make_mock_datasource_config
 from unit.common.ai.toolsets.test_sql import _make_mock_db_hook
 
@@ -48,6 +50,12 @@ TOOLSETS = [
     pytest.param(lambda **kw: SQLToolset("pg_default", **kw), id="sql"),
     pytest.param(lambda **kw: HookToolset(_ListKeysHook(), allowed_methods=["list_keys"], **kw), id="hook"),
     pytest.param(lambda **kw: DataFusionToolset([_make_mock_datasource_config()], **kw), id="datafusion"),
+    pytest.param(
+        lambda **kw: HttpToolset(
+            http_conn_id="api", endpoint="status", name="get_status", description="Get a status.", **kw
+        ),
+        id="http",
+    ),
     pytest.param(lambda **kw: ObjectStorageToolset("memory://bucket/reports", **kw), id="object-storage"),
 ]
 
@@ -79,7 +87,7 @@ class TestSQLToolsetInAnAgent:
         toolset._hook = hook
 
         def model_fn(messages, info):
-            if any(isinstance(p, ToolReturnPart) for m in messages for p in m.parts):
+            if any(is_tool_result(p) for m in messages for p in m.parts):
                 return ModelResponse(parts=[TextPart(content="done")])
             call = ToolCallPart(tool_name="query", args={"sql": "SELECT 1"}, tool_call_id=f"c{len(messages)}")
             return ModelResponse(parts=[call])

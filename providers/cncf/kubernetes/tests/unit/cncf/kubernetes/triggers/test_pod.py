@@ -22,7 +22,6 @@ import contextlib
 import datetime
 import logging
 import time
-from asyncio import Future
 from types import SimpleNamespace
 from unittest import mock
 from unittest.mock import MagicMock
@@ -32,6 +31,7 @@ from kubernetes.client import models as k8s
 from pendulum import DateTime
 from sqlalchemy.orm.session import Session
 
+from airflow.providers.cncf.kubernetes.hooks.kubernetes import AsyncKubernetesHook
 from airflow.providers.cncf.kubernetes.triggers.pod import ContainerState, KubernetesPodTrigger
 from airflow.providers.cncf.kubernetes.utils.pod_manager import PodPhase
 from airflow.providers.common.compat.sdk import AirflowException
@@ -39,6 +39,18 @@ from airflow.triggers.base import TriggerEvent
 from airflow.utils.state import TaskInstanceState
 
 from tests_common.test_utils.version_compat import AIRFLOW_V_3_0_PLUS, AIRFLOW_V_3_3_PLUS
+
+
+class _RuntimeTaskInstanceFallback:
+    pass
+
+
+_RUNTIME_TASK_INSTANCE_SPEC: type = _RuntimeTaskInstanceFallback
+if AIRFLOW_V_3_0_PLUS:
+    from airflow.sdk.execution_time.task_runner import RuntimeTaskInstance
+
+    _RUNTIME_TASK_INSTANCE_SPEC = RuntimeTaskInstance
+
 
 TRIGGER_PATH = "airflow.providers.cncf.kubernetes.triggers.pod.KubernetesPodTrigger"
 HOOK_PATH = "airflow.providers.cncf.kubernetes.hooks.kubernetes.AsyncKubernetesHook"
@@ -52,7 +64,7 @@ IN_CLUSTER = False
 GET_LOGS = True
 STARTUP_TIMEOUT_SECS = 120
 STARTUP_CHECK_INTERVAL_SECS = 0.1
-TRIGGER_START_TIME = datetime.datetime.now(tz=datetime.timezone.utc)
+TRIGGER_START_TIME = datetime.datetime.now(tz=datetime.UTC)
 FAILED_RESULT_MSG = "Test message that appears when trigger have failed event."
 BASE_CONTAINER_NAME = "base"
 ON_FINISH_ACTION = "delete_pod"
@@ -81,7 +93,7 @@ def trigger():
 @pytest.fixture
 def mock_time_fixture():
     """Fixture to simulate time passage beyond startup timeout."""
-    with mock.patch("time.time") as mock_time:
+    with mock.patch("time.time", autospec=True) as mock_time:
         start_time = 1000
         mock_time.side_effect = [
             *(start_time + STARTUP_TIMEOUT_SECS * n for n in range(5)),
@@ -96,10 +108,10 @@ def get_read_pod_mock_containers(statuses_to_emit=None):
     """
 
     async def mock_read_namespaced_pod(*args, **kwargs):
-        container_mock = MagicMock()
-        container_mock.state.running = statuses_to_emit.pop(0)
-        event_mock = MagicMock()
-        event_mock.status.container_statuses = [container_mock]
+        container_mock = MagicMock(spec=k8s.V1ContainerStatus)
+        container_mock.state = SimpleNamespace(running=statuses_to_emit.pop(0))
+        event_mock = MagicMock(spec=k8s.V1Pod)
+        event_mock.status = SimpleNamespace(container_statuses=[container_mock])
         return event_mock
 
     return mock_read_namespaced_pod
@@ -108,9 +120,7 @@ def get_read_pod_mock_containers(statuses_to_emit=None):
 class TestKubernetesPodTrigger:
     @staticmethod
     def _mock_pod_result(result_to_mock):
-        f = Future()
-        f.set_result(result_to_mock)
-        return f
+        return result_to_mock
 
     def test_serialize(self, trigger):
         classpath, kwargs_dict = trigger.serialize()
@@ -138,6 +148,15 @@ class TestKubernetesPodTrigger:
             "logging_interval": None,
             "trigger_kwargs": {},
         }
+
+    def test_serialize_emits_log_events_on_startup_only_when_disabled(self, trigger):
+        assert "log_events_on_startup" not in trigger.serialize()[1]
+
+        trigger.log_events_on_startup = False
+
+        _, kwargs_dict = trigger.serialize()
+
+        assert kwargs_dict["log_events_on_startup"] is False
 
     def test_serialize_with_connection_extras(self):
         extras = {"token": "abc"}
@@ -186,7 +205,7 @@ class TestKubernetesPodTrigger:
         assert trigger.hook._extras == extras
 
     @pytest.mark.asyncio
-    @mock.patch(f"{TRIGGER_PATH}._wait_for_pod_start")
+    @mock.patch(f"{TRIGGER_PATH}._wait_for_pod_start", autospec=True)
     async def test_run_loop_return_success_event(self, mock_wait_pod, trigger):
         mock_wait_pod.return_value = ContainerState.TERMINATED
 
@@ -203,13 +222,13 @@ class TestKubernetesPodTrigger:
         assert actual_event == expected_event
 
     @pytest.mark.asyncio
-    @mock.patch(f"{TRIGGER_PATH}._wait_for_pod_start")
-    @mock.patch(f"{TRIGGER_PATH}.define_pod_container_state")
-    @mock.patch(f"{TRIGGER_PATH}.hook")
+    @mock.patch(f"{TRIGGER_PATH}._wait_for_pod_start", autospec=True)
+    @mock.patch(f"{TRIGGER_PATH}.define_pod_container_state", autospec=True)
+    @mock.patch(f"{TRIGGER_PATH}.hook", spec=AsyncKubernetesHook)
     async def test_run_loop_return_waiting_event(
         self, mock_hook, mock_method, mock_wait_pod, trigger, caplog
     ):
-        mock_hook.get_pod.return_value = self._mock_pod_result(mock.AsyncMock())
+        mock_hook.get_pod.return_value = self._mock_pod_result(k8s.V1Pod())
         mock_method.return_value = ContainerState.WAITING
 
         caplog.set_level(logging.DEBUG)
@@ -222,13 +241,13 @@ class TestKubernetesPodTrigger:
         assert f"Sleeping for {POLL_INTERVAL} seconds." in caplog.text
 
     @pytest.mark.asyncio
-    @mock.patch(f"{TRIGGER_PATH}._wait_for_pod_start")
-    @mock.patch(f"{TRIGGER_PATH}.define_pod_container_state")
-    @mock.patch(f"{TRIGGER_PATH}.hook")
+    @mock.patch(f"{TRIGGER_PATH}._wait_for_pod_start", autospec=True)
+    @mock.patch(f"{TRIGGER_PATH}.define_pod_container_state", autospec=True)
+    @mock.patch(f"{TRIGGER_PATH}.hook", spec=AsyncKubernetesHook)
     async def test_run_loop_return_running_event(
         self, mock_hook, mock_method, mock_wait_pod, trigger, caplog
     ):
-        mock_hook.get_pod.return_value = self._mock_pod_result(mock.AsyncMock())
+        mock_hook.get_pod.return_value = self._mock_pod_result(k8s.V1Pod())
         mock_method.return_value = ContainerState.RUNNING
 
         caplog.set_level(logging.DEBUG)
@@ -241,15 +260,18 @@ class TestKubernetesPodTrigger:
         assert f"Sleeping for {POLL_INTERVAL} seconds." in caplog.text
 
     @pytest.mark.asyncio
-    @mock.patch(f"{TRIGGER_PATH}._wait_for_pod_start")
-    @mock.patch(f"{TRIGGER_PATH}.define_pod_container_state")
-    @mock.patch(f"{TRIGGER_PATH}.hook")
+    @mock.patch(f"{TRIGGER_PATH}._wait_for_pod_start", autospec=True)
+    @mock.patch(f"{TRIGGER_PATH}.define_pod_container_state", autospec=True)
+    @mock.patch(f"{TRIGGER_PATH}.hook", spec=AsyncKubernetesHook)
     async def test_run_loop_return_failed_event(self, mock_hook, mock_method, mock_wait_pod, trigger):
         mock_hook.get_pod.return_value = self._mock_pod_result(
             mock.MagicMock(
+                spec=k8s.V1Pod,
+                metadata=k8s.V1ObjectMeta(name=POD_NAME, namespace=NAMESPACE),
                 status=mock.MagicMock(
+                    spec=k8s.V1PodStatus,
                     message=FAILED_RESULT_MSG,
-                )
+                ),
             )
         )
         mock_method.return_value = ContainerState.FAILED
@@ -268,9 +290,9 @@ class TestKubernetesPodTrigger:
         assert actual_event == expected_event
 
     @pytest.mark.asyncio
-    @mock.patch(f"{TRIGGER_PATH}._wait_for_pod_start")
-    @mock.patch(f"{TRIGGER_PATH}.define_pod_container_state")
-    @mock.patch(f"{TRIGGER_PATH}.hook")
+    @mock.patch(f"{TRIGGER_PATH}._wait_for_pod_start", autospec=True)
+    @mock.patch(f"{TRIGGER_PATH}.define_pod_container_state", autospec=True)
+    @mock.patch(f"{TRIGGER_PATH}.hook", spec=AsyncKubernetesHook)
     async def test_run_loop_emits_timeout_event_when_execution_deadline_reached(
         self, mock_hook, mock_define_state, mock_wait_pod
     ):
@@ -303,7 +325,7 @@ class TestKubernetesPodTrigger:
         # accidentally emitting some other terminal event.
         mock_wait_pod.return_value = ContainerState.RUNNING
         mock_define_state.return_value = ContainerState.RUNNING
-        mock_hook.get_pod.return_value = self._mock_pod_result(mock.AsyncMock())
+        mock_hook.get_pod.return_value = self._mock_pod_result(k8s.V1Pod())
 
         actual_event = await trigger_with_deadline.run().asend(None)
 
@@ -355,8 +377,8 @@ class TestKubernetesPodTrigger:
         assert "execution_timeout" in actual_event.payload["message"]
 
     @pytest.mark.asyncio
-    @mock.patch(f"{TRIGGER_PATH}._wait_for_pod_start")
-    @mock.patch(f"{TRIGGER_PATH}.hook")
+    @mock.patch(f"{TRIGGER_PATH}._wait_for_pod_start", autospec=True)
+    @mock.patch(f"{TRIGGER_PATH}.hook", spec=AsyncKubernetesHook)
     async def test_logging_in_trigger_when_exception_should_execute_successfully(
         self, mock_hook, mock_wait_pod, trigger, caplog
     ):
@@ -378,8 +400,8 @@ class TestKubernetesPodTrigger:
         assert actual_stack_trace.startswith("Traceback (most recent call last):")
 
     @pytest.mark.asyncio
-    @mock.patch(f"{TRIGGER_PATH}.define_pod_container_state")
-    @mock.patch(f"{TRIGGER_PATH}.hook")
+    @mock.patch(f"{TRIGGER_PATH}.define_pod_container_state", autospec=True)
+    @mock.patch(f"{TRIGGER_PATH}.hook", spec=AsyncKubernetesHook)
     async def test_logging_in_trigger_when_fail_should_execute_successfully(
         self, mock_hook, mock_method, trigger, caplog
     ):
@@ -387,7 +409,7 @@ class TestKubernetesPodTrigger:
         Test that KubernetesPodTrigger fires the correct event in case of fail.
         """
 
-        mock_hook.get_pod.return_value = self._mock_pod_result(mock.AsyncMock())
+        mock_hook.get_pod.return_value = self._mock_pod_result(k8s.V1Pod())
         mock_method.return_value = ContainerState.FAILED
         caplog.set_level(logging.INFO)
 
@@ -411,13 +433,14 @@ class TestKubernetesPodTrigger:
             ),
         ],
     )
-    @mock.patch("airflow.providers.cncf.kubernetes.triggers.pod.datetime")
-    @mock.patch(f"{TRIGGER_PATH}.define_pod_container_state")
-    @mock.patch(f"{TRIGGER_PATH}._wait_for_pod_start")
+    @mock.patch("airflow.providers.cncf.kubernetes.triggers.pod.datetime", autospec=True)
+    @mock.patch(f"{TRIGGER_PATH}.define_pod_container_state", autospec=True)
+    @mock.patch(f"{TRIGGER_PATH}._wait_for_pod_start", autospec=True)
     @mock.patch(
-        "airflow.providers.cncf.kubernetes.triggers.pod.AsyncPodManager.fetch_container_logs_before_current_sec"
+        "airflow.providers.cncf.kubernetes.triggers.pod.AsyncPodManager.fetch_container_logs_before_current_sec",
+        autospec=True,
     )
-    @mock.patch("airflow.providers.cncf.kubernetes.triggers.pod.AsyncKubernetesHook.get_pod")
+    @mock.patch("airflow.providers.cncf.kubernetes.triggers.pod.AsyncKubernetesHook.get_pod", autospec=True)
     async def test_running_log_interval(
         self,
         mock_get_pod,
@@ -431,7 +454,7 @@ class TestKubernetesPodTrigger:
         """
         If log interval given, check that the trigger fetches logs at the right times.
         """
-        fixed_now = datetime.datetime(2022, 1, 1, tzinfo=datetime.timezone.utc)
+        fixed_now = datetime.datetime(2022, 1, 1, tzinfo=datetime.UTC)
         mock_datetime.datetime.now.side_effect = [
             fixed_now,
             fixed_now + datetime.timedelta(seconds=1),
@@ -540,15 +563,15 @@ class TestKubernetesPodTrigger:
         pod = k8s.V1Pod(status=k8s.V1PodStatus(phase=PodPhase.RUNNING))
 
         with mock.patch.object(
-            trigger, "define_container_state", return_value=ContainerState.RUNNING
+            trigger, "define_container_state", autospec=True, return_value=ContainerState.RUNNING
         ) as mock_define_container_state:
             assert trigger.define_pod_container_state(pod) == ContainerState.RUNNING
 
         mock_define_container_state.assert_called_once_with(pod)
 
     @pytest.mark.asyncio
-    @mock.patch(f"{TRIGGER_PATH}._wait_for_pod_start")
-    @mock.patch(f"{TRIGGER_PATH}.hook")
+    @mock.patch(f"{TRIGGER_PATH}._wait_for_pod_start", autospec=True)
+    @mock.patch(f"{TRIGGER_PATH}.hook", spec=AsyncKubernetesHook)
     async def test_run_loop_returns_failed_when_pod_failed_and_base_container_waits(
         self, mock_hook, mock_wait_pod, trigger
     ):
@@ -585,19 +608,57 @@ class TestKubernetesPodTrigger:
         )
 
     @pytest.mark.asyncio
-    @mock.patch(f"{TRIGGER_PATH}.define_pod_container_state")
-    @mock.patch(f"{TRIGGER_PATH}.hook")
+    @pytest.mark.parametrize(
+        ("log_events_on_startup", "expected_calls"),
+        [(True, 1), (False, 0)],
+    )
+    @mock.patch(f"{TRIGGER_PATH}.define_pod_container_state", autospec=True)
+    @mock.patch(
+        "airflow.providers.cncf.kubernetes.triggers.pod.AsyncPodManager.await_pod_start", autospec=True
+    )
+    @mock.patch(
+        "airflow.providers.cncf.kubernetes.triggers.pod.AsyncPodManager.watch_pod_events", autospec=True
+    )
+    @mock.patch(f"{TRIGGER_PATH}._get_pod", autospec=True)
+    async def test_wait_for_pod_start_watches_events_only_when_enabled(
+        self,
+        mock_get_pod,
+        mock_watch_events,
+        mock_await_start,
+        mock_state,
+        trigger,
+        log_events_on_startup,
+        expected_calls,
+    ):
+        mock_get_pod.return_value = k8s.V1Pod(metadata=k8s.V1ObjectMeta(name=POD_NAME, namespace=NAMESPACE))
+        mock_state.return_value = ContainerState.RUNNING
+
+        async def _await_pod_start(*_, **__):
+            # An autospecced coroutine records its call only once it runs, so let the watcher task start.
+            await asyncio.sleep(0)
+
+        mock_await_start.side_effect = _await_pod_start
+        trigger.log_events_on_startup = log_events_on_startup
+
+        await trigger._wait_for_pod_start()
+
+        assert mock_watch_events.call_count == expected_calls
+        mock_await_start.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    @mock.patch(f"{TRIGGER_PATH}.define_pod_container_state", autospec=True)
+    @mock.patch(f"{TRIGGER_PATH}.hook", spec=AsyncKubernetesHook)
     async def test_run_loop_read_events_during_start(self, mock_hook, mock_method, trigger):
-        event1 = mock.Mock()
-        event1.metadata.uid = "event-uid-1"
-        event1.metadata.resource_version = "100"
-        event1.message = "event 1"
-        event1.involved_object.field_path = "object 1"
-        event2 = mock.Mock()
-        event2.metadata.uid = "event-uid-2"
-        event2.metadata.resource_version = "101"
-        event2.message = "event 2"
-        event2.involved_object.field_path = "object 2"
+        event1 = k8s.CoreV1Event(
+            metadata=k8s.V1ObjectMeta(uid="event-uid-1", resource_version="100"),
+            message="event 1",
+            involved_object=k8s.V1ObjectReference(field_path="object 1"),
+        )
+        event2 = k8s.CoreV1Event(
+            metadata=k8s.V1ObjectMeta(uid="event-uid-2", resource_version="101"),
+            message="event 2",
+            involved_object=k8s.V1ObjectReference(field_path="object 2"),
+        )
 
         call_count = 0
 
@@ -611,20 +672,22 @@ class TestKubernetesPodTrigger:
             # Subsequent calls: return nothing and stop watching
             trigger.pod_manager.stop_watching_events = True
 
-        mock_hook.watch_pod_events = mock.Mock(side_effect=async_event_generator)
+        mock_hook.watch_pod_events.side_effect = async_event_generator
 
-        pod_pending = mock.MagicMock()
-        pod_pending.status.phase = PodPhase.PENDING
-        pod_succeeded = mock.MagicMock()
-        pod_succeeded.status.phase = PodPhase.SUCCEEDED
-
-        mock_hook.get_pod = mock.AsyncMock(
-            side_effect=[pod_pending, pod_pending, pod_succeeded, pod_succeeded]
+        pod_pending = k8s.V1Pod(
+            metadata=k8s.V1ObjectMeta(name=POD_NAME, namespace=NAMESPACE),
+            status=k8s.V1PodStatus(phase=PodPhase.PENDING),
         )
+        pod_succeeded = k8s.V1Pod(
+            metadata=k8s.V1ObjectMeta(name=POD_NAME, namespace=NAMESPACE),
+            status=k8s.V1PodStatus(phase=PodPhase.SUCCEEDED),
+        )
+
+        mock_hook.get_pod.side_effect = [pod_pending, pod_pending, pod_succeeded, pod_succeeded]
 
         mock_method.return_value = ContainerState.TERMINATED
 
-        with mock.patch.object(trigger.pod_manager.log, "info") as mock_log_info:
+        with mock.patch.object(trigger.pod_manager.log, "info", autospec=True) as mock_log_info:
             generator = trigger.run()
             await generator.asend(None)
 
@@ -633,16 +696,16 @@ class TestKubernetesPodTrigger:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("container_state", [ContainerState.WAITING, ContainerState.UNDEFINED])
-    @mock.patch(f"{TRIGGER_PATH}.define_pod_container_state")
-    @mock.patch(f"{TRIGGER_PATH}.hook")
+    @mock.patch(f"{TRIGGER_PATH}.define_pod_container_state", autospec=True)
+    @mock.patch(f"{TRIGGER_PATH}.hook", spec=AsyncKubernetesHook)
     async def test_run_loop_return_timeout_event(
         self, mock_hook, mock_method, trigger, container_state, mock_time_fixture
     ):
         mock_hook.get_pod.return_value = self._mock_pod_result(
             mock.MagicMock(
-                status=mock.MagicMock(
-                    phase=PodPhase.PENDING,
-                )
+                spec=k8s.V1Pod,
+                metadata=k8s.V1ObjectMeta(name=POD_NAME, namespace=NAMESPACE),
+                status=k8s.V1PodStatus(phase=PodPhase.PENDING, conditions=[]),
             )
         )
         mock_method.return_value = container_state
@@ -661,8 +724,8 @@ class TestKubernetesPodTrigger:
         )
 
     @pytest.mark.asyncio
-    @mock.patch(f"{TRIGGER_PATH}.define_pod_container_state")
-    @mock.patch(f"{TRIGGER_PATH}.hook")
+    @mock.patch(f"{TRIGGER_PATH}.define_pod_container_state", autospec=True)
+    @mock.patch(f"{TRIGGER_PATH}.hook", spec=AsyncKubernetesHook)
     async def test_run_loop_return_success_for_completed_pod_after_timeout(
         self, mock_hook, mock_method, trigger, mock_time_fixture
     ):
@@ -673,9 +736,9 @@ class TestKubernetesPodTrigger:
         """
         mock_hook.get_pod.return_value = self._mock_pod_result(
             mock.MagicMock(
-                status=mock.MagicMock(
-                    phase=PodPhase.SUCCEEDED,
-                )
+                spec=k8s.V1Pod,
+                metadata=k8s.V1ObjectMeta(name=POD_NAME, namespace=NAMESPACE),
+                status=k8s.V1PodStatus(phase=PodPhase.SUCCEEDED, conditions=[]),
             )
         )
         mock_method.return_value = ContainerState.TERMINATED
@@ -695,13 +758,13 @@ class TestKubernetesPodTrigger:
         )
 
     @pytest.mark.asyncio
-    @mock.patch(f"{TRIGGER_PATH}.hook")
+    @mock.patch(f"{TRIGGER_PATH}.hook", spec=AsyncKubernetesHook)
     async def test__get_pod(self, mock_hook, trigger):
         """
         Test that KubernetesPodTrigger _get_pod is called with the correct arguments.
         """
 
-        mock_hook.get_pod.return_value = self._mock_pod_result(mock.AsyncMock())
+        mock_hook.get_pod.return_value = self._mock_pod_result(k8s.V1Pod())
 
         await trigger._get_pod()
         mock_hook.get_pod.assert_called_with(name=POD_NAME, namespace=NAMESPACE)
@@ -715,7 +778,7 @@ class TestKubernetesPodTrigger:
             pytest.param(3, 3, id="max retries"),
         ],
     )
-    @mock.patch(f"{TRIGGER_PATH}.hook")
+    @mock.patch(f"{TRIGGER_PATH}.hook", spec=AsyncKubernetesHook)
     async def test__get_pod_retries(
         self,
         mock_hook,
@@ -728,9 +791,9 @@ class TestKubernetesPodTrigger:
         the hook.get_pod call.
         """
 
-        side_effects = [Exception("Test exception") for _ in range(exc_count)] + [mock.AsyncMock()]
+        side_effects = [Exception("Test exception") for _ in range(exc_count)] + [k8s.V1Pod()]
 
-        mock_hook.get_pod.side_effect = mock.AsyncMock(side_effect=side_effects)
+        mock_hook.get_pod.side_effect = side_effects
         # We expect the exception to be raised only if the number of retries is exceeded
         context = (
             pytest.raises(Exception, match="Test exception") if exc_count > 2 else contextlib.nullcontext()
@@ -744,7 +807,7 @@ class TestKubernetesPodTrigger:
         reason="Triggerer invokes on_kill for user kills only on Airflow 3.3+",
     )
     @pytest.mark.asyncio
-    @mock.patch(f"{TRIGGER_PATH}.hook")
+    @mock.patch(f"{TRIGGER_PATH}.hook", spec=AsyncKubernetesHook)
     async def test_on_kill_does_not_delete_when_fired_event(self, mock_hook):
         trigger = KubernetesPodTrigger(
             pod_name=POD_NAME,
@@ -764,7 +827,7 @@ class TestKubernetesPodTrigger:
         reason="Triggerer invokes on_kill for user kills only on Airflow 3.3+",
     )
     @pytest.mark.asyncio
-    @mock.patch(f"{TRIGGER_PATH}.hook")
+    @mock.patch(f"{TRIGGER_PATH}.hook", spec=AsyncKubernetesHook)
     async def test_on_kill_does_not_delete_when_on_kill_action_keep_pod(self, mock_hook):
         trigger = KubernetesPodTrigger(
             pod_name=POD_NAME,
@@ -783,7 +846,7 @@ class TestKubernetesPodTrigger:
         reason="Triggerer invokes on_kill for user kills only on Airflow 3.3+",
     )
     @pytest.mark.asyncio
-    @mock.patch(f"{TRIGGER_PATH}.hook")
+    @mock.patch(f"{TRIGGER_PATH}.hook", spec=AsyncKubernetesHook)
     async def test_on_kill_deletes_pod(self, mock_hook):
         trigger = KubernetesPodTrigger(
             pod_name=POD_NAME,
@@ -794,7 +857,6 @@ class TestKubernetesPodTrigger:
             on_kill_action="delete_pod",
             on_finish_action="delete_pod",
         )
-        mock_hook.delete_pod = mock.AsyncMock()
         await trigger.on_kill()
         mock_hook.delete_pod.assert_called_once_with(
             name=POD_NAME,
@@ -807,7 +869,7 @@ class TestKubernetesPodTrigger:
         reason="Triggerer invokes on_kill for user kills only on Airflow 3.3+",
     )
     @pytest.mark.asyncio
-    @mock.patch(f"{TRIGGER_PATH}.hook")
+    @mock.patch(f"{TRIGGER_PATH}.hook", spec=AsyncKubernetesHook)
     async def test_on_kill_deletes_pod_even_when_on_finish_action_keep_pod(self, mock_hook):
         """on_finish_action is not consulted during kill -- on_kill_action is the sole control."""
         trigger = KubernetesPodTrigger(
@@ -819,7 +881,6 @@ class TestKubernetesPodTrigger:
             on_kill_action="delete_pod",
             on_finish_action="keep_pod",
         )
-        mock_hook.delete_pod = mock.AsyncMock()
         await trigger.on_kill()
         mock_hook.delete_pod.assert_called_once_with(
             name=POD_NAME,
@@ -832,7 +893,7 @@ class TestKubernetesPodTrigger:
         reason="Legacy cleanup path runs only on Airflow < 3.3",
     )
     @pytest.mark.asyncio
-    @mock.patch(f"{TRIGGER_PATH}.hook")
+    @mock.patch(f"{TRIGGER_PATH}.hook", spec=AsyncKubernetesHook)
     async def test_cleanup_does_not_delete_during_triggerer_restart(self, mock_hook):
         trigger = KubernetesPodTrigger(
             pod_name=POD_NAME,
@@ -843,7 +904,12 @@ class TestKubernetesPodTrigger:
             on_kill_action="delete_pod",
             on_finish_action="delete_pod",
         )
-        with mock.patch(f"{TRIGGER_PATH}.safe_to_cancel", new_callable=mock.AsyncMock, return_value=False):
+        with mock.patch(
+            f"{TRIGGER_PATH}.safe_to_cancel",
+            new_callable=mock.AsyncMock,
+            spec=KubernetesPodTrigger.safe_to_cancel,
+            return_value=False,
+        ):
             await trigger.cleanup()
         mock_hook.delete_pod.assert_not_called()
 
@@ -852,7 +918,7 @@ class TestKubernetesPodTrigger:
         reason="Legacy cleanup path runs only on Airflow < 3.3",
     )
     @pytest.mark.asyncio
-    @mock.patch(f"{TRIGGER_PATH}.hook")
+    @mock.patch(f"{TRIGGER_PATH}.hook", spec=AsyncKubernetesHook)
     async def test_cleanup_deletes_pod_when_safe_to_cancel(self, mock_hook):
         trigger = KubernetesPodTrigger(
             pod_name=POD_NAME,
@@ -863,8 +929,12 @@ class TestKubernetesPodTrigger:
             on_kill_action="delete_pod",
             on_finish_action="delete_pod",
         )
-        mock_hook.delete_pod = mock.AsyncMock()
-        with mock.patch(f"{TRIGGER_PATH}.safe_to_cancel", new_callable=mock.AsyncMock, return_value=True):
+        with mock.patch(
+            f"{TRIGGER_PATH}.safe_to_cancel",
+            new_callable=mock.AsyncMock,
+            spec=KubernetesPodTrigger.safe_to_cancel,
+            return_value=True,
+        ):
             await trigger.cleanup()
         mock_hook.delete_pod.assert_called_once_with(
             name=POD_NAME,
@@ -877,9 +947,9 @@ class TestKubernetesPodTrigger:
         reason="cleanup skips pod deletion only on Airflow 3.3+",
     )
     @pytest.mark.asyncio
-    @mock.patch(f"{TRIGGER_PATH}.hook")
+    @mock.patch(f"{TRIGGER_PATH}.hook", spec=AsyncKubernetesHook)
     async def test_cleanup_noop_on_airflow_3_3_plus(self, mock_hook):
-        """On Airflow 3.3.0+, cleanup does not delete pods (on_kill handles user kill)."""
+        """On Airflow 3.3.0+, cleanup releases the client and on_kill handles pod deletion."""
         trigger = KubernetesPodTrigger(
             pod_name=POD_NAME,
             pod_namespace=NAMESPACE,
@@ -891,9 +961,14 @@ class TestKubernetesPodTrigger:
         )
         await trigger.cleanup()
         mock_hook.delete_pod.assert_not_called()
+        mock_hook.close.assert_awaited_once()
 
     @pytest.mark.asyncio
-    @mock.patch(f"{TRIGGER_PATH}.get_task_state", new_callable=mock.AsyncMock)
+    @mock.patch(
+        f"{TRIGGER_PATH}.get_task_state",
+        new_callable=mock.AsyncMock,
+        spec=KubernetesPodTrigger.get_task_state,
+    )
     async def test_safe_to_cancel_returns_true_when_task_not_deferred(self, mock_get_state):
         mock_get_state.return_value = TaskInstanceState.SUCCESS
         trigger = KubernetesPodTrigger(
@@ -906,7 +981,11 @@ class TestKubernetesPodTrigger:
         assert await trigger.safe_to_cancel() is True
 
     @pytest.mark.asyncio
-    @mock.patch(f"{TRIGGER_PATH}.get_task_state", new_callable=mock.AsyncMock)
+    @mock.patch(
+        f"{TRIGGER_PATH}.get_task_state",
+        new_callable=mock.AsyncMock,
+        spec=KubernetesPodTrigger.get_task_state,
+    )
     async def test_safe_to_cancel_returns_false_when_task_still_deferred(self, mock_get_state):
         mock_get_state.return_value = TaskInstanceState.DEFERRED
         trigger = KubernetesPodTrigger(
@@ -923,7 +1002,7 @@ class TestKubernetesPodTrigger:
         reason="get_task_state uses RuntimeTaskInstance.get_task_states on Airflow 3.0+",
     )
     @pytest.mark.asyncio
-    @mock.patch("airflow.sdk.execution_time.task_runner.RuntimeTaskInstance.get_task_states")
+    @mock.patch("airflow.sdk.execution_time.task_runner.RuntimeTaskInstance.get_task_states", autospec=True)
     async def test_get_task_state_uses_task_id_for_non_mapped_ti(self, mock_get_task_states):
         # Non-mapped TIs (``map_index < 0``) are keyed by plain ``task_id`` in the
         # response, matching the dict-key construction in the execution API's
@@ -938,7 +1017,9 @@ class TestKubernetesPodTrigger:
             trigger_start_time=TRIGGER_START_TIME,
             schedule_timeout=STARTUP_TIMEOUT_SECS,
         )
-        trigger.task_instance = MagicMock(dag_id="my_dag", task_id="my_task", run_id=run_id, map_index=-1)
+        trigger.task_instance = MagicMock(
+            spec=_RUNTIME_TASK_INSTANCE_SPEC, dag_id="my_dag", task_id="my_task", run_id=run_id, map_index=-1
+        )
 
         assert await trigger.get_task_state() == TaskInstanceState.SUCCESS
 
@@ -947,7 +1028,7 @@ class TestKubernetesPodTrigger:
         reason="get_task_state uses RuntimeTaskInstance.get_task_states on Airflow 3.0+",
     )
     @pytest.mark.asyncio
-    @mock.patch("airflow.sdk.execution_time.task_runner.RuntimeTaskInstance.get_task_states")
+    @mock.patch("airflow.sdk.execution_time.task_runner.RuntimeTaskInstance.get_task_states", autospec=True)
     async def test_get_task_state_uses_composite_key_for_mapped_ti(self, mock_get_task_states):
         # Regression guard for #67296: mapped TIs (``map_index >= 0``) are
         # keyed by ``f"{task_id}_{map_index}"`` in the response. Without the
@@ -965,7 +1046,11 @@ class TestKubernetesPodTrigger:
             schedule_timeout=STARTUP_TIMEOUT_SECS,
         )
         trigger.task_instance = MagicMock(
-            dag_id="my_dag", task_id="map_group.task_a", run_id=run_id, map_index=2
+            spec=_RUNTIME_TASK_INSTANCE_SPEC,
+            dag_id="my_dag",
+            task_id="map_group.task_a",
+            run_id=run_id,
+            map_index=2,
         )
 
         assert await trigger.get_task_state() == TaskInstanceState.FAILED
@@ -975,7 +1060,7 @@ class TestKubernetesPodTrigger:
         reason="get_task_state uses RuntimeTaskInstance.get_task_states on Airflow 3.0+",
     )
     @pytest.mark.asyncio
-    @mock.patch("airflow.sdk.execution_time.task_runner.RuntimeTaskInstance.get_task_states")
+    @mock.patch("airflow.sdk.execution_time.task_runner.RuntimeTaskInstance.get_task_states", autospec=True)
     async def test_get_task_state_raises_when_mapped_key_missing(self, mock_get_task_states):
         # The wrapped ``AirflowException`` shape is preserved when the
         # response is missing the expected (composite) key, so callers
@@ -994,7 +1079,11 @@ class TestKubernetesPodTrigger:
             schedule_timeout=STARTUP_TIMEOUT_SECS,
         )
         trigger.task_instance = MagicMock(
-            dag_id="my_dag", task_id="map_group.task_a", run_id=run_id, map_index=2
+            spec=_RUNTIME_TASK_INSTANCE_SPEC,
+            dag_id="my_dag",
+            task_id="map_group.task_a",
+            run_id=run_id,
+            map_index=2,
         )
 
         with pytest.raises(AirflowException) as exc_info:
@@ -1038,7 +1127,7 @@ class TestKubernetesPodTrigger:
         reason="Legacy cleanup path runs only on Airflow < 3.3",
     )
     @pytest.mark.asyncio
-    @mock.patch(f"{TRIGGER_PATH}.hook")
+    @mock.patch(f"{TRIGGER_PATH}.hook", spec=AsyncKubernetesHook)
     async def test_cleanup_skips_deletion_when_safe_to_cancel_raises(self, mock_hook):
         trigger = KubernetesPodTrigger(
             pod_name=POD_NAME,
@@ -1052,7 +1141,43 @@ class TestKubernetesPodTrigger:
         with mock.patch(
             f"{TRIGGER_PATH}.safe_to_cancel",
             new_callable=mock.AsyncMock,
+            spec=KubernetesPodTrigger.safe_to_cancel,
             side_effect=Exception("API down"),
         ):
             await trigger.cleanup()
         mock_hook.delete_pod.assert_not_called()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("fired_event", "on_kill_action", "safe_result", "delete_error"),
+        [
+            pytest.param(True, "delete_pod", True, None, id="event-fired"),
+            pytest.param(False, "keep_pod", True, None, id="keep-pod"),
+            pytest.param(False, "delete_pod", False, None, id="restart"),
+            pytest.param(False, "delete_pod", RuntimeError("API down"), None, id="state-error"),
+            pytest.param(False, "delete_pod", True, RuntimeError("API down"), id="delete-error"),
+            pytest.param(False, "delete_pod", True, None, id="pod-deleted"),
+        ],
+    )
+    @mock.patch("airflow.providers.cncf.kubernetes.triggers.pod.AIRFLOW_V_3_3_PLUS", False)
+    @mock.patch(f"{TRIGGER_PATH}.safe_to_cancel", autospec=True)
+    @mock.patch("airflow.providers.cncf.kubernetes.triggers.pod.AsyncKubernetesHook", autospec=True)
+    async def test_legacy_cleanup_always_closes_hook(
+        self, mock_hook_class, mock_safe_to_cancel, fired_event, on_kill_action, safe_result, delete_error
+    ):
+        trigger = KubernetesPodTrigger(
+            pod_name=POD_NAME,
+            pod_namespace=NAMESPACE,
+            base_container_name=BASE_CONTAINER_NAME,
+            trigger_start_time=TRIGGER_START_TIME,
+            schedule_timeout=STARTUP_TIMEOUT_SECS,
+            on_kill_action=on_kill_action,
+        )
+        trigger._fired_event = fired_event
+        mock_safe_to_cancel.side_effect = [safe_result]
+        mock_hook = mock_hook_class.return_value
+        mock_hook.delete_pod.side_effect = delete_error
+
+        await trigger.cleanup()
+
+        mock_hook.close.assert_awaited_once()

@@ -31,7 +31,9 @@ from google.cloud.bigquery_datatransfer_v1.types import (
     TransferRun,
 )
 
+from airflow.exceptions import AirflowProviderDeprecationWarning
 from airflow.providers.google.common.consts import CLIENT_INFO
+from airflow.providers.google.common.deprecated import deprecated
 from airflow.providers.google.common.hooks.base_google import (
     PROVIDE_PROJECT_ID,
     GoogleBaseAsyncHook,
@@ -49,9 +51,9 @@ def get_object_id(obj: dict) -> str:
     return obj["name"].rpartition("/")[-1]
 
 
-class BiqQueryDataTransferServiceHook(GoogleBaseHook):
+class BigQueryDataTransferServiceHook(GoogleBaseHook):
     """
-    Hook for Google Bigquery Transfer API.
+    Hook for Google BigQuery Data Transfer Service API.
 
     All the methods in the hook where ``project_id`` is used must be called with
     keyword arguments rather than positional.
@@ -278,10 +280,10 @@ class BiqQueryDataTransferServiceHook(GoogleBaseHook):
         )
 
 
-class AsyncBiqQueryDataTransferServiceHook(GoogleBaseAsyncHook):
-    """Hook of the BigQuery service to be used with async client of the Google library."""
+class AsyncBigQueryDataTransferServiceHook(GoogleBaseAsyncHook):
+    """Hook of the BigQuery Data Transfer Service to be used with async client of the Google library."""
 
-    sync_hook_class = BiqQueryDataTransferServiceHook
+    sync_hook_class = BigQueryDataTransferServiceHook
 
     def __init__(
         self,
@@ -360,3 +362,21 @@ class AsyncBiqQueryDataTransferServiceHook(GoogleBaseAsyncHook):
             metadata=metadata,
         )
         return transfer_run
+
+
+@deprecated(
+    planned_removal_date="June 30, 2027",
+    use_instead="airflow.providers.google.cloud.hooks.bigquery_dts.BigQueryDataTransferServiceHook",
+    category=AirflowProviderDeprecationWarning,
+)
+class BiqQueryDataTransferServiceHook(BigQueryDataTransferServiceHook):
+    """Deprecated. Use :class:`BigQueryDataTransferServiceHook`."""
+
+
+@deprecated(
+    planned_removal_date="June 30, 2027",
+    use_instead="airflow.providers.google.cloud.hooks.bigquery_dts.AsyncBigQueryDataTransferServiceHook",
+    category=AirflowProviderDeprecationWarning,
+)
+class AsyncBiqQueryDataTransferServiceHook(AsyncBigQueryDataTransferServiceHook):
+    """Deprecated. Use :class:`AsyncBigQueryDataTransferServiceHook`."""

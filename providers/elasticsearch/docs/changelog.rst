@@ -27,6 +27,73 @@
 Changelog
 ---------
 
+.. note::
+   ``[elasticsearch] host`` is now a sensitive option, because the client logs in with credentials
+   embedded in its URL. Its whole value is masked as ``***`` in logs, also when it holds no
+   credentials: with ``host = http://localhost:9200``, a log line reading
+   ``Reading logs from http://localhost:9200/_search`` shows ``Reading logs from ***/_search``.
+
+6.10.1
+......
+
+Misc
+~~~~
+
+* ``Remove airflow.utils.state dependency from elasticsearch provider (#79229)``
+
+Doc-only
+~~~~~~~~
+
+* ``Normalize the license header format in the provider documentation files (#75838)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Prepare providers release 2026-12-01 (#77912)``
+   * ``Read any trigger's logs by id with GET /triggers/{trigger_id}/logs (#76560)``
+   * ``Run Elasticsearch and OpenSearch integration tests per major version (#77231)``
+   * ``[main] Upgrade important CI environment (#76278)``
+
+6.10.0
+......
+
+Features
+~~~~~~~~
+
+* ``Support task loop coordinates in remote log identifiers (#74345)``
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Avoid errors when reading callback logs without a task instance (#73580)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+
+6.9.2
+.....
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Look up task logs by task try UUID (#74204)``
+* ``Fix Elasticsearch and OpenSearch response wrapper bugs (#73725)``
+
+Misc
+~~~~
+
+* ``Drop support for Python 3.10 (#74157)``
+
+Doc-only
+~~~~~~~~
+
+* ``Update provider READMEs for the Python 3.11 baseline (#74158)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``[main] Upgrade important CI environment (#73629)``
+   * ``Revert "[main] Upgrade important CI environment (#73308)" (#73621)``
+   * ``[main] Upgrade important CI environment (#73308)``
+
 6.9.1
 .....
 

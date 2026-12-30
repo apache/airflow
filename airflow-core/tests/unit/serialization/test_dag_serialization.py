@@ -25,6 +25,7 @@ import dataclasses
 import functools
 import importlib
 import importlib.util
+import inspect
 import json
 import multiprocessing
 import os
@@ -33,7 +34,7 @@ import re
 import sys
 import warnings
 from collections.abc import Generator
-from datetime import datetime, timedelta, timezone as dt_timezone
+from datetime import UTC, datetime, timedelta, timezone as dt_timezone
 from glob import glob
 from pathlib import Path
 from textwrap import dedent
@@ -50,6 +51,7 @@ from kubernetes.client import models as k8s
 import airflow
 from airflow._shared.module_loading import qualname
 from airflow._shared.timezones import timezone
+from airflow.api_fastapi.execution_api.services.task_instances import get_execution_timeout
 from airflow.dag_processing.dagbag import DagBag
 from airflow.exceptions import (
     AirflowException,
@@ -63,10 +65,24 @@ from airflow.models.taskinstance import TaskInstance as TI
 from airflow.models.xcom import XCOM_RETURN_KEY, XComModel
 from airflow.providers.cncf.kubernetes.pod_generator import PodGenerator
 from airflow.providers.standard.operators.bash import BashOperator
-from airflow.sdk import DAG, Asset, AssetAlias, BaseHook, TaskGroup, WeightRule, XComArg, teardown
+from airflow.sdk import (
+    DAG,
+    Asset,
+    AssetAlias,
+    BaseHook,
+    TaskGroup,
+    TriggerRule,
+    WeightRule,
+    XComArg,
+    task as task_decorator,
+    task_group,
+    teardown,
+)
 from airflow.sdk.bases.decorator import DecoratedOperator
 from airflow.sdk.bases.operator import OPERATOR_DEFAULTS, BaseOperator
 from airflow.sdk.definitions._internal.expandinput import EXPAND_INPUT_EMPTY
+from airflow.sdk.definitions._internal.loop import create_loop
+from airflow.sdk.definitions.deadline import AsyncCallback, DeadlineAlert, DeadlineReference
 from airflow.sdk.definitions.operator_resources import Resources
 from airflow.sdk.definitions.param import Param, ParamsDict
 from airflow.security import permissions
@@ -80,6 +96,7 @@ from airflow.serialization.definitions.param import SerializedParam
 from airflow.serialization.definitions.xcom_arg import SchedulerPlainXComArg
 from airflow.serialization.encoders import ensure_serialized_asset
 from airflow.serialization.enums import DagAttributeTypes, Encoding
+from airflow.serialization.helpers import TimetableNotRegistered
 from airflow.serialization.json_schema import load_dag_schema_dict
 from airflow.serialization.serialized_objects import (
     BaseSerialization,
@@ -896,6 +913,8 @@ class TestStringifiedDAGs:
                 "partial_kwargs",
                 "expand_input",
                 "weight_rule",
+                # Always True for serialized operators; excluded from serialization.
+                "_register_with_dag",
             }
 
         assert serialized_task.task_type == task.task_type
@@ -1202,8 +1221,11 @@ class TestStringifiedDAGs:
             "you have a top level database access that disrupted the session. "
             "Please check the airflow best practices documentation."
         )
-        with pytest.raises(ValueError, match=message):
-            DagSerialization.from_dict(serialized)
+        dag = DagSerialization.from_dict(serialized)
+
+        assert dag.dag_id == "simple_dag"
+        with pytest.raises(TimetableNotRegistered, match=message):
+            dag.timetable
 
     @pytest.mark.parametrize(
         ("val", "expected"),
@@ -1664,6 +1686,7 @@ class TestStringifiedDAGs:
             "retries": 0,
             "retry_delay": timedelta(0, 300),
             "retry_exponential_backoff": 0,
+            "returns_dag_result": False,
             "run_as_user": None,
             "start_date": None,
             "start_from_trigger": False,
@@ -1782,6 +1805,94 @@ class TestStringifiedDAGs:
             serialized_task.get("arg2")
             == "<callable unit.serialization.test_dag_serialization.TestStringifiedDAGs.test_template_field_via_callable_serialization.<locals>.fn_returns_callable.<locals>.get_arg>"
         )
+
+    @pytest.mark.parametrize("mapped", [False, True])
+    @pytest.mark.parametrize("is_result", [False, True])
+    def test_dag_result_declaration_survives_serialization(self, mapped, is_result):
+        @task_decorator
+        def value(v):
+            return v
+
+        with DAG("serialized_dag_result", schedule=None) as dag:
+            output = value.expand(v=[1, 2]) if mapped else value(1)
+            if is_result:
+                dag.add_result(output)
+
+        encoded = DagSerialization.to_dict(dag)
+        DagSerialization.validate_schema(encoded)
+        restored = DagSerialization.from_json(DagSerialization.to_json(dag))
+        assert restored.get_task("value").returns_dag_result is is_result
+
+        operator = (
+            OperatorSerialization.serialize_mapped_operator(output.operator)
+            if mapped
+            else OperatorSerialization.serialize_operator(output.operator)
+        )
+        operator.pop("returns_dag_result", None)
+        assert OperatorSerialization.deserialize_operator(operator).returns_dag_result is False
+
+    @pytest.mark.parametrize("conditional", [False, True])
+    @pytest.mark.parametrize("mapped_terminal", [False, True])
+    def test_loop_group_serialization(self, conditional, mapped_terminal):
+        @task_decorator
+        def terminal(value):
+            return value
+
+        @task_group(group_id="body")
+        def body():
+            if mapped_terminal:
+                terminal.expand(value=[1, 2])
+            else:
+                terminal(1)
+
+        def converged(loop):
+            return loop.result
+
+        with DAG("loop_serialization", schedule=None) as dag:
+            start = BaseOperator(task_id="start")
+            loop = create_loop(body, max_iterations=3, until=converged if conditional else None)
+            finish = BaseOperator(task_id="finish")
+            start >> loop >> finish
+
+        encoded = DagSerialization.to_dict(dag)
+        DagSerialization.validate_schema(encoded)
+        restored = DagSerialization.from_json(DagSerialization.to_json(dag))
+        restored_loop = restored.task_group.children["body"]
+        assert restored_loop.max_iterations == 3
+        assert restored_loop.has_until is conditional
+        assert restored_loop.terminal_task_id == "body.terminal"
+        assert restored_loop.gate_task_id == ("body.converged" if conditional else "body.__loop_gate")
+        gate = restored.get_task(restored_loop.gate_task_id)
+        assert gate.upstream_task_ids == {"body.terminal"}
+        assert gate.downstream_task_ids == {"finish"}
+        assert gate.trigger_rule == TriggerRule.ALL_SUCCESS
+        assert restored.get_task("body.terminal").upstream_task_ids == {"start"}
+        assert restored_loop.dag is restored
+        assert restored_loop.parent_group is restored.task_group
+
+    def test_task_using_a_loop_task_serializes_with_the_gate_as_its_upstream(self):
+        @task_decorator
+        def report(value):
+            return value
+
+        @task_group(group_id="body")
+        def body():
+            BaseOperator(task_id="first") >> BaseOperator(task_id="terminal")
+
+        with DAG("loop_outside_edge", schedule=None) as dag:
+            loop = create_loop(body, max_iterations=3)
+            report(loop["first"].output)
+
+        encoded = DagSerialization.to_dict(dag)
+        DagSerialization.validate_schema(encoded)
+        restored = DagSerialization.from_json(DagSerialization.to_json(dag))
+
+        assert restored.get_task("report").upstream_task_ids == {"body.__loop_gate"}
+        assert restored.get_task("body.__loop_gate").downstream_task_ids == {"report"}
+        assert restored.get_task("body.first").downstream_task_ids == {"body.terminal"}
+        assert [arg.operator.task_id for arg in dag.get_task("report").op_args] == ["body.first"]
+        assert "body.first" in str(restored.get_task("report").op_args[0])
+        assert "body.__loop_gate" not in str(restored.get_task("report").op_args[0])
 
     def test_task_group_serialization(self):
         """
@@ -2657,6 +2768,22 @@ class TestStringifiedDAGs:
         assert isinstance(param, SerializedParam)
         assert param.description == "hello"
         assert param.schema == {"type": "string"}
+
+    @pytest.mark.parametrize(
+        "default",
+        [
+            pytest.param([1, {"val": 3}], id="dict-after-a-scalar"),
+            pytest.param([{"a": 1}, None], id="dict-before-none"),
+            pytest.param([[{"a": 1}]], id="dict-in-a-nested-list"),
+            pytest.param([(1, 2), "x"], id="tuple-before-a-string"),
+            pytest.param([{"a": 1}], id="only-dicts"),
+            pytest.param({"a": [1, {"b": 2}]}, id="list-in-a-dict"),
+        ],
+    )
+    def test_params_round_trip_a_default_holding_encoded_values(self, default):
+        encoded = BaseSerialization._serialize_param(Param(default))
+
+        assert BaseSerialization._deserialize_param(encoded).value == default
 
     @pytest.mark.db_test
     def test_not_templateable_fields_in_serialized_dag(self):
@@ -3666,6 +3793,306 @@ def test_task_is_stub_fails_closed_on_non_boolean(raw):
     ser_dag["dag"]["tasks"][0][Encoding.VAR]["is_stub"] = raw
 
     assert DagSerialization.from_dict(ser_dag).task_dict["simple_task"].is_stub is False
+
+
+@pytest.fixture
+def dag_processor_execution_timeout(monkeypatch, operator_defaults):
+    """Give tasks a default execution_timeout, as the Dag processor's config does at import time."""
+    default = timedelta(seconds=300)
+    # BaseOperator.__init__ binds its default at import, so operator_defaults does not reach new operators.
+    monkeypatch.setitem(inspect.unwrap(BaseOperator.__init__).__kwdefaults__, "execution_timeout", default)
+    with operator_defaults({"execution_timeout": default}):
+        yield default
+
+
+@pytest.mark.usefixtures("dag_processor_execution_timeout")
+def test_client_defaults_leave_out_execution_timeout():
+    """The worker fills in its own default for a task that stores no execution_timeout."""
+    assert "execution_timeout" not in OperatorSerialization.generate_client_defaults()
+
+
+@pytest.mark.usefixtures("dag_processor_execution_timeout")
+@pytest.mark.parametrize(
+    ("stub_kwargs", "default_args", "set_after_init", "stored"),
+    [
+        pytest.param({}, {}, None, None, id="unset"),
+        pytest.param({"execution_timeout": None}, {}, None, 0.0, id="none"),
+        pytest.param({}, {"execution_timeout": timedelta(seconds=120)}, None, 120.0, id="default-args"),
+        pytest.param({}, {"execution_timeout": None}, None, 0.0, id="default-args-none"),
+        # As a cluster policy does, which leaves the init kwargs as they are.
+        pytest.param({}, {}, timedelta(seconds=90), 90.0, id="set-after-init"),
+    ],
+)
+def test_stub_execution_timeout_leaves_unset_to_worker(stub_kwargs, default_args, set_after_init, stored):
+    """A stub stores no execution_timeout unless one is set, so its worker fills in its own default."""
+    with DAG(dag_id="stub_execution_timeout", schedule=None, default_args=default_args) as dag:
+
+        @task_decorator.stub(**stub_kwargs)
+        def stub(): ...
+
+        op = stub().operator
+    if set_after_init is not None:
+        op.execution_timeout = set_after_init
+
+    ser_dag = DagSerialization.to_dict(dag)
+    DagSerialization.validate_schema(ser_dag)
+
+    assert ser_dag["dag"]["tasks"][0][Encoding.VAR].get("execution_timeout") == stored
+    assert get_execution_timeout(DagSerialization.from_dict(ser_dag).task_dict["stub"]) == stored
+
+
+@pytest.mark.usefixtures("dag_processor_execution_timeout")
+@pytest.mark.parametrize(
+    ("stub_kwargs", "default_args", "stored", "sent"),
+    [
+        pytest.param({}, {}, None, None, id="unset"),
+        pytest.param(
+            {"execution_timeout": None},
+            {},
+            {Encoding.TYPE: DagAttributeTypes.TIMEDELTA, Encoding.VAR: 0.0},
+            0.0,
+            id="none",
+        ),
+        pytest.param(
+            {},
+            {"execution_timeout": timedelta(seconds=120)},
+            {Encoding.TYPE: DagAttributeTypes.TIMEDELTA, Encoding.VAR: 120.0},
+            120.0,
+            id="default-args",
+        ),
+        pytest.param(
+            {},
+            {"execution_timeout": None},
+            {Encoding.TYPE: DagAttributeTypes.TIMEDELTA, Encoding.VAR: 0.0},
+            0.0,
+            id="default-args-none",
+        ),
+    ],
+)
+def test_mapped_stub_execution_timeout_leaves_unset_to_worker(stub_kwargs, default_args, stored, sent):
+    """A mapped stub keeps its execution_timeout in partial_kwargs, where a None is stored as 0."""
+    with DAG(dag_id="mapped_stub_execution_timeout", schedule=None, default_args=default_args) as dag:
+
+        @task_decorator.stub(**stub_kwargs)
+        def stub(x): ...
+
+        stub.expand(x=[1, 2])
+
+    ser_dag = DagSerialization.to_dict(dag)
+    DagSerialization.validate_schema(ser_dag)
+
+    assert ser_dag["dag"]["tasks"][0][Encoding.VAR]["partial_kwargs"].get("execution_timeout") == stored
+    assert get_execution_timeout(DagSerialization.from_dict(ser_dag).task_dict["stub"]) == sent
+
+
+def test_mapped_stub_arg_bindings_round_trip():
+    """A mapped stub's ``param`` bindings, and the fields the server derives them from, survive the round trip."""
+    from airflow.models.expandinput import SchedulerDictOfListsExpandInput, SchedulerListOfDictsExpandInput
+    from airflow.sdk import task
+
+    with DAG(dag_id="mapped_arg_bindings_dag", schedule=None) as dag:
+
+        @task.stub
+        def transform(country: str, region: str, extracted, retries_num: int = 3): ...
+
+        @task.stub
+        def load(country: str, retries_num: int = 3): ...
+
+        @task
+        def plain(x): ...
+
+        transform.partial(extracted={"a": 1}).expand(country=["uk", "fr"], region=["eu", "us"])
+        load.partial(retries_num=5).expand_kwargs([{"country": "uk"}], strict=True)
+        plain.expand(x=[1, 2])
+
+    ser_dag = DagSerialization.to_dict(dag)
+    DagSerialization.validate_schema(ser_dag)
+    encoded_tasks = {t[Encoding.VAR]["task_id"]: t[Encoding.VAR] for t in ser_dag["dag"]["tasks"]}
+    retries_num = {
+        "name": "retries_num",
+        "kind": "param",
+        "value_schema": {"type": "integer", "format": "int64"},
+        "default": 3,
+    }
+    expected_transform = [
+        {
+            "name": "country",
+            "kind": "param",
+            "value_schema": {"type": "string"},
+        },
+        {
+            "name": "region",
+            "kind": "param",
+            "value_schema": {"type": "string"},
+        },
+        {"name": "extracted", "kind": "param"},
+        retries_num,
+    ]
+    # partial() sets retries_num, so its default is never read.
+    expected_load = [
+        {"name": "country", "kind": "param", "value_schema": {"type": "string"}},
+        {"name": "retries_num", "kind": "param", "value_schema": {"type": "integer", "format": "int64"}},
+    ]
+    assert encoded_tasks["transform"]["_arg_bindings"] == expected_transform, (
+        "bindings must follow declaration order"
+    )
+    assert encoded_tasks["load"]["_arg_bindings"] == expected_load
+    assert "_arg_bindings" not in encoded_tasks["plain"], "only tasks flagged is_stub get bindings"
+
+    round_tripped = DagSerialization.from_dict(ser_dag)
+    transform_task = round_tripped.task_dict["transform"]
+    assert transform_task.arg_bindings == expected_transform
+    assert transform_task.partial_kwargs["op_kwargs"] == {"extracted": {"a": 1}}
+    expand_input = transform_task._get_specified_expand_input()
+    assert isinstance(expand_input, SchedulerDictOfListsExpandInput)
+    assert expand_input.value == {"country": ["uk", "fr"], "region": ["eu", "us"]}
+    assert transform_task._disallow_kwargs_override is False
+
+    load_task = round_tripped.task_dict["load"]
+    assert load_task.arg_bindings == expected_load
+    assert load_task.partial_kwargs["op_kwargs"] == {"retries_num": 5}
+    expand_input = load_task._get_specified_expand_input()
+    assert isinstance(expand_input, SchedulerListOfDictsExpandInput)
+    assert expand_input.value == [{"country": "uk"}]
+    assert load_task._disallow_kwargs_override is True
+
+    assert round_tripped.task_dict["plain"].arg_bindings is None
+
+
+def test_task_group_stub_arg_bindings_round_trip():
+    """A stub inside a mapped task group binds its other arguments at parse time."""
+    from airflow.sdk import task, task_group
+
+    @task.stub
+    def extract(): ...
+
+    @task.stub
+    def transform(country: str, extracted, retries_num: int = 3): ...
+
+    with DAG(dag_id="task_group_arg_bindings_dag", schedule=None) as dag:
+        extracted = extract()
+
+        @task_group
+        def group(country):
+            transform(country, extracted)
+
+        group.expand(country=["uk", "fr"])
+
+    ser_dag = DagSerialization.to_dict(dag)
+    DagSerialization.validate_schema(ser_dag)
+    transform_task = DagSerialization.from_dict(ser_dag).task_dict["group.transform"]
+
+    assert transform_task.arg_bindings == [
+        {
+            "name": "country",
+            "kind": "param",
+            "group_arg": {"group_id": "group", "key": "country"},
+            "value_schema": {"type": "string"},
+        },
+        {"name": "extracted", "kind": "xcom", "task_id": "extract"},
+        {
+            "name": "retries_num",
+            "kind": "literal",
+            "value": 3,
+            "from_default": True,
+            "value_schema": {"type": "integer", "format": "int64"},
+        },
+    ]
+
+
+def test_mapped_stub_capture_error_fails_serialization():
+    """A rejected mapped capture surfaces as a Dag serialization (import) error."""
+    from airflow.sdk import task
+
+    with DAG(dag_id="mapped_arg_bindings_invalid_dag", schedule=None) as dag:
+
+        @task.stub
+        def transform(country: str): ...
+
+        transform.expand_kwargs([{"region": "uk"}])
+
+    with pytest.raises(SerializationError, match="passes unknown parameters"):
+        DagSerialization.to_dict(dag)
+
+
+def test_mapped_stub_none_default_survives_the_json_round_trip():
+    """A ``null`` default stays a default: a reader tells it from a parameter with none by the key."""
+    from airflow.sdk import task
+
+    with DAG(dag_id="mapped_none_default_dag", schedule=None) as dag:
+
+        @task.stub
+        def transform(x: str, y: int | None = None, z: int = 1): ...
+
+        transform.partial(z=2).expand(x=["a"])
+
+    ser_dag = json.loads(json.dumps(DagSerialization.to_dict(dag)))
+    DagSerialization.validate_schema(ser_dag)
+
+    x, y, z = DagSerialization.from_dict(ser_dag).task_dict["transform"].arg_bindings
+    assert "default" not in x
+    assert "default" in y
+    assert y["default"] is None
+    assert "default" not in z, "partial() sets z, so its default is never read"
+
+
+def test_mapped_stub_literal_dict_expand_value_keeps_key_order():
+    """Resolution reads the order the Dag file wrote, so the serialized expand input must keep it."""
+    from airflow.sdk import task
+
+    with DAG(dag_id="mapped_dict_order_dag", schedule=None) as dag:
+
+        @task.stub
+        def transform(pair: list): ...
+
+        transform.expand(pair={"b": 1, "a": 2, "c": 3})
+
+    ser_dag = json.loads(json.dumps(DagSerialization.to_dict(dag)))
+    DagSerialization.validate_schema(ser_dag)
+
+    expand_input = DagSerialization.from_dict(ser_dag).task_dict["transform"]._get_specified_expand_input()
+    assert list(expand_input.value["pair"]) == ["b", "a", "c"]
+
+
+@pytest.mark.parametrize(
+    ("binding", "is_valid"),
+    [
+        pytest.param({"name": "x", "kind": "xcom", "task_id": "t"}, True, id="xcom"),
+        pytest.param(
+            {"name": "x", "kind": "literal", "value": None, "from_default": True}, True, id="literal"
+        ),
+        pytest.param({"name": "x", "kind": "sequence", "task_id": "t"}, True, id="sequence"),
+        pytest.param({"name": "x", "kind": "param"}, True, id="param"),
+        pytest.param({"name": "x", "kind": "param", "default": None}, True, id="param-null-default"),
+        pytest.param(
+            {"name": "x", "kind": "param", "group_arg": {"group_id": "g", "key": "k"}}, True, id="group-arg"
+        ),
+        pytest.param({"kind": "kwargs"}, True, id="kwargs-needs-no-name"),
+        pytest.param({"kind": "param"}, False, id="param-needs-a-name"),
+        pytest.param({"kind": "literal", "value": 1}, False, id="literal-needs-a-name"),
+        pytest.param({"name": "x", "kind": "other"}, False, id="unknown-kind"),
+        pytest.param(
+            {"name": "x", "kind": "param", "group_arg": {"group_id": "g"}}, False, id="group-arg-key"
+        ),
+    ],
+)
+def test_arg_binding_schema(binding, is_valid):
+    operator = {
+        "task_type": "_StubOperator",
+        "_task_module": "airflow.providers.standard.decorators.stub",
+        "task_id": "t",
+        "ui_color": "#fff",
+        "ui_fgcolor": "#000",
+        "template_fields": [],
+        "_arg_bindings": [binding],
+    }
+
+    # validate_schema never reaches task objects (see test_stub_task_args_round_trip), so validate
+    # the operator definition directly.
+    validator = jsonschema.Draft7Validator(
+        {"$ref": "#/definitions/operator", "definitions": load_dag_schema_dict()["definitions"]}
+    )
+    assert validator.is_valid(operator) is is_valid
 
 
 def test_handle_v1_serdag():
@@ -4878,6 +5305,31 @@ class TestMappedOperatorSerializationAndClientDefaults:
             assert deserialized_task.retries == 5  # Explicitly set value
 
     @pytest.mark.parametrize(
+        ("default_args", "partial_retries", "expected_retries"),
+        [
+            pytest.param({}, 0, 0, id="partial-zero"),
+            pytest.param({"retries": 1}, 0, 0, id="partial-zero-overrides-default-args"),
+            pytest.param({}, None, 3, id="unset-uses-client-default"),
+        ],
+    )
+    def test_mapped_operator_preserves_explicit_schema_default(
+        self, default_args, partial_retries, expected_retries, operator_defaults
+    ):
+        """An explicit partial() value equal to the schema default must survive when client_defaults differ."""
+        partial_kwargs = {} if partial_retries is None else {"retries": partial_retries}
+        with operator_defaults({"retries": 3}):
+            with DAG(dag_id="test_mapped_explicit_schema_default", default_args=default_args) as dag:
+                BashOperator.partial(task_id="mapped_task", **partial_kwargs).expand(
+                    bash_command=["echo 1", "echo 2"]
+                )
+
+            serialized = DagSerialization.to_dict(dag)
+            assert serialized["client_defaults"]["tasks"]["retries"] == 3
+
+            deserialized_task = DagSerialization.from_dict(serialized).get_task("mapped_task")
+            assert deserialized_task.retries == expected_retries
+
+    @pytest.mark.parametrize(
         ("task_config", "dag_id", "task_id", "non_default_fields"),
         [
             # Test case 1: Size optimization with non-default values
@@ -5134,13 +5586,28 @@ class TestWeightRule:
             return_value=RegisteredPriorityWeightStrategy,
         ) as mock_get_registered_priority_weight_strategy:
             serop = OperatorSerialization.deserialize(OperatorSerialization.serialize(sdkop))
+            weight_rule = serop.weight_rule
 
-        assert serop.weight_rule == RegisteredPriorityWeightStrategy()
+        assert weight_rule == RegisteredPriorityWeightStrategy()
         assert mock_get_registered_priority_weight_strategy.mock_calls == [
             mock.call("unit.serialization.test_dag_serialization.RegisteredPriorityWeightStrategy"),
             mock.call("unit.serialization.test_dag_serialization.RegisteredPriorityWeightStrategy"),
             mock.call("unit.serialization.test_dag_serialization.RegisteredPriorityWeightStrategy"),
         ]
+
+    def test_unregistered_custom_deserializes_until_read(self):
+        sdkop = BaseOperator(task_id="custom", weight_rule=RegisteredPriorityWeightStrategy())
+        with mock.patch(
+            "airflow.serialization.serialized_objects._get_registered_priority_weight_strategy",
+            return_value=RegisteredPriorityWeightStrategy,
+        ):
+            serialized = OperatorSerialization.serialize(sdkop)
+
+        serop = OperatorSerialization.deserialize(serialized)
+
+        assert serop.task_id == "custom"
+        with pytest.raises(ValueError, match="Unknown priority strategy"):
+            serop.weight_rule
 
     def test_invalid(self):
         op = BaseOperator(task_id="should_fail", weight_rule="no rule")
@@ -5155,3 +5622,401 @@ class TestWeightRule:
         op = BaseOperator(task_id="empty_task", weight_rule=NotRegisteredPriorityWeightStrategy())
         with pytest.raises(ValueError, match="Unknown priority strategy"):
             OperatorSerialization.serialize(op)
+
+
+class TestValidateSerializedDag:
+    @staticmethod
+    def _serialize() -> dict:
+        with DAG(dag_id="checked_dag", schedule=None) as dag:
+            BaseOperator(task_id="extract") >> BaseOperator(task_id="load")
+        return DagSerialization.to_dict(dag)
+
+    def test_accepts_a_dag_that_loads(self):
+        data = self._serialize()
+        data["__version"] = 2
+        before = copy.deepcopy(data)
+
+        DagSerialization.validate_serialized_dag(data)
+
+        assert data == before
+
+    @pytest.mark.parametrize(
+        ("change", "error"),
+        [
+            pytest.param(
+                {"max_active_runs": "many"},
+                "Dag 'checked_dag' does not match the schema at $.dag.max_active_runs: "
+                "'many' is not of type 'number'",
+                id="schema",
+            ),
+            pytest.param(
+                {"timetable": {"__type": "no.such.Timetable", "__var": {}}},
+                "Dag 'checked_dag' cannot be deserialized: TimetableNotRegistered: ",
+                id="deserialize",
+            ),
+        ],
+    )
+    def test_rejects_a_dag_that_does_not_load(self, change, error):
+        data = self._serialize()
+        data["dag"].update(change)
+
+        with pytest.raises(DeserializationError, match=f"^{re.escape(error)}"):
+            DagSerialization.validate_serialized_dag(data)
+
+    def test_rejects_an_arg_binding_of_an_unknown_kind(self):
+        data = self._serialize()
+        data["dag"]["tasks"][1][Encoding.VAR]["_arg_bindings"] = [
+            {"name": "x", "kind": "xcom", "task_id": "extract"},
+            {"name": "y", "kind": "other"},
+        ]
+
+        error = (
+            "Dag 'checked_dag' does not match the schema at $.dag.tasks[1].__var._arg_bindings[1].kind: "
+            "'other' is not one of"
+        )
+        with pytest.raises(DeserializationError, match=f"^{re.escape(error)}"):
+            DagSerialization.validate_serialized_dag(data)
+
+    def test_rejects_a_dag_without_a_timetable(self):
+        data = self._serialize()
+        del data["dag"]["timetable"]
+
+        with pytest.raises(DeserializationError, match="^Dag 'checked_dag' has no timetable$"):
+            DagSerialization.validate_serialized_dag(data)
+
+    def test_rejects_an_invalid_timetable(self):
+        data = self._serialize()
+        data["dag"]["timetable"] = {
+            "__type": "airflow.timetables.interval.CronDataIntervalTimetable",
+            "__var": {"expression": "0 25 * * *", "timezone": "UTC"},
+        }
+
+        error = "Dag 'checked_dag' has an invalid timetable: [0 25 * * *] is not acceptable, out of range"
+        with pytest.raises(DeserializationError, match=f"^{re.escape(error)}$"):
+            DagSerialization.validate_serialized_dag(data)
+
+    @pytest.mark.parametrize(
+        ("deadline", "error"),
+        [
+            pytest.param({}, "Dag 'checked_dag' must list its deadline alert definitions", id="single"),
+            pytest.param(
+                ["0192ad1e-5c4b-7c6a-9e1f-2a3b4c5d6e7f"],
+                "Dag 'checked_dag' must list its deadline alert definitions",
+                id="stored-reference",
+            ),
+            pytest.param(
+                [{}], "Dag 'checked_dag' cannot be deserialized: KeyError: 'reference'", id="incomplete"
+            ),
+        ],
+    )
+    def test_rejects_a_deadline_that_cannot_be_stored(self, deadline, error):
+        data = self._serialize()
+        data["dag"]["deadline"] = deadline
+
+        with pytest.raises(DeserializationError, match=f"^{re.escape(error)}$"):
+            DagSerialization.validate_serialized_dag(data)
+
+    def test_accepts_deadline_alerts(self):
+        alert = DeadlineAlert(
+            reference=DeadlineReference.DAGRUN_QUEUED_AT,
+            interval=timedelta(hours=1),
+            callback=AsyncCallback("valid.callback.path"),
+        )
+        dag = DAG(dag_id="checked_dag", schedule=None, deadline=[alert, alert])
+
+        assert len(DagSerialization.validate_serialized_dag(DagSerialization.to_dict(dag)).deadline) == 2
+
+    def test_returns_the_deserialized_dag(self):
+        dag = DagSerialization.validate_serialized_dag(self._serialize())
+
+        assert isinstance(dag, SerializedDAG)
+        assert dag.dag_id == "checked_dag"
+        assert dag.task_dict["extract"].downstream_task_ids == {"load"}
+
+    @pytest.mark.parametrize(
+        ("entry", "json_path"),
+        [
+            pytest.param({}, "$.dag.tasks[2]", id="empty"),
+            pytest.param("x", "$.dag.tasks[2]", id="not-an-object"),
+            pytest.param(
+                {"__type": "dag", "__var": {"task_id": "t"}}, "$.dag.tasks[2].__type", id="wrong-type"
+            ),
+            pytest.param({"__type": "operator", "__var": {}}, "$.dag.tasks[2].__var", id="no-task-id"),
+            pytest.param(
+                {"__type": "operator", "__var": {"task_id": 5}},
+                "$.dag.tasks[2].__var.task_id",
+                id="task-id-not-a-string",
+            ),
+        ],
+    )
+    def test_rejects_a_task_entry_that_is_not_an_operator(self, entry, json_path):
+        data = self._serialize()
+        data["dag"]["tasks"].append(entry)
+
+        with pytest.raises(
+            DeserializationError,
+            match=rf"^Dag 'checked_dag' does not match the schema at {re.escape(json_path)}: ",
+        ):
+            DagSerialization.validate_serialized_dag(data)
+
+    def test_rejects_a_repeated_task_id(self):
+        data = self._serialize()
+        data["dag"]["tasks"].append(copy.deepcopy(data["dag"]["tasks"][0]))
+
+        with pytest.raises(
+            DeserializationError, match="^Dag 'checked_dag' has more than one task with id 'extract'$"
+        ):
+            DagSerialization.validate_serialized_dag(data)
+
+    def test_reports_the_cause_of_a_deserialization_error(self):
+        data = self._serialize()
+        data["dag"]["tasks"][0]["__var"]["downstream_task_ids"] = ["ghost"]
+
+        with pytest.raises(
+            DeserializationError, match="^Dag 'checked_dag' cannot be deserialized: KeyError: 'ghost'$"
+        ):
+            DagSerialization.validate_serialized_dag(data)
+
+    def test_rejects_a_dag_with_a_cycle(self):
+        data = self._serialize()
+        load = next(task for task in data["dag"]["tasks"] if task["__var"]["task_id"] == "load")
+        load["__var"]["downstream_task_ids"] = ["extract"]
+
+        with pytest.raises(DeserializationError, match="^Dag 'checked_dag' has a cycle through task 'load'$"):
+            DagSerialization.validate_serialized_dag(data)
+
+    def test_rejects_a_cycle_in_the_legacy_downstream_key(self):
+        data = self._serialize()
+        load = next(task for task in data["dag"]["tasks"] if task["__var"]["task_id"] == "load")
+        load["__var"]["_downstream_task_ids"] = ["extract"]
+
+        with pytest.raises(DeserializationError, match="^Dag 'checked_dag' has a cycle through task 'load'$"):
+            DagSerialization.validate_serialized_dag(data)
+
+    @pytest.mark.parametrize(
+        ("change", "error"),
+        [
+            pytest.param(
+                {},
+                "Dag 'checked_dag' sets max_active_runs 16, but ContinuousTimetable allows at most 1",
+                id="unset",
+            ),
+            pytest.param(
+                {"max_active_runs": 2},
+                "Dag 'checked_dag' sets max_active_runs 2, but ContinuousTimetable allows at most 1",
+                id="above-the-limit",
+            ),
+        ],
+    )
+    def test_rejects_max_active_runs_above_the_timetable_limit(self, change, error):
+        data = DagSerialization.to_dict(DAG(dag_id="checked_dag", schedule="@continuous", max_active_runs=1))
+        del data["dag"]["max_active_runs"]
+        data["dag"].update(change)
+
+        with pytest.raises(DeserializationError, match=f"^{re.escape(error)}$"):
+            DagSerialization.validate_serialized_dag(data)
+
+    def test_rejects_catchup_without_a_start_date(self):
+        data = DagSerialization.to_dict(DAG(dag_id="checked_dag", schedule="@daily"))
+        data["dag"]["catchup"] = True
+
+        with pytest.raises(DeserializationError, match="^Dag 'checked_dag' sets catchup but no start_date$"):
+            DagSerialization.validate_serialized_dag(data)
+
+    @pytest.mark.parametrize(
+        "kwargs",
+        [
+            pytest.param(
+                {
+                    "schedule": "@daily",
+                    "default_args": {"start_date": datetime(2024, 1, 1, tzinfo=UTC)},
+                },
+                id="start-date-in-default-args",
+            ),
+            pytest.param({"schedule": None}, id="unscheduled"),
+        ],
+    )
+    def test_accepts_catchup_the_sdk_dag_accepts(self, kwargs):
+        dag = DAG(dag_id="checked_dag", catchup=True, **kwargs)
+
+        assert DagSerialization.validate_serialized_dag(DagSerialization.to_dict(dag)).catchup is True
+
+
+class TestFillConfigDefaults:
+    CONFIG = {
+        ("core", "max_active_tasks_per_dag"): "7",
+        ("core", "max_active_runs_per_dag"): "3",
+        ("core", "max_consecutive_failed_dag_runs_per_dag"): "5",
+        ("scheduler", "catchup_by_default"): "True",
+        ("dag_processor", "disable_bundle_versioning"): "False",
+    }
+    FIELDS = (
+        "max_active_tasks",
+        "max_active_runs",
+        "max_consecutive_failed_dag_runs",
+        "catchup",
+        "disable_bundle_versioning",
+    )
+
+    @staticmethod
+    def _serialize() -> dict:
+        return DagSerialization.to_dict(DAG(dag_id="native_dag", schedule=None))
+
+    @conf_vars(CONFIG)
+    def test_fills_an_unset_setting_from_the_config(self):
+        data = self._serialize()
+        for field in self.FIELDS:
+            del data["dag"][field]
+
+        DagSerialization.fill_config_defaults(data)
+
+        assert {field: data["dag"][field] for field in self.FIELDS} == {
+            "max_active_tasks": 7,
+            "max_active_runs": 3,
+            "max_consecutive_failed_dag_runs": 5,
+            "catchup": True,
+            "disable_bundle_versioning": False,
+        }
+
+    @conf_vars(CONFIG)
+    def test_keeps_a_setting_the_dag_sets(self):
+        data = self._serialize()
+        data["dag"].update(
+            max_active_tasks=16,
+            max_active_runs=16,
+            max_consecutive_failed_dag_runs=0,
+            catchup=False,
+            disable_bundle_versioning=True,
+        )
+        before = copy.deepcopy(data)
+
+        DagSerialization.fill_config_defaults(data)
+
+        assert data == before
+
+    @conf_vars({("core", "default_task_execution_timeout"): "300"})
+    @pytest.mark.usefixtures("dag_processor_execution_timeout")
+    def test_leaves_execution_timeout_to_the_worker(self):
+        with DAG(dag_id="native_dag", schedule=None) as dag:
+            BaseOperator(task_id="unset")
+
+            @task_decorator.stub
+            def stub(): ...
+
+            stub()
+        data = DagSerialization.to_dict(dag)
+        task_vars = {task["__var"]["task_id"]: task["__var"] for task in data["dag"]["tasks"]}
+        # A Python stub already leaves it out; a Dag definition leaves it out when unset.
+        assert "execution_timeout" not in task_vars["stub"]
+        task_vars["unset"].pop("execution_timeout")
+        data.pop("client_defaults", None)
+
+        DagSerialization.fill_config_defaults(data)
+
+        assert "execution_timeout" not in data.get("client_defaults", {}).get("tasks", {})
+        tasks = DagSerialization.from_dict(data).task_dict
+        assert {task_id: task.execution_timeout for task_id, task in tasks.items()} == {
+            "unset": None,
+            "stub": None,
+        }
+
+    def test_fills_task_defaults_of_a_mapped_task(self, operator_defaults):
+        with operator_defaults({"retries": 3}):
+            with DAG(dag_id="native_dag", schedule=None) as dag:
+                MockOperator.partial(task_id="unset").expand(arg1=[1, 2])
+                MockOperator.partial(task_id="explicit", retries=0).expand(arg1=[1, 2])
+            data = DagSerialization.to_dict(dag)
+            data.pop("client_defaults", None)
+            for task in data["dag"]["tasks"]:
+                if task["__var"]["task_id"] == "unset":
+                    task["__var"].get("partial_kwargs", {}).pop("retries", None)
+
+            DagSerialization.fill_config_defaults(data)
+            tasks = DagSerialization.from_dict(data).task_dict
+
+        assert tasks["unset"].retries == 3
+        assert tasks["explicit"].retries == 0
+
+    @pytest.mark.parametrize(
+        ("field", "configured", "explicit", "expected_unset", "expected_explicit"),
+        [
+            pytest.param("owner", "data_team", "airflow", "data_team", "airflow", id="owner"),
+            pytest.param("queue", "celery_q", "default", "celery_q", "default", id="queue"),
+            pytest.param("retries", 3, 0, 3, 0, id="retries"),
+            pytest.param(
+                "retry_delay",
+                timedelta(seconds=60),
+                300.0,
+                timedelta(seconds=60),
+                timedelta(seconds=300),
+                id="retry_delay",
+            ),
+            pytest.param(
+                "weight_rule",
+                "absolute",
+                "downstream",
+                validate_and_load_priority_weight_strategy("absolute"),
+                validate_and_load_priority_weight_strategy("downstream"),
+                id="weight_rule",
+            ),
+            pytest.param("email_on_failure", False, True, False, True, id="email_on_failure"),
+            pytest.param("email_on_retry", False, True, False, True, id="email_on_retry"),
+        ],
+    )
+    def test_fills_task_defaults_without_replacing_explicit_values(
+        self, operator_defaults, field, configured, explicit, expected_unset, expected_explicit
+    ):
+        with operator_defaults({field: configured}):
+            with DAG(dag_id="native_dag", schedule=None) as dag:
+                BaseOperator(task_id="unset")
+                BaseOperator(task_id="explicit")
+            data = DagSerialization.to_dict(dag)
+            data.pop("client_defaults", None)
+            task_vars = {task["__var"]["task_id"]: task["__var"] for task in data["dag"]["tasks"]}
+            task_vars["unset"].pop(field, None)
+            task_vars["explicit"][field] = explicit
+
+            DagSerialization.fill_config_defaults(data)
+            tasks = DagSerialization.from_dict(data).task_dict
+
+        assert getattr(tasks["unset"], field) == expected_unset
+        assert getattr(tasks["explicit"], field) == expected_explicit
+
+    def test_merges_task_defaults_without_replacing_existing_defaults(self, monkeypatch):
+        monkeypatch.setattr(
+            OperatorSerialization,
+            "generate_client_defaults",
+            classmethod(lambda _: {"retries": 3, "queue": "celery_q"}),
+        )
+        data = {
+            "__version": 3,
+            "dag": {"dag_id": "native_dag", "tasks": []},
+            "client_defaults": {"tasks": {"retries": 1}},
+        }
+
+        DagSerialization.fill_config_defaults(data)
+
+        assert data["client_defaults"]["tasks"]["retries"] == 1
+        assert data["client_defaults"]["tasks"]["queue"] == "celery_q"
+
+    def test_leaves_a_payload_without_a_dag_to_validation(self):
+        data = {"__version": 3}
+
+        DagSerialization.fill_config_defaults(data)
+
+        assert data == {"__version": 3}
+
+    @pytest.mark.parametrize("client_defaults", [None, {"tasks": None}], ids=["null_table", "null_tasks"])
+    def test_leaves_malformed_client_defaults_to_validation(self, monkeypatch, client_defaults):
+        monkeypatch.setattr(
+            OperatorSerialization, "generate_client_defaults", classmethod(lambda _: {"retries": 3})
+        )
+        data = {
+            "__version": 3,
+            "dag": {"dag_id": "native_dag", "tasks": []},
+            "client_defaults": copy.deepcopy(client_defaults),
+        }
+
+        DagSerialization.fill_config_defaults(data)
+
+        assert data["client_defaults"] == client_defaults

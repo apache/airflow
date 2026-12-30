@@ -31,6 +31,9 @@ from typing import TYPE_CHECKING, Literal, TypedDict
 
 try:
     import modal
+
+    from airflow.providers.modal.exceptions import ModalConnectionError
+    from airflow.providers.modal.hooks.modal import ModalHook
 except ModuleNotFoundError as e:
     from airflow.providers.common.compat.sdk import AirflowOptionalProviderFeatureException
 
@@ -54,6 +57,7 @@ from airflow.providers.common.ai.sandbox.base import (
     encode_network_policy,
     is_sandbox_handle,
 )
+from airflow.providers.common.compat.sdk import AirflowNotFoundException
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -64,6 +68,8 @@ log = logging.getLogger(__name__)
 
 DEFAULT_IMAGE = "python:3.12-slim"
 DEFAULT_APP_NAME = "airflow-sandbox"
+# What the sandbox runs. Modal ends a sandbox when this exits, so the default outlives it.
+DEFAULT_COMMAND = ("sleep", "infinity")
 # Modal creates this directory if the image does not carry it, so the agent gets a
 # writable working directory rather than "/".
 DEFAULT_WORKDIR = "/workspace"
@@ -92,6 +98,12 @@ _SIGNAL_EXIT_BASE = 128
 # 128 + SIGKILL. Either the guest was killed inside a living sandbox, or the deadline was
 # enforced by a kill rather than reported as -1; see _hit_the_deadline.
 _SIGKILL_EXIT = 137
+# What Sandbox.poll() returns for a sandbox that reached its sandbox_timeout.
+_SANDBOX_TIMEOUT_EXIT = 124
+# The codes Sandbox.poll() returns when the SDK has no exit code of a command to report: the
+# sandbox reached its sandbox_timeout, or it was terminated. A command can exit with either
+# too, so neither says why the sandbox stopped.
+_SDK_SYNTHETIC_EXIT_CODES = frozenset({_SANDBOX_TIMEOUT_EXIT, _SIGKILL_EXIT})
 # Budget for that question. It runs `true`, so anything slower than this means the answer
 # is not going to arrive usefully either way.
 _LIVENESS_TIMEOUT = 10
@@ -105,6 +117,15 @@ _ALLOWED_HOSTNAME = re.compile(
 )
 
 EgressEnforcement = Literal["strict", "sni"]
+
+# What reading credentials from the connection can raise before Modal is reached at all: a
+# named connection that does not exist, or one whose credential fields are half filled.
+_CREDENTIAL_ERRORS = (AirflowNotFoundException, ModalConnectionError)
+# Serializes building a backend's Modal client. ModalHook resolves its connection and builds
+# its client without a lock, so concurrent first calls on a backend shared by several agent
+# runs would each open a gRPC client and keep one. Module-level rather than per instance
+# because a lock cannot be deep-copied, and operators holding a backend are.
+_CLIENT_BUILD_LOCK = threading.Lock()
 
 
 @dataclass
@@ -196,11 +217,12 @@ class ModalSandboxBackend(AttachableSandboxBackend):
     tags; keys starting with ``airflow_`` are reserved for them and overwrite any
     ``tags`` of the same name.
 
-    **Credentials are ambient.** Modal is authenticated the same way its CLI is: run
-    ``modal token new`` once to write ``~/.modal.toml``, or set ``MODAL_TOKEN_ID`` and
-    ``MODAL_TOKEN_SECRET`` in the worker environment. Nothing is read until the first
-    sandbox is created, so a Dag file that constructs this backend parses without
-    credentials present.
+    **Credentials come from a** ``modal`` **connection**, resolved by
+    :class:`~airflow.providers.modal.hooks.modal.ModalHook` in the order the
+    :ref:`Modal connection page <howto/connection:modal>` sets out; without a
+    ``modal_default`` connection that is the worker's own Modal credentials. Nothing is
+    read until the first sandbox is created or attached to, so a Dag file that constructs
+    this backend parses without the connection or any credentials present.
 
     **What the network policy can and cannot promise.** ``SandboxSpec(block_network=True)``
     maps to Modal's own ``block_network``, which drops all outbound traffic including DNS.
@@ -235,10 +257,20 @@ class ModalSandboxBackend(AttachableSandboxBackend):
     :meth:`read_file`, which deliberately stays on the base class's shell implementation
     (see that method). Any Debian or Ubuntu based image, including ``python:*-slim``, does.
 
+    :param modal_conn_id: The ``modal`` connection to authenticate with. Default
+        ``"modal_default"``. ``None`` uses the worker's Modal credentials without looking
+        for a connection.
     :param image: Registry tag for the sandbox image, or a prepared ``modal.Image``.
         Default ``"python:3.12-slim"``. An image carrying the packages an agent needs is
         the alternative to opening egress so it can install them:
         ``modal.Image.from_registry("python:3.12-slim").pip_install("pandas")``.
+    :param command: What the sandbox runs for its whole life, as separate arguments. Modal
+        shuts the sandbox down when it exits, so the default, ``("sleep", "infinity")``,
+        never does. It replaces the image's ``CMD``; an image that sets an ``ENTRYPOINT``
+        receives it as arguments, so an entrypoint that does not run its arguments has to
+        be cleared with ``modal.Image.entrypoint([])``.
+        ``None`` runs the image's own default command, for an image that starts a
+        service the agent uses.
     :param app_name: Modal app the sandboxes are created under. Default
         ``"airflow-sandbox"``.
     :param create_app_if_missing: Create the Modal app when it does not exist yet.
@@ -287,7 +319,9 @@ class ModalSandboxBackend(AttachableSandboxBackend):
     def __init__(
         self,
         *,
+        modal_conn_id: str | None = ModalHook.default_conn_name,
         image: str | modal.Image = DEFAULT_IMAGE,
+        command: Sequence[str] | None = DEFAULT_COMMAND,
         app_name: str = DEFAULT_APP_NAME,
         create_app_if_missing: bool = True,
         sandbox_timeout: int = DEFAULT_SANDBOX_TIMEOUT,
@@ -303,6 +337,15 @@ class ModalSandboxBackend(AttachableSandboxBackend):
     ) -> None:
         if isinstance(image, str) and not image:
             raise ValueError("image must not be empty.")
+        arguments: tuple[str, ...] = ()
+        if command is not None:
+            # A string is itself a sequence of strings, so it would pass as one argument per character.
+            arguments = () if isinstance(command, str) else tuple(command)
+            if not arguments or not all(isinstance(argument, str) and argument for argument in arguments):
+                raise ValueError(
+                    "command must be a sequence of non-empty strings such as ('sleep', 'infinity'), "
+                    f"or None to run the image's own default command, got {command!r}."
+                )
         if not app_name:
             raise ValueError("app_name must not be empty.")
         _validate_positive_finite(sandbox_timeout, "sandbox_timeout")
@@ -330,7 +373,11 @@ class ModalSandboxBackend(AttachableSandboxBackend):
             _validate_positive_finite(memory, "memory")
         if egress_enforcement not in ("strict", "sni"):
             raise ValueError(f"egress_enforcement must be 'strict' or 'sni', got {egress_enforcement!r}.")
+        # Constructing the hook reads no connection and opens no client, so this is safe at
+        # Dag-parse time; both wait for _connected_hook.
+        self._hook = ModalHook(modal_conn_id=modal_conn_id)
         self._image = image
+        self._command = arguments
         self._app_name = app_name
         self._create_app_if_missing = create_app_if_missing
         self._sandbox_timeout = int(sandbox_timeout)
@@ -347,6 +394,25 @@ class ModalSandboxBackend(AttachableSandboxBackend):
         # runs never has two of them touching the same entry.
         self._tracked: dict[str, _TrackedSandbox] = {}
 
+    def _connected_hook(self) -> ModalHook:
+        """
+        Return the hook with its client built, the one place every Modal call goes through.
+
+        Nothing the model does can fix a missing or half-filled connection, so it fails the
+        task, naming the connection the author set. That includes ``destroy``: the sandbox
+        would otherwise bill until its lifetime ends, and the toolset's own teardown catches
+        and logs it, so it still never fails a finished agent run. A Modal error from
+        building the client propagates unchanged for the caller to classify.
+        """
+        with _CLIENT_BUILD_LOCK:
+            try:
+                self._hook.get_conn()
+            except _CREDENTIAL_ERRORS as e:
+                raise SandboxTerminalError(
+                    f"Could not read Modal credentials from connection {self._hook.modal_conn_id!r}: {e}"
+                ) from e
+        return self._hook
+
     # ------------------------------------------------------------------
     # Lifecycle.
     # ------------------------------------------------------------------
@@ -359,16 +425,17 @@ class ModalSandboxBackend(AttachableSandboxBackend):
         self._check_attachable(spec)
         name = _new_sandbox_name()
         try:
-            # Looked up per create rather than memoized on the instance: the lookup is
-            # idempotent server-side, and one round trip per sandbox is cheaper than the
-            # locking a shared cache would need, given the toolset shares one backend
-            # across concurrent runs.
-            app = modal.App.lookup(self._app_name, create_if_missing=self._create_app_if_missing)
             # A registry tag is the common case; a prepared Image is how packages get
             # into the sandbox without opening egress to fetch them.
             image = modal.Image.from_registry(self._image) if isinstance(self._image, str) else self._image
-            sandbox = modal.Sandbox.create(
-                app=app,
+            # The hook looks the app up in the connection's environment on every create
+            # rather than memoizing it: the lookup is idempotent server-side, and one round
+            # trip per sandbox is cheaper than the locking a shared cache would need, given
+            # the toolset shares one backend across concurrent runs.
+            sandbox = self._connected_hook().create_sandbox(
+                *self._command,
+                app_name=self._app_name,
+                create_app_if_missing=self._create_app_if_missing,
                 image=image,
                 name=name,
                 tags=self._create_tags(spec, name),
@@ -497,7 +564,9 @@ class ModalSandboxBackend(AttachableSandboxBackend):
         self._check_handle(sandbox)
         tracked = self._tracked.pop(sandbox, None)
         try:
-            target = tracked.handle if tracked and tracked.handle else modal.Sandbox.from_id(sandbox)
+            target = (
+                tracked.handle if tracked and tracked.handle else self._connected_hook().get_sandbox(sandbox)
+            )
             target.terminate()
         except modal.exception.NotFoundError:
             # Already gone, which is what destroy is for. Idempotent by contract.
@@ -984,7 +1053,7 @@ class ModalSandboxBackend(AttachableSandboxBackend):
         try:
             # Reachable when the handle came from another backend instance, or from a
             # caller that created the sandbox elsewhere.
-            found = modal.Sandbox.from_id(sandbox)
+            found = self._connected_hook().get_sandbox(sandbox)
         except modal.exception.Error as e:
             raise self._as_sandbox_error(e, sandbox=sandbox) from e
         if tracked is None:
@@ -1050,9 +1119,15 @@ class ModalSandboxBackend(AttachableSandboxBackend):
             # error. Only reachable if it escapes from somewhere that cannot report it.
             return SandboxError(f"The command hit its deadline: {error}")
         if isinstance(error, modal.exception.AuthError):
+            if self._hook.credentials is not None:
+                # The credentials came from the connection, so worker settings would change nothing.
+                return SandboxTerminalError(
+                    f"Modal rejected the credentials on connection {self._hook.modal_conn_id!r}. "
+                    f"Update the connection: {error}"
+                )
             return SandboxTerminalError(
-                "Modal rejected the credentials. Run 'modal token new', or set "
-                f"MODAL_TOKEN_ID and MODAL_TOKEN_SECRET on the worker: {error}"
+                "Modal rejected the credentials. Create a 'modal' connection, run 'modal token "
+                f"new', or set MODAL_TOKEN_ID and MODAL_TOKEN_SECRET on the worker: {error}"
             )
         if isinstance(error, modal.exception.PermissionDeniedError):
             # A sibling of AuthError rather than a subclass, and just as unfixable by
@@ -1070,9 +1145,10 @@ class ModalSandboxBackend(AttachableSandboxBackend):
                 # Reached from create, where no sandbox exists yet, so a missing app or
                 # image must not be reported as a sandbox that died.
                 return SandboxTerminalError(f"Modal could not find what the request named: {error}")
-            return SandboxTerminalError(
-                f"The Modal sandbox is gone: it was terminated, or it reached its sandbox_timeout. {error}"
+            reason = self._describe_own_exit(self._poll_exit_code(sandbox)) or (
+                "The Modal sandbox is gone: it was terminated, or it reached its sandbox_timeout."
             )
+            return SandboxTerminalError(f"{reason} {error}")
         if isinstance(error, modal.exception.SandboxFilesystemError):
             # A bad path, a directory where a file was expected, a permission the guest
             # does not have: all things the model can correct.
@@ -1081,19 +1157,44 @@ class ModalSandboxBackend(AttachableSandboxBackend):
             # A subclass of InvalidError, so it has to be caught first, and it means
             # something different: observed as "Modal Sandbox is shutting down", which is
             # the sandbox going away rather than the request being wrong.
-            return SandboxTerminalError(f"The Modal sandbox is shutting down: {error}")
+            code = self._poll_exit_code(sandbox) if sandbox is not None else None
+            reason = self._describe_own_exit(code) or "The Modal sandbox is shutting down:"
+            return SandboxTerminalError(f"{reason} {error}")
         if isinstance(error, modal.exception.InvalidError):
             # Modal rejected the request itself. Retrying the same call cannot help.
             return SandboxTerminalError(f"Modal rejected the request: {error}")
         # Everything else -- a connection blip, an unmapped server error -- is ambiguous
         # on its own, so ask whether the sandbox is still there before deciding.
-        if sandbox is not None and self._has_finished(sandbox):
-            return SandboxTerminalError(f"The Modal sandbox is no longer running: {error}")
-        return SandboxError(str(error))
+        code = self._poll_exit_code(sandbox) if sandbox is not None else None
+        if code is None:
+            return SandboxError(str(error))
+        reason = self._describe_own_exit(code) or "The Modal sandbox is no longer running:"
+        return SandboxTerminalError(f"{reason} {error}")
 
-    def _has_finished(self, sandbox: str) -> bool:
+    @staticmethod
+    def _describe_own_exit(code: int | None) -> str | None:
         """
-        Whether the sandbox has stopped, used to classify an otherwise ambiguous error.
+        Explain a sandbox that stopped with ``code``, or return ``None`` when it says nothing.
+
+        A sandbox lasts as long as the command it was started with, so one that exits
+        takes the sandbox with it and the next call only hears that the sandbox is gone.
+        """
+        if code is None or code in _SDK_SYNTHETIC_EXIT_CODES:
+            return None
+        return (
+            f"The Modal sandbox is gone: it stopped with exit code {code}. A sandbox lasts only as "
+            "long as the command it was started with, so that command most likely exited. With "
+            "command=None it is the image's default command. Otherwise an image ENTRYPOINT "
+            "received the command as its arguments and did not run them; "
+            "modal.Image.entrypoint([]) clears it."
+        )
+
+    def _poll_exit_code(self, sandbox: str) -> int | None:
+        """
+        Return the exit code of a sandbox that has stopped, or ``None`` while it runs.
+
+        ``None`` also covers a sandbox this instance does not track and a poll that failed.
+        Used to classify an otherwise ambiguous error.
 
         The answer can lag reality: measured against modal 1.5.5, a sandbox that has just
         been terminated still polls as running for around 35 seconds. So an ambiguous error
@@ -1105,7 +1206,7 @@ class ModalSandboxBackend(AttachableSandboxBackend):
         """
         tracked = self._tracked.get(sandbox)
         if tracked is None or tracked.handle is None:
-            return False
+            return None
         with suppress(Exception):
-            return tracked.handle.poll() is not None
-        return False
+            return tracked.handle.poll()
+        return None

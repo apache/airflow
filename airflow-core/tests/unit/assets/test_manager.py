@@ -18,16 +18,17 @@
 from __future__ import annotations
 
 import concurrent.futures
-import itertools
+import contextlib
 import logging
+import threading
 from collections import Counter
 from typing import TYPE_CHECKING
 from unittest import mock
 
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import event, exc, func, insert, select
 from sqlalchemy.dialects import mysql, postgresql, sqlite
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 
 from airflow import settings
 from airflow._shared.observability.metrics.base_stats_logger import StatsLogger
@@ -43,24 +44,26 @@ from airflow.models.asset import (
     DagScheduleAssetNameReference,
     DagScheduleAssetReference,
     DagScheduleAssetUriReference,
+    PartitionedAssetKeyLog,
+    alias_association_table,
 )
-from airflow.models.dag import DAG, DagModel
+from airflow.models.dag import DagModel
 from airflow.models.dagbundle import DagBundleModel
 from airflow.models.log import Log
+from airflow.models.taskinstance import TaskInstance
 from airflow.models.team import Team
+from airflow.models.trigger import Trigger
 from airflow.partition_mappers.identity import IdentityMapper
 from airflow.partition_mappers.temporal import FanOutMapper, StartOfWeekMapper
 from airflow.partition_mappers.window import WeekWindow
 from airflow.providers.standard.operators.empty import EmptyOperator
+from airflow.sdk import PartitionedAtRuntime
 from airflow.sdk.definitions.asset import Asset
 from airflow.sdk.definitions.timetables.assets import PartitionedAssetTimetable
+from airflow.utils.session import create_session
 
+from tests_common.test_utils.asserts import capture_orm_selects
 from tests_common.test_utils.config import conf_vars
-from tests_common.test_utils.db import (
-    clear_db_apdr,
-    clear_db_logs,
-    clear_db_pakl,
-)
 from unit.listeners import asset_listener
 
 pytestmark = pytest.mark.db_test
@@ -91,19 +94,6 @@ def clear_teams():
 def mock_task_instance():
     # TODO: Fixme - some mock_task_instance is needed here
     return None
-
-
-def create_mock_dag():
-    for dag_id in itertools.count(1):
-        mock_dag = mock.Mock(spec=DAG)
-        mock_dag.dag_id = dag_id
-        yield mock_dag
-
-
-def _clear_partition_db() -> None:
-    clear_db_apdr()
-    clear_db_pakl()
-    clear_db_logs()
 
 
 class TestAssetManager:
@@ -191,6 +181,74 @@ class TestAssetManager:
             == 1
         )
         assert session.scalar(select(func.count()).select_from(AssetDagRunQueue)) == 2
+
+    @pytest.mark.backend("postgres", "mysql")
+    @pytest.mark.usefixtures("testing_dag_bundle")
+    def test_add_asset_alias_association_tolerates_concurrent_link(self, session):
+        """Another writer links the same alias to the asset after we read its aliases."""
+        session.add(AssetModel(uri="test://race/", name="race_asset", group="asset"))
+        session.commit()
+
+        def _load(s):
+            return s.scalar(
+                select(AssetModel)
+                .where(AssetModel.name == "race_asset")
+                .options(joinedload(AssetModel.aliases))
+            )
+
+        stale = _load(session)
+        assert stale.aliases == []
+
+        if TYPE_CHECKING:
+            assert settings.Session
+            assert settings.Session.session_factory
+        other = settings.Session.session_factory()
+        try:
+            AssetManager._add_asset_alias_association(["race_alias"], _load(other), session=other)
+            other.commit()
+        finally:
+            other.close()
+
+        AssetManager._add_asset_alias_association(["race_alias"], stale, session=session)
+        session.flush()
+
+        assert [a.name for a in stale.aliases] == ["race_alias"]
+        assert session.scalar(select(func.count()).select_from(alias_association_table)) == 1
+
+    @pytest.mark.backend("postgres", "mysql")
+    @pytest.mark.usefixtures("testing_dag_bundle")
+    def test_add_asset_alias_association_tolerates_concurrent_alias_create(self, session):
+        """Another writer creates the same alias after our lookup missed it."""
+        asset = AssetModel(uri="test://race/", name="race_asset", group="asset")
+        session.add(asset)
+        session.commit()
+
+        if TYPE_CHECKING:
+            assert settings.Session
+            assert settings.Session.session_factory
+        real_scalars = session.scalars
+        calls = 0
+
+        def _lookup_then_create_alias(*args, **kwargs):
+            nonlocal calls
+            calls += 1
+            result = list(real_scalars(*args, **kwargs))
+            if calls == 1:
+                other = settings.Session.session_factory()
+                try:
+                    other.add(AssetAliasModel(name="race_alias"))
+                    other.commit()
+                finally:
+                    other.close()
+            return result
+
+        with mock.patch.object(session, "scalars", side_effect=_lookup_then_create_alias, autospec=True):
+            AssetManager._add_asset_alias_association(["race_alias"], asset, session=session)
+        session.flush()
+
+        assert calls == 2
+        assert [a.name for a in asset.aliases] == ["race_alias"]
+        assert session.scalar(select(func.count()).select_from(AssetAliasModel)) == 1
 
     @pytest.mark.parametrize("reference_kind", ["asset", "alias", "name", "uri"])
     def test_register_asset_change_does_not_queue_draining_dag(
@@ -306,7 +364,7 @@ class TestAssetManager:
         session = mock.MagicMock(spec=Session)
         event = AssetEvent(asset_id=1)
         event.id = 99
-        with mock.patch("airflow.assets.manager.get_dialect_name", return_value=dialect_name):
+        with mock.patch("airflow.models.asset.get_dialect_name", return_value=dialect_name):
             AssetManager._queue_dagruns_nonpartitioned(
                 asset_id=1, dags_to_queue={dag}, event=event, session=session
             )
@@ -327,7 +385,7 @@ class TestAssetManager:
         session = mock.MagicMock(spec=Session)
         event = AssetEvent(asset_id=1)
         event.id = 99
-        with mock.patch("airflow.assets.manager.get_dialect_name", return_value="mysql"):
+        with mock.patch("airflow.models.asset.get_dialect_name", return_value="mysql"):
             AssetManager._queue_dagruns_nonpartitioned(
                 asset_id=1, dags_to_queue={dag}, event=event, session=session
             )
@@ -355,12 +413,42 @@ class TestAssetManager:
         asm.scheduled_dags = [DagScheduleAssetReference(dag_id=dag1.dag_id)]
         session.flush()
 
-        asset_manager.register_asset_change(task_instance=mock_task_instance, asset=asset, session=session)
+        asset_event = asset_manager.register_asset_change(
+            task_instance=mock_task_instance, asset=asset, session=session
+        )
         session.flush()
 
         # Ensure the listener was notified
         assert len(asset_listener.changed) == 1
         assert asset_listener.changed[0].uri == asset.uri
+        assert len(asset_listener.emitted) == 1
+        emitted = asset_listener.emitted[0]
+        assert emitted.id == asset_event.id
+        assert emitted.timestamp == asset_event.timestamp
+        assert emitted.asset_id == asm.id
+        assert emitted.source_watcher_name is None
+        assert emitted.source_trigger_classpath is None
+
+    def test_register_asset_change_passes_source_asset_watcher_to_listener(self, session, listener_manager):
+        asset_listener.clear()
+        listener_manager(asset_listener)
+
+        trigger = Trigger(classpath="airflow.triggers.testing.SuccessTrigger", kwargs={})
+        session.add(trigger)
+        session.flush()
+        asm = AssetModel(uri="test://asset1/", name="test_asset_1", group="asset")
+        asm.add_trigger(trigger, "my_watcher")
+        session.add(asm)
+        session.flush()
+
+        AssetManager.register_asset_change(
+            asset=asm.to_serialized(), source_asset_watcher=asm.watchers[0], session=session
+        )
+
+        assert len(asset_listener.emitted) == 1
+        emitted = asset_listener.emitted[0]
+        assert emitted.source_watcher_name == "my_watcher"
+        assert emitted.source_trigger_classpath == "airflow.triggers.testing.SuccessTrigger"
 
     def test_register_asset_change_defers_notifications_to_callback_sink(
         self, session, mock_task_instance, testing_dag_bundle, listener_manager
@@ -414,11 +502,10 @@ class TestAssetManager:
         assert len(asms) == 1
         assert asset_listener.created[0].uri == asset.uri == asms[0].uri
 
-    @pytest.mark.usefixtures("dag_maker", "testing_dag_bundle")
+    @pytest.mark.usefixtures("dag_maker", "testing_dag_bundle", "clear_asset_partition_rows")
     def test_get_or_create_apdr_race_condition(self, session, caplog):
-        asm = AssetModel(uri="test://asset1/", name="partition_asset", group="asset")
         testing_dag = DagModel(dag_id="testing_dag", is_stale=False, bundle_name="testing")
-        session.add_all([asm, testing_dag])
+        session.add(testing_dag)
         session.commit()
         session.flush()
         assert session.scalar(select(func.count()).select_from(AssetPartitionDagRun)) == 0
@@ -438,7 +525,7 @@ class TestAssetManager:
                     target_partition_date=None,
                     target_dag=testing_dag,
                     rollup_fingerprint=rollup_fingerprint,
-                    asset_id=asm.id,
+                    allow_reuse=True,
                     session=_session,
                 ).id
             finally:
@@ -450,24 +537,77 @@ class TestAssetManager:
             with concurrent.futures.ThreadPoolExecutor(max_workers=thread_count) as pool:
                 ids = pool.map(lambda _: _get_or_create_apdr(), [None] * thread_count)
 
-        assert Counter(r.msg for r in caplog.records) == {
-            "Existing APDR found for key test_partition_key dag_id testing_dag": thread_count - 1,
-            "No existing APDR found. Create APDR for key test_partition_key dag_id testing_dag": 1,
-        }
+        # A thread either finds the row with its lookup, or loses the INSERT to the unique
+        # constraint and reuses the winner's row; which one happens is a timing detail.
+        msg_counts = Counter(r.msg for r in caplog.records)
+        create_msg = "No existing APDR found. Create APDR for key test_partition_key dag_id testing_dag"
+        found_msg = "Existing APDR found for key test_partition_key dag_id testing_dag"
+        lost_race_msg = (
+            "Another process created the APDR for key test_partition_key dag_id testing_dag first; reusing it"
+        )
+        assert msg_counts[create_msg] == 1
+        assert msg_counts[found_msg] + msg_counts[lost_race_msg] == thread_count - 1
 
         assert len(set(ids)) == 1
         assert session.scalar(select(func.count()).select_from(AssetPartitionDagRun)) == 1
 
     @pytest.mark.usefixtures("testing_dag_bundle")
+    def test_get_or_create_apdr_reuses_winner_after_losing_insert_and_keeps_unflushed_rows(self, session):
+        """An APDR INSERT that loses to the unique constraint reuses the row that won.
+
+        Rolling back the savepoint must not expunge rows the caller added before and has not
+        flushed, such as the ``Log`` rows ``_queue_partitioned_dags`` adds between APDRs.
+        """
+        testing_dag = DagModel(dag_id="testing_dag_lost_race", is_stale=False, bundle_name="testing")
+        session.add(testing_dag)
+        session.commit()
+        log_row = Log(event="added before the savepoint")
+        session.add(log_row)
+        real_lookup = AssetManager._get_latest_pending_apdr
+
+        def lookup_misses_concurrent_insert(*, target_key, target_dag_id, session):
+            # Another writer inserts the row right after this lookup, so the INSERT that
+            # follows collides with it on the unique constraint.
+            lookup.side_effect = real_lookup
+            session.execute(
+                insert(AssetPartitionDagRun).values(
+                    target_dag_id=target_dag_id, partition_key=target_key, pending_partition_key=target_key
+                )
+            )
+            return None
+
+        with mock.patch.object(
+            AssetManager,
+            "_get_latest_pending_apdr",
+            autospec=True,
+            side_effect=lookup_misses_concurrent_insert,
+        ) as lookup:
+            apdr = AssetManager._get_or_create_apdr(
+                target_key="2026-05-20",
+                target_partition_date=None,
+                target_dag=testing_dag,
+                rollup_fingerprint={},
+                allow_reuse=True,
+                session=session,
+            )
+
+        assert lookup.call_count == 2
+        assert apdr.pending_partition_key == "2026-05-20"
+        assert session.scalars(
+            select(AssetPartitionDagRun.id).where(AssetPartitionDagRun.target_dag_id == testing_dag.dag_id)
+        ).all() == [apdr.id]
+        session.flush()
+        assert session.scalar(select(Log.event).where(Log.id == log_row.id)) == "added before the savepoint"
+
+    @pytest.mark.usefixtures("testing_dag_bundle", "clear_asset_partition_rows")
     def test_get_or_create_apdr_suppresses_conflicting_partition_date(self, session):
         """Two events resolving the same target key to different dates → suppress to None.
 
         Rather than an order-dependent first-event-wins, conflicting carried dates produce a
         deterministic ``None`` so the consumer DagRun is not stamped with a wrong, unstable date.
         """
-        asm = AssetModel(uri="test://asset1/", name="partition_asset", group="asset")
         testing_dag = DagModel(dag_id="testing_dag_pd_conflict", is_stale=False, bundle_name="testing")
-        session.add_all([asm, testing_dag])
+        session.add(testing_dag)
         session.commit()
         fp = {"asset-1|test://asset1/": {"__type": "IdentityMapper", "__var": {}}}
 
@@ -476,7 +616,7 @@ class TestAssetManager:
             target_partition_date=timezone.parse("2026-05-20T00:00:00"),
             target_dag=testing_dag,
             rollup_fingerprint=fp,
-            asset_id=asm.id,
+            allow_reuse=True,
             session=session,
         )
         assert first.partition_date == timezone.parse("2026-05-20T00:00:00")
@@ -487,18 +627,17 @@ class TestAssetManager:
             target_partition_date=timezone.parse("2026-05-21T00:00:00"),
             target_dag=testing_dag,
             rollup_fingerprint=fp,
-            asset_id=asm.id,
+            allow_reuse=True,
             session=session,
         )
         assert second.id == first.id  # same pending APDR
         assert second.partition_date is None  # conflict suppressed, deterministic
 
-    @pytest.mark.usefixtures("testing_dag_bundle")
+    @pytest.mark.usefixtures("testing_dag_bundle", "clear_asset_partition_rows")
     def test_get_or_create_apdr_keeps_agreeing_partition_date(self, session):
         """A later event carrying the same (or no) date does not trip the conflict suppression."""
-        asm = AssetModel(uri="test://asset1/", name="partition_asset", group="asset")
         testing_dag = DagModel(dag_id="testing_dag_pd_agree", is_stale=False, bundle_name="testing")
-        session.add_all([asm, testing_dag])
+        session.add(testing_dag)
         session.commit()
         fp = {"asset-1|test://asset1/": {"__type": "IdentityMapper", "__var": {}}}
         source_date = timezone.parse("2026-05-20T00:00:00")
@@ -507,7 +646,7 @@ class TestAssetManager:
             target_key="2026-05-20",
             target_dag=testing_dag,
             rollup_fingerprint=fp,
-            asset_id=asm.id,
+            allow_reuse=True,
             session=session,
         )
         first = AssetManager._get_or_create_apdr(target_partition_date=source_date, **kwargs)
@@ -521,12 +660,11 @@ class TestAssetManager:
         assert with_none.id == first.id
         assert with_none.partition_date == source_date
 
-    @pytest.mark.usefixtures("testing_dag_bundle")
+    @pytest.mark.usefixtures("testing_dag_bundle", "clear_asset_partition_rows")
     def test_get_or_create_apdr_adopts_date_when_existing_is_none(self, session):
         """An APDR created with no date adopts a later event's carried date (not dropped)."""
-        asm = AssetModel(uri="test://asset1/", name="partition_asset", group="asset")
         testing_dag = DagModel(dag_id="testing_dag_pd_adopt", is_stale=False, bundle_name="testing")
-        session.add_all([asm, testing_dag])
+        session.add(testing_dag)
         session.commit()
         fp = {"asset-1|test://asset1/": {"__type": "IdentityMapper", "__var": {}}}
         source_date = timezone.parse("2026-05-20T00:00:00")
@@ -535,7 +673,7 @@ class TestAssetManager:
             target_key="2026-05-20",
             target_dag=testing_dag,
             rollup_fingerprint=fp,
-            asset_id=asm.id,
+            allow_reuse=True,
             session=session,
         )
         # First event carries no date (e.g. producer had no partition_date).
@@ -546,12 +684,11 @@ class TestAssetManager:
         assert adopted.id == first.id
         assert adopted.partition_date == source_date
 
-    @pytest.mark.usefixtures("testing_dag_bundle")
+    @pytest.mark.usefixtures("testing_dag_bundle", "clear_asset_partition_rows")
     def test_get_or_create_apdr_recovers_after_conflict(self, session):
         """Once a conflict has suppressed the date to None, a later event re-adopts a date."""
-        asm = AssetModel(uri="test://asset1/", name="partition_asset", group="asset")
         testing_dag = DagModel(dag_id="testing_dag_pd_recover", is_stale=False, bundle_name="testing")
-        session.add_all([asm, testing_dag])
+        session.add(testing_dag)
         session.commit()
         fp = {"asset-1|test://asset1/": {"__type": "IdentityMapper", "__var": {}}}
         date_1 = timezone.parse("2026-05-20T00:00:00")
@@ -561,7 +698,7 @@ class TestAssetManager:
             target_key="2026-05-20",
             target_dag=testing_dag,
             rollup_fingerprint=fp,
-            asset_id=asm.id,
+            allow_reuse=True,
             session=session,
         )
         first = AssetManager._get_or_create_apdr(target_partition_date=date_1, **kwargs)
@@ -574,15 +711,13 @@ class TestAssetManager:
         assert recovered.id == first.id
         assert recovered.partition_date == date_2
 
-    @pytest.mark.usefixtures("testing_dag_bundle")
+    @pytest.mark.usefixtures("testing_dag_bundle", "clear_asset_partition_rows")
     def test_carry_partition_date_failure_degrades_to_none(self, session, dag_maker, mock_task_instance):
         """A mapper whose carry_partition_date raises must not abort the write.
 
         The consumer is still queued via partition_key; only the carried partition_date is lost
         (set to None), mirroring how a to_downstream failure is caught and handled in the loop.
         """
-        _clear_partition_db()
-
         asset_def = Asset(uri="s3://bucket/carry_raise", name="carry_raise")
         with dag_maker(
             dag_id="carry_raise_consumer",
@@ -616,8 +751,403 @@ class TestAssetManager:
         assert apdr.partition_date is None
         mock_log.exception.assert_called_once()
 
-    @pytest.mark.need_serialized_dag
+    @pytest.mark.usefixtures("testing_dag_bundle", "clear_asset_partition_rows")
+    @pytest.mark.parametrize("allow_reuse", [True, False])
+    def test_get_or_create_apdr_allow_reuse(self, session, allow_reuse):
+        dag = DagModel(dag_id="reuse_test_dag", is_stale=False, bundle_name="testing")
+        session.add(dag)
+        session.flush()
+
+        with capture_orm_selects("asset_partition_dag_run") as lookups:
+            apdrs = [
+                AssetManager._get_or_create_apdr(
+                    target_key="key-1",
+                    target_partition_date=None,
+                    target_dag=dag,
+                    rollup_fingerprint={},
+                    allow_reuse=allow_reuse,
+                    session=session,
+                )
+                for _ in range(2)
+            ]
+
+        # Two lookups, and the lock of the pending row the second one finds.
+        assert len(lookups) == (3 if allow_reuse else 0)
+        expected_count = 1 if allow_reuse else 2
+        assert len({apdr.id for apdr in apdrs}) == expected_count
+        assert session.scalar(select(func.count()).select_from(AssetPartitionDagRun)) == expected_count
+        assert all(apdr.created_dag_run_id is None for apdr in apdrs)
+        # Only a reusable row takes part in the one-pending-row-per-key constraint.
+        assert {apdr.pending_partition_key for apdr in apdrs} == {"key-1" if allow_reuse else None}
+
+    @pytest.mark.backend("postgres", "mysql")
+    @pytest.mark.usefixtures("testing_dag_bundle", "clear_asset_partition_rows")
+    def test_concurrent_events_from_different_assets_share_one_pending_apdr(self, dag_maker, session):
+        """Events from two producer assets racing on one partition key accumulate on one APDR.
+
+        If the second writer looks the key up before the first writer commits its APDR, it finds
+        nothing and inserts its own. Two pending APDRs holding one event each can
+        never satisfy ``asset_a & asset_b``, and the consumer Dag never runs.
+        """
+        asset_a = Asset(name="race-asset-a")
+        asset_b = Asset(name="race-asset-b")
+        with dag_maker(
+            dag_id="race-consumer",
+            schedule=PartitionedAssetTimetable(
+                assets=asset_a & asset_b, default_partition_mapper=IdentityMapper()
+            ),
+            serialized=True,
+        ):
+            EmptyOperator(task_id="hi")
+        dag_maker.sync_dagbag_to_db()
+        session.commit()
+
+        test_thread = threading.get_ident()
+        second_writer_inserting_apdr = threading.Event()
+
+        def on_execute(conn, cursor, statement, parameters, context, executemany):
+            if threading.get_ident() != test_thread and statement.startswith(
+                "INSERT INTO asset_partition_dag_run "
+            ):
+                second_writer_inserting_apdr.set()
+
+        def run_second_writer():
+            with create_session(scoped=False) as second:
+                AssetManager.register_asset_change(asset=asset_b, partition_key="day-1", session=second)
+
+        event.listen(settings.engine, "before_cursor_execute", on_execute)
+        try:
+            # The pool is outermost so that, on failure, ``first`` rolls back and releases its
+            # lock before the pool joins the blocked second writer; otherwise the test hangs.
+            with (
+                concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool,
+                create_session(scoped=False) as first,
+            ):
+                AssetManager.register_asset_change(asset=asset_a, partition_key="day-1", session=first)
+                first.flush()
+                second_done = pool.submit(run_second_writer)
+                assert second_writer_inserting_apdr.wait(timeout=30)
+                first.commit()
+                second_done.result(timeout=30)
+        finally:
+            event.remove(settings.engine, "before_cursor_execute", on_execute)
+
+        pending = session.scalars(
+            select(AssetPartitionDagRun).where(AssetPartitionDagRun.target_dag_id == "race-consumer")
+        ).all()
+        assert len(pending) == 1
+        logged_events = session.scalar(
+            select(func.count())
+            .select_from(PartitionedAssetKeyLog)
+            .where(PartitionedAssetKeyLog.asset_partition_dag_run_id == pending[0].id)
+        )
+        assert logged_events == 2
+
+    @pytest.mark.backend("postgres", "mysql")
+    @pytest.mark.usefixtures("testing_dag_bundle", "clear_asset_partition_rows")
+    def test_concurrent_events_updating_one_pending_apdr_both_register(self, dag_maker, session):
+        """Two writers that lock one pending APDR and then both update it must not deadlock.
+
+        Shared locks on MySQL would: each writer's update waits for the other's shared lock.
+        This guards the lock mode of ``_get_latest_pending_apdr``; an unlocked lookup passes too.
+        """
+        asset = Asset(name="update-race-asset")
+        with dag_maker(
+            dag_id="update-race-consumer",
+            schedule=PartitionedAssetTimetable(assets=asset, batch_asset_events=True),
+            serialized=True,
+        ):
+            EmptyOperator(task_id="hi")
+        dag_maker.sync_dagbag_to_db()
+        # The pending APDR carries no partition_date, so each writer below sets one on it.
+        AssetManager.register_asset_change(asset=asset, partition_key="day-1", session=session)
+        session.commit()
+
+        both_locked = threading.Barrier(2)
+        real_reconcile = AssetManager._reconcile_partition_date
+
+        def reconcile_once_both_locked(**kwargs):
+            # When the second writer waits on the first one's lock, the barrier times out.
+            with contextlib.suppress(threading.BrokenBarrierError):
+                both_locked.wait(timeout=5)
+            real_reconcile(**kwargs)
+
+        def write():
+            with create_session(scoped=False) as writer_session:
+                AssetManager.register_asset_change(
+                    asset=asset,
+                    partition_key="day-1",
+                    partition_date=timezone.datetime(2026, 1, 1),
+                    session=writer_session,
+                )
+
+        with mock.patch.object(
+            AssetManager,
+            "_reconcile_partition_date",
+            autospec=True,
+            side_effect=reconcile_once_both_locked,
+        ):
+            with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+                writers = [pool.submit(write) for _ in range(2)]
+                for writer in writers:
+                    writer.result(timeout=60)
+
+        apdr = session.scalars(
+            select(AssetPartitionDagRun).where(AssetPartitionDagRun.target_dag_id == "update-race-consumer")
+        ).one()
+        assert apdr.partition_date == timezone.datetime(2026, 1, 1)
+        logged_events = session.scalar(
+            select(func.count())
+            .select_from(PartitionedAssetKeyLog)
+            .where(PartitionedAssetKeyLog.asset_partition_dag_run_id == apdr.id)
+        )
+        assert logged_events == 3
+
+    @pytest.mark.usefixtures("testing_dag_bundle", "clear_asset_partition_rows")
+    def test_get_or_create_apdr_inserts_again_when_winner_was_consumed(self, session, dag_maker):
+        """A winner turned into a Dag run before the loser looks it up has freed the key, so the loser inserts anew."""
+        with dag_maker(dag_id="consumed_winner_producer", serialized=True):
+            EmptyOperator(task_id="hi")
+        dag_run = dag_maker.create_dagrun()
+        testing_dag = DagModel(dag_id="testing_dag_consumed_winner", is_stale=False, bundle_name="testing")
+        session.add(testing_dag)
+        winner = AssetPartitionDagRun(
+            target_dag_id=testing_dag.dag_id, partition_key="k", pending_partition_key="k"
+        )
+        session.add(winner)
+        session.commit()
+        lookups = []
+
+        def lookup_misses_then_consumes_winner(*, target_key, target_dag_id, session):
+            if lookups:
+                winner.created_dag_run_id = dag_run.id
+                session.flush()
+            lookups.append(target_key)
+            return None
+
+        with mock.patch.object(
+            AssetManager,
+            "_get_latest_pending_apdr",
+            autospec=True,
+            side_effect=lookup_misses_then_consumes_winner,
+        ):
+            apdr = AssetManager._get_or_create_apdr(
+                target_key="k",
+                target_partition_date=None,
+                target_dag=testing_dag,
+                rollup_fingerprint={},
+                allow_reuse=True,
+                session=session,
+            )
+        session.flush()
+
+        assert apdr.id != winner.id
+        assert apdr.pending_partition_key == "k"
+        assert dict(
+            session.execute(
+                select(AssetPartitionDagRun.id, AssetPartitionDagRun.pending_partition_key).where(
+                    AssetPartitionDagRun.target_dag_id == testing_dag.dag_id
+                )
+            ).all()
+        ) == {winner.id: None, apdr.id: "k"}
+
     @pytest.mark.usefixtures("testing_dag_bundle")
+    def test_get_or_create_apdr_reraises_when_insert_keeps_conflicting(self, session):
+        testing_dag = DagModel(dag_id="testing_dag_no_winner", is_stale=False, bundle_name="testing")
+        session.add(testing_dag)
+        session.commit()
+        session.add(
+            AssetPartitionDagRun(
+                target_dag_id=testing_dag.dag_id, partition_key="k", pending_partition_key="k"
+            )
+        )
+        session.flush()
+
+        with mock.patch.object(AssetManager, "_get_latest_pending_apdr", autospec=True, return_value=None):
+            with pytest.raises(exc.IntegrityError):
+                AssetManager._get_or_create_apdr(
+                    target_key="k",
+                    target_partition_date=None,
+                    target_dag=testing_dag,
+                    rollup_fingerprint={},
+                    allow_reuse=True,
+                    session=session,
+                )
+
+        assert (
+            session.scalar(
+                select(func.count())
+                .select_from(AssetPartitionDagRun)
+                .where(AssetPartitionDagRun.target_dag_id == testing_dag.dag_id)
+            )
+            == 1
+        )
+
+    @pytest.mark.usefixtures("testing_dag_bundle", "clear_asset_partition_rows")
+    def test_queue_dagruns_creates_apdrs_in_dag_id_order(self, session, dag_maker):
+        """Partitioned consumers get their APDRs in dag_id order whatever order the set iterates in."""
+        asset = Asset(name="ordered-asset")
+        for dag_id in ("z-consumer", "a-consumer"):
+            with dag_maker(
+                dag_id=dag_id,
+                schedule=PartitionedAssetTimetable(assets=asset, default_partition_mapper=IdentityMapper()),
+                serialized=True,
+            ):
+                EmptyOperator(task_id="hi")
+        dag_maker.sync_dagbag_to_db()
+        session.commit()
+
+        class ReverseOrderSet(set):
+            def __iter__(self):
+                return iter(sorted(super().__iter__(), key=lambda d: d.dag_id, reverse=True))
+
+        real_queue_dagruns = AssetManager._queue_dagruns
+
+        def queue_dagruns_in_reverse_order(*, dags_to_queue, **kwargs):
+            real_queue_dagruns(dags_to_queue=ReverseOrderSet(dags_to_queue), **kwargs)
+
+        with mock.patch.object(
+            AssetManager, "_queue_dagruns", autospec=True, side_effect=queue_dagruns_in_reverse_order
+        ):
+            AssetManager.register_asset_change(asset=asset, partition_key="day-1", session=session)
+        session.flush()
+
+        assert session.scalars(
+            select(AssetPartitionDagRun.target_dag_id).order_by(AssetPartitionDagRun.id)
+        ).all() == ["a-consumer", "z-consumer"]
+
+    @pytest.mark.need_serialized_dag
+    @pytest.mark.parametrize(
+        ("consumer_dag_ids", "expected"),
+        [
+            pytest.param(
+                ["fanout-consumer"],
+                [("fanout-consumer", "k-1"), ("fanout-consumer", "k-2"), ("fanout-consumer", "k-3")],
+                id="single-consumer",
+            ),
+            pytest.param(
+                ["z-fanout-consumer", "a-fanout-consumer"],
+                [
+                    ("a-fanout-consumer", "k-1"),
+                    ("a-fanout-consumer", "k-2"),
+                    ("a-fanout-consumer", "k-3"),
+                    ("z-fanout-consumer", "k-1"),
+                    ("z-fanout-consumer", "k-2"),
+                    ("z-fanout-consumer", "k-3"),
+                ],
+                id="multiple-consumers",
+            ),
+        ],
+    )
+    @pytest.mark.usefixtures("clear_asset_partition_rows")
+    @mock.patch.object(IdentityMapper, "to_downstream", autospec=True, return_value=["k-3", "k-2", "k-1"])
+    def test_partition_fanout_creates_apdrs_in_key_order(
+        self, mock_to_downstream, session, dag_maker, consumer_dag_ids, expected
+    ):
+        asset = Asset(name="fanout-order-asset")
+        for dag_id in consumer_dag_ids:
+            with dag_maker(
+                dag_id=dag_id,
+                schedule=PartitionedAssetTimetable(assets=asset, batch_asset_events=True),
+                session=session,
+            ):
+                EmptyOperator(task_id="consume")
+        with dag_maker(
+            dag_id="fanout-producer", schedule=PartitionedAtRuntime(), session=session
+        ) as producer:
+            EmptyOperator(task_id="emit", outlets=[asset])
+        dag_run = dag_maker.create_dagrun(partition_key="source-key", session=session)
+        [ti] = dag_run.get_task_instances(session=session)
+
+        TaskInstance.register_asset_changes_in_db(
+            ti=ti,
+            task_outlets=[outlet.asprofile() for outlet in producer.get_task("emit").outlets],
+            outlet_events=[],
+            session=session,
+        )
+        session.flush()
+
+        assert (
+            session.execute(
+                select(
+                    AssetPartitionDagRun.target_dag_id, AssetPartitionDagRun.pending_partition_key
+                ).order_by(AssetPartitionDagRun.id)
+            ).all()
+            == expected
+        )
+        assert (
+            session.execute(
+                select(
+                    PartitionedAssetKeyLog.target_dag_id, PartitionedAssetKeyLog.target_partition_key
+                ).order_by(PartitionedAssetKeyLog.id)
+            ).all()
+            == expected
+        )
+        assert mock_to_downstream.call_count == len(consumer_dag_ids)
+
+    def test_assigning_created_dag_run_id_clears_pending_partition_key(self):
+        apdr = AssetPartitionDagRun(target_dag_id="d", partition_key="k", pending_partition_key="k")
+
+        apdr.created_dag_run_id = 123
+
+        assert apdr.pending_partition_key is None
+
+    @pytest.mark.need_serialized_dag
+    @pytest.mark.usefixtures("testing_dag_bundle", "clear_audit_log_rows")
+    @pytest.mark.parametrize("source", ["watcher", "api", "run"])
+    def test_missing_partition_key_audit_names_event_source(self, session, dag_maker, source):
+        """The audit row names the watcher for a watcher's event, the event for a REST API one, else the run."""
+        asset = Asset(name="missing-key-asset")
+        with dag_maker(
+            dag_id="missing-key-consumer",
+            schedule=PartitionedAssetTimetable(assets=asset),
+            session=session,
+        ):
+            EmptyOperator(task_id="t1")
+        session.commit()
+
+        asset_model = session.scalar(select(AssetModel).where(AssetModel.name == asset.name))
+        watcher = None
+        if source == "watcher":
+            trigger = Trigger(classpath="airflow.triggers.testing.SuccessTrigger", kwargs={"token": "hidden"})
+            session.add(trigger)
+            session.flush()
+            asset_model.add_trigger(trigger, "my-watcher")
+            session.flush()
+            [watcher] = trigger.asset_watchers
+
+        event = AssetManager.register_asset_change(
+            asset=asset_model.to_serialized(),
+            source_asset_watcher=watcher,
+            source_is_api=source == "api",
+            session=session,
+        )
+        session.flush()
+
+        extra = session.scalars(select(Log.extra).where(Log.event == "missing partition key")).one()
+        if source == "watcher":
+            assert extra == (
+                "Listening Dags are partition-aware but the asset watcher event has no partition key "
+                f"(listening_dags=['missing-key-consumer'], asset_id={asset_model.id}, "
+                "watcher_name=my-watcher, "
+                "trigger_classpath=airflow.triggers.testing.SuccessTrigger)"
+            )
+        elif source == "api":
+            assert event is not None
+            assert extra == (
+                "Listening Dags are partition-aware but the REST API asset event has no partition key "
+                f"(listening_dags=['missing-key-consumer'], asset_id={asset_model.id}, "
+                f"asset_event_id={event.id})"
+            )
+        else:
+            assert extra == (
+                "Listening Dags are partition-aware but the run has no partition key "
+                f"(listening_dags=['missing-key-consumer'], asset_id={asset_model.id}, "
+                "run_id=None, dag_id=None, task_id=None)"
+            )
+
+    @pytest.mark.need_serialized_dag
+    @pytest.mark.usefixtures("testing_dag_bundle", "clear_asset_partition_rows")
     def test_queue_partitioned_dags_stamps_rollup_fingerprint(self, session, dag_maker):
         """APDR created by _queue_partitioned_dags is stamped with the correct rollup fingerprint."""
         from airflow.sdk import Asset, HourWindow, RollupMapper, StartOfHourMapper
@@ -758,7 +1288,7 @@ class TestAssetManager:
             pytest.param(6, True, id="one_over_cap_trips"),
         ],
     )
-    @pytest.mark.usefixtures("testing_dag_bundle")
+    @pytest.mark.usefixtures("testing_dag_bundle", "clear_asset_partition_rows", "clear_audit_log_rows")
     def test_partition_fan_out_cap(self, session, dag_maker, mock_task_instance, cap, expect_trip):
         """The ``[scheduler] partition_mapper_max_downstream_keys`` cap gates fan-out.
 
@@ -766,8 +1296,6 @@ class TestAssetManager:
         or skipped entirely — no APDR queued, ``log.error`` fired, and a Log row
         written — when it exceeds the cap.
         """
-        _clear_partition_db()
-
         asset_def = Asset(uri=f"s3://bucket/weekly_{cap}", name=f"weekly_{cap}")
         mapper = FanOutMapper(upstream_mapper=StartOfWeekMapper(), window=WeekWindow())
         dag_id = f"fan_out_dag_cap_{cap}"
@@ -815,7 +1343,7 @@ class TestAssetManager:
         assert error_call.kwargs["cap_source"] == f"[scheduler] partition_mapper_max_downstream_keys={cap}"
 
     @conf_vars({("scheduler", "partition_mapper_max_downstream_keys"): "100"})
-    @pytest.mark.usefixtures("testing_dag_bundle")
+    @pytest.mark.usefixtures("testing_dag_bundle", "clear_asset_partition_rows", "clear_audit_log_rows")
     def test_partition_fanout_per_mapper_override_stricter_than_global_trips(
         self, session, dag_maker, mock_task_instance
     ):
@@ -825,10 +1353,6 @@ class TestAssetManager:
         The Log.extra must mention 'max_downstream_keys=3' and must NOT mention
         'partition_mapper_max_downstream_keys' (i.e. the global cap name is absent from the message).
         """
-        clear_db_apdr()
-        clear_db_pakl()
-        clear_db_logs()
-
         asset_def = Asset(uri="s3://bucket/per_mapper_strict", name="per_mapper_strict")
         # WeekWindow produces 7 daily keys; per-mapper cap of 3 must trip first.
         mapper = FanOutMapper(upstream_mapper=StartOfWeekMapper(), window=WeekWindow(), max_downstream_keys=3)
@@ -862,7 +1386,7 @@ class TestAssetManager:
         assert error_call.kwargs["cap_source"] == "max_downstream_keys=3"
 
     @conf_vars({("scheduler", "partition_mapper_max_downstream_keys"): "3"})
-    @pytest.mark.usefixtures("testing_dag_bundle")
+    @pytest.mark.usefixtures("testing_dag_bundle", "clear_asset_partition_rows", "clear_audit_log_rows")
     def test_partition_fanout_per_mapper_override_looser_than_global_permits(
         self, session, dag_maker, mock_task_instance
     ):
@@ -870,10 +1394,6 @@ class TestAssetManager:
 
         Proves the per-mapper override can relax, not just tighten, the cap.
         """
-        clear_db_apdr()
-        clear_db_pakl()
-        clear_db_logs()
-
         asset_def = Asset(uri="s3://bucket/per_mapper_loose", name="per_mapper_loose")
         # Global cap of 3 would block the 7-key WeekWindow fanout, but per-mapper
         # max_downstream_keys=10 overrides it and all 7 rows must be queued.
@@ -906,17 +1426,13 @@ class TestAssetManager:
         )
 
     @conf_vars({("scheduler", "partition_mapper_max_downstream_keys"): "1"})
-    @pytest.mark.usefixtures("testing_dag_bundle")
+    @pytest.mark.usefixtures("testing_dag_bundle", "clear_asset_partition_rows", "clear_audit_log_rows")
     def test_partition_fanout_per_mapper_at_cap_is_allowed(self, session, dag_maker, mock_task_instance):
         """Per-mapper max_downstream_keys=7 with a 7-key fanout: exactly at cap is allowed.
 
         Pairs with test_partition_fanout_per_mapper_one_over_cap_trips to pin the
         boundary at '>' (not '>=') on the per-mapper branch.
         """
-        clear_db_apdr()
-        clear_db_pakl()
-        clear_db_logs()
-
         asset_def = Asset(uri="s3://bucket/per_mapper_at_cap", name="per_mapper_at_cap")
         mapper = FanOutMapper(upstream_mapper=StartOfWeekMapper(), window=WeekWindow(), max_downstream_keys=7)
         with dag_maker(
@@ -945,17 +1461,13 @@ class TestAssetManager:
         )
 
     @conf_vars({("scheduler", "partition_mapper_max_downstream_keys"): "1"})
-    @pytest.mark.usefixtures("testing_dag_bundle")
+    @pytest.mark.usefixtures("testing_dag_bundle", "clear_asset_partition_rows", "clear_audit_log_rows")
     def test_partition_fanout_per_mapper_one_over_cap_trips(self, session, dag_maker, mock_task_instance):
         """Per-mapper max_downstream_keys=6 with a 7-key fanout: one over cap trips the guard.
 
         Pairs with test_partition_fanout_per_mapper_at_cap_is_allowed to lock the
         boundary: 7 keys at cap=7 is allowed, but 7 keys at cap=6 is not.
         """
-        clear_db_apdr()
-        clear_db_pakl()
-        clear_db_logs()
-
         asset_def = Asset(uri="s3://bucket/per_mapper_over_cap", name="per_mapper_over_cap")
         mapper = FanOutMapper(upstream_mapper=StartOfWeekMapper(), window=WeekWindow(), max_downstream_keys=6)
         with dag_maker(
@@ -1043,11 +1555,7 @@ class TestAssetMetricsTeamName:
         with dag_maker(dag_id=f"asset_dag_{suffix}", bundle_name=bundle_name, session=session):
             EmptyOperator(task_id="task1", outlets=[asset])
 
-        ti = mock.MagicMock()
-        ti.dag_id = f"asset_dag_{suffix}"
-        ti.task_id = "task1"
-        ti.run_id = "run1"
-        ti.map_index = -1
+        ti = dag_maker.create_dagrun().task_instances[0]
 
         with conf_vars({("core", "multi_team"): multi_team}):
             AssetManager().register_asset_change(task_instance=ti, asset=asset, session=session)

@@ -16,7 +16,7 @@
 # under the License.
 from __future__ import annotations
 
-from datetime import datetime, timezone as dt_timezone
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 import pytest
@@ -25,7 +25,7 @@ from sqlalchemy import delete, select
 
 from airflow.providers.common.compat.sdk import TaskInstanceKey
 from airflow.providers.edge3.models.edge_job import EdgeJobModel, build_job_key
-from airflow.providers.edge3.models.types import EXECUTE_CALLBACK_TAG
+from airflow.providers.edge3.models.types import EXECUTE_CALLBACK_TAG, TEST_CONNECTION_TAG
 from airflow.utils.state import TaskInstanceState
 
 from tests_common.test_utils.version_compat import AIRFLOW_V_3_3_PLUS
@@ -90,15 +90,41 @@ def test_build_job_key_keeps_task_key_unless_full_callback_identity(dag_id, run_
     assert key == TaskInstanceKey(dag_id, "abc", run_id, try_number, map_index)
 
 
-@time_machine.travel(datetime(2026, 1, 1, 12, 0, 0, tzinfo=dt_timezone.utc), tick=False)
+@pytest.mark.skipif(not AIRFLOW_V_3_3_PLUS, reason="Connection-test workloads need Airflow 3.3+")
+def test_build_job_key_maps_connection_test_row_to_connection_test_key():
+    from airflow.models.connection_test import ConnectionTestKey
+
+    key = build_job_key(TEST_CONNECTION_TAG, "abc", f"{TEST_CONNECTION_TAG}-abc", 0, -1)
+
+    assert key == ConnectionTestKey(id="abc")
+
+
+@pytest.mark.parametrize(
+    ("dag_id", "run_id", "try_number", "map_index"),
+    [
+        pytest.param("test_dag", f"{TEST_CONNECTION_TAG}-abc", 0, -1, id="other_dag"),
+        pytest.param(TEST_CONNECTION_TAG, "manual__2026-01-01T00:00:00+00:00", 0, -1, id="task_run_id"),
+        pytest.param(TEST_CONNECTION_TAG, f"{TEST_CONNECTION_TAG}-abc", 1, -1, id="try_number"),
+        pytest.param(TEST_CONNECTION_TAG, f"{TEST_CONNECTION_TAG}-abc", 0, 2, id="map_index"),
+    ],
+)
+def test_build_job_key_keeps_task_key_unless_full_connection_test_identity(
+    dag_id, run_id, try_number, map_index
+):
+    key = build_job_key(dag_id, "abc", run_id, try_number, map_index)
+
+    assert key == TaskInstanceKey(dag_id, "abc", run_id, try_number, map_index)
+
+
+@time_machine.travel(datetime(2026, 1, 1, 12, 0, 0, tzinfo=UTC), tick=False)
 def test_queued_dttm_defaults_to_now():
     job = _make_job()
 
-    assert job.queued_dttm == datetime(2026, 1, 1, 12, 0, 0, tzinfo=dt_timezone.utc)
+    assert job.queued_dttm == datetime(2026, 1, 1, 12, 0, 0, tzinfo=UTC)
 
 
 def test_queued_dttm_explicit_value_is_kept():
-    queued = datetime(2025, 6, 1, 8, 30, 0, tzinfo=dt_timezone.utc)
+    queued = datetime(2025, 6, 1, 8, 30, 0, tzinfo=UTC)
 
     job = _make_job(queued_dttm=queued)
 
@@ -106,14 +132,14 @@ def test_queued_dttm_explicit_value_is_kept():
 
 
 def test_last_update_t_returns_timestamp_of_last_update():
-    last_update = datetime(2026, 1, 1, 12, 0, 0, tzinfo=dt_timezone.utc)
+    last_update = datetime(2026, 1, 1, 12, 0, 0, tzinfo=UTC)
 
     job = _make_job(last_update=last_update)
 
     assert job.last_update_t == last_update.timestamp()
 
 
-@time_machine.travel(datetime(2026, 1, 1, 12, 0, 0, tzinfo=dt_timezone.utc), tick=False)
+@time_machine.travel(datetime(2026, 1, 1, 12, 0, 0, tzinfo=UTC), tick=False)
 def test_last_update_t_falls_back_to_now_when_unset():
     job = _make_job()
 
@@ -128,7 +154,7 @@ class TestEdgeJobModelPersistence:
         session.commit()
 
     def test_round_trip(self, session: Session):
-        queued = datetime(2026, 1, 1, 12, 0, 0, tzinfo=dt_timezone.utc)
+        queued = datetime(2026, 1, 1, 12, 0, 0, tzinfo=UTC)
         session.add(
             _make_job(
                 queued_dttm=queued,

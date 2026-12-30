@@ -34,8 +34,10 @@ from airflow.api_fastapi.common.parameters.filter import FilterParam, filter_par
 from airflow.api_fastapi.common.parameters.search import (
     _LIKE_ESCAPE_CHAR,
     _escape_like_pattern,
+    _FolderPrefixFilter,
     _PrefixSearchParam,
     _SearchParam,
+    folder_prefix_filter_factory,
     prefix_search_param_factory,
     search_param_factory,
 )
@@ -366,6 +368,20 @@ QueryTagsFilter = Annotated[_TagsFilter, Depends(_TagsFilter.depends)]
 QueryOwnersFilter = Annotated[_OwnersFilter, Depends(_OwnersFilter.depends)]
 
 QueryTeamsFilter = Annotated[_TeamsFilter, Depends(_TeamsFilter.depends)]
+
+QueryRelativeFilelocPrefixFilter = Annotated[
+    _FolderPrefixFilter,
+    Depends(
+        folder_prefix_filter_factory(
+            DagModel.relative_fileloc,
+            "relative_fileloc_prefix",
+            description=(
+                "Filter Dags by the folder (directory of ``relative_fileloc``) they live in. "
+                "Matches the given folder and all of its subfolders."
+            ),
+        )
+    ),
+]
 
 
 # DagTags

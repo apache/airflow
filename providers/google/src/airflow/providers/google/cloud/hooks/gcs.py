@@ -23,6 +23,7 @@ import functools
 import gzip as gz
 import json
 import os
+import re
 import shutil
 import time
 import warnings
@@ -1657,8 +1658,11 @@ def _parse_gcs_url(gsurl: str) -> tuple[str, str]:
         raise AirflowException(f"Schema must be to 'gs://': Current schema: '{parsed_url.scheme}://'")
 
     bucket = parsed_url.netloc
+    # Split by hand: urlsplit would treat "#" and "?" in an object name as a fragment or query string.
+    # Like urlsplit, drop tabs and newlines (e.g. a trailing newline from a templated value).
+    path = re.sub(r"[\t\r\n]", "", gsurl).partition("//")[2].partition("/")[2]
     # Remove leading '/' but NOT trailing one
-    blob = parsed_url.path.lstrip("/")
+    blob = path.lstrip("/")
     return bucket, blob
 
 

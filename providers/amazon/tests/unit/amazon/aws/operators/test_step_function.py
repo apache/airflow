@@ -17,10 +17,16 @@
 # under the License.
 from __future__ import annotations
 
+import json
+from contextlib import closing
+from datetime import UTC, datetime
 from unittest import mock
 
+import boto3
 import pytest
+from botocore.stub import Stubber
 
+from airflow.providers.amazon.aws.hooks.step_function import StepFunctionHook
 from airflow.providers.amazon.aws.operators.step_function import (
     StepFunctionGetExecutionOutputOperator,
     StepFunctionStartExecutionOperator,
@@ -42,7 +48,7 @@ INPUT = "{}"
 
 @pytest.fixture
 def mocked_context():
-    return mock.MagicMock(name="FakeContext")
+    return {}
 
 
 class TestStepFunctionGetExecutionOutputOperator:
@@ -51,7 +57,8 @@ class TestStepFunctionGetExecutionOutputOperator:
     @pytest.fixture(autouse=True)
     def _setup_test_cases(self):
         with mock.patch(
-            "airflow.providers.amazon.aws.links.step_function.StateMachineExecutionsDetailsLink.persist"
+            "airflow.providers.amazon.aws.links.step_function.StateMachineExecutionsDetailsLink.persist",
+            autospec=True,
         ) as executions_details_link:
             self.mocked_executions_details_link = executions_details_link
             yield
@@ -78,7 +85,7 @@ class TestStepFunctionGetExecutionOutputOperator:
         assert op.hook._verify is None
         assert op.hook._config is None
 
-    @mock.patch.object(StepFunctionGetExecutionOutputOperator, "hook")
+    @mock.patch.object(StepFunctionGetExecutionOutputOperator, "hook", spec=StepFunctionHook)
     @pytest.mark.parametrize(
         ("response", "expected_output"),
         [
@@ -112,6 +119,51 @@ class TestStepFunctionGetExecutionOutputOperator:
         )
         validate_template_fields(operator)
 
+    @pytest.mark.parametrize(
+        ("error", "expected_output"),
+        [
+            pytest.param("States.TaskFailed", "States.TaskFailed", id="plain_error"),
+            pytest.param("", "", id="empty_error"),
+            pytest.param("오류", "오류", id="unicode_error"),
+            pytest.param("{message", "{message", id="non_json_error"),
+            pytest.param('{"message": "failed"}', {"message": "failed"}, id="json_object_error"),
+            pytest.param('"failed"', "failed", id="json_string_error"),
+            pytest.param("42", 42, id="json_number_error"),
+            pytest.param("null", None, id="json_null_error"),
+        ],
+    )
+    def test_execute_describe_execution_error(self, error, expected_output):
+        client = boto3.client(
+            "stepfunctions",
+            region_name="us-east-1",
+            aws_access_key_id="testing",
+            aws_secret_access_key="testing",
+        )
+        op = StepFunctionGetExecutionOutputOperator(
+            task_id=self.TASK_ID, execution_arn=EXECUTION_ARN, aws_conn_id=None, region_name="us-east-1"
+        )
+        with closing(client), Stubber(client) as stubber, mock.patch.object(op.hook, "conn", client):
+            stubber.add_response(
+                "describe_execution",
+                {
+                    "executionArn": EXECUTION_ARN,
+                    "stateMachineArn": STATE_MACHINE_ARN,
+                    "startDate": datetime(2026, 1, 1, tzinfo=UTC),
+                    "status": "FAILED",
+                    "error": error,
+                },
+                {"executionArn": EXECUTION_ARN},
+            )
+            assert op.execute({}) == expected_output
+            stubber.assert_no_pending_responses()
+
+    @mock.patch.object(StepFunctionGetExecutionOutputOperator, "hook", spec=StepFunctionHook)
+    def test_execute_rejects_invalid_json_output(self, mocked_hook):
+        mocked_hook.describe_execution.return_value = {"output": "not-json"}
+        op = StepFunctionGetExecutionOutputOperator(task_id=self.TASK_ID, execution_arn=EXECUTION_ARN)
+        with pytest.raises(json.JSONDecodeError):
+            op.execute({})
+
 
 class TestStepFunctionStartExecutionOperator:
     TASK_ID = "step_function_start_execution_task"
@@ -120,10 +172,12 @@ class TestStepFunctionStartExecutionOperator:
     def _setup_test_cases(self):
         with (
             mock.patch(
-                "airflow.providers.amazon.aws.links.step_function.StateMachineExecutionsDetailsLink.persist"
+                "airflow.providers.amazon.aws.links.step_function.StateMachineExecutionsDetailsLink.persist",
+                autospec=True,
             ) as executions_details_link,
             mock.patch(
-                "airflow.providers.amazon.aws.links.step_function.StateMachineDetailsLink.persist"
+                "airflow.providers.amazon.aws.links.step_function.StateMachineDetailsLink.persist",
+                autospec=True,
             ) as details_link,
         ):
             self.mocked_executions_details_link = executions_details_link
@@ -157,7 +211,7 @@ class TestStepFunctionStartExecutionOperator:
         assert op.hook._verify is None
         assert op.hook._config is None
 
-    @mock.patch.object(StepFunctionStartExecutionOperator, "hook")
+    @mock.patch.object(StepFunctionStartExecutionOperator, "hook", spec=StepFunctionHook)
     def test_execute(self, mocked_hook, mocked_context):
         hook_response = (
             "arn:aws:states:us-east-1:123456789012:execution:"
@@ -188,7 +242,7 @@ class TestStepFunctionStartExecutionOperator:
             execution_arn=EXECUTION_ARN,
         )
 
-    @mock.patch.object(StepFunctionStartExecutionOperator, "hook")
+    @mock.patch.object(StepFunctionStartExecutionOperator, "hook", spec=StepFunctionHook)
     def test_step_function_start_execution_deferrable(self, mocked_hook):
         mocked_hook.start_execution.return_value = "test-execution-arn"
         operator = StepFunctionStartExecutionOperator(
@@ -204,7 +258,7 @@ class TestStepFunctionStartExecutionOperator:
             operator.execute(None)
         mocked_hook.start_execution.assert_called_once_with(STATE_MACHINE_ARN, NAME, INPUT, False)
 
-    @mock.patch.object(StepFunctionStartExecutionOperator, "hook")
+    @mock.patch.object(StepFunctionStartExecutionOperator, "hook", spec=StepFunctionHook)
     @pytest.mark.parametrize("execution_arn", [pytest.param(None, id="none"), pytest.param("", id="empty")])
     def test_step_function_no_execution_arn_returns(self, mocked_hook, execution_arn):
         mocked_hook.start_execution.return_value = execution_arn
@@ -214,7 +268,7 @@ class TestStepFunctionStartExecutionOperator:
         with pytest.raises(AirflowException, match="Failed to start State Machine execution"):
             op.execute({})
 
-    @mock.patch.object(StepFunctionStartExecutionOperator, "hook")
+    @mock.patch.object(StepFunctionStartExecutionOperator, "hook", spec=StepFunctionHook)
     def test_start_redrive_execution(self, mocked_hook, mocked_context):
         hook_response = (
             "arn:aws:states:us-east-1:123456789012:execution:"

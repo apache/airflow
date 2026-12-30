@@ -17,7 +17,7 @@
 # specific language governing permissions and limitations
 # under the License.
 # /// script
-# requires-python = ">=3.10,<3.11"
+# requires-python = ">=3.11,<3.12"
 # dependencies = [
 #   "packaging>=25",
 #   "rich>=13.6.0",
@@ -90,7 +90,7 @@ if __name__ == "__main__":
         if not match:
             console.print(
                 f"[red]_REVISION_HEADS_MAP not found in {dbfile}. If this has been removed intentionally, "
-                "please update scripts/ci/prek/version_heads_map.py"
+                "please update scripts/ci/prek/check_revision_heads_map.py"
             )
             sys.exit(1)
 

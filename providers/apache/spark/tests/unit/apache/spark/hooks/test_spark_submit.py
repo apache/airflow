@@ -19,15 +19,27 @@ from __future__ import annotations
 
 import base64
 import os
+import subprocess
+import time
 from io import StringIO
 from pathlib import Path
 from types import ModuleType
-from unittest.mock import MagicMock, call, mock_open, patch
+from unittest.mock import ANY, MagicMock, call, mock_open, patch
 
 import kubernetes
 import pytest
 import requests
-from kubernetes.client import V1Pod, V1PodStatus
+from kubernetes.client import (
+    V1Container,
+    V1ContainerState,
+    V1ContainerStateTerminated,
+    V1ContainerStateWaiting,
+    V1ContainerStatus,
+    V1Pod,
+    V1PodSpec,
+    V1PodStatus,
+)
+from urllib3 import HTTPResponse
 
 from airflow.models import Connection
 from airflow.providers.apache.spark.hooks.spark_submit import SparkSubmitHook
@@ -158,6 +170,38 @@ class TestSparkSubmitHook:
         )
         create_connection_without_db(
             Connection(
+                conn_id="spark_standalone_cluster_rpc_endpoint",
+                conn_type="spark",
+                host="spark://spark-standalone-master-rpc-endpoint:7077",
+                extra='{"deploy-mode": "cluster"}',
+            )
+        )
+        create_connection_without_db(
+            Connection(
+                conn_id="spark_standalone_cluster_ha",
+                conn_type="spark",
+                host="spark://m1:6066,m2:6066",
+                extra={"deploy-mode": "cluster"},
+            )
+        )
+        create_connection_without_db(
+            Connection(
+                conn_id="spark_standalone_cluster_ipv6",
+                conn_type="spark",
+                host="spark://[2001:db8::1]:6066",
+                extra={"deploy-mode": "cluster"},
+            )
+        )
+        create_connection_without_db(
+            Connection(
+                conn_id="spark_standalone_cluster_ipv6_ha",
+                conn_type="spark",
+                host="spark://[2001:db8::1]:6066,[1993:db8::1]:6066",
+                extra={"deploy-mode": "cluster"},
+            )
+        )
+        create_connection_without_db(
+            Connection(
                 conn_id="spark_standalone_cluster_client_mode",
                 conn_type="spark",
                 host="spark://spark-standalone-master:6066",
@@ -237,7 +281,9 @@ class TestSparkSubmitHook:
 
     @pytest.mark.db_test
     @patch(
-        "airflow.providers.apache.spark.hooks.spark_submit.os.getenv", return_value="/tmp/airflow_krb5_ccache"
+        "airflow.providers.apache.spark.hooks.spark_submit.os.getenv",
+        return_value="/tmp/airflow_krb5_ccache",
+        autospec=True,
     )
     def test_build_spark_submit_command(self, mock_get_env, sdk_connection_not_found):
         # Given
@@ -302,7 +348,7 @@ class TestSparkSubmitHook:
         assert expected_build_cmd == cmd
         mock_get_env.assert_called_with("KRB5CCNAME")
 
-    @patch("airflow.configuration.conf.get_mandatory_value")
+    @patch("airflow.configuration.conf.get_mandatory_value", autospec=True)
     def test_resolve_spark_submit_env_vars_use_krb5ccache_missing_principal(self, mock_get_madantory_value):
         mock_principal = "airflow"
         mock_get_madantory_value.return_value = mock_principal
@@ -320,44 +366,84 @@ class TestSparkSubmitHook:
         ):
             hook._build_spark_submit_command(self._spark_job_file)
 
-    def test_build_track_driver_status_command(self):
+    @pytest.mark.parametrize(
+        ("conn_id", "expected_command"),
+        [
+            (
+                "spark_standalone_cluster",
+                [
+                    "/usr/bin/curl",
+                    "--max-time",
+                    "30",
+                    "http://spark-standalone-master:6066/v1/submissions/status/driver-1",
+                ],
+            ),
+            (
+                "spark_yarn_cluster",
+                [
+                    "spark-submit",
+                    "--master",
+                    "yarn://yarn-master",
+                    "--status",
+                    "driver-1",
+                ],
+            ),
+            (
+                "spark_standalone_cluster_rpc_endpoint",
+                [
+                    "/usr/bin/curl",
+                    "--max-time",
+                    "30",
+                    "http://spark-standalone-master-rpc-endpoint:6066/v1/submissions/status/driver-1",
+                ],
+            ),
+            (
+                "spark_standalone_cluster_ha",
+                [
+                    "spark-submit",
+                    "--master",
+                    "spark://m1:6066,m2:6066",
+                    "--status",
+                    "driver-1",
+                ],
+            ),
+            (
+                "spark_standalone_cluster_ipv6",
+                [
+                    "/usr/bin/curl",
+                    "--max-time",
+                    "30",
+                    "http://[2001:db8::1]:6066/v1/submissions/status/driver-1",
+                ],
+            ),
+            (
+                "spark_standalone_cluster_ipv6_ha",
+                [
+                    "spark-submit",
+                    "--master",
+                    "spark://[2001:db8::1]:6066,[1993:db8::1]:6066",
+                    "--status",
+                    "driver-1",
+                ],
+            ),
+        ],
+    )
+    def test_build_track_driver_status_command(self, conn_id, expected_command):
         # note this function is only relevant for spark setup matching below condition
         # 'spark://' in self._connection['master'] and self._connection['deploy_mode'] == 'cluster'
 
         # Given
-        hook_spark_standalone_cluster = SparkSubmitHook(conn_id="spark_standalone_cluster")
-        hook_spark_standalone_cluster._driver_id = "driver-20171128111416-0001"
-        hook_spark_yarn_cluster = SparkSubmitHook(conn_id="spark_yarn_cluster")
-        hook_spark_yarn_cluster._driver_id = "driver-20171128111417-0001"
+        hook = SparkSubmitHook(conn_id=conn_id)
+        hook._driver_id = "driver-1"
 
         # When
-        build_track_driver_status_spark_standalone_cluster = (
-            hook_spark_standalone_cluster._build_track_driver_status_command()
-        )
-        build_track_driver_status_spark_yarn_cluster = (
-            hook_spark_yarn_cluster._build_track_driver_status_command()
-        )
+        build_track_driver_status = hook._build_track_driver_status_command()
 
         # Then
-        expected_spark_standalone_cluster = [
-            "/usr/bin/curl",
-            "--max-time",
-            "30",
-            "http://spark-standalone-master:6066/v1/submissions/status/driver-20171128111416-0001",
-        ]
-        expected_spark_yarn_cluster = [
-            "spark-submit",
-            "--master",
-            "yarn://yarn-master",
-            "--status",
-            "driver-20171128111417-0001",
-        ]
-
-        assert expected_spark_standalone_cluster == build_track_driver_status_spark_standalone_cluster
-        assert expected_spark_yarn_cluster == build_track_driver_status_spark_yarn_cluster
+        assert build_track_driver_status == expected_command
 
     @pytest.mark.db_test
-    @patch("airflow.providers.apache.spark.hooks.spark_submit.subprocess.Popen")
+    @patch("airflow.providers.apache.spark.hooks.spark_submit.subprocess.Popen", autospec=True)
     def test_spark_process_runcmd(self, mock_popen, sdk_connection_not_found):
         # Given
         mock_popen.return_value.stdout = StringIO("stdout")
@@ -379,7 +465,7 @@ class TestSparkSubmitHook:
         )
 
     @pytest.mark.db_test
-    @patch("airflow.providers.apache.spark.hooks.spark_submit.subprocess.Popen")
+    @patch("airflow.providers.apache.spark.hooks.spark_submit.subprocess.Popen", autospec=True)
     def test_submit_failure_includes_captured_log_tail(self, mock_popen, sdk_connection_not_found):
         mock_popen.return_value.stdout = StringIO(
             'Exception in thread "main" org.apache.spark.SparkException: bad jar\nsome other line'
@@ -394,7 +480,7 @@ class TestSparkSubmitHook:
         assert 'Exception in thread "main" org.apache.spark.SparkException: bad jar' in str(exc_info.value)
 
     @pytest.mark.db_test
-    @patch("airflow.providers.apache.spark.hooks.spark_submit.subprocess.Popen")
+    @patch("airflow.providers.apache.spark.hooks.spark_submit.subprocess.Popen", autospec=True)
     def test_submit_no_driver_id_includes_captured_log_tail(self, mock_popen, sdk_connection_not_found):
         mock_popen.return_value.stdout = StringIO("some unrelated spark-submit output")
         mock_popen.return_value.stderr = StringIO("")
@@ -441,6 +527,24 @@ class TestSparkSubmitHook:
         assert should_track_driver_status_spark_binary_set is False
         assert should_track_driver_status_spark_standalone_cluster is True
 
+    @staticmethod
+    def expected_resolved_connection(**overrides):
+        # default connection attributes; override values as needed per test.
+        connection = {
+            "master": "yarn",
+            "spark_binary": None,
+            "deploy_mode": None,
+            "queue": None,
+            "namespace": None,
+            "principal": None,
+            "keytab": None,
+            "rest_scheme": "http",
+            "rest_port": 6066,
+            "rest_endpoint": None,
+        }
+        connection.update(overrides)
+        return connection
+
     @pytest.mark.db_test
     def test_resolve_connection_yarn_default(self, sdk_connection_not_found):
         # Given
@@ -452,17 +556,7 @@ class TestSparkSubmitHook:
 
         # Then
         dict_cmd = self.cmd_args_to_dict(cmd)
-        expected_spark_connection = {
-            "master": "yarn",
-            "spark_binary": "spark-submit",
-            "deploy_mode": None,
-            "queue": None,
-            "namespace": None,
-            "principal": None,
-            "keytab": None,
-            "rest_scheme": "http",
-            "rest_port": 6066,
-        }
+        expected_spark_connection = self.expected_resolved_connection(spark_binary="spark-submit")
         assert connection == expected_spark_connection
         assert dict_cmd["--master"] == "yarn"
 
@@ -477,17 +571,10 @@ class TestSparkSubmitHook:
 
         # Then
         dict_cmd = self.cmd_args_to_dict(cmd)
-        expected_spark_connection = {
-            "master": "yarn",
-            "spark_binary": "spark-submit",
-            "deploy_mode": None,
-            "queue": "root.default",
-            "namespace": None,
-            "principal": None,
-            "keytab": None,
-            "rest_scheme": "http",
-            "rest_port": 6066,
-        }
+        expected_spark_connection = self.expected_resolved_connection(
+            spark_binary="spark-submit",
+            queue="root.default",
+        )
         assert connection == expected_spark_connection
         assert dict_cmd["--master"] == "yarn"
         assert dict_cmd["--queue"] == "root.default"
@@ -502,17 +589,10 @@ class TestSparkSubmitHook:
 
         # Then
         dict_cmd = self.cmd_args_to_dict(cmd)
-        expected_spark_connection = {
-            "master": "mesos://host:5050",
-            "spark_binary": "spark-submit",
-            "deploy_mode": None,
-            "queue": None,
-            "namespace": None,
-            "principal": None,
-            "keytab": None,
-            "rest_scheme": "http",
-            "rest_port": 6066,
-        }
+        expected_spark_connection = self.expected_resolved_connection(
+            master="mesos://host:5050",
+            spark_binary="spark-submit",
+        )
         assert connection == expected_spark_connection
         assert dict_cmd["--master"] == "mesos://host:5050"
 
@@ -526,17 +606,12 @@ class TestSparkSubmitHook:
 
         # Then
         dict_cmd = self.cmd_args_to_dict(cmd)
-        expected_spark_connection = {
-            "master": "yarn://yarn-master",
-            "spark_binary": "spark-submit",
-            "deploy_mode": "cluster",
-            "queue": "root.etl",
-            "namespace": None,
-            "principal": None,
-            "keytab": None,
-            "rest_scheme": "http",
-            "rest_port": 6066,
-        }
+        expected_spark_connection = self.expected_resolved_connection(
+            master="yarn://yarn-master",
+            spark_binary="spark-submit",
+            deploy_mode="cluster",
+            queue="root.etl",
+        )
         assert connection == expected_spark_connection
         assert dict_cmd["--master"] == "yarn://yarn-master"
         assert dict_cmd["--queue"] == "root.etl"
@@ -552,17 +627,12 @@ class TestSparkSubmitHook:
 
         # Then
         dict_cmd = self.cmd_args_to_dict(cmd)
-        expected_spark_connection = {
-            "queue": None,
-            "spark_binary": "spark-submit",
-            "master": "k8s://https://k8s-master",
-            "deploy_mode": "cluster",
-            "namespace": "mynamespace",
-            "principal": None,
-            "keytab": None,
-            "rest_scheme": "http",
-            "rest_port": 6066,
-        }
+        expected_spark_connection = self.expected_resolved_connection(
+            master="k8s://https://k8s-master",
+            spark_binary="spark-submit",
+            deploy_mode="cluster",
+            namespace="mynamespace",
+        )
         assert connection == expected_spark_connection
         assert dict_cmd["--master"] == "k8s://https://k8s-master"
         assert dict_cmd["--deploy-mode"] == "cluster"
@@ -580,17 +650,12 @@ class TestSparkSubmitHook:
 
         # Then
         dict_cmd = self.cmd_args_to_dict(cmd)
-        expected_spark_connection = {
-            "queue": None,
-            "spark_binary": "spark-submit",
-            "master": "k8s://https://k8s-master",
-            "deploy_mode": "cluster",
-            "namespace": "airflow",
-            "principal": None,
-            "keytab": None,
-            "rest_scheme": "http",
-            "rest_port": 6066,
-        }
+        expected_spark_connection = self.expected_resolved_connection(
+            master="k8s://https://k8s-master",
+            spark_binary="spark-submit",
+            deploy_mode="cluster",
+            namespace="airflow",
+        )
         assert connection == expected_spark_connection
         assert dict_cmd["--master"] == "k8s://https://k8s-master"
         assert dict_cmd["--deploy-mode"] == "cluster"
@@ -605,17 +670,9 @@ class TestSparkSubmitHook:
         cmd = hook._build_spark_submit_command(self._spark_job_file)
 
         # Then
-        expected_spark_connection = {
-            "master": "yarn",
-            "spark_binary": "spark2-submit",
-            "deploy_mode": None,
-            "queue": None,
-            "namespace": None,
-            "principal": None,
-            "keytab": None,
-            "rest_scheme": "http",
-            "rest_port": 6066,
-        }
+        expected_spark_connection = self.expected_resolved_connection(
+            spark_binary="spark2-submit",
+        )
         assert connection == expected_spark_connection
         assert cmd[0] == "spark2-submit"
 
@@ -628,17 +685,9 @@ class TestSparkSubmitHook:
         cmd = hook._build_spark_submit_command(self._spark_job_file)
 
         # Then
-        expected_spark_connection = {
-            "master": "yarn",
-            "spark_binary": "spark3-submit",
-            "deploy_mode": None,
-            "queue": None,
-            "namespace": None,
-            "principal": None,
-            "keytab": None,
-            "rest_scheme": "http",
-            "rest_port": 6066,
-        }
+        expected_spark_connection = self.expected_resolved_connection(
+            spark_binary="spark3-submit",
+        )
         assert connection == expected_spark_connection
         assert cmd[0] == "spark3-submit"
 
@@ -690,17 +739,9 @@ class TestSparkSubmitHook:
         cmd = hook._build_spark_submit_command(self._spark_job_file)
 
         # Then
-        expected_spark_connection = {
-            "master": "yarn",
-            "spark_binary": "spark3-submit",
-            "deploy_mode": None,
-            "queue": None,
-            "namespace": None,
-            "principal": None,
-            "keytab": None,
-            "rest_scheme": "http",
-            "rest_port": 6066,
-        }
+        expected_spark_connection = self.expected_resolved_connection(
+            spark_binary="spark3-submit",
+        )
         assert connection == expected_spark_connection
         assert cmd[0] == "spark3-submit"
 
@@ -714,17 +755,10 @@ class TestSparkSubmitHook:
         cmd = hook._build_spark_submit_command(self._spark_job_file)
 
         # Then
-        expected_spark_connection = {
-            "master": "yarn",
-            "spark_binary": "spark-submit",
-            "deploy_mode": None,
-            "queue": "root.default",
-            "namespace": None,
-            "principal": None,
-            "keytab": None,
-            "rest_scheme": "http",
-            "rest_port": 6066,
-        }
+        expected_spark_connection = self.expected_resolved_connection(
+            spark_binary="spark-submit",
+            queue="root.default",
+        )
         assert connection == expected_spark_connection
         assert cmd[0] == "spark-submit"
 
@@ -737,18 +771,65 @@ class TestSparkSubmitHook:
         cmd = hook._build_spark_submit_command(self._spark_job_file)
 
         # Then
-        expected_spark_connection = {
-            "master": "spark://spark-standalone-master:6066",
-            "spark_binary": "spark-submit",
-            "deploy_mode": "cluster",
-            "queue": None,
-            "namespace": None,
-            "principal": None,
-            "keytab": None,
-            "rest_scheme": "http",
-            "rest_port": 6066,
-        }
+        expected_spark_connection = self.expected_resolved_connection(
+            master="spark://spark-standalone-master:6066",
+            spark_binary="spark-submit",
+            deploy_mode="cluster",
+            rest_endpoint="http://spark-standalone-master:6066",
+        )
         assert connection == expected_spark_connection
+        assert cmd[0] == "spark-submit"
+
+    @pytest.mark.parametrize(
+        ("master", "rest_scheme", "rest_port", "expected"),
+        [
+            (
+                "spark://spark-standalone-master-rpc-endpoint:7078",
+                "http",
+                6067,
+                "http://spark-standalone-master-rpc-endpoint:6067",
+            ),
+            (
+                "spark://spark-standalone-master-rpc-endpoint:7077",
+                "https",
+                7443,
+                "https://spark-standalone-master-rpc-endpoint:7443",
+            ),
+        ],
+    )
+    def test_resolve_connection_spark_standalone_cluster_connection_rpc_endpoint(
+        self,
+        create_connection_without_db,
+        master,
+        rest_scheme,
+        rest_port,
+        expected,
+    ):
+        create_connection_without_db(
+            Connection(
+                conn_id="spark_standalone_cluster_rpc_endpoint_parametrized",
+                conn_type="spark",
+                host=master,
+                extra={
+                    "deploy-mode": "cluster",
+                    "rest-scheme": rest_scheme,
+                    "rest-port": rest_port,
+                },
+            )
+        )
+        # Given
+        hook = SparkSubmitHook(conn_id="spark_standalone_cluster_rpc_endpoint_parametrized")
+
+        # When
+        connection = hook._resolve_connection()
+        cmd = hook._build_spark_submit_command(self._spark_job_file)
+
+        # Then
+
+        assert connection["rest_endpoint"] == expected
+        assert connection["master"] == master
+        assert connection["rest_scheme"] == rest_scheme
+        assert connection["rest_port"] == rest_port
         assert cmd[0] == "spark-submit"
 
     def test_resolve_connection_principal_set_connection(self):
@@ -761,17 +842,10 @@ class TestSparkSubmitHook:
 
         # Then
         dict_cmd = self.cmd_args_to_dict(cmd)
-        expected_spark_connection = {
-            "master": "yarn",
-            "spark_binary": "spark-submit",
-            "deploy_mode": None,
-            "queue": None,
-            "namespace": None,
-            "principal": "user/spark@airflow.org",
-            "keytab": None,
-            "rest_scheme": "http",
-            "rest_port": 6066,
-        }
+        expected_spark_connection = self.expected_resolved_connection(
+            spark_binary="spark-submit",
+            principal="user/spark@airflow.org",
+        )
         assert connection == expected_spark_connection
         assert dict_cmd["--principal"] == "user/spark@airflow.org"
 
@@ -785,23 +859,17 @@ class TestSparkSubmitHook:
 
         # Then
         dict_cmd = self.cmd_args_to_dict(cmd)
-        expected_spark_connection = {
-            "master": "yarn",
-            "spark_binary": "spark-submit",
-            "deploy_mode": None,
-            "queue": None,
-            "namespace": None,
-            "principal": "will-override",
-            "keytab": None,
-            "rest_scheme": "http",
-            "rest_port": 6066,
-        }
+        expected_spark_connection = self.expected_resolved_connection(
+            spark_binary="spark-submit",
+            principal="will-override",
+        )
         assert connection == expected_spark_connection
         assert dict_cmd["--principal"] == "will-override"
 
     @patch(
         "airflow.providers.apache.spark.hooks.spark_submit.SparkSubmitHook._create_keytab_path_from_base64_keytab",
         return_value="privileged_user.keytab",
+        autospec=True,
     )
     def test_resolve_connection_keytab_set_connection(self, mock_create_keytab_path_from_base64_keytab):
         # Given
@@ -813,22 +881,16 @@ class TestSparkSubmitHook:
 
         # Then
         dict_cmd = self.cmd_args_to_dict(cmd)
-        expected_spark_connection = {
-            "master": "yarn",
-            "spark_binary": "spark-submit",
-            "deploy_mode": None,
-            "queue": None,
-            "namespace": None,
-            "principal": None,
-            "keytab": "privileged_user.keytab",
-            "rest_scheme": "http",
-            "rest_port": 6066,
-        }
+        expected_spark_connection = self.expected_resolved_connection(
+            spark_binary="spark-submit",
+            keytab="privileged_user.keytab",
+        )
         assert connection == expected_spark_connection
         assert dict_cmd["--keytab"] == "privileged_user.keytab"
 
     @patch(
-        "airflow.providers.apache.spark.hooks.spark_submit.SparkSubmitHook._create_keytab_path_from_base64_keytab"
+        "airflow.providers.apache.spark.hooks.spark_submit.SparkSubmitHook._create_keytab_path_from_base64_keytab",
+        autospec=True,
     )
     def test_resolve_connection_keytab_value_override(self, mock_create_keytab_path_from_base64_keytab):
         # Given
@@ -840,17 +902,10 @@ class TestSparkSubmitHook:
 
         # Then
         dict_cmd = self.cmd_args_to_dict(cmd)
-        expected_spark_connection = {
-            "master": "yarn",
-            "spark_binary": "spark-submit",
-            "deploy_mode": None,
-            "queue": None,
-            "namespace": None,
-            "principal": None,
-            "keytab": "will-override",
-            "rest_scheme": "http",
-            "rest_port": 6066,
-        }
+        expected_spark_connection = self.expected_resolved_connection(
+            spark_binary="spark-submit",
+            keytab="will-override",
+        )
         assert connection == expected_spark_connection
         assert dict_cmd["--keytab"] == "will-override"
         assert not mock_create_keytab_path_from_base64_keytab.called, (
@@ -953,7 +1008,7 @@ class TestSparkSubmitHook:
         hook._process_spark_submit_log(log_lines)
 
         # Then
-        assert hook._kubernetes_driver_pod == pod_name
+        assert hook._kubernetes_driver_pod_name == pod_name
         assert hook._kubernetes_application_id == "spark-465b868ada474bda82ccb84ab2747fcd"
         assert hook._spark_exit_code == 999
 
@@ -968,17 +1023,26 @@ class TestSparkSubmitHook:
         # Then
         assert hook._spark_exit_code == 999
 
-    def test_process_spark_submit_log_k8s_submission_id_format(self):
+    @pytest.mark.parametrize(
+        ("namespace", "pod_name"),
+        [
+            pytest.param("spark", "arrow-spark-c8e2e29e73db9c93-driver", id="spark-namespace"),
+            pytest.param("data-jobs", "arrow-spark-c8e2e29e73db9c93-driver", id="other-namespace"),
+            pytest.param("spark", "my-driver-job-c8e2e29e73db9c93-driver", id="driver-in-app-name"),
+            pytest.param("spark", "my.team.job-driver", id="dotted-pod-name"),
+        ],
+    )
+    def test_process_spark_submit_log_k8s_submission_id_format(self, namespace, pod_name):
         hook = SparkSubmitHook(conn_id="spark_k8s_cluster")
         log_lines = [
             "INFO Client: Deployed Spark application arrow-spark with application ID "
             "spark-1e22d65826b74ac2927249b0e607ed54 and submission ID "
-            "spark:arrow-spark-c8e2e29e73db9c93-driver into Kubernetes",
+            f"{namespace}:{pod_name} into Kubernetes",
         ]
 
         hook._process_spark_submit_log(log_lines)
 
-        assert hook._kubernetes_driver_pod == "arrow-spark-c8e2e29e73db9c93-driver"
+        assert hook._kubernetes_driver_pod_name == pod_name
 
     def test_process_spark_client_mode_submit_log_k8s(self):
         # Given
@@ -1085,6 +1149,32 @@ class TestSparkSubmitHook:
 
         assert hook._driver_status == "RUNNING"
 
+    @patch("airflow.providers.apache.spark.hooks.spark_submit.time.sleep", autospec=True)
+    @patch("airflow.providers.apache.spark.hooks.spark_submit.subprocess.Popen", autospec=True)
+    def test_standalone_status_tracking_resets_failures_after_success(self, mock_popen, mock_sleep):
+        """Intermittent polling failures must not exhaust the consecutive retry limit."""
+        hook = SparkSubmitHook(conn_id="spark_standalone_cluster")
+        hook._driver_id = "driver-123"
+        hook._driver_status = "RUNNING"
+
+        returncodes = [code for _ in range(11) for code in (1, 0)] + [0]
+        processes = []
+
+        for index, returncode in enumerate(returncodes):
+            process = MagicMock(spec=["stdout", "wait"])
+            state = "FINISHED" if index == len(returncodes) - 1 else "RUNNING"
+            process.stdout = StringIO('"driverState" : "' + state + '"\n')
+            process.wait.return_value = returncode
+            processes.append(process)
+
+        mock_popen.side_effect = processes
+
+        with patch.object(hook, "_build_track_driver_status_command", return_value=["status"], autospec=True):
+            hook._start_driver_status_tracking()
+
+        assert hook._driver_status == "FINISHED"
+        assert mock_popen.call_count == len(returncodes)
+
     def test_process_spark_driver_status_log_bad_response(self):
         # Given
         hook = SparkSubmitHook(conn_id="spark_standalone_cluster")
@@ -1099,8 +1189,8 @@ class TestSparkSubmitHook:
 
         assert hook._driver_status is None
 
-    @patch("airflow.providers.apache.spark.hooks.spark_submit.renew_from_kt")
-    @patch("airflow.providers.apache.spark.hooks.spark_submit.subprocess.Popen")
+    @patch("airflow.providers.apache.spark.hooks.spark_submit.renew_from_kt", autospec=True)
+    @patch("airflow.providers.apache.spark.hooks.spark_submit.subprocess.Popen", autospec=True)
     def test_yarn_process_on_kill(self, mock_popen, mock_renew_from_kt):
         # Given
         mock_popen.return_value.stdout = StringIO("stdout")
@@ -1159,7 +1249,7 @@ class TestSparkSubmitHook:
             in mock_popen.mock_calls
         )
 
-    @patch("airflow.providers.apache.spark.hooks.spark_submit.subprocess.Popen")
+    @patch("airflow.providers.apache.spark.hooks.spark_submit.subprocess.Popen", autospec=True)
     def test_legacy_on_kill_skips_yarn_cli_when_submit_sp_already_exited(self, mock_popen):
         """Regression guard when `yarn_track_via_rm_api=False` (legacy
         path), the YARN CLI kill must stay gated on a live `_submit_sp`. If the
@@ -1179,7 +1269,65 @@ class TestSparkSubmitHook:
         submit_process.kill.assert_not_called()
         mock_popen.assert_not_called()
 
-    def test_standalone_cluster_process_on_kill(self):
+    @pytest.mark.parametrize(
+        ("conn_id", "expected_command"),
+        [
+            (
+                "spark_standalone_cluster",
+                [
+                    "/usr/bin/curl",
+                    "--max-time",
+                    "30",
+                    "-X",
+                    "POST",
+                    "http://spark-standalone-master:6066/v1/submissions/kill/driver-20171128111415-0001",
+                ],
+            ),
+            (
+                "spark_standalone_cluster_rpc_endpoint",
+                [
+                    "/usr/bin/curl",
+                    "--max-time",
+                    "30",
+                    "-X",
+                    "POST",
+                    "http://spark-standalone-master-rpc-endpoint:6066/v1/submissions/kill/driver-20171128111415-0001",
+                ],
+            ),
+            (
+                "spark_standalone_cluster_ha",
+                [
+                    "spark-submit",
+                    "--master",
+                    "spark://m1:6066,m2:6066",
+                    "--kill",
+                    "driver-20171128111415-0001",
+                ],
+            ),
+            (
+                "spark_standalone_cluster_ipv6",
+                [
+                    "/usr/bin/curl",
+                    "--max-time",
+                    "30",
+                    "-X",
+                    "POST",
+                    "http://[2001:db8::1]:6066/v1/submissions/kill/driver-20171128111415-0001",
+                ],
+            ),
+            (
+                "spark_standalone_cluster_ipv6_ha",
+                [
+                    "spark-submit",
+                    "--master",
+                    "spark://[2001:db8::1]:6066,[1993:db8::1]:6066",
+                    "--kill",
+                    "driver-20171128111415-0001",
+                ],
+            ),
+        ],
+    )
+    def test_standalone_cluster_process_on_kill(self, conn_id, expected_command):
         # Given
         log_lines = [
             "Running Spark using the REST application submission protocol.",
@@ -1188,21 +1336,17 @@ class TestSparkSubmitHook:
             "17/11/28 11:14:15 INFO RestSubmissionClient: Submission successfully "
             "created as driver-20171128111415-0001. Polling submission state...",
         ]
-        hook = SparkSubmitHook(conn_id="spark_standalone_cluster")
+        hook = SparkSubmitHook(conn_id=conn_id)
         hook._process_spark_submit_log(log_lines)
 
         # When
         kill_cmd = hook._build_spark_driver_kill_command()
 
         # Then
-        assert kill_cmd[0] == "spark-submit"
-        assert kill_cmd[1] == "--master"
-        assert kill_cmd[2] == "spark://spark-standalone-master:6066"
-        assert kill_cmd[3] == "--kill"
-        assert kill_cmd[4] == "driver-20171128111415-0001"
+        assert kill_cmd == expected_command
 
-    @patch("airflow.providers.cncf.kubernetes.kube_client.get_kube_client")
-    @patch("airflow.providers.apache.spark.hooks.spark_submit.subprocess.Popen")
+    @patch("airflow.providers.cncf.kubernetes.kube_client.get_kube_client", autospec=True)
+    @patch("airflow.providers.apache.spark.hooks.spark_submit.subprocess.Popen", autospec=True)
     def test_k8s_process_on_kill(self, mock_popen, mock_client_method):
         # Given
         mock_popen.return_value.stdout = StringIO("stdout")
@@ -1239,32 +1383,36 @@ class TestSparkSubmitHook:
         # Then
         import kubernetes
 
-        kwargs = {"pretty": True, "body": kubernetes.client.V1DeleteOptions()}
+        kwargs = {"pretty": "true", "body": kubernetes.client.V1DeleteOptions()}
         client.delete_namespaced_pod.assert_called_once_with(
             "spark-pi-edf2ace37be7353a958b38733a12f8e6-driver", "mynamespace", **kwargs
         )
 
-    @patch("airflow.providers.cncf.kubernetes.kube_client.get_kube_client")
-    def test_on_kill_deletes_pod_when_k8s_api_tracking_and_submit_sp_already_exited(self, mock_get_client):
+    @patch("airflow.providers.cncf.kubernetes.kube_client.get_kube_client", autospec=True)
+    @patch("urllib3.PoolManager.request", autospec=True)
+    def test_on_kill_deletes_pod_when_k8s_api_tracking_and_submit_sp_already_exited(
+        self, mock_request, mock_get_client
+    ):
         """on_kill must delete the driver pod when K8s-API tracking is active even if spark-submit
         has already exited.
         """
         hook = SparkSubmitHook(conn_id="spark_k8s_cluster", track_driver_via_k8s_api=True)
-        hook._kubernetes_driver_pod = "spark-app-abc-driver"
+        hook._kubernetes_driver_pod_name = "spark-app-abc-driver"
         hook._kubernetes_application_id = "spark-abc"
-        hook._submit_sp = MagicMock()
+        hook._submit_sp = MagicMock(spec=subprocess.Popen)
         # spark-submit already exited
         hook._submit_sp.poll.return_value = 0
 
-        mock_client = mock_get_client.return_value
+        mock_request.return_value = HTTPResponse(body=b"{}", status=200)
+        configuration = kubernetes.client.Configuration(host="http://kubernetes.example")
+        with kubernetes.client.ApiClient(configuration) as api_client:
+            mock_get_client.return_value = kubernetes.client.CoreV1Api(api_client)
+            hook.on_kill()
 
-        hook.on_kill()
-
-        mock_client.delete_namespaced_pod.assert_called_once_with(
-            "spark-app-abc-driver",
-            "mynamespace",
-            body=kubernetes.client.V1DeleteOptions(),
-            pretty=True,
+        assert mock_request.call_count == 1
+        assert mock_request.call_args.args[1:3] == (
+            "DELETE",
+            "http://kubernetes.example/api/v1/namespaces/mynamespace/pods/spark-app-abc-driver?pretty=true",
         )
 
     @pytest.mark.parametrize(
@@ -1302,6 +1450,75 @@ class TestSparkSubmitHook:
                 ("spark-submit",),
                 "spark-submit",
             ),
+            (
+                ("spark-submit", "foo", "--secret", "topsecret", "--bar"),
+                "spark-submit foo --secret ****** --bar",
+            ),
+            (
+                ("spark-submit", "--conf", "spark.mySecret=abc"),
+                "spark-submit --conf spark.mySecret=******",
+            ),
+            (
+                ("spark-submit", "--PASSWORD=abc"),
+                "spark-submit --PASSWORD=******",
+            ),
+            (
+                ("spark-submit", "--conf", "HivePassword='multi word pass'", "--after"),
+                "spark-submit --conf HivePassword='******' --after",
+            ),
+            (
+                ("spark-submit", "--password", "'multi word pass'", "--bar", "baz"),
+                "spark-submit --password '******' --bar baz",
+            ),
+            (
+                ("spark-submit", "--password"),
+                "spark-submit --password",
+            ),
+            (
+                ("spark-submit", "--password", "", "hunter2"),
+                "spark-submit --password  ******",
+            ),
+            (
+                ("Using  password  hunter2",),
+                "Using  password  ******",
+            ),
+            (
+                ("spark-submit --password\thunter2",),
+                "spark-submit --password\t******",
+            ),
+            (
+                ("spark-submit\t--conf\tHivePassword='abc'",),
+                "spark-submit\t--conf\tHivePassword='******'",
+            ),
+            # Multiple sensitive keys inside a single token (reviewer-identified blind spot):
+            # the old anchored regex missed the second key after a closed quote.
+            (
+                ['Config(secret="x",password=hunter2)'],
+                'Config(secret="******",password=******',
+            ),
+            (
+                ["--conf", "spark.a.secret='x',spark.b.password=hunter2"],
+                "--conf spark.a.secret='******',spark.b.password=******",
+            ),
+            # Quoted multi-word values whose closing quote is followed by punctuation,
+            # as in Python-repr or dict-shaped log output.
+            (
+                ['Config(password="my pass word", user=x)'],
+                'Config(password="******", user=x)',
+            ),
+            (
+                ["{'password': 'a b'}"],
+                "{'password': '******'}",
+            ),
+            # A quote followed by punctuation inside the value must not close it early.
+            (
+                ["spark-submit", "--password='Pa'$$w0rd'", "--next"],
+                "spark-submit --password='******' --next",
+            ),
+            (
+                "spark-submit --password=hunter2",
+                "spark-submit --password=******",
+            ),
         ],
     )
     @pytest.mark.db_test
@@ -1314,6 +1531,54 @@ class TestSparkSubmitHook:
 
         # Then
         assert command_masked == expected
+
+    @pytest.mark.db_test
+    def test_masks_passwords_stays_fast_on_large_input(self) -> None:
+        # The previous pattern retried at every offset on long inputs, taking tens of
+        # seconds for this payload and blocking the worker slot. The trailing space is
+        # deliberate: it makes 25,000 separate tokens, which is what exercises the
+        # per-offset retry rather than a single very long token.
+        hook = SparkSubmitHook()
+        payload = ["spark-submit", "--arg", "x " * 25_000]
+
+        start = time.monotonic()
+        command_masked = hook._mask_cmd(payload)
+        elapsed = time.monotonic() - start
+
+        assert command_masked == " ".join(payload)
+        assert elapsed < 5
+
+    @pytest.mark.db_test
+    def test_masks_passwords_does_not_swallow_following_lines(self) -> None:
+        # An unterminated quote must not consume the log lines after it: the value
+        # ends at the newline, so the rest of the captured output survives masking.
+        hook = SparkSubmitHook()
+        command = 'spark-submit --conf password="abc\nERROR: job failed\n--other=1 "tail'
+
+        command_masked = hook._mask_cmd([command])
+
+        assert command_masked == 'spark-submit --conf password=******\nERROR: job failed\n--other=1 "tail'
+
+    @pytest.mark.db_test
+    @pytest.mark.parametrize(
+        "token",
+        [
+            pytest.param("secret" * 20_000, id="repeated-keywords"),
+            pytest.param("a=" + "secret" * 20_000, id="equals-before-repeated-keywords"),
+            pytest.param("password='x'," * 20_000, id="repeated-closed-quoted-values"),
+        ],
+    )
+    def test_masks_passwords_stays_fast_on_repeated_keywords(self, token: str) -> None:
+        # A token packing many sensitive keywords made the previous pattern backtrack
+        # quadratically or worse; the scan must stay linear on these shapes.
+        hook = SparkSubmitHook()
+        payload = ["spark-submit", "--arg", token]
+
+        start = time.monotonic()
+        hook._mask_cmd(payload)
+        elapsed = time.monotonic() - start
+
+        assert elapsed < 5
 
     @pytest.mark.db_test
     def test_submit_log_tail_empty_when_no_lines_captured(self) -> None:
@@ -1344,7 +1609,7 @@ class TestSparkSubmitHook:
             hook._create_keytab_path_from_base64_keytab(invalid_base64, None)
 
     @pytest.mark.db_test
-    @patch("pathlib.Path.exists")
+    @patch("pathlib.Path.exists", autospec=True)
     @patch("builtins.open", new_callable=mock_open)
     def test_create_keytab_path_from_base64_keytab_with_write_exception(
         self,
@@ -1368,8 +1633,8 @@ class TestSparkSubmitHook:
         assert mock_exists.call_count == 2  # called twice (before write, after write)
 
     @pytest.mark.db_test
-    @patch("airflow.providers.apache.spark.hooks.spark_submit.shutil.move")
-    @patch("pathlib.Path.exists")
+    @patch("airflow.providers.apache.spark.hooks.spark_submit.shutil.move", autospec=True)
+    @patch("pathlib.Path.exists", autospec=True)
     @patch("builtins.open", new_callable=mock_open)
     def test_create_keytab_path_from_base64_keytab_with_move_exception(
         self,
@@ -1395,10 +1660,10 @@ class TestSparkSubmitHook:
         assert mock_exists.call_count == 2  # called twice (before write, after write)
 
     @pytest.mark.db_test
-    @patch("airflow.providers.apache.spark.hooks.spark_submit.uuid.uuid4")
-    @patch("pathlib.Path.resolve")
-    @patch("airflow.providers.apache.spark.hooks.spark_submit.shutil.move")
-    @patch("pathlib.Path.exists")
+    @patch("airflow.providers.apache.spark.hooks.spark_submit.uuid.uuid4", autospec=True)
+    @patch("pathlib.Path.resolve", autospec=True)
+    @patch("airflow.providers.apache.spark.hooks.spark_submit.shutil.move", autospec=True)
+    @patch("pathlib.Path.exists", autospec=True)
     @patch("builtins.open", new_callable=mock_open)
     def test_create_keytab_path_from_base64_keytab_with_new_keytab(
         self,
@@ -1426,9 +1691,9 @@ class TestSparkSubmitHook:
         mock_move.assert_called_once()
 
     @pytest.mark.db_test
-    @patch("pathlib.Path.resolve")
-    @patch("airflow.providers.apache.spark.hooks.spark_submit.shutil.move")
-    @patch("pathlib.Path.exists")
+    @patch("pathlib.Path.resolve", autospec=True)
+    @patch("airflow.providers.apache.spark.hooks.spark_submit.shutil.move", autospec=True)
+    @patch("pathlib.Path.exists", autospec=True)
     @patch("builtins.open", new_callable=mock_open)
     def test_create_keytab_path_from_base64_keytab_with_new_keytab_with_principal(
         self,
@@ -1455,8 +1720,8 @@ class TestSparkSubmitHook:
         mock_move.assert_called_once()
 
     @pytest.mark.db_test
-    @patch("pathlib.Path.resolve")
-    @patch("pathlib.Path.exists")
+    @patch("pathlib.Path.resolve", autospec=True)
+    @patch("pathlib.Path.exists", autospec=True)
     @patch("builtins.open", new_callable=mock_open)
     def test_create_keytab_path_from_base64_keytab_with_existing_keytab(
         self,
@@ -1484,7 +1749,7 @@ class TestSparkSubmitHook:
         _mock_open.read.assert_called_once()
         assert not _mock_open.write.called, "Keytab file should not be written"
 
-    @patch("airflow.providers.apache.spark.hooks.spark_submit.subprocess.run")
+    @patch("airflow.providers.apache.spark.hooks.spark_submit.subprocess.run", autospec=True)
     def test_run_post_submit_commands_success(self, mock_run):
         """Test that post_submit_commands are run with shell=False and shlex.split."""
         import subprocess
@@ -1511,7 +1776,7 @@ class TestSparkSubmitHook:
         assert isinstance(call_args.args[0], list)
         assert call_args.args[0] == ["curl", "-X", "POST", "localhost:15020/quitquitquit"]
 
-    @patch("airflow.providers.apache.spark.hooks.spark_submit.subprocess.run")
+    @patch("airflow.providers.apache.spark.hooks.spark_submit.subprocess.run", autospec=True)
     def test_run_post_submit_commands_nonzero_exit_warns(self, mock_run):
         """Test that a non-zero exit code logs a warning but does not raise."""
         import subprocess
@@ -1526,7 +1791,7 @@ class TestSparkSubmitHook:
         hook._run_post_submit_commands()
         mock_run.assert_called_once()
 
-    @patch("airflow.providers.apache.spark.hooks.spark_submit.subprocess.run")
+    @patch("airflow.providers.apache.spark.hooks.spark_submit.subprocess.run", autospec=True)
     def test_run_post_submit_commands_timeout_warns(self, mock_run):
         """Test that a timeout logs a warning but does not raise."""
         import subprocess
@@ -1575,9 +1840,13 @@ class TestSparkSubmitHook:
         mock_response.json.return_value = {"app": {"state": state, "finalStatus": final_status}}
 
         with patch(
-            "airflow.providers.apache.spark.hooks.spark_submit.requests.get", return_value=mock_response
+            "airflow.providers.apache.spark.hooks.spark_submit.requests.get",
+            return_value=mock_response,
+            autospec=True,
         ):
-            with patch.object(hook, "_get_yarn_rm_base_url", return_value="http://rm.example.com:8088"):
+            with patch.object(
+                hook, "_get_yarn_rm_base_url", return_value="http://rm.example.com:8088", autospec=True
+            ):
                 assert hook.query_yarn_application_status("application_1234_0001") == expected
 
     @pytest.mark.parametrize(
@@ -1620,87 +1889,94 @@ class TestSparkSubmitHook:
         conf_pairs = [cmd[i + 1] for i, v in enumerate(cmd) if v == "--conf"]
         assert "spark.kubernetes.submission.waitAppCompletion=false" in conf_pairs
 
-    @patch("airflow.providers.cncf.kubernetes.kube_client.get_kube_client")
+    @patch("airflow.providers.cncf.kubernetes.kube_client.get_kube_client", autospec=True)
     def test_poll_k8s_driver_succeeds(self, mock_get_client):
         hook = SparkSubmitHook(conn_id="spark_k8s_cluster", track_driver_via_k8s_api=True)
-        hook._kubernetes_driver_pod = "spark-app-abc-driver"
+        hook._kubernetes_driver_pod_name = "spark-app-abc-driver"
         hook._kubernetes_application_id = "spark-abc"
 
         mock_client = mock_get_client.return_value
-        running_pod = V1Pod(status=V1PodStatus(phase="Running"))
-        succeeded_pod = V1Pod(status=V1PodStatus(phase="Succeeded"))
+        running_pod = V1Pod(spec=V1PodSpec(containers=[]), status=V1PodStatus(phase="Running"))
+        succeeded_pod = V1Pod(spec=V1PodSpec(containers=[]), status=V1PodStatus(phase="Succeeded"))
         mock_client.read_namespaced_pod.side_effect = [running_pod, succeeded_pod]
 
-        with patch.object(hook, "_run_post_submit_commands"), patch("time.sleep"):
+        with (
+            patch.object(hook, "_run_post_submit_commands", autospec=True),
+            patch("time.sleep", autospec=True),
+        ):
             hook._poll_k8s_driver_via_api()
 
         assert mock_client.delete_namespaced_pod.call_args.args[:2] == ("spark-app-abc-driver", "mynamespace")
 
-    @patch("airflow.providers.cncf.kubernetes.kube_client.get_kube_client")
+    @patch("airflow.providers.cncf.kubernetes.kube_client.get_kube_client", autospec=True)
     def test_poll_k8s_driver_raises_on_failed(self, mock_get_client):
         hook = SparkSubmitHook(conn_id="spark_k8s_cluster", track_driver_via_k8s_api=True)
-        hook._kubernetes_driver_pod = "spark-app-abc-driver"
+        hook._kubernetes_driver_pod_name = "spark-app-abc-driver"
         hook._kubernetes_application_id = "spark-abc"
 
         mock_client = mock_get_client.return_value
-        failed_pod = V1Pod(status=V1PodStatus(phase="Failed"))
+        failed_pod = V1Pod(spec=V1PodSpec(containers=[]), status=V1PodStatus(phase="Failed"))
         mock_client.read_namespaced_pod.return_value = failed_pod
 
         with pytest.raises(RuntimeError, match="phase=Failed"):
             hook._poll_k8s_driver_via_api()
 
-    @patch("airflow.providers.cncf.kubernetes.kube_client.get_kube_client")
+    @patch("airflow.providers.cncf.kubernetes.kube_client.get_kube_client", autospec=True)
     def test_poll_k8s_driver_raises_after_consecutive_unknown(self, mock_get_client):
         hook = SparkSubmitHook(conn_id="spark_k8s_cluster", track_driver_via_k8s_api=True)
-        hook._kubernetes_driver_pod = "spark-app-abc-driver"
+        hook._kubernetes_driver_pod_name = "spark-app-abc-driver"
         hook._kubernetes_application_id = "spark-abc"
 
         mock_client = mock_get_client.return_value
-        mock_client.read_namespaced_pod.return_value = V1Pod(status=V1PodStatus(phase="Unknown"))
+        mock_client.read_namespaced_pod.return_value = V1Pod(
+            spec=V1PodSpec(containers=[]), status=V1PodStatus(phase="Unknown")
+        )
 
-        with patch("time.sleep"), pytest.raises(RuntimeError, match="Unknown phase"):
+        with patch("time.sleep", autospec=True), pytest.raises(RuntimeError, match="Unknown phase"):
             hook._poll_k8s_driver_via_api()
 
         # assert that it was polled minimum 3 times to confirm the Unknown status before raising
         assert mock_client.read_namespaced_pod.call_count == 3
 
-    @patch("time.sleep")
-    @patch("airflow.providers.cncf.kubernetes.kube_client.get_kube_client")
+    @patch("time.sleep", autospec=True)
+    @patch("airflow.providers.cncf.kubernetes.kube_client.get_kube_client", autospec=True)
     def test_poll_k8s_driver_tolerates_transient_api_errors(self, mock_get_client, _):
         hook = SparkSubmitHook(conn_id="spark_k8s_cluster", track_driver_via_k8s_api=True)
-        hook._kubernetes_driver_pod = "spark-app-abc-driver"
+        hook._kubernetes_driver_pod_name = "spark-app-abc-driver"
         hook._kubernetes_application_id = "spark-abc"
 
         mock_client = mock_get_client.return_value
         api_error = kube_client.ApiException(status=500, reason="Internal Server Error")
-        succeeded_pod = V1Pod(status=V1PodStatus(phase="Succeeded"))
+        succeeded_pod = V1Pod(spec=V1PodSpec(containers=[]), status=V1PodStatus(phase="Succeeded"))
         mock_client.read_namespaced_pod.side_effect = [api_error, api_error, succeeded_pod]
 
-        with patch.object(hook, "_run_post_submit_commands"):
+        with patch.object(hook, "_run_post_submit_commands", autospec=True):
             hook._poll_k8s_driver_via_api()
 
         assert mock_client.read_namespaced_pod.call_count == 3
 
-    @patch("airflow.providers.cncf.kubernetes.kube_client.get_kube_client")
+    @patch("airflow.providers.cncf.kubernetes.kube_client.get_kube_client", autospec=True)
     def test_post_submit_commands_run_exactly_once_on_k8s_path(self, mock_get_client):
         """_run_post_submit_commands must fire exactly once: in _poll_k8s_driver_via_api finally."""
         hook = SparkSubmitHook(conn_id="spark_k8s_cluster", track_driver_via_k8s_api=True)
-        hook._kubernetes_driver_pod = "spark-app-abc-driver"
+        hook._kubernetes_driver_pod_name = "spark-app-abc-driver"
         hook._kubernetes_application_id = "spark-abc"
 
         mock_client = mock_get_client.return_value
-        mock_client.read_namespaced_pod.return_value = V1Pod(status=V1PodStatus(phase="Succeeded"))
+        mock_client.read_namespaced_pod.return_value = V1Pod(
+            spec=V1PodSpec(containers=[]), status=V1PodStatus(phase="Succeeded")
+        )
 
-        with patch.object(hook, "_run_post_submit_commands") as mock_cmd:
+        with patch.object(hook, "_run_post_submit_commands", autospec=True) as mock_cmd:
             hook._poll_k8s_driver_via_api()
 
         mock_cmd.assert_called_once()
 
-    @patch("time.sleep")
-    @patch("airflow.providers.cncf.kubernetes.kube_client.get_kube_client")
+    @patch("time.sleep", autospec=True)
+    @patch("airflow.providers.cncf.kubernetes.kube_client.get_kube_client", autospec=True)
     def test_poll_k8s_driver_raises_after_consecutive_api_errors(self, mock_get_client, _):
         hook = SparkSubmitHook(conn_id="spark_k8s_cluster", track_driver_via_k8s_api=True)
-        hook._kubernetes_driver_pod = "spark-app-abc-driver"
+        hook._kubernetes_driver_pod_name = "spark-app-abc-driver"
         hook._kubernetes_application_id = "spark-abc"
 
         mock_client = mock_get_client.return_value
@@ -1712,11 +1988,11 @@ class TestSparkSubmitHook:
 
         assert mock_client.read_namespaced_pod.call_count == 3
 
-    @patch("airflow.providers.cncf.kubernetes.kube_client.get_kube_client")
+    @patch("airflow.providers.cncf.kubernetes.kube_client.get_kube_client", autospec=True)
     def test_poll_k8s_driver_exits_cleanly_on_404(self, mock_get_client):
         """404 from read_namespaced_pod means pod was deleted by on_kill — should return cleanly, not raise."""
         hook = SparkSubmitHook(conn_id="spark_k8s_cluster", track_driver_via_k8s_api=True)
-        hook._kubernetes_driver_pod = "spark-app-abc-driver"
+        hook._kubernetes_driver_pod_name = "spark-app-abc-driver"
         hook._kubernetes_application_id = "spark-abc"
 
         mock_client = mock_get_client.return_value
@@ -1726,10 +2002,336 @@ class TestSparkSubmitHook:
 
         mock_client.delete_namespaced_pod.assert_not_called()
 
-    @patch("airflow.providers.apache.spark.hooks.spark_submit.subprocess.run")
+    @patch("airflow.providers.cncf.kubernetes.kube_client.get_kube_client", autospec=True)
+    def test_poll_k8s_driver_container_exit_zero_succeeds(self, mock_get_client):
+        """Driver container exits cleanly with code 0"""
+        hook = SparkSubmitHook(conn_id="spark_k8s_cluster", track_driver_via_k8s_api=True)
+        hook._kubernetes_driver_pod_name = "spark-app-abc-driver"
+        hook._kubernetes_application_id = "spark-abc"
+
+        mock_client = mock_get_client.return_value
+        terminated = V1ContainerStateTerminated(exit_code=0)
+        state = V1ContainerState(terminated=terminated)
+        container_status = V1ContainerStatus(
+            name="spark-driver",
+            state=state,
+            ready=False,
+            restart_count=0,
+            image="spark:3",
+            image_id="",
+        )
+        pod = V1Pod(
+            spec=V1PodSpec(containers=[V1Container(name="spark-driver")]),
+            status=V1PodStatus(phase="Running", container_statuses=[container_status]),
+        )
+        mock_client.read_namespaced_pod.return_value = pod
+
+        with patch.object(hook, "_run_post_submit_commands", autospec=True):
+            hook._poll_k8s_driver_via_api()
+
+        assert mock_client.read_namespaced_pod.call_count == 1
+
+    @patch("airflow.providers.cncf.kubernetes.kube_client.get_kube_client", autospec=True)
+    def test_poll_k8s_driver_container_nonzero_exit_raises(self, mock_get_client):
+        """Driver container raises RuntimeError with non-zero exit code"""
+        hook = SparkSubmitHook(conn_id="spark_k8s_cluster", track_driver_via_k8s_api=True)
+        hook._kubernetes_driver_pod_name = "spark-app-abc-driver"
+        hook._kubernetes_application_id = "spark-abc"
+
+        mock_client = mock_get_client.return_value
+        terminated = V1ContainerStateTerminated(exit_code=1, reason="Error")
+        state = V1ContainerState(terminated=terminated)
+        container_status = V1ContainerStatus(
+            name="spark-driver",
+            state=state,
+            ready=False,
+            restart_count=0,
+            image="spark:3",
+            image_id="",
+        )
+        pod = V1Pod(
+            spec=V1PodSpec(containers=[V1Container(name="spark-driver")]),
+            status=V1PodStatus(phase="Running", container_statuses=[container_status]),
+        )
+        mock_client.read_namespaced_pod.return_value = pod
+
+        with pytest.raises(RuntimeError, match="driver container exited with code 1"):
+            hook._poll_k8s_driver_via_api()
+
+    @patch("airflow.providers.cncf.kubernetes.kube_client.get_kube_client", autospec=True)
+    def test_poll_k8s_driver_single_container_fallback(self, mock_get_client):
+        """Single container with no 'spark' or 'driver' in its name is still set as the driver container"""
+        hook = SparkSubmitHook(conn_id="spark_k8s_cluster", track_driver_via_k8s_api=True)
+        hook._kubernetes_driver_pod_name = "spark-app-abc-driver"
+        hook._kubernetes_application_id = "spark-abc"
+
+        mock_client = mock_get_client.return_value
+        terminated = V1ContainerStateTerminated(exit_code=0)
+        state = V1ContainerState(terminated=terminated)
+        container_status = V1ContainerStatus(
+            name="main",
+            state=state,
+            ready=False,
+            restart_count=0,
+            image="spark:3",
+            image_id="",
+        )
+        pod = V1Pod(
+            spec=V1PodSpec(containers=[V1Container(name="main")]),
+            status=V1PodStatus(phase="Running", container_statuses=[container_status]),
+        )
+        mock_client.read_namespaced_pod.return_value = pod
+
+        with patch.object(hook, "_run_post_submit_commands", autospec=True):
+            hook._poll_k8s_driver_via_api()
+
+        assert mock_client.read_namespaced_pod.call_count == 1
+
+    @patch("time.sleep", autospec=True)
+    @patch("airflow.providers.cncf.kubernetes.kube_client.get_kube_client", autospec=True)
+    def test_poll_k8s_driver_prioritizes_driver_over_spark_sidecar(self, mock_get_client, _):
+        """A sidecar matching 'spark' that exits first must not be mistaken for the driver."""
+        hook = SparkSubmitHook(conn_id="spark_k8s_cluster", track_driver_via_k8s_api=True)
+        hook._kubernetes_driver_pod_name = "spark-app-abc-driver"
+        hook._kubernetes_application_id = "spark-abc"
+
+        mock_client = mock_get_client.return_value
+        containers = [V1Container(name="spark-metrics-sidecar"), V1Container(name="app-driver")]
+        sidecar_done = V1ContainerStatus(
+            name="spark-metrics-sidecar",
+            state=V1ContainerState(terminated=V1ContainerStateTerminated(exit_code=0)),
+            ready=False,
+            restart_count=0,
+            image="busybox",
+            image_id="",
+        )
+        driver_still_running = V1Pod(
+            spec=V1PodSpec(containers=containers),
+            status=V1PodStatus(phase="Running", container_statuses=[sidecar_done]),
+        )
+        driver_done = V1ContainerStatus(
+            name="app-driver",
+            state=V1ContainerState(terminated=V1ContainerStateTerminated(exit_code=0)),
+            ready=False,
+            restart_count=0,
+            image="spark:3",
+            image_id="",
+        )
+        driver_finished = V1Pod(
+            spec=V1PodSpec(containers=containers),
+            status=V1PodStatus(phase="Running", container_statuses=[sidecar_done, driver_done]),
+        )
+        mock_client.read_namespaced_pod.side_effect = [driver_still_running, driver_finished]
+
+        with (
+            patch.object(hook, "_run_post_submit_commands", autospec=True),
+            patch.object(hook.log, "info", autospec=True) as mock_info,
+        ):
+            result = hook._poll_k8s_driver_via_api()
+
+        assert result == "Succeeded"
+        assert mock_client.read_namespaced_pod.call_count == 2
+        mock_info.assert_any_call("%s has been identified as the driver container", "app-driver")
+
+    @patch("airflow.providers.cncf.kubernetes.kube_client.get_kube_client", autospec=True)
+    def test_poll_k8s_driver_custom_container_name_override(self, mock_get_client):
+        """An explicit kubernetes_driver_container_name matches by exact name, bypassing the heuristic."""
+        hook = SparkSubmitHook(
+            conn_id="spark_k8s_cluster",
+            track_driver_via_k8s_api=True,
+            kubernetes_driver_container_name="custom-driver",
+        )
+        hook._kubernetes_driver_pod_name = "spark-app-abc-driver"
+        hook._kubernetes_application_id = "spark-abc"
+
+        mock_client = mock_get_client.return_value
+        terminated_status = V1ContainerStatus(
+            name="custom-driver",
+            state=V1ContainerState(terminated=V1ContainerStateTerminated(exit_code=0)),
+            ready=False,
+            restart_count=0,
+            image="spark:3",
+            image_id="",
+        )
+        pod = V1Pod(
+            spec=V1PodSpec(
+                containers=[V1Container(name="custom-driver"), V1Container(name="spark-exporter")]
+            ),
+            status=V1PodStatus(phase="Running", container_statuses=[terminated_status]),
+        )
+        mock_client.read_namespaced_pod.return_value = pod
+
+        with (
+            patch.object(hook, "_run_post_submit_commands", autospec=True),
+            patch.object(hook.log, "info", autospec=True) as mock_info,
+        ):
+            result = hook._poll_k8s_driver_via_api()
+
+        assert result == "Succeeded"
+        mock_info.assert_any_call("%s has been identified as the driver container", "custom-driver")
+
+    @pytest.mark.parametrize(
+        ("container_name", "expected_driver"),
+        [
+            pytest.param("\n  custom-driver \n", "custom-driver", id="padded-name-is-stripped"),
+            pytest.param("  \n ", "app-driver", id="whitespace-only-falls-back-to-heuristic"),
+        ],
+    )
+    @patch("airflow.providers.cncf.kubernetes.kube_client.get_kube_client", autospec=True)
+    def test_poll_k8s_driver_container_name_whitespace(
+        self, mock_get_client, container_name, expected_driver
+    ):
+        hook = SparkSubmitHook(
+            conn_id="spark_k8s_cluster",
+            track_driver_via_k8s_api=True,
+            kubernetes_driver_container_name=container_name,
+        )
+        hook._kubernetes_driver_pod_name = "spark-app-abc-driver"
+        hook._kubernetes_application_id = "spark-abc"
+
+        terminated_status = V1ContainerStatus(
+            name=expected_driver,
+            state=V1ContainerState(terminated=V1ContainerStateTerminated(exit_code=0)),
+            ready=False,
+            restart_count=0,
+            image="spark:3",
+            image_id="",
+        )
+        mock_get_client.return_value.read_namespaced_pod.return_value = V1Pod(
+            spec=V1PodSpec(containers=[V1Container(name=expected_driver), V1Container(name="sidecar")]),
+            status=V1PodStatus(phase="Running", container_statuses=[terminated_status]),
+        )
+
+        with (
+            patch.object(hook, "_run_post_submit_commands", autospec=True),
+            patch.object(hook.log, "info", autospec=True) as mock_info,
+        ):
+            result = hook._poll_k8s_driver_via_api()
+
+        assert result == "Succeeded"
+        mock_info.assert_any_call("%s has been identified as the driver container", expected_driver)
+
+    @patch("airflow.providers.cncf.kubernetes.kube_client.get_kube_client", autospec=True)
+    def test_poll_k8s_driver_custom_container_name_no_match_raises(self, mock_get_client):
+        """An override that matches no container on the pod must raise, not fall back silently,
+        and must delete the now-orphaned driver pod before raising.
+        """
+        hook = SparkSubmitHook(
+            conn_id="spark_k8s_cluster",
+            track_driver_via_k8s_api=True,
+            kubernetes_driver_container_name="does-not-exist",
+        )
+        hook._kubernetes_driver_pod_name = "spark-app-abc-driver"
+        hook._kubernetes_application_id = "spark-abc"
+
+        mock_client = mock_get_client.return_value
+        pod = V1Pod(
+            spec=V1PodSpec(containers=[V1Container(name="spark-driver")]),
+            status=V1PodStatus(phase="Running"),
+        )
+        mock_client.read_namespaced_pod.return_value = pod
+
+        with pytest.raises(ValueError, match="does not match any of the containers in pod"):
+            hook._poll_k8s_driver_via_api()
+
+        import kubernetes
+
+        mock_client.delete_namespaced_pod.assert_called_once_with(
+            "spark-app-abc-driver",
+            "mynamespace",
+            body=kubernetes.client.V1DeleteOptions(),
+            pretty="true",
+        )
+
+    @patch("airflow.providers.cncf.kubernetes.kube_client.get_kube_client", autospec=True)
+    def test_poll_k8s_driver_failed_phase_with_completed_container_warns(self, mock_get_client):
+        """phase=Failed with a driver container that exited 0 must warn and succeed, not raise."""
+        hook = SparkSubmitHook(conn_id="spark_k8s_cluster", track_driver_via_k8s_api=True)
+        hook._kubernetes_driver_pod_name = "spark-app-abc-driver"
+        hook._kubernetes_application_id = "spark-abc"
+
+        mock_client = mock_get_client.return_value
+        terminated_status = V1ContainerStatus(
+            name="spark-driver",
+            state=V1ContainerState(terminated=V1ContainerStateTerminated(exit_code=0)),
+            ready=False,
+            restart_count=0,
+            image="spark:3",
+            image_id="",
+        )
+        pod = V1Pod(
+            spec=V1PodSpec(containers=[V1Container(name="spark-driver")]),
+            status=V1PodStatus(phase="Failed", container_statuses=[terminated_status]),
+        )
+        mock_client.read_namespaced_pod.return_value = pod
+
+        with (
+            patch.object(hook, "_run_post_submit_commands", autospec=True),
+            patch.object(hook.log, "warning", autospec=True) as mock_warning,
+        ):
+            result = hook._poll_k8s_driver_via_api()
+
+        assert result == "Succeeded"
+        mock_warning.assert_any_call(
+            "Driver pod %s reported phase=Failed, but driver container %s exited 0; "
+            "treating the Spark application as succeeded.",
+            "spark-app-abc-driver",
+            "spark-driver",
+        )
+
+    @patch("time.sleep", autospec=True)
+    @patch("airflow.providers.cncf.kubernetes.kube_client.get_kube_client", autospec=True)
+    def test_poll_k8s_driver_container_waiting_warning(self, mock_get_client, _):
+        hook = SparkSubmitHook(conn_id="spark_k8s_cluster", track_driver_via_k8s_api=True)
+        hook._kubernetes_driver_pod_name = "spark-app-abc-driver"
+        hook._kubernetes_application_id = "spark-abc"
+
+        mock_client = mock_get_client.return_value
+        waiting_state = V1ContainerState(waiting=V1ContainerStateWaiting(reason="ContainerCreating"))
+        waiting_status = V1ContainerStatus(
+            name="spark-driver",
+            state=waiting_state,
+            ready=False,
+            restart_count=0,
+            image="spark:3",
+            image_id="",
+        )
+        waiting_pod = V1Pod(
+            spec=V1PodSpec(containers=[V1Container(name="spark-driver")]),
+            status=V1PodStatus(phase="Running", container_statuses=[waiting_status]),
+        )
+        terminated = V1ContainerStateTerminated(exit_code=0)
+        done_state = V1ContainerState(terminated=terminated)
+        done_status = V1ContainerStatus(
+            name="spark-driver",
+            state=done_state,
+            ready=False,
+            restart_count=0,
+            image="spark:3",
+            image_id="",
+        )
+        done_pod = V1Pod(
+            spec=V1PodSpec(containers=[V1Container(name="spark-driver")]),
+            status=V1PodStatus(phase="Running", container_statuses=[done_status]),
+        )
+        mock_client.read_namespaced_pod.side_effect = [waiting_pod] * 10 + [done_pod]
+
+        with patch.object(hook, "_run_post_submit_commands", autospec=True):
+            with patch.object(hook.log, "warning", autospec=True) as mock_warning:
+                hook._poll_k8s_driver_via_api()
+
+        mock_warning.assert_any_call(
+            "Driver container %s has been waiting for %d polls (~%ds); "
+            "it may be unschedulable. Continuing to wait — set execution_timeout to bound wait time.",
+            "spark-driver",
+            10,
+            ANY,
+        )
+
+    @patch("airflow.providers.apache.spark.hooks.spark_submit.subprocess.run", autospec=True)
     def test_run_post_submit_commands_runs_only_once(self, mock_run):
         """Calling _run_post_submit_commands twice must execute commands exactly once."""
-        mock_run.return_value = MagicMock(returncode=0, stdout="")
+        mock_run.return_value = subprocess.CompletedProcess(["echo", "done"], returncode=0, stdout="")
         hook = SparkSubmitHook(conn_id="spark_k8s_cluster", post_submit_commands=["echo done"])
 
         hook._run_post_submit_commands()
@@ -1779,9 +2381,9 @@ class TestSparkSubmitHook:
         resp.text = text
         return resp
 
-    @patch("airflow.providers.apache.spark.hooks.spark_submit.requests.put")
-    @patch("airflow.providers.apache.spark.hooks.spark_submit.requests.get")
-    @patch("airflow.providers.apache.spark.hooks.spark_submit.subprocess.Popen")
+    @patch("airflow.providers.apache.spark.hooks.spark_submit.requests.put", autospec=True)
+    @patch("airflow.providers.apache.spark.hooks.spark_submit.requests.get", autospec=True)
+    @patch("airflow.providers.apache.spark.hooks.spark_submit.subprocess.Popen", autospec=True)
     def test_default_keeps_existing_behavior_in_yarn_cluster(self, mock_popen, mock_get, mock_put):
         """Flag default False -> no HTTP calls; behavior identical to today."""
         proc = MagicMock(spec=["stdout", "terminate", "wait"])
@@ -1815,8 +2417,8 @@ class TestSparkSubmitHook:
         with pytest.raises(ValueError, match="requires `deploy_mode='cluster'`"):
             hook.submit()
 
-    @patch("airflow.providers.apache.spark.hooks.spark_submit.requests.get")
-    @patch("airflow.providers.apache.spark.hooks.spark_submit.subprocess.Popen")
+    @patch("airflow.providers.apache.spark.hooks.spark_submit.requests.get", autospec=True)
+    @patch("airflow.providers.apache.spark.hooks.spark_submit.subprocess.Popen", autospec=True)
     def test_yarn_submit_does_not_poll_rm_api(self, mock_popen, mock_get):
         """hook.submit() with yarn_track_via_rm_api=True must NOT poll RM REST API."""
         proc = MagicMock(spec=["stdout", "terminate", "wait"])
@@ -1832,8 +2434,8 @@ class TestSparkSubmitHook:
         mock_get.assert_not_called()
         assert hook._yarn_application_id == self._RM_APP_ID
 
-    @patch("airflow.providers.apache.spark.hooks.spark_submit.time.sleep")
-    @patch("airflow.providers.apache.spark.hooks.spark_submit.requests.get")
+    @patch("airflow.providers.apache.spark.hooks.spark_submit.time.sleep", autospec=True)
+    @patch("airflow.providers.apache.spark.hooks.spark_submit.requests.get", autospec=True)
     def test_yarn_status_tracking_succeeds(self, mock_get, mock_sleep):
         """RM returns UNDEFINED then SUCCEEDED -> _start_yarn_application_status_tracking returns normally."""
         mock_get.side_effect = [
@@ -1849,8 +2451,8 @@ class TestSparkSubmitHook:
         for call_obj in mock_get.call_args_list:
             assert call_obj.args[0] == self._rm_status_url()
 
-    @patch("airflow.providers.apache.spark.hooks.spark_submit.time.sleep")
-    @patch("airflow.providers.apache.spark.hooks.spark_submit.requests.get")
+    @patch("airflow.providers.apache.spark.hooks.spark_submit.time.sleep", autospec=True)
+    @patch("airflow.providers.apache.spark.hooks.spark_submit.requests.get", autospec=True)
     def test_yarn_status_tracking_fails_on_killed(self, mock_get, mock_sleep):
         """RM returns KILLED -> raise with message containing app id and KILLED."""
         mock_get.return_value = self._rm_status_resp("KILLED")
@@ -1859,8 +2461,8 @@ class TestSparkSubmitHook:
         with pytest.raises(RuntimeError, match=f"{self._RM_APP_ID}.*KILLED"):
             hook._start_yarn_application_status_tracking(self._RM_APP_ID)
 
-    @patch("airflow.providers.apache.spark.hooks.spark_submit.time.sleep")
-    @patch("airflow.providers.apache.spark.hooks.spark_submit.requests.get")
+    @patch("airflow.providers.apache.spark.hooks.spark_submit.time.sleep", autospec=True)
+    @patch("airflow.providers.apache.spark.hooks.spark_submit.requests.get", autospec=True)
     def test_yarn_status_tracking_fails_on_failed_state_with_undefined_final_status(
         self, mock_get, mock_sleep
     ):
@@ -1873,8 +2475,8 @@ class TestSparkSubmitHook:
 
         mock_sleep.assert_not_called()
 
-    @patch("airflow.providers.apache.spark.hooks.spark_submit.time.sleep")
-    @patch("airflow.providers.apache.spark.hooks.spark_submit.requests.get")
+    @patch("airflow.providers.apache.spark.hooks.spark_submit.time.sleep", autospec=True)
+    @patch("airflow.providers.apache.spark.hooks.spark_submit.requests.get", autospec=True)
     def test_yarn_status_tracking_includes_diagnostics_on_state_failure(self, mock_get, mock_sleep):
         """RM state FAILED/KILLED -> raised message includes the RM's diagnostics field."""
         mock_get.return_value = self._rm_status_resp(
@@ -1887,8 +2489,8 @@ class TestSparkSubmitHook:
         with pytest.raises(RuntimeError, match="Diagnostics: Application .* was killed by user root"):
             hook._start_yarn_application_status_tracking(self._RM_APP_ID)
 
-    @patch("airflow.providers.apache.spark.hooks.spark_submit.time.sleep")
-    @patch("airflow.providers.apache.spark.hooks.spark_submit.requests.get")
+    @patch("airflow.providers.apache.spark.hooks.spark_submit.time.sleep", autospec=True)
+    @patch("airflow.providers.apache.spark.hooks.spark_submit.requests.get", autospec=True)
     def test_yarn_status_tracking_includes_diagnostics_on_final_status_failure(self, mock_get, mock_sleep):
         """RM finalStatus FAILED (state FINISHED) -> raised message includes diagnostics."""
         mock_get.return_value = self._rm_status_resp(
@@ -1899,8 +2501,8 @@ class TestSparkSubmitHook:
         with pytest.raises(RuntimeError, match="Diagnostics: AM Container exited with exitCode: 1"):
             hook._start_yarn_application_status_tracking(self._RM_APP_ID)
 
-    @patch("airflow.providers.apache.spark.hooks.spark_submit.time.sleep")
-    @patch("airflow.providers.apache.spark.hooks.spark_submit.requests.get")
+    @patch("airflow.providers.apache.spark.hooks.spark_submit.time.sleep", autospec=True)
+    @patch("airflow.providers.apache.spark.hooks.spark_submit.requests.get", autospec=True)
     def test_yarn_status_tracking_omits_diagnostics_suffix_when_absent(self, mock_get, mock_sleep):
         """RM response with no diagnostics field -> message has no 'Diagnostics:' suffix."""
         mock_get.return_value = self._rm_status_resp("KILLED")
@@ -1911,8 +2513,8 @@ class TestSparkSubmitHook:
 
         assert "Diagnostics:" not in str(exc_info.value)
 
-    @patch("airflow.providers.apache.spark.hooks.spark_submit.time.sleep")
-    @patch("airflow.providers.apache.spark.hooks.spark_submit.requests.get")
+    @patch("airflow.providers.apache.spark.hooks.spark_submit.time.sleep", autospec=True)
+    @patch("airflow.providers.apache.spark.hooks.spark_submit.requests.get", autospec=True)
     def test_yarn_status_tracking_fails_on_unexpected_final_status(self, mock_get, mock_sleep):
         """RM returns a non-standard finalStatus ('BOGUS') -> raise without sleeping."""
         mock_get.return_value = self._rm_status_resp("BOGUS")
@@ -1923,8 +2525,8 @@ class TestSparkSubmitHook:
 
         mock_sleep.assert_not_called()
 
-    @patch("airflow.providers.apache.spark.hooks.spark_submit.time.sleep")
-    @patch("airflow.providers.apache.spark.hooks.spark_submit.requests.get")
+    @patch("airflow.providers.apache.spark.hooks.spark_submit.time.sleep", autospec=True)
+    @patch("airflow.providers.apache.spark.hooks.spark_submit.requests.get", autospec=True)
     def test_yarn_status_tracking_includes_diagnostics_on_unexpected_final_status(self, mock_get, mock_sleep):
         """RM returns a non-standard finalStatus -> raised message also includes diagnostics."""
         mock_get.return_value = self._rm_status_resp("ENDED", diagnostics="Application state is ENDED")
@@ -1933,7 +2535,7 @@ class TestSparkSubmitHook:
         with pytest.raises(RuntimeError, match="unexpected final status: ENDED\nDiagnostics: .*ENDED"):
             hook._start_yarn_application_status_tracking(self._RM_APP_ID)
 
-    @patch("airflow.providers.apache.spark.hooks.spark_submit.subprocess.Popen")
+    @patch("airflow.providers.apache.spark.hooks.spark_submit.subprocess.Popen", autospec=True)
     def test_yarn_submit_captures_app_id_without_submitted_application_log(self, mock_popen):
         """App ID parsed from log lines other than 'Submitted application ...' is captured by hook.submit()."""
         yarn_log_lines = [
@@ -1951,8 +2553,8 @@ class TestSparkSubmitHook:
 
         assert hook._yarn_application_id == self._RM_APP_ID
 
-    @patch("airflow.providers.apache.spark.hooks.spark_submit.requests.get")
-    @patch("airflow.providers.apache.spark.hooks.spark_submit.subprocess.Popen")
+    @patch("airflow.providers.apache.spark.hooks.spark_submit.requests.get", autospec=True)
+    @patch("airflow.providers.apache.spark.hooks.spark_submit.subprocess.Popen", autospec=True)
     def test_yarn_status_tracking_checks_spark_submit_exit_code_before_polling(self, mock_popen, mock_get):
         """spark-submit exits non-zero -> raise BEFORE issuing any HTTP request."""
         proc = MagicMock(spec=["stdout", "terminate", "wait"])
@@ -1978,8 +2580,8 @@ class TestSparkSubmitHook:
         with pytest.raises(ValueError, match="spark.yarn.submit.waitAppCompletion=false"):
             hook._build_spark_submit_command("")
 
-    @patch("airflow.providers.apache.spark.hooks.spark_submit.time.sleep")
-    @patch("airflow.providers.apache.spark.hooks.spark_submit.requests.get")
+    @patch("airflow.providers.apache.spark.hooks.spark_submit.time.sleep", autospec=True)
+    @patch("airflow.providers.apache.spark.hooks.spark_submit.requests.get", autospec=True)
     def test_yarn_status_tracking_tolerates_transient_failures(self, mock_get, mock_sleep):
         """3 consecutive 5xx responses then SUCCEEDED -> normal completion."""
         # 3 transient failures (within the 10-failure budget), then SUCCEEDED.
@@ -1995,8 +2597,8 @@ class TestSparkSubmitHook:
 
         assert mock_get.call_count == 4
 
-    @patch("airflow.providers.apache.spark.hooks.spark_submit.time.sleep")
-    @patch("airflow.providers.apache.spark.hooks.spark_submit.requests.get")
+    @patch("airflow.providers.apache.spark.hooks.spark_submit.time.sleep", autospec=True)
+    @patch("airflow.providers.apache.spark.hooks.spark_submit.requests.get", autospec=True)
     def test_yarn_status_tracking_tolerates_status_timeouts(self, mock_get, mock_sleep):
         """First requests.exceptions.Timeout, second call succeeds -> normal completion."""
         mock_get.side_effect = [
@@ -2012,8 +2614,8 @@ class TestSparkSubmitHook:
         for call_obj in mock_get.call_args_list:
             assert call_obj.kwargs["timeout"] == (5, 30)
 
-    @patch("airflow.providers.apache.spark.hooks.spark_submit.time.sleep")
-    @patch("airflow.providers.apache.spark.hooks.spark_submit.requests.get")
+    @patch("airflow.providers.apache.spark.hooks.spark_submit.time.sleep", autospec=True)
+    @patch("airflow.providers.apache.spark.hooks.spark_submit.requests.get", autospec=True)
     def test_yarn_status_tracking_raises_after_too_many_failures(self, mock_get, mock_sleep):
         """11 consecutive 5xx responses -> raise 'Giving up tracking YARN application'."""
         # 11 failures: 10 tolerated; the 11th trips the budget.
@@ -2026,7 +2628,7 @@ class TestSparkSubmitHook:
         assert mock_get.call_count == 11
 
     @pytest.mark.parametrize("use_auth", [False, True])
-    @patch("airflow.providers.apache.spark.hooks.spark_submit.requests.get")
+    @patch("airflow.providers.apache.spark.hooks.spark_submit.requests.get", autospec=True)
     def test_yarn_status_query_passes_auth_to_requests(self, mock_get, use_auth):
         """Explicit yarn_rm_auth is passed to requests.get, including the default None."""
 
@@ -2046,7 +2648,7 @@ class TestSparkSubmitHook:
 
         assert mock_get.call_args.kwargs["auth"] is auth
 
-    @patch("airflow.providers.apache.spark.hooks.spark_submit.requests.get")
+    @patch("airflow.providers.apache.spark.hooks.spark_submit.requests.get", autospec=True)
     def test_yarn_status_query_uses_kerberos_auth_from_connection(self, mock_get):
         """Connection keytab + principal auto-enable HTTPKerberosAuth for RM requests."""
 
@@ -2063,6 +2665,7 @@ class TestSparkSubmitHook:
                 SparkSubmitHook,
                 "_create_keytab_path_from_base64_keytab",
                 return_value="privileged_user.keytab",
+                autospec=True,
             ),
             patch.dict("sys.modules", {"requests_kerberos": requests_kerberos}),
         ):
@@ -2071,7 +2674,7 @@ class TestSparkSubmitHook:
 
         assert isinstance(mock_get.call_args.kwargs["auth"], _SentinelKerberosAuth)
 
-    @patch("airflow.providers.apache.spark.hooks.spark_submit.requests.get")
+    @patch("airflow.providers.apache.spark.hooks.spark_submit.requests.get", autospec=True)
     def test_yarn_status_query_prefers_provided_auth_over_kerberos_connection(self, mock_get):
         """Explicit yarn_rm_auth stays an escape hatch even when Kerberos is configured."""
 
@@ -2087,6 +2690,7 @@ class TestSparkSubmitHook:
                 SparkSubmitHook,
                 "_create_keytab_path_from_base64_keytab",
                 return_value="privileged_user.keytab",
+                autospec=True,
             ),
             patch.dict("sys.modules", {"requests_kerberos": None}),
         ):
@@ -2099,13 +2703,14 @@ class TestSparkSubmitHook:
 
         assert mock_get.call_args.kwargs["auth"] is auth
 
-    @patch("airflow.providers.apache.spark.hooks.spark_submit.subprocess.Popen")
+    @patch("airflow.providers.apache.spark.hooks.spark_submit.subprocess.Popen", autospec=True)
     def test_yarn_status_tracking_fails_before_submit_when_kerberos_auth_dependency_missing(self, mock_popen):
         """Kerberos RM tracking requires requests-kerberos before spark-submit starts."""
         with patch.object(
             SparkSubmitHook,
             "_create_keytab_path_from_base64_keytab",
             return_value="privileged_user.keytab",
+            autospec=True,
         ):
             hook = SparkSubmitHook(conn_id="spark_yarn_rm_kerberos", yarn_track_via_rm_api=True)
 
@@ -2117,7 +2722,7 @@ class TestSparkSubmitHook:
 
         mock_popen.assert_not_called()
 
-    @patch("airflow.providers.apache.spark.hooks.spark_submit.subprocess.Popen")
+    @patch("airflow.providers.apache.spark.hooks.spark_submit.subprocess.Popen", autospec=True)
     def test_yarn_status_tracking_fails_before_submit_when_rm_url_missing(self, mock_popen):
         """Missing yarn_resourcemanager_webapp_address extra -> fail before spark-submit starts."""
         hook = SparkSubmitHook(conn_id="spark_yarn_cluster", yarn_track_via_rm_api=True)
@@ -2127,8 +2732,8 @@ class TestSparkSubmitHook:
 
         mock_popen.assert_not_called()
 
-    @patch("airflow.providers.apache.spark.hooks.spark_submit.time.sleep")
-    @patch("airflow.providers.apache.spark.hooks.spark_submit.requests.get")
+    @patch("airflow.providers.apache.spark.hooks.spark_submit.time.sleep", autospec=True)
+    @patch("airflow.providers.apache.spark.hooks.spark_submit.requests.get", autospec=True)
     def test_yarn_rm_base_url_is_resolved_once_across_polling_loop(self, mock_get, mock_sleep):
         """Connection lookup must run once even if the polling loop runs many iterations.
 
@@ -2145,13 +2750,15 @@ class TestSparkSubmitHook:
         ]
 
         hook = SparkSubmitHook(conn_id="spark_yarn_rm", yarn_track_via_rm_api=True)
-        with patch.object(hook, "get_connection", wraps=hook.get_connection) as spy_get_conn:
+        with patch.object(
+            hook, "get_connection", autospec=True, side_effect=hook.get_connection
+        ) as spy_get_conn:
             hook._start_yarn_application_status_tracking(self._RM_APP_ID)
 
         assert mock_get.call_count == 5
         assert spy_get_conn.call_count == 1
 
-    @patch("airflow.providers.apache.spark.hooks.spark_submit.requests.put")
+    @patch("airflow.providers.apache.spark.hooks.spark_submit.requests.put", autospec=True)
     def test_on_kill_sends_put_to_rm_when_app_id_known(self, mock_put):
         """_yarn_application_id known -> PUT {state: KILLED} to RM with configured auth."""
 
@@ -2176,7 +2783,7 @@ class TestSparkSubmitHook:
         assert call_obj.kwargs["json"] == {"state": "KILLED"}
         assert call_obj.kwargs["auth"] is sentinel
 
-    @patch("airflow.providers.apache.spark.hooks.spark_submit.requests.put")
+    @patch("airflow.providers.apache.spark.hooks.spark_submit.requests.put", autospec=True)
     def test_on_kill_uses_kerberos_auth_from_connection(self, mock_put):
         """Connection keytab + principal auto-enable HTTPKerberosAuth for RM kill requests."""
 
@@ -2193,6 +2800,7 @@ class TestSparkSubmitHook:
                 SparkSubmitHook,
                 "_create_keytab_path_from_base64_keytab",
                 return_value="privileged_user.keytab",
+                autospec=True,
             ),
             patch.dict("sys.modules", {"requests_kerberos": requests_kerberos}),
         ):
@@ -2202,7 +2810,7 @@ class TestSparkSubmitHook:
 
         assert isinstance(mock_put.call_args.kwargs["auth"], _SentinelKerberosAuth)
 
-    @patch("airflow.providers.apache.spark.hooks.spark_submit.requests.put")
+    @patch("airflow.providers.apache.spark.hooks.spark_submit.requests.put", autospec=True)
     def test_on_kill_tolerates_rm_failure(self, mock_put):
         """RM PUT raises -> on_kill does not raise (best-effort, mirrors today)."""
         mock_put.side_effect = requests.exceptions.ConnectionError("RM unreachable")

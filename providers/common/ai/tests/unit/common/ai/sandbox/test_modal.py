@@ -18,8 +18,10 @@ from __future__ import annotations
 
 import builtins
 import importlib
+import inspect
 import json
 import logging
+import re
 import sys
 import threading
 
@@ -27,6 +29,7 @@ import pytest
 import time_machine
 
 import airflow.providers.common.ai.sandbox as sandbox_package
+from airflow.models import Connection
 from airflow.providers.common.ai.sandbox.base import (
     EXPIRES_AT_TAG,
     HOLDER_TAG,
@@ -40,9 +43,18 @@ from airflow.providers.common.ai.sandbox.base import (
 from airflow.providers.common.compat.sdk import AirflowOptionalProviderFeatureException
 
 from unit.common.ai.sandbox.fake_modal import (
+    FakeImage,
     FakeProcess,
     FileInfo,
     build_fake_modal,
+)
+
+if sys.version_info >= (3, 14):
+    from annotationlib import Format
+
+_BOUND_TO_MODAL = (
+    "airflow.providers.common.ai.sandbox.modal",
+    "airflow.providers.modal.hooks.modal",
 )
 
 
@@ -55,15 +67,26 @@ def modal_module(monkeypatch):
     fake is in ``sys.modules``. Re-importing also keeps the tests honest about not sharing
     state, and lets the suite run whether or not the real SDK is installed.
     """
+    # The backend needs the Modal provider, which needs Airflow 3; the Airflow 2 compatibility
+    # job removes it. Its exceptions module is checked rather than the hook, which would
+    # import the real SDK this suite replaces.
+    pytest.importorskip("airflow.providers.modal.exceptions")
     fake = build_fake_modal()
     monkeypatch.setitem(sys.modules, "modal", fake)
     monkeypatch.setitem(sys.modules, "modal.exception", fake.exception)
-    monkeypatch.delitem(sys.modules, "airflow.providers.common.ai.sandbox.modal", raising=False)
+    # ModalHook binds ``modal`` at import too, and the backend builds its clients through it.
+    for name in _BOUND_TO_MODAL:
+        monkeypatch.delitem(sys.modules, name, raising=False)
+    # Re-importing the hook also rebinds it on its package, which sys.modules restoration does
+    # not undo; left in place, the Modal provider's own tests, which patch targets by their
+    # dotted path under that package, would patch this fake-bound copy on Python 3.10.
+    monkeypatch.delattr(importlib.import_module("airflow.providers.modal.hooks"), "modal", raising=False)
     import airflow.providers.common.ai.sandbox.modal as backend_module
 
     yield fake, backend_module
     # The next test re-imports from scratch, so nothing here should linger.
-    sys.modules.pop("airflow.providers.common.ai.sandbox.modal", None)
+    for name in _BOUND_TO_MODAL:
+        sys.modules.pop(name, None)
 
 
 @pytest.fixture
@@ -100,9 +123,15 @@ class TestVendorContract:
         return pytest.importorskip("modal", reason="needs the 'modal' extra")
 
     def test_create_accepts_every_argument_the_backend_passes(self, real_modal):
-        import inspect
-
-        parameters = inspect.signature(real_modal.Sandbox.create).parameters
+        if sys.version_info >= (3, 14):
+            # Modal's Sandbox.list shadows the built-in list used in create's annotations.
+            parameters = inspect.signature(
+                real_modal.Sandbox.create, annotation_format=Format.STRING
+            ).parameters
+        else:
+            parameters = inspect.signature(real_modal.Sandbox.create).parameters
+        # The command goes in as positional arguments.
+        assert any(p.kind is inspect.Parameter.VAR_POSITIONAL for p in parameters.values())
         for name in (
             "app",
             "image",
@@ -124,9 +153,8 @@ class TestVendorContract:
             assert name in parameters, f"Sandbox.create no longer takes {name!r}"
 
     def test_the_calls_behind_the_tools_still_exist(self, real_modal):
-        import inspect
-
-        from modal.sandbox import _SandboxFilesystem
+        # Not imported: the private module path changed in modal 1.6.2.
+        _SandboxFilesystem = inspect.signature(real_modal.Sandbox.filesystem.fget).return_annotation
 
         assert list(inspect.signature(_SandboxFilesystem.write_bytes).parameters)[1:3] == [
             "data",
@@ -157,16 +185,17 @@ class TestOptionalExtra:
     """The module has to be importable without ``modal`` installed, not merely unusable."""
 
     @staticmethod
-    def _without_modal(monkeypatch):
-        """Make ``import modal`` fail the way a missing extra does."""
+    def _block_import(monkeypatch, blocked="modal"):
+        """Make importing ``blocked`` fail the way a missing extra does."""
         for name in list(sys.modules):
-            if name == "modal" or name.startswith("modal."):
+            if name == blocked or name.startswith(f"{blocked}."):
                 monkeypatch.delitem(sys.modules, name, raising=False)
-        monkeypatch.delitem(sys.modules, "airflow.providers.common.ai.sandbox.modal", raising=False)
+        for name in _BOUND_TO_MODAL:
+            monkeypatch.delitem(sys.modules, name, raising=False)
         real_import = builtins.__import__
 
         def guarded(name, *args, **kwargs):
-            if name == "modal" or name.startswith("modal."):
+            if name == blocked or name.startswith(f"{blocked}."):
                 raise ModuleNotFoundError(f"No module named {name!r}")
             return real_import(name, *args, **kwargs)
 
@@ -175,19 +204,26 @@ class TestOptionalExtra:
     def test_importing_the_module_directly_raises_the_optional_feature_error(self, monkeypatch):
         # The provider verifier walks every submodule of the distribution and imports it
         # directly, so this path is not reached through the package's __getattr__.
-        self._without_modal(monkeypatch)
+        self._block_import(monkeypatch)
         with pytest.raises(AirflowOptionalProviderFeatureException):
             importlib.import_module("airflow.providers.common.ai.sandbox.modal")
         sys.modules.pop("airflow.providers.common.ai.sandbox.modal", None)
 
     def test_package_attribute_raises_the_optional_feature_error(self, monkeypatch):
-        self._without_modal(monkeypatch)
+        self._block_import(monkeypatch)
         with pytest.raises(AirflowOptionalProviderFeatureException):
             getattr(sandbox_package, "ModalSandboxBackend")
         sys.modules.pop("airflow.providers.common.ai.sandbox.modal", None)
 
+    def test_missing_modal_provider_raises_the_optional_feature_error(self, monkeypatch):
+        """The extra brings both the SDK and the Modal provider; an install with only one is incomplete."""
+        monkeypatch.setitem(sys.modules, "modal", build_fake_modal())
+        self._block_import(monkeypatch, blocked="airflow.providers.modal")
+        with pytest.raises(AirflowOptionalProviderFeatureException, match="airflow.providers.modal"):
+            importlib.import_module("airflow.providers.common.ai.sandbox.modal")
+
     def test_package_still_exports_everything_that_needs_no_extra(self, monkeypatch):
-        self._without_modal(monkeypatch)
+        self._block_import(monkeypatch)
         assert sandbox_package.SandboxSpec is SandboxSpec
         assert sandbox_package.SbxSandboxBackend.__name__ == "SbxSandboxBackend"
 
@@ -202,6 +238,12 @@ class TestInit:
         [
             ({"image": ""}, "image"),
             ({"app_name": ""}, "app_name"),
+            ({"command": "sleep infinity"}, "command"),
+            ({"command": []}, "command"),
+            ({"command": iter(())}, "command"),
+            ({"command": [""]}, "command"),
+            ({"command": ("sleep", 5)}, "command"),
+            ({"command": b"sleep"}, "command"),
             ({"sandbox_timeout": 0}, "sandbox_timeout"),
             ({"sandbox_timeout": -5}, "sandbox_timeout"),
             ({"idle_timeout": 0}, "idle_timeout"),
@@ -228,6 +270,27 @@ class TestInit:
         _, sandbox = _created(backend, fake, SandboxSpec())
 
         assert sandbox.create_kwargs["idle_timeout"] is None
+
+    def test_default_command_keeps_the_sandbox_alive(self, backend_class, fake):
+        """Modal ends a sandbox when its command exits, and many images' own command does."""
+        _, sandbox = _created(backend_class(), fake)
+
+        assert sandbox.command == ("sleep", "infinity")
+
+    @pytest.mark.parametrize(
+        ("command", "expected"),
+        [
+            pytest.param(["tail", "-f", "/dev/null"], ("tail", "-f", "/dev/null"), id="own-command"),
+            pytest.param(
+                iter(["tail", "-f", "/dev/null"]), ("tail", "-f", "/dev/null"), id="one-shot-iterator"
+            ),
+            pytest.param(None, (), id="image-default"),
+        ],
+    )
+    def test_command_replaces_or_defers_to_the_image_default(self, backend_class, fake, command, expected):
+        _, sandbox = _created(backend_class(command=command), fake)
+
+        assert sandbox.command == expected
 
     def test_construction_touches_nothing_remote(self, backend_class, fake):
         """Constructors run at Dag-parse time, so nothing may be looked up or authenticated."""
@@ -485,15 +548,20 @@ class TestAddressAllowlist:
             backend, fake, SandboxSpec(allow_egress_to=["pypi.org"], allow_egress_to_cidrs=["1.1.1.1/32"])
         )
 
-        assert "port 443 is admitted to ANY address" in caplog.text
-        assert "1.1.1.1/32" in caplog.text
+        assert any(
+            r.name == "airflow.providers.common.ai.sandbox.modal"
+            and re.match(r".*port 443 is admitted to ANY address.*1\.1\.1\.1/32", r.getMessage())
+            for r in caplog.records
+        )
 
     def test_an_address_list_alone_does_not_warn(self, backend, fake, caplog):
         caplog.set_level(logging.WARNING, logger="airflow.providers.common.ai.sandbox.modal")
 
         _created(backend, fake, SandboxSpec(allow_egress_to_cidrs=["1.1.1.1/32"]))
 
-        assert not caplog.records
+        # The hook reports at INFO that it fell back to ambient credentials; only a warning
+        # would mean the network policy was weakened.
+        assert not [record for record in caplog.records if record.levelno >= logging.WARNING]
 
     def test_surrounding_whitespace_is_tolerated(self, backend, fake):
         _, sandbox = _created(backend, fake, SandboxSpec(allow_egress_to_cidrs=[" 10.20.0.0/16 "]))
@@ -526,7 +594,7 @@ class TestEnvironment:
         serialization where the message would not say which entry was wrong.
         """
         with pytest.raises(SandboxTerminalError, match="strings"):
-            backend.create(spec=SandboxSpec(env=env))  # type: ignore[arg-type]
+            backend.create(spec=SandboxSpec(env=env))
         assert fake.Sandbox.created == [], "refused before anything was provisioned"
 
 
@@ -568,7 +636,7 @@ class TestCreate:
         A default sandbox has the standard library and no DNS, so installing a package at
         run time cannot work; baking it into the image means it does not have to.
         """
-        prepared = object()
+        prepared = FakeImage("prepared")
         backend = backend_class(image=prepared)
 
         _, sandbox = _created(backend, fake, SandboxSpec())
@@ -630,6 +698,110 @@ class TestCreate:
 
         with pytest.raises(SandboxTerminalError, match="could not find"):
             backend.create(spec=SandboxSpec())
+
+
+class TestConnection:
+    """Credentials come from a ``modal`` connection through ModalHook, or from the worker."""
+
+    @pytest.fixture
+    def modal_connection(self, create_connection_without_db):
+        def _create(conn_id="my_modal", login="ak-test", password="as-test", extra=None):
+            create_connection_without_db(
+                Connection(conn_id=conn_id, conn_type="modal", login=login, password=password, extra=extra)
+            )
+
+        return _create
+
+    def test_reads_the_token_and_environment_from_the_connection(self, backend_class, fake, modal_connection):
+        modal_connection(extra={"environment": "staging"})
+        backend = backend_class(modal_conn_id="my_modal")
+
+        _, sandbox = _created(backend, fake, SandboxSpec())
+
+        (client,) = fake.Client.built
+        assert client.credentials == ("ak-test", "as-test")
+        assert sandbox.create_kwargs["client"] is client
+        (app,) = fake.App.apps
+        assert app.client is client
+        assert app.environment_name == "staging"
+        # Modal resolves an unbuilt image in its default environment when the sandbox is
+        # created, which a token scoped to one environment cannot read, so the image is built
+        # first under the app that names the connection's environment.
+        assert sandbox.create_kwargs["image"].built_under == [app]
+
+    def test_construction_reads_no_connection(self, backend_class, fake):
+        """Constructors run at Dag-parse time, where a missing connection must not fail the parse."""
+        backend_class(modal_conn_id="does_not_exist")
+
+        assert fake.Client.built == []
+
+    def test_a_named_connection_that_does_not_exist_fails_the_task(self, backend_class, fake):
+        backend = backend_class(modal_conn_id="does_not_exist")
+
+        with pytest.raises(SandboxTerminalError, match="connection 'does_not_exist'"):
+            backend.create(spec=SandboxSpec())
+        assert fake.Sandbox.created == []
+
+    def test_a_half_filled_connection_fails_the_task(self, backend_class, fake, modal_connection):
+        modal_connection(password=None)
+        backend = backend_class(modal_conn_id="my_modal")
+
+        with pytest.raises(SandboxTerminalError, match="connection 'my_modal'"):
+            backend.create(spec=SandboxSpec())
+        assert fake.Sandbox.created == []
+
+    def test_a_sandbox_from_another_instance_is_reached_through_the_connection(
+        self, backend_class, fake, modal_connection
+    ):
+        """The collecting task holds only the handle, so the lookup must carry its credentials."""
+        modal_connection()
+        handle, _ = _created(backend_class(modal_conn_id="my_modal"), fake, SandboxSpec())
+        collector = backend_class(modal_conn_id="my_modal")
+
+        collector.destroy(handle)
+
+        assert fake.Sandbox.from_id_clients[-1].credentials == ("ak-test", "as-test")
+
+    def test_reaching_a_sandbox_with_a_missing_connection_fails_the_task(self, backend, backend_class, fake):
+        handle, _ = _created(backend, fake, SandboxSpec())
+        stranger = backend_class(modal_conn_id="does_not_exist")
+
+        with pytest.raises(SandboxTerminalError, match="connection 'does_not_exist'"):
+            stranger.run_command(handle, "true", timeout=5, max_output_bytes=1024)
+
+    def test_destroy_with_a_missing_connection_fails_instead_of_leaving_it_billing(
+        self, backend, backend_class, fake
+    ):
+        """
+        A cleanup task with a misspelled connection must not succeed while the sandbox runs on.
+
+        The toolset's own teardown catches this and logs it, so an agent run still never fails
+        on teardown; a task that calls ``destroy`` itself hears about it.
+        """
+        handle, sandbox = _created(backend, fake, SandboxSpec())
+        stranger = backend_class(modal_conn_id="does_not_exist")
+
+        with pytest.raises(SandboxTerminalError, match="connection 'does_not_exist'"):
+            stranger.destroy(handle)
+        assert not sandbox.terminated
+
+    def test_a_rejected_connection_token_points_at_the_connection(
+        self, backend_class, fake, modal_connection
+    ):
+        """Worker settings are ignored while the connection carries a token, so advice to set them misleads."""
+        modal_connection()
+        fake.Sandbox.create_error = fake.exception.AuthError("token revoked")
+
+        with pytest.raises(SandboxTerminalError, match="credentials on connection 'my_modal'") as raised:
+            backend_class(modal_conn_id="my_modal").create(spec=SandboxSpec())
+        assert "MODAL_TOKEN_ID" not in str(raised.value)
+
+    def test_rejected_ambient_credentials_point_at_both_ways_in(self, backend, fake):
+        fake.Sandbox.create_error = fake.exception.AuthError("token missing")
+
+        with pytest.raises(SandboxTerminalError, match="Create a 'modal' connection") as raised:
+            backend.create(spec=SandboxSpec())
+        assert "MODAL_TOKEN_ID" in str(raised.value)
 
 
 class TestRunCommand:
@@ -997,6 +1169,55 @@ class TestRunCommand:
         with pytest.raises(SandboxTerminalError, match="no longer running"):
             backend.run_command(handle, "true", timeout=30, max_output_bytes=1024)
 
+    @pytest.mark.parametrize(
+        ("error", "exit_code"),
+        [
+            pytest.param("NotFoundError", 2, id="already-gone"),
+            pytest.param("NotFoundError", 0, id="exited-cleanly"),
+            pytest.param("ConflictError", 2, id="shutting-down"),
+            pytest.param("ConnectionError", 2, id="ambiguous"),
+        ],
+    )
+    def test_sandbox_whose_command_exited_names_the_exit_code(self, backend, fake, error, exit_code):
+        handle, sandbox = _created(backend, fake)
+        sandbox.exec_error = getattr(fake.exception, error)("what Modal said")
+        sandbox.poll_result = exit_code
+
+        with pytest.raises(SandboxTerminalError) as caught:
+            backend.run_command(handle, "true", timeout=30, max_output_bytes=1024)
+
+        message = str(caught.value)
+        assert f"it stopped with exit code {exit_code}" in message
+        assert "command=None" in message
+        assert "what Modal said" in message
+
+    @pytest.mark.parametrize("poll_result", [None, 124, 137])
+    def test_gone_sandbox_keeps_the_generic_message_when_poll_has_no_exit_code_of_a_command(
+        self, backend, fake, poll_result
+    ):
+        """Still polling as running, or one of the two codes the SDK reports for a timeout or a kill."""
+        handle, sandbox = _created(backend, fake)
+        sandbox.exec_error = fake.exception.NotFoundError("gone")
+        sandbox.poll_result = poll_result
+
+        with pytest.raises(
+            SandboxTerminalError, match="terminated, or it reached its sandbox_timeout"
+        ) as caught:
+            backend.run_command(handle, "true", timeout=30, max_output_bytes=1024)
+        assert "stopped with exit code" not in str(caught.value)
+
+    def test_gone_sandbox_keeps_the_generic_message_when_poll_raises(self, backend, fake, monkeypatch):
+        handle, sandbox = _created(backend, fake)
+        sandbox.exec_error = fake.exception.NotFoundError("gone")
+
+        def fail_to_poll():
+            raise fake.exception.ConnectionError("unreachable")
+
+        monkeypatch.setattr(sandbox, "poll", fail_to_poll)
+
+        with pytest.raises(SandboxTerminalError, match="terminated, or it reached its sandbox_timeout"):
+            backend.run_command(handle, "true", timeout=30, max_output_bytes=1024)
+
     def test_looks_up_a_handle_it_did_not_create(self, backend, backend_class, fake):
         """A handle can outlive the instance that made it, so the cache cannot be the only path."""
         handle, sandbox = _created(backend, fake)
@@ -1225,7 +1446,7 @@ class TestLivenessProbe:
 
         assert result.timed_out is True
         assert result.sandbox_terminated is False
-        assert "Could not check whether Modal sandbox" in caplog.text
+        assert "Could not check whether Modal sandbox sb-0 is alive" in caplog.messages
         # The handle is still cached, so the next command needs no lookup and no create.
         fake.Sandbox.from_id_error = AssertionError("a kept handle must not be looked up again")
         sandbox.process = FakeProcess(returncode=0)
@@ -1274,7 +1495,7 @@ class TestDestroy:
 
         backend.destroy(handle)
 
-        assert "Could not terminate" in caplog.text
+        assert "Could not terminate Modal sandbox sb-0" in caplog.messages
 
     def test_can_be_called_while_a_command_is_outstanding(self, backend, fake):
         """

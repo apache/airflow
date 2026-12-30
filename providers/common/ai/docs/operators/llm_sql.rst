@@ -17,13 +17,8 @@
 
 .. _howto/operator:llm_sql_query:
 
-Natural language to SQL: ``LLMSQLQueryOperator``
-================================================
-
-.. note::
-
-    Experimental: this can change or be removed in a minor release of this provider.
-    See :ref:`howto/stability`.
+Natural language to SQL: ``LLMSQLQueryOperator`` and ``@task.llm_sql``
+======================================================================
 
 Use :class:`~airflow.providers.common.ai.operators.llm_sql.LLMSQLQueryOperator` to generate
 SQL queries from natural language using an LLM.
@@ -65,7 +60,7 @@ With Object Storage
 -------------------
 
 Use ``datasource_config`` to generate queries for data stored in object storage
-(e.g., S3, GCS, local filesystem) via `DataFusion <https://datafusion.apache.org/>`_.
+(e.g., S3, GCS, Azure Blob Storage, local filesystem) via `DataFusion <https://datafusion.apache.org/>`_.
 The operator uses :class:`~airflow.providers.common.sql.config.DataSourceConfig`
 to register the object storage source as a table so the LLM can include it in
 the schema context.
@@ -74,7 +69,9 @@ the schema context.
 
     Object-storage schema introspection requires the ``datafusion`` extra of
     ``apache-airflow-providers-common-sql``. Install it with
-    ``pip install "apache-airflow-providers-common-sql[datafusion]"``.
+    ``pip install "apache-airflow-providers-common-sql[datafusion]"``. ``common.sql`` pins
+    ``datafusion`` below 52 because the DataFusion 52 crate is not supported with
+    ``iceberg-core``.
 
 .. exampleinclude:: /../../ai/src/airflow/providers/common/ai/example_dags/example_llm_sql.py
     :language: python
@@ -153,7 +150,8 @@ Human-in-the-Loop Approval
 Set ``require_approval=True`` to pause the task after SQL generation and wait
 for a human reviewer to approve the query before it is returned.
 When ``allow_modifications=True``, the reviewer can also edit the SQL; the
-modified query is re-validated against the same safety rules automatically.
+modified query is re-validated against the same safety rules automatically, unless
+``validate_sql=False``.
 ``approval_timeout`` and ``on_approval_timeout`` behave as on
 :ref:`LLMOperator <howto/operator:llm>`:
 
@@ -175,11 +173,61 @@ By default, the operator validates generated SQL using an allowlist approach:
 
 - Only ``SELECT``, ``UNION``, ``INTERSECT``, and ``EXCEPT`` statements are allowed.
 - Multi-statement SQL (semicolon-separated) is rejected.
+- SQL comments, ``/*+ ... */`` optimizer hints included, and Unicode-escaped identifiers
+  or strings (``U&"..."``, ``U&'...'``) are rejected, also when ``allowed_sql_types`` is customized.
 - Disallowed statements (``INSERT``, ``UPDATE``, ``DELETE``, ``DROP``, etc.) raise
   :class:`~airflow.providers.common.ai.utils.sql_validation.SQLSafetyError`.
 
 You can disable validation with ``validate_sql=False`` or customize the allowed
 statement types with ``allowed_sql_types``.
+
+Restricting the tables a query may reference
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+``table_names`` only selects the schemas shown to the LLM; it does not stop the
+generated SQL from reading other tables. Set ``allowed_tables`` to reject any query
+that references a table outside the list:
+
+.. exampleinclude:: /../../ai/src/airflow/providers/common/ai/example_dags/example_llm_sql.py
+    :language: python
+    :start-after: [START howto_operator_llm_sql_allowed_tables]
+    :end-before: [END howto_operator_llm_sql_allowed_tables]
+
+Every table the query reaches is checked, including tables in subqueries and joins,
+while a CTE defined in the query is not mistaken for a table. Entries are ``table`` or
+``schema.table``, and matching ignores ASCII case. The operator has no default schema, so
+an unqualified entry only matches unqualified references: ``orders`` does not match
+``sales.orders``. Catalog-qualified references never match.
+
+SQL that cannot be checked against the list is refused as well. In practice that
+mostly means:
+
+- quoted identifiers, such as ``FROM "orders"``, because a quoted name is
+  case-sensitive on the database while the list is matched ignoring ASCII case;
+- functions sqlglot does not recognize, such as Postgres' ``age`` or
+  ``json_build_object``. List trusted ones in ``allowed_functions``;
+- table-valued functions such as ``dblink``, and ``x IN`` followed by a name or function
+  rather than a parenthesized list, which SQLite reads as a table.
+
+When ``allowed_tables`` is set, the prompt lists the allowed tables and asks for
+unquoted table names. If the model's answer is still refused, the
+refusal is sent back to the model, which can rewrite the query as many times as
+``output_retries`` allows; if it is refused every time, the task fails with
+:class:`~airflow.providers.common.ai.utils.sql_validation.SQLSafetyError`. SQL edited
+by a reviewer during Human-in-the-Loop approval is checked too, and a refusal raises
+the same error.
+``allowed_tables`` requires ``validate_sql=True`` and a SQL dialect, so the query is
+parsed the way the database reads it: set ``dialect``, or ``db_conn_id`` to detect it
+from the database hook. Omit ``allowed_tables`` for no restriction; an explicit
+``None`` is rejected like an empty list, so a list read from a missing Variable cannot
+turn the check off. It is not a template field, so the list is fixed when the Dag is
+parsed.
+
+The check uses the same matching as ``SQLToolset(allowed_tables=...)``, except that
+``SQLToolset`` resolves unqualified entries through its ``schema`` argument. Like
+``SQLToolset``'s allow-list, it fails closed but is only as exact as the SQL parser,
+so it is not a security boundary: pair it with least-privilege grants for the
+database user that runs the generated query.
 
 Logging
 -------
@@ -188,3 +236,6 @@ After each LLM call, the operator logs a summary with model name, token usage,
 and request count at INFO level. At DEBUG level, the generated SQL is also
 logged (truncated to 500 characters). See :ref:`AgentOperator logging <howto/operator:agent>`
 for details on the log format.
+
+Like :doc:`llm`, the operator also pushes ``usage``, ``run_id`` and the model name to
+XCom, on a failed run too. See :doc:`../observability`.

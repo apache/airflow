@@ -33,9 +33,12 @@ import {
   useClearTaskInstanceDefaultOptions,
   useDefaultGraphDirection,
   useDefaultLandingPage,
+  useDefaultMatchAnywhere,
+  useDefaultShowAllDependencies,
   useDefaultTaskInstanceTab,
   useDefaultTaskGroupsExpanded,
   useMarkTaskInstanceDefaultOptions,
+  useShowDagsListRecentTasks,
   type LandingPageOption,
 } from "src/hooks/useUserSettings";
 import { useDocumentTitle } from "src/utils";
@@ -173,6 +176,7 @@ export const Settings = () => {
 
   const [graphDirection, setGraphDirection] = useDefaultGraphDirection();
   const [taskGroupsExpanded, setTaskGroupsExpanded] = useDefaultTaskGroupsExpanded();
+  const [showAllDependencies, setShowAllDependencies] = useDefaultShowAllDependencies();
   const [clearRunOptions, setClearRunOptions] = useClearRunDefaultOptions();
   const [clearTaskOptions, setClearTaskOptions] = useClearTaskInstanceDefaultOptions();
   const [preventRunningTask, setPreventRunningTask] = useClearPreventRunningTaskDefault();
@@ -180,6 +184,8 @@ export const Settings = () => {
   const [markTaskOptions, setMarkTaskOptions] = useMarkTaskInstanceDefaultOptions();
   const [defaultTaskInstanceTab, setDefaultTaskInstanceTab] = useDefaultTaskInstanceTab();
   const [defaultLandingPage, setDefaultLandingPage] = useDefaultLandingPage();
+  const [matchAnywhere, setMatchAnywhere] = useDefaultMatchAnywhere();
+  const [showRecentTasks, setShowRecentTasks] = useShowDagsListRecentTasks();
 
   const taskInstanceTabOptions: Array<SelectOption<DefaultTaskInstanceTab>> = [
     { label: translate("dag:tabs.logs"), value: "logs" },
@@ -235,6 +241,34 @@ export const Settings = () => {
             value={defaultLandingPage}
           />
         </Section>
+        <Section title={translate("settings.search.title")}>
+          <SettingRow
+            control={
+              <Switch
+                aria-label={translate("settings.search.matchAnywhere.label")}
+                checked={matchAnywhere}
+                data-testid="default-match-anywhere"
+                onCheckedChange={(event) => setMatchAnywhere(event.checked)}
+              />
+            }
+            helper={translate("settings.search.matchAnywhere.helper")}
+            label={translate("settings.search.matchAnywhere.label")}
+          />
+        </Section>
+        <Section title={translate("settings.dagsList.title")}>
+          <SettingRow
+            control={
+              <Switch
+                aria-label={translate("settings.dagsList.recentTasks.label")}
+                checked={showRecentTasks}
+                data-testid="dags-list-show-recent-tasks"
+                onCheckedChange={(event) => setShowRecentTasks(event.checked)}
+              />
+            }
+            helper={translate("settings.dagsList.recentTasks.helper")}
+            label={translate("settings.dagsList.recentTasks.label")}
+          />
+        </Section>
         <Section title={translate("settings.graph.title")}>
           <SettingRow
             control={
@@ -255,6 +289,18 @@ export const Settings = () => {
             options={directionOptions}
             testId="default-graph-direction"
             value={graphDirection}
+          />
+          <SettingRow
+            control={
+              <Switch
+                aria-label={translate("settings.graph.showAllDependencies.label")}
+                checked={showAllDependencies}
+                data-testid="default-show-all-dependencies"
+                onCheckedChange={(event) => setShowAllDependencies(event.checked)}
+              />
+            }
+            helper={translate("settings.graph.showAllDependencies.helper")}
+            label={translate("settings.graph.showAllDependencies.label")}
           />
         </Section>
         <Section title={translate("settings.clearing.title")}>

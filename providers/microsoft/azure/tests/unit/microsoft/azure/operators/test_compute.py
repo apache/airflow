@@ -43,16 +43,7 @@ class TestAzureVirtualMachineStartOperator:
         assert op.wait_for_completion is True
         assert op.azure_conn_id == CONN_ID
 
-    def test_template_fields(self):
-        op = AzureVirtualMachineStartOperator(
-            task_id="start_vm",
-            resource_group_name=RESOURCE_GROUP,
-            vm_name=VM_NAME,
-        )
-        assert "resource_group_name" in op.template_fields
-        assert "vm_name" in op.template_fields
-
-    @patch("airflow.providers.microsoft.azure.operators.compute.AzureComputeHook")
+    @patch("airflow.providers.microsoft.azure.operators.compute.AzureComputeHook", autospec=True)
     def test_execute_start_instance(self, mock_hook_cls):
         op = AzureVirtualMachineStartOperator(
             task_id="start_vm",
@@ -67,7 +58,7 @@ class TestAzureVirtualMachineStartOperator:
             wait_for_completion=True,
         )
 
-    @patch("airflow.providers.microsoft.azure.operators.compute.AzureComputeHook")
+    @patch("airflow.providers.microsoft.azure.operators.compute.AzureComputeHook", autospec=True)
     def test_execute_start_instance_no_wait(self, mock_hook_cls):
         op = AzureVirtualMachineStartOperator(
             task_id="start_vm",
@@ -95,7 +86,7 @@ class TestAzureVirtualMachineStopOperator:
         assert op.vm_name == VM_NAME
         assert op.wait_for_completion is True
 
-    @patch("airflow.providers.microsoft.azure.operators.compute.AzureComputeHook")
+    @patch("airflow.providers.microsoft.azure.operators.compute.AzureComputeHook", autospec=True)
     def test_execute_stop_instance(self, mock_hook_cls):
         op = AzureVirtualMachineStopOperator(
             task_id="stop_vm",
@@ -122,7 +113,7 @@ class TestAzureVirtualMachineRestartOperator:
         assert op.vm_name == VM_NAME
         assert op.wait_for_completion is True
 
-    @patch("airflow.providers.microsoft.azure.operators.compute.AzureComputeHook")
+    @patch("airflow.providers.microsoft.azure.operators.compute.AzureComputeHook", autospec=True)
     def test_execute_restart_instance(self, mock_hook_cls):
         op = AzureVirtualMachineRestartOperator(
             task_id="restart_vm",

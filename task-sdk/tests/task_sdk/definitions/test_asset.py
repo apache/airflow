@@ -38,11 +38,28 @@ from airflow.sdk.definitions.asset import (
 )
 from airflow.sdk.definitions.dag import DAG
 from airflow.sdk.io import ObjectStoragePath
+from airflow.sdk.serde import DATA, deserialize, serialize
 from airflow.serialization.definitions.assets import SerializedAsset, SerializedAssetAny
 
 from tests_common.test_utils.dag import create_scheduler_dag
 
 ASSET_MODULE_PATH = "airflow.sdk.definitions.asset"
+
+
+@pytest.mark.parametrize(
+    ("condition", "requires_batching"),
+    [
+        (Asset("a"), False),
+        (AssetAll(), False),
+        (AssetAll(Asset("a")), False),
+        (Asset("a") | Asset("b"), False),
+        (Asset("a") & Asset("b"), True),
+        (Asset("a") | (Asset("b") & Asset("c")), True),
+        (AssetAll(Asset("a") | (Asset("b") & Asset("c"))), True),
+    ],
+)
+def test_asset_condition_requires_batching(condition, requires_batching):
+    assert condition.requires_batching is requires_batching
 
 
 @pytest.mark.parametrize(
@@ -429,6 +446,32 @@ class TestAssetUniqueKey:
     def test_from_profile(self, name, uri, expected_asset_unique_key):
         profile = AssetProfile(name=name, uri=uri, type="Asset")
         assert AssetUniqueKey.from_profile(profile) == expected_asset_unique_key
+
+
+class TestAssetDescription:
+    @pytest.mark.parametrize(
+        "kwargs",
+        [
+            pytest.param({"name": "orders"}, id="name-only"),
+            pytest.param({"uri": "s3://bucket/orders"}, id="uri-only"),
+            pytest.param({"name": "orders", "uri": "s3://bucket/orders"}, id="name-and-uri"),
+        ],
+    )
+    def test_is_kept_for_every_way_of_naming_an_asset(self, kwargs):
+        assert Asset(**kwargs, description="One row per order").description == "One row per order"
+
+    def test_unset_description_is_left_out_of_serialized_data(self):
+        """Task SDK versions without the field build an asset from every serialized key."""
+        assert "description" not in serialize(Asset("orders"))[DATA]
+
+    def test_description_survives_serialization(self):
+        restored = deserialize(serialize(Asset("orders", description="One row per order")))
+
+        assert restored == Asset("orders", description="One row per order")
+
+    def test_rejects_a_value_that_is_not_a_string(self):
+        with pytest.raises(TypeError):
+            Asset("orders", description=["One row per order"])
 
 
 class TestAssetSubclasses:

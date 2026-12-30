@@ -26,9 +26,14 @@ Accepted
 > **Note:** The inbound half of this decision — the argument-binding spec — is implemented in
 > [apache/airflow#69757](https://github.com/apache/airflow/pull/69757) (Python and server side).
 > The Go SDK runtime that consumes the spec lands in
-> [#70209](https://github.com/apache/airflow/pull/70209), and per-map-index bindings for mapped
-> stubs in [#70570](https://github.com/apache/airflow/pull/70570). Decision G is forward-looking
+> [#70209](https://github.com/apache/airflow/pull/70209). Per-map-index bindings for mapped stubs
+> are designed in [ADR-0016](0016-mapped-tasks-across-lang-sdks.md), which resolves them on the
+> worker instead of at `ti_run`. Decision G is forward-looking
 > and not yet implemented; it is recorded here because the wire contract was designed to admit it.
+>
+> **Amended by [ADR-0016](0016-mapped-tasks-across-lang-sdks.md):** it defines the bindings of a mapped stub task, and supports three forms rejected below,
+> a `.map()`, `.zip()` or `.concat()` result as an expand argument, a mapped upstream's aggregated output, and a stub task with arguments inside a mapped task group.
+> Passing a `.map()`, `.zip()` or `.concat()` result whole, to an unmapped task or through `partial()` to a mapped one, stays rejected.
 
 ## Context
 
@@ -256,6 +261,11 @@ modes. It is also why the spec is deliberately not `@task.stub`-shaped — no fi
 natively authored call. (Its docstrings still say "stub", reflecting the only producer that
 exists today; that is wording to revisit, not a constraint in the format.)
 
+A runtime that holds its own Dag may resolve call arguments from that Dag rather than from the
+delivered spec. The spec stays the recorded and displayed form, which keeps one wire format across
+both authoring modes. The Go SDK reads the delivered bindings and the Java SDK resolves locally;
+both emit the same spec.
+
 ### H. Scope: what does not cross the boundary
 
 The following raise when the Dag is serialized, rather than being silently dropped or deferred to
@@ -278,7 +288,7 @@ binding contract engages. An argless stub whose *signature* would violate one of
 
 Deferred rather than rejected: mapped (`.expand()`) stubs capture no spec and keep today's
 ignored-argument behavior until
-[#70570](https://github.com/apache/airflow/pull/70570); `value_schema` for mapped bindings is
+[ADR-0016](0016-mapped-tasks-across-lang-sdks.md) is implemented; `value_schema` for mapped bindings is
 tracked in [#70523](https://github.com/apache/airflow/issues/70523).
 
 ### Alternatives Considered

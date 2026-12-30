@@ -20,6 +20,66 @@
 Changelog
 ---------
 
+.. note::
+  Managed Agents is experimental from this release: ``AnthropicAgentSessionOperator``, the
+  agent, environment and session methods of ``AnthropicHook``, the ``SessionStatus``,
+  ``SessionPollResult`` and ``BudgetSpec`` types, and ``AnthropicAgentSessionError``,
+  ``AnthropicSessionBudgetExceeded`` and ``AnthropicAgentSessionTimeout`` can change or be
+  removed in a minor release. Anthropic's Managed Agents API is in beta, and these features
+  follow it. See :doc:`stability`.
+
+.. note::
+  On Airflow 3.3 or later, killing a deferred ``AnthropicBatchSensor`` (for example, marking it failed or
+  successful, or clearing it) no longer cancels the Message Batch. Airflow calls a trigger's ``on_kill``
+  when a user kills a deferred task (see
+  :ref:`Writing Deferrable Operators <apache-airflow:deferring/writing>`), and the sensor's trigger used to
+  cancel the batch there. The sensor does not own the batch it waits for, so it now leaves the batch
+  running. To stop the batch, cancel it yourself.
+  Sensors that are already deferred when you upgrade still cancel the batch.
+  A sensor deferred by an upgraded worker fails if a triggerer on an older provider picks it up, either during
+  a rolling upgrade or after a rollback. Clear the task once workers and triggerers run the same version.
+  (With ``soft_fail`` or ``never_fail``, the task is skipped instead.)
+
+1.2.1
+.....
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Fail fast on permanent Anthropic batch poll errors (#70177)``
+
+Doc-only
+~~~~~~~~
+
+* ``Document Managed Agents as a first-party feature (#72306)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``[main] Upgrade important CI environment (#76278)``
+   * ``Prepare providers release 2026-10-20 (#75209)``
+
+1.2.0
+.....
+
+Features
+~~~~~~~~
+
+* ``Add async client to 'AnthropicHook' (#73967)``
+
+Misc
+~~~~
+
+* ``Drop support for Python 3.10 (#74157)``
+
+Doc-only
+~~~~~~~~
+
+* ``Update provider READMEs for the Python 3.11 baseline (#74158)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``[main] Upgrade important CI environment (#73629)``
+
 1.1.0
 .....
 

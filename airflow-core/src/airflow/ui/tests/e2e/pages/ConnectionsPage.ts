@@ -121,13 +121,9 @@ export class ConnectionsPage extends BasePage {
   }
 
   public async connectionExists(connectionId: string): Promise<boolean> {
-    const emptyState = await this.emptyState.isVisible({ timeout: 1000 }).catch(() => false);
+    const emptyState = await this.emptyState.isVisible().catch(() => false);
 
-    if (emptyState) {
-      return false;
-    }
-
-    return (await this.findConnectionRow(connectionId)) !== undefined;
+    return !emptyState && (await this.findConnectionRow(connectionId)) !== undefined;
   }
 
   public async createConnection(details: ConnectionDetails): Promise<void> {
@@ -338,11 +334,9 @@ export class ConnectionsPage extends BasePage {
             return false;
           }
 
-          if (searchTerm === "") {
-            return ids.length > 0;
-          }
-
-          return ids.every((id) => id.toLowerCase().includes(searchTerm.toLowerCase()));
+          return searchTerm === ""
+            ? ids.length > 0
+            : ids.every((id) => id.toLowerCase().includes(searchTerm.toLowerCase()));
         },
         { message: "Search results did not match search term", timeout: 30_000 },
       )
@@ -363,19 +357,15 @@ export class ConnectionsPage extends BasePage {
   }
 
   private async findConnectionRow(connectionId: string): Promise<Locator | undefined> {
-    const hasSearch = await this.searchInput.isVisible({ timeout: 500 }).catch(() => false);
+    const hasSearch = await this.searchInput.isVisible().catch(() => false);
 
-    if (hasSearch) {
-      return await this.findConnectionRowUsingSearch(connectionId);
-    }
-
-    return undefined;
+    return hasSearch ? this.findConnectionRowUsingSearch(connectionId) : undefined;
   }
 
   private async findConnectionRowUsingSearch(connectionId: string): Promise<Locator | undefined> {
     await this.searchConnections(connectionId);
 
-    const isTableVisible = await this.connectionsTable.isVisible({ timeout: 5000 }).catch(() => false);
+    const isTableVisible = await this.connectionsTable.isVisible().catch(() => false);
 
     if (!isTableVisible) {
       return undefined;
@@ -383,13 +373,9 @@ export class ConnectionsPage extends BasePage {
 
     const row = this.page.locator(DATA_ROWS).filter({ hasText: connectionId }).first();
 
-    const rowExists = await row.isVisible({ timeout: 3000 }).catch(() => false);
+    const rowExists = await row.isVisible().catch(() => false);
 
-    if (!rowExists) {
-      return undefined;
-    }
-
-    return row;
+    return rowExists ? row : undefined;
   }
 
   private async waitForConnectionsListLoad(): Promise<void> {

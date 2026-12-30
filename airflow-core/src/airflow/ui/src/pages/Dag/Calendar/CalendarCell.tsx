@@ -49,7 +49,7 @@ export const CalendarCell = ({
   marginRight,
   viewMode = "total",
 }: Props) => {
-  const computedMarginRight = marginRight ?? (index !== undefined && index % 7 === 6 ? "8px" : "0");
+  const computedMarginRight = marginRight ?? (index !== undefined && index % 7 === 6 ? "2" : "0");
 
   const relevantCount =
     viewMode === "failed" ? (cellData?.counts.failed ?? 0) : (cellData?.counts.total ?? 0);
@@ -66,10 +66,7 @@ export const CalendarCell = ({
     ? Object.entries(cellData.counts)
         .filter(
           ([key, value]) =>
-            key !== "total" &&
-            key !== "backfill" &&
-            value > 0 &&
-            (viewMode === "failed" ? key === "failed" : true),
+            key !== "total" && key !== "backfill" && value > 0 && (viewMode !== "failed" || key === "failed"),
         )
         .map(([key]) => key)
     : [];
@@ -88,7 +85,7 @@ export const CalendarCell = ({
       alignItems="center"
       data-testid="deadline-indicator"
       display="flex"
-      fontSize="10px"
+      fontSize="2xs"
       height="100%"
       justifyContent="center"
       left="0"
@@ -125,7 +122,7 @@ export const CalendarCell = ({
   const cellBox = isMixedState ? (
     <Box
       _hover={hasData ? { transform: "scale(1.1)" } : {}}
-      borderRadius="2px"
+      borderRadius="xs"
       cursor={hasData ? "pointer" : "default"}
       data-has-data={hasData ? "true" : "false"}
       data-states={runStates.join(" ")}
@@ -158,7 +155,7 @@ export const CalendarCell = ({
     <Box
       _hover={hasData ? { transform: "scale(1.1)" } : {}}
       bg={backgroundColor}
-      borderRadius="2px"
+      borderRadius="xs"
       cursor={hasData ? "pointer" : "default"}
       data-has-data={hasData ? "true" : "false"}
       data-states={runStates.join(" ")}

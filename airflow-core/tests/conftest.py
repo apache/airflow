@@ -17,7 +17,6 @@
 from __future__ import annotations
 
 import json
-import logging
 import os
 import sys
 import zipfile
@@ -26,8 +25,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
-
-from tests_common.test_utils.log_handlers import non_pytest_handlers
 
 # We should set these before loading _any_ of the rest of airflow so that the
 # unit test mode config is set as early as possible.
@@ -42,39 +39,6 @@ collect_ignore = [
     "tests/unit/dags_corrupted/test_impersonation_custom.py",
     "tests_common/test_utils/perf/dags/elastic_dag.py",
 ]
-
-
-@pytest.fixture
-def reset_environment():
-    """Resets env variables."""
-    init_env = os.environ.copy()
-    yield
-    changed_env = os.environ
-    for key in changed_env:
-        if key not in init_env:
-            del os.environ[key]
-        else:
-            os.environ[key] = init_env[key]
-
-
-def remove_non_pytest_log_handlers(logger, *classes):
-    for handler in non_pytest_handlers(logger.handlers):
-        logger.removeHandler(handler)
-
-
-def remove_all_non_pytest_log_handlers():
-    # Remove handlers from the root logger
-    remove_non_pytest_log_handlers(logging.getLogger())
-    # Remove handlers from all other loggers
-    for logger_name in logging.root.manager.loggerDict:
-        remove_non_pytest_log_handlers(logging.getLogger(logger_name))
-
-
-@pytest.fixture
-def clear_all_logger_handlers():
-    remove_all_non_pytest_log_handlers()
-    yield
-    remove_all_non_pytest_log_handlers()
 
 
 @contextmanager
@@ -163,10 +127,93 @@ if TYPE_CHECKING:
     def time_machine() -> TimeMachineFixture: ...
 
 
+@pytest.fixture
+def in_process_execution_api():
+    """
+    Provide an in-process Execution API server with its own async engine.
+
+    Pooled async connections are bound to the event loop that opened them. A fresh engine keeps the
+    server's loop from checking out connections that earlier tests opened on other loops.
+    """
+    import asyncio
+    from contextlib import asynccontextmanager
+
+    import httpx2
+    from a2wsgi import ASGIMiddleware
+    from fastapi.testclient import TestClient
+
+    from airflow import settings
+    from airflow.api_fastapi.execution_api.app import InProcessExecutionAPI
+
+    previous_engine, previous_session_factory = settings.async_engine, settings.AsyncSession
+    disposed = False
+    try:
+        api = InProcessExecutionAPI()
+        app = api.app
+        settings._configure_async_session()
+        engine = settings.async_engine
+        original_lifespan = app.router.lifespan_context
+
+        @asynccontextmanager
+        async def lifespan(app):
+            nonlocal disposed
+            try:
+                async with original_lifespan(app):
+                    yield
+            finally:
+                disposed = True
+                if engine is not None:
+                    await engine.dispose()
+
+        app.router.lifespan_context = lifespan
+        # TestClient owns the lifespan and loop, so cleanup cannot be delayed until transport collection.
+        with TestClient(app) as client:
+            assert client.portal is not None
+            loop = client.portal.call(asyncio.get_running_loop)
+            with httpx2.WSGITransport(app=ASGIMiddleware(app, loop=loop)) as transport:
+                api.transport = transport
+                yield api
+    finally:
+        try:
+            if not disposed:
+                # Setup failed before the lifespan started; this engine has no loop-bound connections yet.
+                engine = settings.async_engine
+                if engine is not None and engine is not previous_engine:
+                    asyncio.run(engine.dispose())
+        finally:
+            settings.async_engine, settings.AsyncSession = previous_engine, previous_session_factory
+
+
 @pytest.fixture(autouse=True)
-def _clear_in_process_api_cache():
-    """Clear the cached InProcessExecutionAPI after each test to prevent state leakage."""
+def _release_cadwyn_route_caches():
+    """
+    Let the Execution API apps that a test built be garbage collected.
+
+    Cadwyn 9.0.0 to 9.2.0 keep every route that has migrated a request body, and through it its app,
+    in two module-level caches for the rest of the process; reported at
+    https://github.com/zmievsa/cadwyn/issues/706. Remove once the minimum Cadwyn version has the fix;
+    tracked at https://github.com/apache/airflow/issues/78884
+    """
+    yield
+    cadwyn_enums = sys.modules.get("cadwyn_core.structure.versions._enums")
+    for name in ("_CAN_BODY_HAVE_LAZY_ITERATORS", "_CAN_LAZY_ITEMS_BE_PLAIN_ENUM_COPIES"):
+        if isinstance(cache := getattr(cadwyn_enums, name, None), dict):
+            cache.clear()
+
+
+@pytest.fixture(autouse=True)
+def _reset_in_process_api():
+    """
+    Remove what a test added to the cached InProcessExecutionAPI, and keep the API itself.
+
+    Building a new one per test costs seconds, and about 50 MiB that the process never gives back.
+    """
     yield
     supervisor_module = sys.modules.get("airflow.sdk.execution_time.supervisor")
-    if supervisor_module is not None:
-        supervisor_module.in_process_api_server.cache_clear()
+    if supervisor_module is None:
+        return
+    in_process_api_server = supervisor_module.in_process_api_server
+    if in_process_api_server.cache_info().currsize:
+        from airflow.api_fastapi.common.dagbag import dag_bag_from_app
+
+        in_process_api_server().app.dependency_overrides.pop(dag_bag_from_app, None)

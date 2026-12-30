@@ -47,7 +47,7 @@ from tests_common.test_utils.version_compat import (
 if AIRFLOW_V_3_2_PLUS:
     from airflow.dag_processing.dagbag import DagBag
 else:
-    from airflow.models.dagbag import DagBag  # type: ignore[attr-defined, no-redef]
+    from airflow.models.dagbag import DagBag  # type: ignore[no-redef]
 
 pytestmark = pytest.mark.db_test
 
@@ -72,12 +72,17 @@ class TestTimedeltaSensor:
         if AIRFLOW_V_3_3_PLUS:
             self.dagbag = DagBag(dag_folder=DEV_NULL)
         else:
-            self.dagbag = DagBag(dag_folder=DEV_NULL, include_examples=False)  # type: ignore[call-arg]
+            self.dagbag = DagBag(dag_folder=DEV_NULL, include_examples=False)
         self.dag = DAG(TEST_DAG_ID, schedule=timedelta(days=1), start_date=DEFAULT_DATE)
 
     def test_timedelta_sensor(self, mocker):
         op = TimeDeltaSensor(task_id="timedelta_sensor_check", delta=timedelta(seconds=2), dag=self.dag)
-        op.execute({"dag_run": mocker.MagicMock(run_after=DEFAULT_DATE), "data_interval_end": DEFAULT_DATE})
+        op.execute(
+            {
+                "dag_run": mocker.MagicMock(spec=["run_after"], run_after=DEFAULT_DATE),
+                "data_interval_end": DEFAULT_DATE,
+            }
+        )
 
 
 @pytest.mark.parametrize(
@@ -182,7 +187,7 @@ class TestTimeDeltaSensorAsync:
         [False, True],
     )
     def test_timedelta_sensor(self, mocker, should_defer):
-        defer_mock = mocker.patch(DEFER_PATH)
+        defer_mock = mocker.patch(DEFER_PATH, autospec=True)
         delta = timedelta(hours=1)
         with pytest.warns(AirflowProviderDeprecationWarning):
             op = TimeDeltaSensorAsync(task_id="timedelta_sensor_check", delta=delta, dag=self.dag)
@@ -201,8 +206,8 @@ class TestTimeDeltaSensorAsync:
         [False, True],
     )
     def test_wait_sensor(self, mocker, should_defer):
-        defer_mock = mocker.patch(DEFER_PATH)
-        sleep_mock = mocker.patch("airflow.providers.standard.sensors.time_delta.sleep")
+        defer_mock = mocker.patch(DEFER_PATH, autospec=True)
+        sleep_mock = mocker.patch("airflow.providers.standard.sensors.time_delta.sleep", autospec=True)
         wait_time = timedelta(seconds=30)
         op = WaitSensor(
             task_id="wait_sensor_check", time_to_wait=wait_time, dag=self.dag, deferrable=should_defer
@@ -257,7 +262,7 @@ class TestTimeDeltaSensorAsync:
 
     @pytest.mark.parametrize("delta", [timedelta(minutes=1), 1, "{{ 1*2 }}"])
     def test_time_delta_sensor_templating(self, mocker, delta):
-        defer_mock = mocker.patch(DEFER_PATH)
+        defer_mock = mocker.patch(DEFER_PATH, autospec=True)
         op = TimeDeltaSensor(task_id="time_sensor_check", delta=delta, dag=self.dag, deferrable=True)
 
         time = pendulum.datetime(year=2024, month=8, day=1, tz="UTC")
@@ -290,7 +295,7 @@ class TestTimeDeltaSensorAsync:
         [timedelta(minutes=1), 1, "{{ 1*2 }}"],
     )
     def test_wait_sensor_templating(self, mocker, time_to_wait):
-        defer_mock = mocker.patch(DEFER_PATH)
+        defer_mock = mocker.patch(DEFER_PATH, autospec=True)
         op = WaitSensor(task_id="wait_sensor_check", time_to_wait=time_to_wait, dag=self.dag, deferrable=True)
 
         with time_machine.travel(pendulum.datetime(year=2024, month=8, day=1, tz="UTC"), tick=False):

@@ -23,14 +23,15 @@ import uuid
 from collections.abc import Sequence
 from enum import Enum
 from functools import cached_property
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from googleapiclient.errors import HttpError
 
-from airflow.providers.common.compat.sdk import AirflowException, conf
+from airflow.providers.common.compat.sdk import AirflowException, ResumableJobMixin, conf
 from airflow.providers.google.cloud.hooks.dataflow import (
     DEFAULT_DATAFLOW_LOCATION,
     DataflowHook,
+    DataflowJobStatus,
 )
 from airflow.providers.google.cloud.links.dataflow import DataflowJobLink, DataflowPipelineLink
 from airflow.providers.google.cloud.operators.cloud_base import GoogleCloudBaseOperator
@@ -42,6 +43,8 @@ from airflow.providers.google.common.consts import GOOGLE_DEFAULT_DEFERRABLE_MET
 from airflow.providers.google.common.hooks.base_google import PROVIDE_PROJECT_ID
 
 if TYPE_CHECKING:
+    from pydantic import JsonValue
+
     from airflow.providers.common.compat.sdk import Context
 
 
@@ -298,6 +301,9 @@ class DataflowTemplatedJobStartOperator(GoogleCloudBaseOperator):
             https://cloud.google.com/dataflow/docs/templates/executing-templates
 
     :param deferrable: Run operator in the deferrable mode.
+    :param cancel_on_kill: If True (default), cancel the Dataflow job when the task is killed,
+        both while the operator is running and, for a deferred task, while it waits in the
+        triggerer (Airflow 3.3+).
     """
 
     template_fields: Sequence[str] = (
@@ -334,11 +340,13 @@ class DataflowTemplatedJobStartOperator(GoogleCloudBaseOperator):
         append_job_name: bool = True,
         deferrable: bool = conf.getboolean("operators", "default_deferrable", fallback=False),
         expected_terminal_state: str | None = None,
+        cancel_on_kill: bool = True,
         **kwargs,
     ) -> None:
         super().__init__(**kwargs)
 
         self.template = template
+        self.cancel_on_kill = cancel_on_kill
         self.job_name = job_name
         self.options = options or {}
         self.dataflow_default_options = dataflow_default_options or {}
@@ -437,6 +445,7 @@ class DataflowTemplatedJobStartOperator(GoogleCloudBaseOperator):
                 poll_sleep=self.poll_sleep,
                 impersonation_chain=self.impersonation_chain,
                 cancel_timeout=self.cancel_timeout,
+                cancel_on_kill=self.cancel_on_kill,
             ),
             method_name=GOOGLE_DEFAULT_DEFERRABLE_METHOD_NAME,
         )
@@ -453,7 +462,10 @@ class DataflowTemplatedJobStartOperator(GoogleCloudBaseOperator):
         return job_id
 
     def on_kill(self) -> None:
+        """Cancel the running job; a kill of a deferred task cancels through the trigger instead."""
         self.log.info("On kill.")
+        if not self.cancel_on_kill:
+            return
         if self.job is not None:
             self.log.info("Cancelling job %s", self.job_name)
             self.hook.cancel_job(
@@ -464,7 +476,7 @@ class DataflowTemplatedJobStartOperator(GoogleCloudBaseOperator):
             )
 
 
-class DataflowStartFlexTemplateOperator(GoogleCloudBaseOperator):
+class DataflowStartFlexTemplateOperator(ResumableJobMixin, GoogleCloudBaseOperator):
     """
     Starts a Dataflow Job with a Flex Template.
 
@@ -525,14 +537,23 @@ class DataflowStartFlexTemplateOperator(GoogleCloudBaseOperator):
         Service Account Token Creator IAM role to the directly preceding identity, with first
         account from the list granting this role to the originating account (templated).
     :param deferrable: Run operator in the deferrable mode.
+    :param cancel_on_kill: If True (default), cancel the Dataflow job when the task is killed,
+        both while the operator is running and, for a deferred task, while it waits in the
+        triggerer (Airflow 3.3+).
     :param expected_terminal_state: The expected final status of the operator on which the corresponding
         Airflow task succeeds. When not specified, it will be determined by the hook.
     :param append_job_name: True if unique suffix has to be appended to job name.
     :param poll_sleep: The time in seconds to sleep between polling Google
         Cloud Platform for the dataflow job status while the job is in the
         JOB_STATE_RUNNING state.
+    :param durable: In synchronous mode, when ``True`` (the default), the launched Dataflow job id is
+        persisted to task state before polling begins. On retry, the operator uses the saved id to
+        reconnect to the existing job rather than launching a duplicate.
+        Set to ``False`` to always launch fresh on retry.
+        Requires Airflow 3.3+; no-op on earlier versions.
     """
 
+    external_id_key = "dataflow_job_id"
     template_fields: Sequence[str] = ("body", "location", "project_id", "gcp_conn_id")
     operator_extra_links = (DataflowJobLink(),)
 
@@ -550,11 +571,18 @@ class DataflowStartFlexTemplateOperator(GoogleCloudBaseOperator):
         append_job_name: bool = True,
         expected_terminal_state: str | None = None,
         poll_sleep: int = 10,
+        cancel_on_kill: bool = True,
+        durable: bool | None = None,
         *args,
         **kwargs,
     ) -> None:
+        # Named here (not left to **kwargs) so default_args reaches it on every
+        # supported Airflow version.
+        if durable is not None:
+            kwargs["durable"] = durable
         super().__init__(*args, **kwargs)
         self.body = body
+        self.cancel_on_kill = cancel_on_kill
         self.location = location
         self.project_id = project_id
         self.gcp_conn_id = gcp_conn_id
@@ -598,22 +626,17 @@ class DataflowStartFlexTemplateOperator(GoogleCloudBaseOperator):
         if self.append_job_name:
             self._append_uuid_to_job_name()
 
-        def set_current_job(current_job):
-            self.job = current_job
-            DataflowJobLink.persist(
-                context=context, project_id=self.project_id, region=self.location, job_id=self.job.get("id")
-            )
-
         if not self.deferrable:
-            self.job = self.hook.start_flex_template(
-                body=self.body,
-                location=self.location,
-                project_id=self.project_id,
-                on_new_job_callback=set_current_job,
-            )
-            job_id = self.hook.extract_job_id(self.job)
-            context["task_instance"].xcom_push(key="job_id", value=job_id)
-            return self.job
+            # A reconnect returns what poll_until_complete returns, so read the job from self.job instead.
+            self.execute_resumable(context)
+            job = cast("dict", self.job)
+            if job["currentState"] not in DataflowJobStatus.TERMINAL_STATES:
+                # The job outlives the task (streaming, or wait_until_finished=False). Forget it, so a
+                # later clear launches again instead of reattaching and succeeding with nothing launched.
+                if (store := context.get("task_state_store")) is not None:
+                    store.delete(self.external_id_key)
+            context["task_instance"].xcom_push(key="job_id", value=self.hook.extract_job_id(job))
+            return job
 
         self.job = self.hook.launch_job_with_flex_template(
             body=self.body,
@@ -633,9 +656,59 @@ class DataflowStartFlexTemplateOperator(GoogleCloudBaseOperator):
                 poll_sleep=self.poll_sleep,
                 impersonation_chain=self.impersonation_chain,
                 cancel_timeout=self.cancel_timeout,
+                drain_pipeline=self.drain_pipeline,
+                cancel_on_kill=self.cancel_on_kill,
             ),
             method_name=GOOGLE_DEFAULT_DEFERRABLE_METHOD_NAME,
         )
+
+    def _set_current_job(self, job: dict, context: Context) -> None:
+        self.job = job
+        DataflowJobLink.persist(
+            context=context, project_id=self.project_id, region=self.location, job_id=job.get("id")
+        )
+
+    def submit_job(self, context: Context) -> JsonValue:
+        job = self.hook.launch_job_with_flex_template(
+            body=self.body, location=self.location, project_id=self.project_id
+        )
+        self._set_current_job(job, context)
+        return self.hook.extract_job_id(job)
+
+    def get_job_status(self, external_id: JsonValue, context: Context) -> str:
+        """Query the job state; a missing job degrades to a not_found sentinel."""
+        try:
+            job = self.hook.get_job(
+                job_id=str(external_id), project_id=self.project_id, location=self.location
+            )
+        except HttpError as err:
+            if err.resp.status == 404:
+                return "not_found"
+            raise
+        self._set_current_job(job, context)
+        return job["currentState"]
+
+    def is_job_active(self, status: str) -> bool:
+        return status in (
+            DataflowJobStatus.JOB_STATE_RUNNING,
+            DataflowJobStatus.JOB_STATE_PENDING,
+            DataflowJobStatus.JOB_STATE_QUEUED,
+            DataflowJobStatus.JOB_STATE_STOPPED,
+        )
+
+    def is_job_succeeded(self, status: str) -> bool:
+        return status == DataflowJobStatus.JOB_STATE_DONE
+
+    def poll_until_complete(self, external_id: JsonValue, context: Context) -> None:
+        job_id = str(external_id)
+        # The job is looked up by id; the name is only used to find a job when no id is given.
+        self.hook.wait_for_done(
+            job_name="", location=self.location, project_id=self.project_id, job_id=job_id
+        )
+        self.job = self.hook.get_job(job_id=job_id, project_id=self.project_id, location=self.location)
+
+    def get_job_result(self, external_id: JsonValue, context: Context) -> dict[str, str] | None:
+        return self.job
 
     def _append_uuid_to_job_name(self):
         job_body = self.body.get("launch_parameter") or self.body.get("launchParameter")
@@ -658,7 +731,10 @@ class DataflowStartFlexTemplateOperator(GoogleCloudBaseOperator):
         return job
 
     def on_kill(self) -> None:
+        """Cancel the running job; a kill of a deferred task cancels through the trigger instead."""
         self.log.info("On kill.")
+        if not self.cancel_on_kill:
+            return
         if self.job is not None:
             self.hook.cancel_job(
                 job_id=self.job.get("id"),
@@ -689,10 +765,13 @@ class DataflowStartYamlJobOperator(GoogleCloudBaseOperator):
     :param append_job_name: Optional. Set to True if a unique suffix has to be appended to the `job_name`.
         Defaults to True.
     :param drain_pipeline: Optional. Set to True if you want to stop a streaming pipeline job by draining it
-        instead of canceling when killing the task instance. Note that this does not work for batch pipeline jobs
-        or in the deferrable mode. Defaults to False.
+        instead of canceling when killing the task instance. Note that this does not work for batch pipeline jobs.
+        Defaults to False.
         For more info see: https://cloud.google.com/dataflow/docs/guides/stopping-a-pipeline
     :param deferrable: Optional. Run operator in the deferrable mode.
+    :param cancel_on_kill: If True (default), cancel the Dataflow job when the task is killed,
+        both while the operator is running and, for a deferred task, while it waits in the
+        triggerer (Airflow 3.3+).
     :param expected_terminal_state: Optional. The expected terminal state of the Dataflow job at which the
         operator task is set to succeed. Defaults to 'JOB_STATE_DONE' for the batch jobs and 'JOB_STATE_RUNNING'
         for the streaming jobs.
@@ -748,10 +827,12 @@ class DataflowStartYamlJobOperator(GoogleCloudBaseOperator):
         jinja_variables: dict[str, str] | None = None,
         options: dict[str, Any] | None = None,
         impersonation_chain: str | Sequence[str] | None = None,
+        cancel_on_kill: bool = True,
         **kwargs,
     ) -> None:
         super().__init__(**kwargs)
         self.job_name = job_name
+        self.cancel_on_kill = cancel_on_kill
         self.yaml_pipeline_file = yaml_pipeline_file
         self.region = region
         self.project_id = project_id
@@ -793,6 +874,8 @@ class DataflowStartYamlJobOperator(GoogleCloudBaseOperator):
                     cancel_timeout=self.cancel_timeout,
                     expected_terminal_state=self.expected_terminal_state,
                     impersonation_chain=self.impersonation_chain,
+                    drain_pipeline=self.drain_pipeline,
+                    cancel_on_kill=self.cancel_on_kill,
                 ),
                 method_name=GOOGLE_DEFAULT_DEFERRABLE_METHOD_NAME,
             )
@@ -818,10 +901,13 @@ class DataflowStartYamlJobOperator(GoogleCloudBaseOperator):
         """
         Cancel the dataflow job if a task instance gets killed.
 
-        This method will not be called if a task instance is killed in a deferred
-        state.
+        This method is not called for a task instance killed in a deferred state;
+        on Airflow 3.3+, the trigger requests cancellation instead, honoring cancel_on_kill
+        and drain_pipeline.
         """
         self.log.info("On kill called.")
+        if not self.cancel_on_kill:
+            return
         if self.job_id:
             self.hook.cancel_job(
                 job_id=self.job_id,
@@ -1112,7 +1198,7 @@ class DataflowRunPipelineOperator(GoogleCloudBaseOperator):
             if e.resp.status == 404:
                 raise AirflowException("Pipeline with given name was not found.")
         except Exception as exc:
-            raise AirflowException("Error occurred when running Pipeline: %s", exc)
+            raise AirflowException(f"Error occurred when running Pipeline: {exc}")
 
         return self.job
 

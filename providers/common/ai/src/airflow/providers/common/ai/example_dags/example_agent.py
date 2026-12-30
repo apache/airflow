@@ -23,13 +23,18 @@ from datetime import timedelta
 from pydantic import BaseModel
 
 from airflow.providers.common.ai.operators.agent import AgentOperator
-from airflow.providers.common.ai.toolsets.hook import HookToolset
+from airflow.providers.common.ai.toolsets import HttpToolset
 from airflow.providers.common.compat.sdk import ObjectStoragePath, dag, task
 
 try:
     from airflow.providers.common.ai.toolsets.sql import SQLToolset
 except Exception:
     SQLToolset = None  # type: ignore[assignment,misc]
+
+try:
+    from pydantic_ai_harness import CodeMode
+except ImportError:
+    CodeMode = None  # type: ignore[assignment,misc]
 
 
 # [START howto_decorator_agent_structured_output_class]
@@ -89,63 +94,24 @@ if SQLToolset is not None:
 
 
 # ---------------------------------------------------------------------------
-# 2. Hook-based tools: wrap an existing hook for the agent
-# ---------------------------------------------------------------------------
-
-
-# [START howto_operator_agent_hook]
-@dag(tags=["example"])
-def example_agent_operator_hook():
-    from airflow.providers.http.hooks.http import HttpHook
-
-    http_hook = HttpHook(http_conn_id="my_api")
-
-    AgentOperator(
-        task_id="api_explorer",
-        prompt="What endpoints are available and what does /status return?",
-        llm_conn_id="pydanticai_default",
-        system_prompt="You are an API explorer. Use the tools to discover and call endpoints.",
-        toolsets=[
-            HookToolset(
-                http_hook,
-                allowed_methods=["run"],
-                tool_name_prefix="http_",
-            )
-        ],
-    )
-
-
-# [END howto_operator_agent_hook]
-
-example_agent_operator_hook()
-
-
-# ---------------------------------------------------------------------------
-# 2b. Hook-based tools against a GET-only endpoint (self-hosted models tutorial)
+# 2. HttpToolset against a GET-only endpoint (self-hosted models tutorial)
 # ---------------------------------------------------------------------------
 
 
 # [START howto_agent_self_hosted]
 @dag(tags=["example"])
 def example_agent_self_hosted():
-    from airflow.providers.http.hooks.http import HttpHook
-
-    # The OpenAI-compatible model list (GET /v1/models) is GET-only; HttpHook defaults to POST.
-    http_hook = HttpHook(http_conn_id="my_api", method="GET")
-
     AgentOperator(
         task_id="list_models",
         prompt="Which models are available?",
         llm_conn_id="pydanticai_default",
-        system_prompt=(
-            "You are an API assistant. Use the tools to answer questions; "
-            "the server's model list is served at GET /v1/models."
-        ),
+        system_prompt="You are an API assistant. Use the tools to answer questions.",
         toolsets=[
-            HookToolset(
-                http_hook,
-                allowed_methods=["run"],
-                tool_name_prefix="http_",
+            HttpToolset(
+                http_conn_id="my_api",
+                endpoint="v1/models",
+                name="list_models",
+                description="List the models the server hosts.",
             )
         ],
     )
@@ -261,7 +227,6 @@ def example_agent_operator_hitl_review():
         enable_hitl_review=True,
         max_hitl_iterations=5,
         hitl_timeout=timedelta(minutes=30),
-        hitl_poll_interval=10.0,
     )
 
 
@@ -276,7 +241,7 @@ example_agent_operator_hitl_review()
 
 
 # [START howto_operator_agent_code_mode]
-if SQLToolset is not None:
+if SQLToolset is not None and CodeMode is not None:
 
     @dag(tags=["example"])
     def example_agent_operator_code_mode():
@@ -288,7 +253,7 @@ if SQLToolset is not None:
             toolsets=[SQLToolset(db_conn_id="postgres_default", allowed_tables=["customers", "orders"])],
             # Requires the `code-mode` extra:
             #   pip install "apache-airflow-providers-common-ai[code-mode]"
-            code_mode=True,
+            capabilities=[CodeMode(max_tool_calls=200)],
         )
 
     # [END howto_operator_agent_code_mode]

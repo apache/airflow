@@ -22,11 +22,9 @@ from collections.abc import Iterable, Mapping
 from typing import TYPE_CHECKING, Any, TypeVar
 
 import prestodb
-from deprecated import deprecated
 from prestodb.exceptions import DatabaseError
 from prestodb.transaction import IsolationLevel
 
-from airflow.exceptions import AirflowProviderDeprecationWarning
 from airflow.providers.common.compat.sdk import (
     AirflowException,
     AirflowOptionalProviderFeatureException,
@@ -239,7 +237,7 @@ class PrestoHook(DbApiHook):
         column_descriptions = cursor.description
         if data:
             df = pd.DataFrame(data, **kwargs)
-            df.rename(columns={n: c[0] for n, c in zip(df.columns, column_descriptions)}, inplace=True)
+            df = df.rename(columns={n: c[0] for n, c in zip(df.columns, column_descriptions)})
         else:
             df = pd.DataFrame(**kwargs)
         return df
@@ -269,14 +267,6 @@ class PrestoHook(DbApiHook):
         else:
             df = pl.DataFrame(**kwargs)
         return df
-
-    @deprecated(
-        reason="Replaced by function `get_df`.",
-        category=AirflowProviderDeprecationWarning,
-        action="ignore",
-    )
-    def get_pandas_df(self, sql: str = "", parameters=None, **kwargs):
-        return self._get_pandas_df(sql, parameters, **kwargs)
 
     def insert_rows(
         self,

@@ -45,13 +45,15 @@ from airflow.utils.helpers import merge_dicts, prune_dict
 if AIRFLOW_V_3_4_PLUS:
     from airflow.executors.workloads.base import WorkloadType
 
-    _SUPPORTED_WORKLOAD_TYPES = frozenset({WorkloadType.EXECUTE_TASK, WorkloadType.EXECUTE_CALLBACK})
+    _SUPPORTED_WORKLOAD_TYPES = frozenset(
+        {WorkloadType.EXECUTE_TASK, WorkloadType.EXECUTE_CALLBACK, WorkloadType.TEST_CONNECTION}
+    )
 
 if TYPE_CHECKING:
     from sqlalchemy.orm import Session
 
     from airflow.executors import workloads
-    from airflow.models.taskinstance import TaskInstance, TaskInstanceKey
+    from airflow.models.taskinstance import TaskInstance
     from airflow.providers.amazon.aws.executors.batch.utils import BatchJobWorkloadKey
 
 
@@ -101,10 +103,12 @@ class AwsBatchExecutor(BaseExecutor):
     """
 
     supports_multi_team: bool = True
+    supports_task_instance_uuid = hasattr(BaseExecutor, "get_task_key")
     if AIRFLOW_V_3_4_PLUS:
         supported_workload_types: frozenset[WorkloadType] = _SUPPORTED_WORKLOAD_TYPES
     elif AIRFLOW_V_3_3_PLUS:
         supports_callbacks: bool = True
+        supports_connection_test: bool = True
 
     # AWS only allows a maximum number of JOBs in the describe_jobs function
     DESCRIBE_JOBS_BATCH_SIZE = 99
@@ -154,7 +158,9 @@ class AwsBatchExecutor(BaseExecutor):
         for workload in workload_items:
             if isinstance(workload, workloads.ExecuteTask):
                 task_command = [workload]
-                task_key = workload.ti.key
+                task_key = (
+                    self.get_task_key(workload.ti) if self.supports_task_instance_uuid else workload.ti.key
+                )
                 queue = workload.ti.queue
                 executor_config = workload.ti.executor_config or {}
 
@@ -182,8 +188,29 @@ class AwsBatchExecutor(BaseExecutor):
                     del self.queued_callbacks[callback_key]
                 self.execute_async(key=callback_key, command=callback_command, queue=queue)  # type: ignore[arg-type]
                 self.running.add(callback_key)
+            elif AIRFLOW_V_3_3_PLUS and isinstance(workload, workloads.TestConnection):
+                connection_test_command = [workload]
+                connection_test_key = workload.key
+
+                if AIRFLOW_V_3_4_PLUS:
+                    del self.executor_queues[WorkloadType.TEST_CONNECTION][connection_test_key]
+                else:
+                    del self.queued_connection_tests[connection_test_key]  # type: ignore[attr-defined]
+                self.execute_async(
+                    key=connection_test_key,
+                    command=connection_test_command,  # type: ignore[arg-type]
+                    queue=workload.queue,
+                )
+                self.running.add(connection_test_key)
             else:
                 raise RuntimeError(f"{type(self)} cannot handle workloads of type {type(workload)}")
+
+    def fail_connection_test(self, key) -> None:
+        self.pending_jobs = deque(batch_job for batch_job in self.pending_jobs if batch_job.key != key)
+        # Forgotten so its non-zero exit, once the Execution API rejects it, is not resubmitted.
+        if (job_id := self.active_workers.key_to_id.get(key)) is not None:
+            self.active_workers.remove_job(job_id)
+        super().fail_connection_test(key)
 
     def check_health(self):
         """Make a test API call to check the health of the Batch Executor."""
@@ -453,7 +480,8 @@ class AwsBatchExecutor(BaseExecutor):
             from airflow.executors import workloads
 
             if isinstance(command[0], workloads.ExecuteTask) or (
-                AIRFLOW_V_3_3_PLUS and isinstance(command[0], workloads.ExecuteCallback)
+                AIRFLOW_V_3_3_PLUS
+                and isinstance(command[0], (workloads.ExecuteCallback, workloads.TestConnection))
             ):
                 command = self._serialize_workload_to_command(command[0])
             else:
@@ -473,7 +501,7 @@ class AwsBatchExecutor(BaseExecutor):
         )
 
     def _submit_job(
-        self, key: TaskInstanceKey, cmd: CommandType, queue: str, exec_config: ExecutorConfigType
+        self, key: BatchJobWorkloadKey, cmd: CommandType, queue: str, exec_config: ExecutorConfigType
     ) -> str:
         """
         Override the submit_job_kwargs, and calls the boto3 API submit_job endpoint.
@@ -488,7 +516,7 @@ class AwsBatchExecutor(BaseExecutor):
         return submit_job_response
 
     def _submit_job_kwargs(
-        self, key: TaskInstanceKey, cmd: CommandType, queue: str, exec_config: ExecutorConfigType
+        self, key: BatchJobWorkloadKey, cmd: CommandType, queue: str, exec_config: ExecutorConfigType
     ) -> dict:
         """
         Override the Airflow command to update the container overrides so kwargs are specific to this workload.
@@ -595,7 +623,9 @@ class AwsBatchExecutor(BaseExecutor):
 
                     self.active_workers.add_job(
                         job_id=batch_job.job_id,
-                        airflow_workload_key=ti.key,
+                        airflow_workload_key=self.get_task_key(ti)
+                        if self.supports_task_instance_uuid
+                        else ti.key,
                         airflow_cmd=command,
                         queue=ti.queue,
                         exec_config=ti.executor_config,

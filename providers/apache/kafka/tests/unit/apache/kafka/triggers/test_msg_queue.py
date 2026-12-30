@@ -120,7 +120,7 @@ class TestMessageQueueTrigger:
     async def test_trigger_run_good(self, mocker):
         if get_base_airflow_version_tuple() < (3, 0, 1):
             pytest.skip("This test is only for Airflow 3.0.1+")
-        mocker.patch.object(KafkaConsumerHook, "get_consumer", return_value=MockedConsumer)
+        mocker.patch.object(KafkaConsumerHook, "get_consumer", return_value=MockedConsumer, autospec=True)
 
         trigger = KafkaMessageQueueTrigger(
             kafka_config_id="kafka_d",
@@ -130,14 +130,13 @@ class TestMessageQueueTrigger:
             poll_interval=5,
         )
 
-        task = asyncio.create_task(trigger.run().__anext__())
-        await asyncio.sleep(1.0)
-        assert task.done() is True
+        event = await asyncio.wait_for(trigger.run().__anext__(), timeout=10)
+        assert event.payload is True
 
     @pytest.mark.skipif(not AIRFLOW_V_3_0_PLUS, reason="Requires Airflow 3.0.+")
     @pytest.mark.asyncio
     async def test_trigger_run_bad(self, mocker):
-        mocker.patch.object(KafkaConsumerHook, "get_consumer", return_value=MockedConsumer)
+        mocker.patch.object(KafkaConsumerHook, "get_consumer", return_value=MockedConsumer, autospec=True)
 
         trigger = KafkaMessageQueueTrigger(
             kafka_config_id="kafka_d",

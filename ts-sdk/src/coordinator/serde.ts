@@ -41,16 +41,23 @@ import {
 } from "../generated/dag-schema-fields.js";
 import type { JsonValue } from "../sdk/client-types.js";
 import {
-  getDagOrderEdges,
+  DOWNSTREAM_JOIN_SUFFIX,
+  getDagEdgeLabellings,
+  getDagLoops,
   getDagTaskGroups,
   getDagTaskInputs,
   getDagTaskRecords,
-  isPlainRecord,
   isTaskRef,
+  UPSTREAM_JOIN_SUFFIX,
   type Dag,
+  type LoopRecord,
   type RecordedInputs,
   type TaskGroupRecord,
+  type TaskRecord,
 } from "../sdk/dag.js";
+import { buildDagGraph, type DagGraph } from "../sdk/dag-graph.js";
+import type { Param, Params } from "../sdk/param.js";
+import { describeType, toPlainJson } from "../sdk/plain-json.js";
 
 /** A serialized Dag: JSON, by the time it reaches the supervisor as msgpack. */
 type SerializedValue = JsonValue;
@@ -82,6 +89,56 @@ const TASK_MODULE = "airflow.sdk.coordinators.node";
  * wants to tell language-native tasks apart without parsing `_task_module`.
  */
 const TASK_LANGUAGE = "typescript";
+
+/**
+ * Python's `DAG.edge_info`, keying a group end by its join node as Python does.
+ *
+ * This replays all labels in the order they were set, because Python writes a label each time it
+ * draws an edge. When two labels land on one entry, the label set last is the one kept.
+ */
+function serializeEdgeInfo(dag: Dag, graph: DagGraph): SerializedValue {
+  const groups = getDagTaskGroups(dag);
+  const grouped = new Set([...groups.values()].flatMap((group) => group.taskIds));
+  const info: Record<string, Record<string, SerializedValue>> = {};
+  const put = (from: string, to: string, label: string): void => {
+    (info[from] ??= {})[to] = { label };
+  };
+  for (const { upstream, downstream, label, receiver } of getDagEdgeLabellings(dag)) {
+    const from = groups.has(upstream) ? upstream + DOWNSTREAM_JOIN_SUFFIX : upstream;
+    const to = groups.has(downstream) ? downstream + UPSTREAM_JOIN_SUFFIX : downstream;
+    put(from, to, label);
+    // Python's `extract >> Label("x") >> group` also labels the edge from extract to each root of
+    // the group. Python's `report << Label("x") << group` labels the edge from each leaf of the
+    // group to report. Python labels these task edges only when a task is the receiver, as in
+    // `extracted.before(...)` or `reported.after(...)`, and only when no group holds that task.
+    // When a group holds the task, Python replaces the task with that group, and the label goes
+    // on the edge between the two groups. This code keeps the task as the end of the edge,
+    // because a label never changes the ends of its edge. Neither Python nor this code labels a
+    // task edge in that case.
+    const task = receiver === "upstream" ? upstream : downstream;
+    if (groups.has(task) || grouped.has(task)) continue;
+    for (const end of graph.groupEndsReached.get(upstream)?.get(downstream) ?? []) {
+      if (receiver === "upstream") put(upstream, end, label);
+      else put(end, downstream, label);
+    }
+  }
+  return info;
+}
+
+/** The Dags this task depends on, for the UI dependency graph. */
+function serializeDagDependencies(
+  dagId: string,
+  taskId: string,
+  record: TaskRecord,
+): SerializedValue[] {
+  return (record.operator?.getDagDependencies?.() ?? []).map((dependency) => ({
+    source: dagId,
+    target: dependency.target,
+    label: record.spec.taskDisplayName || taskId,
+    dependency_type: dependency.dependencyType,
+    dependency_id: taskId,
+  }));
+}
 
 /** How one set of authoring fields is written into a serialized object. */
 interface FieldRules {
@@ -129,26 +186,35 @@ export function serializeDag(
   relativeFileloc: string,
 ): Record<string, SerializedValue> {
   const graph = buildDagGraph(dag);
+  validateSetupTeardown(dag, graph);
   const inputs = getDagTaskInputs(dag);
+  const dagDependencies: SerializedValue[] = [];
   const data: Record<string, SerializedValue> = {
     dag_id: dag.dagId,
     fileloc,
     relative_fileloc: relativeFileloc,
+    // Python derives this from `start_date.tzinfo`, so a cron schedule there
+    // runs in the zone the start date was written in. `startDate` is a Date,
+    // which is an instant and carries no zone, so there is nothing to derive:
+    // a native TypeScript Dag's cron is read in UTC.
     timezone: "UTC",
     timetable: serializeTimetable(dag.spec.schedule, dag.dagId),
-    tasks: [...getDagTaskRecords(dag)].map(([taskId, record]) =>
-      serializeTask(
+    tasks: [...getDagTaskRecords(dag)].map(([taskId, record]) => {
+      dagDependencies.push(...serializeDagDependencies(dag.dagId, taskId, record));
+      return serializeTask(
         dag.dagId,
         taskId,
-        withDagQueue(record.spec, dag.spec.queue),
+        record,
         graph.downstreamTaskIds.get(taskId),
         inputs.get(taskId),
-      ),
-    ),
-    dag_dependencies: [],
+        dag.spec.queue,
+        dag.spec.params,
+      );
+    }),
+    dag_dependencies: dagDependencies,
     task_group: serializeTaskGroups(dag, graph),
-    edge_info: {},
-    params: [],
+    edge_info: serializeEdgeInfo(dag, graph),
+    params: serializeParams(dag.spec.params, null),
     // Always written by Python's serializer, so a Dag without either still
     // round-trips to the same object.
     deadline: null,
@@ -162,14 +228,14 @@ export function serializeDag(
 }
 
 /**
- * The task's spec with the Dag's queue filled in, when the task named none.
+ * The task's spec with the Dag's queue filled in when the task names none.
  *
- * Merged before the fields are written rather than after, so a queue that
- * happens to equal the schema default is omitted the way any other defaulted
- * field is.
+ * Merged before the fields are written so a task-level queue takes precedence.
+ * A Dag-level queue is preserved even when it equals the schema default, just
+ * like any other task field the author explicitly set.
  */
 function withDagQueue(spec: object, dagQueue: string | undefined): object {
-  if (dagQueue === undefined || "queue" in spec) return spec;
+  if (dagQueue === undefined || ("queue" in spec && spec.queue !== undefined)) return spec;
   return { ...spec, queue: dagQueue };
 }
 
@@ -177,32 +243,101 @@ function withDagQueue(spec: object, dagQueue: string | undefined): object {
 function serializeTask(
   dagId: string,
   taskId: string,
-  spec: object,
+  record: TaskRecord,
   downstream: ReadonlySet<string> | undefined,
   inputs: RecordedInputs | undefined,
+  dagQueue: string | undefined,
+  dagParams: Params | undefined,
 ): SerializedValue {
   const data: Record<string, SerializedValue> = {
     task_id: taskId,
-    task_type: TASK_TYPE,
+    task_type: record.operator?.taskType ?? TASK_TYPE,
     _task_module: TASK_MODULE,
     language: TASK_LANGUAGE,
     // Python's operator serializer always emits this — its list value never
     // matches the tuple default it is compared against. A TypeScript task has
     // no Jinja templating, so the list is empty rather than absent.
     template_fields: [],
-    // What marks a task whose arguments the API server resolves per instance
-    // and sends to a foreign runtime, as `@task.stub` does on the Python side.
-    // `get_arg_bindings` reads nothing without it.
+    // The TypeScript runtime runs every task of a TypeScript Dag, a trigger task
+    // included, so every one of them is a stub. `is_stub` marks a task whose
+    // arguments the API server resolves per instance and sends to a foreign
+    // runtime, as `@task.stub` does on the Python side. `get_arg_bindings` reads
+    // nothing without it.
     is_stub: true,
+    // Python's serializer always writes it, and core reads it unguarded: a loop's
+    // `terminal_is_mapped` is this flag of its terminal task. No TypeScript task
+    // is mapped.
+    _needs_expansion: false,
   };
   const label = `task "${taskId}" of Dag "${dagId}"`;
+  if (record.operator) {
+    // Names the provider operator it mirrors, so the UI labels it as one. Python leaves it out
+    // when it is the task type.
+    if (record.operator.operatorName !== data["task_type"]) {
+      data["_operator_name"] = record.operator.operatorName;
+    }
+    Object.assign(data, record.operator.serialize?.(label));
+  }
   const bindings = serializeArgBindings(inputs, label);
   if (bindings) data["_arg_bindings"] = bindings;
-  applySchemaFields(data, spec, TASK_FIELD_RULES, label);
+  // setup() and teardown() set these on the record, so they are no task option.
+  if (record.isSetup) data["is_setup"] = true;
+  if (record.isTeardown) {
+    data["is_teardown"] = true;
+    if (record.onFailureFailDagrun) data["on_failure_fail_dagrun"] = true;
+  }
+  // Lets `NotPreviouslySkippedDep` re-skip a cleared downstream, as Python's SkipMixin does.
+  if (record.canSkipDownstream) data["_can_skip_downstream"] = true;
+  applySchemaFields(data, withDagQueue(record.spec, dagQueue), TASK_FIELD_RULES, label);
+  const params = serializeTaskParams(dagParams, record.spec.params);
+  if (params.length > 0) data["params"] = params;
   if (downstream?.size) {
     data["downstream_task_ids"] = [...downstream].sort();
   }
   return { __type: "operator", __var: data };
+}
+
+/**
+ * A Param as `BaseSerialization._serialize_param` writes it. A param with no default is
+ * `{"__type": "arg_not_set", "__var": null}`, which Python writes for its `NOTSET`; the server reads
+ * that back as a param the run's `conf` has to supply.
+ */
+function serializeParam(param: Param, source: "dag" | "task" | null): SerializedValue {
+  return {
+    __class: "airflow.sdk.definitions.param.Param",
+    default: "required" in param && param.required ? ARG_NOT_SET : serializeValue(param.value),
+    description: param.description ?? null,
+    schema: serializeValue(param.schema ?? {}),
+    source,
+  };
+}
+
+const ARG_NOT_SET: SerializedValue = { __type: "arg_not_set", __var: null };
+
+/** The Dag's params as `[name, param]` pairs, the ordered form Python writes. */
+function serializeParams(
+  params: Params | undefined,
+  source: "dag" | "task" | null,
+): SerializedValue[] {
+  return Object.entries(params ?? {}).map(([name, param]) => [name, serializeParam(param, source)]);
+}
+
+/**
+ * A task's params: the Dag's, marked as the Dag's, with the task's own on top, as the Task SDK's
+ * `get_merged_defaults` merges them. A name both declare keeps its place and takes the task's param.
+ */
+function serializeTaskParams(
+  dagParams: Params | undefined,
+  taskParams: Params | undefined,
+): SerializedValue[] {
+  const merged = new Map<string, SerializedValue>();
+  for (const [name, param] of Object.entries(dagParams ?? {})) {
+    merged.set(name, serializeParam(param, "dag"));
+  }
+  for (const [name, param] of Object.entries(taskParams ?? {})) {
+    merged.set(name, serializeParam(param, "task"));
+  }
+  return [...merged];
 }
 
 /**
@@ -232,30 +367,6 @@ function serializeArgBindings(
 }
 
 /**
- * Copy a literal argument as plain JSON, without {@link serializeValue}'s
- * `{__type, __var}` wrapper: Python writes a literal as it is, and the runtime
- * hands it to the handler undecoded.
- *
- * A value JSON cannot carry, such as a `Date` or a `Map`, is rejected rather
- * than reaching the handler as something else.
- */
-function toPlainJson(value: unknown, label: string): SerializedValue {
-  if (value === null || value === undefined) return null;
-  if (typeof value === "string" || typeof value === "boolean") return value;
-  if (typeof value === "number" && Number.isFinite(value)) return value;
-  if (Array.isArray(value)) return value.map((item) => toPlainJson(item, label));
-  if (isPlainRecord(value)) {
-    const copy: Record<string, SerializedValue> = {};
-    for (const [key, item] of Object.entries(value)) copy[key] = toPlainJson(item, label);
-    return copy;
-  }
-  throw new Error(
-    `${label} holds ${describeType(value)}, which JSON cannot carry; pass a string, a finite ` +
-      "number, a boolean, null, an array or a plain object",
-  );
-}
-
-/**
  * The Dag's task-group tree, rooted at the group Python builds for every Dag.
  *
  * `children[label] = [kind, value]`, as `serialize_for_task_group()` writes it:
@@ -275,7 +386,7 @@ function serializeTaskGroups(dag: Dag, graph: DagGraph): SerializedValue {
     .filter((group) => group.parentGroupId === undefined)
     .map((group) => group.groupId);
 
-  return taskGroupObject(null, rootTaskIds, rootGroupIds, groups, graph);
+  return taskGroupObject(null, rootTaskIds, rootGroupIds, groups, graph, getDagLoops(dag));
 }
 
 /** One group object: the root when `groupId` is null, otherwise a nested one. */
@@ -285,6 +396,7 @@ function taskGroupObject(
   childGroupIds: readonly string[],
   groups: ReadonlyMap<string, TaskGroupRecord>,
   graph: DagGraph,
+  loops: ReadonlyMap<string, LoopRecord>,
 ): SerializedValue {
   const children: Record<string, SerializedValue> = {};
   for (const taskId of taskIds) {
@@ -294,24 +406,71 @@ function taskGroupObject(
     const child = groups.get(childId)!;
     children[childId] = [
       "taskgroup",
-      taskGroupObject(childId, child.taskIds, child.childGroupIds, groups, graph),
+      taskGroupObject(childId, child.taskIds, child.childGroupIds, groups, graph, loops),
     ];
   }
+  const group = groupId === null ? undefined : groups.get(groupId)!;
   const own = groupId === null ? undefined : graph.groupEdges.get(groupId);
+  const loop = groupId === null ? undefined : loops.get(groupId);
   return {
     // The local segment: Python's TaskGroup stores the id it was given, and
     // rebuilds the qualified one from where the group sits in the tree.
     _group_id: groupId === null ? null : localGroupId(groupId),
-    group_display_name: "",
-    prefix_group_id: groupId === null || groups.get(groupId)!.prefixGroupId,
-    tooltip: "",
-    ui_color: "CornflowerBlue",
-    ui_fgcolor: "#000",
+    group_display_name: group?.groupDisplayName ?? "",
+    prefix_group_id: group?.prefixGroupId ?? true,
+    tooltip: group?.tooltip ?? "",
+    ui_color: group?.uiColor ?? "CornflowerBlue",
+    ui_fgcolor: group?.uiFgColor ?? "#000",
+    // Python writes doc_md only for a group that has one.
+    ...(group?.docMd !== undefined && { doc_md: group.docMd }),
     children,
     upstream_group_ids: sorted(own?.upstreamGroups),
     downstream_group_ids: sorted(own?.downstreamGroups),
     upstream_task_ids: sorted(own?.upstreamTasks),
     downstream_task_ids: sorted(own?.downstreamTasks),
+    ...(loop && { loop: serializeLoop(loop, graph) }),
+  };
+}
+
+/**
+ * Port of Python's `DAG.validate_setup_teardown`: a task that follows a setup has to keep the
+ * `all_success` trigger rule, unless it is a teardown. The edges are read off the resolved graph, so
+ * a group at either end of an edge counts as the tasks it stands for.
+ *
+ * The Dag processor does not make the checks ADR-0023 section 7 gives it, so this is the only check.
+ * `finalizeDag` rejects a setup or teardown in a loop body.
+ */
+function validateSetupTeardown(dag: Dag, graph: DagGraph): void {
+  const records = getDagTaskRecords(dag);
+  for (const [taskId, record] of records) {
+    if (!record.isSetup) continue;
+    for (const downstreamId of graph.downstreamTaskIds.get(taskId) ?? []) {
+      const downstream = records.get(downstreamId);
+      if (downstream === undefined || downstream.isTeardown) continue;
+      const rule = downstream.spec.triggerRule ?? "all_success";
+      if (rule !== "all_success") {
+        throw new Error(
+          `Setup task "${taskId}" of Dag "${dag.dagId}" is followed by task "${downstreamId}" with ` +
+            `trigger rule ${rule}. Setup tasks must be followed with trigger rule "all_success".`,
+        );
+      }
+    }
+  }
+}
+
+/**
+ * The four fields that make a group a loop, as Python's `serialize_task_group` writes them.
+ */
+function serializeLoop(loop: LoopRecord, graph: DagGraph): SerializedValue {
+  const terminals = graph.loopTerminals.get(loop.groupId) ?? [];
+  if (terminals.length !== 1) {
+    throw new Error(`The body of loop "${loop.groupId}" has to end in exactly one task`);
+  }
+  return {
+    max_iterations: loop.maxIterations,
+    has_until: loop.hasUntil,
+    terminal_task_id: terminals[0]!,
+    gate_task_id: loop.gateTaskId,
   };
 }
 
@@ -325,194 +484,6 @@ function sorted(values: ReadonlySet<string> | undefined): string[] {
 }
 
 const GROUP_SEPARATOR = ".";
-
-interface GroupEdgeSets {
-  readonly upstreamGroups: Set<string>;
-  readonly downstreamGroups: Set<string>;
-  readonly upstreamTasks: Set<string>;
-  readonly downstreamTasks: Set<string>;
-}
-
-/** Both views of a Dag's edges: the task graph, and what each group records. */
-interface DagGraph {
-  /** Each task's downstream task IDs, with every group endpoint expanded. */
-  readonly downstreamTaskIds: Map<string, Set<string>>;
-  readonly groupEdges: Map<string, GroupEdgeSets>;
-}
-
-/**
- * Resolve a Dag's two kinds of edge into the two views a serialized Dag holds.
- *
- * An order-only edge with a group at either end lands in both: the group object
- * records it for the UI, and the task graph records it expanded, because the
- * scheduler only ever reads task-to-task edges. A group expands to its *roots*
- * when it is downstream and its *leaves* when it is upstream — an edge into a
- * group reaches the tasks that start it, and one out of a group leaves from the
- * tasks that finish it — which is what `TaskGroup.set_upstream` does in Python.
- */
-function buildDagGraph(dag: Dag): DagGraph {
-  const groups = getDagTaskGroups(dag);
-  const downstreamTaskIds = new Map<string, Set<string>>();
-  const groupEdges = new Map<string, GroupEdgeSets>();
-  const link = (upstream: string, downstream: string): void => {
-    // Two arguments fed by the same upstream are one edge, as is an order-only
-    // edge redeclaring one the wiring already drew.
-    const edges = downstreamTaskIds.get(upstream) ?? new Set<string>();
-    edges.add(downstream);
-    downstreamTaskIds.set(upstream, edges);
-  };
-
-  for (const [taskId, inputs] of getDagTaskInputs(dag)) {
-    for (const value of Object.values(inputs)) {
-      if (isTaskRef(value)) link(value.taskId, taskId);
-    }
-  }
-  const orderEdges = getDagOrderEdges(dag);
-  for (const { upstream, downstream } of orderEdges) {
-    if (!groups.has(upstream) && !groups.has(downstream)) link(upstream, downstream);
-  }
-
-  // Roots and leaves are read off the task-to-task graph, which holds every
-  // edge that can sit inside a group by now: wiring, and any order-only edge
-  // between two tasks. Python resolves them at `>>` time and so is equally
-  // order-sensitive, which is what keeps the two in step.
-  const ends = new GroupEnds(groups, downstreamTaskIds);
-
-  // Which group edges each endpoint has, for stepping over a group that holds
-  // no tasks.
-  const upstreamsOf = new Map<string, Set<string>>();
-  const downstreamsOf = new Map<string, Set<string>>();
-  for (const { upstream, downstream } of orderEdges) {
-    addTo(downstreamsOf, upstream, downstream);
-    addTo(upstreamsOf, downstream, upstream);
-  }
-
-  /**
-   * The tasks an edge endpoint stands for: the task itself, or a group's leaves
-   * when it is upstream and its roots when it is downstream.
-   *
-   * A group holding no tasks has neither, so the edge steps over it and
-   * continues along the group edges beyond — `x >> empty >> y` still runs `y`
-   * after `x`, as Python's `find_leaves` walk does.
-   */
-  const tasksAt = (id: string, side: "upstream" | "downstream"): string[] => {
-    if (!groups.has(id)) return [id];
-    const own = side === "upstream" ? ends.leaves(id) : ends.roots(id);
-    return own.length > 0 ? own : tasksBeyond(id, side, new Set());
-  };
-  const tasksBeyond = (
-    id: string,
-    side: "upstream" | "downstream",
-    seen: Set<string>,
-  ): string[] => {
-    if (seen.has(id)) return [];
-    seen.add(id);
-    const next = side === "upstream" ? upstreamsOf.get(id) : downstreamsOf.get(id);
-    return [...(next ?? [])].flatMap((other) => {
-      if (!groups.has(other)) return [other];
-      const own = side === "upstream" ? ends.leaves(other) : ends.roots(other);
-      return own.length > 0 ? own : tasksBeyond(other, side, seen);
-    });
-  };
-  const setsFor = (groupId: string): GroupEdgeSets => {
-    let sets = groupEdges.get(groupId);
-    if (!sets) {
-      sets = {
-        upstreamGroups: new Set(),
-        downstreamGroups: new Set(),
-        upstreamTasks: new Set(),
-        downstreamTasks: new Set(),
-      };
-      groupEdges.set(groupId, sets);
-    }
-    return sets;
-  };
-
-  for (const { upstream, downstream } of orderEdges) {
-    const upstreamIsGroup = groups.has(upstream);
-    const downstreamIsGroup = groups.has(downstream);
-    if (!upstreamIsGroup && !downstreamIsGroup) continue;
-
-    const from = tasksAt(upstream, "upstream");
-    const to = tasksAt(downstream, "downstream");
-    for (const tail of from) {
-      for (const head of to) link(tail, head);
-    }
-
-    if (downstreamIsGroup) {
-      const sets = setsFor(downstream);
-      for (const tail of from) sets.upstreamTasks.add(tail);
-      if (upstreamIsGroup) sets.upstreamGroups.add(upstream);
-    }
-    // Only a group whose downstream is a plain task records it as a task; when
-    // both ends are groups the pair is recorded as a group edge on this side
-    // and as the expanded tasks on the other, which is how Python leaves it.
-    if (upstreamIsGroup) {
-      const sets = setsFor(upstream);
-      if (downstreamIsGroup) sets.downstreamGroups.add(downstream);
-      else sets.downstreamTasks.add(downstream);
-    }
-  }
-  return { downstreamTaskIds, groupEdges };
-}
-
-function addTo(index: Map<string, Set<string>>, key: string, value: string): void {
-  const existing = index.get(key) ?? new Set<string>();
-  existing.add(value);
-  index.set(key, existing);
-}
-
-/** The tasks an edge reaches when it points at a group, cached per group. */
-class GroupEnds {
-  readonly #groups: ReadonlyMap<string, TaskGroupRecord>;
-  readonly #downstream: ReadonlyMap<string, ReadonlySet<string>>;
-  readonly #members = new Map<string, Set<string>>();
-
-  constructor(
-    groups: ReadonlyMap<string, TaskGroupRecord>,
-    downstream: ReadonlyMap<string, ReadonlySet<string>>,
-  ) {
-    this.#groups = groups;
-    this.#downstream = downstream;
-  }
-
-  /** Tasks in the group with no upstream inside it: where an edge in arrives. */
-  roots(groupId: string): string[] {
-    const members = this.#membersOf(groupId);
-    const hasInternalUpstream = new Set<string>();
-    for (const [upstream, downstream] of this.#downstream) {
-      if (!members.has(upstream)) continue;
-      for (const task of downstream) {
-        if (members.has(task)) hasInternalUpstream.add(task);
-      }
-    }
-    return [...members].filter((task) => !hasInternalUpstream.has(task));
-  }
-
-  /** Tasks in the group with no downstream inside it: where an edge out leaves. */
-  leaves(groupId: string): string[] {
-    const members = this.#membersOf(groupId);
-    return [...members].filter(
-      (task) => ![...(this.#downstream.get(task) ?? [])].some((other) => members.has(other)),
-    );
-  }
-
-  /** Every task the group holds, nested groups included. */
-  #membersOf(groupId: string): Set<string> {
-    const cached = this.#members.get(groupId);
-    if (cached) return cached;
-    const members = new Set<string>();
-    const pending = [groupId];
-    for (let i = 0; i < pending.length; i += 1) {
-      const group = this.#groups.get(pending[i]!);
-      if (!group) continue;
-      for (const taskId of group.taskIds) members.add(taskId);
-      pending.push(...group.childGroupIds);
-    }
-    this.#members.set(groupId, members);
-    return members;
-  }
-}
 
 /**
  * Lower a `schedule` onto the timetable the scheduler reconstructs.
@@ -543,8 +514,8 @@ function serializeTimetable(schedule: unknown, dagId: string): SerializedValue {
   if (!isCronExpression(expression)) {
     throw new Error(
       `schedule ${JSON.stringify(schedule)} for Dag "${dagId}" is not a cron expression or a ` +
-        `preset (${Object.keys(CRON_PRESETS).join(", ")}, @once, @continuous); a schedule the ` +
-        "scheduler cannot parse would leave the Dag unschedulable",
+        `preset (${[...new Set([...Object.keys(CRON_PRESETS), ...CRON_ALIASES])].join(", ")}, @once, ` +
+        "@continuous); a schedule the scheduler cannot parse would leave the Dag unschedulable",
     );
   }
   // TODO: honour [scheduler] create_cron_data_intervals, which switches Python
@@ -553,6 +524,7 @@ function serializeTimetable(schedule: unknown, dagId: string): SerializedValue {
   // https://github.com/apache/airflow/issues/67938
   return {
     __type: CRON_TIMETABLE,
+    // UTC for the reason given where the Dag's own `timezone` is written.
     __var: { expression, timezone: "UTC", interval: 0, run_immediately: false },
   };
 }
@@ -572,8 +544,33 @@ const CRON_PRESETS: Readonly<Record<string, string>> = {
 };
 
 /**
+ * Aliases croniter accepts in any case, such as `@Daily`. Python passes a
+ * schedule `cron_presets` does not expand to croniter unchanged, so it stores
+ * them unexpanded and so does this.
+ */
+const CRON_ALIASES: ReadonlySet<string> = new Set([
+  "@midnight",
+  "@hourly",
+  "@daily",
+  "@weekly",
+  "@monthly",
+  "@yearly",
+  "@annually",
+]);
+
+/**
+ * One value in a cron field: a number, `*`, `?`, croniter's `L` and `W`
+ * qualifiers, its random `R` with or without a range such as `R(0-29)`, or a
+ * three-letter month or weekday name.
+ */
+const CRON_VALUE = String.raw`(?:\d+[LW]?|[LW]\d+|[*?LWR]|R\(\d+-\d+\)|[A-Z]{3})`;
+
+/** One comma-separated item of a cron field: values joined by `-`, `/` or `#`. */
+const CRON_ITEM = new RegExp(`^${CRON_VALUE}(?:[-/#]${CRON_VALUE})*$`, "i");
+
+/**
  * Whether `expression` has the shape croniter accepts: five or six
- * space-separated fields of cron characters.
+ * space-separated fields of cron characters, or an `@` alias.
  *
  * A shape check, not a parse: croniter validates the ranges, and repeating that
  * here would be a second implementation to keep in step. What it does catch is
@@ -581,11 +578,10 @@ const CRON_PRESETS: Readonly<Record<string, string>> = {
  * the scheduler then fails to build a timetable for.
  */
 function isCronExpression(expression: string): boolean {
+  if (CRON_ALIASES.has(expression.toLowerCase())) return true;
   const fields = expression.trim().split(/\s+/);
   if (fields.length !== 5 && fields.length !== 6) return false;
-  return fields.every(
-    (field) => /^[\d*,\-/?LW#]+$/i.test(field) || /^[A-Z]{3}(-[A-Z]{3})?$/i.test(field),
-  );
+  return fields.every((field) => field.split(",").every((item) => CRON_ITEM.test(item)));
 }
 
 function simpleTimetable(type: string): SerializedValue {
@@ -593,8 +589,9 @@ function simpleTimetable(type: string): SerializedValue {
 }
 
 /**
- * Write the fields a spec set onto `data`, skipping any left at its schema
- * default — Python's serializer omits what the scheduler re-derives.
+ * Write every field a spec set onto `data`. A field left unset stays out so
+ * Airflow can fill the config-backed ones from its own config; a value the
+ * author set is written even when it equals the schema default.
  */
 function applySchemaFields(
   data: Record<string, SerializedValue>,
@@ -608,7 +605,7 @@ function applySchemaFields(
     // `schedule` becomes `timetable`.
     if (field.virtual || rules.omitted.has(field.key)) continue;
     const value = values[name];
-    if (value === undefined || value === field.default) continue;
+    if (value === undefined) continue;
     const encoded = encodeField(field, value, `${name} for ${label}`);
     data[field.key] = rules.decorated.has(field.key) ? encoded : unwrapTypeEncoding(encoded);
   }
@@ -655,20 +652,6 @@ function typeError(label: string, expected: string, value: unknown): Error {
   return new Error(`${label} must be ${expected}, not ${describeType(value)}`);
 }
 
-function describeType(value: unknown): string {
-  if (value === null) return "null";
-  if (Array.isArray(value)) return "an array";
-  if (typeof value === "number" && !Number.isFinite(value)) return String(value);
-  const noun =
-    typeof value === "object" && !isPlainRecord(value) ? getClassName(value) : typeof value;
-  return `${/^[aeiou]/i.test(noun) ? "an" : "a"} ${noun}`;
-}
-
-function getClassName(value: object): string {
-  const prototype = Object.getPrototypeOf(value) as { constructor?: { name?: string } } | null;
-  return prototype?.constructor?.name || "object";
-}
-
 /**
  * Encode a value the way `BaseSerialization.serialize()` does.
  *
@@ -708,7 +691,13 @@ export function serializeValue(value: unknown): SerializedValue {
 function serializeEntries(entries: Iterable<[unknown, unknown]>): Record<string, SerializedValue> {
   const encoded: Record<string, SerializedValue> = {};
   for (const [key, item] of entries) {
-    encoded[String(key)] = serializeValue(item);
+    // defineProperty, not assignment: `encoded["__proto__"] = x` sets the prototype and drops the key.
+    Object.defineProperty(encoded, String(key), {
+      value: serializeValue(item),
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
   }
   return encoded;
 }

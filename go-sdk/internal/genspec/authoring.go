@@ -23,7 +23,7 @@ import (
 	"fmt"
 )
 
-// authoringShape rewrites the two definitions the airflow package generates from
+// authoringShape rewrites the definitions the airflow package generates from
 // into the shape a Dag author writes, rather than the shape Airflow serializes.
 // Each definition drops the properties in exclude, rewrites the properties in
 // override, and gains the properties in inject.
@@ -49,7 +49,8 @@ type authoringShape struct {
 
 // propertyOverride is the part of a property genspec rewrites. goType and imports
 // become go-jsonschema's goJSONSchema extension, which it reads before a $ref, so
-// an override applies to a property written as a reference too.
+// an override applies to a property written as a reference too. An override with no
+// goType changes the doc alone.
 type propertyOverride struct {
 	goType  string
 	imports []string
@@ -63,8 +64,9 @@ type propertyOverride struct {
 }
 
 var authoringShapes = map[string]authoringShape{
-	"dag":      dagShape,
-	"operator": taskShape,
+	"dag":        dagShape,
+	"operator":   taskShape,
+	"task_group": taskGroupShape,
 }
 
 var dagShape = authoringShape{
@@ -77,15 +79,14 @@ var dagShape = authoringShape{
 		"bundle_name":               "the name of the bundle that carries the Dag, not the Dag's",
 		"tasks":                     "the tasks dag.Task registers",
 		"task_group":                "the groups dag.TaskGroup registers",
-		"edge_info":                 "the labels airflow.Label carries into an edge verb",
+		"edge_info":                 "the edge labels airflow.Label makes",
 		"dag_dependencies":          "derived from the edges and the assets a Dag declares",
-		"timezone":                  "carried by the time.Time an author sets on StartDate",
+		"timezone":                  "always UTC for a Go Dag, even when StartDate has another location",
 		"timetable":                 "the serialized form of Schedule, which is injected instead",
-		"allowed_run_types":         "a union the author expresses by setting Schedule",
+		"allowed_run_types":         "no Go authoring type yet: a list of DagRunType values",
 		"_concurrency":              "the pre-2.2 spelling of MaxActiveTasks",
 		"has_on_success_callback":   "derived from whether a callback is registered",
 		"has_on_failure_callback":   "derived from whether a callback is registered",
-		"params":                    "no Go authoring type yet: a param carries a schema of its own",
 		"default_args":              "no Go authoring type yet: the values are arbitrary and untyped",
 		"access_control":            "no Go authoring type yet, and it is deprecated in Airflow 3",
 		"owner_links":               "no Go authoring type yet: an object of arbitrary link targets",
@@ -93,7 +94,11 @@ var dagShape = authoringShape{
 		"rerun_with_latest_version": "no Go authoring type yet: the tri-state a null allows",
 	},
 	override: map[string]propertyOverride{
-		"start_date":       {goType: "time.Time", imports: []string{"time"}},
+		"start_date": {
+			goType:  "time.Time",
+			imports: []string{"time"},
+			doc:     "StartDate is the start_date of the Dag. The timezone of the Dag is UTC even when StartDate has another location, so Airflow reads Schedule in UTC.",
+		},
 		"end_date":         {goType: "time.Time", imports: []string{"time"}},
 		"dagrun_timeout":   {goType: "time.Duration", imports: []string{"time"}},
 		"max_active_tasks": {goType: "int"},
@@ -103,19 +108,34 @@ var dagShape = authoringShape{
 		// above 0, so an author has to be able to say 0 and be heard.
 		"max_consecutive_failed_dag_runs": {goType: "int", pointer: true},
 		"tags":                            {goType: "[]string"},
+		// Param is hand-written in the airflow package: the serialized params are a list of
+		// [name, param] pairs, and a param holds a JSON Schema of its own.
+		"params": {
+			goType: "[]Param",
+			doc:    "Params are the params of the Dag. A run's conf is validated against them, and the trigger form is built from them. A Dag with a Schedule cannot have a Param with Required set, as in Python, because the scheduler creates runs without a conf.",
+		},
 	},
 	inject: map[string]map[string]any{
 		// The schema carries the serialized timetable this resolves to, never the
 		// expression an author writes.
 		"schedule": {
 			"type":        "string",
-			"description": "Schedule is the cron expression or preset the Dag runs on, such as \"@daily\".",
+			"description": "Schedule is when the Dag runs: a cron expression such as \"0 3 * * *\", or one of the presets \"@hourly\", \"@daily\", \"@weekly\", \"@monthly\", \"@quarterly\", \"@yearly\", \"@once\" and \"@continuous\". A cron expression has five fields. A sixth field adds the seconds, and a seventh field after it adds the year. Airflow reads a cron expression in UTC. A Dag with an empty Schedule runs only when something triggers it.",
+		},
+		// The schema has no Dag-level queue. A Python Dag gives all of its tasks a
+		// queue through default_args, which the Go SDK does not have. The Go tasks of a
+		// Dag all run on a coordinator for Go, so one queue on the Dag can route all of
+		// them there.
+		"queue": {
+			"type":        "string",
+			"description": "Queue is the queue that each task of the Dag runs on, unless the TaskSpec of the task sets a Queue. The queue_to_coordinator option in the [sdk] section of the Airflow configuration maps the queue to the coordinator that runs Go code. A task from TriggerDagRun takes the queue too, because the Go runtime runs it.",
 		},
 	},
 }
 
 var taskShape = authoringShape{
-	doc: "TaskSpec holds the attributes of a task. DagRef.Task takes at most one per task.",
+	doc: "TaskSpec holds the attributes of a task. DagRef.Task, DagRef.If, DagRef.Switch and " +
+		"the methods of the same names on TaskGroupRef take at most one per task.",
 	exclude: map[string]string{
 		"task_type":                     "the operator class name, which the SDK fills in",
 		"_task_module":                  "the operator's Python module, which the SDK fills in",
@@ -134,15 +154,16 @@ var taskShape = authoringShape{
 		"_disallow_kwargs_override":     "a mapped-task serialization detail",
 		"_expand_input_attr":            "a mapped-task serialization detail",
 		"_arg_bindings":                 "the bindings airflow.Inputs records",
+		"expand_input":                  "a mapped-task serialization detail",
 		"has_on_execute_callback":       "derived from whether a callback is registered",
 		"has_on_failure_callback":       "derived from whether a callback is registered",
 		"has_on_skipped_callback":       "derived from whether a callback is registered",
 		"has_on_success_callback":       "derived from whether a callback is registered",
 		"has_on_retry_callback":         "derived from whether a callback is registered",
+		"has_retry_policy":              "marks a task that has a retry policy, so an author cannot set it",
 		"start_from_trigger":            "deferral is Python's, per decision 11 of ADR 8",
 		"start_trigger_args":            "deferral is Python's, per decision 11 of ADR 8",
 		"multiple_outputs":              "derived from the Go function's return type",
-		"params":                        "no Go authoring type yet: a param carries a schema of its own",
 		"executor_config":               "no Go authoring type yet: the keys are executor-specific",
 		"inlets":                        "no Go authoring type yet: an asset needs its own spec",
 		"outlets":                       "no Go authoring type yet: an asset needs its own spec",
@@ -150,9 +171,9 @@ var taskShape = authoringShape{
 		// 4 and 5: an attribute an author can set but the SDK cannot yet honour, and one
 		// that only Python has, are worse than a missing field: a field is easy to add
 		// later and hard to take away.
-		"is_setup":               "setup/teardown needs trigger-rule handling the SDK does not model yet",
-		"is_teardown":            "setup/teardown needs trigger-rule handling the SDK does not model yet",
-		"on_failure_fail_dagrun": "only meaningful on a teardown task",
+		"is_setup":               "the serializer writes it for a task that DagRef.Setup or TaskGroupRef.Setup added",
+		"is_teardown":            "the serializer writes it for a task that DagRef.Teardown or TaskGroupRef.Teardown added",
+		"returns_dag_result":     "the SDK does not send dag_result on the return-value XCom push",
 		"allow_nested_operators": "Python-only: it warns when an operator executes inside another",
 		"doc":                    "a legacy rendering of the task's docs; only doc_md is exposed",
 		"doc_json":               "a legacy rendering of the task's docs; only doc_md is exposed",
@@ -160,27 +181,76 @@ var taskShape = authoringShape{
 		"doc_yaml":               "a legacy rendering of the task's docs; only doc_md is exposed",
 	},
 	override: map[string]propertyOverride{
-		"start_date":                {goType: "time.Time", imports: []string{"time"}},
-		"end_date":                  {goType: "time.Time", imports: []string{"time"}},
-		"execution_timeout":         {goType: "time.Duration", imports: []string{"time"}},
+		"start_date": {goType: "time.Time", imports: []string{"time"}},
+		"end_date":   {goType: "time.Time", imports: []string{"time"}},
+		// 0 means "no timeout" and "no retries", while the defaults come from
+		// [core] default_task_execution_timeout and [core] default_task_retries, so an
+		// author has to be able to say 0 and be heard.
+		"execution_timeout": {
+			goType:  "time.Duration",
+			imports: []string{"time"},
+			pointer: true,
+		},
 		"retry_delay":               {goType: "time.Duration", imports: []string{"time"}},
 		"max_retry_delay":           {goType: "time.Duration", imports: []string{"time"}},
-		"retries":                   {goType: "int"},
+		"retries":                   {goType: "int", pointer: true},
 		"pool_slots":                {goType: "int"},
 		"priority_weight":           {goType: "int"},
 		"max_active_tis_per_dag":    {goType: "int"},
 		"max_active_tis_per_dagrun": {goType: "int"},
 		// TriggerRule, WeightRule and their constants are hand-written in the airflow
-		// package: the schema types both fields as a plain string and names none of
-		// the values either one takes.
+		// package, because the schema types trigger_rule and weight_rule as plain
+		// strings and does not list their values.
 		"trigger_rule": {goType: "TriggerRule"},
 		"weight_rule":  {goType: "WeightRule"},
+		// Param is hand-written in the airflow package, as for the Dag. The serializer writes the
+		// params of the Dag first, with these added on top, as Python builds a task's params.
+		"params": {
+			goType: "[]Param",
+			doc:    "Params are the params of the task, added on top of the params of the Dag. A Param with the name of a Dag param replaces it for this task.",
+		},
 		// A multiplier, not a switch: 0 keeps the delay constant, 2.0 doubles it each
 		// retry. The schema's number is right, and the float is what carries the 2.0.
 		"retry_exponential_backoff": {goType: "float64"},
+		// Python writes email_on_failure and email_on_retry only for an operator that has
+		// an email recipient, and a TaskSpec has no field for one. The fields stay, as in
+		// the TypeScript SDK, so that setting one keeps compiling once a recipient exists.
+		"email_on_failure": {
+			doc: "EmailOnFailure has no effect yet. Python writes email_on_failure only for a task that has an email recipient, and a TaskSpec cannot set one.",
+		},
+		"email_on_retry": {
+			doc: "EmailOnRetry has no effect yet. Python writes email_on_retry only for a task that has an email recipient, and a TaskSpec cannot set one.",
+		},
+		"on_failure_fail_dagrun": {
+			doc: "OnFailureFailDagrun fails the Dag run when this teardown fails. Only a task from DagRef.Teardown or TaskGroupRef.Teardown may set it.",
+		},
 		"task_id": {
 			goType: "string",
-			doc:    "TaskID is the task_id of the task. When TaskID is empty, the task_id is the name of the Go function that the task runs. A task from TriggerDagRun runs no Go function, so it needs a TaskID.",
+			doc:    "TaskID is the task_id of the task. When TaskID is empty, the task_id is the name of the Go function that the task runs. A task from TriggerDagRun runs no Go function, so it needs a TaskID. A task added through a task group takes the group_id as a prefix of its task_id, unless the TaskGroupSpec of the group sets PrefixGroupID to false.",
+		},
+	},
+}
+
+var taskGroupShape = authoringShape{
+	doc: "TaskGroupSpec holds the attributes of a task group other than its group_id. " +
+		"DagRef.TaskGroup and TaskGroupRef.TaskGroup take at most one per group.",
+	exclude: map[string]string{
+		"_group_id":            "a positional parameter of DagRef.TaskGroup and TaskGroupRef.TaskGroup",
+		"children":             "the tasks and groups added through the group",
+		"is_mapped":            "derived from whether the group is mapped, which the SDK does not model yet",
+		"loop":                 "what TaskGroupRef.Loop makes of the group, with the gate it adds and the terminal task it finds",
+		"upstream_group_ids":   "the edges Before and After declare",
+		"downstream_group_ids": "the edges Before and After declare",
+		"upstream_task_ids":    "the edges Before and After declare",
+		"downstream_task_ids":  "the edges Before and After declare",
+	},
+	override: map[string]propertyOverride{
+		// The schema allows null for doc_md, as anyOf [string, null], which rejectCombinators
+		// refuses. An empty DocMD means a group without docs, as null does.
+		"doc_md": {goType: "string"},
+		"prefix_group_id": {
+			goType: "bool",
+			doc:    "PrefixGroupID says whether the group_id prefixes the IDs of the tasks and groups added through the group, as in \"transform.cleanRows\". When PrefixGroupID is nil, the group_id prefixes them.",
 		},
 	},
 }
@@ -270,7 +340,13 @@ func overrideProperties(
 				name, property, override[property].goType,
 			)
 		}
-		extension := map[string]any{"type": override[property].goType}
+		extension := map[string]any{}
+		if goType := override[property].goType; goType != "" {
+			extension["type"] = goType
+			// The override replaces whatever the reference resolves to, and dropping it
+			// keeps the pruned schema free of references to definitions that are gone.
+			delete(node, "$ref")
+		}
 		if imports := override[property].imports; len(imports) > 0 {
 			extension["imports"] = anySlice(imports)
 		}
@@ -281,9 +357,6 @@ func overrideProperties(
 			extension["pointer"] = true
 		}
 		node["goJSONSchema"] = extension
-		// The override replaces whatever the reference resolves to, and dropping it
-		// keeps the pruned schema free of references to definitions that are gone.
-		delete(node, "$ref")
 	}
 	return nil
 }

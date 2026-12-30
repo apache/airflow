@@ -21,29 +21,40 @@ import json
 import logging
 from datetime import datetime
 from typing import TYPE_CHECKING
+from uuid import UUID
 
 import pendulum
 from fastapi import Request
+from fastapi.dependencies.models import Dependant
 from pendulum.parsing.exceptions import ParserError
+from pydantic import BaseModel
 from sqlalchemy import select
 
 from airflow._shared.secrets_masker import secrets_masker
-from airflow.api_fastapi.common.db.common import SessionDep
-from airflow.api_fastapi.core_api.security import GetUserDep
+from airflow.api_fastapi.common.db.common import AsyncSessionDep
+from airflow.api_fastapi.core_api.datamodels.connections import ConnectionBody
+from airflow.api_fastapi.core_api.datamodels.pools import PoolBody
+from airflow.api_fastapi.core_api.datamodels.variables import VariableBody
+from airflow.api_fastapi.core_api.security import TEAM_SCOPED_RESOURCES, GetUserDep
 from airflow.configuration import conf
-from airflow.models import Connection, Log, Pool, Variable
+from airflow.models import Log
+from airflow.models.task_coordinates import build_coordinate_filters
+from airflow.models.taskinstance import TaskInstance
 from airflow.models.team import find_invalid_team_names
 
 if TYPE_CHECKING:
-    from sqlalchemy.orm import Session
+    from collections.abc import Mapping
+
+    from sqlalchemy.ext.asyncio import AsyncSession
 
 logger = logging.getLogger(__name__)
 
-# Request parameter identifying a team-scoped resource, and the columns to read its team from.
-_TEAM_SCOPED_RESOURCES = {
-    "pool_name": (Pool.team_name, Pool.pool),
-    "variable_key": (Variable.team_name, Variable.key),
-    "connection_id": (Connection.team_name, Connection.conn_id),
+# The body field a create names its resource with, keyed by the body model that declares it, and the
+# ``TEAM_SCOPED_RESOURCES`` entry that resource is looked up through.
+BODY_NAMED_RESOURCES: dict[type[BaseModel], tuple[str, str]] = {
+    ConnectionBody: ("connection_id", "connection_id"),
+    PoolBody: ("pool", "pool_name"),
+    VariableBody: ("key", "variable_key"),
 }
 
 
@@ -152,39 +163,157 @@ def _mask_variable_entity(extra_fields):
     return result
 
 
-def _resolve_team_name(params: dict, *, session: Session) -> str | None:
+async def _find_addressed_attempt(
+    path_params: Mapping[str, str], params: Mapping, *, session: AsyncSession
+) -> UUID | None:
+    """
+    Return the live attempt of the one task instance a request addresses, or None if it names no single one.
+
+    Bulk requests name task instances only in their body and are left unattributed.
+    """
+    dag_id, run_id, task_id = (path_params.get(key) for key in ("dag_id", "dag_run_id", "task_id"))
+    if not (dag_id and run_id and task_id):
+        return None
+    region_id = params.get("region_id")
+    region_index = params.get("region_index")
+    filters = build_coordinate_filters(
+        TaskInstance,
+        map_index=int(params.get("map_index", -1)),
+        region_id=UUID(str(region_id)) if region_id else None,
+        region_index=int(region_index) if region_index is not None else None,
+    )
+    attempt_ids = (
+        await session.scalars(
+            select(TaskInstance.id)
+            .where(
+                TaskInstance.dag_id == dag_id, TaskInstance.run_id == run_id, TaskInstance.task_id == task_id
+            )
+            .where(*filters)
+            .limit(2)
+        )
+    ).all()
+    return attempt_ids[0] if len(attempt_ids) == 1 else None
+
+
+def _mask_xcom_fields(extra_fields):
+    """
+    Mask the XCom value.
+
+    The XCom create and update requests carry the value under ``value``. As with Variables, the
+    audit log records that an XCom was written, not what it holds, so the value is masked
+    regardless of its key: a task can write any payload to XCom, and the audit log is readable
+    under a different permission than the XCom itself.
+    """
+    return {k: "***" if k == "value" else v for k, v in extra_fields.items()}
+
+
+def _get_body_model(route) -> type | None:
+    """Return the model of the route's request body, or None if it declares none."""
+    body_field = getattr(route, "body_field", None)
+    return getattr(getattr(body_field, "field_info", None), "annotation", None)
+
+
+def _get_declared_body_fields(body: dict, route) -> dict:
+    """
+    Return the fields of ``body`` that the route's request body declares.
+
+    The audit row is written before the route validates the body, so a field the route would reject
+    with a 422 must not scope the row. A route declaring no body, or a body that is not a model,
+    declares no field.
+    """
+    body_model = _get_body_model(route)
+    if not (isinstance(body_model, type) and issubclass(body_model, BaseModel)):
+        return {}
+    declared = {key for name in body_model.model_fields for key in _get_body_field_keys(body_model, name)}
+    return {key: value for key, value in body.items() if key in declared}
+
+
+def _get_body_field_keys(body_model: type[BaseModel], name: str) -> tuple[str, ...]:
+    """
+    Return the keys a request body can send the ``name`` field of ``body_model`` under, in the order it reads them.
+
+    The alias comes first; with ``populate_by_name`` the field's own name is accepted too.
+    """
+    field = body_model.model_fields[name]
+    alias = field.validation_alias if isinstance(field.validation_alias, str) else field.alias or name
+    if alias != name and body_model.model_config.get("populate_by_name"):
+        return alias, name
+    return (alias,)
+
+
+def _get_declared_query_params(request: Request, route) -> dict:
+    """Return the query parameters of ``request`` that the route declares, the only ones it reads."""
+    dependant = getattr(route, "dependant", None)
+    if not isinstance(dependant, Dependant):
+        return {}
+    declared: set[str] = set()
+    dependants = [dependant]
+    while dependants:
+        current = dependants.pop()
+        declared.update(param.alias for param in current.query_params)
+        dependants.extend(current.dependencies)
+    return {key: value for key, value in request.query_params.items() if key in declared}
+
+
+async def _resolve_team_name(
+    path_params: Mapping, body: dict, body_model: type | None, *, dag_id: str | None, session: AsyncSession
+) -> str | None:
     """
     Return the team the audited action belongs to, for the resources that own no Dag.
 
-    A Dag-scoped event has its team stamped from ``dag_id`` when the row is inserted, and a request
-    that names a team carries it directly. What is left is an action on a team-scoped resource that
-    names no team -- a deletion, or a patch that does not touch ``team_name`` -- where the team can
-    only come from the resource being acted on. It is read here rather than in the routes because
-    this dependency runs before the endpoint, so the row is still there to read even when the action
-    is about to delete it.
+    The team is the one owning what the action acts on, never the one a request asks for: a patch
+    moving a resource to another team is filed under the team it leaves. A Dag-scoped event has its
+    team stamped from ``dag_id`` when the row is inserted. A resource named in the
+    path is read here rather than in the routes because this dependency runs before the endpoint, so
+    the row is still there to read even when the action is about to delete it. A create names its
+    resource in the body: when that resource already exists, the action acts on it (a create that
+    conflicts with it, or a test of a stored connection), so the row takes its team too. Otherwise the
+    body names the team the new resource will belong to.
     """
-    team_name = params.get("team_name")
+    if dag_id:
+        # Left to the insert-time hook on ``Log``, which covers every writer of an audit row rather
+        # than only this one, and resolves a Dag's team through its bundle instead of a column.
+        return None
+    for param, (team_column, resource_column) in TEAM_SCOPED_RESOURCES.items():
+        if (resource_id := path_params.get(param)) is not None:
+            if not conf.getboolean("core", "multi_team"):
+                return None
+            return await session.scalar(select(team_column).where(resource_column == resource_id))
+    named = next(
+        (
+            (model, field, param)
+            for model, (field, param) in BODY_NAMED_RESOURCES.items()
+            if isinstance(body_model, type) and issubclass(body_model, model)
+        ),
+        None,
+    )
+    resource_id = (
+        next((body[key] for key in _get_body_field_keys(named[0], named[1]) if key in body), None)
+        if named
+        else None
+    )
+    if named and isinstance(resource_id, str) and conf.getboolean("core", "multi_team"):
+        team_column, resource_column = TEAM_SCOPED_RESOURCES[named[2]]
+        existing = (
+            await session.execute(select(team_column).where(resource_column == resource_id).limit(1))
+        ).first()
+        if existing is not None:
+            return existing[0]
+    team_name = body.get("team_name")
     if isinstance(team_name, str):
         # The endpoint's own validation rejects a name that is too long or malformed, but this row
         # is committed before that runs, so recording it would fail the insert on a backend that
         # enforces the column width. The value stays visible in ``extra`` either way.
         return None if find_invalid_team_names([team_name]) else team_name
-    if params.get("dag_id"):
-        # Left to the insert-time hook on ``Log``, which covers every writer of an audit row rather
-        # than only this one, and resolves a Dag's team through its bundle instead of a column.
-        return None
-    if not conf.getboolean("core", "multi_team"):
-        return None
-    for param, (team_column, resource_column) in _TEAM_SCOPED_RESOURCES.items():
-        if (resource_id := params.get(param)) is not None:
-            return session.scalar(select(team_column).where(resource_column == resource_id))
     return None
 
 
 def action_logging(event: str | None = None):
     async def log_action(
         request: Request,
-        session: SessionDep,
+        # Not the route's sync ``SessionDep``: this dependency runs on the event loop, where a sync
+        # pool checkout blocks the requests holding the pooled connections from releasing them.
+        session: AsyncSessionDep,
         user: GetUserDep,
     ):
         """Log user actions."""
@@ -246,6 +375,10 @@ def action_logging(event: str | None = None):
             extra_fields = _mask_variable_fields(request_body or extra_fields)
         elif "connection" in event_name:
             extra_fields = _mask_connection_fields(request_body or extra_fields)
+        elif "xcom" in event_name:
+            # Unlike Variables and Connections, an XCom update names its target only in the path
+            # (``xcom_key``) and query, so the body is merged into that context, not swapped for it.
+            extra_fields = _mask_xcom_fields({**extra_fields, **masked_body_json})
         elif has_json_body:
             extra_fields = {**extra_fields, **masked_body_json}
 
@@ -261,17 +394,48 @@ def action_logging(event: str | None = None):
 
         extra_fields["method"] = request.method
 
+        # The dag_id/task_id/run_id columns scope an audit row to a Dag -- rows with a dag_id are the
+        # Dag-scoped ones the per-Dag audit endpoints expose to anyone who can read that Dag. They must
+        # name the resource the route acts on: the route path, or the request body of an endpoint that
+        # takes one (a backfill names its dag_id in the body). A query parameter must never scope the
+        # row, or ``POST /connections?dag_id=x`` would file that connection write among Dag x's rows.
+        # The same holds for the row's team, which the team-scoped audit views filter on.
+        # The body only scopes the row through the fields its route declares, and never overrides the path.
+        route = request.scope.get("route")
+        declared_body = _get_declared_body_fields(masked_body_json, route)
+        scope = {**declared_body, **request.path_params}
+        dag_id = scope.get("dag_id")
+        # The run comes from the path when the route names one there, else from the body, which
+        # calls it ``run_id`` or ``dag_run_id`` depending on the endpoint.
+        if "dag_run_id" in request.path_params:
+            run_id = request.path_params["dag_run_id"]
+        else:
+            run_id = scope.get("run_id") or scope.get("dag_run_id")
+        # The attempt's coordinates (map index, region) come from the path, else from the body or the
+        # query parameters the route declares, as the route itself reads them.
+        coordinates = {**_get_declared_query_params(request, route), **scope}
+        try:
+            task_instance_id = await _find_addressed_attempt(
+                request.path_params, coordinates, session=session
+            )
+        except (TypeError, ValueError):
+            # Malformed coordinates are the route's to reject; the access is still logged.
+            task_instance_id = None
+
         # Create log entry
         log = Log(
             event=event_name,
             task_instance=None,
+            task_instance_id=task_instance_id,
             owner=user_name,
             owner_display_name=user_display,
             extra=json.dumps(extra_fields),
-            task_id=params.get("task_id"),
-            dag_id=params.get("dag_id"),
-            run_id=params.get("run_id") or params.get("dag_run_id"),
-            team_name=_resolve_team_name(params, session=session),
+            task_id=scope.get("task_id"),
+            dag_id=dag_id,
+            run_id=run_id,
+            team_name=await _resolve_team_name(
+                request.path_params, declared_body, _get_body_model(route), dag_id=dag_id, session=session
+            ),
         )
 
         if "logical_date" in request.query_params:
@@ -292,6 +456,6 @@ def action_logging(event: str | None = None):
         session.add(log)
         # Explicit commit to persist the access log independently if the path operation fails or not.
         # Also it cannot be deferred to a 'function' scoped dependency because of the `request` parameter.
-        session.commit()
+        await session.commit()
 
     return log_action

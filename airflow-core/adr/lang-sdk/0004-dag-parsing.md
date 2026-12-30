@@ -178,7 +178,7 @@ Airflow Supervisor                    Bridge              Language Runtime
 
 ### DagFileParsingResult Format
 
-The language runtime must produce a `DagFileParsingResult` that matches Python Airflow's DagSerialization format exactly. The Airflow scheduler deserializes this into its internal model — any divergence causes parsing failures.
+The language runtime must produce a `DagFileParsingResult` that matches Python Airflow's DagSerialization format exactly, except that it may omit the config-backed Dag fields marked in the table below, which Airflow fills in from its config before it loads the Dag. The Airflow scheduler deserializes this into its internal model — any divergence causes parsing failures.
 
 **Envelope:**
 
@@ -216,9 +216,11 @@ The language runtime must produce a `DagFileParsingResult` that matches Python A
 | `start_date` | float (epoch) | if set | Unwrapped from `__type`/`__var` |
 | `end_date` | float (epoch) | if set | Unwrapped from `__type`/`__var` |
 | `tags` | list | if non-empty | Unwrapped from `__type`/`__var` |
-| `catchup` | bool | if `true` | |
-| `max_active_tasks` | int | if non-default | |
-| `max_active_runs` | int | if non-default | |
+| `catchup` | bool | if set | Airflow fills an unset field from its config |
+| `max_active_tasks` | int | if set | Airflow fills an unset field from its config |
+| `max_active_runs` | int | if set | Airflow fills an unset field from its config |
+| `max_consecutive_failed_dag_runs` | int | if set | Airflow fills an unset field from its config |
+| `disable_bundle_versioning` | bool | if set | Airflow fills an unset field from its config |
 
 **Timetable encoding:**
 
@@ -228,6 +230,17 @@ The language runtime must produce a `DagFileParsingResult` that matches Python A
 | `@once` | `airflow.timetables.simple.OnceTimetable` | `{}` |
 | `@continuous` | `airflow.timetables.simple.ContinuousTimetable` | `{}` |
 | cron expr | `airflow.timetables.trigger.CronTriggerTimetable` | `{expression, timezone, interval, run_immediately}` |
+
+**Task config defaults:** A language runtime writes every task field the author set and leaves out
+the ones it did not; a value equal to the schema default is still written. A missing task field is
+filled from the optional `client_defaults.tasks` table, which core supplies from its own config
+because a language runtime cannot read it. Only config-backed task fields are supplied (`owner`,
+`queue`, `retries`, `retry_delay`, `weight_rule`, `email_on_failure` and `email_on_retry`).
+`execution_timeout` is not supplied, so the worker applies its own `[core] default_task_execution_timeout`.
+A field present in the serialized task wins over the table, so an explicit
+`retries=0` is not replaced by a non-zero `[core] default_task_retries`. In Go a non-pointer
+scalar at its zero value counts as unset and takes the configured default, so `Retries` and
+`ExecutionTimeout` are pointers: an explicit zero is written.
 
 **Task encoding:**
 
@@ -404,7 +417,7 @@ uv run validation/serialization/compare.py \
     validation/serialization/serialized_java.json
 ```
 
-Both share test cases defined in `test_dags.yaml`, ensuring the Java SDK produces byte-identical output to Python's `DagSerialization.serialize_dag()` for the same inputs.
+Both share test cases defined in `test_dags.yaml`, ensuring the Java SDK produces byte-identical output to Python's `DagSerialization.serialize_dag()` for the same inputs, apart from the config-backed Dag fields it may omit, which Airflow fills in before it loads the Dag.
 
 ## Consequences
 

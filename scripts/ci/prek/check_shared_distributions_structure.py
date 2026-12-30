@@ -16,10 +16,9 @@
 # specific language governing permissions and limitations
 # under the License.
 # /// script
-# requires-python = ">=3.10,<3.11"
+# requires-python = ">=3.11,<3.12"
 # dependencies = [
 #   "rich>=13.6.0",
-#   "tomli>=2.0.1",
 # ]
 # ///
 """
@@ -32,12 +31,8 @@ import ast
 import itertools
 import re
 import sys
+import tomllib
 from pathlib import Path
-
-try:
-    import tomllib
-except ImportError:
-    import tomli as tomllib  # type: ignore[no-redef]
 
 from common_prek_utils import AIRFLOW_ROOT_PATH, console
 
@@ -53,7 +48,7 @@ def check_pyproject_exists(shared_path: Path) -> bool:
             f"  pyproject.toml exists for [magenta]{shared_path.name}[/magenta] [bold green]OK[/bold green]"
         )
         return True
-    console.print(f"  [red]pyproject.toml missing for for [magenta]{shared_path.name}[/magenta][/red]")
+    console.print(f"  [red]pyproject.toml missing for [magenta]{shared_path.name}[/magenta][/red]")
     return False
 
 

@@ -21,6 +21,7 @@ from unittest import mock
 
 import pytest
 
+from airflow.models import TaskInstance
 from airflow.providers.common.compat.sdk import TaskDeferred
 from airflow.providers.microsoft.azure.hooks.analysis_services import (
     AzureAnalysisServicesHook,
@@ -70,7 +71,7 @@ def build_operator(
 
 def build_context() -> dict:
     """Build a context whose task instance records XCom pushes."""
-    return {"ti": mock.MagicMock()}
+    return {"ti": mock.MagicMock(spec=TaskInstance)}
 
 
 def success_event(refresh_status: str | None) -> dict:
@@ -98,14 +99,6 @@ class TestAzureAnalysisServicesRefreshOperator:
                 timeout=timeout,
                 request_timeout=request_timeout,
             )
-
-    def test_defines_template_fields(self):
-        assert AzureAnalysisServicesRefreshOperator.template_fields == (
-            "azure_analysis_services_conn_id",
-            "server_name",
-            "database",
-            "refresh_type",
-        )
 
     def test_execute_defers_without_refresh_id(self):
         with pytest.raises(TaskDeferred) as deferred:

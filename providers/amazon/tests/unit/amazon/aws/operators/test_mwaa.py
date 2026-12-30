@@ -17,7 +17,6 @@
 from __future__ import annotations
 
 from unittest import mock
-from unittest.mock import MagicMock
 
 import pytest
 
@@ -25,6 +24,7 @@ from airflow.providers.amazon.aws.hooks.mwaa import MwaaHook
 from airflow.providers.amazon.aws.operators.mwaa import MwaaTriggerDagRunOperator
 from airflow.providers.common.compat.sdk import TaskDeferred
 
+from unit.amazon.aws.utils.test_deferral import expect_deferral_warning
 from unit.amazon.aws.utils.test_template_fields import validate_template_fields
 
 OP_KWARGS = {
@@ -71,7 +71,7 @@ class TestMwaaTriggerDagRunOperator:
         assert op.waiter_max_attempts == OP_KWARGS["waiter_max_attempts"]
         assert op.deferrable == OP_KWARGS["deferrable"]
 
-    @mock.patch.object(MwaaTriggerDagRunOperator, "hook")
+    @mock.patch.object(MwaaTriggerDagRunOperator, "hook", spec=MwaaHook)
     def test_execute(self, mock_hook):
         mock_hook.invoke_rest_api.return_value = HOOK_RETURN_VALUE
         op = MwaaTriggerDagRunOperator(**OP_KWARGS)
@@ -102,25 +102,26 @@ class TestMwaaTriggerDagRunOperator:
         [
             pytest.param(False, False, id="no_wait"),
             pytest.param(True, False, id="wait"),
-            pytest.param(False, True, id="defer"),
+            pytest.param(False, True, id="defer_overrides_no_wait"),
         ],
     )
-    @mock.patch.object(MwaaHook, "get_waiter")
-    @mock.patch.object(MwaaTriggerDagRunOperator, "hook")
+    @mock.patch.object(MwaaHook, "get_waiter", autospec=True)
+    @mock.patch.object(MwaaTriggerDagRunOperator, "hook", spec=MwaaHook)
     def test_execute_wait_combinations(self, mock_hook, _, wait_for_completion, deferrable):
         kwargs = OP_KWARGS
         kwargs["wait_for_completion"] = wait_for_completion
         kwargs["deferrable"] = deferrable
         op = MwaaTriggerDagRunOperator(**OP_KWARGS)
         mock_hook.invoke_rest_api.return_value = HOOK_RETURN_VALUE
-        op.defer = MagicMock()
-        response = op.execute({})
+        op.defer = mock.create_autospec(op.defer)
+        with expect_deferral_warning(deferrable=deferrable, wait_for_completion=wait_for_completion):
+            response = op.execute({})
 
         assert response == HOOK_RETURN_VALUE
         assert mock_hook.get_waiter.call_count == wait_for_completion
         assert op.defer.call_count == deferrable
 
-    @mock.patch.object(MwaaTriggerDagRunOperator, "hook")
+    @mock.patch.object(MwaaTriggerDagRunOperator, "hook", spec=MwaaHook)
     def test_deferred_trigger_receives_hook_configuration(self, mock_hook):
         mock_hook.invoke_rest_api.return_value = HOOK_RETURN_VALUE
         op = MwaaTriggerDagRunOperator(
@@ -130,7 +131,10 @@ class TestMwaaTriggerDagRunOperator:
             botocore_config=BOTOCORE_CONFIG,
         )
 
-        with pytest.raises(TaskDeferred) as exc_info:
+        with (
+            expect_deferral_warning(deferrable=True, wait_for_completion=False),
+            pytest.raises(TaskDeferred) as exc_info,
+        ):
             op.execute({})
 
         assert exc_info.value.trigger.serialize()[1] == {

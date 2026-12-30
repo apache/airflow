@@ -21,14 +21,14 @@
 export const TIMEZONE_KEY = "timezone";
 export const DEFAULT_DAG_VIEW_KEY = "default_dag_view";
 export const DAGS_LIST_DISPLAY_KEY = "dags_list_display";
-export const CALENDAR_GRANULARITY_KEY = "calendar-granularity";
-export const CALENDAR_VIEW_MODE_KEY = "calendar-view-mode";
+export const DAGS_LIST_SHOW_FOLDERS_KEY = "dags_list_show_folders";
 export const LOG_WRAP_KEY = "log_wrap";
 export const LOG_SHOW_TIMESTAMP_KEY = "log_show_timestamp";
 export const LOG_SHOW_SOURCE_KEY = "log_show_source";
 export const LOG_SHOW_LOG_LEVEL_KEY = "log_show_log_level";
 export const VERSION_INDICATOR_DISPLAY_MODE_KEY = "version_indicator_display_mode";
 export const COLLAPSED_UI_ALERTS_KEY = "collapsed_ui_alerts";
+// The default for Dags without a choice of their own. Before per-Dag choices it was the only value.
 export const SHOW_ALL_DEPENDENCIES_KEY = "show_all_dependencies";
 export const DEFAULT_GRAPH_DIRECTION_KEY = "default_graph_direction";
 export const DEFAULT_TASK_GROUPS_EXPANDED_KEY = "default_task_groups_expanded";
@@ -39,10 +39,15 @@ export const CLEAR_KEEP_TASK_STATE_KEY = "clear_keep_task_state";
 export const MARK_TASK_INSTANCE_DEFAULT_OPTIONS_KEY = "mark_task_instance_default_options";
 export const DEFAULT_TASK_INSTANCE_TAB_KEY = "default_task_instance_tab";
 export const DEFAULT_LANDING_PAGE_KEY = "default_landing_page";
+export const DEFAULT_MATCH_ANYWHERE_KEY = "default_match_anywhere";
+export const DAGS_LIST_SHOW_RECENT_TASKS_KEY = "dags_list_show_recent_tasks";
 
 // Dag-scoped keys
+export const triggerObjectFormatKey = (dagId: string, name: string) =>
+  `trigger-object-format:${JSON.stringify([dagId, name])}`;
 export const dagRunsLimitKey = (dagId: string) => `dag_runs_limit-${dagId}`;
 export const directionKey = (dagId: string) => `direction-${dagId}`;
+export const showAllDependenciesKey = (dagId: string) => `show_all_dependencies-${dagId}`;
 export const openGroupsKey = (dagId: string) => `${dagId}/open-groups`;
 export const allGroupsKey = (dagId: string) => `${dagId}/all-groups`;
 
@@ -56,9 +61,8 @@ export const presetFiltersDefaultKey = (pageName: string) =>
 // SearchBar advanced (substring) toggle, scoped per searchbar via a caller-provided id.
 export const advancedSearchKey = (id: string) => `advanced_search-${id}`;
 
-// One-time cleanup of the pre-consolidation per-Dag dependency toggle keys
-// (`dependencies-<dag_id>`), now superseded by the global SHOW_ALL_DEPENDENCIES_KEY. Without this
-// they linger in every user's localStorage forever. Safe because no current key shares the prefix.
+// One-time cleanup of the pre-consolidation per-Dag dependency toggle keys (`dependencies-<dag_id>`),
+// which nothing reads anymore. Without this they linger in every user's localStorage forever.
 export const pruneLegacyDependencyKeys = (storage: Storage = globalThis.localStorage): void => {
   const staleKeys: Array<string> = [];
 

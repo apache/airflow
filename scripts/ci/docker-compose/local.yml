@@ -79,6 +79,9 @@ services:
         source: ../../../dev
         target: /opt/airflow/dev
       - type: bind
+        source: ../../../deprecated-providers
+        target: /opt/airflow/deprecated-providers
+      - type: bind
         source: ../../../devel-common
         target: /opt/airflow/devel-common
       - type: bind
@@ -138,7 +141,9 @@ volumes:
     labels:
       org.apache.airflow.breeze: "true"
       org.apache.airflow.breeze.worktree: "${BREEZE_WORKTREE_PATH:-}"
+      org.apache.airflow.breeze.host: "${BREEZE_HOST_ID:-}"
   airflow-cache-volume:
     labels:
       org.apache.airflow.breeze: "true"
       org.apache.airflow.breeze.worktree: "${BREEZE_WORKTREE_PATH:-}"
+      org.apache.airflow.breeze.host: "${BREEZE_HOST_ID:-}"

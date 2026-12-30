@@ -76,7 +76,7 @@ export const FieldAdvancedArray = ({ name, namespace = "default", onUpdate }: Fl
 
   return (
     <JsonEditor
-      editable={!Boolean(disabled)}
+      editable={!disabled}
       id={`element_${name}`}
       onChange={handleChange}
       value={JSON.stringify(param.value ?? [], undefined, 2)}

@@ -19,27 +19,43 @@
 import type { Node as FlowNodeType, Edge as FlowEdgeType } from "@xyflow/react";
 import type { ElkExtendedEdge } from "elkjs";
 
-import type { LightGridTaskInstanceSummary, NodeResponse } from "openapi/requests/types.gen";
+import type {
+  LightGridTaskInstanceSummary,
+  NodeResponse,
+  TaskInstanceResponse,
+} from "openapi/requests/types.gen";
 
+import type { AssetConditionStatus } from "./evaluateAssetConditions";
 import type { LayoutNode } from "./useGraphLayout";
 
 export type CustomNodeProps = {
   assetCondition?: NodeResponse["asset_condition_type"];
   childCount?: number;
+  conditionStatus?: AssetConditionStatus;
   depth?: number;
   height?: number;
   id: string;
   isFiltered?: boolean;
   isGroup?: boolean;
+  isLoop?: boolean;
   isMapped?: boolean;
   isOpen?: boolean;
   isSelected?: boolean;
   label: string;
+  loopMaxIterations?: number;
+  /** The page of map indexes an expanded mapped task lists in its node. */
+  mappedInstances?: Array<TaskInstanceResponse>;
+  /** How many map indexes the expanded mapped task has, which its pager pages through. */
+  mappedTotal?: number;
   operator?: string | null;
+  /** Asset nodes: when the event queued toward the Dag's next run arrived. */
+  queuedEventTimestamp?: string;
   setupTeardownType?: NodeResponse["setup_teardown_type"];
   taskInstance?: LightGridTaskInstanceSummary;
   team?: string | null;
   tooltip?: string | null;
+  triggerId?: number | null;
+  triggerStatus?: NodeResponse["trigger_status"];
   type: string;
   uiColor?: string | null;
   uiFgcolor?: string | null;
@@ -98,7 +114,7 @@ export const flattenGraph = ({
         })),
         sections: edge.sections?.map((section) => ({
           ...section,
-          bendPoints: section.bendPoints?.map((bp) => ({ x: bp.x + x, y: bp.y + y })),
+          bendPoints: section.bendPoints?.map((bendPoint) => ({ x: bendPoint.x + x, y: bendPoint.y + y })),
           endPoint: { x: section.endPoint.x + x, y: section.endPoint.y + y },
           startPoint: { x: section.startPoint.x + x, y: section.startPoint.y + y },
         })),
@@ -127,9 +143,11 @@ type Edge = {
 export type EdgeData = {
   rest: {
     edgeType?: "data" | "scheduling";
+    isFaded?: boolean;
     isFiltered?: boolean;
     isSelected?: boolean;
     isSetupTeardown?: boolean;
+    isUsed?: boolean;
   } & ElkExtendedEdge;
 };
 

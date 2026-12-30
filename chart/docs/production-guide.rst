@@ -103,6 +103,24 @@ Similarly, ``resultBackendSecretKey`` and ``brokerUrlSecretKey`` configure the k
 used with ``resultBackendSecretName`` and ``brokerUrlSecretName``. All of these default to
 ``connection`` and only apply when the corresponding secret name is provided.
 
+Keeping database credentials away from Celery workers
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Task code runs on Celery workers, so anything in the worker's environment is readable by it. Celery
+workers need the metadata database only as the default Celery result backend, and they keep
+``AIRFLOW__DATABASE__SQL_ALCHEMY_CONN`` for that reason. To remove it, give Celery a separate result
+backend with ``data.resultBackendConnection``, ``data.resultBackendSecretName`` or
+``config.celery.result_backend``. A backend in the same database needs its own database user, limited to the
+Celery result tables, or the workers still hold the metadata database credentials. A backend set any other
+way, such as ``env`` or ``secret``, is not detected and the worker keeps the connection. A separate result
+backend needs ``apache-airflow-providers-celery`` 3.12.4 or newer. KEDA reads the
+connection from the worker's environment, so workers scaled by it always keep the credentials.
+
+Containers without the connection fall back to SQLite, and engine arguments that SQLite does not accept make
+Airflow fail at import. The chart clears ``sql_alchemy_engine_args`` there when it is set through
+``config.database``, so set it that way rather than through ``env``: Kerberos sidecars have no environment of
+their own to override it in.
+
 .. _production-guide:pgbouncer:
 
 Metadata DB Cleanup
@@ -226,6 +244,45 @@ In the ``values.yaml`` below secret-related parameters should be adjusted like:
         metadataPoolSize: 10
         # The maximum number of server connections to the result backend database from PgBouncer
         resultBackendPoolSize: 5
+
+Creating the first user
+-----------------------
+
+By default, the chart does not create an Airflow user. ``createUserJob`` is disabled and
+the chart ships no default username or password; enabling the job without supplying both
+fails the render with a message saying so, rather than creating an account whose
+credentials are the same on every installation.
+
+If you do not use any external user provider with Airflow for user authentication, you may
+use the FAB provider and create the user on your own by running the command:
+
+.. code-block:: bash
+
+    kubectl exec -it deploy/<RELEASE_NAME>-api-server -- \
+      airflow users create -r Admin -u <username> -e <email> -f <first> -l <last> -p <password>
+
+Or enable the job with credentials of your own:
+
+.. code-block:: yaml
+
+    createUserJob:
+      enabled: true
+      defaultUser:
+        username: <username>
+        password: <password>
+
+.. note::
+   For security reasons, avoid providing the ``password`` field directly in the ``values.yaml`` chart file.
+
+If you upgrade from a chart version that created the default ``admin`` account with the password
+``admin``, the account stays in the database: change its password or delete it.
+
+.. code-block:: bash
+
+    kubectl exec -it deploy/<RELEASE_NAME>-api-server -- airflow users reset-password --username admin
+    kubectl exec -it deploy/<RELEASE_NAME>-api-server -- airflow users delete --username admin
+
+``airflow users create`` and the ``createUserJob`` leave an existing account and its password unchanged.
 
 API Secret Key
 --------------
@@ -401,7 +458,7 @@ Typical scenarios where you would like to use your custom image are adding:
 * custom tools needed in your deployment.
 
 See :ref:`Extending Airflow Image <quick-start:extending-airflow-image>` and/or
-`Building the image <https://airflow.apache.org/docs/docker-stack/build.html>`_ for more
+`Building your image <https://airflow.apache.org/docs/docker-stack/build.html>`_ for more
 details on how you can extend, customize and test the modifications of Airflow image.
 
 Managing Dag Files

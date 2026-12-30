@@ -16,9 +16,10 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import type { ChangeEvent } from "react";
+import type { ChangeEvent, KeyboardEvent } from "react";
 
 import { Box, Input, Text } from "@chakra-ui/react";
+import { useTranslation } from "react-i18next";
 import { MdClose } from "react-icons/md";
 
 import { IconButton } from "src/system-components";
@@ -38,6 +39,7 @@ type DateInputProps = {
   readonly inputValue: string;
   readonly label: string;
   readonly onClear: () => void;
+  readonly onCommit?: () => void;
   readonly onDateBlur?: () => void;
   readonly onFocus?: () => void;
   readonly placeholder: string;
@@ -53,11 +55,18 @@ export const DateInput = ({
   inputValue,
   label,
   onClear,
+  onCommit,
   onDateBlur,
   onFocus,
   placeholder,
 }: DateInputProps) => {
+  const { t: translate } = useTranslation("common");
   const fieldName = inputType === "date" ? field : (`${field}Time` as const);
+  const handleKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (event.key === "Enter") {
+      onCommit?.();
+    }
+  };
 
   return (
     <Box flex="1">
@@ -74,13 +83,14 @@ export const DateInput = ({
           onBlur={onDateBlur}
           onChange={handleInputChange(field, inputType)}
           onFocus={onFocus}
+          onKeyDown={handleKeyDown}
           placeholder={placeholder}
           value={inputValue}
           w="full"
         />
-        {Boolean(inputValue) && !Boolean(disabled) && (
+        {Boolean(inputValue) && !disabled && (
           <IconButton
-            aria-label={`Clear ${field} ${inputType}`}
+            aria-label={translate("common:filters.clearInput", { label })}
             onClick={(event) => {
               event.stopPropagation();
               onClear();

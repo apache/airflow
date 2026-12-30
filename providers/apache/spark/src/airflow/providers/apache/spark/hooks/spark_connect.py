@@ -25,7 +25,11 @@ from airflow.utils.log.logging_mixin import LoggingMixin
 
 
 class SparkConnectHook(BaseHook, LoggingMixin):
-    """Hook for Spark Connect."""
+    """
+    Hook for Spark Connect.
+
+    :param conn_id: The Spark Connect connection id (Default: ``spark_connect_default``)
+    """
 
     # from pyspark's ChannelBuilder
     PARAM_USE_SSL = "use_ssl"
@@ -73,7 +77,7 @@ class SparkConnectHook(BaseHook, LoggingMixin):
         url = urlparse(host)
 
         if url.path:
-            raise ValueError("Path {url.path} is not supported in Spark Connect connection URL")
+            raise ValueError(f"Path {url.path} is not supported in Spark Connect connection URL")
 
         params = []
 

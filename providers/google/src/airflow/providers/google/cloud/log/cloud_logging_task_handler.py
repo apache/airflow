@@ -21,17 +21,20 @@ from __future__ import annotations
 import contextlib
 import copy
 import inspect
+import itertools
+import json
 import logging
 import os
+import re
 import shutil
 import sys
 import warnings
-from collections.abc import Collection
+from collections.abc import Collection, Mapping
 from datetime import datetime
 from functools import cached_property
 from logging import getLogRecordFactory
-from pathlib import Path
-from typing import TYPE_CHECKING
+from pathlib import Path, PurePosixPath
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlencode, urlsplit
 
 import attrs
@@ -39,14 +42,16 @@ from google.cloud import logging as gcp_logging
 from google.cloud.logging import Resource
 from google.cloud.logging.handlers.transports import BackgroundThreadTransport, Transport
 from google.cloud.logging_v2.services.logging_service_v2 import LoggingServiceV2Client
-from google.cloud.logging_v2.types import ListLogEntriesRequest, ListLogEntriesResponse
+from google.cloud.logging_v2.types import ListLogEntriesRequest, ListLogEntriesResponse, LogEntry
+from google.logging.type import log_severity_pb2
+from google.protobuf import json_format
 
 from airflow.exceptions import AirflowProviderDeprecationWarning
 from airflow.providers.common.compat.sdk import conf
 from airflow.providers.google.cloud.utils.credentials_provider import get_credentials_and_project_id
 from airflow.providers.google.common.consts import CLIENT_INFO
 from airflow.providers.google.common.hooks.base_google import GoogleBaseHook
-from airflow.providers.google.version_compat import AIRFLOW_V_3_0_PLUS
+from airflow.providers.google.version_compat import AIRFLOW_V_3_0_PLUS, AIRFLOW_V_3_4_PLUS
 from airflow.utils.log.file_task_handler import FileTaskHandler
 from airflow.utils.log.logging_mixin import LoggingMixin
 
@@ -64,7 +69,7 @@ if TYPE_CHECKING:
 
     from airflow.models import TaskInstance
     from airflow.sdk.types import RuntimeTaskInstanceProtocol as RuntimeTI
-    from airflow.utils.log.file_task_handler import LogResponse
+    from airflow.utils.log.file_task_handler import LogResponse, StreamingLogResponse
 
 DEFAULT_LOGGER_NAME = "airflow"
 _GLOBAL_RESOURCE = Resource(type="global", labels={})
@@ -82,6 +87,22 @@ LABEL_TASK_ID = "task_id"
 LABEL_DAG_ID = "dag_id"
 LABEL_LOGICAL_DATE = "logical_date" if AIRFLOW_V_3_0_PLUS else "execution_date"
 LABEL_TRY_NUMBER = "try_number"
+LABEL_TI_ID = "ti_id"
+LABEL_RUN_ID = "run_id"
+LABEL_MAP_INDEX = "map_index"
+LABEL_LOG_PATH = "log_path"
+
+# An asset watcher's own log, as Airflow core lays it out (``airflow.utils.log.trigger_log``): a file per triggerer
+# that ran the watcher, under the trigger's directory. Matched here rather than imported, so that the provider
+# still loads on cores without asset watcher logs. A triggerer is named by its job id, or by a UUID without a job.
+_TRIGGER_LOG_FILE_RE = re.compile(r"triggers/trigger_id=(\d+)/triggerer_job_id=[\w-]+/[\w.-]+\.log")
+_TRIGGER_LOG_DIR_RE = re.compile(r"triggers/trigger_id=(\d+)/(?:triggerer_job_id=[\w-]+/)?")
+# The most entries Cloud Logging returns per page, and so how many of a watcher's lines are read when not told.
+_MAX_PAGE_SIZE = 1000
+# Cloud Logging stores a JSON payload's numbers as doubles, which hold every integer up to this size exactly.
+_MAX_EXACT_INTEGER = 2**53
+# The field of a watcher's line that also carries its exact JSON text, when its numbers can't all be stored exactly.
+_EXACT_LINE_FIELD = "airflow_exact_line"
 
 
 @attrs.define(kw_only=True)
@@ -166,7 +187,15 @@ class CloudLoggingRemoteLogIO(LoggingMixin):
     def processors(self) -> tuple[structlog.typing.Processor, ...]:
         import structlog.stdlib
 
-        from airflow.sdk.log import relative_path_from_logger
+        from airflow.sdk.log import relative_path_from_logger as _relative_path_from_logger
+
+        def relative_path_from_logger(logger) -> Path | None:
+            try:
+                return _relative_path_from_logger(logger)
+            except ValueError:
+                # Skip log files outside ``base_log_folder``, such as a Dag processor log directory
+                # configured elsewhere, as ``upload_to_remote`` does.
+                return None
 
         log_record_factory = getLogRecordFactory()
         _transport = self.transport
@@ -176,7 +205,7 @@ class CloudLoggingRemoteLogIO(LoggingMixin):
             method_name: str,
             event: structlog.typing.EventDict,
         ):
-            if not logger or not relative_path_from_logger(logger):
+            if not logger or not (log_path := relative_path_from_logger(logger)):
                 return event
 
             name = event.get("logger_name") or event.get("logger", "")
@@ -209,18 +238,25 @@ class CloudLoggingRemoteLogIO(LoggingMixin):
             if ti:
                 labels.update(_task_instance_to_labels(ti))
             else:
+                if ti_id := event.get("ti_id"):
+                    labels[LABEL_TI_ID] = str(ti_id)
                 if dag_id := event.get("dag_id"):
                     labels[LABEL_DAG_ID] = str(dag_id)
                 if task_id := event.get("task_id"):
                     labels[LABEL_TASK_ID] = str(task_id)
                 if run_id := event.get("run_id"):
-                    labels["run_id"] = str(run_id)
+                    labels[LABEL_RUN_ID] = str(run_id)
                 if try_number := event.get("try_number"):
                     labels[LABEL_TRY_NUMBER] = str(try_number)
-                if map_index := event.get("map_index"):
-                    labels["map_index"] = str(map_index)
+                if (map_index := event.get("map_index")) is not None:
+                    labels[LABEL_MAP_INDEX] = str(map_index)
 
-            _transport.send(record, str(msg.get("event", "")), resource=self.resource, labels=labels)
+            labels[LABEL_LOG_PATH] = str(log_path)
+            message: str | dict[str, Any] = str(msg.get("event", ""))
+            if _TRIGGER_LOG_FILE_RE.fullmatch(labels[LABEL_LOG_PATH]):
+                # ``stream`` returns an asset watcher's lines as they are in its file, so the whole line is sent.
+                message = _get_json_payload(event) or message
+            _transport.send(record, message, resource=self.resource, labels=labels)
             return event
 
         return (proc,)
@@ -245,20 +281,83 @@ class CloudLoggingRemoteLogIO(LoggingMixin):
             if parent.exists():
                 shutil.rmtree(parent, ignore_errors=True)
 
-    def read(self, relative_path: str, ti: RuntimeTI) -> LogResponse:
-        """Read logs from Cloud Logging using task instance labels."""
-        ti_labels = _task_instance_to_labels(ti)
-        log_filter = self.prepare_log_filter(ti_labels)
-        messages, end_of_log, _ = self.read_logs(log_filter, next_page_token=None, all_pages=True)
-        return [f"Reading remote log from Cloud Logging for {relative_path}"], [messages] if messages else []
+    def read(self, relative_path: str, ti: RuntimeTI | None) -> LogResponse:
+        """Read a task instance's logs by its labels, or an asset watcher's newest lines by their log path."""
+        if ti is None and _get_trigger_id(relative_path) is None:
+            return [], None
+        sources, streams = self.stream(relative_path, ti)
+        return sources, ["\n".join(stream) for stream in streams]
 
-    def prepare_log_filter(self, ti_labels: dict[str, str]) -> str:
+    def stream(
+        self, relative_path: str, ti: RuntimeTI | None, *, tail_lines: int | None = None
+    ) -> StreamingLogResponse:
+        """
+        Stream a task instance's logs by its labels, or an asset watcher's newest lines by their log path.
+
+        :param tail_lines: How many of an asset watcher's newest lines to read; one page (1,000) if not given.
+        """
+        if ti is None:
+            # Without a task instance, only an asset watcher's lines are found, by the file they were written to.
+            if (trigger_id := _get_trigger_id(relative_path)) is None:
+                return [], []
+            limit = _MAX_PAGE_SIZE if tail_lines is None else tail_lines
+            if limit <= 0:
+                return [], []
+            return self._stream_trigger_log(relative_path, trigger_id, limit)
+        ti_labels = _task_instance_to_labels(ti)
+        # The writer's path went through ``pathlib``, which drops empty and ``.`` segments.
+        log_filter = self.prepare_log_filter(ti_labels, log_path=PurePosixPath(relative_path).as_posix())
+        messages, _, _ = self.read_logs(log_filter, next_page_token=None, all_pages=True)
+        sources = [f"Reading remote log from Cloud Logging for {relative_path}"]
+        if not messages:
+            return sources, []
+        return sources, [(line for line in messages.split("\n"))]
+
+    def _stream_trigger_log(
+        self, relative_path: str, trigger_id: int, tail_lines: int
+    ) -> StreamingLogResponse:
+        """
+        Stream an asset watcher's newest ``tail_lines`` lines, from one file or from every file under a directory.
+
+        Each file's lines are yielded as one stream, oldest first, and each line as the watcher wrote it to its file,
+        so that core sees a line it also reads from a triggerer's disk as the same line.
+        """
+        if relative_path.endswith("/"):
+            # Core reads the whole trigger's directory when it knows no triggerer of the watcher.
+            path_condition = f'labels.{LABEL_LOG_PATH}=~"^{re.escape(relative_path)}"'
+        else:
+            path_condition = f'labels.{LABEL_LOG_PATH}="{relative_path}"'
+        _, project = self.credentials_and_project
+        request = ListLogEntriesRequest(
+            resource_names=[f"projects/{project}"],
+            # Without task labels, the filter keeps only this handler's log name and resource.
+            filter="\n".join([self.prepare_log_filter({}), path_condition]),
+            order_by="timestamp desc",
+            page_size=min(tail_lines, _MAX_PAGE_SIZE),
+        )
+        lines_by_path: dict[str, list[str]] = {}
+        read = 0
+        for page in self._logging_service_client.list_log_entries(request=request).pages:
+            for entry in itertools.islice(page.entries, tail_lines - read):
+                path = entry.labels.get(LABEL_LOG_PATH, relative_path)
+                lines_by_path.setdefault(path, []).append(_get_trigger_log_line(entry, trigger_id))
+                read += 1
+            if read >= tail_lines:
+                break
+        sources = [f"Reading remote log from Cloud Logging for {path}" for path in lines_by_path]
+        return sources, [(line for line in reversed(lines)) for lines in lines_by_path.values()]
+
+    def prepare_log_filter(self, ti_labels: dict[str, str], log_path: str | None = None) -> str:
         def escape_label_key(key: str) -> str:
             return f'"{key}"' if "." in key else key
 
         def escape_label_value(value: str) -> str:
             escaped_value = value.replace("\\", "\\\\").replace('"', '\\"')
             return f'"{escaped_value}"'
+
+        def build_regex_value(pattern: str) -> str:
+            # Cloud Logging passes a regex string's backslashes to RE2 unchanged, so only quotes are escaped.
+            return pattern.replace('"', '\\"')
 
         _, project = self.credentials_and_project
         log_filters = [
@@ -269,8 +368,43 @@ class CloudLoggingRemoteLogIO(LoggingMixin):
         for key, value in self.resource.labels.items():
             log_filters.append(f"resource.labels.{escape_label_key(key)}={escape_label_value(value)}")
 
-        for key, value in ti_labels.items():
-            log_filters.append(f"labels.{escape_label_key(key)}={escape_label_value(value)}")
+        label_conditions = {
+            key: f"labels.{escape_label_key(key)}={escape_label_value(value)}"
+            for key, value in ti_labels.items()
+        }
+        if LABEL_RUN_ID in ti_labels:
+            # ``=`` ignores letter case, which would mix the lines of runs whose ids differ only in case.
+            run_id_regex = build_regex_value(f"^{re.escape(ti_labels[LABEL_RUN_ID])}$")
+            label_conditions[LABEL_RUN_ID] = f'labels.{LABEL_RUN_ID}=~"{run_id_regex}"'
+        if ti_labels.get(LABEL_MAP_INDEX) == "0":
+            # Earlier provider releases wrote no ``map_index`` label for map index 0.
+            label_conditions[LABEL_MAP_INDEX] = (
+                f"({label_conditions[LABEL_MAP_INDEX]} OR NOT labels.{LABEL_MAP_INDEX}:*)"
+            )
+        ti_id_condition = label_conditions.pop(LABEL_TI_ID, None)
+        # Before 3.4 a cleared task instance gets a new id, which can differ from the id its logs were written under.
+        match_ti_id = bool(ti_id_condition) and AIRFLOW_V_3_4_PLUS
+        if match_ti_id:
+            # Entries written before the ``ti_id`` label existed are matched by the other labels.
+            legacy_conditions = [*label_conditions.values(), f"NOT labels.{LABEL_TI_ID}:*"]
+            task_filters = [f"({ti_id_condition} OR ({' AND '.join(legacy_conditions)}))"]
+        else:
+            task_filters = list(label_conditions.values())
+        if log_path:
+            # Workers before 3.4 ship a task's stdout and the supervisor's own lines without task context.
+            # The path is matched only for such lines, so other tries that wrote to the same path stay out.
+            # Before 3.2.2 the triggerer binds no task context and writes to ``<task path>.trigger.<job id>.log``.
+            path_regex = build_regex_value(f"^{re.escape(log_path)}(\\.trigger\\.[0-9]+\\.log)?$")
+            path_conditions = [
+                f'labels.{LABEL_LOG_PATH}=~"{path_regex}"',
+                f"NOT labels.{LABEL_TASK_ID}:*",
+            ]
+            if match_ti_id:
+                path_conditions.append(f"NOT labels.{LABEL_TI_ID}:*")
+            # Cloud Logging binds OR tighter than AND, so each side of the OR must be grouped.
+            task_filter = task_filters[0] if len(task_filters) == 1 else f"({' AND '.join(task_filters)})"
+            task_filters = [f"({task_filter} OR ({' AND '.join(path_conditions)}))"]
+        log_filters.extend(task_filters)
         return "\n".join(log_filters)
 
     def read_logs(
@@ -315,16 +449,82 @@ class CloudLoggingRemoteLogIO(LoggingMixin):
         return "\n".join(messages), page.next_page_token
 
 
+def _get_trigger_id(relative_path: str) -> int | None:
+    """Return the trigger id of an asset watcher's log file or directory, or None for any other log."""
+    if match := _TRIGGER_LOG_FILE_RE.fullmatch(relative_path) or _TRIGGER_LOG_DIR_RE.fullmatch(relative_path):
+        return int(match[1])
+    return None
+
+
+def _get_json_payload(event: Mapping[str, Any]) -> dict[str, Any] | None:
+    """
+    Return a log line's fields as a JSON payload holds them, or None if they can't be written as JSON.
+
+    A line that would not be read back as written, because Cloud Logging stores its numbers as doubles, also
+    carries its exact text, and an integer too large for a double to hold exactly is stored as text.
+    """
+    try:
+        line = json.dumps(event, default=str, allow_nan=False)
+    except (TypeError, ValueError):
+        return None
+    payload = json.loads(line, parse_int=_parse_payload_int)
+    if _EXACT_LINE_FIELD in payload or json.dumps(_restore_integers(payload)) != line:
+        payload[_EXACT_LINE_FIELD] = line
+    return payload
+
+
+def _parse_payload_int(text: str) -> int | str:
+    """Return a JSON integer, or its text if a double can't hold it exactly."""
+    value = int(text)
+    return value if abs(value) <= _MAX_EXACT_INTEGER else text
+
+
+def _restore_integers(value: Any) -> Any:
+    """Return a JSON payload's value with its whole numbers as integers: Cloud Logging stores numbers as floats."""
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    if isinstance(value, dict):
+        return {key: _restore_integers(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_restore_integers(item) for item in value]
+    return value
+
+
+def _get_trigger_log_line(entry: LogEntry, trigger_id: int) -> str:
+    """Return an asset watcher's entry as the JSON line it wrote to its file, with its ``trigger_id``."""
+    pb = LogEntry.pb(entry)
+    payload = json_format.MessageToDict(pb.json_payload) if pb.HasField("json_payload") else {}
+    if isinstance(exact_line := payload.get(_EXACT_LINE_FIELD), str):
+        # Sent with its exact text, as its numbers could not all be stored as written.
+        line = json.loads(exact_line)
+    elif "event" in payload:
+        line = _restore_integers(payload)
+    else:
+        # Sent before whole lines were: only its time, severity and message are known.
+        line = {
+            "timestamp": pb.timestamp.ToJsonString() if pb.HasField("timestamp") else None,
+            "level": log_severity_pb2.LogSeverity.Name(pb.severity).lower(),
+            "event": pb.text_payload or payload.get("message", ""),
+        }
+    # Core keeps only the lines that carry the watcher's trigger_id.
+    line["trigger_id"] = trigger_id
+    return json.dumps(line)
+
+
 def _task_instance_to_labels(ti) -> dict[str, str]:
     """Convert a task instance to Cloud Logging labels."""
-    return {
-        LABEL_TASK_ID: ti.task_id,
-        LABEL_DAG_ID: ti.dag_id,
-        LABEL_LOGICAL_DATE: str(ti.logical_date.isoformat())
-        if AIRFLOW_V_3_0_PLUS
-        else str(ti.execution_date.isoformat()),
-        LABEL_TRY_NUMBER: str(ti.try_number),
-    }
+    labels = {LABEL_TASK_ID: ti.task_id, LABEL_DAG_ID: ti.dag_id}
+    if AIRFLOW_V_3_0_PLUS:
+        # Match the labels CloudLoggingRemoteLogIO.processors stamps; a run may have no logical date.
+        labels[LABEL_RUN_ID] = str(ti.run_id)
+        labels[LABEL_MAP_INDEX] = str(ti.map_index)
+    else:
+        labels[LABEL_LOGICAL_DATE] = str(ti.execution_date.isoformat())
+    labels[LABEL_TRY_NUMBER] = str(ti.try_number)
+    # Before 3.4 a try can reuse the previous try's id, so only the other labels identify it.
+    if AIRFLOW_V_3_4_PLUS and (ti_id := getattr(ti, "id", None)):
+        labels[LABEL_TI_ID] = str(ti_id)
+    return labels
 
 
 class CloudLoggingTaskHandler(logging.Handler):
@@ -472,6 +672,7 @@ class CloudLoggingTaskHandler(logging.Handler):
             ti_labels[LABEL_TRY_NUMBER] = str(try_number)
         else:
             del ti_labels[LABEL_TRY_NUMBER]
+            ti_labels.pop(LABEL_TI_ID, None)
 
         log_filter = self.io.prepare_log_filter(ti_labels)
         next_page_token = metadata.get("next_page_token", None)
@@ -557,7 +758,13 @@ class CloudLoggingTaskHandler(logging.Handler):
         # from ``Handler.close()`` gracefully). Print to stderr as last resort since
         # logging itself may be shutting down.
         try:
-            self.io.transport.flush()
+            # Read the attrs (>=23.2) cached_property slot directly so close() never builds a
+            # transport (and starts its worker thread) during logging.shutdown.
+            try:
+                transport = object.__getattribute__(self.io, "transport")
+            except AttributeError:
+                return
+            transport.flush()
         except Exception as exc:
             print(
                 f"CloudLoggingTaskHandler.close: transport flush failed: {type(exc).__name__}: {exc}",

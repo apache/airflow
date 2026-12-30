@@ -29,23 +29,6 @@ class TestSalesforceBulkOperator:
     Test class for SalesforceBulkOperator
     """
 
-    def test_template_fields(self):
-        """
-        Test that template_fields are correctly defined and renderable.
-        """
-        operator = SalesforceBulkOperator(
-            task_id="test_template_fields",
-            operation="insert",
-            object_name="Account",
-            payload=[],
-        )
-        assert operator.template_fields == (
-            "object_name",
-            "payload",
-            "external_id_field",
-            "salesforce_conn_id",
-        )
-
     @pytest.mark.db_test
     def test_template_rendering(self, create_task_instance_of_operator):
         """
@@ -109,7 +92,7 @@ class TestSalesforceBulkOperator:
                 payload=[],
             )
 
-    @patch("airflow.providers.salesforce.operators.bulk.SalesforceHook.get_conn")
+    @patch("airflow.providers.salesforce.operators.bulk.SalesforceHook.get_conn", autospec=True)
     def test_execute_salesforce_bulk_insert(self, mock_get_conn):
         """
         Test execute bulk insert
@@ -124,7 +107,7 @@ class TestSalesforceBulkOperator:
         batch_size = 10000
         use_serial = True
 
-        mock_get_conn.return_value.bulk.__getattr__(object_name).insert = Mock()
+        mock_get_conn.return_value.bulk.__getattr__(object_name).insert = Mock(spec=[])
         operator = SalesforceBulkOperator(
             task_id="bulk_insert",
             operation=operation,
@@ -142,7 +125,7 @@ class TestSalesforceBulkOperator:
             use_serial=use_serial,
         )
 
-    @patch("airflow.providers.salesforce.operators.bulk.SalesforceHook.get_conn")
+    @patch("airflow.providers.salesforce.operators.bulk.SalesforceHook.get_conn", autospec=True)
     def test_execute_salesforce_bulk_update(self, mock_get_conn):
         """
         Test execute bulk update
@@ -157,7 +140,7 @@ class TestSalesforceBulkOperator:
         batch_size = 10000
         use_serial = True
 
-        mock_get_conn.return_value.bulk.__getattr__(object_name).update = Mock()
+        mock_get_conn.return_value.bulk.__getattr__(object_name).update = Mock(spec=[])
         operator = SalesforceBulkOperator(
             task_id="bulk_update",
             operation=operation,
@@ -175,7 +158,7 @@ class TestSalesforceBulkOperator:
             use_serial=use_serial,
         )
 
-    @patch("airflow.providers.salesforce.operators.bulk.SalesforceHook.get_conn")
+    @patch("airflow.providers.salesforce.operators.bulk.SalesforceHook.get_conn", autospec=True)
     def test_execute_salesforce_bulk_upsert(self, mock_get_conn):
         """
         Test execute bulk upsert
@@ -191,7 +174,7 @@ class TestSalesforceBulkOperator:
         batch_size = 10000
         use_serial = True
 
-        mock_get_conn.return_value.bulk.__getattr__(object_name).upsert = Mock()
+        mock_get_conn.return_value.bulk.__getattr__(object_name).upsert = Mock(spec=[])
         operator = SalesforceBulkOperator(
             task_id="bulk_upsert",
             operation=operation,
@@ -211,7 +194,7 @@ class TestSalesforceBulkOperator:
             use_serial=use_serial,
         )
 
-    @patch("airflow.providers.salesforce.operators.bulk.SalesforceHook.get_conn")
+    @patch("airflow.providers.salesforce.operators.bulk.SalesforceHook.get_conn", autospec=True)
     def test_execute_salesforce_bulk_delete(self, mock_get_conn):
         """
         Test execute bulk delete
@@ -226,7 +209,7 @@ class TestSalesforceBulkOperator:
         batch_size = 10000
         use_serial = True
 
-        mock_get_conn.return_value.bulk.__getattr__(object_name).delete = Mock()
+        mock_get_conn.return_value.bulk.__getattr__(object_name).delete = Mock(spec=[])
         operator = SalesforceBulkOperator(
             task_id="bulk_delete",
             operation=operation,
@@ -244,7 +227,7 @@ class TestSalesforceBulkOperator:
             use_serial=use_serial,
         )
 
-    @patch("airflow.providers.salesforce.operators.bulk.SalesforceHook.get_conn")
+    @patch("airflow.providers.salesforce.operators.bulk.SalesforceHook.get_conn", autospec=True)
     def test_execute_salesforce_bulk_hard_delete(self, mock_get_conn):
         """
         Test execute bulk hard_delete
@@ -259,7 +242,7 @@ class TestSalesforceBulkOperator:
         batch_size = 10000
         use_serial = True
 
-        mock_get_conn.return_value.bulk.__getattr__(object_name).hard_delete = Mock()
+        mock_get_conn.return_value.bulk.__getattr__(object_name).hard_delete = Mock(spec=[])
         operator = SalesforceBulkOperator(
             task_id="bulk_hard_delete",
             operation=operation,

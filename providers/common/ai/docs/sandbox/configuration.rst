@@ -15,64 +15,154 @@
     specific language governing permissions and limitations
     under the License.
 
-Sandbox configuration and lifecycle
-===================================
+Configure a sandbox
+===================
+
+.. meta::
+    :description: Configure what a sandbox is provisioned with (network, environment, credentials), get results out of it, share one between tasks, and how it behaves on failure, retry and cleanup.
 
 .. note::
 
     Experimental: this can change or be removed in a minor release of this provider.
     See :ref:`howto/stability`.
 
+A :class:`~airflow.providers.common.ai.toolsets.sandbox.SandboxToolset` gives an agent
+a sandbox with no network access and none of Airflow's credentials, and deletes it
+when the agent run ends. To change that:
+
+- To let the sandbox reach the network or give it environment variables, pass a
+  :class:`~airflow.providers.common.ai.sandbox.SandboxSpec`
+  (:ref:`sandbox-configuring`, :ref:`sandbox-credentials`).
+- To choose where it runs, its image and its size, configure the backend
+  (:doc:`backends/index`).
+- To keep a file the agent wrote, copy it to object storage before the sandbox is
+  deleted with ``exports`` (:ref:`sandbox-results`).
+- To keep the sandbox itself after the run, for a later task or a review, create it in
+  a task and pass it to the agent with ``attach_to`` (:ref:`sandbox-attach`).
+
+If the Dag already knows which commands to run, you don't need an agent: drive the
+backend from a ``@task`` (:ref:`sandbox-results`).
+
 .. _sandbox-configuring:
 
-Configuring a sandbox
----------------------
+Control network access
+----------------------
 
-:class:`~airflow.providers.common.ai.sandbox.SandboxSpec` says what a sandbox is
-provisioned with. The default denies outbound network access and injects no
-environment, and a backend that cannot enforce a field it was given **raises
-instead of ignoring it**, so a spec never gives you a false sense of a restriction
-being in force.
+A sandbox has no outbound network by default, including DNS, and the model is told
+so in the ``run_command`` tool description:
+
+.. code-block:: text
+
+    This sandbox has NO network access, including DNS, so installing packages or
+    downloading anything will fail. Work with what the image already has.
+
+To let it reach specific hosts, list them in ``allow_egress_to``. On Modal a hostname
+list has to be accepted explicitly, for reasons below:
 
 .. code-block:: python
 
-    from airflow.providers.common.ai.sandbox import SandboxSpec, SbxSandboxBackend
+    from airflow.providers.common.ai.sandbox import ModalSandboxBackend, SandboxSpec
     from airflow.providers.common.ai.toolsets import SandboxToolset
 
     SandboxToolset(
-        SbxSandboxBackend(host_network_policy="allow-all"),
-        spec=SandboxSpec(
-            env={"HF_TOKEN": "..."},  # only what the generated code legitimately needs
-            block_network=False,  # this sandbox may reach the internet
-        ),
+        ModalSandboxBackend(egress_enforcement="sni"),
+        spec=SandboxSpec(allow_egress_to=["pypi.org", "files.pythonhosted.org"]),
     )
 
-**Network.** ``block_network=True``, the default, drops all outbound traffic
-including name resolution. On Modal it maps onto the sandbox's
-own ``block_network`` flag. ``sbx`` has no per-sandbox enforcement of it at all:
-egress there is a host-level ``sbx policy``, so the backend honors the default by
-refusing to provision unless the Deployment Manager has declared
-``host_network_policy="deny-all"``, which means a bare ``SandboxSpec()`` is refused
-under the default ``host_network_policy="unknown"`` rather than silently getting
-an open sandbox. ``allow_egress_to`` names hosts the sandbox may reach, and both
-backends refuse it until you have said something that makes it enforceable:
-``sbx`` applies it as a per-sandbox rule on top of that ``deny-all`` host policy,
-since a local rule can narrow egress and never widen it, and Modal matches
-hostnames in the TLS handshake, which is weaker than it sounds and has to be
-opted into with ``egress_enforcement="sni"`` (see
-:ref:`the Modal backend <sandbox-backend-modal>` for exactly what it does and does
-not stop). ``allow_egress_to_cidrs`` names address ranges instead, and on Modal it
-is enforced on the destination address for any port, so it needs no opt-in; it is
-the mode for one service at a fixed public IPv4 address, and ``sbx`` refuses it. A
-private address is unreachable from a hosted sandbox whether or not it is listed.
-The two lists can be set together, and traffic matching either is allowed, which
-weakens the address list on port 443.
-``block_network=False`` opens outbound access; on Modal the cloud metadata
-endpoint and private address ranges stay unreachable even then.
+``allow_egress_to_cidrs`` lists IPv4 ranges instead. Both lists narrow the default
+``block_network=True``, so don't combine them with ``block_network=False``, which
+opens outbound access. Backends differ in what they can enforce:
 
-**Packages.** A default sandbox has the Python standard library and no network,
-so an agent that reaches for ``pip install`` gets a DNS failure in a few seconds.
-Bake what it needs into the image, which needs no egress at all:
+.. list-table::
+   :header-rows: 1
+   :widths: 14 22 24 20 20
+
+   * - Backend
+     - Default (no network)
+     - ``allow_egress_to``
+     - ``allow_egress_to_cidrs``
+     - ``block_network=False``
+   * - Modal
+     - Yes
+     - With ``egress_enforcement="sni"``
+     - Yes, any port
+     - Yes; metadata endpoint and private ranges stay blocked
+   * - ``sbx``
+     - With ``host_network_policy="deny-all"``
+     - With ``host_network_policy="deny-all"``
+     - No
+     - Yes; egress is whatever the host policy allows
+   * - OpenSandbox
+     - Yes, if the egress sidecar runs in ``dns+nft`` mode
+     - Yes, same condition
+     - No
+     - Yes
+   * - OpenShell
+     - Yes
+     - Yes, port 443 only
+     - No
+     - No
+   * - Boat
+     - No
+     - No
+     - No
+     - Yes
+   * - Islo
+     - Yes
+     - No
+     - No
+     - Yes
+
+A setting the backend cannot enforce fails the task on the agent's first tool call,
+when the toolset creates the sandbox, and the message says what to change. A bare
+``SandboxSpec()`` on ``sbx``, where egress is a host-wide policy the backend cannot
+see, fails without ``host_network_policy="deny-all"``:
+
+.. code-block:: text
+
+    SandboxTerminalError: SandboxSpec asks for no network egress, but this backend
+    cannot enforce that per sandbox and the host policy has not been declared. Run
+    'sbx policy init deny-all' on the worker host and pass
+    host_network_policy='deny-all', or pass SandboxSpec(block_network=False) to
+    acknowledge that egress is open.
+
+Modal checks a hostname list against the name in the TLS handshake. That lets TLS on
+port 443 through to listed hosts, but DNS stays open for every name, and a host that
+shares a TLS endpoint with a listed one can be reached. Without
+``egress_enforcement="sni"`` the backend refuses the list and says so:
+
+.. code-block:: text
+
+    SandboxTerminalError: SandboxSpec names a hostname allowlist, which Modal can only
+    enforce by matching the TLS SNI: it allows TLS on port 443 to those hosts, but
+    leaves DNS open for every hostname and cannot stop a host that shares a TLS
+    endpoint with an allowed one from being reached. Pass
+    ModalSandboxBackend(egress_enforcement='sni') to accept that, use
+    allow_egress_to_cidrs for a destination with a fixed address, which Modal
+    enforces at the address layer, or use SandboxSpec(block_network=True) with no
+    allowlist, which Modal enforces exactly and which also blocks DNS.
+
+What each backend enforces, and how, is under
+:ref:`Modal <sandbox-backend-modal>`, :ref:`OpenSandbox <sandbox-backend-opensandbox>`,
+:ref:`OpenShell <sandbox-backend-openshell>`, :ref:`Boat <sandbox-backend-boat>`,
+:ref:`Islo <sandbox-backend-islo>` and :ref:`sbx <sandbox-backend-sbx>`.
+
+Install packages
+----------------
+
+With no network, ``pip install`` inside the sandbox retries five times on
+``Temporary failure in name resolution`` and then returns to the model:
+
+.. code-block:: text
+
+    [stderr]
+    WARNING: Retrying (Retry(total=4, ...)) after connection broken by ...: Temporary failure in name resolution')': /simple/requests/
+    ...
+    ERROR: Could not find a version that satisfies the requirement requests (from versions: none)
+    ERROR: No matching distribution found for requests
+    [exit code: 1]
+
+Install what the agent needs into the image instead:
 
 .. code-block:: python
 
@@ -82,35 +172,39 @@ Bake what it needs into the image, which needs no egress at all:
         image=modal.Image.from_registry("python:3.12-slim").pip_install("pandas", "pyarrow"),
     )
 
-Or, on Modal, allow exactly the two hosts a Python install needs and accept the
-handshake-name caveats: with ``pypi.org`` and ``files.pythonhosted.org`` allowed,
-installing pandas took about ten seconds when measured and ``github.com`` stayed
-blocked. Tell the model in its instructions what the image already has; the tool
-description says whether the sandbox has network access and where its working
-directory is, but not which packages are installed.
+Then say in the agent's instructions which packages it has. The tool description
+tells the model whether it has network access, but not what the image contains.
 
-**Resources.** A default Modal sandbox requests 0.125 of a CPU core and 128 MiB of
-memory, Modal's own defaults (``nproc`` still reports 1), and its image has the
-Python standard library and no ``curl``, ``git`` or ``wget``. Set ``cpu`` for
-anything heavier. ``memory`` on Modal is a scheduling request, not a ceiling: a
-sandbox created with ``memory=512`` allocated 1.5 GiB without complaint when
-measured, so do not reach for it to bound what model-written code can consume.
-``sbx`` gives a sandbox every host CPU by default and enforces its ``memory`` as a
-limit.
+On a backend that supports hostname lists (see the table), you can allow ``pypi.org``
+and ``files.pythonhosted.org`` instead, as in the example above; on Modal, only if the
+hostname-list caveats are acceptable.
 
-**Timeouts.** Three clocks apply. A command has a budget: ``default_command_timeout``
-(60 s) when the model does not ask, up to ``max_command_timeout`` (300 s) when it
-does. The sandbox has a lifetime: ``sandbox_timeout`` on Modal, 3600 s by default,
-and the clock runs through the model's thinking time between tool calls, so size it
-against the whole agent run. And Modal can reclaim an idle sandbox after
-``idle_timeout``, which defaults to ``None`` because a gap for model generation
-looks idle and would take the agent's files with it. A sandbox another task
-provisioned is on that task's clock: the toolset reads what is left, shortens
-commands to fit it, and tells the model in the tool description
-(:ref:`sandbox-attach`).
+.. _sandbox-timeouts:
 
-**Two sandboxes on one agent** need ``tool_prefix``, since tool names must be
-unique within an agent:
+Size the sandbox and its timeouts
+---------------------------------
+
+Size the sandbox on the backend. A Modal sandbox without ``cpu`` requests 0.125 of a
+CPU core, so set ``cpu`` for real work. Modal treats ``memory`` as a request: code in
+the sandbox can allocate more. Other backends size differently; see
+:ref:`sandbox-backend-differences`.
+
+A command gets 60 seconds (``default_command_timeout``) unless the model asks for
+more, and never more than ``max_command_timeout`` (300 seconds).
+
+The sandbox itself is deleted when the backend's lifetime runs out: ``sandbox_timeout``
+on Modal, 3600 seconds by default. The clock runs while the model thinks between tool
+calls, so set it for the whole agent run.
+
+Modal's ``idle_timeout`` is off by default. The model generating its next step looks
+idle to Modal, and the next tool call after an idle reclaim reaches a sandbox that is
+gone, which fails the task.
+
+Give two sandboxes to one agent
+-------------------------------
+
+Tool names must be unique within an agent. Two ``SandboxToolset`` instances both
+define ``run_command``, so the second needs a ``tool_prefix``:
 
 .. code-block:: python
 
@@ -125,43 +219,103 @@ unique within an agent:
         ),
     ]
 
-That yields ``py_run_command``, ``node_run_command`` and so on. Without a prefix
-on at least one of them the run fails at startup. Give the model instructions on
-which one to use for what, or it will guess.
+Without it, the run fails on the first model request with:
+
+.. code-block:: text
+
+    UserError: SandboxToolset 'sandbox-sbx' defines a tool whose name conflicts with
+    existing tool from SandboxToolset 'sandbox-sbx': 'run_command'. Rename the tool or
+    wrap the toolset in a `PrefixedToolset` to avoid name conflicts.
+
+Tell the model in its instructions which sandbox is for what.
 
 .. _sandbox-credentials:
 
-Credentials
------------
+Give code in the sandbox a credential
+-------------------------------------
 
-``SandboxSpec.env`` is the only way in. Airflow never populates it: no connection,
-variable or worker environment variable reaches a sandbox unless you name it
-there, and the credential that *provisions* the sandbox never enters it either.
-Modal's token stays on the worker and is used by the client, so code running
-inside cannot call Modal as you or create further sandboxes.
+Nothing from Airflow reaches the sandbox unless you put it in ``SandboxSpec.env``: no
+connection, variable or worker environment variable. The credential that creates
+the sandbox, such as your Modal token, stays in the task.
 
-Before you put a real secret in ``env``, four things are true of it.
+.. warning::
 
-**The model can read it.** Model-generated code can print the environment, and a
-tool result travels into the model's context, from where it can reach the agent's
-output in XCom, its message history and any traces you record. Treat a credential
-given to a sandbox as disclosed to the model and to everything that records the
-run, and scope it to that one job. If the model
-only needs to *use* a system rather than hold its credential, a
+    The model can read anything in ``env``. Code it writes can print the environment,
+    and tool results go into the model's context, from where they can reach the
+    agent's output and any traces you record. Tool output is passed through Airflow's
+    secret masker, which hides values Airflow knows are secrets, but not an encoded
+    or altered copy. Give the sandbox a credential scoped to this one job, or none.
+
+If the model only needs to query a system, not hold its key, use a
 :class:`~airflow.providers.common.ai.toolsets.sql.SQLToolset` or
-:class:`~airflow.providers.common.ai.toolsets.hook.HookToolset` runs the hook in
-the task and returns only the result, which is the better shape whenever the
-operations can be named.
+:class:`~airflow.providers.common.ai.toolsets.hook.HookToolset`. They run the hook in
+the task and return only the result.
 
-**The value is fixed when the Dag file is parsed** for a sandbox the toolset
-provisions itself. The spec is not templated, so it cannot carry a Jinja
-expression, and a connection lookup written beside it would run in the Dag
-processor on every parse. A credential that has to come from an Airflow connection
-or a secrets backend therefore belongs in a task: provision the sandbox there,
-where you are in ordinary Python at run time, and attach the agent to it
-(:ref:`sandbox-attach`). Better still, use the task's credential to stage the
-*data* into the sandbox and give the sandbox no credential at all. The same task
-shape with no agent in it is the answer when the Dag already knows the job:
+A value in ``SandboxSpec.env`` that contains ``{{``, ``{%`` or ``{#`` is a Jinja template
+that ``AgentOperator`` renders when the task runs, on the worker, at the same time as
+``attach_to``. A secret from a connection or a parameter is read then, not when the Dag
+file is parsed. Any other value is passed to the sandbox as written, so ``"8080"`` and
+``""`` stay as they are. This is for a
+sandbox the toolset provisions itself, so it works with every backend, including those
+that cannot be attached to; an attached toolset takes no spec. In this example, on
+``sbx``, the sandbox reaches only the API's hostname. ``sbx`` writes ``env`` to a file
+inside the sandbox that every process in it can read, so give it a credential scoped to
+this one job:
+
+.. exampleinclude:: /../../ai/src/airflow/providers/common/ai/example_dags/example_sandbox_toolset.py
+    :language: python
+    :start-after: [START howto_sandbox_spec_env_template]
+    :end-before: [END howto_sandbox_spec_env_template]
+
+These templates apply to a ``SandboxSpec`` passed directly. Only the values are
+rendered. Keys and the other ``SandboxSpec`` fields are used as written, and the
+rendered values are not stored with the task's rendered fields. A literal value that
+has to contain one of the three markers is written with ``{% raw %}...{% endraw %}``. The
+markers are Jinja's default delimiters: on a Dag whose ``jinja_environment_kwargs`` change
+them, an ``env`` value is still checked for ``{{``, ``{%`` and ``{#``, so a value written
+with the custom delimiters is not treated as a template.
+
+``AgentOperator`` renders only a toolset in ``toolsets`` (also behind ``.prefixed()`` or
+``.filtered()``) or one in a top-level ``Toolset`` capability. A ``SandboxToolset`` that
+any other capability contributes, such as one inside a wrapper capability, is refused when
+the Dag loads if its ``env`` has a template or its ``spec`` is a function: it would reach
+the sandbox without being rendered, with ``{{ conn.my_api.password }}`` as the text of the
+credential.
+The error names the capability and the ``env`` keys. Move the toolset to ``toolsets`` or a
+top-level ``Toolset`` capability. A toolset in such a capability whose ``env`` has no
+templates and whose ``spec`` is a ``SandboxSpec`` is accepted.
+This check cannot see a capability whose ``get_toolset()`` raises when the Dag loads, such as
+one that needs the run context to build its toolset. The Dag loads, a warning names the
+capability, and a template in the ``env`` of a ``SandboxToolset`` it contributes is not
+rendered: it reaches the sandbox as text.
+
+What a template renders to: always text, whether or not the Dag sets
+``render_template_as_native_obj``. The value is rendered with the Dag's own Jinja settings
+(``jinja_environment_kwargs``, ``user_defined_filters`` and ``user_defined_macros``), except
+a ``finalize`` set in ``jinja_environment_kwargs``: it does not apply to ``env`` values,
+because they use their own ``finalize`` to refuse ``None``. The result is
+never read back as a Python object, so ``{{ '0x1F' }}``, ``{{ '1_000' }}`` and ``{{ 1 }}``
+reach the sandbox as ``0x1F``, ``1_000`` and ``1``. A template that outputs nothing, such as
+``{% if false %}x{% endif %}``, gives an empty string, and ``{{ 'None' }}`` gives the text
+``None``. An expression in the value that evaluates to ``None``, such as the password of a
+connection that has none, fails the task before the sandbox is created, with an error that
+names the ``env`` key and no value. The check covers an expression that is a ``{{ }}`` of
+its own, so ``Bearer {{ conn.my_api.password }}`` is refused. It does not cover one that is
+combined with other values inside a single ``{{ }}``: Jinja turns ``None`` into the text
+``None`` before the check sees it, so ``{{ 'Bearer ' ~ conn.my_api.password }}`` renders
+``Bearer None`` and ``{{ [user, password] | join(':') }}`` renders ``user:None``. Put the
+expression in its own ``{{ }}``, as in ``Bearer {{ conn.my_api.password }}``, so that a
+missing value is refused. Write ``{{ conn.my_api.password or '' }}`` only when an empty value
+is acceptable: a connection without a password then gives ``Bearer `` and no error.
+``{{ value | default('') }}`` does not turn ``None`` into an empty string,
+because ``default`` replaces only an undefined name, not ``None``; to get an empty string
+write ``{{ value | default('', true) }}`` or ``{{ value or '' }}``. A
+template Jinja cannot parse fails the task the same way, naming the key. Where you can, use the
+secret in a task to fetch the data, write the data into the sandbox, and give the
+sandbox no secret at all.
+
+Without an agent, there is no need for a toolset. In a ``@task``, create the sandbox
+with the spec yourself. In outline:
 
 .. code-block:: python
 
@@ -170,89 +324,151 @@ shape with no agent in it is the answer when the Dag already knows the job:
         from airflow.providers.common.ai.sandbox import ModalSandboxBackend, SandboxSpec
         from airflow.providers.common.compat.sdk import BaseHook
 
-        token = BaseHook.get_connection("my_api").password  # resolved in the task, not at parse
+        token = BaseHook.get_connection("my_api").password
         backend = ModalSandboxBackend()
-        sandbox = backend.create(spec=SandboxSpec(env={"API_TOKEN": token}, block_network=False))
+        sandbox = backend.create(
+            spec=SandboxSpec(env={"API_TOKEN": token}, allow_egress_to_cidrs=["203.0.113.10/32"])
+        )
         try:
             ...  # write_file, run_command, read_file
         finally:
             backend.destroy(sandbox)
 
-**On** ``sbx`` **the value is written to the guest filesystem.** The CLI has no
-create-time environment flag, so the backend appends ``export`` lines to
-``/etc/profile`` inside the microVM, readable by anything in that sandbox for its
-whole life. Modal passes the environment at creation and writes no file. Prefer the
-hosted backend when the sandbox needs a secret at all.
+.. _sandbox-callable-spec:
 
-**Non-string values are refused** at provisioning, with the offending keys named,
-rather than failing somewhere less obvious.
+Choose the spec at run time
+---------------------------
+
+When a field other than an environment value has to depend on the run, such as the
+host the sandbox may reach chosen by a parameter, pass a function as ``spec`` instead of a
+``SandboxSpec``. ``AgentOperator`` calls it when the task runs, on the worker, with the
+task context as its only argument, and provisions the sandbox with the
+``SandboxSpec`` it returns. This works with every backend, including those that cannot
+be attached to:
+
+.. exampleinclude:: /../../ai/src/airflow/providers/common/ai/example_dags/example_sandbox_toolset.py
+    :language: python
+    :start-after: [START howto_sandbox_spec_callable]
+    :end-before: [END howto_sandbox_spec_callable]
+
+A param can be overridden when the Dag is triggered (unless ``core.dag_run_conf_overrides_params`` is
+``False``), so whoever triggers the Dag chooses the sandbox's allowlist. Restrict a param that decides
+the network policy, as the example does with ``enum``.
+
+On ``sbx`` the allowlist narrows a host policy that is already ``deny-all``, so declare
+``host_network_policy="deny-all"``, the same as for a ``SandboxSpec`` given directly.
+Without it, a function returning a spec with ``allow_egress_to`` or
+``block_network=True`` fails the task before anything is created. ``sbx`` has no
+per-sandbox ``block_network``, so returning ``block_network=False`` on a ``deny-all``
+host does not open the network: the sandbox stays offline, while the model is still told
+it has outbound network access and may spend turns on commands that fail.
+
+The function can read anything the context holds, including a connection. Here, on
+OpenSandbox, it hands the sandbox a credential and lets it reach only the API's
+hostname:
+
+.. exampleinclude:: /../../ai/src/airflow/providers/common/ai/example_dags/example_sandbox_toolset.py
+    :language: python
+    :start-after: [START howto_sandbox_spec_callable_credential]
+    :end-before: [END howto_sandbox_spec_callable_credential]
+
+Use a function for ``spec`` when only the sandbox's own settings depend on the run.
+The operator still sees the ``SandboxToolset`` when the Dag loads, so the checks
+that ``durable`` and ``enable_hitl_review`` make on a sandbox apply to it. Use
+``Toolset(factory)`` when more than the spec, such as the backend or the toolset itself,
+has to be chosen per run: the operator cannot look inside a toolset built when the run
+starts, so those checks do not see it, and it does not render its ``env`` either, so a
+``{{ ... }}`` there reaches the sandbox as text without an error. Build the value
+yourself inside the factory.
+
+How it behaves:
+
+- The function is called once per task attempt, when the task is rendered on the worker,
+  never when the Dag file is parsed. A retry calls it again. Mapped task instances each
+  call it with their own context.
+- The ``env`` it returns is used as is. It is not rendered as a Jinja template, so a
+  value that contains ``{{`` reaches the sandbox unchanged.
+- The ``env`` keys and values must be strings, as for a ``SandboxSpec`` given directly
+  (see below).
+- It must return a ``SandboxSpec`` without an ``owner``. A result that is not a
+  ``SandboxSpec`` fails the task with an error naming the function and the type it
+  returned; a spec with an ``owner`` is refused.
+- A backend that cannot enforce a field of the returned spec still refuses it when the
+  toolset provisions the sandbox, before anything is created. The exception is a network
+  policy that the backend can only check on the sandbox it has created: OpenSandbox and
+  OpenShell create the sandbox, with ``env`` already sent, then read the enforced policy
+  back and destroy the sandbox if it differs from the one requested.
+- The task log records the network policy the function chose (``block_network``,
+  ``allow_egress_to``, ``allow_egress_to_cidrs``), never ``env``.
+- A function cannot be combined with ``attach_to``. Only ``AgentOperator`` calls it, and
+  only for a toolset in ``toolsets`` or in a top-level ``Toolset`` capability. A toolset
+  inside a wrapper capability is refused when the Dag loads, and one inside a capability
+  that is itself built by a function fails the run with an error saying the function was
+  not called.
+
+Whichever way you pass the spec, ``env`` keys and values must be strings. The result of a
+template is converted as described above; a function has to return strings itself, so
+convert them with ``str()``. A value a function leaves as ``None``, such as the password
+of a connection that has none, counts too. ``SandboxToolset`` refuses anything
+else before creating the sandbox, with an error naming the keys and never the values.
+An empty string is passed through as it is. In a task that creates the sandbox itself,
+Modal makes the same refusal:
+
+.. code-block:: text
+
+    SandboxTerminalError: SandboxSpec.env must map strings to strings; these entries
+    do not: ['PORT']. Convert the value at the Dag level, e.g. str(port), so what
+    reaches the sandbox is what you meant.
 
 .. _sandbox-results:
 
-Getting a result out
---------------------
+Get a file out
+--------------
 
-An agent's result is whatever the model returns: findings, a mapping, a table
-small enough to read. That reaches XCom through ``output_type`` like any other
-agent output, and the examples on :doc:`index` end that way.
+The agent's answer reaches XCom through ``output_type``, like any other agent output.
+A file the agent builds cannot come back that way: ``read_file`` returns text, so a
+parquet file or an image is corrupted, and the model sees at most 50 KiB of any file
+(``max_output_bytes``).
 
-What does not come out through the model is a *file* the agent built.
-``read_file`` is text-only, replacing any byte it cannot decode, so a parquet or an
-image cannot survive the round trip at any size; and everything the model reads is
-capped, 50 KiB per stream for ``run_command`` and ``max_read_bytes`` (5 MiB) per
-``read_file``. Those caps are a budget rather than a transport limit: a 200 MB file
-reads out of a live sandbox in under ten seconds on the same path, but raising the
-cap costs roughly three times the file size in worker memory to show the model 50
-KiB of it.
-
-A file leaves through ``exports`` instead. Name the paths the agent will write and
-where each should land, and when the run ends the toolset copies them out before
-it destroys the sandbox. The copy streams through the worker in bounded pieces, so
-a file far over ``max_read_bytes`` is never held in worker memory whole, and none
-of it passes through the model's context or XCom. The destinations are templated
-when the toolset is passed through ``AgentOperator``, so each run writes its own,
-and the ``run_command`` tool tells the model which files will be collected so it
-writes them where they are expected. A local destination's missing directories
-are created; on object storage a key needs none:
+Name the file in ``exports`` instead, with where it should go. When the run ends, the
+toolset copies it out of the sandbox and then deletes the sandbox. The copy streams
+through the worker, so neither the model's context nor XCom carries the file:
 
 .. exampleinclude:: /../../ai/src/airflow/providers/common/ai/example_dags/example_sandbox_toolset.py
     :language: python
     :start-after: [START howto_sandbox_agent_export]
     :end-before: [END howto_sandbox_agent_export]
 
-A destination is anything :class:`~airflow.sdk.ObjectStoragePath` can open, with
-credentials from ``export_conn_id``. Only a regular file is exported, up to
-``max_export_bytes`` (1 GiB by default). Two outcomes are kept apart:
+With ``ModalSandboxBackend()`` in place of ``sbx``, the ``normalize`` task log shows
+the export, and ``load`` returns ``3``:
 
-* **A promised file that cannot be exported fails the task.** The file is missing,
-  is a directory, is over the limit, changed size while it was copied, took longer
-  than the limit allows at 1 MiB/s, or the storage refused the write. Every file is
-  first copied to a staging key beside its destination, named after it with a
-  ``.partial`` suffix, and the files are moved into place only once all of them
-  have been copied, so a failed export leaves every destination as it was. The
-  staging keys are removed, and one that cannot be is logged and named in the
-  error. The sandbox is still destroyed.
-* **A sandbox that cannot be destroyed afterwards does not.** The file is delivered,
-  the failure is logged with the sandbox's name, and the backend's lifetime or an
-  operator's sweep reclaims it.
+.. code-block:: text
 
-A run that fails exports nothing, and a run that never called a tool has no
-sandbox to export from, which fails the task the same way a missing file does.
-None of these touches the destinations, so a file an earlier try exported is
-still there: a consumer that runs whatever the outcome, such as one with
-``trigger_rule=TriggerRule.ALL_DONE``, should check that the task succeeded before
-it trusts a file. A destination that renders to something other than a storage
-URL fails the task before the model runs.
-``exports`` cannot be combined with ``attach_to``: a sandbox another task owns is
-read out by that task (:ref:`sandbox-attach`), which is also the shape to use when
-the files must survive a failed run.
+    Exported staging.csv from sandbox sb-01M5ZKK8AJR1PG8Z6012AZW7S4 (172B)
+    Published file:///tmp/airflow-sandbox-example/manual__2026-10-27T21:17:09.931899+00:00/staging.csv
 
-When the deliverable is a file and the Dag already knows the job, do not use an
-agent for it at all. Drive a backend from a ``@task``: the input goes in through
-``write_file``, the output comes back through ``read_file`` with a budget the
-worker can afford rather than a model's, and it lands in object storage with only
-the location passed downstream. The sandbox needs no network and no credentials
-for this, and the task owns its teardown:
+The destination is templated, so each run writes its own file. It can be anything
+:class:`~airflow.sdk.ObjectStoragePath` opens, with credentials from
+``export_conn_id``. Files up to ``max_export_bytes`` (1 GiB) are copied.
+
+Each file is first copied to a ``.partial`` name next to its destination. If a named
+file is missing, is not a regular file, is over the limit, or cannot be copied, the
+task fails and no destination changes. Only when every copy has succeeded are the
+files moved into place; if a move fails, the task fails and the error lists the files
+already in place. A run with no sandbox left at the end, because it never called a
+tool or a timeout deleted the sandbox, fails with:
+
+.. code-block:: text
+
+    SandboxTerminalError: The run ended with no sandbox standing, so none of the files it was to export exist: 'staging.csv'.
+
+A run that fails exports nothing, so a downstream task with
+``trigger_rule=TriggerRule.ALL_DONE`` may find a file from an earlier try.
+
+When the Dag already knows the job, skip the agent. A ``@task`` writes the input in
+with ``write_file``, runs the command, and reads the result out with ``read_file``
+under a byte limit you choose. The full Dag is ``example_sandbox_task_artifact`` in
+``example_sandbox_toolset.py``:
 
 .. exampleinclude:: /../../ai/src/airflow/providers/common/ai/example_dags/example_sandbox_toolset.py
     :language: python
@@ -261,240 +477,232 @@ for this, and the task owns its teardown:
 
 .. _sandbox-attach:
 
-A sandbox another task owns
----------------------------
+Share a sandbox between tasks
+-----------------------------
 
-The toolset's own sandbox is provisioned from a spec fixed in the Dag file, on the
-model's first tool call, and destroyed when the run ends. Two things cannot be
-done inside that shape: a credential cannot come from a connection, and a second
-run against the same agent, which is what :ref:`HITL review <howto:hitl_review>`
-does when a reviewer asks for changes, cannot find the first run's files. A file
-the agent built can leave through ``exports`` (:ref:`sandbox-results`), but only
-from a run that succeeded. All of these have the same answer. Let a task create
-the sandbox and hand the agent only the handle.
+A sandbox the toolset creates is deleted when the agent run ends. Create the sandbox
+in a task instead, and pass its handle to the agent with ``attach_to``, when you need
+to:
+
+- keep the files after a failed run;
+- let a second run, such as :ref:`HITL review <howto:hitl_review>`, see the first
+  run's files;
+- do work in the sandbox before the agent runs, or after it ends, such as loading
+  input or computing the result yourself (this needs a backend that can be attached to,
+  such as Modal). To choose ``block_network`` or another field from a param, you do not
+  need this: :ref:`pass a function as spec <sandbox-callable-spec>`.
+
+``SandboxToolset`` has no hook that runs on create or before destroy, and ``exports``
+cannot be combined with ``attach_to``. With ``attach_to`` the sandbox is yours, so you
+read the result out yourself, in a task after the agent.
 
 .. exampleinclude:: /../../ai/src/airflow/providers/common/ai/example_dags/example_sandbox_toolset.py
     :language: python
     :start-after: [START howto_sandbox_attach]
     :end-before: [END howto_sandbox_attach]
 
-``provision`` is ordinary Python at run time, so whatever the sandbox needs can
-come from a connection, a secrets backend or object storage, and the best version
-of that is the one shown: the task's credential fetches the input and the sandbox
-receives bytes, never the credential. ``analyse`` attaches with ``attach_to`` and
-leaves the sandbox standing when its run ends. ``collect`` reads the report out
-through the backend, with a budget the worker can afford, and destroys the sandbox
-in a ``finally`` so that happens whatever the agent did.
+``provision`` returns the sandbox's id, and the ``analyse`` task log shows the toolset
+attaching to it with the time left:
 
-**Who may attach.** A handle on its own is never enough. The provisioning task
-stamps the sandbox with an owner, ``SandboxSpec(owner=...)``, and the toolset
-refuses to attach unless the sandbox carries the owner it presents. By default it
-presents the Dag run it is part of, which is what ``dag_run_owner(context)`` gives
-the provisioning task, so two tasks in one run need no shared secret. Pass
-``owner=`` to the toolset when the sandbox was provisioned under another name, or
-when the toolset runs outside an Airflow task. Be clear about what this check is:
-the tags are written with the same vendor credential the attaching task holds, so
-anyone with that credential can rewrite them or drive the sandbox without the
-toolset. The check stops a run attaching to the wrong sandbox by mistake, a wrong
-handle pulled from XCom included, and it gives attribution. It is not a boundary
-between authors; that would need the vendor credential scoped per team.
+.. code-block:: text
 
-**One agent run at a time.** Attaching marks the sandbox as held by the attaching
-task, and the run's end clears the mark. A different task, another Dag run of the
-same task, or another map index is refused while the mark is there, and the same
-task attaching again is allowed, so a retry of the agent task finds the files of
-an attempt that died without cleaning up. The mark is checked, not locked: it is
-written as a read-then-write over the backend's tags and read back once, so two
-runs that start in the same instant can both pass. Mapped tasks that each need a
-workspace provision one each rather than leaning on the mark. A run that cannot
-clear its mark at the end retries a few times, then logs the holder it left
-behind; until the sandbox's lifetime reclaims it, only that holder, or the task
-that created the sandbox, can use it.
+    Attached to sandbox sb-01M5ZKXF2HPVDBYY77EFZVQZBG on backend modal as example_sandbox_attach/manual__2026-10-27T21:22:55.304167+00:00/analyse; 1795s of its lifetime remain
 
-**The lifetime is the creator's.** ``sandbox_timeout`` on the backend that
-provisioned the sandbox decides when it ends, and the clock runs from
-``provision`` through every scheduling gap, the agent's thinking and any review
-wait, so size it for the whole span rather than for the agent run. The backend
-refuses to provision a sandbox with an owner when it has an ``idle_timeout``,
-since the first gap between tasks would reclaim it. The toolset reads what is
-left, shortens commands to fit it, and states it in the ``run_command``
-description along with whose sandbox it is and the network policy it was created
-with, so the model knows the clock it is on and what it can reach.
+``provision`` creates the sandbox, stamps it with its Dag run as the owner, and writes
+the input in. ``analyse`` attaches, and the toolset leaves the sandbox running when
+the run ends. ``collect`` runs whatever happened to the agent, reads the report out
+and deletes the sandbox.
 
-**Teardown belongs to the task that created the sandbox.** The toolset never
-destroys an attached sandbox. Run the collecting task with
-``trigger_rule=TriggerRule.ALL_DONE`` so it runs whether the agent succeeded or
-failed; it then also runs when provisioning itself failed and there is no handle,
-which the example checks first. Two policies live in that task and must not share
-a code path: a task that promised an artifact and cannot read it out fails, and a
-task that read its artifact but could not destroy the sandbox succeeds and logs
-the identity, since the lifetime reclaims it. A sandbox whose collecting task
-never ran at all is reclaimed the same way.
+Only Modal supports this. On any other backend, ``attach_to`` fails when the Dag is
+parsed:
 
-**Retries.** A retry of the agent task attaches to the same sandbox and finds the
-previous attempt's files. A retry of the provisioning task creates a new sandbox
-and pushes a new handle; the old one is reclaimed by its lifetime.
+.. code-block:: text
 
-**What changes for the operator.** ``enable_hitl_review=True`` is accepted with an
-attached ``SandboxToolset``, since the regenerated run finds the first run's
-files, provided the reviewer answers inside the sandbox's lifetime; set
-``hitl_timeout`` below what will be left, or size ``sandbox_timeout`` for the
-review. :doc:`Per-tool approval </tool_approval>` is accepted for the same
-reason, with the same clock. ``durable=True`` is still refused: a replayed tool result is not
-re-executed, so the workspace would not move with the transcript, and a cached
-``write_file`` on a retry leaves no file behind. ``attach_to`` is rendered the
-way a toolset's connection ID is: per task instance, on a copy, wherever the
-toolset sits, inside ``.prefixed()``, a combined toolset or a ``Toolset``
-capability; only a capability built from a callable is left alone. A handle that
-renders to nothing, because the provisioning task pushed no XCom or the agent
-task ran before it, fails the run rather than falling back to a sandbox of the
-toolset's own.
+    ValueError: attach_to needs a backend that can find a sandbox from another task,
+    and 'sbx' cannot: it is not an AttachableSandboxBackend. Drop attach_to and let the
+    toolset provision its own sandbox, or provision on a backend that can be attached
+    to, such as ModalSandboxBackend.
 
-**Which backends.** Modal sandboxes can be found by id from any process, so
-``ModalSandboxBackend`` supports this. ``sbx`` runs a microVM on the worker that
-created it and cannot be reached from another task, and ``OpenSandboxBackend``
-has nowhere on a sandbox to keep the owner and holder, so both refuse
-``SandboxSpec.owner`` and ``attach_to``. A backend of your own opts in by
-implementing :class:`~airflow.providers.common.ai.sandbox.AttachableSandboxBackend`
-(:ref:`sandbox-byo`).
+The toolset attaches only to a sandbox whose owner matches. By default that is the
+Dag run the agent task is in, which is what ``dag_run_owner(context)`` returns in the
+provisioning task. Pass ``owner=`` to the toolset if you provisioned under a different
+name. Anyone holding the same Modal credential can still change the owner tag or use
+the sandbox directly, so this catches a wrong handle, not a hostile Dag author.
+
+While an agent run is attached, other tasks, other Dag runs and other map indexes are
+refused; the same task retrying is let in, so a retry finds the earlier attempt's
+files. The check writes a holder tag and reads it back, which is not a lock, so give
+each task that needs its own workspace its own sandbox rather than relying on it.
+
+The sandbox lives for the provisioning backend's ``sandbox_timeout``, counted from
+``provision`` through every gap between tasks and any review wait. Leave
+``idle_timeout`` unset there; the backend refuses an owner when it is set:
+
+.. code-block:: text
+
+    SandboxTerminalError: SandboxSpec names an owner, so another task will attach to
+    this sandbox later, but this backend has idle_timeout=300, which would reclaim it
+    while it waits between tasks. Leave idle_timeout unset on the backend that
+    provisions a sandbox for attaching, and size sandbox_timeout to cover the wait.
+
+The toolset never deletes an attached sandbox, so give the task that does a
+``trigger_rule=TriggerRule.ALL_DONE``. If it reads the file and then fails to delete
+the sandbox, let it succeed: ``sandbox_timeout`` cleans up.
+
+.. _sandbox-seed-collect:
+
+Seed the sandbox and collect the result yourself
+-------------------------------------------------
+
+Say the agent edits a private checkout and you publish what it changed. The sandbox
+should hold the files and no credential, and you want the changes computed by a command
+you chose, not read from a file the agent was asked to write. Four tasks do that:
+
+#. ``provision`` is the only task that needs the credential for the private files. It
+   creates the sandbox without network access, writes an archive of the files in,
+   unpacks it, commits a baseline with ``git``, and returns the sandbox handle and the
+   baseline commit id. The image needs ``git``, so the example builds one with
+   ``apt_install("git")``.
+#. The agent attaches with ``attach_to``.
+#. ``check`` runs your own command in the sandbox (``git diff`` against the baseline)
+   and moves the result to the worker with ``read_file``.
+#. ``destroy`` is the teardown of ``provision`` and deletes the sandbox.
+
+.. exampleinclude:: /../../ai/src/airflow/providers/common/ai/example_dags/example_sandbox_toolset.py
+    :language: python
+    :start-after: [START howto_sandbox_seed_collect]
+    :end-before: [END howto_sandbox_seed_collect]
+
+This guards against an agent that forgets to report a change or reports it wrongly. It
+does not guard against one that works against you: the agent has a shell in the sandbox
+and can change anything there, ``.git`` and git's configuration included. The baseline
+commit id is stored in XCom, outside the sandbox, and ``check`` diffs through a fresh
+index with external diff drivers off, but the patch is still data the agent influenced.
+Review it before you apply it.
+
+The patch holds every changed file, including ones a ``.gitignore`` matches, so expect
+build output and caches in it. It does not carry empty directories or the files of a git
+repository nested inside the checkout. For a nested repository git records only the
+commit its ``HEAD`` points to, so it appears in the patch, as one entry, only if it is
+new or its ``HEAD`` moved. Uncommitted edits inside it are not in the patch, and nothing
+reports them.
+
+Why ``check`` and ``destroy`` are separate
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+The :ref:`first example <sandbox-attach>` stores a file the agent wrote, so one task
+with ``trigger_rule=TriggerRule.ALL_DONE`` collects and destroys. That task also runs
+after a failed agent, which is wrong for a result you publish: it would pass a
+half-finished result downstream. Here ``check`` keeps the default trigger rule, so
+after a failed ``edit`` it is marked ``upstream_failed``, and ``destroy`` is a teardown,
+so it still deletes the sandbox.
+
+A teardown does not run when its setup failed, so ``provision`` destroys the sandbox
+itself when seeding fails.
+
+Lifetime and retries
+^^^^^^^^^^^^^^^^^^^^
+
+The sandbox ends at the provisioning backend's ``sandbox_timeout``, counted from
+``create``, and ``check`` fails if it has ended by then. Set it to cover ``provision``,
+every try of the agent task with the delay between them, and the check. The example
+allows 5 minutes for seeding, two tries of 20 minutes, a 5-minute ``retry_delay`` and
+10 minutes for the check and for queueing, which is 3600 seconds.
+
+A retried agent task attaches to the same sandbox, which holds whatever the failed
+attempt changed. That is fine when ``check`` judges the final state against the
+baseline, as the example does. For a job that is not idempotent, set ``retries=0`` on
+the agent task.
 
 .. _sandbox-lifecycle:
 
-Lifecycle, failures and retries
--------------------------------
+What happens when something fails
+---------------------------------
 
-The sandbox is created lazily on the first tool call, shared by every call in that
-agent run, and torn down when the run ends. A run that never calls a tool never
-provisions one, and concurrent runs never share a sandbox. Files written by one
-call are visible to later calls in the same run; each ``run_command`` is a fresh
-shell, so shell variables and background jobs do not survive between calls.
+The toolset creates the sandbox on the first tool call and deletes it when the run
+ends. Files persist between calls in the same run; shell variables do not, because
+each ``run_command`` starts a new shell.
 
-**A failed command is output, not a failure.** A non-zero exit comes back to the
-model with both streams and ``[exit code: N]`` appended, and the model corrects
-itself. A recoverable sandbox error, such as a missing path or a file over the
-read budget, becomes a bounded retry prompt. Only a terminal failure, such as
-rejected credentials or a sandbox that has gone, fails the task, so Airflow's own
-retry handles it rather than the model burning its retry budget.
+A command that fails goes back to the model, which can fix it. This is what the model
+saw on Modal for a command that printed a line and exited with 3, then one that ran
+past a two-second timeout, then a ``cat`` of a file written before both:
 
-**A command timeout** reports ``[timed out after Ns]`` with the budget that was
-actually applied. On Modal the sandbox survives and files written earlier are
-still there for the model to inspect. On ``sbx`` the backend has to destroy the
-sandbox to be certain the command stopped, and the result then says
-``[sandbox was replaced; files from earlier calls are gone]`` so the model knows
-to start over. Any other failure that loses the sandbox is reported the same way.
+.. code-block:: text
 
-**A run that outlives its sandbox fails the task.** When ``sandbox_timeout`` or
-``idle_timeout`` passes mid-run, the next tool call reaches a sandbox that is gone,
-which is terminal. This is the normal end of any run longer than its sandbox's
-lifetime. For a sandbox the toolset provisions itself, human output review is
-not part of the run: it starts after the agent has finished and the sandbox's
-teardown has been requested, so the toolset holds no sandbox and no files through
-a review pause. A sandbox another task owns keeps running through the review, and
-the reviewer's wait spends its lifetime (:ref:`sandbox-attach`).
+    [stdout]
+    partial
+    [exit code: 3]
 
-**A failed provisioning fails the task.** The model has no input into ``create``:
-it takes only the spec, which is fixed in the Dag file. So whatever a backend
-raises while provisioning is treated as terminal, even a ``SandboxError`` that
-would have been a model retry from a tool call. The task fails and Airflow's own
-retry attempts the provisioning again, instead of the model spending its retry
-budget on an image tag or a credential it cannot see.
+    (no output)
+    [timed out after 2s]
 
-**Nothing survives the run** in a sandbox the toolset provisions itself. A task
-retry starts from an empty sandbox, and so does every other attempt. Two operator
-features assume otherwise, and ``AgentOperator`` refuses them at construction,
-looking inside ``.prefixed()``, combined toolsets and ``Toolset`` capabilities for
-the ``SandboxToolset``:
+    [stdout]
+    kept across calls
 
-- ``durable=True`` caches each tool result and replays it on a retry without
-  calling the backend, so a replayed ``write_file`` would report success while no
-  sandbox exists, and the first call that misses the cache would run against a
-  fresh empty one. Refused with any ``SandboxToolset``, attached or not: even a
-  sandbox that outlives the run does not move with a replayed transcript.
-- ``enable_hitl_review=True`` regenerates after reviewer feedback by starting a
-  second agent run, and the first run's sandbox was torn down when that run ended.
-  The regenerated agent would get an empty sandbox while its own history describes
-  files it wrote earlier. Refused unless every ``SandboxToolset`` on the agent is
-  attached to a sandbox another task owns (:ref:`sandbox-attach`), in which case
-  both runs find the same files.
+The sandbox and its files survive the timeout. A backend that can only stop a command
+by deleting the sandbox tells the model its earlier files are gone, and the next call
+gets a new sandbox.
 
-The ways out are attaching to a task-owned sandbox, dropping the flag, or moving
-the sandbox work into its own task and keeping the durable or reviewed agent free
-of sandbox tools. A toolset resolved per run from a callable cannot be inspected
-when the operator is built, so it is the one composition the check does not see.
+Errors in the sandbox, such as a missing path, a permission error or a file over the
+read limit, go back to the model as a retry prompt. Each tool allows two such
+corrections in a row by default before the run fails; set ``max_retries`` on
+``SandboxToolset`` to change that (see :ref:`toolset-retry-budget`). Errors the model
+cannot fix fail the task, and Airflow's task retries take over: rejected credentials, a
+sandbox that has passed its lifetime mid-run, and any error while creating the sandbox.
+
+Retries, durable runs and review
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+When the toolset creates its own sandbox, a task retry gets a new, empty one, and an
+attached sandbox still has the earlier attempt's files. ``AgentOperator`` refuses the
+two features
+that would assume otherwise, when the Dag is parsed. It cannot see a toolset built per
+run from a callable, so check that case yourself. ``durable=True`` is refused with any
+``SandboxToolset`` (under the default, the operator turns durable execution off for that
+task and logs why instead):
+
+.. code-block:: text
+
+    ValueError: durable execution cannot be used with a SandboxToolset: cached tool
+    results would be replayed without touching the sandbox, so the workspace would not
+    match the transcript. Move the sandbox work into its own task. Or drop durable=True.
+
+``enable_hitl_review=True`` is refused unless every ``SandboxToolset`` is attached to a
+sandbox another task created:
+
+.. code-block:: text
+
+    ValueError: enable_hitl_review=True cannot be used with a SandboxToolset that
+    provisions its own sandbox: a regenerated run would start from an empty sandbox
+    while its history describes files from the first run. Attach the toolset to a
+    sandbox another task provisioned (attach_to=...), drop enable_hitl_review=True, or
+    move the sandbox work into its own task.
+
+With an attached sandbox, the reviewer has to answer before ``sandbox_timeout``, so
+set ``hitl_timeout`` below what will be left. :doc:`Per-tool approval
+</tool_approval>` works the same way: allowed with an attached sandbox, and a tool
+that needs approval fails the task when the toolset created its own sandbox.
 
 .. _sandbox-cost:
 
-Cost and operations
--------------------
+Clean up and control cost
+-------------------------
 
-**One sandbox spans a whole agent run**, so you pay for the model's thinking time
-between tool calls, not only for the seconds your commands run; a sandbox another
-task owns spans everything from ``provision`` to ``collect``, scheduling gaps and
-review waits included. A default Modal
-sandbox is around two cents an hour, so this rarely matters; a data-sized one
-(``cpu=8, memory=32768``) is around two dollars an hour, and Modal bills the larger
-of what you requested and what you used, which is the second reason ``memory`` is
-worth setting deliberately. With ``idle_timeout`` unset, ``sandbox_timeout`` is
-the worst-case bill for one run. ``usage_limits`` does not bound this: its
-``cost_limit`` counts what the model calls cost and nothing a sandbox bills, so a
-run can stay well inside its model budget while its sandbox runs to
-``sandbox_timeout``. Fan-out is not the thing to worry about: 25
-sandboxes created concurrently from one process all came up in under three
-seconds.
+A sandbox is billed from creation until it is deleted, including the time the model
+spends thinking. ``usage_limits`` does not cap sandbox cost, because ``cost_limit``
+counts only model calls. The backend's lifetime setting, ``sandbox_timeout`` on Modal,
+is the most one sandbox can bill for.
 
-**Teardown runs inside the task.** A graceful end and an ordinary exception both
-call the backend's ``destroy`` for the sandbox the toolset provisioned; an
-attached one is left for the task that created it. A worker killed outright, an
-OOM or a lost node never run that code, and what happens next is the backend's
-business alone: Modal reclaims the sandbox at ``sandbox_timeout`` whatever became
-of the worker; ``sbx`` has no server-side lifetime, so the microVM and its
-workspace directory survive with no owner. A teardown that fails is logged with the
-sandbox identity and does not fail
-the task.
+If the worker is killed, the toolset never deletes the sandbox, and the backend's
+lifetime is what cleans up. ``sbx`` and OpenShell have no lifetime, so their sandboxes
+stay until someone removes them. A delete that fails is logged with the sandbox name
+and does not fail the task.
 
-**Modal teardown does not wait.** The backend asks Modal to terminate the sandbox
-and returns at once, so the end of a run is not held up while the sandbox stops.
-The sandbox shows an exit status within about 35 seconds. If the request never
-lands, or the worker dies before sending it, the sandbox keeps running and billing
-until Modal reclaims it: at ``sandbox_timeout`` at the latest, or earlier at
-``idle_timeout`` if you set one. Size ``sandbox_timeout`` against the cost of an
-orphan as well as the length of a run.
+On Modal, ``destroy`` asks Modal to stop the sandbox and returns without waiting.
+Every sandbox carries an ``airflow_sandbox`` tag plus the ``tags`` you give the
+backend, so with ``ModalSandboxBackend(tags={"dag_id": "my_dag"})`` this lists what
+that Dag left:
 
-**Finding what a Dag left behind.** Modal sandboxes are named ``airflow-sandbox-*``
-and carry an ``airflow_sandbox`` tag plus whatever ``tags`` you pass, and
-``modal.Sandbox.list(app_id=..., tags={"dag_id": "my_dag"})`` returns exactly those
-still running. Tags are fixed when the backend is constructed, so every sandbox in
-a mapped task carries the same ones; a sandbox provisioned with an ``owner`` also
-carries ``airflow_owner``, and ``airflow_holder`` while an agent run holds it, so
-``tags={"airflow_owner": "my_dag/manual__..."}`` finds what one run left. When
-checking whether anything is actually
-still running, trust ``Sandbox.list``, which returns only live sandboxes, or
-``poll()`` on one you hold: ``None`` means running, and any integer means gone,
-including ``137``, which is a stopped sandbox rather than a sick one. Modal's
-dashboard lists stopped sandboxes alongside live ones, and the ``Tasks`` count in
-``modal app list`` lags by up to about a minute. ``sbx`` sandboxes are named the
-same way for an operator sweep.
+.. code-block:: python
 
-``SandboxToolset`` parameters
------------------------------
-
-- ``backend``: The backend that provisions and drives the sandbox.
-- ``spec``: What to provision it with. Defaults to no environment and no egress.
-- ``default_command_timeout``: Seconds for a ``run_command`` the model did not
-  put a timeout on. Default ``60``.
-- ``max_command_timeout``: Hard ceiling for any single command, including a
-  model-supplied ``timeout_seconds``. Default ``300``.
-- ``max_output_lines`` / ``max_output_bytes``: Caps per output stream and per
-  file read, whichever is hit first. Defaults ``2000`` and 50 KiB. Command
-  output keeps the **tail**, where errors and the exit status live; file reads
-  keep the head and report a continuation offset.
-- ``max_read_bytes``: Largest file ``read_file`` will transfer. Default 5 MiB;
-  larger files are refused with a hint to slice them in the shell.
-- ``tool_prefix``: Prefix for the four tool names. Needed when one agent has
-  more than one ``SandboxToolset``.
-- ``attach_to``: Handle of a sandbox another task provisioned, used instead of
-  creating one and never destroyed by the toolset. Templated when the toolset is
-  passed in ``toolsets=``. Cannot be combined with ``spec``.
-  :ref:`A sandbox another task owns <sandbox-attach>`.
-- ``owner``: The owner the attached sandbox must carry. Defaults to the Dag run
-  the task is part of. Only with ``attach_to``.
+    modal.Sandbox.list(app_id=..., tags={"dag_id": "my_dag"})
