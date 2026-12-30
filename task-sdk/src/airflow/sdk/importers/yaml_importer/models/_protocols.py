@@ -117,9 +117,9 @@ class ValueNode(ArgumentNode, Protocol):
 
         Plain YAML, in a literal or a ``$const``, is converted to the field's
         type with *coerce*, and kept literal if the field is *rendered*. So is
-        the string from an ``$envsub``, given to *coerce* as an ``EnvsubValue``. Other
-        markers (``$x``, ``$t``, ``$f``, ``$import``) build their own values
-        and skip *coerce*.
+        the string from an ``$envsub``, given to *coerce* as an
+        ``EnvsubValue``. Other markers (``$x``, ``$t``, ``$f``, ``$import``)
+        build their own values and skip *coerce*.
         """
         ...
 

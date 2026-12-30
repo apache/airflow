@@ -115,7 +115,7 @@ def _iter_raw_xcom_targets(value: Any) -> Iterator[str]:
 def _iter_raw_references(item: dict[str, Any]) -> Iterator[str]:
     """Yield what a raw task or group refers to, in ``needs:`` and as ``$x``."""
     if isinstance(needs := item.get("needs"), list):
-        yield from (ref for item in needs if (ref := _read_raw_string(item)) is not None)
+        yield from (ref for need in needs if (ref := _read_raw_string(need)) is not None)
     for key in ("with", "run"):
         yield from _iter_raw_xcom_targets(item.get(key))
 
