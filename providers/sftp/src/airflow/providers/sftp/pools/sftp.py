@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
@@ -27,7 +28,6 @@ from weakref import WeakKeyDictionary
 from asyncssh import SFTPBadMessage, SFTPConnectionLost, SFTPError, SFTPNoConnection
 
 from airflow.providers.sftp.hooks.sftp import SFTPHookAsync
-from airflow.utils.log.logging_mixin import LoggingMixin
 
 if TYPE_CHECKING:
     import asyncssh
@@ -64,7 +64,7 @@ class _LoopState:
     closed: bool = False
 
 
-class SFTPClientPool(LoggingMixin):
+class SFTPClientPool:
     """Lazy Thread-safe and Async-safe Singleton SFTP pool that keeps SSH and SFTP clients alive until exit, and limits concurrent usage to pool_size."""
 
     _instances: dict[str, SFTPClientPool] = {}
@@ -105,12 +105,15 @@ class SFTPClientPool(LoggingMixin):
 
     def _pre_init(self, sftp_conn_id: str, pool_size: int | None):
         """Initialize the singleton synchronously, deferring asyncio primitives to the active event loop."""
-        LoggingMixin.__init__(self)
         self.sftp_conn_id = sftp_conn_id
         self.pool_size = self._resolve_pool_size(pool_size)
         self._loop_states: WeakKeyDictionary[asyncio.AbstractEventLoop, _LoopState] = WeakKeyDictionary()
         self._loop_states_lock = Lock()
         self.log.info("SFTPClientPool with size %d initialised...", self.pool_size)
+
+    @property
+    def log(self) -> logging.Logger:
+        return logging.getLogger(f"{self.__class__.__module__}.{self.__class__.__name__}")
 
     def _get_loop_state(self) -> _LoopState:
         """Get or create the state container for the current event loop."""
