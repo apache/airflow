@@ -143,10 +143,6 @@ class SparkKubernetesSensor(BaseSensorOperator):
         if not self.deferrable:
             return super().execute(context=context)
 
-        # Complete immediately when the application is already in a terminal state.
-        if self.poke(context):
-            return True
-
         namespace = self.namespace or self.hook.get_namespace() or self.hook.DEFAULT_NAMESPACE
         self.defer(
             timeout=timedelta(seconds=self.timeout),
