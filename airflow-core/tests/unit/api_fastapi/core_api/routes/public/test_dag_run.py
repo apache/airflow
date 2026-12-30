@@ -34,6 +34,7 @@ from airflow._shared.module_loading import qualname
 from airflow._shared.state import TaskScope
 from airflow._shared.timezones import timezone
 from airflow.api_fastapi.auth.managers.models.resource_details import DagAccessEntity, DagDetails
+from airflow.api_fastapi.auth.managers.simple.simple_auth_manager import SimpleAuthManager
 from airflow.api_fastapi.auth.managers.simple.user import SimpleAuthManagerUser
 from airflow.api_fastapi.common.dagbag import resolve_run_on_latest_version
 from airflow.api_fastapi.common.db.dag_runs import attach_dag_versions_to_runs
@@ -2821,6 +2822,26 @@ class TestClearDagRun:
             f"/dags/{DAG1_ID}/dagRuns/{DAG1_RUN1_ID}/clear",
             json={"dry_run": False},
         )
+        assert response.status_code == 403
+
+    @pytest.mark.parametrize(
+        ("url", "extra_body"),
+        [
+            pytest.param(f"/dags/{DAG1_ID}/dagRuns/{DAG1_RUN1_ID}/clear", {}, id="single"),
+            pytest.param(
+                f"/dags/{DAG1_ID}/clearDagRuns", {"dag_runs": [{"dag_run_id": DAG1_RUN1_ID}]}, id="bulk"
+            ),
+        ],
+    )
+    def test_dry_run_requires_task_instance_read(self, test_client, url, extra_body):
+        def is_authorized_dag(self, *, method, user, access_entity=None, details=None):
+            return access_entity != DagAccessEntity.TASK_INSTANCE
+
+        with mock.patch.object(
+            SimpleAuthManager, "is_authorized_dag", autospec=True, side_effect=is_authorized_dag
+        ):
+            response = test_client.post(url, json={"dry_run": True, **extra_body})
+
         assert response.status_code == 403
 
     @pytest.mark.parametrize(

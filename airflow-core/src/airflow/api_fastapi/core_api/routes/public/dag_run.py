@@ -358,6 +358,17 @@ def clear_dag_run(
     )
 
     if body.dry_run:
+        # A dry run returns the task instances it would clear.
+        if not get_auth_manager().is_authorized_dag(
+            method="GET",
+            access_entity=DagAccessEntity.TASK_INSTANCE,
+            details=DagDetails(id=dag_id, team_name=DagModel.get_team_name(dag_id, session=session)),
+            user=user,
+        ):
+            raise HTTPException(
+                status.HTTP_403_FORBIDDEN,
+                "User is not authorized to read task instances for this Dag",
+            )
         task_instances = dry_run_clear_dag_run(
             session=session,
             dag_bag=dag_bag,
