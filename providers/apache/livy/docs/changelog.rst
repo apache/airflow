@@ -34,6 +34,7 @@ Changelog
 Bug Fixes
 ~~~~~~~~~
 
+* ``Add the endpoint prefix only once in LivyAsyncHook (#79721)``
 * ``Pass endpoint_prefix to LivyTrigger in deferrable LivyOperator (#79009)``
 * ``Return the batch id and push app_id when a durable LivyOperator reconnects (#77584)``
 
@@ -44,6 +45,9 @@ Doc-only
 
 .. Below changes are excluded from the changelog. Move them to
    appropriate section above if needed. Do not delete the lines(!):
+   * ``Strengthen unspecced mock validation & fix new entries (#79908)``
+   * ``Add specs to mocks in apache, celery and other provider tests (#79790)``
+   * ``Prepare providers release 2026-12-18 (#79320)``
    * ``Prepare providers release 2026-12-01 (#77912)``
    * ``Inject the raw OpenLineage API key into Spark properties (#77627)``
    * ``[main] Upgrade important CI environment (#76278)``

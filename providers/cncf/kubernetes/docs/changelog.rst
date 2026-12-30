@@ -27,6 +27,27 @@
 Changelog
 ---------
 
+12.1.1
+......
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Accept Mi, M and g memory limits in SparkKubernetesOperator (#76203)``
+* ``Fix @task.kubernetes failing when env_vars resolve to a dict (#79379)``
+
+Misc
+~~~~
+
+* ``Update the default XCom sidecar image to alpine:3.25.1 (#78534)``
+* ``Remove version-gated fallbacks from typing-only executor imports (#79715)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Strengthen unspecced mock validation & fix new entries (#79908)``
+   * ``Fix k8s test case (#79963)``
+   * ``Fix unspecified mocks within Kubernetes provider (#79777)``
+
 12.1.0
 ......
 

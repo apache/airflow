@@ -27,6 +27,31 @@
 Changelog
 ---------
 
+4.2.8
+.....
+
+.. warning::
+    By default, ``JenkinsBuildSensor`` now succeeds when Jenkins reports either
+    ``SUCCESS`` or ``FAILURE``. Previously a failed build caused the sensor to fail.
+    Set ``target_states=["SUCCESS"]`` to run downstream tasks only after a successful build.
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Fix JenkinsBuildSensor default target states for failed builds (#75667)``
+
+Doc-only
+~~~~~~~~
+
+* ``Normalize the license header format in the provider documentation files (#75838)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Strengthen unspecced mock validation & fix new entries (#79908)``
+   * ``Add spec/autospec to mocks in grpc, hashicorp, http, ibm, imap, influxdb, informatica, jdbc, jenkins, keycloak tests (#79546)``
+   * ``Prepare providers release 2026-12-01 (#77912)``
+   * ``[main] Upgrade important CI environment (#76278)``
+
 4.2.7
 .....
 
