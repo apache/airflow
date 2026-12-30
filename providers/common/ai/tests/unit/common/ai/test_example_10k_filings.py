@@ -1543,6 +1543,23 @@ def test_a_second_tag_fills_quarters_and_is_never_mixed_into_a_fourth():
     }
 
 
+def test_a_quarter_repeated_under_another_tag_keeps_its_first_report():
+    # The company moved from B to A, and its report a year later gives the first quarter again under A.
+    repeated = _fact(10, "2024-01-01", "2024-03-31", "2025-05-01")
+
+    quarters = _quarterly({"A": [repeated, *_YEAR[1:]], "B": [_YEAR[0]]})
+
+    first = quarters[2024, 1]
+    assert (first["accession_number"], first["filing_date"], first["xbrl_tag"]) == (
+        "2024-05-01",
+        "2024-05-01",
+        "B",
+    )
+    assert {quarter: row["value"] for quarter, row in quarters.items()} == {
+        quarter: row["value"] for quarter, row in _quarterly({"A": _YEAR}).items()
+    }
+
+
 def test_a_quarter_whose_tags_disagree_on_the_total_is_left_out():
     # Only the first quarter of B is more than A's.
     part = [{**_YEAR[0], "val": 11}, {**_YEAR[1], "val": 19}]

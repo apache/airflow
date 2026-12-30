@@ -216,9 +216,10 @@ def quarterly_numbers(
     Each is as first reported, in US dollars, with the report it comes from: a later report can
     restate a quarter. Companies don't report their fourth quarter on its own, so it is worked out as
     the year minus the first three quarters, and marked ``derived``. For each of the source's
-    ``numbers`` and quarter, the tag is picked as :func:`annual_numbers` does, and a fourth quarter is
-    worked out within one tag, since two tags can mean different totals. A quarter a company didn't
-    report, or whose tags disagree on a total, is left out.
+    ``numbers`` and quarter, the value is picked as :func:`annual_numbers` does, and comes from the first
+    report that gave it under any of the tags. A fourth quarter is worked out within one tag, since two
+    tags can mean different totals. A quarter a company didn't report, or whose tags disagree on a
+    total, is left out.
     """
     reported = company_facts.get("facts", {}).get("us-gaap", {})
     values = {
@@ -241,8 +242,12 @@ def quarterly_numbers(
                 by_quarter.setdefault(quarter, {})[tag] = row
         for quarter, rows in by_quarter.items():
             picked = _pick({tag: row["val"] for tag, row in rows.items()}, is_total=metric in source.totals)
-            if picked is not None:
-                numbers.setdefault(quarter, {})[metric] = {**rows[picked], "xbrl_tag": picked}
+            if picked is None:
+                continue
+            # Alphabet moved its revenue to another tag, under which a later report repeats the quarter.
+            same = [tag for tag in rows if rows[tag]["val"] == rows[picked]["val"]]
+            first = min(same, key=lambda tag: rows[tag]["filed"])
+            numbers.setdefault(quarter, {})[metric] = {**rows[first], "xbrl_tag": first}
     return [
         {
             "fiscal_year": year,
