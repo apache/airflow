@@ -685,7 +685,13 @@ def _create_backfill(
         if not serdag:
             raise DagNotFound(f"Could not find dag {dag_id}")
 
-        dag_model = session.scalar(select(DagModel).where(DagModel.dag_id == dag_id).limit(1))
+        # Serialize backfill creation per Dag before checking for an active backfill.
+        dag_model = session.scalar(
+            with_row_locks(
+                query=select(DagModel).where(DagModel.dag_id == dag_id),
+                session=session,
+            )
+        )
         if dag_model:
             if (
                 dag_model.allowed_run_types is not None
@@ -745,8 +751,6 @@ def _create_backfill(
         )
         session.add(backfill)
         session.flush()
-
-        session.scalars(select(DagModel).where(DagModel.dag_id == dag_id)).one()
 
         first_info = dagrun_info_list[0]
         if first_info.partition_key:

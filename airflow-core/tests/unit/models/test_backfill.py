@@ -55,6 +55,7 @@ from airflow.sdk import Asset, CronPartitionTimetable, Param, PartitionedAssetTi
 from airflow.settings import get_policy_plugin_manager
 from airflow.ti_deps.dep_context import DepContext
 from airflow.timetables.base import DagRunInfo, DataInterval
+from airflow.utils.sqlalchemy import with_row_locks
 from airflow.utils.state import DagRunState, DagSchedulingState, TaskInstanceState
 from airflow.utils.strings import get_random_string
 from airflow.utils.types import DagRunTriggeredByType, DagRunType
@@ -247,7 +248,7 @@ def test_create_backfill_cleans_up_created_runs_when_drain_lock_fails(
 @pytest.mark.parametrize("partitioned", [False, True])
 @mock.patch("airflow.models.backfill._create_runs_partitioned", autospec=True)
 @mock.patch("airflow.models.backfill._create_runs_non_partitioned", autospec=True)
-def test_create_backfill_keeps_dag_row_available_until_runs_are_created(
+def test_create_backfill_locks_dag_until_runs_are_created(
     mock_non_partitioned, mock_partitioned, partitioned, dag_maker, session
 ):
     if session.get_bind().dialect.name == "sqlite":
@@ -264,10 +265,17 @@ def test_create_backfill_keeps_dag_row_available_until_runs_are_created(
         with Session(session.get_bind()) as concurrent_session:
             assert (
                 concurrent_session.scalar(
+                    select(func.count()).where(
+                        Backfill.dag_id == dag.dag_id,
+                        Backfill.completed_at.is_(None),
+                    )
+                )
+                == 0
+            )
+            with pytest.raises(OperationalError):
+                concurrent_session.scalar(
                     select(DagModel.dag_id).where(DagModel.dag_id == dag.dag_id).with_for_update(nowait=True)
                 )
-                == dag.dag_id
-            )
 
     (
         mock_partitioned if partitioned else mock_non_partitioned
@@ -286,6 +294,44 @@ def test_create_backfill_keeps_dag_row_available_until_runs_are_created(
     session.expire_all()
     assert session.get(DagModel, dag.dag_id).scheduling_state == DagSchedulingState.DRAINING
     assert session.scalar(select(func.count()).select_from(DagRun).where(DagRun.backfill_id == backfill.id))
+
+
+@mock.patch("airflow.models.backfill.with_row_locks", autospec=True, side_effect=with_row_locks)
+@mock.patch.object(Session, "scalar", autospec=True, side_effect=Session.scalar)
+def test_create_backfill_locks_dag_before_counting_active_backfills(
+    mock_scalar, mock_locks, dag_maker, session
+):
+    with dag_maker(schedule="@daily") as dag:
+        PythonOperator(task_id="hi", python_callable=print)
+    session.commit()
+    calls = mock.Mock()
+    calls.attach_mock(mock_scalar, "scalar")
+    calls.attach_mock(mock_locks, "lock")
+
+    _create_backfill(
+        dag_id=dag.dag_id,
+        from_date=pendulum.parse("2021-01-01"),
+        to_date=pendulum.parse("2021-01-01"),
+        max_active_runs=2,
+        reverse=False,
+        triggering_user_name="pytest",
+        dag_run_conf=None,
+    )
+
+    lock_index = next(
+        index
+        for index, call in enumerate(calls.mock_calls)
+        if call[0] == "lock" and call.kwargs["query"].column_descriptions[0]["entity"] is DagModel
+    )
+    count_index = next(
+        index
+        for index, call in enumerate(calls.mock_calls)
+        if call[0] == "scalar"
+        and any(
+            getattr(table, "name", None) == Backfill.__tablename__ for table in call.args[1].get_final_froms()
+        )
+    )
+    assert lock_index < count_index
 
 
 @pytest.mark.parametrize("run_on_latest_version", [True, False])
