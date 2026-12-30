@@ -19,6 +19,7 @@
 
 package org.apache.airflow.sdk.execution
 
+import kotlinx.coroutines.runBlocking
 import org.apache.airflow.sdk.Bundle
 import org.apache.airflow.sdk.Client
 import org.apache.airflow.sdk.Context
@@ -34,6 +35,7 @@ import org.apache.airflow.sdk.UntilTask
 import org.apache.airflow.sdk.execution.comm.AssetProfile
 import org.apache.airflow.sdk.execution.comm.LoopDecisionPayload
 import org.apache.airflow.sdk.execution.comm.RetryTask
+import org.apache.airflow.sdk.execution.comm.SetExecutionTimeout
 import org.apache.airflow.sdk.execution.comm.StartupDetails
 import org.apache.airflow.sdk.execution.comm.SucceedTask
 import org.apache.airflow.sdk.execution.comm.TaskState
@@ -41,6 +43,10 @@ import org.apache.airflow.sdk.readLoop
 import org.apache.airflow.sdk.readLoopContext
 import java.lang.reflect.InvocationTargetException
 import java.time.OffsetDateTime
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
 
 internal object TaskResult {
   fun success(
@@ -172,18 +178,67 @@ private fun String.hasLoneSurrogate(): Boolean =
 internal object TaskRunner {
   val logger = Logger(TaskRunner::class)
 
+  private fun withTimeout(
+    request: StartupDetails,
+    cancellation: Cancellation?,
+    armSupervisor: (Double) -> Unit,
+    execute: () -> Any,
+  ): Any {
+    val raw = request.tiContext.executionTimeout ?: return execute()
+    val seconds = (raw as Number).toDouble()
+    if (seconds == 0.0) return execute()
+
+    fun failure(reason: String): Any {
+      logger.error(reason, mapOf("ti" to request.ti))
+      return if (request.tiContext.shouldRetry) {
+        TaskResult.retry().also { it.retryReason = reason }
+      } else {
+        TaskResult.of(TaskState.State.FAILED).also { it.retryReason = reason }
+      }
+    }
+
+    if (seconds < 0) return failure("execution_timeout of $seconds seconds has already elapsed")
+    armSupervisor(seconds)
+    val task = Thread.currentThread()
+    val finished = CountDownLatch(1)
+    val expired = CompletableFuture<Boolean>()
+    val nanos = (seconds * 1e9).toLong()
+    val start = System.nanoTime()
+    thread(isDaemon = true, name = "airflow-execution-timeout") {
+      val remaining = nanos - (System.nanoTime() - start)
+      val timedOut = !finished.await(remaining, TimeUnit.NANOSECONDS)
+      try {
+        if (timedOut) {
+          if (cancellation == null) task.interrupt() else cancellation.timeout(task)
+        }
+      } finally {
+        expired.complete(timedOut)
+      }
+    }
+    val result = runCatching(execute)
+    val elapsed = System.nanoTime() - start
+    finished.countDown()
+    // Wait for the timer so a late interrupt cannot reach the next coordinator call.
+    if (expired.join() || elapsed >= nanos) {
+      Thread.interrupted()
+      return failure("task timed out after $seconds seconds")
+    }
+    return result.getOrThrow()
+  }
+
   internal fun runTask(
     bundle: Bundle,
     request: StartupDetails,
     client: Client,
     cancellation: Cancellation? = null,
+    armSupervisor: (Double) -> Unit = {},
   ): Any {
     val taskDef =
       bundle.taskDef(request.ti.dagId, request.ti.taskId)
         ?: return TaskResult.of(TaskState.State.REMOVED)
     taskDef.trigger?.let { trigger ->
       return try {
-        TriggerRunner.run(trigger, request, client)
+        withTimeout(request, null, armSupervisor) { TriggerRunner.run(trigger, request, client) }
       } catch (e: Throwable) {
         logger.error(
           "Error triggering Dag run",
@@ -222,10 +277,12 @@ internal object TaskRunner {
       val context = Context.from(request, taskDef, cancellation)
       context.loopReader = readLoop(request, client, gate = taskDef.loopGate != null)
       if (instance is StoppableTask) cancellation?.hold(instance, context)
-      if (taskDef.loopGate != null) return runLoopGate(request, instance as UntilTask, context, client)
-      val decider = taskDef.decider
-      if (decider == null) instance.execute(context, client) else decide(decider, taskDef, instance, context, client)
-      TaskResult.success()
+      withTimeout(request, cancellation, armSupervisor) {
+        if (taskDef.loopGate != null) return@withTimeout runLoopGate(request, instance as UntilTask, context, client)
+        val decider = taskDef.decider
+        if (decider == null) instance.execute(context, client) else decide(decider, taskDef, instance, context, client)
+        TaskResult.success()
+      }
     } catch (e: Throwable) {
       // Throwable includes CancellationException, which a task gets from a future that onKill cancelled.
       // The serve coroutine's own cancellation cannot reach this blocking call, so the exception comes
@@ -241,7 +298,10 @@ internal fun runTask(
   request: StartupDetails,
   comm: CoordinatorComm,
   cancellation: Cancellation,
-): Any = TaskRunner.runTask(bundle, request, Client(request, CoordinatorClient(comm)), cancellation)
+): Any =
+  TaskRunner.runTask(bundle, request, Client(request, CoordinatorClient(comm)), cancellation) { seconds ->
+    runBlocking { comm.communicate<Unit>(SetExecutionTimeout().apply { timeoutSeconds = seconds }) }
+  }
 
 internal fun runTask(
   bundle: Bundle,
