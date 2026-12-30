@@ -35,7 +35,7 @@ from typing import TYPE_CHECKING, Any
 import attrs
 
 from airflow.sdk.importers.yaml_importer.models._document import Group, Task
-from airflow.sdk.importers.yaml_importer.models._mapping import ExpandPlaceholder, ExpandRef
+from airflow.sdk.importers.yaml_importer.models._mapping import ExpandPlaceholder, ExpandRef, KwargsListSource
 from airflow.sdk.importers.yaml_importer.models._values import ArgRef, Literal, MappedArgRef, XComRef
 
 if TYPE_CHECKING:
@@ -295,9 +295,19 @@ def _get_group_bindings(node: Node) -> dict[str, Any]:
     if not group.is_mapped:
         return group.with_
     source_refs = tuple(group.iter_expand_xcom_refs())
+    rows = group.expand_kwargs.root if isinstance(group.expand_kwargs, KwargsListSource) else []
     return {
         name: (
-            MappedArgRef(group_id=str(node.dag_id), name=name, source_refs=source_refs)
+            MappedArgRef(
+                group_id=str(node.dag_id),
+                name=name,
+                source_refs=source_refs,
+                missing_from=tuple(
+                    i
+                    for i, row in enumerate(rows)
+                    if isinstance(row, Literal) and isinstance(row.root, dict) and name not in row.root
+                ),
+            )
             if isinstance(value, (ExpandRef, ExpandPlaceholder))
             else value
         )

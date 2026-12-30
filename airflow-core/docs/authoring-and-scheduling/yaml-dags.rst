@@ -965,7 +965,9 @@ group's ``with:``, and mark each argument the elements set with ``{$: expand}``:
 Each element fills the group's arguments by name, and each task picks the ones
 it needs. An argument is looked up in the element only when a task reads it, so
 an element without a key fails only the task instances that read it, and a key
-that is no argument of the group is ignored. A group's ``{$: expand}`` cannot
+that is no argument of the group is ignored. A ``run:`` task is stricter: each
+element of a literal list must have every argument it reads, or the Dag fails to
+load. A group's ``{$: expand}`` cannot
 have a ``default``. In a literal list of elements, the values are taken as they
 are: ``$t`` and ``$x`` are not allowed inside an element. A group uses either
 this form or argument-level ``$expand``, not both.

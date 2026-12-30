@@ -2055,6 +2055,31 @@ def test_mapped_group_by_expand_key_binds_its_placeholders():
     assert copy.run["mode"].root == "append"
 
 
+@pytest.mark.parametrize(
+    ("rows", "reader"),
+    [
+        pytest.param(
+            "[{c: 2}]",
+            "{id: t, uses: airflow.providers.standard.operators.bash.BashOperator, "
+            "with: {bash_command: {$arg: b}}}",
+            id="uses-task",
+        ),
+        pytest.param("[{b: 1}, {$x: rows}]", "{id: t, run: {v: {$arg: b}}}", id="run-task-xcom-row"),
+    ],
+)
+def test_mapped_group_key_missing_from_literal_element_loads(rows, reader):
+    doc = _one(
+        f"""
+        tasks:
+          - id: rows
+          - group: g
+            with: {{b: {{$: expand}}, $expand: {rows}}}
+            tasks: [{reader}]
+        """
+    )
+    assert doc.tasks[1].tasks[0].id_ == "t"
+
+
 def test_mapped_group_template_declares_signature():
     doc = _one(
         """
@@ -2172,6 +2197,12 @@ def test_mapped_group_template_declares_signature():
             "templates: {tpl: {with: {b: {$: expand}}}}\ntasks: [{group: g, extends: tpl, tasks: [{id: t}]}]",
             r"group 'g' inherits \{\$: expand\} from template\(s\) \['tpl'\], but its 'with:' has no",
             id="inherited-placeholder-without-key",
+        ),
+        pytest.param(
+            "tasks: [{group: g, with: {b: {$: expand}, $expand: [{b: 1}, {c: 2}, {c: 3}]}, "
+            "tasks: [{id: t, run: {v: {$arg: b}}}]}]",
+            r"task 'g\.t': \$arg 'b' of mapped group 'g' is missing from literal \$expand element\(s\) \[1, 2\]",
+            id="run-task-reads-key-missing-from-literal-element",
         ),
     ],
 )

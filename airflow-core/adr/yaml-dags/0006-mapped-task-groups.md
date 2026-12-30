@@ -100,8 +100,9 @@ Python does not yet allow mapping inside a mapped task group, neither a mapped t
    | a group that expands over one of its own tasks | model validation |
    | a `$expand` on a task or group inside a mapped group | model validation |
    | a `$expand` in a template, as a key or a value | model validation, after merging; the message names the template |
+   | a `run:` task reading an argument that an element of a literal list of elements lacks | model validation, as the Dag processor rejects it when serializing the stub |
    | a task with `trigger_rule: always` directly in a mapped group that is connected to another task | build, as Python raises it |
-   | an element without a key a task reads | run time, in the task instances that read it, as in Python |
+   | otherwise, an element without a key a task reads | run time, in the task instances that read it, as in Python |
 
 ## More examples
 
@@ -216,7 +217,7 @@ tasks:
 - **A mapped group reads like an unmapped one with marked arguments**, as ADR-0001 makes a mapped task read like an unmapped one. No marker changes meaning.
 - **The server receives the bindings a Python `@task_group` already produces.** Nothing YAML-specific reaches the Dag processor or the UI.
 - **A group's signature can be shared through a template, but its source cannot.** Each group repeats its `$expand`, as a task does.
-- **An element is checked against the group less strictly than against a `run:` task.** A missing key fails only the tasks that read it, and an extra key is ignored, as in Python. ADR-0001 fails a `run:` task's instance on both, since a task's element is checked against one call.
+- **An element is checked against the group less strictly than against a `run:` task.** A missing key fails only the tasks that read it, and an extra key is ignored, as in Python. The exception is a `run:` task reading a key that an element of a literal list lacks: the Dag processor checks a stub's bindings against each literal element, so the document is rejected. ADR-0001 fails a `run:` task's instance on both, since a task's element is checked against one call.
 - **Mapping inside a mapped group waits for Python.** Its YAML meaning is fixed now, so supporting it later is a change to validation only.
 - **ADR-0001's text is not changed.** This ADR extends its Decision 6 to a group's `with:`, and its consequence that mapped task groups wait for task groups is settled by ADR-0005 and this ADR.
 
