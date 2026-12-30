@@ -174,6 +174,7 @@ class ImapHook(BaseHook):
             if set to 'ignore' it won't notify you at all.
         :returns: a list of tuple each containing the attachment filename and its payload.
         """
+        self._validate_not_found_mode(not_found_mode)
         mail_attachments = self._retrieve_mails_attachments_by_name(
             name, check_regex, latest_only, max_mails, mail_folder, mail_filter
         )
@@ -216,6 +217,7 @@ class ImapHook(BaseHook):
         :param overwrite: If True (default), existing files are overwritten. If False, a unique
             suffix is added to avoid overwriting.
         """
+        self._validate_not_found_mode(not_found_mode)
         mail_attachments = self._retrieve_mails_attachments_by_name(
             name, check_regex, latest_only, max_mails, mail_folder, mail_filter
         )
@@ -225,12 +227,18 @@ class ImapHook(BaseHook):
 
         self._create_files(mail_attachments, local_output_directory, overwrite=overwrite)
 
-    def _handle_not_found_mode(self, not_found_mode: str) -> None:
+    @staticmethod
+    def _validate_not_found_mode(not_found_mode: str) -> None:
         if not_found_mode not in ("raise", "warn", "ignore"):
-            self.log.error('Invalid "not_found_mode" %s', not_found_mode)
-        elif not_found_mode == "raise":
+            raise ValueError(
+                f'Invalid "not_found_mode" {not_found_mode!r}: expected one of "raise", "warn" or "ignore".'
+            )
+
+    def _handle_not_found_mode(self, not_found_mode: str) -> None:
+        self._validate_not_found_mode(not_found_mode)
+        if not_found_mode == "raise":
             raise AirflowException("No mail attachments found!")
-        elif not_found_mode == "warn":
+        if not_found_mode == "warn":
             self.log.warning("No mail attachments found!")
 
     def _retrieve_mails_attachments_by_name(
