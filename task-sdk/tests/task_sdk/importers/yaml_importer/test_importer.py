@@ -1044,7 +1044,7 @@ def test_import_expand_kwargs_upstream_rows_resolve_unwrapped(mock_bundle):
         mapping, resolved = _resolve(t, 0)
     assert mapping == rows[0]  # Not wrapped, so the operator is constructed with the value.
     assert "payload" in resolved  # And rendering leaves it alone.
-    assert "note" not in resolved  # Not a template field, so never rendered.
+    assert "note" in resolved  # The whole row came from an upstream task.
 
 
 def test_import_mapped_instance_reads_no_file_by_suffix(mock_bundle):
