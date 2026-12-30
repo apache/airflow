@@ -7126,7 +7126,11 @@
                 },
                 "strategy": {
                     "description": "Update strategy for the StatsD Deployment.",
-                    "type": "object",
+                    "type": [
+                        "null",
+                        "object"
+                    ],
+                    "$ref": "#/definitions/io.k8s.api.apps.v1.DeploymentStrategy",
                     "default": {
                         "type": "RollingUpdate",
                         "rollingUpdate": {

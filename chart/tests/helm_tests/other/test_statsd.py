@@ -16,6 +16,8 @@
 # under the License.
 from __future__ import annotations
 
+from subprocess import CalledProcessError
+
 import jmespath
 import pytest
 import yaml
@@ -67,6 +69,13 @@ class TestStatsd:
         )
 
         assert jmespath.search("spec.strategy", docs[0]) == strategy
+
+    def test_should_reject_invalid_statsd_deployment_strategy(self):
+        with pytest.raises(CalledProcessError, match="additional properties 'rollingupdate' not allowed"):
+            render_chart(
+                values={"statsd": {"enabled": True, "strategy": {"rollingupdate": {"maxSurge": 1}}}},
+                show_only=["templates/statsd/statsd-deployment.yaml"],
+            )
 
     @pytest.mark.parametrize(
         ("ttl"),
