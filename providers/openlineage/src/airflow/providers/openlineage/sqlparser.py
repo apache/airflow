@@ -162,12 +162,9 @@ class DatabaseInfo:
 def from_table_meta(
     table_meta: DbTableMeta, database: str | None, namespace: str, is_uppercase: bool
 ) -> Dataset:
-    if table_meta.database:
-        name = table_meta.qualified_name
-    elif database:
-        name = f"{database}.{table_meta.schema}.{table_meta.name}"
-    else:
-        name = f"{table_meta.schema}.{table_meta.name}"
+    # Skip missing parts instead of writing them into the name: a table
+    # parsed without a schema (e.g. MySQL) must not become ``shop.None.orders``.
+    name = ".".join(filter(None, (table_meta.database or database, table_meta.schema, table_meta.name)))
     return Dataset(namespace=namespace, name=name if not is_uppercase else name.upper())
 
 
@@ -303,6 +300,28 @@ class SQLParser(LoggingMixin):
             return True
         return False
 
+    @classmethod
+    def _is_same_table(
+        cls, table: DbTableMeta, other: DbTableMeta, normalize_name: Callable[[str], str]
+    ) -> bool:
+        """Whether two parsed tables name the same table.
+
+        A part present on only one side (e.g. an unqualified ``tmp`` against
+        ``public.tmp``) does not disqualify the match; parts present on both
+        sides must match, quote-aware like ``_is_table_represented``.
+        """
+        quote_style = getattr(table, "quote_style", None)
+        other_quote_style = getattr(other, "quote_style", None)
+        for part in ("database", "schema", "name"):
+            value = getattr(table, part)
+            other_value = getattr(other, part)
+            if not value or not other_value:
+                continue
+            quote = getattr(quote_style, part, None) or getattr(other_quote_style, part, None)
+            if not cls._part_matches(value, quote, other_value, normalize_name):
+                return False
+        return True
+
     def _fill_missing_datasets(
         self,
         parsed_tables: list[DbTableMeta],
@@ -310,12 +329,29 @@ class SQLParser(LoggingMixin):
         database: str | None,
         database_info: DatabaseInfo,
         namespace: str,
+        other_parsed_tables: list[DbTableMeta] | None = None,
+        other_datasets: list[Dataset] | None = None,
     ) -> list[Dataset]:
-        """Append parsed tables that the information schema lookup did not return."""
+        """Append parsed tables that the information schema lookup did not return.
+
+        A table the same SQL both writes and reads, and that the lookup
+        returned on neither side, only exists inside this script (e.g. a
+        temp table), so it is left out rather than reported as lineage:
+        reused names like ``tmp`` would otherwise connect unrelated Dags.
+        """
+        normalize_name = database_info.normalize_name_method
+
+        def _is_script_local(table: DbTableMeta) -> bool:
+            return any(
+                self._is_same_table(table, other, normalize_name)
+                and not self._is_table_represented(other, other_datasets or [], normalize_name)
+                for other in other_parsed_tables or []
+            )
+
         missing = [
             table
             for table in parsed_tables
-            if not self._is_table_represented(table, datasets, database_info.normalize_name_method)
+            if not self._is_table_represented(table, datasets, normalize_name) and not _is_script_local(table)
         ]
         for table in missing:
             self.log.warning(
@@ -454,10 +490,22 @@ class SQLParser(LoggingMixin):
             # e.g. when its stored name differs in case from the parsed one.
             # Report such tables with the parsed name instead of dropping them.
             inputs = self._fill_missing_datasets(
-                parse_result.in_tables, inputs, database, database_info, namespace
+                parse_result.in_tables,
+                inputs,
+                database,
+                database_info,
+                namespace,
+                other_parsed_tables=parse_result.out_tables,
+                other_datasets=outputs,
             )
             outputs = self._fill_missing_datasets(
-                parse_result.out_tables, outputs, database, database_info, namespace
+                parse_result.out_tables,
+                outputs,
+                database,
+                database_info,
+                namespace,
+                other_parsed_tables=parse_result.in_tables,
+                other_datasets=inputs,
             )
 
         self.attach_column_lineage(outputs, database or database_info.database, parse_result)

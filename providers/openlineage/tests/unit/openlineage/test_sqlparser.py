@@ -494,6 +494,44 @@ class TestSQLParser:
         assert "schema" in metadata.outputs[0].facets
         assert metadata.outputs[1].facets == {}
 
+    def test_get_metadata_from_parser_skips_missing_schema_part(self):
+        # A table parsed without a schema (e.g. MySQL) must not gain a
+        # literal "None" part when the database is prepended.
+        db_info = DatabaseInfo(scheme="mysql", authority="host:3306", database="shop")
+
+        inputs, outputs = SQLParser.get_metadata_from_parser(
+            inputs=[DbTableMeta("orders")],
+            outputs=[DbTableMeta("orders_archive")],
+            database_info=db_info,
+            namespace="mysql://host:3306",
+        )
+
+        assert [dataset.name for dataset in inputs] == ["shop.orders"]
+        assert [dataset.name for dataset in outputs] == ["shop.orders_archive"]
+
+    def test_generate_metadata_leaves_out_script_local_table(self):
+        parser = SQLParser(dialect="postgres", default_schema="public")
+        db_info = DatabaseInfo(scheme="postgres", authority="host:5432", database="shop")
+        hook = MagicMock(spec=["get_conn"])
+        # tmp only exists inside this script: the lookup returns the real
+        # input and output, but neither side returns tmp.
+        hook.get_conn.return_value.cursor.return_value.fetchall.side_effect = [
+            [("landing", "orders", "id", 1, "int4")],
+            [("public", "final", "id", 1, "int4")],
+        ]
+
+        metadata = parser.generate_openlineage_metadata_from_sql(
+            sql=[
+                "CREATE TEMP TABLE tmp AS SELECT * FROM landing.orders",
+                "INSERT INTO final SELECT * FROM tmp",
+            ],
+            hook=hook,
+            database_info=db_info,
+        )
+
+        assert [dataset.name for dataset in metadata.inputs] == ["shop.landing.orders"]
+        assert [dataset.name for dataset in metadata.outputs] == ["shop.public.final"]
+
 
 class TestGetOpenlineageFacetsWithSql:
     def test_returns_none_when_hook_has_no_database_info_method(self):
