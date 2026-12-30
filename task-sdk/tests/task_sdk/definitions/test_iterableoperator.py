@@ -3886,7 +3886,8 @@ class TestItemThreads:
     A sync indexed task runs in a worker thread, enter and exit included, so a sync SDK call from its
     ``execute`` or its callbacks waits for the comms lock without holding up the loop; on the loop
     thread the same call would hold up every sibling for its round trip. An async indexed task runs on the
-    loop and should make async calls.
+    loop and should make async calls, while its completion callbacks run in a worker thread so sync
+    callbacks do not hold up sibling iterations on the loop.
     """
 
     @staticmethod
@@ -3935,10 +3936,96 @@ class TestItemThreads:
             assert off_main, where
             assert not on_running_loop, where
 
-    def test_an_async_indexed_tasks_code_and_callbacks_run_on_the_loop_thread(self):
+    def test_an_async_indexed_tasks_code_runs_on_the_loop_and_its_success_callback_in_a_worker_thread(self):
         for where, off_main, on_running_loop in self._run(BaseAsyncOperator, is_async=True):
-            assert not off_main, where
-            assert on_running_loop, where
+            if where == "on_success_callback":
+                assert off_main, where
+                assert not on_running_loop, where
+            else:
+                assert not off_main, where
+                assert on_running_loop, where
+
+    @pytest.mark.parametrize("skips", [False, True], ids=["success", "skipped"])
+    def test_an_async_indexed_tasks_callback_does_not_block_siblings_on_the_loop(self, skips):
+        callback_started = asyncio.Event()
+        callback_released = threading.Event()
+        event_loop: asyncio.AbstractEventLoop | None = None
+        loop_threads: list[threading.Thread] = []
+        callback_threads: list[threading.Thread] = []
+        released: list[bool] = []
+
+        class AsyncCallbackOperator(BaseAsyncOperator):
+            def __init__(self, arg1=None, **kwargs):
+                kwargs["on_skipped_callback" if skips else "on_success_callback"] = self._callback
+                super().__init__(**kwargs)
+                self.arg1 = arg1
+
+            @staticmethod
+            def _callback(context):
+                callback_threads.append(threading.current_thread())
+                if context["task"].arg1 == "slow_cb":
+                    assert event_loop is not None
+                    event_loop.call_soon_threadsafe(callback_started.set)
+                    released.append(callback_released.wait(timeout=5))
+
+            async def aexecute(self, context):
+                nonlocal event_loop
+                event_loop = asyncio.get_running_loop()
+                loop_threads.append(threading.current_thread())
+                if self.arg1 == "sibling":
+                    await asyncio.wait_for(callback_started.wait(), timeout=5)
+                    callback_released.set()
+                if skips:
+                    raise AirflowSkipException("skip")
+                return self.arg1
+
+        with DAG("test_dag") as dag:
+            iterable_op = create_iterable_operator(
+                dag,
+                ListOfDictsExpandInput([{"arg1": "slow_cb"}, {"arg1": "sibling"}]),
+                task_id="async_callbacks",
+                iteration_concurrency=2,
+                operator_class=AsyncCallbackOperator,
+            )
+            with mock_context(task=iterable_op) as context:
+                if skips:
+                    with pytest.raises(AirflowSkipException):
+                        iterable_op.execute(context=context)
+                else:
+                    assert list(iterable_op.execute(context=context)) == ["slow_cb", "sibling"]
+
+        assert released == [True]
+        assert len(callback_threads) == 2
+        assert all(thread is not loop_threads[0] for thread in callback_threads)
+
+    def test_an_async_indexed_task_without_callbacks_spares_the_thread_hand_off(self):
+        class PlainAsyncOperator(BaseAsyncOperator):
+            def __init__(self, arg1=None, **kwargs):
+                super().__init__(**kwargs)
+                self.arg1 = arg1
+
+            async def aexecute(self, context):
+                return self.arg1
+
+        with DAG("test_dag") as dag:
+            iterable_op = create_iterable_operator(
+                dag,
+                ListOfDictsExpandInput([{"arg1": "a"}]),
+                task_id="async_no_callbacks",
+                operator_class=PlainAsyncOperator,
+            )
+            with (
+                mock_context(task=iterable_op) as context,
+                patch.object(
+                    AsyncAwareExecutor,
+                    "run_sync",
+                    autospec=True,
+                    wraps=AsyncAwareExecutor.run_sync,
+                ) as run_sync,
+            ):
+                assert list(iterable_op.execute(context=context)) == ["a"]
+
+        assert run_sync.call_count == 0
 
     def test_a_sync_indexed_task_cancelled_by_a_sibling_reports_nothing_when_its_thread_finishes(self):
         """
