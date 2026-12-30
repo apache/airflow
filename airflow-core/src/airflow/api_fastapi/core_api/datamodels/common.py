@@ -83,6 +83,15 @@ def find_reserved_keys(
     return walk(value, root)
 
 
+def is_password_param_schema(schema: Any) -> bool:
+    """Whether a Param's JSON Schema declares a string with format="password"."""
+    if not isinstance(schema, Mapping):
+        return False
+    schema_type = schema.get("type")
+    allows_string = schema_type == "string" or (isinstance(schema_type, list) and "string" in schema_type)
+    return allows_string and schema.get("format") == "password"
+
+
 def check_conf_reserved_keys(conf: dict | None, *, root: str) -> dict | None:
     """Reject a Dag run conf holding reserved serialization keys, as XCom and HITL values do."""
     # Conf reaches code that runs a full serde decode (e.g. the Deadline callback context). Unlike

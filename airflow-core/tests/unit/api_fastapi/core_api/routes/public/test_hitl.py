@@ -280,6 +280,37 @@ def sample_hitl_detail_with_schema(sample_ti: TaskInstance, session: Session) ->
 
 
 @pytest.fixture
+def sample_hitl_detail_with_password(sample_ti: TaskInstance, session: Session) -> HITLDetail:
+    hitl_detail_model = HITLDetail(
+        ti_id=sample_ti.id,
+        options=["Approve", "Reject"],
+        subject="This is subject",
+        defaults=["Approve"],
+        multiple=False,
+        params={
+            "pin": {
+                "value": "default-pin",
+                "description": None,
+                "schema": {"type": ["string", "null"], "format": "password"},
+                "source": "task",
+            },
+            "password": {"value": "default-password", "description": None, "schema": {}, "source": "task"},
+            "note": {
+                "value": "default-note",
+                "description": None,
+                "schema": {"type": "string"},
+                "source": "task",
+            },
+        },
+        assignees=None,
+    )
+    session.add(hitl_detail_model)
+    session.commit()
+
+    return hitl_detail_model
+
+
+@pytest.fixture
 def sample_hitl_detail_non_respondent(sample_ti: TaskInstance, session: Session) -> HITLDetail:
     hitl_detail_model = HITLDetail(
         ti_id=sample_ti.id,
@@ -484,7 +515,7 @@ def _assert_sample_audit_log(audit_log: Log) -> None:
 
     expected_extra = {
         "chosen_options": ["Approve"],
-        "params_input": {"input_1": 2},
+        "params_input": {"input_1": "***"},
         "method": "PATCH",
         "map_index": "-1",
     }
@@ -786,6 +817,45 @@ class TestUpdateHITLDetailEndpoint:
         )
         assert response.status_code == 200
         assert response.json()["params_input"] == params_input
+
+    @time_machine.travel(datetime(2025, 7, 3, 0, 0, 0), tick=False)
+    @pytest.mark.usefixtures("park_sample_ti")
+    def test_should_mask_password_params_and_keep_masked_defaults(
+        self,
+        test_client: TestClient,
+        sample_ti_url_identifier: str,
+        sample_hitl_detail_with_password: HITLDetail,
+        session: Session,
+    ) -> None:
+        response = test_client.get(f"{sample_ti_url_identifier}/hitlDetails")
+        assert response.status_code == 200
+        assert {key: spec["value"] for key, spec in response.json()["params"].items()} == {
+            "pin": "***",
+            "password": "***",
+            "note": "default-note",
+        }
+
+        # A form filled from the response sends the masked defaults back unchanged.
+        response = test_client.patch(
+            f"{sample_ti_url_identifier}/hitlDetails",
+            json={
+                "chosen_options": ["Approve"],
+                "params_input": {"pin": "***", "password": "new-password", "note": "new-note"},
+            },
+        )
+        assert response.status_code == 200
+        assert response.json()["params_input"] == {"pin": "***", "password": "***", "note": "new-note"}
+
+        session.refresh(sample_hitl_detail_with_password)
+        assert sample_hitl_detail_with_password.params_input == {
+            "pin": "default-pin",
+            "password": "new-password",
+            "note": "new-note",
+        }
+
+        response = test_client.get(f"{sample_ti_url_identifier}/hitlDetails")
+        assert response.status_code == 200
+        assert response.json()["params_input"] == {"pin": "***", "password": "***", "note": "new-note"}
 
     @pytest.mark.usefixtures("sample_hitl_detail", "park_sample_ti")
     def test_should_validate_against_row_refreshed_under_lock(
