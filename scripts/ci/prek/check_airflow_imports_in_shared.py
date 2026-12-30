@@ -47,12 +47,70 @@ def _collect_type_checking_node_ids(tree: ast.AST) -> set[int]:
     guarded: set[int] = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.If) and _is_type_checking_guard(node):
-            for child in ast.walk(node):
-                guarded.add(id(child))
+            for statement in node.body:
+                guarded.update(id(child) for child in ast.walk(statement))
     return guarded
 
 
+def _is_prohibited_module(module: str) -> bool:
+    return module.startswith("airflow.") and not module.startswith("airflow._shared")
+
+
+def _collect_import_functions(tree: ast.AST, type_checking_ids: set[int]) -> set[str]:
+    """Collect unambiguous source-level names for the standard dynamic import functions."""
+    functions = {"__import__"}
+    importers = {"builtins": "__import__", "importlib": "import_module"}
+    other_bindings: set[str] = set()
+    for node in ast.walk(tree):
+        if id(node) in type_checking_ids:
+            continue
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                module = alias.name if alias.asname else alias.name.partition(".")[0]
+                name = alias.asname or module
+                if module in importers:
+                    functions.add(f"{name}.{importers[module]}")
+                else:
+                    other_bindings.add(name)
+        elif isinstance(node, ast.ImportFrom):
+            importer = importers.get(node.module or "") if node.level == 0 else None
+            for alias in node.names:
+                name = alias.asname or alias.name
+                if alias.name == importer:
+                    functions.add(name)
+                else:
+                    other_bindings.add(name)
+        elif isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
+            other_bindings.add(node.id)
+        elif isinstance(node, ast.arg):
+            other_bindings.add(node.arg)
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            other_bindings.add(node.name)
+
+    # Without scope analysis, prefer skipping a name that could refer to another binding.
+    return {name for name in functions if name.partition(".")[0] not in other_bindings}
+
+
+def _literal_import_target(node: ast.Call, import_functions: set[str]) -> str | None:
+    """Read a literal module name without evaluating the call or its arguments."""
+    match node.func:
+        case ast.Name(id=name):
+            func = name
+        case ast.Attribute(value=ast.Name(id=module), attr=name):
+            func = f"{module}.{name}"
+        case _:
+            return None
+    if func not in import_functions:
+        return None
+
+    target = node.args[0] if node.args else next((kw.value for kw in node.keywords if kw.arg == "name"), None)
+    if isinstance(target, ast.Constant) and isinstance(target.value, str):
+        return target.value
+    return None
+
+
 def check_file_for_prohibited_imports(file_path: Path) -> list[tuple[int, str]]:
+    """Check runtime imports, including dynamic calls with literal module names."""
     try:
         source = file_path.read_text(encoding="utf-8")
         tree = ast.parse(source, filename=str(file_path))
@@ -60,34 +118,27 @@ def check_file_for_prohibited_imports(file_path: Path) -> list[tuple[int, str]]:
         return []
 
     type_checking_ids = _collect_type_checking_node_ids(tree)
+    import_functions = _collect_import_functions(tree, type_checking_ids)
     violations = []
 
     for node in ast.walk(tree):
         if id(node) in type_checking_ids:
             continue
-        # Check `from airflow.x import y` statements
         if isinstance(node, ast.ImportFrom):
-            if node.module and node.module.startswith("airflow."):
-                # Allow airflow_shared imports (which show as airflow._shared at runtime)
-                if not (
-                    node.module.startswith("airflow_shared") or node.module.startswith("airflow._shared")
-                ):
-                    import_names = ", ".join(alias.name for alias in node.names)
-                    statement = f"from {node.module} import {import_names}"
-                    violations.append((node.lineno, statement))
-
-        # Check `import airflow.x` statements
+            if node.module and _is_prohibited_module(node.module):
+                import_names = ", ".join(alias.name for alias in node.names)
+                violations.append((node.lineno, f"from {node.module} import {import_names}"))
         elif isinstance(node, ast.Import):
             for alias in node.names:
-                if alias.name.startswith("airflow."):
-                    # Allow airflow_shared imports (which show as airflow._shared at runtime)
-                    if not (
-                        alias.name.startswith("airflow_shared") or alias.name.startswith("airflow._shared")
-                    ):
-                        statement = f"import {alias.name}"
-                        if alias.asname:
-                            statement += f" as {alias.asname}"
-                        violations.append((node.lineno, statement))
+                if _is_prohibited_module(alias.name):
+                    statement = f"import {alias.name}"
+                    if alias.asname:
+                        statement += f" as {alias.asname}"
+                    violations.append((node.lineno, statement))
+        elif isinstance(node, ast.Call):
+            target = _literal_import_target(node, import_functions)
+            if target and _is_prohibited_module(target):
+                violations.append((node.lineno, ast.unparse(node)))
 
     return violations
 
