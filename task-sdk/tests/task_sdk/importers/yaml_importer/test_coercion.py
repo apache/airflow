@@ -70,6 +70,7 @@ class _NoSignature:
 def test_coerce_call_leaves_a_target_without_a_signature_alone():
     coercer = FieldCoercer.build_for(_NoSignature())
     assert coercer.coerce_call(("1h",), {"first": "1h"}) == (("1h",), {"first": "1h"})
+    assert coercer.coerce_call((EnvsubValue("3"),), {"first": EnvsubValue("3")}) == (("3",), {"first": "3"})
 
 
 def _coerce_as(annotation: Any, value: Any) -> Any:

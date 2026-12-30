@@ -1878,6 +1878,14 @@ def test_import_envsub_in_import_arguments(mock_bundle):
 
 
 @pytest.mark.usefixtures("_environment")
+def test_import_envsub_in_import_arguments_of_builtin(mock_bundle):
+    call = '{$import: builtins.int, args: [{$envsub: "${N}"}]}'
+    result = _import_one(mock_bundle, f"- {{id: t, uses: {OP_TYPED}, with: {{untyped: {call}}}}}")
+    assert result.success, result.errors
+    assert result.dags[0].get_task("t").untyped == 3
+
+
+@pytest.mark.usefixtures("_environment")
 def test_import_envsub_in_expansion(mock_bundle):
     n = '{$envsub: "${N}"}'
     t = _import_mapped(

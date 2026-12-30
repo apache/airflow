@@ -330,8 +330,9 @@ class FieldCoercer(dict):
         the target with.
 
         If the call cannot be bound (the target has no signature, or the call
-        does not fit it), keyword arguments are coerced by name and positional
-        ones are left as they are, so calling the target reports the problem.
+        does not fit it), keyword arguments are coerced by name. Positional ones
+        are left as they are, an ``$envsub`` one as its string, so calling the
+        target reports the problem.
         """
 
         def _bind() -> inspect.BoundArguments | None:
@@ -343,7 +344,10 @@ class FieldCoercer(dict):
                 return None
 
         if (bound := _bind()) is None:
-            return tuple(args), {name: self.coerce(name, value) for name, value in kwargs.items()}
+            return (
+                tuple(arg.value if isinstance(arg, EnvsubValue) else arg for arg in args),
+                {name: self.coerce(name, value) for name, value in kwargs.items()},
+            )
         for name, value in bound.arguments.items():
             bound.arguments[name] = self._coerce_bound(bound.signature.parameters[name], value)
         return bound.args, bound.kwargs
