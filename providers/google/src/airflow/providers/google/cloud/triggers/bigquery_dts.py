@@ -23,7 +23,7 @@ from typing import Any
 
 from google.cloud.bigquery_datatransfer_v1 import TransferRun, TransferState
 
-from airflow.providers.google.cloud.hooks.bigquery_dts import AsyncBiqQueryDataTransferServiceHook
+from airflow.providers.google.cloud.hooks.bigquery_dts import AsyncBigQueryDataTransferServiceHook
 from airflow.triggers.base import BaseTrigger, TriggerEvent
 
 
@@ -138,8 +138,8 @@ class BigQueryDataTransferRunTrigger(BaseTrigger):
                 }
             )
 
-    def _get_async_hook(self) -> AsyncBiqQueryDataTransferServiceHook:
-        return AsyncBiqQueryDataTransferServiceHook(
+    def _get_async_hook(self) -> AsyncBigQueryDataTransferServiceHook:
+        return AsyncBigQueryDataTransferServiceHook(
             gcp_conn_id=self.gcp_conn_id,
             location=self.location,
             impersonation_chain=self.impersonation_chain,

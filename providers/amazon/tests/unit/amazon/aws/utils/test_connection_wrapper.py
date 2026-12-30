@@ -218,7 +218,7 @@ class TestAwsConnectionWrapper:
             wrap_conn = AwsConnectionWrapper(conn=mock_conn)
         assert "profile_name" not in wrap_conn.session_kwargs
 
-    @mock.patch("airflow.providers.amazon.aws.utils.connection_wrapper.Config")
+    @mock.patch("airflow.providers.amazon.aws.utils.connection_wrapper.Config", autospec=True)
     @pytest.mark.parametrize(
         ("botocore_config", "botocore_config_kwargs"),
         [

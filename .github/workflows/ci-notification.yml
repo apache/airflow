@@ -28,12 +28,12 @@ env:
   GITHUB_REPOSITORY: ${{ github.repository }}
   GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
   GITHUB_USERNAME: ${{ github.actor }}
-  SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
   VERBOSE: "true"
 
 jobs:
 
   workflow-status:
+    environment: slack-notify
     if: github.event_name != 'schedule' || github.repository == 'apache/airflow'
     strategy:
       matrix:
@@ -85,8 +85,9 @@ jobs:
         if: steps.notification.outputs.action == 'notify_new'
         uses: slackapi/slack-github-action@0bc3581177d9a0f8d555e07689384b376528e8fa  # v4.1.0
         with:
+          errors: true
           method: chat.postMessage
-          token: ${{ env.SLACK_BOT_TOKEN }}
+          token: ${{ secrets.SLACK_BOT_TOKEN }}
           # yamllint disable rule:line-length
           payload: |
             channel: "internal-airflow-ci-cd"
@@ -106,8 +107,9 @@ jobs:
         if: steps.notification.outputs.action == 'notify_reminder'
         uses: slackapi/slack-github-action@0bc3581177d9a0f8d555e07689384b376528e8fa  # v4.1.0
         with:
+          errors: true
           method: chat.postMessage
-          token: ${{ env.SLACK_BOT_TOKEN }}
+          token: ${{ secrets.SLACK_BOT_TOKEN }}
           # yamllint disable rule:line-length
           payload: |
             channel: "internal-airflow-ci-cd"
@@ -127,8 +129,9 @@ jobs:
         if: steps.notification.outputs.action == 'notify_recovery'
         uses: slackapi/slack-github-action@0bc3581177d9a0f8d555e07689384b376528e8fa  # v4.1.0
         with:
+          errors: true
           method: chat.postMessage
-          token: ${{ env.SLACK_BOT_TOKEN }}
+          token: ${{ secrets.SLACK_BOT_TOKEN }}
           # yamllint disable rule:line-length
           payload: |
             channel: "internal-airflow-ci-cd"

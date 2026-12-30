@@ -20,6 +20,7 @@ from __future__ import annotations
 from unittest import mock
 
 import pytest
+from asyncssh import SSHClientConnection, SSHCompletedProcess
 
 from airflow.providers.ssh.triggers.ssh_remote_job import SSHRemoteJobTrigger
 
@@ -92,10 +93,14 @@ class TestSSHRemoteJobTrigger:
         trigger = _make_trigger()
 
         with (
-            mock.patch.object(trigger, "_connect", return_value=mock.MagicMock()),
-            mock.patch.object(trigger, "_close", return_value=None),
-            mock.patch.object(trigger, "_check_completion", return_value=0),
-            mock.patch.object(trigger, "_read_log_chunk", return_value=("Final output\n", 100)),
+            mock.patch.object(
+                trigger, "_connect", return_value=mock.MagicMock(spec=SSHClientConnection), autospec=True
+            ),
+            mock.patch.object(trigger, "_close", return_value=None, autospec=True),
+            mock.patch.object(trigger, "_check_completion", return_value=0, autospec=True),
+            mock.patch.object(
+                trigger, "_read_log_chunk", return_value=("Final output\n", 100), autospec=True
+            ),
         ):
             events = [event async for event in trigger.run()]
 
@@ -111,10 +116,12 @@ class TestSSHRemoteJobTrigger:
         trigger = _make_trigger()
 
         with (
-            mock.patch.object(trigger, "_connect", return_value=mock.MagicMock()),
-            mock.patch.object(trigger, "_close", return_value=None),
-            mock.patch.object(trigger, "_check_completion", return_value=1),
-            mock.patch.object(trigger, "_read_log_chunk", return_value=("Error output\n", 50)),
+            mock.patch.object(
+                trigger, "_connect", return_value=mock.MagicMock(spec=SSHClientConnection), autospec=True
+            ),
+            mock.patch.object(trigger, "_close", return_value=None, autospec=True),
+            mock.patch.object(trigger, "_check_completion", return_value=1, autospec=True),
+            mock.patch.object(trigger, "_read_log_chunk", return_value=("Error output\n", 50), autospec=True),
         ):
             events = [event async for event in trigger.run()]
 
@@ -136,10 +143,12 @@ class TestSSHRemoteJobTrigger:
             return None if poll_count < 3 else 0
 
         with (
-            mock.patch.object(trigger, "_connect", return_value=mock.MagicMock()) as mock_connect,
-            mock.patch.object(trigger, "_close", return_value=None) as mock_close,
-            mock.patch.object(trigger, "_check_completion", side_effect=mock_check_completion),
-            mock.patch.object(trigger, "_read_log_chunk", return_value=("output\n", 50)),
+            mock.patch.object(
+                trigger, "_connect", return_value=mock.MagicMock(spec=SSHClientConnection), autospec=True
+            ) as mock_connect,
+            mock.patch.object(trigger, "_close", return_value=None, autospec=True) as mock_close,
+            mock.patch.object(trigger, "_check_completion", side_effect=mock_check_completion, autospec=True),
+            mock.patch.object(trigger, "_read_log_chunk", return_value=("output\n", 50), autospec=True),
         ):
             events = [event async for event in trigger.run()]
 
@@ -164,11 +173,13 @@ class TestSSHRemoteJobTrigger:
             return 0
 
         with (
-            mock.patch.object(trigger, "_connect", return_value=mock.MagicMock()) as mock_connect,
-            mock.patch.object(trigger, "_close", return_value=None) as mock_close,
-            mock.patch.object(trigger, "_check_completion", side_effect=flaky_check),
-            mock.patch.object(trigger, "_read_log_chunk", return_value=("out\n", 10)),
-            mock.patch("asyncio.sleep", new=mock.AsyncMock()),
+            mock.patch.object(
+                trigger, "_connect", return_value=mock.MagicMock(spec=SSHClientConnection), autospec=True
+            ) as mock_connect,
+            mock.patch.object(trigger, "_close", return_value=None, autospec=True) as mock_close,
+            mock.patch.object(trigger, "_check_completion", side_effect=flaky_check, autospec=True),
+            mock.patch.object(trigger, "_read_log_chunk", return_value=("out\n", 10), autospec=True),
+            mock.patch("asyncio.sleep", autospec=True),
         ):
             events = [event async for event in trigger.run()]
 
@@ -185,9 +196,9 @@ class TestSSHRemoteJobTrigger:
         trigger = _make_trigger(max_reconnect_attempts=2)
 
         with (
-            mock.patch.object(trigger, "_connect", side_effect=OSError("connection refused")),
-            mock.patch.object(trigger, "_close", return_value=None),
-            mock.patch("asyncio.sleep", new=mock.AsyncMock()),
+            mock.patch.object(trigger, "_connect", side_effect=OSError("connection refused"), autospec=True),
+            mock.patch.object(trigger, "_close", return_value=None, autospec=True),
+            mock.patch("asyncio.sleep", autospec=True),
         ):
             events = [event async for event in trigger.run()]
 
@@ -208,12 +219,14 @@ class TestSSHRemoteJobTrigger:
         trigger = _make_trigger(max_reconnect_attempts=2)
 
         with (
-            mock.patch.object(trigger, "_connect", return_value=mock.MagicMock()) as mock_connect,
-            mock.patch.object(trigger, "_close", return_value=None),
             mock.patch.object(
-                trigger, "_check_completion", side_effect=OSError("channel open failed")
+                trigger, "_connect", return_value=mock.MagicMock(spec=SSHClientConnection), autospec=True
+            ) as mock_connect,
+            mock.patch.object(trigger, "_close", return_value=None, autospec=True),
+            mock.patch.object(
+                trigger, "_check_completion", side_effect=OSError("channel open failed"), autospec=True
             ) as mock_check,
-            mock.patch("asyncio.sleep", new=mock.AsyncMock()),
+            mock.patch("asyncio.sleep", autospec=True),
         ):
             events = [event async for event in trigger.run()]
 
@@ -231,9 +244,11 @@ class TestSSHRemoteJobTrigger:
         trigger = _make_trigger()
 
         with (
-            mock.patch.object(trigger, "_connect", return_value=mock.MagicMock()),
-            mock.patch.object(trigger, "_close", return_value=None),
-            mock.patch.object(trigger, "_check_completion", side_effect=ValueError("boom")),
+            mock.patch.object(
+                trigger, "_connect", return_value=mock.MagicMock(spec=SSHClientConnection), autospec=True
+            ),
+            mock.patch.object(trigger, "_close", return_value=None, autospec=True),
+            mock.patch.object(trigger, "_check_completion", side_effect=ValueError("boom"), autospec=True),
         ):
             events = [event async for event in trigger.run()]
 
@@ -255,12 +270,8 @@ class TestSSHRemoteJobTrigger:
         """_run_command runs on the passed connection without opening a new one."""
         trigger = _make_trigger(command_timeout=12.0)
 
-        result = mock.MagicMock()
-        result.exit_status = 0
-        result.stdout = "42"
-        result.stderr = ""
-        conn = mock.MagicMock()
-        conn.run = mock.AsyncMock(return_value=result)
+        conn = mock.create_autospec(SSHClientConnection, instance=True)
+        conn.run.return_value = SSHCompletedProcess(exit_status=0, stdout="42", stderr="")
 
         exit_code, stdout, stderr = await trigger._run_command(conn, "echo 42")
 

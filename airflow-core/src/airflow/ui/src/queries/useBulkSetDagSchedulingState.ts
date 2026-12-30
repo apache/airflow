@@ -40,6 +40,8 @@ export const useBulkSetDagSchedulingState = ({ deselectKeys, onSuccessConfirm }:
   const { t: translate } = useTranslation(["common", "dags"]);
 
   const onSuccess = async (responseData: BulkResponse) => {
+    // Invalidation can reuse the first fetch for an uncached filter.
+    await queryClient.cancelQueries({ queryKey: [useDagServiceGetDagsUiKey] });
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: [useDagServiceGetDagsKey] }),
       queryClient.invalidateQueries({ queryKey: [useDagServiceGetDagsUiKey] }),

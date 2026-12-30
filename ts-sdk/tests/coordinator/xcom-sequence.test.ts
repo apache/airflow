@@ -20,16 +20,19 @@
 import { describe, expect, it, vi } from "vitest";
 
 import type { CoordinatorClient } from "../../src/coordinator/client.js";
+import type { JsonValue } from "../../src/sdk/client-types.js";
 import {
   holdsXComSequence,
   LazyXComSequence,
   materializeXComSequences,
 } from "../../src/coordinator/xcom-sequence.js";
+import { fakeOf } from "../helpers/casts.js";
 
-function makeSequence(values: unknown[]) {
+function makeSequence(values: JsonValue[]) {
   const getXComSequenceSlice = vi.fn(async () => values);
-  const client = { getXComSequenceSlice } as unknown as CoordinatorClient;
-  const sequence = new LazyXComSequence(client, { taskId: "t" } as never);
+  const client = fakeOf<CoordinatorClient>({ getXComSequenceSlice });
+  const opts = fakeOf<ConstructorParameters<typeof LazyXComSequence>[1]>({ taskId: "t" });
+  const sequence = new LazyXComSequence(client, opts);
   return { client, sequence, getXComSequenceSlice };
 }
 

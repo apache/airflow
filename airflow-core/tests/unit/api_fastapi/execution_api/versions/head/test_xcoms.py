@@ -26,7 +26,7 @@ from uuid import uuid4
 import pytest
 from fastapi import FastAPI, HTTPException, Path, Request, status
 from fastapi.testclient import TestClient
-from sqlalchemy import delete, event, select, update
+from sqlalchemy import delete, event, func, select, update
 from sqlalchemy.orm import Session
 
 from airflow._shared.timezones import timezone
@@ -508,6 +508,133 @@ def test_outside_caller_cannot_read_a_single_value_of_a_loop_task(client, outsid
     dr = outside_loop_run[0]
 
     assert client.get(get_loop_url(dr, "body.step")).status_code == 400
+
+
+@pytest.mark.parametrize("iteration", [1, 2, 3])
+def test_outside_caller_reads_one_pass_of_a_loop_task_it_names(client, outside_loop_run, iteration):
+    """
+    A value pointing at other XComs of its producer (an iterated task's result) names the producer's
+    region and pass, so its reads resolve there whoever makes them, a caller outside the loop included.
+    """
+    dr, _, root, _, _ = outside_loop_run
+
+    response = client.get(
+        get_loop_url(dr, "body.step"), params={"region_id": str(root.id), "region_index": iteration}
+    )
+
+    assert response.status_code == 200, response.json()
+    assert response.json() == {"key": "key", "value": f"step-{iteration}"}
+
+
+@pytest.mark.parametrize(
+    "region_index",
+    [
+        pytest.param(0, id="before-the-first-pass"),
+        pytest.param(4, id="after-the-last-pass"),
+        pytest.param(-1, id="negative"),
+    ],
+)
+def test_a_pass_the_loop_did_not_run_is_not_found(client, outside_loop_run, region_index):
+    """A pass outside the ones the loop ran is not found, rather than answered from another pass."""
+    dr, _, root, _, _ = outside_loop_run
+
+    response = client.get(
+        get_loop_url(dr, "body.step"), params={"region_id": str(root.id), "region_index": region_index}
+    )
+
+    assert response.status_code == 404, response.json()
+    assert response.json()["detail"]["reason"] == "not_found"
+
+
+def test_a_pass_that_is_not_an_integer_is_refused(client, outside_loop_run):
+    dr, _, root, _, _ = outside_loop_run
+
+    response = client.get(
+        get_loop_url(dr, "body.step"), params={"region_id": str(root.id), "region_index": "first"}
+    )
+
+    assert response.status_code == 422
+
+
+def test_loop_task_inside_the_loop_reads_another_pass_it_names(client, outside_loop_run):
+    dr, _, root, steps, authenticate_as = outside_loop_run
+    authenticate_as(steps[3])
+
+    response = client.get(
+        get_loop_url(dr, "body.step"), params={"region_id": str(root.id), "region_index": 1}
+    )
+
+    assert response.status_code == 200, response.json()
+    assert response.json() == {"key": "key", "value": "step-1"}
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        pytest.param({"include_prior_dates": True}, id="prior-dates"),
+        pytest.param({"previous_iteration": True}, id="previous-iteration"),
+    ],
+)
+def test_a_named_pass_cannot_be_combined_with_a_relative_scope(client, outside_loop_run, params):
+    dr, _, root, _, _ = outside_loop_run
+
+    response = client.get(
+        get_loop_url(dr, "body.step"), params={"region_id": str(root.id), "region_index": 1, **params}
+    )
+
+    assert response.status_code == 400
+
+
+@pytest.fixture
+def plain_task_xcom_url(create_task_instance, session):
+    """The URL of an XCom pushed by a task outside any region."""
+    ti = create_task_instance()
+    session.add(XComModelV2(key="xcom_1", value="top-level", task_instance_id=ti.id))
+    session.commit()
+    return f"/execution/xcoms/{ti.dag_id}/{ti.run_id}/{ti.task_id}/xcom_1"
+
+
+@pytest.mark.parametrize(
+    ("params", "status_code"),
+    [
+        pytest.param({"region_id": str(uuid4()), "region_index": 1}, 404, id="unknown-region"),
+        pytest.param({"region_id": str(uuid4())}, 400, id="region-without-a-pass"),
+        pytest.param({"region_index": 1}, 400, id="pass-without-a-region"),
+    ],
+)
+def test_a_named_region_is_checked_for_a_task_without_regions(
+    client, plain_task_xcom_url, params, status_code
+):
+    """An explicit region is refused or not found for a plain task, rather than answered with its top-level value."""
+    response = client.get(plain_task_xcom_url, params=params)
+
+    assert response.status_code == status_code, response.json()
+
+
+def test_a_task_without_regions_is_read_in_its_own_region(client, plain_task_xcom_url):
+    response = client.get(plain_task_xcom_url, params={"region_id": str(SENTINEL_REGION_ID)})
+
+    assert response.status_code == 200, response.json()
+    assert response.json()["value"] == "top-level"
+
+
+def test_a_region_without_its_pass_is_refused_for_a_loop_task(client, outside_loop_run):
+    """A region alone names every pass: a read of one value would answer with an arbitrary one."""
+    dr, _, root, _, _ = outside_loop_run
+
+    response = client.get(get_loop_url(dr, "body.step"), params={"region_id": str(root.id)})
+
+    assert response.status_code == 400
+    assert response.json()["detail"] == "An explicit producer region_id requires its region_index"
+
+
+def test_a_region_with_prior_dates_is_refused_for_a_task_without_regions(client, plain_task_xcom_url):
+    response = client.get(
+        plain_task_xcom_url, params={"region_id": str(SENTINEL_REGION_ID), "include_prior_dates": True}
+    )
+
+    assert response.status_code == 400
+    assert response.json()["detail"] == "An explicit producer region cannot be combined with prior dates"
 
 
 def test_outside_caller_cannot_read_the_previous_iteration_of_a_loop_task(client, outside_loop_run):
@@ -1516,6 +1643,18 @@ class TestXComsGetOmittedMapIndex:
         self.assert_redirected_to_slice(self.get(client, task_id, **params))
 
     @pytest.mark.parametrize(
+        "region",
+        [{"region_id": str(uuid4()), "region_index": 0}, {"region_index": 0}],
+        ids=["region-and-pass", "pass-alone"],
+    )
+    def test_every_instance_of_a_mapped_task_cannot_be_read_for_a_region(self, client, region):
+        """The slice takes no region: redirected there, the read would be answered from another pass."""
+        response = self.get(client, "mapped", **region)
+
+        assert response.status_code == 400
+        assert "cannot be combined with a read of every instance" in response.json()["detail"]
+
+    @pytest.mark.parametrize(
         ("sent_key", "expected"),
         [
             pytest.param("a%2Fb", "a%2Fb/slice", id="slash"),
@@ -1589,6 +1728,124 @@ class TestXComsGetOmittedMapIndex:
         assert own.json() == {"key": XCOM_RETURN_KEY, "value": "plain"}
 
 
+class TestXComsStoredNull:
+    """A null a producer stores is a value like any other: only a missing row is not found."""
+
+    @pytest.fixture(autouse=True)
+    def dag_run(self, dag_maker, session):
+        with dag_maker(dag_id="dag", serialized=True):
+            PythonOperator.partial(task_id="mapped", python_callable=str).expand(op_args=[[1], [2], [3], [4]])
+            PythonOperator(task_id="plain", python_callable=str)
+        dag_run = dag_maker.create_dagrun(run_id="runid")
+        tis = {(ti.task_id, ti.region_index): ti for ti in dag_run.get_task_instances(session=session)}
+        # The mapped task's instance 2 stores no row at all.
+        values = {("mapped", 0): "a", ("mapped", 1): None, ("mapped", 3): "d", ("plain", -1): None}
+        for coordinates, value in values.items():
+            XComModel.set_for_attempt(
+                task_instance_id=tis[coordinates].id,
+                key=XCOM_RETURN_KEY,
+                value=value,
+                serialize=False,
+                session=session,
+            )
+        session.commit()
+        return dag_run
+
+    @staticmethod
+    def url(task_id, suffix=""):
+        return f"/execution/xcoms/dag/runid/{task_id}/{XCOM_RETURN_KEY}{suffix}"
+
+    @staticmethod
+    def count_sql_nulls(session):
+        """Count the rows that hold SQL NULL, which a JSON null is not."""
+        return session.scalar(
+            select(func.count()).select_from(XComModelV2).where(XComModelV2.value.is_(None))
+        )
+
+    def test_a_stored_null_is_not_a_missing_value(self, client, session):
+        assert self.count_sql_nulls(session) == 0
+
+        stored = client.get(self.url("plain"))
+        missing = client.get(self.url("mapped", "?map_index=2"))
+
+        assert (stored.status_code, stored.json()) == (200, {"key": XCOM_RETURN_KEY, "value": None})
+        assert (missing.status_code, missing.json()["detail"]["reason"]) == (404, "not_found")
+
+    @pytest.mark.parametrize(
+        ("map_index", "expected"),
+        [(0, "a"), (1, None), (3, "d")],
+    )
+    def test_the_value_of_a_mapped_instance_can_be_null(self, client, map_index, expected):
+        response = client.get(self.url("mapped"), params={"map_index": map_index})
+
+        assert (response.status_code, response.json()) == (200, {"key": XCOM_RETURN_KEY, "value": expected})
+
+    @pytest.mark.parametrize(
+        ("offset", "expected"),
+        [(0, "a"), (1, None), (2, "d"), (-1, "d"), (-2, None), (-3, "a")],
+    )
+    def test_an_offset_counts_a_stored_null(self, client, offset, expected):
+        response = client.get(self.url("mapped"), params={"offset": offset})
+
+        assert (response.status_code, response.json()) == (200, {"key": XCOM_RETURN_KEY, "value": expected})
+
+    @pytest.mark.parametrize("offset", [3, -4])
+    def test_an_offset_past_the_rows_is_not_found(self, client, offset):
+        assert client.get(self.url("mapped"), params={"offset": offset}).status_code == 404
+
+    @pytest.mark.parametrize(
+        ("offset", "expected"),
+        [(0, "a"), (1, None), (2, "d"), (-1, "d"), (-2, None)],
+    )
+    def test_a_sequence_item_can_be_null(self, client, offset, expected):
+        response = client.get(self.url("mapped", f"/item/{offset}"))
+
+        assert (response.status_code, response.json()) == (200, expected)
+
+    def test_a_sequence_item_past_the_rows_is_not_found(self, client):
+        response = client.get(self.url("mapped", "/item/3"))
+
+        assert (response.status_code, response.json()["detail"]["reason"]) == (404, "not_found")
+
+    @pytest.mark.parametrize("suffix", ["", "/slice"])
+    def test_every_instance_lists_a_stored_null_and_skips_a_missing_row(self, client, suffix):
+        response = client.get(self.url("mapped", suffix))
+
+        assert (response.status_code, response.json()) == (200, ["a", None, "d"])
+
+    def test_the_count_includes_a_stored_null(self, client):
+        assert client.head(self.url("mapped")).headers["Content-Range"] == "map_indexes 3"
+
+    def test_a_null_that_replaces_a_value_is_a_json_null(self, client, session, dag_run):
+        ti = dag_run.get_task_instance("mapped", map_index=3, session=session)
+
+        XComModel.set_for_attempt(
+            task_instance_id=ti.id, key=XCOM_RETURN_KEY, value=None, serialize=False, session=session
+        )
+        session.commit()
+
+        assert self.count_sql_nulls(session) == 0
+        assert client.get(self.url("mapped", "/slice")).json() == ["a", None, None]
+
+    @pytest.mark.parametrize("body", [{"content": "null"}, {"json": None}], ids=["null-body", "empty-body"])
+    def test_a_posted_null_is_stored_as_a_json_null(self, client, session, dag_run, authenticate_as, body):
+        """The API client sends a null value as no body at all, which reads as null as well."""
+        ti = dag_run.get_task_instance("mapped", map_index=2, session=session)
+        authenticate_as(ti)
+
+        posted = client.post(
+            self.url("mapped", "?map_index=2"), headers={"content-type": "application/json"}, **body
+        )
+
+        assert posted.status_code == 201
+        assert self.count_sql_nulls(session) == 0
+        assert client.get(self.url("mapped", "?map_index=2")).json() == {
+            "key": XCOM_RETURN_KEY,
+            "value": None,
+        }
+        assert client.get(self.url("mapped", "/slice")).json() == ["a", None, None, "d"]
+
+
 class TestXComsSetEndpoint:
     @pytest.mark.parametrize(
         ("value", "expected_value"),
@@ -1624,6 +1881,24 @@ class TestXComsSetEndpoint:
         xcom = XComModelV2.get_for_attempt(ti.id, "xcom_1", session=session)
         assert xcom.value == expected_value
         assert xcom.mapped_length is None, "Should not be mapped"
+
+    def test_xcom_set_rejects_non_json_body(self, client, create_task_instance, authenticate_as, session):
+        """
+        A body that is not JSON must be rejected with 422, as it was before the XCom value
+        stopped being re-validated. A ``text/plain`` body reaches the endpoint as raw bytes,
+        which are not a JSON value and must never reach the database.
+        """
+        ti = create_task_instance()
+        session.commit()
+        authenticate_as(ti)
+
+        response = client.post(
+            f"/execution/xcoms/{ti.dag_id}/{ti.run_id}/{ti.task_id}/xcom_1",
+            content=b"hello",
+            headers={"Content-Type": "text/plain"},
+        )
+
+        assert response.status_code == 422
 
     @pytest.mark.parametrize(
         ("orig_value", "ser_value", "deser_value"),

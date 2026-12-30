@@ -58,13 +58,10 @@ def check_md5checksum_in_cache_modified(file_hash: str, cache_path: Path, update
     return False
 
 
-def generate_md5(filename, file_size: int = 65536):
+def generate_md5(filename):
     """Generates md5 hash for the file."""
-    hash_md5 = hashlib.md5()
     with open(filename, "rb") as f:
-        for file_chunk in iter(lambda: f.read(file_size), b""):
-            hash_md5.update(file_chunk)
-    return hash_md5.hexdigest()
+        return hashlib.file_digest(f, "md5").hexdigest()
 
 
 def check_md5_sum_for_file(file_to_check: str, md5sum_cache_dir: Path, update: bool):

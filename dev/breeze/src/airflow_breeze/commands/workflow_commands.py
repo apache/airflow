@@ -309,10 +309,12 @@ def workflow_run_publish(
     console_print(
         f"[blue]Syncing S3 docs to GitHub repository at {APACHE_AIRFLOW_SITE_ARCHIVE_REPO}[/blue]",
     )
+    # The archive's docs-staging environment accepts runs from main only: the workflow picks the
+    # branch it commits to from `source`, so a staging sync also runs from main.
     trigger_workflow_and_monitor(
         workflow_name=WORKFLOW_NAME_MAPS["sync-s3-to-github"],
         repo=APACHE_AIRFLOW_SITE_ARCHIVE_REPO,
-        branch=branch,
+        branch="main",
         **workflow_fields,
         monitor=False,
     )

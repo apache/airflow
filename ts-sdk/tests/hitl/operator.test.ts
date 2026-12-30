@@ -34,13 +34,14 @@ function serializedTasks(dag: Dag) {
 describe("a HITL task in a Dag", () => {
   it("is placed like any task, takes inputs, and runs without a handler", () => {
     const dag = new Dag("d");
-    const build = dag.task("build", async () => ({ version: "1.4" }));
+    const build = async () => ({ version: "1.4" });
     const decide = dag.task(
       "decide",
       approval({ subject: ({ report }: { report: { version: string } }) => report.version }),
-    )({ report: build() });
+      { report: dag.task("build", build) },
+    );
 
-    expect(decide).toMatchObject({ dagId: "d", taskId: "decide" });
+    expect(decide).toEqual(expect.objectContaining({ dagId: "d", taskId: "decide" }));
     const bundle = new Bundle(dag);
     expect(bundle.getTaskHandler("d", "decide")).toBeUndefined();
     expect(getBundleTask(bundle, "d", "decide")).toMatchObject({
@@ -53,7 +54,7 @@ describe("a HITL task in a Dag", () => {
 
   it("can be declared inside a task group", () => {
     const dag = new Dag("d");
-    dag.taskGroup("release").task("sign_off", approval({ subject: "s" }))();
+    dag.taskGroup("release").task("sign_off", approval({ subject: "s" }));
 
     expect(dag.taskIds).toEqual(["release.sign_off"]);
   });
@@ -71,14 +72,11 @@ describe("a HITL task in a Dag", () => {
 
   it("serializes as the operator it mirrors, with its argument bindings", () => {
     const dag = new Dag("d");
-    const build = dag.task("build", async () => 1);
-    dag.task(
-      "decide",
-      approval({ subject: ({ report }: { report: number }) => `${report}` }),
-    )({
-      report: build(),
+    const build = async () => 1;
+    dag.task("decide", approval({ subject: ({ report }: { report: number }) => `${report}` }), {
+      report: dag.task("build", build),
     });
-    dag.task("choose", hitl({ subject: "s", options: ["a"] }))();
+    dag.task("choose", hitl({ subject: "s", options: ["a"] }));
 
     const tasks = serializedTasks(dag);
     expect(tasks.get("decide")).toMatchObject({
@@ -98,7 +96,7 @@ describe("a HITL task in a Dag", () => {
     ])("no taskId for %s", (factory, build, example) => {
       const dag = new Dag("d");
 
-      expect(() => dag.task(build(), {})).toThrowError(
+      expect(() => dag.task(build(), undefined, {})).toThrowError(
         new RegExp(
           `A human-in-the-loop task of Dag "d" has no taskId; name it with dag\\.task\\("${example}", ${factory}\\(`,
         ),
@@ -122,7 +120,7 @@ describe("a HITL task in a Dag", () => {
     ])("an executionTimeout on %s, naming responseTimeout instead", (_factory, operator) => {
       const dag = new Dag("d");
 
-      expect(() => dag.task("wait", operator, { executionTimeout: 60 })).toThrowError(
+      expect(() => dag.task("wait", operator, undefined, { executionTimeout: 60 })).toThrowError(
         'Task "wait" of Dag "d" is a human-in-the-loop task, which does not enforce ' +
           "executionTimeout; use responseTimeout instead",
       );
@@ -133,7 +131,9 @@ describe("a HITL task in a Dag", () => {
       const dag = new Dag("d");
 
       expect(() =>
-        dag.taskGroup("g").task("wait", approval({ subject: "s" }), { executionTimeout: 60 }),
+        dag
+          .taskGroup("g")
+          .task("wait", approval({ subject: "s" }), undefined, { executionTimeout: 60 }),
       ).toThrowError(/does not enforce executionTimeout; use responseTimeout instead/);
     });
   });
@@ -142,7 +142,7 @@ describe("a HITL task in a Dag", () => {
     const dag = new Dag("d");
 
     expect(() =>
-      dag.task("wait", approval({ subject: "s", responseTimeout: 60 }), { retries: 2 }),
+      dag.task("wait", approval({ subject: "s", responseTimeout: 60 }), undefined, { retries: 2 }),
     ).not.toThrow();
   });
 });

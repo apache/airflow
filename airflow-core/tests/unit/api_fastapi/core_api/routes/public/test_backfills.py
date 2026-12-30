@@ -149,7 +149,7 @@ class TestListBackfills(TestBackfillEndpoint):
         session.add(b)
         session.commit()
 
-        with assert_queries_count(3):
+        with assert_queries_count(4):
             response = test_client.get(f"/backfills?dag_id={dag.dag_id}")
 
         assert response.status_code == 200
@@ -172,6 +172,128 @@ class TestListBackfills(TestBackfillEndpoint):
             ],
             "total_entries": 1,
         }
+
+    @pytest.mark.parametrize(
+        ("params", "expected_dag_ids"),
+        [
+            ({}, ["TEST_DAG_1", "TEST_DAG_2", "TEST_DAG_3"]),
+            ({"dag_id": ""}, ["TEST_DAG_1", "TEST_DAG_2", "TEST_DAG_3"]),
+            ({"dag_id": "TEST_DAG_2"}, ["TEST_DAG_2"]),
+        ],
+    )
+    def test_list_backfill_dag_id(self, params, expected_dag_ids, test_client, session):
+        dags = self._create_dag_models(count=3)
+        from_date = timezone.utcnow()
+        session.add_all(Backfill(dag_id=dag.dag_id, from_date=from_date, to_date=from_date) for dag in dags)
+        session.commit()
+
+        response = test_client.get("/backfills", params=params)
+
+        assert response.status_code == 200
+        body = response.json()
+        assert [b["dag_id"] for b in body["backfills"]] == expected_dag_ids
+        assert body["total_entries"] == len(expected_dag_ids)
+
+    @pytest.mark.parametrize(
+        ("params", "expected_dag_ids"),
+        [
+            ({"from_date_gte": "2024-01-15T00:00:00Z"}, ["TEST_DAG_2"]),
+            ({"to_date_lte": "2024-01-15T00:00:00Z"}, ["TEST_DAG_1"]),
+            ({"created_at_lte": "2024-01-15T00:00:00Z"}, ["TEST_DAG_1"]),
+            ({"completed_at_gte": "2024-01-01T00:00:00Z"}, ["TEST_DAG_1"]),
+            ({"max_active_runs_lte": 5}, ["TEST_DAG_2"]),
+            ({"duration_gte": 1800}, ["TEST_DAG_1"]),
+            ({"reprocess_behavior": "completed"}, ["TEST_DAG_2"]),
+            ({"active": True}, ["TEST_DAG_2"]),
+            ({"active": False}, ["TEST_DAG_1"]),
+        ],
+    )
+    def test_list_backfill_filters(self, params, expected_dag_ids, test_client, session):
+        dag1, dag2 = self._create_dag_models(count=2)
+        session.add_all(
+            [
+                Backfill(
+                    dag_id=dag1.dag_id,
+                    from_date=pendulum.parse("2024-01-01"),
+                    to_date=pendulum.parse("2024-01-02"),
+                    created_at=pendulum.parse("2024-01-01T00:00:00"),
+                    completed_at=pendulum.parse("2024-01-01T01:00:00"),
+                ),
+                Backfill(
+                    dag_id=dag2.dag_id,
+                    from_date=pendulum.parse("2024-02-01"),
+                    to_date=pendulum.parse("2024-02-02"),
+                    created_at=pendulum.parse("2024-02-01T00:00:00"),
+                    max_active_runs=3,
+                    reprocess_behavior=ReprocessBehavior.COMPLETED,
+                ),
+            ]
+        )
+        session.commit()
+
+        response = test_client.get("/backfills", params=params)
+
+        assert response.status_code == 200
+        body = response.json()
+        assert [b["dag_id"] for b in body["backfills"]] == expected_dag_ids
+        assert body["total_entries"] == len(expected_dag_ids)
+
+    def test_list_backfill_pagination(self, test_client, session):
+        dags = self._create_dag_models(count=3)
+        from_date = timezone.utcnow()
+        session.add_all(Backfill(dag_id=dag.dag_id, from_date=from_date, to_date=from_date) for dag in dags)
+        session.commit()
+
+        response = test_client.get("/backfills", params={"limit": 1, "offset": 1})
+
+        assert response.status_code == 200
+        body = response.json()
+        assert [b["dag_id"] for b in body["backfills"]] == ["TEST_DAG_2"]
+        assert body["total_entries"] == 3
+
+    @pytest.mark.parametrize(
+        ("params", "expected_status_code", "expected_dag_ids"),
+        [
+            ({}, 200, ["TEST_DAG_2"]),
+            ({"dag_id": ""}, 200, ["TEST_DAG_2"]),
+            ({"dag_id": "TEST_DAG_2"}, 200, ["TEST_DAG_2"]),
+            ({"dag_id": "TEST_DAG_1"}, 403, None),
+        ],
+    )
+    @mock.patch(
+        "airflow.api_fastapi.auth.managers.simple.simple_auth_manager.SimpleAuthManager.is_authorized_dag",
+        autospec=True,
+        # As in the FAB auth manager, a user who can read some Dags passes the check made without a Dag id.
+        side_effect=lambda _self, *, method, user, access_entity=None, details=None: (
+            not details or not details.id or details.id == "TEST_DAG_2"
+        ),
+    )
+    def test_list_backfill_partially_authorized_user(
+        self, mock_is_authorized_dag, params, expected_status_code, expected_dag_ids, test_client, session
+    ):
+        dags = self._create_dag_models(count=3)
+        from_date = timezone.utcnow()
+        session.add_all(Backfill(dag_id=dag.dag_id, from_date=from_date, to_date=from_date) for dag in dags)
+        session.commit()
+
+        response = test_client.get("/backfills", params=params)
+
+        assert response.status_code == expected_status_code
+        if expected_dag_ids is not None:
+            body = response.json()
+            assert [b["dag_id"] for b in body["backfills"]] == expected_dag_ids
+            assert body["total_entries"] == len(expected_dag_ids)
+
+    @pytest.mark.parametrize(
+        ("client", "expected_status_code"),
+        [
+            ("unauthenticated_test_client", 401),
+            ("unauthorized_test_client", 403),
+        ],
+    )
+    def test_list_backfill_without_dag_id_access_denied(self, client, expected_status_code, request):
+        response = request.getfixturevalue(client).get("/backfills")
+        assert response.status_code == expected_status_code
 
 
 class TestGetBackfill(TestBackfillEndpoint):

@@ -40,6 +40,10 @@ if TYPE_CHECKING:
 
 log: FilteringBoundLogger = structlog.get_logger(logger_name="coordinators.node")
 
+# Points a stack trace at the author's TypeScript files, through the map ``airflow-ts-pack`` embeds
+# in the bundle. A bundle packed without one runs unchanged.
+_ENABLE_SOURCE_MAPS = "--enable-source-maps"
+
 
 def _is_bundle(path: pathlib.Path) -> bool:
     return path.name.endswith(BUNDLE_SUFFIX)
@@ -127,11 +131,12 @@ class NodeCoordinator(SubprocessCoordinator):
     def _build_execute_task_command(self, *, what: TaskInstance) -> tuple[list[str], str | None]:
         roots = self._get_scan_roots()
         bundle = _Bundle.find(roots, what.dag_id)
-        return [self.node_executable, os.fspath(bundle.path)], bundle.schema_version
+        return [self.node_executable, _ENABLE_SOURCE_MAPS, os.fspath(bundle.path)], bundle.schema_version
 
     def _build_bundle_command(self, path: pathlib.Path) -> tuple[list[str], str]:
         """Return the command that runs the packed bundle at *path*, and its supervisor schema version."""
-        return [self.node_executable, os.fspath(path)], read_bundle(path).supervisor_schema_version
+        schema_version = read_bundle(path).supervisor_schema_version
+        return [self.node_executable, _ENABLE_SOURCE_MAPS, os.fspath(path)], schema_version
 
     def _build_dag_file_command(
         self, *, what: TaskInstance, path: pathlib.Path

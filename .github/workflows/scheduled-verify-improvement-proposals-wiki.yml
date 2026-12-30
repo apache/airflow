@@ -27,6 +27,7 @@ permissions:
 jobs:
   verify-improvement-proposals-wiki:
     name: "Verify AIP and ADIP wiki trees"
+    environment: slack-notify
     if: github.event_name != 'schedule' || github.repository == 'apache/airflow'
     runs-on: ["ubuntu-slim"]
     timeout-minutes: 15
@@ -47,6 +48,7 @@ jobs:
         if: failure() && hashFiles('slack-message.json') != ''
         uses: slackapi/slack-github-action@0bc3581177d9a0f8d555e07689384b376528e8fa  # v4.1.0
         with:
+          errors: true
           method: chat.postMessage
           token: ${{ secrets.SLACK_BOT_TOKEN }}
           payload-file-path: "slack-message.json"
@@ -55,6 +57,7 @@ jobs:
         if: failure() && hashFiles('slack-message.json') == ''
         uses: slackapi/slack-github-action@0bc3581177d9a0f8d555e07689384b376528e8fa  # v4.1.0
         with:
+          errors: true
           method: chat.postMessage
           token: ${{ secrets.SLACK_BOT_TOKEN }}
           payload: |

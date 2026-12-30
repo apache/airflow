@@ -96,10 +96,14 @@
     },
     "status": {
       "failing": "Amb errors",
-      "orphaned": "Orfe"
+      "finished": "Finalitzat",
+      "orphaned": "Orfe",
+      "paused": "Pausat"
     },
     "statusHint": {
-      "orphaned": "El seu Triggerer s'ha aturat. El trigger està pendent que un altre Triggerer se'n faci càrrec."
+      "finished": "Ha fallat i ja no l'utilitza ningú. Es conserva durant un temps i després s'elimina.",
+      "orphaned": "El seu Triggerer s'ha aturat. El trigger està pendent que un altre Triggerer se'n faci càrrec.",
+      "paused": "Tots els observadors d'aquest trigger estan en pausa. El trigger no s'executarà fins que es reprengui almenys un observador."
     }
   },
   "xcom": {

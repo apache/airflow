@@ -18,18 +18,16 @@
 from __future__ import annotations
 
 import sys
-from typing import TYPE_CHECKING
 from unittest import mock
 
 import pytest
 
 pytest.importorskip("snowflake.snowpark")
 
+from snowflake.snowpark import Session
+
 from airflow.providers.common.compat.sdk import timezone
 from airflow.providers.snowflake.operators.snowpark import SnowparkOperator
-
-if TYPE_CHECKING:
-    from snowflake.snowpark import Session
 
 DEFAULT_DATE = timezone.datetime(2024, 9, 1)
 TEST_DAG_ID = "test_snowpark_operator"
@@ -40,7 +38,7 @@ CONN_ID = "snowflake_default"
 @pytest.mark.db_test
 @pytest.mark.skipif(sys.version_info >= (3, 12), reason="Snowpark Python doesn't support Python 3.12 yet")
 class TestSnowparkOperator:
-    @mock.patch("airflow.providers.snowflake.operators.snowpark.SnowflakeHook")
+    @mock.patch("airflow.providers.snowflake.operators.snowpark.SnowflakeHook", autospec=True)
     def test_snowpark_operator_no_param(self, mock_snowflake_hook, dag_maker):
         number = 11
 
@@ -76,7 +74,7 @@ class TestSnowparkOperator:
         assert mock_snowflake_hook.call_count == 2
         assert mock_snowflake_hook.return_value.get_snowpark_session.call_count == 2
 
-    @mock.patch("airflow.providers.snowflake.operators.snowpark.SnowflakeHook")
+    @mock.patch("airflow.providers.snowflake.operators.snowpark.SnowflakeHook", autospec=True)
     def test_snowpark_operator_with_param(self, mock_snowflake_hook, dag_maker):
         number = 11
 
@@ -116,7 +114,7 @@ class TestSnowparkOperator:
         assert mock_snowflake_hook.call_count == 3
         assert mock_snowflake_hook.return_value.get_snowpark_session.call_count == 3
 
-    @mock.patch("airflow.providers.snowflake.operators.snowpark.SnowflakeHook")
+    @mock.patch("airflow.providers.snowflake.operators.snowpark.SnowflakeHook", autospec=True)
     def test_snowpark_operator_no_return(self, mock_snowflake_hook, dag_maker):
         with dag_maker(dag_id=TEST_DAG_ID) as dag:
 
@@ -142,16 +140,16 @@ class TestSnowparkOperator:
         mock_snowflake_hook.assert_called_once()
         mock_snowflake_hook.return_value.get_snowpark_session.assert_called_once()
 
-    @mock.patch("airflow.providers.snowflake.operators.snowpark.SnowflakeHook")
+    @mock.patch("airflow.providers.snowflake.operators.snowpark.SnowflakeHook", autospec=True)
     def test_snowpark_operator_session_tag(self, mock_snowflake_hook, dag_maker):
-        mock_session = mock_snowflake_hook.return_value.get_snowpark_session.return_value
-        mock_session.query_tag = {}
+        mock_session = mock.MagicMock(spec=Session, query_tag={})
+        mock_snowflake_hook.return_value.get_snowpark_session.return_value = mock_session
 
         # Mock the update_query_tag function to combine with another dict
         def update_query_tag(new_tags):
             mock_session.query_tag.update(new_tags)
 
-        mock_session.update_query_tag = mock.Mock(side_effect=update_query_tag)
+        mock_session.update_query_tag.side_effect = update_query_tag
 
         with dag_maker(dag_id=TEST_DAG_ID) as dag:
 
@@ -181,7 +179,7 @@ class TestSnowparkOperator:
             "operator": "SnowparkOperator",
         }
 
-    @mock.patch("airflow.providers.snowflake.operators.snowpark.SnowflakeHook")
+    @mock.patch("airflow.providers.snowflake.operators.snowpark.SnowflakeHook", autospec=True)
     def test_snowpark_operator_closes_session_on_exception(
         self,
         mock_snowflake_hook,

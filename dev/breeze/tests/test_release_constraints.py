@@ -121,19 +121,44 @@ def test_override_is_passed_to_the_workflow_input(triggered, override, expected)
         pytest.param({"not-a-version": [{}]}, None, id="nothing-usable"),
     ],
 )
-@mock.patch.object(requests, "get", autospec=True)
-def test_find_newest_published_version(mock_get, releases, expected):
-    mock_get.return_value.status_code = 200
-    mock_get.return_value.json.return_value = {"releases": releases}
+def test_find_newest_published_version(releases, expected):
+    session = mock.create_autospec(requests.Session, instance=True)
+    session.get.return_value.status_code = 200
+    session.get.return_value.json.return_value = {"releases": releases}
 
-    assert release_constraints._find_newest_published_version("apache-airflow-providers-x") == expected
+    assert (
+        release_constraints._find_newest_published_version("apache-airflow-providers-x", session=session)
+        == expected
+    )
 
 
-@mock.patch.object(requests, "get", autospec=True)
-def test_find_newest_published_version_unpublished(mock_get):
-    mock_get.return_value.status_code = 404
+def test_find_newest_published_version_unpublished():
+    session = mock.create_autospec(requests.Session, instance=True)
+    session.get.return_value.status_code = 404
 
-    assert release_constraints._find_newest_published_version("apache-airflow-providers-x") is None
+    assert (
+        release_constraints._find_newest_published_version("apache-airflow-providers-x", session=session)
+        is None
+    )
+
+
+@mock.patch.object(requests.Session, "close", autospec=True)
+@mock.patch.object(requests.Session, "get", autospec=True)
+@mock.patch("airflow_breeze.utils.provider_dependencies.get_provider_dependencies", autospec=True)
+def test_candidate_lookups_reuse_and_close_the_session_on_failure(
+    mock_deps, mock_get, mock_close, monkeypatch
+):
+    monkeypatch.setattr(release_constraints, "PYPI_LOOKUP_PARALLELISM", 1)
+    mock_deps.return_value = {"amazon": {"state": "ready"}, "google": {"state": "ready"}}
+    mock_get.side_effect = [
+        mock.Mock(spec=requests.Response, status_code=404),
+        requests.HTTPError("forbidden"),
+    ]
+    with pytest.raises(requests.HTTPError, match="forbidden"):
+        release_constraints.find_pending_provider_candidates()
+    first, second = mock_get.call_args_list
+    assert first.args[0] is second.args[0]
+    mock_close.assert_called_once_with(first.args[0])
 
 
 @mock.patch("airflow_breeze.utils.provider_dependencies.get_provider_dependencies", autospec=True)
@@ -150,7 +175,11 @@ def test_find_pending_provider_candidates_checks_only_ready_providers(mock_deps,
         "apache-airflow-providers-apache-hive": "9.0.0",
         "apache-airflow-providers-google": None,
     }
-    monkeypatch.setattr(release_constraints, "_find_newest_published_version", newest.__getitem__)
+    monkeypatch.setattr(
+        release_constraints,
+        "_find_newest_published_version",
+        lambda distribution, *, session: newest[distribution],
+    )
 
     assert release_constraints.find_pending_provider_candidates() == [
         ("apache-airflow-providers-amazon", "10.0.0rc1")

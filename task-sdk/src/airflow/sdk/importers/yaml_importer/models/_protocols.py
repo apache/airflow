@@ -35,24 +35,29 @@ import datetime
 from collections.abc import Callable, Iterator
 from typing import TYPE_CHECKING, Any, Protocol, TypeAlias, TypeVar
 
-from airflow.sdk.importers.yaml_importer.models import (
+from airflow.sdk.importers.yaml_importer.models._mapping import (
     ConcatRef,
-    ConstRef,
     ExpandPlaceholder,
     ExpandRef,
-    FileRef,
     KwargsListSource,
-    Literal,
     LiteralListSource,
+    ZipRef,
+)
+from airflow.sdk.importers.yaml_importer.models._values import (
+    ArgRef,
+    ConstRef,
+    FileRef,
+    ImportArgumentLiteral,
+    ImportRef,
+    Literal,
     TemplateRef,
     XComRef,
-    ZipRef,
 )
 
 if TYPE_CHECKING:
     from airflow.sdk import XComArg
     from airflow.sdk.definitions._internal.templater import LiteralValue
-    from airflow.sdk.importers.yaml_importer.models import Value, _MarkerFlags
+    from airflow.sdk.importers.yaml_importer.models._values import Value, _MarkerFlags
 
 _T = TypeVar("_T")
 
@@ -73,6 +78,7 @@ class ArgumentContext(Protocol):
     def build_xcom_arg(self, ref: XComRef) -> XComArg: ...
     def read_file(self, path: str) -> str: ...
     def ensure_literal(self, value: _T, *, rendered: bool) -> _T | LiteralValue: ...
+    def evaluate_import(self, ref: ImportRef) -> Any: ...
 
 
 class ArgumentNode(Protocol):
@@ -96,6 +102,23 @@ class ValueNode(ArgumentNode, Protocol):
 
     def as_operator_argument(self, ctx: ArgumentContext, *, rendered: bool) -> OperatorArgument:
         """Turn this node into an operator argument."""
+        ...
+
+    def as_field_argument(
+        self,
+        ctx: ArgumentContext,
+        coerce: Callable[[Any], Any],
+        *,
+        rendered: bool,
+    ) -> OperatorArgument:
+        """
+        Turn this node into the whole value of an operator field.
+
+        Plain YAML, in a literal or a ``$const``, is converted to the field's
+        type with *coerce*, and kept literal if the field is *rendered*. Other
+        markers (``$x``, ``$t``, ``$f``, ``$import``) build their own values
+        and skip *coerce*.
+        """
         ...
 
 
@@ -140,7 +163,16 @@ class SourceItemNode(SourceNode, Protocol):
 def _check_node_roles() -> None:
     """List each node by the roles it fills, so mypy checks it against them; never called."""
     _: tuple[type[ArgumentNode], ...] = (ExpandRef, ExpandPlaceholder)
-    _values: tuple[type[ValueNode], ...] = (XComRef, TemplateRef, FileRef, ConstRef, Literal)
+    _values: tuple[type[ValueNode], ...] = (
+        ArgRef,
+        XComRef,
+        TemplateRef,
+        FileRef,
+        ConstRef,
+        ImportRef,
+        Literal,
+        ImportArgumentLiteral,
+    )
     _expand: tuple[type[ExpandSourceNode], ...] = (LiteralListSource, XComRef, ZipRef, ConcatRef)
     _kwargs: tuple[type[KwargsSourceNode], ...] = (KwargsListSource, XComRef, ZipRef, ConcatRef)
     _items: tuple[type[SourceItemNode], ...] = (XComRef, ZipRef, ConcatRef)

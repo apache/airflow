@@ -29,11 +29,12 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Union, get_args, get_origin, get_type_hints
 
-from pydantic_ai.exceptions import ModelRetry
+from pydantic_ai.exceptions import ApprovalRequired, CallDeferred, ModelRetry, SkipToolExecution, ToolFailed
 from pydantic_ai.tools import ToolDefinition
 from pydantic_ai.toolsets.abstract import ToolsetTool
 
 from airflow.exceptions import AirflowProviderDeprecationWarning
+from airflow.providers.common.ai.utils.attempt_failure import mark_attempt_failing
 from airflow.providers.common.ai.utils.tool_definition import (
     build_args_validator,
     return_schema_kwargs,
@@ -253,8 +254,15 @@ class HookToolset(AirflowToolset):
             tool_name = f"{self._name_prefix}{method_name}"
 
             json_schema, encoded_params = _introspect_signature(method)
-            description = _extract_description(method)
-            param_docs = _parse_param_docs(method.__doc__ or "")
+            doc = inspect.getdoc(method) or ""
+            description = _extract_description(method, doc)
+            if return_doc := _parse_return_doc(doc):
+                # Same shape pydantic-ai gives a function tool, so an agent mixing both sees one format.
+                description = (
+                    f"<summary>{description}</summary>\n"
+                    f"<returns>\n<description>{return_doc} {_SERIALIZED_RETURN_NOTE}</description>\n</returns>"
+                )
+            param_docs = _parse_param_docs(doc)
             properties = json_schema["properties"]
 
             # Enrich parameter descriptions from docstring.
@@ -338,7 +346,16 @@ class HookToolset(AirflowToolset):
         # or datetimes upstream of this point would make such calls unverifiable on durable replay.
         tool_args = _decode_string_args(tool_args, self._encoded_params[method_name])
         # A copy per call, so a method that modifies an argument it is given cannot change the pin.
-        result = await self.run_blocking(method, **tool_args, **copy.deepcopy(self._pinned))
+        try:
+            result = await self.run_blocking(method, **tool_args, **copy.deepcopy(self._pinned))
+        except (ModelRetry, ToolFailed, CallDeferred, ApprovalRequired, SkipToolExecution):
+            raise
+        except Exception as e:
+            # Called directly, the error fails the attempt; this keeps it doing so from CodeMode's run_code.
+            marked = mark_attempt_failing(e)
+            if marked is e:
+                raise
+            raise marked
         return serialize_for_llm(result)
 
 
@@ -482,15 +499,16 @@ def _introspect_signature(
     return schema, encoded_params
 
 
-def _extract_description(method: Callable[..., Any]) -> str:
-    """Return the first paragraph of a method's docstring."""
-    doc = inspect.getdoc(method)
+def _extract_description(method: Callable[..., Any], doc: str) -> str:
+    """Return the first paragraph of a method's docstring ``doc``, or its name when there is none."""
     if not doc:
         return method.__name__.replace("_", " ").capitalize()
 
-    # First paragraph = everything up to the first blank line.
+    # First paragraph = everything up to the first blank line or the first Sphinx field.
     lines: list[str] = []
     for line in doc.splitlines():
+        if _SPHINX_FIELD_RE.match(line):
+            break
         if not line.strip():
             if lines:
                 break
@@ -502,6 +520,11 @@ def _extract_description(method: Callable[..., Any]) -> str:
 # Matches Sphinx-style `:param name:` and Google-style `name:` under an ``Args:`` block.
 _SPHINX_PARAM_RE = re.compile(r"^(\s*):param\s+(\w+):(.*)$")
 _GOOGLE_ARGS_RE = re.compile(r"^\s{2,}(\w+)\s*(?:\(.+?\))?:\s*(.+)", re.MULTILINE)
+_SPHINX_FIELD_RE = re.compile(r"^\s*:(?:param|type|returns?|rtype|raises?|yields?)\b")
+# The tool result reaches the model as text through ``serialize_for_llm``, whatever the method returns.
+_SERIALIZED_RETURN_NOTE = "(Sent back as text.)"
+_SPHINX_RETURN_RE = re.compile(r"^(\s*):returns?:(.*)$")
+_GOOGLE_RETURNS_RE = re.compile(r"^\s*Returns:\s*$")
 
 
 def _parse_param_docs(docstring: str) -> dict[str, str]:
@@ -542,6 +565,27 @@ def _parse_param_docs(docstring: str) -> dict[str, str]:
                 params[m.group(1)] = " ".join(m.group(2).split())
 
     return params
+
+
+def _parse_return_doc(docstring: str) -> str:
+    """Parse the return description from a Sphinx ``:return:`` or Google ``Returns:`` section."""
+    # Same rule as ``_parse_param_docs``: the description runs on through the lines indented
+    # deeper than the field, so text after it at the docstring's own indentation is left out.
+    lines = docstring.splitlines()
+    for i, line in enumerate(lines):
+        if match := _SPHINX_RETURN_RE.match(line):
+            first, indent = match.group(2), len(match.group(1))
+        elif _GOOGLE_RETURNS_RE.match(line):
+            first, indent = "", len(line) - len(line.lstrip())
+        else:
+            continue
+        parts = [first]
+        for following in lines[i + 1 :]:
+            if following.strip() and len(following) - len(following.lstrip()) <= indent:
+                break
+            parts.append(following)
+        return " ".join(" ".join(parts).split())
+    return ""
 
 
 def _drop_properties(schema: dict[str, Any], names: Iterable[str]) -> None:

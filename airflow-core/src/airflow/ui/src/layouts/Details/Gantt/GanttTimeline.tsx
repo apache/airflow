@@ -141,13 +141,13 @@ export const GanttTimeline = ({
   const bodyRef = useRef<HTMLDivElement | null>(null);
 
   useLayoutEffect(() => {
-    const el = bodyRef.current;
+    const element = bodyRef.current;
 
-    if (el === null) {
+    if (element === null) {
       return undefined;
     }
 
-    const ro = new ResizeObserver((entries) => {
+    const resizeObserver = new ResizeObserver((entries) => {
       const nextWidth = entries[0]?.contentRect.width;
 
       if (nextWidth !== undefined) {
@@ -155,10 +155,10 @@ export const GanttTimeline = ({
       }
     });
 
-    ro.observe(el);
+    resizeObserver.observe(element);
 
     return () => {
-      ro.disconnect();
+      resizeObserver.disconnect();
     };
   }, []);
 
@@ -350,7 +350,7 @@ export const GanttTimeline = ({
                 >
                   {segments.map((segment, segIndex) => {
                     const { leftPct, widthPct } = segmentLayout(segment);
-                    const to = getGanttSegmentTo({
+                    const linkTo = getGanttSegmentTo({
                       dagId,
                       item: segment,
                       maxTryByKey,
@@ -360,7 +360,7 @@ export const GanttTimeline = ({
                     });
                     const { state, tryNumber, x } = segment;
                     const tooltipInstance = toTooltipSummary(segment, node, gridSummary);
-                    const barRadius = 4;
+                    const barRadius = "sm";
 
                     // Task groups don't have a try number
                     const touchesNext =
@@ -416,7 +416,7 @@ export const GanttTimeline = ({
                             onClick={() => onSegmentClick?.()}
                             replace
                             style={{ display: "block", height: "100%", width: "100%" }}
-                            to={to ?? ""}
+                            to={linkTo ?? ""}
                           >
                             <Badge
                               alignItems="center"

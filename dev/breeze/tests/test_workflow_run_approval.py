@@ -28,7 +28,6 @@ from airflow_breeze.commands.ci_commands import approve_workflow_runs
 from airflow_breeze.utils.ci_minutes_estimate import CiMinutesEstimate, EstimatedJobGroup
 from airflow_breeze.utils.fork_ci_gate import GateConfig
 from airflow_breeze.utils.fork_ci_messages import (
-    CI_CHANGE_MARKER,
     CI_MODIFICATION_MARKER,
     GATED_NOTE_SENTENCE,
 )
@@ -56,6 +55,7 @@ from airflow_breeze.utils.workflow_run_approval import (
     decide_for_pull_request,
     escape_markdown,
     fetch_merge_commit,
+    find_head_approver,
     get_changed_files,
     process_waiting_runs,
     split_runs_by_pilot_join,
@@ -950,11 +950,8 @@ def test_decide_for_pull_request_gated_to_fork_ci(
     assert decision.approve is approve
     assert decision.estimate is None
     mock_selective_checks.assert_not_called()
-    if approve:
-        assert decision.comment is None
-    else:
-        assert decision.comment is not None
-        assert all(f"`{path}`" in decision.comment for path in ci_files)
+    if not approve:
+        assert all(path in decision.reasons[0] for path in ci_files)
         assert decision.add_approval_label is False
 
 
@@ -1007,7 +1004,7 @@ def test_decide_for_pull_request_running_project_ci_keeps_the_size_rules(
         pytest.param(
             [ChangedFile(".github/workflows/ci-amd.yml", 1), ChangedFile("Dockerfile.ci", 1)],
             [],
-            id="build-info change gets the approval comment instead",
+            id="build-info change gets no note",
         ),
     ],
 )
@@ -1059,20 +1056,7 @@ def test_apply_decision_posts_the_note_once(approve, already_noted, expect_note)
     assert api.create_comment.call_args_list == ([mock.call(10, "note")] if expect_note else [])
 
 
-@pytest.mark.parametrize(("already_commented", "expect_comment"), [(False, True), (True, False)])
-def test_apply_decision_comments_once_on_a_ci_change(already_commented, expect_comment):
-    api = mock.MagicMock(spec=GitHubApi)
-    api.has_bot_comment.return_value = already_commented
-    decision = ApprovalDecision(approve=False, reasons=["it changes CI"], comment="explanation")
-
-    apply_decision(api=api, pr=_pr(10, "aaa"), run_ids=[1], decision=decision)
-
-    api.approve_run.assert_not_called()
-    api.has_bot_comment.assert_called_once_with(10, CI_CHANGE_MARKER)
-    assert api.create_comment.call_args_list == ([mock.call(10, "explanation")] if expect_comment else [])
-
-
-def test_apply_decision_without_a_comment_does_not_read_comments():
+def test_apply_decision_without_a_note_does_not_read_comments():
     api = mock.MagicMock(spec=GitHubApi)
 
     apply_decision(
@@ -1086,9 +1070,9 @@ def test_apply_decision_without_a_comment_does_not_read_comments():
 @pytest.mark.parametrize(("login", "expected"), [("github-actions[bot]", True), ("contributor", False)])
 def test_has_bot_comment_only_counts_the_workflow_comments(login, expected):
     api = GitHubApi(github_repository="apache/airflow", github_token="token", report_only=False)
-    comments = [{"user": {"login": login}, "body": f"{CI_CHANGE_MARKER}\n\ntext"}]
+    comments = [{"user": {"login": login}, "body": f"{CI_MODIFICATION_MARKER}\n\ntext"}]
     with mock.patch.object(api, "_get_paginated", autospec=True, return_value=comments):
-        assert api.has_bot_comment(10, CI_CHANGE_MARKER) is expected
+        assert api.has_bot_comment(10, CI_MODIFICATION_MARKER) is expected
 
 
 @pytest.mark.parametrize(
@@ -1396,7 +1380,7 @@ def test_apply_decision_clears_what_it_wrote_when_the_runs_were_approved_meanwhi
     api = mock.MagicMock(spec=GitHubApi)
     api.get_approval_status.return_value = None
     api.is_run_waiting_for_approval.return_value = False
-    decision = ApprovalDecision(approve=False, reasons=["big"], comment="explanation")
+    decision = ApprovalDecision(approve=False, reasons=["big"])
 
     apply_decision(api=api, pr=_pr(10, "aaa"), run_ids=[1, 2], decision=decision)
 
@@ -1598,14 +1582,13 @@ def test_process_waiting_runs_keeps_pre_join_ci_change_runs_on_project_ci_rules(
     assert len(results) == 1
     assert results[0].decision.approve is False
     assert results[0].decision.add_approval_label is (not expected_gated)
+    # The fork CI state comment explains a gated pull request's CI change.
+    api.create_comment.assert_not_called()
     if expected_gated:
         api.remove_label.assert_called_once_with(10, NEED_WORKFLOW_APPROVAL_LABEL)
-        api.create_comment.assert_called_once()
-        assert "runs in your fork" in api.create_comment.call_args.args[1]
         assert "runs in the fork" in api.set_approval_status.call_args.args[2]
     else:
         api.remove_label.assert_not_called()
-        api.create_comment.assert_not_called()
         assert "runs in the fork" not in api.set_approval_status.call_args.args[2]
         assert "CI definition files" in api.set_approval_status.call_args.args[2]
 
@@ -1769,8 +1752,7 @@ def test_process_waiting_runs_mixed_pre_and_post_join_ci_change(
     assert "runs in the fork" not in api.set_approval_status.call_args.args[2]
     assert "CI definition files" in api.set_approval_status.call_args.args[2]
     assert api.is_run_waiting_for_approval.call_args_list == [mock.call(1)]
-    api.create_comment.assert_called_once()
-    assert "runs in your fork" in api.create_comment.call_args.args[1]
+    api.create_comment.assert_not_called()
 
 
 @mock.patch(f"{MODULE}.build_selective_checks", autospec=True)
@@ -1843,3 +1825,121 @@ def test_apply_run_decisions_noops_on_empty_decisions():
     apply_run_decisions(api=api, pr=_pr(10, "aaa"), group_decisions=[])
 
     assert api.method_calls == []
+
+
+def _review(login, state, commit_id="aaa"):
+    return {"user": {"login": login}, "state": state, "commit_id": commit_id}
+
+
+PERMISSIONS = {"committer": "write", "admin": "admin", "triager": "read", "other-committer": "write"}
+
+
+@pytest.mark.parametrize(
+    ("reviews", "expected"),
+    [
+        pytest.param([_review("committer", "APPROVED")], "committer", id="approved-head"),
+        pytest.param([_review("admin", "APPROVED")], "admin", id="admin"),
+        pytest.param([_review("committer", "APPROVED", commit_id="old")], None, id="approved-earlier-commit"),
+        pytest.param(
+            [_review("committer", "APPROVED"), _review("committer", "CHANGES_REQUESTED")],
+            None,
+            id="changes-requested-after",
+        ),
+        pytest.param(
+            [_review("committer", "APPROVED"), _review("committer", "COMMENTED")],
+            "committer",
+            id="comment-after-keeps-approval",
+        ),
+        pytest.param([_review("committer", "DISMISSED")], None, id="dismissed"),
+        pytest.param([_review("triager", "APPROVED")], None, id="no-write-access"),
+        pytest.param(
+            [_review("triager", "APPROVED"), _review("other-committer", "APPROVED")],
+            "other-committer",
+            id="one-of-several-reviewers",
+        ),
+        pytest.param(
+            [
+                _review("committer", "APPROVED"),
+                _review("other-committer", "CHANGES_REQUESTED", commit_id="old"),
+            ],
+            None,
+            id="another-maintainer-requested-changes",
+        ),
+        pytest.param(
+            [_review("committer", "APPROVED"), _review("triager", "CHANGES_REQUESTED")],
+            "committer",
+            id="changes-requested-without-write-access",
+        ),
+        pytest.param(
+            [
+                _review("other-committer", "CHANGES_REQUESTED"),
+                _review("other-committer", "APPROVED", commit_id="old"),
+                _review("committer", "APPROVED"),
+            ],
+            "committer",
+            id="withdrawn-request-for-changes",
+        ),
+        pytest.param([{"user": None, "state": "APPROVED", "commit_id": "aaa"}], None, id="deleted-user"),
+        pytest.param([], None, id="no-reviews"),
+    ],
+)
+def test_find_head_approver(reviews, expected):
+    api = mock.MagicMock(spec=GitHubApi)
+    api.get_reviews.return_value = reviews
+    api.get_permission.side_effect = lambda login: PERMISSIONS[login]
+
+    assert find_head_approver(api, _pr(10, "aaa")) == expected
+    api.get_reviews.assert_called_once_with(10)
+
+
+@mock.patch(f"{MODULE}.decide_for_pull_request", autospec=True)
+def test_process_waiting_runs_approves_runs_of_a_head_commit_a_maintainer_approved(mock_decide):
+    api = _api_with_prs([_pr(10, "aaa", labels=(NEED_WORKFLOW_APPROVAL_LABEL,))], [_run(1, "aaa")])
+    api.get_reviews.return_value = [_review("committer", "APPROVED")]
+    api.get_permission.return_value = "write"
+
+    (result,) = process_waiting_runs(api, created_since=CREATED_SINCE)
+
+    assert result.decision.approve is True
+    assert result.decision.reasons == ["committer, a maintainer, approved its head commit"]
+    mock_decide.assert_not_called()
+    api.approve_run.assert_called_once_with(1)
+    api.remove_label.assert_called_once_with(10, NEED_WORKFLOW_APPROVAL_LABEL)
+
+
+@mock.patch(f"{MODULE}.decide_for_pull_request", autospec=True)
+def test_process_waiting_runs_does_not_approve_a_shared_head_commit_a_maintainer_approved(mock_decide):
+    api = _api_with_prs([_pr(10, "aaa"), _pr(11, "aaa")], [_run(1, "aaa")])
+    api.get_reviews.return_value = [_review("committer", "APPROVED")]
+    api.get_permission.return_value = "write"
+
+    results = process_waiting_runs(api, created_since=CREATED_SINCE)
+
+    assert all(not result.decision.approve for result in results)
+    api.approve_run.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("status_code", "payload", "expected"),
+    [
+        pytest.param(200, {"permission": "write"}, "write", id="write"),
+        pytest.param(200, {"permission": "read"}, "read", id="read"),
+        pytest.param(404, {}, "none", id="not-a-collaborator"),
+    ],
+)
+def test_get_permission(status_code, payload, expected):
+    api = GitHubApi(github_repository="apache/airflow", github_token="token", report_only=False)
+    with mock.patch.object(api, "_session", autospec=True) as session:
+        session.get.return_value.status_code = status_code
+        session.get.return_value.json.return_value = payload
+        assert api.get_permission("someone") == expected
+
+    assert session.get.call_args.args[0].endswith("/repos/apache/airflow/collaborators/someone/permission")
+
+
+def test_get_reviews_lists_the_pull_request_reviews():
+    api = GitHubApi(github_repository="apache/airflow", github_token="token", report_only=False)
+    with mock.patch.object(api, "_get_paginated", autospec=True, return_value=[]) as get_paginated:
+        assert api.get_reviews(10) == []
+
+    get_paginated.assert_called_once_with("pulls/10/reviews?per_page=100")

@@ -90,7 +90,7 @@ from airflow.providers.common.ai.exceptions import (
     LLMBatchStateReadError,
 )
 from airflow.providers.common.ai.hooks.pydantic_ai import PydanticAIHook
-from airflow.providers.common.compat.sdk import Connection
+from airflow.providers.common.compat.sdk import BaseHook, Connection
 
 KEY = "k" * 16
 CLAUDE = "anthropic:claude-sonnet-4-5"
@@ -405,6 +405,28 @@ class TestInMemoryBatchRoundTrip:
         assert first_info.model_settings["max_tokens"] == 256
         assert second_info.model_settings["max_tokens"] == 9
         assert second_info.model_settings["top_p"] == 0.5
+
+    @pytest.mark.parametrize(
+        ("request_system_prompt", "expected_system_prompts"),
+        [
+            ("", []),
+            (None, ["batch-wide"]),
+        ],
+    )
+    def test_request_system_prompt_overrides_batch_system_prompt(
+        self, request_system_prompt, expected_system_prompts
+    ):
+        recorder = _Recorder()
+        _submit(
+            _adapter(recorder.model),
+            [{"prompt": "a", "system_prompt": request_system_prompt}],
+            system_prompt="batch-wide",
+        )
+
+        messages, _ = recorder.calls[0]
+        assert [
+            part.content for part in messages[0].parts if isinstance(part, SystemPromptPart)
+        ] == expected_system_prompts
 
     def test_structured_output_is_requested_natively_when_the_model_supports_json_schema(self):
         recorder = _Recorder()
@@ -1067,7 +1089,10 @@ class TestAnthropicResultsStream:
         async def chunks():
             yield _anthropic_line(0)
 
-        with self._serve(chunks), mock.patch.object(adapter, "_decode_or_skip", side_effect=record):
+        with (
+            self._serve(chunks),
+            mock.patch.object(adapter, "_decode_or_skip", side_effect=record, autospec=True),
+        ):
             list(adapter.iter_results("msgbatch_1"))
 
         assert decoded_on == [threading.current_thread()]
@@ -1119,7 +1144,7 @@ class TestStream:
         def die(coro):
             coro.close()
 
-        with mock.patch.object(backend_module.asyncio, "run", side_effect=die):
+        with mock.patch.object(backend_module.asyncio, "run", side_effect=die, autospec=True):
             with pytest.raises(RuntimeError, match="stopped without finishing"):
                 list(_stream(source()))
 
@@ -1616,7 +1641,7 @@ class TestAdapterRegistration:
     def test_building_the_adapter_looks_the_connection_up_once(self):
         conn = Connection(conn_id="primary", conn_type="pydanticai", password="sk-ant-test")
         with (
-            mock.patch.object(PydanticAIHook, "get_connection", autospec=True, return_value=conn) as lookup,
+            mock.patch.object(BaseHook, "get_connection", autospec=True, return_value=conn) as lookup,
         ):
             adapter = AnthropicBatchAdapter.from_connection(conn, model_id=CLAUDE)
             adapter._hook.get_conn()

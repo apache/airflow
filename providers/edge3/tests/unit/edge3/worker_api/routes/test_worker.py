@@ -436,8 +436,8 @@ class TestWorkerApiRoutes:
             pytest.param(None, {"worker_name": "test2_worker"}, id="global"),
         ],
     )
-    @patch(f"{Stats.__module__}.Stats.gauge")
-    @patch(f"{Stats.__module__}.Stats.incr")
+    @patch(f"{Stats.__module__}.Stats.gauge", autospec=True)
+    @patch(f"{Stats.__module__}.Stats.incr", autospec=True)
     def test_set_state_metrics_team_name_tags(
         self,
         mock_stats_incr,

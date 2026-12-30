@@ -129,7 +129,7 @@ export const useGridTiSummariesStream = ({
           buffer = lines.pop() ?? "";
 
           const newSummaries = lines
-            .filter((ln) => ln.trim())
+            .filter((line) => line.trim())
             .map((line) => JSON.parse(line) as GridTISummaries);
 
           if (newSummaries.length > 0) {
@@ -206,8 +206,8 @@ export const useGridTiSummariesStream = ({
     const schedule =
       typeof globalThis.queueMicrotask === "function"
         ? globalThis.queueMicrotask
-        : (cb: () => void) => {
-            setTimeout(cb, 0);
+        : (callback: () => void) => {
+            setTimeout(callback, 0);
           };
 
     const runScheduledRefresh = () => {

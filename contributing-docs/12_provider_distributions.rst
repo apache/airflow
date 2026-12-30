@@ -49,7 +49,7 @@ for the amazon provider:
 This will synchronize all extras that you need for development and testing of Airflow and the Amazon provider
 dependencies including runtime dependencies and all providers it depends on and its dependencies.
 
-See `local virtualenv <../07_local_virtualenv.rst>`_ or the uv project for more information.
+See `local virtualenv <07_local_virtualenv.rst>`_ or the uv project for more information.
 
 Each provider is a separate python project, with its own ``pyproject.toml`` file and similar structure:
 
@@ -76,6 +76,23 @@ Each provider is a separate python project, with its own ``pyproject.toml`` file
 PROVIDER is the name of the provider distribution. It might be single directory (google, amazon, smtp) or in some
 cases we have a nested structure one level down (``apache/cassandra``, ``apache/druid``, ``microsoft/winrm``,
 ``common.io`` for example).
+
+Deprecated providers
+--------------------
+
+When a provider is replaced by another one, its last versions can stay as a package that only redirects the
+old import paths. Such a provider is in the top-level ``deprecated-providers`` folder, for example
+``deprecated-providers/oracle``, which redirects to ``oracle.oracledb``. It has the same structure as the other
+providers, but it is not in the uv workspace, so ``uv sync`` does not install it. In CI, the
+``Deprecated providers tests`` job runs its tests when it or the provider it redirects to changes. To run them
+locally, use this command from the root of the repository:
+
+.. code:: bash
+
+    uv run --project deprecated-providers/oracle pytest deprecated-providers/oracle/tests
+
+``breeze`` commands that work on all providers leave it out. Name it to build its docs or its distributions,
+for example ``breeze build-docs oracle``.
 
 What are the pyproject.toml and provider.yaml files
 ---------------------------------------------------
@@ -407,7 +424,7 @@ Well documented provider contains those:
 
 You can see for example ``google`` provider which has very comprehensive documentation:
 
-* `Documentation <../../providers/google/docs>`_
+* `Documentation <../providers/google/docs/>`_
 * `System tests/Example Dags <../providers/google/tests/system/google/>`_
 
 Part of the documentation are example dags (placed in the ``providers/<provider>/tests/system`` folder). The reason why

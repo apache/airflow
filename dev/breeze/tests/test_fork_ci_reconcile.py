@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import base64
+import contextlib
 import dataclasses
 import json
 import math
@@ -41,6 +42,7 @@ from airflow_breeze.utils.fork_ci_gate import GateConfig
 from airflow_breeze.utils.fork_ci_github import GitHubClient, GitHubError
 from airflow_breeze.utils.fork_ci_messages import (
     CANCELLED_JOBS_CONTEXT,
+    CI_FILE_PATH_MAX_LENGTH,
     CI_PASSED_CHANGES_CI_DESCRIPTION,
     CI_PASSED_CONTEXT,
     CI_PASSED_NEEDS_PROJECT_CI_DESCRIPTION,
@@ -52,6 +54,7 @@ from airflow_breeze.utils.fork_ci_messages import (
     CI_RUN_STARTED_DESCRIPTION,
     CI_RUN_STARTED_PROJECT_DESCRIPTION,
     JOB_STATUS_CONTEXT_PREFIX,
+    MAX_BEHIND_COMMITS,
     STALE_JOB_STATUS,
     STATUS_CONTEXT,
     STATUS_STATES,
@@ -67,9 +70,12 @@ from airflow_breeze.utils.fork_ci_messages import (
     status_description,
 )
 from airflow_breeze.utils.fork_ci_reconcile import (
+    DIGEST_DATE_KEY,
     GATE_PROTECTED_PATHS,
+    GITHUB_ACTIONS_APP_ID,
     JOB_STATUS_FAILURE_RUNS_BEFORE_ALERT,
     JOB_STATUSES_FAILED_REASON,
+    MAINTAINER_TURN_DIGEST_MAX_ITEMS,
     MAX_CI_RUN_STARTED_PER_RUN,
     MAX_JOB_STATUS_BUDGET_INTERVAL,
     MAX_PROJECT_CI_PASSED_PER_RUN,
@@ -78,6 +84,7 @@ from airflow_breeze.utils.fork_ci_reconcile import (
     RATE_LIMITED_NOTE,
     RATE_LIMITED_RUNS_BEFORE_ALERT,
     STALE_BEHIND_REASON,
+    UP_TO_DATE_QUERY,
     BaseGateConfigs,
     BypassFinder,
     DraftChange,
@@ -87,23 +94,29 @@ from airflow_breeze.utils.fork_ci_reconcile import (
     GateChangeFinder,
     HeadCommit,
     JobStatusReporter,
+    MaintainerTurnWait,
+    MainUnreadableError,
     PassedRun,
     Plan,
     Projection,
     PullRequestChangedError,
     PullRequestSnapshot,
     RebaseCutoff,
+    StaleBaseFinder,
     _is_bot,
     apply_plan,
     build_job_statuses,
+    build_maintainer_turn_digest,
     build_slack_payload,
     changes_ci_definition,
     check_head_repo_unavailable,
     classify,
     compare_with_base,
     compute_job_status_budget,
+    compute_plan_write_budget,
     compute_projection,
     count_jobs,
+    count_plan_writes,
     decide_up_to_date_status,
     describe_error,
     discover_by_search,
@@ -111,10 +124,12 @@ from airflow_breeze.utils.fork_ci_reconcile import (
     fetch_fork_observations,
     fetch_open_pull_requests,
     fetch_workflow_state,
+    find_ci_files,
     find_ci_run_since,
     find_failed_jobs,
     find_heads_shared_across_bases,
     find_job_counts,
+    find_maintainer_turn_wait,
     find_passed_run,
     find_project_ci_label_heads,
     find_project_ci_passed_url,
@@ -123,16 +138,19 @@ from airflow_breeze.utils.fork_ci_reconcile import (
     find_state_comment,
     find_tested_merge,
     find_time_since_previous_monitor_run,
+    find_unindexed_pull_requests,
     has_ci_change,
     is_cancelled_gate_run,
     is_gated_skip_run,
     is_own_pilot_change,
     jobs_show_project_ci,
+    limit_plan,
     list_pull_request_files,
     load_workflow_triggers,
     log_rate_limits,
     mark_older_pilot_pull_request,
     parse_pull_request,
+    parse_workflow_run,
     read_ci_run_at,
     read_failed_jobs,
     read_head_status,
@@ -145,6 +163,7 @@ from airflow_breeze.utils.fork_ci_reconcile import (
     report_project_ci_passed,
     report_project_ci_runs_started,
     run_reconcile,
+    search_discovery_candidates,
     stale_floor_reason,
     status_state,
 )
@@ -186,6 +205,102 @@ def _pr(**overrides) -> PullRequestSnapshot:
 
 def _marker(state: str, *, days_ago: float = 0, sha: str = "abc123", gate_checked: bool = False) -> Marker:
     return Marker(state=state, sha=sha, since=NOW - timedelta(days=days_ago), gate_checked=gate_checked)
+
+
+def test_find_ci_files():
+    files = [
+        {"filename": "airflow-core/x.py"},
+        {"filename": "docs/ci.md", "previous_filename": ".github/workflows/ci.yml"},
+        {"filename": ".github/workflows/ci.yml"},
+    ]
+
+    assert find_ci_files(lambda: files) == [".github/workflows/ci.yml"]
+
+
+CI_PATHS = [f".github/workflows/w{i}.yml" for i in range(12)]
+
+
+@pytest.mark.parametrize(
+    ("marker", "listings", "files", "more"),
+    [
+        pytest.param(None, 1, tuple(CI_PATHS[:10]), 2, id="lists-and-records"),
+        pytest.param(
+            dataclasses.replace(_marker("needs_project_ci"), changes_ci=True, ci_files=(".github/a.yml",)),
+            0,
+            (".github/a.yml",),
+            0,
+            id="recorded",
+        ),
+        pytest.param(
+            dataclasses.replace(_marker("needs_project_ci"), changes_ci=True),
+            1,
+            tuple(CI_PATHS[:10]),
+            2,
+            id="recorded-before",
+        ),
+    ],
+)
+def test_needs_project_ci_records_the_ci_files_once(marker, listings, files, more):
+    calls: list[str] = []
+
+    def list_ci_files():
+        calls.append("list")
+        return CI_PATHS
+
+    plan = classify(
+        _pr(marker=marker),
+        ForkObservation(),
+        config=CONFIG,
+        now=NOW,
+        repo=REPO,
+        find_bypass_run=lambda: None,
+        changes_ci_files=lambda: True,
+        list_ci_files=list_ci_files,
+    )
+
+    recorded = parse_marker(plan.marker_comment)
+    assert (recorded.ci_files, recorded.ci_files_more) == (files, more)
+    assert len(calls) == listings
+    assert f"- `{files[0]}`" in plan.marker_comment
+
+
+def test_needs_project_ci_records_a_long_path_cut_to_its_end():
+    long_path = ".github/" + "d/" * 2000 + "ci-amd.yml"
+
+    plan = classify(
+        _pr(),
+        ForkObservation(),
+        config=CONFIG,
+        now=NOW,
+        repo=REPO,
+        find_bypass_run=lambda: None,
+        changes_ci_files=lambda: True,
+        list_ci_files=lambda: [long_path],
+    )
+
+    assert parse_marker(plan.marker_comment).ci_files == (
+        "..." + long_path[-(CI_FILE_PATH_MAX_LENGTH - 3) :],
+    )
+    assert len(plan.marker_comment) < 2 * CI_FILE_PATH_MAX_LENGTH + 5000
+
+
+def test_needs_project_ci_for_a_shared_head_lists_no_files():
+    def list_ci_files():
+        raise AssertionError("not listed")
+
+    plan = classify(
+        _pr(),
+        ForkObservation(),
+        config=CONFIG,
+        now=NOW,
+        repo=REPO,
+        find_bypass_run=lambda: None,
+        changes_ci_files=lambda: False,
+        list_ci_files=list_ci_files,
+        head_shared_across_bases=True,
+    )
+
+    assert parse_marker(plan.marker_comment).ci_files is None
 
 
 def _classify(
@@ -682,6 +797,61 @@ def test_ci_passed_reports_trusted_green_on_a_current_base_only(
     )
 
     assert plan.ci_passed == expected
+
+
+UNREADABLE = object()
+STALE_REBASE_NEEDED = ("pending", RUN_URL, f"Author's turn: rebase and push - {STALE_BEHIND_REASON}")
+
+
+@pytest.mark.parametrize(
+    ("base_ref", "stale", "ci_passed_before", "expected"),
+    [
+        pytest.param(
+            "main",
+            STALE_BEHIND_REASON,
+            CI_PASSED,
+            STALE_REBASE_NEEDED,
+            id="main-moved-on-revokes",
+        ),
+        pytest.param("main", None, CI_PASSED, None, id="still-current-keeps"),
+        pytest.param("v3-4-test", STALE_BEHIND_REASON, CI_PASSED, None, id="other-base"),
+        pytest.param("main", UNREADABLE, CI_PASSED, None, id="main-unreadable-keeps-success"),
+        pytest.param("main", UNREADABLE, STALE_REBASE_NEEDED, None, id="main-unreadable-keeps-rebase"),
+        pytest.param("main", UNREADABLE, REBASE_NEEDED, None, id="main-unreadable-keeps-overlap-rebase"),
+    ],
+)
+def test_green_on_a_base_main_left_behind_asks_to_rebase(base_ref, stale, ci_passed_before, expected):
+    state, _, description = ci_passed_before
+    judged: list[str] = []
+
+    def find_stale_base(sha: str) -> str | None:
+        judged.append(sha)
+        if stale is UNREADABLE:
+            raise MainUnreadableError("HTTP 502")
+        return stale
+
+    plan = classify(
+        _pr(
+            base_ref=base_ref,
+            ci_passed_state=state,
+            ci_passed_description=description,
+            current_status=GREEN_STATUS,
+            marker=Marker("green", "abc123", NOW, base=CURRENT_BASE),
+        ),
+        GREEN,
+        config=CONFIG,
+        now=NOW,
+        repo=REPO,
+        find_bypass_run=lambda: None,
+        changes_ci_files=lambda: False,
+        compare_base=lambda: pytest.fail("the base was compared again"),
+        find_stale_base=find_stale_base,
+    )
+
+    assert plan.ci_passed == expected
+    assert judged == ([CURRENT_BASE.sha] if base_ref == "main" else [])
+    # The reason is judged again on every run, so the marker keeps the base as compared.
+    assert parse_marker(plan.marker_comment).base == CURRENT_BASE
 
 
 def test_green_whose_base_cannot_be_compared_is_reported():
@@ -1212,6 +1382,15 @@ def test_find_heads_shared_across_bases():
         pytest.param(["airflow-core/src/airflow/models/dag.py"], False, id="code"),
         pytest.param([".github/workflows/ci-amd.yml"], True, id="workflow"),
         pytest.param([".github/actions/breeze/action.yml"], True, id="action"),
+        pytest.param([".github/fork-ci-gate.toml"], True, id="gate-config"),
+        pytest.param([".github/scripts/select_runner.py"], True, id="new-kind-of-github-file"),
+        pytest.param([".github/CODEOWNERS"], False, id="codeowners"),
+        pytest.param([".github/CODEOWNERS", ".github/workflows/ci-amd.yml"], True, id="exempt-and-workflow"),
+        pytest.param([".github/skills/airflow-pr-draft-summary/SKILL.md"], False, id="agent-skill"),
+        pytest.param([".github/instructions/code-review.instructions.md"], False, id="agent-instructions"),
+        pytest.param([".github/ISSUE_TEMPLATE/bug_report.yml"], False, id="issue-template"),
+        pytest.param([".github/boring-cyborg.yml"], False, id="app-config"),
+        pytest.param([".github/zizmor.yml"], False, id="prek-hook-config"),
         pytest.param(["dev/breeze/src/airflow_breeze/utils/selective_checks.py"], True, id="breeze"),
         pytest.param(["dev/breeze/pyproject.toml"], True, id="breeze-project"),
         pytest.param(["dev/breeze/uv.lock"], True, id="breeze-lock"),
@@ -1454,7 +1633,8 @@ def test_release_with_use_project_ci():
         "https://github.com/apache/airflow/pull/42/checks",
         "No action needed: moved to project CI",
     )
-    assert "the label alone starts nothing" in plan.marker_comment
+    assert "The monitor starts eligible project CI" in plan.marker_comment
+    assert "If the original run is unavailable" in plan.marker_comment
     assert WHY_FORK_CI not in plan.marker_comment
     assert plan.attention == []
     find_bypass.assert_not_called()
@@ -1820,7 +2000,11 @@ def _finder(
     total_count=None,
     other_pulls=(),
     is_gated_base=lambda base_ref: True,
+    attempt_conclusions=None,
 ):
+    """:param attempt_conclusions: per earlier attempt number, its conclusion; None fails the read."""
+    attempt_conclusions = attempt_conclusions or {}
+
     def rest_get_pages(path):
         event = path.split("event=", 1)[1].split("&", 1)[0]
         event_runs = [run for run in runs if run["event"] == event]
@@ -1833,6 +2017,11 @@ def _finder(
             return {"files": [{"filename": name} for name in compare_files]}
         if "/pulls?head=" in path:
             return [{"number": 42, "closed_at": None}, *other_pulls]
+        if "/attempts/" in path:
+            attempt = int(path.rsplit("/", 1)[1])
+            if attempt_conclusions.get(attempt, "missing") is None:
+                raise GitHubError("gh api failed: HTTP 502")
+            return {"run_attempt": attempt, "conclusion": attempt_conclusions.get(attempt)}
         raise AssertionError(path)
 
     client.rest_get_pages.side_effect = rest_get_pages
@@ -1857,6 +2046,16 @@ def mock_report_project_ci_passed():
     ) as mock_report:
         mock_report.return_value = []
         yield mock_report
+
+
+@pytest.fixture(autouse=True)
+def mock_find_unindexed():
+    """Full runs list recent pull requests from REST; tests of that set what it finds."""
+    with mock.patch(
+        "airflow_breeze.utils.fork_ci_reconcile.find_unindexed_pull_requests", autospec=True
+    ) as mock_find:
+        mock_find.return_value = []
+        yield mock_find
 
 
 @pytest.fixture
@@ -2174,7 +2373,7 @@ def test_is_cancelled_gate_run(jobs, expected):
         pytest.param(
             [_run(7, minutes=1)], GATED_JOBS, (".github/workflows/ci-amd.yml",), [], id="workflows-changed"
         ),
-        pytest.param([_run(7, minutes=1, run_attempt=2)], GATED_JOBS, ("README.md",), [], id="re-run"),
+        pytest.param([_run(7, minutes=1, run_attempt=3)], GATED_JOBS, ("README.md",), [], id="re-run"),
         pytest.param(
             [_run(7, minutes=1)],
             GATED_JOBS,
@@ -2188,6 +2387,34 @@ def test_finder_finds_gated_runs(client, runs, jobs, compare_files, expected_ids
     finder = _finder(client, runs, jobs=jobs, compare_files=compare_files)
 
     assert [run.id for run in finder.find_gated_runs(_pr())] == expected_ids
+
+
+@pytest.mark.parametrize(
+    ("run_attempt", "attempt_conclusions", "expected_ids", "attempts_read"),
+    [
+        pytest.param(2, {1: "action_required"}, [7], [1], id="approved-after-waiting"),
+        pytest.param(2, {1: "failure"}, [], [1], id="earlier-attempt-ran"),
+        pytest.param(2, {1: None}, [], [1], id="earlier-attempt-unreadable"),
+        pytest.param(3, {1: "action_required", 2: "action_required"}, [], [], id="re-run-after-approval"),
+    ],
+)
+def test_finder_finds_gated_runs_approved_after_waiting(
+    client, run_attempt, attempt_conclusions, expected_ids, attempts_read
+):
+    finder = _finder(
+        client,
+        [_run(7, minutes=1, run_attempt=run_attempt)],
+        jobs=GATED_JOBS,
+        compare_files=("README.md",),
+        attempt_conclusions=attempt_conclusions,
+    )
+
+    assert [run.id for run in finder.find_gated_runs(_pr())] == expected_ids
+    assert [
+        int(call.args[0].rsplit("/", 1)[1])
+        for call in client.rest_get.call_args_list
+        if "/attempts/" in call.args[0]
+    ] == attempts_read
 
 
 # ---------------------------------------------------------------------------------------------
@@ -2533,6 +2760,20 @@ def _suite(
     return {
         "createdAt": created,
         "conclusion": conclusion,
+        "checkRuns": {
+            "nodes": [
+                {
+                    "name": "Fork CI gate",
+                    "conclusion": "SUCCESS",
+                    "status": "COMPLETED",
+                },
+                {
+                    "name": "Build info",
+                    "conclusion": "SUCCESS",
+                    "status": "COMPLETED",
+                },
+            ]
+        },
         "workflowRun": {
             "url": f"https://github.com/apache/airflow/actions/runs/{run_id}",
             "event": event,
@@ -2543,6 +2784,7 @@ def _suite(
 
 def _run_json(run_id, workflow_file="ci-amd.yml", *, path=None, conclusion=None):
     return {
+        "id": run_id,
         "html_url": f"https://github.com/apache/airflow/actions/runs/{run_id}",
         "path": path or f".github/workflows/{workflow_file}",
         "status": "completed" if conclusion else "in_progress",
@@ -2652,11 +2894,13 @@ def test_read_project_ci_run_url(client, statuses, runs, expected):
         return {"workflow_runs": runs}
 
     client.rest_get.side_effect = rest_get
+    client.get_run_jobs.return_value = [_job("Build info", "success")]
 
     assert read_project_ci_run_url(client, REPO, "sha1") == expected
 
 
 def test_report_project_ci_runs_started_reads_a_head_commit_the_search_did_not_list(client):
+    client.get_run_jobs.return_value = [_job("Build info", "success")]
     client.graphql.return_value = _search_result(_project_node(1, suites=[_suite(7)], oid="older"))
     client.rest_get.side_effect = [
         [],
@@ -2681,6 +2925,12 @@ def test_report_project_ci_runs_started_skips_gated_pull_requests_and_keeps_to_t
         _project_node(5, suites=[_suite(5)]),
     )
 
+    client.rest_get.side_effect = lambda path, **kwargs: (
+        []
+        if "/status?per_page=100" in path
+        else {"workflow_runs": [_run_json(int(path.split("head_sha=sha")[1].split("&")[0]))]}
+    )
+    client.get_run_jobs.return_value = [_job("Build info", "success")]
     reported = report_project_ci_runs_started(client, repo=REPO, skip={2}, budget=2)
 
     assert reported == [1, 4]
@@ -2738,6 +2988,133 @@ def test_discover_labels_an_older_pilot_pull_request_after_a_run_since_joining(c
 
     assert discovery.labelled == [2]
     client.add_labels.assert_called_once_with(2, ["fork ci required"])
+
+
+def _rest_pull(number, updated_at="2026-11-10T11:59:00Z", labels=()):
+    return {"number": number, "updated_at": updated_at, "labels": [{"name": name} for name in labels]}
+
+
+def test_find_unindexed_pull_requests(client):
+    client.rest_get.return_value = [
+        _rest_pull(1),
+        _rest_pull(2),
+        _rest_pull(3, labels=["fork ci required"]),
+        _rest_pull(4, updated_at="2026-11-09T11:00:00Z"),
+    ]
+
+    unindexed = find_unindexed_pull_requests(client, REPO, since=NOW - timedelta(hours=24), listed={2})
+
+    assert unindexed == [1]
+    client.rest_get.assert_called_once_with(
+        f"repos/{REPO}/pulls?state=open&sort=updated&direction=desc&per_page=30"
+    )
+
+
+@mock.patch("airflow_breeze.utils.fork_ci_reconcile.fetch_open_pull_requests", autospec=True)
+def test_discover_labels_pull_requests_the_search_does_not_list_yet(mock_fetch, mock_find_unindexed, client):
+    new = {**_pr_node(7), "labels": {"nodes": []}}
+    labelled_meanwhile = _pr_node(8)
+    client.graphql.side_effect = [_search_result(), _search_result()]
+    mock_find_unindexed.return_value = [7, 8]
+    mock_fetch.return_value = [new, labelled_meanwhile]
+    configs = BaseGateConfigs(
+        client, repo=REPO, default_branch="main", default_config=GateConfig(enabled=True)
+    )
+
+    discovery = discover_by_search(client, configs, repo=REPO, now=NOW, unknown=[])
+
+    assert discovery.labelled == [7]
+    client.add_labels.assert_called_once_with(7, ["fork ci required"])
+    mock_find_unindexed.assert_called_once_with(client, REPO, since=NOW - timedelta(hours=24), listed=set())
+    mock_fetch.assert_called_once_with(client, [7, 8], repo=REPO)
+
+
+@mock.patch("airflow_breeze.utils.fork_ci_reconcile.report_orphaned_ci_passed", autospec=True)
+@mock.patch("airflow_breeze.utils.fork_ci_reconcile.fetch_open_pull_requests", autospec=True)
+def test_discover_reads_ci_passed_of_an_unindexed_pull_request_from_its_commit(
+    mock_fetch, mock_report, mock_find_unindexed, client
+):
+    ci_passed = {"state": "PENDING", "description": "x"}
+    fork_status = {"state": "SUCCESS", "description": "y", "targetUrl": "url", "createdAt": "time"}
+    left_fork_ci = {
+        **_pr_node(7),
+        "labels": {"nodes": []},
+        "commits": {
+            "nodes": [{"commit": {"oid": "sha7", "status": {"context": fork_status, "ciPassed": ci_passed}}}]
+        },
+    }
+    client.graphql.side_effect = [_search_result(), _search_result()]
+    mock_find_unindexed.return_value = [7]
+    mock_fetch.return_value = [left_fork_ci]
+    configs = BaseGateConfigs(
+        client, repo=REPO, default_branch="main", default_config=GateConfig(enabled=False)
+    )
+
+    discover_by_search(client, configs, repo=REPO, now=NOW, unknown=[])
+
+    assert mock_report.call_args.args[2]["commits"] == {
+        "nodes": [{"commit": {"oid": "sha7", "status": {"context": ci_passed, "forkStatus": fork_status}}}]
+    }
+
+
+@mock.patch("airflow_breeze.utils.fork_ci_reconcile.is_project_ci_rerun_authorized", autospec=True)
+@mock.patch("airflow_breeze.utils.fork_ci_reconcile.fetch_open_pull_requests", autospec=True)
+def test_discover_does_not_gate_again_an_unindexed_pull_request_released_to_project_ci(
+    mock_fetch, mock_authorize, mock_find_unindexed, client
+):
+    from airflow_breeze.utils.fork_ci_messages import TurnCase, status_description
+
+    released = _pr_node(
+        1,
+        labels={"nodes": [{"name": "use project ci"}]},
+        timelineItems={"nodes": [], "pageInfo": {"hasPreviousPage": False}},
+        commits={
+            "nodes": [
+                {
+                    "commit": {
+                        "oid": "sha1",
+                        "status": {
+                            "context": {
+                                "state": "SUCCESS",
+                                "createdAt": "2026-11-15T12:00:00Z",
+                                "description": status_description(TurnCase("released")),
+                                "targetUrl": f"https://github.com/{REPO}/pull/1/checks",
+                            },
+                            "ciPassed": None,
+                            "ciRunStarted": None,
+                        },
+                    }
+                }
+            ]
+        },
+    )
+    client.graphql.side_effect = [_search_result(), _search_result()]
+    mock_find_unindexed.return_value = [1]
+    mock_fetch.return_value = [released]
+    mock_authorize.return_value = True
+    configs = BaseGateConfigs(
+        client,
+        repo=REPO,
+        default_branch="main",
+        default_config=GateConfig(enabled=True, enabled_since=datetime(2026, 10, 1, tzinfo=UTC)),
+    )
+
+    discovery = discover_by_search(client, configs, repo=REPO, now=NOW, unknown=[])
+
+    assert discovery.labelled == []
+    client.add_labels.assert_not_called()
+
+
+def test_discover_leaves_pull_requests_it_cannot_list_to_the_next_run(mock_find_unindexed, client):
+    client.graphql.side_effect = [_search_result({**_pr_node(1), "labels": {"nodes": []}}), _search_result()]
+    mock_find_unindexed.side_effect = GitHubError("gh api failed: HTTP 502")
+    configs = BaseGateConfigs(
+        client, repo=REPO, default_branch="main", default_config=GateConfig(enabled=True)
+    )
+
+    discovery = discover_by_search(client, configs, repo=REPO, now=NOW, unknown=[])
+
+    assert discovery.labelled == [1]
 
 
 def _ci_passed_commit(state, description, oid="sha1"):
@@ -2802,7 +3179,10 @@ def test_discover_posts_project_ci_success_for_an_ungated_pull_request_with_a_st
 
 
 @mock.patch("airflow_breeze.utils.fork_ci_reconcile.read_project_ci_passed_url", autospec=True)
-def test_discover_leaves_a_pull_request_with_use_project_ci_to_its_own_pass(mock_read, client):
+@mock.patch(
+    "airflow_breeze.utils.fork_ci_reconcile.is_project_ci_rerun_authorized", autospec=True, return_value=True
+)
+def test_discover_routes_early_authorized_project_ci_to_reconciliation(mock_authorized, mock_read, client):
     config = GateConfig(enabled=True, enabled_since=datetime(2026, 10, 1, tzinfo=UTC))
     node = {
         **_pr_node(1),
@@ -2816,7 +3196,11 @@ def test_discover_leaves_a_pull_request_with_use_project_ci_to_its_own_pass(mock
 
     discovery = discover_by_search(client, configs, repo=REPO, now=NOW, unknown=[])
 
-    assert discovery == ([], [])
+    assert discovery.labelled == [1]
+    assert discovery.ci_passed_written == []
+    client.add_labels.assert_called_once_with(1, ["fork ci required"])
+    client.remove_label.assert_not_called()
+    client.approve_run.assert_not_called()
     client.set_status.assert_not_called()
 
 
@@ -3120,6 +3504,43 @@ def test_state_comment_is_found_beyond_the_first_page(client):
     assert [c.args[1]["cursor"] for c in client.graphql.call_args_list] == ["c1", "c2"]
 
 
+def test_search_asks_for_smaller_pages_while_github_times_out(client):
+    timeout = GitHubError("gh api graphql still failing after 4 attempts: gh: HTTP 504")
+    client.graphql.side_effect = [
+        timeout,
+        timeout,
+        {"search": {"pageInfo": {"hasNextPage": True, "endCursor": "c1"}, "nodes": [{"number": 1}]}},
+        _search_result({"number": 2}),
+        _search_result({"number": 3}),
+    ]
+
+    nodes = list(search_discovery_candidates(client, repo=REPO, now=NOW))
+
+    assert [node["number"] for node in nodes] == [1, 2, 3]
+    assert [
+        (c.args[1].get("first"), c.args[1]["cursor"], "$first: Int = 100" in c.args[0])
+        for c in client.graphql.call_args_list
+    ] == [(None, None, True), (25, None, True), (10, None, True), (10, "c1", True), (None, None, True)]
+
+
+@pytest.mark.parametrize(
+    ("errors", "expected_calls"),
+    [
+        pytest.param(
+            ["gh api graphql failed: Could not resolve to a Repository"], 1, id="not-a-server-error"
+        ),
+        pytest.param(["gh: HTTP 504"] * 3, 3, id="smallest-page-fails-too"),
+    ],
+)
+def test_search_gives_up(client, errors, expected_calls):
+    client.graphql.side_effect = [GitHubError(error) for error in errors]
+
+    with pytest.raises(GitHubError):
+        list(search_discovery_candidates(client, repo=REPO, now=NOW))
+
+    assert client.graphql.call_count == expected_calls
+
+
 def test_unreadable_fork_is_an_error_observation(client):
     client.graphql.return_value = {"pr0": None}
 
@@ -3278,10 +3699,18 @@ def test_run_reconcile_lists_the_files_once_for_both_checks(client, tmp_path):
         CI_PASSED_CHANGES_CI_DESCRIPTION,
     ) in written
     client.add_labels.assert_called_once_with(1, ["needs project ci"])
+    assert "- `.github/workflows/codeql-analysis.yml`" in client.create_comment.call_args.args[1]
 
 
 def _reconcile_with_unreadable_fork_workflow(client, tmp_path, *, changes_ci):
-    marker = Marker("running", "sha1", NOW - timedelta(hours=1), gate_checked=True, changes_ci=changes_ci)
+    marker = Marker(
+        "running",
+        "sha1",
+        NOW - timedelta(hours=1),
+        gate_checked=True,
+        changes_ci=changes_ci,
+        ci_files=(".github/workflows/ci.yml",) if changes_ci else None,
+    )
     marker_comment = {"databaseId": 5, "body": render_marker(marker), "author": {"login": "github-actions"}}
     client.graphql.side_effect = [
         _search_result(),
@@ -3320,14 +3749,41 @@ def test_run_reconcile_reports_a_fork_workflow_that_is_not_readable(client, tmp_
 
 
 @pytest.mark.parametrize(
-    ("state", "deletes"),
+    ("state", "deletes", "head_sha", "live_attempt", "live_error"),
     [
-        pytest.param(ForkState.AWAITING_PUSH, True, id="gated"),
-        pytest.param(ForkState.GATE_BYPASSED, False, id="gate-bypassed"),
+        pytest.param(ForkState.AWAITING_PUSH, True, "sha-old", 1, None, id="older-commit"),
+        pytest.param(ForkState.AWAITING_PUSH, False, "sha1", 1, None, id="preserve-current-head"),
+        pytest.param(ForkState.GATE_BYPASSED, False, "sha-old", 1, None, id="gate-bypassed"),
+        pytest.param(
+            ForkState.AWAITING_PUSH,
+            False,
+            "sha-old",
+            2,
+            None,
+            id="concurrently-rerun",
+        ),
+        pytest.param(
+            ForkState.AWAITING_PUSH,
+            False,
+            "sha-old",
+            1,
+            "HTTP 404: Not Found",
+            id="missing-run",
+        ),
+        pytest.param(
+            ForkState.AWAITING_PUSH,
+            False,
+            "sha-old",
+            1,
+            "HTTP 410: Gone",
+            id="expired-run",
+        ),
     ],
 )
 @mock.patch("airflow_breeze.utils.fork_ci_reconcile.classify", autospec=True)
-def test_run_reconcile_deletes_gated_runs(mock_classify, client, tmp_path, state, deletes):
+def test_run_reconcile_deletes_gated_runs(
+    mock_classify, client, tmp_path, state, deletes, head_sha, live_attempt, live_error
+):
     mock_classify.return_value = Plan(state=state)
     client.graphql.side_effect = [
         _search_result(),
@@ -3339,7 +3795,10 @@ def test_run_reconcile_deletes_gated_runs(mock_classify, client, tmp_path, state
         {"pr0": {"object": None}},
     ]
     client.rest_get_pages.side_effect = lambda path: [
-        {"total_count": 1, "workflow_runs": [_run(7, minutes=1)] if "event=pull_request&" in path else []}
+        {
+            "total_count": 1,
+            "workflow_runs": [_run(7, minutes=1, sha=head_sha)] if "event=pull_request&" in path else [],
+        }
     ]
 
     def rest_get(path, paginate=False, items_key=None):
@@ -3347,6 +3806,14 @@ def test_run_reconcile_deletes_gated_runs(mock_classify, client, tmp_path, state
             return {"state": "active"}
         if "/compare/" in path:
             return {"files": [{"filename": "README.md"}]}
+        if path.endswith("/actions/runs/7"):
+            if live_error:
+                raise GitHubError(live_error)
+            return {
+                "run_attempt": live_attempt,
+                "status": "completed",
+                "head_sha": head_sha,
+            }
         raise AssertionError(path)
 
     client.rest_get.side_effect = rest_get
@@ -3580,6 +4047,7 @@ def _reconcile_targeted(
     jobs=(),
     same_head_others=(),
     search_error=None,
+    live_project_ci=False,
 ):
     """
     A targeted run for ``nodes``, while every search lists them, `PROJECT_CI_NODE` and ``same_head_others``.
@@ -3612,7 +4080,11 @@ def _reconcile_targeted(
         if path.endswith("/files?per_page=100") or "/status?" in path:
             return []
         if path.startswith(f"repos/{REPO}/pulls/"):
-            return {"head": {"sha": "sha1"}, "base": {"ref": "main"}, "labels": []}
+            return {
+                "head": {"sha": "sha1"},
+                "base": {"ref": "main"},
+                "labels": [{"name": "use project ci"}] if live_project_ci else [],
+            }
         if path.startswith(f"repos/{REPO}/pulls?"):
             return []
         if "/compare/" in path:
@@ -3864,16 +4336,71 @@ def test_targeted_run_leaves_a_green_pull_request_to_the_scheduled_runs(client, 
     assert _mutated_pull_requests(client) == set()
 
 
-@pytest.mark.parametrize(
-    "node",
-    [
-        pytest.param(_pr_node(1, authorAssociation="MEMBER", labels={"nodes": []}), id="trusted-author"),
-        pytest.param(_pr_node(1, labels={"nodes": [{"name": "use project ci"}]}), id="use-project-ci"),
-    ],
+@mock.patch(
+    "airflow_breeze.utils.fork_ci_reconcile.is_project_ci_rerun_authorized",
+    autospec=True,
+    return_value=True,
 )
-def test_targeted_run_does_nothing_for_a_pull_request_the_gate_leaves_to_project_ci(client, tmp_path, node):
+def test_targeted_run_does_nothing_for_a_trusted_author(mock_authorized, client, tmp_path):
+    node = _pr_node(1, authorAssociation="MEMBER", labels={"nodes": []})
+
     assert _reconcile_targeted(client, tmp_path, node) == []
     assert _mutated_pull_requests(client) == set()
+    mock_authorized.assert_not_called()
+    client.approve_run.assert_not_called()
+    client.rerun_run.assert_not_called()
+
+
+@mock.patch(
+    "airflow_breeze.utils.fork_ci_reconcile.is_project_ci_rerun_authorized",
+    autospec=True,
+    return_value=True,
+)
+def test_targeted_run_preserves_early_project_ci_label_without_live_authorization(
+    mock_authorized, client, tmp_path
+):
+    node = _pr_node(1, labels={"nodes": [{"name": "use project ci"}]})
+
+    _reconcile_targeted(client, tmp_path, node)
+
+    client.add_labels.assert_any_call(1, ["fork ci required"])
+    client.approve_run.assert_not_called()
+    client.rerun_run.assert_not_called()
+    assert mock.call(1, "use project ci") not in client.remove_label.call_args_list
+    assert _mutated_pull_requests(client) == {1}
+
+
+def test_targeted_run_releases_early_authorized_project_ci(client, tmp_path):
+    node = _pr_node(1, labels={"nodes": [{"name": "use project ci"}]})
+    held = mock.Mock(
+        spec=["id", "conclusion", "created_at"],
+        id=77,
+        conclusion="action_required",
+        created_at=NOW - timedelta(seconds=10),
+    )
+
+    with (
+        mock.patch(
+            "airflow_breeze.utils.fork_ci_reconcile.is_project_ci_rerun_authorized",
+            autospec=True,
+            return_value=True,
+        ),
+        mock.patch(
+            "airflow_breeze.utils.fork_ci_reconcile.project_ci_authorized_at",
+            autospec=True,
+            return_value=NOW,
+        ),
+        mock.patch(
+            "airflow_breeze.utils.fork_ci_reconcile.BypassFinder.find_latest_gated_run",
+            autospec=True,
+            return_value=held,
+        ),
+    ):
+        _reconcile_targeted(client, tmp_path, node, live_project_ci=True)
+
+    client.add_labels.assert_any_call(1, ["fork ci required"])
+    client.approve_run.assert_called_once_with(1, 77)
+    client.rerun_run.assert_not_called()
 
 
 def test_targeted_run_labels_a_new_pull_request_and_explains_the_setup(client, tmp_path):
@@ -3984,6 +4511,17 @@ def test_command_rejects_a_pull_request_that_is_not_a_number(mock_run, tmp_path,
 
     assert result.exit_code == 2
     mock_run.assert_not_called()
+
+
+@mock.patch("airflow_breeze.utils.fork_ci_reconcile.run_reconcile", autospec=True, return_value=False)
+def test_command_prints_no_local_reproduction_in_ci(mock_run, tmp_path, monkeypatch):
+    monkeypatch.setenv("CI", "true")
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+
+    result = CliRunner().invoke(fork_ci_reconcile, ["--output-file", str(tmp_path / "s.json")])
+
+    assert result.exit_code == 0, result.output
+    assert "HOW TO REPRODUCE LOCALLY" not in result.output
 
 
 def test_slack_payload_stays_within_slack_limits():
@@ -4762,6 +5300,162 @@ def test_run_reconcile_budgets_job_statuses_for_the_time_since_the_previous_run(
     _reconcile_with_reporter(client, tmp_path)
 
     assert mock_reporter.call_args.kwargs["budget"] == compute_job_status_budget(timedelta(minutes=9))
+
+
+REBASE_REQUEST = (
+    "pending",
+    "https://run",
+    "Rebase needed: main has #1, which all pull requests must include",
+)
+
+
+def _flip_to_rebase_plan(state=ForkState.GREEN, ci_passed=REBASE_REQUEST):
+    return Plan(
+        state=state,
+        add_labels=["fork ci required"],
+        remove_labels=["ready for maintainer review"],
+        draft=True,
+        marker_comment="<!-- marker -->",
+        new_comments=["nudge"],
+        status=("success", "https://run", "Rebase needed"),
+        ci_passed=ci_passed,
+        attention=["seen"],
+    )
+
+
+def test_count_plan_writes():
+    assert count_plan_writes(Plan()) == 0
+    assert count_plan_writes(_flip_to_rebase_plan()) == 7
+    assert count_plan_writes(Plan(add_labels=["a", "b"], close=True)) == 2
+
+
+@pytest.mark.parametrize(
+    ("plan", "budget", "expected"),
+    [
+        pytest.param(_flip_to_rebase_plan(), 7, _flip_to_rebase_plan(), id="within-budget"),
+        pytest.param(
+            _flip_to_rebase_plan(),
+            6,
+            Plan(state=ForkState.GREEN, ci_passed=REBASE_REQUEST, attention=["seen"]),
+            id="over-budget-keeps-the-withheld-ci-passed",
+        ),
+        pytest.param(
+            _flip_to_rebase_plan(ci_passed=("success", "https://run", "passed")),
+            0,
+            Plan(state=ForkState.GREEN, attention=["seen"]),
+            id="over-budget-leaves-a-success",
+        ),
+        *(
+            pytest.param(
+                _flip_to_rebase_plan(state=state), 0, _flip_to_rebase_plan(state=state), id=state.value
+            )
+            for state in (ForkState.GATE_BYPASSED, ForkState.GATE_MODIFIED, ForkState.CLOSED)
+        ),
+    ],
+)
+def test_limit_plan(plan, budget, expected):
+    assert limit_plan(plan, budget) == expected
+
+
+@pytest.mark.parametrize(
+    "plan",
+    [
+        pytest.param(Plan(state=ForkState.GREEN), id="no-writes"),
+        pytest.param(Plan(state=ForkState.GREEN, ci_passed=REBASE_REQUEST), id="only-the-withheld-ci-passed"),
+    ],
+)
+def test_limit_plan_returns_a_plan_it_keeps_whole_past_the_budget(plan):
+    assert limit_plan(plan, -1) is plan
+
+
+@pytest.mark.parametrize(
+    ("since_previous_run", "expected"),
+    [
+        pytest.param(None, 20, id="no-previous-run"),
+        pytest.param(timedelta(minutes=9), 36, id="late-schedule"),
+        pytest.param(timedelta(hours=2), 40, id="capped"),
+        pytest.param(timedelta(minutes=-1), 0, id="clock-skew"),
+    ],
+)
+def test_compute_plan_write_budget(since_previous_run, expected):
+    assert compute_plan_write_budget(since_previous_run) == expected
+
+
+@mock.patch("airflow_breeze.utils.fork_ci_reconcile.JobStatusReporter", autospec=True)
+@mock.patch("airflow_breeze.utils.fork_ci_reconcile.find_time_since_previous_monitor_run", autospec=True)
+@mock.patch("airflow_breeze.utils.fork_ci_reconcile.classify", autospec=True)
+def test_run_reconcile_scales_the_plan_budget_with_the_time_since_the_previous_run(
+    mock_classify, mock_since, mock_reporter, client, tmp_path
+):
+    mock_classify.side_effect = lambda *args, **kwargs: _flip_to_rebase_plan()
+    mock_since.return_value = timedelta(minutes=3)
+    mock_reporter.return_value.report.return_value = None
+    mock_reporter.return_value.deferred = []
+    mock_reporter.return_value.delayed = []
+    client.graphql.side_effect = [
+        _search_result(),
+        _search_result(),
+        _search_result(*(_pr_node(n, headRepository={"nameWithOwner": "someone/airflow"}) for n in (1, 2))),
+        _search_result(),
+        {"pr0": {"object": None}, "pr1": {"object": None}},
+    ]
+    client.rest_get_pages.return_value = [{"total_count": 0, "workflow_runs": []}]
+    client.rest_get.return_value = {"state": "active"}
+
+    run_reconcile(
+        client,
+        CONFIG,
+        now=NOW,
+        run_url="https://run",
+        output_file=tmp_path / "s.json",
+        workflows_dir=tmp_path,
+    )
+
+    # 3 minutes of 240 an hour is 12 writes: the first plan's 7, then only the second's `CI passed`.
+    client.add_labels.assert_called_once_with(1, ["fork ci required"])
+    assert [(c.args[0], c.kwargs.get("context")) for c in client.set_status.call_args_list] == [
+        (1, None),
+        (1, "CI passed"),
+        (2, "CI passed"),
+    ]
+
+
+@mock.patch("airflow_breeze.utils.fork_ci_reconcile.compute_plan_write_budget", autospec=True)
+@mock.patch("airflow_breeze.utils.fork_ci_reconcile.JobStatusReporter", autospec=True)
+@mock.patch("airflow_breeze.utils.fork_ci_reconcile.classify", autospec=True)
+def test_run_reconcile_leaves_changes_past_the_plan_budget_for_the_next_run(
+    mock_classify, mock_reporter, mock_plan_budget, client, tmp_path
+):
+    mock_plan_budget.return_value = 8
+    mock_classify.side_effect = lambda *args, **kwargs: _flip_to_rebase_plan()
+    mock_reporter.return_value.report.return_value = None
+    mock_reporter.return_value.deferred = []
+    mock_reporter.return_value.delayed = []
+    client.graphql.side_effect = [
+        _search_result(),
+        _search_result(),
+        _search_result(*(_pr_node(n, headRepository={"nameWithOwner": "someone/airflow"}) for n in (1, 2))),
+        _search_result(),
+        {"pr0": {"object": None}, "pr1": {"object": None}},
+    ]
+    client.rest_get_pages.return_value = [{"total_count": 0, "workflow_runs": []}]
+    client.rest_get.return_value = {"state": "active"}
+
+    run_reconcile(
+        client,
+        CONFIG,
+        now=NOW,
+        run_url="https://run",
+        output_file=tmp_path / "s.json",
+        workflows_dir=tmp_path,
+    )
+
+    client.add_labels.assert_called_once_with(1, ["fork ci required"])
+    assert [(c.args[0], c.kwargs.get("context")) for c in client.set_status.call_args_list] == [
+        (1, None),
+        (1, "CI passed"),
+        (2, "CI passed"),
+    ]
 
 
 def test_count_jobs():
@@ -6634,6 +7328,111 @@ def test_state_comment_is_left_for_the_next_run_only_when_it_shows_the_head_fail
         assert "Jobs that did not pass" not in plan.marker_comment
 
 
+LISTED_FAILED_MARKER = dataclasses.replace(_marker("failed"), failed_run="1:1")
+
+
+FIX_THE_FAILED_JOBS = "**Author's turn: fix the failed jobs**"
+CANCELLED = dataclasses.replace(COMPLETED_RUN, suite_conclusion="CANCELLED")
+CANCELLED_JOB = FailedJob("Tests", "https://job/2", "cancelled")
+
+
+@pytest.mark.parametrize(
+    ("marker", "fork", "find_failed", "headline"),
+    [
+        pytest.param(_marker("running"), COMPLETED_RUN, None, FIX_THE_FAILED_JOBS, id="running-to-failed"),
+        pytest.param(_marker("green"), COMPLETED_RUN, None, FIX_THE_FAILED_JOBS, id="green-to-failed"),
+        pytest.param(
+            _marker("failed", sha="older"), COMPLETED_RUN, None, FIX_THE_FAILED_JOBS, id="failed-earlier-head"
+        ),
+        pytest.param(None, COMPLETED_RUN, None, None, id="first-state-comment"),
+        pytest.param(LISTED_FAILED_MARKER, COMPLETED_RUN, None, None, id="same-failed-run"),
+        pytest.param(
+            LISTED_FAILED_MARKER,
+            dataclasses.replace(COMPLETED_RUN, run_attempt=2),
+            None,
+            FIX_THE_FAILED_JOBS,
+            id="re-run-failed",
+        ),
+        pytest.param(_marker("failed"), COMPLETED_RUN, None, None, id="jobs-listed-only-now"),
+        pytest.param(
+            _marker("running"),
+            dataclasses.replace(COMPLETED_RUN, suite_conclusion="STARTUP_FAILURE"),
+            None,
+            "**Author's turn: check your fork's Actions settings**",
+            id="startup-failure",
+        ),
+        pytest.param(_marker("running"), CANCELLED, lambda: [CANCELLED_JOB], None, id="cancelled"),
+        pytest.param(
+            _marker("running"),
+            CANCELLED,
+            lambda: [FAILED_JOB, CANCELLED_JOB],
+            FIX_THE_FAILED_JOBS,
+            id="cancelled-after-a-job-failed",
+        ),
+        pytest.param(_marker("running"), RUNNING_RUN, None, None, id="still-running"),
+    ],
+)
+def test_a_new_failure_tells_the_author_in_a_new_comment(marker, fork, find_failed, headline):
+    plan = _classify_failed(_pr(marker=marker), fork, find_failed=find_failed)
+
+    notices = [comment for comment in plan.new_comments if "in your fork" in comment]
+    assert [notice.split("\n", 1)[0] for notice in notices] == ([headline] if headline else [])
+    if headline:
+        assert f"[The fork run]({RUN_URL})" in notices[0]
+
+
+def test_a_failed_re_run_whose_jobs_cannot_be_read_waits_with_its_notice():
+    pr = _pr(marker=LISTED_FAILED_MARKER)
+    re_run = dataclasses.replace(COMPLETED_RUN, run_attempt=2)
+
+    unread = _classify_failed(pr, re_run, find_failed=lambda: None)
+    read = _classify_failed(pr, re_run)
+
+    assert (unread.new_comments, unread.marker_comment) == ([], None)
+    assert len(read.new_comments) == 1
+    assert parse_marker(read.marker_comment).failed_run == "1:2"
+
+
+def test_a_cancelled_run_asks_to_re_run_or_push():
+    plan = _classify_failed(_pr(marker=_marker("running")), CANCELLED, find_failed=lambda: [CANCELLED_JOB])
+
+    assert plan.state == ForkState.FAILED
+    assert plan.status == ("failure", RUN_URL, "Author's turn: re-run or push")
+    assert "**Author's turn: re-run or push**" in plan.marker_comment
+    assert "gh run rerun 1 --failed -R someone/airflow" in plan.marker_comment
+    assert plan.new_comments == []
+
+
+def test_a_run_cancelled_after_a_job_failed_asks_to_fix_it():
+    plan = _classify_failed(
+        _pr(marker=_marker("running")), CANCELLED, find_failed=lambda: [FAILED_JOB, CANCELLED_JOB]
+    )
+
+    assert plan.status == ("failure", RUN_URL, "Author's turn: fix the failed jobs")
+    assert "was cancelled before it finished" not in plan.marker_comment
+    assert "Static checks" in plan.marker_comment
+
+
+def test_a_run_cancelled_after_a_job_timed_out_asks_to_fix_it():
+    timed_out = FailedJob("Tests", "https://job/3", "timed_out")
+
+    plan = _classify_failed(_pr(marker=_marker("running")), CANCELLED, find_failed=lambda: [timed_out])
+
+    assert plan.status == ("failure", RUN_URL, "Author's turn: fix the failed jobs")
+    assert [comment.splitlines()[0] for comment in plan.new_comments] == [FIX_THE_FAILED_JOBS]
+
+
+def test_a_cancelled_run_whose_jobs_cannot_be_read_waits_to_post_its_notice():
+    unread = _classify_failed(_pr(marker=_marker("running")), CANCELLED, find_failed=lambda: None)
+
+    assert unread.marker_comment is None
+    assert unread.new_comments == []
+
+    read = _classify_failed(_pr(marker=_marker("running")), CANCELLED, find_failed=lambda: [FAILED_JOB])
+
+    assert [comment.splitlines()[0] for comment in read.new_comments] == [FIX_THE_FAILED_JOBS]
+
+
 def _classify_failed(pr, fork=COMPLETED_RUN, find_failed=None):
     return classify(
         pr,
@@ -6677,6 +7476,75 @@ def test_monitor_interval_is_the_monitor_workflow_cadence():
     crons = [entry["cron"] for entry in workflow[True]["schedule"]]
 
     assert crons == [f"*/{MONITOR_INTERVAL // timedelta(minutes=1)} * * * *"]
+
+
+@pytest.mark.parametrize(
+    ("error", "release"),
+    [
+        pytest.param(None, True, id="success"),
+        pytest.param("HTTP 404: Not Found", True, id="missing-run"),
+        pytest.param("HTTP 410: Gone", True, id="expired-run"),
+        pytest.param("HTTP 502: Bad Gateway", False, id="server-error"),
+        pytest.param("HTTP 429: Too Many Requests", False, id="rate-limit"),
+        pytest.param("request timed out", False, id="timeout"),
+        pytest.param("rerun rejected", True, id="unknown-error"),
+        pytest.param("HTTP 403: Forbidden", True, id="forbidden"),
+        pytest.param("HTTP 403: secondary rate limit", False, id="secondary-rate-limit"),
+        pytest.param("HTTP 422: Workflow run is older than 30 days", True, id="expired-422"),
+        pytest.param("HTTP 422: Unprocessable Entity", True, id="unclassified-422"),
+    ],
+)
+def test_apply_plan_reruns_before_removing_fork_ci_label(client, error, release):
+    pr = _pr(is_draft=False, labels=("fork ci required", "use project ci"))
+    plan = Plan(state=ForkState.RELEASED, remove_labels=["fork ci required"])
+    calls = []
+
+    def rerun(number, run_id):
+        calls.append(("rerun", number, run_id))
+        if error:
+            raise GitHubError(error)
+
+    client.rerun_run.side_effect = rerun
+    client.remove_label.side_effect = lambda number, label: calls.append(("remove", number, label))
+
+    if release:
+        apply_plan(client, pr, plan, rerun_run_id=77)
+        assert plan.rerun_refused is bool(error)
+        assert calls == [("rerun", 42, 77), ("remove", 42, "fork ci required")]
+        if error:
+            assert plan.attention == ["Workflow run 77 is unavailable; project CI requires a new run"]
+        else:
+            assert not plan.attention
+    else:
+        with pytest.raises(GitHubError):
+            apply_plan(client, pr, plan, rerun_run_id=77)
+        assert not plan.rerun_refused
+        client.remove_label.assert_not_called()
+        assert calls == [("rerun", 42, 77)]
+
+
+@pytest.mark.parametrize(
+    ("run_attempt", "should_rerun"),
+    [
+        pytest.param(1, True, id="never-rerun"),
+        pytest.param(2, False, id="already-rerun"),
+    ],
+)
+def test_find_latest_gated_run_uses_head_commit_beyond_tamper_window(client, run_attempt, should_rerun):
+    run = _run(77, sha="abc123", age_hours=48, minutes=1, run_attempt=run_attempt)
+    finder = _finder(client, [], jobs=GATED_JOBS, compare_files=("README.md",))
+    original_rest_get = client.rest_get.side_effect
+
+    def rest_get(path, paginate=False, items_key=None):
+        if "/actions/workflows/ci-amd.yml/runs?" in path:
+            return {"workflow_runs": [run]}
+        return original_rest_get(path, paginate=paginate, items_key=items_key)
+
+    client.rest_get.side_effect = rest_get
+    result = finder.find_latest_gated_run(_pr())
+    assert (result is not None) is should_rerun
+    if result is not None:
+        assert result.id == 77
 
 
 MONITOR_WORKFLOW = AIRFLOW_ROOT_PATH / ".github/workflows/fork-ci-monitor.yml"
@@ -7503,6 +8371,490 @@ def test_describe_error(error, expected):
     assert describe_error(error) == expected
 
 
+@pytest.mark.parametrize("closed_at", [None, "2099-01-01T00:00:00Z"])
+def test_find_latest_gated_run_rejects_ambiguous_pull_request(client, closed_at):
+    pr = _pr()
+    finder = _finder(client, [], jobs=GATED_JOBS, compare_files=("README.md",))
+    original_rest_get = client.rest_get.side_effect
+
+    def rest_get(path, *args, **kwargs):
+        if "/pulls?head=" in path and "state=all" in path:
+            return [{"number": pr.number + 1, "closed_at": closed_at}]
+        if "/actions/workflows/ci-amd.yml/runs?" in path:
+            pytest.fail("Ambiguous pull request must not select a workflow")
+        return original_rest_get(path, *args, **kwargs)
+
+    client.rest_get.side_effect = rest_get
+
+    assert finder.find_latest_gated_run(pr) is None
+
+
+@pytest.mark.parametrize(
+    ("status", "conclusion"),
+    [
+        ("waiting", None),
+        ("queued", None),
+        ("in_progress", None),
+    ],
+)
+def test_find_latest_gated_run_does_not_rerun_unapproved_or_active_run(client, status, conclusion):
+    run = _run(
+        77,
+        sha="abc123",
+        age_hours=48,
+        minutes=1,
+        status=status,
+    )
+    run["conclusion"] = conclusion
+
+    finder = _finder(client, [], jobs=[], compare_files=("README.md",))
+    original_rest_get = client.rest_get.side_effect
+
+    def rest_get(path, *args, **kwargs):
+        if "/actions/workflows/ci-amd.yml/runs?" in path:
+            return {"workflow_runs": [run]}
+        return original_rest_get(path, *args, **kwargs)
+
+    client.rest_get.side_effect = rest_get
+
+    assert finder.find_latest_gated_run(_pr()) is None
+
+    if status in ("waiting", "queued", "in_progress"):
+        from airflow_breeze.utils.fork_ci_reconcile import PullRequestChangedError
+
+        with pytest.raises(PullRequestChangedError, match="deferring release"):
+            finder.find_latest_gated_run(_pr(), defer_active=True)
+    else:
+        assert finder.find_latest_gated_run(_pr(), defer_active=True) is None
+
+
+def test_permanent_rerun_refusal_revokes_fork_ci_success(client):
+    pr = _pr(
+        is_draft=False,
+        labels=("fork ci required", "use project ci"),
+    )
+    plan = Plan(
+        state=ForkState.RELEASED,
+        remove_labels=["fork ci required"],
+        ci_passed=("pending", "Waiting for project CI", "https://run"),
+    )
+
+    client.rerun_run.side_effect = GitHubError("HTTP 410: Gone")
+
+    apply_plan(client, pr, plan, rerun_run_id=77)
+
+    client.set_status.assert_any_call(
+        pr.number,
+        pr.head_sha,
+        *plan.ci_passed,
+        context="CI passed",
+    )
+    client.remove_label.assert_called_once_with(pr.number, "fork ci required")
+    assert plan.attention == ["Workflow run 77 is unavailable; project CI requires a new run"]
+
+
+@pytest.mark.parametrize(
+    ("permission", "expected"),
+    [
+        ("admin", True),
+        ("maintain", True),
+        ("write", True),
+        ("triage", False),
+        ("read", False),
+        ("none", False),
+        (None, False),
+    ],
+)
+def test_project_ci_rerun_actor_permission(client, permission, expected):
+    from airflow_breeze.utils.fork_ci_reconcile import (
+        is_project_ci_rerun_authorized,
+    )
+
+    client.rest_get.side_effect = [
+        [
+            {
+                "id": 1,
+                "event": "labeled",
+                "created_at": "2026-12-07T10:00:00Z",
+                "label": {"name": "use project ci"},
+                "actor": {"login": "label-actor"},
+            }
+        ],
+        {"permission": permission},
+    ]
+
+    assert is_project_ci_rerun_authorized(client, "apache/airflow", 77101) is expected
+
+    client.rest_get.assert_any_call("repos/apache/airflow/collaborators/label-actor/permission")
+
+
+@pytest.mark.parametrize(
+    ("event", "actor"),
+    [
+        ("unlabeled", {"login": "maintainer"}),
+        ("labeled", None),
+        ("labeled", {}),
+    ],
+)
+def test_project_ci_rerun_rejects_missing_authorization(client, event, actor):
+    from airflow_breeze.utils.fork_ci_reconcile import (
+        is_project_ci_rerun_authorized,
+    )
+
+    client.rest_get.side_effect = [
+        [
+            {
+                "id": 1,
+                "event": "labeled",
+                "created_at": "2026-12-07T10:00:00Z",
+                "label": {"name": "use project ci"},
+                "actor": {"login": "maintainer"},
+            },
+            {
+                "id": 2,
+                "event": event,
+                "created_at": "2026-12-07T11:00:00Z",
+                "label": {"name": "use project ci"},
+                "actor": actor,
+            },
+        ]
+    ]
+
+    assert not is_project_ci_rerun_authorized(client, "apache/airflow", 77101)
+
+    assert client.rest_get.call_count == 1
+
+
+def test_project_ci_rerun_rejects_missing_label_history(client):
+    from airflow_breeze.utils.fork_ci_reconcile import (
+        is_project_ci_rerun_authorized,
+    )
+
+    client.rest_get.side_effect = [[]]
+
+    assert not is_project_ci_rerun_authorized(client, "apache/airflow", 77101)
+
+
+def test_apply_plan_approves_held_workflow_before_releasing(client):
+    pr = _pr(is_draft=False, labels=("fork ci required", "use project ci"))
+    plan = Plan(state=ForkState.RELEASED, remove_labels=["fork ci required"])
+    calls = []
+    client.approve_run.side_effect = lambda number, run_id: calls.append(("approve", number, run_id))
+    client.remove_label.side_effect = lambda number, label: calls.append(("remove", number, label))
+
+    apply_plan(client, pr, plan, approve_run_id=77)
+
+    assert calls == [("approve", 42, 77), ("remove", 42, "fork ci required")]
+    client.rerun_run.assert_not_called()
+
+
+def test_find_latest_gated_run_returns_held_original_run(client):
+    run = _run(77, sha="abc123", age_hours=48, minutes=1)
+    run["conclusion"] = "action_required"
+    finder = _finder(client, [], jobs=[], compare_files=(".github/workflows/ci-amd.yml",))
+    original_rest_get = client.rest_get.side_effect
+
+    def rest_get(path, *args, **kwargs):
+        if "/actions/workflows/ci-amd.yml/runs?" in path:
+            return {"workflow_runs": [run]}
+        return original_rest_get(path, *args, **kwargs)
+
+    client.rest_get.side_effect = rest_get
+    held = finder.find_latest_gated_run(_pr(), defer_active=True)
+
+    assert held is not None
+    assert held.id == 77
+    assert held.conclusion == "action_required"
+    client.get_run_jobs.assert_not_called()
+
+
+@pytest.mark.parametrize("status", [400, 401, 403, 404, 429, 500, 503])
+def test_project_ci_rerun_permission_lookup_errors(client, status):
+    from airflow_breeze.utils.fork_ci_reconcile import is_project_ci_rerun_authorized
+
+    client.rest_get.side_effect = [
+        [
+            {
+                "id": 1,
+                "event": "labeled",
+                "created_at": "2026-12-07T10:00:00Z",
+                "label": {"name": "use project ci"},
+                "actor": {"login": "label-actor"},
+            }
+        ],
+        GitHubError(f"HTTP {status}: permission lookup failed"),
+    ]
+
+    if status == 404:
+        assert not is_project_ci_rerun_authorized(client, "apache/airflow", 77101)
+    else:
+        with pytest.raises(GitHubError, match=f"HTTP {status}"):
+            is_project_ci_rerun_authorized(client, "apache/airflow", 77101)
+
+
+@pytest.mark.parametrize(
+    ("message", "transient"),
+    [
+        ("HTTP 403: secondary rate limit", True),
+        ("HTTP 429: Too Many Requests", True),
+        ("HTTP 500: Internal Server Error", True),
+        ("HTTP 502: Bad Gateway", True),
+        ("HTTP 503: Service Unavailable", True),
+        ("HTTP 504: Gateway Timeout", True),
+        ("connection reset by peer", True),
+        ("TLS handshake timeout", True),
+        ("HTTP 403: Forbidden", False),
+        ("HTTP 404: Not Found", False),
+        ("HTTP 410: Gone", False),
+        ("HTTP 422: Validation Failed", False),
+        ("HTTP 400: Bad Request", False),
+        ("workflow not rerunnable", False),
+    ],
+)
+def test_project_ci_rerun_error_classification(message, transient):
+    error = GitHubError(message)
+
+    assert error.is_transient is transient
+    assert error.is_permanent_rerun_refusal is not transient
+
+
+@pytest.mark.parametrize(
+    ("permission", "authorized"),
+    [
+        ("write", True),
+        ("maintain", True),
+        ("admin", True),
+        ("triage", False),
+        ("read", False),
+    ],
+)
+@pytest.mark.parametrize(
+    "live_change",
+    [
+        pytest.param(None, id="unchanged"),
+        pytest.param("head", id="head-changed"),
+        pytest.param("base", id="base-changed"),
+        pytest.param("label", id="label-removed"),
+    ],
+)
+def test_run_reconcile_project_ci_release_authorization(
+    client, tmp_path, permission, authorized, live_change
+):
+    client.graphql.side_effect = [
+        _search_result(),
+        _search_result(),
+        _search_result(
+            _pr_node(
+                1,
+                labels={
+                    "nodes": [
+                        {"name": "fork ci required"},
+                        {"name": "use project ci"},
+                    ]
+                },
+            )
+        ),
+        {"pr0": {"object": None}},
+        _search_result(),
+    ]
+
+    client.rest_get_pages.return_value = [{"total_count": 0, "workflow_runs": []}]
+
+    def rest_get(path, **kwargs):
+        if path.endswith("/events?per_page=100"):
+            return [
+                {
+                    "id": 1,
+                    "event": "labeled",
+                    "created_at": "2026-12-07T10:00:00Z",
+                    "label": {"name": "use project ci"},
+                    "actor": {"login": "label-actor"},
+                }
+            ]
+        if path.endswith("/permission"):
+            return {"permission": permission}
+        if path.endswith("/pulls/1"):
+            return {
+                "head": {"sha": "changed-sha" if live_change == "head" else "sha1"},
+                "base": {"ref": "changed-base" if live_change == "base" else "main"},
+                "labels": ([] if live_change == "label" else [{"name": "use project ci"}]),
+            }
+        return {"state": "active"}
+
+    client.rest_get.side_effect = rest_get
+
+    plan = Plan(
+        state=ForkState.RELEASED,
+        remove_labels=["fork ci required"],
+    )
+
+    with (
+        mock.patch(
+            "airflow_breeze.utils.fork_ci_reconcile.BypassFinder.find_latest_gated_run",
+            autospec=True,
+            return_value=(
+                mock.Mock(spec=["id", "conclusion"], id=77, conclusion=None) if authorized else None
+            ),
+        ) as find_latest,
+        mock.patch(
+            "airflow_breeze.utils.fork_ci_reconcile.classify",
+            autospec=True,
+            return_value=plan,
+        ),
+        mock.patch(
+            "airflow_breeze.utils.fork_ci_reconcile.report_project_ci_runs_started",
+            autospec=True,
+        ),
+    ):
+        run_reconcile(
+            client,
+            CONFIG,
+            now=NOW,
+            run_url="https://run",
+            output_file=tmp_path / "s.json",
+            workflows_dir=tmp_path,
+        )
+
+    permission_calls = [
+        call for call in client.rest_get.call_args_list if call.args[0].endswith("/permission")
+    ]
+
+    if live_change is not None:
+        assert not permission_calls
+        find_latest.assert_not_called()
+        client.rerun_run.assert_not_called()
+        client.approve_run.assert_not_called()
+        client.remove_label.assert_not_called()
+        client.delete_run.assert_not_called()
+        return
+
+    assert len(permission_calls) == 1
+
+    if authorized:
+        client.rerun_run.assert_called_once_with(1, 77)
+        client.remove_label.assert_any_call(1, "fork ci required")
+        assert any(call.kwargs.get("defer_active") is True for call in find_latest.call_args_list)
+    else:
+        client.rerun_run.assert_not_called()
+        client.approve_run.assert_not_called()
+        client.remove_label.assert_called_once_with(1, "use project ci")
+        assert mock.call(1, "fork ci required") not in client.remove_label.call_args_list
+        assert any("committer must apply" in str(call) for call in client.create_comment.call_args_list)
+        find_latest.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("cutoff_offset", "should_approve"),
+    [
+        pytest.param(None, True, id="no-cutoff"),
+        pytest.param(-1, True, id="fresh-workflow"),
+        pytest.param(0, True, id="cutoff-boundary"),
+        pytest.param(1, False, id="stale-workflow"),
+    ],
+)
+@pytest.mark.parametrize("label_offset", [-1, 0, 1])
+def test_run_reconcile_approves_held_project_ci(
+    client, tmp_path, up_to_date_in_run_reconcile, cutoff_offset, should_approve, label_offset
+):
+    client.graphql.side_effect = [
+        _search_result(),
+        _search_result(),
+        _search_result(
+            _pr_node(
+                1,
+                labels={"nodes": [{"name": "fork ci required"}, {"name": "use project ci"}]},
+            )
+        ),
+        {"pr0": {"object": None}},
+        _search_result(),
+    ]
+    client.rest_get_pages.return_value = [{"total_count": 0, "workflow_runs": []}]
+
+    def rest_get(path, **kwargs):
+        if path.endswith("/events?per_page=100"):
+            return [
+                {
+                    "id": 1,
+                    "event": "labeled",
+                    "created_at": (NOW + timedelta(seconds=label_offset)).isoformat(),
+                    "label": {"name": "use project ci"},
+                    "actor": {"login": "committer"},
+                }
+            ]
+        if path.endswith("/permission"):
+            return {"permission": "write"}
+        if path.endswith("/pulls/1"):
+            return {
+                "head": {"sha": "sha1"},
+                "base": {"ref": "main"},
+                "labels": [{"name": "use project ci"}],
+            }
+        return {"state": "active"}
+
+    client.rest_get.side_effect = rest_get
+    plan = Plan(state=ForkState.RELEASED, remove_labels=["fork ci required"])
+    held = mock.Mock(
+        spec=["id", "conclusion", "created_at"],
+        id=77,
+        conclusion="action_required",
+        created_at=NOW,
+    )
+    _, find_cutoff = up_to_date_in_run_reconcile
+    if cutoff_offset is not None:
+        find_cutoff.return_value = RebaseCutoff(
+            (NOW + timedelta(seconds=cutoff_offset)).isoformat(),
+            "test rebase cutoff",
+        )
+    with (
+        mock.patch(
+            "airflow_breeze.utils.fork_ci_reconcile.BypassFinder.find_latest_gated_run",
+            autospec=True,
+            return_value=held,
+        ),
+        mock.patch("airflow_breeze.utils.fork_ci_reconcile.classify", autospec=True, return_value=plan),
+        mock.patch("airflow_breeze.utils.fork_ci_reconcile.report_project_ci_runs_started", autospec=True),
+    ):
+        run_reconcile(
+            client,
+            CONFIG,
+            now=NOW,
+            run_url="https://run",
+            output_file=tmp_path / "s.json",
+            workflows_dir=tmp_path,
+        )
+
+    if label_offset <= 0:
+        client.approve_run.assert_not_called()
+        client.rerun_run.assert_not_called()
+        client.remove_label.assert_not_called()
+        return
+
+    if should_approve:
+        client.approve_run.assert_called_once_with(1, 77)
+    else:
+        client.approve_run.assert_not_called()
+        assert any(
+            call.args[2] == "failure" and call.kwargs.get("context") == CI_PASSED_CONTEXT
+            for call in client.set_status.call_args_list
+        )
+    client.rerun_run.assert_not_called()
+    client.remove_label.assert_any_call(1, "fork ci required")
+
+
+@pytest.mark.parametrize("project_ci_started", [False, True])
+def test_read_project_ci_run_url_checks_actual_jobs(client, project_ci_started):
+    client.rest_get.side_effect = [
+        [],
+        {"workflow_runs": [_run_json(9)]},
+    ]
+    client.get_run_jobs.return_value = [_job("Build info", "success")] if project_ci_started else GATED_JOBS
+
+    expected = "https://github.com/apache/airflow/actions/runs/9" if project_ci_started else None
+
+    assert read_project_ci_run_url(client, REPO, "sha1") == expected
+    client.get_run_jobs.assert_called_once_with(REPO, 9)
+
+
 def _floor_pr(number, merged):
     return {"number": number, "mergedAt": merged}
 
@@ -7544,10 +8896,112 @@ def test_find_rebase_cutoff(client, behind_date, floor_prs, expected):
     client.graphql.return_value = _search_result(*floor_prs)
 
     assert find_rebase_cutoff(client, REPO) == expected
-    client.rest_get.assert_called_once_with(f"repos/{REPO}/commits?sha=main&per_page=1&page=200")
+    client.rest_get.assert_called_once_with(f"repos/{REPO}/commits?sha=main&per_page=1&page=300")
     assert client.graphql.call_args.args[1]["q"] == (
         f'repo:{REPO} is:pr is:merged base:main label:"must rebase"'
     )
+
+
+MAIN_SHAS = [f"m{index:03d}" for index in range(MAX_BEHIND_COMMITS + 30)]
+MAIN_PAGES = -(-MAX_BEHIND_COMMITS // 100)
+
+
+def _main_pages(*_args, **_kwargs):
+    url = _args[-1]
+    page = int(url.rsplit("page=", 1)[1])
+    return [{"sha": sha} for sha in MAIN_SHAS[(page - 1) * 100 : page * 100]]
+
+
+def _floor_commit_pr(number, merged, oid):
+    return {"number": number, "mergedAt": merged, "mergeCommit": {"oid": oid}}
+
+
+@pytest.mark.parametrize(
+    ("floor_prs", "sha", "expected"),
+    [
+        pytest.param([], "m000", None, id="tip"),
+        pytest.param([], MAIN_SHAS[MAX_BEHIND_COMMITS - 1], None, id="just-close-enough"),
+        pytest.param([], MAIN_SHAS[MAX_BEHIND_COMMITS], STALE_BEHIND_REASON, id="too-far-behind"),
+        pytest.param([], "unknown", STALE_BEHIND_REASON, id="not-on-recent-main"),
+        pytest.param(
+            [_floor_commit_pr(8, "2026-11-11T08:00:00Z", "m050")], "m050", None, id="the-floor-itself"
+        ),
+        pytest.param(
+            [_floor_commit_pr(8, "2026-11-11T08:00:00Z", "m050")],
+            "m051",
+            stale_floor_reason(8),
+            id="before-the-floor",
+        ),
+        pytest.param(
+            [
+                _floor_commit_pr(7, "2026-11-12T08:00:00Z", "m030"),
+                _floor_commit_pr(8, "2026-11-11T08:00:00Z", "m050"),
+            ],
+            "m040",
+            stale_floor_reason(7),
+            id="newest-floor-wins",
+        ),
+        pytest.param(
+            [_floor_commit_pr(8, "2026-11-01T08:00:00Z", "older")],
+            "m150",
+            None,
+            id="floor-older-than-the-window",
+        ),
+    ],
+)
+def test_stale_base_finder(client, floor_prs, sha, expected):
+    client.rest_get.side_effect = _main_pages
+    client.graphql.return_value = _search_result(*floor_prs)
+    finder = StaleBaseFinder(client, REPO)
+
+    assert finder.find_reason(sha) == expected
+    assert finder.find_reason(sha) == expected
+    assert [call.args[0] for call in client.rest_get.call_args_list] == [
+        f"repos/{REPO}/commits?sha=main&per_page=100&page={page}" for page in range(1, MAIN_PAGES + 1)
+    ]
+
+
+def test_stale_base_finder_says_when_main_cannot_be_read(client):
+    client.rest_get.side_effect = GitHubError("HTTP 502")
+    finder = StaleBaseFinder(client, REPO)
+
+    with pytest.raises(MainUnreadableError):
+        finder.find_reason("m500")
+    with pytest.raises(MainUnreadableError):
+        finder.find_reason("m500")
+    client.rest_get.assert_called_once()
+
+
+@mock.patch("airflow_breeze.utils.fork_ci_reconcile.JobStatusReporter", autospec=True)
+@mock.patch("airflow_breeze.utils.fork_ci_reconcile.classify", autospec=True)
+@pytest.mark.parametrize(
+    ("page", "noted"),
+    [
+        pytest.param([{"sha": "m000"}], False, id="read"),
+        pytest.param([{"oid": "m000"}], True, id="unexpected-response"),
+    ],
+)
+def test_run_reconcile_notes_once_that_main_cannot_be_read(
+    mock_classify, mock_reporter, client, tmp_path, page, noted
+):
+    def judge_twice(*_args, find_stale_base, **_kwargs):
+        client.rest_get.side_effect = lambda *_: page
+        client.graphql.side_effect = lambda *_: _search_result()
+        for _ in range(2):
+            with contextlib.suppress(MainUnreadableError):
+                find_stale_base("m000")
+        return Plan(state=ForkState.RUNNING)
+
+    mock_classify.side_effect = judge_twice
+    mock_reporter.return_value.report.return_value = None
+    mock_reporter.return_value.deferred = []
+    mock_reporter.return_value.delayed = []
+
+    _reconcile_with_reporter(client, tmp_path)
+
+    output = tmp_path / "s.json"
+    text = output.read_text() if output.exists() else ""
+    assert text.count("checking that fork CI tested a recent main failed: KeyError") == noted
 
 
 @pytest.mark.parametrize(
@@ -7578,12 +9032,23 @@ def test_find_rebase_cutoff(client, behind_date, floor_prs, expected):
             id="push-run-ignored",
         ),
         pytest.param(
+            [_passed_suite(5), _passed_suite(6, created="2026-11-10T11:00:00Z", conclusion=None)],
+            PassedRun(PROJECT_PASSED_URL, "2026-11-10T10:00:00Z", "2026-11-10T10:00:00Z"),
+            id="run-without-the-job-ignored",
+        ),
+        pytest.param(
             [_passed_suite(6, path=".github/workflows/other.yml")], None, id="other-workflow-ignored"
         ),
     ],
 )
 def test_find_passed_run(suites, expected):
     assert find_passed_run(_passed_node(suites=suites)) == expected
+
+
+def test_up_to_date_query_filters_check_suites_by_app_only():
+    query = UP_TO_DATE_QUERY % {"context": CI_PASSED_CONTEXT, "app_id": GITHUB_ACTIONS_APP_ID}
+
+    assert f"checkSuites(first: 20, filterBy: {{appId: {GITHUB_ACTIONS_APP_ID}}})" in query
 
 
 def _passed_runs_rest_get(checks, runs):
@@ -7838,3 +9303,1155 @@ def test_run_reconcile_checks_that_pull_requests_tested_a_recent_main(
     report.assert_called_once_with(client, repo=REPO, attention=mock.ANY, cutoff=CUTOFF)
     if has_alerts:
         assert "checking that pull requests tested a recent main failed" in output.read_text()
+
+
+def _review(association, submitted_at="2026-11-09T10:00:00Z", login="reviewer", state="COMMENTED"):
+    return {
+        "submittedAt": submitted_at,
+        "state": state,
+        "author": {"login": login},
+        "authorAssociation": association,
+    }
+
+
+def test_parse_pull_request_reads_the_latest_maintainer_review():
+    node = _pr_node(
+        1,
+        turnReviews={
+            "nodes": [
+                _review("MEMBER", "2026-11-08T10:00:00Z"),
+                _review("COLLABORATOR", "2026-11-09T10:00:00Z", state="APPROVED"),
+                _review("MEMBER", "2026-11-09T11:00:00Z", state="DISMISSED"),
+                _review("CONTRIBUTOR", "2026-11-10T10:00:00Z"),
+                _review("MEMBER", "2026-11-10T11:00:00Z", login="github-actions[bot]"),
+                _review("MEMBER", None),
+                _review("MEMBER", "2026-11-10T09:00:00Z", login="Someone"),
+            ]
+        },
+    )
+
+    pr = parse_pull_request(node)
+
+    assert pr.last_maintainer_review_at == datetime(2026, 11, 9, 10, 0, tzinfo=UTC)
+    assert pr.last_maintainer_review_state == "APPROVED"
+    assert pr.last_author_activity_at == datetime(2026, 11, 10, 9, 0, tzinfo=UTC)
+
+
+def test_parse_pull_request_reads_the_authors_last_activity_and_ready_for_review():
+    node = _pr_node(
+        1,
+        timelineItems={"nodes": [{"__typename": "ReadyForReviewEvent", "createdAt": "2026-11-07T10:00:00Z"}]},
+        latestComments={
+            "nodes": [
+                {"createdAt": "2026-11-08T10:00:00Z", "author": {"login": "someone"}},
+                {"createdAt": "2026-11-09T10:00:00Z", "author": {"login": "reviewer"}},
+            ]
+        },
+        comments={
+            "nodes": [
+                {
+                    "databaseId": 1,
+                    "body": "hi",
+                    "createdAt": "2026-11-06T10:00:00Z",
+                    "author": {"login": "someone"},
+                }
+            ]
+        },
+    )
+
+    pr = parse_pull_request(node)
+
+    assert pr.last_ready_for_review_at == datetime(2026, 11, 7, 10, 0, tzinfo=UTC)
+    assert pr.last_author_activity_at == datetime(2026, 11, 8, 10, 0, tzinfo=UTC)
+
+
+@pytest.mark.parametrize(
+    ("marker", "plan_marker", "review_days_ago", "close", "expected_days_ago"),
+    [
+        pytest.param(_marker("needs_project_ci", days_ago=5), None, None, False, 5, id="needs-project-ci"),
+        pytest.param(
+            _marker("needs_project_ci", days_ago=5), None, 2, False, None, id="reviewed-since-unanswered"
+        ),
+        pytest.param(_marker("needs_project_ci", days_ago=5), None, 9, False, 5, id="reviewed-before"),
+        pytest.param(
+            _marker("running", days_ago=5),
+            _marker("needs_project_ci", days_ago=0),
+            None,
+            False,
+            0,
+            id="entered-in-this-run",
+        ),
+        pytest.param(_marker("failed", days_ago=5), None, None, False, None, id="authors-turn"),
+        pytest.param(
+            _marker("needs_project_ci", days_ago=5, sha="old"), None, None, False, None, id="older-head"
+        ),
+        pytest.param(_marker("needs_project_ci", days_ago=5), None, None, True, None, id="closing"),
+        pytest.param(None, None, None, False, None, id="no-marker"),
+    ],
+)
+def test_find_maintainer_turn_wait(marker, plan_marker, review_days_ago, close, expected_days_ago):
+    review = None if review_days_ago is None else NOW - timedelta(days=review_days_ago)
+    pr = _pr(marker=marker, last_maintainer_review_at=review)
+    plan = Plan(
+        marker_comment=None if plan_marker is None else render_marker(plan_marker) + "\n\ntext",
+        close=close,
+    )
+
+    wait = find_maintainer_turn_wait(pr, plan)
+
+    if expected_days_ago is None:
+        assert wait is None
+    else:
+        assert wait == MaintainerTurnWait(
+            number=42,
+            since=NOW - timedelta(days=expected_days_ago),
+            action="review and add `use project ci`",
+        )
+
+
+@pytest.mark.parametrize(
+    ("days_ago", "expected_days_ago"),
+    [
+        pytest.param({"ready": 2}, 2, id="ready-for-review-restarts-the-wait"),
+        pytest.param({"review": 2, "author": 3}, None, id="review-the-author-has-not-answered"),
+        pytest.param({"review": 2, "author": 1}, 2, id="review-the-author-answered"),
+        pytest.param({"review": 2, "ready": 1}, 1, id="marked-ready-after-the-review"),
+        pytest.param({"review": 2, "author": 3, "approved": 0}, 2, id="approval-the-author-has-not-answered"),
+    ],
+)
+def test_find_maintainer_turn_wait_follows_the_author(days_ago, expected_days_ago):
+    def ago(key):
+        return NOW - timedelta(days=days_ago[key]) if key in days_ago else None
+
+    pr = _pr(
+        marker=_marker("needs_project_ci", days_ago=5),
+        last_maintainer_review_at=ago("review"),
+        last_maintainer_review_state="APPROVED" if "approved" in days_ago else "CHANGES_REQUESTED",
+        last_author_activity_at=ago("author"),
+        last_ready_for_review_at=ago("ready"),
+    )
+
+    wait = find_maintainer_turn_wait(pr, Plan())
+
+    if expected_days_ago is None:
+        assert wait is None
+    else:
+        assert wait is not None
+        assert wait.since == NOW - timedelta(days=expected_days_ago)
+
+
+@pytest.mark.parametrize(
+    ("ci_passed_state", "plan_ci_passed", "listed"),
+    [
+        pytest.param("success", None, True, id="success"),
+        pytest.param("pending", None, False, id="asks-to-rebase"),
+        pytest.param("pending", ("success", RUN_URL, "passed"), True, id="success-written-this-run"),
+        pytest.param("success", STALE_REBASE_NEEDED, False, id="rebase-asked-this-run"),
+    ],
+)
+def test_find_maintainer_turn_wait_lists_a_green_run_only_while_ci_passed_says_success(
+    ci_passed_state, plan_ci_passed, listed
+):
+    pr = _pr(
+        is_draft=False,
+        ci_passed_state=ci_passed_state,
+        marker=Marker("green", "abc123", NOW - timedelta(days=5), base=CURRENT_BASE),
+    )
+
+    wait = find_maintainer_turn_wait(pr, Plan(ci_passed=plan_ci_passed))
+
+    assert (wait is not None) is listed
+
+
+@pytest.mark.parametrize(
+    ("stale", "listed"),
+    [
+        pytest.param(STALE_BEHIND_REASON, False, id="main-moved-on"),
+        pytest.param(None, True, id="still-current"),
+    ],
+)
+def test_a_green_run_on_a_base_main_left_behind_is_not_in_the_digest(stale, listed):
+    state, _, description = CI_PASSED
+    pr = _pr(
+        is_draft=False,
+        ci_passed_state=state,
+        ci_passed_description=description,
+        current_status=GREEN_STATUS,
+        marker=Marker("green", "abc123", NOW - timedelta(days=5), base=CURRENT_BASE),
+    )
+    plan = classify(
+        pr,
+        GREEN,
+        config=CONFIG,
+        now=NOW,
+        repo=REPO,
+        find_bypass_run=lambda: None,
+        changes_ci_files=lambda: False,
+        compare_base=lambda: pytest.fail("the base was compared again"),
+        find_stale_base=lambda sha: stale,
+    )
+
+    assert (find_maintainer_turn_wait(pr, plan) is not None) is listed
+
+
+def test_build_maintainer_turn_digest_lists_the_longest_waits_first():
+    waits = [
+        MaintainerTurnWait(number=number, since=NOW - timedelta(days=days), action="act")
+        for number, days in [
+            (1, 3),
+            (2, 10),
+            (3, 4),
+            *((100 + n, 5) for n in range(MAINTAINER_TURN_DIGEST_MAX_ITEMS)),
+        ]
+    ]
+
+    items, more = build_maintainer_turn_digest(waits, now=NOW)
+
+    assert items[0] == (2, "10 days: act")
+    assert items[1:] == [(100 + n, "5 days: act") for n in range(MAINTAINER_TURN_DIGEST_MAX_ITEMS - 1)]
+    assert more == 2
+
+
+def test_build_slack_payload_shows_the_digest_and_how_many_more():
+    payload = build_slack_payload(
+        unknown=[],
+        attention=[],
+        waiting=[(7, "5 days: review")],
+        waiting_more=3,
+        repo=REPO,
+        run_url="https://run",
+        channel="c",
+    )
+
+    assert payload["blocks"][1]["text"]["text"] == (
+        "*Waiting for maintainers for more than 3 days (daily digest, longest first):*\n"
+        f"• <https://github.com/{REPO}/pull/7|#7>: 5 days: review\n"
+        "_and 3 more_"
+    )
+
+
+@pytest.mark.parametrize(
+    ("previous", "digest_date", "targeted", "expected"),
+    [
+        pytest.param({}, "2026-11-10", False, "2026-11-10", id="posted"),
+        pytest.param({DIGEST_DATE_KEY: "2026-11-09"}, None, False, "2026-11-09", id="kept"),
+        pytest.param({DIGEST_DATE_KEY: "2026-11-09"}, None, True, "2026-11-09", id="kept-by-targeted-run"),
+        pytest.param({}, None, False, None, id="never-posted"),
+    ],
+)
+def test_drop_reported_records_the_digest_day(tmp_path, previous, digest_date, targeted, expected):
+    reported_file = tmp_path / "reported.json"
+    reported_file.write_text(json.dumps(previous))
+
+    drop_reported(
+        reported_file, unknown=[], attention=[], notes=[], targeted=targeted, digest_date=digest_date
+    )
+
+    assert json.loads(reported_file.read_text()).get(DIGEST_DATE_KEY) == expected
+
+
+@pytest.mark.parametrize(
+    ("now", "recorded", "posted"),
+    [
+        pytest.param(NOW, None, True, id="first-run-of-the-day"),
+        pytest.param(NOW, NOW.date().isoformat(), False, id="already-posted-today"),
+        pytest.param(NOW.replace(hour=7), None, False, id="before-the-hour"),
+        pytest.param(NOW, "2026-11-09", True, id="posted-yesterday"),
+    ],
+)
+@mock.patch("airflow_breeze.utils.fork_ci_reconcile.find_maintainer_turn_wait", autospec=True)
+@mock.patch("airflow_breeze.utils.fork_ci_reconcile.JobStatusReporter", autospec=True)
+@mock.patch("airflow_breeze.utils.fork_ci_reconcile.classify", autospec=True)
+def test_run_reconcile_posts_the_maintainer_turn_digest_once_a_day(
+    mock_classify, mock_reporter, mock_wait, client, tmp_path, now, recorded, posted
+):
+    mock_classify.return_value = Plan(state=ForkState.GREEN)
+    mock_reporter.return_value.report.return_value = None
+    mock_reporter.return_value.deferred = []
+    mock_reporter.return_value.delayed = []
+    client.dry_run = False
+    mock_wait.return_value = MaintainerTurnWait(number=1, since=now - timedelta(days=4), action="review")
+    reported_file = tmp_path / "reported.json"
+    reported_file.write_text(json.dumps({} if recorded is None else {DIGEST_DATE_KEY: recorded}))
+    client.graphql.side_effect = [
+        _search_result(),
+        _search_result(),
+        _search_result(_pr_node(1, headRepository={"nameWithOwner": "someone/airflow"})),
+        _search_result(),
+        {"pr0": {"object": None}},
+    ]
+    client.rest_get_pages.return_value = [{"total_count": 0, "workflow_runs": []}]
+    client.rest_get.return_value = {"state": "active"}
+
+    has_alerts = run_reconcile(
+        client,
+        CONFIG,
+        now=now,
+        run_url="https://run",
+        output_file=tmp_path / "s.json",
+        workflows_dir=tmp_path,
+        reported_file=reported_file,
+    )
+
+    assert has_alerts is posted
+    if posted:
+        assert "#1>: 4 days: review" in (tmp_path / "s.json").read_text()
+    expected_record = now.date().isoformat() if posted else recorded
+    assert json.loads(reported_file.read_text()).get(DIGEST_DATE_KEY) == expected_record
+
+
+@pytest.mark.parametrize(
+    ("now", "posted"),
+    [
+        pytest.param(NOW.replace(hour=9), False, id="left-to-the-next-run"),
+        pytest.param(NOW.replace(hour=12), True, id="posted-at-the-cut-off"),
+    ],
+)
+@mock.patch("airflow_breeze.utils.fork_ci_reconcile.find_maintainer_turn_wait", autospec=True)
+@mock.patch("airflow_breeze.utils.fork_ci_reconcile.JobStatusReporter", autospec=True)
+@mock.patch("airflow_breeze.utils.fork_ci_reconcile.classify", autospec=True)
+def test_run_reconcile_leaves_the_digest_while_a_pull_request_could_not_be_read(
+    mock_classify, mock_reporter, mock_wait, client, tmp_path, now, posted
+):
+    mock_classify.side_effect = [Plan(state=ForkState.GREEN), RuntimeError("rate limited")]
+    mock_reporter.return_value.report.return_value = None
+    mock_reporter.return_value.deferred = []
+    mock_reporter.return_value.delayed = []
+    client.dry_run = False
+    mock_wait.return_value = MaintainerTurnWait(number=1, since=now - timedelta(days=4), action="review")
+    reported_file = tmp_path / "reported.json"
+    reported_file.write_text(json.dumps({DIGEST_DATE_KEY: "2026-11-09"}))
+    fork = {"headRepository": {"nameWithOwner": "someone/airflow"}}
+    client.graphql.side_effect = [
+        _search_result(),
+        _search_result(),
+        _search_result(_pr_node(1, **fork), _pr_node(2, **fork)),
+        _search_result(),
+        {"pr0": {"object": None}, "pr1": {"object": None}},
+    ]
+    client.rest_get_pages.return_value = [{"total_count": 0, "workflow_runs": []}]
+    client.rest_get.return_value = {"state": "active"}
+
+    run_reconcile(
+        client,
+        CONFIG,
+        now=now,
+        run_url="https://run",
+        output_file=tmp_path / "s.json",
+        workflows_dir=tmp_path,
+        reported_file=reported_file,
+    )
+
+    message = (tmp_path / "s.json").read_text()
+    assert ("#1>: 4 days: review" in message) is posted
+    assert ("1 pull requests could not be read this run, so the list may miss some" in message) is posted
+    expected_record = now.date().isoformat() if posted else "2026-11-09"
+    assert json.loads(reported_file.read_text()).get(DIGEST_DATE_KEY) == expected_record
+
+
+@pytest.mark.parametrize(
+    ("newer_jobs", "expected_id"),
+    [
+        pytest.param(
+            CANCELLED_JOBS,
+            77,
+            id="cancelled-gate-only-duplicate",
+        ),
+        pytest.param(
+            [_job("Build info", "cancelled")],
+            None,
+            id="cancelled-after-project-ci-started",
+        ),
+    ],
+)
+def test_find_latest_gated_run_handles_cancelled_duplicate(client, newer_jobs, expected_id):
+    older = _run(77, sha="abc123", age_hours=2)
+    older["conclusion"] = "success"
+
+    newer = _run(78, sha="abc123", age_hours=1)
+    newer["conclusion"] = "cancelled"
+
+    finder = _finder(client, [], jobs=GATED_JOBS, compare_files=("README.md",))
+    original_rest_get = client.rest_get.side_effect
+
+    def rest_get(path, *args, **kwargs):
+        if "/actions/workflows/ci-amd.yml/runs?" in path:
+            return {"workflow_runs": [newer, older]}
+        return original_rest_get(path, *args, **kwargs)
+
+    client.rest_get.side_effect = rest_get
+    client.get_run_jobs.side_effect = lambda repo, run_id: newer_jobs if run_id == 78 else GATED_JOBS
+
+    result = finder.find_latest_gated_run(_pr())
+
+    assert (result.id if result is not None else None) == expected_id
+
+
+@pytest.mark.parametrize(
+    "authorization",
+    ["authorized", "unauthorized", "lookup-error"],
+)
+def test_discover_validates_early_project_ci_label(client, authorization):
+    config = GateConfig(
+        enabled=True,
+        enabled_since=datetime(2026, 10, 1, tzinfo=UTC),
+    )
+    node = _pr_node(
+        1,
+        labels={"nodes": [{"name": "use project ci"}]},
+    )
+    client.graphql.side_effect = [
+        _search_result(node),
+        _search_result(),
+    ]
+    configs = BaseGateConfigs(
+        client,
+        repo=REPO,
+        default_branch="main",
+        default_config=config,
+    )
+    unknown = []
+
+    with mock.patch(
+        "airflow_breeze.utils.fork_ci_reconcile.is_project_ci_rerun_authorized",
+        autospec=True,
+        return_value=authorization == "authorized",
+    ) as authorize:
+        if authorization == "lookup-error":
+            authorize.side_effect = GitHubError("HTTP 403: permission lookup failed")
+
+        discovery = discover_by_search(
+            client,
+            configs,
+            repo=REPO,
+            now=NOW,
+            unknown=unknown,
+        )
+
+    authorize.assert_called_once_with(client, REPO, 1)
+
+    if authorization == "unauthorized":
+        assert discovery.labelled == [1]
+        client.remove_label.assert_called_once_with(1, "use project ci")
+        client.add_labels.assert_called_once_with(1, ["fork ci required"])
+        client.create_comment.assert_called_once()
+        assert not unknown
+    elif authorization == "authorized":
+        assert discovery.labelled == [1]
+        client.remove_label.assert_not_called()
+        client.add_labels.assert_called_once_with(1, ["fork ci required"])
+        client.create_comment.assert_not_called()
+        assert not unknown
+    else:
+        assert discovery.labelled == []
+        client.remove_label.assert_not_called()
+        client.add_labels.assert_not_called()
+        client.create_comment.assert_not_called()
+        assert bool(unknown) == (authorization == "lookup-error")
+
+
+@pytest.mark.parametrize(
+    ("jobs", "deferred"),
+    [
+        pytest.param(
+            [_job("Build info", "success")],
+            False,
+            id="project-ci-started",
+        ),
+        pytest.param(
+            [_job("Fork CI gate", "success")],
+            True,
+            id="gate-only",
+        ),
+        pytest.param(
+            [_job("Build info", "skipped")],
+            True,
+            id="incomplete-skipped-job",
+        ),
+        pytest.param(
+            [],
+            True,
+            id="empty-job-list",
+        ),
+    ],
+)
+def test_find_latest_gated_run_does_not_defer_started_project_ci(client, jobs, deferred):
+    run = _run(
+        77,
+        sha="abc123",
+        age_hours=48,
+        minutes=1,
+        status="in_progress",
+    )
+
+    finder = _finder(
+        client,
+        [],
+        jobs=jobs,
+        compare_files=("README.md",),
+    )
+    original_rest_get = client.rest_get.side_effect
+
+    def rest_get(path, *args, **kwargs):
+        if "/actions/workflows/ci-amd.yml/runs?" in path:
+            return {"workflow_runs": [run]}
+        return original_rest_get(path, *args, **kwargs)
+
+    client.rest_get.side_effect = rest_get
+
+    if deferred:
+        from airflow_breeze.utils.fork_ci_reconcile import PullRequestChangedError
+
+        with pytest.raises(PullRequestChangedError, match="deferring release"):
+            finder.find_latest_gated_run(_pr(), defer_active=True)
+    else:
+        assert finder.find_latest_gated_run(_pr(), defer_active=True) is None
+
+
+@pytest.mark.parametrize(
+    ("live_attempt", "deleted"),
+    [pytest.param(2, True, id="approved-attempt"), pytest.param(3, False, id="re-run-since")],
+)
+@mock.patch("airflow_breeze.utils.fork_ci_reconcile.BypassFinder._get_jobs", autospec=True)
+@mock.patch("airflow_breeze.utils.fork_ci_reconcile.BypassFinder.find_gated_runs", autospec=True)
+@mock.patch("airflow_breeze.utils.fork_ci_reconcile.classify", autospec=True)
+def test_run_reconcile_deletes_gated_run_approved_after_waiting(
+    mock_classify, mock_find_gated_runs, mock_get_jobs, client, tmp_path, live_attempt, deleted
+):
+    mock_classify.return_value = Plan(state=ForkState.GREEN)
+    mock_find_gated_runs.return_value = [parse_workflow_run(_run(77, sha="sha1", minutes=1, run_attempt=2))]
+    mock_get_jobs.return_value = GATED_JOBS
+    client.graphql.side_effect = [
+        _search_result(),
+        _search_result(),
+        _search_result(_pr_node(1, headRepository={"nameWithOwner": "someone/airflow"})),
+        {"pr0": {"object": None}},
+        _search_result(),
+    ]
+    client.rest_get_pages.return_value = [{"total_count": 0, "workflow_runs": []}]
+    client.rest_get.side_effect = lambda path, **_: (
+        {"run_attempt": live_attempt, "status": "completed", "head_sha": "sha1"}
+        if path.endswith("/actions/runs/77")
+        else {"state": "active"}
+    )
+
+    run_reconcile(
+        client,
+        CONFIG,
+        now=NOW,
+        run_url="https://run",
+        output_file=tmp_path / "s.json",
+        workflows_dir=tmp_path,
+    )
+
+    assert client.delete_run.call_args_list == ([mock.call(1, 77)] if deleted else [])
+
+
+@pytest.mark.parametrize(
+    ("budget", "released"),
+    [pytest.param(2, True, id="within-budget"), pytest.param(1, False, id="left-for-a-later-run")],
+)
+@mock.patch("airflow_breeze.utils.fork_ci_reconcile.report_project_ci_runs_started", autospec=True)
+@mock.patch("airflow_breeze.utils.fork_ci_reconcile.project_ci_authorized_at", autospec=True)
+@mock.patch("airflow_breeze.utils.fork_ci_reconcile.BypassFinder.find_latest_gated_run", autospec=True)
+@mock.patch("airflow_breeze.utils.fork_ci_reconcile.classify", autospec=True)
+def test_run_reconcile_starts_project_ci_with_its_release_or_keeps_the_gated_run(
+    mock_classify, mock_find_latest, mock_authorized_at, _mock_started, client, tmp_path, budget, released
+):
+    mock_classify.return_value = Plan(state=ForkState.RELEASED, remove_labels=["fork ci required"])
+    mock_find_latest.return_value = parse_workflow_run(_run(77, sha="sha1", minutes=1))
+    mock_authorized_at.return_value = NOW
+    labels = [{"name": "fork ci required"}, {"name": "use project ci"}]
+    client.graphql.side_effect = [
+        _search_result(),
+        _search_result(),
+        _search_result(_pr_node(1, labels={"nodes": labels})),
+        {"pr0": {"object": None}},
+        _search_result(),
+    ]
+    client.rest_get_pages.return_value = [{"total_count": 0, "workflow_runs": []}]
+
+    def rest_get(path, **kwargs):
+        if path.endswith("/pulls/1"):
+            return {"head": {"sha": "sha1"}, "base": {"ref": "main"}, "labels": labels}
+        if path.endswith("/actions/runs/77"):
+            return {"run_attempt": 1, "status": "completed", "head_sha": "sha1"}
+        return {"state": "active"}
+
+    client.rest_get.side_effect = rest_get
+
+    with mock.patch(
+        "airflow_breeze.utils.fork_ci_reconcile.compute_plan_write_budget", autospec=True, return_value=budget
+    ):
+        run_reconcile(
+            client,
+            CONFIG,
+            now=NOW,
+            run_url="https://run",
+            output_file=tmp_path / "s.json",
+            workflows_dir=tmp_path,
+        )
+
+    assert client.rerun_run.call_args_list == ([mock.call(1, 77)] if released else [])
+    assert (mock.call(1, "fork ci required") in client.remove_label.call_args_list) is released
+    client.delete_run.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("ci_passed", "expected_writes"),
+    [
+        pytest.param(None, [STALE], id="writes-the-stale-failure"),
+        pytest.param({"state": "FAILURE", "description": STALE[2]}, [], id="already-shows-it"),
+    ],
+)
+@mock.patch("airflow_breeze.utils.fork_ci_reconcile.report_project_ci_runs_started", autospec=True)
+@mock.patch("airflow_breeze.utils.fork_ci_reconcile.project_ci_authorized_at", autospec=True)
+@mock.patch("airflow_breeze.utils.fork_ci_reconcile.BypassFinder.find_latest_gated_run", autospec=True)
+@mock.patch("airflow_breeze.utils.fork_ci_reconcile.classify", autospec=True)
+def test_run_reconcile_writes_the_stale_release_failure_once(
+    mock_classify,
+    mock_find_latest,
+    mock_authorized_at,
+    _mock_started,
+    up_to_date_in_run_reconcile,
+    client,
+    tmp_path,
+    ci_passed,
+    expected_writes,
+):
+    _, find_cutoff = up_to_date_in_run_reconcile
+    find_cutoff.return_value = CUTOFF
+    # Over the budget, so the plan keeps `fork ci required` and the next run sees the release again.
+    mock_classify.return_value = _flip_to_rebase_plan(state=ForkState.RELEASED, ci_passed=None)
+    mock_find_latest.return_value = parse_workflow_run(_run(77, sha="sha1", minutes=1))
+    mock_authorized_at.return_value = NOW
+    labels = [{"name": "fork ci required"}, {"name": "use project ci"}]
+    status = {"ciPassed": ci_passed} if ci_passed else None
+    client.graphql.side_effect = [
+        _search_result(),
+        _search_result(),
+        _search_result(
+            _pr_node(
+                1,
+                labels={"nodes": labels},
+                commits={"nodes": [{"commit": {"oid": "sha1", "status": status}}]},
+            )
+        ),
+        {"pr0": {"object": None}},
+        _search_result(),
+    ]
+    client.rest_get_pages.return_value = [{"total_count": 0, "workflow_runs": []}]
+
+    def rest_get(path, **kwargs):
+        if path.endswith("/pulls/1"):
+            return {"head": {"sha": "sha1"}, "base": {"ref": "main"}, "labels": labels}
+        return {"state": "active"}
+
+    client.rest_get.side_effect = rest_get
+
+    with mock.patch(
+        "airflow_breeze.utils.fork_ci_reconcile.compute_plan_write_budget", autospec=True, return_value=1
+    ):
+        run_reconcile(
+            client,
+            CONFIG,
+            now=NOW,
+            run_url="https://run",
+            output_file=tmp_path / "s.json",
+            workflows_dir=tmp_path,
+        )
+
+    assert [
+        c.args[2:5] for c in client.set_status.call_args_list if c.kwargs.get("context") == "CI passed"
+    ] == expected_writes
+    client.rerun_run.assert_not_called()
+
+
+@pytest.mark.parametrize("live_attempt", [1, 2])
+def test_run_reconcile_cleans_up_refused_project_ci_run(client, tmp_path, live_attempt):
+    permission = "write"
+    authorized = True
+    live_change = None
+    client.graphql.side_effect = [
+        _search_result(),
+        _search_result(),
+        _search_result(
+            _pr_node(
+                1,
+                labels={
+                    "nodes": [
+                        {"name": "fork ci required"},
+                        {"name": "use project ci"},
+                    ]
+                },
+            )
+        ),
+        {"pr0": {"object": None}},
+        _search_result(),
+    ]
+
+    client.rest_get_pages.return_value = [{"total_count": 0, "workflow_runs": []}]
+
+    def rest_get(path, **kwargs):
+        if path.endswith("/events?per_page=100"):
+            return [
+                {
+                    "id": 1,
+                    "event": "labeled",
+                    "created_at": "2026-12-07T10:00:00Z",
+                    "label": {"name": "use project ci"},
+                    "actor": {"login": "label-actor"},
+                }
+            ]
+        if path.endswith("/permission"):
+            return {"permission": permission}
+        if path.endswith("/pulls/1"):
+            return {
+                "head": {"sha": "changed-sha" if live_change == "head" else "sha1"},
+                "base": {"ref": "changed-base" if live_change == "base" else "main"},
+                "labels": ([] if live_change == "label" else [{"name": "use project ci"}]),
+            }
+        if path.endswith("/actions/runs/77"):
+            return {
+                "run_attempt": live_attempt,
+                "status": "completed",
+                "head_sha": "sha1",
+            }
+        return {"state": "active"}
+
+    client.rest_get.side_effect = rest_get
+    client.rerun_run.side_effect = GitHubError("HTTP 410: Gone")
+
+    plan = Plan(
+        state=ForkState.RELEASED,
+        remove_labels=["fork ci required"],
+    )
+
+    with (
+        mock.patch(
+            "airflow_breeze.utils.fork_ci_reconcile.BypassFinder.find_latest_gated_run",
+            autospec=True,
+            return_value=(
+                mock.Mock(
+                    spec=["id", "conclusion", "head_sha", "run_attempt"],
+                    id=77,
+                    conclusion=None,
+                    head_sha="sha1",
+                    run_attempt=1,
+                )
+                if authorized
+                else None
+            ),
+        ) as find_latest,
+        mock.patch(
+            "airflow_breeze.utils.fork_ci_reconcile.classify",
+            autospec=True,
+            return_value=plan,
+        ),
+        mock.patch(
+            "airflow_breeze.utils.fork_ci_reconcile.report_project_ci_runs_started",
+            autospec=True,
+        ),
+    ):
+        run_reconcile(
+            client,
+            CONFIG,
+            now=NOW,
+            run_url="https://run",
+            output_file=tmp_path / "s.json",
+            workflows_dir=tmp_path,
+        )
+
+    find_latest.assert_called_once()
+    client.rerun_run.assert_called_once_with(1, 77)
+    client.approve_run.assert_not_called()
+    client.remove_label.assert_any_call(1, "fork ci required")
+    assert plan.rerun_refused
+
+    if live_attempt == 1:
+        client.delete_run.assert_called_once_with(1, 77)
+    else:
+        client.delete_run.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("jobs", "conclusion", "expected"),
+    [
+        pytest.param(GATED_JOBS, None, False, id="gate-only"),
+        pytest.param([], None, False, id="jobs-not-yet-listed"),
+        pytest.param([_job("Build info", "skipped")], None, False, id="project-job-skipped"),
+        pytest.param([_job("Build info", "success")], None, True, id="project-ci-started"),
+        pytest.param([], "action_required", False, id="awaiting-approval"),
+    ],
+)
+def test_report_project_ci_runs_started_rechecks_listed_head(client, jobs, conclusion, expected):
+    client.graphql.return_value = _search_result(_project_node(1, suites=[_suite(7)]))
+    client.rest_get.side_effect = [
+        [],
+        {"workflow_runs": [_run_json(7, conclusion=conclusion)]},
+    ]
+    client.get_run_jobs.return_value = jobs
+
+    reported = report_project_ci_runs_started(client, repo=REPO, skip=set())
+
+    if expected:
+        assert reported == [1]
+        client.set_status.assert_called_once_with(
+            1,
+            "sha1",
+            "success",
+            f"https://github.com/{REPO}/actions/runs/7",
+            CI_RUN_STARTED_PROJECT_DESCRIPTION,
+            context=CI_RUN_STARTED_CONTEXT,
+        )
+    else:
+        assert reported == []
+        client.set_status.assert_not_called()
+
+    assert client.rest_get.call_count == 2
+
+    if conclusion == "action_required":
+        client.get_run_jobs.assert_not_called()
+    else:
+        client.get_run_jobs.assert_called_once_with(REPO, 7)
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        None,
+        "",
+        "{invalid",
+        "[]",
+        "null",
+        '{"invalid": {}}',
+        '{"77": []}',
+    ],
+)
+def test_read_retained_runs_ignores_invalid_state(tmp_path, content):
+    from airflow_breeze.utils.fork_ci_reconcile import read_retained_runs
+
+    path = tmp_path / "retained-runs.json"
+    if content is not None:
+        path.write_text(content)
+
+    assert read_retained_runs(path) == {}
+
+
+def test_retained_runs_state_round_trip(tmp_path):
+    from airflow_breeze.utils.fork_ci_reconcile import (
+        read_retained_runs,
+        write_retained_runs,
+    )
+
+    path = tmp_path / "monitor" / "retained-runs.json"
+    records = {
+        "77": {
+            "pr_number": 42,
+            "head_sha": "abc123",
+            "head_repo": "someone/airflow",
+            "head_branch": "my-change",
+            "base_ref": "main",
+        }
+    }
+
+    write_retained_runs(path, records, dry_run=False)
+
+    assert read_retained_runs(path) == records
+    assert not path.with_suffix(".tmp").exists()
+
+
+def test_retained_runs_dry_run_preserves_state(tmp_path):
+    from airflow_breeze.utils.fork_ci_reconcile import (
+        read_retained_runs,
+        write_retained_runs,
+    )
+
+    path = tmp_path / "retained-runs.json"
+    original = {"77": {"pr_number": 42}}
+
+    write_retained_runs(path, original, dry_run=False)
+    write_retained_runs(path, {}, dry_run=True)
+
+    assert read_retained_runs(path) == original
+
+
+def test_retained_runs_dry_run_does_not_create_state(tmp_path):
+    from airflow_breeze.utils.fork_ci_reconcile import write_retained_runs
+
+    path = tmp_path / "monitor" / "retained-runs.json"
+
+    write_retained_runs(path, {}, dry_run=True)
+
+    assert not path.exists()
+    assert not path.parent.exists()
+
+
+def test_retained_runs_without_state_file():
+    from airflow_breeze.utils.fork_ci_reconcile import (
+        read_retained_runs,
+        write_retained_runs,
+    )
+
+    assert read_retained_runs(None) == {}
+    write_retained_runs(None, {}, dry_run=False)
+
+
+@pytest.mark.parametrize(
+    ("scenario", "should_delete"),
+    [
+        ("closed", True),
+        ("new-head", True),
+        ("current-head", False),
+        ("rerun", False),
+        ("active", False),
+        ("held", False),
+        ("wrong-sha", False),
+        ("wrong-workflow", False),
+        ("wrong-repository", False),
+        ("wrong-branch", False),
+        ("ambiguous-owner", False),
+        ("workflow-changed", False),
+        ("workflow-unknown", False),
+        ("project-jobs", False),
+        ("empty-jobs", False),
+        ("live-rerun", False),
+        ("live-head-changed", False),
+        ("api-error", False),
+        ("dry-run", False),
+        ("unrelated-target", False),
+        ("zero-budget", False),
+        ("malformed-record", False),
+    ],
+)
+def test_cleanup_retained_runs_safety(client, scenario, should_delete):
+    from copy import deepcopy
+
+    from airflow_breeze.utils.fork_ci_reconcile import (
+        BypassFinder,
+        cleanup_retained_runs,
+        parse_workflow_run,
+    )
+
+    client.dry_run = scenario == "dry-run"
+
+    raw = _run(77, sha="abc123", minutes=1)
+    raw["conclusion"] = "success"
+    run = parse_workflow_run(raw)
+
+    records = {
+        "77": {
+            "pr_number": 42,
+            "head_sha": run.head_sha,
+            "head_repo": run.head_repo,
+            "head_branch": run.head_branch,
+            "base_ref": "main",
+            "created_at": run.created_at.isoformat(),
+        }
+    }
+
+    pr = {
+        "state": "closed",
+        "head": {
+            "sha": run.head_sha,
+            "ref": run.head_branch,
+            "repo": {"full_name": run.head_repo},
+        },
+        "base": {"ref": "main"},
+    }
+
+    if scenario == "new-head":
+        pr["state"] = "open"
+        pr["head"]["sha"] = "new-sha"
+    elif scenario == "current-head":
+        pr["state"] = "open"
+
+    live_pr = deepcopy(pr)
+    live_raw = deepcopy(raw)
+    pulls = [{"number": 42}]
+
+    if scenario == "rerun":
+        raw["run_attempt"] = 2
+    elif scenario == "active":
+        raw["status"] = "in_progress"
+    elif scenario == "held":
+        raw["conclusion"] = "action_required"
+    elif scenario == "wrong-sha":
+        raw["head_sha"] = "wrong-sha"
+    elif scenario == "wrong-workflow":
+        raw["path"] = ".github/workflows/other.yml"
+    elif scenario == "wrong-repository":
+        raw["head_repository"] = {"full_name": "other/airflow"}
+    elif scenario == "wrong-branch":
+        raw["head_branch"] = "other-branch"
+    elif scenario == "ambiguous-owner":
+        pulls.append({"number": 43})
+    elif scenario == "live-rerun":
+        live_raw["run_attempt"] = 2
+    elif scenario == "live-head-changed":
+        live_pr["head"]["sha"] = "changed-again"
+    elif scenario == "malformed-record":
+        records["77"].pop("head_sha")
+
+    pr_reads = iter([pr, live_pr])
+    run_reads = iter([raw, live_raw])
+
+    def rest_get(path, **kwargs):
+        if scenario == "api-error":
+            raise GitHubError("HTTP 503: Service unavailable")
+        if path.endswith("/pulls/42"):
+            return next(pr_reads)
+        if "/pulls?head=" in path:
+            return pulls
+        if path.endswith("/actions/runs/77"):
+            return next(run_reads)
+        raise AssertionError(path)
+
+    client.rest_get.side_effect = rest_get
+
+    finder = mock.create_autospec(BypassFinder, instance=True)
+    finder._commit_changes_workflows.return_value = {
+        "workflow-changed": True,
+        "workflow-unknown": None,
+    }.get(scenario, False)
+
+    client.get_run_jobs.return_value = (
+        [_job("Build info", "success")]
+        if scenario == "project-jobs"
+        else []
+        if scenario == "empty-jobs"
+        else GATED_JOBS
+    )
+
+    cleanup_retained_runs(
+        client,
+        finder,
+        records,
+        repo=REPO,
+        now=NOW,
+        pull_requests=(43,) if scenario == "unrelated-target" else (),
+        budget=0 if scenario == "zero-budget" else 20,
+    )
+
+    if should_delete:
+        client.delete_run.assert_called_once_with(42, 77)
+        assert "77" not in records
+    else:
+        client.delete_run.assert_not_called()
+
+    if scenario in ("dry-run", "unrelated-target", "zero-budget"):
+        client.rest_get.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("status_oid", "status_pr", "expected_labelled", "event_kind"),
+    [
+        ("sha1", 1, [], None),
+        ("sha1", 2, [1], None),
+        ("old-sha", 1, [1], None),
+        ("sha1", 1, [1], "UnlabeledEvent"),
+        ("sha1", 1, [1], "BaseRefChangedEvent"),
+        ("sha1", 1, [1], "ReopenedEvent"),
+        ("sha1", 1, [1], "missing-timeline"),
+        ("sha1", 1, [1], "truncated-timeline"),
+        ("sha1", 1, [1], "missing-page-info"),
+    ],
+    ids=[
+        "already-released",
+        "different-pr",
+        "different-head",
+        "label-reapplied",
+        "base-changed",
+        "reopened",
+        "missing-timeline",
+        "truncated-timeline",
+        "missing-page-info",
+    ],
+)
+def test_discover_does_not_repeat_project_ci_release(
+    client, status_oid, status_pr, expected_labelled, event_kind
+):
+    from airflow_breeze.utils.fork_ci_messages import (
+        TurnCase,
+        status_description,
+    )
+
+    config = GateConfig(
+        enabled=True,
+        enabled_since=datetime(2026, 10, 1, tzinfo=UTC),
+    )
+    node = _pr_node(
+        1,
+        labels={"nodes": [{"name": "use project ci"}]},
+        commits={
+            "nodes": [
+                {
+                    "commit": {
+                        "oid": status_oid,
+                        "status": {
+                            "forkStatus": {
+                                "state": "SUCCESS",
+                                "createdAt": "2026-11-15T12:00:00Z",
+                                "description": status_description(TurnCase("released")),
+                                "targetUrl": f"https://github.com/{REPO}/pull/{status_pr}/checks",
+                            }
+                        },
+                    }
+                }
+            ]
+        },
+    )
+    if event_kind is not None:
+        node["timelineItems"] = {
+            "nodes": [
+                {
+                    "__typename": event_kind,
+                    "createdAt": "2026-11-16T12:00:00Z",
+                    "label": {"name": "use project ci"},
+                }
+            ]
+        }
+
+    node["timelineItems"]["pageInfo"] = {"hasPreviousPage": False}
+
+    if event_kind == "missing-timeline":
+        node.pop("timelineItems")
+    elif event_kind == "truncated-timeline":
+        node["timelineItems"] = {
+            "nodes": [],
+            "pageInfo": {"hasPreviousPage": True},
+        }
+    elif event_kind == "missing-page-info":
+        node["timelineItems"] = {"nodes": []}
+
+    client.graphql.side_effect = [
+        _search_result(node),
+        _search_result(),
+    ]
+    configs = BaseGateConfigs(
+        client,
+        repo=REPO,
+        default_branch="main",
+        default_config=config,
+    )
+    unknown = []
+
+    with mock.patch(
+        "airflow_breeze.utils.fork_ci_reconcile.is_project_ci_rerun_authorized",
+        autospec=True,
+        return_value=True,
+    ) as authorize:
+        discovery = discover_by_search(client, configs, repo=REPO, now=NOW, unknown=unknown)
+
+    assert discovery.labelled == expected_labelled
+    assert not unknown
+    if expected_labelled:
+        authorize.assert_called_once_with(client, REPO, 1)
+        client.add_labels.assert_called_once_with(1, ["fork ci required"])
+    else:
+        authorize.assert_not_called()
+        client.add_labels.assert_not_called()
+
+    client.approve_run.assert_not_called()
+    client.rerun_run.assert_not_called()
+    client.remove_label.assert_not_called()

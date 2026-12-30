@@ -37,19 +37,19 @@ class TestMaxComputeLogViewLink:
             pytest.param(None, "", id="no-log-link"),
         ],
     )
-    @mock.patch(MAXCOMPUTE_LINK_MODULE.format("XCom"))
+    @mock.patch(MAXCOMPUTE_LINK_MODULE.format("XCom"), autospec=True)
     def test_get_link(self, mock_xcom, xcom_value, expected_link):
         mock_xcom.get_value.return_value = xcom_value
 
         link = MaxComputeLogViewLink().get_link(
-            operator=mock.MagicMock(),
-            ti_key=mock.MagicMock(),
+            operator=mock.sentinel.operator,
+            ti_key=mock.sentinel.ti_key,
         )
 
         assert link == expected_link
 
     def test_persist(self):
-        mock_task_instance = mock.MagicMock()
+        mock_task_instance = mock.MagicMock(spec=["xcom_push"])
         mock_context = {"task_instance": mock_task_instance}
         mock_url = "mock_url"
 

@@ -21,6 +21,7 @@ from unittest import mock
 
 import pytest
 
+from airflow.models import Connection
 from airflow.providers.jenkins.hooks.jenkins import JenkinsHook
 
 try:
@@ -35,7 +36,7 @@ except ImportError:
 
 
 class TestJenkinsHook:
-    @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection")
+    @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection", autospec=True)
     def test_client_created_default_http(self, get_connection_mock):
         """tests `init` method to validate http client creation when all parameters are passed"""
         default_connection_id = "jenkins_default"
@@ -43,6 +44,7 @@ class TestJenkinsHook:
         connection_host = "test.com"
         connection_port = 8080
         get_connection_mock.return_value = mock.Mock(
+            spec=Connection,
             connection_id=default_connection_id,
             login="test",
             password="test",
@@ -57,7 +59,7 @@ class TestJenkinsHook:
         assert hook.jenkins_server is not None
         assert hook.jenkins_server.server == complete_url
 
-    @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection")
+    @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection", autospec=True)
     def test_client_created_default_https(self, get_connection_mock):
         """tests `init` method to validate https client creation when all
         parameters are passed"""
@@ -66,6 +68,7 @@ class TestJenkinsHook:
         connection_host = "test.com"
         connection_port = 8080
         get_connection_mock.return_value = mock.Mock(
+            spec=Connection,
             connection_id=default_connection_id,
             login="test",
             password="test",
@@ -81,13 +84,14 @@ class TestJenkinsHook:
         assert hook.jenkins_server.server == complete_url
 
     @pytest.mark.parametrize("param_building", [True, False])
-    @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection")
-    @mock.patch("jenkins.Jenkins.get_job_info")
-    @mock.patch("jenkins.Jenkins.get_build_info")
+    @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection", autospec=True)
+    @mock.patch("jenkins.Jenkins.get_job_info", autospec=True)
+    @mock.patch("jenkins.Jenkins.get_build_info", autospec=True)
     def test_get_build_building_state(
         self, mock_get_build_info, mock_get_job_info, get_connection_mock, param_building
     ):
         get_connection_mock.return_value = mock.Mock(
+            spec=Connection,
             connection_id="test_connection",
             login="test",
             password="test",

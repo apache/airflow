@@ -175,11 +175,19 @@ Set up your checkout and fork once:
    after another workflow. Fork CI does not need them.
 
 3. Check everything at once. ``breeze ci audit`` prints one row per check and the command that fixes
-   anything missing; ``--fix`` runs those commands after asking:
+   anything missing; ``--fix`` runs those commands after asking. It also checks that your fork has a
+   ``Tests (AMD)`` run for the latest commit of your branch, and offers to push an empty commit when
+   it does not:
 
    .. code-block:: bash
 
       breeze ci audit
+
+   Without Breeze installed, run it with ``uv`` from the root of your checkout:
+
+   .. code-block:: bash
+
+      uv run --project dev/breeze --locked breeze ci audit
 
 GitHub reports a committer whose membership of the ``apache`` GitHub organisation is private as an
 external contributor, so once fork CI is switched on for everyone, their pull requests use it. Make
@@ -190,7 +198,7 @@ What your pull request shows
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 When fork CI applies to your pull request, it is labelled ``fork ci required``. The fork CI monitor
-checks it after each push, and about every 5 minutes for the result of the run in your fork, and
+checks it after each push, and usually every 10 to 15 minutes, sometimes later, for the result of the run in your fork, and
 keeps one comment on the pull request up to date. Its first line says whose turn it is and the one
 thing to do, for example **Author's turn: rebase and push**, **Maintainers' turn: review** or
 **No action needed: CI is running in the fork**. A line for you, with the exact command when there
@@ -222,7 +230,16 @@ without changing anything, for example after you enabled the workflow, it gives
 changes you staged, and ``git push``.
 When the comment lists the jobs that failed, it also gives the
 ``gh run rerun <run id> --failed -R <your fork>`` command, which runs only those jobs again, for a
-failure that does not come from your change. The monitor picks up the result of the re-run.
+flaky test. The monitor picks up the result of the re-run. Re-running the failed jobs does not help
+with a failure that comes from the target branch, see `When fork CI fails in code you did not change`_.
+When the run was cancelled before any job failed, the comment asks you to re-run the cancelled jobs
+or push again instead.
+
+The comment is edited as CI moves on, and GitHub does not notify you of an edit. When the run in
+your fork fails, the monitor therefore also posts a short new comment, which does notify you. To
+hear about it sooner, from GitHub itself, turn on notifications for failed workflow runs: on your
+GitHub **Notification settings** page, under **System** > **Actions**, choose where to be notified
+and then **Only notify for failed workflows**.
 
 Draft state and labels:
 
@@ -238,20 +255,56 @@ Draft state and labels:
   that time, is closed with an explanation. You can reopen it after setting up fork CI; reopening
   restarts the 30 days.
 * A maintainer can move a single pull request to project CI with the ``use project ci`` label.
-  Project CI then runs on your next push, or when a maintainer closes and reopens the pull request.
+  On its next run, the monitor checks that the label actor has write permission or higher.
+  It then reruns an eligible gated workflow or approves an eligible workflow awaiting approval.
+  If the actor lacks the required permission, the monitor removes the label and explains that
+  a project committer must apply it. If no eligible workflow is available, a new push or closing
+  and reopening the pull request can start project CI.
 
 Like project CI, fork CI tests your branch merged with the target branch, as the target branch was
 when the run started; a push that conflicts with it fails at once and asks you to rebase. The
 ``CI passed`` check that merging requires is reported only when that commit of the target branch is
-fewer than 200 commits behind the target branch. Otherwise the pull request comment asks you to
-rebase on ``upstream/main`` (or the target branch) and push, which runs fork CI again. Details:
+fewer than 300 commits behind the target branch. Otherwise the pull request comment asks you to
+rebase on ``upstream/main`` (or the target branch) and push, which runs fork CI again. On a pull
+request to ``main`` this is checked again while it waits, by the rules in
+`When CI passed asks to rebase`_, so a green pull request that waits long for review can be asked
+to rebase later. Details:
 `Tested base <../dev/breeze/doc/ci/08_fork_ci_for_external_contributors.md#tested-base>`__.
+
+When fork CI fails in code you did not change
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Because fork CI tests your commit merged with the target branch, a job can fail because of a commit
+on the target branch and not because of your change. The summary page of the run in your fork names
+the commit of the target branch that the run merged with, and every job that tests your code logs
+it in its ``Merge with the base branch`` step, as
+``Testing <merge>: <your commit> merged into apache/airflow <target branch commit>``.
+
+To tell whether a failure comes from the target branch:
+
+* Look at what failed. A test or a static check in files that your pull request does not change is
+  a first hint, not proof: your change can break a test in another file, and a flaky test fails on
+  its own.
+* For a pull request to ``main``, look at the `scheduled runs of Tests (AMD) on main
+  <https://github.com/apache/airflow/actions/workflows/ci-amd.yml?query=event%3Aschedule+branch%3Amain>`__.
+  They run all tests twice a day. The run that a push to ``main`` starts tests nothing, so the
+  green check on a commit of ``main`` says nothing about it. The same job failing in a scheduled
+  run means that the failure is most likely not yours.
+* Look for a fix. After ``git fetch upstream``,
+  ``git log <target branch commit>..upstream/<target branch> -- <failing file>`` lists the commits
+  that changed the file since.
+
+Once the target branch is fixed, merge it into your branch, or rebase on it, and push. Fork CI then
+tests your commit merged with the fixed target branch. **Re-run failed jobs** in your fork helps
+with a flaky test, but not here: it keeps the commit of the target branch that the earlier attempt
+used. Do not change your pull request to work around a failure that it did not cause.
 
 Changes to CI files
 ^^^^^^^^^^^^^^^^^^^
 
 If your pull request changes files that decide which CI jobs run and where (anything under
-``.github/``, ``dev/breeze/src/`` or ``scripts/ci/prek/``, or ``dev/breeze/pyproject.toml``,
+``.github/``, except files such as templates, ``CODEOWNERS`` and agent skills, anything under
+``dev/breeze/src/`` or ``scripts/ci/prek/``, or ``dev/breeze/pyproject.toml``,
 ``dev/breeze/uv.lock`` or ``scripts/ci/install_breeze.sh``), a run in your fork cannot verify it,
 because that run would use the files you changed. As soon as the monitor sees such a commit, the
 pull request is labelled ``needs project ci`` instead of ``ready for maintainer review``,
@@ -260,8 +313,9 @@ adds ``use project ci`` after review", whatever fork CI does. There is nothing f
 failure only says that the pull request waits for a maintainer. If the pull request is your draft,
 it gets ``needs project ci`` only after you mark it ready for review. If your fork runs CI, its job
 checks still show, for information only. A maintainer reviews the CI change and adds
-``use project ci``, which turns ``CI passed`` to waiting for project CI. Project CI then starts on
-the next push, or when a maintainer closes and reopens the pull request.
+``use project ci``, which turns ``CI passed`` to waiting for project CI. The monitor checks whether the label was added by a user with write access or higher.
+When authorized, it can rerun an eligible gated workflow or approve a waiting workflow.
+Project CI can also start on the next push or when a maintainer closes and reopens the pull request.
 Why: `Trusting a green fork run
 <../dev/breeze/doc/ci/08_fork_ci_for_external_contributors.md#trusting-a-green-fork-run>`__.
 
@@ -326,10 +380,13 @@ merges. On a pull request to ``main`` that is not a draft, ``CI passed`` therefo
 with "Author's turn: rebase onto main and push" when its latest green run started before
 ``main`` reached a commit that is:
 
-* 199 commits behind the current ``main``, so the run tested a ``main`` 200 or more commits
-  behind, or
+* 299 commits behind the current ``main``, so the run tested a ``main`` 300 or more commits
+  behind (about nine days of ``main``), or
 * the merge of the newest pull request a maintainer labelled ``must rebase``, for example one
   that added a static check open pull requests may fail. The status names that pull request.
+
+On a pull request that uses fork CI, the same two rules apply to the commit of ``main`` that its
+fork run tested, and ``CI passed`` waits with "Author's turn: rebase and push".
 
 Maintainers add ``must rebase`` to a pull request, before or after it merges, when green CI runs
 of an older ``main`` should no longer count once it is in. What counts is when it merged, not when
@@ -445,7 +502,8 @@ Step 4: Prepare PR
 Newsfragments
 ~~~~~~~~~~~~~
 
-Newsfragments are only consumed by ``airflow-core/``, ``chart/`` and ``dev/mypy/``. Do not add one by default.
+Newsfragments are only consumed by ``airflow-core/``, ``chart/``, ``dev/mypy/`` and the language SDKs
+(``ts-sdk/``, ``go-sdk/`` and ``java-sdk/``). Do not add one by default.
 
 For ``airflow-core/``, use only ``significant`` newsfragments, and only for a change users must read before
 upgrading:
@@ -455,6 +513,10 @@ upgrading:
 
 ``task-sdk/`` has no release notes of its own. Its changes are listed in the Airflow release notes, so put
 newsfragments for ``task-sdk/`` changes in ``airflow-core/newsfragments/``.
+
+The language SDKs are released on their own, so a newsfragment for a ``ts-sdk/``, ``go-sdk/`` or
+``java-sdk/`` change goes in that SDK's own ``newsfragments/`` directory, under the same rules as
+``airflow-core/``.
 
 A ``significant`` newsfragment does not have to be a breaking change. Do not add a newsfragment for an
 ordinary bug fix, feature, improvement or documentation change, or for internal refactors, CI, tooling and

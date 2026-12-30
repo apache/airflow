@@ -21,6 +21,7 @@ import os
 from unittest import mock
 
 import pytest
+from azure.mgmt.storage.operations import StorageAccountsOperations
 
 from airflow.models import Connection
 from airflow.providers.microsoft.azure.hooks.container_volume import AzureContainerVolumeHook
@@ -92,11 +93,17 @@ class TestAzureContainerVolumeHook:
         ],
         indirect=True,
     )
-    @mock.patch("airflow.providers.microsoft.azure.hooks.container_volume.StorageManagementClient")
-    @mock.patch("airflow.providers.microsoft.azure.hooks.container_volume.get_sync_default_azure_credential")
+    @mock.patch(
+        "airflow.providers.microsoft.azure.hooks.container_volume.StorageManagementClient", autospec=True
+    )
+    @mock.patch(
+        "airflow.providers.microsoft.azure.hooks.container_volume.get_sync_default_azure_credential",
+        autospec=True,
+    )
     def test_get_file_volume_default_azure_credential(
         self, mocked_default_azure_credential, mocked_client, mocked_connection
     ):
+        mocked_client.return_value.storage_accounts = mock.MagicMock(spec=StorageAccountsOperations)
         mocked_client.return_value.storage_accounts.list_keys.return_value.as_dict.return_value = {
             "keys": [
                 {
