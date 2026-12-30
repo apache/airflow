@@ -104,6 +104,18 @@ The context manager takes the same value:
 
 If ``run_query`` fails, ``delete_cluster`` still runs and still receives the cluster ID, because the value comes from ``create_cluster``, which succeeded.
 
+Using the setup and teardown decorators
+"""""""""""""""""""""""""""""""""""""""
+
+With TaskFlow, you can mark a task as a setup or teardown when you define it, by using the ``@setup`` or ``@teardown`` decorator instead of ``@task``. You then don't need to call ``as_setup`` or ``as_teardown``.
+
+The decorators only mark the tasks. You still need to link the setup directly to its teardown. In the example below, ``with outer_teardown(outer_setup()):`` passes the setup's return value to the teardown, which links them, and runs the tasks inside the block between the two:
+
+.. exampleinclude:: /../src/airflow/example_dags/example_setup_teardown_taskflow.py
+    :language: python
+    :start-after: [START example_setup_teardown_taskflow]
+    :end-before: [END example_setup_teardown_taskflow]
+
 Setup "scope"
 """""""""""""
 
