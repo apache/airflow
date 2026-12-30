@@ -326,6 +326,8 @@ the call. What counts differs by toolset:
   budget. An error the model cannot fix fails the task straight away, for example a sandbox
   that cannot be provisioned, or an attached sandbox that stops while a command runs.
   See :ref:`sandbox-lifecycle`.
+- ``MCPToolset`` counts a call the server rejects or reports as an error, such as invalid
+  arguments, and a call that times out waiting for the server's response.
 
 Apart from ``SandboxToolset``, these toolsets allow as many corrections as the agent's tool
 retry budget, pydantic-ai's ``retries`` (one by default), the same way pydantic-ai's own

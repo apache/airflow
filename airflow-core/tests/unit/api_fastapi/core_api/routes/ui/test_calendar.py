@@ -278,6 +278,15 @@ class TestCalendar:
 
         assert body == result
 
+    def test_calendar_ignores_run_without_logical_date(self, dag_maker, session, test_client):
+        expected = test_client.get(f"/calendar/{self.DAG_NAME}").json()
+        dag_maker.create_dagrun(run_id="run_no_logical_date", state=DagRunState.SUCCESS, logical_date=None)
+        session.commit()
+
+        response = test_client.get(f"/calendar/{self.DAG_NAME}")
+        assert response.status_code == 200
+        assert response.json() == expected
+
 
 class TestCalendarCronNonUTCTimezone:
     """Planned runs for a cron timetable must be computed in the timetable's own timezone, not UTC."""

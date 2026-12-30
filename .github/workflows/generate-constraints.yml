@@ -260,6 +260,7 @@ jobs:
         if: hashFiles('alert/**/provider-downgrade-slack-message.json') != ''
         uses: slackapi/slack-github-action@0bc3581177d9a0f8d555e07689384b376528e8fa  # v4.1.0
         with:
+          errors: true
           method: chat.postMessage
           token: ${{ secrets.SLACK_BOT_TOKEN }}
           # yamllint disable-line rule:line-length

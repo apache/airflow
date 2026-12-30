@@ -27,11 +27,22 @@
 Changelog
 ---------
 
+6.11.0
+......
+
 .. note::
    ``[elasticsearch] host`` is now a sensitive option, because the client logs in with credentials
    embedded in its URL. Its whole value is masked as ``***`` in logs, also when it holds no
    credentials: with ``host = http://localhost:9200``, a log line reading
    ``Reading logs from http://localhost:9200/_search`` shows ``Reading logs from ***/_search``.
+
+Features
+~~~~~~~~
+
+* ``Support command and secret lookups for Elasticsearch client authentication and mask the host and credentials (#78262)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
 
 6.10.1
 ......

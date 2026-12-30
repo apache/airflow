@@ -17,12 +17,14 @@
 from __future__ import annotations
 
 import datetime
+import logging
 from types import SimpleNamespace
 from unittest import mock
 from unittest.mock import AsyncMock
 
 import pytest
 
+from airflow.providers.amazon.aws.hooks.kinesis import KinesisHook
 from airflow.providers.amazon.aws.triggers.kinesis import KinesisTrigger
 from airflow.triggers.base import TriggerEvent
 
@@ -97,19 +99,16 @@ def create_client(pages):
         InvalidArgumentException=InvalidArgumentException,
         ProvisionedThroughputExceededException=ProvisionedThroughputExceededException,
     )
-    client.get_records = AsyncMock()
-    client.get_shard_iterator = AsyncMock()
+    client.get_records = AsyncMock(spec=["__call__"])
+    client.get_shard_iterator = AsyncMock(spec=["__call__"])
     paginator = mock.MagicMock(spec=["paginate"])
     paginator.paginate.return_value = AsyncPages(pages)
     client.get_paginator.return_value = paginator
     return client, paginator
 
 
-def configure_hook(hook_property, client):
-    hook = mock.MagicMock(spec=["get_async_conn"])
-    hook.get_async_conn = AsyncMock(return_value=AsyncClientContext(client))
-    hook_property.return_value = hook
-    return hook
+def configure_hook(hook, client):
+    hook.get_async_conn.return_value = AsyncClientContext(client)
 
 
 def configure_checkpoint_store(trigger, checkpoint, *, supports_async=False):
@@ -250,14 +249,14 @@ async def test_load_and_save_checkpoint(mock_to_thread, trigger, supports_async)
         {SHARD_ID: 123},
     ],
 )
-@mock.patch.object(KinesisTrigger, "log", new_callable=mock.PropertyMock)
+@mock.patch.object(KinesisTrigger, "log", spec=logging.Logger)
 async def test_invalid_checkpoint_falls_back_to_initial_position(
     mock_log, trigger, checkpoint, supports_async
 ):
     store = configure_checkpoint_store(trigger, checkpoint, supports_async=supports_async)
 
     assert await trigger._load_checkpoint() == {}
-    mock_log.return_value.warning.assert_called_once()
+    mock_log.warning.assert_called_once()
     if supports_async:
         store.aget.assert_awaited_once_with(trigger._asset_store_checkpoint_key, default={})
         store.get.assert_not_called()
@@ -265,7 +264,7 @@ async def test_invalid_checkpoint_falls_back_to_initial_position(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("missing_attribute", [True, False])
-@mock.patch.object(KinesisTrigger, "log", new_callable=mock.PropertyMock)
+@mock.patch.object(KinesisTrigger, "log", spec=logging.Logger)
 async def test_checkpoint_falls_back_to_memory_without_store(mock_log, trigger, missing_attribute):
     if missing_attribute:
         trigger.__dict__.pop("asset_state_store", None)
@@ -275,12 +274,12 @@ async def test_checkpoint_falls_back_to_memory_without_store(mock_log, trigger, 
     assert await trigger._load_checkpoint() == {}
     await trigger._save_checkpoint({SHARD_ID: "123"})
 
-    mock_log.return_value.warning.assert_called_once()
+    mock_log.warning.assert_called_once()
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("supports_async", [True, False], ids=["async", "sync_fallback"])
-@mock.patch.object(KinesisTrigger, "log", new_callable=mock.PropertyMock)
+@mock.patch.object(KinesisTrigger, "log", spec=logging.Logger)
 async def test_checkpoint_falls_back_to_memory_for_multiple_assets(mock_log, trigger, supports_async):
     store = configure_checkpoint_store(trigger, {}, supports_async=supports_async)
     get_method = store.aget if supports_async else store.get
@@ -293,7 +292,7 @@ async def test_checkpoint_falls_back_to_memory_for_multiple_assets(mock_log, tri
     set_method.side_effect = ValueError
     await trigger._save_checkpoint({SHARD_ID: "123"})
 
-    mock_log.return_value.warning.assert_called_once()
+    mock_log.warning.assert_called_once()
     if supports_async:
         store.aget.assert_awaited_once_with(trigger._asset_store_checkpoint_key, default={})
         store.aset.assert_awaited_once_with(trigger._asset_store_checkpoint_key, {SHARD_ID: "123"})
@@ -348,7 +347,7 @@ async def test_get_shard_iterator(trigger, sequence_number, fallback_type, expec
 
 
 @pytest.mark.asyncio
-@mock.patch.object(KinesisTrigger, "log", new_callable=mock.PropertyMock)
+@mock.patch.object(KinesisTrigger, "log", spec=logging.Logger)
 async def test_stale_checkpoint_falls_back_to_initial_position(mock_log, trigger):
     client, _ = create_client([])
     client.get_shard_iterator.side_effect = [
@@ -370,7 +369,7 @@ async def test_stale_checkpoint_falls_back_to_initial_position(mock_log, trigger
             ShardIteratorType="LATEST",
         ),
     ]
-    mock_log.return_value.warning.assert_called_once()
+    mock_log.warning.assert_called_once()
 
 
 @pytest.mark.asyncio
@@ -405,16 +404,16 @@ def test_build_event_records():
 
 
 @pytest.mark.asyncio
-@mock.patch.object(KinesisTrigger, "hook", new_callable=mock.PropertyMock)
-@mock.patch(f"{MODULE}.asyncio.sleep", new_callable=AsyncMock)
-async def test_run_yields_events_and_keeps_running(mock_sleep, hook_property, trigger):
+@mock.patch.object(KinesisTrigger, "hook", spec=KinesisHook)
+@mock.patch(f"{MODULE}.asyncio.sleep", autospec=True)
+async def test_run_yields_events_and_keeps_running(mock_sleep, mock_hook, trigger):
     client, _ = create_client([{"Shards": [{"ShardId": SHARD_ID}]}])
     client.get_shard_iterator.return_value = {"ShardIterator": "iterator-1"}
     client.get_records.side_effect = [
         {"Records": [create_record("1")], "NextShardIterator": "iterator-2"},
         {"Records": [create_record("2")], "NextShardIterator": "iterator-3"},
     ]
-    configure_hook(hook_property, client)
+    configure_hook(mock_hook, client)
     store = configure_checkpoint_store(trigger, {})
 
     generator = trigger.run()
@@ -429,9 +428,9 @@ async def test_run_yields_events_and_keeps_running(mock_sleep, hook_property, tr
 
 
 @pytest.mark.asyncio
-@mock.patch.object(KinesisTrigger, "hook", new_callable=mock.PropertyMock)
-@mock.patch(f"{MODULE}.asyncio.sleep", new_callable=AsyncMock)
-async def test_run_checkpoints_once_after_sweep(mock_sleep, hook_property, trigger):
+@mock.patch.object(KinesisTrigger, "hook", spec=KinesisHook)
+@mock.patch(f"{MODULE}.asyncio.sleep", autospec=True)
+async def test_run_checkpoints_once_after_sweep(mock_sleep, mock_hook, trigger):
     client, _ = create_client([{"Shards": [{"ShardId": SHARD_ID}, {"ShardId": CHILD_SHARD_ID}]}])
     client.get_shard_iterator.side_effect = [
         {"ShardIterator": "iterator-1"},
@@ -442,7 +441,7 @@ async def test_run_checkpoints_once_after_sweep(mock_sleep, hook_property, trigg
         {"Records": [create_record("2")], "NextShardIterator": "iterator-2-next"},
     ]
     mock_sleep.side_effect = StopPolling
-    configure_hook(hook_property, client)
+    configure_hook(mock_hook, client)
     store = configure_checkpoint_store(trigger, {})
 
     generator = trigger.run()
@@ -468,14 +467,14 @@ async def test_run_checkpoints_once_after_sweep(mock_sleep, hook_property, trigg
 
 
 @pytest.mark.asyncio
-@mock.patch.object(KinesisTrigger, "hook", new_callable=mock.PropertyMock)
-@mock.patch(f"{MODULE}.asyncio.sleep", new_callable=AsyncMock)
-async def test_checkpoint_prunes_expired_shards_on_startup(mock_sleep, hook_property, trigger):
+@mock.patch.object(KinesisTrigger, "hook", spec=KinesisHook)
+@mock.patch(f"{MODULE}.asyncio.sleep", autospec=True)
+async def test_checkpoint_prunes_expired_shards_on_startup(mock_sleep, mock_hook, trigger):
     client, _ = create_client([{"Shards": [{"ShardId": SHARD_ID}]}])
     client.get_shard_iterator.return_value = {"ShardIterator": "iterator"}
     client.get_records.return_value = {"Records": [], "NextShardIterator": "next-iterator"}
     mock_sleep.side_effect = StopPolling
-    configure_hook(hook_property, client)
+    configure_hook(mock_hook, client)
     store = configure_checkpoint_store(trigger, {SHARD_ID: "1", "expired-shard": "2"})
 
     with pytest.raises(StopPolling):
@@ -485,9 +484,9 @@ async def test_checkpoint_prunes_expired_shards_on_startup(mock_sleep, hook_prop
 
 
 @pytest.mark.asyncio
-@mock.patch.object(KinesisTrigger, "hook", new_callable=mock.PropertyMock)
-@mock.patch(f"{MODULE}.asyncio.sleep", new_callable=AsyncMock)
-async def test_checkpoint_retains_closed_parent(mock_sleep, hook_property, trigger):
+@mock.patch.object(KinesisTrigger, "hook", spec=KinesisHook)
+@mock.patch(f"{MODULE}.asyncio.sleep", autospec=True)
+async def test_checkpoint_retains_closed_parent(mock_sleep, mock_hook, trigger):
     client, _ = create_client([{"Shards": [{"ShardId": SHARD_ID}]}])
     client.get_shard_iterator.side_effect = [
         {"ShardIterator": "parent-iterator"},
@@ -504,7 +503,7 @@ async def test_checkpoint_retains_closed_parent(mock_sleep, hook_property, trigg
         },
     ]
     mock_sleep.side_effect = [None, StopPolling]
-    configure_hook(hook_property, client)
+    configure_hook(mock_hook, client)
     store = configure_checkpoint_store(trigger, {SHARD_ID: "parent-sequence"})
 
     generator = trigger.run()
@@ -521,11 +520,9 @@ async def test_checkpoint_retains_closed_parent(mock_sleep, hook_property, trigg
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("iterator_type", ["LATEST", "TRIM_HORIZON"])
-@mock.patch.object(KinesisTrigger, "hook", new_callable=mock.PropertyMock)
-@mock.patch(f"{MODULE}.asyncio.sleep", new_callable=AsyncMock)
-async def test_startup_without_checkpoint_honours_configured_position(
-    mock_sleep, hook_property, iterator_type
-):
+@mock.patch.object(KinesisTrigger, "hook", spec=KinesisHook)
+@mock.patch(f"{MODULE}.asyncio.sleep", autospec=True)
+async def test_startup_without_checkpoint_honours_configured_position(mock_sleep, mock_hook, iterator_type):
     trigger = KinesisTrigger(
         stream_name=STREAM_NAME,
         shard_iterator_type=iterator_type,
@@ -534,7 +531,7 @@ async def test_startup_without_checkpoint_honours_configured_position(
     client.get_shard_iterator.return_value = {"ShardIterator": "iterator"}
     client.get_records.return_value = {"Records": [], "NextShardIterator": "next-iterator"}
     mock_sleep.side_effect = StopPolling
-    configure_hook(hook_property, client)
+    configure_hook(mock_hook, client)
     configure_checkpoint_store(trigger, {})
 
     with pytest.raises(StopPolling):
@@ -548,9 +545,9 @@ async def test_startup_without_checkpoint_honours_configured_position(
 
 
 @pytest.mark.asyncio
-@mock.patch.object(KinesisTrigger, "hook", new_callable=mock.PropertyMock)
-@mock.patch(f"{MODULE}.asyncio.sleep", new_callable=AsyncMock)
-async def test_repeated_expired_iterators_are_recovered_from_checkpoint(mock_sleep, hook_property, trigger):
+@mock.patch.object(KinesisTrigger, "hook", spec=KinesisHook)
+@mock.patch(f"{MODULE}.asyncio.sleep", autospec=True)
+async def test_repeated_expired_iterators_are_recovered_from_checkpoint(mock_sleep, mock_hook, trigger):
     client, _ = create_client([{"Shards": [{"ShardId": SHARD_ID}]}])
     client.get_shard_iterator.side_effect = [
         {"ShardIterator": "initial-iterator"},
@@ -562,7 +559,7 @@ async def test_repeated_expired_iterators_are_recovered_from_checkpoint(mock_sle
         ExpiredIteratorException,
         {"Records": [create_record("124")], "NextShardIterator": "next-iterator"},
     ]
-    configure_hook(hook_property, client)
+    configure_hook(mock_hook, client)
     configure_checkpoint_store(trigger, {SHARD_ID: "123"})
 
     event = await anext(trigger.run())
@@ -611,9 +608,9 @@ async def test_expired_iterator_retry_limit(trigger):
 
 
 @pytest.mark.asyncio
-@mock.patch.object(KinesisTrigger, "hook", new_callable=mock.PropertyMock)
-@mock.patch(f"{MODULE}.asyncio.sleep", new_callable=AsyncMock)
-async def test_child_iterator_recovery_preserves_trim_horizon(mock_sleep, hook_property, trigger):
+@mock.patch.object(KinesisTrigger, "hook", spec=KinesisHook)
+@mock.patch(f"{MODULE}.asyncio.sleep", autospec=True)
+async def test_child_iterator_recovery_preserves_trim_horizon(mock_sleep, mock_hook, trigger):
     client, _ = create_client([{"Shards": [{"ShardId": SHARD_ID}]}])
     client.get_shard_iterator.side_effect = [
         {"ShardIterator": "parent-iterator"},
@@ -631,7 +628,7 @@ async def test_child_iterator_recovery_preserves_trim_horizon(mock_sleep, hook_p
             "NextShardIterator": "child-next-iterator",
         },
     ]
-    configure_hook(hook_property, client)
+    configure_hook(mock_hook, client)
     configure_checkpoint_store(trigger, {})
 
     event = await anext(trigger.run())
@@ -653,28 +650,28 @@ async def test_child_iterator_recovery_preserves_trim_horizon(mock_sleep, hook_p
 
 
 @pytest.mark.asyncio
-@mock.patch.object(KinesisTrigger, "hook", new_callable=mock.PropertyMock)
-@mock.patch(f"{MODULE}.asyncio.sleep", new_callable=AsyncMock)
-@mock.patch.object(KinesisTrigger, "log", new_callable=mock.PropertyMock)
-async def test_throttling_is_logged_and_paced(mock_log, mock_sleep, hook_property, trigger):
+@mock.patch.object(KinesisTrigger, "hook", spec=KinesisHook)
+@mock.patch(f"{MODULE}.asyncio.sleep", autospec=True)
+@mock.patch.object(KinesisTrigger, "log", spec=logging.Logger)
+async def test_throttling_is_logged_and_paced(mock_log, mock_sleep, mock_hook, trigger):
     client, _ = create_client([{"Shards": [{"ShardId": SHARD_ID}]}])
     client.get_shard_iterator.return_value = {"ShardIterator": "iterator"}
     client.get_records.side_effect = ProvisionedThroughputExceededException
     mock_sleep.side_effect = StopPolling
-    configure_hook(hook_property, client)
+    configure_hook(mock_hook, client)
     configure_checkpoint_store(trigger, {})
 
     with pytest.raises(StopPolling):
         await anext(trigger.run())
 
-    mock_log.return_value.warning.assert_called_once()
+    mock_log.warning.assert_called_once()
     mock_sleep.assert_awaited_once_with(10)
 
 
 @pytest.mark.asyncio
-@mock.patch.object(KinesisTrigger, "hook", new_callable=mock.PropertyMock)
-@mock.patch(f"{MODULE}.asyncio.sleep", new_callable=AsyncMock)
-async def test_closed_shard_adds_each_child_once(mock_sleep, hook_property, trigger):
+@mock.patch.object(KinesisTrigger, "hook", spec=KinesisHook)
+@mock.patch(f"{MODULE}.asyncio.sleep", autospec=True)
+async def test_closed_shard_adds_each_child_once(mock_sleep, mock_hook, trigger):
     client, _ = create_client([{"Shards": [{"ShardId": SHARD_ID}]}])
     client.get_shard_iterator.side_effect = [
         {"ShardIterator": "parent-iterator"},
@@ -688,7 +685,7 @@ async def test_closed_shard_adds_each_child_once(mock_sleep, hook_property, trig
         ],
     }
     mock_sleep.side_effect = StopPolling
-    configure_hook(hook_property, client)
+    configure_hook(mock_hook, client)
     configure_checkpoint_store(trigger, {})
 
     with pytest.raises(StopPolling):
@@ -710,9 +707,9 @@ async def test_closed_shard_adds_each_child_once(mock_sleep, hook_property, trig
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("records", [[], [create_record()]])
-@mock.patch.object(KinesisTrigger, "hook", new_callable=mock.PropertyMock)
-@mock.patch(f"{MODULE}.asyncio.sleep", new_callable=AsyncMock)
-async def test_run_sleeps_after_empty_and_busy_sweeps(mock_sleep, hook_property, records, trigger):
+@mock.patch.object(KinesisTrigger, "hook", spec=KinesisHook)
+@mock.patch(f"{MODULE}.asyncio.sleep", autospec=True)
+async def test_run_sleeps_after_empty_and_busy_sweeps(mock_sleep, mock_hook, records, trigger):
     client, _ = create_client([{"Shards": [{"ShardId": SHARD_ID}]}])
     client.get_shard_iterator.return_value = {"ShardIterator": "iterator"}
     client.get_records.return_value = {
@@ -720,7 +717,7 @@ async def test_run_sleeps_after_empty_and_busy_sweeps(mock_sleep, hook_property,
         "NextShardIterator": "next-iterator",
     }
     mock_sleep.side_effect = StopPolling
-    configure_hook(hook_property, client)
+    configure_hook(mock_hook, client)
     configure_checkpoint_store(trigger, {})
 
     generator = trigger.run()
@@ -733,9 +730,9 @@ async def test_run_sleeps_after_empty_and_busy_sweeps(mock_sleep, hook_property,
 
 
 @pytest.mark.asyncio
-@mock.patch.object(KinesisTrigger, "hook", new_callable=mock.PropertyMock, spec=True)
+@mock.patch.object(KinesisTrigger, "hook", spec=KinesisHook)
 @mock.patch(f"{MODULE}.asyncio.sleep", autospec=True)
-async def test_restart_follows_checkpointed_ancestor_across_pages(mock_sleep, hook_property, trigger):
+async def test_restart_follows_checkpointed_ancestor_across_pages(mock_sleep, mock_hook, trigger):
     checkpoint = {SHARD_ID: "100"}
     client, _ = create_client(
         [
@@ -750,7 +747,7 @@ async def test_restart_follows_checkpointed_ancestor_across_pages(mock_sleep, ho
     client.get_shard_iterator.return_value = {"ShardIterator": "iterator"}
     client.get_records.return_value = {"Records": [], "NextShardIterator": "next-iterator"}
     mock_sleep.side_effect = StopPolling
-    configure_hook(hook_property, client)
+    configure_hook(mock_hook, client)
     configure_checkpoint_store(trigger, checkpoint)
 
     with pytest.raises(StopPolling):
@@ -762,9 +759,9 @@ async def test_restart_follows_checkpointed_ancestor_across_pages(mock_sleep, ho
 
 
 @pytest.mark.asyncio
-@mock.patch.object(KinesisTrigger, "hook", new_callable=mock.PropertyMock, spec=True)
+@mock.patch.object(KinesisTrigger, "hook", spec=KinesisHook)
 @mock.patch(f"{MODULE}.asyncio.sleep", autospec=True)
-async def test_restart_drains_each_generation_once_in_order(mock_sleep, hook_property, trigger):
+async def test_restart_drains_each_generation_once_in_order(mock_sleep, mock_hook, trigger):
     client, _ = create_client(
         [
             {
@@ -788,7 +785,7 @@ async def test_restart_drains_each_generation_once_in_order(mock_sleep, hook_pro
         {"Records": [create_record("104")], "NextShardIterator": "grandchild-next"},
     ]
     mock_sleep.side_effect = [None, None, None, StopPolling]
-    configure_hook(hook_property, client)
+    configure_hook(mock_hook, client)
     configure_checkpoint_store(trigger, {SHARD_ID: "100"})
 
     generator = trigger.run()
@@ -815,9 +812,9 @@ async def test_restart_drains_each_generation_once_in_order(mock_sleep, hook_pro
 
 
 @pytest.mark.asyncio
-@mock.patch.object(KinesisTrigger, "hook", new_callable=mock.PropertyMock, spec=True)
+@mock.patch.object(KinesisTrigger, "hook", spec=KinesisHook)
 @mock.patch(f"{MODULE}.asyncio.sleep", autospec=True)
-async def test_restart_waits_for_both_merge_parents(mock_sleep, hook_property, trigger):
+async def test_restart_waits_for_both_merge_parents(mock_sleep, mock_hook, trigger):
     client, _ = create_client(
         [
             {
@@ -840,7 +837,7 @@ async def test_restart_waits_for_both_merge_parents(mock_sleep, hook_property, t
         {"Records": [create_record("101")], "ChildShards": [{"ShardId": NEW_SHARD_ID}]},
     ]
     mock_sleep.side_effect = [None, StopPolling]
-    configure_hook(hook_property, client)
+    configure_hook(mock_hook, client)
     configure_checkpoint_store(trigger, {SHARD_ID: "100"})
 
     generator = trigger.run()
@@ -858,10 +855,10 @@ async def test_restart_waits_for_both_merge_parents(mock_sleep, hook_property, t
 
 
 @pytest.mark.asyncio
-@mock.patch.object(KinesisTrigger, "hook", new_callable=mock.PropertyMock, spec=True)
+@mock.patch.object(KinesisTrigger, "hook", spec=KinesisHook)
 @mock.patch(f"{MODULE}.asyncio.sleep", autospec=True)
 async def test_restart_resumes_checkpointed_shard_and_keeps_idle_shard_at_latest(
-    mock_sleep, hook_property, trigger
+    mock_sleep, mock_hook, trigger
 ):
     checkpoint = {SHARD_ID: "100"}
     client, _ = create_client(
@@ -876,7 +873,7 @@ async def test_restart_resumes_checkpointed_shard_and_keeps_idle_shard_at_latest
     ]
     client.get_records.return_value = {"Records": [], "NextShardIterator": "next-iterator"}
     mock_sleep.side_effect = StopPolling
-    configure_hook(hook_property, client)
+    configure_hook(mock_hook, client)
     configure_checkpoint_store(trigger, checkpoint)
 
     with pytest.raises(StopPolling):
@@ -896,9 +893,9 @@ async def test_restart_resumes_checkpointed_shard_and_keeps_idle_shard_at_latest
 
 
 @pytest.mark.asyncio
-@mock.patch.object(KinesisTrigger, "hook", new_callable=mock.PropertyMock, spec=True)
+@mock.patch.object(KinesisTrigger, "hook", spec=KinesisHook)
 @mock.patch(f"{MODULE}.asyncio.sleep", autospec=True)
-async def test_descendant_expired_iterator_keeps_trim_horizon(mock_sleep, hook_property, trigger):
+async def test_descendant_expired_iterator_keeps_trim_horizon(mock_sleep, mock_hook, trigger):
     """A descendant of a checkpointed shard keeps TRIM_HORIZON after iterator expiry."""
     checkpoint = {SHARD_ID: "100"}
     client, _ = create_client([{"Shards": [{"ShardId": NEW_SHARD_ID, "ParentShardId": SHARD_ID}]}])
@@ -913,7 +910,7 @@ async def test_descendant_expired_iterator_keeps_trim_horizon(mock_sleep, hook_p
         {"Records": [create_record("101")], "NextShardIterator": "next-iterator"},
     ]
     mock_sleep.side_effect = StopPolling
-    configure_hook(hook_property, client)
+    configure_hook(mock_hook, client)
     store = configure_checkpoint_store(trigger, checkpoint)
 
     generator = trigger.run()

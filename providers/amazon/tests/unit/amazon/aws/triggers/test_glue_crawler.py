@@ -53,8 +53,8 @@ class TestGlueCrawlerCompleteTrigger:
     @mock.patch.object(GlueCrawlerHook, "get_waiter", autospec=True)
     @mock.patch.object(GlueCrawlerHook, "get_async_conn", autospec=True)
     async def test_run_success(self, mock_async_conn, mock_get_waiter):
-        mock_async_conn.return_value.__aenter__.return_value = mock.MagicMock()
-        mock_get_waiter.return_value.wait = AsyncMock()
+        mock_async_conn.return_value.__aenter__.return_value = mock.sentinel.client
+        mock_get_waiter.return_value.wait = AsyncMock(spec=["__call__"])
         crawler_name = "test_crawler"
         trigger = GlueCrawlerCompleteTrigger(crawler_name=crawler_name)
 

@@ -146,6 +146,13 @@ def test_consistent_trees_have_no_problems(wiki, tree_name):
     assert wiki.check_tree(*build_tree(wiki, tree=getattr(wiki, tree_name))) == []
 
 
+def test_lack_of_consensus_is_a_state_of_aips_only(wiki):
+    folder = folder_of(wiki, "Lack of consensus")
+
+    assert wiki.AIP_TREE.get_label(folder) == "airflow-improvement-proposal/lack-of-consensus"
+    assert "Lack of consensus" not in {f.badge for f in wiki.ADIP_TREE.folders}
+
+
 def test_page_directly_under_the_aip_index_is_reported(wiki):
     stray = wiki.Page("99", "AIP-200 New")
     problems = wiki.check_tree(*build_tree(wiki, index_children=[stray]))

@@ -479,7 +479,7 @@ class TestCloudRemoteLogIO:
         assert dag_dir.exists()
 
     @mock.patch("airflow.sdk.log.relative_path_from_logger", autospec=True)
-    @mock.patch.object(CloudWatchRemoteLogIO, "handler", new_callable=mock.PropertyMock)
+    @mock.patch.object(CloudWatchRemoteLogIO, "handler", spec=CloudWatchLogHandler)
     def test_processors_skip_log_file_outside_base_log_folder(self, mock_handler, mock_relative_path):
         mock_relative_path.side_effect = ValueError("'/elsewhere/x.log' is not in the subpath of '/logs'")
         subject = CloudWatchRemoteLogIO(
@@ -488,10 +488,10 @@ class TestCloudRemoteLogIO:
         )
         event = {"event": "Hi"}
 
-        result = subject.processors[0](mock.MagicMock(), "info", event)
+        result = subject.processors[0](mock.sentinel.logger, "info", event)
 
         assert result is event
-        mock_handler.return_value.handle.assert_not_called()
+        mock_handler.handle.assert_not_called()
 
     @time_machine.travel(timezone.datetime(2025, 3, 27, 21, 58, 1, 2345), tick=False)
     def test_log_message(self):
@@ -1114,6 +1114,9 @@ class TestCloudWatchPerStreamFlush:
             base_log_folder=tmp_path,
             log_group_arn=TASKS_ARN,
             delete_local_copy=False,
+            # On a loaded CI worker the default interval can pass mid-test and send batches the test
+            # expects only an upload or close to send.
+            send_interval=3600,
         )
         self._ios.append(io)
         return io
@@ -1561,7 +1564,8 @@ class TestCloudWatchPerStreamFlush:
             assert _events(logs) == [f"line-{i}" for i in range(20)]
 
     def test_default_send_interval_is_short_and_configurable(self, tmp_path):
-        default_io = self._make_io(tmp_path)
+        default_io = CloudWatchRemoteLogIO(base_log_folder=tmp_path, log_group_arn=TASKS_ARN)
+        self._ios.append(default_io)
         assert default_io.handler.send_interval == 5
 
         with conf_vars(

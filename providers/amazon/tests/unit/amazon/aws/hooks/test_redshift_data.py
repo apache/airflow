@@ -29,6 +29,8 @@ from airflow.providers.amazon.aws.hooks.redshift_data import (
     RedshiftDataQueryFailedError,
 )
 
+from unit.amazon.aws.utils.boto_specs import get_client_class
+
 SQL = "sql"
 DATABASE = "database"
 STATEMENT_ID = "statement_id"
@@ -46,7 +48,10 @@ class TestRedshiftDataHook:
         assert conn is hook.conn  # Cached property
         assert conn is hook.get_conn()  # Same object as returned by `conn` property
 
-    @mock.patch("airflow.providers.amazon.aws.hooks.redshift_data.RedshiftDataHook.conn")
+    @mock.patch(
+        "airflow.providers.amazon.aws.hooks.redshift_data.RedshiftDataHook.conn",
+        spec=get_client_class("redshift-data"),
+    )
     def test_execute_without_waiting(self, mock_conn):
         mock_conn.execute_statement.return_value = {"Id": STATEMENT_ID}
         cluster_identifier = "cluster_identifier"
@@ -76,7 +81,10 @@ class TestRedshiftDataHook:
             (None, None, "some_session_id"),
         ],
     )
-    @mock.patch("airflow.providers.amazon.aws.hooks.redshift_data.RedshiftDataHook.conn")
+    @mock.patch(
+        "airflow.providers.amazon.aws.hooks.redshift_data.RedshiftDataHook.conn",
+        spec=get_client_class("redshift-data"),
+    )
     def test_execute_requires_one_of_cluster_identifier_or_workgroup_name_or_session_id(
         self, mock_conn, cluster_identifier, workgroup_name, session_id
     ):
@@ -104,7 +112,10 @@ class TestRedshiftDataHook:
             (None, None, "some_session_id"),
         ],
     )
-    @mock.patch("airflow.providers.amazon.aws.hooks.redshift_data.RedshiftDataHook.conn")
+    @mock.patch(
+        "airflow.providers.amazon.aws.hooks.redshift_data.RedshiftDataHook.conn",
+        spec=get_client_class("redshift-data"),
+    )
     def test_execute_session_keep_alive_seconds_valid(
         self, mock_conn, cluster_identifier, workgroup_name, session_id
     ):
@@ -122,7 +133,10 @@ class TestRedshiftDataHook:
                 session_id=session_id,
             )
 
-    @mock.patch("airflow.providers.amazon.aws.hooks.redshift_data.RedshiftDataHook.conn")
+    @mock.patch(
+        "airflow.providers.amazon.aws.hooks.redshift_data.RedshiftDataHook.conn",
+        spec=get_client_class("redshift-data"),
+    )
     def test_execute_session_id_valid(self, mock_conn):
         mock_conn.execute_statement.return_value = {"Id": STATEMENT_ID}
         cluster_identifier = "cluster_identifier"
@@ -138,7 +152,10 @@ class TestRedshiftDataHook:
                 session_id="not_a_uuid",
             )
 
-    @mock.patch("airflow.providers.amazon.aws.hooks.redshift_data.RedshiftDataHook.conn")
+    @mock.patch(
+        "airflow.providers.amazon.aws.hooks.redshift_data.RedshiftDataHook.conn",
+        spec=get_client_class("redshift-data"),
+    )
     def test_execute_with_all_parameters_cluster_identifier(self, mock_conn):
         cluster_identifier = "cluster_identifier"
         db_user = "db_user"
@@ -173,7 +190,10 @@ class TestRedshiftDataHook:
             Id=STATEMENT_ID,
         )
 
-    @mock.patch("airflow.providers.amazon.aws.hooks.redshift_data.RedshiftDataHook.conn")
+    @mock.patch(
+        "airflow.providers.amazon.aws.hooks.redshift_data.RedshiftDataHook.conn",
+        spec=get_client_class("redshift-data"),
+    )
     def test_execute_with_all_parameters_workgroup_name(self, mock_conn):
         workgroup_name = "workgroup_name"
         db_user = "db_user"
@@ -208,7 +228,10 @@ class TestRedshiftDataHook:
             Id=STATEMENT_ID,
         )
 
-    @mock.patch("airflow.providers.amazon.aws.hooks.redshift_data.RedshiftDataHook.conn")
+    @mock.patch(
+        "airflow.providers.amazon.aws.hooks.redshift_data.RedshiftDataHook.conn",
+        spec=get_client_class("redshift-data"),
+    )
     def test_execute_with_new_session(self, mock_conn):
         cluster_identifier = "cluster_identifier"
         db_user = "db_user"
@@ -247,7 +270,10 @@ class TestRedshiftDataHook:
             Id=STATEMENT_ID,
         )
 
-    @mock.patch("airflow.providers.amazon.aws.hooks.redshift_data.RedshiftDataHook.conn")
+    @mock.patch(
+        "airflow.providers.amazon.aws.hooks.redshift_data.RedshiftDataHook.conn",
+        spec=get_client_class("redshift-data"),
+    )
     def test_execute_reuse_session(self, mock_conn):
         statement_name = "statement_name"
         parameters = [{"name": "id", "value": "1"}]
@@ -277,7 +303,10 @@ class TestRedshiftDataHook:
         )
 
     @mock.patch("airflow.providers.amazon.aws.hooks.redshift_data.send_sql_hook_lineage", autospec=True)
-    @mock.patch("airflow.providers.amazon.aws.hooks.redshift_data.RedshiftDataHook.conn")
+    @mock.patch(
+        "airflow.providers.amazon.aws.hooks.redshift_data.RedshiftDataHook.conn",
+        spec=get_client_class("redshift-data"),
+    )
     def test_execute_query_hook_lineage(self, mock_conn, mock_send_lineage):
         mock_conn.execute_statement.return_value = {"Id": STATEMENT_ID}
         hook = RedshiftDataHook()
@@ -300,7 +329,10 @@ class TestRedshiftDataHook:
             "session_id": None,
         }
 
-    @mock.patch("airflow.providers.amazon.aws.hooks.redshift_data.RedshiftDataHook.conn")
+    @mock.patch(
+        "airflow.providers.amazon.aws.hooks.redshift_data.RedshiftDataHook.conn",
+        spec=get_client_class("redshift-data"),
+    )
     def test_batch_execute(self, mock_conn):
         mock_conn.execute_statement.return_value = {"Id": STATEMENT_ID}
         mock_conn.describe_statement.return_value = {"Status": "FINISHED"}
@@ -329,7 +361,10 @@ class TestRedshiftDataHook:
             WithEvent=False,
         )
 
-    @mock.patch("airflow.providers.amazon.aws.hooks.redshift_data.RedshiftDataHook.conn")
+    @mock.patch(
+        "airflow.providers.amazon.aws.hooks.redshift_data.RedshiftDataHook.conn",
+        spec=get_client_class("redshift-data"),
+    )
     def test_get_table_primary_key_no_token(self, mock_conn):
         table = "table"
         schema = "schema"
@@ -357,7 +392,10 @@ class TestRedshiftDataHook:
 
         mock_conn.get_statement_result.assert_called_once_with(Id=STATEMENT_ID)
 
-    @mock.patch("airflow.providers.amazon.aws.hooks.redshift_data.RedshiftDataHook.conn")
+    @mock.patch(
+        "airflow.providers.amazon.aws.hooks.redshift_data.RedshiftDataHook.conn",
+        spec=get_client_class("redshift-data"),
+    )
     def test_get_table_primary_key_with_token(self, mock_conn):
         table = "table"
         schema = "schema"
@@ -399,7 +437,10 @@ class TestRedshiftDataHook:
             (dict(Id=STATEMENT_ID, NextToken="token2"),),
         ]
 
-    @mock.patch("airflow.providers.amazon.aws.hooks.redshift_data.RedshiftDataHook.conn")
+    @mock.patch(
+        "airflow.providers.amazon.aws.hooks.redshift_data.RedshiftDataHook.conn",
+        spec=get_client_class("redshift-data"),
+    )
     def test_result_num_rows(self, mock_conn, caplog):
         cluster_identifier = "cluster_identifier"
         db_user = "db_user"
@@ -473,7 +514,6 @@ class TestRedshiftDataHook:
     async def test_check_query_is_finished_async(self, mock_is_still_running, mock_conn):
         hook = RedshiftDataHook()
         mock_is_still_running.return_value = False
-        mock_conn.describe_statement = mock.AsyncMock()
         mock_conn.return_value.__aenter__.return_value.describe_statement.return_value = {
             "Id": "uuid",
             "Status": "FINISHED",

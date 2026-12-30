@@ -25,6 +25,18 @@
 Changelog
 ---------
 
+1.24.1
+......
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Support Airflow 2 in asynchronous hook lookup (#80155)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Add specs to mocks in common, snowflake and other provider tests (#79912)``
+
 1.24.0
 ......
 

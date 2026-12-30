@@ -106,7 +106,7 @@ class TestAnalyticDBSparkHook:
         )
         assert res_data == except_data
 
-    @mock.patch(ADB_SPARK_STRING.format("AnalyticDBSparkHook.get_adb_spark_client"))
+    @mock.patch(ADB_SPARK_STRING.format("AnalyticDBSparkHook.get_adb_spark_client"), autospec=True)
     def test_submit_spark_app(self, mock_service):
         """Test submit_spark_app function works as expected."""
         # Given
@@ -119,9 +119,9 @@ class TestAnalyticDBSparkHook:
 
         # Then
         assert isinstance(res, SubmitSparkAppResponse)
-        mock_service.assert_called_once_with()
+        mock_service.assert_called_once_with(mock.ANY)
 
-    @mock.patch(ADB_SPARK_STRING.format("AnalyticDBSparkHook.get_adb_spark_client"))
+    @mock.patch(ADB_SPARK_STRING.format("AnalyticDBSparkHook.get_adb_spark_client"), autospec=True)
     def test_submit_spark_sql(self, mock_service):
         """Test submit_spark_app function works as expected."""
         # Given
@@ -134,9 +134,9 @@ class TestAnalyticDBSparkHook:
 
         # Then
         assert isinstance(res, SubmitSparkAppResponse)
-        mock_service.assert_called_once_with()
+        mock_service.assert_called_once_with(mock.ANY)
 
-    @mock.patch(ADB_SPARK_STRING.format("AnalyticDBSparkHook.get_adb_spark_client"))
+    @mock.patch(ADB_SPARK_STRING.format("AnalyticDBSparkHook.get_adb_spark_client"), autospec=True)
     def test_get_spark_state(self, mock_service):
         """Test get_spark_state function works as expected."""
         # Given
@@ -151,9 +151,9 @@ class TestAnalyticDBSparkHook:
 
         # Then
         assert res == "RUNNING"
-        mock_service.assert_called_once_with()
+        mock_service.assert_called_once_with(mock.ANY)
 
-    @mock.patch(ADB_SPARK_STRING.format("AnalyticDBSparkHook.get_adb_spark_client"))
+    @mock.patch(ADB_SPARK_STRING.format("AnalyticDBSparkHook.get_adb_spark_client"), autospec=True)
     def test_get_spark_web_ui_address(self, mock_service):
         """Test get_spark_web_ui_address function works as expected."""
         # Given
@@ -170,9 +170,9 @@ class TestAnalyticDBSparkHook:
 
         # Then
         assert res == "https://mock-web-ui-address.com"
-        mock_service.assert_called_once_with()
+        mock_service.assert_called_once_with(mock.ANY)
 
-    @mock.patch(ADB_SPARK_STRING.format("AnalyticDBSparkHook.get_adb_spark_client"))
+    @mock.patch(ADB_SPARK_STRING.format("AnalyticDBSparkHook.get_adb_spark_client"), autospec=True)
     def test_get_spark_log(self, mock_service):
         """Test get_spark_log function works as expected."""
         # Given
@@ -187,9 +187,9 @@ class TestAnalyticDBSparkHook:
 
         # Then
         assert res == "Pi is 3.14"
-        mock_service.assert_called_once_with()
+        mock_service.assert_called_once_with(mock.ANY)
 
-    @mock.patch(ADB_SPARK_STRING.format("AnalyticDBSparkHook.get_adb_spark_client"))
+    @mock.patch(ADB_SPARK_STRING.format("AnalyticDBSparkHook.get_adb_spark_client"), autospec=True)
     def test_kill_spark_app(self, mock_service):
         """Test kill_spark_app function works as expected."""
         # Given
@@ -201,4 +201,4 @@ class TestAnalyticDBSparkHook:
         self.hook.kill_spark_app(MOCK_ADB_SPARK_ID)
 
         # Then
-        mock_service.assert_called_once_with()
+        mock_service.assert_called_once_with(mock.ANY)

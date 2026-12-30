@@ -169,7 +169,8 @@ Where it fits in this provider
        or more downstream tasks -- a one-option pick is refused. Describe each branch in
        ``branches`` and set a
        ``decision_policy`` (experimental, see :ref:`howto/stability`) so an unsure pick goes
-       to a person instead of branching; see :doc:`operators/llm_branch`.
+       to a person, or to the next connection with ``on_uncertain="fallback"``, instead of
+       branching; see :doc:`operators/llm_branch`.
    * - :class:`~airflow.providers.common.ai.operators.llm.LLMOperator` /
        :class:`~airflow.providers.common.ai.operators.agent.AgentOperator` with a typed
        ``output_type``
@@ -210,8 +211,10 @@ field reports none at all, because there the probability is the answer.
 
 Two surfaces act on it for you. :class:`~airflow.providers.common.ai.operators.llm_branch.LLMBranchOperator`
 and :class:`~airflow.providers.common.ai.operators.llm.LLMOperator` take a
-``decision_policy`` whose ``min_confidence`` sends an unsure answer to a person, or fails
-the task, before anything downstream runs on it, and record the confidence, the
+``decision_policy`` whose ``min_confidence`` sends an unsure answer to a person, fails
+the task, or, with ``on_uncertain="fallback"``, asks the next connection in
+``fallback_conn_ids`` (see :ref:`provider-fallback-uncertain`), before anything downstream
+runs on it, and record the confidence, the
 probabilities and the bar in the ``decision`` XCom (see :doc:`operators/llm_branch`).
 ``decision_policy`` and the per-option ``BranchOption.min_confidence`` are experimental;
 see :ref:`howto/stability`.

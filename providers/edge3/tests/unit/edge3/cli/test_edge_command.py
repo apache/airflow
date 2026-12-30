@@ -36,8 +36,8 @@ class TestWorkerAdminExitCodes:
     @pytest.fixture(autouse=True)
     def _stub_db_checks(self):
         with (
-            mock.patch.object(edge_command, "_check_valid_db_connection"),
-            mock.patch.object(edge_command, "_check_if_registered_edge_host"),
+            mock.patch.object(edge_command, "_check_valid_db_connection", autospec=True),
+            mock.patch.object(edge_command, "_check_if_registered_edge_host", autospec=True),
         ):
             yield
 
@@ -83,6 +83,7 @@ class TestWorkerAdminExitCodes:
         with mock.patch(
             f"airflow.providers.edge3.models.edge_worker.{model_attr}",
             side_effect=TypeError(message),
+            autospec=True,
         ):
             with pytest.raises(SystemExit) as exc_info:
                 cli_func(args)

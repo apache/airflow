@@ -83,8 +83,6 @@ class TestSesNotifier:
         """Test async notification sends correctly."""
         notifier = SesNotifier(**TEST_EMAIL_PARAMS)
         with mock.patch("airflow.providers.amazon.aws.notifications.ses.SesHook", autospec=True) as mock_hook:
-            mock_hook.return_value.asend_email = mock.AsyncMock()
-
             await notifier.async_notify({})
 
             mock_hook.return_value.asend_email.assert_called_once_with(**TEST_EMAIL_PARAMS, **HOOK_DEFAULTS)

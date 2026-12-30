@@ -185,7 +185,8 @@ Dag and task options
         Queue:    "golang",
     })
 
-    loaded := dag.Task(loadRows, airflow.Inputs(summarized), airflow.TaskSpec{Retries: 2})
+    retries := 2
+    loaded := dag.Task(loadRows, airflow.Inputs(summarized), airflow.TaskSpec{Retries: &retries})
 
 ``Schedule`` accepts ``@once``, ``@continuous``, a cron preset such as ``@daily``, or a cron expression. Leave it
 empty for a Dag that only runs when triggered. A cron schedule runs in UTC.
