@@ -384,6 +384,49 @@ If you have a custom config file and wish to use it in your Airflow instance, yo
 2) If your config file has a different name than ``airflow.cfg``, adjust the filename in
    ``AIRFLOW_CONFIG: '/opt/airflow/config/airflow.cfg'``
 
+.. _docker-compose-dag-processor-api:
+
+Running the Dag processor without database access
+=================================================
+
+By default the Dag processor connects to the metadata database. It can use the API server instead, so
+that the code in your Dag files runs in a container without the database password, the Fernet key or the
+JWT signing key. This needs Docker Compose 2.24.4 or newer.
+
+.. jinja:: quick_start_ctx
+
+    1) Download `docker-compose.dag-processor-api.yaml <{{ doc_root_url }}docker-compose.dag-processor-api.yaml>`__
+       next to your ``docker-compose.yaml``:
+
+    .. code-block:: bash
+
+        curl -LfO '{{ doc_root_url }}docker-compose.dag-processor-api.yaml'
+
+2) Add this line to the ``.env`` file. On Windows, separate the two files with ``;``.
+
+.. code-block:: text
+
+    COMPOSE_FILE=docker-compose.yaml:docker-compose.dag-processor-api.yaml
+
+3) Run ``docker compose up``.
+
+This replaces the ``airflow-dag-processor`` container and adds ``airflow-dag-processor-provisioner``, which
+has the credentials: it stores your Dag bundles in the database and issues the token that the Dag
+processor uses. To go back, remove the line and run ``docker compose up --remove-orphans``.
+
+The Dag processor no longer receives everything in ``docker-compose.yaml`` and ``.env``:
+
+- It gets only the settings listed in ``docker-compose.dag-processor-api.yaml``. Set those in ``.env``, not in
+  ``docker-compose.yaml``, so that all services use the same value. For example, set
+  ``AIRFLOW__CORE__LOAD_EXAMPLES=false`` or ``AIRFLOW__DAG_PROCESSOR__DAG_BUNDLE_CONFIG_LIST`` there. Add any
+  other setting it needs to that file.
+- It does not see the ``./config`` folder, because ``airflow.cfg`` can hold credentials. If you use cluster
+  policies, mount ``airflow_local_settings.py`` as shown in that file. Otherwise the Dag processor does not
+  apply them.
+
+Run ``docker compose up`` again after changing the Dag bundles, so that the new ones are stored before the
+Dag processor starts. See :ref:`dag-processor-api-credentials` for how this mode works.
+
 Networking
 ==========
 

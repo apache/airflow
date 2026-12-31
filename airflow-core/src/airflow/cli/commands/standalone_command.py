@@ -26,14 +26,17 @@ import subprocess
 import threading
 import time
 from collections import deque
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+import httpx2
 import psutil
 from termcolor import colored
 
 from airflow.api_fastapi.app import create_auth_manager
-from airflow.configuration import conf
+from airflow.configuration import AIRFLOW_HOME, conf
 from airflow.executors import executor_constants
+from airflow.executors.base_executor import get_execution_api_server_url
 from airflow.executors.executor_loader import ExecutorLoader
 from airflow.jobs.dag_processor_job_runner import DagProcessorJobRunner
 from airflow.jobs.job import most_recent_job
@@ -43,12 +46,15 @@ from airflow.utils import db
 from airflow.utils.providers_configuration_loader import providers_configuration_loaded
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from airflow.jobs.base_job_runner import BaseJobRunner
 
 FORCE_COLOR = bool(os.environ.get("FORCE_COLOR", ""))
 NO_COLOR = bool(os.environ.get("NO_COLOR", ""))
 
 REFRESH_INTERVAL_ENV_VAR = "AIRFLOW__DAG_PROCESSOR__REFRESH_INTERVAL"
+TOKEN_FILE_ENV_VAR = "AIRFLOW__DAG_PROCESSOR__EXECUTION_API_TOKEN_FILE"
 
 
 class StandaloneCommand:
@@ -80,6 +86,7 @@ class StandaloneCommand:
         env = self.calculate_env()
         self.find_user_info()
         self.initialize_database()
+        processor_uses_api = conf.getboolean("dag_processor", "use_execution_api")
         # Set up commands to run
         self.subcommands["scheduler"] = SubCommand(
             self,
@@ -91,7 +98,8 @@ class StandaloneCommand:
             self,
             name="dag-processor",
             command=["dag-processor"],
-            env=env,
+            env=self.provision_dag_processor(env) if processor_uses_api else env,
+            can_start=self.is_execution_api_ready if processor_uses_api else None,
         )
         self.subcommands["api-server"] = SubCommand(
             self,
@@ -156,11 +164,12 @@ class StandaloneCommand:
         """
         self._print_shutdown_output("Shutting down components")
         try:
-            for command in self.subcommands.values():
-                command.stop()
-            deadline = time.monotonic() + conf.getfloat("core", "killed_task_cleanup_time")
-            for command in self.subcommands.values():
-                command.join(max(0.0, deadline - time.monotonic()))
+            for commands in self._get_stop_groups():
+                for command in commands:
+                    command.stop()
+                deadline = time.monotonic() + conf.getfloat("core", "killed_task_cleanup_time")
+                for command in commands:
+                    command.join(max(0.0, deadline - time.monotonic()))
         except KeyboardInterrupt:
             # Kill them all: some may not have been stopped yet, and before Python 3.13 an
             # interrupted Thread.join() can mark a running thread as stopped.
@@ -176,6 +185,16 @@ class StandaloneCommand:
         with contextlib.suppress(KeyboardInterrupt):
             for command in alive:
                 command.join()
+
+    def _get_stop_groups(self) -> list[list[SubCommand]]:
+        """Return the components in the order to stop them; those in one group stop together."""
+        commands = list(self.subcommands.values())
+        if not conf.getboolean("dag_processor", "use_execution_api"):
+            return [commands]
+        # The processor ends its Job through the API server. Without that, the next start waits for the
+        # Job's heartbeat to expire.
+        processor = self.subcommands["dag-processor"]
+        return [[processor], [command for command in commands if command is not processor]]
 
     def _print_shutdown_output(self, output: str) -> None:
         # Shutdown must go on when the terminal or pipe that output goes to is gone.
@@ -205,6 +224,7 @@ class StandaloneCommand:
             "api-server": "magenta",
             "scheduler": "blue",
             "dag-processor": "yellow",
+            "dag-processor-token": "yellow",
             "triggerer": "cyan",
             "standalone": "white",
         }
@@ -306,6 +326,48 @@ class StandaloneCommand:
         db.initdb()
         self.print_output("standalone", "Database ready")
 
+    def provision_dag_processor(self, env: dict[str, str]) -> dict[str, str]:
+        """
+        Set up what a Dag processor using the Execution API needs, and return its environment.
+
+        A token file the user configured is left to whatever issues it.
+        """
+        self._run_setup_command(["dag-processor-sync-bundles"], env)
+        token_file = conf.get("dag_processor", "execution_api_token_file", fallback=None)
+        if not token_file:
+            token_file = str(Path(AIRFLOW_HOME) / "standalone_dag_processor.jwt")
+            issue_token = ["dag-processor-token", "--token-file", token_file]
+            self._run_setup_command(issue_token, env)
+            self.subcommands["dag-processor-token"] = SubCommand(
+                self, name="dag-processor-token", command=[*issue_token, "--rotate"], env=env
+            )
+        self.print_output(
+            "standalone",
+            f"The Dag processor starts once the Execution API responds at {get_execution_api_server_url()}",
+        )
+        return {**env, TOKEN_FILE_ENV_VAR: token_file}
+
+    @staticmethod
+    def _run_setup_command(command: list[str], env: dict[str, str]) -> None:
+        returncode = subprocess.run(["airflow", *command], env=env, check=False).returncode
+        if returncode:
+            raise SystemExit(
+                f"Could not set up the Dag processor: `airflow {' '.join(command)}` "
+                f"exited with code {returncode}. Its output is above."
+            )
+
+    @staticmethod
+    def is_execution_api_ready() -> bool:
+        """Check that the Execution API answers at the URL the Dag processor will use."""
+        try:
+            # Certificates are left to the processor, which reports a bad one instead of never starting.
+            response = httpx2.get(
+                f"{get_execution_api_server_url().rstrip('/')}/health", timeout=1, verify=False
+            )
+        except httpx2.HTTPError:
+            return False
+        return response.is_success
+
     def is_ready(self):
         """
         Detect when all Airflow components are ready to serve.
@@ -376,20 +438,31 @@ class SubCommand(threading.Thread):
     Each process runs in its own session, so that when it dies the children it
     leaves behind (executor workers, task runners, the trigger runner) can be killed with it.
     Otherwise they would keep running and keep its output pipe open.
+
+    :param can_start: If given, polled before every start until it returns ``True``.
     """
 
+    start_poll_seconds = 0.5
     restart_backoff_initial = 1.0
     restart_backoff_max = 60.0
     stable_run_seconds = 60.0
     # How long children may keep running after the process exits during stop().
     stop_grace_seconds = 10.0
 
-    def __init__(self, parent, name: str, command: list[str], env: dict[str, str]):
+    def __init__(
+        self,
+        parent,
+        name: str,
+        command: list[str],
+        env: dict[str, str],
+        can_start: Callable[[], bool] | None = None,
+    ):
         super().__init__()
         self.parent = parent
         self.name = name
         self.command = command
         self.env = env
+        self.can_start = can_start
         self.process: subprocess.Popen[bytes] | None = None
         self._stopping = threading.Event()
         # Guards spawning against stop(), so no process is started after stop() returns.
@@ -399,6 +472,9 @@ class SubCommand(threading.Thread):
         """Run the process, capture its output to a queue, and restart it if it exits."""
         backoff = self.restart_backoff_initial
         while True:
+            while self.can_start is not None and not self.can_start():
+                if self._stopping.wait(self.start_poll_seconds):
+                    return
             with self._lock:
                 if self._stopping.is_set():
                     return

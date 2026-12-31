@@ -698,19 +698,27 @@ def _insert_bundles_if_missing(names: list[str], *, session: Session) -> None:
 
 
 class DagBundlesManager(LoggingMixin):
-    """Manager for DAG bundles."""
+    """
+    Manager for DAG bundles.
+
+    :param allow_unimportable_bundles: Keep a configured bundle whose class cannot be imported here, so that
+        ``sync_bundles_to_db`` stores it without a view URL. This manager still cannot build that bundle.
+    """
 
     def __init__(
         self,
         *args,
         bundle_names: Collection[str] | None = None,
         bundle_context: Callable[[str], AbstractContextManager] | None = None,
+        allow_unimportable_bundles: bool = False,
         **kwargs,
     ):
         super().__init__(*args, **kwargs)
         self._bundle_names = bundle_names
         self._bundle_context = bundle_context or (lambda _: nullcontext())
+        self._allow_unimportable_bundles = allow_unimportable_bundles
         self._bundle_config: dict[str, _InternalBundleConfig] = {}
+        self._unimportable_bundles: dict[str, _ExternalBundleConfig] = {}
         self._pending_template_updates: dict[str, BaseDagBundle | None] = {}
         self.parse_config()
 
@@ -730,8 +738,25 @@ class DagBundlesManager(LoggingMixin):
             for name, config in snapshot.configs.items()
             if self._bundle_names is None or name in self._bundle_names
         ]
-        if self._bundle_config.keys() != {config.name for config in selected}:
-            self._bundle_config = {config.name: _build_internal_bundle_config(config) for config in selected}
+        loaded_names = self._bundle_config.keys() | self._unimportable_bundles.keys()
+        if loaded_names != {config.name for config in selected}:
+            bundle_config: dict[str, _InternalBundleConfig] = {}
+            unimportable_bundles: dict[str, _ExternalBundleConfig] = {}
+            for config in selected:
+                try:
+                    bundle_config[config.name] = _build_internal_bundle_config(config)
+                except ImportError:
+                    if not self._allow_unimportable_bundles:
+                        raise
+                    self.log.warning(
+                        "Cannot import class %s of Dag bundle %s; storing the bundle without a view URL",
+                        config.classpath,
+                        config.name,
+                        exc_info=True,
+                    )
+                    unimportable_bundles[config.name] = config
+            self._bundle_config = bundle_config
+            self._unimportable_bundles = unimportable_bundles
             self.log.info("DAG bundles loaded: %s", ", ".join(self._bundle_config))
         self._snapshot = snapshot
 
@@ -800,9 +825,17 @@ class DagBundlesManager(LoggingMixin):
                 self.log.exception("Error creating bundle '%s': %s", name, e)
                 pending_templates[name] = bundle_instance
 
+        configs: dict[str, _InternalBundleConfig | _ExternalBundleConfig] = {
+            **self._bundle_config,
+            **self._unimportable_bundles,
+        }
         existing_names = set(session.scalars(select(DagBundleModel.name)))
         # Periodic syncs have templates only for the new bundles this processor parses, but store every one.
-        names_to_store = templates.keys() if bundle_instances is None else self._bundle_config.keys()
+        names_to_store = (
+            templates.keys() | self._unimportable_bundles.keys()
+            if bundle_instances is None
+            else configs.keys()
+        )
         # Sorted so that concurrent Dag processors take the key locks in the same order.
         if new_names := sorted(names_to_store - existing_names):
             _insert_bundles_if_missing(new_names, session=session)
@@ -822,7 +855,7 @@ class DagBundlesManager(LoggingMixin):
         # The stored bundle would then be disabled below as no longer configured, and its import errors
         # deleted. Comparing the names in the database finds it under any collation; a name it returns
         # unchanged was inserted by another Dag processor since `stored` was read.
-        if missing := sorted(set(self._bundle_config) - stored.keys()):
+        if missing := sorted(configs.keys() - stored.keys()):
             if colliding := sorted(
                 name
                 for name in session.scalars(
@@ -839,7 +872,7 @@ class DagBundlesManager(LoggingMixin):
             for bundle in stored.values()
         }
 
-        requested_teams = {config.team_name for config in self._bundle_config.values() if config.team_name}
+        requested_teams = {config.team_name for config in configs.values() if config.team_name}
         teams = (
             {team.name: team for team in session.scalars(select(Team).where(Team.name.in_(requested_teams)))}
             if requested_teams
@@ -849,7 +882,7 @@ class DagBundlesManager(LoggingMixin):
             if team_name not in teams:
                 raise _bundle_item_exc(f"Team '{team_name}' does not exist")
 
-        for name, config in self._bundle_config.items():
+        for name, config in configs.items():
             team = teams.get(config.team_name) if config.team_name else None
 
             if (bundle := stored.pop(name, None)) is None:
@@ -858,7 +891,7 @@ class DagBundlesManager(LoggingMixin):
             if name in templates:
                 new_template, new_params = templates[name]
             else:
-                # Template failure does not mean the bundle was removed from configuration.
+                # Having no template here does not mean the bundle was removed from configuration.
                 new_template, new_params = bundle.signed_url_template, bundle.template_params
 
             bundle.active = True

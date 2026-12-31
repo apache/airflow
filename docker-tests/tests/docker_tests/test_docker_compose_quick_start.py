@@ -40,6 +40,9 @@ AIRFLOW_WWW_USER_USERNAME = os.environ.get("_AIRFLOW_WWW_USER_USERNAME", "airflo
 AIRFLOW_WWW_USER_PASSWORD = os.environ.get("_AIRFLOW_WWW_USER_PASSWORD", "airflow")
 DAG_ID = "example_simplest_dag"
 DAG_RUN_ID = "test_dag_run_id"
+DOCKER_COMPOSE_DOCS = AIRFLOW_ROOT_PATH / "airflow-core" / "docs" / "howto" / "docker-compose"
+QUICK_START = "docker-compose.yaml"
+DAG_PROCESSOR_API_OVERRIDE = "docker-compose.dag-processor-api.yaml"
 
 
 def api_request(
@@ -71,16 +74,33 @@ def wait_for_terminal_dag_state(dag_id, dag_run_id):
             break
 
 
-def test_trigger_dag_and_wait_for_result(default_docker_image, tmp_path_factory, monkeypatch):
+def wait_for_parsed_dag(dag_id):
+    for _ in range(300):
+        try:
+            api_request("GET", f"dags/{dag_id}")
+            return
+        except requests.HTTPError as error:
+            if error.response.status_code != 404:
+                raise
+        sleep(1)
+    pytest.fail(f"The Dag processor did not publish {dag_id}")
+
+
+@pytest.mark.parametrize(
+    "compose_files",
+    [
+        pytest.param([QUICK_START], id="quick-start"),
+        pytest.param([QUICK_START, DAG_PROCESSOR_API_OVERRIDE], id="dag-processor-api"),
+    ],
+)
+def test_trigger_dag_and_wait_for_result(default_docker_image, tmp_path_factory, monkeypatch, compose_files):
     """Simple test which reproduce setup docker-compose environment and trigger example dag."""
     tmp_dir = tmp_path_factory.mktemp("airflow-quick-start")
     monkeypatch.setenv("AIRFLOW_IMAGE_NAME", default_docker_image)
     console.print(f"[yellow]Tests are run in {tmp_dir}")
 
-    compose_file_path = (
-        AIRFLOW_ROOT_PATH / "airflow-core" / "docs" / "howto" / "docker-compose" / "docker-compose.yaml"
-    )
-    copyfile(compose_file_path, tmp_dir / "docker-compose.yaml")
+    for compose_file in compose_files:
+        copyfile(DOCKER_COMPOSE_DOCS / compose_file, tmp_dir / compose_file)
 
     subfolders = ("dags", "logs", "plugins", "config")
     console.print(f"[yellow]Creating subfolders:{subfolders}[/]")
@@ -106,7 +126,9 @@ def test_trigger_dag_and_wait_for_result(default_docker_image, tmp_path_factory,
 
     console.print("[yellow] Shutting down previous instances of quick-start docker compose")
     compose = DockerClient(
-        compose_project_name="breeze-quick-start", compose_project_directory=tmp_dir
+        compose_project_name="breeze-quick-start",
+        compose_project_directory=tmp_dir,
+        compose_files=[tmp_dir / compose_file for compose_file in compose_files],
     ).compose
     compose.down(remove_orphans=True, volumes=True, quiet=True)
     try:
@@ -114,8 +136,7 @@ def test_trigger_dag_and_wait_for_result(default_docker_image, tmp_path_factory,
         compose.up(detach=True, wait=True, color=not os.environ.get("NO_COLOR"))
         console.print("[green] Docker compose started")
 
-        # Before we proceed, let's make sure our DAG has been parsed
-        compose.execute(service="airflow-dag-processor", command=["airflow", "dags", "reserialize"])
+        wait_for_parsed_dag(DAG_ID)
 
         # Verify API server health endpoint is accessible and returns valid response
         health_status = api_request("GET", path="monitor/health").get("metadatabase").get("status")
@@ -156,24 +177,32 @@ def test_trigger_dag_and_wait_for_result(default_docker_image, tmp_path_factory,
             console.print(" ".join(quoted_command))
 
 
-def test_airflow_uid_default_in_chown(tmp_path_factory, monkeypatch):
-    tmp_dir = tmp_path_factory.mktemp("airflow-uid-default")
-    compose_file_path = (
-        AIRFLOW_ROOT_PATH / "airflow-core" / "docs" / "howto" / "docker-compose" / "docker-compose.yaml"
-    )
-    copyfile(compose_file_path, tmp_dir / "docker-compose.yaml")
-    (tmp_dir / ".env").touch()
+@pytest.fixture
+def render_services(tmp_path, monkeypatch):
+    """Return the services ``docker compose`` would start from the documented files and a ``.env`` file."""
     monkeypatch.delenv("AIRFLOW_UID", raising=False)
-
     try:
         docker.compose.version()
     except DockerException:
         pytest.skip("`docker compose` not available. Make sure compose plugin is installed")
 
-    compose = DockerClient(compose_project_directory=tmp_dir).compose
-    rendered = compose.config(return_json=True)
+    def render(*compose_files: str, dot_env: dict[str, str] | None = None) -> dict:
+        for compose_file in compose_files:
+            copyfile(DOCKER_COMPOSE_DOCS / compose_file, tmp_path / compose_file)
+        (tmp_path / ".env").write_text(
+            "".join(f"{key}='{value}'\n" for key, value in (dot_env or {}).items())
+        )
+        compose = DockerClient(
+            compose_project_directory=tmp_path,
+            compose_files=[tmp_path / compose_file for compose_file in compose_files],
+        ).compose
+        return compose.config(return_json=True)["services"]  # type: ignore[index]
 
-    init_cmd = rendered["services"]["airflow-init"]["command"]  # type: ignore[index]
+    return render
+
+
+def test_airflow_uid_default_in_chown(render_services):
+    init_cmd = render_services(QUICK_START)["airflow-init"]["command"]
     if isinstance(init_cmd, list):
         init_cmd = "\n".join(str(part) for part in init_cmd)
 
@@ -181,6 +210,52 @@ def test_airflow_uid_default_in_chown(tmp_path_factory, monkeypatch):
     assert 'chown -v -R "50000:0" /opt/airflow/{logs,dags,plugins,config}' in init_cmd, init_cmd
     assert 'chown -R ":0" /opt/airflow/' not in init_cmd, init_cmd
     assert 'chown -v -R ":0" /opt/airflow/{logs,dags,plugins,config}' not in init_cmd, init_cmd
+
+
+def test_dag_processor_api_override_keeps_credentials_from_the_processor(render_services):
+    secrets = {"FERNET_KEY": "fernet-secret", "AIRFLOW__API_AUTH__JWT_SECRET": "signing-secret"}
+    services = render_services(QUICK_START, DAG_PROCESSOR_API_OVERRIDE, dot_env=secrets)
+    processor = services["airflow-dag-processor"]
+    provisioner = services["airflow-dag-processor-provisioner"]
+
+    for credential in (*secrets.values(), "postgres", "redis"):
+        assert credential not in json.dumps(processor)
+        assert credential in json.dumps(provisioner)
+    assert processor["networks"].keys().isdisjoint(services["postgres"]["networks"])
+    assert processor["networks"].keys() <= services["airflow-apiserver"]["networks"].keys()
+
+    volumes = {volume["target"]: volume for volume in processor["volumes"]}
+    # airflow.cfg can hold the credentials that the environment leaves out.
+    assert "/opt/airflow/config" not in volumes
+    token_file = processor["environment"]["AIRFLOW__DAG_PROCESSOR__EXECUTION_API_TOKEN_FILE"]
+    token_volume = volumes[os.path.dirname(token_file)]
+    assert token_volume["read_only"]
+    assert f"--token-file {token_file} " in provisioner["command"][-1]
+    for service in (provisioner, services["airflow-init"]):
+        assert any(
+            volume["source"] == token_volume["source"] and not volume.get("read_only")
+            for volume in service["volumes"]
+        )
+
+
+def test_dag_processor_api_override_shares_the_dag_settings_in_dot_env(render_services):
+    shared_settings = {
+        "AIRFLOW__CORE__LOAD_EXAMPLES": "false",
+        "AIRFLOW__DAG_PROCESSOR__DAG_BUNDLE_CONFIG_LIST": json.dumps(
+            [
+                {
+                    "name": "custom",
+                    "classpath": "airflow.dag_processing.bundles.local.LocalDagBundle",
+                    "kwargs": {},
+                }
+            ]
+        ),
+        "_PIP_ADDITIONAL_REQUIREMENTS": "attrs",
+    }
+    services = render_services(QUICK_START, DAG_PROCESSOR_API_OVERRIDE, dot_env=shared_settings)
+
+    for name in ("airflow-dag-processor", "airflow-dag-processor-provisioner", "airflow-apiserver"):
+        assert shared_settings.items() <= services[name]["environment"].items()
 
 
 def print_diagnostics(compose: DockerClient, compose_version: str, docker_version: str):

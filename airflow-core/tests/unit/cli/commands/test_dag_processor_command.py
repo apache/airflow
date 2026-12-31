@@ -385,17 +385,32 @@ def test_verbose_logging_in_both_modes(
 @mock.patch.object(
     dag_processor_command, "get_configured_bundle_names", autospec=True, return_value=frozenset()
 )
-@mock.patch.object(DagFileProcessorManager, "sync_bundles", autospec=True)
+@mock.patch.object(dag_processor_command, "DagBundlesManager", autospec=True)
 @mock.patch.object(DagProcessorJobRunner, "_execute", autospec=True)
 def test_catalog_command_uses_database_without_starting_a_processor(
-    execute, sync, configured_names, api_mode, flags, deactivate_missing
+    execute, bundles_manager, configured_names, api_mode, flags, deactivate_missing
 ):
     args = cli_parser.get_parser().parse_args(["dag-processor-sync-bundles", *flags])
     with conf_vars({("dag_processor", "use_execution_api"): str(api_mode)}):
         args.func(args)
-    sync.assert_called_once_with(mock.ANY, deactivate_missing=deactivate_missing)
-    assert sync.call_args.args[0].api_client is None
+    assert bundles_manager.mock_calls == [
+        mock.call(allow_unimportable_bundles=True),
+        mock.call().sync_bundles_to_db(deactivate_missing=deactivate_missing),
+        mock.call().reassign_dags_with_unconfigured_bundles(),
+    ]
     execute.assert_not_called()
+
+
+@mock.patch.object(
+    dag_processor_command, "get_configured_bundle_names", autospec=True, return_value=frozenset()
+)
+@mock.patch.object(dag_processor_command, "DagBundlesManager", autospec=True)
+def test_catalog_command_fails_when_dags_cannot_be_reassigned(bundles_manager, configured_names):
+    bundles_manager.return_value.reassign_dags_with_unconfigured_bundles.side_effect = RuntimeError("no path")
+    args = cli_parser.get_parser().parse_args(["dag-processor-sync-bundles"])
+
+    with pytest.raises(RuntimeError, match="no path"):
+        args.func(args)
 
 
 @pytest.mark.parametrize(
@@ -406,10 +421,10 @@ def test_catalog_command_uses_database_without_starting_a_processor(
     dag_processor_command, "get_configured_bundle_names", autospec=True, return_value=frozenset()
 )
 @mock.patch("airflow.utils.cli.cli_action_loggers.on_pre_execution", autospec=True)
-@mock.patch.object(DagFileProcessorManager, "sync_bundles", autospec=True)
+@mock.patch.object(dag_processor_command, "DagBundlesManager", autospec=True)
 @mock.patch("airflow.cli.commands.dag_processor_command.DagProcessorJobRunner", autospec=True)
 def test_action_log_keeps_the_command_name(
-    mock_runner, sync, on_pre_execution, configured_names, command, expected_event
+    mock_runner, bundles_manager, on_pre_execution, configured_names, command, expected_event
 ):
     mock_runner.return_value.job = mock.create_autospec(Job, instance=True)
     mock_runner.return_value.processor = mock.create_autospec(DagFileProcessorManager, instance=True)
@@ -466,9 +481,9 @@ def clean_bundle_catalog():
 
 
 @mock.patch.object(dag_processor_command, "get_configured_bundle_names", autospec=True)
-@mock.patch.object(DagFileProcessorManager, "sync_bundles", autospec=True)
+@mock.patch.object(dag_processor_command, "DagBundlesManager", autospec=True)
 def test_catalog_provisioning_fails_when_a_configured_bundle_is_missing(
-    sync, configured_names, clean_bundle_catalog
+    bundles_manager, configured_names, clean_bundle_catalog
 ):
     configured_names.return_value = frozenset({"provisioned", "broken"})
     with create_session() as session:
@@ -477,4 +492,4 @@ def test_catalog_provisioning_fails_when_a_configured_bundle_is_missing(
 
     with pytest.raises(SystemExit, match="^Could not provision Dag bundles: broken$"):
         args.func(args)
-    sync.assert_called_once()
+    bundles_manager.return_value.sync_bundles_to_db.assert_called_once_with(deactivate_missing=True)

@@ -1,0 +1,105 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+#
+
+# Runs the Dag processor of docker-compose.yaml through the Execution API, without access to the
+# metadata database. Place this file next to docker-compose.yaml and use both, for example with
+# this line in the .env file:
+#
+#   COMPOSE_FILE=docker-compose.yaml:docker-compose.dag-processor-api.yaml
+#
+# Requires Docker Compose 2.24.4 or newer.
+---
+services:
+  airflow-init:
+    volumes:
+      # Mounted below /opt/airflow because airflow-init gives everything there to AIRFLOW_UID.
+      - dag-processor-token:/opt/airflow/dag-processor-token
+
+  airflow-apiserver:
+    networks: [default, dag-processor-api]
+
+  # Has the database and signing credentials that the Dag processor must not have: stores the
+  # configured bundles in the metadata database, then keeps the processor's session token fresh.
+  airflow-dag-processor-provisioner:
+    extends:
+      file: docker-compose.yaml
+      service: airflow-scheduler
+    command:
+      - bash
+      - -c
+      - >-
+        airflow dag-processor-sync-bundles
+        && touch /tmp/bundles-synced
+        && exec airflow dag-processor-token
+        --token-file /opt/airflow/dag-processor-token/session.jwt --rotate
+    volumes:
+      - dag-processor-token:/opt/airflow/dag-processor-token
+    healthcheck:
+      # The volume can still hold a token issued for an earlier bundle configuration.
+      test:
+        - CMD-SHELL
+        - find /opt/airflow/dag-processor-token/session.jwt -newer /tmp/bundles-synced | grep -q .
+      interval: 5s
+      timeout: 5s
+      retries: 5
+      start_period: 120s
+
+  airflow-dag-processor:
+    # Two processors cannot share a session token, and a fixed name keeps this service from being scaled.
+    container_name: ${COMPOSE_PROJECT_NAME}-airflow-dag-processor
+    # The .env file can hold credentials, so only the settings below are passed on.
+    env_file: !reset []
+    environment: !override
+      AIRFLOW__CORE__EXECUTOR: CeleryExecutor
+      AIRFLOW__CORE__LOAD_EXAMPLES: ${AIRFLOW__CORE__LOAD_EXAMPLES:-true}
+      AIRFLOW__CORE__EXECUTION_API_SERVER_URL: 'http://airflow-apiserver:8080/execution/'
+      AIRFLOW__DAG_PROCESSOR__USE_EXECUTION_API: 'true'
+      AIRFLOW__DAG_PROCESSOR__EXECUTION_API_TOKEN_FILE: /opt/airflow/dag-processor-token/session.jwt
+      # Set these in the .env file when you need them.
+      AIRFLOW__DAG_PROCESSOR__DAG_BUNDLE_CONFIG_LIST:
+      AIRFLOW__DAG_PROCESSOR__DAG_IMPORTER_CONFIGS:
+      AIRFLOW__SDK__COORDINATORS:
+      AIRFLOW__SDK__DAG_BUNDLE_TO_COORDINATOR:
+      AIRFLOW__SDK__QUEUE_TO_COORDINATOR:
+      _PIP_ADDITIONAL_REQUIREMENTS: ${_PIP_ADDITIONAL_REQUIREMENTS:-}
+      # Stops the image's entrypoint from waiting for a database.
+      CONNECTION_CHECK_MAX_COUNT: '0'
+    volumes: !override
+      - ${AIRFLOW_PROJ_DIR:-.}/dags:/opt/airflow/dags:ro
+      - ${AIRFLOW_PROJ_DIR:-.}/plugins:/opt/airflow/plugins:ro
+      - ${AIRFLOW_PROJ_DIR:-.}/logs:/opt/airflow/logs
+      - dag-processor-token:/opt/airflow/dag-processor-token:ro
+      # The config folder is left out because airflow.cfg can hold credentials. If you have cluster
+      # policies, mount their file or this Dag processor does not apply them:
+      # yamllint disable-line rule:line-length
+      # - ${AIRFLOW_PROJ_DIR:-.}/config/airflow_local_settings.py:/opt/airflow/config/airflow_local_settings.py:ro
+    networks: !override [dag-processor-api]
+    healthcheck:
+      test: ["CMD", "airflow", "dag-processor", "--check-health"]
+    depends_on: !override
+      airflow-apiserver:
+        condition: service_healthy
+      airflow-dag-processor-provisioner:
+        condition: service_healthy
+
+networks:
+  # postgres and redis are only on the default network.
+  dag-processor-api:
+
+volumes:
+  dag-processor-token:

@@ -27,6 +27,7 @@ from sqlalchemy import select
 from airflow.cli.commands.daemon_utils import run_command_with_daemon_option
 from airflow.configuration import conf
 from airflow.dag_processing.bundles.manager import (
+    DagBundlesManager,
     check_http_bundle_config_supported,
     get_configured_bundle_names,
     get_configured_bundle_team_names,
@@ -153,12 +154,16 @@ def dag_processor(args):
 @providers_configuration_loaded
 def dag_processor_sync_bundles(args) -> None:
     """Provision the bundle catalog from a trusted host with database access."""
-    DagFileProcessorManager(max_runs=0).sync_bundles(deactivate_missing=not args.keep_unconfigured_bundles)
+    # This host may run an image without the bundle classes that the processor image has.
+    manager = DagBundlesManager(allow_unimportable_bundles=True)
+    manager.sync_bundles_to_db(deactivate_missing=not args.keep_unconfigured_bundles)
     with create_session() as session:
         provisioned = set(session.scalars(select(DagBundleModel.name).where(DagBundleModel.active.is_(True))))
-    # The sync logs and skips a new bundle it cannot construct; processors then refuse to start without it.
+    # The sync logs and skips a new bundle it can import but not construct; processors then refuse to start
+    # without it.
     if missing := get_configured_bundle_names() - provisioned:
         raise SystemExit(f"Could not provision Dag bundles: {', '.join(sorted(missing))}")
+    manager.reassign_dags_with_unconfigured_bundles()
 
 
 def _start_dag_processor(args):
