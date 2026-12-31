@@ -739,7 +739,11 @@ function simpleTimetable(type: string): SerializedValue {
  * The fields a mapped task keeps on the task itself, as Python's mapped operator does. Every other
  * setting of a mapped task belongs to its `partial_kwargs`, under the name of the operator argument.
  */
-const MAPPED_TASK_OWN_FIELDS: ReadonlySet<string> = new Set(["start_date", "end_date"]);
+const MAPPED_TASK_OWN_FIELDS: ReadonlySet<string> = new Set([
+  "start_date",
+  "end_date",
+  "returns_dag_result",
+]);
 const PARTIAL_KWARG_NAMES: Readonly<Record<string, string>> = {
   _task_display_name: "task_display_name",
 };

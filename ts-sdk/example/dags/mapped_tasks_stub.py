@@ -20,7 +20,7 @@ Mapped ``@task.stub`` tasks whose bodies are TypeScript.
 
 The mapping is Python: ``map()`` callables, ``zip()``, ``expand_kwargs()`` and a mapped task group.
 Airflow resolves each instance's arguments, and runs the ``map()`` callables, before the handler
-starts, so the handlers in ``src/features/mapped-stubs.ts`` only see finished values.
+starts, so the handlers in ``src/mapped-stubs.ts`` only see finished values.
 """
 
 from __future__ import annotations

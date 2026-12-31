@@ -199,7 +199,7 @@ function checkBindable(binding: TaskArgBinding): BindableArg {
   if (binding.kind === "param" || binding.kind === "kwargs") {
     return rejectUnresolvedBinding(binding);
   }
-  // A kind the SDK cannot bind yet, or one a newer Airflow added.
+  // A kind this SDK does not bind, or one a newer Airflow added.
   return rejectUnboundKind(binding);
 }
 

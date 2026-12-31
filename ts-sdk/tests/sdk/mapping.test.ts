@@ -475,7 +475,7 @@ describe("refusals", () => {
   });
 });
 
-describe("what is left to the Dag read", () => {
+describe("what tsc does not catch", () => {
   it("fails a partial that is never expanded, naming it", () => {
     const { dag, measure } = declare();
     measure.partial({ bucket: "raw" });
@@ -499,6 +499,30 @@ describe("what is left to the Dag read", () => {
     expect(() => finalizeDag(dag)).not.toThrow();
   });
 
+  it("says a reference from another copy of the SDK comes from that copy", () => {
+    const { measure } = declare();
+    const foreign = { dagId: "mapping", taskId: "list_files" };
+    Object.defineProperty(foreign, Symbol.for("airflow.ts-sdk.TaskRef"), { value: true });
+
+    expect(() => measure.expand(untyped<never>({ path: foreign, bucket: "raw" }))).toThrow(
+      /Input "path" of task "measure" of Dag "mapping" comes from a different copy/,
+    );
+  });
+
+  it("says why a handler whose only parameter has a default cannot be expanded", () => {
+    const dag = new Dag("defaulted");
+    const sized = dag.task("sized", async ({ min }: { min: number } = { min: 1 }) => min);
+
+    expect(() => sized.expand({ min: [1, 2] })).toThrow(
+      /cannot be expanded: its handler declares no parameter that JavaScript counts/,
+    );
+    expect(() => sized.expandKwargs([{ min: 1 }])).toThrow(/cannot be expanded/);
+    expect(() => sized.partial({ min: 1 })).toThrow(/cannot be expanded/);
+    expect(dag.task("counted", async ({ min = 1 }: { min?: number }) => min)).not.toHaveProperty(
+      "dagId",
+    );
+  });
+
   it("fails an expand with no key, though every other argument is optional", () => {
     const dag = new Dag("optional");
     const sized = dag.task("sized", async ({ min = 5 }: { min?: number }) => min);
@@ -514,12 +538,6 @@ describe("what is left to the Dag read", () => {
     const files = dag.task("files", async (): Promise<string[]> => []);
     const always = { triggerRule: "always" } as const;
     const sized = dag.task("sized", async (_: { path: string }) => 1, undefined, always);
-    const sizedKwargs = dag.task(
-      "sized_kwargs",
-      async (_: { path: string }) => 1,
-      undefined,
-      always,
-    );
     const sizedMapped = dag.task(
       "sized_mapped",
       async (_: { path: string }) => 1,
@@ -528,14 +546,19 @@ describe("what is left to the Dag read", () => {
     );
 
     expect(() => sized.expand({ path: files })).toThrow(/not allowed with trigger rule 'always'/);
-    expect(() => sizedKwargs.expandKwargs(files.map((path) => ({ path })))).toThrow(
-      /not allowed with trigger rule 'always'/,
-    );
-    expect(() => sizedKwargs.expandKwargs(untyped<never>(files))).toThrow(
-      /not allowed with trigger rule 'always'/,
-    );
     const ids = dag.task("ids", async (_: { path: string }) => "x").expand({ path: ["a"] });
     expect(() => sizedMapped.expand({ path: ids })).toThrow(/trigger rule 'always'/);
+  });
+
+  it("allows triggerRule always on expandKwargs over an upstream, as Python does", () => {
+    const dag = new Dag("always_kwargs");
+    const files = dag.task("files", async (): Promise<string[]> => []);
+    const always = { triggerRule: "always" } as const;
+    const overMap = dag.task("over_map", async (_: { path: string }) => 1, undefined, always);
+    const overRef = dag.task("over_ref", async (_: { path: string }) => 1, undefined, always);
+
+    expect(() => overMap.expandKwargs(files.map((path) => ({ path })))).not.toThrow();
+    expect(() => overRef.expandKwargs(untyped<never>(files))).not.toThrow();
   });
 
   it("allows triggerRule always where nothing upstream is expanded over", () => {
@@ -792,6 +815,46 @@ describe("what a call stores", () => {
 
     expect(getDagTaskMappings(dag).get("measure")!.partial).toEqual({ bucket: { name: "raw" } });
     expect(getDagTaskInputs(dag).get("measure")).toEqual({ bucket: { name: "raw" } });
+  });
+
+  it("leaves out a partial or expandKwargs key set to undefined, so the handler's default applies", () => {
+    const { dag, measure } = declare();
+    measure
+      .partial(untyped<{ bucket: string }>({ bucket: undefined }))
+      .expandKwargs(untyped<never>([{ path: "a", bucket: undefined }, { path: "b" }]));
+
+    const mapping = getDagTaskMappings(dag).get("measure")!;
+    expect(mapping.partial).toEqual({});
+    expect(Object.keys(mapping.partial)).toEqual([]);
+    expect(mapping.expandKwargs).toEqual([{ path: "a" }, { path: "b" }]);
+    expect(Object.keys((mapping.expandKwargs as object[])[0]!)).toEqual(["path"]);
+  });
+
+  it("refuses an undefined or an empty slot inside literal data, which would become null", () => {
+    const fresh = () => declare().measure;
+
+    expect(() => fresh().expand(untyped<never>({ path: ["a", undefined], bucket: "raw" }))).toThrow(
+      /Input "path" of task "measure" of Dag "mapping" holds undefined at \[1\]/,
+    );
+    // eslint-disable-next-line no-sparse-arrays
+    expect(() => fresh().expand(untyped<never>({ path: ["a", , "c"], bucket: "raw" }))).toThrow(
+      /holds an empty slot at \[1\]/,
+    );
+    expect(() =>
+      fresh()
+        .partial(untyped<{ bucket: string }>({ bucket: { name: undefined } }))
+        .expand({ path: ["a"] }),
+    ).toThrow(/holds undefined at name/);
+    expect(() =>
+      fresh().expandKwargs(untyped<never>([{ path: "a", bucket: { name: undefined } }])),
+    ).toThrow(/Item 0 of expandKwargs\(\) of task "measure" .* holds undefined at bucket\.name/);
+    expect(() =>
+      fresh().expandKwargs(untyped<never>([{ path: "a", bucket: { "a.b": [undefined] } }])),
+    ).toThrow(/holds undefined at bucket\["a\.b"\]\[0\]/);
+    // eslint-disable-next-line no-sparse-arrays
+    expect(() => fresh().expandKwargs(untyped<never>([{ path: "a" }, , { path: "b" }]))).toThrow(
+      /expandKwargs\(\) of task "measure" of Dag "mapping" holds an empty slot at \[1\]/,
+    );
   });
 
   it("copies a zip padding", () => {

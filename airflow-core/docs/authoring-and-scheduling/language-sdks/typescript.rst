@@ -554,12 +554,20 @@ Only ``expand`` or ``expandKwargs`` places the task, so a task declared this way
 when the Dag is read. Its options follow an ``undefined`` in place of the inputs:
 ``dag.task("measure", measure, undefined, { retries: 2 }).expand({ ... })``. The SDK tells a handler that takes
 arguments by the parameter it declares, so a handler whose only parameter has a default counts as one that takes
-none, and ``dag.task`` places it.
+none, and ``dag.task`` places it. Calling ``expand`` on it throws. Give the defaults inside the destructuring
+pattern instead: ``async ({ min = 5 }: { min?: number }) => ...``.
 
 ``expand`` takes one source for each argument it expands: an array, an object (whose elements are
 ``[key, value]`` pairs), or the reference of a task that returns one. Several arguments give every combination.
 ``expandKwargs`` takes a list of objects, or the reference of a task that returns one, and each object holds the
-arguments of one instance.
+arguments of one instance. A key set to ``undefined`` in one of those objects, or in ``partial``, counts as left
+out, so the handler's default applies. ``undefined`` anywhere else in the values throws, because Airflow would
+record it as ``null``.
+
+An object's keys keep the order you wrote them in, except that JavaScript puts integer-like keys such as ``"10"``
+and ``"2"`` first, in numeric order, so ``expand`` over ``{ "10": a, "2": b }`` runs ``"2"`` as instance 0 where
+Python runs ``"10"``. Pass an array of ``[key, value]`` pairs to keep your own order. The Go and Java SDKs sort an
+object's keys instead.
 
 A source can be reshaped before it is used:
 
@@ -606,8 +614,9 @@ These are not mapped:
 
 * A task group cannot be expanded, because it takes no inputs. A task inside one can be.
 * ``triggerDagRun``, ``dag.if``, ``dag.switch``, ``setup`` and ``teardown`` take no ``expand``.
-* A task with ``triggerRule: "always"`` cannot expand over an upstream task, because the upstream task may fail
-  and leave nothing to expand over. The Dag fails to load.
+* A task with ``triggerRule: "always"`` cannot ``expand`` over an upstream task's output, because the upstream
+  task may fail and leave nothing to expand over; ``expand`` throws. ``expandKwargs`` over an upstream task's
+  output is allowed, as in Python.
 * ``mapIndexTemplate`` is not an option, because Airflow does not render Jinja for TypeScript. Use
   ``setRenderedMapIndex``.
 
@@ -641,6 +650,9 @@ throws. Only the return value is part of the result, so a value a task writes wi
 another key is not returned. A handler that returns ``undefined``, unless it writes ``return_value`` itself, and a
 task from ``triggerDagRun`` add nothing to it. A handler that returns ``null`` is in the result as ``null``, where
 Python leaves out a task that returns ``None``.
+
+A mapped task can be a result too. The API then returns a list of its instances' values in map-index order,
+without an instance that pushed none, such as one that was skipped.
 
 A result task cannot sit inside a task loop, and it cannot set ``doXcomPush`` to ``false``, because it would
 have nothing to return. The Dag fails to load in both cases.

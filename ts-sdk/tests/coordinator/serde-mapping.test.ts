@@ -444,6 +444,16 @@ describe("a mapped task", () => {
       });
     });
 
+    it("keep returns_dag_result on the task, outside partial_kwargs, as Python's @result does", () => {
+      const { dag, files, measure } = declare({ returnsDagResult: true });
+      measure.partial({ bucket: "raw" }).expand({ path: files });
+
+      const task = tasksOf(serialize(dag)).get("measure")!;
+
+      expect(task["returns_dag_result"]).toBe(true);
+      expect(task["partial_kwargs"]).not.toHaveProperty("returns_dag_result");
+    });
+
     it("keep the params on the task, outside partial_kwargs, as Python's _serialize_node does", () => {
       const { dag, files, measure } = declare({ params: { region: { value: "us" } } });
       measure.partial({ bucket: "raw" }).expand({ path: files });

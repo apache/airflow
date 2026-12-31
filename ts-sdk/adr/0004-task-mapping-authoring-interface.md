@@ -62,11 +62,14 @@ it returns: `undefined` pushes nothing, and `null` is a value it pushes, as `set
    reject it at compile time.
 3. **`expandKwargs` spreads each instance's object into the handler's arguments.** The task writes
    ADR-0016's `kwargs` entry, so a key the object leaves out takes the handler's own default, as it
-   does in an unmapped call that leaves the key out. A key that `partial` also sets fails the
-   instance, as Python's `mapping already partial` does. `tsc` checks the objects of a literal list
-   against the handler's type. Objects an upstream builds are checked only as far as that upstream's
-   return type goes: their keys exist only at run time, and the runtime has no parameter list to
-   check them against, so a key the handler does not take is passed on with the rest.
+   does in an unmapped call that leaves the key out. A key set to `undefined`, in an object or in
+   `partial`, is left out the same way; an `undefined` anywhere else in literal data throws, since
+   JSON would record it as `null` and the handler would get `null` in place of its default. A key
+   that `partial` also sets fails the instance, as Python's `mapping already partial` does. `tsc`
+   checks the objects of a literal list against the handler's type. Objects an upstream builds are
+   checked only as far as that upstream's return type goes: their keys exist only at run time, and
+   the runtime has no parameter list to check them against, so a key the handler does not take is
+   passed on with the rest.
 4. **A mapped task returns a `MappedTaskRef<T>`, which is not a `TaskRef`.** It carries `before`
    and `after` like any node, and goes into a later `expand` for one instance per upstream instance
    that pushed a value. Passed anywhere else, as a plain input or through `partial`, it is
@@ -99,8 +102,8 @@ it returns: `undefined` pushes nothing, and `null` is a value it pushes, as `set
    for the longest zip, as giving `fillvalue` does in Python. `padding` is a scalar, `null` or an
    array of them, so it cannot be `undefined`: that has no JSON form, and serializing it would drop
    the key and quietly give the shortest zip. A padded item reaches the handler as `null` either way, so
-   `{ padding: null }` is the way to pad with nothing. A `padding` key holding `undefined` fails
-   when the Dag is read. A `padding` cannot be or hold an object either, as in Go and Java: Airflow
+   `{ padding: null }` is the way to pad with nothing. A `padding` key holding `undefined` throws
+   at the `zip()` call. A `padding` cannot be or hold an object either, as in Go and Java: Airflow
    hands the handler the padding as it was serialized, and an object is serialized with a type
    wrapper, which the handler would get in its place.
 8. **The instance label is a client call, and `mapIndexTemplate` leaves `TaskSpec`.**
@@ -135,9 +138,11 @@ it returns: `undefined` pushes nothing, and `null` is a value it pushes, as `set
     checked early. Passed bare as a reduce from outside its loop, it fails when the Dag is read too,
     as a bare `LoopTaskRef` does (ADR-0003, decision 6), since `tsc` accepts it there as a
     `MappedTaskRef`.
-13. **`triggerRule: "always"` is rejected on a task that expands over an upstream's output**, when
-    the Dag is read, as Python rejects it: `always` runs the task even when that upstream failed and
-    left nothing to expand over. The check covers `expandKwargs` over a reference.
+13. **`triggerRule: "always"` is rejected on a task whose `expand` argument reads an upstream's
+    output**, when `expand` is called, as Python's `check_expand_trigger_rule` rejects it: `always`
+    runs the task even when that upstream failed and left nothing to expand over. `expandKwargs` over
+    a reference or a `map()` result is accepted, as in Python, which refuses only an upstream output
+    inside a literal object, and a TypeScript `expandKwargs` list cannot hold one.
 14. **Three things are not mapped, each behind its own capability flag** (ADR-0016, decision 4):
     - **Task groups.** `dag.taskGroup(id)` takes no inputs, so there is nothing to expand. A later ADR
       designs groups that take inputs, together with ADR-0016's rules for them: no `expand` inside a
@@ -145,6 +150,9 @@ it returns: `undefined` pushes nothing, and `null` is a value it pushes, as `set
     - **Operator tasks.** `triggerDagRun` is an `Operator<void, void>`, which takes no inputs to
       expand.
     - **Deciders.** `if` and `switch`, on a Dag or a task group, take no `expand`.
+
+    `setup` and `teardown` take no `expand` either, though Python maps them. No capability flag covers
+    them, so the guide says so with the three above.
 
 ## Example
 
@@ -455,10 +463,12 @@ before `"2"`. The payload is written in that order, and that is the expansion or
   - a mapped task passed as one value;
   - every shape ADR-0016 decision 4 rejects.
 
-  Five are left to the Dag read:
-  - a `partial` never expanded, and an `expand` with no key when every remaining argument is
-    optional, as Python raises for both;
-  - `triggerRule: "always"` with an upstream to expand over;
+  Two throw when `expand` is called:
+  - an `expand` with no key when every remaining argument is optional, as Python raises;
+  - `triggerRule: "always"` with an `expand` argument that reads an upstream's output.
+
+  Three are left to the Dag read:
+  - a `partial` never expanded, as Python raises;
   - an `expand` over a loop body task from outside its loop;
   - a `LoopMappedTaskRef` passed as a reduce from outside its loop.
 

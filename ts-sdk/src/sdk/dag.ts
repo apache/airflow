@@ -809,6 +809,45 @@ function isLabelledNode(value: unknown): boolean {
 }
 
 /**
+ * Throw for an `undefined`, or an array hole, inside literal data of a mapped task. JSON writes it
+ * as `null`, which the handler then gets in place of its own default, so the Dag would not do what
+ * the code says.
+ */
+function refuseUndefined(value: unknown, label: string, path = "", seen = new WeakSet()): void {
+  if (value === undefined) {
+    throw new Error(
+      `${label} holds undefined${path === "" ? "" : ` at ${path}`}, which the Dag would record as ` +
+        "null; leave the key out, or pass null if null is meant",
+    );
+  }
+  if (typeof value !== "object" || value === null || seen.has(value)) return;
+  seen.add(value);
+  if (Array.isArray(value)) {
+    for (let index = 0; index < value.length; index++) {
+      const at = `${path}[${index}]`;
+      if (!(index in value)) {
+        throw new Error(
+          `${label} holds an empty slot at ${at}, which the Dag would record as null; give every ` +
+            "element a value",
+        );
+      }
+      refuseUndefined(value[index], label, at, seen);
+    }
+    return;
+  }
+  if (!isPlainRecord(value)) return;
+  for (const [key, item] of Object.entries(value)) {
+    refuseUndefined(item, label, appendKey(path, key), seen);
+  }
+}
+
+/** `path` with `key` added, the key quoted when it is not a plain identifier. */
+function appendKey(path: string, key: string): string {
+  if (!/^[A-Za-z_$][\w$]*$/.test(key)) return `${path}[${JSON.stringify(key)}]`;
+  return path === "" ? key : `${path}.${key}`;
+}
+
+/**
  * The first reference reachable inside `value`, or `undefined` when there is
  * none.
  *
@@ -871,6 +910,12 @@ export type TaskOptions = TaskSpec;
  * What `task` returns when a handler's inputs are left out: a {@link MappableTask} for a handler that
  * takes arguments, which only `expand` or `expandKwargs` places, and the reference of a task that
  * takes none.
+ *
+ * The SDK counts a handler's parameter at run time, and JavaScript does not count one with a
+ * default value, or a rest parameter: `async ({ a }: { a: number } = { a: 1 }) => a` is placed as a
+ * task that takes no inputs, and its `expand`, `expandKwargs` and `partial` throw, though `tsc`
+ * types it as a `MappableTask`. Give the defaults inside the destructuring pattern instead:
+ * `async ({ a = 1 }: { a?: number }) => a`.
  */
 export type UnwiredTask<TArgs extends object | void, TReturn> = [TArgs] extends [void]
   ? TaskRef<TReturn>
@@ -1743,7 +1788,13 @@ export class Dag {
     // Checked before the task is registered, so a bad input leaves no half-added task behind.
     const recorded = mapped ? {} : this.#checkInputs(taskId, this.#inputsByName(taskId, inputs));
     this.#reserveNodeId(taskId, "Task");
-    const task = this.#createTaskRef(taskId);
+    // tsc types a handler whose only parameter has a default, or is a rest parameter, as one that
+    // takes arguments, but its `length` is 0, so it is placed here. A reference cannot tell that
+    // handler from one that takes nothing, so each such reference says so if it is expanded.
+    const task = this.#createTaskRef(
+      taskId,
+      mappable && operator === undefined && role === undefined && inputs === undefined,
+    );
     if (groupId !== undefined) this.#groups.get(groupId)!.taskIds.push(taskId);
     // The runtime dispatches every handler through one instantiation, as it
     // does a registered TaskHandler.
@@ -1839,16 +1890,22 @@ export class Dag {
   }
 
   /**
-   * A copy of checked inputs in which each literal is a copy of its JSON value, so a change the
-   * author makes to it afterwards changes nothing. A reference stays as it is.
+   * A copy of the `partial()` inputs of a mapped task in which each literal is a copy of its JSON
+   * value, so a change the author makes to it afterwards changes nothing. A reference stays as it
+   * is. A key set to `undefined` is left out, so the handler's own default applies to it as to a key
+   * not given (ts-sdk ADR-0004, decision 3).
    */
   #copyLiterals(taskId: string, inputs: RecordedInputs): RecordedInputs {
     const copy: Record<string, TaskRef | MappedTaskRef | JsonValue> = {};
     for (const [key, value] of Object.entries(inputs)) {
-      copy[key] =
-        isTaskRef(value) || isMappedTaskRef(value)
-          ? value
-          : toPlainJson(value, `Input "${key}" of task "${taskId}" of Dag "${this.dagId}"`);
+      if (value === undefined) continue;
+      const label = `Input "${key}" of task "${taskId}" of Dag "${this.dagId}"`;
+      if (isTaskRef(value) || isMappedTaskRef(value)) {
+        copy[key] = value;
+        continue;
+      }
+      refuseUndefined(value, label);
+      copy[key] = toPlainJson(value, label);
     }
     return Object.freeze(copy);
   }
@@ -1871,9 +1928,15 @@ export class Dag {
             );
           }
         }
-        return toPlainJson(item, `Item ${index} of ${label}`);
+        // A key set to `undefined` is left out, so the handler's default applies to it.
+        const given = Object.fromEntries(
+          Object.entries(item as object).filter(([, entry]) => entry !== undefined),
+        );
+        refuseUndefined(given, `Item ${index} of ${label}`);
+        return toPlainJson(given, `Item ${index} of ${label}`);
       });
     }
+    refuseUndefined(value, label);
     return toPlainJson(value, label);
   }
 
@@ -1914,13 +1977,9 @@ export class Dag {
       Object.assign(stored, { expand: Object.freeze(expand) });
     }
     if (how.expandKwargs !== undefined) {
-      readsUpstream = this.#checkExpandSource(
-        taskId,
-        "expandKwargs()",
-        how.expandKwargs,
-        "expandKwargs",
-        fixed,
-      );
+      // Not counted for the trigger rule below: Python refuses only an upstream output inside a
+      // literal dict, which a TypeScript expandKwargs list cannot hold, not one in place of the list.
+      this.#checkExpandSource(taskId, "expandKwargs()", how.expandKwargs, "expandKwargs", fixed);
       Object.assign(stored, {
         expandKwargs: this.#copyExpandSource(
           taskId,
@@ -1930,7 +1989,8 @@ export class Dag {
         ),
       });
     }
-    // Python rejects it the same way: the task would run even when what it expands over is missing.
+    // As Python's check_expand_trigger_rule: the task would run even when the output an expand
+    // argument reads is missing.
     if (readsUpstream && this.#tasks.get(taskId)?.spec.triggerRule === "always") {
       throw new Error(
         `Task "${taskId}" of Dag "${this.dagId}" expands over another task's output, which is not ` +
@@ -1988,10 +2048,25 @@ export class Dag {
           "expand can read; only a task of the same loop can expand over a body task's output",
       );
     }
+    // Every reference or result this copy made is a source node, so one that is not was made by
+    // another copy of the package.
+    if (isReferenceLike(value)) {
+      throw new Error(`${what} of task "${taskId}" of Dag "${this.dagId}" ${DUPLICATE_COPY_HINT}`);
+    }
     const items: readonly unknown[] = Array.isArray(value) ? value : [];
+    if (method === "expandKwargs") {
+      for (let index = 0; index < items.length; index++) {
+        if (!(index in items)) {
+          throw new Error(
+            `${what} of task "${taskId}" of Dag "${this.dagId}" holds an empty slot at [${index}], ` +
+              "which the Dag would record as null; give every instance an object",
+          );
+        }
+      }
+    }
     const hasElements =
       method === "expand"
-        ? Array.isArray(value) || (isPlainRecord(value) && !isReferenceLike(value))
+        ? Array.isArray(value) || isPlainRecord(value)
         : Array.isArray(value) &&
           items.every((item) => isPlainRecord(item) && !isReferenceLike(item));
     if (!hasElements) {
@@ -2011,7 +2086,11 @@ export class Dag {
     }
     if (method === "expandKwargs") {
       const overlap = items
-        .flatMap((item) => Object.keys(item as object))
+        .flatMap((item) =>
+          Object.entries(item as object)
+            .filter(([, entry]) => entry !== undefined)
+            .map(([key]) => key),
+        )
         .find((key) => Object.hasOwn(partial, key));
       if (overlap !== undefined) {
         throw new Error(
@@ -2560,8 +2639,16 @@ export class Dag {
     }
   }
 
-  #createTaskRef(taskId: string): TaskRef {
+  #createTaskRef(taskId: string, explainsExpand = false): TaskRef {
     const dagId = this.dagId;
+    const notExpandable = (): never => {
+      throw new Error(
+        `Task "${taskId}" of Dag "${dagId}" cannot be expanded: its handler declares no parameter ` +
+          "that JavaScript counts, so dag.task placed it as a task that takes no inputs. A " +
+          "parameter with a default value, or a rest parameter, is not counted; take one object " +
+          "and give the defaults inside its pattern: async ({ min = 5 }: { min?: number }) => ...",
+      );
+    };
     // Callable only to say it is not called. dag.task used to return a factory that placed the
     // task, and calling the reference instead, in code packed without tsc, would otherwise fail
     // with "<minified name> is not a function", which names neither the task nor the fix.
@@ -2584,6 +2671,11 @@ export class Dag {
           for (const other of upstream) this.#addOrderEdge(other, task, "after");
           return task;
         },
+        ...(explainsExpand && {
+          expand: notExpandable,
+          expandKwargs: notExpandable,
+          partial: notExpandable,
+        }),
       }),
       { kind: "ref", dagId, taskId, owner: placed },
     ) as TaskRef;
