@@ -1086,6 +1086,7 @@ class _BasePostgresHookRuntimeTests:
             replace=True,
             fast_executemany=True,
             autocommit=True,
+            array_fields=None,
         )
 
     def test_dialect_name(self):
@@ -1564,7 +1565,7 @@ class TestPostgresHookInsertRowsArrayFields:
         cur = mock.MagicMock(spec=CursorSpec)
         conn = mock.MagicMock(spec=ConnectionSpec)
         conn.cursor.return_value = cur
-        hook = PostgresHook()
+        hook = PostgresHook(connection=Connection(conn_id="postgres_default", conn_type="postgres"))
         monkeypatch.setattr(hook, "get_conn", lambda: conn)
         monkeypatch.setattr(hook, "set_autocommit", lambda *args, **kwargs: None)
 
@@ -1595,7 +1596,7 @@ class TestPostgresHookInsertRowsArrayFields:
         cur = mock.MagicMock(spec=CursorSpec)
         conn = mock.MagicMock(spec=ConnectionSpec)
         conn.cursor.return_value = cur
-        hook = PostgresHook()
+        hook = PostgresHook(connection=Connection(conn_id="postgres_default", conn_type="postgres"))
         monkeypatch.setattr(hook, "get_conn", lambda: conn)
         monkeypatch.setattr(hook, "set_autocommit", lambda *args, **kwargs: None)
 
@@ -1633,7 +1634,7 @@ class TestPostgresHookInsertRowsArrayFields:
         cur = mock.MagicMock(spec=CursorSpec)
         conn = mock.MagicMock(spec=ConnectionSpec)
         conn.cursor.return_value = cur
-        hook = PostgresHook()
+        hook = PostgresHook(connection=Connection(conn_id="postgres_default", conn_type="postgres"))
         monkeypatch.setattr(hook, "get_conn", lambda: conn)
         monkeypatch.setattr(hook, "set_autocommit", lambda *args, **kwargs: None)
 
@@ -1648,3 +1649,29 @@ class TestPostgresHookInsertRowsArrayFields:
         assert sent_row == (1, ["a", "b"], ["c", "d"])
         assert type(sent_row[1]) is list
         assert type(sent_row[2]) is list
+
+    def test_upsert_rows_array_fields_psycopg3(self, monkeypatch):
+        psycopg_json = pytest.importorskip("psycopg.types.json")
+        monkeypatch.setattr("airflow.providers.postgres.hooks.postgres.USE_PSYCOPG3", True)
+
+        cur = mock.MagicMock(spec=CursorSpec)
+        conn = mock.MagicMock(spec=ConnectionSpec)
+        conn.cursor.return_value = cur
+        hook = PostgresHook(connection=Connection(conn_id="postgres_default", conn_type="postgres"))
+        monkeypatch.setattr(hook, "get_conn", lambda: conn)
+        monkeypatch.setattr(hook, "set_autocommit", lambda *args, **kwargs: None)
+
+        hook.upsert_rows(
+            table="repro",
+            rows=[(1, ["a", "b"], ["c", "d"])],
+            target_fields=["id", "tags", "doc"],
+            conflict_fields=["id"],
+            array_fields=["tags"],
+        )
+
+        sql, sent_rows = cur.executemany.call_args.args[:2]
+        assert "ON CONFLICT" in sql
+        assert sent_rows[0][0] == 1
+        assert sent_rows[0][1] == ["a", "b"]
+        assert isinstance(sent_rows[0][2], psycopg_json.Json)
+        assert sent_rows[0][2].obj == ["c", "d"]

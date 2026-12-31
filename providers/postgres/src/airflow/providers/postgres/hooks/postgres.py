@@ -921,6 +921,7 @@ class PostgresHook(DbApiHook):
         *,
         fast_executemany: bool = False,
         autocommit: bool = False,
+        array_fields: str | Iterable[str] | None = None,
     ) -> None:
         """
         Upsert rows into a PostgreSQL table using ``ON CONFLICT``.
@@ -936,6 +937,11 @@ class PostgresHook(DbApiHook):
         :param fast_executemany: Use ``psycopg2.extras.execute_batch`` for improved
             batch performance.
         :param autocommit: Connection autocommit setting.
+        :param array_fields: Column names whose list values should be passed through
+            unchanged on psycopg3 (for PostgreSQL array columns) instead of being
+            wrapped in ``psycopg.types.json.Json``. Requires ``target_fields``.
+            Has no effect on psycopg2, where list values are already passed through
+            unchanged for driver adaptation.
         """
         return self.insert_rows(
             table=table,
@@ -947,4 +953,5 @@ class PostgresHook(DbApiHook):
             replace=True,
             fast_executemany=fast_executemany,
             autocommit=autocommit,
+            array_fields=array_fields,
         )
