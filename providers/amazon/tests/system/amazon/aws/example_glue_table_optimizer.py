@@ -45,7 +45,7 @@ ROLE_ARN_KEY = "ROLE_ARN"
 sys_test_context_task = SystemTestContextBuilder().add_variable(ROLE_ARN_KEY).build()
 
 
-@task(multiple_outputs=True)
+@task
 def prepare_resources(env_id: str) -> dict[str, str]:
     # Keep ALL_DONE cleanup isolated even when two runs share an environment ID.
     suffix = f"{env_id}-{uuid4().hex[:12]}"

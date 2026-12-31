@@ -20,7 +20,7 @@ from unittest import mock
 from unittest.mock import MagicMock
 
 import pytest
-from botocore.exceptions import ClientError, ReadTimeoutError
+from botocore.exceptions import ClientError
 
 from airflow.providers.amazon.aws.hooks.base_aws import AwsBaseHook
 from airflow.providers.amazon.aws.operators.glue_catalog import (
@@ -359,14 +359,11 @@ class TestGlueCatalogCreateTableOptimizerOperator:
             "table_optimizer_configuration",
         }
 
-    def test_retry_after_lost_response(self):
+    def test_skips_existing_optimizer(self):
         operator = self.create_operator()
-        create = operator.hook.conn.create_table_optimizer
-        create.side_effect = [
-            ReadTimeoutError(endpoint_url="https://glue.us-east-1.amazonaws.com"),
-            ClientError({"Error": {"Code": "AlreadyExistsException"}}, "CreateTableOptimizer"),
-        ]
-        with pytest.raises(ReadTimeoutError):
-            operator.execute({})
-        assert operator.execute({}) is None
-        assert create.call_count == 2
+        operator.hook.conn.create_table_optimizer.side_effect = ClientError(
+            {"Error": {"Code": "AlreadyExistsException"}}, "CreateTableOptimizer"
+        )
+        with mock.patch.object(operator.log, "warning", autospec=True) as warning:
+            assert operator.execute({}) is None
+        warning.assert_called_once_with(mock.ANY, "compaction", DB_NAME, "events")

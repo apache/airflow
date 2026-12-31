@@ -468,7 +468,7 @@ class GlueCatalogCreateTableOptimizerOperator(AwsBaseOperator[GlueCatalogHook]):
         except ClientError as e:
             if e.response["Error"]["Code"] != "AlreadyExistsException" or self.if_exists != "skip":
                 raise
-            self.log.info(
+            self.log.warning(
                 "Leaving existing %s optimizer for %s.%s unchanged.",
                 self.optimizer_type,
                 self.database_name,

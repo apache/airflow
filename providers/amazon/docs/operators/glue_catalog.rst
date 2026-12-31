@@ -129,7 +129,13 @@ optimizer role. Grant the role access to the table and its data as described in 
 This example enables compaction. If Glue accepted a request but the response was lost, a retry
 can return ``AlreadyExistsException``. With the default ``if_exists="skip"``, the task succeeds
 without comparing or updating the existing settings. Use ``if_exists="fail"`` to propagate the
-conflict, even if an earlier attempt created the optimizer. Other errors propagate to Airflow.
+conflict, even if an earlier attempt created the optimizer.
+
+.. warning::
+
+    With ``if_exists="skip"``, an existing retention or orphan file deletion optimizer
+    can continue deleting data under its current settings even if the task requests
+    ``enabled=False`` or a longer retention period.
 
 A successful task does not guarantee that a later optimization run will succeed. Use Glue
 ``GetTableOptimizer`` to inspect the latest run or ``ListTableOptimizerRuns`` for the run history.
