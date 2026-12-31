@@ -105,8 +105,8 @@ _SENT_AS: dict[Any, Any] = {
 """
 What a language SDK sends for a constructor parameter, by the annotation of the parameter.
 
-An annotation that is not listed, such as ``str``, is one that JSON can hold as it is. No form allows null, since
-a language SDK leaves out an argument it does not set.
+List an annotation here unless JSON can hold its values as they are, as for ``str``. No form allows null,
+since a language SDK leaves out an argument it does not set. A null sent as an argument is read as left out.
 """
 
 _ANNOTATION_NAMES: dict[str, Any] = {
@@ -159,7 +159,6 @@ def _get_envelope_model(cls: type) -> type[_ConstructorEnvelope] | None:
     try:
         signature = inspect.signature(cls, locals=_ANNOTATION_NAMES, eval_str=True)
     except NameError:
-        # The annotation uses a name that is not in _ANNOTATION_NAMES.
         return None
     fields: dict[str, Any] = {}
     for param in signature.parameters.values():
@@ -223,7 +222,7 @@ def get_timetable_arguments_schemas() -> dict[str, dict[str, Any]]:
 
 
 def _strip_schema(schema: Any) -> Any:
-    # Drop what Pydantic adds: a title on every model and field, and a null default on every optional argument.
+    """Drop what Pydantic adds: titles on models and fields, and null defaults on optional arguments."""
     if isinstance(schema, list):
         return [_strip_schema(item) for item in schema]
     if not isinstance(schema, dict):
