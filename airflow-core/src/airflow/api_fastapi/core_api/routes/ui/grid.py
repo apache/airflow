@@ -163,10 +163,12 @@ def get_dag_structure(
     root: str | None = None,
 ) -> list[GridNodeResponse]:
     """Return dag structure for grid view."""
+    # Order by version_number, not created_at, which two versions can share.
     latest_version_id = session.scalar(
         select(SerializedDagModel.dag_version_id)
+        .join(DagVersion, SerializedDagModel.dag_version_id == DagVersion.id)
         .where(SerializedDagModel.dag_id == dag_id)
-        .order_by(SerializedDagModel.created_at.desc())
+        .order_by(DagVersion.version_number.desc())
         .limit(1)
     )
     latest_dag = dag_bag.get_dag(latest_version_id, session=session) if latest_version_id else None

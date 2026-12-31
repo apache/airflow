@@ -25,7 +25,7 @@ from uuid import uuid4
 
 import pendulum
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from airflow._shared.timezones import timezone
@@ -1051,6 +1051,26 @@ class TestGetGridDataEndpoint:
         assert second.json() == first.json()
         assert len(set(deserialized_versions)) == deserialized_by_first_request > 1
         assert len(deserialized_versions) == deserialized_by_first_request
+
+    def test_structure_uses_highest_version_number_as_latest(self, session, dag_maker, test_client):
+        dag_id = "test_structure_latest_version"
+        for task_id in ("old_task", "new_task"):
+            with dag_maker(dag_id=dag_id, serialized=True, session=session):
+                EmptyOperator(task_id=task_id)
+        old_version_id = session.scalar(
+            select(DagVersion.id).where(DagVersion.dag_id == dag_id, DagVersion.version_number == 1)
+        )
+        session.execute(
+            update(SerializedDagModel)
+            .where(SerializedDagModel.dag_version_id == old_version_id)
+            .values(created_at=timezone.utcnow() + timedelta(days=1))
+        )
+        session.commit()
+
+        response = test_client.get(f"/grid/structure/{dag_id}")
+
+        assert response.status_code == 200
+        assert [node["id"] for node in response.json()] == ["new_task"]
 
     def test_task_converted_to_task_group_doesnt_crash(self, session, dag_maker, test_client):
         """Test that converting a Task to a TaskGroup with same name doesn't crash grid view.
