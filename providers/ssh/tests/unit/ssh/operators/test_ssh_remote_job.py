@@ -90,6 +90,41 @@ class TestSSHRemoteJobOperator:
         assert 42 in op.skip_on_exit_code
         assert 43 in op.skip_on_exit_code
 
+    @pytest.mark.parametrize("cleanup", ["alway", "on-success", ""])
+    def test_init_rejects_invalid_cleanup(self, cleanup):
+        """An invalid cleanup value must fail fast instead of silently never cleaning up."""
+        with pytest.raises(ValueError, match="`cleanup` must be 'never', 'on_success' or 'always'"):
+            SSHRemoteJobOperator(
+                task_id="test_task",
+                ssh_conn_id="test_conn",
+                command="/path/to/script.sh",
+                cleanup=cleanup,
+            )
+
+    @pytest.mark.parametrize("remote_os", ["linux", "posixx", ""])
+    def test_init_rejects_invalid_remote_os(self, remote_os):
+        """An invalid remote_os value must fail fast instead of falling through to Windows."""
+        with pytest.raises(ValueError, match="`remote_os` must be 'auto', 'posix' or 'windows'"):
+            SSHRemoteJobOperator(
+                task_id="test_task",
+                ssh_conn_id="test_conn",
+                command="/path/to/script.sh",
+                remote_os=remote_os,
+            )
+
+    @pytest.mark.parametrize("cleanup", ["never", "on_success", "always"])
+    @pytest.mark.parametrize("remote_os", ["auto", "posix", "windows"])
+    def test_init_accepts_valid_cleanup_and_remote_os(self, cleanup, remote_os):
+        op = SSHRemoteJobOperator(
+            task_id="test_task",
+            ssh_conn_id="test_conn",
+            command="/path/to/script.sh",
+            cleanup=cleanup,
+            remote_os=remote_os,
+        )
+        assert op.cleanup == cleanup
+        assert op.remote_os == remote_os
+
     def test_template_fields(self):
         """Test that template fields are defined correctly."""
         op = SSHRemoteJobOperator(
