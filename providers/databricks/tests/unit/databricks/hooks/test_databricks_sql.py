@@ -163,6 +163,18 @@ def test_get_conn_prefers_sql_endpoint_name_over_connection_extra_http_path(mock
     assert mock_connect.call_args.args[1] == ENDPOINT_HTTP_PATH
 
 
+@mock.patch("airflow.providers.databricks.hooks.databricks_sql.sql.connect", autospec=True)
+def test_get_conn_replaces_closed_connection(mock_connect):
+    mock_connect.side_effect = [mock.Mock(spec=["open"], open=True), mock.Mock(spec=["open"], open=True)]
+    hook = DatabricksSqlHook(databricks_conn_id=DEFAULT_CONN_ID, http_path=HTTP_PATH)
+    first = hook.get_conn()
+    assert hook.get_conn() is first
+
+    first.open = False
+
+    assert hook.get_conn() is not first
+
+
 def test_sqlalchemy_url_uses_connection_extra_http_path_without_endpoint_lookup():
     hook = DatabricksSqlHook(databricks_conn_id=DEFAULT_CONN_ID, sql_endpoint_name="Test")
     hook.databricks_conn = Connection(

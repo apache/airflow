@@ -207,6 +207,10 @@ class DatabricksSqlHook(BaseDatabricksHook, DbApiHook):
         if not self.session_config:
             self.session_config = self.databricks_conn.extra_dejson.get("session_configuration")
 
+        # get_df() and insert_rows() close the connection they get from here.
+        if self._sql_conn and not self._sql_conn.open:
+            self._sql_conn = None
+
         # session_configuration (including QUERY_TAGS) is applied only when opening a new
         # connection; changing query_tags after the first get_conn() call has no effect.
         if not self._sql_conn or prev_token != new_token:
