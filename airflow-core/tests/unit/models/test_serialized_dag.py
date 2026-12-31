@@ -40,6 +40,7 @@ from airflow.models.serialized_dag import SerializedDagModel as SDM
 from airflow.providers.standard.operators.bash import BashOperator
 from airflow.providers.standard.operators.empty import EmptyOperator
 from airflow.providers.standard.operators.python import PythonOperator
+from airflow.providers.standard.sensors.external_task import ExternalTaskMarker
 from airflow.sdk import DAG, Asset, AssetAlias, task as task_decorator
 from airflow.sdk.definitions.callback import AsyncCallback
 from airflow.sdk.definitions.deadline import (
@@ -536,6 +537,41 @@ class TestSerializedDagModel:
         session.execute(update(DagModel).where(DagModel.dag_id == dag_id).values(is_stale=True))
         dependencies = SDM.get_dag_dependencies(session=session)
         assert dag_id not in dependencies
+
+    @pytest.mark.parametrize("mapped", [False, True])
+    def test_get_dependencies_with_external_task_marker(self, dag_maker, session, mapped):
+        with dag_maker(dag_id="upstream", schedule=None) as dag:
+            if mapped:
+                ExternalTaskMarker.partial(
+                    task_id="mark", task_display_name="Downstream task", external_dag_id="downstream"
+                ).expand(external_task_id=["first", "second"])
+            else:
+                ExternalTaskMarker(
+                    task_id="mark",
+                    task_display_name="Downstream task",
+                    external_dag_id="downstream",
+                    external_task_id="first",
+                )
+        sync_dag_to_db(dag, session=session)
+
+        assert SDM.get_dag_dependencies(session=session)["upstream"] == [
+            DagDependency(
+                source="upstream",
+                target="downstream",
+                label="Downstream task",
+                dependency_type="marker",
+                dependency_id="mark",
+            )
+        ]
+
+    def test_mapped_external_task_marker_without_static_target(self, dag_maker, session):
+        with dag_maker(dag_id="upstream", schedule=None) as dag:
+            ExternalTaskMarker.partial(task_id="mark", external_task_id="wait").expand(
+                external_dag_id=["first", "second"]
+            )
+        sync_dag_to_db(dag, session=session)
+
+        assert SDM.get_dag_dependencies(session=session)["upstream"] == []
 
     def test_get_dependencies_with_asset_ref(self, dag_maker, session):
         asset_name = "name"

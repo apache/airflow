@@ -55,6 +55,7 @@ class BaseNodeResponse(BaseModel):
         "dag",
         "sensor",
         "trigger",
+        "marker",
     ]
     team: str | None = None
     asset_condition_type: Literal["or-gate", "and-gate"] | None = None

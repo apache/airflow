@@ -107,7 +107,9 @@ class DagDependency:
     source: str
     target: str
     label: str
-    dependency_type: Literal["asset", "asset-alias", "asset-name-ref", "asset-uri-ref", "trigger", "sensor"]
+    dependency_type: Literal[
+        "asset", "asset-alias", "asset-name-ref", "asset-uri-ref", "trigger", "sensor", "marker"
+    ]
     dependency_id: str | None = None
 
     @property

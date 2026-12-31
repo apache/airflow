@@ -896,7 +896,7 @@ class _DependencyDetector:
     def detect_task_dependencies(task: SdkOperator) -> list[DagDependency]:
         """Detect dependencies caused by tasks."""
         from airflow.providers.standard.operators.trigger_dagrun import TriggerDagRunOperator
-        from airflow.providers.standard.sensors.external_task import ExternalTaskSensor
+        from airflow.providers.standard.sensors.external_task import ExternalTaskMarker, ExternalTaskSensor
 
         deps = []
         if isinstance(task, TriggerDagRunOperator):
@@ -920,6 +920,22 @@ class _DependencyDetector:
                     target=task.partial_kwargs["trigger_dag_id"],
                     label=task.task_display_name,
                     dependency_type="trigger",
+                    dependency_id=task.task_id,
+                )
+            )
+        elif isinstance(task, ExternalTaskMarker) or (
+            isinstance(task, MappedOperator)
+            and issubclass(task.operator_class, ExternalTaskMarker)
+            and "external_dag_id" in task.partial_kwargs
+        ):
+            deps.append(
+                DagDependency(
+                    source=task.dag_id,
+                    target=task.partial_kwargs["external_dag_id"]
+                    if isinstance(task, MappedOperator)
+                    else task.external_dag_id,
+                    label=task.task_display_name,
+                    dependency_type="marker",
                     dependency_id=task.task_id,
                 )
             )
