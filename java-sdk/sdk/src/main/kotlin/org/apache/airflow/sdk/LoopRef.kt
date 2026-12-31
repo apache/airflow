@@ -171,6 +171,7 @@ internal fun TaskGroupRef?.enclosingLoop(): LoopRef? {
  */
 internal fun settleLoops(dag: DagDef): () -> Unit {
   checkLoopReads(dag)
+  checkLoopResults(dag)
   val loops =
     dag.groups.values
       .filterIsInstance<LoopRef>()
@@ -285,6 +286,20 @@ private fun Endpoint.isInBodyOf(loop: LoopRef): Boolean =
     is TaskDef -> this !== loop.gate && this in loop.nodes()
     is TaskGroupRef -> this !== loop && parent.enclosingLoop() === loop
   }
+
+/** Rejects a Dag result task in a loop's body, as Python's `@result` does. */
+private fun checkLoopResults(dag: DagDef) {
+  for (group in dag.groups.values) {
+    val loop = group.enclosingLoop() ?: continue
+    for (taskId in group.taskIds) {
+      val task = dag.tasks.getValue(taskId)
+      require(!task.returnsDagResult) {
+        "Task '${task.id}' of Dag '${dag.id}' is inside loop '${loop.id}' and cannot be a Dag result; " +
+          "publish the result through a task outside the loop"
+      }
+    }
+  }
+}
 
 /**
  * Rejects a task that reads a loop body task the wrong way for where it sits.

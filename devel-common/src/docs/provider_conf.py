@@ -183,6 +183,9 @@ if PACKAGE_NAME in PROVIDER_PACKAGES_WITH_LLMS_TXT:
     # rewrites the ``_api`` sources in place while the other build may be reading them.
     llms_txt_build_parallel = False
 
+if CURRENT_PROVIDER.get("lifecycle") == "deprecated":
+    extensions.append("deprecated_provider_banner")
+
 # List of patterns, relative to source directory, that match files and
 # directories to ignore when looking for source files.
 empty_subpackages = ["apache", "atlassian", "common", "cncf", "dbt", "ibm", "microsoft", "oracle"]

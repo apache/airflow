@@ -284,7 +284,7 @@ class SFTPHook(SSHHook):
         return {
             f.filename: {
                 "size": f.st_size,
-                "type": "dir" if stat.S_ISDIR(f.st_mode) else "file",  # type: ignore[union-attr]
+                "type": "dir" if stat.S_ISDIR(f.st_mode) else "file",  # type: ignore[arg-type]
                 "modify": datetime.datetime.fromtimestamp(f.st_mtime or 0).strftime("%Y%m%d%H%M%S"),
             }
             for f in sorted(self.conn.listdir_attr(path), key=lambda f: f.filename)  # type: ignore[union-attr]

@@ -22,6 +22,7 @@
     },
     "favoriteState": "Estat de favorit",
     "favoriteStatePlaceholder": "Seleccionar l'estat de favorit…",
+    "hasAssetSchedule": "Té una programació basada en Assets",
     "hasImportErrors": "Té errors d'importació",
     "noTimetableTypesFound": "No s'han trobat tipus de calendari",
     "paused": {
