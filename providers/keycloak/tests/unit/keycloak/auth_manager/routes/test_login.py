@@ -723,9 +723,14 @@ class TestLoginRouter:
                 "_token={token}; _access_token={keycloak_token}; _refresh_token={keycloak_token}",
                 ["{token}"],
                 id="browser-session",
-                marks=pytest.mark.skipif(
-                    not AIRFLOW_V_3_3_PLUS, reason="The Keycloak JWTs travel in their own cookies since 3.3"
-                ),
+                marks=[
+                    pytest.mark.skipif(
+                        not AIRFLOW_V_3_3_PLUS,
+                        reason="The Keycloak JWTs travel in their own cookies since 3.3",
+                    ),
+                    # The middleware checks the session token against the revoked-token table.
+                    pytest.mark.db_test,
+                ],
             ),
         ],
     )
