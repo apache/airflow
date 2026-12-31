@@ -13,14 +13,7 @@
         "type": "boolean"
       },
       "description": {
-        "anyOf": [
-          {
-            "type": "string"
-          },
-          {
-            "type": "null"
-          }
-        ]
+        "type": "string"
       }
     },
     "required": [

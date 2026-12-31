@@ -47,7 +47,7 @@ This ADR fixes the contract every SDK shares. Each SDK records its own spelling 
 [TypeScript](../../../ts-sdk/adr/0007-retry-policy-authoring-interface.md),
 [Go](../../../go-sdk/adr/0013-retry-policy-authoring-interface.md) and
 [Java](../../../java-sdk/adr/0007-retry-policy-authoring-interface.md). It builds on
-[ADR-0019][adr-0019], still in review, for the `python` module of Python references.
+[ADR-0019][adr-0019] for the `python` module of Python references.
 
 ## Decision
 

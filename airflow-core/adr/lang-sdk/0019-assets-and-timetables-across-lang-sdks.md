@@ -131,11 +131,13 @@ This ADR fixes the contract every SDK shares. Each SDK records its own spelling 
    follow the Python constructors, including which are required, such as the timezone of a cron
    timetable, and a constructor error is an import error. Positional varargs are sent as a list
    under a fixed key: `mappers` for `ChainMapper` and `ProductMapper`, which need two or more, and
-   `crons` for `MultipleCronTriggerTimetable`. Core commits a generated JSON snapshot that maps
-   each built-in's import path to the JSON Schema of its `__kwargs`, which a prek hook keeps
-   current. Each SDK vendors it, as it vendors `dag-schema.json`, and a CI test checks that each
-   builder covers every argument in it. The snapshot leaves out `presorted` of `EventsTimetable`,
-   since the events builder sorts the dates itself. A duration is sent as seconds, and the Dag processor passes it
+   `crons` for `MultipleCronTriggerTimetable`. Core commits a generated JSON snapshot that maps the
+   import path of a built-in timetable to the JSON Schema of its `__kwargs`. It lists a timetable
+   only when every constructor argument has a JSON form, which leaves out the timetables that take
+   assets. It does not cover partition mappers yet. A prek hook keeps the snapshot current. Each
+   SDK vendors it, as it vendors `dag-schema.json`, and a CI test checks that each builder covers
+   every argument in it. The snapshot leaves out `presorted` of `EventsTimetable`, since the events
+   builder sorts the dates itself. A duration is sent as seconds, and the Dag processor passes it
    to the constructor as a `timedelta`. A boolean `run_immediately` is passed as is.
 8. **`schedule` accepts a timetable.** A cron expression or preset follows Python's meaning, and
    a timetable is now accepted too. An SDK sends a string schedule as the string in the Dag JSON's
@@ -614,9 +616,11 @@ parsing flow writes.
 - Each SDK gains a `python` module as a public interface for referring to objects on the Python
   side. It is the escape hatch for timetables, partition mappers and triggers from providers and
   plugins that have no typed builder.
-- A new Lang SDK post-parse feature adds a step to a step tuple instead of editing the Dag processor.
-- Each new built-in timetable or mapper needs a builder in each SDK; the parameter coverage test
-  fails CI until it has one. A change to a built-in's `serialize()` needs no SDK change.
+- To add a Lang SDK post-parse feature, add a step to `PRE_VALIDATE_STEPS` or
+  `POST_VALIDATE_STEPS` instead of editing the Dag processor.
+- Each new built-in timetable or mapper needs a builder in each SDK. For a timetable in the
+  snapshot, the argument coverage test fails CI until it has one. A change to a built-in's
+  `serialize()` needs no SDK change.
 - A Lang SDK's Dag JSON is a parse-time form, not a stored serialized Dag: only the Dag processor
   turns it into one.
 - A `@task.stub` task imports no Python Dag file for its assets. Only a mapped stub task with

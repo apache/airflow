@@ -136,17 +136,14 @@ POST_VALIDATE_STEPS: tuple[SerializedDagStep, ...] = (
 )
 
 
-def run_steps(data: dict[str, Any], ctx: PostParseContext) -> SerializedDAG:
+def run_steps(data: dict[str, Any], ctx: PostParseContext) -> None:
     """
     Run the pre-validate steps, the validation and the post-validate steps on one Dag, in order.
 
     *data* is changed in place into what gets stored. An exception is the import error of this Dag.
-
-    :return: the Dag that validated.
     """
     for raw_step in PRE_VALIDATE_STEPS:
         raw_step.apply(data, ctx)
     dag = DagSerialization.validate_serialized_dag(data)
     for step in POST_VALIDATE_STEPS:
         step.apply(data, dag, ctx)
-    return dag

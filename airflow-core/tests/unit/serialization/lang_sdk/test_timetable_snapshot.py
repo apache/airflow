@@ -87,6 +87,10 @@ class TestSnapshotShape:
         assert schema["additionalProperties"] is False
         assert set(schema.get("required", [])) <= set(schema["properties"])
 
+    @pytest.mark.parametrize("path", sorted(snapshot))
+    def test_no_argument_allows_null(self, path):
+        assert '"null"' not in json.dumps(snapshot[path])
+
     def test_varargs_are_a_non_empty_list_under_the_name_of_the_parameter(self):
         crons = snapshot["airflow.timetables.trigger.MultipleCronTriggerTimetable"]["properties"]["crons"]
 
@@ -157,27 +161,37 @@ def construct(path: str, kwargs: dict[str, Any]) -> Any:
     return build_timetable({"timetable": {"__type": path, "__kwargs": kwargs}})
 
 
-def all_kwargs(path: str) -> dict[str, Any]:
+def build_all_kwargs(path: str) -> dict[str, Any]:
     return {name: VALUES[name] for name in snapshot[path]["properties"]}
 
 
-def required_kwargs(path: str) -> dict[str, Any]:
+def build_required_kwargs(path: str) -> dict[str, Any]:
     return {name: VALUES[name] for name in snapshot[path].get("required", [])}
 
 
 class TestBuildersMatchTheSnapshot:
     """Each builder takes the arguments that the snapshot lists, and no others."""
 
-    @pytest.mark.parametrize("path", sorted(snapshot))
-    def test_every_listed_argument_is_accepted(self, path):
-        kwargs = all_kwargs(path)
+    @pytest.mark.parametrize(
+        ("path", "overrides"),
+        [
+            *(pytest.param(path, {}, id=path) for path in sorted(snapshot)),
+            *(
+                pytest.param(path, {"run_immediately": 3600}, id=f"{path}-duration")
+                for path in sorted(snapshot)
+                if "run_immediately" in snapshot[path]["properties"]
+            ),
+        ],
+    )
+    def test_every_listed_argument_is_accepted(self, path, overrides):
+        kwargs = {**build_all_kwargs(path), **overrides}
 
         jsonschema.validate(kwargs, snapshot[path])
         assert construct(path, kwargs) is not None
 
     @pytest.mark.parametrize("path", sorted(snapshot))
     def test_the_required_arguments_are_enough(self, path):
-        assert construct(path, required_kwargs(path)) is not None
+        assert construct(path, build_required_kwargs(path)) is not None
 
     @pytest.mark.parametrize(
         ("path", "name"),
@@ -188,7 +202,7 @@ class TestBuildersMatchTheSnapshot:
         ],
     )
     def test_a_missing_required_argument_is_an_error(self, path, name):
-        kwargs = all_kwargs(path)
+        kwargs = build_all_kwargs(path)
         del kwargs[name]
 
         with pytest.raises(ValueError, match=re.escape(f"/timetable/__kwargs/{name}: Field required")):
@@ -196,7 +210,7 @@ class TestBuildersMatchTheSnapshot:
 
     @pytest.mark.parametrize("path", sorted(snapshot))
     def test_an_unlisted_argument_is_an_error(self, path):
-        kwargs = required_kwargs(path)
+        kwargs = build_required_kwargs(path)
         kwargs["not_a_parameter"] = 1
 
         with pytest.raises(ValueError, match="/timetable/__kwargs/not_a_parameter: Extra inputs"):
@@ -204,7 +218,7 @@ class TestBuildersMatchTheSnapshot:
 
     def test_events_presorted_is_an_error(self):
         path = "airflow.timetables.events.EventsTimetable"
-        kwargs = {**required_kwargs(path), "presorted": True}
+        kwargs = {**build_required_kwargs(path), "presorted": True}
 
         with pytest.raises(ValueError, match=re.escape("/timetable/__kwargs/presorted: Extra inputs")):
             construct(path, kwargs)

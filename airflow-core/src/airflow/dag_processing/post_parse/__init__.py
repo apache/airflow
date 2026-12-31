@@ -17,8 +17,8 @@
 """
 Steps the Dag processor runs on each Dag a language SDK serialized, before it is stored.
 
-A step changes the raw Dag data before it is validated, or checks and adjusts the Dag after. Work that every
-language needs adds a step to a tuple here instead of editing the processor.
+A step changes the raw Dag data before it is validated, or checks and adjusts the Dag after. To add work that
+every language needs, add a step to one of the tuples here instead of editing the processor.
 """
 
 from __future__ import annotations

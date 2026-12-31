@@ -89,7 +89,7 @@ _SENT_AS: dict[Any, Any] = {
         str, Field(description="A timezone name"), AfterValidator(_check_timezone)
     ],
     datetime.timedelta | relativedelta: _Seconds,
-    # Not a union, which would report an error for each of its members.
+    # A union would report an error for each of its members.
     bool | datetime.timedelta: Annotated[
         _Seconds,
         WrapValidator(lambda value, validate: value if isinstance(value, bool) else validate(value)),
@@ -97,6 +97,7 @@ _SENT_AS: dict[Any, Any] = {
         Field(description="A boolean, or a duration in seconds"),
     ],
     int | datetime.timedelta | relativedelta | None: int,
+    str | None: str,
     Iterable[pendulum.DateTime]: list[
         Annotated[str, Field(json_schema_extra={"format": "date-time"}), AfterValidator(_parse_datetime)]
     ],
@@ -104,7 +105,8 @@ _SENT_AS: dict[Any, Any] = {
 """
 What a language SDK sends for a constructor parameter, by the annotation of the parameter.
 
-An annotation that is not listed, such as ``str``, is one that JSON can hold as it is.
+An annotation that is not listed, such as ``str``, is one that JSON can hold as it is. No form allows null, since
+a language SDK leaves out an argument it does not set.
 """
 
 _ANNOTATION_NAMES: dict[str, Any] = {
@@ -148,14 +150,16 @@ def _get_envelope_model(cls: type) -> type[_ConstructorEnvelope] | None:
     """
     Return the model of the envelope that constructs *cls*, with the arguments that its constructor takes.
 
-    The constructor is the only definition of them, so a parameter added to a built-in class can be sent without
-    a change here. Positional varargs are sent as a list under the name of the ``*args`` parameter. Return None
-    when a parameter has no JSON form, such as an asset, so a language SDK cannot send *cls*.
+    The constructor is the only definition of them. A new parameter of a plain JSON type, such as ``str`` or
+    ``list[str]``, needs no change here. Any other type may need an entry in ``_SENT_AS`` even though its model
+    builds, because the model can still refuse the JSON value, as for ``timedelta | None`` or an enum.
+    Positional varargs are sent as a list under the name of the ``*args`` parameter. Return None when no model
+    can be built, such as for a class that takes assets, so a language SDK cannot send *cls*.
     """
     try:
         signature = inspect.signature(cls, locals=_ANNOTATION_NAMES, eval_str=True)
     except NameError:
-        # The annotation names a type that has no JSON form here.
+        # The annotation uses a name that is not in _ANNOTATION_NAMES.
         return None
     fields: dict[str, Any] = {}
     for param in signature.parameters.values():
@@ -219,7 +223,7 @@ def get_timetable_arguments_schemas() -> dict[str, dict[str, Any]]:
 
 
 def _strip_schema(schema: Any) -> Any:
-    # Pydantic adds a title to every model and field, and the null default of an argument left out.
+    # Drop what Pydantic adds: a title on every model and field, and a null default on every optional argument.
     if isinstance(schema, list):
         return [_strip_schema(item) for item in schema]
     if not isinstance(schema, dict):

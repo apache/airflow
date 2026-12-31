@@ -18,10 +18,9 @@ r"""
 Serialize the Dags of test_dags.yaml with Airflow's own serializer.
 
 Each Dag is built with the Python authoring API and written as ``DagSerialization.to_dict`` returns it,
-keyed by Dag id. ``--receive`` also takes a language SDK's output as Airflow receives it: it runs every Dag
-through the steps of the Dag processor, such as filling in the Dag and task defaults the SDK leaves to
-Airflow's config, building the timetable from a schedule and validating the result, and writes what they
-produce.
+keyed by Dag id. ``--receive`` also takes a language SDK's output as Airflow receives it. It runs every Dag
+through the steps of the Dag processor and writes the resulting Dags. The steps fill in the Dag and task
+defaults the SDK leaves to Airflow's config, build the timetable from a schedule and validate the Dag.
 compare.py runs it as::
 
     uv run --project airflow-core --no-dev python scripts/ci/lang_sdk_serialization/serialize_python.py \
