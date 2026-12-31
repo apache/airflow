@@ -36,6 +36,7 @@
 
 # Add all "production" distributions
 !providers/
+!deprecated-providers/
 !task-sdk/
 !airflow-ctl/
 !go-sdk/

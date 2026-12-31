@@ -19,7 +19,7 @@
 import "@testing-library/jest-dom/vitest";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { delay, http, HttpResponse } from "msw";
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { DagSchedulingState } from "openapi/requests/types.gen";
 
@@ -29,7 +29,7 @@ import { server } from "src/mocks/server";
 import { AppWrapper } from "src/utils/AppWrapper";
 import { preloadAppRoutes } from "src/utils/preloadAppRoutes";
 
-beforeAll(() => preloadAppRoutes(["/dags"]));
+await preloadAppRoutes(["/dags"]);
 
 afterEach(() => {
   localStorage.clear();
@@ -478,10 +478,8 @@ const serveRefreshingDagsList = () => {
   return async () => {
     const next = String(countsResponses + 1);
 
-    await waitFor(
-      () =>
-        expect(screen.getByTestId(`run-state-count-running-${runningDag.dag_id}`)).toHaveTextContent(next),
-      { timeout: 3000 },
+    await waitFor(() =>
+      expect(screen.getByTestId(`run-state-count-running-${runningDag.dag_id}`)).toHaveTextContent(next),
     );
   };
 };
@@ -600,5 +598,44 @@ describe("Dag folder toggle", () => {
 
     expect(await screen.findByText(/folders\.title|^folders$/iu)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /folders\.hide|hide folders/iu })).toBeInTheDocument();
+  });
+
+  it.each([
+    { param: "bundle_name", url: "/dags?bundle_name=analytics" },
+    { param: "dag_bundle", url: "/dags?dag_bundle=analytics" },
+  ])("highlights the bundle in the folder tree and clears it when opened via $param", async ({ url }) => {
+    const requests: Array<URLSearchParams> = [];
+
+    server.use(
+      http.get("/ui/dags", ({ request }) => {
+        requests.push(new URL(request.url).searchParams);
+
+        return HttpResponse.json({ dags: [], total_entries: 0 });
+      }),
+      http.get("/ui/dags/folders", () =>
+        HttpResponse.json({
+          folders: [
+            { bundle_name: "analytics", folder: "team_a" },
+            { bundle_name: "reporting", folder: "team_b" },
+          ],
+          total_entries: 2,
+        }),
+      ),
+    );
+
+    render(<AppWrapper initialEntries={[url]} />);
+
+    await screen.findByRole("tree");
+    await waitFor(() => expect(requests.at(-1)?.get("bundle_name")).toBe("analytics"));
+
+    const analyticsNode = screen
+      .getAllByRole("treeitem", { hidden: true })
+      .find((item) => item.dataset.value === "bundle:analytics");
+
+    expect(analyticsNode).toHaveAttribute("aria-selected", "true");
+
+    fireEvent.click(screen.getByRole("button", { name: /folders\.all|all dags/iu }));
+
+    await waitFor(() => expect(requests.at(-1)?.get("bundle_name")).toBeNull());
   });
 });

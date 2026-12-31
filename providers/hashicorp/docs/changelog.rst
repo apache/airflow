@@ -27,6 +27,24 @@
 Changelog
 ---------
 
+4.8.7
+.....
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Refresh Vault tokens before a known lease expires to avoid failed requests (#80009)``
+
+Misc
+~~~~
+
+* ``Require boto3 1.43.39 or later in the optional 'boto3' extra (#78534)``
+* ``Merge Vault client options without importing airflow.utils.helpers (#79462)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Add spec/autospec to mocks in grpc, hashicorp, http, ibm, imap, influxdb, informatica, jdbc, jenkins, keycloak tests (#79546)``
+
 4.8.6
 .....
 
