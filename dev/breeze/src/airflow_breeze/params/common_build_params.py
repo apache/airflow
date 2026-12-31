@@ -37,6 +37,20 @@ from airflow_breeze.global_constants import (
 from airflow_breeze.utils.console import console_print
 from airflow_breeze.utils.platforms import get_normalized_platform
 
+# Docker accepts these build args without an ARG instruction and keeps them out of the image history.
+PROXY_ENV_VARIABLES = ("HTTP_PROXY", "HTTPS_PROXY", "FTP_PROXY", "NO_PROXY", "ALL_PROXY")
+
+
+def get_proxy_build_flags() -> list[str]:
+    """Return the flags that forward the proxy variables set on the host to the image build."""
+    # Only the name is passed: Docker reads the value, which can hold credentials, from its environment.
+    return [
+        f"--build-arg={name}"
+        for variable in PROXY_ENV_VARIABLES
+        for name in (variable, variable.lower())
+        if os.environ.get(name)
+    ]
+
 
 @dataclass
 class CommonBuildParams:
@@ -122,6 +136,7 @@ class CommonBuildParams:
             # that travelled as a saved tarball has to be pushed to one (even a throw-away
             # local registry) before it can be passed as `--cache-from-image`.
             extra_flags.append("--build-arg=BUILDKIT_INLINE_CACHE=1")
+        extra_flags.extend(get_proxy_build_flags())
         return extra_flags
 
     @property
