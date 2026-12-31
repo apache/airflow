@@ -17,7 +17,7 @@
 # under the License.
 from __future__ import annotations
 
-from ftplib import FTP_TLS, error_perm
+from ftplib import FTP_PORT, FTP_TLS, error_perm
 from io import StringIO
 from unittest import mock
 
@@ -292,8 +292,29 @@ class TestIntegrationFTPHook:
         conn.login.assert_called_once_with("user", "pass123")
         conn.set_pasv.assert_called_once_with(True)
 
+    @mock.patch("ftplib.FTP_TLS")
+    def test_ftps_custom_port_and_login(self, mock_ftp_tls):
+        conn = fh.FTPSHook("ftp_custom_port_and_login").get_conn()
+
+        conn.connect.assert_called_once_with("localhost", 10000)
+        conn.login.assert_called_once_with("user", "pass123")
+        conn.set_pasv.assert_called_once_with(True)
+        conn.prot_p.assert_called_once_with()
+
+    @mock.patch.object(FTP_TLS, "prot_p", autospec=True)
+    @mock.patch.object(FTP_TLS, "connect", autospec=True)
+    def test_ftps_custom_port_does_not_leak(self, mock_connect, mock_prot_p):
+        custom_port_conn = fh.FTPSHook("ftp_custom_port").get_conn()
+        default_port_conn = fh.FTPSHook("ftp_passive").get_conn()
+
+        assert mock_connect.call_args_list == [
+            mock.call(custom_port_conn, "localhost", 10000),
+            mock.call(default_port_conn, "localhost", FTP_PORT),
+        ]
+        assert FTP_TLS.port == FTP_PORT
+
     @pytest.mark.parametrize("connection_id", ["ftp_passive", "ftp_encoding"])
-    @pytest.mark.parametrize("failed_step", ["set_pasv", "prot_p"])
+    @pytest.mark.parametrize("failed_step", ["connect", "set_pasv", "prot_p"])
     @pytest.mark.parametrize("cleanup_fails", [False, True])
     @mock.patch("ftplib.FTP_TLS", autospec=True)
     def test_ftps_discards_failed_setup(self, mock_ftp, connection_id, failed_step, cleanup_fails):
