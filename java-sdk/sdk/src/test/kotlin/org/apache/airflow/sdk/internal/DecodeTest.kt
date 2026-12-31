@@ -49,6 +49,18 @@ internal class DecodeTest {
       @JsonProperty("f") val f: Float,
     )
 
+  /** Arrays and a long, whose elements and value Jackson reads past their range on its own. */
+  class Many
+    @JsonCreator
+    constructor(
+      @JsonProperty("bytes") val bytes: ByteArray?,
+      @JsonProperty("floats") val floats: FloatArray?,
+      @JsonProperty("boxedBytes") val boxedBytes: Array<Byte>?,
+      @JsonProperty("boxedFloats") val boxedFloats: Array<Float>?,
+      @JsonProperty("longs") val longs: LongArray?,
+      @JsonProperty("count") val count: Long?,
+    )
+
   /** A reference-typed key an object can leave out: Jackson reads a missing one as null unless it is told not to. */
   class Tag
     @JsonCreator
@@ -263,6 +275,10 @@ internal class DecodeTest {
     assertEquals(java.util.Map.entry("k", 1L), ArgValues.decodeObject(mapOf("k" to 1L), entry))
     assertEquals(java.util.Map.entry("k", 1L), ArgValues.decodeObject(listOf("k", 1L), entry))
     assertThrows(IllegalArgumentException::class.java) { ArgValues.decodeObject(mapOf("a" to 1L, "b" to 2L), entry) }
+    // The key of the object form is a string in JSON, read into the entry's key type in both paths.
+    val byNumber = object : TypeRef<Map.Entry<Int, String>>() {}.type
+    assertEquals(java.util.Map.entry(42, "x"), ArgValues.decodeObject(mapOf("42" to "x"), byNumber))
+    assertEquals(java.util.Map.entry(42, "x"), ArgValues.decode(mapOf("42" to "x"), byNumber))
   }
 
   @Test
@@ -282,5 +298,35 @@ internal class DecodeTest {
     assertEquals(Float.POSITIVE_INFINITY, edges.f)
     assertEquals(127.toByte(), (ArgValues.decode(mapOf("b" to 127L, "f" to 2.5), Small::class.java) as Small).b)
     assertEquals(Float.POSITIVE_INFINITY, ArgValues.decode(Double.POSITIVE_INFINITY, java.lang.Float::class.java))
+  }
+
+  @Test
+  @DisplayName("Should refuse an array element or a long that does not fit, rather than wrap or saturate it")
+  fun shouldRefuseArrayElementsAndLongsOutOfRange() {
+    val bad =
+      listOf(
+        mapOf("bytes" to listOf(1L, 128L)),
+        mapOf("floats" to listOf(1.0, 1e100)),
+        mapOf("boxedBytes" to listOf(128L)),
+        mapOf("boxedFloats" to listOf(1e100)),
+        mapOf("longs" to listOf(9.223372036854775808E18)),
+        mapOf("count" to 9.223372036854775808E18),
+      )
+    for (value in bad) {
+      // The lenient decode of an unmapped task's argument, and the strict one of a mapped instance's element.
+      assertThrows(IllegalArgumentException::class.java, { ArgValues.decode(value, Many::class.java) }, "$value")
+      assertThrows(IllegalArgumentException::class.java, { ArgValues.decodeObject(value, Many::class.java) }, "$value")
+    }
+    val good =
+      ArgValues.decode(
+        mapOf("bytes" to listOf(-128L, 127L), "floats" to listOf(2.5), "longs" to listOf(-9.223372036854775808E18), "count" to 7.0),
+        Many::class.java,
+      ) as Many
+    assertEquals(listOf<Byte>(-128, 127), good.bytes!!.toList())
+    assertEquals(listOf(2.5f), good.floats!!.toList())
+    assertEquals(listOf(Long.MIN_VALUE), good.longs!!.toList())
+    assertEquals(7L, good.count)
+    // A byte[] still reads from base64, as Jackson writes one.
+    assertEquals(listOf<Byte>(1, 2), (ArgValues.decode(mapOf("bytes" to "AQI="), Many::class.java) as Many).bytes!!.toList())
   }
 }

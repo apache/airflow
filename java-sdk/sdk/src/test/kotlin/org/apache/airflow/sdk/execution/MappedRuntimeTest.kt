@@ -400,6 +400,11 @@ internal class MappedRuntimeTest {
     runWithCallable(MapFns.RowNameViaBase(), mapOf("name" to "z", "size" to 5L))
     assertEquals("z|5", seen)
 
+    // A type variable no class fixes takes its bound.
+    seen = null
+    runWithCallable(MapFns.Label<MapFns.Row>(), mapOf("name" to "w", "size" to 6L))
+    assertEquals("w#6", seen)
+
     runWithCallable(MapFns.Describe(), 7L)
     assertEquals("int 7", seen)
 

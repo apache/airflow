@@ -148,6 +148,14 @@ public final class MapFns {
     }
   }
 
+  /** Leaves MapFn's element type a variable, bounded by Row. */
+  public static final class Label<T extends Row> implements MapFn<T, String> {
+    @Override
+    public String apply(T row) {
+      return row.name + "#" + row.size;
+    }
+  }
+
   /** A named class has no lambda behind it, so it is named by its class. */
   public static final class Upper implements MapFn<String, String> {
     @Override

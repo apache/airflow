@@ -126,8 +126,9 @@ internal fun callableName(function: MapFn<*, *>): String =
  * does not change the Dag. Collections and maps are copied however deep; anything else is kept as it is, since a
  * value that is not JSON is refused when the Dag is written. A copy keeps the class it was given where it can be built
  * again, so an unmapped task receives the type it was given: an array keeps its component type, and a collection or
- * map keeps its class when that has a public no-argument constructor and orders by no comparator. Any other becomes
- * an `ArrayList`, a `LinkedHashSet` or a `LinkedHashMap`.
+ * map keeps its class when that is a JDK class of `java.util` or `java.util.concurrent` with a public no-argument
+ * constructor and no comparator. Any other, an author's subclass included, becomes an `ArrayList`, a `LinkedHashSet`
+ * or a `LinkedHashMap`.
  *
  * @param label What the value is, for the message of a refusal, as the one of [org.apache.airflow.sdk.internal.copyJson].
  * @throws IllegalArgumentException if a collection or a map holds itself, which has no copy.
@@ -172,8 +173,9 @@ private fun snapshot(
 }
 
 /**
- * A new, empty instance of [value]'s class, or null when it has no public no-argument constructor, as an immutable
- * `List.of` does not, or orders by a comparator, which a new instance would not have.
+ * A new, empty instance of [value]'s class, or null when that is not a JDK collection or map class, has no public
+ * no-argument constructor, as an immutable `List.of` does not, orders by a comparator, which a new instance would not
+ * have, or does not start empty.
  */
 @Suppress("UNCHECKED_CAST")
 private fun <C : Any> sameClass(value: Any): C? {
@@ -185,14 +187,19 @@ private fun <C : Any> sameClass(value: Any): C? {
       is java.util.concurrent.PriorityBlockingQueue<*> -> value.comparator()
       else -> null
     }
-  if (comparator != null) return null
-  return try {
-    value.javaClass.getConstructor().newInstance() as C
-  } catch (e: ReflectiveOperationException) {
-    null
-  } catch (e: RuntimeException) {
-    null
-  }
+  // Only a JDK class is known to start empty: an author's subclass can add elements in its constructor.
+  val jdk = value.javaClass.packageName.let { it == "java.util" || it == "java.util.concurrent" }
+  if (comparator != null || !jdk) return null
+  val made =
+    try {
+      value.javaClass.getConstructor().newInstance()
+    } catch (e: ReflectiveOperationException) {
+      return null
+    } catch (e: RuntimeException) {
+      return null
+    }
+  val empty = (made as? Collection<*>)?.isEmpty() ?: (made as? Map<*, *>)?.isEmpty() ?: false
+  return if (empty) made as C else null
 }
 
 /** [elements] as an array of [component], or as a list when one of them does not fit it. */

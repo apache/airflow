@@ -361,4 +361,23 @@ internal class ArgValuesTest {
     )
     assertEquals(java.util.TreeSet::class.java, copied(java.util.TreeSet(listOf("a")))!!.javaClass)
   }
+
+  /** An author's list whose constructor fills it, which a copy through that constructor would fill twice. */
+  class Regions : ArrayList<String>() {
+    init {
+      add("eu")
+      add("us")
+    }
+  }
+
+  @Test
+  @DisplayName("Should copy an author's own collection class into a plain one, without adding what its constructor does")
+  fun shouldNotRebuildAnAuthorsClass() {
+    val lit = (Arg.lit(Regions()) as LiteralArg<*>).value
+    assertEquals(java.util.ArrayList::class.java, lit!!.javaClass)
+    assertEquals(listOf("eu", "us"), lit)
+
+    val items = (object : org.apache.airflow.sdk.Deps {}.expand(Regions()).node as org.apache.airflow.sdk.SourceNode.Items).value
+    assertEquals(listOf("eu", "us"), items)
+  }
 }

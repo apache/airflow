@@ -31,10 +31,10 @@ import com.fasterxml.jackson.databind.Module
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.fasterxml.jackson.databind.deser.Deserializers
 import com.fasterxml.jackson.databind.deser.std.NumberDeserializers
+import com.fasterxml.jackson.databind.deser.std.PrimitiveArrayDeserializers
 import com.fasterxml.jackson.databind.deser.std.StdDeserializer
 import com.fasterxml.jackson.databind.deser.std.UntypedObjectDeserializer
 import com.fasterxml.jackson.databind.module.SimpleModule
-import com.fasterxml.jackson.databind.node.TextNode
 import org.apache.airflow.sdk.execution.Logger
 import java.util.AbstractMap
 import java.util.ServiceConfigurationError
@@ -176,6 +176,85 @@ internal class NumberRangeValues : SimpleModule(NumberRangeValues::class.java.na
       @Suppress("UNCHECKED_CAST")
       addDeserializer(type as Class<Float>, FloatInRange(NumberDeserializers.find(type, type.name) as JsonDeserializer<Float>))
     }
+    for (type in listOf(java.lang.Long.TYPE, java.lang.Long::class.java)) {
+      @Suppress("UNCHECKED_CAST")
+      addDeserializer(type as Class<Long>, LongInRange(NumberDeserializers.find(type, type.name) as JsonDeserializer<Long>))
+    }
+    // Jackson reads the elements of a primitive array itself, so they go through the checks above one by one. A
+    // boxed array, such as Byte[], already reads each element with them.
+    addDeserializer(
+      ByteArray::class.java,
+      ElementsInRange(ByteArray::class.java, java.lang.Byte::class.java) {
+        it
+          .map { e ->
+            e as Byte
+          }.toByteArray()
+      },
+    )
+    addDeserializer(
+      FloatArray::class.java,
+      ElementsInRange(FloatArray::class.java, java.lang.Float::class.java) {
+        it
+          .map { e ->
+            e as Float
+          }.toFloatArray()
+      },
+    )
+    addDeserializer(
+      LongArray::class.java,
+      ElementsInRange(LongArray::class.java, java.lang.Long::class.java) {
+        it
+          .map { e ->
+            e as Long
+          }.toLongArray()
+      },
+    )
+  }
+}
+
+private class LongInRange(
+  private val standard: JsonDeserializer<Long>,
+) : StdDeserializer<Long>(Long::class.java) {
+  override fun deserialize(
+    p: JsonParser,
+    ctxt: DeserializationContext,
+  ): Long? {
+    val value = standard.deserialize(p, ctxt)
+    // Where floats are allowed, Jackson saturates 2^63 to the largest long rather than refuse it.
+    if (value != null && p.currentToken == JsonToken.VALUE_NUMBER_FLOAT) {
+      val number = p.doubleValue
+      if (!(number >= -TWO_TO_63 && number < TWO_TO_63)) return ctxt.reportInputMismatch(this, "The number $number does not fit Long")
+    }
+    return value
+  }
+
+  override fun getNullValue(ctxt: DeserializationContext): Long? = standard.getNullValue(ctxt)
+}
+
+/** -2^63 is a long and 2^63 is not; both are exact doubles, so the bounds compare without rounding. */
+private const val TWO_TO_63 = 9.223372036854775808E18
+
+/** A primitive array read element by element through the deserializer of [boxed], which checks each one's range. */
+private class ElementsInRange<A : Any>(
+  arrayType: Class<A>,
+  private val boxed: Class<*>,
+  private val build: (List<Any>) -> A,
+) : StdDeserializer<A>(arrayType) {
+  private val standard = PrimitiveArrayDeserializers.forType(arrayType.componentType)
+
+  @Suppress("UNCHECKED_CAST")
+  override fun deserialize(
+    p: JsonParser,
+    ctxt: DeserializationContext,
+  ): A {
+    // A byte[] also reads from a base64 string, which the standard deserializer handles.
+    if (!p.isExpectedStartArrayToken) return standard.deserialize(p, ctxt) as A
+    val elements = mutableListOf<Any>()
+    while (p.nextToken() != JsonToken.END_ARRAY) {
+      elements += ctxt.readValue(p, boxed)
+        ?: return ctxt.reportInputMismatch(this, "A null cannot be read into ${handledType().simpleName}")
+    }
+    return build(elements)
   }
 }
 
@@ -234,17 +313,20 @@ private class MapEntryDeserializer(
     val untyped = ctxt.constructType(Any::class.java)
     // A dict element of a mapped task is a [key, value] array; a Map.Entry a Java task returned is stored as Jackson
     // writes one, an object with one key.
-    val (keyNode, valueNode) =
+    val (key, valueNode) =
       when {
-        node.isArray && node.size() == 2 -> node[0] to node[1]
-        node.isObject && node.size() == 1 -> node.fields().next().let { (name, value) -> TextNode(name) to value }
+        node.isArray && node.size() == 2 -> ctxt.readTreeAsValue<Any?>(node[0], keyType ?: untyped) to node[1]
+        // A JSON key is a string, so it is read as a map's key is, "42" into an Integer included.
+        node.isObject && node.size() == 1 ->
+          node.fields().next().let { (name, value) ->
+            (if (keyType == null) name else ctxt.findKeyDeserializer(keyType, null).deserializeKey(name, ctxt)) to value
+          }
         else ->
           return ctxt.reportInputMismatch(
             Map.Entry::class.java,
             "Cannot read a Map.Entry from $node: it is a [key, value] array, or an object with one key",
           )
       }
-    val key = ctxt.readTreeAsValue<Any?>(keyNode, keyType ?: untyped)
     val value = ctxt.readTreeAsValue<Any?>(valueNode, valueType ?: untyped)
     return AbstractMap.SimpleImmutableEntry(key, value)
   }

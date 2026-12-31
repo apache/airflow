@@ -146,7 +146,7 @@ internal object MappedArgs {
   /**
    * The `T` that [type] gives `MapFn<T, U>`, found through its interfaces and superclasses, with each type variable
    * replaced by what the class below it gave it: `RowFn extends MapFn<Row, String>`, or `Base<T> implements MapFn<T,
-   * String>` under `Sub extends Base<Row>`. Null where it stays a type variable.
+   * String>` under `Sub extends Base<Row>`. A variable left unfixed gives its bound, and null where that is `Object`.
    */
   private fun mapFnElement(
     type: Type,
@@ -165,7 +165,18 @@ internal object MappedArgs {
       }
       else -> return null
     }
-    if (raw == MapFn::class.java) return own[raw.typeParameters[0]]?.takeUnless { it is TypeVariable<*> }
+    if (raw == MapFn::class.java) {
+      // A variable no subclass fixed, as in `Label<T extends Row> implements MapFn<T, String>`, takes its bound.
+      return own[raw.typeParameters[0]]?.let { element ->
+        if (element is TypeVariable<*>) {
+          element.bounds.firstOrNull()?.takeUnless {
+            it == Any::class.java || it is TypeVariable<*>
+          }
+        } else {
+          element
+        }
+      }
+    }
     for (supertype in raw.genericInterfaces.toList() + listOfNotNull(raw.genericSuperclass)) {
       mapFnElement(supertype, own)?.let { return it }
     }
