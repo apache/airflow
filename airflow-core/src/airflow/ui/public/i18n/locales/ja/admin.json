@@ -3,12 +3,15 @@
     "description": "説明",
     "key": "キー",
     "name": "名前",
+    "team": "チーム",
     "value": "値"
   },
   "config": {
     "columns": {
       "section": "セクション"
-    }
+    },
+    "config_one": "設定",
+    "config_other": "設定"
   },
   "connections": {
     "add": "接続を追加",
@@ -27,13 +30,16 @@
       "firstConfirmMessage_other": "以下の接続を削除します",
       "title": "接続を削除"
     },
+    "duplicate": "接続を複製",
     "edit": "接続を編集",
     "form": {
       "connectionIdRequired": "接続 ID は必須です",
       "connectionIdRequirement": "空白文字だけの接続 ID は認められません",
+      "connectionTypeFields": "{{connectionType}} の項目",
       "connectionTypeRequired": "接続タイプは必須です",
       "extraFieldsJson": "追加項目 (JSON 形式)",
       "helperText": "接続タイプが見つかりませんか？対応する Airflow Providers パッケージがインストールされていることを確認してください",
+      "helperTextForDuplicatedRedactedFields": "非表示の項目 ('***') はコピーされません。新しい接続用に入力してください。",
       "helperTextForRedactedFields": "非表示の項目 ('***') は、編集しなければ以前の値がそのまま使われます",
       "selectConnectionType": "接続タイプを選ぶ",
       "standardFields": "標準項目"
@@ -47,6 +53,12 @@
     "searchPlaceholder": "接続を検索",
     "test": "接続をテストする",
     "testDisabled": "接続をテストする機能は無効化されています。有効化するには管理者に問い合わせてください",
+    "testError": {
+      "title": "接続のテストに失敗しました"
+    },
+    "testSuccess": {
+      "title": "接続のテストに成功しました"
+    },
     "typeMeta": {
       "error": "接続タイプの取得に失敗しました",
       "standardFields": {
@@ -72,12 +84,33 @@
   "formActions": {
     "save": "保存"
   },
+  "jobs": {
+    "columns": {
+      "executorClass": "エグゼキュータクラス",
+      "hostname": "ホスト名",
+      "id": "ID",
+      "jobType": "ジョブタイプ",
+      "latestHeartbeat": "最終ハートビート",
+      "unixname": "Unix 名"
+    },
+    "filters": {
+      "allStates": "すべての状態",
+      "allTypes": "すべてのタイプ",
+      "dagProcessorJob": "DagProcessorJob",
+      "schedulerJob": "SchedulerJob",
+      "triggererJob": "TriggererJob"
+    },
+    "job_one": "ジョブ",
+    "job_other": "ジョブ"
+  },
   "plugins": {
     "columns": {
       "source": "ソース"
     },
     "importError_one": "プラグインのインポートエラー",
     "importError_other": "プラグインのインポートエラー",
+    "plugin_one": "プラグイン",
+    "plugin_other": "プラグイン",
     "searchPlaceholder": "ファイルで検索"
   },
   "pools": {
@@ -94,7 +127,8 @@
       "includeDeferred": "遅延も含める",
       "nameMaxLength": "名前の最大長は 256 文字です",
       "nameRequired": "名前は必須です",
-      "slots": "スロット"
+      "slots": "スロット",
+      "slotsHelperText": "無制限のスロットには -1 を使用してください。"
     },
     "noPoolsFound": "プールが見つかりません",
     "pool_one": "プール",
@@ -110,7 +144,9 @@
     "columns": {
       "packageName": "パッケージ名",
       "version": "バージョン"
-    }
+    },
+    "provider_one": "Provider",
+    "provider_other": "Provider"
   },
   "variables": {
     "add": "変数を追加",
@@ -150,6 +186,7 @@
           "title": "スキップ"
         }
       },
+      "parsingFile": "ファイルを解析しています...",
       "title": "変数をインポート",
       "upload": "JSON ファイルをアップロード",
       "uploadPlaceholder": "変数を含む JSON ファイルをアップロード (例: {\"key\": \"value\", ...})"
