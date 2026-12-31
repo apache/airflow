@@ -29,9 +29,9 @@ block nor its router's declares. Helper calls are followed across modules up to
 ``MAX_CALL_DEPTH``, which is how a status raised by something like
 ``get_latest_version_of_dag`` is attributed to the route that calls it.
 
-The check is deliberately conservative so it can gate CI: ``401``, ``403`` and
-``422`` are never required (FastAPI and the routers' auth dependencies supply
-them), only calls in a handler's *body* are followed, so the security
+The check is deliberately conservative so it can gate CI: ``401``, ``403``,
+``422`` and ``500`` are never required (FastAPI and the routers' auth
+dependencies supply the first three, and any route can fail with a ``500``), only calls in a handler's *body* are followed, so the security
 dependencies in a route decorator stay exempt, and anything that cannot be
 resolved statically is skipped rather than guessed at. It therefore
 under-reports rather than over-reports.
@@ -58,8 +58,9 @@ ROUTE_METHODS = {"get", "post", "put", "patch", "delete", "head", "options"}
 ROUTER_CLASSES = {"APIRouter", "AirflowRouter", "VersionedAPIRouter"}
 DOC_HELPER = "create_openapi_http_exception_doc"
 # 422 is added to every route by FastAPI itself; 401/403 come from the router's auth
-# dependencies, declared once on a router this file-scoped check often cannot reach.
-ALWAYS_DOCUMENTED = {401, 403, 422}
+# dependencies, declared once on a router this file-scoped check often cannot reach. Any route
+# can fail with an unexpected 500, so declaring it on each route adds nothing to the spec.
+ALWAYS_DOCUMENTED = {401, 403, 422, 500}
 
 # Helper chains in these routes are shallow; the bound only stops pathological recursion.
 MAX_CALL_DEPTH = 3
