@@ -122,5 +122,6 @@ private fun holdsMap(value: Any?): Boolean =
   when (value) {
     is Map<*, *> -> true
     is Collection<*> -> value.any(::holdsMap)
+    is Array<*> -> value.any(::holdsMap)
     else -> false
   }

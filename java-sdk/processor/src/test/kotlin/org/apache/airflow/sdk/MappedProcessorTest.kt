@@ -350,6 +350,57 @@ internal class MappedProcessorTest {
   }
 
   @Test
+  @DisplayName("compile a task whose parameters are named after a type the generated code uses, such as Map or List")
+  fun compileParametersNamedAfterTypes() {
+    val compilation =
+      compileMapped(
+        etl(
+          ALL_CALLED + "named(expand(files), lit(1), lit(2L));",
+          extra = "@Airflow.Mapped @Airflow.Task public void named(String List, int Map, long Refs) {}",
+        ),
+      )
+
+    assertThat(compilation).succeeded()
+  }
+
+  @Test
+  @DisplayName("compile a loop overload for a sequence of a wildcard, XComSequence<?> or XComSequence<? extends E>")
+  fun compileWildcardSequences() {
+    val compilation =
+      compileMapped(
+        """
+        import org.apache.airflow.sdk.LoopDecision;
+        @Airflow.Dag(id = "etl")
+        public class Etl {
+          @Airflow.Loop(id = "lp", maxIterations = 3)
+          static class Lp {
+            @Airflow.Task public Long step() { return 1L; }
+            @Airflow.Until(id = "done") public LoopDecision done(Long step) { return new LoopDecision(true); }
+          }
+
+          @Airflow.Task public void any(XComSequence<?> history) {}
+          @Airflow.Task public void numbers(XComSequence<? extends Number> history) {}
+
+          @Airflow.Deps
+          static class Wiring implements EtlDeps {
+            void depends() {
+              var step = lp().step();
+              lp().done(step);
+              any(step);
+              numbers(step);
+            }
+          }
+        }
+        """,
+      )
+
+    assertThat(compilation).succeeded()
+    val deps = compilation.deps()
+    deps.has("TaskRef<Void> any(LoopTaskRef<?> history)")
+    deps.has("TaskRef<Void> numbers(LoopTaskRef<? extends Number> history)")
+  }
+
+  @Test
   @DisplayName("compile map, zip, concat and fillValue where Python allows them")
   fun acceptSourceShapes() {
     val compilation =

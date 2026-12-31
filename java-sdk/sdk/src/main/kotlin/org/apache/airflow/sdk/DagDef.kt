@@ -839,6 +839,12 @@ class TaskDef(
             "label an instance with client.setRenderedMapIndex(label)",
         )
       }
+      "pool_slots" -> {
+        val slots = checkConfigValue("task", SchemaFields.TASK, key, value)
+        // Python's operator raises the same for a task that takes no slot of its pool.
+        require((slots as? Number)?.let { it.toLong() >= 1 } != false) { "pool_slots of task '$id' cannot be less than 1, got $slots" }
+        configValues[key] = slots
+      }
       else -> configValues[key] = checkConfigValue("task", SchemaFields.TASK, key, value)
     }
     return this

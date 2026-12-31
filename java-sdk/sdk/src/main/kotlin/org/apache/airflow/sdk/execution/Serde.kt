@@ -237,8 +237,10 @@ private fun serializeTask(
   // Lets NotPreviouslySkippedDep re-skip a cleared downstream, as Python's SkipMixin does.
   if (def.decider != null) data["_can_skip_downstream"] = true
   // The worker picks a runtime by queue, so a trigger task takes the Dag's queue too.
-  val config =
+  val queued =
     if (dagQueue == null || "queue" in def.configValues) def.configValues else def.configValues + ("queue" to dagQueue)
+  // Python's operator sets depends_on_past whenever wait_for_downstream is set, whatever depends_on_past says.
+  val config = if (queued["wait_for_downstream"] == true) queued + ("depends_on_past" to true) else queued
   // Preserve every task config entry explicitly set by the Dag author, even
   // when it equals the schema default. Core fills omitted config-backed fields
   // from its own config; dropping an explicit default here would let that fill

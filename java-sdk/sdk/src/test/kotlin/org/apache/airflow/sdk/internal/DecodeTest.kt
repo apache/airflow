@@ -41,6 +41,14 @@ internal class DecodeTest {
       override fun hashCode() = name.hashCode() * 31 + points.hashCode()
     }
 
+  /** Primitive fields Jackson wraps or overflows on its own: a byte takes up to 255, a float reads 1e100 as infinity. */
+  class Small
+    @JsonCreator
+    constructor(
+      @JsonProperty("b") val b: Byte,
+      @JsonProperty("f") val f: Float,
+    )
+
   /** A reference-typed key an object can leave out: Jackson reads a missing one as null unless it is told not to. */
   class Tag
     @JsonCreator
@@ -91,14 +99,24 @@ internal class DecodeTest {
   }
 
   @Test
-  @DisplayName("Should refuse an element that is not a two-item array, naming what a dict element is")
+  @DisplayName("Should refuse what is neither a two-item array nor an object with one key, naming both forms")
   fun shouldRefuseWhatIsNotAPair() {
-    for (bad in listOf<Any?>(listOf("size"), listOf("size", 1L, 2L), emptyList<Any?>(), mapOf("size" to 1L), "size", 5L)) {
-      val error = assertThrows(IllegalArgumentException::class.java) { ArgValues.decode(bad, entryOfLong) }
+    val bad =
+      listOf<Any?>(
+        listOf("size"),
+        listOf("size", 1L, 2L),
+        emptyList<Any?>(),
+        mapOf("a" to 1L, "b" to 2L),
+        emptyMap<String, Any?>(),
+        "size",
+        5L,
+      )
+    for (value in bad) {
+      val error = assertThrows(IllegalArgumentException::class.java) { ArgValues.decode(value, entryOfLong) }
 
       assertTrue(
-        error.message!!.contains("a dict element of a mapped task is a [key, value] array"),
-        "$bad -> ${error.message}",
+        error.message!!.contains("it is a [key, value] array, or an object with one key"),
+        "$value -> ${error.message}",
       )
     }
   }
@@ -231,5 +249,38 @@ internal class DecodeTest {
     assertEquals(Score("x", 7L), ArgValues.decode(mapOf("name" to "x", "points" to "7"), Score::class.java))
     assertEquals(Score("x", 1L), ArgValues.decode(mapOf("name" to "x", "points" to 1.9), Score::class.java))
     assertEquals(7L, ArgValues.decodeObject(7L, long))
+  }
+
+  @Test
+  @DisplayName("Should read a Map.Entry a Java task returned, stored as an object with one key, as well as a dict item")
+  fun shouldReadStoredMapEntries() {
+    val entry = object : TypeRef<Map.Entry<String, Long>>() {}.type
+    val entries = object : TypeRef<List<Map.Entry<String, Long>>>() {}.type
+    // Unmapped: what a task that returned Map.entry("k", 1L), or a list of them, stored.
+    assertEquals(java.util.Map.entry("k", 1L), ArgValues.decode(mapOf("k" to 1L), entry))
+    assertEquals(listOf(java.util.Map.entry("k", 1L)), ArgValues.decode(listOf(mapOf("k" to 1L)), entries))
+    // Mapped: an element of such a list, and a dict item of a Python Dag.
+    assertEquals(java.util.Map.entry("k", 1L), ArgValues.decodeObject(mapOf("k" to 1L), entry))
+    assertEquals(java.util.Map.entry("k", 1L), ArgValues.decodeObject(listOf("k", 1L), entry))
+    assertThrows(IllegalArgumentException::class.java) { ArgValues.decodeObject(mapOf("a" to 1L, "b" to 2L), entry) }
+  }
+
+  @Test
+  @DisplayName("Should refuse a byte or a float that does not fit, in an object and as a parameter, rather than wrap it")
+  fun shouldRefuseByteAndFloatOutOfRange() {
+    val bad = listOf(mapOf("b" to 128L, "f" to 1.0), mapOf("b" to -129L, "f" to 1.0), mapOf("b" to 1L, "f" to 1e100))
+    for (value in bad) {
+      assertThrows(IllegalArgumentException::class.java, { ArgValues.decode(value, Small::class.java) }, "$value")
+      assertThrows(IllegalArgumentException::class.java, { ArgValues.decodeObject(value, Small::class.java) }, "$value")
+    }
+    // The lenient decode reads a float into a byte, and refuses one past its range too.
+    assertThrows(IllegalArgumentException::class.java) { ArgValues.decode(mapOf("b" to 200.0, "f" to 1.0), Small::class.java) }
+    assertThrows(IllegalArgumentException::class.java) { ArgValues.decode(1e100, java.lang.Float::class.java) }
+
+    val edges = ArgValues.decodeObject(mapOf("b" to -128L, "f" to Double.POSITIVE_INFINITY), Small::class.java) as Small
+    assertEquals((-128).toByte(), edges.b)
+    assertEquals(Float.POSITIVE_INFINITY, edges.f)
+    assertEquals(127.toByte(), (ArgValues.decode(mapOf("b" to 127L, "f" to 2.5), Small::class.java) as Small).b)
+    assertEquals(Float.POSITIVE_INFINITY, ArgValues.decode(Double.POSITIVE_INFINITY, java.lang.Float::class.java))
   }
 }

@@ -699,8 +699,8 @@ call with ``toList()``. A for-each reads it in pages of 100. No offset or bound 
 is clamped. See :ref:`loops-and-mapped-tasks` for when to use a loop.
 
 The gate is a task like any other, except that registration refuses a gate that sets ``trigger_rule``,
-``depends_on_past``, ``start_date`` or ``end_date``: each would change when the gate runs, and it has to run after
-every iteration.
+``depends_on_past``, ``start_date`` or ``end_date``, or turns on ``wait_for_downstream``, which sets
+``depends_on_past``: each would change when the gate runs, and it has to run after every iteration.
 
 Mapping a task
 ~~~~~~~~~~~~~~
@@ -745,10 +745,14 @@ expanded varies fastest, as the last keyword of Python's ``expand()`` does. Java
 the method declares its parameters, as Python writes the keywords of ``expand()`` in the order the call gives them.
 
 ``map`` applies a function to each element in the runtime, as Python's ``XComArg.map()`` does, and chained calls are
-one ``map``. ``zip`` takes sources together by index, so an instance receives a ``List<Object>``. It is as short as the
-shortest source unless ``fillValue(value)`` pads it, with ``null`` allowed. ``concat`` puts sources one after the
-other. The result of ``map`` is not zipped or concatenated, so ``map`` goes last, and ``zip`` takes only ``expand`` or
-``concat`` results. A fill value cannot be or hold a map, because Airflow's check of a zip cannot read one.
+one ``map``. The function's element is decoded into its parameter's erased class, so type arguments are not applied:
+over a ``Map<String, Integer>``, ``expandEntries(counts).map(e -> e.getValue() + 1)`` gets a whole number as a ``Long``
+and fails with a ``ClassCastException``. A function that needs a parameterized type takes its element through a typed
+task parameter instead. ``zip`` takes sources together by index, so an instance receives a ``List<Object>``. It is as
+short as the shortest source unless ``fillValue(value)`` pads it, with ``null`` allowed. ``concat`` puts sources one
+after the other. The result of ``map`` is not zipped or concatenated, so ``map`` goes last, and ``zip`` takes only
+``expand`` or ``concat`` results. A fill value cannot be or hold a map, because Airflow's check of a zip cannot read
+one.
 
 .. code-block:: java
 

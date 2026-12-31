@@ -334,4 +334,31 @@ internal class ArgValuesTest {
     assertEquals(Long.MAX_VALUE, ArgValues.decode(java.math.BigDecimal("9223372036854775807.9"), java.lang.Long::class.java))
     assertEquals(5L, ArgValues.decode(5.7, java.lang.Long::class.java))
   }
+
+  @Test
+  @DisplayName("Should give an unmapped task the type a literal was given, as a copy the author cannot change later")
+  fun shouldKeepTheLiteralsType() {
+    fun copied(value: Any?) = (Arg.lit(value) as LiteralArg<*>).value
+
+    val array = arrayOf("a", "b")
+    val kept = copied(array)
+    assertEquals(Array<String>::class.java, kept!!.javaClass)
+    array[0] = "z"
+    assertEquals(listOf("a", "b"), (kept as Array<*>).toList())
+
+    val queue = java.util.concurrent.LinkedBlockingQueue(listOf("a"))
+    val keptQueue = copied(queue)
+    queue.add("later")
+    assertEquals(listOf("a"), (ArgValues.decodeWired(keptQueue, java.util.concurrent.BlockingQueue::class.java) as Collection<*>).toList())
+    assertEquals(java.util.concurrent.LinkedBlockingQueue::class.java, keptQueue!!.javaClass)
+
+    // A class with no public constructor, or one that orders by a comparator, becomes the standard kind.
+    assertEquals(java.util.ArrayList::class.java, copied(listOf("a"))!!.javaClass)
+    assertEquals(java.util.ArrayList::class.java, copied(java.util.List.of("a"))!!.javaClass)
+    assertEquals(
+      java.util.LinkedHashSet::class.java,
+      copied(java.util.TreeSet<String>(Comparator.reverseOrder()).apply { add("a") })!!.javaClass,
+    )
+    assertEquals(java.util.TreeSet::class.java, copied(java.util.TreeSet(listOf("a")))!!.javaClass)
+  }
 }

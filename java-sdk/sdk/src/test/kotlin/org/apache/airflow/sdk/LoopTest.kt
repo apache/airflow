@@ -243,6 +243,22 @@ class LoopTest {
   }
 
   @Test
+  fun `registration refuses a gate that waits for downstream, which sets depends_on_past, and keeps one that does not`() {
+    fun gated(value: Boolean): DagDef =
+      DagDef("etl").also { dag ->
+        val body = dag.loop("body", 2)
+        body.task<Void>("a", NoopTask::class.java)
+        body.until("check", LoopUntil::class.java).config("wait_for_downstream", value)
+      }
+    Assertions.assertEquals(
+      "The gate 'body.check' of loop 'body' of Dag 'etl' sets 'wait_for_downstream', which sets depends_on_past and " +
+        "would change when the gate runs; the gate has to run after every iteration",
+      assertThrows<IllegalArgumentException> { Bundle().register(gated(true)) }.message,
+    )
+    Bundle().register(gated(false))
+  }
+
+  @Test
   fun `a task outside the loop that reads a body task waits for the gate`() {
     val dag = DagDef("data_edge")
     val refine = dag.loop("refine", 5)

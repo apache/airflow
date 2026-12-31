@@ -600,10 +600,29 @@ class AirflowProcessor : AbstractProcessor() {
       val fromLoop = sequences.filterIndexed { index, _ -> mask and (1 shl index) != 0 }
       viewMethod(decl, builderName, inGroup) { param ->
         if (param in fromLoop) {
-          ParameterizedTypeName.get(LOOP_TASK_REF_TYPE, WildcardTypeName.subtypeOf(getSequenceElement(param.type)))
+          ParameterizedTypeName.get(LOOP_TASK_REF_TYPE, loopElement(getSequenceElement(param.type)))
         } else {
           lifted(param)
         }
+      }
+    }
+  }
+
+  /**
+   * The Java name of each data parameter in a view method. A name that starts with a capital letter could hide a type
+   * the method body names, such as `Map` or `List`, so it gets a prefix; callers pass arguments by position, and the
+   * Dag keeps the parameter's own name.
+   */
+  private fun viewParamNames(params: List<DataParam>): Map<String, String> {
+    val taken = params.map { it.name }.toMutableSet()
+    return params.associate { param ->
+      if (!param.name.first().isUpperCase()) {
+        param.name to param.name
+      } else {
+        var candidate = "arg${param.name}"
+        while (candidate in taken) candidate += "_"
+        taken += candidate
+        param.name to candidate
       }
     }
   }
@@ -628,7 +647,8 @@ class AirflowProcessor : AbstractProcessor() {
             else -> ParameterizedTypeName.get(TASK_HANDLE_TYPE, returned)
           },
         )
-    decl.dataParams.forEach { method.addParameter(paramType(it), it.name) }
+    val javaNames = viewParamNames(decl.dataParams)
+    decl.dataParams.forEach { method.addParameter(paramType(it), javaNames.getValue(it.name)) }
     val def = taskDefCode(decl, CodeBlock.of($$"$T.$L", builderName, decl.className))
     // The view knows the group it belongs to, so the recorder is told where
     // the task goes instead of deriving it from the task's ID.
@@ -650,7 +670,7 @@ class AirflowProcessor : AbstractProcessor() {
         def,
         LIST_TYPE,
         CodeBlock.join(decl.dataParams.map { CodeBlock.of($$"$S", it.name) }, ", "),
-        decl.dataParams.joinToString { it.name },
+        decl.dataParams.joinToString { javaNames.getValue(it.name) },
       )
     } else if (decl.kind == TaskKind.UNTIL) {
       method.addStatement(
@@ -660,7 +680,7 @@ class AirflowProcessor : AbstractProcessor() {
         def,
         LIST_TYPE,
         CodeBlock.join(decl.dataParams.map { CodeBlock.of($$"$S", it.name) }, ", "),
-        decl.dataParams.joinToString("") { ", ${it.name}" },
+        decl.dataParams.joinToString("") { ", ${javaNames.getValue(it.name)}" },
       )
     } else if (decl.dataParams.isEmpty()) {
       // A loop body task's handle is wrapped, so the call names the type javac would infer from the return.
@@ -685,7 +705,7 @@ class AirflowProcessor : AbstractProcessor() {
             def,
             LIST_TYPE,
             CodeBlock.join(decl.dataParams.map { CodeBlock.of($$"$S", it.name) }, ", "),
-            decl.dataParams.joinToString { it.name },
+            decl.dataParams.joinToString { javaNames.getValue(it.name) },
           ),
         ),
       )
@@ -1723,6 +1743,12 @@ private fun getLoopValueType(t: TypeMirror): TypeMirror? =
 /** The `E` of an `XComSequence<E>`, as the type a [LoopTaskRef] carries; `Object` for a raw one. */
 private fun getSequenceElement(t: TypeMirror): TypeName =
   (t as? DeclaredType)?.typeArguments?.singleOrNull()?.let { TypeName.get(it).boxIfPossible() } ?: TypeName.OBJECT
+
+/**
+ * The type argument of the [LoopTaskRef] that feeds a sequence of [element]: `? extends E` for an element type, and
+ * the wildcard itself for `XComSequence<?>` or `XComSequence<? extends E>`, which `? extends ?` would not compile as.
+ */
+private fun loopElement(element: TypeName): TypeName = element as? WildcardTypeName ?: WildcardTypeName.subtypeOf(element)
 
 private const val DAG_ANNOTATION = "org.apache.airflow.sdk.Airflow.Dag"
 

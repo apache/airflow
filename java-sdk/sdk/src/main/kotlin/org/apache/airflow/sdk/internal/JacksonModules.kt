@@ -20,6 +20,7 @@
 package org.apache.airflow.sdk.internal
 
 import com.fasterxml.jackson.core.JsonParser
+import com.fasterxml.jackson.core.JsonToken
 import com.fasterxml.jackson.databind.BeanDescription
 import com.fasterxml.jackson.databind.DeserializationConfig
 import com.fasterxml.jackson.databind.DeserializationContext
@@ -29,9 +30,11 @@ import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.Module
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.fasterxml.jackson.databind.deser.Deserializers
+import com.fasterxml.jackson.databind.deser.std.NumberDeserializers
 import com.fasterxml.jackson.databind.deser.std.StdDeserializer
 import com.fasterxml.jackson.databind.deser.std.UntypedObjectDeserializer
 import com.fasterxml.jackson.databind.module.SimpleModule
+import com.fasterxml.jackson.databind.node.TextNode
 import org.apache.airflow.sdk.execution.Logger
 import java.util.AbstractMap
 import java.util.ServiceConfigurationError
@@ -157,6 +160,68 @@ internal class MapEntryValues : SimpleModule(MapEntryValues::class.java.name) {
   }
 }
 
+/**
+ * @suppress
+ *
+ * Refuses a number that a `byte` or a `float` field cannot hold, where Jackson would otherwise wrap 128 to -128 and
+ * read 1e100 as infinity. Every other value goes to Jackson's own deserializer, with its coercion rules.
+ */
+internal class NumberRangeValues : SimpleModule(NumberRangeValues::class.java.name) {
+  init {
+    for (type in listOf(java.lang.Byte.TYPE, java.lang.Byte::class.java)) {
+      @Suppress("UNCHECKED_CAST")
+      addDeserializer(type as Class<Byte>, ByteInRange(NumberDeserializers.find(type, type.name) as JsonDeserializer<Byte>))
+    }
+    for (type in listOf(java.lang.Float.TYPE, java.lang.Float::class.java)) {
+      @Suppress("UNCHECKED_CAST")
+      addDeserializer(type as Class<Float>, FloatInRange(NumberDeserializers.find(type, type.name) as JsonDeserializer<Float>))
+    }
+  }
+}
+
+private class ByteInRange(
+  private val standard: JsonDeserializer<Byte>,
+) : StdDeserializer<Byte>(Byte::class.java) {
+  override fun deserialize(
+    p: JsonParser,
+    ctxt: DeserializationContext,
+  ): Byte? {
+    val value = standard.deserialize(p, ctxt)
+    // Jackson takes up to 255 and wraps it, from a whole number or, where floats are allowed, from a float.
+    if (value != null && p.currentToken.isNumeric && !fitsByte(p)) {
+      return ctxt.reportInputMismatch(this, "The number ${p.numberValue} does not fit Byte")
+    }
+    return value
+  }
+
+  private fun fitsByte(p: JsonParser): Boolean =
+    if (p.currentToken == JsonToken.VALUE_NUMBER_INT) {
+      p.bigIntegerValue.bitLength() < 8
+    } else {
+      p.doubleValue.let { it.isFinite() && it > -129.0 && it < 128.0 }
+    }
+
+  override fun getNullValue(ctxt: DeserializationContext): Byte? = standard.getNullValue(ctxt)
+}
+
+private class FloatInRange(
+  private val standard: JsonDeserializer<Float>,
+) : StdDeserializer<Float>(Float::class.java) {
+  override fun deserialize(
+    p: JsonParser,
+    ctxt: DeserializationContext,
+  ): Float? {
+    val value = standard.deserialize(p, ctxt)
+    // Jackson reads a finite number too large for a float as infinity; a number that was infinite already stays so.
+    if (value != null && value.isInfinite() && p.currentToken.isNumeric && !p.doubleValue.isInfinite()) {
+      return ctxt.reportInputMismatch(this, "The number ${p.numberValue} does not fit Float")
+    }
+    return value
+  }
+
+  override fun getNullValue(ctxt: DeserializationContext): Float? = standard.getNullValue(ctxt)
+}
+
 private class MapEntryDeserializer(
   private val keyType: JavaType?,
   private val valueType: JavaType?,
@@ -166,15 +231,21 @@ private class MapEntryDeserializer(
     ctxt: DeserializationContext,
   ): Map.Entry<*, *> {
     val node = p.readValueAsTree<JsonNode>()
-    if (!node.isArray || node.size() != 2) {
-      return ctxt.reportInputMismatch(
-        Map.Entry::class.java,
-        "Cannot read a Map.Entry from $node: a dict element of a mapped task is a [key, value] array",
-      )
-    }
     val untyped = ctxt.constructType(Any::class.java)
-    val key = ctxt.readTreeAsValue<Any?>(node[0], keyType ?: untyped)
-    val value = ctxt.readTreeAsValue<Any?>(node[1], valueType ?: untyped)
+    // A dict element of a mapped task is a [key, value] array; a Map.Entry a Java task returned is stored as Jackson
+    // writes one, an object with one key.
+    val (keyNode, valueNode) =
+      when {
+        node.isArray && node.size() == 2 -> node[0] to node[1]
+        node.isObject && node.size() == 1 -> node.fields().next().let { (name, value) -> TextNode(name) to value }
+        else ->
+          return ctxt.reportInputMismatch(
+            Map.Entry::class.java,
+            "Cannot read a Map.Entry from $node: it is a [key, value] array, or an object with one key",
+          )
+      }
+    val key = ctxt.readTreeAsValue<Any?>(keyNode, keyType ?: untyped)
+    val value = ctxt.readTreeAsValue<Any?>(valueNode, valueType ?: untyped)
     return AbstractMap.SimpleImmutableEntry(key, value)
   }
 }

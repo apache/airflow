@@ -73,6 +73,7 @@ object ArgValues {
       .build()
       .registerDiscoveredModules()
       .registerModule(MapEntryValues())
+      .registerModule(NumberRangeValues())
 
   // For one object per instance of a mapped task: a key the object leaves out is an error, as Python fails a missing
   // argument, and so is null for a primitive field. Only a type Jackson builds through its constructor can tell, as
@@ -557,7 +558,12 @@ object ArgValues {
       java.lang.Short::class.java -> { n -> fitting(n, Short.MIN_VALUE.toLong(), Short.MAX_VALUE.toLong(), type).toShort() }
       java.lang.Integer::class.java -> { n -> fitting(n, Int.MIN_VALUE.toLong(), Int.MAX_VALUE.toLong(), type).toInt() }
       java.lang.Long::class.java -> { n -> fitting(n, Long.MIN_VALUE, Long.MAX_VALUE, type) }
-      java.lang.Float::class.java -> { n -> n.toFloat() }
+      java.lang.Float::class.java -> { n ->
+        n.toFloat().also { f ->
+          // A float holds less than a double: a finite number it reads as infinity does not fit.
+          require(!f.isInfinite() || n.toDouble().isInfinite()) { "The number $n does not fit Float" }
+        }
+      }
       java.lang.Double::class.java -> { n -> n.toDouble() }
       else -> null
     }

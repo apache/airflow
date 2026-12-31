@@ -69,7 +69,8 @@ class LoopRef internal constructor(
    *
    * The gate is a task like any other, except that it cannot set
    * `trigger_rule`, `depends_on_past`, `start_date` or `end_date`, which would
-   * change when it runs: registration refuses them.
+   * change when it runs, nor turn on `wait_for_downstream`, which sets
+   * `depends_on_past`: registration refuses them.
    *
    * @param taskId Task ID of the gate within the loop.
    * @param gate Class that implements [UntilTask]. Must have a public no-arg
@@ -226,6 +227,11 @@ private fun settle(
         "The gate '${gate.id}' of loop '${loop.id}' of Dag '${dag.id}' sets '$key', which would change when " +
           "the gate runs; the gate has to run after every iteration",
       )
+    }
+    // Python's operator sets depends_on_past along with wait_for_downstream, so the gate cannot wait either.
+    require(gate.configValues["wait_for_downstream"] != true) {
+      "The gate '${gate.id}' of loop '${loop.id}' of Dag '${dag.id}' sets 'wait_for_downstream', which sets " +
+        "depends_on_past and would change when the gate runs; the gate has to run after every iteration"
     }
     val members = loop.nodes().toSet()
     val body = members - gate

@@ -8,9 +8,14 @@ These changes come with mapped tasks and affect Dags written for 1.0.0:
 - ``lit`` refuses a set that has no such order: one that mixes types, holds ``null`` beside other elements, or holds
   a list or a map. It also refuses a set holding two numbers Python counts as one, such as ``1`` and ``true`` or
   ``1`` and ``1.0``. Pass a ``List`` instead.
-- A number that does not fit the parameter it is read into now fails the task, for every task, mapped or not. For
-  example, ``5000000000`` read into an ``int`` fails where 1.0.0 wrapped it, and ``1e19``, NaN or infinity read into
-  a ``long`` fails where 1.0.0 saturated it or read zero.
+- A number that does not fit the parameter or the field it is read into now fails the task, for every task, mapped
+  or not. For example, ``5000000000`` read into an ``int`` fails where 1.0.0 wrapped it, ``1e19``, NaN or infinity
+  read into a ``long`` fails where 1.0.0 saturated it or read zero, ``128`` read into a ``byte`` field fails where it
+  became ``-128``, and ``1e100`` read into a ``float`` fails where it became infinity.
+- ``lit`` copies the collection or map it is given, so a later change to it does not change the Dag. The copy keeps
+  the class where it can be built again, as for an array, an ``ArrayList`` or a ``LinkedBlockingQueue``. One with no
+  public no-argument constructor, such as ``List.of(...)``, or one that orders by a comparator, now reaches the task as
+  an ``ArrayList``, a ``LinkedHashSet`` or a ``LinkedHashMap``, so declare the parameter as the interface.
 - A task method can no longer be named ``expand`` or ``expandEntries``, since the generated Dag view has methods of
   those names. Rename such a method.
 - ``mapIndexTemplate`` on ``@Airflow.Task`` and ``config("map_index_template", ...)`` are deprecated. Nothing renders
