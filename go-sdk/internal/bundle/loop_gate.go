@@ -26,6 +26,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/apache/airflow/go-sdk/internal/retry"
 	"github.com/apache/airflow/go-sdk/pkg/binding"
 )
 
@@ -161,7 +162,13 @@ func (g *LoopGate) runUntil(
 		return LoopDecision{}, err
 	}
 	var results []reflect.Value
-	if err := timeout.Run(func() { results = g.until.fn.Call(reflectArgs) }); err != nil {
+	// A FailTask error stands over the timeout, as for a task.
+	err = timeout.Run(func() bool {
+		results = g.until.fn.Call(reflectArgs)
+		returned, _ := results[1].Interface().(error)
+		return retry.IsFailTask(returned)
+	})
+	if err != nil {
 		return LoopDecision{}, err
 	}
 	// validateFn has checked that the last result is error itself.

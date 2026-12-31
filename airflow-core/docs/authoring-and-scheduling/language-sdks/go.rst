@@ -466,6 +466,10 @@ When ``Deferrable`` is unset, it follows ``[operators] default_deferrable``. A d
 triggerer, which needs the standard provider installed. Without it, ``WaitForCompletion`` polls from the task
 and holds its worker slot.
 
+Past its ``execution_timeout``, the task sends no trigger. Once the run exists, a task that does not wait succeeds
+and a deferrable task defers, even if the timeout passes meanwhile. Only a task that polls is timed while it waits,
+and it stops waiting at the timeout.
+
 .. _go-sdk/retry-policy:
 
 Retry policies
@@ -694,12 +698,13 @@ that runs under ``context.WithoutCancel(actx)``. A helper that takes a plain ``c
 
 When the task runs past its ``execution_timeout``, ``Done()`` fires with ``sdk.TaskTimeout`` as the cause, so
 ``errors.Is(context.Cause(actx), sdk.TaskTimeout)`` tells a timeout from Airflow stopping the task. The task then
-has :ref:`core.killed_task_cleanup_time <config:core__killed_task_cleanup_time>` seconds to clean up and return.
-It fails with the timeout whatever it returns, and its :ref:`retry policy <go-sdk/retry-policy>` or its
-retries decide what happens next. A value it returns after the timeout
-is not pushed as an XCom. A task that has not returned by then is reported as timed out and its process is stopped.
-As in Python, only the task function counts against the timeout: reading its arguments from upstream XComs,
-pushing its return value and skipping downstream tasks do not.
+has :ref:`core.killed_task_cleanup_time <config:core__killed_task_cleanup_time>` seconds to clean up and return. It
+fails with the timeout whatever it returns, and its :ref:`retry policy <go-sdk/retry-policy>` or its retries decide
+what happens next. An ``airflow.FailTask`` error, returned or panicked with, still fails it without either, as
+``AirflowFailException`` does in Python. A task that Airflow stops before its timeout still times out if it returns
+after it. A value it returns after the timeout is not pushed as an XCom. A task that has not returned by then is
+reported as timed out and its process is stopped. As in Python, only the task function counts against the timeout:
+reading its arguments from upstream XComs, pushing its return value and skipping downstream tasks do not.
 
 ``Conf`` is a ``map[string]any`` whose values follow the :ref:`XCom type mapping <go-sdk/types>`. Use a map lookup
 or ``len`` to check for configuration entries, or :ref:`read the conf into a struct <go-sdk/dag-run-conf>` with

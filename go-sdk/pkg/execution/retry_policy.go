@@ -63,7 +63,7 @@ type failureHandler struct {
 // fail returns the message that ends a task that failed with err. A *retry.FailTaskError fails it
 // at once, and a task without a policy takes the standard logic: a retry when it has one left.
 func (f *failureHandler) fail(ctx context.Context, err error) any {
-	if wrapsFailTask(err) {
+	if retry.IsFailTask(err) {
 		return failedTaskState(f.now(), "")
 	}
 	// A task that Airflow stopped asks its policy too, as in Python, whose SIGTERM handler only calls
@@ -82,12 +82,6 @@ func (f *failureHandler) fail(ctx context.Context, err error) any {
 		"action", string(decision.Action), "reason", decision.Reason,
 	)
 	return f.outcome(ctx, decision)
-}
-
-// wrapsFailTask reports whether err wraps a *retry.FailTaskError.
-func wrapsFailTask(err error) bool {
-	var failErr *retry.FailTaskError
-	return walkSafely(func() bool { return errors.As(err, &failErr) })
 }
 
 // walkSafely returns what find, an errors.Is or errors.As over an error, returns, or false when it

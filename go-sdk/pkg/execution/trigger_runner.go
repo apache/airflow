@@ -34,6 +34,7 @@ import (
 
 	"github.com/apache/airflow/go-sdk/internal/bundle"
 	"github.com/apache/airflow/go-sdk/pkg/execution/genmodels"
+	"github.com/apache/airflow/go-sdk/sdk"
 )
 
 // This file runs a task from airflow.TriggerDagRun the way TriggerDagRunOperator.execute and
@@ -184,7 +185,14 @@ func runTriggerDagRun(
 	if spec.Note != "" {
 		msg.Note = spec.Note
 	}
-	alreadyExists, err := client.triggerDagRun(ctx, msg)
+	// Python sends the trigger after the task's timer has stopped. So a task past its timeout does
+	// not send one, and once it is sent, the timeout cuts short neither the call nor the push of the
+	// run id.
+	if cause := context.Cause(ctx); errors.Is(cause, sdk.TaskTimeout) {
+		return fail(cause)
+	}
+	triggerCtx := context.WithoutCancel(ctx)
+	alreadyExists, err := client.triggerDagRun(triggerCtx, msg)
 	if err != nil {
 		return fail(err)
 	}
@@ -208,7 +216,7 @@ func runTriggerDagRun(
 		}
 	}
 	logger.InfoContext(ctx, "Dag Run triggered successfully.", "trigger_dag_id", spec.DagID)
-	if err := client.PushXCom(ctx, ti, triggerRunIDXComKey, runID); err != nil {
+	if err := client.PushXCom(triggerCtx, ti, triggerRunIDXComKey, runID); err != nil {
 		return fail(err)
 	}
 

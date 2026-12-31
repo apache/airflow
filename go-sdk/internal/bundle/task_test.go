@@ -331,7 +331,7 @@ type recordingTimeout struct {
 	client *recordingClient
 }
 
-func (r recordingTimeout) Run(fn func()) error {
+func (r recordingTimeout) Run(fn func() bool) error {
 	r.client.calls = append(r.client.calls, "timeout starts")
 	fn()
 	r.client.calls = append(r.client.calls, "timeout ends")
@@ -390,7 +390,7 @@ func (s *TaskSuite) TestExecuteDoesNotRunTheTaskFunctionWhenTheTimeoutFails() {
 
 type failingTimeout struct{}
 
-func (failingTimeout) Run(func()) error { return errors.New("supervisor refused") }
+func (failingTimeout) Run(func() bool) error { return errors.New("supervisor refused") }
 
 // The task pushes the value that decide returns, not the result of fn.
 func (s *TaskSuite) TestBranchFunctionPushesTheValueAndSkipsTheTasksThatDecideReturns() {

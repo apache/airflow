@@ -378,7 +378,7 @@ func TestEnabledExecutionTimeoutReportsAtTheSupervisorStop(t *testing.T) {
 	_, timeout := newEnabledTimeout(t, shutdown, 0.01, discardLogger())
 	errs := make(chan error, 1)
 	go func() {
-		errs <- timeout.Run(func() { <-release })
+		errs <- timeout.Run(func() bool { <-release; return false })
 	}()
 
 	select {
@@ -410,11 +410,12 @@ func TestEnabledExecutionTimeoutKeepsTheOutcomeOnAStopBeforeTheTimeout(t *testin
 	cleanedUp := make(chan struct{})
 	errs := make(chan error, 1)
 	go func() {
-		errs <- timeout.Run(func() {
+		errs <- timeout.Run(func() bool {
 			close(started)
 			<-ctx.Done()
 			causes <- context.Cause(ctx)
 			<-cleanedUp
+			return false
 		})
 	}()
 
@@ -431,7 +432,7 @@ func TestEnabledExecutionTimeoutKeepsTheOutcomeOnAStopBeforeTheTimeout(t *testin
 	}
 }
 
-func panicWithBoom() { panic("boom") }
+func panicWithBoom() bool { panic("boom") }
 
 // TestEnabledExecutionTimeoutRaisesAPanicInTheCaller pins that a panic in the task function, which
 // Run calls in another goroutine, reaches the caller with the stack where it happened.
@@ -455,9 +456,9 @@ func TestEnabledExecutionTimeoutLogsAPanicAfterTheTimeout(t *testing.T) {
 		t, context.Background(), 0.01, slog.New(slog.NewJSONHandler(&logs, nil)),
 	)
 
-	err := timeout.Run(func() {
+	err := timeout.Run(func() bool {
 		<-ctx.Done()
-		panicWithBoom()
+		return panicWithBoom()
 	})
 
 	assert.ErrorIs(t, err, sdk.TaskTimeout)
@@ -493,10 +494,10 @@ func TestEnabledExecutionTimeoutLogsAPanicAfterTheSupervisorStop(t *testing.T) {
 	release := make(chan struct{})
 	errs := make(chan error, 1)
 	go func() {
-		errs <- timeout.Run(func() {
+		errs <- timeout.Run(func() bool {
 			<-ctx.Done()
 			<-release
-			panicWithBoom()
+			return panicWithBoom()
 		})
 	}()
 

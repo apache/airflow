@@ -47,6 +47,8 @@ type triggerSupervisor struct {
 	triggerErr string
 	// states are the answers to GetDagRunState in turn. The last one repeats.
 	states []string
+	// triggerRelease, when set, holds the answer to TriggerDagRun back until it is closed.
+	triggerRelease <-chan struct{}
 }
 
 func (s *triggerSupervisor) answer(req map[string]any) (body, errBody map[string]any) {
@@ -59,6 +61,9 @@ func (s *triggerSupervisor) answer(req map[string]any) (body, errBody map[string
 			"type": "DagResult", "dag_id": req["dag_id"], "is_paused": s.paused,
 		}, nil
 	case "TriggerDagRun":
+		if s.triggerRelease != nil {
+			<-s.triggerRelease
+		}
 		if s.triggerErr != "" {
 			return nil, map[string]any{
 				"type": "ErrorResponse", "error": s.triggerErr, "detail": map[string]any{},

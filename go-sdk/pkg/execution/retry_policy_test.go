@@ -25,6 +25,7 @@ import (
 	"io"
 	"log/slog"
 	"net/url"
+	"sync"
 	"testing"
 	"time"
 
@@ -972,4 +973,222 @@ func TestALoopGateHandsThePolicyATypedNilErrorOfItsUntilFunction(t *testing.T) {
 	assert.Equal(t, "from the policy", state.RetryReason)
 	var urlErr *url.Error
 	require.ErrorAs(t, seen, &urlErr, "the policy gets the until function's own error")
+}
+
+// recordingPolicy returns a policy that records each error it is asked about and leaves the task
+// to its retries.
+func recordingPolicy(seen *[]error) retry.Policy {
+	return retry.Func(func(_ retry.Context, err error) retry.Decision {
+		*seen = append(*seen, err)
+		return retry.Default()
+	})
+}
+
+// newTestTask returns the task of a task function fn.
+func newTestTask(t *testing.T, fn any) bundle.Task {
+	t.Helper()
+	task, err := bundle.NewTaskFunction(fn)
+	require.NoError(t, err)
+	return task
+}
+
+func TestAFailTaskErrorAfterTheExecutionTimeoutFailsWithoutAskingThePolicy(t *testing.T) {
+	gaveUp := retry.FailTask(errors.New("giving up after the timeout"))
+	tests := map[string]struct {
+		task   bundle.Task
+		taskID string
+		loop   *genmodels.LoopContext
+	}{
+		"a task that returns it": {task: newTestTask(t, func(ctx contexttest.Context) error {
+			<-ctx.Done()
+			return gaveUp
+		}), taskID: "task"},
+		"a task that panics with it": {task: newTestTask(t, func(ctx contexttest.Context) error {
+			<-ctx.Done()
+			panic(gaveUp)
+		}), taskID: "task"},
+		"a loop gate whose until function returns it": {
+			task: newUntilGate(t, func(ctx contexttest.Context) (gateVerdict, error) {
+				<-ctx.Done()
+				return gateVerdict{}, gaveUp
+			}),
+			taskID: "refine.gate",
+			loop:   loopAt(1, 3),
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			var seen []error
+			b := policyBundle{
+				testBundle: testBundle{"test_dag": testDag{tt.taskID: tt.task}},
+				settings:   map[string]retry.Settings{tt.taskID: {Policy: recordingPolicy(&seen)}},
+			}
+			details := newStartupDetails(tt.taskID)
+			details.TIContext.ShouldRetry = true
+			details.TIContext.ExecutionTimeout = 0.05
+			details.TIContext.Loop = tt.loop
+
+			result := RunTask(
+				context.Background(), b, details, (&triggerSupervisor{}).comm(t), taskLogger(t),
+			)
+
+			state, ok := result.(genmodels.TaskState)
+			require.True(t, ok, "expected TaskState, got %#v", result)
+			assert.Equal(t, genmodels.TaskStateStateFailed, state.State)
+			assert.Empty(t, seen, "FailTask fails the task without asking its policy")
+			assert.Contains(t, loggedText(t), "giving up after the timeout")
+		})
+	}
+}
+
+func TestAStopBeforeTheExecutionTimeoutLeavesTheTimeoutRunning(t *testing.T) {
+	stopped := make(chan struct{})
+	var seen []error
+	b := policyBundle{
+		testBundle: testBundle{"test_dag": testDag{}},
+		settings:   map[string]retry.Settings{"task": {Policy: recordingPolicy(&seen)}},
+	}
+	b.testBundle["test_dag"].AddTaskWithName("task", func(ctx contexttest.Context) error {
+		close(stopped)
+		<-ctx.Done()
+		// Returns well after the timeout, which the stop came before.
+		time.Sleep(300 * time.Millisecond)
+		return nil
+	})
+	details := newStartupDetails("task")
+	details.TIContext.ShouldRetry = true
+	details.TIContext.ExecutionTimeout = 0.1
+	shutdown, sigterm := context.WithCancel(context.Background())
+	defer sigterm()
+	go func() {
+		<-stopped
+		sigterm()
+	}()
+
+	result := RunTask(shutdown, b, details, (&triggerSupervisor{}).comm(t), taskLogger(t))
+
+	_, ok := result.(genmodels.RetryTask)
+	require.True(t, ok, "expected RetryTask, got %#v", result)
+	require.Len(t, seen, 1)
+	assert.ErrorIs(t, seen[0], sdk.TaskTimeout, "Python's timer still fires after a SIGTERM")
+}
+
+// timeoutSignal is a log handler that tells when the runtime logs that a task reached its
+// execution_timeout, and holds back the record with message hold until then.
+type timeoutSignal struct {
+	hold    string
+	reached chan struct{}
+	once    *sync.Once
+}
+
+func newTimeoutSignal(hold string) timeoutSignal {
+	return timeoutSignal{hold: hold, reached: make(chan struct{}), once: &sync.Once{}}
+}
+
+func (timeoutSignal) Enabled(context.Context, slog.Level) bool { return true }
+
+func (h timeoutSignal) Handle(_ context.Context, r slog.Record) error {
+	switch r.Message {
+	case "Task reached its execution_timeout; waiting for it to stop":
+		h.once.Do(func() { close(h.reached) })
+	case h.hold:
+		<-h.reached
+	}
+	return nil
+}
+
+func (h timeoutSignal) WithAttrs([]slog.Attr) slog.Handler { return h }
+
+func (h timeoutSignal) WithGroup(string) slog.Handler { return h }
+
+// runTriggerTaskPastItsTimeout runs a TriggerDagRun task with spec whose execution_timeout passes
+// while it holds back the log record with message hold, or, when hold is empty, while the
+// supervisor holds back its answer to the trigger.
+func runTriggerTaskPastItsTimeout(
+	t *testing.T,
+	spec bundle.TriggerSpec,
+	hold string,
+	seen *[]error,
+) (any, *triggerSupervisor) {
+	t.Helper()
+	signal := newTimeoutSignal(hold)
+	supervisor := &triggerSupervisor{}
+	if hold == "" {
+		supervisor.triggerRelease = signal.reached
+	}
+	b := policyBundle{
+		testBundle: testBundle{"test_dag": testDag{"trigger": &bundle.TriggerTask{Spec: spec}}},
+		settings:   map[string]retry.Settings{"trigger": {Policy: recordingPolicy(seen)}},
+	}
+	details := newStartupDetails("trigger")
+	details.TIContext.ShouldRetry = true
+	details.TIContext.ExecutionTimeout = 0.05
+	result := RunTask(context.Background(), b, details, supervisor.comm(t), slog.New(signal))
+	return result, supervisor
+}
+
+func TestATriggerTaskKeepsItsOutcomeOnceItsRunIsCreated(t *testing.T) {
+	triggerTestEnv(t, nil)
+	tests := map[string]struct {
+		spec bundle.TriggerSpec
+		want any
+	}{
+		"a task that does not wait succeeds": {
+			spec: bundle.TriggerSpec{DagID: "downstream"},
+			want: genmodels.SucceedTask{},
+		},
+		"a deferrable task defers": {
+			spec: bundle.TriggerSpec{
+				DagID: "downstream", WaitForCompletion: true, Deferrable: ptr(true),
+			},
+			want: genmodels.DeferTask{},
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			var seen []error
+
+			// The supervisor answers the trigger only once the timeout has passed.
+			result, supervisor := runTriggerTaskPastItsTimeout(t, tt.spec, "", &seen)
+
+			assert.IsType(t, tt.want, result)
+			assert.Empty(t, seen)
+			assert.Contains(t, supervisor.types(), "TriggerDagRun")
+		})
+	}
+}
+
+func TestATriggerTaskPastItsExecutionTimeoutSendsNoTrigger(t *testing.T) {
+	triggerTestEnv(t, nil)
+	var seen []error
+
+	// The timeout passes between the push of the run's link and the trigger.
+	result, supervisor := runTriggerTaskPastItsTimeout(
+		t, bundle.TriggerSpec{DagID: "downstream"}, "Triggering Dag Run.", &seen,
+	)
+
+	_, ok := result.(genmodels.RetryTask)
+	require.True(t, ok, "expected RetryTask, got %#v", result)
+	require.Len(t, seen, 1)
+	assert.ErrorIs(t, seen[0], sdk.TaskTimeout)
+	assert.NotContains(t, supervisor.types(), "TriggerDagRun")
+}
+
+func TestAMalformedArgBindingDoesNotAskThePolicy(t *testing.T) {
+	var seen []error
+	b := policyBundle{
+		testBundle: testBundle{"test_dag": testDag{}},
+		settings:   map[string]retry.Settings{"task": {Policy: recordingPolicy(&seen)}},
+	}
+	b.testBundle["test_dag"].AddTaskWithName("task", func(contexttest.Context) error { return nil })
+	details := newStartupDetails("task")
+	details.TIContext.ShouldRetry = true
+	details.TIContext.ArgBindings = &genmodels.ArgBindings{"not a binding"}
+	comm := NewCoordinatorComm(bytes.NewReader(nil), io.Discard, discardLogger())
+
+	result := RunTask(context.Background(), b, details, comm, taskLogger(t))
+
+	_, ok := result.(genmodels.RetryTask)
+	require.True(t, ok, "expected RetryTask, got %#v", result)
+	assert.Empty(t, seen)
 }

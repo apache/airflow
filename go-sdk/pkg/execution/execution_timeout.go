@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/apache/airflow/go-sdk/internal/bundle"
+	"github.com/apache/airflow/go-sdk/internal/retry"
 	"github.com/apache/airflow/go-sdk/pkg/execution/genmodels"
 	"github.com/apache/airflow/go-sdk/sdk"
 )
@@ -82,7 +83,7 @@ type enabledExecutionTimeout struct {
 // does not call fn if the supervisor rejects that. At the timeout it cancels the task's ctx
 // with sdk.TaskTimeout, then waits until fn returns or the supervisor's SIGTERM cancels shutdown.
 // A panic in fn is raised again in the caller's goroutine.
-func (t enabledExecutionTimeout) Run(fn func()) error {
+func (t enabledExecutionTimeout) Run(fn func() bool) error {
 	_, err := t.client.comm.Communicate(
 		t.shutdown,
 		genmodels.SetExecutionTimeout{TimeoutSeconds: t.seconds},
@@ -93,43 +94,72 @@ func (t enabledExecutionTimeout) Run(fn func()) error {
 
 	timeoutErr := fmt.Errorf("%w after %g seconds", sdk.TaskTimeout, t.seconds)
 	timer := time.AfterFunc(secondsToDuration(t.seconds), func() { t.cancel(timeoutErr) })
-	done := make(chan *taskPanic, 1)
+	done := make(chan fnOutcome, 1)
 	go func() {
+		var stands bool
 		defer func() {
 			if r := recover(); r != nil {
-				done <- &taskPanic{value: r, stack: debug.Stack()}
+				done <- fnOutcome{panic: &taskPanic{value: r, stack: debug.Stack()}}
 				return
 			}
-			done <- nil
+			done <- fnOutcome{stands: stands}
 		}()
-		fn()
+		stands = fn()
 	}()
 
 	select {
-	case p := <-done:
-		// Stop fails only when the timer has fired, so the task cannot time out after this.
-		if timer.Stop() {
-			p.raise()
-			return nil
-		}
-		t.logPanicAfterTimeout(p)
+	case o := <-done:
+		return t.settle(o, timer, timeoutErr)
 	case <-t.ctx.Done():
 		if !errors.Is(context.Cause(t.ctx), sdk.TaskTimeout) {
-			// A SIGTERM before the timeout: the task's own outcome stands.
-			timer.Stop()
-			(<-done).raise()
-			return nil
+			// A SIGTERM before the timeout leaves the timeout running, as in Python, whose SIGTERM
+			// handler only calls on_kill.
+			return t.settle(<-done, timer, timeoutErr)
 		}
 		t.logger.Warn("Task reached its execution_timeout; waiting for it to stop",
 			"timeout_seconds", t.seconds,
 		)
 		select {
-		case p := <-done:
-			t.logPanicAfterTimeout(p)
+		case o := <-done:
+			return t.afterTimeout(o, timeoutErr)
 		case <-t.shutdown.Done():
 			// fn is still running after Run returns, until the process exits.
-			go func() { t.logPanicAfterTimeout(<-done) }()
+			go func() { t.logPanicAfterTimeout((<-done).panic) }()
+			return timeoutErr
 		}
+	}
+}
+
+// fnOutcome is how the function Run calls ended: whether its own outcome stands over a timeout,
+// or the panic it raised.
+type fnOutcome struct {
+	stands bool
+	panic  *taskPanic
+}
+
+// settle returns the outcome of fn, which has returned: its own, unless the timeout passed first.
+func (t enabledExecutionTimeout) settle(o fnOutcome, timer *time.Timer, timeoutErr error) error {
+	// Stop fails only when the timer has fired, so the task cannot time out after this.
+	if timer.Stop() {
+		o.panic.raise()
+		return nil
+	}
+	return t.afterTimeout(o, timeoutErr)
+}
+
+// afterTimeout returns the outcome of fn, which returned after its timeout: the timeout, unless
+// fn says its own outcome stands or panicked with a FailTask error. Python fails a task that turns
+// AirflowTaskTimeout into AirflowFailException.
+func (t enabledExecutionTimeout) afterTimeout(o fnOutcome, timeoutErr error) error {
+	if o.panic != nil {
+		if err, ok := o.panic.value.(error); ok && retry.IsFailTask(err) {
+			o.panic.raise()
+		}
+		t.logPanicAfterTimeout(o.panic)
+		return timeoutErr
+	}
+	if o.stands {
+		return nil
 	}
 	return timeoutErr
 }
@@ -139,7 +169,7 @@ func (t enabledExecutionTimeout) Run(fn func()) error {
 func (t enabledExecutionTimeout) logPanicAfterTimeout(p *taskPanic) {
 	if p != nil {
 		t.logger.Error("Task panicked after its execution_timeout",
-			"error", p.value,
+			"error", fmt.Sprint(p.value),
 			"stack", string(p.stack),
 		)
 	}

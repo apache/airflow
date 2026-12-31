@@ -330,3 +330,15 @@ func (e *FailTaskError) Unwrap() error { return e.Err }
 
 // FailTask wraps err in a *FailTaskError.
 func FailTask(err error) error { return &FailTaskError{Err: err} }
+
+// IsFailTask reports whether err wraps a *FailTaskError. It is false when walking err panics, as
+// the Unwrap of a typed-nil error such as a nil *url.Error does.
+func IsFailTask(err error) (found bool) {
+	defer func() {
+		if recover() != nil {
+			found = false
+		}
+	}()
+	var failErr *FailTaskError
+	return errors.As(err, &failErr)
+}
