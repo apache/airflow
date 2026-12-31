@@ -165,8 +165,11 @@ def _find_path_from_directory(
         ignore_file_path = Path(root) / ignore_file_name
         if ignore_file_path.is_file():
             with open(ignore_file_path) as ifile:
+                # Only lines starting with "#" are comments, matching the
+                # documented .airflowignore syntax. A "#" inside a pattern
+                # (for example a file named "dag#1.py") is part of the pattern.
                 patterns_to_match_excluding_comments = [
-                    re.sub(r"\s*#.*", "", line) for line in ifile.read().split("\n")
+                    line for line in ifile.read().splitlines() if not line.lstrip().startswith("#")
                 ]
                 # append new patterns and filter out "None" objects, which are invalid patterns
                 patterns += [
