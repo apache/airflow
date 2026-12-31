@@ -22,13 +22,10 @@ import { useParams } from "react-router-dom";
 
 import { DetailsPanel } from "src/layouts/Details/DetailsPanel";
 
-import { HeaderCardSkeleton } from "src/components/HeaderCardSkeleton";
-
 import { useGridTiSummariesStream } from "src/queries/useGridTISummaries.ts";
 import { useIsLoopGroup } from "src/queries/useIsLoopGroup";
 import { useDocumentTitle } from "src/utils";
 
-import { TASK_INSTANCE_STAT_SKELETON } from "../TaskInstance/headerSkeleton";
 import { Header } from "./Header";
 
 export const GroupTaskInstance = () => {
@@ -51,9 +48,6 @@ export const GroupTaskInstance = () => {
 
   return (
     <DetailsPanel tabs={tabs}>
-      {gridTISummaries === undefined ? (
-        <HeaderCardSkeleton stats={TASK_INSTANCE_STAT_SKELETON} type="taskGroup" />
-      ) : undefined}
       {taskInstance === undefined ? undefined : <Header taskInstance={taskInstance} />}
     </DetailsPanel>
   );
