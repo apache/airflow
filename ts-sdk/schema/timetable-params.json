@@ -1,154 +1,203 @@
 {
   "airflow.timetables.events.EventsTimetable": {
-    "params": [
-      {
-        "name": "event_dates",
-        "kind": "positional",
-        "required": true
+    "additionalProperties": false,
+    "properties": {
+      "event_dates": {
+        "items": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "type": "array"
       },
-      {
-        "name": "restrict_to_events",
-        "kind": "keyword",
-        "required": false
+      "restrict_to_events": {
+        "type": "boolean"
       },
-      {
-        "name": "presorted",
-        "kind": "keyword",
-        "required": false,
-        "sent": false
-      },
-      {
-        "name": "description",
-        "kind": "keyword",
-        "required": false
+      "description": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
       }
-    ]
+    },
+    "required": [
+      "event_dates"
+    ],
+    "type": "object"
   },
   "airflow.timetables.interval.CronDataIntervalTimetable": {
-    "params": [
-      {
-        "name": "expression",
-        "kind": "positional",
-        "required": true
+    "additionalProperties": false,
+    "properties": {
+      "expression": {
+        "type": "string"
       },
-      {
-        "name": "timezone",
-        "kind": "positional",
-        "required": true
+      "timezone": {
+        "description": "A timezone name",
+        "type": "string"
       }
-    ]
+    },
+    "required": [
+      "expression",
+      "timezone"
+    ],
+    "type": "object"
   },
   "airflow.timetables.interval.DeltaDataIntervalTimetable": {
-    "params": [
-      {
-        "name": "delta",
-        "kind": "positional",
-        "required": true
+    "additionalProperties": false,
+    "properties": {
+      "delta": {
+        "description": "A duration in seconds",
+        "type": "number"
       }
-    ]
+    },
+    "required": [
+      "delta"
+    ],
+    "type": "object"
   },
   "airflow.timetables.simple.ContinuousTimetable": {
-    "params": []
+    "additionalProperties": false,
+    "properties": {},
+    "type": "object"
   },
   "airflow.timetables.simple.NullTimetable": {
-    "params": []
+    "additionalProperties": false,
+    "properties": {},
+    "type": "object"
   },
   "airflow.timetables.simple.OnceTimetable": {
-    "params": []
+    "additionalProperties": false,
+    "properties": {},
+    "type": "object"
   },
   "airflow.timetables.simple.PartitionedAtRuntime": {
-    "params": []
+    "additionalProperties": false,
+    "properties": {},
+    "type": "object"
   },
   "airflow.timetables.trigger.CronPartitionTimetable": {
-    "params": [
-      {
-        "name": "cron",
-        "kind": "positional",
-        "required": true
+    "additionalProperties": false,
+    "properties": {
+      "cron": {
+        "type": "string"
       },
-      {
-        "name": "timezone",
-        "kind": "keyword",
-        "required": true
+      "timezone": {
+        "description": "A timezone name",
+        "type": "string"
       },
-      {
-        "name": "run_offset",
-        "kind": "keyword",
-        "required": false
+      "run_offset": {
+        "type": "integer"
       },
-      {
-        "name": "run_immediately",
-        "kind": "keyword",
-        "required": false
+      "run_immediately": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "description": "A duration in seconds",
+            "type": "number"
+          }
+        ],
+        "description": "A boolean, or a duration in seconds"
       },
-      {
-        "name": "key_format",
-        "kind": "keyword",
-        "required": false
+      "key_format": {
+        "type": "string"
       }
-    ]
+    },
+    "required": [
+      "cron",
+      "timezone"
+    ],
+    "type": "object"
   },
   "airflow.timetables.trigger.CronTriggerTimetable": {
-    "params": [
-      {
-        "name": "expression",
-        "kind": "positional",
-        "required": true
+    "additionalProperties": false,
+    "properties": {
+      "expression": {
+        "type": "string"
       },
-      {
-        "name": "timezone",
-        "kind": "positional",
-        "required": true
+      "timezone": {
+        "description": "A timezone name",
+        "type": "string"
       },
-      {
-        "name": "interval",
-        "kind": "keyword",
-        "required": false
+      "interval": {
+        "description": "A duration in seconds",
+        "type": "number"
       },
-      {
-        "name": "run_immediately",
-        "kind": "keyword",
-        "required": false
+      "run_immediately": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "description": "A duration in seconds",
+            "type": "number"
+          }
+        ],
+        "description": "A boolean, or a duration in seconds"
       }
-    ]
+    },
+    "required": [
+      "expression",
+      "timezone"
+    ],
+    "type": "object"
   },
   "airflow.timetables.trigger.DeltaTriggerTimetable": {
-    "params": [
-      {
-        "name": "delta",
-        "kind": "positional",
-        "required": true
+    "additionalProperties": false,
+    "properties": {
+      "delta": {
+        "description": "A duration in seconds",
+        "type": "number"
       },
-      {
-        "name": "interval",
-        "kind": "keyword",
-        "required": false
+      "interval": {
+        "description": "A duration in seconds",
+        "type": "number"
       }
-    ]
+    },
+    "required": [
+      "delta"
+    ],
+    "type": "object"
   },
   "airflow.timetables.trigger.MultipleCronTriggerTimetable": {
-    "params": [
-      {
-        "name": "crons",
-        "kind": "varargs",
-        "required": true
+    "additionalProperties": false,
+    "properties": {
+      "crons": {
+        "items": {
+          "type": "string"
+        },
+        "minItems": 1,
+        "type": "array"
       },
-      {
-        "name": "timezone",
-        "kind": "keyword",
-        "required": true
+      "timezone": {
+        "description": "A timezone name",
+        "type": "string"
       },
-      {
-        "name": "interval",
-        "kind": "keyword",
-        "required": false
+      "interval": {
+        "description": "A duration in seconds",
+        "type": "number"
       },
-      {
-        "name": "run_immediately",
-        "kind": "keyword",
-        "required": false
+      "run_immediately": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "description": "A duration in seconds",
+            "type": "number"
+          }
+        ],
+        "description": "A boolean, or a duration in seconds"
       }
+    },
+    "required": [
+      "crons",
+      "timezone"
     ],
-    "varargsKey": "crons"
+    "type": "object"
   }
 }

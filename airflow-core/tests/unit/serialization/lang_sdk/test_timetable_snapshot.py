@@ -14,7 +14,7 @@
 # KIND, either express or implied.  See the License for the
 # specific language governing permissions and limitations
 # under the License.
-"""The snapshot of the parameters a language SDK can send for a built-in timetable."""
+"""The snapshot of the arguments a language SDK can send for a built-in timetable."""
 
 from __future__ import annotations
 
@@ -24,9 +24,10 @@ import re
 from types import ModuleType
 from typing import Any
 
+import jsonschema
 import pytest
 
-from airflow.serialization.lang_sdk.encoders import build_timetable
+from airflow.serialization.lang_sdk.encoders import _get_envelope_model, build_timetable
 
 from tests_common.test_utils.paths import AIRFLOW_ROOT_PATH
 
@@ -60,37 +61,48 @@ class TestSnapshotFile:
     def test_is_sorted_by_import_path(self):
         assert list(snapshot) == sorted(snapshot)
 
+    def test_lists_the_time_based_built_ins_only(self):
+        assert set(snapshot) == {
+            "airflow.timetables.events.EventsTimetable",
+            "airflow.timetables.interval.CronDataIntervalTimetable",
+            "airflow.timetables.interval.DeltaDataIntervalTimetable",
+            "airflow.timetables.simple.ContinuousTimetable",
+            "airflow.timetables.simple.NullTimetable",
+            "airflow.timetables.simple.OnceTimetable",
+            "airflow.timetables.simple.PartitionedAtRuntime",
+            "airflow.timetables.trigger.CronPartitionTimetable",
+            "airflow.timetables.trigger.CronTriggerTimetable",
+            "airflow.timetables.trigger.DeltaTriggerTimetable",
+            "airflow.timetables.trigger.MultipleCronTriggerTimetable",
+        }
+
 
 class TestSnapshotShape:
     @pytest.mark.parametrize("path", sorted(snapshot))
-    def test_params_are_described_completely(self, path):
-        names = []
-        for param in snapshot[path]["params"]:
-            assert set(param) - {"sent"} == {"name", "kind", "required"}
-            assert param["kind"] in {"keyword", "positional", "varargs"}
-            assert isinstance(param["required"], bool)
-            if "sent" in param:
-                assert param["sent"] is False
-            names.append(param["name"])
-        assert len(names) == len(set(names))
+    def test_each_entry_is_the_schema_of_a_closed_object(self, path):
+        schema = snapshot[path]
 
-    def test_varargs_are_sent_as_a_list_under_a_fixed_key(self):
-        assert {path: entry["varargsKey"] for path, entry in snapshot.items() if "varargsKey" in entry} == {
-            "airflow.timetables.trigger.MultipleCronTriggerTimetable": "crons"
-        }
-        entry = snapshot["airflow.timetables.trigger.MultipleCronTriggerTimetable"]
-        assert [p for p in entry["params"] if p["kind"] == "varargs"] == [
-            {"name": "crons", "kind": "varargs", "required": True}
-        ]
+        jsonschema.Draft202012Validator.check_schema(schema)
+        assert schema["type"] == "object"
+        assert schema["additionalProperties"] is False
+        assert set(schema.get("required", [])) <= set(schema["properties"])
 
-    def test_events_presorted_is_not_sent(self):
-        not_sent = {
-            (path, param["name"])
-            for path, entry in snapshot.items()
-            for param in entry["params"]
-            if param.get("sent") is False
+    def test_varargs_are_a_non_empty_list_under_the_name_of_the_parameter(self):
+        crons = snapshot["airflow.timetables.trigger.MultipleCronTriggerTimetable"]["properties"]["crons"]
+
+        assert crons == {"items": {"type": "string"}, "minItems": 1, "type": "array"}
+
+    def test_a_value_form_shows_what_the_sdk_sends(self):
+        properties = snapshot["airflow.timetables.trigger.CronTriggerTimetable"]["properties"]
+
+        assert properties["timezone"] == {"description": "A timezone name", "type": "string"}
+        assert properties["run_immediately"] == {
+            "anyOf": [{"type": "boolean"}, {"description": "A duration in seconds", "type": "number"}],
+            "description": "A boolean, or a duration in seconds",
         }
-        assert not_sent == {("airflow.timetables.events.EventsTimetable", "presorted")}
+
+    def test_events_presorted_is_not_listed(self):
+        assert "presorted" not in snapshot["airflow.timetables.events.EventsTimetable"]["properties"]
 
     @pytest.mark.parametrize(
         ("path", "required"),
@@ -101,31 +113,26 @@ class TestSnapshotShape:
         ],
     )
     def test_required_follows_the_constructor(self, path, required):
-        assert [p["name"] for p in snapshot[path]["params"] if p["required"]] == required
+        assert snapshot[path].get("required", []) == required
 
 
-class TestGeneratorRefusals:
-    def test_a_class_with_var_keyword_cannot_be_sent(self, generator):
+class TestClassesWithoutJsonForm:
+    def test_a_class_with_var_keyword_cannot_be_sent(self):
         class Takes:
             def __init__(self, **options):
                 pass
 
-        with pytest.raises(ValueError, match=r"takes \*\*options"):
-            generator.describe(Takes)
+        assert _get_envelope_model(Takes) is None
 
-    def test_a_default_is_not_required(self, generator):
+    def test_a_class_with_a_parameter_of_an_unknown_type_cannot_be_sent(self):
+        class Unknown:
+            pass
+
         class Takes:
-            def __init__(self, a, b=1, *, c, d=2):
+            def __init__(self, value: Unknown):
                 pass
 
-        assert generator.describe(Takes) == {
-            "params": [
-                {"name": "a", "kind": "positional", "required": True},
-                {"name": "b", "kind": "positional", "required": False},
-                {"name": "c", "kind": "keyword", "required": True},
-                {"name": "d", "kind": "keyword", "required": False},
-            ]
-        }
+        assert _get_envelope_model(Takes) is None
 
 
 VALUES: dict[str, Any] = {
@@ -150,61 +157,54 @@ def construct(path: str, kwargs: dict[str, Any]) -> Any:
     return build_timetable({"timetable": {"__type": path, "__kwargs": kwargs}})
 
 
-def sent(path: str) -> list[dict[str, Any]]:
-    return [param for param in snapshot[path]["params"] if param.get("sent", True)]
+def all_kwargs(path: str) -> dict[str, Any]:
+    return {name: VALUES[name] for name in snapshot[path]["properties"]}
+
+
+def required_kwargs(path: str) -> dict[str, Any]:
+    return {name: VALUES[name] for name in snapshot[path].get("required", [])}
 
 
 class TestBuildersMatchTheSnapshot:
-    """Each builder takes the parameters that the snapshot lists, and no others."""
+    """Each builder takes the arguments that the snapshot lists, and no others."""
 
     @pytest.mark.parametrize("path", sorted(snapshot))
-    def test_every_listed_parameter_is_accepted(self, path):
-        kwargs = {param["name"]: VALUES[param["name"]] for param in sent(path)}
+    def test_every_listed_argument_is_accepted(self, path):
+        kwargs = all_kwargs(path)
 
+        jsonschema.validate(kwargs, snapshot[path])
         assert construct(path, kwargs) is not None
 
     @pytest.mark.parametrize("path", sorted(snapshot))
-    def test_the_required_parameters_are_enough(self, path):
-        kwargs = {param["name"]: VALUES[param["name"]] for param in sent(path) if param["required"]}
-
-        assert construct(path, kwargs) is not None
+    def test_the_required_arguments_are_enough(self, path):
+        assert construct(path, required_kwargs(path)) is not None
 
     @pytest.mark.parametrize(
         ("path", "name"),
         [
-            pytest.param(path, param["name"], id=f"{path.rsplit('.', 1)[1]}.{param['name']}")
+            pytest.param(path, name, id=f"{path.rsplit('.', 1)[1]}.{name}")
             for path in sorted(snapshot)
-            for param in sent(path)
-            if param["required"]
+            for name in snapshot[path].get("required", [])
         ],
     )
-    def test_a_missing_required_parameter_is_an_error(self, path, name):
-        kwargs = {param["name"]: VALUES[param["name"]] for param in sent(path)}
+    def test_a_missing_required_argument_is_an_error(self, path, name):
+        kwargs = all_kwargs(path)
         del kwargs[name]
 
         with pytest.raises(ValueError, match=re.escape(f"/timetable/__kwargs/{name}: Field required")):
             construct(path, kwargs)
 
     @pytest.mark.parametrize("path", sorted(snapshot))
-    def test_an_unlisted_parameter_is_an_error(self, path):
-        kwargs = {param["name"]: VALUES[param["name"]] for param in sent(path) if param["required"]}
+    def test_an_unlisted_argument_is_an_error(self, path):
+        kwargs = required_kwargs(path)
         kwargs["not_a_parameter"] = 1
 
         with pytest.raises(ValueError, match="/timetable/__kwargs/not_a_parameter: Extra inputs"):
             construct(path, kwargs)
 
-    @pytest.mark.parametrize(
-        ("path", "name"),
-        [
-            pytest.param(path, param["name"], id=f"{path.rsplit('.', 1)[1]}.{param['name']}")
-            for path in sorted(snapshot)
-            for param in snapshot[path]["params"]
-            if param.get("sent") is False
-        ],
-    )
-    def test_a_parameter_that_is_not_sent_is_an_error(self, path, name):
-        kwargs = {param["name"]: VALUES[param["name"]] for param in sent(path) if param["required"]}
-        kwargs[name] = True
+    def test_events_presorted_is_an_error(self):
+        path = "airflow.timetables.events.EventsTimetable"
+        kwargs = {**required_kwargs(path), "presorted": True}
 
-        with pytest.raises(ValueError, match=re.escape(f"/timetable/__kwargs/{name}: Extra inputs")):
+        with pytest.raises(ValueError, match=re.escape("/timetable/__kwargs/presorted: Extra inputs")):
             construct(path, kwargs)

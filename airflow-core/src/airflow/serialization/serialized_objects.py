@@ -102,6 +102,7 @@ from airflow.serialization.definitions.taskgroup import (
 from airflow.serialization.definitions.xcom_arg import SchedulerXComArg, deserialize_xcom_arg
 from airflow.serialization.encoders import (
     coerce_to_core_timetable,
+    create_schedule_timetable,
     encode_asset_like,
     encode_deadline_alert,
     encode_expand_input,
@@ -2074,14 +2075,12 @@ class DagSerialization(BaseSerialization):
 
         def _create_compat_timetable(value):
             from airflow import settings
-            from airflow.sdk.definitions.dag import _create_timetable
 
             if tzs := dag_dict.get("timezone"):
                 timezone = parse_timezone(tzs)
             else:
                 timezone = settings.TIMEZONE
-            timetable = _create_timetable(value, timezone)
-            return encode_timetable(timetable)
+            return encode_timetable(create_schedule_timetable(value, timezone))
 
         for old, new in dag_renames:
             if old in dag_dict:

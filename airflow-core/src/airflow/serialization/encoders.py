@@ -104,6 +104,7 @@ from airflow.utils.docs import get_docs_url
 
 if TYPE_CHECKING:
     from dateutil.relativedelta import relativedelta
+    from pendulum.tz.timezone import FixedTimezone, Timezone
 
     from airflow.sdk.definitions._internal.expandinput import ExpandInput
     from airflow.sdk.definitions.asset import BaseAsset
@@ -373,6 +374,30 @@ def encode_timetable(var: BaseTimetable | CoreTimetable) -> dict[str, Any]:
     """
     importable_string = _get_serialized_timetable_import_path(var)
     return {Encoding.TYPE: importable_string, Encoding.VAR: _serializer.serialize_timetable(var)}
+
+
+def create_schedule_timetable(
+    schedule: str | datetime.timedelta | relativedelta | None, timezone: Timezone | FixedTimezone
+) -> BaseTimetable:
+    """
+    Create the timetable that a Dag gets from a plain ``schedule``, as ``DAG(schedule=...)`` does.
+
+    A cron expression runs in *timezone*.
+
+    :meta private:
+    """
+    from airflow.sdk.definitions.dag import _create_timetable
+
+    return _create_timetable(schedule, timezone)
+
+
+def get_builtin_timetable_classes() -> dict[str, type]:
+    """
+    Return the timetable classes of ``airflow.sdk``, keyed by the import path a serialized Dag stores.
+
+    :meta private:
+    """
+    return {path: cls for cls, path in _Serializer.BUILTIN_TIMETABLES.items()}
 
 
 class _Serializer:
