@@ -71,6 +71,7 @@ class TestAnthropicBatchOperatorExecute:
             op.execute(_context())
         assert isinstance(exc.value.trigger, AnthropicBatchTrigger)
         assert exc.value.trigger.batch_id == "batch_1"
+        assert exc.value.trigger.cancel_on_kill is True
         assert exc.value.method_name == "execute_complete"
         hook.wait_for_batch.assert_not_called()
 

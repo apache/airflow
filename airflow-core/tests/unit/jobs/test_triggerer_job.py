@@ -36,7 +36,7 @@ import threading
 import time
 import typing
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable
 from concurrent.futures import Future, wait
 from pathlib import Path
 from socket import MSG_WAITALL, socket, socketpair
@@ -105,7 +105,7 @@ from airflow.models import Connection, DagModel, DagRun, Trigger, Variable
 from airflow.models.asset import AssetEvent, AssetModel, AssetWatcherModel
 from airflow.models.callback import Callback, TriggererCallback
 from airflow.models.dag_version import DagVersion
-from airflow.models.dagbag import DBDagBag
+from airflow.models.dagbag import BatchSerializedDagResolver, DBDagBag
 from airflow.models.dagbundle import DagBundleModel
 from airflow.models.dynamic_region import DynamicRegion
 from airflow.models.serialized_dag import SerializedDagModel
@@ -1368,17 +1368,18 @@ def test_create_workload_uses_supervisor_id_without_job(jobless_supervisor, mock
         return_value=mocker.Mock(spec=TaskInstanceDTO),
     )
 
-    dag_bag = mocker.Mock()
-    serialized_dag_model = mocker.Mock()
+    serialized_dag = mocker.Mock(spec=SerializedDAG)
     task = mocker.Mock(start_from_trigger=False)
-    serialized_dag_model.dag.get_task.return_value = task
-    dag_bag.get_serialized_dag_model_for_run.return_value = serialized_dag_model
+    serialized_dag.get_task.return_value = task
+    serdag_resolver = mocker.Mock(spec=BatchSerializedDagResolver)
+    serdag_resolver.resolve.return_value = (mocker.Mock(spec=SerializedDagModel), serialized_dag)
 
     render_log_fname = mocker.Mock(return_value="/logs/ti")
 
     jobless_supervisor._create_workload(
         trigger=trigger,
-        dag_bag=dag_bag,
+        dag_bag=mocker.Mock(spec=DBDagBag),
+        serdag_resolver=serdag_resolver,
         render_log_fname=render_log_fname,
         session=mocker.Mock(),
     )
@@ -1442,6 +1443,53 @@ def test_create_workload_resolves_serialized_dag_from_run(jobless_supervisor, mo
 
     expected_version = run_created_version if pinned else latest_version
     dag_bag.get_serialized_dag_model.assert_called_once_with(version_id=expected_version, session=session)
+
+
+def test_build_trigger_workloads_batches_serdag_resolution(session, supervisor_builder, dag_maker, mocker):
+    """Each batch loads the current serialized Dag once for all triggers of the run."""
+    with dag_maker(serialized=True):
+        for i in range(6):
+            EmptyOperator(task_id=f"task_{i}")
+    run = dag_maker.create_dagrun()
+    assert run.bundle_version is None  # unpinned: every trigger resolves through the latest version
+
+    trigger_ids = []
+    for ti in run.task_instances:
+        trigger_orm = Trigger.from_object(TimeDeltaTrigger(datetime.timedelta(days=7)))
+        session.add(trigger_orm)
+        session.flush()
+        ti.trigger_id = trigger_orm.id
+        trigger_ids.append(trigger_orm.id)
+    session.commit()
+
+    get_latest_version = mocker.spy(DagVersion, "get_latest_version")
+    get_serialized_dag_model = mocker.spy(DBDagBag, "get_serialized_dag_model")
+    supervisor = supervisor_builder()
+    first_batch_ids = set(trigger_ids[:3])
+    second_batch_ids = set(trigger_ids[3:])
+
+    first_batch = supervisor.build_trigger_workloads(first_batch_ids)
+
+    assert {workload.id for workload in first_batch} == first_batch_ids
+    assert all(workload.dag_data is None for workload in first_batch)
+    assert get_latest_version.call_count == 1
+    assert get_serialized_dag_model.call_count == 1
+
+    for task in dag_maker.dag.tasks:
+        task.start_from_trigger = True
+    updated_dag = LazyDeserializedDAG.from_dag(dag_maker.dag)
+    assert SerializedDagModel.write_dag(updated_dag, bundle_name=dag_maker.bundle_name, session=session)
+    session.commit()
+
+    second_batch = supervisor.build_trigger_workloads(second_batch_ids)
+
+    assert {workload.id for workload in second_batch} == second_batch_ids
+    assert get_latest_version.call_count == 2
+    assert get_serialized_dag_model.call_count == 2
+    for workload in second_batch:
+        assert workload.dag_data is not None
+        task = DagSerialization.from_dict(workload.dag_data).get_task(workload.ti.task_id)
+        assert task.start_from_trigger is True
 
 
 def test_load_triggers_survives_task_missing_from_resolved_dag_version(supervisor_builder, session, caplog):
@@ -2555,6 +2603,37 @@ def test_drain_after_kill_ends_while_a_trigger_child_keeps_writing(jobless_super
     finally:
         write_sock.close()
         selector.close()
+
+
+def _make_sleeping_trigger_workload(trigger_id: int) -> workloads.RunTrigger:
+    """Build a workload for a trigger that keeps running for the rest of the test."""
+    classpath, kwargs = DateTimeTrigger(pendulum.datetime(2999, 1, 1, tz="UTC")).serialize()
+    return workloads.RunTrigger.model_construct(
+        id=trigger_id, ti=None, classpath=classpath, encrypted_kwargs=Trigger.encrypt_kwargs(kwargs)
+    )
+
+
+async def _await_counting_yields(awaitable: Awaitable[Any]) -> tuple[Any, int]:
+    """Await ``awaitable`` and count how many times it gave the event loop to other tasks."""
+    turns = 0
+
+    async def count_turns() -> None:
+        nonlocal turns
+        while True:
+            await asyncio.sleep(0)
+            turns += 1
+
+    counter = asyncio.create_task(count_turns())
+    # Let the counter reach its first sleep, so only turns taken while ``awaitable`` runs count.
+    await asyncio.sleep(0)
+    try:
+        result = await awaitable
+        yields = turns
+    finally:
+        counter.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await counter
+    return result, yields
 
 
 class TestWatcherLogFile(WatcherLogFileHelpers):
@@ -4790,6 +4869,8 @@ class TestTriggerRunner:
             await trigger_runner.cancel_triggers()
         done_task.cancel.assert_called_once_with(_USER_ACTION_CANCEL_MSG)
 
+        # Queued by the task's done callback in create_triggers(), which a mock task never runs.
+        trigger_runner._finished_trigger_ids.append(1)
         assert await trigger_runner.cleanup_finished_triggers() == [1]
 
         new_task = MagicMock(spec=asyncio.Task)
@@ -4824,6 +4905,7 @@ class TestTriggerRunner:
 
         trigger_runner = TriggerRunner()
         task = asyncio.create_task(trigger_runner.run_trigger(1, _SlowCleanupTrigger()))
+        task.add_done_callback(lambda _: trigger_runner._finished_trigger_ids.append(1))
         trigger_runner.triggers = {1: {"task": task, "is_watcher": False, "name": "slow", "events": 0}}
         await asyncio.wait_for(run_started.wait(), timeout=5)
 
@@ -5382,6 +5464,91 @@ class TestTriggerRunner:
         await runner.cleanup_finished_triggers()
 
     @pytest.mark.asyncio
+    @patch("airflow.jobs.triggerer_job_runner._DRAIN_YIELD_INTERVAL", 0)
+    async def test_cleanup_finished_triggers_visits_only_finished_triggers(self):
+        runner = TriggerRunner()
+        running_ids = set(range(1, 101))
+        runner.to_create.extend(_make_sleeping_trigger_workload(trigger_id) for trigger_id in running_ids)
+        runner.to_create.append(
+            workloads.RunTrigger.model_construct(
+                id=101,
+                ti=None,
+                classpath=f"{SuccessTrigger.__module__}.{SuccessTrigger.__name__}",
+                encrypted_kwargs='{"__type":"dict", "__var":{}}',
+            )
+        )
+        await runner.create_triggers()
+        try:
+            await asyncio.wait([runner.triggers[101]["task"]])
+
+            finished_ids, yields = await _await_counting_yields(runner.cleanup_finished_triggers())
+
+            assert finished_ids == [101]
+            assert set(runner.triggers) == running_ids
+            assert yields == 1
+        finally:
+            for details in runner.triggers.values():
+                details["task"].cancel()
+            await asyncio.gather(*(d["task"] for d in runner.triggers.values()), return_exceptions=True)
+
+    @pytest.mark.asyncio
+    @patch("airflow.jobs.triggerer_job_runner._maybe_yield", autospec=True)
+    async def test_cleanup_finished_triggers_handles_only_ids_queued_when_it_starts(self, mock_maybe_yield):
+        runner = TriggerRunner()
+        ids_finishing_during_yield: list[int] = []
+
+        def finish_triggers_during_yield(last_yield: float) -> float:
+            runner._finished_trigger_ids.extend(ids_finishing_during_yield)
+            ids_finishing_during_yield.clear()
+            return last_yield
+
+        mock_maybe_yield.side_effect = finish_triggers_during_yield
+        runner.to_create.extend(_make_sleeping_trigger_workload(trigger_id) for trigger_id in (1, 2))
+        await runner.create_triggers()
+        tasks = [details["task"] for details in runner.triggers.values()]
+        for task in tasks:
+            task.cancel()
+        await asyncio.wait(tasks)
+        runner._finished_trigger_ids.remove(2)
+        ids_finishing_during_yield.append(2)
+
+        assert await runner.cleanup_finished_triggers() == [1]
+        assert set(runner.triggers) == {2}
+        assert await runner.cleanup_finished_triggers() == [2]
+        assert not runner.triggers
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("interval", "expected_yields"),
+        [
+            pytest.param(3600, (0, 0, 0), id="interval-not-reached"),
+            # Two yield points per created trigger, one per cancelled and one per finished trigger.
+            pytest.param(0, (200, 100, 100), id="every-call-yields"),
+        ],
+    )
+    async def test_create_cancel_and_cleanup_yield_by_time_not_per_trigger(
+        self, monkeypatch, interval, expected_yields
+    ):
+        monkeypatch.setattr("airflow.jobs.triggerer_job_runner._DRAIN_YIELD_INTERVAL", interval)
+        runner = TriggerRunner()
+        trigger_ids = list(range(1, 101))
+        runner.to_create.extend(_make_sleeping_trigger_workload(trigger_id) for trigger_id in trigger_ids)
+        try:
+            _, create_yields = await _await_counting_yields(runner.create_triggers())
+            runner.to_cancel.extend(trigger_ids)
+            _, cancel_yields = await _await_counting_yields(runner.cancel_triggers())
+            await asyncio.wait([details["task"] for details in runner.triggers.values()])
+            finished_ids, cleanup_yields = await _await_counting_yields(runner.cleanup_finished_triggers())
+
+            assert sorted(finished_ids) == trigger_ids
+        finally:
+            for details in runner.triggers.values():
+                details["task"].cancel()
+            await asyncio.gather(*(d["task"] for d in runner.triggers.values()), return_exceptions=True)
+
+        assert (create_yields, cancel_yields, cleanup_yields) == expected_yields
+
+    @pytest.mark.asyncio
     @patch(
         "airflow.jobs.triggerer_job_runner.TriggerRunner.get_trigger_by_classpath",
         return_value=SerializedKwargsTrigger,
@@ -5694,6 +5861,7 @@ async def test_trigger_failure_after_event(is_asset_watcher, expected_failure):
         "name": "test_trigger",
         "events": 1,
     }
+    runner._finished_trigger_ids.append(1)
 
     await asyncio.sleep(0)
     await runner.cleanup_finished_triggers()
