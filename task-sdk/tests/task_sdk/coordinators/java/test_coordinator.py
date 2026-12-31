@@ -590,7 +590,7 @@ class TestJavaCoordinatorExecuteTask:
             coordinator.execute_task(
                 what=ti,
                 dag_rel_path="dags/test.jar",
-                bundle_info=MagicMock(),
+                bundle_info=BundleInfo(name="dags", version="v1"),
                 client=mock_client,
                 subprocess_logs_to_stdout=False,
             )
@@ -690,7 +690,7 @@ class TestJavaCoordinatorExecuteTask:
             result = coordinator.execute_task(
                 what=ti,
                 dag_rel_path="dags/test.jar",
-                bundle_info=MagicMock(),
+                bundle_info=BundleInfo(name="dags", version="v1"),
                 client=mock_client,
                 subprocess_logs_to_stdout=False,
             )

@@ -1784,12 +1784,12 @@ class TestWatchedSubprocess:
         monotonic.return_value += 34
         proc._handle_execution_timeout_if_needed()
         mock_kill.assert_not_called()
-        assert proc._execution_timeout_sigkill_at is None
+        assert proc._execution_timeout_next_signal_in() == 1.0
 
         monotonic.return_value += 1
         proc._handle_execution_timeout_if_needed()
         mock_kill.assert_called_once_with(signal.SIGTERM, force=True, escalation_delay=5.0)
-        assert proc._execution_timeout_sigkill_at == monotonic.return_value + 5.0
+        assert proc._execution_timeout_next_signal_in() == 5.0
         proc.process_log.error.assert_called_once_with(
             "Task did not stop before execution_timeout elapsed; terminating process",
             timeout_seconds=30.0,
@@ -1823,6 +1823,31 @@ class TestWatchedSubprocess:
             sentry_integration="",
         )
         return proc
+
+    def test_the_hook_before_the_execution_timeout_kill_can_put_it_off(self, mocker):
+        mock_kill = mocker.patch(
+            "airflow.sdk.execution_time.supervisor.WatchedSubprocess.kill", autospec=True
+        )
+        monotonic = mocker.patch("time.monotonic", autospec=True, return_value=1.0)
+        proc = self._start_activity_subprocess(mocker, execution_timeout=30.0)
+        proc._execution_timeout_enforce_at = 10.0
+        hook = mocker.patch.object(
+            ActivitySubprocess, "_before_execution_timeout_kill", autospec=True, side_effect=[2.0, 0.0]
+        )
+
+        proc._handle_execution_timeout_if_needed()
+        hook.assert_not_called()
+
+        monotonic.return_value = 10.0
+        proc._handle_execution_timeout_if_needed()
+        monotonic.return_value = 11.9
+        proc._handle_execution_timeout_if_needed()
+        mock_kill.assert_not_called()
+        assert hook.call_count == 1
+
+        monotonic.return_value = 12.0
+        proc._handle_execution_timeout_if_needed()
+        mock_kill.assert_called_once()
 
     def test_python_task_does_not_arm_execution_timeout_at_startup(self, mocker):
         mock_kill = mocker.patch("airflow.sdk.execution_time.supervisor.WatchedSubprocess.kill")

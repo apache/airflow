@@ -46,6 +46,7 @@ from uuid6 import uuid7
 
 from airflow.dag_processing.bundles.base import BaseDagBundle, BundleVersion
 from airflow.dag_processing.bundles.manager import DagBundlesManager
+from airflow.executors.workloads import BundleInfo as WorkloadBundleInfo
 from airflow.executors.workloads.task import TaskInstanceDTO
 from airflow.sdk._shared.secrets_masker import mask_secret, reset_secrets_masker
 from airflow.sdk.api.client import Client, ServerResponseError, TaskInstanceOperations
@@ -57,7 +58,7 @@ from airflow.sdk.api.datamodels._generated import (
     TaskParam,
     TIRunContext,
 )
-from airflow.sdk.bases.xcom import BaseXCom
+from airflow.sdk.bases.xcom import BaseXCom, XComCoordinate
 from airflow.sdk.coordinators._dag_importer import CoordinatorDagImporter
 from airflow.sdk.coordinators._sidecar.client import SidecarClient
 from airflow.sdk.coordinators._sidecar.comms import (
@@ -69,8 +70,8 @@ from airflow.sdk.coordinators._sidecar.comms import (
 from airflow.sdk.coordinators._sidecar.context import SidecarContext
 from airflow.sdk.coordinators._sidecar.jobs.mapping import ResolveTaskArgs
 from airflow.sdk.coordinators._sidecar.jobs.retry_policy import RetryPolicyError, SidecarEvaluateRetryPolicy
-from airflow.sdk.coordinators._sidecar.jobs.xcom import LoadXCom, PurgeXCom, XComBackendError
-from airflow.sdk.coordinators._sidecar.process import answer_call, read_reply
+from airflow.sdk.coordinators._sidecar.jobs.xcom import LoadXCom, PurgeXCom, StoreXCom, XComBackendError
+from airflow.sdk.coordinators._sidecar.process import PythonSidecar, answer_call, read_reply
 from airflow.sdk.coordinators._sidecar.task import build_task_sidecar_app, run_task_sidecar
 from airflow.sdk.coordinators._subprocess import (
     SubprocessCoordinator,
@@ -810,7 +811,7 @@ class TestSubprocessCoordinatorExecuteTask:
             coordinator.execute_task(
                 what=ti,
                 dag_rel_path="bundle",
-                bundle_info=MagicMock(),
+                bundle_info=FAKE_BUNDLE,
                 client=mock_client,
                 subprocess_logs_to_stdout=False,
             )
@@ -901,7 +902,7 @@ class TestSubprocessCoordinatorExecuteTask:
             result = coordinator.execute_task(
                 what=ti,
                 dag_rel_path="bundle",
-                bundle_info=MagicMock(),
+                bundle_info=FAKE_BUNDLE,
                 client=mock_client,
                 subprocess_logs_to_stdout=False,
             )
@@ -936,7 +937,7 @@ class TestPopenActivitySubprocessStart:
             proc = _PopenActivitySubprocess.start(
                 what=ti,
                 dag_rel_path="bundle",
-                bundle_info=MagicMock(),
+                bundle_info=FAKE_BUNDLE,
                 client=mock_client,
                 command=command,
                 subprocess_schema_version=schema_version,
@@ -970,7 +971,7 @@ class TestPopenActivitySubprocessStart:
             _PopenActivitySubprocess.start(
                 what=ti,
                 dag_rel_path="bundle",
-                bundle_info=MagicMock(),
+                bundle_info=FAKE_BUNDLE,
                 client=mock_client,
                 command=["/bin/true"],
                 subprocess_logs_to_stdout=False,
@@ -1063,7 +1064,7 @@ class TestPopenActivitySubprocessStart:
             _PopenActivitySubprocess.start(
                 what=_make_ti(),
                 dag_rel_path="bundle",
-                bundle_info=MagicMock(),
+                bundle_info=FAKE_BUNDLE,
                 client=mock_client,
                 command=["/bin/true"],
                 subprocess_logs_to_stdout=False,
@@ -1369,7 +1370,7 @@ class TestPopenActivitySubprocessProcessGroup:
             proc = _PopenActivitySubprocess.start(
                 what=_make_ti(),
                 dag_rel_path="bundle",
-                bundle_info=MagicMock(),
+                bundle_info=FAKE_BUNDLE,
                 client=mock_client,
                 command=["/bin/true"],
                 subprocess_logs_to_stdout=False,
@@ -1801,8 +1802,11 @@ class _InProcessXComBackend:
         self.calls.append(call)
         finish(_answer_in_test_process(self.xcom, call))
 
-    def is_pending(self, call):
+    def has_pending(self, call_type):
         return False
+
+    def cancel_all(self, call_type, failure):
+        pass
 
     def check_deadlines(self):
         pass
@@ -1827,8 +1831,8 @@ class _DeferredXComBackend:
     def call(self, call, finish):
         self.calls.append((call, finish))
 
-    def is_pending(self, call):
-        return any(waiting[0] is call for waiting in self.calls)
+    def has_pending(self, call_type):
+        return any(isinstance(call, call_type) for call, _ in self.calls)
 
     def answer_next(self) -> None:
         """Answer the oldest call that is still waiting."""
@@ -2582,6 +2586,7 @@ class TestPopenActivitySubprocessXComBackend:
         proc = make_proc(_RefXCom, _FakeApi())
         mock_service.return_value = exit_code
         client = proc._sidecar_client = create_autospec(SidecarClient, instance=True)
+        client.has_pending.return_value = False
 
         assert proc._service_subprocess(max_wait_time=0.1) == exit_code
 
@@ -2595,6 +2600,7 @@ class TestPopenActivitySubprocessXComBackend:
         """A restart now would run the queued calls of a task that is being stopped."""
         proc = make_proc(_RefXCom, _FakeApi())
         client = proc._sidecar_client = create_autospec(SidecarClient, instance=True)
+        client.has_pending.return_value = False
 
         proc.kill(signal.SIGTERM, force=True)
         proc._service_subprocess(max_wait_time=0.1)
@@ -2628,6 +2634,7 @@ class TestPopenActivitySubprocessXComBackend:
     ):
         proc = make_proc(_RefXCom, _FakeApi())
         client = proc._sidecar_client = create_autospec(SidecarClient, instance=True)
+        client.has_pending.return_value = False
         client.check_deadlines.side_effect = PermissionError("not allowed")
 
         assert proc._service_subprocess(max_wait_time=0.1) is None
@@ -3054,8 +3061,11 @@ class _ScriptedSidecar:
         self.calls.append(call)
         finish(self.reply)
 
-    def is_pending(self, call):
+    def has_pending(self, call_type):
         return False
+
+    def cancel_all(self, call_type, failure):
+        pass
 
     def check_deadlines(self):
         pass
@@ -3151,6 +3161,23 @@ class TestPopenActivitySubprocessMappedArguments:
         assert (call.bundle_info, call.dag_rel_path, call.dag) == (_MAPPED_BUNDLE, "dag.py", None)
         assert call.ti_context is ti_context
 
+    def test_gives_the_sidecar_the_models_of_the_executors_workload(self, make_proc, make_ti_context):
+        proc, sidecar = make_proc(ArgBindingsResult.model_validate({"bindings": []}))
+        cast("MagicMock", proc.client).task_instances.start.return_value = self._context(
+            make_ti_context, _PATH_PARAM
+        )
+        ti = cast("TaskInstance", proc.ti)
+
+        proc._on_child_started(
+            ti=TaskInstanceDTO(**ti.model_dump(), pool_slots=1, priority_weight=1),
+            dag_rel_path="dag.py",
+            bundle_info=WorkloadBundleInfo(name="dags", version="v1"),
+            sentry_integration="",
+        )
+
+        [call] = sidecar.calls
+        assert (call.ti, call.bundle_info) == (ti, _MAPPED_BUNDLE)
+
     def test_waits_for_the_sidecar_without_a_limit(self, make_proc, make_ti_context):
         """An import timeout of 0 or less means no limit, as it does for a Python task."""
         proc, _ = make_proc(ArgBindingsResult.model_validate({"bindings": []}))
@@ -3213,7 +3240,8 @@ class TestPopenActivitySubprocessMappedArguments:
         assert prepared is not None
         assert _dump_bindings(prepared.arg_bindings) == [_PATH_PARAM]
         assert sidecar.calls == []
-        assert proc._stored_ti_context is ti_context
+        assert proc._started_task is not None
+        assert proc._started_task.ti_context is ti_context
 
     @patch.object(_PopenActivitySubprocess, "kill", autospec=True)
     def test_a_skipping_map_callable_skips_the_task_without_starting_it(
@@ -3485,12 +3513,16 @@ class _DeafRetryPolicy(RetryPolicy):
 class _FallbackSidecar(_DeferredXComBackend):
     """Holds each call until the test answers it, and answers a cancelled call with its fallback."""
 
-    def cancel(self, call, failure):
-        for waiting in self.calls:
-            if waiting[0] is call:
-                self.calls.remove(waiting)
-                waiting[1](call.get_fallback(failure) or failure)
-                return
+    deadline: float = math.inf
+
+    def next_deadline(self):
+        return self.deadline
+
+    def cancel_all(self, call_type, failure):
+        cancelled = [waiting for waiting in self.calls if isinstance(waiting[0], call_type)]
+        self.calls = [waiting for waiting in self.calls if waiting not in cancelled]
+        for pending_call, finish in cancelled:
+            finish(pending_call.get_fallback(failure) or failure)
 
 
 def _service_until_answered(
@@ -3503,7 +3535,7 @@ def _service_until_answered(
         if (sidecar := client._current) is not None:
             sidecar.service(0.1)
         client.check_deadlines()
-        proc._answer_overdue_retry_calls()
+        proc._cut_retry_calls_if_due()
     assert answered.called, "The supervisor did not answer the runtime"
 
 
@@ -3612,9 +3644,12 @@ class TestPopenActivitySubprocessRetryPolicy:
         assert sidecar.calls[0].multi_team is bool(multi_team)
 
     def test_takes_the_task_instance_of_the_executors_workload(self, make_proc):
-        proc, sidecar, _ = make_proc(_ScriptedSidecar(RetryDecisionResult(action=RetryAction.DEFAULT)))
+        proc, sidecar, ti_context = make_proc(
+            _ScriptedSidecar(RetryDecisionResult(action=RetryAction.DEFAULT)), started=False
+        )
         ti = cast("TaskInstance", proc.ti)
-        proc.ti = TaskInstanceDTO(**ti.model_dump(), pool_slots=1, priority_weight=1)  # type: ignore[assignment]
+        workload_ti = TaskInstanceDTO(**ti.model_dump(), pool_slots=1, priority_weight=1)
+        proc._prepare_ti_context(workload_ti, ti_context)
 
         self._request(proc)
 
@@ -3709,8 +3744,6 @@ class TestPopenActivitySubprocessRetryPolicy:
         assert error["error"] == ErrorType.GENERIC_ERROR.value
         assert error["detail"]["exception_type"] == RetryPolicyError.__name__
         assert error["detail"]["message"] == "ZeroDivisionError: boom"
-        proc._prune_retry_calls()
-        assert proc._retry_calls == {}
 
     @pytest.mark.enable_redact
     @pytest.mark.usefixtures("clean_secrets_masker")
@@ -3740,6 +3773,27 @@ class TestPopenActivitySubprocessRetryPolicy:
     def test_only_a_language_sdk_supervisor_takes_the_request(self):
         assert EvaluateRetryPolicy in _PopenActivitySubprocess._request_handlers
         assert EvaluateRetryPolicy not in ActivitySubprocess._request_handlers
+
+    @patch.object(PythonSidecar, "start", autospec=True)
+    def test_a_request_that_the_sidecar_never_gets_to_answers_default(self, mock_start, make_proc):
+        """An XCom upload that hangs has no timeout, so a policy call behind it would wait forever."""
+        upload = StoreXCom.build(XComCoordinate("d", "r", "t"), -1, "k", "v")
+        busy = create_autospec(PythonSidecar, instance=True)
+        busy.is_idle, busy.has_started, busy.running_call = False, True, upload
+        mock_start.return_value = busy
+        proc, _, _ = make_proc()
+        client = proc._sidecar_client = _create_sidecar_client(proc)
+        self._request(proc)
+
+        with (
+            patch("time.monotonic", autospec=True, return_value=time.monotonic() + 60.0),
+            patch.object(ActivitySubprocess, "_service_subprocess", autospec=True, return_value=None),
+        ):
+            proc._service_subprocess(max_wait_time=0.1)
+
+        body = _sent_body(proc)
+        assert (body["action"], body["reason"]) == ("default", "retry policy timed out")
+        assert client.has_pending(StoreXCom)
 
     @patch(
         "airflow.sdk.coordinators._sidecar.process.task_process_uses_exec", autospec=True, return_value=False
@@ -3961,7 +4015,6 @@ class TestPopenActivitySubprocessRetryPolicyCap:
 
         assert self._answer(proc) == ("default", "retry policy cut short by execution_timeout")
         assert sidecar.calls == []
-        assert proc._retry_calls == {}
 
     def test_a_request_with_time_left_after_the_sigterm_reaches_the_sidecar(self, now, make_proc):
         proc, sidecar = make_proc(_execution_timeout_sigkill_at=now() + 3.1)
@@ -3981,7 +4034,6 @@ class TestPopenActivitySubprocessRetryPolicyCap:
 
         assert self._answer(proc) == ("default", "retry policy cut short by execution_timeout")
         assert sidecar.calls == []
-        assert proc._retry_calls == {}
 
     def test_cuts_a_pending_call_short_before_sigkill_after_the_sigterm(self, now, make_proc):
         """The kill of ``execution_timeout`` services the task while it waits, so the task is already stopping."""
@@ -3990,17 +4042,19 @@ class TestPopenActivitySubprocessRetryPolicyCap:
         proc._execution_timeout_sigkill_at = now() + self._CLEANUP
         proc._task_stopping = True
         client = proc._sidecar_client = create_autospec(SidecarClient, instance=True)
-        client.is_pending.return_value = True
+        client.has_pending.return_value = True
+        client.next_deadline.return_value = math.inf
 
         now.return_value += self._CLEANUP - 3.5
         self._service(proc)
-        client.cancel.assert_not_called()
+        client.cancel_all.assert_not_called()
 
         now.return_value += 0.5
         self._service(proc)
 
-        client.cancel.assert_called_once_with(
-            ANY, SidecarCallFailed(error="execution_timeout is about to stop the task", kind="cut_short")
+        client.cancel_all.assert_called_once_with(
+            SidecarEvaluateRetryPolicy,
+            SidecarCallFailed(error="execution_timeout is about to stop the task", kind="cut_short"),
         )
 
     def test_leaves_a_call_alone_without_execution_timeout(self, now, make_proc):
@@ -4047,7 +4101,6 @@ class TestPopenActivitySubprocessRetryPolicyCap:
 
         cast("MagicMock", proc.stdin).sendall.assert_not_called()
         assert proc._execution_timeout_enforce_at == stop_at
-        assert proc._retry_calls == {}
 
     def test_a_call_that_failed_is_not_cut_short_afterwards(self, now, make_proc):
         proc, sidecar = make_proc()
@@ -4060,20 +4113,18 @@ class TestPopenActivitySubprocessRetryPolicyCap:
 
         cast("MagicMock", proc.stdin).sendall.assert_not_called()
         assert proc._execution_timeout_enforce_at == stop_at
-        assert proc._retry_calls == {}
 
     def test_a_cut_that_fails_does_not_stop_the_task_loop(self, now, make_proc, captured_logs):
         proc, _ = make_proc()
         proc._execution_timeout_enforce_at = now() + 1.0
         client = proc._sidecar_client = create_autospec(SidecarClient, instance=True)
-        client.is_pending.return_value = True
-        client.cancel.side_effect = PermissionError("not allowed")
+        client.has_pending.return_value = True
+        client.next_deadline.return_value = math.inf
+        client.cancel_all.side_effect = PermissionError("not allowed")
 
         self._service(proc)
 
         assert any(entry["event"] == "Failed to stop evaluating the retry policy" for entry in captured_logs)
-        # The call is dropped, so the failure is not repeated on every pass.
-        assert proc._retry_calls == {}
 
     @patch.object(ActivitySubprocess, "_service_subprocess", autospec=True, return_value=None)
     def test_wakes_in_time_to_cut_the_call_short(self, mock_service, now, make_proc):
@@ -4085,15 +4136,17 @@ class TestPopenActivitySubprocessRetryPolicyCap:
 
         assert [round(call.args[1], 1) for call in mock_service.call_args_list] == [2.0, 1.0]
 
-    @patch("airflow.sdk.coordinators._subprocess.MIN_HEARTBEAT_INTERVAL", 5)
     @patch.object(ActivitySubprocess, "_service_subprocess", autospec=True, return_value=None)
-    def test_a_kill_wakes_to_check_on_the_sidecar_while_a_call_is_pending(self, mock_service, now, make_proc):
-        proc, _ = make_proc()
+    def test_a_kill_wakes_at_the_deadline_of_the_sidecar_while_a_call_is_pending(
+        self, mock_service, now, make_proc
+    ):
+        proc, sidecar = make_proc()
         proc._execution_timeout_sigkill_at = now() + self._CLEANUP
+        sidecar.deadline = now() + 5.0
 
         proc._service_subprocess(max_wait_time=self._CLEANUP)
 
-        assert mock_service.call_args.args[1] == 5
+        assert mock_service.call_args.args[1] == 5.0
 
     @patch.object(ActivitySubprocess, "_service_subprocess", autospec=True, return_value=None)
     def test_waits_as_asked_when_no_call_is_pending(self, mock_service, now, make_proc):
@@ -4104,33 +4157,6 @@ class TestPopenActivitySubprocessRetryPolicyCap:
         proc._service_subprocess(max_wait_time=60.0)
 
         assert mock_service.call_args.args[1] == 60.0
-
-    def test_answers_a_call_that_the_sidecar_never_gets_to(self, now, make_proc):
-        """An XCom call that hangs has no timeout, so a policy call behind it would wait forever."""
-        proc, sidecar = make_proc()
-        proc._execution_timeout_enforce_at = None
-
-        now.return_value += 119.9
-        self._service(proc)
-        assert len(sidecar.calls) == 1
-
-        now.return_value += 0.1
-        self._service(proc)
-
-        assert self._answer(proc) == ("default", "retry policy timed out")
-        assert proc._retry_calls == {}
-
-    @patch.object(ActivitySubprocess, "_service_subprocess", autospec=True, return_value=None)
-    def test_wakes_in_time_to_answer_a_call_that_the_sidecar_never_gets_to(
-        self, mock_service, now, make_proc
-    ):
-        proc, _ = make_proc()
-        proc._execution_timeout_enforce_at = None
-
-        now.return_value += 118.0
-        proc._service_subprocess(max_wait_time=60.0)
-
-        assert mock_service.call_args.args[1] == 2.0
 
     def test_every_pending_call_is_cut_short(self, now, make_proc):
         proc, sidecar = make_proc()
@@ -4170,18 +4196,26 @@ class TestPopenActivitySubprocessRetryPolicyCap:
         # The SIGTERM comes the whole margin after the late answer, not right after it.
         assert now() - started_at == 6.0 + 3.0
 
-    def test_requests_after_a_late_cut_do_not_put_the_sigterm_off_again(self, now, make_proc):
+    @patch.object(_PopenActivitySubprocess, "kill", autospec=True)
+    def test_requests_after_a_late_cut_do_not_put_the_sigterm_off_again(self, mock_kill, now, make_proc):
         proc, _ = make_proc()
         proc._execution_timeout_enforce_at = now() - 1.0
         self._service(proc)
+        proc._handle_execution_timeout_if_needed()
         stop_at = proc._execution_timeout_enforce_at
+        assert stop_at == now() + 3.0
 
         now.return_value += 1.0
         self._request(proc, 8)
         self._service(proc)
+        proc._handle_execution_timeout_if_needed()
 
         assert proc._execution_timeout_enforce_at == stop_at
-        assert proc._retry_calls == {}
+        mock_kill.assert_not_called()
+
+        now.return_value += 2.0
+        proc._handle_execution_timeout_if_needed()
+        mock_kill.assert_called_once()
 
     def test_a_pending_call_is_dropped_once_the_runtime_has_exited(self, now, make_proc):
         """Nobody can read its answer, and closing the sidecar would wait for it."""
@@ -4190,7 +4224,6 @@ class TestPopenActivitySubprocessRetryPolicyCap:
         self._service(proc, exit_code=1)
 
         assert sidecar.calls == []
-        assert proc._retry_calls == {}
 
     @pytest.mark.parametrize(("pending", "checked"), [(True, True), (False, False)])
     def test_a_stuck_sidecar_is_replaced_while_a_task_being_stopped_waits_for_its_decision(
@@ -5032,7 +5065,7 @@ class TestGetScanRoots:
                 coordinator.execute_task(
                     what=_make_ti(),
                     dag_rel_path="dag.py",
-                    bundle_info=MagicMock(),
+                    bundle_info=FAKE_BUNDLE,
                     client=mock_client,
                     subprocess_logs_to_stdout=False,
                 )

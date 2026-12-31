@@ -18,10 +18,10 @@
 """
 The supervisor's side of the Python sidecar of a task: queuing its calls, and starting and watching it.
 
-A sidecar call can fail because the job raised, because the process crashed, or because the job did not
-return. The sidecar itself stops a call that runs past its timeout. A call that outlives that by
-``_TIMEOUT_MARGIN`` is stuck, perhaps in native code, so the client kills the process. A process that does
-not ask for its first call within ``_STARTUP_TIMEOUT`` is stuck too.
+A sidecar call can fail because the job raised, because the process crashed, because the job did not return,
+or because the call waited longer than its queue timeout. The sidecar itself stops a call that runs past its
+timeout. A call that outlives that by ``_TIMEOUT_MARGIN`` is stuck, perhaps in native code, so the client
+kills the process. A process that does not ask for its first call within ``_STARTUP_TIMEOUT`` is stuck too.
 
 Whenever a process is lost, its running call fails, and the queued calls go to a new process, since none
 of them was sent. After ``_MAX_LOST_PROCESSES`` processes are lost in a row, the client starts no more
@@ -120,11 +120,11 @@ class SidecarClient:
         self._queue.append(pending)
         self._dispatch()
 
-    def is_pending(self, call: SidecarCall[Any]) -> bool:
-        """Return whether ``call`` is queued, or is the running call of the current process."""
-        if any(pending.call is call for pending in self._queue):
+    def has_pending(self, call_type: type[SidecarCall[Any]]) -> bool:
+        """Return whether a call of ``call_type`` is queued, or is the running call of the current process."""
+        if any(isinstance(pending.call, call_type) for pending in self._queue):
             return True
-        return self._current is not None and self._current.running_call is call
+        return self._current is not None and isinstance(self._current.running_call, call_type)
 
     def cancel(self, call: SidecarCall[Any], failure: SidecarCallFailed) -> None:
         """
@@ -140,13 +140,47 @@ class SidecarClient:
         if self._current is not None and self._current.running_call is call:
             self._replace(failure)
 
+    def cancel_all(self, call_type: type[SidecarCall[Any]], failure: SidecarCallFailed) -> None:
+        """
+        Fail every call of ``call_type`` that has not been answered with ``failure``.
+
+        The process is replaced if it runs one of them. Other calls stay queued or running.
+        """
+        # The queued calls go first, since replacing the process sends the next queued call to a new one.
+        self._fail_matching(lambda pending: isinstance(pending.call, call_type), failure)
+        if self._current is not None and isinstance(self._current.running_call, call_type):
+            self._replace(failure)
+
+    def next_deadline(self) -> float:
+        """
+        Return the ``time.monotonic()`` at which ``check_deadlines`` next has a call or process to fail.
+
+        That is infinity when nothing has a limit.
+        """
+        deadlines = [
+            pending.queued_at + limit
+            for pending in self._queue
+            if (limit := pending.call.get_queue_timeout()) is not None
+        ]
+        if (sidecar := self._current) is not None:
+            if not sidecar.has_started:
+                deadlines.append(sidecar.started_at + _STARTUP_TIMEOUT)
+            elif (
+                (running := sidecar.running_call) is not None
+                and (since := sidecar.running_since) is not None
+                and (limit := _get_time_limit(running)) is not None
+            ):
+                deadlines.append(since + limit)
+        return min(deadlines, default=math.inf)
+
     def check_deadlines(self) -> None:
         """
-        Replace a process that is stuck in a call, or that has not started in time.
+        Fail the calls that waited too long, and replace a process that is stuck or has not started in time.
 
         Also reaps the processes that are exiting, and kills any still alive after ``EXIT_TIMEOUT``.
         """
         self._reap_exiting()
+        self._fail_overdue_queued()
         if (sidecar := self._current) is None:
             self._dispatch()
             return
@@ -279,6 +313,25 @@ class SidecarClient:
         # A dead process found inside a request handler is reaped here, since stopping it there would service
         # the selector while it dispatches.
         self._exiting = [sidecar for sidecar in self._exiting if not sidecar.reap()]
+
+    def _fail_overdue_queued(self) -> None:
+        now = time.monotonic()
+
+        def is_overdue(pending: PendingCall[Any]) -> bool:
+            limit = pending.call.get_queue_timeout()
+            return limit is not None and now - pending.queued_at >= limit
+
+        self._fail_matching(
+            is_overdue,
+            SidecarCallFailed(error="The Python sidecar did not get to the call in time", kind="timed_out"),
+        )
+
+    def _fail_matching(self, matches: Callable[[PendingCall[Any]], bool], failure: SidecarCallFailed) -> None:
+        """Fail the queued calls that ``matches`` accepts with ``failure``."""
+        failed = [pending for pending in self._queue if matches(pending)]
+        self._queue = deque(pending for pending in self._queue if not matches(pending))
+        for pending in failed:
+            pending.finish(failure)
 
     def _fail_queued(self, error: str) -> None:
         queued = list(self._queue)

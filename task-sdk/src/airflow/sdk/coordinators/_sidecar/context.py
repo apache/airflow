@@ -25,7 +25,6 @@ import attrs
 
 if TYPE_CHECKING:
     from airflow.sdk.bases.xcom import BaseXCom
-    from airflow.sdk.definitions.retry_policy import RetryPolicy
 
 
 @attrs.define
@@ -39,6 +38,3 @@ class SidecarContext:
 
     xcom: type[BaseXCom]
     """The XCom backend of the task."""
-
-    retry_policies: dict[tuple[str, str], RetryPolicy] = attrs.field(factory=dict)
-    """The retry policies built so far, by the import path and the sorted JSON kwargs of their reference."""

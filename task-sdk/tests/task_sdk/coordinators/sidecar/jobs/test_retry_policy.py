@@ -30,7 +30,6 @@ from unittest.mock import patch
 import pytest
 from uuid6 import uuid7
 
-from airflow.executors.workloads.task import TaskInstanceDTO
 from airflow.sdk._shared.secrets_masker import mask_secret, reset_secrets_masker
 from airflow.sdk.api.datamodels._generated import TaskInstance, TaskInstanceState
 from airflow.sdk.bases.xcom import BaseXCom
@@ -303,40 +302,6 @@ class TestPolicyReference:
     def test_a_path_that_does_not_import_is_refused(self, make_ti_context):
         with pytest.raises(ImportError):
             evaluate(_call(make_ti_context, "no_such_module.Policy"), _ctx())
-
-    def test_a_policy_is_built_once_for_the_life_of_the_sidecar(self, make_ti_context):
-        ctx = _ctx()
-
-        evaluate(_scripted(make_ti_context, action="retry"), ctx)
-        evaluate(_scripted(make_ti_context, action="retry"), ctx)
-
-        assert _BUILT == ["scripted"]
-
-    def test_the_order_of_the_kwargs_does_not_make_another_policy(self, make_ti_context):
-        ctx = _ctx()
-
-        evaluate(_call(make_ti_context, _path("_ScriptedPolicy"), {"action": "retry", "delay": 1}), ctx)
-        evaluate(_call(make_ti_context, _path("_ScriptedPolicy"), {"delay": 1, "action": "retry"}), ctx)
-
-        assert _BUILT == ["scripted"]
-
-    def test_other_kwargs_build_another_policy(self, make_ti_context):
-        ctx = _ctx()
-
-        evaluate(_scripted(make_ti_context, action="retry", delay=1), ctx)
-        evaluate(_scripted(make_ti_context, action="retry", delay=2), ctx)
-
-        assert _BUILT == ["scripted", "scripted"]
-
-    def test_a_policy_that_failed_to_build_is_built_again(self, make_ti_context):
-        ctx = _ctx()
-        call = _call(make_ti_context, _path("_ScriptedPolicy"), {"action": "bogus"})
-
-        for _ in range(2):
-            with pytest.raises(ValueError, match="bogus"):
-                evaluate(call, ctx)
-
-        assert ctx.retry_policies == {}
 
 
 class TestTheError:
@@ -617,6 +582,9 @@ class TestTimeout:
 
         assert call.get_timeout() == 7.5
 
+    def test_the_call_waits_a_minute_for_the_sidecar(self, make_ti_context):
+        assert _call(make_ti_context, _path("_ScriptedPolicy")).get_queue_timeout() == 60.0
+
 
 class TestTheCall:
     def test_it_goes_through_the_wire_to_the_sidecar(self, make_ti_context):
@@ -624,33 +592,6 @@ class TestTheCall:
         decoder = build_decoder(build_task_sidecar_app())
 
         assert decoder.validate_python(call.model_dump(mode="json")) == call
-
-    def test_it_takes_the_task_instance_of_the_worker(self, make_ti_context):
-        dto = TaskInstanceDTO(
-            id=uuid7(),
-            task_id="t",
-            dag_id="d",
-            run_id="r",
-            try_number=2,
-            dag_version_id=uuid7(),
-            map_index=-1,
-            pool_slots=1,
-            queue="default",
-            priority_weight=1,
-            executor_config=None,
-        )
-        call = SidecarEvaluateRetryPolicy(
-            error=LangSdkError(language="go", error_types=["*errors.errorString"], message="x"),
-            ref=PythonRetryPolicyRef(path=_path("_ScriptedPolicy")),
-            max_tries=1,
-            ti=dto,
-            dag_run=make_ti_context().dag_run,
-            start_date=_START,
-            timeout_seconds=1,
-        )
-
-        assert isinstance(call.ti, TaskInstance)
-        assert (call.ti.id, call.ti.try_number) == (dto.id, 2)
 
     def test_the_reply_round_trips_through_a_sidecar_answer(self, make_ti_context):
         call = _scripted(make_ti_context, action="retry", delay=2, reason="r")

@@ -38,12 +38,10 @@ from typing import TYPE_CHECKING, Any, Literal
 
 import structlog
 from pydantic import (
-    BaseModel,
     Field,
     JsonValue,
     SerializationInfo,
     field_serializer,
-    field_validator,
     model_validator,
 )
 
@@ -108,14 +106,6 @@ class ResolveTaskArgs(SidecarCall[ArgBindingsResult | ArgBindingsFailed]):
     ) -> dict[str, Any]:
         # A stored binding's ``default`` means something by its presence alone, so the unset fields stay out.
         return ti_context.model_dump(mode=info.mode, exclude_unset=True)
-
-    @field_validator("ti", "bundle_info", mode="before")
-    @classmethod
-    def _read_the_workloads_models(cls, value: Any) -> Any:
-        """Take the worker's ``TaskInstanceDTO`` and ``BundleInfo``, which have these fields but are other classes."""
-        if isinstance(value, BaseModel) and not isinstance(value, (TaskInstance, BundleInfo)):
-            return value.model_dump()
-        return value
 
     @model_validator(mode="after")
     def _check_where_the_task_comes_from(self) -> Self:

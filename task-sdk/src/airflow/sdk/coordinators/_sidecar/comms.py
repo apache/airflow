@@ -34,7 +34,7 @@ from airflow.sdk.exceptions import ErrorType
 ReplyT = TypeVar("ReplyT", bound=BaseModel)
 
 
-_POLICY_METHODS = frozenset({"get_timeout", "get_fallback"})
+_POLICY_METHODS = frozenset({"get_timeout", "get_queue_timeout", "get_fallback"})
 
 SidecarFailureKind = Literal["error", "timed_out", "cut_short"]
 """
@@ -71,6 +71,8 @@ class SidecarCall(BaseModel, Generic[ReplyT]):
     - ``error_code`` is what the runtime is told when that failure fails its request.
     - ``get_timeout()`` returns how many seconds the sidecar lets the call run, which must be a positive
       number. A call has no limit by default.
+    - ``get_queue_timeout()`` returns how many seconds the call may wait for the sidecar before it fails. A
+      call has no limit by default.
     - ``get_fallback(failure)`` returns the reply that the supervisor uses when the call fails with
       ``failure``, instead of failing it. A call has no fallback by default.
     """
@@ -83,6 +85,10 @@ class SidecarCall(BaseModel, Generic[ReplyT]):
 
     def get_timeout(self) -> float | None:
         """Return the seconds the sidecar lets the call run before it fails the call, or None for no limit."""
+        return None
+
+    def get_queue_timeout(self) -> float | None:
+        """Return the seconds the call may wait for the sidecar before it fails, or None for no limit."""
         return None
 
     def get_fallback(self, failure: SidecarCallFailed) -> ReplyT | None:

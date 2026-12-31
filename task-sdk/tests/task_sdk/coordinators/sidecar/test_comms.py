@@ -89,7 +89,7 @@ def test_a_call_sets_its_policy():
     assert call.error_code is ErrorType.API_SERVER_ERROR
 
 
-@pytest.mark.parametrize("name", ["get_timeout", "get_fallback"])
+@pytest.mark.parametrize("name", ["get_timeout", "get_queue_timeout", "get_fallback"])
 def test_a_field_named_after_a_policy_method_is_refused(name):
     """The field would hide the method, so the call would silently lose its policy."""
     with (

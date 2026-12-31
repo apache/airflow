@@ -19,32 +19,37 @@
 The retry policy job of the Python sidecar, for the tasks of a language SDK runtime.
 
 A Dag can name a Python retry policy by import path. When a task fails, the runtime sends the error and the
-supervisor asks the sidecar to evaluate that policy on it, as ``LangSdkTaskError``. The sidecar builds each
-policy once, and keeps it for as long as it runs.
+supervisor asks the sidecar to evaluate that policy on it, as ``LangSdkTaskError``. The sidecar builds the
+policy for each request.
 
-Of the ways a call can fail, only running out of time still gives a decision: a call that passes its timeout,
-or the cap of the task's ``execution_timeout``, replies ``default``. Any other failure fails the call, so the
-runtime knows that no policy decided.
+Of the ways a call can fail, only running out of time still gives a decision: a call that passes its
+timeout, that waits too long for the sidecar, or that reaches the cap of the task's ``execution_timeout``,
+replies ``default``. Any other failure fails the call, so the runtime knows that no policy decided.
 """
 
 from __future__ import annotations
 
-import json
-from datetime import timedelta
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Literal
 
-from pydantic import AwareDatetime, BaseModel, Field, field_validator
+from pydantic import AwareDatetime, Field
 
 from airflow.sdk._shared.secrets_masker import redact
-from airflow.sdk.api.datamodels._generated import DagRun, TaskInstance
+from airflow.sdk.api.datamodels._generated import DagRun, TaskInstance  # noqa: TC001
 from airflow.sdk.coordinators._sidecar.app import SidecarRouter
 from airflow.sdk.coordinators._sidecar.comms import SidecarCall, SidecarCallError, SidecarCallFailed
+from airflow.sdk.coordinators._sidecar.task_context import build_task_context
 from airflow.sdk.definitions.retry_policy import RetryAction, RetryDecision, RetryPolicy
 from airflow.sdk.exceptions import LangSdkTaskError
 from airflow.sdk.execution_time.comms import LangSdkError, PythonRetryPolicyRef, RetryDecisionResult
+from airflow.sdk.execution_time.context import set_current_team_name
+from airflow.sdk.module_loading import import_string
 
 if TYPE_CHECKING:
     from airflow.sdk.coordinators._sidecar.context import SidecarContext
+
+
+_QUEUE_TIMEOUT = 60.0
+"""Seconds that a call may wait for the sidecar, such as behind an XCom upload that hangs."""
 
 
 class RetryPolicyError(SidecarCallError):
@@ -70,16 +75,11 @@ class SidecarEvaluateRetryPolicy(SidecarCall[RetryDecisionResult]):
     timeout_seconds: float
     error_type = RetryPolicyError
 
-    @field_validator("ti", mode="before")
-    @classmethod
-    def _read_the_workloads_model(cls, value: Any) -> Any:
-        """Take the worker's ``TaskInstanceDTO``, which has these fields but is another class."""
-        if isinstance(value, BaseModel) and not isinstance(value, TaskInstance):
-            return value.model_dump()
-        return value
-
     def get_timeout(self) -> float:
         return self.timeout_seconds
+
+    def get_queue_timeout(self) -> float:
+        return _QUEUE_TIMEOUT
 
     def get_fallback(self, failure: SidecarCallFailed) -> RetryDecisionResult | None:
         match failure.kind:
@@ -98,12 +98,9 @@ router = SidecarRouter()
 
 @router.handles(SidecarEvaluateRetryPolicy)
 def evaluate(call: SidecarEvaluateRetryPolicy, ctx: SidecarContext) -> RetryDecisionResult:
-    from airflow.sdk.coordinators._sidecar.task_context import build_task_context
-    from airflow.sdk.execution_time.context import set_current_team_name
-
     # Set before the policy is built, since its constructor may read a Connection or Variable of the team.
     set_current_team_name(call.dag_run.team_name)
-    policy = _get_policy(ctx, call.ref)
+    policy = _build_policy(call.ref)
     exception = LangSdkTaskError(
         call.error.message, language=call.error.language, error_types=call.error.error_types
     )
@@ -121,23 +118,10 @@ def evaluate(call: SidecarEvaluateRetryPolicy, ctx: SidecarContext) -> RetryDeci
     )
     if not isinstance(decision, RetryDecision):
         raise TypeError(f"{type(policy).__name__} returned {decision!r} instead of a RetryDecision")
-    reason = decision.reason
-    return RetryDecisionResult(
-        action=decision.action,
-        retry_delay_seconds=_get_delay_seconds(decision),
-        reason=None if reason is None else str(redact(reason)),
-        max_reschedules=decision.max_reschedules,
-        reschedule_timeout_seconds=(
-            None if decision.reschedule_timeout is None else decision.reschedule_timeout.total_seconds()
-        ),
-    )
-
-
-def _get_policy(ctx: SidecarContext, ref: PythonRetryPolicyRef) -> RetryPolicy:
-    key = (ref.path, json.dumps(ref.kwargs, sort_keys=True))
-    if (policy := ctx.retry_policies.get(key)) is None:
-        policy = ctx.retry_policies[key] = _build_policy(ref)
-    return policy
+    result = RetryDecisionResult.from_decision(decision)
+    if result.reason is not None:
+        result.reason = str(redact(result.reason))
+    return result
 
 
 def _build_policy(ref: PythonRetryPolicyRef) -> RetryPolicy:
@@ -147,8 +131,6 @@ def _build_policy(ref: PythonRetryPolicyRef) -> RetryPolicy:
     A path can name a policy instance, which takes no kwargs, or a policy class or a function that returns a
     policy, which are called with the kwargs.
     """
-    from airflow.sdk.module_loading import import_string
-
     target = import_string(ref.path)
     if isinstance(target, RetryPolicy):
         if ref.kwargs:
@@ -160,14 +142,3 @@ def _build_policy(ref: PythonRetryPolicyRef) -> RetryPolicy:
     if not isinstance(policy, RetryPolicy):
         raise TypeError(f"{ref.path} returned {policy!r} instead of a RetryPolicy")
     return policy
-
-
-def _get_delay_seconds(decision: RetryDecision) -> float | None:
-    """
-    Return the delay that applies to ``decision``, in seconds.
-
-    Python ignores a delay on any action but retry and reschedule, and runs a negative delay as 0.
-    """
-    if decision.retry_delay is None or decision.action not in (RetryAction.RETRY, RetryAction.RESCHEDULE):
-        return None
-    return max(decision.retry_delay, timedelta(0)).total_seconds()

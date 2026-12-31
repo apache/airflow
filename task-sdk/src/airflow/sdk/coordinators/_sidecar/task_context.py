@@ -21,6 +21,9 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from airflow.sdk.api.datamodels._generated import TaskInstanceState
+from airflow.sdk.execution_time.context import build_dag_run_context
+
 if TYPE_CHECKING:
     from datetime import datetime
 
@@ -41,10 +44,9 @@ def build_task_context(
     Without one, the pull asks the Dag whether the task is mapped, and raises here. ``ti.get_previous_ti()``
     and ``ti.get_previous_dagrun()`` read the Dag too, so they always raise.
     """
-    from airflow.sdk.api.datamodels._generated import TaskInstanceState
-    from airflow.sdk.execution_time.context import build_dag_run_context
     from airflow.sdk.execution_time.task_runner import RuntimeTaskInstance
 
+    # Validation would reject the None of ``task`` and ``bundle_instance``. The call has validated ``ti``.
     runtime_ti = RuntimeTaskInstance.model_construct(
         **ti.model_dump(exclude_unset=True),
         task=None,

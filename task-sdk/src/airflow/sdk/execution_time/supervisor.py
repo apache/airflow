@@ -2074,6 +2074,20 @@ class ActivitySubprocess(WatchedSubprocess):
             return math.inf
         return self._execution_timeout_enforce_at - time.monotonic()
 
+    def _execution_timeout_next_signal_in(self) -> float:
+        """Seconds until the next signal that ``execution_timeout`` makes the supervisor send, or infinity."""
+        if self._execution_timeout_sigkill_at is not None:
+            return self._execution_timeout_sigkill_at - time.monotonic()
+        return self._execution_timeout_due_in()
+
+    def _before_execution_timeout_kill(self) -> float:
+        """
+        Prepare for the SIGTERM that ``execution_timeout`` is about to send.
+
+        Returns the seconds to put the SIGTERM off by. The hook runs again once they have passed.
+        """
+        return 0.0
+
     def _handle_execution_timeout_if_needed(self):
         """
         Enforce ``execution_timeout`` from outside the task process.
@@ -2089,6 +2103,9 @@ class ActivitySubprocess(WatchedSubprocess):
         ``killed_task_cleanup_time`` after the timeout elapses.
         """
         if self._execution_timeout_due_in() > 0:
+            return
+        if (delay := self._before_execution_timeout_kill()) > 0:
+            self._execution_timeout_enforce_at = time.monotonic() + delay
             return
         self._execution_timeout_enforce_at = None
         self._execution_timeout_sigkill_at = time.monotonic() + KILLED_TASK_CLEANUP_TIME

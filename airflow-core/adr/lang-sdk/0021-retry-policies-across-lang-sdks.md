@@ -21,7 +21,7 @@
 
 ## Status
 
-Proposed.
+Accepted
 
 ## Context
 
@@ -193,12 +193,11 @@ This ADR fixes the contract every SDK shares. Each SDK records its own spelling 
     a few seconds, as ADR-0020 lengthens it for hooks, so the sidecar's own timeout fires first.
     When the longer timeout passes, the sidecar is stuck, such as in native code, so the supervisor
     restarts it and replies `default` with the same reason. ADR-0019's rule that a sidecar timeout
-    fails the task does not apply to this call. The restarted sidecar builds the policy again on its
-    next request.
+    fails the task does not apply to this call.
 
     Both timeouts count from when the sidecar gets the call. A request can wait before that, behind
     an XCom upload that hangs or a sidecar that does not start, so the supervisor also replies
-    `default`, with the same reason, `retry_policy_timeout` plus 60 seconds after the request.
+    `default`, with the same reason, after 60 seconds of waiting for the sidecar.
 
     When `execution_timeout` would kill the task before the policy replies, the supervisor replies
     `default` with the reason `retry policy cut short by execution_timeout` a few seconds before its
@@ -308,7 +307,7 @@ sequenceDiagram
     RT->>RT: RetryRules: no rule matches, default
     RT->>SV: EvaluateRetryPolicy(error, ref=LLMRetryPolicy, kwargs)
     SV->>HP: SidecarEvaluateRetryPolicy(masked error, ref, max_tries, ti, dag_run)
-    HP->>HP: build the policy once per run, evaluate on LangSdkTaskError
+    HP->>HP: build the policy, evaluate on LangSdkTaskError
     HP-->>SV: RetryDecisionResult(fail, "schema mismatch, not transient")
     SV-->>RT: RetryDecisionResult, with the reason masked
     RT->>SV: TaskState(failed, retry_reason="LLMRetryPolicy: schema mismatch, not transient (after RetryRules: no decision)")
@@ -343,7 +342,7 @@ Starting a process for every evaluation costs far more than a call to the sideca
     sends the sidecar;
   - the supervisor starts the Python sidecar on the first `EvaluateRetryPolicy` when it is not
     running yet, and the sidecar's message unions and run loop handle `SidecarEvaluateRetryPolicy`;
-  - the sidecar builds and caches Python references for the run and evaluates them;
+  - the sidecar builds and evaluates the policy of a Python reference for each request;
   - the supervisor masks the request and the reply, masks and cuts the `retry_reason` of the
     runtime's `TaskState` and `RetryTask`, and applies decision 12's longer per-call timeout and
     `execution_timeout` cap;

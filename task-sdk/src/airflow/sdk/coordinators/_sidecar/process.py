@@ -233,6 +233,8 @@ class PendingCall(Generic[ReplyT]):
 
     call: SidecarCall[ReplyT]
     finish: Callable[[ReplyT | SidecarCallFailed], None]
+    queued_at: float = attrs.field(factory=time.monotonic)
+    """The ``time.monotonic()`` at which the call started to wait for a process."""
 
     def fail(self, error: str) -> None:
         self.finish(SidecarCallFailed(error=error))

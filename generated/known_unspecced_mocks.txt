@@ -621,12 +621,12 @@ task-sdk/tests/task_sdk/bases/test_resumablejobmixin.py::8
 task-sdk/tests/task_sdk/bases/test_sensor.py::7
 task-sdk/tests/task_sdk/bases/test_skipmixin.py::1
 task-sdk/tests/task_sdk/bases/test_xcom.py::19
-task-sdk/tests/task_sdk/coordinators/executable/test_coordinator.py::24
+task-sdk/tests/task_sdk/coordinators/executable/test_coordinator.py::22
 task-sdk/tests/task_sdk/coordinators/executable/test_dag_importer.py::1
-task-sdk/tests/task_sdk/coordinators/java/test_coordinator.py::22
+task-sdk/tests/task_sdk/coordinators/java/test_coordinator.py::20
 task-sdk/tests/task_sdk/coordinators/java/test_dag_importer.py::1
 task-sdk/tests/task_sdk/coordinators/node/test_coordinator.py::5
-task-sdk/tests/task_sdk/coordinators/test_subprocess.py::58
+task-sdk/tests/task_sdk/coordinators/test_subprocess.py::51
 task-sdk/tests/task_sdk/definitions/test_asset.py::2
 task-sdk/tests/task_sdk/definitions/test_asset_decorators.py::8
 task-sdk/tests/task_sdk/definitions/test_connection.py::12

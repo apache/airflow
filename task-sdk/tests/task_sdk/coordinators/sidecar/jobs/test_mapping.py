@@ -32,8 +32,6 @@ import pytest
 from pydantic import BaseModel
 from uuid6 import uuid7
 
-from airflow.executors.workloads import BundleInfo as WorkloadBundleInfo
-from airflow.executors.workloads.task import TaskInstanceDTO
 from airflow.sdk import DAG, BaseOperator, task, task_group
 from airflow.sdk.api.datamodels._generated import BundleInfo, TaskArgBinding, TaskInstance, TaskInstanceState
 from airflow.sdk.bases.xcom import BaseXCom
@@ -432,19 +430,6 @@ def _request(make_ti_context, entries: list[dict], map_index: int = 0) -> Resolv
 
 
 class TestResolveTaskArgs:
-    def test_takes_the_models_of_the_executors_workload(self, make_ti_context):
-        valid = _request(make_ti_context, [_PARAM])
-
-        request = ResolveTaskArgs(
-            ti=TaskInstanceDTO(**valid.ti.model_dump(), pool_slots=1, priority_weight=1),
-            ti_context=valid.ti_context,
-            bundle_info=WorkloadBundleInfo(name="dags", version="v1"),
-            dag_rel_path="mapped.py",
-        )
-
-        assert request.ti == valid.ti
-        assert request.bundle_info == BundleInfo(name="dags", version="v1")
-
     def test_keeps_the_stored_bindings_on_the_wire(self, make_ti_context):
         request = _request(make_ti_context, [{"name": "path", "kind": "param", "default": None}])
 
