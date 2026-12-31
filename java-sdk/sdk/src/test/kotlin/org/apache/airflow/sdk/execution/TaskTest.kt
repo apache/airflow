@@ -42,6 +42,7 @@ import org.apache.airflow.sdk.execution.comm.SucceedTask
 import org.apache.airflow.sdk.execution.comm.TIRunContext
 import org.apache.airflow.sdk.execution.comm.TaskInstance
 import org.apache.airflow.sdk.execution.comm.TaskState
+import org.apache.airflow.sdk.internal.ValueTask
 import org.junit.jupiter.api.Assertions
 import org.junit.jupiter.api.DisplayName
 import org.junit.jupiter.api.Test
@@ -475,6 +476,128 @@ class TaskTest {
   }
 
   @Test
+  @DisplayName("Should push nothing for a task that returns its value after its execution_timeout")
+  @Timeout(value = 60, unit = TimeUnit.SECONDS)
+  fun shouldNotPushALateValue() {
+    SlowValueTask.delay = Duration.ofMillis(500)
+    try {
+      val transport = RecordingTransport()
+      val request = startupDetails("value").also { it.tiContext.executionTimeout = 0.1 }
+
+      val result = runTask(bundleWith("value", SlowValueTask::class.java), request, Client(request, transport))
+
+      Assertions.assertEquals(TaskState.State.FAILED, (result as TaskState).state)
+      Assertions.assertEquals(emptyList<String>(), transport.events, "Python pushes what execute returns only after its timer")
+    } finally {
+      SlowValueTask.delay = Duration.ZERO
+    }
+  }
+
+  @Test
+  @DisplayName("Should not time the push of a value that a task returned within its execution_timeout")
+  @Timeout(value = 60, unit = TimeUnit.SECONDS)
+  fun shouldNotTimeThePush() {
+    val transport = RecordingTransport().also { it.xComDelay = Duration.ofMillis(500) }
+    val request = startupDetails("value").also { it.tiContext.executionTimeout = 0.1 }
+
+    val result = runTask(bundleWith("value", SlowValueTask::class.java), request, Client(request, transport))
+
+    Assertions.assertInstanceOf(SucceedTask::class.java, result)
+    Assertions.assertEquals(listOf("return_value" to 42), transport.xComs)
+  }
+
+  @Test
+  @DisplayName("Should ask the policy about a push that fails after the execution_timeout, not about a timeout")
+  @Timeout(value = 60, unit = TimeUnit.SECONDS)
+  fun shouldAskAboutAFailedPushPastTheTimeout() {
+    val seen = mutableListOf<Throwable>()
+    val dag = DagDef("test_dag").addTask(TaskDef("value", SlowValueTask::class.java))
+    dag.retryPolicy { e, _ ->
+      seen += e
+      RetryDecision.fail("asked")
+    }
+    val transport =
+      RecordingTransport().also {
+        it.xComDelay = Duration.ofMillis(500)
+        it.xComFailure = IllegalStateException("cannot push")
+      }
+    val request = startupDetails("value").also { it.tiContext.executionTimeout = 0.1 }
+
+    runTask(Bundle(listOf(dag)), request, Client(request, transport))
+
+    Assertions.assertEquals("cannot push", seen.single().message)
+  }
+
+  @Test
+  @DisplayName("Should keep a condition's choice made in time, however long its skip and push take")
+  @Timeout(value = 60, unit = TimeUnit.SECONDS)
+  fun shouldKeepAChoiceMadeInTime() {
+    TestCondition.decision = true
+    val transport = RecordingTransport().also { it.xComDelay = Duration.ofMillis(500) }
+    val request = startupDetails("gate").also { it.tiContext.executionTimeout = 0.1 }
+
+    val result = runTask(conditionBundle(withElse = true), request, Client(request, transport))
+
+    Assertions.assertInstanceOf(SucceedTask::class.java, result)
+    Assertions.assertEquals(listOf("xcom:skipmixin_key", "skip:[report_empty]", "xcom:return_value"), transport.events)
+  }
+
+  @Test
+  @DisplayName("Should ask the policy about a trigger request that fails after the execution_timeout, for a task that does not poll")
+  @Timeout(value = 60, unit = TimeUnit.SECONDS)
+  fun shouldAskAboutAFailedRequestPastTheTimeout() {
+    for (deferrable in listOf(false, true)) {
+      val seen = mutableListOf<Throwable>()
+      val dag = DagDef("test_dag")
+      dag
+        .task("trigger", TriggerDagRun("downstream").config("wait_for_completion", deferrable).config("deferrable", deferrable))
+        .retryPolicy { e, _ ->
+          seen += e
+          RetryDecision.fail("asked")
+        }
+      val transport =
+        RecordingTransport().also {
+          it.triggerDelay = Duration.ofMillis(500)
+          it.triggerFailure = IllegalStateException("api down")
+        }
+      val request = startupDetails("trigger").also { it.tiContext.executionTimeout = 0.1 }
+
+      runTask(Bundle(listOf(dag)), request, Client(request, transport))
+
+      Assertions.assertEquals("api down", seen.single().message, "deferrable=$deferrable")
+    }
+  }
+
+  @Test
+  @DisplayName("Should skip or fail a trigger task whose run already exists, past the timeout too, without asking the policy")
+  @Timeout(value = 60, unit = TimeUnit.SECONDS)
+  fun shouldNotAskWhenTheRunExists() {
+    for ((skip, state) in listOf(false to TaskState.State.FAILED, true to TaskState.State.SKIPPED)) {
+      var asked = false
+      val dag = DagDef("test_dag")
+      dag
+        .task(
+          "trigger",
+          TriggerDagRun("downstream").config("wait_for_completion", true).config("skip_when_already_exists", skip),
+        ).retryPolicy { _, _ ->
+          asked = true
+          RetryDecision.retry()
+        }
+      val transport =
+        RecordingTransport().also {
+          it.triggerDelay = Duration.ofMillis(500)
+          it.alreadyExists = true
+        }
+      val request = startupDetails("trigger").also { it.tiContext.executionTimeout = 0.1 }
+
+      val result = runTask(Bundle(listOf(dag)), request, Client(request, transport))
+
+      Assertions.assertEquals(state, (result as TaskState).state, "skip_when_already_exists=$skip")
+      Assertions.assertFalse(asked, "as in Python, which neither times nor asks about an existing run")
+    }
+  }
+
+  @Test
   @DisplayName("Should run a trigger task itself and push the ID of the run it started")
   fun shouldRunTriggerTask() {
     val transport = RecordingTransport()
@@ -704,6 +827,8 @@ class TaskTest {
     var stateDelay: Duration = Duration.ZERO
     var pausedDelay: Duration = Duration.ZERO
     var xComDelay: Duration = Duration.ZERO
+    var xComFailure: Throwable? = null
+    var alreadyExists = false
 
     override fun setXCom(
       key: String,
@@ -715,6 +840,7 @@ class TaskTest {
       dagResult: Boolean,
     ) {
       Thread.sleep(xComDelay.toMillis())
+      xComFailure?.let { throw it }
       xComs += key to value
       events += "xcom:$key"
     }
@@ -776,7 +902,7 @@ class TaskTest {
       triggered += dagId
       Thread.sleep(triggerDelay.toMillis())
       triggerFailure?.let { throw it }
-      return false
+      return alreadyExists
     }
 
     override fun getDagRunState(
@@ -790,6 +916,21 @@ class TaskTest {
     override fun isDagPaused(dagId: String): Boolean {
       Thread.sleep(pausedDelay.toMillis())
       return false
+    }
+  }
+
+  /** A task method that returns 42, after [delay], as the processor generates one. */
+  class SlowValueTask : ValueTask {
+    override fun call(
+      context: Context,
+      client: Client,
+    ): Any {
+      Thread.sleep(delay.toMillis())
+      return 42
+    }
+
+    companion object {
+      var delay: Duration = Duration.ZERO
     }
   }
 
@@ -819,13 +960,11 @@ class TaskTest {
   }
 
   /** What the processor generates for a task method that returns a reference type and returns null. */
-  class NullResultTask : Task {
-    override fun execute(
+  class NullResultTask : ValueTask {
+    override fun call(
       context: Context,
       client: Client,
-    ) {
-      client.setXCom(value = null)
-    }
+    ): Any? = null
   }
 
   class FailingTask : Task {

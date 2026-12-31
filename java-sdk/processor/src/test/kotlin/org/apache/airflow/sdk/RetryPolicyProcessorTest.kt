@@ -26,6 +26,7 @@ import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.DisplayName
 import org.junit.jupiter.api.Test
+import javax.tools.JavaFileObject
 
 private fun compileExample(source: String) =
   Compiler.javac().withProcessors(AirflowProcessor()).compile(
@@ -105,7 +106,7 @@ class RetryPolicyProcessorTest {
       ".retryPolicy((error$, context$) -> new TestExample().extractPolicy(error$, context$))" in deps,
       "a policy method runs on each failure, and its lambda cannot clash with the parameter 'error': $deps",
     )
-    assertTrue(".retryPolicy(new TestExample.Staging().stagePolicy())" in deps, deps)
+    assertTrue("), () -> new TestExample.Staging().stagePolicy())" in deps, deps)
   }
 
   @Test
@@ -179,9 +180,9 @@ class RetryPolicyProcessorTest {
         .getCharContent(true)
         .toString()
     listOf("ifPolicy", "switchPolicy", "setupPolicy", "teardownPolicy").forEach {
-      assertTrue(".retryPolicy(new TestExample().$it())" in deps, "$it should reach its task: $deps")
+      assertTrue("), () -> new TestExample().$it())" in deps, "$it should reach its task: $deps")
     }
-    assertTrue(".retryPolicy(new TestExample.Poll().gatePolicy())" in deps, "the gate should get its policy: $deps")
+    assertTrue("), () -> new TestExample.Poll().gatePolicy())" in deps, "the gate should get its policy: $deps")
   }
 
   @Test
@@ -217,7 +218,62 @@ class RetryPolicyProcessorTest {
     assertThat(compilation)
       .generatedSourceFile("org.apache.airflow.example.TestExampleDeps")
       .contentsAsUtf8String()
-      .contains(".retryPolicy(new TestExample().patient())")
+      .contains("Refs.retryPolicyFactory(new TaskDef(\"extract\", TestExampleBuilder.Extract.class), () -> new TestExample().patient())")
+  }
+
+  @Test
+  @DisplayName("Should call a task's policy factory once, however often the wiring calls its task method")
+  fun callFactoryOnce() {
+    val compilation =
+      compileExample(
+        IMPORTS +
+          """
+          @Airflow.Dag
+          public class TestExample {
+            public static int made;
+
+            @Airflow.Task public void a() {}
+            @Airflow.Task public void b() {}
+            @Airflow.Task public void c() {}
+
+            @Airflow.RetryPolicy(task = "a")
+            public RetryPolicy patient() {
+              made++;
+              return RetryPolicies.rules();
+            }
+
+            @Airflow.Deps
+            static class Wiring implements TestExampleDeps {
+              void depends() {
+                a().before(b());
+                a().before(c());
+              }
+            }
+          }
+          """,
+      )
+    assertThat(compilation).succeeded()
+    val classes =
+      compilation
+        .generatedFiles()
+        .filter { it.kind == JavaFileObject.Kind.CLASS }
+        .associate {
+          it.name
+            .removePrefix("/CLASS_OUTPUT/")
+            .removeSuffix(".class")
+            .replace('/', '.') to it.openInputStream().readBytes()
+        }
+    val loader =
+      object : ClassLoader(javaClass.classLoader) {
+        override fun findClass(name: String): Class<*> {
+          val bytes = classes[name] ?: throw ClassNotFoundException(name)
+          return defineClass(name, bytes, 0, bytes.size)
+        }
+      }
+
+    loader.loadClass("org.apache.airflow.example.TestExampleBuilder").getMethod("build").invoke(null)
+
+    assertEquals(1, loader.loadClass("org.apache.airflow.example.TestExample").getField("made").getInt(null))
   }
 
   private fun assertRejected(

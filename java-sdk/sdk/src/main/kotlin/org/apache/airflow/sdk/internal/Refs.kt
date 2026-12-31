@@ -23,10 +23,13 @@ import org.apache.airflow.sdk.Arg
 import org.apache.airflow.sdk.DagDef
 import org.apache.airflow.sdk.LoopRef
 import org.apache.airflow.sdk.Param
+import org.apache.airflow.sdk.RetryPolicy
 import org.apache.airflow.sdk.TaskDef
 import org.apache.airflow.sdk.TaskGroupRef
 import org.apache.airflow.sdk.TaskRef
+import java.util.IdentityHashMap
 import java.util.SortedMap
+import java.util.function.Supplier
 
 /**
  * @suppress
@@ -45,6 +48,9 @@ object Refs {
     val dag: DagDef,
   ) {
     val byTaskId = linkedMapOf<String, TaskRef<*>>()
+
+    /** The `@Airflow.RetryPolicy` factory of each task a wiring view declared, until the task is registered. */
+    val policyFactories = IdentityHashMap<TaskDef, Supplier<RetryPolicy>>()
   }
 
   private val recording = ThreadLocal<Recording?>()
@@ -196,12 +202,15 @@ object Refs {
         "Task '${def.id}' was wired outside an @Airflow.Deps class; the wiring view's methods " +
           "only record while the generated builder is running depends()"
       }
+    // A task method called again declares its task again, and only the first declaration is kept.
+    val policyFactory = active.policyFactories.remove(def)
     active.byTaskId[def.id]?.let { existing ->
       require(inputs.isEmpty()) {
         "Task '${def.id}' is wired more than once with arguments; call it once and reuse the handle it returned"
       }
       return existing as TaskRef<T>
     }
+    policyFactory?.let { def.retryPolicy(it.get()) }
     inputs.filterIsInstance<TaskRef<*>>().forEach { def.dependsOn(it.def) }
     def.inputs += inputs
     def.inputNames += names
@@ -268,6 +277,22 @@ object Refs {
   ): TaskDef {
     def.resultClass = returns
     def.loopValueClass = loopValue
+    return def
+  }
+
+  /**
+   * Gives [def] the retry policy [factory] makes once the wiring registers [def], and returns [def].
+   * A task method called twice in the wiring declares its task twice, so the factory, an
+   * `@Airflow.RetryPolicy` method, would otherwise run once per call rather than once per task.
+   */
+  @JvmStatic
+  fun retryPolicyFactory(
+    def: TaskDef,
+    factory: Supplier<RetryPolicy>,
+  ): TaskDef {
+    checkNotNull(recording.get()) {
+      "Task '${def.id}' was declared outside an @Airflow.Deps class"
+    }.policyFactories[def] = factory
     return def
   }
 

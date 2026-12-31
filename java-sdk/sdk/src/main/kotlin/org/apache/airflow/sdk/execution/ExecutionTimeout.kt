@@ -70,6 +70,15 @@ internal class ExecutionTimeout private constructor(
     if (firedBy(nanoTime())) throw timeoutException(null)
   }
 
+  /**
+   * Ends the timed part of the task: throws [TaskTimeoutException] when the timeout has passed, and
+   * otherwise stops timing, so that what the task does next, such as pushing its result, is not timed.
+   */
+  fun finish() {
+    check()
+    deadline = null
+  }
+
   /** [error], or a [TaskTimeoutException] caused by it when the timeout passed at [at] or before. */
   fun asTimeout(
     error: Throwable,

@@ -37,6 +37,7 @@ import org.apache.airflow.sdk.execution.comm.RetryTask
 import org.apache.airflow.sdk.execution.comm.StartupDetails
 import org.apache.airflow.sdk.execution.comm.SucceedTask
 import org.apache.airflow.sdk.execution.comm.TaskState
+import org.apache.airflow.sdk.internal.ValueTask
 import org.apache.airflow.sdk.readLoop
 import org.apache.airflow.sdk.readLoopContext
 import java.lang.reflect.InvocationTargetException
@@ -91,7 +92,8 @@ private fun decide(
   timeout: ExecutionTimeout?,
 ) {
   val decision = decider.decide(taskDef, instance, context, client)
-  timeout?.check()
+  timeout?.finish()
+  // The choice came in time, so the skip and the push stand however long they take.
   if (decision.skipped.isNotEmpty()) {
     // Written before the skip so a cleared case is skipped again, as SkipMixin does.
     client.setXCom(SKIPMIXIN_XCOM_KEY, mapOf(SKIPMIXIN_SKIPPED to decision.skipped))
@@ -230,21 +232,27 @@ internal object TaskRunner {
       context.loopReader = readLoop(request, client, gate = taskDef.loopGate != null)
       if (instance is StoppableTask) cancellation?.hold(instance, context)
       timeout?.start(client.impl::setExecutionTimeout)
-      val result =
-        if (taskDef.loopGate != null) {
-          runLoopGate(request, instance as UntilTask, context, client)
-        } else {
-          val decider = taskDef.decider
-          if (decider == null) {
-            instance.execute(context, client)
-          } else {
-            decide(decider, taskDef, instance, context, client, timeout)
+      // A task that ran past its timeout never succeeds, whatever it returned. The deadline is checked
+      // once the task's code returns, and before anything is pushed for it, as Python pushes what
+      // execute returns only after its timer.
+      if (taskDef.loopGate != null) {
+        runLoopGate(request, instance as UntilTask, context, client).also { timeout?.finish() }
+      } else {
+        val decider = taskDef.decider
+        when {
+          decider != null -> decide(decider, taskDef, instance, context, client, timeout)
+          instance is ValueTask -> {
+            val value = instance.call(context, client)
+            timeout?.finish()
+            client.setXCom(value = value)
           }
-          TaskResult.success()
+          else -> {
+            instance.execute(context, client)
+            timeout?.finish()
+          }
         }
-      // A task that ran past its timeout never succeeds, whatever it returned.
-      timeout?.check()
-      result
+        TaskResult.success()
+      }
     } catch (e: Throwable) {
       // First, so that a timeout that passes from here on is not taken for the cause of the failure.
       val failedAt = System.nanoTime()

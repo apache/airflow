@@ -39,6 +39,7 @@ import org.apache.airflow.sdk.internal.Refs
 import org.apache.airflow.sdk.internal.SchemaFields
 import org.apache.airflow.sdk.internal.TaskArgs
 import org.apache.airflow.sdk.internal.TypeRef
+import org.apache.airflow.sdk.internal.ValueTask
 import org.apache.airflow.sdk.internal.deriveJoinNodeIds
 import org.apache.airflow.sdk.internal.foldArgName
 import org.apache.airflow.sdk.internal.registrarName
@@ -702,10 +703,15 @@ class AirflowProcessor : AbstractProcessor() {
     explicitConfig(decl.method, declared.annotation, TASK_STRUCTURAL_ATTRIBUTES, table).forEach { (key, value) ->
       taskDef.add($$".config($S, $L)", key, value)
     }
-    findLocalTaskId(decl.method)?.let { findRetryPolicy(decl.owner, it) }?.let {
-      taskDef.add($$".retryPolicy($L)", retryPolicyCode(it))
+    val policy = findLocalTaskId(decl.method)?.let { findRetryPolicy(decl.owner, it) }
+    if (policy != null && retryPolicyForm(policy) != RetryPolicyForm.FACTORY) {
+      taskDef.add($$".retryPolicy($L)", retryPolicyCode(policy))
     }
     var code = taskDef.build()
+    if (policy != null && retryPolicyForm(policy) == RetryPolicyForm.FACTORY) {
+      // The wiring calls a task method once per use, so the factory runs when the task is registered.
+      code = CodeBlock.of($$"$T.retryPolicyFactory($L, () -> $L)", REFS_TYPE, code, retryPolicyCode(policy))
+    }
     if (decl.method.getAnnotation(Airflow.Result::class.java) != null) {
       code = CodeBlock.of($$"$T.returnsDagResult($L)", REFS_TYPE, code)
     }
@@ -1365,23 +1371,29 @@ class AirflowProcessor : AbstractProcessor() {
   }
 
   private fun buildTask(decl: TaskDeclaration): TypeSpec {
+    val inner = decl.method
+    // The SDK pushes what the method returns, once it knows the task returned within its execution_timeout.
+    val returnsValue = decl.kind in TaskKind.result && inner.returnType.kind != TypeKind.VOID
     val executeSpec =
       MethodSpec
-        .methodBuilder(decl.kind.bodyMethod)
+        .methodBuilder(if (returnsValue) "call" else decl.kind.bodyMethod)
         .addAnnotation(Override::class.java)
         .addModifiers(Modifier.PUBLIC)
         .returns(
-          when (decl.kind) {
-            TaskKind.TASK, TaskKind.SETUP, TaskKind.TEARDOWN, TaskKind.TRIGGER -> TypeName.VOID
-            TaskKind.CONDITION -> TypeName.BOOLEAN
-            TaskKind.SWITCH -> TASK_CLASS_TYPE
-            TaskKind.UNTIL -> LOOP_DECISION_TYPE
+          when {
+            returnsValue -> TypeName.OBJECT
+            else ->
+              when (decl.kind) {
+                TaskKind.TASK, TaskKind.SETUP, TaskKind.TEARDOWN, TaskKind.TRIGGER -> TypeName.VOID
+                TaskKind.CONDITION -> TypeName.BOOLEAN
+                TaskKind.SWITCH -> TASK_CLASS_TYPE
+                TaskKind.UNTIL -> LOOP_DECISION_TYPE
+              }
           },
         ).addParameter(CONTEXT_TYPE, "context")
         .addParameter(CLIENT_TYPE, "client")
         .addException(Exception::class.java)
 
-    val inner = decl.method
     val dataByName = decl.dataParams.associateBy { it.name }
     val innerArgs =
       with(processingEnv) {
@@ -1461,9 +1473,8 @@ class AirflowProcessor : AbstractProcessor() {
         $$"return new $${LOOP_DECISION_TYPE.canonicalName()}($L.$L($L))"
       // The SDK pushes a decider's choice itself, after it has skipped what the choice rules out, and
       // a gate's decision once it has told Airflow.
-      decl.kind.refType != null || decl.kind == TaskKind.UNTIL -> $$"return $L.$L($L)"
-      inner.returnType.kind == TypeKind.VOID -> $$"$L.$L($L)"
-      else -> $$"client.setXCom($L.$L($L))"
+      decl.kind.refType != null || decl.kind == TaskKind.UNTIL || returnsValue -> $$"return $L.$L($L)"
+      else -> $$"$L.$L($L)"
     }.also {
       executeSpec.addStatement(
         it,
@@ -1479,7 +1490,8 @@ class AirflowProcessor : AbstractProcessor() {
         .addModifiers(Modifier.PUBLIC, Modifier.FINAL, Modifier.STATIC)
         .addMethod(executeSpec.build())
     // StoppableTask extends Task, so a class with a hook does not also need to implement Task.
-    if (hook == null || decl.kind.taskInterface != TASK_TYPE) task.addSuperinterface(decl.kind.taskInterface)
+    val taskInterface = if (returnsValue) VALUE_TASK_TYPE else decl.kind.taskInterface
+    if (hook == null || taskInterface != TASK_TYPE) task.addSuperinterface(taskInterface)
     if (hook != null) {
       task
         .addSuperinterface(STOPPABLE_TASK_TYPE)
@@ -1704,6 +1716,7 @@ private val ARG_TYPE = ClassName.get(Arg::class.java)
 private val TASK_HANDLE_TYPE = ClassName.get(TaskRef::class.java)
 private val TASK_TYPE = ClassName.get(Task::class.java)
 private val STOPPABLE_TASK_TYPE = ClassName.get(StoppableTask::class.java)
+private val VALUE_TASK_TYPE = ClassName.get(ValueTask::class.java)
 private val CONDITION_TASK_TYPE = ClassName.get(ConditionTask::class.java)
 private val CONDITION_REF_TYPE = ClassName.get(ConditionRef::class.java)
 private val SWITCH_TASK_TYPE = ClassName.get(SwitchTask::class.java)

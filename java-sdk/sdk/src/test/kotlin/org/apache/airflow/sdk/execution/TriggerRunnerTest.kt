@@ -216,6 +216,19 @@ internal class TriggerRunnerTest {
   }
 
   @Test
+  @DisplayName("Should sleep at least as long as asked, the part below a millisecond too")
+  fun shouldSleepFully() {
+    repeat(50) { i ->
+      val asked = Duration.ofNanos(1_900_000L + 10_000L * i)
+      val start = System.nanoTime()
+
+      sleepFully(asked)
+
+      assertTrue(System.nanoTime() - start >= asked.toNanos(), "slept less than $asked")
+    }
+  }
+
+  @Test
   @DisplayName("Should trigger the run, record its link and succeed without waiting")
   fun shouldTriggerAndSucceed() {
     val transport = FakeTrigger()

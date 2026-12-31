@@ -33,6 +33,7 @@ import java.time.Instant
 import java.time.OffsetDateTime
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
+import java.util.concurrent.TimeUnit
 import kotlin.random.asKotlinRandom
 
 /** `DagStateTrigger`, the Python triggerer runs the wait of a deferred task with. */
@@ -57,17 +58,17 @@ internal object TriggerRunner {
    *
    * A task resumed by the triggerer reads its outcome from the event the
    * trigger fired with, rather than triggering a second run. Once [timeout] has passed, a
-   * task triggers no run, and one that waits for its run here times out, sleeping no
+   * task triggers no run, and one that polls for its run here times out, sleeping no
    * longer than the timeout has left so that it stops before the supervisor's SIGTERM.
-   * Once the run exists, a task that does not wait, or that defers the wait, keeps its
-   * outcome, as in Python.
+   * A task that does not poll is not timed once it sends its trigger request, as in
+   * Python, so the outcome of the request and of the run stands.
    */
   fun run(
     trigger: TriggerDagRun,
     request: StartupDetails,
     client: Client,
     env: (String) -> String? = System::getenv,
-    sleep: (Duration) -> Unit = { Thread.sleep(it.toMillis()) },
+    sleep: (Duration) -> Unit = ::sleepFully,
     now: () -> OffsetDateTime = { OffsetDateTime.now(ZoneOffset.UTC) },
     randomSuffix: () -> String = ::randomRunIdSuffix,
     timeout: ExecutionTimeout? = null,
@@ -102,7 +103,9 @@ internal object TriggerRunner {
 
     logger.info("Triggering Dag Run.", mapOf("trigger_dag_id" to trigger.dagId))
     client.setXCom(LINK_XCOM_KEY, dagRunUrl(env, trigger.dagId, runId))
-    timeout?.check()
+    // As in Python, whose timer ends before the trigger request, a task that does not poll for its
+    // run is not timed once it sends the request, even when the request fails.
+    if (polls(trigger, env)) timeout?.check() else timeout?.finish()
     val alreadyExists =
       client.impl.triggerDagRun(
         dagId = trigger.dagId,
@@ -257,12 +260,31 @@ internal object TriggerRunner {
   // An empty failed_states that was set means no state fails the task, so it is kept as written.
   private fun failedStates(trigger: TriggerDagRun): List<String> = trigger.setting<List<String>>("failed_states") ?: listOf("failed")
 
+  /** Whether the task waits for its run here, polling its state, rather than not waiting or deferring. */
+  private fun polls(
+    trigger: TriggerDagRun,
+    env: (String) -> String?,
+  ): Boolean = trigger.flag("wait_for_completion") && !deferrable(trigger, env)
+
   private fun deferrable(
     trigger: TriggerDagRun,
     env: (String) -> String?,
   ): Boolean =
     trigger.setting<Boolean>("deferrable")
       ?: booleanEnv(env, "AIRFLOW__OPERATORS__DEFAULT_DEFERRABLE", false)
+}
+
+/**
+ * Sleeps for at least [duration]. `Thread.sleep(duration.toMillis())` drops the part below a
+ * millisecond, so a task capped at its timeout would wake just before the timeout and poll again.
+ */
+internal fun sleepFully(duration: Duration) {
+  val end = System.nanoTime() + duration.toNanos()
+  var left = duration.toNanos()
+  while (left > 0) {
+    TimeUnit.NANOSECONDS.sleep(left)
+    left = end - System.nanoTime()
+  }
 }
 
 @Suppress("UNCHECKED_CAST")
