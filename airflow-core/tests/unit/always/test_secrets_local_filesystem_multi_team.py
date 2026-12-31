@@ -97,14 +97,14 @@ class TestMultiTeamEnabled:
 
     @pytest.mark.parametrize("team_name", [None, "team_a", "team_b"])
     def test_id_containing_separator_is_refused(self, backend, method, team_name):
-        with mock.patch.object(LocalFilesystemBackend, "log") as mock_log:
+        with mock.patch.object(LocalFilesystemBackend, "log", autospec=True) as mock_log:
             assert lookup(backend, method, "team_b___my_db", team_name) is None
 
         mock_log.warning.assert_called_once()
 
     @pytest.mark.parametrize("team_name", INVALID_TEAM_NAMES)
     def test_invalid_team_name_does_not_fall_back_to_global(self, backend, method, team_name):
-        with mock.patch.object(LocalFilesystemBackend, "log") as mock_log:
+        with mock.patch.object(LocalFilesystemBackend, "log", autospec=True) as mock_log:
             assert lookup(backend, method, "my_db", team_name) is None
 
         mock_log.warning.assert_called_once()
@@ -117,7 +117,7 @@ class TestMultiTeamEnabled:
         backend = LocalFilesystemBackend(variables_file_path="unused", connections_file_path="unused")
 
         with mock.patch(
-            "airflow.secrets.local_filesystem._parse_secret_file", return_value={}
+            "airflow.secrets.local_filesystem._parse_secret_file", autospec=True, return_value={}
         ) as mock_parse:
             assert lookup(backend, method, secret_id, team_name) is None
             mock_parse.assert_not_called()
@@ -140,7 +140,7 @@ class TestMultiTeamEnabled:
     def test_underscore_boundary(self, tmp_path, method, ext, secret_id, team_name, expected, warnings):
         backend = make_backend(tmp_path, ext, {"x": GLOBAL, "_x": SHARED, "team_a____x": TEAM_A})
 
-        with mock.patch.object(LocalFilesystemBackend, "log") as mock_log:
+        with mock.patch.object(LocalFilesystemBackend, "log", autospec=True) as mock_log:
             assert lookup(backend, method, secret_id, team_name) == expected
 
         assert mock_log.warning.call_count == warnings
@@ -225,9 +225,7 @@ class TestMultiTeamDisabled:
 
     @pytest.mark.parametrize("ext", ["json", "yaml"])
     def test_mismatched_conn_id_still_raises(self, tmp_path, ext):
-        backend = make_backend(
-            tmp_path, ext, {"team_a___my_db": {"conn_id": "my_db", "conn_type": "mysql"}}
-        )
+        backend = make_backend(tmp_path, ext, {"team_a___my_db": {"conn_id": "my_db", "conn_type": "mysql"}})
 
         with pytest.raises(AirflowException, match="Mismatch conn_id"):
             backend.get_connection("team_a___my_db")
