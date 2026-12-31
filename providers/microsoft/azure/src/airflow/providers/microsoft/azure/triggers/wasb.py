@@ -99,13 +99,9 @@ class WasbPrefixSensorTrigger(BaseTrigger):
 
     :param container_name: name of the container in which the blob should be searched for
     :param prefix: prefix of the blob to check existence for
-    :param include: specifies one or more additional datasets to include in the
-            response. Options include: ``snapshots``, ``metadata``, ``uncommittedblobs``,
-            ``copy``, ``deleted``
-    :param delimiter: filters objects based on the delimiter (for e.g '.csv')
     :param wasb_conn_id: the connection identifier for connecting to Azure WASB
     :param check_options: Optional keyword arguments that
-        `WasbAsyncHook.check_for_prefix_async()` takes.
+        `WasbAsyncHook.check_for_prefix_async()` takes, such as ``include`` and ``delimiter``.
     :param public_read: whether an anonymous public read access should be used. Default is False
     :param poke_interval:  polling period in seconds to check for the status
     """

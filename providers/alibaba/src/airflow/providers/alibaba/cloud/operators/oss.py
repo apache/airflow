@@ -124,7 +124,7 @@ class OSSDownloadObjectOperator(BaseOperator):
     This operator to Download an OSS object.
 
     :param key: key of the object to download.
-    :param local_file: local path + file name to save.
+    :param file: local path + file name to save.
     :param region: OSS region
     :param bucket_name: OSS bucket name
     :param oss_conn_id: The Airflow connection used for OSS credentials.
@@ -157,7 +157,7 @@ class OSSDeleteBatchObjectOperator(BaseOperator):
     """
     This operator to delete OSS objects.
 
-    :param key: key list of the objects to delete.
+    :param keys: key list of the objects to delete.
     :param region: OSS region
     :param bucket_name: OSS bucket name
     :param oss_conn_id: The Airflow connection used for OSS credentials.

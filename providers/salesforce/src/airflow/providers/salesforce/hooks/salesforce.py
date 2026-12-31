@@ -48,7 +48,8 @@ class SalesforceHook(BaseHook):
 
     You can then use that file with other Airflow operators to move the data into another data source.
 
-    :param conn_id: The name of the connection that has the parameters needed to connect to Salesforce.
+    :param salesforce_conn_id: The name of the connection that has the parameters needed to connect to
+        Salesforce.
         The connection should be of type `Salesforce`.
     :param session_id: The access token for a given HTTP request session.
     :param session: A custom HTTP request session. This enables the use of requests Session features not
