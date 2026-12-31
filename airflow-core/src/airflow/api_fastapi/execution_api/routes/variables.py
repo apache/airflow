@@ -24,6 +24,7 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, sta
 from sqlalchemy import func, select
 
 from airflow.api_fastapi.common.db.common import AsyncSessionDep
+from airflow.api_fastapi.common.types import KeyWithoutDotSegments
 from airflow.api_fastapi.execution_api.datamodels.variable import (
     VariableKeysResponse,
     VariablePostBody,
@@ -121,7 +122,7 @@ async def get_variable_keys(
     },
 )
 async def get_variable(
-    variable_key: Annotated[str, Path(min_length=1)],
+    variable_key: Annotated[KeyWithoutDotSegments, Path(min_length=1)],
     *,
     session: AsyncSessionDep,
     team_name: Annotated[str | None, Depends(get_team_name_dep)],
@@ -153,7 +154,7 @@ async def get_variable(
 )
 @allow_non_ti_writer
 def put_variable(
-    variable_key: Annotated[str, Path(min_length=1)],
+    variable_key: Annotated[KeyWithoutDotSegments, Path(min_length=1)],
     body: VariablePostBody,
     team_name: Annotated[str | None, Depends(get_team_name_dep)],
 ):
@@ -174,7 +175,7 @@ def put_variable(
 )
 @allow_non_ti_writer
 def delete_variable(
-    variable_key: Annotated[str, Path(min_length=1)],
+    variable_key: Annotated[KeyWithoutDotSegments, Path(min_length=1)],
     team_name: Annotated[str | None, Depends(get_team_name_dep)],
 ):
     """Delete an Airflow Variable."""

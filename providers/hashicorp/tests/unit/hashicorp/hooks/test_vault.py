@@ -230,6 +230,28 @@ class TestVaultHook:
         assert test_hook.vault_client.kv_engine_version == 2
 
     @mock.patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.time", autospec=True)
+    @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
+    def test_get_conn_returns_the_client_it_validated(self, mock_hvac, mock_time, mock_get_connection):
+        first_client = mock.MagicMock(spec=hvac.Client)
+        first_client.auth.approle.login.return_value = {"auth": {"lease_duration": 600}}
+        mock_hvac.Client.side_effect = [first_client, mock.MagicMock(spec=hvac.Client)]
+        mock_connection = self.get_mock_connection()
+        mock_get_connection.return_value = mock_connection
+        mock_connection.extra_dejson.get.side_effect = {}.get
+
+        def outlive_lease():
+            mock_time.monotonic.return_value = 1600
+            return True
+
+        first_client.is_authenticated.side_effect = outlive_lease
+        mock_time.monotonic.return_value = 1000
+        test_hook = VaultHook(vault_conn_id="vault_conn_id", auth_type="approle", session=None)
+
+        assert test_hook.get_conn() is first_client
+        assert mock_hvac.Client.call_count == 1
+
+    @mock.patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
     @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
     def test_approle_init_params(self, mock_hvac, mock_get_connection):
         mock_client = mock.MagicMock(spec=hvac.Client)

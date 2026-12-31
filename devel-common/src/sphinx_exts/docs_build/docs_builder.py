@@ -42,6 +42,7 @@ from sphinx_exts.docs_build.code_utils import (
 )
 from sphinx_exts.docs_build.errors import DocBuildError, parse_sphinx_warnings
 from sphinx_exts.docs_build.spelling_checks import SpellingError, load_spelling_errors
+from sphinx_exts.provider_yaml_utils import get_provider_path, load_deprecated_package_data
 
 console = Console(force_terminal=True, color_system="standard", width=CONSOLE_WIDTH)
 
@@ -175,9 +176,7 @@ class AirflowDocsBuilder:
         self.is_autobuild = False
         if self.package_name.startswith("apache-airflow-providers-"):
             self.package_id = self.package_name.split("apache-airflow-providers-", 1)[1].replace("-", ".")
-            self.provider_path = (AIRFLOW_CONTENT_ROOT_PATH / "providers").joinpath(
-                *self.package_id.split(".")
-            )
+            self.provider_path = get_provider_path(self.package_id)
             self.is_provider = True
         if self.package_name == "apache-airflow":
             self.is_airflow = True
@@ -236,8 +235,7 @@ class AirflowDocsBuilder:
         if self.package_name == "apache-airflow-providers":
             return AIRFLOW_CONTENT_ROOT_PATH / "providers-summary-docs"
         if self.package_name.startswith("apache-airflow-providers-"):
-            package_paths = self.package_name[len("apache-airflow-providers-") :].split("-")
-            return (AIRFLOW_CONTENT_ROOT_PATH / "providers").joinpath(*package_paths) / "docs"
+            return self.provider_path / "docs"
         if self.package_name == "apache-airflow-ctl":
             return AIRFLOW_CONTENT_ROOT_PATH / "airflow-ctl" / "docs"
         if self.package_name == "apache-airflow-mypy":
@@ -394,6 +392,11 @@ def get_available_providers_distributions(include_suspended: bool = False):
     ]
 
 
+def get_deprecated_packages() -> list[str]:
+    """Get list of deprecated providers packages, which are built only when they are named."""
+    return [provider["package-name"] for provider in load_deprecated_package_data()]
+
+
 def get_short_form(package_name: str) -> str | None:
     if package_name.startswith("apache-airflow-providers-"):
         return package_name.replace("apache-airflow-providers-", "").replace("-", ".")
@@ -401,10 +404,11 @@ def get_short_form(package_name: str) -> str | None:
 
 
 def get_long_form(package_name: str) -> str | None:
-    if package_name in get_available_packages():
+    packages = get_available_packages() + get_deprecated_packages()
+    if package_name in packages:
         return package_name
     long_form = "apache-airflow-providers-" + package_name.replace(".", "-")
-    if long_form not in get_available_packages():
+    if long_form not in packages:
         return None
     return long_form
 

@@ -104,7 +104,7 @@ Apache Airflow is tested with:
 |------------|------------------------------------------|------------------------------------------|
 | Python     | 3.11, 3.12, 3.13, 3.14                   | 3.11, 3.12, 3.13, 3.14                   |
 | Platform   | AMD64/ARM64                              | AMD64/ARM64                              |
-| Kubernetes | 1.31, 1.32, 1.33, 1.34, 1.35, 1.36, 1.37 | 1.31, 1.32, 1.33, 1.34, 1.35, 1.36, 1.37 |
+| Kubernetes | 1.32, 1.33, 1.34, 1.35, 1.36, 1.37       | 1.31, 1.32, 1.33, 1.34, 1.35, 1.36, 1.37 |
 | PostgreSQL | 15, 16, 17, 18, 19                       | 14, 15, 16, 17, 18                       |
 | MySQL      | 8.0, 8.4, Innovation                     | 8.0, 8.4, Innovation                     |
 | SQLite     | 3.15.0+                                  | 3.15.0+                                  |
@@ -135,7 +135,7 @@ through a more complete [tutorial](https://airflow.apache.org/docs/apache-airflo
 > Note: If you're looking for documentation for the main branch (latest development branch): you can find it on [s.apache.org/airflow-docs](https://s.apache.org/airflow-docs/).
 
 For more information on Airflow Improvement Proposals (AIPs), visit
-the [Airflow Wiki](https://cwiki.apache.org/confluence/display/AIRFLOW/Airflow+Improvement+Proposals).
+the [Airflow Wiki](https://cwiki.apache.org/confluence/spaces/AIRFLOW/pages/89066602/AIP+-+Airflow+Improvement+Proposals).
 
 Documentation for dependent projects like provider distributions, Docker image, Helm Chart, you'll find it in [the documentation index](https://airflow.apache.org/docs/).
 

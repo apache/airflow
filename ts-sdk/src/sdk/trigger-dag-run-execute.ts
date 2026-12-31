@@ -34,8 +34,8 @@ export async function executeTriggerDagRun(
   op: OperatorContext,
 ): Promise<OperatorOutcome> {
   const { client, logs } = op;
-  const logicalDate = new Date();
-  const runId = trigger.runId ?? `manual__${pythonIsoformat(logicalDate)}`;
+  const logicalDate = utcNowIsoformat();
+  const runId = trigger.runId ?? `manual__${logicalDate}`;
 
   if (trigger.failWhenDagIsPaused && (await client.isDagPaused(trigger.dagId))) {
     return op.fail(`Dag ${trigger.dagId} is paused`);
@@ -47,7 +47,7 @@ export async function executeTriggerDagRun(
     client.triggerDagRun({
       dag_id: trigger.dagId,
       run_id: runId,
-      logical_date: logicalDate.toISOString(),
+      logical_date: logicalDate,
       run_after: null,
       conf: (trigger.conf as Record<string, unknown> | undefined) ?? null,
       reset_dag_run: trigger.resetDagRun,
@@ -160,12 +160,16 @@ function decodeEvent(event: unknown): Record<string, unknown> | undefined {
   return pair[1];
 }
 
-/** `datetime.isoformat()` of a UTC instant, which is how Python spells a run ID's date. */
-function pythonIsoformat(date: Date): string {
-  const iso = date.toISOString();
-  const seconds = iso.slice(0, 19);
-  const millis = date.getUTCMilliseconds();
-  const fraction = millis === 0 ? "" : `.${String(millis * 1000).padStart(6, "0")}`;
+/**
+ * `datetime.now(timezone.utc).isoformat()`, microseconds included. A `Date` stops at milliseconds,
+ * and a Dag cannot have two runs with the same run ID or logical date, so tasks that trigger the
+ * same Dag in one millisecond would collide.
+ */
+function utcNowIsoformat(): string {
+  const micros = Math.floor((performance.timeOrigin + performance.now()) * 1000);
+  const seconds = new Date(Math.floor(micros / 1000)).toISOString().slice(0, 19);
+  const remainder = micros % 1_000_000;
+  const fraction = remainder === 0 ? "" : `.${String(remainder).padStart(6, "0")}`;
   return `${seconds}${fraction}+00:00`;
 }
 

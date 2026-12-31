@@ -63,6 +63,11 @@ vi.mock("openapi/queries", async (importOriginal) => {
       data: {
         dag_runs: [
           {
+            conf: { multi_select: ["four"] },
+            dag_run_id: "only_four",
+            run_after: "2025-01-03T00:00:00Z",
+          },
+          {
             conf: { first: { enabled: true }, second: { enabled: true } },
             dag_run_id: "run_objects",
             run_after: "2025-01-02T00:00:00Z",
