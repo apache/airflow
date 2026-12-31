@@ -249,12 +249,12 @@ class TestAcceptsKwarg:
     @pytest.mark.parametrize(
         ("method", "name", "expected"),
         [
-            (lambda key: None, "session", False),
-            (lambda key, session=None: None, "session", True),
-            (lambda key, **kwargs: None, "session", True),
-            (lambda conn_id: None, "team_name", False),
-            (lambda conn_id, team_name=None: None, "team_name", True),
-            (lambda conn_id, **kwargs: None, "team_name", True),
+            pytest.param(lambda key: None, "session", False),
+            pytest.param(lambda key, session=None: None, "session", True),
+            pytest.param(lambda key, **kwargs: None, "session", True),
+            pytest.param(lambda conn_id: None, "team_name", False),
+            pytest.param(lambda conn_id, team_name=None: None, "team_name", True),
+            pytest.param(lambda conn_id, **kwargs: None, "team_name", True),
         ],
     )
     def test_declared_parameter_or_kwargs_catch_all(self, method, name, expected):

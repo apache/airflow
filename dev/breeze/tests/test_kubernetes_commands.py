@@ -76,7 +76,7 @@ def test_upload_k8s_image_loads_the_image_of_the_github_repository(mock_run_comm
     mock_run_command.return_value = mock.Mock(returncode=0)
 
     kubernetes_commands._upload_k8s_image(
-        python="3.11", kubernetes_version="v1.31.12", github_repository=FORK_REPOSITORY, output=None
+        python="3.11", kubernetes_version="v1.32.11", github_repository=FORK_REPOSITORY, output=None
     )
 
     assert mock_run_command.call_args.args[0][-1] == (
@@ -97,7 +97,7 @@ def test_upload_k8s_image_loads_the_image_of_the_github_repository(mock_run_comm
         pytest.param(kubernetes_commands.upload_k8s_image, [], "_upload_k8s_image", id="upload-k8s-image"),
         pytest.param(
             kubernetes_commands.upload_k8s_image,
-            ["--run-in-parallel", "--python-versions", "3.11", "--kubernetes-versions", "v1.31.12"],
+            ["--run-in-parallel", "--python-versions", "3.11", "--kubernetes-versions", "v1.32.11"],
             "_upload_k8s_image",
             id="upload-k8s-image-parallel",
         ),
@@ -106,7 +106,7 @@ def test_upload_k8s_image_loads_the_image_of_the_github_repository(mock_run_comm
         ),
         pytest.param(
             kubernetes_commands.run_complete_tests,
-            ["--run-in-parallel", "--python-versions", "3.11", "--kubernetes-versions", "v1.31.12"],
+            ["--run-in-parallel", "--python-versions", "3.11", "--kubernetes-versions", "v1.32.11"],
             "_run_complete_tests",
             id="run-complete-tests-parallel",
         ),
@@ -136,7 +136,7 @@ def test_run_tests_does_not_relock(mock_get_k8s_env, mock_get_cluster_name, mock
 
     kubernetes_commands._run_tests(
         python="3.11",
-        kubernetes_version="v1.31.12",
+        kubernetes_version="v1.32.11",
         output=None,
         executor="LocalExecutor",
         test_args=[],

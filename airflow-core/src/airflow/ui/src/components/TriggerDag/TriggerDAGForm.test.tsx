@@ -217,6 +217,40 @@ describe("TriggerDAGForm", () => {
     });
   });
 
+  it.each([true, false])("submits a required boolean set to %s when it has no default", async (enabled) => {
+    useDagParamsMock.mockReturnValue({
+      paramsDict: { enabled: { description: null, schema: { type: "boolean" }, value: null } },
+    });
+    const onSubmitTrigger = vi.fn<(params: DagRunTriggerParams) => void>();
+
+    render(
+      <TriggerDAGForm
+        dagId="example_params_ui_tutorial"
+        hasSchedule={false}
+        isPartitioned={false}
+        isPaused={false}
+        onSubmitTrigger={onSubmitTrigger}
+        open
+      />,
+      { wrapper: Wrapper },
+    );
+
+    const toggle = await screen.findByRole("checkbox");
+    const submit = screen.getByTestId("trigger-dag-submit");
+
+    expect(submit).toBeDisabled();
+    fireEvent.click(toggle);
+    await waitFor(() => expect(toggle).toBeChecked());
+    if (!enabled) {
+      fireEvent.click(toggle);
+    }
+
+    await waitFor(() => expect(submit).toBeEnabled());
+    fireEvent.click(submit);
+    await waitFor(() => expect(onSubmitTrigger).toHaveBeenCalledOnce());
+    expect(JSON.parse(onSubmitTrigger.mock.calls[0]?.[0].conf ?? "{}")).toEqual({ enabled });
+  });
+
   it("hides the partition key field for non-partitioned Dags", async () => {
     render(
       <TriggerDAGForm

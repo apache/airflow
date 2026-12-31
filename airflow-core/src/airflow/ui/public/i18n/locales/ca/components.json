@@ -23,6 +23,7 @@
     "partitionsAffected_other": "Es reompliran {{count, number}} particions:",
     "partitionsNone": "No hi ha cap partició que coincideixi amb l'interval seleccionat.",
     "permissionDenied": "Execució de prova fallida: l'usuari no té permís per crear reompliments.",
+    "progressSummary": "{{success, number}} exitoses, {{failed, number}} fallides, {{remaining, number}} pendents",
     "reprocessBehavior": "Comportament de reprocessament",
     "run": "Executar reompliment",
     "running": "Executant-se",
@@ -64,6 +65,7 @@
     "failingWatcher": "L'observador {{watcherName}} de l'Asset {{assetName}} està fallant",
     "types": {
       "asset conflict": "Conflicte d'Asset",
+      "asset partition pending": "Execucions de Dag particionades pendents",
       "duplicate dag id": "Dag ID duplicat",
       "non-existent pool": "Pool inexistent",
       "runtime varying value": "Valor variable en temps d'execució",
@@ -97,16 +99,21 @@
   },
   "flexibleForm": {
     "durationPlaceholder": "Introduïu la durada en format ISO 8601",
+    "noOptionsForParent": "No hi ha opcions per a {{parent}}",
+    "objectInputFormat": "Format d'entrada de {{name}}",
     "placeholder": "Seleccionar valor",
     "placeholderArray": "Afegiu un valor i premeu Retorn",
     "placeholderExamples": "Comença a escriure per veure opcions",
     "placeholderMulti": "Selecciona un o diversos valors",
+    "selectParentFirst": "Seleccioneu primer {{parent}}",
     "validationErrorArrayElement": "Valor(s) no vàlid(s) per al tipus {{type}}: {{values}}",
     "validationErrorArrayNotArray": "El valor ha de ser un array.",
     "validationErrorArrayNotNumbers": "Tots els elements de l'array han de ser números.",
     "validationErrorArrayNotObject": "Tots els elements de l'array han de ser objectes.",
     "validationErrorDuration": "Format de durada ISO 8601 no vàlid",
-    "validationErrorRequired": "Aquest camp és obligatori"
+    "validationErrorRequired": "Aquest camp és obligatori",
+    "validationErrorYamlNumber": "Utilitzeu nombres finits a la configuració de l'execució.",
+    "validationErrorYamlObject": "Introduïu parells de clau i valor en format YAML per a aquest paràmetre de tipus objecte."
   },
   "graph": {
     "directionDown": "De dalt a baix",
@@ -116,6 +123,8 @@
     "downloadImage": "Descarregar imatge del gràfic",
     "downloadImageError": "Error en descarregar la imatge del gràfic.",
     "downloadImageErrorTitle": "Error en la descàrrega de la imatge",
+    "mappedCount_one": "{{count, number}} mapejada",
+    "mappedCount_other": "{{count, number}} mapejades",
     "otherDagRuns": "+Altres execucions de Dag",
     "taskCount_one": "{{count, number}} Tasca",
     "taskCount_other": "{{count, number}} Tasques",
@@ -221,6 +230,7 @@
     "bundleName": "Nom de la col·lecció",
     "bundleVersion": "Versió de la col·lecció",
     "createdAt": "Creat a",
+    "dagVersionIndicator": "Indicador de la versió {{version}}",
     "versionId": "ID de la versió"
   },
   "versionSelect": {
