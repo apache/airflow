@@ -1573,6 +1573,30 @@ describe.each([true, "yes"])("returnsDagResult %j on a deciding task", (value) =
   );
 });
 
+describe("returnsDagResult true with doXcomPush false", () => {
+  it.each([
+    ["dag.task", (dag: Dag, spec: object) => dag.task("t", async () => 1, undefined, spec)],
+    ["dag.setup", (dag: Dag, spec: object) => dag.setup("t", async () => 1, undefined, spec)],
+    ["dag.teardown", (dag: Dag, spec: object) => dag.teardown("t", async () => 1, undefined, spec)],
+  ])("is rejected by %s when the task is declared", (_, declare) => {
+    const dag = new Dag("d");
+
+    expect(() => declare(dag, { returnsDagResult: true, doXcomPush: false })).toThrowError(
+      'Task "t" of Dag "d" sets returnsDagResult and doXcomPush: false; a result task must push ' +
+        "its return value, so leave doXcomPush unset",
+    );
+    expect(dag.taskIds).toEqual([]);
+  });
+
+  it("leaves a task that does not return the Dag result free to set doXcomPush false", () => {
+    const dag = new Dag("d");
+
+    dag.task("t", async () => 1, undefined, { returnsDagResult: false, doXcomPush: false });
+
+    expect(dag.taskIds).toEqual(["t"]);
+  });
+});
+
 describe("returnsDagResult true on a task from triggerDagRun", () => {
   it.each([
     [

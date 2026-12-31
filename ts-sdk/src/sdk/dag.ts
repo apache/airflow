@@ -175,11 +175,9 @@ export interface TaskSpec extends Omit<
   readonly weightRule?: WeightRule;
   /**
    * Make the task's return value part of the Dag run's result, as Python's `@result` does. Maps to
-   * the schema key `returns_dag_result` (schema default `false`). A task, a setup or a teardown can
-   * set it; a condition from `if`, a switch from `switch`, the gate of a `loop` and a task from
-   * `triggerDagRun`, which returns no value, cannot. Nor can a task in a loop's body: it fails when
-   * the Dag is read. A task that sets `doXcomPush` to `false` cannot be a result either: the Dag
-   * then fails to load.
+   * the schema key `returns_dag_result` (schema default `false`). Only a task, a setup or a teardown
+   * that runs a handler can set it; the guide's "Returning a result from the Dag" section lists the
+   * tasks that cannot.
    */
   readonly returnsDagResult?: boolean;
   /**
@@ -1527,6 +1525,12 @@ export class Dag {
       throw new Error(
         `${decider} "${taskId}" of Dag "${this.dagId}" sets returnsDagResult, which ${method} ` +
           "does not take: only a task, a setup or a teardown can return the Dag result",
+      );
+    }
+    if (spec.doXcomPush === false && setsDagResult(spec)) {
+      throw new Error(
+        `Task "${taskId}" of Dag "${this.dagId}" sets returnsDagResult and doXcomPush: false; ` +
+          "a result task must push its return value, so leave doXcomPush unset",
       );
     }
     if (operator?.returnsNoValue === true && setsDagResult(spec)) {

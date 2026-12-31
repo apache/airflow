@@ -57,6 +57,8 @@ interface TaskCase {
   readonly is_setup?: boolean;
   /** Set for a task that `teardown` declares, as Python serializes it. */
   readonly is_teardown?: boolean;
+  /** Set for a task whose return value is part of the Dag run's result, as `@result` marks it. */
+  readonly dag_result?: boolean;
   /** Not built by this serializer, which does not support them; named to reject them. */
   readonly branch?: unknown;
   readonly trigger_dag_run?: unknown;
@@ -201,7 +203,10 @@ function buildDag(dagCase: DagCase): Dag {
     const { on_failure_fail_dagrun: failDagrun, ...taskSpec } = task.spec ?? {};
     if (failDagrun !== undefined && task.is_teardown !== true)
       throw new Error(`${label}: only a teardown sets on_failure_fail_dagrun`);
-    const spec = toAuthoringSpec(taskSpec, TASK_NAMES, label) as TaskSpec;
+    const spec = {
+      ...(toAuthoringSpec(taskSpec, TASK_NAMES, label) as TaskSpec),
+      ...(task.dag_result === true && { returnsDagResult: true }),
+    } as TaskSpec;
     const scope = task.group === undefined ? dag : groups.get(task.group)!;
     const handler = async (_inputs: Record<string, TaskRef>) => undefined;
     if (task.is_setup === true) return scope.setup(task.task_id, handler, inputs, spec);

@@ -526,7 +526,7 @@ Returning a result from the Dag
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Set ``returnsDagResult`` on a task to make its return value the Dag run's result. The
-``GET /api/v2/dags/{dag_id}/dagRuns/{run_id}/wait?interval=1`` API then returns it under the task id, as it does
+``GET /api/v2/dags/{dag_id}/dagRuns/{run_id}/wait`` API then returns it under the task id, as it does
 for a Python :ref:`Dag result <dag-result>`:
 
 .. code-block:: typescript
@@ -553,7 +553,7 @@ is not returned. A handler that returns ``undefined`` adds nothing, unless it wr
 handler that returns ``null`` is in the result as ``null``, where Python leaves out a task that returns ``None``.
 
 A task inside a task loop cannot be a result, as in Python, and fails when the Dag is read. A result task cannot
-set ``doXcomPush`` to ``false`` either, because it would have nothing to return. The Dag then fails to load.
+set ``doXcomPush`` to ``false`` either, because it would have nothing to return. Declaring one throws.
 
 For a Python Dag, put ``@result`` above ``@task.stub``. The handler does not change; it returns the value as
 any task does.
