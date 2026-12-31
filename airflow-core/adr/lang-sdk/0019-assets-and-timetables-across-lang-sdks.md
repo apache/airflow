@@ -21,7 +21,7 @@
 
 ## Status
 
-Proposed.
+Accepted.
 
 ## Context
 
@@ -55,8 +55,8 @@ This ADR fixes the contract every SDK shares. Each SDK records its own spelling 
 4. **The Dag processor validates and builds the stored form; each SDK validates on a best-effort
    basis at build time.** [Post-parse steps](#post-parse-steps) lists the steps and the sidecar
    exchange.
-   - The Lang SDK Dag processor runs a list of pre-validate steps on the raw Dag JSON, then
-     `validate_serialized_dag`, then a list of post-validate steps on the deserialized Dag.
+   - The Lang SDK Dag processor runs the pre-validate steps on the raw Dag JSON, then
+     `validate_serialized_dag`, then the post-validate steps on the deserialized Dag, each in order.
    - URI handlers and the constructors of Python refs run only in a parse-time Python sidecar: one
      per Dag file parse, started only when a Dag has an asset URI or a Python ref.
    - Before any step runs, the Dag processor sends every sidecar request of the file in one exchange
@@ -131,11 +131,11 @@ This ADR fixes the contract every SDK shares. Each SDK records its own spelling 
    follow the Python constructors, including which are required, such as the timezone of a cron
    timetable, and a constructor error is an import error. Positional varargs are sent as a list
    under a fixed key: `mappers` for `ChainMapper` and `ProductMapper`, which need two or more, and
-   `crons` for `MultipleCronTriggerTimetable`. Core commits a generated JSON snapshot of these
-   constructors' parameters, which a prek hook keeps current. Each SDK vendors it, as it vendors
-   `dag-schema.json`, and a CI test checks that each builder covers every parameter in it. The
-   snapshot marks `presorted` of `EventsTimetable` as not sent, since the events builder sorts the
-   dates itself. A duration is sent as seconds, and the Dag processor passes it
+   `crons` for `MultipleCronTriggerTimetable`. Core commits a generated JSON snapshot that maps
+   each built-in's import path to the JSON Schema of its `__kwargs`, which a prek hook keeps
+   current. Each SDK vendors it, as it vendors `dag-schema.json`, and a CI test checks that each
+   builder covers every argument in it. The snapshot leaves out `presorted` of `EventsTimetable`,
+   since the events builder sorts the dates itself. A duration is sent as seconds, and the Dag processor passes it
    to the constructor as a `timedelta`. A boolean `run_immediately` is passed as is.
 8. **`schedule` accepts a timetable.** A cron expression or preset follows Python's meaning, and
    a timetable is now accepted too. An SDK sends a string schedule as the string in the Dag JSON's
@@ -238,23 +238,24 @@ class RawDagStep(ABC):
     def apply(self, data: dict[str, Any], ctx: PostParseContext) -> None: ...
 
 
-class SerializedDagStep(Protocol):
+class SerializedDagStep(ABC):
+    @abstractmethod
     def apply(self, data: dict[str, Any], dag: SerializedDAG, ctx: PostParseContext) -> None: ...
 
 
-PRE_VALIDATE_STEPS: list[RawDagStep] = [
+PRE_VALIDATE_STEPS: tuple[RawDagStep, ...] = (
     FillConfigDefaults(),
     NormalizeAssets(),
     BuildPartitionMappers(),
     BuildWatcherTriggers(),
     BuildTimetables(),
-]
-POST_VALIDATE_STEPS: list[SerializedDagStep] = [
+)
+POST_VALIDATE_STEPS: tuple[SerializedDagStep, ...] = (
     ApplyTeamRules(),
     NormalizeLoops(),
     CheckMappedTasks(),
     DeriveDagDependencies(),
-]
+)
 ```
 
 Pre-validate steps, in order:
@@ -613,7 +614,7 @@ parsing flow writes.
 - Each SDK gains a `python` module as a public interface for referring to objects on the Python
   side. It is the escape hatch for timetables, partition mappers and triggers from providers and
   plugins that have no typed builder.
-- A new Lang SDK post-parse feature adds a step to a list instead of editing the Dag processor.
+- A new Lang SDK post-parse feature adds a step to a step tuple instead of editing the Dag processor.
 - Each new built-in timetable or mapper needs a builder in each SDK; the parameter coverage test
   fails CI until it has one. A change to a built-in's `serialize()` needs no SDK change.
 - A Lang SDK's Dag JSON is a parse-time form, not a stored serialized Dag: only the Dag processor
