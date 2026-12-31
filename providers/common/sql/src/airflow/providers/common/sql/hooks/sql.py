@@ -36,7 +36,6 @@ from typing import TYPE_CHECKING, Any, Literal, Protocol, TypeVar, cast, overloa
 from urllib.parse import urlparse
 
 import sqlparse
-from asgiref.sync import sync_to_async
 from methodtools import lru_cache
 from more_itertools import chunked
 
@@ -1217,11 +1216,6 @@ class DbApiHook(BaseHook):
             "deferrable execution with a native async driver."
         )
 
-    async def _call(self, func: Callable, *args, **kwargs) -> Any:
-        if inspect.iscoroutinefunction(func):
-            return await func(*args, **kwargs)
-        return await sync_to_async(func)(*args, **kwargs)
-
     async def _aclose_conn(self, conn) -> None:
         """
         Close an async connection opened by :meth:`aget_conn`.
@@ -1244,6 +1238,42 @@ class DbApiHook(BaseHook):
         raise NotImplementedError(
             f"{type(self).__name__} does not implement _aset_autocommit. Override it to support "
             "autocommit with a native async driver."
+        )
+
+    async def _acommit(self, conn) -> None:
+        """
+        Commit the current transaction on an async connection opened by :meth:`aget_conn`.
+
+        DB-specific hooks override this with their driver's call, since async drivers
+        do not share a common connection interface.
+        """
+        raise NotImplementedError(
+            f"{type(self).__name__} does not implement _acommit. Override it to support "
+            "deferrable execution with a native async driver."
+        )
+
+    async def _arollback(self, conn) -> None:
+        """
+        Roll back the current transaction on an async connection opened by :meth:`aget_conn`.
+
+        DB-specific hooks override this with their driver's call, since async drivers
+        do not share a common connection interface.
+        """
+        raise NotImplementedError(
+            f"{type(self).__name__} does not implement _arollback. Override it to support "
+            "deferrable execution with a native async driver."
+        )
+
+    async def _aget_db_log_messages(self, conn) -> None:
+        """
+        Log database messages sent to the client during an async session.
+
+        Optional: the default logs a debug message and does nothing else. DB-specific hooks
+        override this with their driver's way of reading messages from an async connection.
+        """
+        self.log.debug(
+            "%s does not implement _aget_db_log_messages; skipping database message logging.",
+            type(self).__name__,
         )
 
     @asynccontextmanager
@@ -1348,14 +1378,13 @@ class DbApiHook(BaseHook):
                                 results.append(result)
                                 self.descriptions.append(cur.description)
                 if not self.get_autocommit(conn):
-                    await self._call(conn.commit)
+                    await self._acommit(conn)
             except Exception:
-                rb = getattr(conn, "rollback", None)
-                if rb and not self.get_autocommit(conn):
-                    await self._call(rb)
+                if not self.get_autocommit(conn):
+                    await self._arollback(conn)
                 raise
             finally:
-                await self._call(self.get_db_log_messages, conn)
+                await self._aget_db_log_messages(conn)
         if handler is None:
             return None
         if handlers.return_single_query_results(sql, return_last, split_statements):

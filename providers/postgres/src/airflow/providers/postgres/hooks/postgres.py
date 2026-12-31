@@ -448,6 +448,20 @@ class PostgresHook(DbApiHook):
         """Set autocommit on the psycopg3 async connection."""
         await conn.set_autocommit(autocommit)
 
+    async def _acommit(self, conn) -> None:
+        """Commit the current transaction on the psycopg3 async connection."""
+        await conn.commit()
+
+    async def _arollback(self, conn) -> None:
+        """Roll back the current transaction on the psycopg3 async connection."""
+        await conn.rollback()
+
+    async def _aget_db_log_messages(self, conn) -> None:
+        """Log database messages."""
+        if not self.enable_log_db_messages:
+            return
+        self.log.debug("With psycopg3, database notices are logged upon creation (via self._notice_handler).")
+
     @overload
     def get_df(
         self,

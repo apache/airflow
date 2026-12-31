@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 from unittest import mock
 
@@ -809,6 +810,48 @@ class TestPostgresHookConnPPG3:
         await self.db_hook._aset_autocommit(conn, autocommit)
 
         conn.set_autocommit.assert_awaited_once_with(autocommit)
+
+    @pytest.mark.asyncio
+    async def test_acommit_awaits_commit(self, mocker):
+        conn = mocker.create_autospec(psycopg.AsyncConnection, instance=True)
+
+        await self.db_hook._acommit(conn)
+
+        conn.commit.assert_awaited_once_with()
+
+    @pytest.mark.asyncio
+    async def test_arollback_awaits_rollback(self, mocker):
+        conn = mocker.create_autospec(psycopg.AsyncConnection, instance=True)
+
+        await self.db_hook._arollback(conn)
+
+        conn.rollback.assert_awaited_once_with()
+
+    @pytest.mark.asyncio
+    @pytest.mark.usefixtures("reset_logging_config")
+    @pytest.mark.parametrize(
+        ("enabled", "expected_calls"),
+        [
+            (
+                True,
+                [
+                    mock.call(
+                        "With psycopg3, database notices are logged upon creation (via self._notice_handler)."
+                    )
+                ],
+            ),
+            (False, []),
+        ],
+    )
+    async def test_aget_db_log_messages_logs_only_when_enabled(self, mocker, enabled, expected_calls):
+        conn = mocker.create_autospec(psycopg.AsyncConnection, instance=True)
+        mock_logger = mocker.create_autospec(logging.Logger, instance=True)
+        mocker.patch.object(self.db_hook, "_log", mock_logger)
+        self.db_hook.enable_log_db_messages = enabled
+
+        await self.db_hook._aget_db_log_messages(conn)
+
+        assert mock_logger.debug.call_args_list == expected_calls
 
 
 class TestPostgresHookSqlalchemyScheme:

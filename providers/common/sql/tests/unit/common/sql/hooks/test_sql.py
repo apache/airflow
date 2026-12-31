@@ -426,26 +426,6 @@ class TestDbApiHook:
 
     @pytest.mark.db_test
     @pytest.mark.asyncio
-    async def test_call_awaits_coroutine_function(self):
-        hook = mock_db_hook(DbApiHook)
-
-        async def fn(x):
-            return x * 3
-
-        assert await hook._call(fn, 4) == 12
-
-    @pytest.mark.db_test
-    @pytest.mark.asyncio
-    async def test_call_runs_sync_function(self):
-        hook = mock_db_hook(DbApiHook)
-
-        def fn(x):
-            return x + 1
-
-        assert await hook._call(fn, 9) == 10
-
-    @pytest.mark.db_test
-    @pytest.mark.asyncio
     async def test_acreate_connection_yields_conn(self):
         hook = mock_db_hook(DbApiHook)
         mock_conn = _make_connection_mock()
@@ -469,6 +449,32 @@ class TestDbApiHook:
         hook = mock_db_hook(DbApiHook)
         with pytest.raises(NotImplementedError, match="does not implement _aset_autocommit"):
             await hook._aset_autocommit(_make_connection_mock(), True)
+
+    @pytest.mark.db_test
+    @pytest.mark.asyncio
+    async def test_acommit_not_implemented_by_default(self):
+        hook = mock_db_hook(DbApiHook)
+        with pytest.raises(NotImplementedError, match="does not implement _acommit"):
+            await hook._acommit(_make_connection_mock())
+
+    @pytest.mark.db_test
+    @pytest.mark.asyncio
+    async def test_arollback_not_implemented_by_default(self):
+        hook = mock_db_hook(DbApiHook)
+        with pytest.raises(NotImplementedError, match="does not implement _arollback"):
+            await hook._arollback(_make_connection_mock())
+
+    @pytest.mark.db_test
+    @pytest.mark.asyncio
+    async def test_aget_db_log_messages_logs_debug_by_default(self):
+        hook = mock_db_hook(DbApiHook)
+        mock_log = create_autospec(logging.Logger, instance=True)
+        with patch.object(hook, "_log", mock_log):
+            await hook._aget_db_log_messages(_make_connection_mock())
+        mock_log.debug.assert_called_once_with(
+            "%s does not implement _aget_db_log_messages; skipping database message logging.",
+            type(hook).__name__,
+        )
 
     @pytest.mark.db_test
     @pytest.mark.asyncio
@@ -571,7 +577,10 @@ class TestDbApiHook:
 
         mock_conn.cursor = _async_cursor_cm(cur)
 
-        with patch.object(hook, "_acreate_autocommit_connection", _conn_cm):
+        with (
+            patch.object(hook, "_acreate_autocommit_connection", _conn_cm),
+            patch.object(hook, "_acommit", autospec=True),
+        ):
             assert await hook.arun(sql="INSERT INTO t VALUES (1)") is None
 
     @pytest.mark.db_test
@@ -711,7 +720,10 @@ class TestDbApiHook:
 
         mock_conn.cursor = _async_cursor_cm(cur)
 
-        with patch.object(hook, "_acreate_autocommit_connection", _conn_cm):
+        with (
+            patch.object(hook, "_acreate_autocommit_connection", _conn_cm),
+            patch.object(hook, "_acommit", autospec=True),
+        ):
             results = await hook.arun(
                 sql=sql,
                 handler=fetch_all_handler,
@@ -737,10 +749,13 @@ class TestDbApiHook:
 
         mock_conn.cursor = _async_cursor_cm(cur)
 
-        with patch.object(hook, "_acreate_autocommit_connection", _conn_cm):
+        with (
+            patch.object(hook, "_acreate_autocommit_connection", _conn_cm),
+            patch.object(hook, "_acommit", autospec=True) as mock_commit,
+        ):
             await hook.arun(sql="INSERT INTO t VALUES (1)")
 
-        mock_conn.commit.assert_called_once()
+        mock_commit.assert_awaited_once_with(mock_conn)
 
     @pytest.mark.db_test
     @pytest.mark.asyncio
@@ -757,11 +772,16 @@ class TestDbApiHook:
 
         mock_conn.cursor = _async_cursor_cm(cur)
 
-        with patch.object(hook, "_acreate_autocommit_connection", _conn_cm):
+        with (
+            patch.object(hook, "_acreate_autocommit_connection", _conn_cm),
+            patch.object(hook, "_acommit", autospec=True) as mock_commit,
+            patch.object(hook, "_arollback", autospec=True) as mock_rollback,
+        ):
             with pytest.raises(RuntimeError, match="DB error"):
                 await hook.arun(sql="SELECT fail")
 
-        mock_conn.rollback.assert_called_once()
+        mock_rollback.assert_awaited_once_with(mock_conn)
+        mock_commit.assert_not_awaited()
 
     @pytest.mark.db_test
     @pytest.mark.asyncio
@@ -782,7 +802,10 @@ class TestDbApiHook:
 
         mock_conn.cursor = _async_cursor_cm(cur)
 
-        with patch.object(hook, "_acreate_autocommit_connection", _conn_cm):
+        with (
+            patch.object(hook, "_acreate_autocommit_connection", _conn_cm),
+            patch.object(hook, "_acommit", autospec=True),
+        ):
             result = await hook.arun(sql="SELECT 1", handler=async_handler)
 
         assert result == rows
