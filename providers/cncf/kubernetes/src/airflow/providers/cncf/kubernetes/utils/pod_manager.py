@@ -24,22 +24,26 @@ import json
 import logging
 import math
 import re
+import threading
 import time
-from collections.abc import AsyncIterator, Callable, Generator, Iterable
+from collections.abc import Callable, Generator, Iterable
 from contextlib import aclosing, closing
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any, Literal, cast
 
 import pendulum
+from aiohttp import ClientError
 from kubernetes import client, watch
 from kubernetes.client.rest import ApiException
 from kubernetes.stream import stream as kubernetes_stream
+from kubernetes_asyncio.client.exceptions import ApiException as AsyncApiException
 from pendulum import DateTime
 from pendulum.parsing.exceptions import ParserError
 from urllib3.exceptions import HTTPError, TimeoutError
 
 from airflow.providers.cncf.kubernetes.callbacks import ExecutionMode, KubernetesPodOperatorCallback
+from airflow.providers.cncf.kubernetes.exceptions import KubernetesApiPermissionError
 from airflow.providers.cncf.kubernetes.kubernetes_helper_functions import (
     KubernetesApiException,
     PodLaunchFailedException,
@@ -1296,62 +1300,87 @@ class AsyncPodManager(LoggingMixin):
         """
         Asynchronously read the log file of the specified pod.
 
-        Lines are consumed one at a time as they arrive, so a large backlog is never held in memory.
-        Log lines from the current second are skipped to prevent duplicate entries on the next read.
+        Lines are logged in batches as they arrive, skipping log lines from the current second to prevent
+        duplicate entries on subsequent reads. A failed read is logged as a warning.
 
         :param pod: The pod specification to monitor.
         :param container_name: The name of the container within the pod.
         :param since_time: The timestamp from which to start reading logs.
-        :return: The timestamp to use for the next log read, representing the start of the current second.
+        :return: The timestamp to use for the next log read. After a failed read, one second before the
+            first message that was not logged, or ``since_time`` if there was none.
         """
         now = pendulum.now()
-        log_lines = self._hook.stream_logs(
-            name=pod.metadata.name,
-            namespace=pod.metadata.namespace,
-            container_name=container_name,
-            since_seconds=(math.ceil((now - since_time).total_seconds()) if since_time else None),
-        )
-        # ``aclosing`` so the early break below finalises the generator, and with it the HTTP
-        # response, deterministically rather than leaving it to the loop's asyncgen finaliser.
-        async with aclosing(log_lines) as lines:
-            await self._emit_container_logs(lines, now, container_name)
+        pending: tuple[DateTime, str] | None = None
+        cancelled = threading.Event()
+        try:
+            # ``aclosing`` releases the HTTP response as soon as the loop below stops early.
+            async with aclosing(
+                self._hook.stream_logs(
+                    name=pod.metadata.name,
+                    namespace=pod.metadata.namespace,
+                    container_name=container_name,
+                    since_seconds=(math.ceil((now - since_time).total_seconds()) if since_time else None),
+                )
+            ) as batches:
+                async for logs in batches:
+                    try:
+                        # Offloaded so parsing and a busy log socket can't block the event loop.
+                        pending, reached_current_second = await asyncio.to_thread(
+                            self._emit_container_logs, logs, now, container_name, pending, cancelled
+                        )
+                    except asyncio.CancelledError:
+                        # Cancelling the await does not stop the thread.
+                        cancelled.set()
+                        raise
+                    if reached_current_second:
+                        break
+        except (ClientError, AsyncApiException, KubernetesApiPermissionError) as e:
+            self.log.warning(
+                "Reading of logs interrupted for container %r; will retry: %s", container_name, e
+            )
+            # One second earlier, as ``since_seconds`` is relative to when Kubernetes gets the request.
+            return pending[0].subtract(seconds=1) if pending else since_time
+        if pending:
+            await asyncio.to_thread(self._log_message, pending[1], container_name)
         return now  # Return the current time as the last log time to ensure logs from the current second are read in the next fetch.
 
-    async def _emit_container_logs(
-        self, logs: AsyncIterator[str], now: DateTime, container_name: str
-    ) -> None:
-        message_to_log = None
-        try:
-            now_seconds = now.replace(microsecond=0)
-            async for line in logs:
-                line_timestamp, message = parse_log_line(line)
-                # Skip log lines from the current second to prevent duplicate entries on the next read.
-                # The API only allows specifying 'since_seconds', not an exact timestamp.
-                if line_timestamp and line_timestamp.replace(microsecond=0) == now_seconds:
-                    break
-                if line_timestamp:  # detect new log line
-                    if not message:
-                        # Empty container write -- drop it instead of letting
-                        # it overwrite the buffered message with "" or be
-                        # emitted as a noisy ``[base] `` row (#36571).
-                        continue
-                    if message_to_log is None:  # first line in the log
-                        message_to_log = message
-                    else:  # previous log line is complete
-                        if message_to_log is not None:
-                            if is_log_group_marker(message_to_log):
-                                print(message_to_log)
-                            else:
-                                level = _parse_log_level(message_to_log)
-                                self.log.log(level, "[%s] %s", container_name, message_to_log)
-                        message_to_log = message
-                elif message_to_log:  # continuation of the previous log line
-                    message_to_log = f"{message_to_log}\n{message}"
-        finally:
-            # log the last line and update the last_captured_timestamp
-            if message_to_log is not None:
-                if is_log_group_marker(message_to_log):
-                    print(message_to_log)
-                else:
-                    level = _parse_log_level(message_to_log)
-                    self.log.log(level, "[%s] %s", container_name, message_to_log)
+    def _emit_container_logs(
+        self,
+        logs: list[str],
+        now: DateTime,
+        container_name: str,
+        pending: tuple[DateTime, str] | None,
+        cancelled: threading.Event,
+    ) -> tuple[tuple[DateTime, str] | None, bool]:
+        """
+        Log the complete messages of a batch.
+
+        :return: The last message, as the next batch may continue it, and if the current second was reached.
+        """
+        now_seconds = now.replace(microsecond=0)
+        for line in logs:
+            if cancelled.is_set():
+                break
+            line_timestamp, message = parse_log_line(line)
+            # Skip log lines from the current second to prevent duplicate entries on the next read.
+            # The API only allows specifying 'since_seconds', not an exact timestamp.
+            if line_timestamp and line_timestamp.replace(microsecond=0) == now_seconds:
+                return pending, True
+            if line_timestamp:  # detect new log line
+                if not message:
+                    # Empty container write -- drop it instead of letting
+                    # it overwrite the buffered message with "" or be
+                    # emitted as a noisy ``[base] `` row (#36571).
+                    continue
+                if pending:  # previous log line is complete
+                    self._log_message(pending[1], container_name)
+                pending = line_timestamp, message
+            elif pending:  # continuation of the previous log line
+                pending = pending[0], f"{pending[1]}\n{message}"
+        return pending, False
+
+    def _log_message(self, message: str, container_name: str) -> None:
+        if is_log_group_marker(message):
+            print(message)
+        else:
+            self.log.log(_parse_log_level(message), "[%s] %s", container_name, message)

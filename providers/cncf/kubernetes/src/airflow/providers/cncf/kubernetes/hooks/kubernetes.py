@@ -67,7 +67,6 @@ JOB_FINAL_STATUS_CONDITION_TYPES = {
 JOB_STATUS_CONDITION_TYPES = JOB_FINAL_STATUS_CONDITION_TYPES | {"Suspended"}
 
 _LOG_STREAM_CHUNK_SIZE = 64 * 1024
-_LOG_STREAM_YIELD_EVERY_LINES = 256
 
 
 def _load_body_to_dict(body: str) -> dict:
@@ -831,6 +830,11 @@ def _get_bool(val) -> bool | None:
     return None
 
 
+def _decode_log_line(line: bytes) -> str:
+    """Decode a pod log line, replacing invalid UTF-8 (e.g. binary data) instead of raising."""
+    return line.removesuffix(b"\r").decode("utf-8", errors="replace")
+
+
 class AsyncKubernetesHook(KubernetesHook):
     """
     Hook to use Kubernetes SDK asynchronously.
@@ -1174,16 +1178,17 @@ class AsyncKubernetesHook(KubernetesHook):
         """
         return [
             line
-            async for line in self.stream_logs(
+            async for lines in self.stream_logs(
                 name=name, namespace=namespace, container_name=container_name, since_seconds=since_seconds
             )
+            for line in lines
         ]
 
     async def stream_logs(
         self, name: str, namespace: str, container_name: str | None = None, since_seconds: int | None = None
-    ) -> AsyncGenerator[str, None]:
+    ) -> AsyncGenerator[list[str], None]:
         """
-        Yield pod log lines one at a time, without buffering the whole window.
+        Yield pod log lines in batches as they arrive, without buffering the whole window.
 
         :param name: Name of the pod.
         :param namespace: Name of the pod's namespace.
@@ -1208,43 +1213,21 @@ class AsyncKubernetesHook(KubernetesHook):
             try:
                 raw_resp: ClientResponse = await v1_api.read_namespaced_pod_log(**kwargs)  # type: ignore  # _preload_content=False makes returning ClientResponse instead of str!
                 with contextlib.closing(raw_resp):
-                    # ``_preload_content=False`` skips kubernetes_asyncio's own status check, which
-                    # it runs only when it preloads the body, so without this a non-2xx would stream
-                    # its error body as log lines. Raised as ApiException rather than letting
-                    # ``raise_for_status`` produce a ClientResponseError, which generic_api_retry
-                    # does not treat as retryable, so a transient status would stop being retried.
+                    # ``_preload_content=False`` skips kubernetes_asyncio's own status check.
                     if not 200 <= raw_resp.status <= 299:
                         raise async_client.ApiException(status=raw_resp.status, reason=raw_resp.reason)
                     pending: list[bytes] = []
-                    lines_since_yield = 0
-                    # Not ``async for line in raw_resp.content``: ``readline()`` raises
-                    # ``LineTooLong`` past the 4 MiB high-water mark.
-                    # Decoding below uses 'replace' because kubernetes_asyncio decodes with strict
-                    # UTF-8, which raises UnicodeDecodeError and crashes the task when pod output
-                    # contains binary data or truncated multi-byte sequences.
+                    # ``async for line in raw_resp.content`` raises ``LineTooLong`` past 4 MiB.
                     async for chunk in raw_resp.content.iter_chunked(_LOG_STREAM_CHUNK_SIZE):
-                        if b"\n" in chunk:
-                            *lines, tail = chunk.split(b"\n")
-                            if pending:
-                                pending.append(lines[0])
-                                lines[0] = b"".join(pending)
-                                pending.clear()
-                            for line in lines:
-                                # Safe per line: ``\n`` never appears inside a multi-byte sequence.
-                                yield line.removesuffix(b"\r").decode("utf-8", errors="replace")
-                                lines_since_yield += 1
-                                if lines_since_yield >= _LOG_STREAM_YIELD_EVERY_LINES:
-                                    lines_since_yield = 0
-                                    await asyncio.sleep(0)
-                            if tail:
-                                pending.append(tail)
-                        else:
-                            # Appended whole: concatenating per chunk would recopy the line so far
-                            # every time, which is quadratic when a container emits no newline.
-                            pending.append(chunk)
-                        await asyncio.sleep(0)
+                        *lines, tail = chunk.split(b"\n")
+                        if lines:
+                            lines[0] = b"".join([*pending, lines[0]])
+                            pending.clear()
+                            yield [_decode_log_line(line) for line in lines]
+                        if tail:
+                            pending.append(tail)
                     if pending:
-                        yield b"".join(pending).removesuffix(b"\r").decode("utf-8", errors="replace")
+                        yield [_decode_log_line(b"".join(pending))]
             except async_client.ApiException as e:
                 if e.status == 403:
                     raise KubernetesApiPermissionError("Permission denied (403) from Kubernetes API.") from e

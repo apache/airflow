@@ -59,7 +59,6 @@ from urllib3 import HTTPResponse
 from airflow.models import Connection
 from airflow.providers.cncf.kubernetes.exceptions import KubernetesApiPermissionError
 from airflow.providers.cncf.kubernetes.hooks.kubernetes import (
-    _LOG_STREAM_YIELD_EVERY_LINES,
     AsyncKubernetesHook,
     KubernetesHook,
     _TimeoutAsyncK8sApiClient,
@@ -1211,7 +1210,6 @@ class TestAsyncKubernetesHook:
 
         resp = MagicMock(spec=ClientResponse)
         resp.content.iter_chunked = iter_chunked
-        # A real int: ``stream_logs`` range-checks it, which a MagicMock cannot satisfy.
         resp.status = status
         return resp
 
@@ -2115,14 +2113,13 @@ class TestAsyncKubernetesHook:
         }
         assert len(logs) == 1
         assert "2023-01-11 Some string logs..." in logs
-        # The whole window is never materialised in one buffer.
         mock_raw_resp.read.assert_not_awaited()
 
     @pytest.mark.asyncio
     @mock.patch(KUBE_API.format("read_namespaced_pod_log"), autospec=True)
     async def test_read_logs_handles_non_utf8_bytes(self, lib_method, kube_config_loader, hook):
         """Non-UTF-8 bytes in pod logs are replaced instead of raising UnicodeDecodeError."""
-        # Deliberately split mid-line so the carry buffer is exercised as well.
+        # Split mid-line to cover a line that spans two chunks as well.
         mock_raw_resp = self.mock_log_response(
             b"2023-01-11 first \x80 line\r\n2023-01-11 bro", b"ken \x80\x81 bytes\r"
         )
@@ -2146,7 +2143,7 @@ class TestAsyncKubernetesHook:
             pytest.param(500, async_client.ApiException, id="500_api_exception"),
         ],
     )
-    @mock.patch(KUBE_API.format("read_namespaced_pod_log"))
+    @mock.patch(KUBE_API.format("read_namespaced_pod_log"), autospec=True)
     async def test_stream_logs_raises_on_error_status(
         self, lib_method, status, expected_exception, kube_config_loader, hook
     ):
@@ -2160,7 +2157,7 @@ class TestAsyncKubernetesHook:
         mock_raw_resp.close.assert_called_once()
 
     @pytest.mark.asyncio
-    @mock.patch(KUBE_API.format("read_namespaced_pod_log"))
+    @mock.patch(KUBE_API.format("read_namespaced_pod_log"), autospec=True)
     async def test_stream_logs_closes_response_when_consumer_stops_early(
         self, lib_method, kube_config_loader, hook
     ):
@@ -2171,72 +2168,15 @@ class TestAsyncKubernetesHook:
         lib_method.return_value = self.mock_await_result(mock_raw_resp)
 
         stream = hook.stream_logs(name=POD_NAME, namespace=NAMESPACE)
-        first_line = await stream.__anext__()
+        first_batch = await stream.__anext__()
         await stream.aclose()
 
-        assert first_line == "line one"
+        assert first_batch == ["line one"]
         mock_raw_resp.close.assert_called_once()
         assert pulled == [b"line one\n"], "remaining chunks should never be fetched"
 
     @pytest.mark.asyncio
-    @mock.patch(KUBE_API.format("read_namespaced_pod_log"))
-    async def test_stream_logs_interleaves_with_the_event_loop(self, lib_method, kube_config_loader, hook):
-        """Every chunk yields control, so log reading cannot monopolise the triggerer event loop."""
-        chunk_count = 30
-        lib_method.return_value = self.mock_await_result(
-            self.mock_log_response(*([b"a log line\n"] * chunk_count))
-        )
-        turns = 0
-        streaming = True
-
-        async def heartbeat():
-            nonlocal turns
-            while streaming:
-                turns += 1
-                await asyncio.sleep(0)
-
-        # Start counting only once chunks are already flowing, so the awaits in get_conn() during
-        # connection setup are excluded and what remains is attributable to the chunk loop.
-        beat = None
-        async for _ in hook.stream_logs(name=POD_NAME, namespace=NAMESPACE):
-            if beat is None:
-                beat = asyncio.create_task(heartbeat())
-        streaming = False
-        await beat
-
-        # The fake response awaits nothing, so every turn here comes from stream_logs' own
-        # per-chunk yield.
-        assert turns >= chunk_count // 2
-
-    @pytest.mark.asyncio
-    @mock.patch(KUBE_API.format("read_namespaced_pod_log"))
-    async def test_stream_logs_bounds_lines_emitted_between_loop_turns(
-        self, lib_method, kube_config_loader, hook
-    ):
-        line_count = _LOG_STREAM_YIELD_EVERY_LINES * 8
-        lib_method.return_value = self.mock_await_result(self.mock_log_response(b"\n" * line_count))
-        emitted = 0
-        seen_at = []
-        streaming = True
-
-        async def heartbeat():
-            while streaming:
-                seen_at.append(emitted)
-                await asyncio.sleep(0)
-
-        beat = asyncio.create_task(heartbeat())
-        await asyncio.sleep(0)
-        async for _ in hook.stream_logs(name=POD_NAME, namespace=NAMESPACE):
-            emitted += 1
-        streaming = False
-        await beat
-
-        assert emitted == line_count
-        gaps = [after - before for before, after in zip(seen_at, seen_at[1:])]
-        assert max(gaps) <= _LOG_STREAM_YIELD_EVERY_LINES
-
-    @pytest.mark.asyncio
-    @mock.patch(KUBE_API.format("read_namespaced_pod_log"))
+    @mock.patch(KUBE_API.format("read_namespaced_pod_log"), autospec=True)
     async def test_stream_logs_reassembles_a_line_split_across_chunks(
         self, lib_method, kube_config_loader, hook
     ):
@@ -2244,9 +2184,9 @@ class TestAsyncKubernetesHook:
         lib_method.return_value = self.mock_await_result(
             self.mock_log_response(*fragments, b"tail\nsecond line\n")
         )
-        logs = [line async for line in hook.stream_logs(name=POD_NAME, namespace=NAMESPACE)]
+        batches = [lines async for lines in hook.stream_logs(name=POD_NAME, namespace=NAMESPACE)]
 
-        assert logs == ["x" * (50 * 1024) + "tail", "second line"]
+        assert batches == [["x" * (50 * 1024) + "tail", "second line"]]
 
     # The async hook talks to kubernetes_asyncio, whose ApiException does not derive from urllib3's
     # HTTPError, so these statuses only reach the handlers through the async exception type.

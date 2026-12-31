@@ -576,14 +576,11 @@ class TestGKEKubernetesAsyncHook:
     async def test_read_logs(self, read_namespaced_pod_log, get_conn_mock, async_hook, caplog):
         caplog.set_level(logging.INFO)
 
-        # Logs are streamed in raw mode, so the response stands in for an aiohttp ClientResponse:
-        # a MagicMock, since close() is synchronous and iter_chunked returns an async iterator.
         async def iter_chunked(_chunk_size):
             yield b"Test string #1\nTest string #2\n"
 
         response_mock = mock.MagicMock(spec=ClientResponse)
         response_mock.content.iter_chunked = iter_chunked
-        # A real int: stream_logs range-checks the status, which a MagicMock cannot satisfy.
         response_mock.status = 200
         self.make_mock_awaitable(read_namespaced_pod_log, result=response_mock)
 
