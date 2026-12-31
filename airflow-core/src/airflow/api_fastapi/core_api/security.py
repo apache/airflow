@@ -1126,9 +1126,8 @@ def requires_access_variable_bulk() -> Callable[[BulkBody[VariableBody], BaseUse
                 # Authorize the destination team_name when the entity body requests a team change.
                 if multi_team and _bulk_action_sets_team(action):
                     var_body = cast("VariableBody", variable)
-                    if (
-                        "team_name" in var_body.model_fields_set
-                        and var_body.team_name != var_key_to_team.get(variable_key)
+                    if "team_name" in var_body.model_fields_set and var_body.team_name != var_key_to_team.get(
+                        variable_key
                     ):
                         for method in methods:
                             requests.append(
