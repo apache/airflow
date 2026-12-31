@@ -20,8 +20,12 @@ import datetime
 import os
 import typing
 import warnings
-from collections.abc import Callable, Collection, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from typing import TYPE_CHECKING, ClassVar
+from urllib.parse import urljoin
+
+import pendulum
+from jinja2 import TemplateSyntaxError, nodes
 
 from airflow.exceptions import AirflowProviderDeprecationWarning
 from airflow.models.dag import DagModel
@@ -29,6 +33,7 @@ from airflow.providers.common.compat.sdk import (
     AirflowSkipException,
     BaseOperatorLink,
     BaseSensorOperator,
+    XCom,
     conf,
 )
 from airflow.providers.standard.exceptions import (
@@ -60,10 +65,24 @@ if AIRFLOW_V_3_2_PLUS:
 else:
     from airflow.models.dagbag import DagBag  # type: ignore[attr-defined, no-redef]
 
+try:
+    from airflow.sdk import ExternalClearTarget
+except ImportError:  # Airflow without cross-Dag clear targets
+    ExternalClearTarget = None  # type: ignore[assignment,misc]
+
 if TYPE_CHECKING:
+    import jinja2
     from sqlalchemy.orm import Session
 
     from airflow.providers.common.compat.sdk import Context, TaskInstanceKey
+    from airflow.providers.standard.utils.sensor_helper import StatesByRunAndTask, TaskStatesByRun
+
+XCOM_EXTERNAL_RUN_IDS = "external_run_ids"
+
+
+def _build_airflow_ui_url(path: str) -> str:
+    base_url = conf.get("api", "base_url", fallback="/")
+    return urljoin(base_url.rstrip("/") + "/", path)
 
 
 class ExternalDagLink(BaseOperatorLink):
@@ -97,9 +116,12 @@ class ExternalDagLink(BaseOperatorLink):
                 external_dag_id: str = template_fields.get("external_dag_id", operator.external_dag_id)  # type: ignore[no-redef]
 
         if AIRFLOW_V_3_0_PLUS:
-            from airflow.utils.helpers import build_airflow_dagrun_url
-
-            return build_airflow_dagrun_url(dag_id=external_dag_id, run_id=ti_key.run_id)
+            external_run_ids = XCom.get_value(ti_key=ti_key, key=XCOM_EXTERNAL_RUN_IDS)
+            if not external_run_ids:
+                return _build_airflow_ui_url(f"dags/{external_dag_id}")
+            if len(external_run_ids) > 1:
+                return _build_airflow_ui_url(f"dags/{external_dag_id}/runs")
+            return _build_airflow_ui_url(f"dags/{external_dag_id}/runs/{external_run_ids[0]}")
         from airflow.utils.helpers import build_airflow_url_with_query  # type:ignore[attr-defined]
 
         query = {"dag_id": external_dag_id, "run_id": ti_key.run_id}
@@ -151,9 +173,13 @@ class ExternalTaskSensor(BaseSensorOperator):
     :param external_task_ids: The list of task_ids that you want to wait for. (templated)
         If ``None`` (default value) the sensor waits for the DAG. Either
         external_task_id or external_task_ids can be passed to
-        ExternalTaskSensor, but not both.
+        ExternalTaskSensor, but not both. On Airflow 3, a mapped task is done when all of its map
+        indexes are in ``allowed_states`` (``removed`` ones are ignored), and one map index in
+        ``failed_states`` or ``skipped_states`` fails or skips the sensor.
     :param external_task_group_id: The task_group_id that contains the task you want to
-        wait for. (templated)
+        wait for. (templated) On Airflow 3 the sensor fails or skips as soon as any task instance of
+        the group is in ``failed_states`` or ``skipped_states``, and succeeds when all of them are in
+        ``allowed_states``; map indexes left ``removed`` by a rerun with fewer items are ignored.
     :param allowed_states: Iterable of allowed states, default is ``['success']``
     :param skipped_states: Iterable of states to make this task mark as skipped, default is ``None``
     :param failed_states: Iterable of failed or dis-allowed states, default is ``None``
@@ -349,51 +375,112 @@ class ExternalTaskSensor(BaseSensorOperator):
         return self._poke_af2(dttm_filter)
 
     def _poke_af3(self, context: Context, dttm_filter: Sequence[datetime.datetime]) -> bool:
-        from airflow.providers.standard.utils.sensor_helper import _get_count_by_matched_states
+        from airflow.providers.standard.utils.sensor_helper import (
+            _count_runs_by_task_states,
+            _get_count_by_matched_states,
+            _states_by_run_and_task,
+            _unambiguous_task_id_groups,
+        )
 
         self._has_checked_existence = True
         ti = context["ti"]
+        task_states_by_run: StatesByRunAndTask | None = None
+        group_task_states: TaskStatesByRun | None = None
 
-        def _get_count(states: list[str]) -> int:
+        def _get_count(states: list[str], *, any_instance: bool = False) -> int:
+            """
+            Return how many of the external runs match ``states``.
+
+            With ``any_instance`` (failed and skipped states) a run counts when any of its task instances is
+            in ``states``, otherwise only when all of them are.
+            """
+            nonlocal task_states_by_run, group_task_states
             if self.external_task_ids:
-                return ti.get_ti_count(
-                    dag_id=self.external_dag_id,
-                    task_ids=list(self.external_task_ids),
-                    logical_dates=list(dttm_filter),
-                    states=states,
+                # States per task instance rather than a count: a mapped task has one task instance per
+                # map index. Read once per poke for the failed, skipped and allowed checks; ids whose state
+                # keys could be confused ("load" and "load_1") are asked for in separate calls.
+                if task_states_by_run is None:
+                    task_states_by_run = _states_by_run_and_task(
+                        (
+                            group,
+                            ti.get_task_states(
+                                dag_id=self.external_dag_id,
+                                task_ids=group,
+                                logical_dates=list(dttm_filter),
+                            ),
+                        )
+                        for group in _unambiguous_task_id_groups(self.external_task_ids)
+                    )
+                return _count_runs_by_task_states(
+                    task_states_by_run, self.external_task_ids, states, any_instance=any_instance
                 )
             if self.external_task_group_id:
-                run_id_task_state_map = ti.get_task_states(
-                    dag_id=self.external_dag_id,
-                    task_group_id=self.external_task_group_id,
-                    logical_dates=list(dttm_filter),
-                )
-                return _get_count_by_matched_states(run_id_task_state_map, states)
+                # Read once per poke for the failed, skipped and allowed checks.
+                if group_task_states is None:
+                    group_task_states = ti.get_task_states(
+                        dag_id=self.external_dag_id,
+                        task_group_id=self.external_task_group_id,
+                        logical_dates=list(dttm_filter),
+                    )
+                return _get_count_by_matched_states(group_task_states, states, any_instance=any_instance)
             return ti.get_dr_count(
                 dag_id=self.external_dag_id,
                 logical_dates=list(dttm_filter),
                 states=states,
             )
 
+        def _states_read() -> Mapping[str, typing.Any] | None:
+            """Return the task states this poke has read, keyed by run ID, to take the run IDs from."""
+            return task_states_by_run if self.external_task_ids else group_task_states
+
         if self.failed_states:
-            count = _get_count(self.failed_states)
-            count_failed = self._calculate_count(count, dttm_filter)
+            count_failed = _get_count(self.failed_states, any_instance=True)
+            if count_failed > 0:
+                self._push_external_run_ids(context, dttm_filter, _states_read())
             self._handle_failed_states(count_failed)
 
         if self.skipped_states:
-            count = _get_count(self.skipped_states)
-            count_skipped = self._calculate_count(count, dttm_filter)
+            count_skipped = _get_count(self.skipped_states, any_instance=True)
+            if count_skipped > 0:
+                self._push_external_run_ids(context, dttm_filter, _states_read())
             self._handle_skipped_states(count_skipped)
 
-        count = _get_count(self.allowed_states)
-        count_allowed = self._calculate_count(count, dttm_filter)
-        return count_allowed == len(dttm_filter)
+        count_allowed = _get_count(self.allowed_states)
+        if count_allowed != len(dttm_filter):
+            return False
+        self._push_external_run_ids(context, dttm_filter, _states_read())
+        return True
 
-    def _calculate_count(self, count: int, dttm_filter: Sequence[datetime.datetime]) -> float | int:
-        """Calculate the normalized count based on the type of check."""
-        if self.external_task_ids:
-            return count / len(self.external_task_ids)
-        return count
+    def _push_external_run_ids(
+        self,
+        context: Context,
+        dttm_filter: Sequence[datetime.datetime],
+        task_states_by_run: Mapping[str, typing.Any] | None = None,
+    ) -> None:
+        """
+        Store the run IDs of the external Dag runs matched by ``dttm_filter`` for ExternalDagLink.
+
+        :param task_states_by_run: task states keyed by run ID that this poke has already read; the run IDs
+            are taken from it instead of reading the states again.
+        """
+        # Runs before the sensor raises or returns its result, so a failure here must not replace that
+        # result. Without the XCom, ExternalDagLink falls back to the external Dag page.
+        try:
+            if task_states_by_run is None:
+                # The Execution API has no lookup from logical date to run ID; the task states map is keyed by run ID.
+                task_states_by_run = context["ti"].get_task_states(
+                    dag_id=self.external_dag_id,
+                    task_ids=list(self.external_task_ids) if self.external_task_ids else None,
+                    task_group_id=self.external_task_group_id,
+                    logical_dates=list(dttm_filter),
+                )
+            context["ti"].xcom_push(key=XCOM_EXTERNAL_RUN_IDS, value=sorted(task_states_by_run))
+        except Exception:
+            self.log.warning(
+                "Could not store the matched run IDs of external Dag %s for the External DAG link",
+                self.external_dag_id,
+                exc_info=True,
+            )
 
     def _handle_failed_states(self, count_failed: float | int) -> None:
         """Handle failed states and raise appropriate exceptions."""
@@ -523,7 +610,11 @@ class ExternalTaskSensor(BaseSensorOperator):
             raise ExternalTaskNotFoundError("No event received from trigger")
 
         # Re-set as attribute after coming back from deferral - to be used by listeners
-        self.external_dates_filter = self._serialize_dttm_filter(self._get_dttm_filter(context))
+        dttm_filter = self._get_dttm_filter(context)
+        self.external_dates_filter = self._serialize_dttm_filter(dttm_filter)
+
+        if AIRFLOW_V_3_0_PLUS and event["status"] in ("success", "skipped", "failed"):
+            self._push_external_run_ids(context, dttm_filter)
 
         if event["status"] == "success":
             self.log.info("External tasks %s has executed successfully.", self.external_task_ids)
@@ -657,6 +748,26 @@ class ExternalTaskSensor(BaseSensorOperator):
         return kwargs_callable(logical_date, **kwargs)
 
 
+def _literal_text(env: jinja2.Environment, value: object) -> str | None:
+    """Return the text of a template field that holds no template syntax, otherwise ``None``."""
+    # Anything but a string (a callable, a ``literal()`` wrapper) is left to render on a worker.
+    if not isinstance(value, str):
+        return None
+    try:
+        body = env.parse(value).body
+    except TemplateSyntaxError:
+        return None
+    text = []
+    for node in body:
+        if not isinstance(node, nodes.Output):
+            return None
+        for part in node.nodes:
+            if not isinstance(part, nodes.TemplateData):
+                return None
+            text.append(part.data)
+    return "".join(text)
+
+
 class ExternalTaskMarker(EmptyOperator):
     """
     Use this operator to indicate that a task on a different DAG depends on this task.
@@ -668,6 +779,7 @@ class ExternalTaskMarker(EmptyOperator):
     :param external_dag_id: The dag_id that contains the dependent task that needs to be cleared.
     :param external_task_id: The task_id of the dependent task that needs to be cleared.
     :param logical_date: The logical date of the dependent task execution that needs to be cleared.
+        Defaults to the logical date of this task's own run; a run without one clears nothing.
     :param recursion_depth: The maximum level of transitive dependencies allowed. Default is 10.
         This is mostly used for preventing cyclic dependencies. It is fine to increase
         this number if necessary. However, too many levels of transitive dependencies will make
@@ -689,17 +801,21 @@ class ExternalTaskMarker(EmptyOperator):
         *,
         external_dag_id: str,
         external_task_id: str,
-        logical_date: str | datetime.datetime | None = "{{ logical_date.isoformat() }}",
+        logical_date: str | datetime.datetime | None = None,
         recursion_depth: int = 10,
         **kwargs,
     ):
         super().__init__(**kwargs)
         self.external_dag_id = external_dag_id
         self.external_task_id = external_task_id
+        self.logical_date: str | None
         if isinstance(logical_date, datetime.datetime):
             self.logical_date = logical_date.isoformat()
         elif isinstance(logical_date, str):
             self.logical_date = logical_date
+        elif logical_date is None:
+            # Airflow 2's webserver renders this template when clearing; Airflow 3 reads the run's date.
+            self.logical_date = None if AIRFLOW_V_3_0_PLUS else "{{ logical_date.isoformat() }}"
         else:
             raise TypeError(
                 f"Expected str or datetime.datetime type for logical_date. Got {type(logical_date)}"
@@ -711,6 +827,60 @@ class ExternalTaskMarker(EmptyOperator):
         if recursion_depth <= 0:
             raise ValueError("recursion_depth should be a positive integer")
         self.recursion_depth = recursion_depth
+
+    @property
+    def inherits_from_empty_operator(self) -> bool:  # type: ignore[override]
+        # The marker only needs a worker when Airflow can follow a target and has to render it first.
+        return ExternalClearTarget is None or self.external_clear_target is not None
+
+    @property
+    def external_clear_target(self) -> ExternalClearTarget | None:
+        """The target when no field needs rendering, so Airflow stores it with the Dag version."""
+        if ExternalClearTarget is None:
+            return None
+        env = self.get_template_env()
+        dag_id = _literal_text(env, self.external_dag_id)
+        task_id = _literal_text(env, self.external_task_id)
+        if dag_id is None or task_id is None:
+            return None
+        logical_date: datetime.datetime | None = None
+        if self.logical_date is not None:
+            if (literal := _literal_text(env, self.logical_date)) is None:
+                return None
+            try:
+                parsed = pendulum.parse(literal)
+            except ValueError:
+                # Left to the worker, which fails the task with the bad value.
+                return None
+            if not isinstance(parsed, datetime.datetime):
+                return None
+            logical_date = parsed
+        return ExternalClearTarget(
+            dag_id=dag_id, task_id=task_id, logical_date=logical_date, recursion_depth=self.recursion_depth
+        )
+
+    def get_external_clear_target(self, context: Context) -> ExternalClearTarget | None:
+        rendered: object = self.logical_date
+        if rendered is None:
+            # The run's own logical date, filled in by the task runner.
+            return ExternalClearTarget(
+                dag_id=self.external_dag_id,
+                task_id=self.external_task_id,
+                recursion_depth=self.recursion_depth,
+            )
+        if isinstance(rendered, str):
+            try:
+                rendered = pendulum.parse(rendered)
+            except ValueError as e:
+                raise ValueError(f"logical_date must render to a date and time, got {rendered!r}") from e
+        if not isinstance(rendered, datetime.datetime):
+            raise ValueError(f"logical_date must render to a date and time, got {rendered!r}")
+        return ExternalClearTarget(
+            dag_id=self.external_dag_id,
+            task_id=self.external_task_id,
+            logical_date=rendered,
+            recursion_depth=self.recursion_depth,
+        )
 
     @classmethod
     def get_serialized_fields(cls):

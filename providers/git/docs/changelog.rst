@@ -19,6 +19,69 @@
 Changelog
 ---------
 
+1.1.1
+.....
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Stage the Git bundle working clone so an interrupted clone cannot poison it (#72923)``
+
+Misc
+~~~~
+
+* ``Use the shared Dag bundle logging context in Git Dag bundles (#69859)``
+
+Doc-only
+~~~~~~~~
+
+* ``Normalize the license header format in the provider documentation files (#75838)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Prepare providers release 2026-12-01 (#77912)``
+
+1.1.0
+.....
+
+Features
+~~~~~~~~
+
+* ``Keep the previous Dag source when a GitDagBundle refresh fails, on Airflow 3.5+ (#74789)``
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Fix GitDagBundle source link for SSH repos with .git in the name (#76949)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``[main] Upgrade important CI environment (#76278)``
+
+1.0.1
+.....
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Back off between GitDagBundle bare clone attempts so a fresh GitHub App token can propagate (#73878)``
+* ``Close the ssh askpass helper in GitHook before ssh executes it (#73427)``
+
+Misc
+~~~~
+
+* ``Drop support for Python 3.10 (#74157)``
+
+Doc-only
+~~~~~~~~
+
+* ``Update provider READMEs for the Python 3.11 baseline (#74158)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Apply ruff Python 3.11 fixes to providers (#74155)``
+   * ``[main] Upgrade important CI environment (#73629)``
+
 1.0.0
 .....
 

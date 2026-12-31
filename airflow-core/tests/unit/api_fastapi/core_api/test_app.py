@@ -20,25 +20,37 @@ import contextlib
 import inspect
 import json
 import typing
+from unittest.mock import MagicMock, Mock, patch
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.params import Depends as DependsClass
-from fastapi.responses import StreamingResponse
+from fastapi.responses import HTMLResponse, StreamingResponse
+from fastapi.templating import Jinja2Templates
 from starlette.routing import Mount
 from starlette.testclient import TestClient
 
 from airflow.api_fastapi.app import create_app
-from airflow.api_fastapi.core_api.app import init_config, init_ui_translation_views
+from airflow.api_fastapi.auth.managers.base_auth_manager import COOKIE_NAME_JWT_TOKEN, BaseAuthManager
+from airflow.api_fastapi.core_api.app import (
+    base_react_app_bundle_urls,
+    init_config,
+    init_middlewares,
+    init_ui_translation_views,
+    init_views,
+)
 from airflow.api_fastapi.core_api.routes.public import authenticated_router
 from airflow.api_fastapi.core_api.routes.ui import ui_router
-from airflow.api_fastapi.core_api.security import get_user
+from airflow.api_fastapi.core_api.security import get_optional_user, get_user
 from airflow.plugins_manager import AirflowPlugin
 
 from tests_common.test_utils.config import conf_vars
 from tests_common.test_utils.db import clear_db_jobs
 from tests_common.test_utils.mock_plugins import mock_plugin_manager
+from tests_common.test_utils.paths import AIRFLOW_CORE_SOURCES_PATH
 
 pytestmark = pytest.mark.db_test
 
@@ -71,6 +83,7 @@ class TestStreamingEndpointSessionScope:
         allowed = {
             "airflow.api_fastapi.core_api.routes.public.log.get_log",
             "airflow.api_fastapi.core_api.routes.public.dag_run.wait_dag_run_until_finished",
+            "airflow.api_fastapi.core_api.routes.ui.deadlines.get_callback_logs",
         }
 
         app = create_app()
@@ -319,3 +332,180 @@ class TestUiTranslationViews:
         response = self._client([TranslationPlugin()], tmp_path).get("/static/i18n/languages.json")
 
         assert response.headers["cache-control"] == "no-cache"
+
+
+class TestBaseReactAppPreload:
+    def test_lists_only_global_base_react_apps(self):
+        class BasePlugin(AirflowPlugin):
+            name = "base_plugin"
+            react_apps = [
+                {"name": "Bar", "bundle_url": "/bar/main.js", "destination": "base"},
+                {"name": "Tab", "bundle_url": "/bar/tab.js", "destination": "dag"},
+            ]
+
+        class TeamPlugin(AirflowPlugin):
+            name = "team_plugin"
+            team_name = "team_a"
+            react_apps = [{"name": "TeamBar", "bundle_url": "/team/main.js", "destination": "base"}]
+
+        with mock_plugin_manager(plugins=[BasePlugin(), TeamPlugin()]):
+            assert base_react_app_bundle_urls() == ["/bar/main.js"]
+
+    @staticmethod
+    def _render(template: str, preload_bundle_urls: list[str]) -> str:
+        app = FastAPI()
+        templates = Jinja2Templates(directory=AIRFLOW_CORE_SOURCES_PATH / "airflow/ui")
+
+        @app.get("/")
+        def index(request: Request):
+            return templates.TemplateResponse(
+                request,
+                template,
+                {"backend_server_base_url": "/prefix/", "preload_bundle_urls": preload_bundle_urls},
+            )
+
+        return TestClient(app).get("/").text
+
+    def test_lists_nothing_without_base_react_apps(self):
+        class NavPlugin(AirflowPlugin):
+            name = "nav_plugin"
+            react_apps = [{"name": "Page", "bundle_url": "/page/main.js", "destination": "nav"}]
+
+        with mock_plugin_manager(plugins=[NavPlugin()]):
+            assert base_react_app_bundle_urls() == []
+
+    @pytest.mark.parametrize("template", ["index.html", "dev/index.html"])
+    def test_index_preloads_each_bundle_after_the_base_tag(self, template):
+        html = self._render(template, ["/bar/main.js?a=1&b=2", "https://cdn.example.com/x.js"])
+
+        assert '<link rel="modulepreload" href="/bar/main.js?a=1&amp;b=2" />' in html
+        assert '<link rel="modulepreload" href="https://cdn.example.com/x.js" />' in html
+        assert html.index("<base ") < html.index('rel="modulepreload"')
+
+    @pytest.mark.parametrize("template", ["index.html", "dev/index.html"])
+    def test_index_has_no_preload_without_base_bundles(self, template):
+        assert "modulepreload" not in self._render(template, [])
+
+    def test_index_escapes_a_bundle_url(self):
+        html = self._render("index.html", ['/x.js" onload="alert(1)'])
+
+        assert 'onload="alert(1)"' not in html
+
+
+class TestWebappAuthentication:
+    def test_unauthenticated_page_redirects_before_serving_ui(self, unauthenticated_test_client):
+        response = unauthenticated_test_client.get(
+            "/dags/example?state=running",
+            headers={"Accept": "text/html"},
+            follow_redirects=False,
+        )
+
+        assert response.status_code == 302
+        assert response.headers["cache-control"] == "no-store"
+        location = urlsplit(response.headers["location"])
+        assert location.path == "/api/v2/auth/login"
+        assert parse_qs(location.query) == {"next": ["/dags/example?state=running"]}
+
+    def test_invalid_session_redirect_clears_cookie(self, unauthenticated_test_client):
+        unauthenticated_test_client.cookies.set(COOKIE_NAME_JWT_TOKEN, "invalid-token")
+
+        response = unauthenticated_test_client.get(
+            "/dags/example",
+            headers={"Accept": "text/html"},
+            follow_redirects=False,
+        )
+
+        assert response.status_code == 302
+        assert any(
+            cookie.startswith(f'{COOKIE_NAME_JWT_TOKEN}=""') and "Max-Age=0" in cookie
+            for cookie in response.headers.get_list("set-cookie")
+        )
+
+    @patch.object(
+        Jinja2Templates,
+        "TemplateResponse",
+        autospec=True,
+        return_value=HTMLResponse("<html></html>"),
+    )
+    def test_authenticated_page_serves_ui(self, mock_template_response, test_client):
+        response = test_client.get("/dags/example", headers={"Accept": "text/html"})
+
+        assert response.status_code == 200
+        assert response.headers["content-type"].startswith("text/html")
+        mock_template_response.assert_called_once()
+
+    @patch.object(
+        Jinja2Templates,
+        "TemplateResponse",
+        autospec=True,
+        return_value=HTMLResponse("<html></html>"),
+    )
+    def test_non_page_request_is_not_redirected(self, mock_template_response, unauthenticated_test_client):
+        response = unauthenticated_test_client.get(
+            "/favicon.ico",
+            headers={"Accept": "image/avif,image/webp,image/png"},
+            follow_redirects=False,
+        )
+
+        assert response.status_code == 200
+        mock_template_response.assert_called_once()
+
+    def test_redirect_preserves_root_path_once(self):
+        app = FastAPI(root_path="/airflow")
+        app.dependency_overrides[get_optional_user] = lambda: None
+        init_views(app)
+        client = TestClient(app, root_path="/airflow")
+
+        response = client.get(
+            "/airflow/dags/example?state=running",
+            headers={"Accept": "text/html"},
+            follow_redirects=False,
+        )
+
+        location = urlsplit(response.headers["location"])
+        assert location.path == "/airflow/api/v2/auth/login"
+        assert parse_qs(location.query) == {"next": ["/airflow/dags/example?state=running"]}
+
+    def test_redirect_ignores_login_routes_of_apps_mounted_first(self):
+        """Auth manager and plugin apps are mounted before the core routes; their `login` route must not win."""
+        mounted_app = FastAPI()
+
+        @mounted_app.get("/login")
+        def login():
+            return {}
+
+        app = FastAPI()
+        app.dependency_overrides[get_optional_user] = lambda: None
+        app.mount("/auth", mounted_app)
+        init_views(app)
+
+        response = TestClient(app).get(
+            "/dags/example", headers={"Accept": "text/html"}, follow_redirects=False
+        )
+
+        assert urlsplit(response.headers["location"]).path == "/api/v2/auth/login"
+
+
+class TestMiddlewareInitialisation:
+    @patch("airflow.api_fastapi.app.get_auth_manager")
+    def test_jwt_refresh_middleware_init(self, mock_get_auth_manager):
+        app = FastAPI()
+        auth_manager = MagicMock(spec=BaseAuthManager)
+        mock_jwt_middleware = Mock()
+        auth_manager.get_jwt_refresh_middleware.return_value = [(mock_jwt_middleware, {})]
+        auth_manager.get_fastapi_middlewares.return_value = []
+        mock_get_auth_manager.return_value = auth_manager
+        init_middlewares(app)
+        auth_manager.get_jwt_refresh_middleware.assert_called_once()
+        assert [m.cls for m in app.user_middleware] == [GZipMiddleware, mock_jwt_middleware]
+
+    @patch("airflow.api_fastapi.app.get_auth_manager")
+    def test_no_jwt_refresh_middleware_init(self, mock_get_auth_manager):
+        app = FastAPI()
+        auth_manager = MagicMock(spec=BaseAuthManager)
+        auth_manager.get_jwt_refresh_middleware.return_value = []
+        auth_manager.get_fastapi_middlewares.return_value = []
+        mock_get_auth_manager.return_value = auth_manager
+        init_middlewares(app)
+        auth_manager.get_jwt_refresh_middleware.assert_called_once()
+        assert [m.cls for m in app.user_middleware] == [GZipMiddleware]

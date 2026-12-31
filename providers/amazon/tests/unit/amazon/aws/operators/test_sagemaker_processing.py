@@ -17,9 +17,11 @@
 from __future__ import annotations
 
 from unittest import mock
+from unittest.mock import ANY
 
 import pytest
 from botocore.exceptions import ClientError
+from botocore.response import StreamingBody
 
 from airflow.providers.amazon.aws.hooks.sagemaker import SageMakerHook
 from airflow.providers.amazon.aws.operators import sagemaker
@@ -32,6 +34,7 @@ from airflow.providers.common.compat.openlineage.facet import Dataset
 from airflow.providers.common.compat.sdk import AirflowException, TaskDeferred
 from airflow.providers.openlineage.extractors import OperatorLineage
 
+from unit.amazon.aws.utils.boto_specs import get_client_class
 from unit.amazon.aws.utils.test_template_fields import validate_template_fields
 
 CREATE_PROCESSING_PARAMS: dict = {
@@ -112,14 +115,141 @@ class TestSageMakerProcessingOperator:
             task_id="test_sagemaker_operator", wait_for_completion=True, check_interval=5, deferrable=True
         )
 
-    @mock.patch.object(SageMakerHook, "describe_processing_job")
-    @mock.patch.object(SageMakerHook, "count_processing_jobs_by_name", return_value=0)
+    @mock.patch.object(SageMakerHook, "stop_processing_job", autospec=True)
+    def test_on_kill_does_nothing_by_default(self, mock_stop):
+        op = SageMakerProcessingOperator(**self.processing_config_kwargs, config=CREATE_PROCESSING_PARAMS)
+        op._processing_job_name = "job_name"
+
+        op.on_kill()
+
+        mock_stop.assert_not_called()
+
+    @mock.patch.object(SageMakerHook, "stop_processing_job", autospec=True)
+    def test_on_kill_does_nothing_before_the_job_is_submitted(self, mock_stop):
+        op = SageMakerProcessingOperator(
+            **self.processing_config_kwargs,
+            config=CREATE_PROCESSING_PARAMS,
+            cancel_on_kill=True,
+        )
+
+        op.on_kill()
+
+        mock_stop.assert_not_called()
+
+    @mock.patch.object(SageMakerHook, "stop_processing_job", autospec=True)
+    @mock.patch.object(SageMakerHook, "describe_processing_job", autospec=True)
+    @mock.patch.object(SageMakerHook, "count_processing_jobs_by_name", return_value=0, autospec=True)
+    @mock.patch.object(SageMakerHook, "create_processing_job", autospec=True)
+    @mock.patch.object(sagemaker, "serialize", return_value="", autospec=True)
+    def test_on_kill_stops_a_job_killed_during_submit(self, _, mock_create, __, mock_desc, mock_stop):
+        # Only holds while the name is recorded before the submit call.
+        mock_desc.side_effect = [ClientError({"Error": {"Code": "ValidationException"}}, "op"), None]
+        op = SageMakerProcessingOperator(
+            task_id="test_sagemaker_operator",
+            config=CREATE_PROCESSING_PARAMS,
+            wait_for_completion=True,
+            check_interval=5,
+            cancel_on_kill=True,
+        )
+        mock_create.side_effect = lambda _self, *args, **kwargs: (
+            op.on_kill(),
+            {"ProcessingJobArn": "test_arn", "ResponseMetadata": {"HTTPStatusCode": 200}},
+        )[1]
+
+        op.execute(None)
+
+        mock_stop.assert_called_once_with(ANY, "job_name")
+
+    @mock.patch.object(SageMakerHook, "stop_processing_job", autospec=True)
+    @mock.patch.object(SageMakerHook, "describe_processing_job", autospec=True)
+    @mock.patch.object(SageMakerHook, "count_processing_jobs_by_name", return_value=0, autospec=True)
     @mock.patch.object(
         SageMakerHook,
         "create_processing_job",
         return_value={"ProcessingJobArn": "test_arn", "ResponseMetadata": {"HTTPStatusCode": 200}},
+        autospec=True,
     )
-    @mock.patch.object(sagemaker, "serialize", return_value="")
+    @mock.patch.object(sagemaker, "serialize", return_value="", autospec=True)
+    def test_on_kill_stops_the_renamed_job(self, _, mock_create, __, mock_desc, mock_stop):
+        # The name is rewritten with a timestamp suffix when one already exists; on_kill has to stop
+        # the name that was actually submitted, not the one in the config.
+        mock_desc.side_effect = [None, ClientError({"Error": {"Code": "ValidationException"}}, "op"), None]
+        op = SageMakerProcessingOperator(
+            **self.processing_config_kwargs,
+            config=CREATE_PROCESSING_PARAMS,
+            cancel_on_kill=True,
+        )
+
+        op.execute(None)
+        op.on_kill()
+
+        submitted_name = op.config["ProcessingJobName"]
+        assert submitted_name != "job_name"
+        mock_stop.assert_called_once_with(ANY, submitted_name)
+
+    @pytest.mark.parametrize(
+        ("status", "stops"),
+        [("timeout", True), ("failed", False), ("stopped", False)],
+    )
+    @mock.patch.object(SageMakerHook, "stop_processing_job", autospec=True)
+    def test_execute_complete_stops_a_job_left_running_by_a_timeout(self, mock_stop, status, stops):
+        op = SageMakerProcessingOperator(
+            **self.processing_config_kwargs,
+            config=CREATE_PROCESSING_PARAMS,
+            cancel_on_kill=True,
+        )
+
+        with pytest.raises(AirflowException):
+            op.execute_complete(None, {"status": status, "job_name": "job_name"})
+
+        if stops:
+            mock_stop.assert_called_once_with(ANY, "job_name")
+        else:
+            mock_stop.assert_not_called()
+
+    @mock.patch.object(SageMakerHook, "stop_processing_job", autospec=True)
+    def test_execute_complete_leaves_the_job_alone_when_the_flag_is_off(self, mock_stop):
+        op = SageMakerProcessingOperator(**self.processing_config_kwargs, config=CREATE_PROCESSING_PARAMS)
+
+        with pytest.raises(AirflowException):
+            op.execute_complete(None, {"status": "timeout", "job_name": "job_name"})
+
+        mock_stop.assert_not_called()
+
+    @pytest.mark.parametrize("cancel_on_kill", [True, False])
+    @mock.patch.object(SageMakerHook, "describe_processing_job", autospec=True)
+    @mock.patch.object(SageMakerHook, "count_processing_jobs_by_name", return_value=0, autospec=True)
+    @mock.patch.object(
+        SageMakerHook,
+        "create_processing_job",
+        return_value={"ProcessingJobArn": "test_arn", "ResponseMetadata": {"HTTPStatusCode": 200}},
+        autospec=True,
+    )
+    def test_deferred_trigger_receives_stop_on_kill(self, mock_create, __, mock_desc, cancel_on_kill):
+        mock_desc.side_effect = [
+            ClientError({"Error": {"Code": "ValidationException"}}, "op"),
+            {"ProcessingJobStatus": "InProgress"},
+        ]
+        op = SageMakerProcessingOperator(
+            **self.defer_processing_config_kwargs,
+            config=CREATE_PROCESSING_PARAMS,
+            cancel_on_kill=cancel_on_kill,
+        )
+
+        with pytest.raises(TaskDeferred) as exc:
+            op.execute(None)
+
+        assert exc.value.trigger.cancel_on_kill is cancel_on_kill
+
+    @mock.patch.object(SageMakerHook, "describe_processing_job", autospec=True)
+    @mock.patch.object(SageMakerHook, "count_processing_jobs_by_name", return_value=0, autospec=True)
+    @mock.patch.object(
+        SageMakerHook,
+        "create_processing_job",
+        return_value={"ProcessingJobArn": "test_arn", "ResponseMetadata": {"HTTPStatusCode": 200}},
+        autospec=True,
+    )
+    @mock.patch.object(sagemaker, "serialize", return_value="", autospec=True)
     def test_integer_fields_without_stopping_condition(self, _, __, ___, mock_desc):
         mock_desc.side_effect = [ClientError({"Error": {"Code": "ValidationException"}}, "op"), None]
         sagemaker = SageMakerProcessingOperator(
@@ -132,14 +262,15 @@ class TestSageMakerProcessingOperator:
         for key1, key2, key3 in EXPECTED_INTEGER_FIELDS:
             assert sagemaker.config[key1][key2][key3] == int(sagemaker.config[key1][key2][key3])
 
-    @mock.patch.object(SageMakerHook, "describe_processing_job")
-    @mock.patch.object(SageMakerHook, "count_processing_jobs_by_name", return_value=0)
+    @mock.patch.object(SageMakerHook, "describe_processing_job", autospec=True)
+    @mock.patch.object(SageMakerHook, "count_processing_jobs_by_name", return_value=0, autospec=True)
     @mock.patch.object(
         SageMakerHook,
         "create_processing_job",
         return_value={"ProcessingJobArn": "test_arn", "ResponseMetadata": {"HTTPStatusCode": 200}},
+        autospec=True,
     )
-    @mock.patch.object(sagemaker, "serialize", return_value="")
+    @mock.patch.object(sagemaker, "serialize", return_value="", autospec=True)
     def test_integer_fields_with_stopping_condition(self, _, __, ___, mock_desc):
         mock_desc.side_effect = [ClientError({"Error": {"Code": "ValidationException"}}, "op"), None]
         sagemaker = SageMakerProcessingOperator(
@@ -156,14 +287,15 @@ class TestSageMakerProcessingOperator:
             else:
                 assert sagemaker.config[key1][key2] == int(sagemaker.config[key1][key2])
 
-    @mock.patch.object(SageMakerHook, "describe_processing_job")
-    @mock.patch.object(SageMakerHook, "count_processing_jobs_by_name", return_value=0)
+    @mock.patch.object(SageMakerHook, "describe_processing_job", autospec=True)
+    @mock.patch.object(SageMakerHook, "count_processing_jobs_by_name", return_value=0, autospec=True)
     @mock.patch.object(
         SageMakerHook,
         "create_processing_job",
         return_value={"ProcessingJobArn": "test_arn", "ResponseMetadata": {"HTTPStatusCode": 200}},
+        autospec=True,
     )
-    @mock.patch.object(sagemaker, "serialize", return_value="")
+    @mock.patch.object(sagemaker, "serialize", return_value="", autospec=True)
     def test_execute(self, _, mock_processing, __, mock_desc):
         mock_desc.side_effect = [ClientError({"Error": {"Code": "ValidationException"}}, "op"), None]
         sagemaker = SageMakerProcessingOperator(
@@ -171,17 +303,22 @@ class TestSageMakerProcessingOperator:
         )
         sagemaker.execute(None)
         mock_processing.assert_called_once_with(
-            CREATE_PROCESSING_PARAMS, wait_for_completion=False, check_interval=5, max_ingestion_time=None
+            ANY,
+            CREATE_PROCESSING_PARAMS,
+            wait_for_completion=False,
+            check_interval=5,
+            max_ingestion_time=None,
         )
 
-    @mock.patch.object(SageMakerHook, "describe_processing_job")
-    @mock.patch.object(SageMakerHook, "count_processing_jobs_by_name", return_value=0)
+    @mock.patch.object(SageMakerHook, "describe_processing_job", autospec=True)
+    @mock.patch.object(SageMakerHook, "count_processing_jobs_by_name", return_value=0, autospec=True)
     @mock.patch.object(
         SageMakerHook,
         "create_processing_job",
         return_value={"ProcessingJobArn": "test_arn", "ResponseMetadata": {"HTTPStatusCode": 200}},
+        autospec=True,
     )
-    @mock.patch.object(sagemaker, "serialize", return_value="")
+    @mock.patch.object(sagemaker, "serialize", return_value="", autospec=True)
     def test_execute_with_stopping_condition(self, _, mock_processing, __, mock_desc):
         mock_desc.side_effect = [ClientError({"Error": {"Code": "ValidationException"}}, "op"), None]
         sagemaker = SageMakerProcessingOperator(
@@ -189,17 +326,19 @@ class TestSageMakerProcessingOperator:
         )
         sagemaker.execute(None)
         mock_processing.assert_called_once_with(
+            ANY,
             CREATE_PROCESSING_PARAMS_WITH_STOPPING_CONDITION,
             wait_for_completion=False,
             check_interval=5,
             max_ingestion_time=None,
         )
 
-    @mock.patch.object(SageMakerHook, "describe_processing_job")
+    @mock.patch.object(SageMakerHook, "describe_processing_job", autospec=True)
     @mock.patch.object(
         SageMakerHook,
         "create_processing_job",
         return_value={"ProcessingJobArn": "test_arn", "ResponseMetadata": {"HTTPStatusCode": 404}},
+        autospec=True,
     )
     def test_execute_with_failure(self, _, mock_desc):
         mock_desc.side_effect = [ClientError({"Error": {"Code": "ValidationException"}}, "op"), None]
@@ -209,10 +348,13 @@ class TestSageMakerProcessingOperator:
         with pytest.raises(AirflowException):
             sagemaker.execute(None)
 
-    @mock.patch.object(SageMakerHook, "describe_processing_job")
-    @mock.patch.object(SageMakerHook, "count_processing_jobs_by_name", return_value=1)
+    @mock.patch.object(SageMakerHook, "describe_processing_job", autospec=True)
+    @mock.patch.object(SageMakerHook, "count_processing_jobs_by_name", return_value=1, autospec=True)
     @mock.patch.object(
-        SageMakerHook, "create_processing_job", return_value={"ResponseMetadata": {"HTTPStatusCode": 200}}
+        SageMakerHook,
+        "create_processing_job",
+        return_value={"ResponseMetadata": {"HTTPStatusCode": 200}},
+        autospec=True,
     )
     def test_execute_with_existing_job_timestamp(self, mock_create_processing_job, _, mock_desc):
         mock_desc.side_effect = [None, ClientError({"Error": {"Code": "ValidationException"}}, "op"), None]
@@ -226,16 +368,20 @@ class TestSageMakerProcessingOperator:
         # Expect to see ProcessingJobName suffixed because we return one existing job
         expected_config["ProcessingJobName"].startswith("job_name-")
         mock_create_processing_job.assert_called_once_with(
+            ANY,
             expected_config,
             wait_for_completion=False,
             check_interval=5,
             max_ingestion_time=None,
         )
 
-    @mock.patch.object(SageMakerHook, "describe_processing_job")
-    @mock.patch.object(SageMakerHook, "count_processing_jobs_by_name", return_value=1)
+    @mock.patch.object(SageMakerHook, "describe_processing_job", autospec=True)
+    @mock.patch.object(SageMakerHook, "count_processing_jobs_by_name", return_value=1, autospec=True)
     @mock.patch.object(
-        SageMakerHook, "create_processing_job", return_value={"ResponseMetadata": {"HTTPStatusCode": 200}}
+        SageMakerHook,
+        "create_processing_job",
+        return_value={"ResponseMetadata": {"HTTPStatusCode": 200}},
+        autospec=True,
     )
     def test_execute_with_existing_job_fail(self, _, __, ___):
         sagemaker = SageMakerProcessingOperator(
@@ -245,7 +391,7 @@ class TestSageMakerProcessingOperator:
         with pytest.raises(AirflowException):
             sagemaker.execute(None)
 
-    @mock.patch.object(SageMakerHook, "describe_processing_job")
+    @mock.patch.object(SageMakerHook, "describe_processing_job", autospec=True)
     def test_action_if_job_exists_validation(self, mock_client):
         with pytest.raises(AirflowException):
             SageMakerProcessingOperator(
@@ -255,7 +401,10 @@ class TestSageMakerProcessingOperator:
             )
 
     @mock.patch.object(
-        SageMakerHook, "describe_processing_job", return_value={"ProcessingJobStatus": "InProgress"}
+        SageMakerHook,
+        "describe_processing_job",
+        return_value={"ProcessingJobStatus": "InProgress"},
+        autospec=True,
     )
     @mock.patch.object(
         SageMakerHook,
@@ -264,8 +413,9 @@ class TestSageMakerProcessingOperator:
             "ProcessingJobArn": "test_arn",
             "ResponseMetadata": {"HTTPStatusCode": 200},
         },
+        autospec=True,
     )
-    @mock.patch.object(SageMakerBaseOperator, "_check_if_job_exists", return_value=False)
+    @mock.patch.object(SageMakerBaseOperator, "_check_if_job_exists", return_value=False, autospec=True)
     def test_operator_defer(self, mock_job_exists, mock_processing, mock_describe):
         sagemaker_operator = SageMakerProcessingOperator(
             **self.defer_processing_config_kwargs,
@@ -277,7 +427,10 @@ class TestSageMakerProcessingOperator:
         assert isinstance(exc.value.trigger, SageMakerTrigger), "Trigger is not a SagemakerTrigger"
 
     @mock.patch.object(
-        SageMakerHook, "describe_processing_job", return_value={"ProcessingJobStatus": "InProgress"}
+        SageMakerHook,
+        "describe_processing_job",
+        return_value={"ProcessingJobStatus": "InProgress"},
+        autospec=True,
     )
     @mock.patch.object(
         SageMakerHook,
@@ -286,8 +439,9 @@ class TestSageMakerProcessingOperator:
             "ProcessingJobArn": "test_arn",
             "ResponseMetadata": {"HTTPStatusCode": 200},
         },
+        autospec=True,
     )
-    @mock.patch.object(SageMakerBaseOperator, "_check_if_job_exists", return_value=False)
+    @mock.patch.object(SageMakerBaseOperator, "_check_if_job_exists", return_value=False, autospec=True)
     def test_deferred_trigger_receives_hook_configuration(
         self, mock_job_exists, mock_processing, mock_describe
     ):
@@ -306,16 +460,22 @@ class TestSageMakerProcessingOperator:
         assert exc.value.trigger.verify == VERIFY
         assert exc.value.trigger.botocore_config == BOTOCORE_CONFIG
 
-    @mock.patch("airflow.providers.amazon.aws.operators.sagemaker.SageMakerProcessingOperator.defer")
+    @mock.patch(
+        "airflow.providers.amazon.aws.operators.sagemaker.SageMakerProcessingOperator.defer", autospec=True
+    )
     @mock.patch.object(
-        SageMakerHook, "describe_processing_job", return_value={"ProcessingJobStatus": "Completed"}
+        SageMakerHook,
+        "describe_processing_job",
+        return_value={"ProcessingJobStatus": "Completed"},
+        autospec=True,
     )
     @mock.patch.object(
         SageMakerHook,
         "create_processing_job",
         return_value={"ProcessingJobArn": "test_arn", "ResponseMetadata": {"HTTPStatusCode": 200}},
+        autospec=True,
     )
-    @mock.patch.object(SageMakerBaseOperator, "_check_if_job_exists", return_value=False)
+    @mock.patch.object(SageMakerBaseOperator, "_check_if_job_exists", return_value=False, autospec=True)
     def test_operator_complete_before_defer(
         self, mock_job_exists, mock_processing, mock_describe, mock_defer
     ):
@@ -326,18 +486,22 @@ class TestSageMakerProcessingOperator:
         sagemaker_operator.execute(context=None)
         assert not mock_defer.called
 
-    @mock.patch("airflow.providers.amazon.aws.operators.sagemaker.SageMakerProcessingOperator.defer")
+    @mock.patch(
+        "airflow.providers.amazon.aws.operators.sagemaker.SageMakerProcessingOperator.defer", autospec=True
+    )
     @mock.patch.object(
         SageMakerHook,
         "describe_processing_job",
         return_value={"ProcessingJobStatus": "Failed", "FailureReason": "It failed"},
+        autospec=True,
     )
     @mock.patch.object(
         SageMakerHook,
         "create_processing_job",
         return_value={"ProcessingJobArn": "test_arn", "ResponseMetadata": {"HTTPStatusCode": 200}},
+        autospec=True,
     )
-    @mock.patch.object(SageMakerBaseOperator, "_check_if_job_exists", return_value=False)
+    @mock.patch.object(SageMakerBaseOperator, "_check_if_job_exists", return_value=False, autospec=True)
     def test_operator_failed_before_defer(
         self,
         mock_job_exists,
@@ -354,18 +518,22 @@ class TestSageMakerProcessingOperator:
 
         assert not mock_defer.called
 
-    @mock.patch("airflow.providers.amazon.aws.operators.sagemaker.SageMakerProcessingOperator.defer")
+    @mock.patch(
+        "airflow.providers.amazon.aws.operators.sagemaker.SageMakerProcessingOperator.defer", autospec=True
+    )
     @mock.patch.object(
         SageMakerHook,
         "describe_processing_job",
         return_value={"ProcessingJobStatus": "Stopped", "FailureReason": "It stopped"},
+        autospec=True,
     )
     @mock.patch.object(
         SageMakerHook,
         "create_processing_job",
         return_value={"ProcessingJobArn": "test_arn", "ResponseMetadata": {"HTTPStatusCode": 200}},
+        autospec=True,
     )
-    @mock.patch.object(SageMakerBaseOperator, "_check_if_job_exists", return_value=False)
+    @mock.patch.object(SageMakerBaseOperator, "_check_if_job_exists", return_value=False, autospec=True)
     def test_operator_stopped_before_defer(
         self,
         mock_job_exists,
@@ -391,14 +559,16 @@ class TestSageMakerProcessingOperator:
                 "Outputs": [{"S3Output": {"S3Uri": "s3://output-bucket/output-path"}}]
             },
         },
+        autospec=True,
     )
-    @mock.patch.object(SageMakerHook, "count_processing_jobs_by_name", return_value=0)
+    @mock.patch.object(SageMakerHook, "count_processing_jobs_by_name", return_value=0, autospec=True)
     @mock.patch.object(
         SageMakerHook,
         "create_processing_job",
         return_value={"ProcessingJobArn": "test_arn", "ResponseMetadata": {"HTTPStatusCode": 200}},
+        autospec=True,
     )
-    @mock.patch.object(SageMakerBaseOperator, "_check_if_job_exists", return_value=False)
+    @mock.patch.object(SageMakerBaseOperator, "_check_if_job_exists", return_value=False, autospec=True)
     def test_operator_openlineage_data(self, check_job_exists, mock_processing, _, mock_desc):
         sagemaker = SageMakerProcessingOperator(
             **self.processing_config_kwargs,
@@ -451,24 +621,28 @@ class TestSageMakerProcessingOperatorOutputFiles:
         SageMakerHook,
         "describe_processing_job",
         return_value={"ProcessingJobStatus": "Completed", "ProcessingJobName": "job_name"},
+        autospec=True,
     )
-    @mock.patch.object(SageMakerHook, "count_processing_jobs_by_name", return_value=0)
+    @mock.patch.object(SageMakerHook, "count_processing_jobs_by_name", return_value=0, autospec=True)
     @mock.patch.object(
         SageMakerHook,
         "create_processing_job",
         return_value={"ProcessingJobArn": "test_arn", "ResponseMetadata": {"HTTPStatusCode": 200}},
+        autospec=True,
     )
-    @mock.patch.object(SageMakerBaseOperator, "_check_if_job_exists", return_value=False)
+    @mock.patch.object(SageMakerBaseOperator, "_check_if_job_exists", return_value=False, autospec=True)
     def test_output_files_read_from_s3(self, _, mock_create, mock_count, mock_describe):
         """Output files are read from S3 and included in XCom return value."""
         evaluation_json = '{"metrics": {"mse": {"value": 5.33}}}'
 
-        mock_s3_client = mock.MagicMock()
+        mock_s3_client = mock.MagicMock(spec=get_client_class("s3"))
         mock_s3_client.get_object.return_value = {
-            "Body": mock.MagicMock(read=mock.MagicMock(return_value=evaluation_json.encode("utf-8")))
+            "Body": mock.MagicMock(
+                spec=StreamingBody, **{"read.return_value": evaluation_json.encode("utf-8")}
+            )
         }
 
-        with mock.patch.object(SageMakerHook, "get_session") as mock_session:
+        with mock.patch.object(SageMakerHook, "get_session", autospec=True) as mock_session:
             mock_session.return_value.client.return_value = mock_s3_client
 
             operator = SageMakerProcessingOperator(
@@ -488,14 +662,16 @@ class TestSageMakerProcessingOperatorOutputFiles:
         SageMakerHook,
         "describe_processing_job",
         return_value={"ProcessingJobStatus": "Completed", "ProcessingJobName": "job_name"},
+        autospec=True,
     )
-    @mock.patch.object(SageMakerHook, "count_processing_jobs_by_name", return_value=0)
+    @mock.patch.object(SageMakerHook, "count_processing_jobs_by_name", return_value=0, autospec=True)
     @mock.patch.object(
         SageMakerHook,
         "create_processing_job",
         return_value={"ProcessingJobArn": "test_arn", "ResponseMetadata": {"HTTPStatusCode": 200}},
+        autospec=True,
     )
-    @mock.patch.object(SageMakerBaseOperator, "_check_if_job_exists", return_value=False)
+    @mock.patch.object(SageMakerBaseOperator, "_check_if_job_exists", return_value=False, autospec=True)
     def test_no_output_files_returns_unchanged(self, _, mock_create, mock_count, mock_describe):
         """Without output_files_to_xcom kwarg, XCom return has no OutputFiles key."""
         operator = SageMakerProcessingOperator(
@@ -511,20 +687,22 @@ class TestSageMakerProcessingOperatorOutputFiles:
         SageMakerHook,
         "describe_processing_job",
         return_value={"ProcessingJobStatus": "Completed", "ProcessingJobName": "job_name"},
+        autospec=True,
     )
-    @mock.patch.object(SageMakerHook, "count_processing_jobs_by_name", return_value=0)
+    @mock.patch.object(SageMakerHook, "count_processing_jobs_by_name", return_value=0, autospec=True)
     @mock.patch.object(
         SageMakerHook,
         "create_processing_job",
         return_value={"ProcessingJobArn": "test_arn", "ResponseMetadata": {"HTTPStatusCode": 200}},
+        autospec=True,
     )
-    @mock.patch.object(SageMakerBaseOperator, "_check_if_job_exists", return_value=False)
+    @mock.patch.object(SageMakerBaseOperator, "_check_if_job_exists", return_value=False, autospec=True)
     def test_output_files_s3_error_does_not_fail_task(self, _, mock_create, mock_count, mock_describe):
         """S3 read failure sets _error key but does not raise."""
-        mock_s3_client = mock.MagicMock()
+        mock_s3_client = mock.MagicMock(spec=get_client_class("s3"))
         mock_s3_client.get_object.side_effect = Exception("NoSuchKey")
 
-        with mock.patch.object(SageMakerHook, "get_session") as mock_session:
+        with mock.patch.object(SageMakerHook, "get_session", autospec=True) as mock_session:
             mock_session.return_value.client.return_value = mock_s3_client
 
             operator = SageMakerProcessingOperator(
@@ -541,14 +719,16 @@ class TestSageMakerProcessingOperatorOutputFiles:
         SageMakerHook,
         "describe_processing_job",
         return_value={"ProcessingJobStatus": "Completed", "ProcessingJobName": "job_name"},
+        autospec=True,
     )
-    @mock.patch.object(SageMakerHook, "count_processing_jobs_by_name", return_value=0)
+    @mock.patch.object(SageMakerHook, "count_processing_jobs_by_name", return_value=0, autospec=True)
     @mock.patch.object(
         SageMakerHook,
         "create_processing_job",
         return_value={"ProcessingJobArn": "test_arn", "ResponseMetadata": {"HTTPStatusCode": 200}},
+        autospec=True,
     )
-    @mock.patch.object(SageMakerBaseOperator, "_check_if_job_exists", return_value=False)
+    @mock.patch.object(SageMakerBaseOperator, "_check_if_job_exists", return_value=False, autospec=True)
     def test_output_files_no_matching_output_logs_warning(self, _, mock_create, mock_count, mock_describe):
         """Output file referencing a non-existent output_name is skipped gracefully."""
         bad_output_files = [
@@ -574,7 +754,7 @@ class TestSageMakerProcessingOperatorOutputFiles:
             config=CREATE_PROCESSING_PARAMS,
             output_files_to_xcom=[{"result_name": "Report", "output_name": "evaluation"}],  # no file_name
         )
-        with mock.patch.object(SageMakerHook, "get_session"):
+        with mock.patch.object(SageMakerHook, "get_session", autospec=True):
             with pytest.raises(ValueError, match="missing required keys"):
                 op._read_output_files()
 
@@ -582,22 +762,24 @@ class TestSageMakerProcessingOperatorOutputFiles:
         SageMakerHook,
         "describe_processing_job",
         return_value={"ProcessingJobStatus": "Completed", "ProcessingJobName": "job_name"},
+        autospec=True,
     )
-    @mock.patch.object(SageMakerHook, "count_processing_jobs_by_name", return_value=0)
+    @mock.patch.object(SageMakerHook, "count_processing_jobs_by_name", return_value=0, autospec=True)
     @mock.patch.object(
         SageMakerHook,
         "create_processing_job",
         return_value={"ProcessingJobArn": "test_arn", "ResponseMetadata": {"HTTPStatusCode": 200}},
+        autospec=True,
     )
-    @mock.patch.object(SageMakerBaseOperator, "_check_if_job_exists", return_value=False)
+    @mock.patch.object(SageMakerBaseOperator, "_check_if_job_exists", return_value=False, autospec=True)
     def test_output_files_invalid_json_sets_error(self, _, mock_create, mock_count, mock_describe):
         """A non-JSON file sets an 'Invalid JSON' error but does not fail the task."""
-        mock_s3_client = mock.MagicMock()
+        mock_s3_client = mock.MagicMock(spec=get_client_class("s3"))
         mock_s3_client.get_object.return_value = {
-            "Body": mock.MagicMock(read=mock.MagicMock(return_value=b"col1,col2\n1,2\n"))
+            "Body": mock.MagicMock(spec=StreamingBody, **{"read.return_value": b"col1,col2\n1,2\n"})
         }
 
-        with mock.patch.object(SageMakerHook, "get_session") as mock_session:
+        with mock.patch.object(SageMakerHook, "get_session", autospec=True) as mock_session:
             mock_session.return_value.client.return_value = mock_s3_client
 
             operator = SageMakerProcessingOperator(
@@ -613,23 +795,25 @@ class TestSageMakerProcessingOperatorOutputFiles:
         SageMakerHook,
         "describe_processing_job",
         return_value={"ProcessingJobStatus": "Completed", "ProcessingJobName": "job_name"},
+        autospec=True,
     )
-    @mock.patch.object(SageMakerHook, "count_processing_jobs_by_name", return_value=0)
+    @mock.patch.object(SageMakerHook, "count_processing_jobs_by_name", return_value=0, autospec=True)
     @mock.patch.object(
         SageMakerHook,
         "create_processing_job",
         return_value={"ProcessingJobArn": "test_arn", "ResponseMetadata": {"HTTPStatusCode": 200}},
+        autospec=True,
     )
-    @mock.patch.object(SageMakerBaseOperator, "_check_if_job_exists", return_value=False)
+    @mock.patch.object(SageMakerBaseOperator, "_check_if_job_exists", return_value=False, autospec=True)
     def test_output_files_not_found_sets_error(self, _, mock_create, mock_count, mock_describe):
         """A missing S3 object (NoSuchKey) sets a 'File not found' error but does not fail the task."""
-        mock_s3_client = mock.MagicMock()
+        mock_s3_client = mock.MagicMock(spec=get_client_class("s3"))
         mock_s3_client.get_object.side_effect = ClientError(
             {"Error": {"Code": "NoSuchKey", "Message": "The specified key does not exist."}},
             "GetObject",
         )
 
-        with mock.patch.object(SageMakerHook, "get_session") as mock_session:
+        with mock.patch.object(SageMakerHook, "get_session", autospec=True) as mock_session:
             mock_session.return_value.client.return_value = mock_s3_client
 
             operator = SageMakerProcessingOperator(

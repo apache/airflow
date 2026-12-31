@@ -16,6 +16,7 @@
 # under the License.
 from __future__ import annotations
 
+import json
 import logging
 import os
 import signal
@@ -78,9 +79,9 @@ else:
     from setproctitle import setproctitle
 
 
-def _make_task_temp_file(prefix: str) -> tuple[IO[bytes], Path]:
-    """Create a named temporary file for task output capture and return the open file and its path."""
-    f = tempfile.NamedTemporaryFile(prefix=prefix, suffix=".log", delete=False)
+def _make_task_temp_file(prefix: str, suffix: str = ".log") -> tuple[IO[bytes], Path]:
+    """Create a named temporary file for a task and return the open file and its path."""
+    f = tempfile.NamedTemporaryFile(prefix=prefix, suffix=suffix, delete=False)
     return f, Path(f.name)
 
 
@@ -291,6 +292,7 @@ class EdgeWorker:
                     task=job.edge_job.key,
                     log_chunk_time=timezone.utcnow(),
                     log_chunk_data=f"{message}\n",
+                    task_instance_id=job.edge_job.task_instance_id,
                 )
             except Exception:
                 logger.exception("Failed to push drain notice to task log for %s", job.edge_job.identifier)
@@ -470,7 +472,7 @@ class EdgeWorker:
         # would be misreported as success by the parent's ``Job.is_success`` check.
         sys.exit(exit_code)
 
-    def _launch_job_subprocess(self, workload: ExecuteTypeBody) -> tuple[subprocess.Popen, Path]:
+    def _launch_job_subprocess(self, workload: ExecuteTypeBody) -> tuple[subprocess.Popen, Path, Path]:
         """Launch workload via a fresh Python interpreter (subprocess.Popen)."""
         env = os.environ.copy()
         if self._execution_api_server_url:
@@ -481,14 +483,21 @@ class EdgeWorker:
         # it task-scoped instead of inheriting the worker's stderr/stdout; supervisor startup
         # failures should be pushed to the task log, not only the worker/container log.
         stderr_file, stderr_file_path = _make_task_temp_file("airflow-edge-task-stderr-")
+        workload_file_path: Path | None = None
         try:
+            # Hand the workload over in a file (mode 0600). It stays until the process has ended,
+            # because the child reads it at some point after it has started.
+            workload_file, workload_file_path = _make_task_temp_file("airflow-edge-workload-", ".json")
+            with workload_file:
+                # json.dumps() writes ASCII only: the child opens the file with the locale's encoding.
+                workload_file.write(json.dumps(json.loads(workload.model_dump_json())).encode())
             process = subprocess.Popen(
                 [
                     sys.executable,
                     "-m",
                     "airflow.sdk.execution_time.execute_workload",
-                    "--json-string",
-                    workload.model_dump_json(),
+                    "--json-path",
+                    str(workload_file_path),
                 ],
                 env=env,
                 start_new_session=True,
@@ -496,6 +505,8 @@ class EdgeWorker:
             )
         except Exception:
             stderr_file_path.unlink(missing_ok=True)
+            if workload_file_path:
+                workload_file_path.unlink(missing_ok=True)
             raise
         finally:
             # Close the parent's copy of the fd. Popen already dup2()'d it into the child,
@@ -507,7 +518,7 @@ class EdgeWorker:
             process.pid,
             workload.display_name if AIRFLOW_V_3_3_PLUS else workload.ti.id,
         )
-        return process, stderr_file_path
+        return process, stderr_file_path, workload_file_path
 
     def _launch_job_fork(self, workload: ExecuteTypeBody) -> tuple[Process, Path]:
         """Launch workload by forking the current process (multiprocessing.Process)."""
@@ -545,8 +556,14 @@ class EdgeWorker:
         if use_new_interpreter:
             # Fresh subprocess path: spawn a new Python interpreter; no shared memory with parent
             # Technically safer and more robust, but with more overhead
-            subprocess_process, stderr_file_path = self._launch_job_subprocess(workload)
-            return Job(edge_job, subprocess_process, logfile, stderr_file_path=stderr_file_path)
+            subprocess_process, stderr_file_path, workload_file_path = self._launch_job_subprocess(workload)
+            return Job(
+                edge_job,
+                subprocess_process,
+                logfile,
+                stderr_file_path=stderr_file_path,
+                workload_file_path=workload_file_path,
+            )
         # Fork path: clone the current process; child inherits parent memory
         fork_process, error_file_path = self._launch_job_fork(workload)
         return Job(edge_job, fork_process, logfile, stderr_file_path=error_file_path)
@@ -576,11 +593,19 @@ class EdgeWorker:
                             task=job.edge_job.key,
                             log_chunk_time=timezone.utcnow(),
                             log_chunk_data=chunk_data,
+                            task_instance_id=job.edge_job.task_instance_id,
                         )
         except (FileNotFoundError, OSError):
             logger.exception("Log file %s vanished while reading, ignoring.", job.logfile)
             # Swallow the exception; the file may have been removed by log rotation or cleanup while we were reading it.
             # We'll catch up on the next heartbeat/log push or file was uploaded by log integration in parallel.
+        except Exception:
+            # Log pushing is best effort. The job state must still reach the central site, or the job
+            # stays RUNNING there until [scheduler] task_instance_heartbeat_timeout passes.
+            logger.exception(
+                "Failed to push logs of %s to the central site. This part of the log will not be sent again.",
+                job.edge_job.identifier,
+            )
 
     async def start(self):
         """Start the execution in a loop until terminated."""
@@ -689,9 +714,8 @@ class EdgeWorker:
         logger.info("Received job: %s", edge_job.identifier)
 
         workload: ExecuteTypeBody = edge_job.command
-        if TYPE_CHECKING:
-            assert workload.log_path  # We need to assume this is defined in here
-        logfile = Path(self.base_log_folder, workload.log_path)
+        log_path = getattr(workload, "log_path", None) or f"{edge_job.dag_id}/{edge_job.task_id}.log"
+        logfile = Path(self.base_log_folder, log_path)
         job = self._launch_job(edge_job, workload, logfile)
         self.jobs.append(job)
         try:
@@ -725,11 +749,19 @@ class EdgeWorker:
                 logger.error("Job failed: %s with:\n%s", job.edge_job.identifier, ex_txt)
 
                 # Push it upwards to logs for better diagnostic as well
-                await logs_push(
-                    task=job.edge_job.key,
-                    log_chunk_time=timezone.utcnow(),
-                    log_chunk_data=f"Error executing job:\n{ex_txt}",
-                )
+                if getattr(job.edge_job.command, "log_path", None):
+                    try:
+                        await logs_push(
+                            task=job.edge_job.key,
+                            log_chunk_time=timezone.utcnow(),
+                            log_chunk_data=f"Error executing job:\n{ex_txt}",
+                            task_instance_id=job.edge_job.task_instance_id,
+                        )
+                    except Exception:
+                        logger.exception(
+                            "Failed to push the error message of %s to the central site.",
+                            job.edge_job.identifier,
+                        )
                 await jobs_set_state(
                     job.edge_job.key, TaskInstanceState.FAILED, task_instance_id=job.edge_job.task_instance_id
                 )

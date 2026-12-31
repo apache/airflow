@@ -27,6 +27,39 @@
 Changelog
 ---------
 
+7.0.1
+.....
+
+.. note::
+  When the remote path is a symbolic link, ``SFTPHookAsync.retrieve_file`` now
+  downloads the target contents to the local path. If your task needs a local
+  symbolic link, create it explicitly after downloading the file.
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Fix SFTP pattern timestamp comparisons with non-UTC settings (#73386)``
+* ``Close SSH connection when SFTPClientPool fails to start SFTP (#79798)``
+* ``Download files whose size the server omits in SFTPHookAsync (#79722)``
+* ``Stream remote content in SFTPHookAsync.retrieve_file for path targets (#78268)``
+
+Doc-only
+~~~~~~~~
+
+* ``Normalize the license header format in the provider documentation files (#75838)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``[main] Upgrade important CI environment (#78534)``
+   * ``Prepare providers release 2026-12-18 (#79320)``
+   * ``Prepare providers release 2026-12-01 (#77912)``
+   * ``[main] Upgrade important CI environment (#76278)``
+   * ``Remove duplicate SFTP missing-file sensor test (#75901)``
+   * ``Cap the workers of the SFTP concurrent directory transfer test (#74888)``
+
+7.0.0
+.....
+
 .. warning::
   The ``no_host_key_check`` connection extra now defaults to ``false``. A connection to a host that has
   no entry in the known hosts file is refused unless host key verification is disabled explicitly or a
@@ -42,6 +75,31 @@ Changelog
   The previously undocumented ``ignore_hostkey_verification`` extra is now honoured as a deprecated alias
   for ``no_host_key_check`` and emits a ``DeprecationWarning``. It had no effect before: connections that
   set it were relying on the old permissive default rather than on the setting itself.
+
+Breaking changes
+~~~~~~~~~~~~~~~~
+
+* ``Verify SSH host keys by default in SSH and SFTP hooks (#73419)``
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Fix concurrent SFTP directory transfers dropping parent hook's connection overrides (#73647)``
+
+Misc
+~~~~
+
+* ``Drop support for Python 3.10 (#74157)``
+
+Doc-only
+~~~~~~~~
+
+* ``Update provider READMEs for the Python 3.11 baseline (#74158)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Apply ruff Python 3.11 fixes to providers (#74155)``
+   * ``[main] Upgrade important CI environment (#73629)``
 
 6.1.0
 .....

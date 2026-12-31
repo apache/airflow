@@ -32,6 +32,81 @@ For example, to set resources on workers for CeleryExecutor:
          limits:
            cpu: 1
 
+Separate Celery worker sets
+---------------------------
+
+Use ``workers.celery.sets`` to configure workers for different queues. Each set
+inherits ``workers.celery`` settings and can override them, including
+``extraVolumes`` and ``extraVolumeMounts``. For example, mount different existing
+PersistentVolumeClaims for two worker sets:
+
+.. code-block:: yaml
+   :caption: values.yaml
+
+   executor: CeleryExecutor
+   workers:
+     celery:
+       sets:
+         - name: analytics
+           queue: analytics
+           extraVolumes:
+             - name: input-data
+               persistentVolumeClaim:
+                 claimName: analytics-input
+           extraVolumeMounts:
+             - name: input-data
+               mountPath: /opt/airflow/input
+               readOnly: true
+         - name: research
+           queue: research
+           extraVolumes:
+             - name: input-data
+               persistentVolumeClaim:
+                 claimName: research-input
+           extraVolumeMounts:
+             - name: input-data
+               mountPath: /opt/airflow/input
+               readOnly: true
+
+Create both PersistentVolumeClaims before deploying the chart, and route tasks
+to the corresponding queue. The default worker set remains enabled to consume
+tasks sent to the ``default`` queue. Each set inherits replica and autoscaling
+settings. If its pods can run on multiple nodes, use a claim that supports
+read-only mounts from multiple nodes, such as ``ReadOnlyMany``, with a compatible
+storage driver.
+Non-empty list overrides such as ``extraVolumes`` and ``extraVolumeMounts`` replace
+the inherited list, so include all additional volumes and mounts needed by each
+set. An empty list retains the inherited value.
+
+A set can run its tasks on a different image, for example one with extra
+dependencies or GPU libraries, by setting ``image`` (``repository``, ``tag``,
+``digest`` and ``pullPolicy``). Only the ``worker`` container uses it. A field
+the set leaves out falls back to ``workers.celery.image`` and then to
+``images.airflow``; the ``repository`` and ``tag`` fall back further to
+``defaultAirflowRepository`` and ``defaultAirflowTag``. As with other worker set
+values, a single field set to ``~`` is unset for that set: it skips
+``workers.celery.image`` and falls back to ``images.airflow``. Setting the whole
+``image`` to ``~`` does not do that: the set then inherits
+``workers.celery.image``, the same as when ``image`` is left out. A digest pins
+one specific image, so it is not carried over to a different one: a set that
+sets or clears the ``repository`` or ``tag`` ignores the digest of
+``workers.celery.image``, and the ``images.airflow`` and default digests apply
+only when neither the set nor ``workers.celery.image`` sets a ``repository``,
+``tag`` or ``digest``:
+
+.. code-block:: yaml
+   :caption: values.yaml
+
+   executor: CeleryExecutor
+   workers:
+     celery:
+       sets:
+         - name: gpu
+           queue: gpu
+           image:
+             repository: my-registry/airflow-gpu
+             tag: 3.2.0-cuda
+
 Custom ``pod_template_file``
 ----------------------------
 

@@ -22,11 +22,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
+
+	"github.com/apache/airflow/go-sdk/internal/bundle"
+	"github.com/apache/airflow/go-sdk/internal/jsonvalue"
 )
 
 // TriggerDagRunSpec holds the options of a task that triggers a Dag run. [TriggerDagRun] takes a
@@ -36,21 +37,24 @@ import (
 // leaves its parameter at the Python default. PokeInterval and Deferrable are pointers so that a
 // pointer to 0 or false can set that value instead of leaving the default.
 //
-// DagID, RunID, LogicalDate and the values in Conf are templated. They can hold Jinja such as
-// "{{ ds }}", which Airflow renders when the task runs.
+// The task does not render templates. Note and the values in Conf are sent as they are, so a
+// string such as "{{ ds }}" reaches the new Dag run unchanged. DagID and RunID must not contain
+// "{{", since Airflow rejects such a dag_id or run_id. The task does not offer
+// openlineage_inject_parent_info, so it adds nothing to Conf.
 type TriggerDagRunSpec struct {
 	// DagID is the dag_id of the Dag to trigger. It is required.
 	DagID string
-	// RunID is the run_id of the new Dag run. When RunID is empty, Airflow generates one.
+	// RunID is the run_id of the new Dag run. When RunID is empty, the task names the run after
+	// the time it can start, such as "manual__2026-09-30T00:00:00+00:00", and adds an underscore
+	// and eight random characters when the run has no logical date.
 	RunID string
 	// Conf is the conf of the new Dag run. Each value must marshal to JSON, and each integer in
 	// Conf must fit in 64 bits.
 	Conf map[string]any
-	// LogicalDate is the logical date of the new Dag run, as an ISO 8601 string such as
-	// "2026-09-30T00:00:00+00:00" or a template such as "{{ ds }}". When LogicalDate is empty and
-	// RunAfter is the zero Time, the logical date is the time the task runs. When LogicalDate is
-	// empty and RunAfter is set, the new Dag run has no logical date.
-	LogicalDate string
+	// LogicalDate is the logical date of the new Dag run. When LogicalDate is the zero Time and
+	// RunAfter is also the zero Time, the logical date is the time the task runs. When LogicalDate
+	// is the zero Time and RunAfter is set, the new Dag run has no logical date.
+	LogicalDate time.Time
 	// RunAfter is the earliest time at which the new Dag run can start. When RunAfter is the zero
 	// Time, the new Dag run can start as soon as the task triggers it.
 	RunAfter time.Time
@@ -77,9 +81,11 @@ type TriggerDagRunSpec struct {
 	FailWhenDagIsPaused bool
 	// Note is the note of the new Dag run.
 	Note string
-	// Deferrable makes a task that waits defer instead of holding a worker slot. When Deferrable
-	// is nil, the task follows the default_deferrable option in the operators section of the
-	// Airflow configuration.
+	// Deferrable makes a task that waits defer instead of holding a worker slot. The wait then
+	// runs in the Airflow triggerer, which needs the standard provider installed, and the task
+	// resumes in the Go runtime when the new Dag run finishes. Deferrable has no effect on a task
+	// that does not wait. When Deferrable is nil, the task follows the default_deferrable option
+	// in the operators section of the Airflow configuration.
 	Deferrable *bool
 }
 
@@ -97,10 +103,12 @@ type TriggerDagRunTask struct {
 //		airflow.TaskSpec{TaskID: "trigger_downstream"},
 //	)
 //
-// The task runs no Go code. Once [BundleRef.Serve] serves the Dags from [Dag], Airflow will run
-// the task as TriggerDagRunOperator on a Python worker. So the task does not take the Queue of the
-// [DagSpec], which routes the tasks that run Go code. A [TaskSpec] can set a Queue for the task,
-// to pick the Python workers that run it.
+// The task runs no Go code. Once [BundleRef.Serve] serves the Dags from [Dag], the Go runtime runs
+// the task as TriggerDagRunOperator does, so a Dag from [Dag] needs no Python worker for it. The
+// task takes the Queue of the [DagSpec], unless its [TaskSpec] sets one. The runtime reads the
+// settings it needs from its environment: [api] base_url for the link to the new Dag run, and
+// [operators] default_deferrable for a spec that leaves Deferrable nil. Set Deferrable to defer the
+// wait, which hands it to the Python triggerer as the DagStateTrigger of the standard provider.
 //
 // Because the task has no Go function to take a task_id from, DagRef.Task needs a [TaskSpec]
 // that sets TaskID. For the same reason, the task takes no [Inputs], and it returns no result
@@ -116,6 +124,16 @@ func TriggerDagRun(spec TriggerDagRunSpec) TriggerDagRunTask {
 func copyTriggerDagRunSpec(spec TriggerDagRunSpec) (TriggerDagRunSpec, error) {
 	if spec.DagID == "" {
 		return TriggerDagRunSpec{}, errors.New("airflow.TriggerDagRunSpec has no DagID")
+	}
+	for _, field := range []struct{ name, value string }{
+		{"DagID", spec.DagID}, {"RunID", spec.RunID},
+	} {
+		if strings.Contains(field.value, "{{") {
+			return TriggerDagRunSpec{}, fmt.Errorf(
+				"airflow.TriggerDagRunSpec.%s is %q; the task does not render templates",
+				field.name, field.value,
+			)
+		}
 	}
 	if poke := spec.PokeInterval; poke != nil && (*poke < 0 || *poke%time.Second != 0) {
 		return TriggerDagRunSpec{}, fmt.Errorf(
@@ -141,6 +159,9 @@ func copyTriggerDagRunSpec(spec TriggerDagRunSpec) (TriggerDagRunSpec, error) {
 	if err := checkTime("airflow.TriggerDagRunSpec.RunAfter", spec.RunAfter); err != nil {
 		return TriggerDagRunSpec{}, err
 	}
+	if err := checkTime("airflow.TriggerDagRunSpec.LogicalDate", spec.LogicalDate); err != nil {
+		return TriggerDagRunSpec{}, err
+	}
 	conf, err := copyConf(spec.Conf)
 	if err != nil {
 		return TriggerDagRunSpec{}, fmt.Errorf("airflow.TriggerDagRunSpec.Conf: %w", err)
@@ -151,6 +172,36 @@ func copyTriggerDagRunSpec(spec TriggerDagRunSpec) (TriggerDagRunSpec, error) {
 	// inner map, so Conf is the copy that copyConf made.
 	copied.Conf = conf
 	return copied, nil
+}
+
+// triggerSpec returns the options of spec for the runtime, which cannot import this package. The
+// checked spec is a deep copy, but the runtime gets one of its own, so that nothing the runtime
+// does can change the task.
+func triggerSpec(spec TriggerDagRunSpec) bundle.TriggerSpec {
+	copied := copySpec(spec)
+	out := bundle.TriggerSpec{
+		DagID:                 copied.DagID,
+		RunID:                 copied.RunID,
+		Note:                  copied.Note,
+		LogicalDate:           copied.LogicalDate,
+		RunAfter:              copied.RunAfter,
+		ResetDagRun:           copied.ResetDagRun,
+		WaitForCompletion:     copied.WaitForCompletion,
+		SkipWhenAlreadyExists: copied.SkipWhenAlreadyExists,
+		FailWhenDagIsPaused:   copied.FailWhenDagIsPaused,
+		PokeInterval:          copied.PokeInterval,
+		Deferrable:            copied.Deferrable,
+	}
+	if copied.Conf != nil {
+		out.Conf = copyJSON(copied.Conf).(map[string]any)
+	}
+	if len(copied.AllowedStates) > 0 {
+		out.AllowedStates = dagRunStateNames(copied.AllowedStates)
+	}
+	if copied.FailedStates != nil {
+		out.FailedStates = dagRunStateNames(copied.FailedStates)
+	}
+	return out
 }
 
 // copyConf copies conf by way of JSON, so it also rejects a conf that JSON cannot hold.
@@ -172,63 +223,8 @@ func copyConf(conf map[string]any) (map[string]any, error) {
 	if err := dec.Decode(&copied); err != nil {
 		return nil, err
 	}
-	if _, err := resolveNumbers(copied, ""); err != nil {
+	if _, err := jsonvalue.ResolveNumbers(copied, ""); err != nil {
 		return nil, err
 	}
 	return copied, nil
-}
-
-// resolveNumbers replaces each json.Number in value with an int64, a uint64 or a float64, and
-// returns value. It changes a map or a slice in value in place. path names value in an error, as
-// in ["rows"][2].
-func resolveNumbers(value any, path string) (any, error) {
-	switch v := value.(type) {
-	case json.Number:
-		return resolveNumber(v, path)
-	case map[string]any:
-		// The keys are sorted, so that a conf with more than one bad number always gets the same
-		// error.
-		for _, key := range slices.Sorted(maps.Keys(v)) {
-			resolved, err := resolveNumbers(v[key], path+"["+strconv.Quote(key)+"]")
-			if err != nil {
-				return nil, err
-			}
-			v[key] = resolved
-		}
-	case []any:
-		for i, item := range v {
-			resolved, err := resolveNumbers(item, fmt.Sprintf("%s[%d]", path, i))
-			if err != nil {
-				return nil, err
-			}
-			v[i] = resolved
-		}
-	}
-	return value, nil
-}
-
-func resolveNumber(n json.Number, path string) (any, error) {
-	if i, err := n.Int64(); err == nil {
-		return i, nil
-	}
-	if u, err := strconv.ParseUint(n.String(), 10, 64); err == nil {
-		return u, nil
-	}
-	f, err := n.Float64()
-	// encoding/json writes a float64 such as 1e20 with neither a point nor an exponent, so a number
-	// written like an integer can come from a float64. Such a number is read as a float64 only when
-	// the float64 formats back to the same digits. Otherwise the number is an integer that does not
-	// fit in 64 bits.
-	if !strings.ContainsAny(n.String(), ".eE") &&
-		(err != nil || strconv.FormatFloat(f, 'f', -1, 64) != n.String()) {
-		return nil, fmt.Errorf("the integer at %s is %s, which does not fit in 64 bits", path, n)
-	}
-	if err != nil {
-		return nil, fmt.Errorf(
-			"the number at %s is %s, which is past the range of a float64",
-			path,
-			n,
-		)
-	}
-	return f, nil
 }

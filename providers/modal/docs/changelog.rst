@@ -27,6 +27,58 @@
 Changelog
 ---------
 
+0.3.0
+.....
+
+.. warning::
+    Installing or upgrading this provider can now install Modal SDK 1.7.0 or later.
+    Connections that use ``oauth_client_secret`` fail with these SDK versions.
+    Before upgrading, replace ``oauth_client_secret`` with ``oauth_private_key`` in the
+    connection extra. You can make this change on provider 0.2.0 with
+    ``modal>=1.6.3,<1.7.0``. If you still need client-secret OAuth, pin ``modal<1.7.0``
+    in your requirements. API token pairs are unaffected.
+
+Misc
+~~~~
+
+* ``Allow Modal SDK 1.7.0 and later (#79460)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Strengthen unspecced mock validation & fix new entries (#79908)``
+   * ``Add specs to mocks in edge3, duckdb and other provider tests (#79876)``
+
+0.2.0
+.....
+
+Features
+~~~~~~~~
+
+* ``Support private-key OAuth on Modal connections alongside client secrets (#78282)``
+* ``Support Modal OAuth client credentials on the modal connection (#77829)``
+* ``Add '@task.modal' to run Python functions on Modal without Airflow in the image (#76502)``
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Fix Modal sandbox creation for credentials scoped to one environment (#79223)``
+
+Misc
+~~~~
+
+* ``Cap 'modal' below 1.7.0, which removed the client-secret OAuth the connection uses (#78151)``
+
+Doc-only
+~~~~~~~~
+
+* ``Normalize the license header format in the provider documentation files (#75838)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Prepare providers release 2026-12-01 (#77912)``
+   * ``Prepare providers release 2026-11-18 (#77245)``
+   * ``[main] Upgrade important CI environment (#76278)``
+
 0.1.0
 .....
 

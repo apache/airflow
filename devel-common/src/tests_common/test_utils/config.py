@@ -20,6 +20,7 @@ from __future__ import annotations
 import contextlib
 import os
 import sys
+from configparser import ConfigParser
 from typing import TYPE_CHECKING, Literal, overload
 
 if TYPE_CHECKING:
@@ -86,14 +87,19 @@ def conf_vars(overrides):
         if env in os.environ:
             original_env_vars[env] = os.environ.pop(env)
 
-        for i, conf in enumerate(configs):
-            originals[i][(section, key)] = conf.get(section, key) if conf.has_option(section, key) else None
+        option = (section.lower(), key.lower())
+        for i, config in enumerate(configs):
+            # conf.get() would turn a fallback or a command's output into a literal on teardown.
+            original = ConfigParser.get(config, *option, raw=True, fallback=None)
+            default = None
             if value is not None:
-                if not conf.has_section(section):
-                    conf.add_section(section)
-                conf.set(section, key, value)
-            elif conf.has_section(section) and conf.has_option(section, key):
-                conf.remove_option(section, key)
+                if not config.has_section(section):
+                    config.add_section(section)
+                config.set(section, key, value)
+            elif config.has_section(section):
+                default = config._default_values.get(*option, raw=True, fallback=None)
+                config.remove_option(section, key)
+            originals[i][option] = (original, default)
 
     if "airflow.configuration" in sys.modules:
         settings.configure_vars()
@@ -103,14 +109,16 @@ def conf_vars(overrides):
     try:
         yield
     finally:
-        for i, conf in enumerate(configs):
-            for (section, key), value in originals[i].items():
+        for i, config in enumerate(configs):
+            for (section, key), (value, default) in originals[i].items():
                 if value is not None:
-                    if not conf.has_section(section):
-                        conf.add_section(section)
-                    conf.set(section, key, value)
-                elif conf.has_section(section) and conf.has_option(section, key):
-                    conf.remove_option(section, key)
+                    if not config.has_section(section):
+                        config.add_section(section)
+                    config.set(section, key, value)
+                else:
+                    config.remove_option(section, key, remove_default=False)
+                if default is not None:
+                    config._default_values.set(section, key, default)
 
         for env, value in original_env_vars.items():
             os.environ[env] = value
@@ -127,7 +135,9 @@ def _clear_dag_bundle_config_cache() -> None:
 
     manager = sys.modules.get("airflow.dag_processing.bundles.manager")
     # compat for airflow versions without the snapshot cache
-    cache = getattr(manager, "_load_bundle_config_snapshot", None)
+    cache = getattr(manager, "_get_bundle_config_source", None) or getattr(
+        manager, "_load_bundle_config_snapshot", None
+    )
     if cache is not None:
         cache.cache_clear()
 

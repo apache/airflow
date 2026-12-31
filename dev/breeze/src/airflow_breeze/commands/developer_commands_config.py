@@ -133,6 +133,7 @@ DEVELOPER_PARAMETERS: dict[str, list[dict[str, str | list[str]]]] = {
                 "--github-repository",
                 "--builder",
                 "--use-uv",
+                "--use-pinned-os-deps-images",
             ],
         },
         {
@@ -287,7 +288,12 @@ DEVELOPER_PARAMETERS: dict[str, list[dict[str, str | list[str]]]] = {
         },
     ],
     "breeze exec": [
-        {"name": "Drops in the interactive shell of active airflow container"},
+        {
+            "name": "Project selection",
+            "options": [
+                "--project-name",
+            ],
+        },
     ],
     "breeze run": [
         {
@@ -348,8 +354,8 @@ DEVELOPER_PARAMETERS: dict[str, list[dict[str, str | list[str]]]] = {
     ],
     "breeze build-docs": [
         {
-            "name": "Build scope (default is to build Python docs and spellcheck)",
-            "options": ["--docs-only", "--sdk-docs-only", "--spellcheck-only"],
+            "name": "Build scope (default is to build Python docs and check their spelling)",
+            "options": ["--sdk-docs-only"],
         },
         {
             "name": "Type of build",
@@ -380,6 +386,7 @@ DEVELOPER_PARAMETERS: dict[str, list[dict[str, str | list[str]]]] = {
                 "--github-repository",
                 "--builder",
                 "--distributions-list",
+                "--sphinx-airflow-theme-path",
             ],
         },
     ],
@@ -408,6 +415,7 @@ DEVELOPER_PARAMETERS: dict[str, list[dict[str, str | list[str]]]] = {
                 "--base-ref",
                 "--full",
                 "--json",
+                "--run",
             ],
         },
     ],

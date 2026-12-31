@@ -20,6 +20,7 @@ from __future__ import annotations
 import codecs
 import io
 import itertools
+import linecache
 import logging
 import os
 import re
@@ -27,6 +28,7 @@ import sys
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from functools import cache, cached_property
 from pathlib import Path
+from traceback import FrameSummary, StackSummary
 from types import ModuleType
 from typing import TYPE_CHECKING, Any, BinaryIO, Generic, TextIO, TypeVar, cast
 
@@ -363,6 +365,93 @@ def _make_safe_enc_hook(default):
     return safe_enc_hook
 
 
+def _add_source_lines(stacks: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Add each frame's source code ``line``, which structlog's ``ExceptionDictTransformer`` omits."""
+    for stack in stacks:
+        for frame in stack["frames"]:
+            linecache.checkcache(frame["filename"])
+            if line := linecache.getline(frame["filename"], frame["lineno"]).strip():
+                frame["line"] = line
+    return stacks
+
+
+def _format_serialized_traceback(stacks: list[dict[str, Any]]) -> str:
+    """Format serialized exception details as a human-readable traceback."""
+    lines: list[str] = []
+
+    ordered_stacks = list(reversed(stacks))
+
+    for index, stack in enumerate(ordered_stacks):
+        if index:
+            if ordered_stacks[index - 1].get("is_cause"):
+                lines.append("\nThe above exception was the direct cause of the following exception:\n\n")
+            else:
+                lines.append("\nDuring handling of the above exception, another exception occurred:\n\n")
+
+        if frames := stack.get("frames"):
+            lines.append("Traceback (most recent call last):\n")
+            summary = StackSummary()
+            for frame in frames:
+                if frame["lineno"] == -1 and frame["filename"] == "":
+                    lines.extend(summary.format())
+                    summary.clear()
+                    lines.append(f"  ... {frame['name']}\n")
+                    continue
+
+                summary.append(
+                    FrameSummary(
+                        filename=frame["filename"],
+                        lineno=frame["lineno"],
+                        name=frame["name"],
+                        line=frame.get("line") or "",
+                        lookup_line=False,
+                    )
+                )
+            lines.extend(summary.format())
+
+        exc_type = stack["exc_type"]
+        exc_value = stack["exc_value"]
+        lines.append(f"{exc_type}: {exc_value}\n" if exc_value else f"{exc_type}\n")
+
+        for note in stack.get("exc_notes", []):
+            lines.append(f"{note}\n")
+
+        for sub_index, exceptions in enumerate(stack.get("exceptions", []), start=1):
+            lines.append(f"\n--- Sub-exception {sub_index} ---\n")
+            lines.append(_format_serialized_traceback(exceptions) + "\n")
+
+    return "".join(lines).rstrip("\n")
+
+
+def _render_serialized_exception(event_dict: EventDict) -> None:
+    """Convert serialized exception details into a readable traceback."""
+    if (error_detail := event_dict.get("error_detail")) and "exception" not in event_dict:
+        try:
+            exception = _format_serialized_traceback(error_detail)
+        except (KeyError, TypeError, ValueError, AttributeError):
+            # Preserve malformed exception details rather than failing to log.
+            pass
+        else:
+            event_dict.pop("error_detail")
+            event_dict["exception"] = exception
+
+
+class _ConsoleRenderer(structlog.dev.ConsoleRenderer):
+    """Console renderer with serialized traceback support."""
+
+    def __call__(self, logger: WrappedLogger, method_name: str, event_dict: EventDict) -> str:
+        _render_serialized_exception(event_dict)
+        return super().__call__(logger, method_name, event_dict)
+
+
+class _PercentFormatRenderer(PercentFormatRender):
+    """Percent-based console renderer with serialized traceback support."""
+
+    def __call__(self, logger: WrappedLogger, method_name: str, event_dict: EventDict) -> str:
+        _render_serialized_exception(event_dict)
+        return super().__call__(logger, method_name, event_dict)
+
+
 @cache
 def structlog_processors(
     json_output: bool,
@@ -420,29 +509,25 @@ def structlog_processors(
     # structlog to ignore.
 
     import contextlib
+    import importlib
 
     import click
 
     suppress: tuple[ModuleType, ...] = (click, contextlib)
-    try:
-        import httpcore
-
-        suppress = (*suppress, httpcore)
-    except ImportError:
-        pass
-    try:
-        import httpx
-
-        suppress = (*suppress, httpx)
-    except ImportError:
-        pass
+    # airflow-core is still on httpx while the Task SDK is on httpx2, so either (or both) may
+    # be installed; tracked at https://github.com/apache/airflow/issues/70522
+    for module_name in ("httpcore", "httpcore2", "httpx", "httpx2"):
+        with contextlib.suppress(ImportError):
+            suppress = (*suppress, importlib.import_module(module_name))
 
     if json_output:
         dict_exc_formatter = structlog.tracebacks.ExceptionDictTransformer(
             use_rich=False, show_locals=False, suppress=suppress
         )
 
-        dict_tracebacks = structlog.processors.ExceptionRenderer(dict_exc_formatter)
+        dict_tracebacks = structlog.processors.ExceptionRenderer(
+            lambda exc_info: _add_source_lines(dict_exc_formatter(exc_info))
+        )
 
         import msgspec
 
@@ -504,7 +589,7 @@ def structlog_processors(
 
     console: PercentFormatRender | structlog.dev.ConsoleRenderer
     if log_format:
-        console = PercentFormatRender(
+        console = _PercentFormatRenderer(
             fmt=log_format,
             exception_formatter=exc_formatter,
             level_styles=my_styles,
@@ -523,7 +608,7 @@ def structlog_processors(
                 return event_dict
 
             shared_processors.append(log_loc)
-        console = structlog.dev.ConsoleRenderer(
+        console = _ConsoleRenderer(
             exception_formatter=exc_formatter,
             level_styles=my_styles,
             colors=colors,
@@ -690,6 +775,7 @@ def configure_logging(
             "airflow": {"level": log_level.upper()},
             # These ones are too chatty even at info
             "httpx": {"level": "WARN"},
+            "httpx2": {"level": "WARN"},
             "sqlalchemy.engine": {"level": "WARN"},
             "alembic.runtime.plugins": {"level": "WARN"},
         }

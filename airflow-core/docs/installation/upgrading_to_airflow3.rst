@@ -165,6 +165,8 @@ code import Airflow components correctly in Airflow 3. The older paths are depre
      - ``airflow.sdk.TaskGroup``
    * - ``airflow.utils.context.Context``
      - ``airflow.sdk.Context``
+   * - ``airflow.utils.trigger_rule.TriggerRule``
+     - ``airflow.sdk.TriggerRule``
    * - ``airflow.datasets.Dataset``
      - ``airflow.sdk.Asset``
    * - ``airflow.datasets.DatasetAlias``
@@ -348,7 +350,7 @@ Please consider checking the following things after upgrading your Airflow insta
 .. _breaking-changes:
 
 Breaking Changes
-================
+----------------
 
 Some capabilities which were deprecated in Airflow 2.x are not available in Airflow 3.
 These include:
@@ -377,12 +379,24 @@ These include:
 
   This only affects Dags that pass a **bare cron string** to ``schedule=`` (e.g.
   ``schedule="0 0 * * *"``); Dags that pass an explicit timetable instance are
-  unaffected. Decide whether you rely on ``data_interval_start`` /
+  unaffected.
+
+  With ``CronTriggerTimetable``, each run is a point in time: ``logical_date``,
+  ``data_interval_start`` and ``data_interval_end`` are all the time the run is
+  triggered. For example, with ``schedule="15 3 * * *"`` the run triggered at
+  03:15 on January 2nd has a ``ds`` of January 2nd and a zero-width data
+  interval. In Airflow 2 the same run had a ``ds`` of January 1st and a data
+  interval from 03:15 on January 1st to 03:15 on January 2nd.
+
+  Decide whether you rely on ``data_interval_start`` /
   ``data_interval_end`` (and on the related templated values like ``ds`` /
   ``ts`` in your tasks, which are derived from ``logical_date`` and shift
   between the two timetables). If you do, set
   ``create_cron_data_intervals=True`` explicitly to keep ``CronDataIntervalTimetable``.
-  If you don't, the new ``False`` default is fine.
+  If you don't, the new ``False`` default is fine. See
+  :ref:`Differences between "trigger" and "data interval" timetables` for the
+  full comparison, including the ``interval=`` argument that gives a trigger
+  timetable a non-zero data interval.
 
   Set this **before** the upgrade. If you instead change the flag after some
   Airflow 3 dagruns already exist (going
@@ -411,7 +425,7 @@ These include:
 .. _data-interval-manual-triggering:
 
 Manual Dag Runs and ``logical_date``
-====================================
+------------------------------------
 
 For scheduled runs, ``logical_date`` and ``data_interval`` are both derived from
 the Dag's timetable.
@@ -430,7 +444,7 @@ This matters most for Dags that:
   manual run date
 
 Migration guidance
-------------------
+^^^^^^^^^^^^^^^^^^
 
 If your Dag logic needs the user-specified date for a manual run, use
 ``logical_date`` explicitly.

@@ -61,11 +61,16 @@ type DagSpec struct {
 	// "max_consecutive_failed_dag_runs".
 	MaxConsecutiveFailedDagRuns *int
 
+	// Params are the params of the Dag. A run's conf is validated against them, and
+	// the trigger form is built from them. A Dag with a Schedule cannot have a Param
+	// with Required set, as in Python, because the scheduler creates runs without a
+	// conf.
+	Params []Param
+
 	// Queue is the queue that each task of the Dag runs on, unless the TaskSpec of
 	// the task sets a Queue. The queue_to_coordinator option in the [sdk] section of
 	// the Airflow configuration maps the queue to the coordinator that runs Go code.
-	// A task from TriggerDagRun runs on a Python worker, so it does not take this
-	// queue.
+	// A task from TriggerDagRun takes the queue too, because the Go runtime runs it.
 	Queue string
 
 	// RenderTemplateAsNativeObj corresponds to the JSON schema field
@@ -139,7 +144,7 @@ type TaskSpec struct {
 	EndDate time.Time
 
 	// ExecutionTimeout corresponds to the JSON schema field "execution_timeout".
-	ExecutionTimeout time.Duration
+	ExecutionTimeout *time.Duration
 
 	// Executor corresponds to the JSON schema field "executor".
 	Executor string
@@ -162,8 +167,16 @@ type TaskSpec struct {
 	// MaxRetryDelay corresponds to the JSON schema field "max_retry_delay".
 	MaxRetryDelay time.Duration
 
+	// OnFailureFailDagrun fails the Dag run when this teardown fails. Only a task
+	// from DagRef.Teardown or TaskGroupRef.Teardown may set it.
+	OnFailureFailDagrun bool
+
 	// Owner corresponds to the JSON schema field "owner".
 	Owner string
+
+	// Params are the params of the task, added on top of the params of the Dag. A
+	// Param with the name of a Dag param replaces it for this task.
+	Params []Param
 
 	// Pool corresponds to the JSON schema field "pool".
 	Pool string
@@ -178,7 +191,7 @@ type TaskSpec struct {
 	Queue string
 
 	// Retries corresponds to the JSON schema field "retries".
-	Retries int
+	Retries *int
 
 	// RetryDelay corresponds to the JSON schema field "retry_delay".
 	RetryDelay *time.Duration

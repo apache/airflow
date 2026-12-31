@@ -35,9 +35,13 @@ export function brand(target: object, name: string): void {
 
 /** Whether `value` carries `name`'s brand, from any copy of this package. */
 export function hasBrand(value: unknown, name: string): boolean {
-  return typeof value === "object" && value !== null && Symbol.for(PREFIX + name) in value;
+  return (
+    (typeof value === "object" || typeof value === "function") &&
+    value !== null &&
+    Symbol.for(PREFIX + name) in value
+  );
 }
 
 /** Tail shared by the errors reporting a second resolved copy. */
 export const DUPLICATE_COPY_HINT =
-  "comes from a different copy of apache-airflow-ts-sdk; deduplicate the dependency so one copy is resolved";
+  "comes from a different copy of @apache-airflow/ts-sdk; deduplicate the dependency so one copy is resolved";

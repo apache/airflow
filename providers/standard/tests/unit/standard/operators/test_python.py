@@ -26,6 +26,7 @@ import re
 import shutil
 import sys
 import tempfile
+import venv
 import warnings
 from collections import namedtuple
 from collections.abc import Generator
@@ -37,7 +38,6 @@ from subprocess import CalledProcessError
 from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING
 from unittest import mock
-from unittest.mock import MagicMock
 
 import pytest
 from slugify import slugify
@@ -74,6 +74,7 @@ from tests_common.test_utils.version_compat import (
     AIRFLOW_V_3_1_PLUS,
     AIRFLOW_V_3_2_PLUS,
     AIRFLOW_V_3_3_PLUS,
+    AIRFLOW_V_3_4_2_PLUS,
     NOTSET,
 )
 
@@ -290,6 +291,31 @@ class TestPythonOperator(BasePythonTest):
         )
         rendered_op_kwargs = task.op_kwargs
         assert rendered_op_kwargs["a_callable"] == a_fn
+
+    @pytest.mark.skipif(
+        not AIRFLOW_V_3_4_2_PLUS, reason="context_merge empty-dict fix (#77137) is in Airflow 3.4.2+"
+    )
+    @pytest.mark.parametrize(
+        "use_async",
+        [pytest.param(False, id="sync"), pytest.param(True, id="async")],
+    )
+    def test_execute_with_empty_context_passes_op_kwargs(self, use_async):
+        class CustomPythonOperator(self.opcls):
+            pass
+
+        def add(a, b):
+            return a + b
+
+        async def async_add(a, b):
+            return a + b
+
+        task = CustomPythonOperator(
+            task_id="custom_python",
+            python_callable=async_add if use_async else add,
+            op_kwargs={"a": 1, "b": 2},
+        )
+        assert task.is_async is use_async
+        assert task.execute(context={}) == 3
 
     def test_python_operator_shallow_copy_attr(self):
         def not_callable(x):
@@ -967,7 +993,8 @@ class TestDagBundleImportInSubprocess(BasePythonTest):
     pytestmark = [pytest.mark.db_test, pytest.mark.need_serialized_dag]
 
     @pytest.mark.skipif(not AIRFLOW_V_3_0_PLUS, reason="Dag Bundle import fix is for Airflow 3.x+")
-    @mock.patch("airflow.providers.standard.operators.python._execute_in_subprocess")
+    @mock.patch.dict(os.environ, {"AIRFLOW_VAR_PYTHON_VIRTUALENV_OPERATOR_CACHE_KEY": ""})
+    @mock.patch("airflow.providers.standard.operators.python._execute_in_subprocess", autospec=True)
     def test_dag_bundle_import_in_subprocess(
         self, mock_execute_subprocess, dag_maker, opcls, test_class_ref, tmp_path
     ):
@@ -1003,7 +1030,7 @@ class TestDagBundleImportInSubprocess(BasePythonTest):
         ti = dr.get_task_instance(self.task_id)
 
         context = get_template_context(ti, op)
-        context["ti"].bundle_instance = mock.Mock(path=str(bundle_root))
+        context["ti"].bundle_instance = mock.Mock(spec=["path"], path=str(bundle_root))
 
         # Mock subprocess execution to avoid testing-environment related issues
         # on the ExternalPythonOperator (Socket operation on non-socket)
@@ -1011,7 +1038,7 @@ class TestDagBundleImportInSubprocess(BasePythonTest):
         # if the bundle_path was added to PYTHONPATH
 
         # Mock _read_result to avoid reading the non-existent output file
-        with mock.patch.object(op, "_read_result", return_value=None):
+        with mock.patch.object(op, "_read_result", return_value=None, autospec=True):
             op.execute(context)
 
         pythonpath = mock_execute_subprocess.call_args.kwargs["env"]["PYTHONPATH"]
@@ -1429,7 +1456,7 @@ class TestPythonVirtualenvOperator(_VenvTestBase):
 
         self.run_as_operator(f, requirements="requirements.txt", system_site_packages=False)
 
-    @mock.patch("airflow.providers.standard.operators.python.prepare_virtualenv")
+    @mock.patch("airflow.providers.standard.operators.python.prepare_virtualenv", autospec=True)
     def test_pip_install_options(self, mocked_prepare_virtualenv):
         def f():
             import funcsigs  # noqa: F401
@@ -1500,9 +1527,7 @@ class TestPythonVirtualenvOperator(_VenvTestBase):
 
         self.run_as_task(f, system_site_packages=False, op_args=[4])
 
-    @mock.patch(
-        "airflow.providers.standard.utils.python_virtualenv._execute_in_subprocess",
-    )
+    @mock.patch("airflow.providers.standard.utils.python_virtualenv._execute_in_subprocess", autospec=True)
     def test_with_index_urls(self, mock_execute_in_subprocess):
         def safe_execute_in_subprocess(cmd, **kwargs):
             """Wrapper that removes unreachable URLs from env before executing."""
@@ -1544,9 +1569,7 @@ class TestPythonVirtualenvOperator(_VenvTestBase):
             == "http://second.package.index http://third.package.index"
         )
 
-    @mock.patch(
-        "airflow.providers.standard.utils.python_virtualenv._execute_in_subprocess",
-    )
+    @mock.patch("airflow.providers.standard.utils.python_virtualenv._execute_in_subprocess", autospec=True)
     def test_with_index_url_from_connection(self, mock_execute_in_subprocess, monkeypatch):
         def safe_execute_in_subprocess(cmd, **kwargs):
             """Wrapper that removes unreachable URLs from env before executing."""
@@ -1588,6 +1611,7 @@ class TestPythonVirtualenvOperator(_VenvTestBase):
             op_args=[4],
         )
 
+    @pytest.mark.filterwarnings("error:Using Variable.get from:DeprecationWarning")
     def test_caching(self):
         def f(a):
             import sys
@@ -1884,7 +1908,8 @@ class TestPythonVirtualenvOperator(_VenvTestBase):
         ],
     )
     @mock.patch(
-        "airflow.providers.standard.operators.python.PythonVirtualenvOperator._is_pendulum_version_mismatch"
+        "airflow.providers.standard.operators.python.PythonVirtualenvOperator._is_pendulum_version_mismatch",
+        autospec=True,
     )
     def test_write_args_converts_pendulum_on_mismatch(self, mock_mismatch, tmp_path, serializer):
         import importlib
@@ -1928,12 +1953,16 @@ class TestPythonVirtualenvOperator(_VenvTestBase):
         assert result_dt.tzinfo is not None
         assert str(result_dt.tzinfo) == "UTC"
 
-    @mock.patch("airflow.providers.standard.operators.python.PythonVirtualenvOperator._prepare_venv")
     @mock.patch(
-        "airflow.providers.standard.operators.python.PythonVirtualenvOperator._execute_python_callable_in_subprocess"
+        "airflow.providers.standard.operators.python.PythonVirtualenvOperator._prepare_venv", autospec=True
     )
     @mock.patch(
-        "airflow.providers.standard.operators.python.PythonVirtualenvOperator._cleanup_python_pycache_dir"
+        "airflow.providers.standard.operators.python.PythonVirtualenvOperator._execute_python_callable_in_subprocess",
+        autospec=True,
+    )
+    @mock.patch(
+        "airflow.providers.standard.operators.python.PythonVirtualenvOperator._cleanup_python_pycache_dir",
+        autospec=True,
     )
     def test_execute_callable_pycache_cleanup(
         self, pycache_cleanup_mock, execute_in_subprocess_mock, prepare_venv_mock
@@ -1954,15 +1983,15 @@ class TestPythonVirtualenvOperator(_VenvTestBase):
         )
         with mock.patch.object(sys, "pycache_prefix", new=custom_pycache_prefix):
             with mock.patch(
-                "airflow.providers.standard.operators.python.TemporaryDirectory"
+                "airflow.providers.standard.operators.python.TemporaryDirectory", autospec=True
             ) as mock_temp_dir:
                 mock_context = mock_temp_dir.return_value.__enter__
                 mock_context.return_value = venv_path_tmp
                 op.execute_callable()
 
         execute_in_subprocess_mock.assert_called_once()
-        prepare_venv_mock.assert_called_once_with(Path(venv_path_tmp))
-        pycache_cleanup_mock.assert_called_once_with(expected_cleanup_path)
+        prepare_venv_mock.assert_called_once_with(mock.ANY, Path(venv_path_tmp))
+        pycache_cleanup_mock.assert_called_once_with(mock.ANY, expected_cleanup_path)
 
 
 class _SubprocessBehaviourTests:
@@ -1970,7 +1999,7 @@ class _SubprocessBehaviourTests:
 
     Argument pickling, string args, environment handling, error propagation and result
     return all live in ``_BasePythonVirtualenvOperator._execute_python_callable_in_subprocess``.
-    They need a real interpreter subprocess but no virtualenv, so they run once, on
+    They need a real interpreter subprocess, so they run once, on
     ``ExternalPythonOperator``; the virtualenv-specific classes only test what differs.
     """
 
@@ -1983,10 +2012,13 @@ class _SubprocessBehaviourTests:
 
     def test_fail_with_message(self):
         def f():
-            raise RuntimeError("Custom error message")
+            import os
 
+            raise RuntimeError(os.environ["ERROR_MESSAGE"])
+
+        # An Airflow subprocess still needs the supervisor socket when it starts with a clean environment.
         with pytest.raises(AirflowException, match="Custom error message"):
-            self.run_as_task(f)
+            self.run_as_task(f, inherit_env=False, env_vars={"ERROR_MESSAGE": "Custom error message"})
 
     def test_string_args(self):
         def f():
@@ -2059,47 +2091,32 @@ class _SubprocessBehaviourTests:
             )
             assert ti.state == expected_state
 
-    def test_environment_variables(self):
-        def f():
-            import os
-
-            return os.environ["MY_ENV_VAR"]
-
-        ti = self.run_as_task(f, env_vars={"MY_ENV_VAR": "ABCDE"}, return_ti=True)
-        assert self._pull_xcom(ti) == "ABCDE"
-
-    def test_environment_variables_with_inherit_env_true(self, monkeypatch):
-        monkeypatch.setenv("MY_ENV_VAR", "QWERT")
-
-        def f():
-            import os
-
-            return os.environ["MY_ENV_VAR"]
-
-        ti = self.run_as_task(f, inherit_env=True, return_ti=True)
-        assert self._pull_xcom(ti) == "QWERT"
-
-    def test_environment_variables_with_inherit_env_false(self, monkeypatch):
-        monkeypatch.setenv("MY_ENV_VAR", "TYUIO")
+    @pytest.mark.parametrize(
+        ("kwargs", "expected"),
+        [
+            pytest.param({"env_vars": {"CHILD_VAR": "child"}}, ["parent", "child"], id="explicit"),
+            pytest.param({"inherit_env": True}, ["parent", None], id="inherit"),
+            pytest.param({"inherit_env": False}, [None, None], id="no-inherit"),
+            pytest.param(
+                {"env_vars": {"PARENT_VAR": "child"}, "inherit_env": True}, ["child", None], id="override"
+            ),
+        ],
+    )
+    def test_environment_variables(self, monkeypatch, tmp_path, kwargs, expected):
+        monkeypatch.setenv("PARENT_VAR", "parent")
+        monkeypatch.delenv("CHILD_VAR", raising=False)
+        # A clean interpreter avoids importing Airflow and reconnecting to the supervisor just to read os.environ.
+        venv.create(tmp_path, with_pip=False)
 
         def f():
             import os
 
-            return os.environ["MY_ENV_VAR"]
+            return [os.getenv("PARENT_VAR"), os.getenv("CHILD_VAR")]
 
-        with pytest.raises(AirflowException):
-            self.run_as_task(f, inherit_env=False)
-
-    def test_environment_variables_overriding(self, monkeypatch):
-        monkeypatch.setenv("MY_ENV_VAR", "ABCDE")
-
-        def f():
-            import os
-
-            return os.environ["MY_ENV_VAR"]
-
-        ti = self.run_as_task(f, env_vars={"MY_ENV_VAR": "EFGHI"}, inherit_env=True, return_ti=True)
-        assert self._pull_xcom(ti) == "EFGHI"
+        ti = self.run_as_task(
+            f, python=str(tmp_path / "bin" / "python"), expect_airflow=False, return_ti=True, **kwargs
+        )
+        assert self._pull_xcom(ti) == expected
 
 
 # when venv tests are run in parallel to other test they create new processes and this might take
@@ -2113,10 +2130,10 @@ class TestExternalPythonOperator(_SubprocessBehaviourTests, _VenvTestBase):
 
     @staticmethod
     def default_kwargs(*, python_version=DEFAULT_PYTHON_VERSION, **kwargs):
-        kwargs["python"] = sys.executable
+        kwargs.setdefault("python", sys.executable)
         return kwargs
 
-    @mock.patch("pickle.loads")
+    @mock.patch("pickle.loads", autospec=True)
     def test_except_value_error(self, loads_mock):
         def f():
             return 1
@@ -2130,7 +2147,7 @@ class TestExternalPythonOperator(_SubprocessBehaviourTests, _VenvTestBase):
 
         loads_mock.side_effect = DeserializingResultError
         with pytest.raises(DeserializingResultError):
-            task._read_result(path=mock.Mock())
+            task._read_result(path=mock.Mock(spec=Path))
 
     def test_airflow_version(self):
         def f():
@@ -2149,10 +2166,7 @@ class TestExternalPythonOperator(_SubprocessBehaviourTests, _VenvTestBase):
             python_callable=f, task_id="task", python=sys.executable, expect_airflow=True
         )
 
-        with mock.patch.object(
-            ExternalPythonOperator, "_external_airflow_version_script", new_callable=mock.PropertyMock
-        ) as mock_script:
-            mock_script.return_value = "print('1.10.4')"
+        with mock.patch.object(ExternalPythonOperator, "_external_airflow_version_script", "print('1.10.4')"):
             caplog.set_level("WARNING")
             caplog.clear()
             assert op._get_airflow_version_from_target_env() is None
@@ -2167,16 +2181,17 @@ class TestExternalPythonOperator(_SubprocessBehaviourTests, _VenvTestBase):
         )
 
         with mock.patch.object(
-            ExternalPythonOperator, "_external_airflow_version_script", new_callable=mock.PropertyMock
-        ) as mock_script:
-            mock_script.return_value = "raise SystemExit('Something went wrong')"
+            ExternalPythonOperator,
+            "_external_airflow_version_script",
+            "raise SystemExit('Something went wrong')",
+        ):
             caplog.set_level("WARNING")
             caplog.clear()
             assert op._get_airflow_version_from_target_env() is None
             assert "Something went wrong" in caplog.text
             assert "returned non-zero exit status" in caplog.text
 
-    @mock.patch.object(ExternalPythonOperator, "_get_airflow_version_from_target_env")
+    @mock.patch.object(ExternalPythonOperator, "_get_airflow_version_from_target_env", autospec=True)
     def test_iter_serializable_context_keys_respects_expect_airflow_false(self, mock_get_airflow_version):
         """Test that when expect_airflow=False, _get_airflow_version_from_target_env is not called."""
 
@@ -2561,7 +2576,7 @@ class TestShortCircuitWithTeardown:
             if with_teardown:
                 op4.as_teardown()
             op1 >> op2 >> op3 >> op4
-            op1.skip = MagicMock()
+            op1.skip = mock.create_autospec(op1.skip)
         dagrun = dag_maker.create_dagrun()
         tis = dagrun.get_task_instances()
         ti: TaskInstance = next(x for x in tis if x.task_id == "op1")
@@ -2591,7 +2606,7 @@ class TestShortCircuitWithTeardown:
                 s1 >> op1 >> s2 >> op2 >> t2 >> t1
             else:
                 raise ValueError("unexpected")
-        with mock.patch.object(ShortCircuitOperator, "skip", create=True) as mock_skip:
+        with mock.patch.object(ShortCircuitOperator, "skip", create=True, autospec=True) as mock_skip:
             dag_maker.run_ti("op1", ignore_task_deps=True)
         actual_skipped = set(mock_skip.call_args.kwargs["tasks"])
         assert actual_skipped == {s2, op2}
@@ -2615,7 +2630,7 @@ class TestShortCircuitWithTeardown:
             # in this case we don't want to skip t2 since it should run
             op1 >> t2
 
-        with mock.patch.object(ShortCircuitOperator, "skip", create=True) as mock_skip:
+        with mock.patch.object(ShortCircuitOperator, "skip", create=True, autospec=True) as mock_skip:
             dag_maker.run_ti("op1", ignore_task_deps=True)
         actual_skipped = set(mock_skip.call_args.kwargs["tasks"])
         assert actual_skipped == {op3}
@@ -2650,7 +2665,7 @@ class TestShortCircuitWithTeardown:
 
         with (
             caplog.at_level(level),
-            mock.patch.object(ShortCircuitOperator, "skip", create=True) as mock_skip,
+            mock.patch.object(ShortCircuitOperator, "skip", create=True, autospec=True) as mock_skip,
         ):
             dag_maker.run_ti("op1", ignore_task_deps=True)
         # we can't use assert_called_with because it's a set and therefore not ordered
@@ -2724,7 +2739,7 @@ def test_parse_version_invalid_parts_types(text_input):
 
 
 def test_python_version_info_fail_subprocess(mocker):
-    mocked_subprocess = mocker.patch("subprocess.check_output")
+    mocked_subprocess = mocker.patch("subprocess.check_output", autospec=True)
     mocked_subprocess.side_effect = RuntimeError("some error")
 
     with pytest.raises(ValueError, match="Error while executing command.*some error"):

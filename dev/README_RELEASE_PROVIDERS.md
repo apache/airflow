@@ -36,12 +36,14 @@
   - [Update versions of dependent providers to the next version](#update-versions-of-dependent-providers-to-the-next-version)
   - [Create a PR with the changes](#create-a-pr-with-the-changes)
   - [Apply incremental changes and merge the PR](#apply-incremental-changes-and-merge-the-pr)
+  - [Releasing a deprecated provider](#releasing-a-deprecated-provider)
   - [(Optional) Apply template updates](#optional-apply-template-updates)
   - [Build Provider distributions for SVN apache upload](#build-provider-distributions-for-svn-apache-upload)
   - [Build and sign the source and convenience packages](#build-and-sign-the-source-and-convenience-packages)
   - [Commit the source packages to Apache SVN repo](#commit-the-source-packages-to-apache-svn-repo)
   - [Publish the Regular distributions to PyPI (release candidates)](#publish-the-regular-distributions-to-pypi-release-candidates)
   - [Push the RC tags](#push-the-rc-tags)
+  - [Re-cut a candidate before the vote email is sent](#re-cut-a-candidate-before-the-vote-email-is-sent)
   - [Prepare documentation in Staging](#prepare-documentation-in-staging)
   - [Prepare issue in GitHub to keep status of testing](#prepare-issue-in-github-to-keep-status-of-testing)
   - [Prepare voting email for Providers release candidate](#prepare-voting-email-for-providers-release-candidate)
@@ -53,15 +55,18 @@
   - [Publish release to SVN](#publish-release-to-svn)
   - [Publish the packages to PyPI](#publish-the-packages-to-pypi)
   - [Add the final release tag in git](#add-the-final-release-tag-in-git)
+  - [Update airflow-site index for new providers](#update-airflow-site-index-for-new-providers)
   - [Publish documentation](#publish-documentation)
   - [Update providers metadata](#update-providers-metadata)
   - [Notify developers of release](#notify-developers-of-release)
   - [Close the testing status issue](#close-the-testing-status-issue)
   - [Send announcements about security issues fixed in the release](#send-announcements-about-security-issues-fixed-in-the-release)
+  - [Add the security issues to the Airflow website](#add-the-security-issues-to-the-airflow-website)
   - [Announce about the release in social media](#announce-about-the-release-in-social-media)
   - [Add release data to Apache Committee Report Helper](#add-release-data-to-apache-committee-report-helper)
   - [Remove Provider distributions scheduled for removal](#remove-provider-distributions-scheduled-for-removal)
 - [Misc / Post release Helpers](#misc--post-release-helpers)
+  - [Clean up dist/dev](#clean-up-distdev)
   - [Fixing released documentation](#fixing-released-documentation)
 
 <!-- END doctoc generated TOC please keep comment here to allow auto update -->
@@ -259,6 +264,8 @@ and security team should be pinged to review and resolve them.
 ## Check PyPI history of new providers
 
 Do this before starting the wave, for every provider in it that has never been released to PyPI.
+Note these providers down: each one also needs an entry in the airflow-site docs index when the wave
+is published (see [Update airflow-site index for new providers](#update-airflow-site-index-for-new-providers)).
 
 PyPI never allows a filename to be reused, even after the file, its release or its whole project was
 deleted. If an earlier, deleted incarnation of `apache-airflow-providers-<PROVIDER>` uploaded a version,
@@ -366,14 +373,9 @@ Other MCP-compatible agentic clients should work as long as the GitHub MCP serve
 the framework loads `SKILL.md` files from the `.claude/skills/` discovery path.
 
 The skill source of truth lives in [`.agents/skills/prepare-providers-documentation/SKILL.md`](../.agents/skills/prepare-providers-documentation/SKILL.md).
-Both Claude Code and OpenAI Codex CLI discover project-local skills via a symlink at
-`.claude/skills/prepare-providers-documentation`. If your local checkout doesn't have that symlink
-(the `.claude/` directory is gitignored), set it up once:
-
-```shell script
-mkdir -p .claude/skills
-ln -s ../../.agents/skills/prepare-providers-documentation .claude/skills/prepare-providers-documentation
-```
+Agents that look in `.claude/skills/` find it through the symlink
+`.claude/skills/prepare-providers-documentation`, which is part of the repository, so a fresh clone
+needs no setup.
 
 Before invoking the skill, set the environment variable ``RELEASE_DATE`` to the date of the release,
 usually current or next day - depending on when you plan to start the release. This can be updated
@@ -382,6 +384,10 @@ later, when you rebase the PR with the latest main before merging it.
 ```shell script
 export RELEASE_DATE=$(date "+%Y-%m-%d")
 ```
+
+Once the release-prep PR is merged, this date names the wave: the `providers/${RELEASE_DATE}` tag,
+the SVN folder, the source tarball and the vote email all use it. Every later step must use the same
+value, even when you run it on a later day.
 
 The RELEASE_DATE can also optionally have `_01`, `_02` suffixes appended to it to indicate that the release
 is the first, second or third release candidate for the provider that day. It's unlikely to happen that
@@ -513,12 +519,34 @@ breeze release-management update-providers-next-version
 > interactive breeze command instead of the skill. Run it regardless of whether you think any
 > provider uses the `# use next version` comment — the command is a no-op when none do.
 
+The command only acts on lines the PR author marked. It does not notice when a PR starts importing
+something from another provider (most often `common.compat`) without raising the minimum version
+pin. That holds even for a provider that is **not** in this wave: its next release ships with the
+old floor, and users who already have that older dependent provider installed get an `ImportError`.
+For every new import from another provider in the wave's PRs, find the first release that shipped
+the symbol and make sure the pin is at least that version:
+
+```shell script
+# The commit that introduced the symbol, then the first provider release tag that contains it
+git log --reverse --format=%h -S "<symbol>" -- providers/common/compat/src | head -1
+git tag --contains <commit> "providers-common-compat/*" --sort=v:refname | grep -v rc | head -1
+```
+
+In the 2026-10-14 wave, `openai` imported `get_async_extra_dejson` but still pinned
+`common.compat` below 1.21.0, the first release that has it.
+
 ## Create a PR with the changes
 
 Make sure to set labels: `allow provider dependency bump` and `skip common compat check` to the PR,
 so that the PR is not blocked by selective checks.
 
-You can do it for example this way:
+CI reads the labels from the event that started the run, and adding a label does not start a new
+run. `gh pr create --label` adds the labels a moment after the PR is opened, so the first run sees
+none of them (`PR_LABELS: []` in the job log) and selective checks fail, for example with
+`common_compat_changed_without_next_version`. Re-running the failed jobs replays the same event and
+fails the same way. Open the PR as a draft and mark it ready once the labels are set. The
+`ready_for_review` event starts a run that sees them. `gh` does not accept `--draft` together
+with `--web`, so pick "Create draft pull request" in the browser:
 
 ```shell script
 gh pr create \
@@ -527,7 +555,11 @@ gh pr create \
   --label "skip common compat check" \
   --body "Prepare providers release ${RELEASE_DATE}" \
   --web
+# After creating the draft in the browser and checking that both labels are set:
+gh pr ready
 ```
+
+If CI already ran without the labels, close and reopen the PR to start a run that sees them.
 
 ## Apply incremental changes and merge the PR
 
@@ -626,6 +658,23 @@ breeze release-management prepare-provider-documentation --include-removed-provi
  --base-branch provider-cncf-kubernetes/v4-4 cncf.kubernetes
 ```
 
+## Releasing a deprecated provider
+
+The providers in `deprecated-providers/` only keep old import paths working, so an ordinary wave leaves them
+out: `all-providers`, a glob such as `apache-airflow-providers-*` and a command without a list of providers
+do not include them. To release one, name it in every command that takes a list of providers, or add it to
+`DISTRIBUTIONS_LIST`. The commands then handle it like any other provider. When the wave has all the other
+providers too, run a command once for them and once for the deprecated provider, for example:
+
+```shell script
+breeze release-management prepare-provider-distributions --include-removed-providers \
+  --distribution-format both --version-suffix ""
+breeze release-management prepare-provider-distributions --distribution-format both --version-suffix "" oracle
+```
+
+`publish-providers-to-pypi.yml` builds the deprecated providers of a wave in a separate job and publishes
+them together with the others.
+
 ## (Optional) Apply template updates
 
 This step should only be executed if we want to change template files for the providers, i.e. change
@@ -719,8 +768,14 @@ key you want to use.
 * Cleanup dist folder:
 
 ```shell script
-export RELEASE_DATE=$(date "+%Y-%m-%d%n")
+# The wave's release preparation date from the release-prep PR, not today's date.
+export RELEASE_DATE=<YYYY-MM-DD>
 export AIRFLOW_REPO_ROOT=$(pwd -P)
+# The merge commit of the release-prep PR. Tag and build exactly this commit, never "whatever HEAD is".
+export WAVE_SHA=<sha>
+# The remote that `git remote -v` shows pushing to apache/airflow: `origin` in a fresh clone
+export APACHE_REMOTE=<remote>
+git checkout ${WAVE_SHA}
 rm -rf ${AIRFLOW_REPO_ROOT}/dist/*
 ```
 
@@ -729,13 +784,16 @@ rm -rf ${AIRFLOW_REPO_ROOT}/dist/*
 These instructions assume the standard remote naming convention
 (`upstream` → `apache/airflow`, `origin` → your fork — see
 [`contributing-docs/10_working_with_git.rst`](../contributing-docs/10_working_with_git.rst#git-remote-naming-conventions)).
+A fresh `git clone` used for the build (see below) has only `origin`, pointing at `apache/airflow`.
+Set `APACHE_REMOTE` below to whichever remote `git remote -v` shows pointing at `apache/airflow` (a
+URL such as `git@github.com:apache/airflow.git` works too). Never push the tags to your fork.
 Set tags for the providers in the repo.
 
 
 ```shell script
 echo "Tagging with providers/${RELEASE_DATE}"
-git tag -s providers/${RELEASE_DATE} -m "Tag providers for ${RELEASE_DATE}" --force
-git push upstream providers/${RELEASE_DATE}
+git tag -s providers/${RELEASE_DATE} ${WAVE_SHA} -m "Tag providers for ${RELEASE_DATE}" --force
+git push ${APACHE_REMOTE} providers/${RELEASE_DATE}
 breeze release-management prepare-provider-distributions  --include-removed-providers --distribution-format both --version-suffix ""
 breeze release-management prepare-tarball --tarball-type apache_airflow_providers --version "${RELEASE_DATE}"
 ```
@@ -765,8 +823,8 @@ if you only build few packages, run:
 
 ```shell script
 echo "Tagging with providers/${RELEASE_DATE}"
-git tag -s providers/${RELEASE_DATE} -m "Tag providers for ${RELEASE_DATE}" --force
-git push upstream providers/${RELEASE_DATE}
+git tag -s providers/${RELEASE_DATE} ${WAVE_SHA} -m "Tag providers for ${RELEASE_DATE}" --force
+git push ${APACHE_REMOTE} providers/${RELEASE_DATE}
 breeze release-management prepare-provider-distributions --include-removed-providers --distribution-format both --version-suffix "" PACKAGE PACKAGE ....
 breeze release-management prepare-tarball --tarball-type apache_airflow_providers --version "${RELEASE_DATE}"
 
@@ -820,6 +878,10 @@ svn commit -m "Add artifacts for Airflow Providers ${RELEASE_DATE}"
 cd "$AIRFLOW_REPO_ROOT"
 ```
 
+`svn commit` asks for your ASF password unless SVN has it cached, so run it in your own terminal.
+From an agent session or a script without a terminal it fails with `E215004` (authentication
+failed) instead of prompting.
+
 Verify that the files are available in the ${RELEASE_DATE} folder under
 [providers](https://dist.apache.org/repos/dist/dev/airflow/providers/)
 
@@ -843,6 +905,83 @@ cd "$AIRFLOW_REPO_ROOT"
 > the PMC member hands the generated `files/packages.txt` (the PyPI URLs) back to the Delegate, who
 > needs it for the vote email's completeness gate and body, and the Delegate resumes at [Push the RC
 > tags](#push-the-rc-tags).
+
+### Publish with the PyPI publish workflow
+
+> [!NOTE]
+> This replaces the token upload below once the trusted publisher of every
+> `apache-airflow-providers-*` project on PyPI names `publish-providers-to-pypi.yml` and the
+> `providers-pypi` environment. Until then, use the token upload. The workflow serves only waves whose
+> `providers/${RELEASE_DATE}` tag includes it.
+
+The workflow builds the distributions on GitHub from the wave tag, so you do not upload anything.
+Start it through `start-providers-pypi-publish.yml`, which runs from `main` and checks the wave tag
+before it starts the publish run on the tag. Start a dry run first: it builds and checks without
+publishing. Use `release_type=rc` here and `release_type=final` for the [final
+release](#publish-the-packages-to-pypi):
+
+```shell script
+gh workflow run start-providers-pypi-publish.yml --repo apache/airflow --ref main \
+  -f release_date="${RELEASE_DATE}" -f release_type=rc -f rc_suffix=rc1 \
+  -f distributions="${DISTRIBUTIONS_LIST}" -f dry_run=true
+```
+
+When the dry run passes, start it again with `-f dry_run=false`. Its publish job waits for another
+provider release manager to approve it in the `providers-pypi` environment. GitHub does not stop you
+from approving it yourself, because `github-actions[bot]` triggers every publish run, so do not.
+
+**Approving a publish run.** Any committer can push a `providers/*` tag, and a tag can carry its own
+copy of the publish workflow, without its checks and with a summary that says whatever it likes. Your
+approval is what stops such a run, so check what GitHub itself shows at the top of the run pages, not
+what their summaries say, before you approve:
+
+1. The publish run page shows the wave tag, `providers/<date>`, and its commit.
+2. Open the `Start providers PyPI publish` run that started it: the publish run's summary links it,
+   or find it in the list of that workflow's runs. Its page shows that it ran on `main`, was
+   triggered by someone other than you, and passed. That run's code comes from `main`, so its summary
+   can be trusted: it must name the same wave tag and commit as the publish run page. If it says that
+   `publish-providers-to-pypi.yml` or the `build-provider-distributions` action differs from `main`, read
+   the diff.
+3. The file lists and SHA-256 sums of the build jobs contain exactly the distributions and versions of the
+   wave. Once points 1 and 2 hold, the run is the reviewed workflow, so this list can be trusted.
+
+If any of these does not hold, do not approve: reject the deployment and tell the PMC on its private
+list.
+
+#### After the publish run passes
+
+The token upload leaves the distributions in `dist/` and writes `files/packages.txt`; with the
+workflow, download both from the publish run. Its publish job lists the PyPI URLs in its summary and
+saves them as the `providers-<date>-<release type>-packages` artifact, which holds `packages.txt`.
+[Push the RC tags](#push-the-rc-tags) tags each wheel it finds in `dist/`, and the SVN step above
+moved the files out of `dist/`, so also download the build job's artifact into `dist/`. GitHub keeps
+the artifacts for 7 days.
+
+```shell script
+# The id of the publish run, from its URL or from:
+#   gh run list --repo apache/airflow --workflow publish-providers-to-pypi.yml
+PUBLISH_RUN_ID=<run id>
+mkdir -p "${AIRFLOW_REPO_ROOT}/files"
+rm -f "${AIRFLOW_REPO_ROOT}/files/packages.txt"
+gh run download "${PUBLISH_RUN_ID}" --repo apache/airflow \
+  --name "providers-${RELEASE_DATE}-rc-packages" --dir "${AIRFLOW_REPO_ROOT}/files"
+rm -rf "${AIRFLOW_REPO_ROOT}/dist"
+gh run download "${PUBLISH_RUN_ID}" --repo apache/airflow \
+  --name "providers-${RELEASE_DATE}-rc" --dir "${AIRFLOW_REPO_ROOT}/dist"
+(cd "${AIRFLOW_REPO_ROOT}/dist" && shasum -a 256 -c SHA256SUMS)
+```
+
+If the wave has a [deprecated provider](#releasing-a-deprecated-provider), its files are in an artifact of
+their own. Add them to `dist/` too:
+
+```shell script
+gh run download "${PUBLISH_RUN_ID}" --repo apache/airflow \
+  --name "providers-${RELEASE_DATE}-rc-deprecated" --dir "${AIRFLOW_REPO_ROOT}/dist/deprecated"
+(cd "${AIRFLOW_REPO_ROOT}/dist/deprecated" && shasum -a 256 -c SHA256SUMS && mv ./*.whl ./*.tar.gz ..)
+rm -r "${AIRFLOW_REPO_ROOT}/dist/deprecated"
+```
+
+### Publish with a PyPI token
 
 In order to publish release candidate to PyPI you just need to build and release packages.
 The packages should however contain the rcN suffix in the version file name but not internally in the package,
@@ -911,6 +1050,22 @@ twine check ${AIRFLOW_REPO_ROOT}/dist/*
      read -rs TWINE_PASSWORD && export TWINE_PASSWORD  # paste the token, press Enter
      ```
 
+     `read -s` needs a terminal, so it cannot work when an agent or a script runs the upload for
+     you. In that case, use Magpie's
+     [`secret-prompt`](https://github.com/apache/magpie/tree/main/tools/secret-prompt) instead of the
+     two exports. It asks for the token in the terminal or, when there is none, in a dialog (macOS
+     `osascript`, Linux `zenity`/`kdialog`, or `pinentry`). It shows the exact command that will
+     receive the token and passes the token only to that command, so the token never lands in your
+     shell, a file or the agent's transcript. Install it once, then prefix `twine upload` in the
+     command below:
+
+     ```shell script
+     uv tool install "git+https://github.com/apache/magpie#subdirectory=tools/secret-prompt"
+     # ... then, in the upload command below, replace "twine upload" with:
+     secret-prompt --env TWINE_PASSWORD --set TWINE_USERNAME=__token__ --prefix pypi- \
+       --title "PyPI upload" --prompt "Paste the single-use PyPI token" -- twine upload
+     ```
+
   4. Run the upload (below).
   5. **Delete the token** at
      [Account settings → API tokens](https://pypi.org/manage/account/#api-tokens) and run
@@ -969,8 +1124,44 @@ Verify the pushed tags point where you think they do. Plain `git ls-remote` prin
 SHA for annotated tags, which never matches the commit and looks alarming; dereference it with `^{}`:
 
 ```shell script
-git ls-remote upstream "refs/tags/providers-<PROVIDER>/<VERSION>^{}"
+git ls-remote ${APACHE_REMOTE} "refs/tags/providers-<PROVIDER>/<VERSION>^{}"
 ```
+
+## Re-cut a candidate before the vote email is sent
+
+When a problem turns up after the candidates are built and staged but **before** the vote email has
+gone out, you can rebuild the same wave instead of starting a new one. Nobody has started verifying
+it yet. Merge the fix, then:
+
+* Keep `RELEASE_DATE`. The SVN folder, the wave tag and the vote email keep their names.
+* Check that the fix is the only change to the wave's providers since the original build:
+  `git log --oneline <old WAVE_SHA>..<new commit> -- providers/<provider> ...`. Anything else listed
+  would ship untested and missing from the changelog and the testing issue, so fold it in (changelog
+  entries, testing-issue rows). Do not tag a fix on a branch cut from the old `WAVE_SHA` instead:
+  that commit is not on `main`, and the [PyPI publish
+  workflow](#publish-with-the-pypi-publish-workflow) refuses a wave tag that is not on `main`.
+* Set `WAVE_SHA` to the new commit and move the wave tag there:
+  `git tag -s -f providers/${RELEASE_DATE} ${WAVE_SHA} -m "Tag providers for ${RELEASE_DATE}"`, then
+  `git push --force ${APACHE_REMOTE} refs/tags/providers/${RELEASE_DATE}`.
+* Check out the new commit (`git checkout ${WAVE_SHA}`, and confirm with `git rev-parse HEAD`), then
+  re-run the [build and sign](#build-and-sign-the-source-and-convenience-packages) steps from the
+  cleanup of `dist/` onwards, minus the wave tag you just moved. Skip the `export RELEASE_DATE=...`
+  line there and keep the original date, or a re-cut on a later day renames the tarball.
+* In `dev/airflow/providers/${RELEASE_DATE}`, `svn rm` the files of any provider or version that is no
+  longer in the wave, copy the new build over the rest, and commit (`svn add --force .` picks up any
+  new files). The filenames carry no `rcN`, so unchanged providers' files are simply replaced.
+* PyPI never lets you reuse a filename, so publish the next candidate number (`rc2` → `rc3`), and pass
+  it explicitly as `--version-suffix rc3`: breeze only moves past an rcN whose tag exists locally,
+  and the previous candidate's tags may not have been created yet. If the wave's providers are at
+  different candidate numbers, build each group with its own next suffix. The previous `rcN` stays on PyPI,
+  and its tags stay in git if they were pushed. Nobody voted on it, and the vote email names only the
+  new one.
+* Push the new RC tags at `${WAVE_SHA}` and republish the staging docs.
+
+Once the vote email is out, do not do this: cancel the vote and run a new wave, or remove the
+provider from it. When you cancel, remove the cancelled wave's folder from `dist/dev` as described in
+[Clean up dist/dev](#clean-up-distdev). Keep its tags as the record of the cancelled candidate.
+The repository does not let you delete the wave tag.
 
 ## Prepare documentation in Staging
 
@@ -1036,8 +1227,17 @@ Or if you just want to publish a few selected providers, you can run:
 > [Fixing released documentation](#fixing-released-documentation) in the Misc section below for
 > the `-docs` branch workaround.
 
-There is also a manual way of running the workflows (see at the end of the document, this should normally
-not be needed unless there is some problem with workflow automation above)
+<!-- -->
+
+> [!NOTE]
+> To re-publish a wave tagged before [#76575](https://github.com/apache/airflow/pull/76575) merged, add
+> `--workflow-branch main`. Publishes from main add fields to the registry data on S3 that the tag's own
+> registry workflow rejects, and a failed registry job also skips the docs sync. Main's workflow still
+> builds the docs from the tag.
+
+You can also run each workflow by hand from the GitHub UI, as described in
+[Publishing the documentation by the release manager](../docs/README.md#publishing-the-documentation-by-the-release-manager).
+This should normally not be needed unless there is some problem with the workflow automation above.
 
 ## Prepare issue in GitHub to keep status of testing
 
@@ -1100,6 +1300,11 @@ sed -i '' -E "s/- \[ \] (.*\(#(${checked})\))/- [x] \1/" files/provider_issue.md
 # On GNU/Linux:
 sed -i -E "s/- \[ \] (.*\(#(${checked})\))/- [x] \1/" files/provider_issue.md
 ```
+
+Testers do not always tick the box: some confirm a PR in a comment instead ("tested #12345, works").
+Before you extract the ticks, read the previous issue's comments and tick any PR confirmed there in
+the previous issue itself, so the record is complete and the extraction picks it up. In the
+2026-10-14 wave, five such PRs were confirmed only in comments.
 
 Review the resulting `[x]` lines in `files/provider_issue.md` (PRs only present in the new wave stay
 unchecked). If the issue was already created, apply the same local edit and then edit the online issue as described in Step 3.
@@ -1202,7 +1407,7 @@ https://dist.apache.org/repos/dist/dev/airflow/providers/${RELEASE_DATE}
 The test procedure for PMC members is described in
 https://github.com/apache/airflow/blob/main/dev/README_RELEASE_PROVIDERS.md#verify-the-release-candidate-by-pmc-members
 
-The test procedure for and Contributors who would like to test this RC is described in:
+The test procedure for Contributors who would like to test this RC is described in:
 https://github.com/apache/airflow/blob/main/dev/README_RELEASE_PROVIDERS.md#verify-the-release-candidate-by-contributors
 
 
@@ -1255,7 +1460,7 @@ Note, For RC2/3 you may refer to shorten vote period as agreed in mailing list [
 Set expected release tag (the same as announced in the vote email):
 
 ```shell script
-export RELEASE_DATE=2025-11-03
+export RELEASE_DATE=<YYYY-MM-DD>
 ````
 
 Go to the directory where you have airflow checked out and set AIRFLOW_REPO_ROOT variable
@@ -1346,7 +1551,8 @@ cd "$AIRFLOW_REPO_ROOT"
 2) Check out the ``providers/YYYY-MM-DD`` tag:
 
 ```shell
-git fetch upstream --tags
+# --force also updates local tags that were moved upstream, such as a re-cut wave tag
+git fetch upstream --tags --force
 git checkout providers/${RELEASE_DATE}
 ```
 
@@ -1635,6 +1841,18 @@ downloaded from the SVN).
 
 For values for <provider>==<VERSION>rc<X>, refer to the PR/email from Release Manager. For example, in order to test keycloak provider, [PR-60496](https://github.com/apache/airflow/issues/60496) lists ""Provider keycloak: 0.5.0rc1". Hence use "apache-airflow-providers-keycloak==0.5.0rc1" in below steps.
 
+### Testing with an AI agent
+
+If you work with an AI agent that uses [Apache Magpie](https://github.com/apache/magpie), its
+`release-verify-rc` skill follows the Airflow procedure in
+[`.apache-magpie-overrides/release-verify-rc.md`](../.apache-magpie-overrides/release-verify-rc.md).
+Ask it to check your own changes in the release candidate, or to test the wave: every change in the
+testing issue that can run locally, whoever wrote it. The agent picks the changes it can test, downloads
+the RC distributions from PyPI, writes a check for each change, and hands you one Breeze command to run.
+When the checks pass, it drafts the comment for the testing issue and the ticked boxes. Nothing is posted
+until you approve it. Please test and tick your own changes first. If you also tested someone else's
+change, you can tick their box as well, and your comment says how you tested it.
+
 ### Installing in your local virtualenv
 
 You have to make sure you have Airflow 3* installed in your PIP virtualenv
@@ -1701,7 +1919,7 @@ that the Airflow works as you expected.
 # Publish release
 
 ```shell script
-export RELEASE_DATE=2025-11-14
+export RELEASE_DATE=<YYYY-MM-DD>
 export RELEASE_MANAGER_NAME="RELEASE_MANAGER_NAME"
 echo "prepare release date is ${RELEASE_DATE}"
 ```
@@ -1842,6 +2060,12 @@ do
  svn mv "${file}" "${base_file//rc[0-9]/}"
 done
 
+# The svn mv loop empties the wave's folder in dist/dev but leaves the folder itself behind.
+# Remove it, so it goes away in the same commit as the release. The ls must print nothing:
+# a file left there was neither released nor removed above, so look at it before going on.
+ls -A "${SOURCE_DIR}"
+svn rm "${SOURCE_DIR}"
+
 # Check which old packages will be removed using dry run
 breeze release-management clean-old-provider-artifacts --directory $(pwd -P) --dry-run
 
@@ -1857,6 +2081,8 @@ svn commit -m "Release Airflow Providers on $(date "+%Y-%m-%d%n"): release prepa
 Verify that the packages appear in
 [providers](https://dist.apache.org/repos/dist/release/airflow/providers) and the (always first)
 `apache_airflow_providers-RELEASE_DATE-source.tar.gz` file should have the right RELEASE_DATE.
+The wave's folder should be gone from
+[dist/dev](https://dist.apache.org/repos/dist/dev/airflow/providers/).
 
 You are expected to see all latest versions of providers.
 The ones you are about to release (with new version) and the ones that are not part of the current release.
@@ -1885,6 +2111,14 @@ This is simply by removing the relevant files locally.
 > Under the [delegated process](#delegating-release-duties-to-a-non-pmc-committer) this final PyPI
 > upload is owned by the **PMC member**, using the same trusted publishing identity as the RC upload
 > — it is not delegated.
+
+Once trusted publishing is set up, publish with the [PyPI publish
+workflow](#publish-with-the-pypi-publish-workflow) with `release_type=final` instead: it rebuilds the
+distributions from the wave tag, checks that they are identical to the voted files in SVN, and
+publishes the SVN files. Then download `files/packages.txt` for the announcement as in [After the
+publish run passes](#after-the-publish-run-passes), with `final` in place of `rc` in the artifact
+name. Skip the download into `dist/`: the SVN step above already put the final files there for the
+final tags. Otherwise, upload them with a token as follows.
 
 By that time the packages should be in your dist folder.
 
@@ -1930,6 +2164,9 @@ twine check ${AIRFLOW_REPO_ROOT}/dist/*.whl ${AIRFLOW_REPO_ROOT}/dist/*.tar.gz
      read -rs TWINE_PASSWORD && export TWINE_PASSWORD  # paste the token, press Enter
      ```
 
+     When an agent or a script without a terminal runs the upload, use `secret-prompt` instead, as
+     described in the [release candidate upload](#publish-the-regular-distributions-to-pypi-release-candidates).
+
   4. Run the upload (below).
   5. **Delete the token** at
      [Account settings → API tokens](https://pypi.org/manage/account/#api-tokens) and run
@@ -1968,10 +2205,11 @@ at `apache/airflow`, so it also works for release-manager setups where the
 apache/airflow clone is configured as `origin`. Set tags for the providers in the
 repository.
 
-Sometimes in cases when there is a connectivity issue to GitHub, it might be possible that local tags get created
-and lead to annoying errors. The default behavior would be to clean such local tags up.
-
-If you want to disable this behavior, set the env **CLEAN_LOCAL_TAGS** to false.
+By default (`--clean-tags`), the command recreates tags that already exist and force-pushes them, so
+you can re-run it after a failed push. Don't re-run it after a successful push: it would replace every
+published tag with a new tag object and change the tag dates that the provider metadata uses as release
+dates. Pass `--no-clean-tags` (or set `CLEAN_TAGS=false`) to make it stop at the first tag that already
+exists locally.
 
 As when [pushing the RC tags](#push-the-rc-tags), check out the wave tag first — `tag-providers`
 tags `HEAD`, so the final tags must be created from the wave commit and not from whatever the
@@ -1987,8 +2225,54 @@ breeze release-management tag-providers --release-date ${RELEASE_DATE}
 Then confirm each pushed tag resolves to the wave commit (`^{}` dereferences the annotated tag):
 
 ```shell script
-git ls-remote upstream "refs/tags/providers-<PROVIDER>/<VERSION>^{}"
+git ls-remote "${APACHE_REMOTE:?set it to the remote that pushes to apache/airflow}" "refs/tags/providers-<PROVIDER>/<VERSION>^{}"
 ```
+
+## Update airflow-site index for new providers
+
+Do this before publishing the documentation of every wave that releases a provider for the first
+time. This step is easy to miss: DuckDB, IBM Db2, IBM MQ and Modal were released without it and stayed
+off the public index until it was fixed in
+[apache/airflow-site#1690](https://github.com/apache/airflow-site/pull/1690).
+
+The "Active providers" list on the [documentation index](https://airflow.apache.org/docs/#providers-packages)
+comes from `landing-pages/site/content/en/docs/_index.md` in
+[`apache/airflow-site`](https://github.com/apache/airflow-site). Nothing generates it, so a new
+provider does not appear there until someone adds it by hand.
+
+List the released providers missing from the index (run from the `apache/airflow` checkout,
+with `airflow-site` cloned next to it):
+
+```shell script
+comm -23 \
+  <(git ls-files 'providers/*provider.yaml' | grep -v '/src/\|/tests/' \
+      | sed 's#^providers/##; s#/provider.yaml$##; s#/#-#g' | sort) \
+  <(grep -o 'apache-airflow-providers-[a-z0-9-]*' ../airflow-site/landing-pages/site/content/en/docs/_index.md \
+      | sed 's#^apache-airflow-providers-##' | sort -u)
+```
+
+Skip any listed provider that is not released yet (`state: not-ready` in its `provider.yaml`,
+or not part of this wave). Add one entry per released provider, in alphabetical order by
+the provider's `name:` from `provider.yaml`, keeping the blank line between entries:
+
+```html
+  <li><a href="/docs/apache-airflow-providers-<provider-id>/stable/index.html"><code><Provider name></code></a></li>
+```
+
+`<provider-id>` is the provider path with `/` replaced by `-` (e.g. `ibm-db2`).
+
+Do these steps in this order:
+
+1. **Open the PR** in `apache/airflow-site` that adds the new providers to the index. Do not merge it yet,
+   or the index links to docs that are not published.
+2. **Publish the documentation** ([Publish documentation](#publish-documentation)). For `--site-env live`,
+   `breeze workflow-run publish-docs` fails before triggering anything when a published provider is
+   neither in the index on `main` of `apache/airflow-site` nor added to it by an open PR there. When an
+   open PR adds it, the command lists that PR at the end as the one to merge.
+3. **Merge the PR** once the docs are published.
+
+If you need to publish without this check (for example GitHub is unreachable from your machine), add
+`--skip-site-index-check` and check the index by hand.
 
 ## Publish documentation
 
@@ -2004,7 +2288,12 @@ You usually use the `breeze` command to publish the documentation. The command d
 
 1. Triggers [Publish Docs to S3](https://github.com/apache/airflow/actions/workflows/publish-docs-to-s3.yml).
 2. Triggers workflow in apache/airflow-site to refresh
-3. Triggers S3 to GitHub Sync
+3. Triggers S3 to GitHub Sync. For the `live` bucket, the sync does not push to `main` of
+   [`apache/airflow-site-archive`](https://github.com/apache/airflow-site-archive) directly: it pushes to
+   the `sync-s3-to-github` branch and opens (or updates) a pull request with auto-merge enabled, and posts
+   its link to the `#release-management` channel of the Airflow Slack. Watch for that message and get the
+   linked [pull request](https://github.com/apache/airflow-site-archive/pulls?q=is%3Apr+is%3Aopen+head%3Async-s3-to-github)
+   approved by a maintainer; it merges itself once approved.
 
 First - unset GITHUB_TOKEN if you have it set, this workflows reads token from your github repository
 configuration if you login with `gh`, do it only once - you do not have repeat it afterwards.
@@ -2021,7 +2310,11 @@ Run workflows:
   breeze workflow-run publish-docs --ref providers/${RELEASE_DATE} --site-env live all-providers
 ```
 
-If you need to exclude some providers from the documentation you need to add `--exclude-providers` flag
+If the wave releases a provider for the first time, open the `apache/airflow-site` index PR first; the
+command fails otherwise, and lists the PR to merge when it completes - see
+[Update airflow-site index for new providers](#update-airflow-site-index-for-new-providers).
+
+If you need to exclude some providers from the documentation you need to add `--exclude-docs` flag
 with space separated list of excluded providers.
 
 ```shell script
@@ -2047,8 +2340,17 @@ Or if you just want to publish a few selected providers, you can run:
 > [Fixing released documentation](#fixing-released-documentation) in the Misc section below for
 > the `-docs` branch workaround.
 
-There is also a manual way of running the workflows (see at the end of the document, this should normally
-not be needed unless there is some problem with workflow automation above)
+<!-- -->
+
+> [!NOTE]
+> To re-publish a wave tagged before [#76575](https://github.com/apache/airflow/pull/76575) merged, add
+> `--workflow-branch main`. Publishes from main add fields to the registry data on S3 that the tag's own
+> registry workflow rejects, and a failed registry job also skips the docs sync. Main's workflow still
+> builds the docs from the tag.
+
+You can also run each workflow by hand from the GitHub UI, as described in
+[Publishing the documentation by the release manager](../docs/README.md#publishing-the-documentation-by-the-release-manager).
+This should normally not be needed unless there is some problem with the workflow automation above.
 
 > [!NOTE]
 > The **Provider Registry** at `airflow.apache.org/registry/` is rebuilt automatically as part of the
@@ -2056,18 +2358,17 @@ not be needed unless there is some problem with workflow automation above)
 > extracts metadata from `provider.yaml` files and PyPI, so it picks up new/updated providers without
 > manual intervention. If you need to rebuild the registry independently, trigger the `registry-build.yml`
 > workflow manually. See [`registry/README.md`](../registry/README.md) for details.
-
-### Update airflow-site index for new providers
-
-If this release adds a brand-new provider, also update
-`airflow-site/landing-pages/site/content/en/docs/_index.md` in the
-`apache/airflow-site` repository. The "Active providers" list there is
-maintained manually, so new providers will not appear on the public docs index
-until that file is updated and the live site refresh completes.
-
-To avoid publishing the provider in the site index too early, keep the
-`apache/airflow-site` change unmerged until the live release window, then merge
-it immediately before or together with the `live` refresh step above.
+>
+> These workflows only build: the upload to S3 runs afterwards, in a `Publish artifacts of run <id>` run
+> of [`publish-artifacts-to-s3.yml`](../.github/workflows/publish-artifacts-to-s3.yml) that starts when
+> the build succeeds. `breeze workflow-run publish-docs` waits for it; when you dispatch a workflow by
+> hand, check that run too.
+>
+> `breeze workflow-run publish-docs` runs the publishing workflows of the ref you pass. Refs created
+> before the docs upload moved to the workflows of `main` (#78517), such as older tags or `-docs` fix
+> branches made from them, have workflows that upload with AWS keys that are being retired. For such a
+> ref, add `--workflow-branch main`. A ref old enough to lack Breeze options or scripts that the workflows
+> of `main` use cannot be built that way: make a `-docs` branch from it with those backported first.
 
 ## Update providers metadata
 
@@ -2168,6 +2469,46 @@ few seconds to be published after the CVE tool sends them.
 
 The ASF Security will be notified and will submit to the CVE project and will set the state to 'PUBLIC'.
 
+## Add the security issues to the Airflow website
+
+Every CVE fixed in the release must also be listed on the
+[security pages](https://airflow.apache.org/security/) of the Airflow website.
+Announcing the CVE does not add it there.
+
+Normally you do not need to do this yourself: the security team member who runs the security
+issue sync for the CVE opens the apache/airflow-site pull request once the CVE is published.
+Use the steps below as a fallback, when the sync is delayed or when you want to add the CVEs
+yourself. Before you start, check the
+[apache/airflow-site pull requests](https://github.com/apache/airflow-site/pulls?q=is%3Apr+CVE),
+open and merged, for one that already adds the CVE, so that you do not open a duplicate.
+
+1. Wait until each CVE is published on cve.org. Open `https://www.cve.org/CVERecord?id=<CVE-ID>`:
+   the record must show as published. ASF Security publishes it some time after the announcement.
+
+2. In your clone of [apache/airflow-site](https://github.com/apache/airflow-site), download the
+   record of each CVE from cve.org into `landing-pages/site/data/security/cves/`:
+
+   ```bash
+   cd landing-pages/site/data/security/cves
+   for CVE_ID in CVE-YYYY-NNNNN CVE-YYYY-MMMMM; do
+     curl -sSf "https://cveawg.mitre.org/api/cve/${CVE_ID}" \
+       | python3 -c 'import json, sys; print(json.dumps(json.load(sys.stdin), indent=2, sort_keys=True, ensure_ascii=False))' \
+       > "${CVE_ID}.json"
+   done
+   ```
+
+   Use the record from cve.org, not the JSON from the CVE management tool or from the security
+   tracker. Those have no publication date (`datePublished`), so the website would show the CVE as
+   published on 0001-01-01 and list it last.
+
+3. Open one pull request in apache/airflow-site with all the new files, for example
+   [apache/airflow-site#1828](https://github.com/apache/airflow-site/pull/1828).
+   You do not need to change any page or template.
+
+4. After the pull request is merged, check that each CVE has its own page at
+   `https://airflow.apache.org/security/<cve-id>/`, with the id in lower case
+   (for example `https://airflow.apache.org/security/cve-2026-140280/`).
+
 ## Announce about the release in social media
 
 NOTE!
@@ -2188,7 +2529,7 @@ Announcement is done from official Apache-Airflow accounts.
 
 * LinkedIn: https://www.linkedin.com/company/apache-airflow/
 * Fosstodon: https://fosstodon.org/@airflow
-* Bluesky: https://bsky.app/profile/apache-airflow.bsky.social
+* Bluesky: https://bsky.app/profile/airflow.apache.org
 
 Make sure attach the release image generated with Figma to the post.
 If you don't have access to the account ask a PMC member to post.
@@ -2228,6 +2569,37 @@ Update test_get_removed_providers in `/dev/breeze/tests/test_packages.py` by rem
 
 
 Those processes are related to the release of Airflow but should be run in exceptional situations.
+
+## Clean up dist/dev
+
+A wave's folder in `dist/dev/airflow/providers/<RELEASE_DATE>` is needed only while its vote is
+open. [Publish release to SVN](#publish-release-to-svn) removes it when the wave is released. Remove
+it yourself when a wave does not reach that step: its vote failed, it was cancelled, or it was
+replaced by a new wave. Its files were not released, and nobody needs them any more.
+
+Never remove the folder of a wave whose `[VOTE]` thread is still open.
+
+Check the whole area from time to time, for example after each release, and remove anything else
+that has been left behind. First list the dated folders, with the number of files in each:
+
+```shell script
+DEV_URL="https://dist.apache.org/repos/dist/dev/airflow/providers"
+svn ls "${DEV_URL}" | grep -E '^[0-9]{4}-[0-9]{2}-[0-9]{2}/$' | while read -r folder; do
+  echo "${folder} $(svn ls "${DEV_URL}/${folder}" | wc -l | tr -d ' ') files"
+done
+```
+
+Every folder listed can go, except those of waves whose vote is still open. An empty folder is a
+released wave whose folder was not removed. A folder that still has files is a wave that was not
+released, or a provider dropped from a released wave; check in
+[dist/release](https://dist.apache.org/repos/dist/release/airflow/providers/) that none of its files
+is the only copy of a released version before you remove it. Then remove the folders in one
+commit, naming each one:
+
+```shell script
+svn rm -m "Remove the dist/dev folders of providers waves that are closed" \
+  "${DEV_URL}/2026-10-29" "${DEV_URL}/2026-10-31"
+```
 
 ## Fixing released documentation
 

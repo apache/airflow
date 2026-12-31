@@ -42,7 +42,7 @@ export const FileLocation = ({ fileloc, relativeFileloc }: FileLocationProps) =>
       bg="bg.subtle"
       borderBottomWidth={1}
       borderColor="border.emphasized"
-      borderTopRadius={8}
+      borderTopRadius="lg"
       px={3}
       py={1}
     >

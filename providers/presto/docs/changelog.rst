@@ -27,6 +27,67 @@
 Changelog
 ---------
 
+6.0.1
+.....
+
+.. note::
+  The Presto provider no longer installs ``psycopg2-binary``. If your Dags import
+  ``psycopg2`` and relied on Presto to install it, add ``psycopg2-binary`` directly
+  to your requirements before upgrading.
+
+Misc
+~~~~
+
+* ``Remove the unused psycopg2-binary dependency from Presto (#79652)``
+* ``Avoid deprecated in-place column renaming when building pandas DataFrames (#79754)``
+
+Doc-only
+~~~~~~~~
+
+* ``Normalize the license header format in the provider documentation files (#75838)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Add spec to unspecced mocks in oracle, pagerduty, papermill, pgvector, pinecone, postgres, presto, qdrant, redis, salesforce, samba, segment and sendgrid tests (#79607)``
+   * ``Prepare providers release 2026-12-01 (#77912)``
+
+6.0.0
+.....
+
+.. warning::
+  The deprecated ``PrestoHook.get_pandas_df`` method has been removed. Use ``get_df(..., df_type="pandas")`` instead.
+
+Breaking changes
+~~~~~~~~~~~~~~~~
+
+* ``Remove deprecated get_pandas_df methods from SQL hooks (#76130)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``[main] Upgrade important CI environment (#76278)``
+
+5.13.1
+......
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Exclude SQLAlchemy 2.1.0 (#73865)``
+
+Misc
+~~~~
+
+* ``Drop support for Python 3.10 (#74157)``
+
+Doc-only
+~~~~~~~~
+
+* ``Update provider READMEs for the Python 3.11 baseline (#74158)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``[main] Upgrade important CI environment (#73629)``
+
 5.13.0
 ......
 

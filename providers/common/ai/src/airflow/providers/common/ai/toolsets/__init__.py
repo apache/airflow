@@ -25,10 +25,14 @@ from airflow.providers.common.ai.toolsets.managed_agent import (
 )
 from airflow.providers.common.ai.toolsets.object_storage import ObjectStorageToolset
 from airflow.providers.common.ai.toolsets.sandbox import SandboxToolset
+from airflow.providers.common.ai.toolsets.skills import AgentSkillsToolset
 
 __all__ = [
+    "AgentSkillsToolset",
     "BaseManagedAgentToolset",
+    "DataFusionToolset",
     "HookToolset",
+    "HttpToolset",
     "MCPToolset",
     "ManagedAgentToolset",
     "ObjectStorageToolset",
@@ -53,6 +57,14 @@ def __getattr__(name: str):
 
             raise AirflowOptionalProviderFeatureException(e)
         return SQLToolset
+    if name == "HttpToolset":
+        try:
+            from airflow.providers.common.ai.toolsets.http import HttpToolset
+        except ImportError as e:
+            from airflow.providers.common.compat.sdk import AirflowOptionalProviderFeatureException
+
+            raise AirflowOptionalProviderFeatureException(e)
+        return HttpToolset
     if name == "MCPToolset":
         try:
             from airflow.providers.common.ai.toolsets.mcp import MCPToolset
@@ -61,4 +73,8 @@ def __getattr__(name: str):
 
             raise AirflowOptionalProviderFeatureException(e)
         return MCPToolset
+    if name == "DataFusionToolset":
+        from airflow.providers.common.ai.toolsets.datafusion import DataFusionToolset
+
+        return DataFusionToolset
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

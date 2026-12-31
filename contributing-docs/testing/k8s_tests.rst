@@ -251,7 +251,7 @@ The typical session for tests with Kubernetes looks like follows:
        The ``kind`` tool is not downloaded yet. Downloading 0.14.0 version.
        Downloading from: https://github.com/kubernetes-sigs/kind/releases/download/v0.14.0/kind-darwin-arm64
        The ``kubectl`` tool is not downloaded yet. Downloading 1.24.3 version.
-       Downloading from: https://storage.googleapis.com/kubernetes-release/release/v1.24.3/bin/darwin/arm64/kubectl
+       Downloading from: https://dl.k8s.io/release/v1.24.3/bin/darwin/arm64/kubectl
        The ``helm`` tool is not downloaded yet. Downloading 3.9.2 version.
        Downloading from: https://get.helm.sh/helm-v3.9.2-darwin-arm64.tar.gz
        Extracting the darwin-arm64/helm to /Users/jarek/IdeaProjects/airflow/kubernetes-tests/.venv/bin
@@ -281,7 +281,6 @@ The typical session for tests with Kubernetes looks like follows:
         apiServerPort: 48366
       nodes:
         - role: control-plane
-        - role: worker
           extraPortMappings:
             - containerPort: 30007
               hostPort: 18150
@@ -290,12 +289,11 @@ The typical session for tests with Kubernetes looks like follows:
 
       Creating cluster "airflow-python-3.11-v1.24.2" ...
        ✓ Ensuring node image (kindest/node:v1.24.2) 🖼
-       ✓ Preparing nodes 📦 📦
+       ✓ Preparing nodes 📦
        ✓ Writing configuration 📜
        ✓ Starting control-plane 🕹️
        ✓ Installing CNI 🔌
        ✓ Installing StorageClass 💾
-       ✓ Joining worker nodes 🚜
       Set kubectl context to "kind-airflow-python-3.11-v1.24.2"
       You can now use your cluster with:
 
@@ -377,13 +375,11 @@ The typical session for tests with Kubernetes looks like follows:
       coredns-6d4b75cb6d-rwp9d                                           1/1     Running   0          71s
       coredns-6d4b75cb6d-vqnrc                                           1/1     Running   0          71s
       etcd-airflow-python-3.11-v1.24.2-control-plane                     1/1     Running   0          84s
-      kindnet-ckc8l                                                      1/1     Running   0          69s
       kindnet-qqt8k                                                      1/1     Running   0          71s
       kube-apiserver-airflow-python-3.11-v1.24.2-control-plane           1/1     Running   0          84s
       kube-controller-manager-airflow-python-3.11-v1.24.2-control-plane  1/1     Running   0          84s
-      kube-proxy-6g7hn                                                   1/1     Running   0          69s
       kube-proxy-dwfvp                                                   1/1     Running   0          71s
-      kube-scheduler-airflow-python-3.11-v1.24.2-control-plane            1/1     Running   0          84s
+      kube-scheduler-airflow-python-3.11-v1.24.2-control-plane           1/1     Running   0          84s
 
       KinD Cluster API server URL: http://localhost:48366
       Connecting to localhost:18150. Num try: 1
@@ -446,7 +442,6 @@ The typical session for tests with Kubernetes looks like follows:
       Good version of helm installed: 3.9.2 in /Users/jarek/IdeaProjects/airflow/kubernetes-tests/.venv/bin
       Stable repo is already added
       Uploading Airflow image ghcr.io/apache/airflow/main/prod/python3.11-kubernetes to cluster airflow-python-3.11-v1.24.2
-      Image: "ghcr.io/apache/airflow/main/prod/python3.11-kubernetes" with ID "sha256:fb6195f7c2c2ad97788a563a3fe9420bf3576c85575378d642cd7985aff97412" not yet present on node "airflow-python-3.11-v1.24.2-worker", loading...
       Image: "ghcr.io/apache/airflow/main/prod/python3.11-kubernetes" with ID "sha256:fb6195f7c2c2ad97788a563a3fe9420bf3576c85575378d642cd7985aff97412" not yet present on node "airflow-python-3.11-v1.24.2-control-plane", loading...
 
       NEXT STEP: You might now deploy Airflow by:

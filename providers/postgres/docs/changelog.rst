@@ -27,6 +27,89 @@
 Changelog
 ---------
 
+7.1.3
+.....
+
+.. note::
+
+   ``PostgresHook.bulk_load`` and ``PostgresHook.bulk_dump`` now quote table and column names
+   as needed. Plain names, schema-qualified names and column lists such as
+   ``public.orders (id, "Order Date")`` still work.
+
+   ``bulk_dump`` also accepts a single parenthesized query such as ``(SELECT id FROM orders)``.
+   Queries containing SQL comments, semicolons, dollar signs or backslashes can be treated
+   as table names or rejected, even when those characters occur inside a string literal.
+   For custom SQL, pass a complete, trusted ``COPY`` statement to ``PostgresHook.copy_expert``.
+
+.. note::
+
+   This provider now requires ``psycopg2-binary>=2.9.13``, even if your tasks use psycopg 3.
+   If your requirements or constraints pin an older version, update the pin before upgrading
+   the provider or installation will fail.
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Accept spaces next to quoted columns in PostgresHook bulk COPY (#79720)``
+* ``Quote table name in PostgresHook bulk_load and bulk_dump COPY statements (#78221)``
+
+Misc
+~~~~
+
+* ``Require psycopg2-binary 2.9.13 or later for Postgres (#79652)``
+
+Doc-only
+~~~~~~~~
+
+* ``Fix typos and grammar errors across documentation (#78438)``
+* ``Normalize the license header format in the provider documentation files (#75838)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Add spec to unspecced mocks in oracle, pagerduty, papermill, pgvector, pinecone, postgres, presto, qdrant, redis, salesforce, samba, segment and sendgrid tests (#79607)``
+   * ``Prepare providers release 2026-12-18 (#79320)``
+   * ``Prepare providers release 2026-12-01 (#77912)``
+
+7.1.2
+.....
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Cache the dialect on PostgresHook (#75656)``
+
+Misc
+~~~~
+
+* ``Remove unused Postgres cursor name generator (#75786)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``[main] Upgrade important CI environment (#76278)``
+
+7.1.1
+.....
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Exclude SQLAlchemy 2.1.0 (#73865)``
+
+Misc
+~~~~
+
+* ``Drop support for Python 3.10 (#74157)``
+
+Doc-only
+~~~~~~~~
+
+* ``Update provider READMEs for the Python 3.11 baseline (#74158)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Remove provider tests that restate 'template_fields' and other class constants (#74359)``
+   * ``[main] Upgrade important CI environment (#73629)``
+
 7.1.0
 .....
 

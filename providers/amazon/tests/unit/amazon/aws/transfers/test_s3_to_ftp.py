@@ -18,11 +18,14 @@
 from __future__ import annotations
 
 from unittest import mock
+from unittest.mock import ANY
 
 import pytest
 
+from airflow.providers.amazon.aws.hooks.s3 import S3Hook
 from airflow.providers.amazon.aws.transfers.s3_to_ftp import S3ToFTPOperator
 from airflow.providers.amazon.aws.utils import validate_destination_path
+from airflow.providers.ftp.hooks.ftp import FTPHook
 
 TASK_ID = "test_s3_to_ftp"
 BUCKET = "test-s3-bucket"
@@ -33,21 +36,25 @@ FTP_CONN_ID = "ftp_default"
 
 
 class TestS3ToFTPOperator:
-    @mock.patch("airflow.providers.ftp.hooks.ftp.FTPHook.store_file")
-    @mock.patch("airflow.providers.amazon.aws.hooks.s3.S3Hook.get_key")
-    @mock.patch("airflow.providers.amazon.aws.hooks.s3.S3Hook.check_for_key", return_value=True)
-    @mock.patch("airflow.providers.amazon.aws.transfers.s3_to_ftp.NamedTemporaryFile")
+    @mock.patch("airflow.providers.ftp.hooks.ftp.FTPHook.store_file", autospec=True)
+    @mock.patch("airflow.providers.amazon.aws.hooks.s3.S3Hook.get_key", autospec=True)
+    @mock.patch(
+        "airflow.providers.amazon.aws.hooks.s3.S3Hook.check_for_key", return_value=True, autospec=True
+    )
+    @mock.patch("airflow.providers.amazon.aws.transfers.s3_to_ftp.NamedTemporaryFile", autospec=True)
     def test_execute(
         self, mock_local_tmp_file, mock_check_for_key, mock_s3_hook_get_key, mock_ftp_hook_store_file
     ):
         operator = S3ToFTPOperator(task_id=TASK_ID, s3_bucket=BUCKET, s3_key=S3_KEY, ftp_path=FTP_PATH)
         operator.execute(None)
 
-        mock_s3_hook_get_key.assert_called_once_with(operator.s3_key, operator.s3_bucket)
+        mock_s3_hook_get_key.assert_called_once_with(ANY, operator.s3_key, operator.s3_bucket)
 
         mock_local_tmp_file_value = mock_local_tmp_file.return_value.__enter__.return_value
         mock_s3_hook_get_key.return_value.download_fileobj.assert_called_once_with(mock_local_tmp_file_value)
-        mock_ftp_hook_store_file.assert_called_once_with(operator.ftp_path, mock_local_tmp_file_value.name)
+        mock_ftp_hook_store_file.assert_called_once_with(
+            ANY, operator.ftp_path, mock_local_tmp_file_value.name
+        )
 
     @pytest.mark.parametrize(
         ("keys", "expected", "skipped"),
@@ -72,9 +79,9 @@ class TestS3ToFTPOperator:
             ),
         ],
     )
-    @mock.patch.object(S3ToFTPOperator, "_download_from_s3")
-    @mock.patch("airflow.providers.amazon.aws.transfers.s3_to_ftp.FTPHook")
-    @mock.patch("airflow.providers.amazon.aws.transfers.s3_to_ftp.S3Hook")
+    @mock.patch.object(S3ToFTPOperator, "_download_from_s3", autospec=True)
+    @mock.patch("airflow.providers.amazon.aws.transfers.s3_to_ftp.FTPHook", autospec=True)
+    @mock.patch("airflow.providers.amazon.aws.transfers.s3_to_ftp.S3Hook", autospec=True)
     def test_execute_matches_the_prefix_on_the_file_name(
         self, mock_s3_hook_class, mock_ftp_hook_class, mock_download_from_s3, keys, expected, skipped
     ):
@@ -92,11 +99,11 @@ class TestS3ToFTPOperator:
             ftp_filenames="new_",
         )
 
-        with mock.patch.object(operator.log, "warning") as mock_log_warning:
+        with mock.patch.object(operator.log, "warning", autospec=True) as mock_log_warning:
             operator.execute(None)
 
         assert mock_download_from_s3.call_args_list == [
-            mock.call(mock_s3_hook, mock_ftp_hook_class.return_value, *call) for call in expected
+            mock.call(ANY, mock_s3_hook, mock_ftp_hook_class.return_value, *call) for call in expected
         ]
         mock_log_warning.assert_called_once_with(mock.ANY, len(skipped), "pre_", skipped, "")
 
@@ -143,15 +150,15 @@ class TestS3ToFTPOperatorInit:
             ftp_path=FTP_PATH,
             fail_on_file_not_exist=fail_on_file_not_exist,
         )
-        mock_s3_hook = MagicMock()
+        mock_s3_hook = MagicMock(spec=S3Hook)
         mock_s3_hook.check_for_key.return_value = False
 
         if fail_on_file_not_exist:
             with pytest.raises(FileNotFoundError):
-                op._download_from_s3(mock_s3_hook, MagicMock(), S3_KEY, FTP_PATH)
+                op._download_from_s3(mock_s3_hook, MagicMock(spec=FTPHook), S3_KEY, FTP_PATH)
         else:
-            with patch.object(op.log, "info") as mock_log:
-                op._download_from_s3(mock_s3_hook, MagicMock(), S3_KEY, FTP_PATH)
+            with patch.object(op.log, "info", autospec=True) as mock_log:
+                op._download_from_s3(mock_s3_hook, MagicMock(spec=FTPHook), S3_KEY, FTP_PATH)
             mock_log.assert_called_once()
 
     @pytest.mark.parametrize(

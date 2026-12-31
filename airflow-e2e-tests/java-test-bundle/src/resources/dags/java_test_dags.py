@@ -18,7 +18,7 @@
 
 from __future__ import annotations
 
-from airflow.sdk import dag, task
+from airflow.sdk import dag, result, task
 
 
 @task.stub(queue="java-test")
@@ -48,3 +48,52 @@ def java_variable_write():
 
 
 java_variable_write()
+
+
+@task.stub(queue="java-test")
+def roundtrip_task_state(): ...
+
+
+@dag(dag_id="java_task_state")
+def java_task_state():
+    roundtrip_task_state()
+
+
+java_task_state()
+
+
+@task.stub(queue="java-test")
+def wait_for_stop_request(): ...
+
+
+@dag(dag_id="java_stop_request")
+def java_stop_request():
+    wait_for_stop_request()
+
+
+java_stop_request()
+
+
+@task.stub(queue="java-test")
+def block_until_killed(): ...
+
+
+@dag(dag_id="java_stop_request_on_kill")
+def java_stop_request_on_kill():
+    block_until_killed()
+
+
+java_stop_request_on_kill()
+
+
+@result
+@task.stub(queue="java-test")
+def summarize(): ...
+
+
+@dag(dag_id="java_dag_result_stub")
+def java_dag_result_stub():
+    summarize()
+
+
+java_dag_result_stub()

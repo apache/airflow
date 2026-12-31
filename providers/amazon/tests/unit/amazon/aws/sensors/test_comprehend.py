@@ -20,12 +20,15 @@ from unittest import mock
 
 import pytest
 
+from airflow.providers.amazon.aws.exceptions import SensorTriggerFailedError
 from airflow.providers.amazon.aws.hooks.comprehend import ComprehendHook
 from airflow.providers.amazon.aws.sensors.comprehend import (
     ComprehendCreateDocumentClassifierCompletedSensor,
     ComprehendStartPiiEntitiesDetectionJobCompletedSensor,
 )
-from airflow.providers.common.compat.sdk import AirflowException
+from airflow.providers.common.compat.sdk import AirflowException, TaskDeferred
+
+from unit.amazon.aws.utils.boto_specs import get_client_class
 
 
 class TestComprehendStartPiiEntitiesDetectionJobCompletedSensor:
@@ -61,7 +64,7 @@ class TestComprehendStartPiiEntitiesDetectionJobCompletedSensor:
         assert op.hook._config.read_timeout == 42
 
     @pytest.mark.parametrize("state", SENSOR.SUCCESS_STATES)
-    @mock.patch.object(ComprehendHook, "conn")
+    @mock.patch.object(ComprehendHook, "conn", spec=get_client_class("comprehend"))
     def test_poke_success_state(self, mock_conn, state):
         mock_conn.describe_pii_entities_detection_job.return_value = {
             "PiiEntitiesDetectionJobProperties": {"JobStatus": state}
@@ -69,15 +72,22 @@ class TestComprehendStartPiiEntitiesDetectionJobCompletedSensor:
         assert self.sensor.poke({}) is True
 
     @pytest.mark.parametrize("state", SENSOR.INTERMEDIATE_STATES)
-    @mock.patch.object(ComprehendHook, "conn")
+    @mock.patch.object(ComprehendHook, "conn", spec=get_client_class("comprehend"))
     def test_intermediate_state(self, mock_conn, state):
         mock_conn.describe_pii_entities_detection_job.return_value = {
             "PiiEntitiesDetectionJobProperties": {"JobStatus": state}
         }
         assert self.sensor.poke({}) is False
 
+    @mock.patch.object(ComprehendHook, "conn", spec=["describe_pii_entities_detection_job"])
+    def test_poke_waits_for_submitted_job(self, mock_conn):
+        mock_conn.describe_pii_entities_detection_job.return_value = {
+            "PiiEntitiesDetectionJobProperties": {"JobStatus": "SUBMITTED"}
+        }
+        assert self.sensor.poke({}) is False
+
     @pytest.mark.parametrize("state", SENSOR.FAILURE_STATES)
-    @mock.patch.object(ComprehendHook, "conn")
+    @mock.patch.object(ComprehendHook, "conn", spec=get_client_class("comprehend"))
     def test_poke_failure_states(self, mock_conn, state):
         mock_conn.describe_pii_entities_detection_job.return_value = {
             "PiiEntitiesDetectionJobProperties": {"JobStatus": state}
@@ -86,6 +96,23 @@ class TestComprehendStartPiiEntitiesDetectionJobCompletedSensor:
 
         with pytest.raises(AirflowException, match=sensor.FAILURE_MESSAGE):
             sensor.poke({})
+
+    def test_execute_defers_to_execute_complete(self):
+        sensor = self.SENSOR(**self.default_op_kwargs, deferrable=True)
+
+        with pytest.raises(TaskDeferred) as deferred:
+            sensor.execute({})
+
+        assert deferred.value.method_name == "execute_complete"
+
+    def test_execute_complete_success_event(self):
+        assert self.sensor.execute_complete({}, event={"status": "success", "job_id": "job_id"}) is None
+
+    def test_execute_complete_error_event(self):
+        event = {"status": "error", "message": "Waiter error: max attempts reached", "job_id": "job_id"}
+
+        with pytest.raises(SensorTriggerFailedError, match="max attempts reached"):
+            self.sensor.execute_complete({}, event=event)
 
 
 class TestComprehendCreateDocumentClassifierCompletedSensor:
@@ -148,7 +175,7 @@ class TestComprehendCreateDocumentClassifierCompletedSensor:
             ),
         ],
     )
-    @mock.patch.object(ComprehendHook, "conn")
+    @mock.patch.object(ComprehendHook, "conn", spec=get_client_class("comprehend"))
     def test_poke_success_state(self, mock_conn, state, message, output):
         mock_conn.describe_document_classifier.return_value = {
             "DocumentClassifierProperties": {
@@ -162,7 +189,7 @@ class TestComprehendCreateDocumentClassifierCompletedSensor:
         assert self.sensor.poke({}) is True
 
     @pytest.mark.parametrize("state", SENSOR.INTERMEDIATE_STATES)
-    @mock.patch.object(ComprehendHook, "conn")
+    @mock.patch.object(ComprehendHook, "conn", spec=get_client_class("comprehend"))
     def test_intermediate_state(self, mock_conn, state):
         mock_conn.describe_document_classifier.return_value = {
             "DocumentClassifierProperties": {"Status": state}
@@ -170,7 +197,7 @@ class TestComprehendCreateDocumentClassifierCompletedSensor:
         assert self.sensor.poke({}) is False
 
     @pytest.mark.parametrize("state", SENSOR.FAILURE_STATES)
-    @mock.patch.object(ComprehendHook, "conn")
+    @mock.patch.object(ComprehendHook, "conn", spec=get_client_class("comprehend"))
     def test_poke_failure_states(self, mock_conn, state):
         mock_conn.describe_document_classifier.return_value = {
             "DocumentClassifierProperties": {"Status": state}
@@ -179,3 +206,31 @@ class TestComprehendCreateDocumentClassifierCompletedSensor:
 
         with pytest.raises(AirflowException, match=sensor.FAILURE_MESSAGE):
             sensor.poke({})
+
+    def test_execute_defers_to_execute_complete(self):
+        sensor = self.SENSOR(**self.default_op_kwargs, deferrable=True)
+
+        with pytest.raises(TaskDeferred) as deferred:
+            sensor.execute({})
+
+        assert deferred.value.method_name == "execute_complete"
+
+    @mock.patch.object(ComprehendHook, "validate_document_classifier_training_status", autospec=True)
+    def test_execute_complete_success_event(self, mock_validate):
+        event = {"status": "success", "document_classifier_arn": self.DOCUMENT_CLASSIFIER_ARN}
+
+        self.sensor.execute_complete({}, event=event)
+
+        mock_validate.assert_called_once_with(
+            mock.ANY, document_classifier_arn=self.DOCUMENT_CLASSIFIER_ARN, fail_on_warnings=False
+        )
+
+    def test_execute_complete_error_event(self):
+        event = {
+            "status": "error",
+            "message": "Waiter error: max attempts reached",
+            "document_classifier_arn": self.DOCUMENT_CLASSIFIER_ARN,
+        }
+
+        with pytest.raises(SensorTriggerFailedError, match="max attempts reached"):
+            self.sensor.execute_complete({}, event=event)

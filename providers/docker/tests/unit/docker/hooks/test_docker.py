@@ -24,7 +24,7 @@ from importlib.metadata import version
 from unittest import mock
 
 import pytest
-from docker import TLSConfig
+from docker import APIClient, TLSConfig
 from docker.errors import APIError
 from packaging.version import Version
 
@@ -182,12 +182,12 @@ def test_failed_create_api_client(docker_api_client_patcher):
 )
 def test_success_login_to_registry(hook_conn, docker_api_client_patcher, expected: dict):
     """Test success login to Docker Registry with provided connection."""
-    mock_login = mock.MagicMock()
-    docker_api_client_patcher.return_value.login = mock_login
+    mock_client = mock.create_autospec(APIClient, instance=True)
+    docker_api_client_patcher.return_value = mock_client
 
     hook = DockerHook(docker_conn_id=TEST_CONN_ID, base_url=TEST_BASE_URL)
     hook.get_conn()
-    mock_login.assert_called_once_with(**expected)
+    mock_client.login.assert_called_once_with(**expected)
 
 
 def test_failed_login_to_registry(hook_conn, docker_api_client_patcher, caplog):

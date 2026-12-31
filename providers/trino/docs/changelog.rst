@@ -26,6 +26,87 @@
 Changelog
 ---------
 
+7.1.0
+.....
+
+.. note::
+  ``TrinoHook.get_uri()`` now writes boolean query parameters as ``true`` or ``false``.
+  This also applies to strings that match either value regardless of case. For example,
+  a connection extra set to ``"TRUE"`` now appears as ``true`` in the URI. Update
+  any comparisons that depend on the original spelling.
+
+.. note::
+  The connection form now masks ``extra_credential``. Enter a JSON list of name and value
+  pairs, such as ``[["name", "value"]]``. Existing lists still work. Each name and value
+  must be a string.
+
+Features
+~~~~~~~~
+
+* ``Add opt-in allow_insecure_auth extra to Trino connection (#74085)``
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Mask Trino extra_credential values and accept JSON from the connection form (#78245)``
+
+Misc
+~~~~
+
+* ``Avoid deprecated in-place column renaming when building pandas DataFrames (#79754)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Add specs to mocks in teradata, standard and other provider tests (#79851)``
+
+7.0.1
+.....
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Use the Trino connection schema for OpenLineage table names (#77345)``
+
+Doc-only
+~~~~~~~~
+
+* ``Normalize the license header format in the provider documentation files (#75838)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+
+7.0.0
+.....
+
+.. warning::
+  The deprecated ``TrinoHook.get_pandas_df`` method has been removed. Use ``get_df(..., df_type="pandas")`` instead.
+
+Breaking changes
+~~~~~~~~~~~~~~~~
+
+* ``Remove deprecated get_pandas_df methods from SQL hooks (#76130)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``[main] Upgrade important CI environment (#76278)``
+
+6.7.1
+.....
+
+Misc
+~~~~
+
+* ``Drop support for Python 3.10 (#74157)``
+
+Doc-only
+~~~~~~~~
+
+* ``Update provider READMEs for the Python 3.11 baseline (#74158)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``[main] Upgrade important CI environment (#73629)``
+
 6.7.0
 .....
 

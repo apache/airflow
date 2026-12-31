@@ -58,9 +58,12 @@ const getColumns = ({
   assetId,
   translate,
 }: ColumnsProps): Array<ColumnDef<DataTableFeatures, AssetStateStoreResponse>> => [
+  // DataTable only ever sorts on the server, and listAssetStateStore takes no order_by -- it always
+  // returns the entries by key. A sortable header here would move its arrow and nothing else.
   {
     accessorKey: "key",
     cell: ({ row: { original } }) => <Text>{original.key}</Text>,
+    enableSorting: false,
     header: translate("common:key"),
   },
   {
@@ -72,6 +75,7 @@ const getColumns = ({
   {
     accessorKey: "updated_at",
     cell: ({ row: { original } }) => <Time datetime={original.updated_at} />,
+    enableSorting: false,
     header: translate("common:table.updatedAt"),
   },
   {
@@ -89,11 +93,23 @@ const getColumns = ({
           mapIndex: writer.map_index ?? undefined,
           taskId: writer.task_id,
         });
+        const search = new URLSearchParams();
+
+        if (
+          writer.region_id !== undefined &&
+          writer.region_index !== undefined &&
+          writer.try_number !== null &&
+          writer.try_number !== undefined
+        ) {
+          search.set("region_id", writer.region_id);
+          search.set("region_index", String(writer.region_index));
+          search.set("try_number", String(writer.try_number));
+        }
 
         return (
           <Flex direction="column">
             <Link asChild color="fg.info">
-              <RouterLink to={path}>{writer.task_id}</RouterLink>
+              <RouterLink to={{ pathname: path, search: search.toString() }}>{writer.task_id}</RouterLink>
             </Link>
             <Text color="fg.muted" fontSize="xs">
               {writer.dag_id}
@@ -121,6 +137,7 @@ const getColumns = ({
         <DeleteAssetStateStoreButton assetId={assetId} storeKey={original.key} />
       </Flex>
     ),
+    enableHiding: false,
     enableSorting: false,
     header: "",
   },
@@ -133,7 +150,7 @@ export const AssetStateStore = () => {
   const { setTableURLState, tableURLState } = useTableURLState();
   const { pagination } = tableURLState;
 
-  const { data, error, isFetching, isLoading } = useAssetStateStoreServiceListAssetStateStore({
+  const { data, error, isLoading } = useAssetStateStoreServiceListAssetStateStore({
     assetId,
     limit: pagination.pageSize,
     offset: pagination.pageIndex * pagination.pageSize,
@@ -142,7 +159,7 @@ export const AssetStateStore = () => {
   const columns = getColumns({ assetId, translate });
 
   return (
-    <Box px={4}>
+    <Box display="flex" flex={1} flexDirection="column" minH={0} overflow="hidden" px={4}>
       <ErrorAlert error={error} />
       <DataTable
         columns={columns}
@@ -150,7 +167,6 @@ export const AssetStateStore = () => {
         displayMode="table"
         hideRowCountHeading
         initialState={tableURLState}
-        isFetching={isFetching}
         isLoading={isLoading}
         modelName="assets:assetStateStore.entry"
         noRowsMessage={translate("assetStateStore.emptyState")}

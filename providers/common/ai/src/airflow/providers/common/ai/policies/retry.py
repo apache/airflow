@@ -39,24 +39,26 @@ from __future__ import annotations
 import logging
 import traceback
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import timedelta
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, ClassVar, Literal
 
 from pydantic import BaseModel
+from pydantic_ai.exceptions import FallbackExceptionGroup
 
+from airflow.providers.common.ai.fallback_exceptions import FallbackChainExhaustedError
 from airflow.providers.common.ai.policies.decision import check_bar
 from airflow.providers.common.ai.utils.decision import (
     BARE_OUTPUT_FIELD,
     ModelConfidence,
     ReviewReason,
     described_choices,
-    picked_key,
     review_reason,
     threshold_for,
 )
 from airflow.providers.common.ai.utils.masking import mask_secrets
+from airflow.providers.common.compat.sdk import AirflowOptionalProviderFeatureException
 
 try:
     from airflow.sdk.definitions.retry_policy import (
@@ -66,7 +68,7 @@ try:
         RetryPolicy,
     )
 except ImportError:
-    raise ImportError(
+    raise AirflowOptionalProviderFeatureException(
         "LLMRetryPolicy requires Airflow 3.3+ which includes RetryPolicy support. "
         "Please upgrade apache-airflow-core."
     ) from None
@@ -128,11 +130,6 @@ class ErrorClassification(BaseModel):
 class ErrorCategory:
     """
     One kind of failure a :class:`ClassifierRetryPolicy` may name, and what it does when it does.
-
-    .. note::
-
-        Experimental: this can change or be removed in a minor release of this provider.
-        See :ref:`howto/stability`.
 
     The value of the policy's ``categories`` mapping, keyed by the category name the model
     answers with.
@@ -322,26 +319,54 @@ class _ModelRetryPolicy(RetryPolicy):
     def _hook(self) -> PydanticAIHook:
         from airflow.providers.common.ai.hooks.pydantic_ai import PydanticAIHook
 
-        return PydanticAIHook(llm_conn_id=self.llm_conn_id, model_id=self.model_id)
+        return PydanticAIHook.get_hook(self.llm_conn_id, hook_params={"model_id": self.model_id})
 
-    def _prompt(self, exception: BaseException, try_number: int, max_tries: int) -> str:
-        if self.include_traceback:
-            text = "".join(traceback.format_exception(exception)).rstrip("\n")
-        else:
-            text = str(exception)
+    def _limit(self, text: str, *, keep_tail: bool = False) -> str:
         # Redact before truncating -- truncating first could cut a registered secret in half.
         if self.redactor is not None:
             text = self.redactor(text)
-        if len(text) > self.max_exception_length:
-            if self.include_traceback:
-                # Keep the tail: the innermost frames and the final exception line say the most.
-                text = f"(truncated) ...{text[-self.max_exception_length :]}"
-            else:
-                text = f"{text[: self.max_exception_length]}... (truncated)"
-        if not self.include_traceback:
-            text = f"{type(exception).__name__}: {text}"
+        if len(text) <= self.max_exception_length:
+            return text
+        if keep_tail:
+            # Keep the tail: the innermost frames and the final exception line say the most.
+            return f"(truncated) ...{text[-self.max_exception_length :]}"
+        return f"{text[: self.max_exception_length]}... (truncated)"
+
+    def _prompt(self, exception: BaseException, try_number: int, max_tries: int) -> str:
+        if self.include_traceback:
+            text = self._limit("".join(traceback.format_exception(exception)).rstrip("\n"), keep_tail=True)
+        else:
+            text = f"{type(exception).__name__}: {self._limit(str(exception))}"
+            # Each member gets its own limit: one long error must not push the last one, which
+            # decides ``fallback_rules``, out of the prompt.
+            member_errors = self._get_member_errors(exception)
+            for position, member in enumerate(member_errors, start=1):
+                text += (
+                    f"\nchain member {position} of {len(member_errors)}: "
+                    f"{type(member).__name__}: {self._limit(str(member))}"
+                )
+        if (progress := self._describe_journal_progress(exception)) is not None:
+            text += f"\n{progress}"
+        # ``max_tries`` is the last try number that may still retry (core adds to it on a clear),
+        # so the final attempt is ``max_tries + 1``, as core logs "Starting attempt N of M".
         return (
-            f"Classify this error from a data pipeline task (attempt {try_number} of {max_tries}):\n\n{text}"
+            "Classify this error from a data pipeline task "
+            f"(attempt {try_number} of {max_tries + 1}):\n\n{text}"
+        )
+
+    @staticmethod
+    def _get_member_errors(exception: BaseException) -> tuple[BaseException, ...]:
+        """Return the error each fallback connection raised, in chain order, or ``()`` for any other error."""
+        return tuple(exception.exceptions) if isinstance(exception, FallbackExceptionGroup) else ()
+
+    @staticmethod
+    def _describe_journal_progress(exception: BaseException) -> str | None:
+        """Say how far the failed attempt got on the durable journal, or None when it is not known."""
+        if not isinstance(exception, FallbackChainExhaustedError) or exception.replayed_steps is None:
+            return None
+        return (
+            f"Before the chain failed, this attempt replayed {exception.replayed_steps} and "
+            f"recorded {exception.recorded_steps} durable journal steps, so a retry resumes from there."
         )
 
     def _run(
@@ -351,17 +376,32 @@ class _ModelRetryPolicy(RetryPolicy):
 
         return agent.run_sync(
             self._prompt(exception, try_number, max_tries),
-            model_settings=ModelSettings(timeout=self.timeout),
+            # ``timeout`` applies to each attempt the provider's SDK makes; ``request_timeout`` to all of them.
+            model_settings=ModelSettings(timeout=self.timeout, request_timeout=self.timeout),
         )
 
     def _rules_decision(
         self, exception: BaseException, try_number: int, max_tries: int, context: Context | None
     ) -> RetryDecision:
-        """Return the rules floor's decision: a ``fallback_rules`` match, else the task's own retry behaviour."""
-        if self.fallback_rules:
-            return ExceptionRetryPolicy(rules=self.fallback_rules).evaluate(
-                exception, try_number, max_tries, context
-            )
+        """
+        Return the rules floor's decision: a ``fallback_rules`` match, else the task's own retry behaviour.
+
+        When every connection of a fallback chain failed, a rule matches the chain's own error or the
+        error of its last connection, whichever the rule names, in the order the rules are listed.
+        The last connection decides when the members disagree: a 400 there is not retried because
+        an earlier connection was rate limited, and the reverse. The reason of a decision taken on
+        the last connection's error says so.
+        """
+        member_errors = self._get_member_errors(exception)
+        targets = [exception, member_errors[-1]] if member_errors else [exception]
+        for rule in self.fallback_rules or ():
+            for target in targets:
+                decision = ExceptionRetryPolicy(rules=[rule]).evaluate(target, try_number, max_tries, context)
+                if decision.reason is None:
+                    continue
+                if target is exception:
+                    return decision
+                return replace(decision, reason=f"{decision.reason} (last chain member)")
         return RetryDecision.default()
 
 
@@ -381,7 +421,7 @@ class LLMRetryPolicy(_ModelRetryPolicy):
     (if provided) or returns DEFAULT to use the task's standard retry logic.
 
     :param llm_conn_id: Airflow connection ID for the LLM provider.
-    :param model_id: Model identifier override (e.g. ``"openai:gpt-5-mini"``
+    :param model_id: Model identifier override (e.g. ``"openai:gpt-6.1-terra"``
         for cost efficiency). If not set, uses the model from the connection.
     :param instructions: Custom system prompt for classification.
         Defaults to a general-purpose error classifier, :data:`DEFAULT_INSTRUCTIONS`.
@@ -390,10 +430,11 @@ class LLMRetryPolicy(_ModelRetryPolicy):
     :param fallback_rules: Optional list of
         :class:`~airflow.sdk.definitions.retry_policy.RetryRule` applied when the
         LLM call fails. Provides a deterministic safety net.
-    :param timeout: Maximum seconds to wait for the LLM response before
-        falling back.  Defaults to 30s.  The LLM provider's own timeout
-        (e.g. 600s for Anthropic) is much longer; this keeps the retry
-        decision path fast even when the provider is degraded.
+    :param timeout: Maximum seconds to wait for the LLM response, including the
+        provider SDK's own retries, before falling back.  Defaults to 30s.  The
+        LLM provider's own timeout (e.g. 600s for Anthropic) is much longer;
+        this keeps the retry decision path fast even when the provider is
+        degraded.  Each connection of a fallback chain gets this long.
     """
 
     __doc__ = (__doc__ or "") + _REDACTION_PARAMS_DOC  # ``or ""`` keeps the import working under python -OO
@@ -459,11 +500,6 @@ class ClassifierRetryPolicy(_ModelRetryPolicy):
     """
     Retry policy where the model names the kind of failure and the author's table decides.
 
-    .. note::
-
-        Experimental: this can change or be removed in a minor release of this provider.
-        See :ref:`howto/stability`.
-
     The model's only job is to pick one of ``categories``; it reads each one's description
     from the output schema. Whether that category is retried, after how long, and how sure
     the model has to be all come from the :class:`ErrorCategory` in the worker process.
@@ -483,8 +519,9 @@ class ClassifierRetryPolicy(_ModelRetryPolicy):
         :class:`~airflow.sdk.definitions.retry_policy.RetryRule` applied when the model
         call fails or the answer is under its confidence bar and ``fallback_policy`` decided
         nothing. Provides a deterministic safety net.
-    :param timeout: Maximum seconds to wait for the model response before
-        falling back.  Defaults to 30s.
+    :param timeout: Maximum seconds to wait for the model response, including the
+        provider SDK's own retries, before falling back.  Defaults to 30s.  Each
+        connection of a fallback chain gets this long.
     :param categories: The failure kinds the model chooses between, each with its
         description, action, delay and bar. Defaults to :data:`DEFAULT_CATEGORIES`. Passing
         this **replaces** the default mapping rather than merging into it; at least two
@@ -501,7 +538,7 @@ class ClassifierRetryPolicy(_ModelRetryPolicy):
     :param fallback_policy: A policy to consult when the answer is under its bar, reports no
         confidence, or the model call fails; typically an :class:`LLMRetryPolicy` on a text
         model, so the classifier handles the clear cases and a reasoning model the rest.
-        Its RETRY or FAIL is used, with the reason prefixed by why the classifier's answer
+        Its decision is used, with the reason prefixed by why the classifier's answer
         was not. A DEFAULT from it counts as no decision, whatever reason it carries, and this
         policy's ``fallback_rules`` and then the task's own retry behaviour apply. Without
         ``min_confidence`` the classifier's answer is always acted on, so this policy is
@@ -573,7 +610,8 @@ class ClassifierRetryPolicy(_ModelRetryPolicy):
             )
         # A fresh dict, not the caller's mapping: DEFAULT_CATEGORIES is a mappingproxy, which
         # deepcopy rejects, and TaskGroup(default_args=...) and operator copies deep-copy the policy.
-        return dict(categories)
+        # Plain names too: a ``str`` Enum key would reach the retry reason as ``Kind.AUTH``, not ``auth``.
+        return {str.__str__(name): category for name, category in categories.items()}
 
     @property
     def _category_bars(self) -> dict[str, float]:
@@ -617,9 +655,9 @@ class ClassifierRetryPolicy(_ModelRetryPolicy):
         why: str,
     ) -> RetryDecision | None:
         """
-        Consult ``fallback_policy`` and return its RETRY or FAIL, or None when it decided nothing.
+        Consult ``fallback_policy`` and return its decision, or None when it decided nothing.
 
-        Only RETRY and FAIL are decisions. DEFAULT means the policy had nothing to add to the
+        Every action but DEFAULT is a decision. DEFAULT means the policy had nothing to add to the
         task's own settings, whatever reason it attached (its own fallback message, or a matched
         rule with ``action=DEFAULT``), so this policy's ``fallback_rules`` still get their say.
         A decision comes back with the reason prefixed by why the classifier's answer was not
@@ -639,11 +677,7 @@ class ClassifierRetryPolicy(_ModelRetryPolicy):
             )
             return None
         prefix = f"escalated ({why})"
-        return RetryDecision(
-            action=decision.action,
-            retry_delay=decision.retry_delay,
-            reason=prefix if decision.reason is None else f"{prefix}; {decision.reason}",
-        )
+        return replace(decision, reason=prefix if decision.reason is None else f"{prefix}; {decision.reason}")
 
     def _fall_back(
         self,
@@ -665,9 +699,7 @@ class ClassifierRetryPolicy(_ModelRetryPolicy):
         prefix = f"classifier answer not applied ({why})"
         ruled = self._rules_decision(exception, try_number, max_tries, context)
         if ruled.action is not RetryAction.DEFAULT or ruled.reason is not None:
-            return RetryDecision(
-                action=ruled.action, retry_delay=ruled.retry_delay, reason=f"{prefix}; {ruled.reason}"
-            )
+            return replace(ruled, reason=f"{prefix}; {ruled.reason}")
         return RetryDecision(action=RetryAction.DEFAULT, reason=f"{prefix}; task retry settings apply")
 
     def _classify(
@@ -688,7 +720,7 @@ class ClassifierRetryPolicy(_ModelRetryPolicy):
         )
         agent = self._hook().create_agent(output_type=output_type, instructions=self.instructions)
         result = self._run(agent, exception, try_number, max_tries)
-        name = picked_key(result.output)
+        name = result.output
         category = self.categories.get(name)
         if category is None:
             # The output type constrains the answer to the configured names, so reaching this needs

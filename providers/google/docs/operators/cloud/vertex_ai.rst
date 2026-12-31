@@ -395,6 +395,15 @@ The operator returns batch prediction job id in :ref:`XCom <concepts:xcom>` unde
     :start-after: [START how_to_cloud_vertex_ai_create_batch_prediction_job_operator]
     :end-before: [END how_to_cloud_vertex_ai_create_batch_prediction_job_operator]
 
+Gemini models that are only available on the global or multi-regional endpoints can be used by
+setting ``region`` to ``global`` or to a multi-region such as ``us``:
+
+.. exampleinclude:: /../../google/tests/system/google/cloud/vertex_ai/example_vertex_ai_batch_prediction_job.py
+    :language: python
+    :dedent: 4
+    :start-after: [START how_to_cloud_vertex_ai_create_batch_prediction_job_operator_global]
+    :end-before: [END how_to_cloud_vertex_ai_create_batch_prediction_job_operator_global]
+
 The :class:`~airflow.providers.google.cloud.operators.vertex_ai.batch_prediction_job.CreateBatchPredictionJobOperator`
 also provides deferrable mode:
 
@@ -675,6 +684,11 @@ Interacting with Vertex AI Feature Store
 To create feature online store you can use
 :class:`~airflow.providers.google.cloud.operators.vertex_ai.feature_store.CreateFeatureOnlineStoreOperator`.
 The operator creation results in :ref:`XCom <concepts:xcom>` under ``return_value`` key.
+
+The ``feature_online_store``, ``feature_view`` and ``data_key`` parameters of the Feature Store operators
+accept either the ``google.cloud.aiplatform_v1beta1`` message objects or equivalent dictionaries.
+Dictionaries keep ``google.cloud.aiplatform_v1beta1`` out of Dag parsing, which can otherwise
+exceed ``dagbag_import_timeout``.
 
 .. exampleinclude:: /../../google/tests/system/google/cloud/vertex_ai/example_vertex_ai_feature_store.py
     :language: python

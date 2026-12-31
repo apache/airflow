@@ -404,12 +404,18 @@ class DbtCloudHook(HttpHook):
             self.__dict__["connection"] = self._require_password(conn)
         return self.__dict__["connection"]
 
-    def get_conn(self, *args, **kwargs) -> Session:
+    def get_conn(
+        self, headers: dict[Any, Any] | None = None, extra_options: dict[str, Any] | None = None
+    ) -> Session:
         tenant = self._get_tenant_domain(self.connection)
         self.base_url = f"https://{tenant}/"
 
         session = Session()
         session.auth = self.auth_type(self.connection.password)
+
+        # HttpHook.run() reads the timeout from self.merged_extra and proxies from the session.
+        self.merged_extra = dict(extra_options or {})
+        session.proxies = self.merged_extra.get("proxies", {})
 
         return session
 
@@ -1033,9 +1039,9 @@ class DbtCloudHook(HttpHook):
         :param step: The index of the Step in the Run to query for artifacts. The first step in the
             run has the index 1. If the step parameter is omitted, artifacts for the last step in the run will
             be returned.
-        :param path: The file path related to the artifact file. Paths are rooted at the target/ directory.
-            Use "manifest.json", "catalog.json", or "run_results.json" to download dbt-generated artifacts
-            for the run.
+        :param artifacts: List of file paths related to the artifact files. Paths are rooted at the target/
+            directory. Use "manifest.json", "catalog.json", or "run_results.json" to download dbt-generated
+            artifacts for the run.
         :param account_id: Optional. The ID of a dbt Cloud account.
 
         :return: The request response.

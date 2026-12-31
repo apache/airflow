@@ -17,11 +17,13 @@
 # under the License.
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import smtplib
 import ssl
 import tempfile
+from contextlib import nullcontext
 from email.mime.application import MIMEApplication
 from unittest import mock
 from unittest.mock import AsyncMock, Mock, call, patch
@@ -83,6 +85,27 @@ def _create_fake_smtp(mock_smtplib, use_ssl=True):
 
 
 class TestSmtpHook:
+    @pytest.mark.parametrize("close_fails", [False, True])
+    @patch("smtplib.SMTP_SSL", autospec=True)
+    def test_reconnect_after_context_exit(self, mock_smtp_ssl, close_fails):
+        clients = [mock.create_autospec(smtplib.SMTP, instance=True) for _ in range(2)]
+        mock_smtp_ssl.side_effect = clients
+        if close_fails:
+            clients[0].close.side_effect = OSError("Close failed")
+        hook = SmtpHook()
+
+        with pytest.raises(OSError, match="Close failed") if close_fails else nullcontext():
+            with hook:
+                hook.send_email_smtp(to=TO_EMAIL, subject=TEST_SUBJECT, html_content=TEST_BODY)
+
+        with hook:
+            hook.send_email_smtp(to=TO_EMAIL, subject=TEST_SUBJECT, html_content=TEST_BODY)
+
+        assert mock_smtp_ssl.call_count == 2
+        for client in clients:
+            client.sendmail.assert_called_once()
+            client.close.assert_called_once()
+
     @pytest.fixture(autouse=True)
     def setup_connections(self, create_connection_without_db):
         create_connection_without_db(
@@ -179,6 +202,39 @@ class TestSmtpHook:
 
         mock_conn.login.assert_called_once_with(SMTP_LOGIN, SMTP_PASSWORD)
         assert mock_conn.close.call_count == 1
+
+    @pytest.mark.parametrize("failed_step", ["starttls", "ehlo", "login", "auth"])
+    @pytest.mark.parametrize("cleanup_fails", [False, True])
+    def test_discards_failed_setup(self, failed_step, cleanup_fails):
+        failed_client = mock.create_autospec(smtplib.SMTP, instance=True)
+        healthy_client = mock.create_autospec(smtplib.SMTP, instance=True)
+        setup_error = OSError("setup failed")
+        getattr(failed_client, failed_step).side_effect = setup_error
+        if cleanup_fails:
+            failed_client.close.side_effect = OSError("cleanup failed")
+        hook = SmtpHook(CONN_ID_NONSSL, auth_type="oauth2" if failed_step == "auth" else "basic")
+        hook._access_token = ACCESS_TOKEN
+
+        with mock.patch.object(
+            SmtpHook, "_build_client", autospec=True, side_effect=[failed_client, healthy_client]
+        ) as build_client:
+            with pytest.raises(OSError, match="setup failed") as exc:
+                hook.get_conn()
+
+            assert exc.value is setup_error
+            assert hook._smtp_client is None
+            failed_client.close.assert_called_once_with()
+            assert hook.get_conn() is hook
+            assert hook._smtp_client is healthy_client
+            assert hook.get_conn() is hook
+            assert build_client.call_count == 2
+            healthy_client.close.assert_not_called()
+            healthy_client.starttls.assert_called_once()
+            healthy_client.ehlo.assert_called_once_with()
+            if failed_step == "auth":
+                healthy_client.auth.assert_called_once()
+            else:
+                healthy_client.login.assert_called_once_with(SMTP_LOGIN, SMTP_PASSWORD)
 
     @patch(smtplib_string)
     def test_get_email_address_single_email(self, mock_smtplib):
@@ -600,15 +656,130 @@ class TestSmtpHook:
     def test_test_connection_handles_noop_responses(self, mock_smtplib, noop_response, expected_result):
         mock_conn = _create_fake_smtp(mock_smtplib)
         mock_conn.noop.return_value = noop_response
+        hook = SmtpHook()
 
-        assert SmtpHook().test_connection() == expected_result
+        assert hook.test_connection() == expected_result
         mock_conn.noop.assert_called_once_with()
+        mock_conn.close.assert_called_once_with()
+        assert hook._smtp_client is None
+
+    @patch(smtplib_string, autospec=True)
+    def test_test_connection_closes_client_after_noop_error(self, mock_smtplib):
+        mock_conn = _create_fake_smtp(mock_smtplib)
+        mock_conn.noop.side_effect = OSError("NOOP failed")
+        hook = SmtpHook()
+
+        assert hook.test_connection() == (False, "NOOP failed")
+        mock_conn.close.assert_called_once_with()
+        assert hook._smtp_client is None
+
+    @patch(smtplib_string, autospec=True)
+    def test_test_connection_keeps_already_open_connection_usable(self, mock_smtplib):
+        mock_conn = _create_fake_smtp(mock_smtplib)
+        mock_conn.noop.return_value = (250, b"2.0.0 Ok")
+        hook = SmtpHook()
+
+        with hook:
+            assert hook.test_connection() == (True, "Connection successfully tested")
+            mock_conn.close.assert_not_called()
+            hook.send_email_smtp(to=TO_EMAIL, subject=TEST_SUBJECT, html_content=TEST_BODY)
+            mock_conn.sendmail.assert_called_once()
+
+        mock_conn.noop.assert_called_once_with()
+        mock_conn.close.assert_called_once_with()
+        assert hook._smtp_client is None
+
+    def test_test_connection_does_not_disturb_open_async_connection(self):
+        client = mock.create_autospec(aiosmtplib.SMTP, instance=True)
+        hook = SmtpHook()
+        hook._smtp_client = client
+
+        assert hook.test_connection() == (
+            False,
+            "An async SMTP connection is already open; use atest_connection() to test it",
+        )
+        client.noop.assert_not_called()
+        assert hook._smtp_client is client
 
 
 @pytest.mark.asyncio
 @pytest.mark.skipif(not AIRFLOW_V_3_1_PLUS, reason="Async support was added to BaseNotifier in 3.1.0")
 class TestSmtpHookAsync:
     """Tests for async functionality in SmtpHook."""
+
+    @pytest.mark.parametrize(
+        ("response_code", "noop_error", "expected_result"),
+        [
+            pytest.param(250, None, (True, "Async connection successfully tested"), id="success"),
+            pytest.param(421, None, (False, "Connection test failed with code: 421"), id="failure"),
+            pytest.param(250, OSError("NOOP failed"), (False, "NOOP failed"), id="noop-error"),
+        ],
+    )
+    @patch.object(SmtpHook, "_abuild_client", autospec=True)
+    async def test_atest_connection_closes_client(
+        self, build_client, mock_get_connection, response_code, noop_error, expected_result
+    ):
+        client = mock.create_autospec(aiosmtplib.SMTP, instance=True)
+        client.noop.return_value = aiosmtplib.response.SMTPResponse(response_code, "response")
+        client.noop.side_effect = noop_error
+        build_client.return_value = client
+        hook = SmtpHook()
+
+        assert await hook.atest_connection() == expected_result
+        client.noop.assert_awaited_once_with()
+        client.quit.assert_awaited_once_with()
+        assert hook._smtp_client is None
+
+    @patch.object(SmtpHook, "_abuild_client", autospec=True)
+    async def test_atest_connection_keeps_already_open_connection_usable(
+        self, build_client, mock_get_connection
+    ):
+        client = mock.create_autospec(aiosmtplib.SMTP, instance=True)
+        client.noop.return_value = aiosmtplib.response.SMTPResponse(250, "response")
+        build_client.return_value = client
+        hook = SmtpHook()
+
+        async with hook:
+            assert await hook.atest_connection() == (True, "Async connection successfully tested")
+            client.quit.assert_not_awaited()
+            await hook.asend_email_smtp(to=TO_EMAIL, subject=TEST_SUBJECT, html_content=TEST_BODY)
+            client.sendmail.assert_awaited_once()
+
+        client.noop.assert_awaited_once_with()
+        client.quit.assert_awaited_once_with()
+        assert hook._smtp_client is None
+
+    async def test_atest_connection_does_not_disturb_open_sync_connection(self):
+        client = Mock(spec=smtplib.SMTP)
+        hook = SmtpHook()
+        hook._smtp_client = client
+
+        assert await hook.atest_connection() == (
+            False,
+            "A sync SMTP connection is already open; use test_connection() to test it",
+        )
+        client.noop.assert_not_called()
+        assert hook._smtp_client is client
+
+    @pytest.mark.parametrize("quit_fails", [False, True])
+    async def test_reconnect_after_context_exit(self, mock_get_connection, mocker, quit_fails):
+        clients = [self._create_fake_async_smtp(Mock()) for _ in range(2)]
+        mock_smtp = mocker.patch("airflow.providers.smtp.hooks.smtp.aiosmtplib.SMTP", side_effect=clients)
+        if quit_fails:
+            clients[0].quit.side_effect = OSError("Quit failed")
+        hook = SmtpHook()
+
+        with pytest.raises(OSError, match="Quit failed") if quit_fails else nullcontext():
+            async with hook:
+                await hook.asend_email_smtp(to=TO_EMAIL, subject=TEST_SUBJECT, html_content=TEST_BODY)
+
+        async with hook:
+            await hook.asend_email_smtp(to=TO_EMAIL, subject=TEST_SUBJECT, html_content=TEST_BODY)
+
+        assert mock_smtp.call_count == 2
+        for client in clients:
+            client.sendmail.assert_awaited_once()
+            client.quit.assert_awaited_once()
 
     @pytest.fixture(autouse=True)
     def setup_connections(self, create_connection_without_db):
@@ -713,12 +884,66 @@ class TestSmtpHookAsync:
         assert call_kwargs["use_tls"] == expected_ssl
         assert call_kwargs["start_tls"] == (None if expected_ssl else True)
         assert isinstance(call_kwargs["tls_context"], ssl.SSLContext)
-
-        if expected_ssl:
-            assert mock_smtp_client.starttls.await_count == 1
+        mock_smtp_client.starttls.assert_not_awaited()
 
         assert mock_smtp_client.auth_login.await_count == 1
         mock_smtp_client.auth_login.assert_awaited_once_with(SMTP_LOGIN, SMTP_PASSWORD)
+
+    @pytest.mark.parametrize("failed_step", ["auth_login", "auth_xoauth2"])
+    @pytest.mark.parametrize("cleanup_fails", [False, True])
+    @pytest.mark.parametrize("setup_error_type", [OSError, asyncio.CancelledError])
+    async def test_discards_failed_setup(
+        self, mock_get_connection, failed_step, cleanup_fails, setup_error_type
+    ):
+        failed_client = mock.create_autospec(aiosmtplib.SMTP, instance=True)
+        healthy_client = mock.create_autospec(aiosmtplib.SMTP, instance=True)
+        setup_error = setup_error_type("setup failed")
+        getattr(failed_client, failed_step).side_effect = setup_error
+        if cleanup_fails:
+            failed_client.close.side_effect = OSError("cleanup failed")
+        hook = SmtpHook(CONN_ID_NONSSL, auth_type="oauth2" if failed_step == "auth_xoauth2" else "basic")
+        hook._access_token = ACCESS_TOKEN
+
+        with mock.patch.object(
+            SmtpHook, "_abuild_client", autospec=True, side_effect=[failed_client, healthy_client]
+        ) as build_client:
+            with pytest.raises(setup_error_type, match="setup failed") as exc:
+                await hook.aget_conn()
+
+            assert exc.value is setup_error
+            assert hook._smtp_client is None
+            failed_client.close.assert_called_once_with()
+            assert await hook.aget_conn() is hook
+            assert hook._smtp_client is healthy_client
+            assert await hook.aget_conn() is hook
+            assert build_client.await_count == 2
+            healthy_client.close.assert_not_called()
+            if failed_step == "auth_xoauth2":
+                healthy_client.auth_xoauth2.assert_awaited_once_with(SMTP_LOGIN, ACCESS_TOKEN)
+            else:
+                healthy_client.auth_login.assert_awaited_once_with(SMTP_LOGIN, SMTP_PASSWORD)
+
+    @pytest.mark.parametrize("failed_step", ["connect", "ehlo"])
+    @pytest.mark.parametrize("cleanup_fails", [False, True])
+    @pytest.mark.parametrize("setup_error_type", [OSError, asyncio.CancelledError])
+    @patch("airflow.providers.smtp.hooks.smtp.aiosmtplib.SMTP", autospec=True)
+    async def test_abuild_client_closes_failed_setup(
+        self, smtp, mock_get_connection, failed_step, cleanup_fails, setup_error_type
+    ):
+        failed_client = smtp.return_value
+        setup_error = setup_error_type("setup failed")
+        getattr(failed_client, failed_step).side_effect = setup_error
+        if cleanup_fails:
+            failed_client.close.side_effect = OSError("cleanup failed")
+        hook = SmtpHook(CONN_ID_NONSSL)
+        hook.smtp_connection = await hook.aget_connection(CONN_ID_NONSSL)
+
+        with pytest.raises(setup_error_type, match="setup failed") as exc:
+            await hook._abuild_client()
+
+        assert exc.value is setup_error
+        assert hook._smtp_client is None
+        failed_client.close.assert_called_once_with()
 
     @pytest.mark.asyncio
     async def test_async_send_email(self, mock_smtp, mock_smtp_client, mock_get_connection):
@@ -786,14 +1011,33 @@ class TestSmtpHookAsync:
 
         mock_smtp_client.sendmail.assert_not_awaited()
 
+    async def test_async_starttls_not_repeated_after_connect(
+        self, mock_smtp, mock_smtp_client, mock_get_connection
+    ):
+        """Test that aget_conn does not repeat the STARTTLS upgrade aiosmtplib already did in connect()."""
+        # Like aiosmtplib, reject STARTTLS on a connection that already uses TLS.
+        mock_smtp_client.starttls.side_effect = aiosmtplib.errors.SMTPException(
+            "Connection already using TLS"
+        )
+
+        async with SmtpHook(smtp_conn_id=CONN_ID_NONSSL) as hook:
+            await hook.asend_email_smtp(to=TO_EMAIL, subject=TEST_SUBJECT, html_content=TEST_BODY)
+
+        assert mock_smtp.call_args.kwargs["start_tls"] is True
+        mock_smtp_client.starttls.assert_not_awaited()
+        mock_smtp_client.sendmail.assert_awaited_once()
+
     async def test_async_ehlo_called_after_starttls(self, mock_smtp, mock_smtp_client, mock_get_connection):
-        """Test that ehlo() is called after starttls() in async path."""
+        """Test that ehlo() is called after connect(), which does the STARTTLS upgrade, and before login."""
+        manager = AsyncMock()
+        mock_smtp_client.connect = manager.connect
+        mock_smtp_client.ehlo = manager.ehlo
+        mock_smtp_client.auth_login = manager.auth_login
+
         async with SmtpHook(smtp_conn_id=CONN_ID_NONSSL):
             pass
 
-        # For non-SSL, starttls is called followed by ehlo
-        assert mock_smtp_client.starttls.await_count == 1
-        assert mock_smtp_client.ehlo.await_count >= 2  # once in _abuild_client + once after starttls
+        assert manager.mock_calls == [call.connect(), call.ehlo(), call.auth_login(SMTP_LOGIN, SMTP_PASSWORD)]
 
     async def test_async_oauth2_auth(
         self, mock_smtp, mock_smtp_client, mock_get_connection, create_connection_without_db

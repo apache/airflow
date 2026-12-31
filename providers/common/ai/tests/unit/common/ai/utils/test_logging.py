@@ -23,6 +23,7 @@ from unittest.mock import MagicMock
 import pytest
 from pydantic import BaseModel
 from pydantic_ai import Agent
+from pydantic_ai.agent import AgentRunResult
 from pydantic_ai.exceptions import ModelAPIError
 from pydantic_ai.messages import (
     ModelResponse,
@@ -34,13 +35,11 @@ from pydantic_ai.models.function import FunctionModel
 from pydantic_ai.models.test import TestModel
 from pydantic_ai.usage import RunUsage
 
-from airflow.providers.common.ai.toolsets.logging import LoggingToolset
 from airflow.providers.common.ai.utils.logging import (
     _log_output_debug,
     format_usage_for_xcom,
     log_run_summary,
     log_run_usage,
-    wrap_toolsets_for_logging,
 )
 
 
@@ -59,11 +58,11 @@ def _make_mock_result(model_name="gpt-5", tool_names=None, usage_kwargs=None, co
         "output_tokens": 512,
         "total_tokens": 3359,
     }
-    result = MagicMock()
+    result = MagicMock(spec=AgentRunResult, output="done")
     result.usage = MagicMock(
         spec=RunUsage, cost=cost, **{"cache_read_tokens": 0, "cache_write_tokens": 0, **usage_kwargs}
     )
-    result.response = MagicMock(model_name=model_name)
+    result.response = ModelResponse(parts=[], model_name=model_name)
 
     messages: list = []
     if tool_names:
@@ -342,18 +341,3 @@ class TestLogOutputDebug:
 
         debug_records = [r for r in caplog.records if r.levelno == logging.DEBUG]
         assert len(debug_records) == 0
-
-
-class TestWrapToolsetsForLogging:
-    def test_wraps_each_toolset(self):
-        ts_a = MagicMock()
-        ts_b = MagicMock()
-        logger = logging.getLogger("test.wrap")
-
-        wrapped = wrap_toolsets_for_logging([ts_a, ts_b], logger)
-
-        assert len(wrapped) == 2
-        assert all(isinstance(w, LoggingToolset) for w in wrapped)
-        assert wrapped[0].wrapped is ts_a
-        assert wrapped[1].wrapped is ts_b
-        assert wrapped[0].logger is logger

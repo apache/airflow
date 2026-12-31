@@ -21,6 +21,9 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { AppWrapper } from "src/utils/AppWrapper";
+import { preloadAppRoutes } from "src/utils/preloadAppRoutes";
+
+await preloadAppRoutes(["/dag_runs"]);
 
 // Stand in for the Monaco-backed JSON viewer so the test can assert the collapse
 // state without loading the editor.

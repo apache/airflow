@@ -35,9 +35,11 @@ class TestInfluxDbHook:
         self.connection = Connection(schema="http", host="localhost", extra=extra)
         # Every hook method resolves the Airflow connection before touching the
         # client, so stub it once rather than in each test.
-        self.influxdb_hook.get_connection = mock.Mock(return_value=self.connection)
+        self.influxdb_hook.get_connection = mock.create_autospec(
+            self.influxdb_hook.get_connection, return_value=self.connection
+        )
 
-    @mock.patch("airflow.providers.influxdb.hooks.influxdb.InfluxDBClient")
+    @mock.patch("airflow.providers.influxdb.hooks.influxdb.InfluxDBClient", autospec=True)
     def test_get_conn(self, influx_db_client):
         self.influxdb_hook.get_conn()
 
@@ -65,28 +67,28 @@ class TestInfluxDbHook:
 
         assert self.influxdb_hook.get_uri(conn) == expected_uri
 
-    @mock.patch("airflow.providers.influxdb.hooks.influxdb.InfluxDBClient")
+    @mock.patch("airflow.providers.influxdb.hooks.influxdb.InfluxDBClient", autospec=True)
     def test_write_opens_connection(self, influx_db_client):
         self.influxdb_hook.write("bucket", "point", "location", "Prague", "temperature", 25.3, True)
 
         write_api = influx_db_client.return_value.write_api.return_value
         write_api.write.assert_called_once()
 
-    @mock.patch("airflow.providers.influxdb.hooks.influxdb.InfluxDBClient")
+    @mock.patch("airflow.providers.influxdb.hooks.influxdb.InfluxDBClient", autospec=True)
     def test_create_organization_opens_connection(self, influx_db_client):
         self.influxdb_hook.create_organization("my-org")
 
         organizations_api = influx_db_client.return_value.organizations_api.return_value
         organizations_api.create_organization.assert_called_once_with(name="my-org")
 
-    @mock.patch("airflow.providers.influxdb.hooks.influxdb.InfluxDBClient")
+    @mock.patch("airflow.providers.influxdb.hooks.influxdb.InfluxDBClient", autospec=True)
     def test_delete_organization_opens_connection(self, influx_db_client):
         self.influxdb_hook.delete_organization("org-id")
 
         organizations_api = influx_db_client.return_value.organizations_api.return_value
         organizations_api.delete_organization.assert_called_once_with(org_id="org-id")
 
-    @mock.patch("airflow.providers.influxdb.hooks.influxdb.InfluxDBClient")
+    @mock.patch("airflow.providers.influxdb.hooks.influxdb.InfluxDBClient", autospec=True)
     def test_create_bucket_forwards_retention_rules(self, influx_db_client):
         retention_rules = mock.sentinel.retention_rules
 
@@ -100,23 +102,23 @@ class TestInfluxDbHook:
             retention_rules=retention_rules,
         )
 
-    @mock.patch("airflow.providers.influxdb.hooks.influxdb.InfluxDBClient")
+    @mock.patch("airflow.providers.influxdb.hooks.influxdb.InfluxDBClient", autospec=True)
     def test_find_bucket_id_by_name_opens_connection(self, influx_db_client):
         buckets_api = influx_db_client.return_value.buckets_api.return_value
-        buckets_api.find_bucket_by_name.return_value = mock.Mock(id="bucket-id")
+        buckets_api.find_bucket_by_name.return_value = mock.Mock(spec=["id"], id="bucket-id")
 
         assert self.influxdb_hook.find_bucket_id_by_name("bucket") == "bucket-id"
 
-    @mock.patch("airflow.providers.influxdb.hooks.influxdb.InfluxDBClient")
+    @mock.patch("airflow.providers.influxdb.hooks.influxdb.InfluxDBClient", autospec=True)
     def test_delete_bucket_opens_connection(self, influx_db_client):
         buckets_api = influx_db_client.return_value.buckets_api.return_value
-        buckets_api.find_bucket_by_name.return_value = mock.Mock(id="bucket-id")
+        buckets_api.find_bucket_by_name.return_value = mock.Mock(spec=["id"], id="bucket-id")
 
         self.influxdb_hook.delete_bucket("bucket")
 
         buckets_api.delete_bucket.assert_called_once_with("bucket-id")
 
-    @mock.patch("airflow.providers.influxdb.hooks.influxdb.InfluxDBClient")
+    @mock.patch("airflow.providers.influxdb.hooks.influxdb.InfluxDBClient", autospec=True)
     def test_query(self, influx_db_client):
         influxdb_query = 'SELECT "duration" FROM "pyexample"'
 
@@ -125,7 +127,7 @@ class TestInfluxDbHook:
         query_api = influx_db_client.return_value.query_api.return_value
         query_api.query.assert_called_once_with(influxdb_query)
 
-    @mock.patch("airflow.providers.influxdb.hooks.influxdb.InfluxDBClient")
+    @mock.patch("airflow.providers.influxdb.hooks.influxdb.InfluxDBClient", autospec=True)
     def test_query_to_df(self, influx_db_client):
         influxdb_query = 'SELECT "duration" FROM "pyexample"'
 

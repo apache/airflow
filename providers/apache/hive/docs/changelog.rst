@@ -27,6 +27,73 @@
 Changelog
 ---------
 
+.. note::
+  ``HiveCliHook`` now passes the password of the connection to Beeline on its standard input (``-w /dev/stdin``)
+  instead of on the command line. With ``use_beeline``, a connection with a password requires Beeline 1.2.0 or
+  later and, unless ``hive_cli_params`` has its own ``-w``, ``/dev/stdin`` on the worker and a ``beeline``
+  wrapper script that does not replace the standard input.
+  Beeline trims this password, and an extra double quote that was added to it because Beeline dropped one from the
+  command line has to be removed.
+
+10.0.1
+......
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Validate ssl and zoo_keeper_namespace extras in HiveCliHook JDBC URL (#78244)``
+* ``Fix Hive Metastore Kerberos connections with protected SASL (#78911)``
+
+Misc
+~~~~
+
+* ``Remove unused provider dependencies (#77289)``
+
+Doc-only
+~~~~~~~~
+
+* ``Normalize the license header format in the provider documentation files (#75838)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Prepare providers release 2026-12-01 (#77912)``
+   * ``Add missing unit tests for the apache.hive macros plugin (#72447)``
+
+10.0.0
+......
+
+.. warning::
+  The deprecated ``HiveServer2Hook.get_pandas_df`` method has been removed. Use ``get_df(..., df_type="pandas")`` instead.
+
+Breaking changes
+~~~~~~~~~~~~~~~~
+
+* ``Remove deprecated get_pandas_df methods from SQL hooks (#76130)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``[main] Upgrade important CI environment (#76278)``
+   * ``Fix Hive invalid-port tests after core connection port validation (#75119)``
+
+9.7.1
+.....
+
+Misc
+~~~~
+
+* ``Drop support for Python 3.10 (#74157)``
+* ``Exclude SQLAlchemy 2.1.0 (#73865)``
+
+Doc-only
+~~~~~~~~
+
+* ``Update provider READMEs for the Python 3.11 baseline (#74158)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Apply ruff Python 3.11 fixes to providers (#74155)``
+   * ``[main] Upgrade important CI environment (#73629)``
+
 9.7.0
 .....
 

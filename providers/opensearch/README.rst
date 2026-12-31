@@ -23,7 +23,7 @@
 
 Package ``apache-airflow-providers-opensearch``
 
-Release: ``1.13.0``
+Release: ``1.16.0``
 
 
 `OpenSearch <https://opensearch.org/>`__
@@ -36,7 +36,7 @@ This is a provider package for ``opensearch`` provider. All classes for this pro
 are in ``airflow.providers.opensearch`` python package.
 
 You can find package information and changelog for the provider
-in the `documentation <https://airflow.apache.org/docs/apache-airflow-providers-opensearch/1.13.0/>`_.
+in the `documentation <https://airflow.apache.org/docs/apache-airflow-providers-opensearch/1.16.0/>`_.
 
 Installation
 ------------
@@ -54,9 +54,9 @@ Requirements
 PIP package                                 Version required
 ==========================================  ==================
 ``apache-airflow``                          ``>=3.0.0``
-``apache-airflow-providers-common-compat``  ``>=1.12.0``
+``apache-airflow-providers-common-compat``  ``>=1.22.0``
 ``opensearch-py``                           ``>=2.2.0``
 ==========================================  ==================
 
 The changelog for the provider package can be found in the
-`changelog <https://airflow.apache.org/docs/apache-airflow-providers-opensearch/1.13.0/changelog.html>`_.
+`changelog <https://airflow.apache.org/docs/apache-airflow-providers-opensearch/1.16.0/changelog.html>`_.

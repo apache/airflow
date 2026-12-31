@@ -27,6 +27,59 @@
 Changelog
 ---------
 
+5.7.3
+.....
+
+.. note::
+    ``TableauOperator`` now returns ``None`` after a successful ``delete`` or ``remove``.
+    If several resources match, the operator fails before deleting anything.
+    Set ``match_with="id"`` and pass the resource ID as ``find`` to select one resource.
+    Use ``resource="schedules"`` for schedules.
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Fix TableauOperator failing for delete and remove methods (#79433)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Add specs to mocks in teradata, standard and other provider tests (#79851)``
+
+5.7.2
+.....
+
+Misc
+~~~~
+
+* ``Remove airflow.utils.helpers import from Tableau provider (#79086)``
+
+Doc-only
+~~~~~~~~
+
+* ``Normalize the license header format in the provider documentation files (#75838)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Prepare providers release 2026-12-01 (#77912)``
+   * ``[main] Upgrade important CI environment (#76278)``
+
+5.7.1
+.....
+
+Misc
+~~~~
+
+* ``Drop support for Python 3.10 (#74157)``
+
+Doc-only
+~~~~~~~~
+
+* ``Update provider READMEs for the Python 3.11 baseline (#74158)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``[main] Upgrade important CI environment (#73629)``
+
 5.7.0
 .....
 

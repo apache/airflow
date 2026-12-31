@@ -51,7 +51,10 @@ import { JsonEditor } from "src/components/JsonEditor";
 import TriggerDAGForm from "src/components/TriggerDag/TriggerDAGForm";
 import type { DagRunTriggerParams } from "src/components/TriggerDag/types";
 
-import { toNullablePartitionKey } from "src/utils";
+import { isOneOf, toNullablePartitionKey } from "src/utils";
+import { getAssetNodeId } from "src/utils/assetGraph";
+
+const isAssetEventType = isOneOf(["manual", "materialize"] as const);
 
 type Props = {
   readonly asset: AssetResponse;
@@ -61,18 +64,18 @@ type Props = {
 
 export const CreateAssetEventModal = ({ asset, onClose, open }: Props) => {
   const { t: translate } = useTranslation(["assets", "components"]);
-  const [eventType, setEventType] = useState("manual");
+  const [eventType, setEventType] = useState<"manual" | "materialize">("manual");
   const [extraError, setExtraError] = useState<string | undefined>();
   const [extra, setExtra] = useState("{}");
   const [partitionKey, setPartitionKey] = useState<string | undefined>(undefined);
   const queryClient = useQueryClient();
 
-  const { data } = useDependenciesServiceGetDependencies({ nodeId: `asset:${asset.id}` }, undefined, {
+  const { data } = useDependenciesServiceGetDependencies({ nodeId: getAssetNodeId(asset.id) }, undefined, {
     enabled: Boolean(asset) && Boolean(asset.id),
   });
 
   const upstreamDags: Array<EdgeResponse> = (data?.edges ?? []).filter(
-    (edge) => edge.target_id === `asset:${asset.id}` && edge.source_id.startsWith("dag:"),
+    (edge) => edge.target_id === getAssetNodeId(asset.id) && edge.source_id.startsWith("dag:"),
   );
   const hasUpstreamDag = upstreamDags.length === 1;
   const [upstreamDag] = upstreamDags;
@@ -197,8 +200,10 @@ export const CreateAssetEventModal = ({ asset, onClose, open }: Props) => {
     >
       <RadioCardRoot
         mb={6}
-        onChange={(event) => {
-          setEventType((event.target as HTMLInputElement).value);
+        onValueChange={(details) => {
+          if (isAssetEventType(details.value)) {
+            setEventType(details.value);
+          }
         }}
         value={eventType}
       >
@@ -251,7 +256,7 @@ export const CreateAssetEventModal = ({ asset, onClose, open }: Props) => {
           isPartitioned={dag.timetable_partitioned}
           isPaused={dag.is_paused}
           isPending={isMaterializePending}
-          onPausedDagActionChange={Boolean(materializeError) ? resetMaterializeError : undefined}
+          onPausedDagActionChange={materializeError ? resetMaterializeError : undefined}
           onSubmitTrigger={handleMaterializeSubmit}
           open={open}
         />

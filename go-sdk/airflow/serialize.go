@@ -20,6 +20,7 @@ package airflow
 import (
 	"cmp"
 	"fmt"
+	"math"
 	"reflect"
 	"regexp"
 	"slices"
@@ -31,10 +32,10 @@ import (
 // A serialized Dag is the Dag JSON that Airflow stores for a Dag and that its scheduler reads.
 // Airflow core owns the format. airflow-core/src/airflow/serialization/schema.json describes it,
 // and Python's DagSerialization writes it for a Dag authored in Python. The serializer in this file
-// does not write the same bytes as Python. Python picks the fields to leave out with a
-// client_defaults table that a bundle never gets, so Python writes some fields at their schema
-// default, such as retry_delay, that this serializer leaves out. Airflow reads a missing field as
-// its schema default, so it loads the same Dag from either serialization.
+// does not write the same bytes as Python. Python resolves config-backed task defaults from its
+// client_defaults table, which a bundle never gets. This serializer omits unset Go fields, and
+// Airflow fills omitted config-backed fields from its own config when it loads the Dag. Other
+// omitted fields retain the serialization schema's defaults.
 // scripts/ci/lang_sdk_serialization/compare.py checks that for the Dags in test_dags.yaml in the
 // same directory.
 
@@ -189,10 +190,6 @@ func serializeTimetable(schedule string) map[string]any {
 // keyed by the name of the field.
 type schemaField struct {
 	key string
-	// schemaDefault is the default that the schema gives the property, or nil when the schema has
-	// none. writeSpecFields leaves out a value equal to the default, because Airflow reads a missing
-	// property as its schema default.
-	schemaDefault any
 }
 
 // specRules says how the serializer writes the fields of one spec struct. A field that has no entry
@@ -210,8 +207,10 @@ var dagSpecRules = specRules{
 	fields: dagSpecFields,
 	set:    map[string]bool{"Tags": true},
 	skip: map[string]bool{
-		// serializeTaskLocked writes Queue as the queue of each Go task whose TaskSpec sets no Queue.
+		// serializeTaskLocked writes Queue as the queue of each task whose TaskSpec sets no Queue.
 		"Queue": true,
+		// serialize writes Params as params, which Python writes for every Dag.
+		"Params": true,
 		// serializeTimetable writes Schedule as the timetable.
 		"Schedule": true,
 	},
@@ -220,6 +219,9 @@ var dagSpecRules = specRules{
 var taskSpecRules = specRules{
 	fields: taskSpecFields,
 	skip: map[string]bool{
+		// serializeTaskLocked writes the params of the Dag with Params on top as params, as Python
+		// builds the params of a task.
+		"Params": true,
 		// Python writes email_on_failure and email_on_retry only for an operator that has an email
 		// recipient, and a TaskSpec has no field for a recipient.
 		"EmailOnFailure": true,
@@ -234,10 +236,11 @@ var taskSpecRules = specRules{
 // from the defaults of Python's TaskGroup instead.
 var taskGroupSpecRules = specRules{fields: taskGroupSpecFields}
 
-// writeSpecFields writes into data each field of spec that rules does not skip. It leaves out a
-// field that is unset or that holds its schema default. A field is unset when it holds its zero
-// value. A pointer field is unset only when it is nil, so a pointer field can set the zero value of
-// the type it points to, such as false or 0.
+// writeSpecFields writes into data each field of spec that rules does not skip. It leaves out only
+// the fields that are unset: Airflow fills an unset config-backed field from its own config, so a
+// value the author set has to be written even when it equals the schema default. A field is unset
+// when it holds its zero value. A pointer field is unset only when nil, so it can explicitly set
+// the zero value of its type, such as false or 0.
 func writeSpecFields(data map[string]any, spec any, rules specRules) {
 	value := reflect.ValueOf(spec)
 	for i := range value.NumField() {
@@ -252,7 +255,7 @@ func writeSpecFields(data map[string]any, spec any, rules specRules) {
 			continue
 		}
 		encoded, set := encodeSpecValue(value.Field(i), rules.set[name])
-		if !set || (field.schemaDefault != nil && isSameJSON(encoded, field.schemaDefault)) {
+		if !set {
 			continue
 		}
 		data[field.key] = encoded
@@ -306,29 +309,20 @@ func encodeSpecValue(value reflect.Value, set bool) (any, bool) {
 	panic(fmt.Sprintf("airflow: the serializer cannot write a spec field of type %s", value.Type()))
 }
 
-// isSameJSON reports whether two encoded values are the same JSON value. Like Python, it takes 1
-// and 1.0 for the same number.
-func isSameJSON(a, b any) bool {
-	if x, ok := jsonNumber(a); ok {
-		y, ok := jsonNumber(b)
-		return ok && x == y
-	}
-	return a == b
-}
-
-func jsonNumber(value any) (float64, bool) {
-	switch v := value.(type) {
-	case int:
-		return float64(v), true
-	case float64:
-		return v, true
-	}
-	return 0, false
-}
-
 // encodeTime returns t as Python's serializer writes a datetime: the seconds since the Unix epoch,
 // to the microsecond. A Python datetime holds nothing finer than a microsecond.
 func encodeTime(t time.Time) float64 { return float64(t.UnixMicro()) / 1e6 }
+
+// pythonStr returns t as Python's str(datetime) writes it in UTC, such as
+// "2026-09-30 00:00:00+00:00". It writes the microseconds, six digits, only when they are not zero.
+func pythonStr(t time.Time) string {
+	t = t.UTC()
+	layout := "2006-01-02 15:04:05"
+	if t.Nanosecond()/1000 != 0 {
+		layout += ".000000"
+	}
+	return t.Format(layout) + "+00:00"
+}
 
 // checkTime returns an error for a time that a Python datetime cannot hold, which is a time whose
 // year in UTC is not from 1 to 9999. Airflow would reject a serialized Dag with such a time when it
@@ -339,6 +333,20 @@ func checkTime(field string, t time.Time) error {
 		return fmt.Errorf(
 			"%s is %s in UTC; Airflow takes a time only from year 1 to year 9999",
 			field, t.UTC().Format(time.RFC3339Nano),
+		)
+	}
+	return nil
+}
+
+// checkPriorityWeight returns an error for a weight that the 32-bit priority_weight column of
+// task_instance cannot hold. Python's BaseOperator caps such a weight instead. A nil weight passes,
+// because it means that the field is unset.
+func checkPriorityWeight(weight *int) error {
+	if weight != nil && (*weight < math.MinInt32 || *weight > math.MaxInt32) {
+		return fmt.Errorf(
+			"airflow.TaskSpec.PriorityWeight is %d; Airflow takes a priority weight only "+
+				"from %d to %d",
+			*weight, math.MinInt32, math.MaxInt32,
 		)
 	}
 	return nil
@@ -376,9 +384,9 @@ func (d *DagRef) serialize(fileloc, relativeFileloc string) map[string]any {
 		"dag_dependencies": d.serializeDagDependenciesLocked(),
 		"task_group":       d.serializeTaskGroupsLocked(),
 		"edge_info":        d.serializeEdgeInfoLocked(),
-		// Python's serializer writes params, deadline and allowed_run_types for every Dag. A Go Dag
-		// cannot set any of them yet.
-		"params":            []any{},
+		"params":           serializeParams(unsourcedParams(d.spec.Params)),
+		// Python's serializer writes deadline and allowed_run_types for every Dag. A Go Dag cannot
+		// set either of them yet.
 		"deadline":          nil,
 		"allowed_run_types": nil,
 	}
@@ -408,28 +416,51 @@ func (d *DagRef) serializeTaskLocked(task *TaskRef) map[string]any {
 		writeTriggerDagRun(data, *task.triggerDagRun)
 	} else {
 		data["task_type"] = goTaskType
+		if _, ok := task.decider.(*LoopRef); ok {
+			data["task_type"] = loopGateTaskType
+		}
 		data["_task_module"] = goTaskModule
 		data["language"] = goLanguage
 		// Python writes template_fields for every operator. A Go task has no template fields, so the list
 		// is empty.
 		data["template_fields"] = []string{}
-		// is_stub makes the API server send the task its arguments from _arg_bindings when the
-		// task runs, as it does for a @task.stub task of a Python Dag.
-		data["is_stub"] = true
 		if len(task.inputs) > 0 {
 			data["_arg_bindings"] = serializeArgBindings(task.inputs)
 		}
-		if task.decider != nil {
+		if _, isGate := task.decider.(*LoopRef); task.decider != nil && !isGate {
 			// Python writes _can_skip_downstream for a branch operator. Airflow reads the skipmixin_key XCom
 			// of the condition only when the flag is set, before it runs a task that comes after the
 			// condition.
 			data["_can_skip_downstream"] = true
 		}
-		if spec.Queue == "" {
-			spec.Queue = d.spec.Queue
-		}
+	}
+	// The Go runtime runs every task of a Go Dag, a task from TriggerDagRun included, so every one of
+	// them is a stub. is_stub makes the API server send the task its arguments from _arg_bindings when
+	// the task runs, as it does for a @task.stub task of a Python Dag.
+	data["is_stub"] = true
+	// Airflow reads _needs_expansion as a strict bool when it builds a loop's context from the loop's
+	// terminal task, so a task that leaves it out fails every task of the loop as it starts. A Go task
+	// cannot be mapped yet.
+	data["_needs_expansion"] = false
+	// The worker picks a runtime by queue, so a task from TriggerDagRun takes the queue of the Dag too.
+	if spec.Queue == "" {
+		spec.Queue = d.spec.Queue
+	}
+	if task.isSetup {
+		data["is_setup"] = true
+	}
+	if task.isTeardown {
+		// A teardown runs once its upstream tasks are done and at least one of its setups succeeded.
+		// Python sets the rule itself and does not let a teardown set another.
+		data["is_teardown"] = true
+		spec.TriggerRule = TriggerRuleAllDoneSetupSuccess
 	}
 	writeSpecFields(data, spec, taskSpecRules)
+	// Python gives a task the params of its Dag, with its own on top, and writes params only for a
+	// task that has some.
+	if params := mergeParams(d.spec.Params, spec.Params); len(params) > 0 {
+		data["params"] = serializeParams(params)
+	}
 	if len(task.downstreams) > 0 {
 		downstreams := taskIDs(task.downstreams)
 		slices.Sort(downstreams)
@@ -461,12 +492,12 @@ func serializeArgBindings(inputs []taskInput) []any {
 }
 
 // writeTriggerDagRun writes a task from TriggerDagRun as Python's serializer writes a
-// TriggerDagRunOperator, because a Python worker runs the task.
+// TriggerDagRunOperator, so that the Airflow UI and the Dag dependencies treat it as one.
 //
 // For a Python Dag, Python's serializer writes the template fields of the operator and leaves out
-// its other parameters. A Python worker gets those other parameters by parsing the Python Dag file
-// again. A Go Dag has no Python Dag file, so writeTriggerDagRun also writes each other parameter
-// that spec sets, under the name that TriggerDagRunOperator gives the parameter.
+// its other parameters. A Go Dag has no Python Dag file, so writeTriggerDagRun also writes each
+// other parameter that spec sets, under the name that TriggerDagRunOperator gives the parameter.
+// The Go runtime runs the task from its own copy of spec and reads none of this.
 func writeTriggerDagRun(data map[string]any, spec TriggerDagRunSpec) {
 	data["task_type"] = triggerDagRunTaskType
 	data["_task_module"] = triggerDagRunTaskModule
@@ -481,8 +512,12 @@ func writeTriggerDagRun(data map[string]any, spec TriggerDagRunSpec) {
 	}
 	// Python leaves out a template field that is None, but the default logical_date is NOTSET, a
 	// sentinel that lets TriggerDagRunOperator pick the logical date. Python writes the sentinel as
-	// the string NOTSET, and Airflow loads the string as it is.
-	data["logical_date"] = cmp.Or(spec.LogicalDate, "NOTSET")
+	// the string NOTSET, and Airflow loads the string as it is. Python writes a datetime in a
+	// template field as str(datetime), not as a {"__type": "datetime"} object.
+	data["logical_date"] = "NOTSET"
+	if !spec.LogicalDate.IsZero() {
+		data["logical_date"] = pythonStr(spec.LogicalDate)
+	}
 	if spec.Conf != nil {
 		data["conf"] = copyJSON(spec.Conf)
 	}
@@ -655,6 +690,9 @@ func serializeTaskGroup(
 		// groups that hold it. It works the prefixes out again from the place of the group in the tree.
 		data["_group_id"] = group.groupID[strings.LastIndex(group.groupID, ".")+1:]
 		writeSpecFields(data, group.spec, taskGroupSpecRules)
+		if group.loop != nil {
+			data["loop"] = group.loop.serialize()
+		}
 	}
 	nodes := make(map[string]any, len(children))
 	for _, child := range children {
@@ -741,4 +779,113 @@ func (d *DagRef) collectGroupEdgesLocked() map[*TaskGroupRef]*groupEdgeIDs {
 		}
 	}
 	return edges
+}
+
+// paramClass is the __class that Python's serializer writes for a Param of the Task SDK.
+const paramClass = "airflow.sdk.definitions.param.Param"
+
+// Python writes the source of a param of a task as the level that declared it. A param of the Dag
+// has no source in the serialized Dag, because Python fills it in only when it copies the params
+// of the Dag into a task.
+const (
+	paramSourceDag  = "dag"
+	paramSourceTask = "task"
+)
+
+// mergeParams returns the params of a task as Python builds them: the params of the Dag, then the
+// params of the task on top. A task param that has the name of a Dag param replaces it where it
+// stands. Each entry is paired with the source that Python writes for it.
+func mergeParams(dagParams, taskParams []Param) []sourcedParam {
+	merged := make([]sourcedParam, 0, len(dagParams)+len(taskParams))
+	at := make(map[string]int, len(dagParams)+len(taskParams))
+	add := func(params []Param, source string) {
+		for _, param := range params {
+			if i, ok := at[param.Name]; ok {
+				merged[i] = sourcedParam{Param: param, source: source}
+				continue
+			}
+			at[param.Name] = len(merged)
+			merged = append(merged, sourcedParam{Param: param, source: source})
+		}
+	}
+	add(dagParams, paramSourceDag)
+	add(taskParams, paramSourceTask)
+	return merged
+}
+
+type sourcedParam struct {
+	Param
+	source string
+}
+
+// unsourcedParams pairs each param of the Dag with no source.
+func unsourcedParams(params []Param) []sourcedParam {
+	sourced := make([]sourcedParam, len(params))
+	for i, param := range params {
+		sourced[i] = sourcedParam{Param: param}
+	}
+	return sourced
+}
+
+// serializeParams writes params as Python's DagSerialization writes the params of a Dag or a task:
+// a list of [name, param] pairs, which keeps the order of the params.
+func serializeParams(params []sourcedParam) []any {
+	pairs := make([]any, len(params))
+	for i, param := range params {
+		pairs[i] = []any{param.Name, serializeParam(param)}
+	}
+	return pairs
+}
+
+// serializeParam writes one param as Python's serializer writes a Param. Python encodes the default
+// and the schema with the same encoding that it uses for any value, so a dict is written as
+// {"__type": "dict", "__var": ...} at every level. A param with no default is written as
+// {"__type": "arg_not_set", "__var": null}, and a null default as null. The description and the
+// source are null when they are not set.
+func serializeParam(param sourcedParam) map[string]any {
+	var def any
+	if param.Required {
+		def = map[string]any{"__type": "arg_not_set", "__var": nil}
+	} else {
+		def = encodeParamValue(param.Value)
+	}
+	var description any
+	if param.Description != "" {
+		description = param.Description
+	}
+	var source any
+	if param.source != "" {
+		source = param.source
+	}
+	schema := param.Schema
+	if schema == nil {
+		schema = map[string]any{}
+	}
+	return map[string]any{
+		"__class":     paramClass,
+		"default":     def,
+		"description": description,
+		"schema":      encodeParamValue(schema),
+		"source":      source,
+	}
+}
+
+// encodeParamValue writes a value that checkParams has copied as Python's serializer writes a
+// value of a param. The result shares no map or slice with value.
+func encodeParamValue(value any) any {
+	switch v := value.(type) {
+	case map[string]any:
+		encoded := make(map[string]any, len(v))
+		for key, item := range v {
+			encoded[key] = encodeParamValue(item)
+		}
+		return map[string]any{"__type": "dict", "__var": encoded}
+	case []any:
+		encoded := make([]any, len(v))
+		for i, item := range v {
+			encoded[i] = encodeParamValue(item)
+		}
+		return encoded
+	}
+	return value
 }

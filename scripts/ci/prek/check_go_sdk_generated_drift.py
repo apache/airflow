@@ -56,6 +56,8 @@ import subprocess
 import sys
 from typing import NamedTuple
 
+from common_prek_utils import git_env_without_repo_overrides
+
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[3]
 GO_SDK_MODULE = pathlib.Path("go-sdk")
 
@@ -102,6 +104,7 @@ def regenerate(module_dir: pathlib.Path, package: str, go_binary: str = "go") ->
     completed = subprocess.run(
         [go_binary, "generate", package],
         cwd=module_dir,
+        env=git_env_without_repo_overrides(),
         capture_output=True,
         text=True,
         check=False,

@@ -401,7 +401,7 @@ For scenarios requiring more intricate conditions, such as triggering a Dag when
 
 Scheduling based on asset aliases
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-Since asset events added to an alias are just simple asset events, a downstream Dag depending on the actual asset can read asset events of it normally, without considering the associated aliases. A downstream Dag can also depend on an asset alias. The authoring syntax is referencing the ``AssetAlias`` by name, and the associated asset events are picked up for scheduling. Note that a Dag can be triggered by a task with ``outlets=AssetAlias("xxx")`` if and only if the alias is resolved into ``Asset("s3://bucket/my-task")``. The Dag runs whenever a task with outlet ``AssetAlias("out")`` gets associated with at least one asset at runtime, regardless of the asset's identity. The downstream Dag is not triggered if no assets are associated to the alias for a particular given task run. This also means we can do conditional asset-triggering.
+Since asset events added to an alias are just simple asset events, a downstream Dag depending on the actual asset can read asset events of it normally, without considering the associated aliases. A downstream Dag can also depend on an asset alias. The authoring syntax is referencing the ``AssetAlias`` by name, and the associated asset events are picked up for scheduling. Note that a Dag can be triggered by a task with ``outlets=AssetAlias("xxx")`` if and only if the alias is resolved into ``Asset("s3://bucket/my-task")``. The Dag runs whenever a task with outlet ``AssetAlias("out")`` gets associated with at least one asset at runtime, regardless of the asset's identity, unless the asset is skipped because it :ref:`conflicts with an asset that a Dag references <asset_alias_conflicts>`. The downstream Dag is not triggered if no assets are associated to the alias for a particular given task run. This also means we can do conditional asset-triggering.
 
 The asset alias is resolved to the assets during Dag parsing. Thus, if the "min_file_process_interval" configuration is set to a high value, there is a possibility that the asset alias may not be resolved. To resolve this issue, you can trigger Dag parsing.
 
@@ -446,3 +446,67 @@ Asset-aware timetables combine asset expressions with a time-based schedule:
 * Use ``AssetAndTimeSchedule`` to keep a Dag on a timetable but only create scheduled runs once the referenced assets have been updated.
 
 For more detailed information on asset-aware timetables, refer to :ref:`AssetOrTimeSchedule <asset-timetable-section>`.
+
+
+Controlling DagRun creation per asset event
+---------------------------------------------
+
+.. versionadded:: 3.4.0
+
+Asset-triggered Dags create one Dag run per event by default. Set
+``batch_asset_events=True`` on the timetable to consume queued events together
+in one run. The :ref:`config:scheduler__batch_asset_events` setting changes the
+default for the deployment; an explicit timetable argument takes precedence.
+Reparse Dags after changing the setting. Previously serialized timetables without
+this option retain batching until they are reparsed.
+
+The option is also available on ``AssetOrTimeSchedule`` and
+``PartitionedAssetTimetable``. Asset conditions using ``&`` and partition mappers based on
+``RollupMapper`` need several events to satisfy their condition and cannot consume each event
+independently, so they default to batching when ``batch_asset_events`` is not set.
+Passing ``batch_asset_events=False`` explicitly for them makes timetable validation
+raise an error. Single-asset schedules and ``|`` expressions support either mode.
+
+Pending partitioned runs created while batching was disabled are not merged when you
+enable batching, so let them finish before changing the setting.
+
+For non-partitioned Dags, per-event run creation respects ``max_active_runs`` and the scheduler's
+:ref:`config:scheduler__max_dagruns_to_create_per_loop` budget. Events left over
+remain queued for subsequent scheduler passes.
+
+For non-partitioned asset-triggered Dags, ``catchup=False`` consumes only events
+queued for that Dag. It does not discard a queued backlog: with batching disabled,
+each queued event still produces its own run.
+
+With ``catchup=True``, once queued events satisfy the asset condition, the scheduler
+also includes older, unconsumed events for the Dag's scheduled assets and aliases,
+including events emitted before the Dag started consuming them. Events already
+consumed by a run of that Dag are excluded in both modes. ``batch_asset_events``
+controls whether the eligible events produce separate runs or are consumed together.
+
+.. code-block:: python
+
+    from airflow.sdk import DAG, Asset, AssetTriggeredTimetable
+
+    # Each update to "data-file" produces its own DagRun
+    with DAG(
+        dag_id="per-event-consumer",
+        schedule=AssetTriggeredTimetable(
+            assets=Asset("s3://bucket/data-file"),
+            batch_asset_events=False,
+        ),
+    ):
+        ...
+
+To consume several queued updates to an asset in one run, enable batching:
+
+.. code-block:: python
+
+    with DAG(
+        dag_id="combined-consumer",
+        schedule=AssetTriggeredTimetable(
+            assets=Asset("s3://bucket/orders"),
+            batch_asset_events=True,
+        ),
+    ):
+        ...

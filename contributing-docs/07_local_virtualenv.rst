@@ -1,4 +1,3 @@
-
  .. Licensed to the Apache Software Foundation (ASF) under one
     or more contributor license agreements.  See the NOTICE file
     distributed with this work for additional information
@@ -183,7 +182,7 @@ will install all dependencies needed to run tests for airflow-core.
 
 
 TODO(potiuk): This will not work yet - until we move some remaining provider tests from airflow-core. For
-now you need to add ``--all-package`` to install all providers and their dependencies.
+now you need to add ``--all-packages`` to install all providers and their dependencies.
 
 .. code:: bash
 
@@ -287,8 +286,12 @@ or when running tests), you can pass the ``--frozen`` flag:
 
     uv sync --frozen
 
-This will fail if the lock file is out of date with respect to ``pyproject.toml``, rather than
-silently updating it. This is useful when you want to guarantee fully reproducible environments.
+This never resolves or writes to the lock file, even when it is out of date with respect to
+``pyproject.toml``. Use ``--locked`` (or ``uv lock --check``) to fail on a stale lock file instead.
+
+A change to a ``pyproject.toml`` (including a workspace member's version) must be committed together
+with the refreshed ``uv.lock``: run ``uv lock``. The ``update-uv-lock`` prek hook, which also runs in CI,
+fails otherwise. All other prek hooks run ``uv`` frozen and never change ``uv.lock``.
 
 Cooldown via ``exclude-newer``
 ..............................
@@ -341,5 +344,5 @@ The command will explain what CLI tool is needed for the database you have confi
 
 -----------
 
-As the next step, it is important to learn about `Static code checks <08_static_code_checks.rst>`__.that are
-used to automate code quality checks. Your code must pass the static code checks to get merged.
+Next, read `Static code checks <08_static_code_checks.rst>`__ to learn how to run the automated
+checks your code must pass before it can be merged.

@@ -54,7 +54,7 @@ private class NoopArgTask : Task {
   ) = Unit
 }
 
-/** Resolution of the inputs a `@Builder.Deps` class recorded, without runtime bindings. */
+/** Resolution of the inputs an `@Airflow.Deps` class recorded, without runtime bindings. */
 internal class ArgValuesTest {
   /** Upstream task ids read through the transport, in arrival order. */
   private val pulls = java.util.concurrent.CopyOnWriteArrayList<String>()
@@ -103,11 +103,12 @@ internal class ArgValuesTest {
 
         override fun setXCom(
           key: String,
-          value: Any,
+          value: Any?,
           dagId: String,
           taskId: String,
           runId: String,
           mapIndex: Int,
+          dagResult: Boolean,
         ): Unit = throw NotImplementedError()
 
         override fun getTaskStateStore(
@@ -128,6 +129,25 @@ internal class ArgValuesTest {
         ): Unit = throw NotImplementedError()
 
         override fun clearTaskStateStore(tiId: UUID): Unit = throw NotImplementedError()
+
+        override fun skipDownstreamTasks(taskIds: List<String>): Unit = throw NotImplementedError()
+
+        override fun triggerDagRun(
+          dagId: String,
+          runId: String,
+          logicalDate: OffsetDateTime?,
+          runAfter: OffsetDateTime?,
+          conf: Map<String, Any?>?,
+          resetDagRun: Boolean,
+          note: String?,
+        ): Boolean = throw NotImplementedError()
+
+        override fun getDagRunState(
+          dagId: String,
+          runId: String,
+        ): String = throw NotImplementedError()
+
+        override fun isDagPaused(dagId: String): Boolean = throw NotImplementedError()
       },
     )
 
@@ -141,7 +161,7 @@ internal class ArgValuesTest {
       .distinct()
       .forEach { dag.addTask(it) }
     val def = TaskDef("consumer", NoopArgTask::class.java)
-    Refs.record(dag, listOf("consumer"), emptyList()) { Refs.call<Unit>("", def, *inputs.toTypedArray()) }
+    Refs.record(dag, listOf("consumer"), emptyList()) { Refs.call<Unit>("", def, emptyList(), *inputs.toTypedArray()) }
     return contextWithoutTaskDef().also { it.taskDef = def }
   }
 

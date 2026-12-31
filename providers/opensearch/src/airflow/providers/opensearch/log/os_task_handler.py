@@ -43,7 +43,7 @@ import airflow.logging_config as alc
 from airflow.exceptions import AirflowProviderDeprecationWarning
 from airflow.models import DagRun
 from airflow.providers.common.compat.module_loading import import_string
-from airflow.providers.common.compat.sdk import AirflowException, TaskInstanceState, conf
+from airflow.providers.common.compat.sdk import AirflowException, TaskInstanceState, conf, mask_secret
 from airflow.providers.opensearch.log.os_json_formatter import OpensearchJSONFormatter
 from airflow.providers.opensearch.log.os_response import Hit, OpensearchResponse
 from airflow.providers.opensearch.version_compat import (
@@ -131,7 +131,7 @@ def _safe_build_structured_log_message(hit_dict: dict[str, Any]) -> StructuredLo
     A single malformed stored log entry (for example a non-string ``event`` produced by
     logging a list or dict as the sole message argument) must not fail the entire
     log-fetch request. Fall back to a stringified event, mirroring the fallback used for
-    unparsable raw log lines in ``_log_stream_to_parsed_log_stream``.
+    unparsable raw log lines in ``log_stream_to_parsed_log_stream``.
     """
     fields = _build_log_fields(hit_dict)
     try:
@@ -186,6 +186,9 @@ def _ensure_ti(ti: TaskInstanceKey | TaskInstance, session) -> TaskInstance:
     raise AirflowException(f"Could not find TaskInstance for {ti}")
 
 
+OS_AUTH_CONFIG_KEYS = ("http_auth",)
+
+
 def get_os_kwargs_from_config() -> dict[str, Any]:
     open_search_config = conf.getsection("opensearch_configs")
     kwargs_dict = {key: value for key, value in open_search_config.items()} if open_search_config else {}
@@ -194,6 +197,14 @@ def get_os_kwargs_from_config() -> dict[str, Any]:
     # raise ImproperlyConfigured when both ``use_ssl`` and ``verify_certs`` are enabled.
     if not kwargs_dict.get("ca_certs"):
         kwargs_dict.pop("ca_certs", None)
+    # ``getsection`` returns the ``_cmd`` / ``_secret`` variants of the auth options under their own
+    # names, so drop those and read the auth options through ``conf.get``, which resolves them.
+    for key in OS_AUTH_CONFIG_KEYS:
+        kwargs_dict.pop(f"{key}_cmd", None)
+        kwargs_dict.pop(f"{key}_secret", None)
+        value = conf.get("opensearch_configs", key, fallback=None)
+        if value:
+            kwargs_dict[key] = value
     return kwargs_dict
 
 
@@ -223,11 +234,20 @@ def _create_opensearch_client(
     os_kwargs: dict[str, Any],
 ) -> OpenSearch:
     parsed_url = urlparse(_format_url(host))
+    # ``host`` is not a sensitive option, because masking a bare host name such as ``opensearch``
+    # would mask that word everywhere in the logs. Mask only a password embedded in the URL.
+    if parsed_url.password:
+        mask_secret(parsed_url.password)
     resolved_port = port if port is not None else (parsed_url.port or 9200)
     connection_kwargs: dict[str, Any] = {
         "hosts": [{"host": parsed_url.hostname, "port": resolved_port, "scheme": parsed_url.scheme}]
     }
     if username or password:
+        if "http_auth" in os_kwargs:
+            raise ValueError(
+                "Both [opensearch] username/password and [opensearch_configs] http_auth are set. "
+                "Set only one of them."
+            )
         connection_kwargs["http_auth"] = (username, password)
     return OpenSearch(
         **connection_kwargs,
@@ -260,12 +280,13 @@ def _strip_userinfo(url: str) -> str:
 def _render_log_id(
     log_id_template: str, ti: TaskInstance | TaskInstanceKey | RuntimeTI, try_number: int
 ) -> str:
+    stored_index = getattr(ti, "region_index", None)
     return log_id_template.format(
         dag_id=ti.dag_id,
         task_id=ti.task_id,
         run_id=getattr(ti, "run_id", ""),
         try_number=try_number,
-        map_index=getattr(ti, "map_index", ""),
+        map_index=stored_index if stored_index is not None else getattr(ti, "map_index", ""),
     )
 
 
@@ -1031,7 +1052,10 @@ class OpensearchRemoteLogIO(LoggingMixin):  # noqa: D101
             self.log.exception("Unable to insert logs into OpenSearch. Reason: %s", str(e))
             return False
 
-    def read(self, _relative_path: str, ti: RuntimeTI) -> tuple[LogSourceInfo, LogMessages]:
+    def read(self, _relative_path: str, ti: RuntimeTI | None) -> tuple[LogSourceInfo, LogMessages]:
+        if ti is None:
+            # Logs are keyed by task instance, and ``upload`` skips logs without one.
+            return [], []
         log_id = _render_log_id(self.log_id_template, ti, ti.try_number)  # type: ignore[arg-type]
         self.log.info("Reading log %s from Opensearch", log_id)
         responses = []

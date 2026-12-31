@@ -27,6 +27,79 @@
 Changelog
 ---------
 
+1.16.0
+......
+
+.. note::
+  If you set ``[opensearch_configs] http_auth``, leave both ``username`` and ``password``
+  unset in ``[opensearch]``. Combining these settings previously caused a ``TypeError``
+  when creating the client. Airflow now raises a ``ValueError`` naming the conflicting settings.
+  The ``http_auth`` option supports command and secret lookups and is masked in
+  configuration output.
+
+Features
+~~~~~~~~
+
+* ``Support command and secret lookups for OpenSearch 'http_auth' and mask credentials (#78263)``
+
+Doc-only
+~~~~~~~~
+
+* ``Correct the log parsing method name in the OpenSearch log handler documentation (#76560)``
+* ``Normalize the license header format in the provider documentation files (#75838)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Prepare providers release 2026-12-18 (#79320)``
+   * ``Prepare providers release 2026-12-01 (#77912)``
+   * ``[main] Upgrade important CI environment (#76278)``
+
+1.15.0
+......
+
+Features
+~~~~~~~~
+
+* ``Support task loop coordinates in remote log identifiers (#74345)``
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Avoid errors when reading callback logs without a task instance (#73580)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+
+1.14.0
+......
+
+Features
+~~~~~~~~
+
+* ``Look up task logs by task try UUID (#74204)``
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Allow OpensearchTaskHandler and OpensearchRemoteLogIO to take empty username and password (#71692)``
+* ``Fix OpenSearch provider log pagination (#73947)``
+* ``Fix Elasticsearch and OpenSearch response wrapper bugs (#73725)``
+
+Misc
+~~~~
+
+* ``Drop support for Python 3.10 (#74157)``
+* ``Use Task SDK TaskInstanceState in OpenSearch log handler (#72444)``
+
+Doc-only
+~~~~~~~~
+
+* ``Update provider READMEs for the Python 3.11 baseline (#74158)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``[main] Upgrade important CI environment (#73629)``
+
 1.13.0
 ......
 

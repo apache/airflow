@@ -24,6 +24,7 @@
 // used by the coordinator client.
 
 import type {
+  AwaitInputTask,
   StartupDetails,
   DagFileParseRequest,
   ErrorResponse,
@@ -64,6 +65,9 @@ export type {
   PutVariable,
   DeleteVariable,
   GetXCom,
+  GetXComCount,
+  GetXComSequenceItem,
+  GetXComSequenceSlice,
   SetXCom,
   GetConnection,
   SkipDownstreamTasks,
@@ -72,6 +76,13 @@ export type {
   DagRunStateResult,
   GetDag,
   DagResult,
+  ClearTaskStateStore,
+  DeleteTaskStateStore,
+  GetTaskStateStore,
+  SetTaskStateStore,
+  TaskStateStoreResult,
+  CreateHITLDetailPayload,
+  HITLDetailRequestResult,
 } from "../generated/supervisor.js";
 
 // -------- Frames from supervisor --------
@@ -90,6 +101,7 @@ export type MsgFromSupervisor =
 export type RuntimeTaskState = WithRequiredType<TaskState>;
 export type RuntimeRetryTask = WithRequiredType<RetryTask>;
 export type RuntimeDeferTask = WithRequiredType<DeferTask>;
+export type RuntimeAwaitInputTask = WithRequiredType<AwaitInputTask>;
 export type RuntimeSucceedTask = WithRequiredType<SucceedTask> & {
   task_outlets: NonNullable<SucceedTask["task_outlets"]>;
   outlet_events: NonNullable<SucceedTask["outlet_events"]>;
@@ -104,7 +116,7 @@ export function asMsgFromSupervisor(raw: unknown): MsgFromSupervisor {
     case "StartupDetails":
     case "DagFileParseRequest":
     case "ErrorResponse":
-      return body as unknown as MsgFromSupervisor;
+      return body as MsgFromSupervisor;
     default:
       throw new Error(`Unsupported supervisor message type: ${JSON.stringify(body.type)}`);
   }

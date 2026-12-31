@@ -21,8 +21,13 @@ import { createContext } from "react";
 export type GroupsContextType = {
   allGroupIds: Array<string>;
   allOperators: Array<string>;
+  /** Page of map indexes shown per expanded mapped task; a missing task is on the first page. */
+  mappedPages: Record<string, number>;
+  /** Mapped tasks (not groups): their map indexes open and close like task groups, in `openGroupIds`. */
+  mappedTaskIds: Array<string>;
   openGroupIds: Array<string>;
   setAllGroupIds: (groupIds: Array<string>) => void;
+  setMappedPage: (taskId: string, page: number) => void;
   setOpenGroupIds: (groupIds: Array<string>) => void;
   toggleGroupId: (groupId: string) => void;
 };

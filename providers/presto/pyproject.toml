@@ -20,12 +20,12 @@
 # IF YOU WANT TO MODIFY THIS FILE EXCEPT DEPENDENCIES, YOU SHOULD MODIFY THE TEMPLATE
 # `pyproject_TEMPLATE.toml.jinja2` IN the `dev/breeze/src/airflow_breeze/templates` DIRECTORY
 [build-system]
-requires = ["flit_core==4.1.0"]
+requires = ["flit_core==4.2.0"]
 build-backend = "flit_core.buildapi"
 
 [project]
 name = "apache-airflow-providers-presto"
-version = "5.13.0"
+version = "6.0.1"
 description = "Provider package apache-airflow-providers-presto for Apache Airflow"
 readme = "README.rst"
 license = "Apache-2.0"
@@ -65,8 +65,6 @@ dependencies = [
     'pandas>=2.1.2; python_version <"3.13"',
     'pandas>=2.2.3; python_version >="3.13" and python_version <"3.14"',
     'pandas>=2.3.3; python_version >="3.14"',
-    'psycopg2-binary>=2.9.9; python_version < "3.13"',
-    'psycopg2-binary>=2.9.10; python_version >= "3.13"',
 ]
 
 # The optional dependencies should be modified in place in the generated file
@@ -119,8 +117,8 @@ apache-airflow-providers-common-sql = {workspace = true}
 apache-airflow-providers-standard = {workspace = true}
 
 [project.urls]
-"Documentation" = "https://airflow.apache.org/docs/apache-airflow-providers-presto/5.13.0"
-"Changelog" = "https://airflow.apache.org/docs/apache-airflow-providers-presto/5.13.0/changelog.html"
+"Documentation" = "https://airflow.apache.org/docs/apache-airflow-providers-presto/6.0.1"
+"Changelog" = "https://airflow.apache.org/docs/apache-airflow-providers-presto/6.0.1/changelog.html"
 "Bug Tracker" = "https://github.com/apache/airflow/issues"
 "Source Code" = "https://github.com/apache/airflow"
 "Slack Chat" = "https://s.apache.org/airflow-slack"

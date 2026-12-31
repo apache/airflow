@@ -33,7 +33,7 @@ from airflow.api_fastapi.core_api.datamodels.asset_state_store import (
     AssetStateStoreResponse,
 )
 from airflow.api_fastapi.core_api.openapi.exceptions import create_openapi_http_exception_doc
-from airflow.api_fastapi.core_api.security import requires_access_asset
+from airflow.api_fastapi.core_api.security import ReadableDagsFilterDep, requires_access_asset
 from airflow.models.asset import AssetModel
 from airflow.models.asset_state_store import AssetStateStoreModel
 from airflow.state.metastore import _get_db_backend
@@ -57,6 +57,11 @@ def _get_asset_or_404(asset_id: int, session: SessionDep) -> int:
 AssetIdDep = Annotated[int, Depends(_get_asset_or_404)]
 
 
+def _is_writer_readable(writer_dag_id: str | None, readable_dag_ids: set[str] | None) -> bool:
+    """Whether the caller may see who wrote an entry: a task writer names its Dag, run and task."""
+    return writer_dag_id is None or writer_dag_id in (readable_dag_ids or set())
+
+
 @asset_state_store_router.get(
     "",
     responses=create_openapi_http_exception_doc([status.HTTP_404_NOT_FOUND]),
@@ -66,6 +71,7 @@ def list_asset_state_store(
     asset_id: AssetIdDep,
     limit: QueryLimit,
     offset: QueryOffset,
+    readable_dags_filter: ReadableDagsFilterDep,
     session: SessionDep,
 ) -> AssetStateStoreCollectionResponse:
     """List all state store entries for an asset."""
@@ -79,6 +85,10 @@ def list_asset_state_store(
             AssetStateStoreModel.last_updated_by_run_id,
             AssetStateStoreModel.last_updated_by_task_id,
             AssetStateStoreModel.last_updated_by_map_index,
+            AssetStateStoreModel.last_updated_by_task_instance_id,
+            AssetStateStoreModel.last_updated_by_region_id,
+            AssetStateStoreModel.last_updated_by_region_index,
+            AssetStateStoreModel.last_updated_by_try_number,
         )
         .where(AssetStateStoreModel.asset_id == asset_id)
         .order_by(AssetStateStoreModel.key.asc())
@@ -103,8 +113,13 @@ def list_asset_state_store(
                 run_id=r.last_updated_by_run_id,
                 task_id=r.last_updated_by_task_id,
                 map_index=r.last_updated_by_map_index,
+                task_instance_id=r.last_updated_by_task_instance_id,
+                region_id=r.last_updated_by_region_id,
+                region_index=r.last_updated_by_region_index,
+                try_number=r.last_updated_by_try_number,
             )
             if r.last_updated_by_kind is not None
+            and _is_writer_readable(r.last_updated_by_dag_id, readable_dags_filter.value)
             else None,
         )
         for r in rows
@@ -120,6 +135,7 @@ def list_asset_state_store(
 def get_asset_state_store(
     asset_id: AssetIdDep,
     key: str,
+    readable_dags_filter: ReadableDagsFilterDep,
     session: SessionDep,
 ) -> AssetStateStoreResponse:
     """Get a single asset state store entry."""
@@ -133,6 +149,10 @@ def get_asset_state_store(
             AssetStateStoreModel.last_updated_by_run_id,
             AssetStateStoreModel.last_updated_by_task_id,
             AssetStateStoreModel.last_updated_by_map_index,
+            AssetStateStoreModel.last_updated_by_task_instance_id,
+            AssetStateStoreModel.last_updated_by_region_id,
+            AssetStateStoreModel.last_updated_by_region_index,
+            AssetStateStoreModel.last_updated_by_try_number,
         ).where(
             AssetStateStoreModel.asset_id == asset_id,
             AssetStateStoreModel.key == key,
@@ -153,8 +173,13 @@ def get_asset_state_store(
             run_id=row.last_updated_by_run_id,
             task_id=row.last_updated_by_task_id,
             map_index=row.last_updated_by_map_index,
+            task_instance_id=row.last_updated_by_task_instance_id,
+            region_id=row.last_updated_by_region_id,
+            region_index=row.last_updated_by_region_index,
+            try_number=row.last_updated_by_try_number,
         )
         if row.last_updated_by_kind is not None
+        and _is_writer_readable(row.last_updated_by_dag_id, readable_dags_filter.value)
         else None,
     )
 

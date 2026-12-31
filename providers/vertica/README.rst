@@ -23,7 +23,7 @@
 
 Package ``apache-airflow-providers-vertica``
 
-Release: ``4.4.0``
+Release: ``4.4.2``
 
 
 `Vertica <https://www.vertica.com/>`__
@@ -36,7 +36,7 @@ This is a provider package for ``vertica`` provider. All classes for this provid
 are in ``airflow.providers.vertica`` python package.
 
 You can find package information and changelog for the provider
-in the `documentation <https://airflow.apache.org/docs/apache-airflow-providers-vertica/4.4.0/>`_.
+in the `documentation <https://airflow.apache.org/docs/apache-airflow-providers-vertica/4.4.2/>`_.
 
 Installation
 ------------
@@ -57,16 +57,17 @@ PIP package                                 Version required
 ``apache-airflow-providers-common-compat``  ``>=1.12.0``
 ``apache-airflow-providers-common-sql``     ``>=1.32.0``
 ``vertica-python``                          ``>=1.3.0``
+``methodtools``                             ``>=0.4.7``
 ==========================================  ==================
 
 Optional dependencies
 ----------------------
 
-==============  ======================
+==============  ==============================
 Extra           Dependencies
-==============  ======================
-``sqlalchemy``  ``sqlalchemy>=1.4.54``
-==============  ======================
+==============  ==============================
+``sqlalchemy``  ``sqlalchemy>=1.4.54,!=2.1.0``
+==============  ==============================
 
 The changelog for the provider package can be found in the
-`changelog <https://airflow.apache.org/docs/apache-airflow-providers-vertica/4.4.0/changelog.html>`_.
+`changelog <https://airflow.apache.org/docs/apache-airflow-providers-vertica/4.4.2/changelog.html>`_.

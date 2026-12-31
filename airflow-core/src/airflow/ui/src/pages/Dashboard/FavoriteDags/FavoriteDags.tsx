@@ -22,12 +22,13 @@ import { MdStarOutline } from "react-icons/md";
 
 import { useDagServiceGetDagsUi } from "openapi/queries";
 
+import { FAVORITE_DAGS_LIMIT, FAVORITE_DAGS_PARAMS } from "src/queries/dashboardQueryParams";
+
 import { FavoriteDagCard } from "./FavoriteDagCard";
 
 export const FavoriteDags = () => {
   const { t: translate } = useTranslation("dashboard");
-  const LIMIT = 10;
-  const { data: favorites } = useDagServiceGetDagsUi({ isFavorite: true, limit: LIMIT });
+  const { data: favorites } = useDagServiceGetDagsUi(FAVORITE_DAGS_PARAMS);
 
   if (!favorites) {
     return undefined;
@@ -38,7 +39,7 @@ export const FavoriteDags = () => {
       <Flex color="fg.muted" my={2}>
         <MdStarOutline />
         <Heading ml={1} size="xs">
-          {translate("favorite.favoriteDags", { count: LIMIT })}
+          {translate("favorite.favoriteDags", { count: FAVORITE_DAGS_LIMIT })}
         </Heading>
       </Flex>
 

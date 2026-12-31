@@ -48,13 +48,19 @@ from airflow._shared.module_loading import qualname
 from airflow._shared.timezones.timezone import from_timestamp, parse_timezone, utcnow
 from airflow.callbacks.callback_requests import DagCallbackRequest, TaskCallbackRequest
 from airflow.configuration import conf
-from airflow.exceptions import AirflowException, DeserializationError, SerializationError
+from airflow.exceptions import (
+    AirflowException,
+    AirflowTimetableInvalid,
+    DeserializationError,
+    SerializationError,
+)
 from airflow.models.connection import Connection
 from airflow.models.expandinput import SchedulerMappedArgument, create_expand_input
 from airflow.models.taskinstancekey import TaskInstanceKey
 from airflow.sdk import DAG, Asset, AssetAlias, BaseOperator, XComArg
 from airflow.sdk.bases.operator import OPERATOR_DEFAULTS  # TODO: Copy this into the scheduler?
 from airflow.sdk.definitions._internal.expandinput import MappedArgument
+from airflow.sdk.definitions._internal.loop import LoopTaskGroup  # noqa: SDK001
 from airflow.sdk.definitions.asset import (
     AssetAliasEvent,
     AssetAliasUniqueKey,
@@ -62,6 +68,7 @@ from airflow.sdk.definitions.asset import (
     BaseAsset,
 )
 from airflow.sdk.definitions.deadline import DeadlineAlert
+from airflow.sdk.definitions.external_clear import DeclaresExternalClearTarget  # noqa: SDK001
 from airflow.sdk.definitions.mappedoperator import MappedOperator
 from airflow.sdk.definitions.operator_resources import Resources
 from airflow.sdk.definitions.param import Param, ParamsDict
@@ -87,7 +94,11 @@ from airflow.serialization.definitions.deadline import SerializedDeadlineAlert
 from airflow.serialization.definitions.node import DAGNode
 from airflow.serialization.definitions.operatorlink import XComOperatorLink
 from airflow.serialization.definitions.param import SerializedParam, SerializedParamsDict
-from airflow.serialization.definitions.taskgroup import SerializedMappedTaskGroup, SerializedTaskGroup
+from airflow.serialization.definitions.taskgroup import (
+    SerializedLoopTaskGroup,
+    SerializedMappedTaskGroup,
+    SerializedTaskGroup,
+)
 from airflow.serialization.definitions.xcom_arg import SchedulerXComArg, deserialize_xcom_arg
 from airflow.serialization.encoders import (
     coerce_to_core_timetable,
@@ -101,7 +112,7 @@ from airflow.serialization.encoders import (
 )
 from airflow.serialization.enums import DagAttributeTypes as DAT, Encoding
 from airflow.serialization.helpers import TimetableNotRegistered, serialize_template_field
-from airflow.serialization.json_schema import load_dag_schema
+from airflow.serialization.json_schema import load_arg_bindings_schema, load_dag_schema
 from airflow.settings import DAGS_FOLDER, json
 from airflow.task.priority_strategy import (
     PriorityWeightStrategy,
@@ -231,19 +242,6 @@ def _encode_priority_weight_strategy(var: PriorityWeightStrategy | str) -> str:
     if _get_registered_priority_weight_strategy(importable_string) is None:
         raise _PriorityWeightStrategyNotRegistered(importable_string)
     return importable_string
-
-
-def _decode_priority_weight_strategy(var: str) -> PriorityWeightStrategy:
-    """
-    Decode a previously serialized priority weight strategy.
-
-    In this version, we only store the importable string, so we just need to get the class
-    from the dictionary of registered classes and instantiate it with no parameters.
-    """
-    priority_weight_strategy_class = _get_registered_priority_weight_strategy(var)
-    if priority_weight_strategy_class is None:
-        raise _PriorityWeightStrategyNotRegistered(var)
-    return priority_weight_strategy_class()
 
 
 # Builtin exceptions a BASE_EXC_SER node can rebuild into. A user defined subclass
@@ -806,19 +804,16 @@ class BaseSerialization:
         attrs = ("default", "description", "schema", "source")
         kwargs = {}
 
-        def is_serialized(val):
+        def decode(val):
             if isinstance(val, dict):
-                return Encoding.TYPE in val
+                return cls.deserialize(val) if Encoding.TYPE in val else val
             if isinstance(val, list):
-                return all(isinstance(item, dict) and Encoding.TYPE in item for item in val)
-            return False
+                return [decode(item) for item in val]
+            return val
 
         for attr in attrs:
             if attr in param_dict:
-                val = param_dict[attr]
-                if is_serialized(val):
-                    val = cls.deserialize(val)
-                kwargs[attr] = val
+                kwargs[attr] = decode(param_dict[attr])
 
         return SerializedParam(
             default=kwargs.get("default"),
@@ -1040,12 +1035,38 @@ class OperatorSerialization(DAGNode, BaseSerialization):
             )
             del serialized_op["partial_kwargs"]["python_callable"]
 
+        # The loop above drops None, which a stub stores as 0 (see _get_stub_execution_timeout_to_store).
+        if op.is_stub and "execution_timeout" in op.partial_kwargs and op.execution_timeout is None:
+            serialized_op["partial_kwargs"]["execution_timeout"] = cls.serialize(datetime.timedelta(0))
+
+        if op.is_stub:
+            from airflow.sdk.bases.decorator import DecoratedMappedOperator
+            from airflow.serialization.stub_arg_bindings import build_mapped_arg_bindings
+
+            if isinstance(op, DecoratedMappedOperator) and (arg_bindings := build_mapped_arg_bindings(op)):
+                serialized_op["_arg_bindings"] = arg_bindings
+
         serialized_op["_is_mapped"] = True
         return serialized_op
 
     @classmethod
     def serialize_operator(cls, op: SdkOperator) -> dict[str, Any]:
         return cls._serialize_node(op)
+
+    @staticmethod
+    def _get_stub_execution_timeout_to_store(op: SdkOperator) -> datetime.timedelta | None:
+        """
+        Return the ``execution_timeout`` to store for an unmapped stub, or ``None`` if it sets none.
+
+        The coordinator fills in the worker's default only when none is stored, so a ``None`` the Dag
+        sets is stored as 0, meaning no timeout. The identity check keeps a value set after init, as a
+        cluster policy does. It cannot see a ``None`` set that way when the Dag processor has no
+        default, so a policy should set ``timedelta(0)`` to turn the timeout off.
+        """
+        passed = "execution_timeout" in getattr(op, "_BaseOperator__init_kwargs", {})
+        if not passed and op.execution_timeout is OPERATOR_DEFAULTS["execution_timeout"]:
+            return None
+        return op.execution_timeout or datetime.timedelta(0)
 
     @classmethod
     def _serialize_node(cls, op: SdkOperator) -> dict[str, Any]:
@@ -1077,6 +1098,10 @@ class OperatorSerialization(DAGNode, BaseSerialization):
         if op.inherits_from_skipmixin:
             serialize_op["_can_skip_downstream"] = True
 
+        # A cross-Dag clear target known at parse time, so clearing can follow it without the task running.
+        if isinstance(op, DeclaresExternalClearTarget) and (target := op.external_clear_target) is not None:
+            serialize_op["_external_clear_target"] = target.serialize()
+
         if op.is_stub:
             # Imported here, not at module scope: this pulls pydantic's JSON-schema machinery,
             # which only lang-SDK (non-Python) workloads ever need.
@@ -1084,12 +1109,12 @@ class OperatorSerialization(DAGNode, BaseSerialization):
             from airflow.serialization.stub_arg_bindings import build_arg_bindings
 
             serialize_op["is_stub"] = True
-            if (
-                not op.is_mapped
-                and isinstance(op, DecoratedOperator)
-                and (arg_bindings := build_arg_bindings(op))
-            ):
-                serialize_op["_arg_bindings"] = arg_bindings
+            if not op.is_mapped:
+                if isinstance(op, DecoratedOperator) and (arg_bindings := build_arg_bindings(op)):
+                    serialize_op["_arg_bindings"] = arg_bindings
+                serialize_op.pop("execution_timeout", None)
+                if (execution_timeout := cls._get_stub_execution_timeout_to_store(op)) is not None:
+                    serialize_op["execution_timeout"] = execution_timeout.total_seconds()
 
         if op.start_trigger_args:
             serialize_op["start_trigger_args"] = _encode_start_trigger_args(op.start_trigger_args)
@@ -1205,9 +1230,9 @@ class OperatorSerialization(DAGNode, BaseSerialization):
                     raise RuntimeError("_is_sensor=False should never have been serialized!")
                 object.__setattr__(op, "deps", op.deps | {ReadyToRescheduleDep()})
                 continue
-            elif k in ("is_stub", "_arg_bindings"):
-                # Both are restored unconditionally below: is_stub must fail closed rather than go
-                # through generic decoding, and _arg_bindings is plain JSON, not {__type, __var}.
+            elif k in ("is_stub", "_arg_bindings", "_external_clear_target"):
+                # All are restored unconditionally below: is_stub must fail closed rather than go
+                # through generic decoding, and the others are plain JSON, not {__type, __var}.
                 continue
             elif (
                 k in cls._decorated_fields
@@ -1218,8 +1243,8 @@ class OperatorSerialization(DAGNode, BaseSerialization):
             elif k == "_on_failure_fail_dagrun":
                 k = "on_failure_fail_dagrun"
             elif k == "weight_rule":
+                # Decoded by SerializedBaseOperator.weight_rule, so loading a Dag does not need the plugin.
                 k = "_weight_rule"
-                v = _decode_priority_weight_strategy(v)
             elif k == "retry_exponential_backoff":
                 if isinstance(v, bool):
                     v = 2.0 if v else 0
@@ -1271,6 +1296,7 @@ class OperatorSerialization(DAGNode, BaseSerialization):
         # on this path, so anything that is not JSON ``true`` means "not a stub".
         setattr(op, "is_stub", encoded_op.get("is_stub") is True)
         setattr(op, "_arg_bindings", encoded_op.get("_arg_bindings"))
+        setattr(op, "_external_clear_target", encoded_op.get("_external_clear_target"))
 
         start_trigger_args = None
         encoded_start_trigger_args = encoded_op.get("start_trigger_args", None)
@@ -1504,6 +1530,10 @@ class OperatorSerialization(DAGNode, BaseSerialization):
                             and op._BaseOperator__init_kwargs[attrname] == var
                         ):
                             return False
+                        # Mapped operators carry explicit values in partial_kwargs, not __init_kwargs.
+                        partial_kwargs = getattr(op, "partial_kwargs", None)
+                        if partial_kwargs and attrname in partial_kwargs and partial_kwargs[attrname] == var:
+                            return False
 
                 # If client_defaults doesn't have this field (matches schema default),
                 # exclude for optimization even if in default_args
@@ -1606,6 +1636,9 @@ class OperatorSerialization(DAGNode, BaseSerialization):
         # Only include OPERATOR_DEFAULTS values that differ from schema defaults
         for k, v in OPERATOR_DEFAULTS.items():
             if k not in SerializedBaseOperator.get_serialized_fields():
+                continue
+            # The worker enforces it, so the worker fills in its own default.
+            if k == "execution_timeout":
                 continue
 
             # Exclude values that are None or empty collections
@@ -1756,6 +1789,7 @@ class DagSerialization(BaseSerialization):
     del __get_constructor_defaults
 
     _json_schema: ClassVar[Validator] = lazy_object_proxy.Proxy(load_dag_schema)
+    _arg_bindings_schema: ClassVar[Validator] = lazy_object_proxy.Proxy(load_arg_bindings_schema)
 
     @classmethod
     def serialize_dag(cls, dag: DAG) -> dict:
@@ -1872,9 +1906,7 @@ class DagSerialization(BaseSerialization):
                 # Value structure matches exactly
                 pass
             elif k == "timetable":
-                v = decode_timetable(v)
-            elif k == "weight_rule":
-                v = _decode_priority_weight_strategy(v)
+                k = "_encoded_timetable"
             elif k in cls._decorated_fields:
                 v = cls.deserialize(v)
             elif k == "params":
@@ -2148,11 +2180,11 @@ class DagSerialization(BaseSerialization):
     @classmethod
     def fill_config_defaults(cls, serialized_obj: dict[str, Any]) -> None:
         """
-        Fill in the Dag settings a serialized Dag leaves unset from the Airflow config, as a Python Dag does.
+        Fill in config-backed defaults omitted by a Lang-SDK Dag.
 
-        A Lang-SDK runtime cannot read the Airflow config, so it leaves ``max_active_tasks``,
-        ``max_active_runs``, ``max_consecutive_failed_dag_runs``, ``catchup`` and
-        ``disable_bundle_versioning`` out unless the Dag sets them. A value the Dag sets is kept.
+        Language SDKs cannot read Airflow's config, so core fills missing Dag settings and
+        adds task defaults to ``client_defaults.tasks``. Values already supplied by the
+        payload take precedence.
         *serialized_obj* is changed in place.
         """
         dag = serialized_obj.get("dag")
@@ -2173,15 +2205,27 @@ class DagSerialization(BaseSerialization):
         ):
             if key not in dag:
                 dag[key] = get(section, option)
+        # Native runtimes cannot read Airflow's task defaults, so supply the table a Python Dag
+        # carries. generate_client_defaults() already drops every value equal to its schema
+        # default, which leaves exactly the config-backed fields. A default the payload already
+        # carries wins.
+        task_defaults = OperatorSerialization.generate_client_defaults()
+        if not task_defaults:
+            return
+        client_defaults = serialized_obj.setdefault("client_defaults", {})
+        if not isinstance(client_defaults, dict) or not isinstance(client_defaults.get("tasks", {}), dict):
+            return  # validate_serialized_dag reports the malformed payload.
+        client_defaults["tasks"] = {**task_defaults, **client_defaults.get("tasks", {})}
 
     @classmethod
     def validate_serialized_dag(cls, serialized_obj: dict[str, Any]) -> SerializedDAG:
         """
         Check that a serialized Dag, such as one a Lang-SDK runtime produced, can be stored and loaded.
 
-        It must match the JSON schema, have unique task ids and deserialize. Like a Dag built with the SDK,
-        it must not set a ``max_active_runs`` its timetable forbids, nor ``catchup`` without a
-        ``start_date``, and its task graph must have no cycle. *serialized_obj* is not changed.
+        It must match the JSON schema, have unique task ids and deserialize with a valid timetable and complete
+        deadline alert definitions. Like a Dag built with the SDK, it must not set a ``max_active_runs``
+        its timetable forbids, nor ``catchup`` without a ``start_date``, and its task graph must have no
+        cycle. *serialized_obj* is not changed.
 
         :return: The deserialized Dag.
         :raises DeserializationError: if it does not.
@@ -2194,6 +2238,16 @@ class DagSerialization(BaseSerialization):
             raise DeserializationError(
                 dag_id, f"Dag {dag_id!r} does not match the schema at {_build_json_path(e)}: {e.message}"
             ) from e
+        for index, task in enumerate(serialized_obj["dag"]["tasks"]):
+            if (bindings := task[Encoding.VAR].get("_arg_bindings")) is None:
+                continue
+            try:
+                cls._arg_bindings_schema.validate(bindings)
+            except ValidationError as e:
+                path = f"$.dag.tasks[{index}].__var._arg_bindings{_build_json_path(e)[1:]}"
+                raise DeserializationError(
+                    dag_id, f"Dag {dag_id!r} does not match the schema at {path}: {e.message}"
+                ) from e
         task_ids = collections.Counter(
             task[Encoding.VAR]["task_id"] for task in serialized_obj["dag"]["tasks"]
         )
@@ -2201,24 +2255,39 @@ class DagSerialization(BaseSerialization):
             raise DeserializationError(
                 dag_id, f"Dag {dag_id!r} has more than one task with id {', '.join(map(repr, duplicates))}"
             )
+        # The schema also accepts a single alert and the UUIDs a stored Dag keeps. Writing a stored Dag
+        # again resolves those UUIDs, but a published Dag comes from its source, so it must carry each
+        # alert's definition.
+        deadline = serialized_obj["dag"].get("deadline")
+        if deadline is not None and not (
+            isinstance(deadline, list) and all(isinstance(alert, dict) for alert in deadline)
+        ):
+            raise DeserializationError(dag_id, f"Dag {dag_id!r} must list its deadline alert definitions")
         try:
             deserialized = cls.from_dict(copy.deepcopy(serialized_obj))
+            timetable = deserialized.timetable
+            for alert in deadline or ():
+                decode_deadline_alert(alert)
         except Exception as e:
             cause = e.__cause__ if isinstance(e, DeserializationError) and e.__cause__ else e
             raise DeserializationError(
                 dag_id, f"Dag {dag_id!r} cannot be deserialized: {type(cause).__name__}: {cause}"
             ) from e
-        if (
-            limit := deserialized.timetable.active_runs_limit
-        ) is not None and deserialized.max_active_runs > limit:
+        if timetable is None:
+            raise DeserializationError(dag_id, f"Dag {dag_id!r} has no timetable")
+        try:
+            timetable.validate()
+        except AirflowTimetableInvalid as e:
+            raise DeserializationError(dag_id, f"Dag {dag_id!r} has an invalid timetable: {e}") from e
+        if (limit := timetable.active_runs_limit) is not None and deserialized.max_active_runs > limit:
             raise DeserializationError(
                 dag_id,
                 f"Dag {dag_id!r} sets max_active_runs {deserialized.max_active_runs}, "
-                f"but {type(deserialized.timetable).__name__} allows at most {limit}",
+                f"but {type(timetable).__name__} allows at most {limit}",
             )
         if (
             deserialized.catchup
-            and deserialized.timetable.can_be_scheduled
+            and timetable.can_be_scheduled
             and not (deserialized.start_date or "start_date" in deserialized.default_args)
         ):
             raise DeserializationError(dag_id, f"Dag {dag_id!r} sets catchup but no start_date")
@@ -2258,6 +2327,14 @@ class TaskGroupSerialization(BaseSerialization):
         if task_group.doc_md is not None:
             encoded["doc_md"] = task_group.doc_md
 
+        if isinstance(task_group, LoopTaskGroup):
+            encoded["loop"] = {
+                "max_iterations": task_group.max_iterations,
+                "has_until": task_group.has_until,
+                "terminal_task_id": task_group.terminal_task_id,
+                "gate_task_id": task_group.gate_task_id,
+            }
+
         if isinstance(task_group, MappedTaskGroup):
             encoded["expand_input"] = encode_expand_input(task_group._expand_input)
             encoded["is_mapped"] = True
@@ -2281,7 +2358,12 @@ class TaskGroupSerialization(BaseSerialization):
         kwargs["doc_md"] = cls.deserialize(encoded_group.get("doc_md"))
         kwargs["group_display_name"] = cls.deserialize(encoded_group.get("group_display_name", ""))
 
-        if not encoded_group.get("is_mapped"):
+        group: SerializedTaskGroup
+        if "loop" in encoded_group:
+            group = SerializedLoopTaskGroup(
+                group_id=group_id, parent_group=parent_group, dag=dag, **encoded_group["loop"], **kwargs
+            )
+        elif not encoded_group.get("is_mapped"):
             group = SerializedTaskGroup(group_id=group_id, parent_group=parent_group, dag=dag, **kwargs)
         else:
             xi = encoded_group["expand_input"]

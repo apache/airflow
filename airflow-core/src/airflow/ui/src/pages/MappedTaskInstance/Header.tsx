@@ -29,9 +29,12 @@ import { ClearTaskInstanceButton } from "src/components/Clear";
 import { HeaderCard } from "src/components/HeaderCard";
 import Time from "src/components/Time";
 
+import { useHasGridSelection } from "src/context/gridSelection";
 import { formatNumber, useDurationFormat } from "src/utils";
 
 export const Header = ({ taskInstance }: { readonly taskInstance: LightGridTaskInstanceSummary }) => {
+  // The grid's bulk actions replace these while task instances are selected there.
+  const hasGridSelection = useHasGridSelection();
   const { dagId = "", runId = "" } = useParams();
   const { i18n, t: translate } = useTranslation();
   const { formatElapsed } = useDurationFormat();
@@ -48,7 +51,7 @@ export const Header = ({ taskInstance }: { readonly taskInstance: LightGridTaskI
             bg={`${state}.solid`}
             border="1px solid"
             borderColor="border.emphasized"
-            borderRadius="2px"
+            borderRadius="xs"
             height="10px"
             width="10px"
           />
@@ -62,7 +65,7 @@ export const Header = ({ taskInstance }: { readonly taskInstance: LightGridTaskI
     ...entries,
     { label: translate("startDate"), value: <Time datetime={taskInstance.min_start_date} /> },
     { label: translate("endDate"), value: <Time datetime={taskInstance.max_end_date} /> },
-    ...(Boolean(taskInstance.max_end_date)
+    ...(taskInstance.max_end_date
       ? [
           {
             label: translate("duration"),
@@ -75,15 +78,17 @@ export const Header = ({ taskInstance }: { readonly taskInstance: LightGridTaskI
   return (
     <HeaderCard
       actions={
-        <ClearTaskInstanceButton
-          allMapped
-          bg="bg"
-          dagId={dagId}
-          dagRunId={runId}
-          isHotkeyEnabled
-          taskId={taskInstance.task_id}
-          variant="outline"
-        />
+        hasGridSelection ? undefined : (
+          <ClearTaskInstanceButton
+            allMapped
+            bg="bg"
+            dagId={dagId}
+            dagRunId={runId}
+            isHotkeyEnabled
+            taskId={taskInstance.task_id}
+            variant="outline"
+          />
+        )
       }
       icon={<MdOutlineTask />}
       state={taskInstance.state}

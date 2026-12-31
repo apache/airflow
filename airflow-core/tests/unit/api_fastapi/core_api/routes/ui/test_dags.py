@@ -16,6 +16,7 @@
 # under the License.
 from __future__ import annotations
 
+from datetime import timedelta
 from typing import TYPE_CHECKING
 from unittest import mock
 
@@ -32,6 +33,7 @@ from airflow.models import DagRun
 from airflow.models.dag import DagModel, DagTag
 from airflow.models.dag_favorite import DagFavorite
 from airflow.models.dagbundle import DagBundleModel
+from airflow.models.errors import ParseImportError
 from airflow.models.hitl import HITLDetail
 from airflow.models.taskinstance import TaskInstance as TI
 from airflow.providers.standard.operators.empty import EmptyOperator
@@ -41,6 +43,7 @@ from airflow.utils.state import DagRunState, TaskInstanceState
 from airflow.utils.types import DagRunTriggeredByType, DagRunType
 
 from tests_common.test_utils.asserts import count_queries
+from tests_common.test_utils.db import clear_db_import_errors
 from unit.api_fastapi.core_api.routes.public.test_dags import (
     DAG1_ID,
     DAG2_ID,
@@ -206,6 +209,57 @@ class TestGetDagRuns(TestPublicDagEndpoint):
         assert dags_by_id[DAG1_ID]["latest_dag_runs"][0]["state"] == DagRunState.SUCCESS
         assert dags_by_id[DAG1_ID]["has_unfinished_runs"] is True
         assert dags_by_id[DAG2_ID]["has_unfinished_runs"] is False
+
+    @pytest.mark.usefixtures("configure_git_connection_for_dag_bundle")
+    def test_recent_dag_runs_returns_exactly_n_newest_in_order(self, test_client, session):
+        """A Dag with more runs than dag_runs_limit returns exactly the N newest, newest first."""
+        response = test_client.get(
+            "/dags",
+            params={"dag_ids": [DAG1_ID], "dag_runs_limit": 3},
+        )
+
+        assert response.status_code == 200
+        dag_runs = response.json()["dags"][0]["latest_dag_runs"]
+        assert [run["run_id"] for run in dag_runs] == ["run_id_5", "run_id_4", "run_id_3"]
+        run_afters = [run["run_after"] for run in dag_runs]
+        assert run_afters == sorted(run_afters, reverse=True)
+
+    @pytest.mark.usefixtures("configure_git_connection_for_dag_bundle")
+    def test_recent_dag_runs_tie_breaks_on_id_desc(self, test_client, session):
+        """Two runs tied on run_after: the later-inserted one (higher id) wins, deterministically."""
+        tie_run_after = pendulum.datetime(2030, 6, 1, tz="UTC")
+        session.add_all(
+            [
+                DagRun(
+                    dag_id=DAG1_ID,
+                    run_id="tie_first_inserted",
+                    run_type=DagRunType.MANUAL,
+                    logical_date=tie_run_after - pendulum.duration(days=1),
+                    run_after=tie_run_after,
+                    state=DagRunState.SUCCESS,
+                    triggered_by=DagRunTriggeredByType.TEST,
+                ),
+                DagRun(
+                    dag_id=DAG1_ID,
+                    run_id="tie_second_inserted",
+                    run_type=DagRunType.MANUAL,
+                    logical_date=tie_run_after - pendulum.duration(days=2),
+                    run_after=tie_run_after,
+                    state=DagRunState.SUCCESS,
+                    triggered_by=DagRunTriggeredByType.TEST,
+                ),
+            ]
+        )
+        session.commit()
+
+        response = test_client.get(
+            "/dags",
+            params={"dag_ids": [DAG1_ID], "dag_runs_limit": 1},
+        )
+
+        assert response.status_code == 200
+        dag_runs = response.json()["dags"][0]["latest_dag_runs"]
+        assert dag_runs[0]["run_id"] == "tie_second_inserted"
 
     @pytest.mark.usefixtures("configure_git_connection_for_dag_bundle")
     @pytest.mark.parametrize(
@@ -424,6 +478,35 @@ class TestGetDagRuns(TestPublicDagEndpoint):
         assert without_pending.status_code == 200
         assert without_pending.json()["total_entries"] == 3
 
+    def test_pending_actions_count_a_running_task_only_while_it_waits(
+        self, test_client: TestClient, setup_hitl_data, session: Session
+    ):
+        details = session.scalars(select(HITLDetail).order_by(HITLDetail.subject)).all()
+        first_run, resumed_after_timeout, resumed_and_asked_again, finished, _ = (
+            detail.task_instance for detail in details
+        )
+        details[3].responded_at = None
+        finished.state = TaskInstanceState.SUCCESS
+        first_run.state = TaskInstanceState.RUNNING
+        # The server stamps scheduled_dttm when it resumes a task.
+        resumed_after_timeout.state = TaskInstanceState.RUNNING
+        resumed_after_timeout.next_method = "execute_complete"
+        resumed_after_timeout.scheduled_dttm = utcnow() + timedelta(minutes=5)
+        resumed_and_asked_again.state = TaskInstanceState.RUNNING
+        resumed_and_asked_again.next_method = "resume_after_tool_approval"
+        resumed_and_asked_again.scheduled_dttm = utcnow() - timedelta(minutes=5)
+        session.commit()
+
+        response = test_client.get("/dags", params={"has_pending_actions": True})
+
+        assert response.status_code == 200
+        assert response.json()["total_entries"] == 1
+        pending_actions = [action for dag in response.json()["dags"] for action in dag["pending_actions"]]
+        assert sorted(action["subject"] for action in pending_actions) == [
+            "This is subject 0",
+            "This is subject 2",
+        ]
+
     def test_should_response_401(self, unauthenticated_test_client):
         response = unauthenticated_test_client.get("/dags", params={})
         assert response.status_code == 401
@@ -495,6 +578,54 @@ class TestGetDagRuns(TestPublicDagEndpoint):
 
         assert response.status_code == 200
         assert [dag["dag_id"] for dag in response.json()["dags"]] == [DAG2_ID, DAG1_ID]
+
+    @pytest.mark.parametrize("order_by", ["state", "start_date", "-state"])
+    def test_rejects_sort_by_dag_run_column_names(self, test_client, order_by):
+        # #44345 moved these two behind `last_run_state` and `last_run_start_date` in `to_replace`
+        # but left the DagRun column names in the allowed list, so the spec advertised them and
+        # sorting by either raised AttributeError on DagModel.
+        response = test_client.get("/dags", params={"order_by": order_by})
+        assert response.status_code == 400
+        assert response.json()["detail"] == (
+            f"Ordering with '{order_by.lstrip('-')}' is disallowed or "
+            f"the attribute does not exist on the model"
+        )
+
+    @mock.patch(
+        "airflow.api_fastapi.auth.managers.simple.simple_auth_manager.SimpleAuthManager.get_authorized_assets",
+        autospec=True,
+    )
+    def test_hides_assets_the_caller_may_not_read(self, mock_get_authorized_assets, test_client, session):
+        dag_model = session.get(DagModel, DAG1_ID)
+        dag_model.asset_expression = {
+            "any": [
+                {"asset": {"uri": "s3://bucket/visible", "name": "visible", "group": "asset", "id": 1}},
+                {"asset": {"uri": "s3://bucket/secret", "name": "secret", "group": "asset", "id": 2}},
+            ]
+        }
+        session.commit()
+        mock_get_authorized_assets.return_value = {1}
+
+        response = test_client.get("/dags", params={"dag_ids": [DAG1_ID]})
+
+        assert response.status_code == 200
+        assert response.json()["dags"][0]["asset_expression"] == {
+            "any": [
+                {
+                    "asset": {
+                        "uri": "s3://bucket/visible",
+                        "name": "visible",
+                        "group": "asset",
+                        "id": 1,
+                        "hidden": False,
+                    }
+                },
+                # The route is served with ``response_model_exclude_none``, so the blanked fields
+                # drop out of the payload entirely.
+                {"asset": {"group": "asset", "hidden": True}},
+            ]
+        }
+        assert "s3://bucket/secret" not in response.text
 
     def test_get_dags_no_n_plus_one_queries(self, session, test_client):
         """Test that fetching DAGs with tags doesn't trigger n+1 queries."""
@@ -1108,16 +1239,17 @@ class TestDagFolders(TestPublicDagEndpoint):
         assert response.status_code == 200
         body = response.json()
         # Distinct (bundle, folder) pairs of every readable Dag, sorted. Root-level
-        # Dags contribute no folder, and ``team_a/etl`` exists under both bundles
-        # yet stays as two separate entries.
+        # Dags emit an empty folder string, and ``team_a/etl`` exists under both
+        # bundles yet stays as two separate entries.
         assert body["folders"] == [
+            {"bundle_name": "dag_maker", "folder": ""},
             {"bundle_name": "dag_maker", "folder": "team_a"},
             {"bundle_name": "dag_maker", "folder": "team_a/etl"},
             {"bundle_name": "dag_maker", "folder": "team_alpha"},
             {"bundle_name": "dag_maker", "folder": "team_b/ml"},
             {"bundle_name": OTHER_BUNDLE, "folder": "team_a/etl"},
         ]
-        assert body["total_entries"] == 5
+        assert body["total_entries"] == 6
 
     def test_get_dag_folders_query_count_does_not_scale_with_dags(self, session, test_client):
         """The folders endpoint must run a finite number of queries regardless of how many Dags exist."""
@@ -1170,6 +1302,101 @@ class TestDagFolders(TestPublicDagEndpoint):
         assert {"bundle_name": "retired_bundle", "folder": "retired"} not in folders
         # The live folders are still returned.
         assert {"bundle_name": OTHER_BUNDLE, "folder": "team_a/etl"} in folders
+
+    def test_get_dag_folders_includes_root_only_bundles(self, session, test_client):
+        session.merge(DagBundleModel(name="root_only_bundle"))
+        session.merge(DagBundleModel(name="stale_root_bundle"))
+        session.flush()
+        session.add_all(
+            [
+                DagModel(
+                    dag_id="folder_dag_root_only",
+                    bundle_name="root_only_bundle",
+                    relative_fileloc="root_only.py",
+                    fileloc="/tmp/root_only.py",
+                    is_stale=False,
+                    is_paused=False,
+                ),
+                DagModel(
+                    dag_id="folder_dag_stale_root",
+                    bundle_name="stale_root_bundle",
+                    relative_fileloc="stale_root.py",
+                    fileloc="/tmp/stale_root.py",
+                    is_stale=True,
+                    is_paused=False,
+                ),
+            ]
+        )
+        session.commit()
+
+        response = test_client.get("/dags/folders")
+        assert response.status_code == 200
+        folders = response.json()["folders"]
+        assert {"bundle_name": "root_only_bundle", "folder": ""} in folders
+        # Bundles with root-level Dags emit "", bundles with only subfolder Dags do
+        # not, and bundles with only stale root Dags remain hidden.
+        assert {"bundle_name": "dag_maker", "folder": ""} in folders
+        assert {"bundle_name": OTHER_BUNDLE, "folder": ""} not in folders
+        assert {"bundle_name": "stale_root_bundle", "folder": ""} not in folders
+
+    @pytest.fixture
+    def folder_import_errors(self, session):
+        """Import errors in ``broken_team`` (no Dag left there), ``team_a`` and at bundle roots."""
+        clear_db_import_errors()
+        for bundle_name, filename in (
+            ("dag_maker", "broken_team/sub/dag.py"),
+            ("dag_maker", "team_a/broken.py"),
+            ("dag_maker", "root_broken.py"),
+            ("errors_only_bundle", "root_broken.py"),
+        ):
+            session.add(
+                ParseImportError(
+                    filename=filename, bundle_name=bundle_name, timestamp=utcnow(), stacktrace="boom"
+                )
+            )
+        session.commit()
+        yield
+        clear_db_import_errors()
+
+    @pytest.mark.usefixtures("folder_import_errors")
+    def test_get_dag_folders_includes_import_error_folders(self, test_client):
+        # A folder whose files all fail to parse holds no Dag, yet must stay selectable so
+        # its import errors can be reached; bundle-root errors map to the "" root marker.
+        folders = test_client.get("/dags/folders").json()["folders"]
+        assert {"bundle_name": "dag_maker", "folder": "broken_team/sub"} in folders
+        assert sum(folder == {"bundle_name": "dag_maker", "folder": "team_a"} for folder in folders) == 1
+        assert {"bundle_name": "errors_only_bundle", "folder": ""} in folders
+        assert all(folder["folder"] != "." for folder in folders)
+
+    @pytest.mark.usefixtures("folder_import_errors")
+    @pytest.mark.parametrize(
+        ("can_view_import_errors", "can_view_all_import_errors", "expected_visible"),
+        [
+            pytest.param(True, True, True, id="readable"),
+            pytest.param(False, True, False, id="no-import-errors-view"),
+            pytest.param(True, False, False, id="no-import-errors-all-view"),
+        ],
+    )
+    def test_get_dag_folders_import_error_folders_follow_import_error_access(
+        self, test_client, can_view_import_errors, can_view_all_import_errors, expected_visible
+    ):
+        auth_manager = test_client.app.state.auth_manager
+        with (
+            mock.patch(
+                "airflow.api_fastapi.core_api.services.public.import_errors.get_auth_manager",
+                autospec=True,
+                return_value=auth_manager,
+            ),
+            mock.patch.object(
+                auth_manager, "is_authorized_view", autospec=True, return_value=can_view_import_errors
+            ),
+            mock.patch.object(
+                auth_manager, "authorize_view", autospec=True, return_value=can_view_all_import_errors
+            ),
+        ):
+            folders = test_client.get("/dags/folders").json()["folders"]
+        assert ({"bundle_name": "errors_only_bundle", "folder": ""} in folders) is expected_visible
+        assert {"bundle_name": "dag_maker", "folder": "team_a"} in folders
 
     def test_get_dag_folders_should_response_401(self, unauthenticated_test_client):
         response = unauthenticated_test_client.get("/dags/folders")
@@ -1241,6 +1468,29 @@ class TestDagFolders(TestPublicDagEndpoint):
         assert response.status_code == 200
         returned = {dag["dag_id"] for dag in response.json()["dags"]}
         assert returned & set(FOLDER_DAGS) == expected_dag_ids
+
+    # MySQL compares ``relative_fileloc`` with the database's (usually case-insensitive)
+    # default collation, so there ``team_a`` and ``TEAM_A`` are the same folder.
+    @pytest.mark.backend("sqlite", "postgres")
+    def test_folder_filter_is_case_sensitive(self, session, test_client):
+        session.add(
+            DagModel(
+                dag_id="folder_dag_upper_team_a",
+                bundle_name="dag_maker",
+                relative_fileloc="TEAM_A/upper.py",
+                fileloc="/tmp/TEAM_A/upper.py",
+                is_stale=False,
+                is_paused=False,
+            )
+        )
+        session.commit()
+
+        folders = test_client.get("/dags/folders").json()["folders"]
+        assert {"bundle_name": "dag_maker", "folder": "TEAM_A"} in folders
+
+        response = test_client.get("/dags", params={"relative_fileloc_prefix": "team_a"})
+        assert response.status_code == 200
+        assert "folder_dag_upper_team_a" not in {dag["dag_id"] for dag in response.json()["dags"]}
 
     def test_no_folder_filter_returns_all_folder_dags(self, test_client):
         response = test_client.get("/dags", params={"limit": 100})

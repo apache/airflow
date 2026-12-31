@@ -24,13 +24,14 @@ from unittest.mock import MagicMock
 import pytest
 
 from airflow.providers.common.sql.config import DataSourceConfig, StorageType
+from airflow.providers.common.sql.datafusion.engine import DataFusionEngine
 from airflow.providers.common.sql.operators.analytics import AnalyticsOperator
 
 
 class TestAnalyticsOperator:
     @pytest.fixture
     def mock_engine(self):
-        return MagicMock()
+        return MagicMock(spec=DataFusionEngine)
 
     @pytest.fixture
     def operator(self, mock_engine):
@@ -126,7 +127,7 @@ class TestAnalyticsOperator:
             datasource_configs=[datasource_config],
             queries=["SELECT * FROM users_data"],
             engine=mock_engine,
-            result_output_format=["invalid"],  # type: ignore
+            result_output_format=["invalid"],
         )
 
         with pytest.raises(ValueError, match="Unsupported output format"):

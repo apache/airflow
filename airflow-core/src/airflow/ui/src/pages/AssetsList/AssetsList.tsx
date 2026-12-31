@@ -39,7 +39,7 @@ import { SearchBar } from "src/components/SearchBar";
 import Time from "src/components/Time";
 
 import { SearchParamsKeys, type SearchParamsKeysType } from "src/constants/searchParams";
-import { useAdvancedSearch, useAdvancedSearchArg } from "src/hooks/useAdvancedSearch";
+import { isPrefixSearch, useAdvancedSearch, useAdvancedSearchArg } from "src/hooks/useAdvancedSearch";
 import { useDocumentTitle, useFiltersHandler, type FilterableSearchParamsKeys } from "src/utils";
 
 import { DependencyPopover } from "./DependencyPopover";
@@ -168,7 +168,7 @@ export const AssetsList = () => {
     value: searchParams.get(SearchParamsKeys.GROUP_PATTERN),
   });
 
-  const { data, error, isFetching, isLoading } = useAssetServiceGetAssetsUi(
+  const { data, error, isLoading } = useAssetServiceGetAssetsUi(
     {
       ...groupArg,
       dagIds: dagId === null || dagId === "" ? undefined : [dagId],
@@ -222,10 +222,10 @@ export const AssetsList = () => {
         </VStack>
       }
       initialState={tableURLState}
-      isFetching={isFetching}
       isLoading={isLoading}
       modelName="common:asset"
       onStateChange={setTableURLState}
+      prefixSearch={(namePattern !== "" && !advancedSearch.enabled) || isPrefixSearch(groupArg)}
       total={totalEntries}
     />
   );

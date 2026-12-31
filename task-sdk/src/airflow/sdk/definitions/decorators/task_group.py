@@ -28,19 +28,21 @@ from __future__ import annotations
 import functools
 import inspect
 import warnings
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, ClassVar, Generic, ParamSpec, TypeVar, overload
 
 import attr
 
+from airflow.sdk._shared.dagnode.mapping.rules import prevent_duplicates
 from airflow.sdk.bases.decorator import ExpandableFactory
 from airflow.sdk.definitions._internal.expandinput import (
     DictOfListsExpandInput,
     ListOfDictsExpandInput,
     MappedArgument,
 )
+from airflow.sdk.definitions._internal.loop import create_loop
 from airflow.sdk.definitions._internal.node import DAGNode
-from airflow.sdk.definitions.mappedoperator import ensure_xcomarg_return_value, prevent_duplicates
+from airflow.sdk.definitions.mappedoperator import ensure_xcomarg_return_value
 from airflow.sdk.definitions.taskgroup import MappedTaskGroup, TaskGroup
 from airflow.sdk.definitions.xcom_arg import XComArg
 
@@ -50,6 +52,7 @@ if TYPE_CHECKING:
         OperatorExpandKwargsArgument,
     )
     from airflow.sdk.definitions.dag import DAG
+    from airflow.sdk.definitions.loop import LoopDecision
 
 FParams = ParamSpec("FParams")
 FReturn = TypeVar("FReturn", None, DAGNode)
@@ -92,14 +95,17 @@ class _TaskGroupFactory(ExpandableFactory, Generic[FParams, FReturn]):
         """
         return self._create_task_group(TaskGroup, *args, **kwargs)
 
+    def apply_function_doc(self, task_group: TaskGroup) -> None:
+        if doc := self.function.__doc__:
+            if not task_group.tooltip:
+                task_group.tooltip = doc
+            if not task_group.doc_md:
+                # Function docstrings are documentation text, not file paths for the doc_md converter.
+                object.__setattr__(task_group, "doc_md", doc)
+
     def _create_task_group(self, tg_factory: Callable[..., TaskGroup], *args: Any, **kwargs: Any) -> DAGNode:
         with tg_factory(add_suffix_on_collision=True, **self.tg_kwargs) as task_group:
-            if doc := self.function.__doc__:
-                if not task_group.tooltip:
-                    task_group.tooltip = doc
-                if not task_group.doc_md:
-                    # Function docstrings are documentation text, not file paths for the doc_md converter.
-                    object.__setattr__(task_group, "doc_md", doc)
+            self.apply_function_doc(task_group)
 
             # Invoke function to run Tasks inside the TaskGroup
             retval = self.function(*args, **kwargs)
@@ -123,40 +129,51 @@ class _TaskGroupFactory(ExpandableFactory, Generic[FParams, FReturn]):
 
     def override(self, **kwargs: Any) -> _TaskGroupFactory[FParams, FReturn]:
         # TODO: FIXME when mypy gets compatible with new attrs
-        return attr.evolve(self, tg_kwargs={**self.tg_kwargs, **kwargs})  # type: ignore[arg-type]
+        evolved = attr.evolve(self, tg_kwargs={**self.tg_kwargs, **kwargs})  # type: ignore[arg-type]
+        # The evolved copy owns the "never mapped" warning, so the intermediate factory must not repeat it.
+        self._task_group_created = True
+        return evolved
+
+    def loop(
+        self, *, max_iterations: int, until: Callable[..., bool | LoopDecision] | None = None
+    ) -> TaskGroup:
+        """
+        Repeat this group's tasks, creating each iteration when the previous gate continues.
+
+        The body must have one terminal task definition, which may be mapped.
+        Use ``partial()`` to supply body arguments and ``override()`` to configure the group.
+
+        :param max_iterations: Positive upper bound on the number of iterations.
+        :param until: Synchronous callable receiving task context keyword arguments.
+            True stops the loop. False at the iteration limit fails the gate.
+            May instead return a :class:`~airflow.sdk.LoopDecision` to attach a reason.
+            Omit for a fixed-count loop that succeeds at its limit.
+        """
+        return create_loop(self, max_iterations=max_iterations, until=until)
 
     def partial(self, **kwargs: Any) -> _TaskGroupFactory[FParams, FReturn]:
         self._validate_arg_names("partial", kwargs)
         prevent_duplicates(self.partial_kwargs, kwargs, fail_reason="duplicate partial")
         kwargs.update(self.partial_kwargs)
         # TODO: FIXME when mypy gets compatible with new attrs
-        return attr.evolve(self, partial_kwargs=kwargs)  # type: ignore[arg-type]
+        evolved = attr.evolve(self, partial_kwargs=kwargs)  # type: ignore[arg-type]
+        self._task_group_created = True
+        return evolved
 
     def expand(self, **kwargs: OperatorExpandArgument) -> DAGNode:
-        if not kwargs:
-            raise TypeError("no arguments to expand against")
+        # Set before validating: a call that raises reports its own error, not "never mapped".
+        self._task_group_created = True
         self._validate_arg_names("expand", kwargs)
         prevent_duplicates(self.partial_kwargs, kwargs, fail_reason="mapping already partial")
-        expand_input = DictOfListsExpandInput(kwargs)
-
-        # Similar to @task, @task_group should not be "mappable" over an XCom with a custom key. This will
-        # raise an exception, rather than having an ambiguous exception similar to the one found in #51109.
-        ensure_xcomarg_return_value(expand_input.value)
-
+        expand_input, mapped_arguments = build_group_expand(kwargs)
         return self._create_task_group(
             functools.partial(MappedTaskGroup, expand_input=expand_input),
             **self.partial_kwargs,
-            **{k: MappedArgument(input=expand_input, key=k) for k in kwargs},
+            **mapped_arguments,
         )
 
     def expand_kwargs(self, kwargs: OperatorExpandKwargsArgument) -> DAGNode:
-        if isinstance(kwargs, Sequence):
-            for item in kwargs:
-                if not isinstance(item, (XComArg, Mapping)):
-                    raise TypeError(f"expected XComArg or list[dict], not {type(kwargs).__name__}")
-        elif not isinstance(kwargs, XComArg):
-            raise TypeError(f"expected XComArg or list[dict], not {type(kwargs).__name__}")
-
+        self._task_group_created = True
         # It's impossible to build a dict of stubs as keyword arguments if the
         # function uses * or ** wildcard arguments.
         function_has_vararg = any(
@@ -169,18 +186,60 @@ class _TaskGroupFactory(ExpandableFactory, Generic[FParams, FReturn]):
         # We can't be sure how each argument is used in the function (well
         # technically we can with AST but let's not), so we have to create stubs
         # for every argument, including those with default values.
-        map_kwargs = (k for k in self.function_signature.parameters if k not in self.partial_kwargs)
-        expand_input = ListOfDictsExpandInput(kwargs)
-
-        # Similar to @task, @task_group should not be "mappable" over an XCom with a custom key. This will
-        # raise an exception, rather than having an ambiguous exception similar to the one found in #51109.
-        ensure_xcomarg_return_value(expand_input.value)
-
+        map_kwargs = [k for k in self.function_signature.parameters if k not in self.partial_kwargs]
+        expand_input, mapped_arguments = build_group_expand_kwargs(kwargs, map_kwargs)
         return self._create_task_group(
             functools.partial(MappedTaskGroup, expand_input=expand_input),
             **self.partial_kwargs,
-            **{k: MappedArgument(input=expand_input, key=k) for k in map_kwargs},
+            **mapped_arguments,
         )
+
+
+def build_group_expand(
+    kwargs: Mapping[str, OperatorExpandArgument],
+) -> tuple[DictOfListsExpandInput, dict[str, MappedArgument]]:
+    """
+    Build what ``expand()`` on a ``@task_group`` function maps the group with.
+
+    This returns the expand input to create a :class:`MappedTaskGroup` with,
+    and the :class:`MappedArgument` each name in *kwargs* is passed to the
+    group's tasks as. A group built without the decorator, such as by the YAML
+    importer, uses this to be mapped the same way.
+    """
+    if not kwargs:
+        raise TypeError("no arguments to expand against")
+    expand_input = DictOfListsExpandInput(dict(kwargs))
+    return expand_input, _build_mapped_arguments(expand_input, kwargs)
+
+
+def build_group_expand_kwargs(
+    kwargs: OperatorExpandKwargsArgument, names: Iterable[str]
+) -> tuple[ListOfDictsExpandInput, dict[str, MappedArgument]]:
+    """
+    Build what ``expand_kwargs()`` on a ``@task_group`` maps the group with.
+
+    This returns the expand input to create a :class:`MappedTaskGroup` with,
+    and the :class:`MappedArgument` each of *names*, the group's arguments not
+    given as partial ones, is passed to the group's tasks as.
+    """
+    if isinstance(kwargs, Sequence):
+        for item in kwargs:
+            if not isinstance(item, (XComArg, Mapping)):
+                raise TypeError(f"expected XComArg or list[dict], not {type(kwargs).__name__}")
+    elif not isinstance(kwargs, XComArg):
+        raise TypeError(f"expected XComArg or list[dict], not {type(kwargs).__name__}")
+    expand_input = ListOfDictsExpandInput(kwargs)
+    return expand_input, _build_mapped_arguments(expand_input, names)
+
+
+def _build_mapped_arguments(
+    expand_input: DictOfListsExpandInput | ListOfDictsExpandInput, names: Iterable[str]
+) -> dict[str, MappedArgument]:
+    """Build the :class:`MappedArgument` each of *names* reads from *expand_input*."""
+    # Similar to @task, @task_group should not be "mappable" over an XCom with a custom key. This will
+    # raise an exception, rather than having an ambiguous exception similar to the one found in #51109.
+    ensure_xcomarg_return_value(expand_input.value)
+    return {k: MappedArgument(input=expand_input, key=k) for k in names}
 
 
 # This covers the @task_group() case. Annotations are copied from the TaskGroup

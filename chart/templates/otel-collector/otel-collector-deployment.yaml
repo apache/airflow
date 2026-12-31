@@ -26,6 +26,7 @@
 {{- $tolerations := or .Values.otelCollector.tolerations .Values.tolerations }}
 {{- $topologySpreadConstraints := or .Values.otelCollector.topologySpreadConstraints .Values.topologySpreadConstraints }}
 {{- $revisionHistoryLimit := include "airflow.revisionHistoryLimit" (list .Values.otelCollector.revisionHistoryLimit .Values.revisionHistoryLimit) }}
+{{- $containerSecurityContext := include "externalContainerSecurityContext" (list .Values.otelCollector .Values) }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -62,7 +63,7 @@ spec:
           {{- mustMerge .Values.otelCollector.labels .Values.labels | toYaml | nindent 8 }}
         {{- end }}
       annotations:
-        checksum/otel-collector-config: {{ include (print $.Template.BasePath "/configmaps/otel-collector-configmap.yaml") . | sha256sum }}
+        checksum/otel-collector-config: {{ include "airflow.configMapOrSecretContentHash" (dict "ctx" . "name" "/configmaps/otel-collector-configmap.yaml") }}
         {{- with .Values.otelCollector.podAnnotations }}
           {{- tpl (toYaml .) $ | nindent 8 }}
         {{- end }}
@@ -83,7 +84,9 @@ spec:
         - name: otel-collector
           image: {{ template "otel_collector_image" . }}
           imagePullPolicy: {{ .Values.images.otelCollector.pullPolicy }}
-          securityContext: {{- toYaml .Values.otelCollector.securityContexts.container | nindent 12 }}
+          {{- if $containerSecurityContext }}
+          securityContext: {{ $containerSecurityContext | nindent 12 }}
+          {{- end }}
           args: {{- tpl (toYaml .Values.otelCollector.args) . | nindent 12 }}
           ports:
             - name: otlp-grpc

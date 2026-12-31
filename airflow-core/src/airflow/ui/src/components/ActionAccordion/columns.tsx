@@ -27,10 +27,10 @@ import type { DataTableFeatures } from "src/components/DataTable/features";
 import type { MetaColumn } from "src/components/DataTable/types";
 import { StateBadge } from "src/components/StateBadge";
 
-// Stable per-row key; dag_run_id keeps the same task distinct across runs (past/future
-// expansion), and map_index disambiguates the mapped instances of one task.
-export const taskInstanceKey = (ti: TaskInstanceResponse): string =>
-  `${ti.dag_run_id}:${ti.task_id}:${ti.map_index}`;
+// Keyed by coordinate rather than row id: a retry of the same execution comes back with a new
+// id, and an exclusion the user ticked should survive that.
+export const taskInstanceKey = (taskInstance: TaskInstanceResponse): string =>
+  `${taskInstance.dag_id}:${taskInstance.dag_run_id}:${taskInstance.task_id}:${taskInstance.map_index}:${taskInstance.region_id}:${taskInstance.region_index}`;
 
 // When provided, rows render a leading checkbox so the user can exclude individual
 // task instances from the action. Excluded keys are tracked by the caller.
@@ -62,9 +62,15 @@ const renderSelectAllHeader = (
   );
 };
 
+type ColumnOptions = {
+  readonly hasLoopIteration?: boolean;
+  readonly hasMultipleDags?: boolean;
+};
+
 export const getColumns = (
   translate: TFunction,
   selection?: RowSelection,
+  { hasLoopIteration = false, hasMultipleDags = false }: ColumnOptions = {},
 ): Array<MetaColumn<TaskInstanceResponse>> => [
   ...(selection
     ? [
@@ -88,8 +94,21 @@ export const getColumns = (
         } satisfies MetaColumn<TaskInstanceResponse>,
       ]
     : []),
+  // A clear can reach tasks in other Dags, and same-named tasks there would be indistinguishable.
+  ...(hasMultipleDags
+    ? [
+        {
+          accessorKey: "dag_id",
+          enableSorting: false,
+          header: translate("dagId"),
+        } satisfies MetaColumn<TaskInstanceResponse>,
+      ]
+    : []),
+  // ActionAccordion holds these rows in memory with no query behind them, so a sort has nothing to
+  // act on. DataTable never sorts client side.
   {
     accessorKey: "task_id",
+    enableSorting: false,
     header: translate("taskId"),
   },
   {
@@ -103,14 +122,28 @@ export const getColumns = (
         {state ? translate(`common:states.${state}`) : translate("common:states.no_status")}
       </StateBadge>
     ),
+    enableSorting: false,
     header: translate("state"),
   },
   {
     accessorKey: "map_index",
+    enableSorting: false,
     header: translate("mapIndex"),
   },
+  ...(hasLoopIteration
+    ? [
+        {
+          accessorKey: "loop_iteration",
+          cell: ({ row: { original } }: { row: { original: TaskInstanceResponse } }) =>
+            original.loop_iteration?.iteration,
+          enableSorting: false,
+          header: translate("taskInstance.iteration"),
+        } satisfies MetaColumn<TaskInstanceResponse>,
+      ]
+    : []),
   {
     accessorKey: "dag_run_id",
+    enableSorting: false,
     header: translate("runId"),
   },
 ];
