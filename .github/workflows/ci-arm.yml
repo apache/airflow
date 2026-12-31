@@ -297,6 +297,7 @@ jobs:
       run-task-sdk-integration-tests: ${{ steps.selective-checks.outputs.run-task-sdk-integration-tests }}
       run-breeze-integration-tests: ${{ steps.selective-checks.outputs.run-breeze-integration-tests }}
       run-scripts-tests: ${{ steps.selective-checks.outputs.run-scripts-tests }}
+      run-deprecated-providers-tests: ${{ steps.selective-checks.outputs.run-deprecated-providers-tests }}
       runner-type: ${{ steps.selective-checks.outputs.runner-type }}
       in-memory-runner-type: ${{ steps.selective-checks.outputs.in-memory-runner-type }}
       run-ui-tests: ${{ steps.selective-checks.outputs.run-ui-tests }}
@@ -522,6 +523,7 @@ jobs:
       canary-run: ${{needs.build-info.outputs.canary-run}}
       run-breeze-integration-tests: ${{needs.build-info.outputs.run-breeze-integration-tests}}
       run-scripts-tests: ${{needs.build-info.outputs.run-scripts-tests}}
+      run-deprecated-providers-tests: ${{needs.build-info.outputs.run-deprecated-providers-tests}}
       run-generic-basic-tests: ${{needs.build-info.outputs.run-generic-basic-tests}}
       has-added-or-renamed-files: ${{needs.build-info.outputs.has-added-or-renamed-files}}
       run-shared-distributions-tests: ${{needs.build-info.outputs.run-shared-distributions-tests}}
@@ -2004,6 +2006,7 @@ jobs:
         if: steps.notification.outputs.action == 'notify_new'
         uses: slackapi/slack-github-action@0bc3581177d9a0f8d555e07689384b376528e8fa  # v4.1.0
         with:
+          errors: true
           method: chat.postMessage
           token: ${{ secrets.SLACK_BOT_TOKEN }}
           # yamllint disable rule:line-length
@@ -2020,6 +2023,7 @@ jobs:
         if: steps.notification.outputs.action == 'notify_reminder'
         uses: slackapi/slack-github-action@0bc3581177d9a0f8d555e07689384b376528e8fa  # v4.1.0
         with:
+          errors: true
           method: chat.postMessage
           token: ${{ secrets.SLACK_BOT_TOKEN }}
           # yamllint disable rule:line-length
@@ -2036,6 +2040,7 @@ jobs:
         if: steps.notification.outputs.action == 'notify_recovery'
         uses: slackapi/slack-github-action@0bc3581177d9a0f8d555e07689384b376528e8fa  # v4.1.0
         with:
+          errors: true
           method: chat.postMessage
           token: ${{ secrets.SLACK_BOT_TOKEN }}
           # yamllint disable rule:line-length

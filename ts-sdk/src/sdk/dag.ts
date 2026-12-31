@@ -188,11 +188,22 @@ export interface DagSpec extends GeneratedDagFields {
  * The task id is here too, for a handler whose id is not given positionally.
  * Optional and record-only on the same terms as {@link DagSpec}.
  */
-export interface TaskSpec extends Omit<GeneratedTaskFields, "triggerRule" | "weightRule"> {
+export interface TaskSpec extends Omit<
+  GeneratedTaskFields,
+  "triggerRule" | "weightRule" | "returnsDagResult"
+> {
   /** Maps to the schema key `trigger_rule` (schema default `"all_success"`). */
   readonly triggerRule?: TriggerRule;
   /** Maps to the schema key `weight_rule` (schema default `"downstream"`). */
   readonly weightRule?: WeightRule;
+  /**
+   * Make the task's return value part of the Dag run's result, as Python's `@result` does. Maps to
+   * the schema key `returns_dag_result` (schema default `false`). A task, a setup or a teardown can
+   * set it; a condition from `if`, a switch from `switch` and the gate of a `loop` cannot. A task
+   * in a loop's body, or one that sets `doXcomPush` to `false`, cannot be a result either: the Dag
+   * then fails to load.
+   */
+  readonly returnsDagResult?: boolean;
   /**
    * Airflow task ID, when it should not be the handler's function name.
    *
@@ -496,7 +507,7 @@ export interface TaskGroupRef extends Node {
 /** Options of a loop, the trailing argument of `loop()`: the bound, and the gate task's own spec. */
 export interface LoopOptions extends Omit<
   TaskSpec,
-  "triggerRule" | "dependsOnPast" | "startDate" | "endDate"
+  "triggerRule" | "dependsOnPast" | "startDate" | "endDate" | "returnsDagResult"
 > {
   /**
    * The most iterations the loop runs, a positive integer. A loop with an `until` handler fails,
@@ -1345,7 +1356,15 @@ export class Dag {
     taskIdOrHandler: unknown,
     args: readonly unknown[],
   ): Condition {
-    const condition = this.#addTask(groupId, taskIdOrHandler, args, method) as TaskRef<boolean>;
+    const condition = this.#addTask(
+      groupId,
+      taskIdOrHandler,
+      args,
+      method,
+      undefined,
+      false,
+      "Condition",
+    ) as TaskRef<boolean>;
     const taskId = condition.taskId;
     const branches: ConditionRecord = {};
     this.#conditions.set(taskId, branches);
@@ -1479,7 +1498,15 @@ export class Dag {
     taskIdOrHandler: unknown,
     args: readonly unknown[],
   ): Branch {
-    const decider = this.#addTask(groupId, taskIdOrHandler, args, method) as TaskRef<BranchTarget>;
+    const decider = this.#addTask(
+      groupId,
+      taskIdOrHandler,
+      args,
+      method,
+      undefined,
+      false,
+      "Switch",
+    ) as TaskRef<BranchTarget>;
     const taskId = decider.taskId;
     const candidates: BranchTarget[] = [];
     this.#branches.set(taskId, candidates);
@@ -1563,9 +1590,19 @@ export class Dag {
     groupId: string | undefined,
     taskIdOrBody: unknown,
     rest: readonly unknown[],
+    method: string,
+    role: undefined,
+    mappable: false,
+    decider: "Condition" | "Switch",
+  ): TaskRef;
+  #addTask(
+    groupId: string | undefined,
+    taskIdOrBody: unknown,
+    rest: readonly unknown[],
     method = "dag.task",
     role?: SetupOrTeardown,
     mappable = false,
+    decider?: "Condition" | "Switch",
   ): TaskRef | MappableTask<object, unknown> {
     const idGiven = typeof taskIdOrBody === "string";
     const body = idGiven ? rest[0] : taskIdOrBody;
@@ -1675,6 +1712,16 @@ export class Dag {
     }
     const { rest: ownOptions, onFailureFailDagrun } = this.#splitRoleOptions(taskId, options, role);
     const spec = this.#taskSpecOf(taskId, ownOptions);
+    if (
+      decider !== undefined &&
+      spec.returnsDagResult !== undefined &&
+      spec.returnsDagResult !== false
+    ) {
+      throw new Error(
+        `${decider} "${taskId}" of Dag "${this.dagId}" sets returnsDagResult, which ${method} ` +
+          "does not take: only a task, a setup or a teardown can return the Dag result",
+      );
+    }
     if (
       operator?.executionTimeoutAlternative !== undefined &&
       spec.executionTimeout !== undefined
@@ -2248,6 +2295,13 @@ export class Dag {
             "gate has to run after every iteration",
         );
       }
+    }
+    const gateResult = gateSpec["returnsDagResult"];
+    if (gateResult !== undefined && gateResult !== false) {
+      throw new Error(
+        `The options of ${label} cannot set returnsDagResult: only a task, a setup or a teardown ` +
+          "can return the Dag result",
+      );
     }
     // The gate is named after its handler, as a task is, and Python's fallback stands in for a
     // handler that has no name Airflow accepts, or for no handler at all. A `taskId` the author

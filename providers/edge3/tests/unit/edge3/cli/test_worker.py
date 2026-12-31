@@ -22,8 +22,10 @@ import json
 import logging
 import os
 import signal
+import stat
 import subprocess
 import sys
+import tempfile
 from datetime import datetime
 from io import StringIO
 from multiprocessing import Process
@@ -309,6 +311,7 @@ class TestEdgeWorker:
         logfile = tmp_path / "mock.log"
         subprocess_process = _MockPopen(returncode=None)
         stderr_file_path = tmp_path / "stderr.log"
+        workload_file_path = tmp_path / "workload.json"
         fork_process = _MockProcess()
         error_file_path = tmp_path / "fork-error.log"
 
@@ -316,7 +319,7 @@ class TestEdgeWorker:
             patch.object(
                 worker_with_job,
                 "_launch_job_subprocess",
-                return_value=(subprocess_process, stderr_file_path),
+                return_value=(subprocess_process, stderr_file_path, workload_file_path),
                 autospec=True,
             ) as mock_launch_subprocess,
             patch.object(
@@ -337,11 +340,13 @@ class TestEdgeWorker:
         if expected_launch_method == "subprocess":
             assert job.process is subprocess_process
             assert job.stderr_file_path == stderr_file_path
+            assert job.workload_file_path == workload_file_path
             mock_launch_subprocess.assert_called_once_with(workload)
             mock_launch_fork.assert_not_called()
         else:
             assert job.process is fork_process
             assert job.stderr_file_path == error_file_path
+            assert job.workload_file_path is None
             mock_launch_fork.assert_called_once_with(workload)
             mock_launch_subprocess.assert_not_called()
 
@@ -355,10 +360,14 @@ class TestEdgeWorker:
         mock_popen.return_value = process
         worker_with_job.__dict__["_execution_api_server_url"] = "https://mock-server/execution"
         workload = worker_with_job.jobs[0].edge_job.command
+        workload.ti.dag_id = "żółw"
         stderr_file_path = None
+        workload_file_path = None
 
         try:
-            returned_process, stderr_file_path = worker_with_job._launch_job_subprocess(workload)
+            returned_process, stderr_file_path, workload_file_path = worker_with_job._launch_job_subprocess(
+                workload
+            )
             assert returned_process is process
 
             popen_args, popen_kwargs = mock_popen.call_args
@@ -366,9 +375,14 @@ class TestEdgeWorker:
                 sys.executable,
                 "-m",
                 "airflow.sdk.execution_time.execute_workload",
-                "--json-string",
-                workload.model_dump_json(),
+                "--json-path",
+                str(workload_file_path),
             ]
+            content = workload_file_path.read_bytes()
+            assert content.isascii()
+            assert json.loads(content) == json.loads(workload.model_dump_json())
+            if os.name == "posix":
+                assert stat.S_IMODE(workload_file_path.stat().st_mode) == 0o600
             assert (
                 popen_kwargs["env"]["AIRFLOW__CORE__EXECUTION_API_SERVER_URL"]
                 == "https://mock-server/execution"
@@ -377,8 +391,29 @@ class TestEdgeWorker:
             assert popen_kwargs["stderr"] is not subprocess.PIPE
             assert Path(popen_kwargs["stderr"].name) == stderr_file_path
         finally:
-            if stderr_file_path:
-                stderr_file_path.unlink(missing_ok=True)
+            for path in (stderr_file_path, workload_file_path):
+                if path:
+                    path.unlink(missing_ok=True)
+
+    @patch("airflow.providers.edge3.cli.worker.subprocess.Popen", autospec=True)
+    def test_launch_job_subprocess_removes_files_when_start_fails(
+        self,
+        mock_popen,
+        monkeypatch,
+        tmp_path: Path,
+        worker_with_job: EdgeWorker,
+    ):
+        temp_dir = tmp_path / "temp"
+        temp_dir.mkdir()
+        monkeypatch.setattr(tempfile, "tempdir", str(temp_dir))
+        mock_popen.side_effect = OSError("cannot start")
+        worker_with_job.__dict__["_execution_api_server_url"] = "https://mock-server/execution"
+
+        with pytest.raises(OSError, match="cannot start"):
+            worker_with_job._launch_job_subprocess(worker_with_job.jobs[0].edge_job.command)
+
+        mock_popen.assert_called_once()
+        assert list(temp_dir.iterdir()) == []
 
     @patch("airflow.sdk.execution_time.supervisor.supervise", autospec=True)
     @pytest.mark.skipif(AIRFLOW_V_3_3_PLUS, reason="Test is for Airflow < 3.3.0 where supervise was used")
@@ -857,6 +892,30 @@ class TestEdgeWorker:
 
         assert launched_job not in worker_with_job.jobs
         assert not stderr_file_path.exists()
+
+    @pytest.mark.parametrize(
+        ("returncode", "workload_file_kept"),
+        [pytest.param(None, True, id="running"), pytest.param(0, False, id="ended")],
+    )
+    def test_job_cleanup_keeps_workload_file_while_process_runs(
+        self, returncode: int | None, workload_file_kept: bool, tmp_path: Path, worker_with_job: EdgeWorker
+    ):
+        stderr_file_path = tmp_path / "stderr.log"
+        stderr_file_path.write_text("stderr")
+        workload_file_path = tmp_path / "workload.json"
+        workload_file_path.write_text("{}")
+        job = Job(
+            worker_with_job.jobs[0].edge_job,
+            _MockPopen(returncode=returncode),
+            tmp_path / "mock.log",
+            stderr_file_path=stderr_file_path,
+            workload_file_path=workload_file_path,
+        )
+
+        job.cleanup()
+
+        assert not stderr_file_path.exists()
+        assert workload_file_path.exists() is workload_file_kept
 
     @pytest.mark.parametrize(
         ("returncode", "expected_state", "expected_pushes"),

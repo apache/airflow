@@ -295,9 +295,13 @@ were. Under the bar, the policy's ``on_uncertain`` applies: ``"review"``
 ``require_approval``, with the same ``approval_timeout``,
 ``on_approval_timeout`` and notifier settings; ``"fail"`` fails the task with
 ``LowConfidenceError`` (from ``airflow.providers.common.ai.exceptions``), which
-Airflow retries like any other failure unless a retry rule says otherwise. A
-text model reports no confidence for any field, which counts as uncertain, so
-switching the connection does not silently switch off a control you set.
+Airflow retries like any other failure unless a retry rule says otherwise;
+``"fallback"`` asks the next connection in ``fallback_conn_ids`` (see
+:ref:`provider-fallback-uncertain`). A
+text model reports no confidence for any field, which counts as uncertain. With
+``"review"`` or ``"fail"``, switching the connection therefore does not silently
+switch off a control you set; with ``"fallback"``, a later connection that
+reports no confidence is accepted.
 ``require_approval=True`` keeps its meaning and always asks, and
 ``on_uncertain="review"`` needs Airflow 3.1+ like it does. The policy is
 honoured by ``LLMOperator`` and ``LLMBranchOperator``; the SQL, schema-compare

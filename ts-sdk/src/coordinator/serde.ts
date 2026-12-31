@@ -250,11 +250,11 @@ export function serializeDagForSupervisor(
 }
 
 /**
- * The task's spec with the Dag's queue filled in, when the task named none.
+ * The task's spec with the Dag's queue filled in when the task names none.
  *
- * Merged before the fields are written rather than after, so a queue that
- * happens to equal the schema default is omitted the way any other defaulted
- * field is.
+ * Merged before the fields are written so a task-level queue takes precedence.
+ * A Dag-level queue is preserved even when it equals the schema default, just
+ * like any other task field the author explicitly set.
  */
 function withDagQueue(spec: object, dagQueue: string | undefined): object {
   if (dagQueue === undefined || ("queue" in spec && spec.queue !== undefined)) return spec;
@@ -745,8 +745,9 @@ const PARTIAL_KWARG_NAMES: Readonly<Record<string, string>> = {
 };
 
 /**
- * Write the fields a spec set onto `data`, skipping any left at its schema
- * default — Python's serializer omits what the scheduler re-derives.
+ * Write every field a spec set onto `data`. A field left unset stays out so
+ * Airflow can fill the config-backed ones from its own config; a value the
+ * author set is written even when it equals the schema default.
  *
  * Given a mapped task's `partialKwargs`, the settings go there, encoded as Python encodes them.
  */
@@ -763,7 +764,7 @@ function applySchemaFields(
     // `schedule` becomes `timetable`.
     if (field.virtual || rules.omitted.has(field.key)) continue;
     const value = values[name];
-    if (value === undefined || value === field.default) continue;
+    if (value === undefined) continue;
     const encoded = encodeField(field, value, `${name} for ${label}`);
     if (partialKwargs !== undefined && !MAPPED_TASK_OWN_FIELDS.has(field.key)) {
       partialKwargs[PARTIAL_KWARG_NAMES[field.key] ?? field.key] = encoded;

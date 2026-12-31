@@ -1656,8 +1656,8 @@ class TestDBCleanup:
                 f"_airflow_deleted__.\n"
                 "This is irreversible. Consider backing up the tables first.\n"
             )
-            for table in tables:
-                expected += f"\n  {table}"
+            for table_name in tables:
+                expected += f"\n  {table_name}"
 
         mock_ask_yesno.return_value = True
         with (

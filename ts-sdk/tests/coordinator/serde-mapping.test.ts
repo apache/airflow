@@ -431,13 +431,16 @@ describe("a mapped task", () => {
       });
     });
 
-    it("leave out what is left at its default", () => {
+    it("keep a value the author set, even at its default, and leave out one left unset", () => {
+      // Airflow fills a missing partial_kwargs field from its config, so an explicit default is written.
       const { dag, files, measure } = declare({ retries: 0, queue: "default" });
       measure.partial({ bucket: "raw" }).expand({ path: files });
 
       expect(tasksOf(serialize(dag)).get("measure")!["partial_kwargs"]).toEqual({
         op_kwargs: dict({ bucket: "raw" }),
         op_args: [],
+        retries: 0,
+        queue: "default",
       });
     });
 

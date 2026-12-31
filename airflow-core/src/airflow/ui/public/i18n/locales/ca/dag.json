@@ -24,6 +24,7 @@
     "noData": "No hi ha dades disponibles",
     "noFailedRuns": "No hi ha execucions fallides",
     "noRuns": "No hi ha execucions",
+    "plannedRunsCapped": "Aquest Dag té massa execucions planificades per a mostrar-les totes. Només se'n mostren les primeres.",
     "totalRuns": "Total d'execucions",
     "week": "Setmana {{weekNumber}}",
     "weekdays": {
@@ -64,6 +65,7 @@
     "count_other": "{{count, number}} terminis",
     "referenceType": {
       "AverageRuntimeDeadline": "durada mitjana d'execució",
+      "DagRunExecutionStartedDeadline": "inici de l'execució",
       "DagRunLogicalDateDeadline": "data lògica",
       "DagRunQueuedAtDeadline": "estona en cua"
     }
@@ -92,7 +94,8 @@
       "newerRuns": "Execucions més recents",
       "olderRuns": "Execucions més antigues",
       "resetToLatest": "Restablir a l'últim",
-      "toggleGroup": "Alternar grup"
+      "toggleGroup": "Alternar grup",
+      "toggleMappedTask": "Expandir o contreure la tasca mapejada"
     },
     "runTypeLegend": "Llegenda del tipus d'execució"
   },
@@ -116,7 +119,10 @@
         "reconnected": "S'ha evitat tornar a executar un procés d'uns {{duration}}.",
         "reconnectedFailed": "S'ha esperat que acabés el procés existent sense iniciar-ne cap altra còpia, però el procés ha fallat.",
         "reconnectedNoDuration": "S'ha aprofitat el procés existent sense iniciar-ne cap altra còpia.",
-        "reconnectedRunning": "S'està esperant que acabi el procés en curs sense tornar-lo a iniciar."
+        "reconnectedRunning": "S'està esperant que acabi el procés en curs sense tornar-lo a iniciar.",
+        "resumed": "Només s'han tornat a executar les parts que havien fallat, sense reiniciar tot el procés.",
+        "resumedFailed": "Només s'han tornat a executar les parts que havien fallat, però el procés ha tornat a fallar.",
+        "resumedRunning": "Només es tornen a executar les parts que havien fallat, en comptes de reiniciar tot el procés."
       },
       "job": {
         "id": "ID del procés: {{id}}",
@@ -125,7 +131,8 @@
       },
       "title": {
         "already_succeeded": "S'ha reutilitzat el resultat d'un procés ja finalitzat",
-        "reconnected": "S'ha restablert la connexió amb el procés existent"
+        "reconnected": "S'ha restablert la connexió amb el procés existent",
+        "resumed": "S'ha reprès el procés fallit"
       }
     },
     "error": "ERROR",
@@ -139,6 +146,10 @@
       "previousMatch": "Coincidència anterior"
     },
     "settings": "Configuració dels registres",
+    "trigger": {
+      "forbidden": "No teniu permís per a llegir els registres d'aquest trigger. Per a llegir-los, cal tenir accés als registres de la tasca, el callback o el Dag per al qual s'executa.",
+      "openOwnerLog": "Obrir el registre complet"
+    },
     "tryNotStarted": "Aquest intent encara no ha començat.",
     "viewFailedTry": "Veure els registres de l'intent fallit {{tryNumber}}",
     "viewInExternal": "Veure els registres a {{name}} (intent {{attempt}})",

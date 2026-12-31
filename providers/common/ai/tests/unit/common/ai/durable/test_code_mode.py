@@ -43,6 +43,7 @@ from airflow.providers.common.ai.exceptions import SQLToolsetConnectionError
 from airflow.providers.common.ai.toolsets.sql import SQLToolset
 from airflow.providers.common.ai.utils.attempt_failure import AttemptFailureCapability
 
+from unit.common.ai.code_mode_snippets import AWAIT_SEQUENTIAL
 from unit.common.ai.durable.test_capability import Calls, attempt, responses_so_far, tool_returns
 from unit.common.ai.sqlite_connection import create_orders_table, sqlite_connection
 
@@ -171,7 +172,7 @@ class TestFailedNestedCall:
         path = tmp_path / "warehouse" / "warehouse.db"  # its directory does not exist yet
         calls = Calls()
         model_fn = run_code_then_answer(
-            calls, ["query(sql='SELECT count(*) FROM orders')"], fail_final=[False]
+            calls, [f"{AWAIT_SEQUENTIAL}query(sql='SELECT count(*) FROM orders')"], fail_final=[False]
         )
 
         def build() -> Agent[None, str]:

@@ -26,6 +26,7 @@ from boto3.session import Session
 from airflow.models.connection import Connection
 from airflow.providers.amazon.aws.transfers.s3_to_redshift import S3ToRedshiftOperator
 from airflow.providers.common.compat.openlineage.facet import (
+    Dataset,
     DocumentationDatasetFacet,
     LifecycleStateChange,
     LifecycleStateChangeDatasetFacet,
@@ -854,3 +855,43 @@ class TestS3ToRedshiftTransfer:
         assert rs_sql_lineage.outputs == rs_data_lineage.outputs
         assert rs_sql_lineage.job_facets == rs_data_lineage.job_facets
         assert rs_sql_lineage.run_facets == rs_data_lineage.run_facets
+
+    @pytest.mark.parametrize(
+        ("s3_bucket", "s3_key", "expected_inputs"),
+        [
+            pytest.param("bucket", None, [], id="missing-key"),
+            pytest.param(None, "key", [], id="missing-bucket"),
+            pytest.param("", "key", [], id="empty-bucket"),
+            pytest.param("bucket", "", [Dataset(namespace="s3://bucket", name="/")], id="bucket-root"),
+        ],
+    )
+    @mock.patch(
+        "airflow.providers.amazon.aws.utils.openlineage.get_facets_from_redshift_table",
+        autospec=True,
+        return_value={},
+    )
+    def test_get_openlineage_facets_on_complete_incomplete_s3_location(
+        self, mock_get_facets, s3_bucket, s3_key, expected_inputs, create_connection_without_db
+    ):
+        create_connection_without_db(
+            Connection(
+                schema="database",
+                port=5439,
+                host="cluster.id.region.redshift.amazonaws.com",
+                conn_id="redshift_conn_id",
+                conn_type="redshift",
+            )
+        )
+        op = S3ToRedshiftOperator(
+            schema="schema",
+            table="table",
+            s3_bucket=s3_bucket,
+            s3_key=s3_key,
+            redshift_conn_id="redshift_conn_id",
+            task_id="task_id",
+        )
+
+        lineage = op.get_openlineage_facets_on_complete(None)
+
+        assert lineage.inputs == expected_inputs
+        assert [output.name for output in lineage.outputs] == ["database.schema.table"]
