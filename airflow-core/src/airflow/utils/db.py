@@ -120,18 +120,30 @@ _REVISION_HEADS_MAP: dict[str, str] = {
 # Prefix used to identify tables holding data moved during migration.
 AIRFLOW_MOVED_TABLE_PREFIX = "_airflow_moved"
 
-# Tables that migrations have dropped or renamed. A database left by an older Airflow
-# version can still hold them, and their foreign keys to current tables would make
-# ``Base.metadata.drop_all`` fail, so ``drop_airflow_models`` drops them first.
+# Tables that Airflow 3 migrations have dropped or renamed (3.0 renamed the dataset tables
+# to asset tables). A database left by an older Airflow version can still hold them, and
+# their foreign keys to current tables would make ``Base.metadata.drop_all`` fail, so
+# ``drop_airflow_models`` drops them first.
 TABLES_REMOVED_BY_MIGRATIONS = (
     "asset_trigger",
     "callback_request",
     "dag_pickle",
+    "dag_schedule_dataset_alias_reference",
+    "dag_schedule_dataset_reference",
+    "dagrun_dataset_event",
+    "dataset",
+    "dataset_alias",
+    "dataset_alias_dataset",
+    "dataset_alias_dataset_event",
+    "dataset_dag_run_queue",
+    "dataset_event",
     "hitl_detail_history",
     "rendered_task_instance_fields",
+    "sla_miss",
     "task_fail",
     "task_instance_history",
     "task_map",
+    "task_outlet_dataset_reference",
     "xcom",
 )
 
