@@ -19,7 +19,6 @@ from __future__ import annotations
 import contextlib
 import inspect
 import json
-import re
 import typing
 from unittest.mock import MagicMock, Mock, patch
 from urllib.parse import parse_qs, urlsplit
@@ -380,8 +379,8 @@ class TestBaseReactAppPreload:
     def test_index_preloads_each_bundle_after_the_base_tag(self, template):
         html = self._render(template, ["/bar/main.js?a=1&b=2", "https://cdn.example.com/x.js"])
 
-        assert '<link rel="modulepreload" href="/bar/main.js?a=1&amp;b=2" />' in html
-        assert '<link rel="modulepreload" href="https://cdn.example.com/x.js" />' in html
+        assert '<link rel="modulepreload" href="/bar/main.js?a=1&amp;b=2"' in html
+        assert '<link rel="modulepreload" href="https://cdn.example.com/x.js"' in html
         assert html.index("<base ") < html.index('rel="modulepreload"')
 
     @pytest.mark.parametrize("template", ["index.html", "dev/index.html"])
@@ -489,7 +488,8 @@ class TestWebappAuthentication:
 
 
 class TestContentSecurityPolicy:
-    def test_ui_page_only_runs_its_own_scripts(self, monkeypatch):
+    @patch("airflow.api_fastapi.core_api.app.base_react_app_bundle_urls", return_value=["/plugin/main.js"])
+    def test_ui_page_only_runs_its_own_scripts(self, _, monkeypatch):
         # The page for the Vite dev server is the only one that exists without a build of the UI.
         monkeypatch.setenv("DEV_MODE", "true")
         app = FastAPI()
@@ -500,9 +500,9 @@ class TestContentSecurityPolicy:
 
         policy = response.headers["content-security-policy"]
         nonce = policy.partition("'nonce-")[2].partition("'")[0]
-        scripts = re.findall(r"<script[^>]*>", response.text)
-        assert scripts
-        assert all(f'nonce="{nonce}"' in script for script in scripts)
+        assert nonce
+        assert response.text.count(f'<script type="module" nonce="{nonce}"') == response.text.count("<script")
+        assert f'<link rel="modulepreload" href="/plugin/main.js" nonce="{nonce}" />' in response.text
 
 
 class TestMiddlewareInitialisation:

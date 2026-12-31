@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 from unittest import mock
 from urllib.parse import urlencode
 
@@ -558,9 +557,8 @@ class TestSimpleAuthManager:
 
         policy = response.headers["content-security-policy"]
         nonce = policy.partition("'nonce-")[2].partition("'")[0]
-        scripts = re.findall(r"<script[^>]*>", response.text)
-        assert scripts
-        assert all(f'nonce="{nonce}"' in script for script in scripts)
+        assert nonce
+        assert response.text.count(f'<script type="module" nonce="{nonce}"') == response.text.count("<script")
 
     def test_generate_password_uses_expected_alphabet_and_length(self):
         alphabet = set("abcdefghkmnpqrstuvwxyzABCDEFGHKMNPQRSTUVWXYZ23456789")
