@@ -33,6 +33,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, Generic, ParamSpec, TypeVar, ov
 
 import attr
 
+from airflow.sdk._shared.dagnode.mapping.rules import prevent_duplicates
 from airflow.sdk.bases.decorator import ExpandableFactory
 from airflow.sdk.definitions._internal.expandinput import (
     DictOfListsExpandInput,
@@ -41,7 +42,7 @@ from airflow.sdk.definitions._internal.expandinput import (
 )
 from airflow.sdk.definitions._internal.loop import create_loop
 from airflow.sdk.definitions._internal.node import DAGNode
-from airflow.sdk.definitions.mappedoperator import ensure_xcomarg_return_value, prevent_duplicates
+from airflow.sdk.definitions.mappedoperator import ensure_xcomarg_return_value
 from airflow.sdk.definitions.taskgroup import MappedTaskGroup, TaskGroup
 from airflow.sdk.definitions.xcom_arg import XComArg
 
@@ -160,6 +161,8 @@ class _TaskGroupFactory(ExpandableFactory, Generic[FParams, FReturn]):
         return evolved
 
     def expand(self, **kwargs: OperatorExpandArgument) -> DAGNode:
+        # Set before validating: a call that raises reports its own error, not "never mapped".
+        self._task_group_created = True
         if not kwargs:
             raise TypeError("no arguments to expand against")
         self._validate_arg_names("expand", kwargs)
@@ -177,6 +180,7 @@ class _TaskGroupFactory(ExpandableFactory, Generic[FParams, FReturn]):
         )
 
     def expand_kwargs(self, kwargs: OperatorExpandKwargsArgument) -> DAGNode:
+        self._task_group_created = True
         if isinstance(kwargs, Sequence):
             for item in kwargs:
                 if not isinstance(item, (XComArg, Mapping)):

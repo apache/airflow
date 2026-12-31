@@ -26,6 +26,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/apache/airflow/go-sdk/internal/jsonvalue"
 	"github.com/apache/airflow/go-sdk/pkg/binding"
 )
 
@@ -90,12 +91,13 @@ func copyLiteral(value any) (any, error) {
 			path,
 		)
 	}
-	return resolveNumbers(copied, "value")
+	return jsonvalue.ResolveNumbers(copied, "value")
 }
 
 var (
-	taskRefType    = reflect.TypeFor[TaskRef]()
-	taskRefPtrType = reflect.TypeFor[*TaskRef]()
+	taskRefType      = reflect.TypeFor[TaskRef]()
+	taskRefPtrType   = reflect.TypeFor[*TaskRef]()
+	xcomSequenceType = reflect.TypeFor[XComSequence]()
 )
 
 // findTaskRef returns the path to the first TaskRef or *TaskRef that encoding/json would read
@@ -149,6 +151,8 @@ type taskInput struct {
 	ref     *TaskRef
 	value   any
 	literal bool
+	// paramType is the type of the parameter that the input fills.
+	paramType reflect.Type
 }
 
 type inputs []Input
@@ -227,6 +231,14 @@ func (d *DagRef) checkInputs(
 	for i, input := range checked {
 		param := i + 1
 		paramType := fnType.In(param)
+		checked[i].paramType = paramType
+		if input.literal && paramType == xcomSequenceType {
+			panic(fmt.Sprintf(
+				"%s: task %q of Dag %q: parameter %d is an airflow.XComSequence, which reads the "+
+					"results of a task, and gets an airflow.Literal",
+				method, taskID, d.dagID, param,
+			))
+		}
 		if input.literal {
 			if err := in[i].(literal).err; err != nil {
 				panic(fmt.Sprintf(
@@ -258,6 +270,9 @@ func (d *DagRef) checkInputs(
 					"but that task returns only an error",
 				method, taskID, d.dagID, param, upstream.taskID,
 			))
+		// Registration checks an XComSequence against where the two tasks sit, once every loop is
+		// made.
+		case paramType == xcomSequenceType:
 		case !upstream.resultType.AssignableTo(paramType):
 			var sameName string
 			if upstream.resultType.String() == paramType.String() {

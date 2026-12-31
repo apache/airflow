@@ -48,6 +48,13 @@ def test_both():
     assert {"openlineage", "google", "mysql", "common.sql", "common.compat"} == related_providers
 
 
+def test_downstream_of_deprecated_provider():
+    related_providers = get_related_providers(
+        "oracle", upstream_dependencies=False, downstream_dependencies=True
+    )
+    assert related_providers == {"oracle.oracledb"}
+
+
 def test_none():
     with pytest.raises(ValueError, match=r".*must be.*"):
         get_related_providers("trino", upstream_dependencies=False, downstream_dependencies=False)

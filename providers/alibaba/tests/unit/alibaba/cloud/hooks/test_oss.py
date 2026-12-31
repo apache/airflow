@@ -17,11 +17,13 @@
 # under the License.
 from __future__ import annotations
 
+import json
 from unittest import mock
 
 import alibabacloud_oss_v2 as oss
 
 from airflow.providers.alibaba.cloud.hooks.oss import OSSHook
+from airflow.providers.common.compat.sdk import Connection
 
 from unit.alibaba.cloud.utils.oss_mock import mock_oss_hook_default_project_id
 
@@ -53,17 +55,17 @@ class TestOSSHook:
             "this/is/not/a-real-oss-directory/",
         ), "Incorrect parsing of the oss url"
 
-    @mock.patch(OSS_STRING.format("oss.credentials.StaticCredentialsProvider"))
+    @mock.patch(OSS_STRING.format("oss.credentials.StaticCredentialsProvider"), autospec=True)
     def test_get_credential(self, mock_provider):
         self.hook.get_credential()
         mock_provider.assert_called_once_with("mock_access_key_id", "mock_access_key_secret")
 
-    @mock.patch(OSS_STRING.format("OSSHook._get_client"))
+    @mock.patch(OSS_STRING.format("OSSHook._get_client"), autospec=True)
     def test_get_bucket(self, mock_get_client):
         self.hook.get_bucket("mock_bucket_name")
-        mock_get_client.assert_called_once_with()
+        mock_get_client.assert_called_once_with(mock.ANY)
 
-    @mock.patch(OSS_STRING.format("OSSHook._get_client"))
+    @mock.patch(OSS_STRING.format("OSSHook._get_client"), autospec=True)
     def test_object_exist(self, mock_get_client):
         # Given
         mock_get_client.return_value.is_object_exist.return_value = True
@@ -73,79 +75,79 @@ class TestOSSHook:
 
         # Then
         assert res is True
-        mock_get_client.assert_called_once_with()
+        mock_get_client.assert_called_once_with(mock.ANY)
         mock_get_client.return_value.is_object_exist.assert_called_once_with(
             bucket=MOCK_BUCKET_NAME, key=MOCK_KEY
         )
 
-    @mock.patch(OSS_STRING.format("OSSHook._get_client"))
+    @mock.patch(OSS_STRING.format("OSSHook._get_client"), autospec=True)
     def test_load_string(self, mock_get_client):
         self.hook.load_string(MOCK_KEY, MOCK_CONTENT, MOCK_BUCKET_NAME)
-        mock_get_client.assert_called_once_with()
+        mock_get_client.assert_called_once_with(mock.ANY)
         request = mock_get_client.return_value.put_object.call_args.args[0]
         assert isinstance(request, oss.PutObjectRequest)
         assert request.bucket == MOCK_BUCKET_NAME
         assert request.key == MOCK_KEY
         assert request.body == MOCK_CONTENT.encode("utf-8")
 
-    @mock.patch(OSS_STRING.format("OSSHook._get_client"))
+    @mock.patch(OSS_STRING.format("OSSHook._get_client"), autospec=True)
     def test_upload_local_file(self, mock_get_client):
         self.hook.upload_local_file(MOCK_KEY, MOCK_FILE_PATH, MOCK_BUCKET_NAME)
-        mock_get_client.assert_called_once_with()
+        mock_get_client.assert_called_once_with(mock.ANY)
         request, file_path = mock_get_client.return_value.uploader.return_value.upload_file.call_args.args
         assert isinstance(request, oss.PutObjectRequest)
         assert request.bucket == MOCK_BUCKET_NAME
         assert request.key == MOCK_KEY
         assert file_path == MOCK_FILE_PATH
 
-    @mock.patch(OSS_STRING.format("OSSHook._get_client"))
+    @mock.patch(OSS_STRING.format("OSSHook._get_client"), autospec=True)
     def test_download_file(self, mock_get_client):
         self.hook.download_file(MOCK_KEY, MOCK_FILE_PATH, MOCK_BUCKET_NAME)
-        mock_get_client.assert_called_once_with()
+        mock_get_client.assert_called_once_with(mock.ANY)
         request, file_path = mock_get_client.return_value.downloader.return_value.download_file.call_args.args
         assert isinstance(request, oss.GetObjectRequest)
         assert request.bucket == MOCK_BUCKET_NAME
         assert request.key == MOCK_KEY
         assert file_path == MOCK_FILE_PATH
 
-    @mock.patch(OSS_STRING.format("OSSHook._get_client"))
+    @mock.patch(OSS_STRING.format("OSSHook._get_client"), autospec=True)
     def test_delete_object(self, mock_get_client):
         self.hook.delete_object(MOCK_KEY, MOCK_BUCKET_NAME)
-        mock_get_client.assert_called_once_with()
+        mock_get_client.assert_called_once_with(mock.ANY)
         request = mock_get_client.return_value.delete_object.call_args.args[0]
         assert isinstance(request, oss.DeleteObjectRequest)
         assert request.bucket == MOCK_BUCKET_NAME
         assert request.key == MOCK_KEY
 
-    @mock.patch(OSS_STRING.format("OSSHook._get_client"))
+    @mock.patch(OSS_STRING.format("OSSHook._get_client"), autospec=True)
     def test_delete_objects(self, mock_get_client):
         self.hook.delete_objects(MOCK_KEYS, MOCK_BUCKET_NAME)
-        mock_get_client.assert_called_once_with()
+        mock_get_client.assert_called_once_with(mock.ANY)
         request = mock_get_client.return_value.delete_multiple_objects.call_args.args[0]
         assert isinstance(request, oss.DeleteMultipleObjectsRequest)
         assert request.bucket == MOCK_BUCKET_NAME
         assert [obj.key for obj in request.objects] == MOCK_KEYS
 
-    @mock.patch(OSS_STRING.format("OSSHook._get_client"))
+    @mock.patch(OSS_STRING.format("OSSHook._get_client"), autospec=True)
     def test_delete_bucket(self, mock_get_client):
         self.hook.delete_bucket(MOCK_BUCKET_NAME)
-        mock_get_client.assert_called_once_with()
+        mock_get_client.assert_called_once_with(mock.ANY)
         request = mock_get_client.return_value.delete_bucket.call_args.args[0]
         assert isinstance(request, oss.DeleteBucketRequest)
         assert request.bucket == MOCK_BUCKET_NAME
 
-    @mock.patch(OSS_STRING.format("OSSHook._get_client"))
+    @mock.patch(OSS_STRING.format("OSSHook._get_client"), autospec=True)
     def test_create_bucket(self, mock_get_client):
         self.hook.create_bucket(MOCK_BUCKET_NAME)
-        mock_get_client.assert_called_once_with()
+        mock_get_client.assert_called_once_with(mock.ANY)
         request = mock_get_client.return_value.put_bucket.call_args.args[0]
         assert isinstance(request, oss.PutBucketRequest)
         assert request.bucket == MOCK_BUCKET_NAME
 
-    @mock.patch(OSS_STRING.format("OSSHook._get_client"))
+    @mock.patch(OSS_STRING.format("OSSHook._get_client"), autospec=True)
     def test_append_string(self, mock_get_client):
         self.hook.append_string(MOCK_BUCKET_NAME, MOCK_CONTENT, MOCK_KEY, 0)
-        mock_get_client.assert_called_once_with()
+        mock_get_client.assert_called_once_with(mock.ANY)
         request = mock_get_client.return_value.append_object.call_args.args[0]
         assert isinstance(request, oss.AppendObjectRequest)
         assert request.bucket == MOCK_BUCKET_NAME
@@ -153,7 +155,7 @@ class TestOSSHook:
         assert request.position == 0
         assert request.body == MOCK_CONTENT.encode("utf-8")
 
-    @mock.patch(OSS_STRING.format("OSSHook._get_client"))
+    @mock.patch(OSS_STRING.format("OSSHook._get_client"), autospec=True)
     def test_read_key(self, mock_get_client):
         # Given
         mock_get_client.return_value.get_object.return_value.body.read.return_value = MOCK_CONTENT.encode(
@@ -165,23 +167,23 @@ class TestOSSHook:
 
         # Then
         assert res == MOCK_CONTENT
-        mock_get_client.assert_called_once_with()
+        mock_get_client.assert_called_once_with(mock.ANY)
         request = mock_get_client.return_value.get_object.call_args.args[0]
         assert isinstance(request, oss.GetObjectRequest)
         assert request.bucket == MOCK_BUCKET_NAME
         assert request.key == MOCK_KEY
         mock_get_client.return_value.get_object.return_value.body.read.assert_called_once_with()
 
-    @mock.patch(OSS_STRING.format("OSSHook._get_client"))
+    @mock.patch(OSS_STRING.format("OSSHook._get_client"), autospec=True)
     def test_head_key(self, mock_get_client):
         self.hook.head_key(MOCK_BUCKET_NAME, MOCK_KEY)
-        mock_get_client.assert_called_once_with()
+        mock_get_client.assert_called_once_with(mock.ANY)
         request = mock_get_client.return_value.head_object.call_args.args[0]
         assert isinstance(request, oss.HeadObjectRequest)
         assert request.bucket == MOCK_BUCKET_NAME
         assert request.key == MOCK_KEY
 
-    @mock.patch(OSS_STRING.format("OSSHook._get_client"))
+    @mock.patch(OSS_STRING.format("OSSHook._get_client"), autospec=True)
     def test_key_exists(self, mock_get_client):
         # When
         mock_get_client.return_value.is_object_exist.return_value = True
@@ -191,7 +193,7 @@ class TestOSSHook:
 
         # Then
         assert res is True
-        mock_get_client.assert_called_once_with()
+        mock_get_client.assert_called_once_with(mock.ANY)
         mock_get_client.return_value.is_object_exist.assert_called_once_with(
             bucket=MOCK_BUCKET_NAME, key=MOCK_KEY
         )
@@ -220,27 +222,28 @@ class TestOSSHook:
     def test_get_default_region(self):
         assert self.hook.get_default_region() == "mock_region"
 
-    @mock.patch(OSS_STRING.format("oss.config.load_default"))
+    @mock.patch(OSS_STRING.format("oss.config.load_default"), autospec=True)
     def test_get_client_uses_default_endpoint(self, mock_load_default):
-        mock_config = mock.MagicMock()
+        mock_config = oss.config.Config()
         mock_load_default.return_value = mock_config
 
         self.hook._get_client()
 
         assert mock_config.endpoint == f"oss-{self.hook.region}.aliyuncs.com"
 
-    @mock.patch(OSS_STRING.format("oss.config.load_default"))
+    @mock.patch(OSS_STRING.format("oss.config.load_default"), autospec=True)
     def test_get_client_uses_custom_endpoint_from_connection(self, mock_load_default):
-        mock_config = mock.MagicMock()
+        mock_config = oss.config.Config()
         mock_load_default.return_value = mock_config
 
         custom_ep = "oss-eu-central-1-internal.aliyuncs.com"
 
-        mock_conn = mock.MagicMock()
-        mock_conn.extra_dejson = {"endpoint": custom_ep}
+        mock_conn = Connection(
+            conn_id=MOCK_OSS_CONN_ID, conn_type="oss", extra=json.dumps({"endpoint": custom_ep})
+        )
 
         self.hook.oss_conn = mock_conn
-        self.hook.get_credential = mock.MagicMock()
+        self.hook.get_credential = mock.create_autospec(self.hook.get_credential)
 
         self.hook._get_client()
 

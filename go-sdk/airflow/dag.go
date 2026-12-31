@@ -88,6 +88,13 @@ type DagRef struct {
 //   - Catchup is true and StartDate is the zero Time, for a Dag that has a Schedule
 //   - a tag in Tags is longer than 100 characters
 //   - the year of StartDate or EndDate in UTC is not from 1 to 9999
+//   - a Param in Params has no Name, has the Name of an earlier Param, sets both Required and a
+//     Value, or has a Value or a Schema that JSON cannot hold
+//   - a Param in Params is Required, and the Dag has a Schedule
+//
+// Dag does not check a Param's Value against its Schema. Python does for a Dag with a Schedule, so
+// a Value that its Schema rejects is accepted here. Airflow then creates no scheduled run of the
+// Dag and logs the error, and refuses a manual trigger that supplies no valid value.
 func Dag(dagID string, spec ...DagSpec) *DagRef {
 	if len(spec) > 1 {
 		panic(fmt.Sprintf(
@@ -99,10 +106,11 @@ func Dag(dagID string, spec ...DagSpec) *DagRef {
 	d := &DagRef{dagID: dagID}
 	_, d.file, _, _ = runtime.Caller(1)
 	if len(spec) == 1 {
-		if err := checkDagSpec(spec[0]); err != nil {
+		checked, err := checkDagSpec(spec[0])
+		if err != nil {
 			panic(fmt.Sprintf("airflow.Dag: Dag %q: %v", dagID, err))
 		}
-		d.spec = copySpec(spec[0])
+		d.spec = copySpec(checked)
 	}
 	return d
 }
@@ -115,36 +123,48 @@ const tagMaxLength = 100
 //
 // checkDagSpec rejects a DagSpec with a value that Python rejects when it builds or validates a
 // Dag. Depending on the value, Airflow would otherwise fail to load the serialized Dag, fail to
-// store the Dag, or never schedule the Dag.
-func checkDagSpec(spec DagSpec) error {
+// store the Dag, or never schedule the Dag. It returns spec with its Params replaced by the copy
+// that checkParams made.
+func checkDagSpec(spec DagSpec) (DagSpec, error) {
 	if err := checkSchedule(spec.Schedule); err != nil {
-		return err
+		return DagSpec{}, err
 	}
 	// An unset MaxActiveRuns takes [core] max_active_runs_per_dag, which is 16 by default.
 	if spec.Schedule == "@continuous" && spec.MaxActiveRuns != 1 {
-		return errors.New(
+		return DagSpec{}, errors.New(
 			`airflow.DagSpec.Schedule is "@continuous", which allows one active Dag run at a ` +
 				"time; set MaxActiveRuns to 1",
 		)
 	}
 	if spec.Catchup != nil && *spec.Catchup && spec.Schedule != "" && spec.StartDate.IsZero() {
-		return errors.New(
+		return DagSpec{}, errors.New(
 			"airflow.DagSpec.Catchup is true, which needs a StartDate to catch up from; " +
 				"set StartDate",
 		)
 	}
 	for _, tag := range spec.Tags {
 		if n := utf8.RuneCountInString(tag); n > tagMaxLength {
-			return fmt.Errorf(
+			return DagSpec{}, fmt.Errorf(
 				"airflow.DagSpec.Tags has %q, which has %d characters; a tag has at most %d",
 				tag, n, tagMaxLength,
 			)
 		}
 	}
 	if err := checkTime("airflow.DagSpec.StartDate", spec.StartDate); err != nil {
-		return err
+		return DagSpec{}, err
 	}
-	return checkTime("airflow.DagSpec.EndDate", spec.EndDate)
+	if err := checkTime("airflow.DagSpec.EndDate", spec.EndDate); err != nil {
+		return DagSpec{}, err
+	}
+	params, err := checkParams("airflow.DagSpec.Params", spec.Params)
+	if err != nil {
+		return DagSpec{}, err
+	}
+	if err := checkDagParams(spec.Schedule, params); err != nil {
+		return DagSpec{}, err
+	}
+	spec.Params = params
+	return spec, nil
 }
 
 func (*DagRef) registerable() {}
@@ -179,6 +199,9 @@ type TaskRef struct {
 	// decider is the IfRef or the SwitchRef that an If or a Switch method returned for the task. It
 	// is nil for a task from DagRef.Task or TaskGroupRef.Task.
 	decider decider
+	// isSetup is true for a task from Setup, and isTeardown for a task from Teardown, as Python
+	// keeps is_setup and is_teardown on an operator.
+	isSetup, isTeardown bool
 }
 
 // Task adds a task that runs fn to the Dag and returns the new task.
@@ -214,8 +237,12 @@ type TaskRef struct {
 //   - opts holds more than one TaskSpec or more than one Inputs
 //   - the TaskSpec sets TriggerRule to a value that is not a TriggerRule constant
 //   - the TaskSpec sets WeightRule to a value that is not a WeightRule constant
+//   - the TaskSpec sets OnFailureFailDagrun to true, which only a task from [DagRef.Teardown] may
+//     set, as Python's on_failure_fail_dagrun setter requires
 //   - the year of the StartDate or the EndDate of the TaskSpec in UTC is not from 1 to 9999
 //   - the TaskSpec sets PriorityWeight outside the 32-bit range, from -2147483648 to 2147483647
+//   - a Param in the Params of the TaskSpec has no Name, has the Name of an earlier Param, sets
+//     both Required and a Value, or has a Value or a Schema that JSON cannot hold
 //   - the inputs passed to Inputs do not match the parameters of fn after the Context
 //   - the task_id, with the group_ids that prefix it, is longer than 250 characters, or holds a
 //     character other than a letter, a digit, an underscore, a dash or a dot, as Python's
@@ -224,7 +251,43 @@ type TaskRef struct {
 //     takes it
 //   - the Dag is already registered
 func (d *DagRef) Task(fn any, opts ...TaskOption) *TaskRef {
-	return d.addTask("airflow.DagRef.Task", nil, fn, opts, nil)
+	return d.addTask("airflow.DagRef.Task", nil, fn, opts, nil, false, false)
+}
+
+// Setup adds a setup task to the Dag and returns it, as Python's @setup does. It takes what
+// [DagRef.Task] takes, and panics for the same reasons. The task is serialized with is_setup set,
+// and runs like any other task.
+//
+//	created := dag.Setup(createCluster)
+//	queried := dag.Task(runQuery, airflow.Inputs(created))
+//
+// A task directly downstream of a setup that is not a teardown has to keep the trigger rule
+// all_success, as Python's DAG.validate_setup_teardown requires. [BundleRef.Register] panics for
+// one that sets another. The Dag processor does not check it.
+//
+// A task from [TriggerDagRun] can be a setup or a teardown. A condition from [DagRef.If] or a
+// switch from [DagRef.Switch] cannot.
+func (d *DagRef) Setup(fn any, opts ...TaskOption) *TaskRef {
+	return d.addTask("airflow.DagRef.Setup", nil, fn, opts, nil, true, false)
+}
+
+// Teardown adds a teardown task to the Dag and returns it, as Python's @teardown does. It takes
+// what [DagRef.Task] takes, and panics for the same reasons. The task is serialized with
+// is_teardown set and the trigger rule all_done_setup_success, so that it runs once its upstream
+// tasks are done and at least one of the setups among them succeeded.
+//
+// A teardown is paired with the setups upstream of it: one that takes the result of a setup
+// through [Inputs], or runs [TaskRef.After] it. There is no separate call for the pairing.
+//
+//	created := dag.Setup(createCluster)
+//	queried := dag.Task(runQuery, airflow.Inputs(created))
+//	dag.Teardown(deleteCluster, airflow.Inputs(created), airflow.TaskSpec{OnFailureFailDagrun: true}).
+//	    After(queried)
+//
+// Set OnFailureFailDagrun in the [TaskSpec] to fail the Dag run when the teardown fails. Teardown
+// also panics if the TaskSpec sets TriggerRule, as Python's @teardown decorator does.
+func (d *DagRef) Teardown(fn any, opts ...TaskOption) *TaskRef {
+	return d.addTask("airflow.DagRef.Teardown", nil, fn, opts, nil, false, true)
 }
 
 // decider is the IfRef that If returns or the SwitchRef that Switch returns. addTask uses it to
@@ -237,12 +300,45 @@ type decider interface {
 	bind(task *TaskRef)
 }
 
-// addTask adds a task for Task, If and Switch, of the Dag or of a task group. method names the
-// caller in panic messages. group is the task group that the task is added through, and nil for a
-// task of the Dag itself. decider is the IfRef or the SwitchRef of the task, and nil when Task
-// calls addTask.
+// precheckTaskParams returns a copy of opts in which each TaskSpec has the Params that checkParams
+// returns, so that no author MarshalJSON is left to call under the lock, and the error of
+// checkParams for the first TaskSpec that has one. A TaskSpec with such an error has no Params in
+// the copy. It does not change the TaskSpec of the caller.
+func precheckTaskParams(opts []TaskOption) ([]TaskOption, error) {
+	var firstErr error
+	out := make([]TaskOption, len(opts))
+	for i, opt := range opts {
+		out[i] = opt
+		var spec TaskSpec
+		switch opt := opt.(type) {
+		case TaskSpec:
+			spec = opt
+		case *TaskSpec:
+			if opt == nil {
+				continue
+			}
+			spec = *opt
+		default:
+			continue
+		}
+		params, err := checkParams("airflow.TaskSpec.Params", spec.Params)
+		if err != nil && firstErr == nil {
+			firstErr = err
+		}
+		spec.Params = params
+		out[i] = spec
+	}
+	return out, firstErr
+}
+
+// addTask adds a task for Task, Setup, Teardown, If and Switch, of the Dag or of a task group.
+// method names the caller in panic messages. group is the task group that the task is added
+// through, and nil for a task of the Dag itself. decider is the IfRef or the SwitchRef of the
+// task, and nil when it is not a condition or a switch. role says whether Setup or Teardown added
+// the task.
 func (d *DagRef) addTask(
 	method string, group *TaskGroupRef, fn any, opts []TaskOption, decider decider,
+	isSetup, isTeardown bool,
 ) *TaskRef {
 	trigger, isTrigger := fn.(TriggerDagRunTask)
 	var triggerSpec *TriggerDagRunSpec
@@ -254,6 +350,9 @@ func (d *DagRef) addTask(
 		copied, err := copyTriggerDagRunSpec(trigger.spec)
 		triggerSpec, triggerErr = &copied, err
 	}
+	// The same goes for the Params of a TaskSpec: checking them marshals each Value. paramsErr is
+	// reported where the other checks of the TaskSpec report, so that their order does not change.
+	opts, paramsErr := precheckTaskParams(opts)
 
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -265,6 +364,12 @@ func (d *DagRef) addTask(
 		))
 	}
 	d.checkGroupLocked(method, group)
+	// Loop is still adding the gate while loop.gate is nil, and the group is closed to every other
+	// task.
+	gate, _ := decider.(*LoopRef)
+	if loop := group.enclosingLoop(); loop != nil && (loop.gate != nil || gate != loop) {
+		panic(closedLoopMessage(method, d.dagID, loop))
+	}
 	var wrapped bundle.Task
 	if !isTrigger {
 		wrap := bundle.NewPositionalTaskFunction
@@ -338,6 +443,12 @@ func (d *DagRef) addTask(
 	if err := checkTaskSpec(cfg.spec); err != nil {
 		panic(fmt.Sprintf("%s: task %q of Dag %q: %v", method, taskID, d.dagID, err))
 	}
+	if paramsErr != nil {
+		panic(fmt.Sprintf("%s: task %q of Dag %q: %v", method, taskID, d.dagID, paramsErr))
+	}
+	if err := checkTeardownSpec(isTeardown, cfg.spec); err != nil {
+		panic(fmt.Sprintf("%s: task %q of Dag %q: %v", method, taskID, d.dagID, err))
+	}
 	if _, exists := d.tasksByID[taskID]; exists {
 		panic(fmt.Sprintf(
 			"%s: Dag %q already has a task %q; "+
@@ -381,6 +492,8 @@ func (d *DagRef) addTask(
 		task:          wrapped,
 		triggerDagRun: triggerSpec,
 		decider:       decider,
+		isSetup:       isSetup,
+		isTeardown:    isTeardown,
 	}
 	if decider != nil {
 		decider.bind(task)
@@ -404,8 +517,9 @@ func (d *DagRef) addTask(
 }
 
 // markRegistered marks d as registered, which stops any further change to d. It panics instead
-// when a condition from If has no task from Then, when a switch from Switch has no case, or when
-// the edges of d close a cycle. The Dag is whole by then, so markRegistered can expand the group
+// when a condition from If has no task from Then, when a switch from Switch has no case, when
+// the edges of d close a cycle, or when a task downstream of a setup has another trigger rule than
+// all_success. The Dag is whole by then, so markRegistered can expand the group
 // edges in the order they were first declared, and a walk of the whole graph answers for every
 // edge. It walks the graph before the expansion too, so that a cycle between the edges the author
 // declared is reported as declared. A Dag that fails a check stays unregistered and holds only the
@@ -439,16 +553,85 @@ func (d *DagRef) markRegistered() {
 			}
 		}
 	}
+	d.checkLoopReadsLocked()
 	if cycle := d.cycleLocked(); cycle != nil {
 		panic(cycleMessage(d.dagID, cycle, nil))
 	}
+	// The gate of a loop becomes its only way out before the group edges are expanded, so that an
+	// edge from a group that holds a loop leaves from the gate, as Python's create_loop has moved
+	// the edges by then.
+	undoLoops := d.rewireLoopExitsLocked()
 	expanded := d.expandGroupEdgesLocked()
 	if cycle := d.cycleLocked(); cycle != nil {
 		through := groupEdgesOn(cycle, expanded)
+		gates := d.loopGatesOnLocked(cycle)
 		d.removeEdgesLocked(expanded)
-		panic(cycleMessage(d.dagID, cycle, through))
+		undoLoops()
+		panic(cycleMessage(d.dagID, cycle, through) + gates)
+	}
+	if err := d.checkGroupExitsLocked(); err != nil {
+		d.removeEdgesLocked(expanded)
+		undoLoops()
+		panic(fmt.Sprintf("airflow.BundleRef.Register: Dag %q: %v", d.dagID, err))
+	}
+	if err := d.checkSetupDownstreamLocked(); err != nil {
+		d.removeEdgesLocked(expanded)
+		undoLoops()
+		panic(fmt.Sprintf("airflow.BundleRef.Register: Dag %q: %v", d.dagID, err))
 	}
 	d.registered = true
+}
+
+// checkGroupExitsLocked rejects an edge out of a group that holds tasks but leaves from none of
+// them, and finds no task upstream of the group, or among the last tasks of a group that holds it
+// or upstream of that group, either. Only setups and teardowns leave a group like that, since a
+// teardown is never a last task and the edge from a teardown back to its setups is not followed.
+// Python steps up to the root group instead and leaves from the last tasks of the Dag, as they
+// stand when the edge is declared: that fails with a cycle error when the edge leads to one of
+// them, and otherwise draws edges from unrelated tasks, or none. Either way the task after the
+// group does not wait for it, so the edge is rejected whatever it leads to. An edge out of a group
+// that holds no task draws nothing. A cycle inside the group is reported by the cycle check, which
+// runs first. d.mu must be held.
+func (d *DagRef) checkGroupExitsLocked() error {
+	for _, edge := range d.groupEdges {
+		group := edge.upstream.group
+		if group == nil || len(edge.upstreamTasks) > 0 || len(group.members()) == 0 {
+			continue
+		}
+		return fmt.Errorf(
+			"the edge from task group %q to %s leaves from no task: each last task of the group is a "+
+				"teardown that follows only setups, and no task is found upstream of the group or in a "+
+				"group that holds it. Add a task after the setups that is not a teardown, or an upstream "+
+				"to the group",
+			group.groupID,
+			edge.downstream.describe(),
+		)
+	}
+	return nil
+}
+
+// checkSetupDownstreamLocked ports Python's DAG.validate_setup_teardown: a task directly downstream
+// of a setup has to run with the trigger rule all_success, unless it is a teardown. An unset
+// TriggerRule is all_success. d.mu must be held.
+func (d *DagRef) checkSetupDownstreamLocked() error {
+	for _, task := range d.tasks {
+		if !task.isSetup {
+			continue
+		}
+		for _, down := range task.downstreams {
+			if down.isTeardown {
+				continue
+			}
+			if rule := down.spec.TriggerRule; rule != "" && rule != TriggerRuleAllSuccess {
+				return fmt.Errorf(
+					"task %q is downstream of setup %q and has the trigger rule %q: "+
+						"Setup tasks must be followed with trigger rule airflow.TriggerRuleAllSuccess",
+					down.taskID, task.taskID, rule,
+				)
+			}
+		}
+	}
+	return nil
 }
 
 // cycleMessage reports a cycle in the task dependencies of Dag dagID. through names the group

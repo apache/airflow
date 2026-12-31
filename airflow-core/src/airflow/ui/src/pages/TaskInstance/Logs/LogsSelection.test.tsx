@@ -20,14 +20,10 @@ import "@testing-library/jest-dom/vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 
-// Resolve the route modules during test collection, outside the per-test timeout. The detail
-// layout is the Dag route's own lazy chunk rather than part of the task instance page, so it has
-// to be named here too or the first test loads the whole Grid inside its wait for the logs.
-import "src/layouts/Details/DagDetailsRoute";
-
-import "src/pages/TaskInstance";
-
 import { AppWrapper } from "src/utils/AppWrapper";
+import { preloadAppRoutes } from "src/utils/preloadAppRoutes";
+
+await preloadAppRoutes(["/dags/log_grouping/runs/manual__2025-02-18T12:19/tasks/generate"]);
 
 const ITEM_HEIGHT = 20;
 
@@ -277,7 +273,7 @@ describe("Selection pinning across scrolling", () => {
     await waitFor(() => expect(screen.getByText(/starting attempt 1 of 3/iu)).toBeInTheDocument());
 
     const anchorRow = findRow("Starting attempt 1 of 3");
-    const anchorIndex = Number(anchorRow.getAttribute("data-index"));
+    const anchorIndex = Number(anchorRow.dataset.index);
     const neighborIndex = anchorIndex + 1;
     const textNode = anchorRow.querySelector("span")?.firstChild as Node;
     const range = document.createRange();
@@ -311,7 +307,7 @@ describe("Selection pinning across scrolling", () => {
     await waitFor(() => expect(screen.getByText(/starting attempt 1 of 3/iu)).toBeInTheDocument());
 
     const anchorRow = findRow("Starting attempt 1 of 3");
-    const anchorIndex = Number(anchorRow.getAttribute("data-index"));
+    const anchorIndex = Number(anchorRow.dataset.index);
     const textNode = anchorRow.querySelector("span")?.firstChild as Node;
     const range = document.createRange();
 

@@ -23,8 +23,7 @@ from collections.abc import Iterable
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, Protocol
 
-from jinja2 import TemplateError
-
+from airflow.providers.common.ai.utils.notifiers import render_notifiers, send_notifications
 from airflow.providers.common.ai.utils.output_type import dump_output_to_json
 from airflow.providers.common.ai.utils.prompt import describe_prompt
 from airflow.providers.common.compat.version_compat import AIRFLOW_V_3_3_PLUS
@@ -36,12 +35,16 @@ if AIRFLOW_V_3_3_PLUS:
 
 log = logging.getLogger(__name__)
 
+TOOL_APPROVAL_TIMEOUT_DENIAL = "No reviewer answered within the approval timeout, so this call was not run."
+
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
     from pydantic_ai.messages import UserContent
 
     from airflow.providers.common.compat.notifier import BaseNotifier
+    from airflow.providers.common.compat.sdk import SkipMixin
+    from airflow.providers.standard.exceptions import HITLRejectException
     from airflow.sdk import Context
     from airflow.sdk.execution_time.hitl import HITLUser
 
@@ -109,6 +112,40 @@ def normalize_assigned_users(value: Any, *, param: str) -> list[HITLUser]:
     return users
 
 
+def validate_tool_approval_timeout(timeout: timedelta | None, on_timeout: str) -> None:
+    """Raise ``ValueError`` when ``tool_approval_timeout`` and ``on_tool_approval_timeout`` cannot work together."""
+    if on_timeout not in ("fail", "deny"):
+        raise ValueError(f"on_tool_approval_timeout must be 'fail' or 'deny', got {on_timeout!r}.")
+    if timeout is not None and timeout <= timedelta(0):
+        raise ValueError(f"tool_approval_timeout must be positive, got {timeout!r}.")
+    if on_timeout == "deny" and timeout is None:
+        raise ValueError("on_tool_approval_timeout='deny' needs a tool_approval_timeout to fire.")
+
+
+def skip_downstream_on_reject(
+    operator: SkipMixin,
+    context: Context,
+    error: HITLRejectException,
+    *,
+    ignore_downstream_trigger_rules: bool,
+) -> None:
+    """
+    Skip the downstream tasks of a rejected review, except teardowns.
+
+    Skips every downstream task with *ignore_downstream_trigger_rules*, else only the direct ones.
+    On an unmapped task ``skip()`` hands the skip to the supervisor by raising; on a mapped one it
+    records the skip in XCom and returns.
+    """
+    operator.log.info("%s Skipping downstream tasks...", error)
+    task = context["task"]
+    tasks = (
+        task.get_flat_relatives(upstream=False)
+        if ignore_downstream_trigger_rules
+        else task.get_direct_relatives(upstream=False)
+    )
+    operator.skip(ti=context["ti"], tasks=(t for t in tasks if not t.is_teardown))
+
+
 class DeferForApprovalProtocol(Protocol):
     """Protocol for defer for approval mixin."""
 
@@ -147,13 +184,17 @@ class LLMApprovalMixin:
     learns about it without watching the Required Actions page, the way
     :class:`~airflow.providers.standard.operators.hitl.HITLOperator` does with
     ``notifiers``.  The review ``subject`` and ``body`` are exposed as
-    ``{{ task.subject }}`` and ``{{ task.body }}`` in notifier templates.  A
-    notifier whose delivery raises is logged without failing the task, while a
-    template error fails the task.  A retry re-runs the LLM and re-notifies
-    with the regenerated output.  On Airflow 3.4+ the reopened review shows the
-    regenerated output too; on Airflow 3.1 to 3.3 it keeps the original subject,
-    body and editable output, so approving it unedited returns the first
-    attempt's output.
+    ``{{ task.subject }}`` and ``{{ task.body }}`` in notifier templates.
+    Template fields render before the review is written, so one that cannot render
+    fails the task with no review open.  A notifier that raises while sending is
+    logged without failing the task.  From Airflow 3.2.1, after 30 seconds the
+    task stops waiting for a notifier and goes on to wait for the review; a
+    message not yet sent can be lost when the task process exits.  Before 3.2.1
+    the task waits for the notifier, so set a timeout on the notifier's own
+    client.  A retry re-runs the LLM and re-notifies with the regenerated output.
+    On Airflow 3.4+ the reopened review shows the regenerated output too; on
+    Airflow 3.1 to 3.3 it keeps the original subject, body and editable output,
+    so approving it unedited returns the first attempt's output.
 
     ``approval_assigned_users`` restricts the review to the named users, the way
     :class:`~airflow.providers.standard.operators.hitl.HITLOperator` does with
@@ -167,15 +208,22 @@ class LLMApprovalMixin:
     - ``require_approval`` (``bool``)
     - ``allow_modifications`` (``bool``)
     - ``approval_timeout`` (``timedelta | None``)
-    - ``on_approval_timeout`` (``Literal["fail", "approve", "reject"]``)
-    - ``approval_notifiers`` (``Sequence[BaseNotifier]``)
-    - ``approval_assigned_users`` (``list[HITLUser]``)
     - ``prompt`` (``str`` or ``Sequence[UserContent]``)
+
+    These attributes are optional:
+
+    - ``on_approval_timeout`` (``Literal["fail", "approve", "reject"]``), default ``"fail"``
+    - ``approval_notifiers`` (``Sequence[BaseNotifier]``), default empty
+    - ``approval_assigned_users`` (``list[HITLUser]``), default empty
     """
 
     APPROVE = "Approve"
     REJECT = "Reject"
     TIMEOUT_DEFAULTS: ClassVar[dict[str, list[str]]] = {"approve": [APPROVE], "reject": [REJECT]}
+
+    on_approval_timeout: Literal["fail", "approve", "reject"] = "fail"
+    approval_notifiers: Sequence[BaseNotifier] = ()
+    approval_assigned_users: list[HITLUser] = []
 
     def validate_approval_prompt(self: DeferForApprovalProtocol) -> None:
         """Check the prompt before the review opens; the default accepts every prompt."""
@@ -254,6 +302,11 @@ class LLMApprovalMixin:
                 },
             }
 
+        self.subject = subject
+        self.body = body
+        # Before the request exists, so a template that cannot render leaves no review nobody was told about.
+        notifications = render_notifiers(self.approval_notifiers, context, task=self)
+
         upsert_hitl_detail(
             ti_id=ti_id,
             options=[LLMApprovalMixin.APPROVE, LLMApprovalMixin.REJECT],
@@ -265,15 +318,7 @@ class LLMApprovalMixin:
             assigned_users=self.approval_assigned_users,
         )
 
-        self.subject = subject
-        self.body = body
-        for notifier in self.approval_notifiers:
-            try:
-                notifier({**context})
-            except TemplateError:
-                raise
-            except Exception:
-                log.exception("Approval notifier %s failed; the review stays open", notifier)
+        send_notifications(notifications)
 
         continuation: dict[str, Any] = {"generated_output": output}
         if decision is not None:

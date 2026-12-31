@@ -75,6 +75,7 @@ def test_asset(session):
         uri="s3://bucket/key",
         group="asset",
         extra={"foo": "bar"},
+        description="One row per order",
         created_at=DEFAULT_DATE,
         updated_at=DEFAULT_DATE,
     )
@@ -236,6 +237,7 @@ class TestGetAssetEventByAsset:
                     "created_dagruns": [],
                     "asset": {
                         "extra": {"foo": "bar"},
+                        "description": "One row per order",
                         "group": "asset",
                         "name": "test_get_asset_by_name",
                         "uri": "s3://bucket/key",
@@ -252,6 +254,7 @@ class TestGetAssetEventByAsset:
                     "source_map_index": -1,
                     "asset": {
                         "extra": {"foo": "bar"},
+                        "description": "One row per order",
                         "group": "asset",
                         "name": "test_get_asset_by_name",
                         "uri": "s3://bucket/key",
@@ -269,6 +272,7 @@ class TestGetAssetEventByAsset:
                     "source_map_index": -1,
                     "asset": {
                         "extra": {"foo": "bar"},
+                        "description": "One row per order",
                         "group": "asset",
                         "name": "test_get_asset_by_name",
                         "uri": "s3://bucket/key",
@@ -306,6 +310,7 @@ class TestGetAssetEventByAsset:
                     "source_map_index": -1,
                     "asset": {
                         "extra": {"foo": "bar"},
+                        "description": "One row per order",
                         "group": "asset",
                         "name": "test_get_asset_by_name",
                         "uri": "s3://bucket/key",
@@ -323,6 +328,7 @@ class TestGetAssetEventByAsset:
                     "source_map_index": -1,
                     "asset": {
                         "extra": {"foo": "bar"},
+                        "description": "One row per order",
                         "group": "asset",
                         "name": "test_get_asset_by_name",
                         "uri": "s3://bucket/key",
@@ -360,6 +366,7 @@ class TestGetAssetEventByAsset:
                     "source_map_index": -1,
                     "asset": {
                         "extra": {"foo": "bar"},
+                        "description": "One row per order",
                         "group": "asset",
                         "name": "test_get_asset_by_name",
                         "uri": "s3://bucket/key",
@@ -377,6 +384,7 @@ class TestGetAssetEventByAsset:
                     "source_map_index": -1,
                     "asset": {
                         "extra": {"foo": "bar"},
+                        "description": "One row per order",
                         "group": "asset",
                         "name": "test_get_asset_by_name",
                         "uri": "s3://bucket/key",
@@ -419,6 +427,7 @@ class TestGetAssetEventByAsset:
                     "source_map_index": -1,
                     "asset": {
                         "extra": {"foo": "bar"},
+                        "description": "One row per order",
                         "group": "asset",
                         "name": "test_get_asset_by_name",
                         "uri": "s3://bucket/key",
@@ -456,6 +465,7 @@ class TestGetAssetEventByAsset:
                     "source_map_index": -1,
                     "asset": {
                         "extra": {"foo": "bar"},
+                        "description": "One row per order",
                         "group": "asset",
                         "name": "test_get_asset_by_name",
                         "uri": "s3://bucket/key",
@@ -473,6 +483,7 @@ class TestGetAssetEventByAsset:
                     "source_map_index": -1,
                     "asset": {
                         "extra": {"foo": "bar"},
+                        "description": "One row per order",
                         "group": "asset",
                         "name": "test_get_asset_by_name",
                         "uri": "s3://bucket/key",
@@ -490,6 +501,7 @@ class TestGetAssetEventByAsset:
                     "source_map_index": -1,
                     "asset": {
                         "extra": {"foo": "bar"},
+                        "description": "One row per order",
                         "group": "asset",
                         "name": "test_get_asset_by_name",
                         "uri": "s3://bucket/key",
@@ -527,6 +539,7 @@ class TestGetAssetEventByAsset:
                     "source_map_index": -1,
                     "asset": {
                         "extra": {"foo": "bar"},
+                        "description": "One row per order",
                         "group": "asset",
                         "name": "test_get_asset_by_name",
                         "uri": "s3://bucket/key",
@@ -564,6 +577,7 @@ class TestGetAssetEventByAsset:
                     "source_map_index": -1,
                     "asset": {
                         "extra": {"foo": "bar"},
+                        "description": "One row per order",
                         "group": "asset",
                         "name": "test_get_asset_by_name",
                         "uri": "s3://bucket/key",
@@ -595,6 +609,7 @@ class TestGetAssetEventByAssetAlias:
                     "source_map_index": -1,
                     "asset": {
                         "extra": {"foo": "bar"},
+                        "description": "One row per order",
                         "group": "asset",
                         "name": "test_get_asset_by_name",
                         "uri": "s3://bucket/key",
@@ -612,6 +627,7 @@ class TestGetAssetEventByAssetAlias:
                     "source_map_index": -1,
                     "asset": {
                         "extra": {"foo": "bar"},
+                        "description": "One row per order",
                         "group": "asset",
                         "name": "test_get_asset_by_name",
                         "uri": "s3://bucket/key",
@@ -629,6 +645,7 @@ class TestGetAssetEventByAssetAlias:
                     "source_map_index": -1,
                     "asset": {
                         "extra": {"foo": "bar"},
+                        "description": "One row per order",
                         "group": "asset",
                         "name": "test_get_asset_by_name",
                         "uri": "s3://bucket/key",

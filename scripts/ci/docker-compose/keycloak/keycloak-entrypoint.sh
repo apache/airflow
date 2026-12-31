@@ -22,6 +22,10 @@ cd /opt/keycloak/bin/ || exit
 
 http_port="${KC_HOSTNAME_PORT}"
 
+# A restart after a failed setup must not find it.
+setup_done_file=/tmp/airflow-setup-done
+rm -f "${setup_done_file}"
+
 # Start Keycloak in the background
 ./kc.sh start-dev --http-port="$http_port" &
 
@@ -94,6 +98,7 @@ else
 EOF
 fi
 echo "Configuring complete!"
+touch "${setup_done_file}"
 
 # Keep the container running
 wait

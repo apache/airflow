@@ -88,7 +88,7 @@ EXAMPLE_TRANSPORT_SPARK_PROPERTIES = {
     "spark.openlineage.transport.url": "https://some-custom.url",
     "spark.openlineage.transport.endpoint": "/api/custom",
     "spark.openlineage.transport.auth.type": "api_key",
-    "spark.openlineage.transport.auth.apiKey": "Bearer secret_123",
+    "spark.openlineage.transport.auth.apiKey": "secret_123",
     "spark.openlineage.transport.compression": "gzip",
     "spark.openlineage.transport.headers.key1": "val1",
     "spark.openlineage.transport.headers.key2": "val2",
@@ -102,7 +102,7 @@ EXAMPLE_COMPOSITE_TRANSPORT_SPARK_PROPERTIES = {
     "spark.openlineage.transport.transports.http.url": "https://some-custom.url",
     "spark.openlineage.transport.transports.http.endpoint": "/api/custom",
     "spark.openlineage.transport.transports.http.auth.type": "api_key",
-    "spark.openlineage.transport.transports.http.auth.apiKey": "Bearer secret_123",
+    "spark.openlineage.transport.transports.http.auth.apiKey": "secret_123",
     "spark.openlineage.transport.transports.http.compression": "gzip",
     "spark.openlineage.transport.transports.http.headers.key1": "val1",
     "spark.openlineage.transport.transports.http.headers.key2": "val2",
@@ -124,6 +124,26 @@ def test_get_transport_information_as_spark_properties(mock_ol_listener):
     )
     result = _get_transport_information_as_spark_properties()
     assert result == EXAMPLE_TRANSPORT_SPARK_PROPERTIES
+
+
+@patch("airflow.providers.openlineage.utils.spark.get_openlineage_listener")
+def test_get_transport_information_as_spark_properties_does_not_inject_jwt_api_key(mock_ol_listener):
+    config = {
+        **EXAMPLE_HTTP_TRANSPORT_CONFIG,
+        "auth": {
+            "type": "jwt",
+            "apiKey": "jwt_exchange_key",
+            "tokenEndpoint": "https://auth.example.com/token",
+        },
+    }
+    fake_listener = mock.MagicMock()
+    mock_ol_listener.return_value = fake_listener
+    fake_listener.adapter.get_or_create_openlineage_client.return_value.transport = HttpTransport(
+        HttpConfig.from_dict(config)
+    )
+    result = _get_transport_information_as_spark_properties()
+    assert not any(key.startswith("spark.openlineage.transport.auth.") for key in result)
+    assert "jwt_exchange_key" not in result.values()
 
 
 @patch("airflow.providers.openlineage.utils.spark.get_openlineage_listener")

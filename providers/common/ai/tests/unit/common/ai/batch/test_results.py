@@ -22,7 +22,7 @@ from collections.abc import Iterator
 from typing import Any
 
 import pytest
-from pydantic import BaseModel
+from pydantic import BaseModel, field_serializer
 
 from airflow.providers.common.ai.batch.base import BatchAdapter, ExtractedOutput, RawResultItem
 from airflow.providers.common.ai.batch.output_schema import build_output_spec
@@ -72,6 +72,13 @@ class _FakeAdapter(BatchAdapter):
         self, idempotency_key: str, input_fingerprint: str, not_before: str
     ) -> str | None:
         return None
+
+
+class _StructuredAdapter(_FakeAdapter):
+    """Hands each item's text over as a JSON document, for tests with a structured ``output_type``."""
+
+    def extract_output(self, raw: RawResultItem, spec) -> ExtractedOutput:
+        return ExtractedOutput(kind="json_text", text=raw.raw)
 
 
 def _success_item(index: int, text: str) -> RawResultItem:
@@ -263,10 +270,6 @@ class TestStreamResultsToJsonlReconciliation:
 
         spec = build_output_spec(DiagnosisModel)
 
-        class _StructuredAdapter(_FakeAdapter):
-            def extract_output(self, raw: RawResultItem, spec) -> ExtractedOutput:
-                return ExtractedOutput(kind="json_text", text=raw.raw)
-
         items = [
             _success_item(0, '{"age": 30}'),
             _errored_item(1),
@@ -309,6 +312,36 @@ class TestStreamResultsToJsonlReconciliation:
         )
         assert manifest["request_count"] == sum(manifest["counts"].values())
         assert manifest["counts"]["invalid_output"] == 1
+
+    def test_item_that_fails_to_serialize_does_not_stop_the_merge(self, destination):
+        class Temperature(BaseModel):
+            celsius: float
+
+            @field_serializer("celsius")
+            def serialize_celsius(self, celsius: float) -> float:
+                if celsius < -273.15:
+                    raise ValueError("below absolute zero")
+                return celsius
+
+        adapter = _StructuredAdapter(
+            [_success_item(0, '{"celsius": -300.0}'), _success_item(1, '{"celsius": 21.5}')]
+        )
+
+        counts, _ = stream_results_to_jsonl(
+            adapter=adapter,
+            batch_id="batch_1",
+            output_spec=build_output_spec(Temperature),
+            request_count=2,
+            custom_id_prefix="abc1234567890123",
+            destination=destination,
+        )
+
+        assert {row["index"]: row["status"] for row in _read_jsonl(destination)} == {
+            0: "invalid_output",
+            1: "success",
+        }
+        assert counts["success"] == 1
+        assert counts["invalid_output"] == 1
 
 
 class TestStreamResultsToJsonlRowContent:

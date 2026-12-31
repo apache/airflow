@@ -3,6 +3,73 @@
   "api_version": "2027-02-28",
   "description": "Apache Airflow SDK Supervisor Schema",
   "$defs": {
+    "ArgBindingsFailed": {
+      "description": "The Python sidecar could not resolve a mapped task's arguments, and what to do about it.",
+      "properties": {
+        "type": {
+          "const": "ArgBindingsFailed",
+          "default": "ArgBindingsFailed",
+          "title": "Type",
+          "type": "string"
+        },
+        "outcome": {
+          "enum": [
+            "skip",
+            "fail",
+            "fail_without_retry"
+          ],
+          "title": "Outcome",
+          "type": "string"
+        },
+        "error": {
+          "title": "Error",
+          "type": "string"
+        }
+      },
+      "required": [
+        "outcome",
+        "error"
+      ],
+      "title": "ArgBindingsFailed",
+      "type": "object"
+    },
+    "ArgBindingsResult": {
+      "description": "A mapped task's arguments at this map index, as the Python sidecar resolved them.",
+      "properties": {
+        "type": {
+          "const": "ArgBindingsResult",
+          "default": "ArgBindingsResult",
+          "title": "Type",
+          "type": "string"
+        },
+        "bindings": {
+          "items": {
+            "discriminator": {
+              "mapping": {
+                "literal": "#/$defs/ResolvedLiteralArgBinding",
+                "sequence": "#/$defs/XComSequenceArgBinding"
+              },
+              "propertyName": "kind"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/$defs/ResolvedLiteralArgBinding"
+              },
+              {
+                "$ref": "#/$defs/XComSequenceArgBinding"
+              }
+            ]
+          },
+          "title": "Bindings",
+          "type": "array"
+        }
+      },
+      "required": [
+        "bindings"
+      ],
+      "title": "ArgBindingsResult",
+      "type": "object"
+    },
     "AssetAliasReferenceAssetEventDagRun": {
       "additionalProperties": false,
       "description": "Schema for AssetAliasModel used in AssetEventDagRunReference.",
@@ -230,6 +297,18 @@
           ],
           "default": null,
           "title": "Extra"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
         }
       },
       "required": [
@@ -276,6 +355,18 @@
           ],
           "default": null,
           "title": "Extra"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
         },
         "type": {
           "const": "AssetResult",
@@ -453,6 +544,29 @@
         "name"
       ],
       "title": "BundleInfo",
+      "type": "object"
+    },
+    "BundleParseContext": {
+      "description": "The accepted settings that the files of a Dag bundle are parsed with.",
+      "properties": {
+        "importers": {
+          "$ref": "#/$defs/JsonValue",
+          "default": null
+        },
+        "team_name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Team Name"
+        }
+      },
+      "title": "BundleParseContext",
       "type": "object"
     },
     "ClearAssetStateStoreByName": {
@@ -974,6 +1088,17 @@
         "bundle_name": {
           "title": "Bundle Name",
           "type": "string"
+        },
+        "bundle_config": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BundleParseContext"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "callback_requests": {
           "items": {
@@ -1961,6 +2086,29 @@
       ],
       "title": "ErrorType",
       "type": "string"
+    },
+    "EvaluateRetryPolicy": {
+      "description": "Ask a Python retry policy what to do with a failed task. The reply is ``RetryDecisionResult``.",
+      "properties": {
+        "type": {
+          "const": "EvaluateRetryPolicy",
+          "default": "EvaluateRetryPolicy",
+          "title": "Type",
+          "type": "string"
+        },
+        "error": {
+          "$ref": "#/$defs/LangSdkError"
+        },
+        "ref": {
+          "$ref": "#/$defs/PythonRetryPolicyRef"
+        }
+      },
+      "required": [
+        "error",
+        "ref"
+      ],
+      "title": "EvaluateRetryPolicy",
+      "type": "object"
     },
     "ExternalClearTargetPayload": {
       "additionalProperties": false,
@@ -2965,6 +3113,31 @@
           "title": "Include Prior Dates",
           "type": "boolean"
         },
+        "region_id": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Region Id"
+        },
+        "region_index": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Region Index"
+        },
         "type": {
           "const": "GetXCom",
           "default": "GetXCom",
@@ -3143,6 +3316,25 @@
         "step"
       ],
       "title": "GetXComSequenceSlice",
+      "type": "object"
+    },
+    "GroupArg": {
+      "description": "The expand argument of an enclosing mapped task group that a ``param`` binding reads.",
+      "properties": {
+        "group_id": {
+          "title": "Group Id",
+          "type": "string"
+        },
+        "key": {
+          "title": "Key",
+          "type": "string"
+        }
+      },
+      "required": [
+        "group_id",
+        "key"
+      ],
+      "title": "GroupArg",
       "type": "object"
     },
     "HITLDetailRequestResult": {
@@ -3376,6 +3568,63 @@
         "boolean",
         "null"
       ]
+    },
+    "KwargsArgBinding": {
+      "description": "A Dag definition's own task only: this index's ``expand_kwargs()`` dict, which the runtime spreads.\n\nHas no name; the binding it resolves to is named ``**``.",
+      "properties": {
+        "kind": {
+          "const": "kwargs",
+          "title": "Kind",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "title": "KwargsArgBinding",
+      "type": "object"
+    },
+    "LangSdkError": {
+      "description": "An error a Lang SDK runtime caught, as much of it as a Python retry policy may see.",
+      "properties": {
+        "language": {
+          "minLength": 1,
+          "title": "Language",
+          "type": "string"
+        },
+        "error_types": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Error Types",
+          "type": "array"
+        },
+        "message": {
+          "title": "Message",
+          "type": "string"
+        },
+        "stack": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Stack"
+        }
+      },
+      "required": [
+        "language",
+        "error_types",
+        "message"
+      ],
+      "title": "LangSdkError",
+      "type": "object"
     },
     "LazyDeserializedDAG": {
       "description": "Lazily build information from the serialized DAG structure.\n\nAn object that will present \"enough\" of the DAG like interface to update DAG db models etc, without having\nto deserialize the full DAG and Task hierarchy.",
@@ -3759,6 +4008,28 @@
       "title": "PutVariable",
       "type": "object"
     },
+    "PythonRetryPolicyRef": {
+      "description": "A Python retry policy the Dag names by import path.",
+      "properties": {
+        "path": {
+          "title": "Path",
+          "type": "string"
+        },
+        "kwargs": {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "default": {},
+          "title": "Kwargs",
+          "type": "object"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "title": "PythonRetryPolicyRef",
+      "type": "object"
+    },
     "RescheduleTask": {
       "additionalProperties": false,
       "description": "Update a task instance state to reschedule/up_for_reschedule.",
@@ -3803,6 +4074,197 @@
         }
       },
       "title": "ResendLoggingFD",
+      "type": "object"
+    },
+    "ResolveArgBindings": {
+      "description": "Have the Python sidecar resolve a Dag definition's task arguments at this map index.",
+      "properties": {
+        "type": {
+          "const": "ResolveArgBindings",
+          "default": "ResolveArgBindings",
+          "title": "Type",
+          "type": "string"
+        },
+        "dag": {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "title": "Dag",
+          "type": "object"
+        }
+      },
+      "required": [
+        "dag"
+      ],
+      "title": "ResolveArgBindings",
+      "type": "object"
+    },
+    "ResolvedLiteralArgBinding": {
+      "description": "A task argument at one map index, with what the runtime still has to do to it.",
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "value_schema": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ArgValueSchema"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "kind": {
+          "const": "literal",
+          "title": "Kind",
+          "type": "string"
+        },
+        "value": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/JsonValue"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "from_default": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": false,
+          "title": "From Default"
+        },
+        "apply_map": {
+          "default": false,
+          "title": "Apply Map",
+          "type": "boolean"
+        },
+        "kwarg": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Kwarg"
+        },
+        "fallback": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/JsonValue"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "spread": {
+          "default": false,
+          "title": "Spread",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name",
+        "kind"
+      ],
+      "title": "ResolvedLiteralArgBinding",
+      "type": "object"
+    },
+    "RetryAction": {
+      "description": "What should happen after a failure.",
+      "enum": [
+        "retry",
+        "fail",
+        "default",
+        "reschedule"
+      ],
+      "title": "RetryAction",
+      "type": "string"
+    },
+    "RetryDecisionResult": {
+      "description": "The supervisor's reply to ``EvaluateRetryPolicy``: what to do with the failed task.\n\nIt checks the reschedule bounds as ``RetryDecision`` does, and is stricter about the delay: a delay is only\nfor ``retry`` and ``reschedule``, and has to be finite and at least 0.",
+      "properties": {
+        "type": {
+          "const": "RetryDecisionResult",
+          "default": "RetryDecisionResult",
+          "title": "Type",
+          "type": "string"
+        },
+        "action": {
+          "$ref": "#/$defs/RetryAction"
+        },
+        "retry_delay_seconds": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Retry Delay Seconds"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reason"
+        },
+        "max_reschedules": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Max Reschedules"
+        },
+        "reschedule_timeout_seconds": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reschedule Timeout Seconds"
+        }
+      },
+      "required": [
+        "action"
+      ],
+      "title": "RetryDecisionResult",
       "type": "object"
     },
     "RetryTask": {
@@ -4447,6 +4909,15 @@
       "title": "TaskInstanceState",
       "type": "string"
     },
+    "TaskParamSource": {
+      "description": "Who declared a param of a stub task.",
+      "enum": [
+        "dag",
+        "task"
+      ],
+      "title": "TaskParamSource",
+      "type": "string"
+    },
     "TaskRescheduleStartDate": {
       "description": "Response containing the first reschedule date for a task instance.",
       "properties": {
@@ -5006,10 +5477,66 @@
       "title": "LiteralArgBinding",
       "type": "object"
     },
+    "ParamArgBinding": {
+      "description": "A parameter whose value differs per map index.",
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "value_schema": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ArgValueSchema"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "kind": {
+          "const": "param",
+          "title": "Kind",
+          "type": "string"
+        },
+        "default": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/JsonValue"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "group_arg": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GroupArg"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "name",
+        "kind"
+      ],
+      "title": "ParamArgBinding",
+      "type": "object"
+    },
     "TaskArgBinding": {
       "discriminator": {
         "mapping": {
+          "kwargs": "#/$defs/KwargsArgBinding",
           "literal": "#/$defs/LiteralArgBinding",
+          "param": "#/$defs/ParamArgBinding",
+          "sequence": "#/$defs/XComSequenceArgBinding",
           "xcom": "#/$defs/XComArgBinding"
         },
         "propertyName": "kind"
@@ -5020,6 +5547,15 @@
         },
         {
           "$ref": "#/$defs/LiteralArgBinding"
+        },
+        {
+          "$ref": "#/$defs/XComSequenceArgBinding"
+        },
+        {
+          "$ref": "#/$defs/ParamArgBinding"
+        },
+        {
+          "$ref": "#/$defs/KwargsArgBinding"
         }
       ],
       "title": "TaskArgBinding"
@@ -5058,6 +5594,42 @@
         "task_id"
       ],
       "title": "XComArgBinding",
+      "type": "object"
+    },
+    "XComSequenceArgBinding": {
+      "description": "A mapped producer's whole output, read as a lazy sequence.",
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "value_schema": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ArgValueSchema"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "kind": {
+          "const": "sequence",
+          "title": "Kind",
+          "type": "string"
+        },
+        "task_id": {
+          "title": "Task Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "kind",
+        "task_id"
+      ],
+      "title": "XComSequenceArgBinding",
       "type": "object"
     },
     "AssetEventDagRunReference": {
@@ -5552,6 +6124,18 @@
           "default": null,
           "title": "Arg Bindings"
         },
+        "needs_mapped_length": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Needs Mapped Length"
+        },
         "execution_timeout": {
           "anyOf": [
             {
@@ -5564,6 +6148,27 @@
           "default": null,
           "description": "The execution_timeout in seconds set on a task a language SDK runs, from its serialized Dag. Unset when the task sets none. Zero means no timeout and a negative value has already elapsed, as for a Python task. A Python task runs its own timer in the task runner instead, and gets no value here.",
           "title": "Execution Timeout"
+        },
+        "params": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "$ref": "#/$defs/TaskParam"
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "TaskParams"
+        },
+        "returns_dag_result": {
+          "default": false,
+          "description": "Whether the task's return value is part of the Dag run's result. Set only for a task a language SDK runs, from its serialized Dag. The runtime sends dag_result on the XComs it pushes when it is true.",
+          "title": "Returns Dag Result",
+          "type": "boolean"
         },
         "multi_team": {
           "default": false,
@@ -5661,6 +6266,52 @@
         "dag_version_id"
       ],
       "title": "TaskInstance",
+      "type": "object"
+    },
+    "TaskParam": {
+      "description": "One param of a stub task, as its serialized Dag stores it.",
+      "properties": {
+        "value": {
+          "$ref": "#/$defs/JsonValue",
+          "default": null
+        },
+        "required": {
+          "default": false,
+          "title": "Required",
+          "type": "boolean"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        },
+        "json_schema": {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "title": "Json Schema",
+          "type": "object"
+        },
+        "source": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TaskParamSource"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "title": "TaskParam",
       "type": "object"
     }
   }

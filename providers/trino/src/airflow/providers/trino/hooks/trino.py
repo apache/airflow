@@ -47,6 +47,15 @@ else:
 
 if TYPE_CHECKING:
     from airflow.models import Connection
+    from airflow.sdk.execution_time.secrets_masker import mask_secret
+else:
+    try:
+        from airflow.sdk.log import mask_secret
+    except ImportError:
+        try:
+            from airflow.sdk.execution_time.secrets_masker import mask_secret
+        except ImportError:
+            from airflow.utils.log.secrets_masker import mask_secret
 
 T = TypeVar("T")
 
@@ -83,6 +92,34 @@ def _boolify(value):
             return False
         if value.lower() == "true":
             return True
+    return value
+
+
+def _get_extra_credential(value: Any) -> list | None:
+    """
+    Return the ``extra_credential`` extra as a list of name and value pairs.
+
+    The connection form stores the field as a string holding the list as JSON, while
+    connections created otherwise may hold the list itself. Each credential value is
+    registered with the secrets masker.
+    """
+    if not value:
+        return None
+    error_message = "The 'extra_credential' connection extra must be a JSON list of name and value pairs."
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except json.JSONDecodeError:
+            raise ValueError(error_message) from None
+    if not value:
+        return None
+    if not isinstance(value, list) or not all(
+        isinstance(item, (list, tuple)) and len(item) == 2 and all(isinstance(part, str) for part in item)
+        for item in value
+    ):
+        raise ValueError(error_message)
+    for _, credential_value in value:
+        mask_secret(credential_value)
     return value
 
 
@@ -204,6 +241,17 @@ class TrinoHook(DbApiHook):
             if user is None:
                 user = db.login
         http_headers = {"X-Trino-Client-Info": generate_trino_client_info()}
+        connect_kwargs: dict[str, Any] = {}
+        if _boolify(extra.get("allow_insecure_auth", False)):
+            self.log.warning(
+                "Connection %r has 'allow_insecure_auth' enabled. This disables the Trino client's "
+                "requirement to use HTTPS for authentication, so credentials may be sent in cleartext "
+                "over plain HTTP. Only use it when the transport is encrypted below the application "
+                "layer (for example, by an mTLS service mesh sidecar).",
+                db.conn_id,
+            )
+            # Only passed when enabled: trino<0.340.0 does not accept this keyword.
+            connect_kwargs["allow_insecure_auth"] = True
         trino_conn = trino.dbapi.connect(
             host=db.host,
             port=db.port,
@@ -219,8 +267,9 @@ class TrinoHook(DbApiHook):
             session_properties=extra.get("session_properties") or None,
             client_tags=extra.get("client_tags") or None,
             timezone=extra.get("timezone") or None,
-            extra_credential=extra.get("extra_credential") or None,
+            extra_credential=_get_extra_credential(extra.get("extra_credential")),
             roles=extra.get("roles") or None,
+            **connect_kwargs,
         )
 
         return trino_conn
@@ -270,7 +319,7 @@ class TrinoHook(DbApiHook):
         column_descriptions = cursor.description
         if data:
             df = pd.DataFrame(data, **kwargs)
-            df.rename(columns={n: c[0] for n, c in zip(df.columns, column_descriptions)}, inplace=True)
+            df = df.rename(columns={n: c[0] for n, c in zip(df.columns, column_descriptions)})
         else:
             df = pd.DataFrame(**kwargs)
         return df
@@ -443,7 +492,8 @@ class TrinoHook(DbApiHook):
         if "schema" in extra:
             extra.pop("schema")
 
-        query_params = {k: str(v) for k, v in extra.items() if v is not None}
+        extra = {k: _boolify(v) for k, v in extra.items() if v is not None}
+        query_params = {k: json.dumps(v) if isinstance(v, bool) else str(v) for k, v in extra.items()}
         if query_params:
             uri = f"{uri}?{urlencode(query_params)}"
 
