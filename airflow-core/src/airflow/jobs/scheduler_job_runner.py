@@ -4768,6 +4768,21 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
         ):
             return False, None
 
+        # Lock the run and re-read its state: another scheduler may have finished it since it was loaded.
+        # A run another transaction holds comes back as None and is left for a later pass, not waited on.
+        current_state = session.scalar(
+            with_row_locks(
+                select(DagRun.state).where(DagRun.id == dag_run.id),
+                of=DagRun,
+                session=session,
+                key_share=False,
+                skip_locked=True,
+            )
+        )
+        if dag_run.state == DagRunState.RUNNING and current_state != DagRunState.RUNNING:
+            # Reported as handled, so the caller does not judge the run again from stale values.
+            return True, None
+
         unfinished_task_instances = session.scalars(
             with_row_locks(
                 select(TI)

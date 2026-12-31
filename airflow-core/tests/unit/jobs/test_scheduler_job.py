@@ -7191,6 +7191,35 @@ class TestSchedulerJob:
         assert ti_lock_calls[0].kwargs["key_share"] is False
         assert ti_lock_calls[0].kwargs["session"] is session
 
+    @mock.patch(
+        "airflow.jobs.scheduler_job_runner.with_row_locks",
+        wraps=with_row_locks,
+    )
+    def test_timed_out_dag_run_lock_skips_runs_held_by_other_schedulers(
+        self, mock_with_row_locks, dag_maker, session
+    ):
+        """The timeout path locks the DagRun with SKIP LOCKED, so two schedulers never wait on each
+        other's runs."""
+        with dag_maker(
+            dag_id="test_dagrun_timeout_locks_run",
+            dagrun_timeout=datetime.timedelta(seconds=60),
+            session=session,
+        ):
+            EmptyOperator(task_id="dummy")
+
+        dr = dag_maker.create_dagrun(start_date=timezone.utcnow() - datetime.timedelta(days=1))
+        dr.get_task_instance("dummy", session=session).state = TaskInstanceState.RUNNING
+        session.flush()
+
+        self.job_runner = SchedulerJobRunner(job=Job())
+        self.job_runner._schedule_dag_run(dr, session)
+
+        run_lock_calls = [call for call in mock_with_row_locks.mock_calls if call.kwargs.get("of") is DagRun]
+        assert len(run_lock_calls) == 1
+        assert run_lock_calls[0].kwargs["skip_locked"] is True
+        assert run_lock_calls[0].kwargs["key_share"] is False
+        assert run_lock_calls[0].kwargs["session"] is session
+
     def test_timed_out_dag_run_is_rolled_back_when_skipping_a_ti_fails(self, dag_maker, session):
         """A failure half-way through the timeout handling must not be committed as a FAILED run
         with unfinished TaskInstances."""
@@ -13038,7 +13067,7 @@ class TestSchedulerJob:
         )
         paused_run.last_scheduling_decision = timezone.utcnow() - datetime.timedelta(minutes=1)
         ti = paused_run.get_task_instances(session=session)[0]
-        ti.set_state(TaskInstanceState.RUNNING)
+        ti.set_state(TaskInstanceState.RUNNING, session=session)
         DagModel.get_dagmodel(dag.dag_id, session=session).is_paused = True
         session.flush()
 
@@ -13052,6 +13081,69 @@ class TestSchedulerJob:
         assert ti.state == TaskInstanceState.SKIPPED
         mock_send.assert_called_once()
         assert mock_send.call_args.args[1].msg == "timed_out"
+
+    def test_update_dagrun_state_for_paused_dag_keeps_timeout_committed_by_other_scheduler(
+        self, dag_maker, session
+    ):
+        """A scheduler that loaded the run as RUNNING must not overwrite another scheduler's timeout."""
+        with dag_maker(
+            "testdag",
+            dagrun_timeout=datetime.timedelta(seconds=60),
+            on_failure_callback=lambda ctx: None,
+            session=session,
+        ) as dag:
+            EmptyOperator(task_id="task1")
+
+        paused_run = dag_maker.create_dagrun(
+            logical_date=datetime.datetime(2022, 1, 1),
+            run_type=DagRunType.SCHEDULED,
+            start_date=timezone.utcnow() - datetime.timedelta(days=1),
+        )
+        paused_run.last_scheduling_decision = timezone.utcnow() - datetime.timedelta(minutes=1)
+        paused_run.get_task_instances(session=session)[0].set_state(
+            TaskInstanceState.RUNNING, session=session
+        )
+        DagModel.get_dagmodel(dag.dag_id, session=session).is_paused = True
+        session.flush()
+        run_pk = paused_run.id
+        run_id = paused_run.run_id
+
+        self.job_runner = SchedulerJobRunner(job=Job(), executors=[self.null_exec])
+        real_get_dag = self.job_runner.scheduler_dag_bag.get_dag_for_run
+
+        def commit_timeout_by_other_scheduler(*args, **kwargs):
+            # What another scheduler's committed timeout leaves in the database after this sweep read the run.
+            session.execute(
+                update(DagRun.__table__)
+                .where(DagRun.__table__.c.id == run_pk)
+                .values(state=DagRunState.FAILED)
+                .execution_options(synchronize_session=False)
+            )
+            session.execute(
+                update(TaskInstance.__table__)
+                .where(TaskInstance.__table__.c.dag_id == dag.dag_id)
+                .where(TaskInstance.__table__.c.run_id == run_id)
+                .values(state=TaskInstanceState.SKIPPED)
+                .execution_options(synchronize_session=False)
+            )
+            return real_get_dag(*args, **kwargs)
+
+        with (
+            mock.patch.object(
+                self.job_runner.scheduler_dag_bag,
+                "get_dag_for_run",
+                side_effect=commit_timeout_by_other_scheduler,
+            ),
+            mock.patch.object(self.job_runner, "_send_dag_callbacks_to_processor") as mock_send,
+        ):
+            self.job_runner._update_dag_run_state_for_paused_dags(session=session)
+
+        assert session.scalar(select(DagRun.state).where(DagRun.id == run_pk)) == DagRunState.FAILED
+        ti_state = session.scalar(
+            select(TaskInstance.state).where(TaskInstance.dag_id == dag.dag_id, TaskInstance.run_id == run_id)
+        )
+        assert ti_state == TaskInstanceState.SKIPPED
+        mock_send.assert_not_called()
 
     @time_machine.travel(DEFAULT_DATE, tick=False)
     def test_update_dagrun_state_for_paused_dag_survives_failed_flush(self, dag_maker, session, caplog):
