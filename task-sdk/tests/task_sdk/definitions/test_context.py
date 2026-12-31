@@ -37,6 +37,38 @@ from airflow.sdk.definitions.context import (
 from airflow.sdk.execution_time.context import InletEventsAccessors, set_indexed_context
 
 
+def test_context_required_and_optional_keys():
+    assert Context.__total__ is True
+    optional_keys = {
+        k
+        for k, v in Context.__annotations__.items()
+        if getattr(v, "__forward_arg__", str(v)).startswith("NotRequired[")
+    }
+    required_keys = set(Context.__annotations__.keys()) - optional_keys
+    assert {"ti", "task", "dag", "dag_run", "run_id", "task_instance"} <= required_keys
+    assert {
+        "asset_state_store",
+        "callback",
+        "data_interval_end",
+        "data_interval_start",
+        "deadline",
+        "exception",
+        "expanded_ti_count",
+        "loop",
+        "map_index_template",
+        "partition_date",
+        "partition_key",
+        "prev_data_interval_end_success",
+        "prev_data_interval_start_success",
+        "prev_end_date_success",
+        "prev_start_date_success",
+        "reason",
+        "templates_dict",
+        "test_mode",
+        "try_number",
+    } == optional_keys
+
+
 def test_context_merge_updates_empty_dict_in_place():
     context: dict = {}
     context_merge(context, {"a": 1}, templates_dict={"b": 2})
@@ -132,7 +164,7 @@ class TestCurrentContext:
         assert cloned["dag_run"].dag_id == "changed"
 
     def test_clone_context_without_inlet_events_or_dag_run(self):
-        """Context is total=False: a context built outside the runner may lack both keys and still clones."""
+        """A partial context built outside the runner may lack both keys and still clones."""
         actual = Context()
         actual.update({"params": {"p": 1}, "outlet_events": [Asset(name="a")]})
 

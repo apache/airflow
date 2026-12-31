@@ -524,11 +524,14 @@ def _execute_dag_callbacks(
     callbacks = callbacks if isinstance(callbacks, list) else [callbacks]
     ctx_from_server = request.context_from_server
 
-    context: Context = {
-        "dag": dag,
-        "run_id": request.run_id,
-        "reason": request.msg,
-    }
+    context: Context = cast(
+        "Context",
+        {
+            "dag": dag,
+            "run_id": request.run_id,
+            "reason": request.msg,
+        },
+    )
     if ctx_from_server is not None and ctx_from_server.last_ti is not None:
         try:
             task = dag.get_task(ctx_from_server.last_ti.task_id)
