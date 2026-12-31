@@ -89,7 +89,7 @@ An example usage of the DatabricksSqlOperator to perform statements from a file 
 DatabricksSqlSensor
 ===================
 
-Use the :class:`~airflow.providers.databricks.sensors.sql.DatabricksSqlSensor` to run the sensor
+Use the :class:`~airflow.providers.databricks.sensors.databricks_sql.DatabricksSqlSensor` to run the sensor
 for a table accessible via a Databricks SQL warehouse or interactive cluster.
 
 Using the Sensor
@@ -147,7 +147,7 @@ Sensors are a special type of Operator that are designed to do exactly one thing
 
 For the Databricks Partition Sensor, we check if a partition and its related value exists and if not, it waits until the partition value arrives. The waiting time and interval to check can be configured in the timeout and poke_interval parameters respectively.
 
-Use the :class:`~airflow.providers.databricks.sensors.partition.DatabricksPartitionSensor` to run the sensor
+Use the :class:`~airflow.providers.databricks.sensors.databricks_partition.DatabricksPartitionSensor` to run the sensor
 for a table accessible via a Databricks SQL warehouse or interactive cluster.
 
 Using the Sensor
