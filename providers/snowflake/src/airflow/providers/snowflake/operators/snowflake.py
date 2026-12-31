@@ -514,6 +514,7 @@ class SnowflakeSqlApiOperator(ResumableJobMixin, SQLExecuteQueryOperator):
                 token_life_time=self.token_life_time,
                 token_renewal_delta=self.token_renewal_delta,
                 cancel_on_kill=self.cancel_on_kill,
+                hook_params=self.hook_params,
             ),
             method_name="execute_complete",
         )

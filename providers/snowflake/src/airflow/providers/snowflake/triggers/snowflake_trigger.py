@@ -41,6 +41,8 @@ class SnowflakeSqlApiTrigger(BaseTrigger):
     :param cancel_on_kill: If True (default), cancel the running Snowflake queries when the user
         kills the deferred task (mark failed, clear, or mark success). Requires a version of
         ``apache-airflow`` with ``BaseTrigger.on_kill()`` support; on older versions it is inert.
+    :param hook_params: Extra keyword arguments for ``SnowflakeSqlApiHook``, such as ``authenticator``
+        or ``role``, so the triggerer connects the same way the operator did.
     """
 
     def __init__(
@@ -51,6 +53,7 @@ class SnowflakeSqlApiTrigger(BaseTrigger):
         token_life_time: timedelta,
         token_renewal_delta: timedelta,
         cancel_on_kill: bool = True,
+        hook_params: dict[str, Any] | None = None,
     ):
         super().__init__()
         self.poll_interval = poll_interval
@@ -59,6 +62,7 @@ class SnowflakeSqlApiTrigger(BaseTrigger):
         self.token_life_time = token_life_time
         self.token_renewal_delta = token_renewal_delta
         self.cancel_on_kill = cancel_on_kill
+        self.hook_params = hook_params or {}
 
     def serialize(self) -> tuple[str, dict[str, Any]]:
         """Serialize SnowflakeSqlApiTrigger arguments and classpath."""
@@ -71,6 +75,7 @@ class SnowflakeSqlApiTrigger(BaseTrigger):
                 "token_life_time": self.token_life_time,
                 "token_renewal_delta": self.token_renewal_delta,
                 "cancel_on_kill": self.cancel_on_kill,
+                "hook_params": self.hook_params,
             },
         )
 
@@ -80,6 +85,7 @@ class SnowflakeSqlApiTrigger(BaseTrigger):
             self.snowflake_conn_id,
             self.token_life_time,
             self.token_renewal_delta,
+            **self.hook_params,
         )
 
         try:
@@ -132,6 +138,7 @@ class SnowflakeSqlApiTrigger(BaseTrigger):
             self.snowflake_conn_id,
             self.token_life_time,
             self.token_renewal_delta,
+            **self.hook_params,
         )
         for query_id in self.query_ids:
             try:
@@ -151,6 +158,7 @@ class SnowflakeSqlApiTrigger(BaseTrigger):
                 self.snowflake_conn_id,
                 self.token_life_time,
                 self.token_renewal_delta,
+                **self.hook_params,
             )
 
         return await hook.get_sql_api_query_status_async(query_id)
