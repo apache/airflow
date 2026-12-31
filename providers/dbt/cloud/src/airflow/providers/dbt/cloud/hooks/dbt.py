@@ -1039,9 +1039,9 @@ class DbtCloudHook(HttpHook):
         :param step: The index of the Step in the Run to query for artifacts. The first step in the
             run has the index 1. If the step parameter is omitted, artifacts for the last step in the run will
             be returned.
-        :param path: The file path related to the artifact file. Paths are rooted at the target/ directory.
-            Use "manifest.json", "catalog.json", or "run_results.json" to download dbt-generated artifacts
-            for the run.
+        :param artifacts: List of file paths related to the artifact files. Paths are rooted at the target/
+            directory. Use "manifest.json", "catalog.json", or "run_results.json" to download dbt-generated
+            artifacts for the run.
         :param account_id: Optional. The ID of a dbt Cloud account.
 
         :return: The request response.

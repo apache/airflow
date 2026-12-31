@@ -16,16 +16,18 @@
 # under the License.
 from __future__ import annotations
 
-from enum import Enum
 from unittest.mock import ANY, MagicMock, patch
 
 import pytest
-from pydantic_ai.messages import ImageUrl
+from pydantic_ai import Agent
+from pydantic_ai.messages import ImageUrl, ModelResponse, TextPart
+from pydantic_ai.models.function import FunctionModel
 
 from airflow.providers.common.ai.decorators.llm import _LLMDecoratedOperator
 from airflow.providers.common.ai.decorators.llm_branch import _LLMBranchDecoratedOperator
 from airflow.providers.common.ai.decorators.llm_schema_compare import _LLMSchemaCompareDecoratedOperator
 from airflow.providers.common.ai.decorators.llm_sql import _LLMSQLDecoratedOperator
+from airflow.providers.common.ai.operators.llm import DecisionPolicy
 from airflow.providers.common.ai.operators.llm_schema_compare import (
     LLMSchemaCompareOperator,
     SchemaCompareResult,
@@ -38,8 +40,6 @@ if AIRFLOW_V_3_3_PLUS:
     from airflow.sdk.exceptions import TaskAwaitingInput as ApprovalPauseSignal
 else:
     ApprovalPauseSignal = TaskDeferred  # type: ignore[assignment, misc]
-
-DownstreamTasks = Enum("DownstreamTasks", {"positive": "positive"})
 
 
 class TestLLMDecoratedOperator:
@@ -119,6 +119,27 @@ class TestLLMDecoratedOperator:
         mock_agent.run_sync.assert_called_once_with(
             prompt, usage=ANY, usage_limits=None, cancellation_token=ANY
         )
+
+    @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
+    def test_fallback_policy_through_the_decorator(self, mock_hook_cls):
+        answers = iter([("unsure", 0.1), ("sure", 0.9)])
+
+        def respond(messages, info):
+            text, confidence = next(answers)
+            details = {"confidence": {"response": confidence}}
+            return ModelResponse(parts=[TextPart(content=text)], provider_details=details)
+
+        hook = mock_hook_cls.get_hook.return_value
+        hook.get_fallback_model.return_value = FunctionModel(respond)
+        hook.create_agent.side_effect = lambda **kwargs: Agent(FunctionModel(respond))
+        op = _LLMDecoratedOperator(
+            task_id="test",
+            python_callable=lambda: "p",
+            llm_conn_id="my_llm",
+            decision_policy=DecisionPolicy(min_confidence=0.7, on_uncertain="fallback"),
+        )
+
+        assert op.execute(context={}) == "sure"
 
     @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
     def test_execute_merges_op_kwargs_into_callable(
@@ -228,7 +249,7 @@ class TestLLMDecoratedOperator:
         pytest.param(
             _LLMBranchDecoratedOperator,
             {},
-            DownstreamTasks.positive,
+            "positive",
             id="llm_branch",
         ),
         pytest.param(

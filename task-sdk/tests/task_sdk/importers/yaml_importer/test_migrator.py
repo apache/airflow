@@ -252,6 +252,28 @@ def test_2027_02_28_accepts_group_argument_in_older_versions(body):
     _migrate_from_2026_10_30(**body)
 
 
+@pytest.mark.parametrize(
+    "body",
+    [
+        pytest.param({"tasks": [{"id": "a", "uses": "m:A.B"}]}, id="task"),
+        pytest.param(
+            {"templates": {"tpl": {"uses": "m:A.B"}}, "tasks": [{"id": "a", "extends": ["tpl"]}]},
+            id="template",
+        ),
+        pytest.param({"tasks": [], "schedule": {"uses": "m:A.B"}}, id="timetable"),
+    ],
+)
+def test_2027_02_28_rejects_nested_import_path_in_older_versions(body):
+    with pytest.raises(ValidationError, match=r"'module:attr' import path needs \$schema version 2027-02-28"):
+        _migrate_from_2026_10_30(**body)
+
+
+def test_2027_02_28_accepts_colon_elsewhere_in_older_versions():
+    _migrate_from_2026_10_30(
+        schedule="0 3 * * *", tasks=[{"id": "a", "uses": "m.A", "with": {"uses": "m:A"}}]
+    )
+
+
 def test_2027_02_28_rejects_dotted_task_id_after_migration():
     with pytest.raises(ValidationError, match="may not start with a dot"):
         _migrate_from_2026_10_30(tasks=[{"id": ".a"}])
@@ -353,3 +375,60 @@ def test_migration_from_oldest_runs_every_newer_converter():
         {"$schema": migrator.schema_from_version("2026-10-30"), "dag_id": "d", "tasks": []}
     )
     assert out.model_extra["trail"] == "+v2+v3"  # oldest -> both converters, oldest-to-newest
+
+
+@pytest.mark.parametrize("marker", ["$envsub", "$const"])
+@pytest.mark.parametrize(
+    "build",
+    [
+        pytest.param(lambda m: {"dag_id": m}, id="dag-id"),
+        pytest.param(lambda m: {"schedule": m}, id="schedule"),
+        pytest.param(lambda m: {"schedule": {"uses": m}}, id="timetable-uses"),
+        pytest.param(lambda m: {"tasks": [{"id": m}]}, id="task-id"),
+        pytest.param(lambda m: {"tasks": [{"id": "t", "uses": m}]}, id="uses"),
+        pytest.param(lambda m: {"tasks": [{"id": "t", "needs": [m]}]}, id="needs"),
+        pytest.param(lambda m: {"tasks": [{"id": "t", "extends": m}]}, id="extends"),
+        pytest.param(lambda m: {"templates": {"tp": {"extends": [m]}}}, id="template-extends"),
+    ],
+)
+def test_2027_02_28_rejects_document_string_markers_in_older_versions(build, marker):
+    with pytest.raises(ValidationError, match=rf"\{marker} .*needs \$schema version 2027-02-28 or later"):
+        _migrate_from_2026_10_30(**{"tasks": [], **build({marker: "${NO:-x}"})})
+
+
+@pytest.mark.parametrize("field", ["with", "run"])
+@pytest.mark.parametrize("holder", ["tasks", "templates"])
+def test_2027_02_28_rejects_envsub_argument_in_older_versions(holder, field):
+    task = {"id": "t", field: {"a": [{"b": {"$envsub": "${NO:-x}"}}]}}
+    with pytest.raises(ValidationError, match=r"\$envsub needs \$schema version 2027-02-28 or later"):
+        _migrate_from_2026_10_30(**{holder: [task] if holder == "tasks" else {"tp": task}})
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        pytest.param({"params": {"p": [{"$const": 1}]}}, id="dag"),
+        pytest.param({"tasks": [{"id": "t", "doc_md": {"$const": "x"}}]}, id="task"),
+    ],
+)
+def test_2027_02_28_rejects_const_in_untyped_keys_in_older_versions(extra):
+    with pytest.raises(ValidationError, match=r"\$const in .* needs \$schema version 2027-02-28 or later"):
+        _migrate_from_2026_10_30(**extra)
+
+
+def test_2027_02_28_keeps_envsub_mappings_literal():
+    literal = {"$envsub": "${NO}", "x": {"$envsub": 1}}
+    kept = {"$const": literal}
+    out = _migrate_from_2026_10_30(
+        params={"p": [literal], "q": 1},
+        schedule={"uses": "T", "with": {"a": literal, "b": [{"$const": 1}], "c": 2}},
+        templates={"tp": {"executor_config": literal}},
+        tasks=[{"id": "t", "extends": "tp", "params": {"p": literal}, "with": {"a": {"$const": literal}}}],
+    )
+    assert out["params"] == {"p": [kept], "q": 1}
+    assert out["schedule"] == {"uses": "T", "with": {"a": kept, "b": [{"$const": {"$const": 1}}], "c": 2}}
+    assert out["templates"] == {"tp": {"executor_config": kept}}
+    assert out["tasks"] == [
+        {"id": "t", "executor_config": kept, "params": {"p": kept}, "with": {"a": {"$const": literal}}}
+    ]
+    assert literal == {"$envsub": "${NO}", "x": {"$envsub": 1}}
