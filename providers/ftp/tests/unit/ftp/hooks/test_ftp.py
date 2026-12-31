@@ -292,7 +292,7 @@ class TestIntegrationFTPHook:
         conn.login.assert_called_once_with("user", "pass123")
         conn.set_pasv.assert_called_once_with(True)
 
-    @mock.patch("ftplib.FTP_TLS")
+    @mock.patch("ftplib.FTP_TLS", autospec=True)
     def test_ftps_custom_port_and_login(self, mock_ftp_tls):
         conn = fh.FTPSHook("ftp_custom_port_and_login").get_conn()
 
