@@ -23,10 +23,11 @@ from unittest import mock
 import pytest
 from fastapi import FastAPI, HTTPException, Request, status
 from fastapi.routing import Mount
-from sqlalchemy import select
+from sqlalchemy import delete, insert, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from airflow.api_fastapi.execution_api.security import get_team_name_dep
+from airflow.models.team import Team
 from airflow.models.variable import Variable
 from airflow.process_context import force_server_context
 
@@ -336,6 +337,105 @@ class TestPutVariable:
             response.json()["detail"][0]["msg"] == "Value error, must not contain '.' or '..' path segments"
         )
         assert session.scalars(select(Variable)).all() == []
+
+
+class TestPutVariableTeamIsolation:
+    KEY = "team_var"
+    URL = f"/execution/variables/{KEY}"
+
+    @pytest.fixture(autouse=True)
+    def teams(self, session):
+        session.add_all([Team(name="team_a"), Team(name="team_b")])
+        session.commit()
+        yield
+        session.rollback()
+        session.execute(delete(Team).where(Team.name.in_(["team_a", "team_b"])))
+        session.commit()
+
+    @pytest.fixture
+    def put_as_team(self, client, exec_app):
+        def _put(team_name):
+            exec_app.dependency_overrides[get_team_name_dep] = lambda: team_name
+            with conf_vars({("core", "multi_team"): "True"}):
+                return client.put(self.URL, json={"value": "new", "description": "new"})
+
+        yield _put
+        exec_app.dependency_overrides.pop(get_team_name_dep, None)
+
+    def _create_variable(self, session, team_name):
+        session.add(Variable(key=self.KEY, val="old", description="old", team_name=team_name))
+        session.commit()
+
+    def _assert_variable(self, session, value, team_name):
+        session.expire_all()
+        variable = session.scalar(select(Variable).where(Variable.key == self.KEY))
+        assert (variable.val, variable.description, variable.team_name) == (value, value, team_name)
+
+    @pytest.mark.parametrize("team_name", ["team_a", None])
+    def test_creates_variable_for_caller_team(self, put_as_team, session, team_name):
+        response = put_as_team(team_name)
+
+        assert response.status_code == 201
+        self._assert_variable(session, "new", team_name)
+
+    @pytest.mark.parametrize("team_name", ["team_a", None])
+    def test_overwrites_variable_with_same_owner(self, put_as_team, session, team_name):
+        self._create_variable(session, team_name)
+
+        response = put_as_team(team_name)
+
+        assert response.status_code == 201
+        self._assert_variable(session, "new", team_name)
+
+    @pytest.mark.parametrize(
+        ("caller", "owner"),
+        [
+            pytest.param("team_b", "team_a", id="other-team"),
+            pytest.param("team_b", None, id="global-variable"),
+            pytest.param(None, "team_a", id="teamless-caller"),
+        ],
+    )
+    def test_rejects_overwrite_of_variable_with_other_owner(self, put_as_team, session, caller, owner):
+        self._create_variable(session, owner)
+
+        response = put_as_team(caller)
+
+        assert response.status_code == 403
+        assert response.json()["detail"]["reason"] == "access_denied"
+        self._assert_variable(session, "old", owner)
+
+    def test_concurrent_insert_by_same_team_is_updated(self, session):
+        begin_nested = session.begin_nested
+
+        def insert_competing_row():
+            session.execute(
+                insert(Variable).values(key=self.KEY, val="old", is_encrypted=False, team_name="team_a")
+            )
+            return begin_nested()
+
+        with (
+            conf_vars({("core", "multi_team"): "True"}),
+            mock.patch.object(session, "begin_nested", autospec=True, side_effect=insert_competing_row),
+        ):
+            Variable.set(
+                key=self.KEY,
+                value="new",
+                description="new",
+                team_name="team_a",
+                session=session,
+                enforce_team_ownership=True,
+            )
+
+        self._assert_variable(session, "new", "team_a")
+
+    def test_overwrite_ignores_owner_without_multi_team(self, client, session):
+        self._create_variable(session, "team_a")
+
+        with conf_vars({("core", "multi_team"): "False"}):
+            response = client.put(self.URL, json={"value": "new", "description": "new"})
+
+        assert response.status_code == 201
+        self._assert_variable(session, "new", "team_a")
 
 
 class TestGetVariableKeys:
