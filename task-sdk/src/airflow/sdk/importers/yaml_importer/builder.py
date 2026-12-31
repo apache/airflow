@@ -55,7 +55,6 @@ from airflow.sdk.definitions._internal.expandinput import MappedArgument
 from airflow.sdk.definitions.context import KNOWN_CONTEXT_KEYS
 from airflow.sdk.definitions.decorators.task_group import build_group_expand, build_group_expand_kwargs
 from airflow.sdk.definitions.taskgroup import MappedTaskGroup
-from airflow.sdk.definitions.xcom_arg import LiteralKeysXComArg
 from airflow.sdk.importers.yaml_importer.coercion import FieldCoercer
 from airflow.sdk.importers.yaml_importer.envsub import EnvsubConversionError, EnvsubValue
 from airflow.sdk.importers.yaml_importer.models import (
@@ -624,11 +623,11 @@ class _TaskBuilder(_DagBoundBuilder):
 
         A row may set any field, including a templated one the operator renders
         by default when it is left unset. So the field stays rendered, and a
-        value the row sets for it is kept literal instead: wrapped when the Dag
-        is built for a literal row, and when the row is resolved for one from
-        an upstream (each XCom reference in the source is built as a
-        :class:`LiteralKeysXComArg`). A marker in a literal row works as it does
-        in ``with:``, so its ``$x`` stays an ordinary reference.
+        value the row sets for it is kept literal instead. A literal row's
+        values are wrapped when the Dag is built. A row from an upstream task
+        needs no wrapping, as ``expand_kwargs()`` keeps its values as they are.
+        A marker in a literal row works as it does in ``with:``, so its ``$x``
+        stays an ordinary reference.
         """
 
         def build_row_value(key: str, value: Value) -> Any:
@@ -639,8 +638,7 @@ class _TaskBuilder(_DagBoundBuilder):
                 )
             return self._build_field_value(key, value, coercer, renders=key in template_fields)
 
-        ctx = _LiteralRowBuilder.derive(self, litkeys=template_fields) if template_fields else self
-        return kwargs_source.as_expand_kwargs_argument(ctx, build_row_value)
+        return kwargs_source.as_expand_kwargs_argument(self, build_row_value)
 
     def _build_field_value(
         self, name: str, value: Value | ArgRef, coercer: FieldCoercer, *, renders: bool
@@ -663,29 +661,6 @@ class _TaskBuilder(_DagBoundBuilder):
         with_defaults = types.FunctionType(stub.__code__, stub.__globals__, stub.__name__)
         with_defaults.__kwdefaults__ = defaults
         return with_defaults
-
-
-@attrs.define(kw_only=True)
-class _LiteralRowBuilder(_DagBoundBuilder):
-    """
-    Build the XCom references of an ``expand_kwargs()`` source.
-
-    Each reference keeps the values of its rows' *litkeys* literal. Only the
-    source's own references, such as ``$x`` as the source or as a whole row,
-    go through this builder. A value inside a literal row is built by the
-    task builder, so an ``$x`` there stays a plain reference.
-    """
-
-    _litkeys: set[str]
-
-    @classmethod
-    def derive(cls, builder: _DagBoundBuilder, *, litkeys: set[str]) -> Self:
-        """Create a builder from *builder* that keeps *litkeys* literal."""
-        return cls(definition=builder._definition, dag=builder._dag, litkeys=litkeys)
-
-    def build_xcom_arg(self, ref: XComRef) -> XComArg:
-        task = self._dag.get_task(ref.target)
-        return LiteralKeysXComArg(task, ref.key, litkeys=self._litkeys)
 
 
 def _coerce_run_item(task_id: str, name: str, value: Any) -> Any:
