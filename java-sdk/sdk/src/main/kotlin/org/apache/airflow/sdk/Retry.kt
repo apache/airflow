@@ -187,13 +187,14 @@ private val RetryAction.spelling: String
  * - A task class whose static initializer fails retries as its `retries` allow.
  * - A task that uses the SDK in a way it does not allow, such as calling [Context.isCancelled]
  *   outside a [StoppableTask], fails without a retry.
- * - A [StoppableTask] that fails after Airflow asked it to stop, such as when a user marked it
- *   failed, retries as its `retries` allow. A stop after the task ran past its `execution_timeout`
- *   is a timeout, which asks the policy, as in Python.
  * - A task that is not a [StoppableTask] and runs past its `execution_timeout` is ended by the
  *   supervisor's `SIGTERM` while it still runs, so its policy is never asked and its `retries` apply.
  *
- * An [AirflowFailException] that a stopped task throws still fails it.
+ * A [StoppableTask] that fails after Airflow asked it to stop, such as when a user marked it failed,
+ * asks its policy about what it threw, as Python asks about what a task throws after its `on_kill`.
+ * A task that fails after its `execution_timeout` has passed asks it about a [TaskTimeoutException],
+ * whether or not Airflow asked it to stop. An [AirflowFailException] still fails the task at once,
+ * after a stop request or a timeout, and a misuse of the SDK still fails it without a retry.
  *
  * The policy runs after the task's code has returned, and its [RetryContext] gives the try that
  * failed. While it runs, the SDK holds a first stop signal for any task, so that the decision still

@@ -20,6 +20,7 @@
 package org.apache.airflow.sdk.execution
 
 import org.apache.airflow.sdk.Client
+import org.apache.airflow.sdk.TaskTimeoutException
 import org.apache.airflow.sdk.TriggerDagRun
 import org.apache.airflow.sdk.execution.comm.DagRun
 import org.apache.airflow.sdk.execution.comm.DeferTask
@@ -32,6 +33,7 @@ import org.apache.airflow.sdk.execution.comm.TaskState
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertInstanceOf
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.DisplayName
 import org.junit.jupiter.api.Test
@@ -184,6 +186,34 @@ internal class TriggerRunnerTest {
       now = { NOW },
       randomSuffix = { "RaNd0m88" },
     )
+
+  @Test
+  @DisplayName("Should sleep no longer than the execution_timeout has left, and stop waiting once it has passed")
+  fun shouldWaitNoLongerThanTheTimeout() {
+    var clock = 0L
+    val details = startupDetails().also { it.tiContext.executionTimeout = 10 }
+    val timeout = ExecutionTimeout.of(details) { clock }!!.also { it.start {} }
+    val slept = mutableListOf<Duration>()
+    val transport = FakeTrigger(states = listOf("running"))
+
+    assertThrows(TaskTimeoutException::class.java) {
+      TriggerRunner.run(
+        TriggerDagRun("downstream").config("wait_for_completion", true).config("poke_interval", Duration.ofSeconds(300)),
+        details,
+        Client(details, transport),
+        env = { null },
+        sleep = {
+          slept += it
+          clock += it.toNanos()
+        },
+        now = { NOW },
+        timeout = timeout,
+      )
+    }
+
+    assertEquals(listOf(Duration.ofSeconds(10)), slept, "a 300 s sleep would outlast the supervisor's SIGTERM")
+    assertEquals(0, transport.polls)
+  }
 
   @Test
   @DisplayName("Should trigger the run, record its link and succeed without waiting")

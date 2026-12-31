@@ -45,6 +45,7 @@ import org.apache.airflow.sdk.execution.comm.TaskState
 import org.apache.airflow.sdk.execution.comm.TaskStateStoreResult
 import org.apache.airflow.sdk.execution.comm.VariableResult
 import org.apache.airflow.sdk.execution.comm.XComResult
+import org.junit.jupiter.api.Assertions.assertDoesNotThrow
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertInstanceOf
@@ -319,6 +320,8 @@ class FailureHandlerTest {
         ),
         Triple(RetrySettings(reschedule, null, Duration.ofMinutes(1)), configured, Duration.ofMinutes(1)),
         Triple(RetrySettings(reschedule, null, null), configured, Duration.ofSeconds(60)),
+        // Python's conf.getint takes a float with a whole value.
+        Triple(RetrySettings(reschedule, null, null), mapOf(DEFAULT_TASK_RETRY_DELAY_ENV to "60.0"), Duration.ofSeconds(60)),
         Triple(RetrySettings(reschedule, null, null), mapOf(DEFAULT_TASK_RETRY_DELAY_ENV to " "), Duration.ofSeconds(300)),
         Triple(RetrySettings(reschedule, null, null), emptyMap(), Duration.ofSeconds(300)),
       )
@@ -334,6 +337,50 @@ class FailureHandlerTest {
   }
 
   @Test
+  @DisplayName("Should read a [core] retry option as Python's conf.getint does")
+  fun shouldReadAnOptionAsPython() {
+    mapOf(
+      "3" to 3,
+      "+3" to 3,
+      "-2" to -2,
+      "3.0" to 3,
+      "3." to 3,
+      ".0" to 0,
+      "1e3" to 1000,
+      "1_000" to 1000,
+      "1_000.0" to 1000,
+      "2147483647" to Int.MAX_VALUE,
+      "-2147483648" to Int.MIN_VALUE,
+      "2147483647.0" to Int.MAX_VALUE,
+    ).forEach { (raw, want) -> assertEquals(want, parseWholeNumber(raw), raw) }
+    listOf(
+      "3.5",
+      ".5",
+      "inf",
+      "nan",
+      "NaN",
+      "Infinity",
+      "1e400",
+      "0x10",
+      "0x1p4",
+      "3d",
+      "3f",
+      "3.0d",
+      "_1",
+      "1_",
+      "1__0",
+      "1._0",
+      "2147483648",
+      "-2147483649",
+      "2147483648.0",
+      "",
+      "three",
+      "5m",
+      "1e",
+    ).forEach { raw -> assertNull(parseWholeNumber(raw), raw) }
+  }
+
+  @Test
   @DisplayName("Should take the standard logic when a [core] retry option is not a whole number")
   fun shouldTakeTheStandardLogicForABadRetryOption() {
     val lookUp = RetrySettings(decide(RetryDecision.reschedule(0, Duration.ofHours(1))), null, null)
@@ -343,6 +390,9 @@ class FailureHandlerTest {
         Triple(lookUp, DEFAULT_TASK_RETRIES_ENV to "three", 1),
         Triple(delayed, DEFAULT_TASK_RETRY_DELAY_ENV to "5m", 0),
         Triple(delayed, DEFAULT_TASK_RETRY_DELAY_ENV to "2147483648", 0),
+        Triple(delayed, DEFAULT_TASK_RETRY_DELAY_ENV to "2147483648.0", 0),
+        Triple(delayed, DEFAULT_TASK_RETRY_DELAY_ENV to "3.5", 0),
+        Triple(lookUp, DEFAULT_TASK_RETRIES_ENV to "NaN", 1),
       )
     cases.forEach { (settings, option, count) ->
       val client = RescheduleClient { OffsetDateTime.parse("2026-03-01T11:30:00Z") }
@@ -395,7 +445,13 @@ class FailureHandlerTest {
   fun shouldLookUpTheFirstReschedule() {
     // A task that sets no retries has [core] default_task_retries, as core fills it, or else 0.
     val configured = mapOf(DEFAULT_TASK_RETRIES_ENV to "1")
-    val cases = listOf(Triple(2, configured, 2), Triple(null, configured, 3), Triple(null, emptyMap(), 4))
+    val cases =
+      listOf(
+        Triple(2, configured, 2),
+        Triple(null, configured, 3),
+        Triple(null, mapOf(DEFAULT_TASK_RETRIES_ENV to "1.0"), 3),
+        Triple(null, emptyMap(), 4),
+      )
     cases.forEach { (retries, env, wantTry) ->
       val client = RescheduleClient { OffsetDateTime.parse("2026-03-01T10:00:00Z") }
       val got =
@@ -501,23 +557,6 @@ class FailureHandlerTest {
   }
 
   @Test
-  @DisplayName("Should count only a stop requested before the task threw as the cause of its failure")
-  fun shouldCountOnlyAnEarlierStop() {
-    val asking = policy(decide(RetryDecision.fail("asked")))
-    val stoppedAt = { at: Long? ->
-      Cancellation().also { c -> at?.let { c.markStopRequested(it) } }
-    }
-    val handler = { at: Long? ->
-      FailureHandler(startupDetails(), asking, RescheduleClient { null }, stoppedAt(at), now = { FAILED_AT })
-    }
-
-    assertMessage(failed("asked"), handler(100).failTask(IOException(), 99))
-    val stopped = handler(100).failTask(IOException(), 100)
-    assertNull((stopped as RetryTask).retryReason, "a stop that caused the failure skips the policy")
-    assertMessage(failed("asked"), handler(null).failTask(IOException(), 100))
-  }
-
-  @Test
   @DisplayName("Should write a duration with ASCII digits whatever the JVM's locale")
   fun shouldWriteATimedeltaInAnyLocale() {
     val saved = java.util.Locale.getDefault()
@@ -529,86 +568,106 @@ class FailureHandlerTest {
     }
   }
 
-  /** A scheduler that runs nothing until the test calls [fire], so that no clock decides the outcome. */
-  private class ManualClock {
-    var fire: () -> Unit = {}
+  /** A [System.nanoTime] that moves only when the test moves it, so that no real clock decides the outcome. */
+  private class FakeClock {
+    var now = 1_000_000_000L
     val events = mutableListOf<String>()
 
-    fun schedule(
-      delayNanos: Long,
-      action: Runnable,
-    ): AutoCloseable {
-      events += "scheduled ${TimeUnit.NANOSECONDS.toMillis(delayNanos)} ms"
-      fire = { action.run() }
-      return AutoCloseable { events += "closed" }
+    fun nanoTime(): Long {
+      events += "read clock"
+      return now
+    }
+
+    fun advance(seconds: Double) {
+      now += (seconds * 1e9).toLong()
     }
   }
 
-  private fun timeoutHandler(
-    clock: ManualClock,
-    stoppedAt: Long?,
+  private class Timed(
+    val handler: FailureHandler,
+    val timeout: ExecutionTimeout,
+    val seen: MutableList<Throwable>,
+  )
+
+  private fun timed(
+    clock: FakeClock,
     seconds: Double = 0.5,
-    evaluate: RetryPolicy = decide(RetryDecision.fail("asked")),
-  ): FailureHandler {
+    arm: (Double) -> Unit = { clock.events += "told supervisor $it" },
+  ): Timed {
     val request = startupDetails { executionTimeout = seconds }
-    val timeout = ExecutionTimeout.of(request, clock::schedule)!!
-    timeout.start { clock.events += "told supervisor $it" }
-    val cancellation = Cancellation().also { c -> stoppedAt?.let { c.markStopRequested(it) } }
-    return FailureHandler(request, policy(evaluate), RescheduleClient { null }, cancellation, timeout, now = { FAILED_AT })
+    val timeout = ExecutionTimeout.of(request, clock::nanoTime)!!
+    timeout.start(arm)
+    val seen = mutableListOf<Throwable>()
+    val handler =
+      FailureHandler(
+        request,
+        policy { e, _ ->
+          seen += e
+          RetryDecision.fail("asked")
+        },
+        RescheduleClient { null },
+        Cancellation(),
+        timeout,
+        now = { FAILED_AT },
+      )
+    return Timed(handler, timeout, seen)
   }
 
   @Test
-  @DisplayName("Should ask the policy about a timeout that passed before the task threw, whenever a stop arrived")
+  @DisplayName("Should ask the policy about a timeout that passed before the task threw")
   fun shouldAskThePolicyAboutATimeout() {
-    val clock = ManualClock()
-    val seen = mutableListOf<Throwable>()
-    val handler =
-      timeoutHandler(clock, stoppedAt = 1, evaluate = { e, _ ->
-        seen += e
-        RetryDecision.fail("asked")
-      })
+    val clock = FakeClock()
+    val timed = timed(clock)
     val cause = IOException("stopped")
+    clock.advance(0.5)
 
-    clock.fire()
-
-    assertMessage(failed("asked"), handler.failTask(cause, System.nanoTime()))
-    val timeout = seen.single()
+    assertMessage(failed("asked"), timed.handler.failTask(cause, clock.now))
+    val timeout = timed.seen.single()
     assertInstanceOf(TaskTimeoutException::class.java, timeout)
     assertSame(cause, timeout.cause, "what the task threw stays the cause")
   }
 
   @Test
-  @DisplayName("Should not take a stop for a timeout that has not passed, however short the timeout is")
-  fun shouldNotTakeAStopForATimeout() {
-    // A 0.5 second timeout and a stop at once: a guess from the stop's time would call it a timeout.
-    val clock = ManualClock()
-    val handler = timeoutHandler(clock, stoppedAt = 1)
+  @DisplayName("Should count a failure as a timeout from the deadline on, and not a nanosecond before")
+  fun shouldCountATimeoutFromTheDeadline() {
+    val clock = FakeClock()
+    val timed = timed(clock)
+    val deadline = clock.now + 500_000_000
+    val early = IOException("early")
 
-    val result = handler.failTask(IOException("stopped"), System.nanoTime())
+    timed.handler.failTask(early, deadline - 1)
+    timed.handler.failTask(IOException("late"), deadline)
 
-    assertNull((result as RetryTask).retryReason, "a stop, not a timeout, so the policy is not asked")
+    assertSame(early, timed.seen[0], "a stop before the timeout is not a timeout")
+    assertInstanceOf(TaskTimeoutException::class.java, timed.seen[1])
   }
 
   @Test
   @DisplayName("Should not count a timeout that passed after the task threw")
   fun shouldNotCountALaterTimeout() {
-    val clock = ManualClock()
-    val handler = timeoutHandler(clock, stoppedAt = null)
+    val clock = FakeClock()
+    val timed = timed(clock)
+    val failedAt = clock.now
+    val error = IOException("boom")
+    clock.advance(1.0)
 
-    val failedAt = System.nanoTime()
-    Thread.sleep(2)
-    clock.fire()
-
-    assertMessage(failed("asked"), handler.failTask(IOException("boom"), failedAt))
+    assertMessage(failed("asked"), timed.handler.failTask(error, failedAt))
+    assertSame(error, timed.seen.single(), "the policy is asked about what the task threw, not about a timeout")
   }
 
   @Test
-  @DisplayName("Should start the clock before it tells the supervisor, and none for a task with no timeout")
-  fun shouldStartTheClockBeforeTellingTheSupervisor() {
-    val clock = ManualClock()
-    timeoutHandler(clock, stoppedAt = null, seconds = 2.5)
+  @DisplayName("Should start the clock once the supervisor has answered, and none for a task with no timeout")
+  fun shouldStartTheClockOnceTheSupervisorAnswered() {
+    val clock = FakeClock()
+    val slowAnswer = { _: Double ->
+      clock.events += "told supervisor"
+      clock.advance(0.4)
+    }
+    val timed = timed(clock, seconds = 0.1, arm = slowAnswer)
+    clock.advance(0.05)
 
-    assertEquals(listOf("scheduled 2500 ms", "told supervisor 2.5"), clock.events)
+    assertEquals(listOf("told supervisor", "read clock"), clock.events)
+    assertDoesNotThrow { timed.timeout.check() }
     assertNull(ExecutionTimeout.of(startupDetails()))
     assertNull(ExecutionTimeout.of(startupDetails { executionTimeout = 0 }), "a zero timeout is none")
   }
@@ -616,28 +675,21 @@ class FailureHandlerTest {
   @Test
   @DisplayName("Should still time the task when the supervisor refuses the timeout")
   fun shouldTimeWhenTheSupervisorRefuses() {
-    val clock = ManualClock()
-    val timeout = ExecutionTimeout.of(startupDetails { executionTimeout = 1 }, clock::schedule)!!
+    val clock = FakeClock()
+    val timed = timed(clock, seconds = 1.0, arm = { throw IllegalStateException("not supported") })
+    clock.advance(1.0)
 
-    timeout.start { throw IllegalStateException("not supported") }
-    clock.fire()
-
-    assertTrue(timeout.firedBy(System.nanoTime()))
-    assertThrows(TaskTimeoutException::class.java) { timeout.finish() }
+    assertTrue(timed.timeout.firedBy(clock.now))
+    assertThrows(TaskTimeoutException::class.java) { timed.timeout.check() }
   }
 
   @Test
-  @DisplayName("Should fire a timeout on a daemon clock of its own")
-  @Timeout(value = 60, unit = TimeUnit.SECONDS)
-  fun shouldFireOnItsOwnClock() {
-    val timeout = ExecutionTimeout.of(startupDetails { executionTimeout = 0.05 })!!
-    timeout.start {}
-    val deadline = System.nanoTime() + 30_000_000_000
-    while (!timeout.firedBy(Long.MAX_VALUE) && System.nanoTime() < deadline) Thread.sleep(5)
+  @DisplayName("Should hold a deadline past the end of System.nanoTime's range")
+  fun shouldHoldAFarDeadline() {
+    val clock = FakeClock().also { it.now = Long.MAX_VALUE - 10 }
+    val timed = timed(clock, seconds = 1e12)
 
-    assertTrue(timeout.firedBy(Long.MAX_VALUE))
-    assertFalse(timeout.firedBy(Long.MIN_VALUE), "it fired before any task could fail")
-    timeout.close()
+    assertFalse(timed.timeout.firedBy(clock.now + 5), "the deadline wraps past Long.MAX_VALUE")
   }
 
   @Test
@@ -922,6 +974,22 @@ class FailureWiringTest {
   }
 
   @Test
+  @DisplayName("Should ask the policy about a timeout that elapsed before a task could trigger its Dag run")
+  fun shouldNotTriggerPastAnElapsedTimeout() {
+    val dag = DagDef("test_dag")
+    var seen: Throwable? = null
+    dag.task("trigger", TriggerDagRun("downstream")).retryPolicy { e, _ ->
+      seen = e
+      RetryDecision.fail("elapsed")
+    }
+    val client = RescheduleClient { null }
+
+    assertEquals("elapsed", (run(dag, "trigger", client) { executionTimeout = -1 } as TaskState).retryReason)
+    assertInstanceOf(TaskTimeoutException::class.java, seen, "the client of this test throws if asked to trigger")
+    assertEquals(emptyList<Double>(), client.executionTimeouts)
+  }
+
+  @Test
   @DisplayName("Should ask the policy about an exception from triggering the Dag run")
   fun shouldAskAboutATriggerException() {
     val dag = DagDef("test_dag")
@@ -1006,20 +1074,21 @@ class FailureWiringTest {
   }
 
   @Test
-  @DisplayName("Should take the standard logic without the policy for a task that fails after Airflow asked it to stop")
+  @DisplayName("Should ask the policy about what a task threw after Airflow asked it to stop, as Python does")
   @Timeout(value = 60, unit = TimeUnit.SECONDS)
-  fun shouldNotAskThePolicyAfterAStopRequest() =
+  fun shouldAskThePolicyAfterAStopRequest() =
     withSignalRecorder("TERM") {
-      var asked = false
+      val seen = mutableListOf<Throwable>()
       val dag = DagDef("test_dag")
-      dag.task<Void>("stopped", StoppedTask::class.java).retryPolicy { _, _ ->
-        asked = true
-        RetryDecision.fail()
+      dag.task<Void>("stopped", StoppedTask::class.java).retryPolicy { e, _ ->
+        seen += e
+        RetryDecision.fail("asked")
       }
 
-      assertInstanceOf(RetryTask::class.java, runStopped(dag))
-      assertInstanceOf(RetryTask::class.java, runStopped(dag) { executionTimeout = 30 }, "a stop before the timeout")
-      assertFalse(asked)
+      assertEquals("asked", (runStopped(dag) as TaskState).retryReason)
+      assertEquals("asked", (runStopped(dag) { executionTimeout = 30 } as TaskState).retryReason, "a stop before the timeout")
+      assertEquals(listOf("stopped", "stopped"), seen.map { it.message })
+      assertTrue(seen.none { it is TaskTimeoutException })
     }
 
   @Test
@@ -1083,21 +1152,6 @@ class FailureWiringTest {
   }
 
   @Test
-  @DisplayName("Should stop the timeout's clock once a timed task fails")
-  @Timeout(value = 60, unit = TimeUnit.SECONDS)
-  fun shouldStopTheTimeoutClockWhenTheTaskFails() {
-    PolicyTask.behavior = { throw IllegalStateException("boom") }
-    val dag = DagDef("test_dag")
-    dag.task<Void>("task", PolicyTask::class.java)
-
-    run(dag, "task") { executionTimeout = 3600.0 }
-
-    val clocks = { Thread.getAllStackTraces().keys.filter { it.name == "airflow-execution-timeout" && it.isAlive } }
-    while (clocks().isNotEmpty()) Thread.sleep(5)
-    assertTrue(clocks().isEmpty())
-  }
-
-  @Test
   @DisplayName("Should ask the policy about a timeout that has already elapsed, without running the task")
   fun shouldAskThePolicyAboutAnElapsedTimeout() {
     var ran = false
@@ -1138,9 +1192,15 @@ class FailureWiringTest {
       val dag = DagDef("test_dag")
       val cancellation = Cancellation()
       dag.task<Void>("task", PolicyTask::class.java).retryPolicy { _, _ ->
+        LogCapture.drain()
         Signal.raise(Signal("TERM"))
         val deadline = System.nanoTime() + 5_000_000_000
-        while (cancellation.stopRequestedAt() == null && System.nanoTime() < deadline) Thread.sleep(10)
+        var held = false
+        while (!held && System.nanoTime() < deadline) {
+          held = LogCapture.drain().any { it.event == "Holding the signal until the SDK has sent the task's result" }
+          if (!held) Thread.sleep(10)
+        }
+        assertTrue(held, "the SDK took the signal")
         RetryDecision.fail("decided")
       }
       val request = startupDetails("task")

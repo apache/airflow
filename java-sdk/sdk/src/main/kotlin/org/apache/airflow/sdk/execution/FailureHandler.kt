@@ -49,6 +49,23 @@ internal const val DEFAULT_TASK_RETRY_DELAY_ENV = "AIRFLOW__CORE__DEFAULT_TASK_R
 private const val FALLBACK_TASK_RETRIES = 0
 private const val FALLBACK_TASK_RETRY_DELAY_SECONDS = 300L
 
+// Python's int() and float() literals: single underscores between digits, no hex, inf or nan.
+private const val DIGITS = "[0-9](?:_?[0-9])*"
+private val INT_LITERAL = Regex("[+-]?$DIGITS")
+private val FLOAT_LITERAL = Regex("[+-]?(?:$DIGITS\\.(?:$DIGITS)?|\\.$DIGITS|$DIGITS)(?:[eE][+-]?$DIGITS)?")
+
+/**
+ * [raw] as Python's `conf.getint` reads it, an integer or a float with a whole value such as "3.0"
+ * or "1e3", or null when it is neither or does not fit an [Int].
+ */
+internal fun parseWholeNumber(raw: String): Int? {
+  val digits = raw.replace("_", "")
+  if (INT_LITERAL.matches(raw)) return digits.toBigInteger().takeIf { it.bitLength() < Int.SIZE_BITS }?.toInt()
+  if (!FLOAT_LITERAL.matches(raw)) return null
+  val value = digits.toDouble()
+  return if (value % 1.0 == 0.0 && value >= Int.MIN_VALUE && value <= Int.MAX_VALUE) value.toInt() else null
+}
+
 /** A `[core]` retry option in the environment that is not a whole number. */
 private class InvalidRetryOption(
   message: String,
@@ -92,8 +109,8 @@ internal class FailureHandler(
   private val settings: RetrySettings,
   private val impl: Client,
   /**
-   * Holds a stop signal while the policy runs, and says whether Airflow asked the task to stop; null
-   * when the task runs without a server, as in a test.
+   * Holds a stop signal while the policy runs; null when the task runs without a server, as in a
+   * test.
    */
   private val cancellation: Cancellation? = null,
   /** The task's `execution_timeout`, or null when it has none. */
@@ -109,24 +126,19 @@ internal class FailureHandler(
    * - A misuse of the SDK fails the same way on every try, so neither the policy nor a retry can help.
    * - An [AirflowFailException] fails the task at once, even when Airflow had asked it to stop.
    * - A task that ran past its `execution_timeout` asks the policy about a [TaskTimeoutException], as
-   *   Python's policy sees `AirflowTaskTimeout`, even when Airflow then asked it to stop.
-   * - A task that Airflow asked to stop before it failed takes the standard logic without asking its
-   *   policy. A stop requested after the task threw did not cause the failure.
+   *   Python's policy sees `AirflowTaskTimeout`, even when Airflow asked it to stop.
+   * - Any other failure asks the policy about [error], also after Airflow asked the task to stop, as
+   *   Python asks it about what a task throws after its `on_kill`.
    */
   fun failTask(
     error: Throwable,
     failedAt: Long,
-  ): Any {
-    val stopped = cancellation?.stopRequestedAt()?.let { it <= failedAt } == true
-    return when {
-      error is NonRetryableException -> TaskResult.failure(shouldRetry = false)
-      error is AirflowFailException -> fail(error)
-      error is TaskTimeoutException -> fail(error)
-      executionTimeout?.firedBy(failedAt) == true -> fail(executionTimeout.timeoutException(error))
-      stopped -> TaskResult.failure(shouldRetry)
-      else -> fail(error)
+  ): Any =
+    when (error) {
+      is NonRetryableException -> TaskResult.failure(shouldRetry = false)
+      is AirflowFailException -> fail(error)
+      else -> fail(executionTimeout?.asTimeout(error, failedAt) ?: error)
     }
-  }
 
   /**
    * The message that ends a task that failed with [error]. An [AirflowFailException] fails it at
@@ -256,7 +268,7 @@ internal class FailureHandler(
   private fun intEnv(name: String): Int? {
     val raw = env(name)?.trim()
     if (raw.isNullOrEmpty()) return null
-    raw.toIntOrNull()?.let { return it }
+    parseWholeNumber(raw)?.let { return it }
     val error = InvalidRetryOption("$name is \"$raw\", which is not a whole number")
     TaskRunner.logger.warning("Cannot read $name, so the standard retry logic applies", mapOf("error" to error))
     throw error

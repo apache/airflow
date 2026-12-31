@@ -56,7 +56,9 @@ internal object TriggerRunner {
    * leaves the task instance in.
    *
    * A task resumed by the triggerer reads its outcome from the event the
-   * trigger fired with, rather than triggering a second run.
+   * trigger fired with, rather than triggering a second run. A task that waits for
+   * the run sleeps no longer than [timeout] has left, and stops waiting once it has
+   * passed, before the supervisor's SIGTERM.
    */
   fun run(
     trigger: TriggerDagRun,
@@ -66,6 +68,7 @@ internal object TriggerRunner {
     sleep: (Duration) -> Unit = { Thread.sleep(it.toMillis()) },
     now: () -> OffsetDateTime = { OffsetDateTime.now(ZoneOffset.UTC) },
     randomSuffix: () -> String = ::randomRunIdSuffix,
+    timeout: ExecutionTimeout? = null,
     fail: (Throwable) -> Any = { TaskResult.failure(request.tiContext?.shouldRetry == true) },
   ): Any {
     val failed = { message: String ->
@@ -143,7 +146,8 @@ internal object TriggerRunner {
         "Waiting for dag run to complete execution in allowed state.",
         mapOf("dag_id" to trigger.dagId, "run_id" to runId, "allowed_state" to allowedStates(trigger)),
       )
-      sleep(pokeInterval)
+      sleep(timeout?.remaining()?.let { minOf(it, pokeInterval) } ?: pokeInterval)
+      timeout?.check()
       val state = client.impl.getDagRunState(trigger.dagId, runId)
       if (state in failedStates(trigger)) {
         logger.error("DagRun finished with failed state.", mapOf("dag_id" to trigger.dagId, "state" to state))

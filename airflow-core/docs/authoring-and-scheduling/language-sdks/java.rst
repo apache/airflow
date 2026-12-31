@@ -857,9 +857,12 @@ A task that sets no ``retries`` or ``retry_delay`` takes ``[core] default_task_r
 ``RetryPolicy``, ``RetryRule`` and ``RetryPolicies`` in the
 `Java SDK API reference <https://airflow.apache.org/docs/java-sdk/stable/>`__ explain how rules match, what a
 decision's reason becomes, which failures do not ask the policy, and what happens when a stop signal arrives while
-it runs. ``StoppableTask`` there covers a task that Airflow stops. A task that runs past its ``execution_timeout``
-reaches its policy as a ``TaskTimeoutException``, as ``AirflowTaskTimeout`` does in Python, so a rule can match it
-with ``RetryRule.on(TaskTimeoutException.class)``.
+it runs. ``StoppableTask`` there covers a task that Airflow stops. A task that returns or throws after its
+``execution_timeout`` has passed reaches its policy as a ``TaskTimeoutException``, as ``AirflowTaskTimeout`` does in
+Python, so a rule can match it with ``RetryRule.on(TaskTimeoutException.class)``. An ``AirflowFailException`` still
+fails it at once, and a misuse of the SDK still fails it without a retry. The SDK does not stop the task at
+the timeout. A task still running when the supervisor sends ``SIGTERM`` reaches its policy only if it is a
+``StoppableTask``.
 
 To fail a task without asking its policy and without using its retries, as Python's ``AirflowFailException``
 does, throw ``org.apache.airflow.sdk.AirflowFailException`` or a subclass of it. As in Python, the task has to throw
@@ -1197,7 +1200,7 @@ what ``onKill`` must handle.
 
 Two things differ from ``on_kill`` in Python. ``on_kill`` runs on the task's own thread. ``onKill`` runs on a
 separate thread while the task keeps running. And Python calls ``on_kill`` as soon as ``execution_timeout``
-passes, while the Java SDK only notes that the timeout passed and does not stop the task. ``onKill`` runs when the
+passes, while the Java SDK does not stop the task at the timeout. ``onKill`` runs when the
 supervisor sends ``SIGTERM``, which is ``killed_task_cleanup_time`` seconds after the timeout.
 
 If the SDK can catch neither ``SIGTERM`` nor ``SIGINT``, for example because the JVM runs with ``-Xrs``, the SDK

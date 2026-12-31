@@ -79,7 +79,8 @@ internal object TaskResult {
 
 /**
  * Runs a deciding task: Airflow skips every case it did not choose, and its
- * choice becomes the task's return value.
+ * choice becomes the task's return value. A choice made after the task's
+ * `execution_timeout` skips nothing, so the next try can still choose either case.
  */
 private fun decide(
   decider: DeciderDef,
@@ -87,8 +88,10 @@ private fun decide(
   instance: Task,
   context: Context,
   client: Client,
+  timeout: ExecutionTimeout?,
 ) {
   val decision = decider.decide(taskDef, instance, context, client)
+  timeout?.check()
   if (decision.skipped.isNotEmpty()) {
     // Written before the skip so a cleared case is skipped again, as SkipMixin does.
     client.setXCom(SKIPMIXIN_XCOM_KEY, mapOf(SKIPMIXIN_SKIPPED to decision.skipped))
@@ -184,14 +187,24 @@ internal object TaskRunner {
     val timeout = ExecutionTimeout.of(request)
     val failureHandler = FailureHandler(request, RetrySettings.of(taskDef), client.impl, cancellation, timeout)
     taskDef.trigger?.let { trigger ->
+      // The policy is asked once: about the failure the trigger reported, or about what it threw.
+      var reported = false
       return try {
-        TriggerRunner.run(trigger, request, client, fail = failureHandler::fail)
+        timeout?.start(client.impl::setExecutionTimeout)
+        val result =
+          TriggerRunner.run(trigger, request, client, timeout = timeout) { e ->
+            reported = true
+            failureHandler.failTask(e, System.nanoTime())
+          }
+        if (!reported) timeout?.check()
+        result
       } catch (e: Throwable) {
+        val failedAt = System.nanoTime()
         logger.error(
           "Error triggering Dag run",
           mapOf("ti" to request.ti, "error" to e, "trace" to e.stackTraceToString()),
         )
-        failureHandler.fail(e)
+        failureHandler.failTask(e, failedAt)
       }
     }
     val definition = taskDef.definition
@@ -230,14 +243,18 @@ internal object TaskRunner {
           runLoopGate(request, instance as UntilTask, context, client)
         } else {
           val decider = taskDef.decider
-          if (decider == null) instance.execute(context, client) else decide(decider, taskDef, instance, context, client)
+          if (decider == null) {
+            instance.execute(context, client)
+          } else {
+            decide(decider, taskDef, instance, context, client, timeout)
+          }
           TaskResult.success()
         }
       // A task that ran past its timeout never succeeds, whatever it returned.
-      timeout?.finish()
+      timeout?.check()
       result
     } catch (e: Throwable) {
-      // First, so that a stop requested from here on is not taken for the cause of the failure.
+      // First, so that a timeout that passes from here on is not taken for the cause of the failure.
       val failedAt = System.nanoTime()
       // Throwable includes CancellationException, which a task gets from a future that onKill cancelled.
       // The serve coroutine's own cancellation cannot reach this blocking call, so the exception comes
@@ -247,8 +264,6 @@ internal object TaskRunner {
       // signal while the policy runs, for any task, and a second one stops the JVM.
       cancellation?.finish()
       failureHandler.failTask(e, failedAt)
-    } finally {
-      timeout?.close()
     }
   }
 }
