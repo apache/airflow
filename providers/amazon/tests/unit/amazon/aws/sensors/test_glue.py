@@ -137,8 +137,9 @@ class TestGlueJobSensor:
             continuation_tokens=ANY,
         )
 
+    @pytest.mark.parametrize("job_state", ["FAILED", "STOPPED", "TIMEOUT", "ERROR", "EXPIRED"])
     @mock.patch("airflow.providers.amazon.aws.hooks.glue.GlueJobHook.get_job_state", autospec=True)
-    def test_fail_poke(self, get_job_state):
+    def test_fail_poke(self, get_job_state, job_state):
         job_name = "job_name"
         job_run_id = "job_run_id"
         op = GlueJobSensor(
@@ -150,7 +151,6 @@ class TestGlueJobSensor:
             verbose=True,
         )
         op.verbose = False
-        job_state = "FAILED"
         get_job_state.return_value = job_state
         job_error_message = "Exiting Job"
         with pytest.raises(AirflowException, match=job_error_message):
@@ -197,7 +197,7 @@ class TestGlueJobSensor:
 
     @mock.patch.object(GlueJobSensor, "defer", autospec=True)
     def test_default_timeout(self, mock_defer):
-        mock_defer.side_effect = TaskDeferred(trigger=mock.Mock(), method_name="execute_complete")
+        mock_defer.side_effect = TaskDeferred(trigger=mock.sentinel.trigger, method_name="execute_complete")
         sensor = GlueJobSensor(
             task_id="test_glue_job_sensor",
             job_name="job_name",

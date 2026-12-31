@@ -17,8 +17,9 @@
 from __future__ import annotations
 
 import json
+import logging
+import types
 from unittest import mock
-from unittest.mock import MagicMock
 
 import pytest
 
@@ -58,22 +59,22 @@ TIMEOUT = 10
 
 
 class TestKafkaBaseHook:
-    @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection")
+    @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection", autospec=True)
     def test_get_conn(self, mock_get_connection, hook):
-        config = {"bootstrap.servers": MagicMock()}
+        config = {"bootstrap.servers": "localhost:9092"}
         mock_get_connection.return_value.extra_dejson = config
         assert hook.get_conn == config
 
-    @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection")
+    @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection", autospec=True)
     def test_get_conn_value_error(self, mock_get_connection, hook):
         mock_get_connection.return_value.extra_dejson = {}
         with pytest.raises(ValueError, match="must be provided"):
             hook.get_conn()
 
     @conf_vars(CALLBACK_ALLOWLIST)
-    @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection")
+    @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection", autospec=True)
     def test_callbacks_resolved_from_connection_dotted_path(self, mock_get_connection):
-        stats_cb = MagicMock()
+        stats_cb = mock.create_autospec(lambda stats_json: None)
         mock_get_connection.return_value.extra_dejson = {
             "bootstrap.servers": "localhost:9092",
             "error_cb": "json.loads",
@@ -88,7 +89,7 @@ class TestKafkaBaseHook:
         assert config["stats_cb"] is stats_cb
 
     @conf_vars(CALLBACK_ALLOWLIST)
-    @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection")
+    @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection", autospec=True)
     def test_callback_resolution_tolerates_whitespace_in_allowlist(self, mock_get_connection):
         mock_get_connection.return_value.extra_dejson = {
             "bootstrap.servers": "localhost:9092",
@@ -98,8 +99,8 @@ class TestKafkaBaseHook:
             config = SomeKafkaHook().get_conn
         assert config["error_cb"] is json.loads
 
-    @mock.patch.object(KafkaBaseHook, "log")
-    @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection")
+    @mock.patch.object(KafkaBaseHook, "log", spec=logging.Logger)
+    @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection", autospec=True)
     def test_string_callback_refused_when_allowlist_empty(self, mock_get_connection, mock_log, hook):
         mock_get_connection.return_value.extra_dejson = {
             "bootstrap.servers": "localhost:9092",
@@ -110,8 +111,8 @@ class TestKafkaBaseHook:
         mock_log.warning.assert_called_once()
 
     @conf_vars(CALLBACK_ALLOWLIST)
-    @mock.patch.object(KafkaBaseHook, "log")
-    @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection")
+    @mock.patch.object(KafkaBaseHook, "log", spec=logging.Logger)
+    @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection", autospec=True)
     def test_string_callback_refused_when_not_in_allowlist(self, mock_get_connection, mock_log, hook):
         mock_get_connection.return_value.extra_dejson = {
             "bootstrap.servers": "localhost:9092",
@@ -122,8 +123,8 @@ class TestKafkaBaseHook:
         # A populated allowlist is a configuration choice, not a missing one, so no "configure" hint.
         mock_log.warning.assert_not_called()
 
-    @mock.patch("airflow.providers.apache.kafka.hooks.base.AdminClient")
-    @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection")
+    @mock.patch("airflow.providers.apache.kafka.hooks.base.AdminClient", autospec=True)
+    @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection", autospec=True)
     def test_test_connection(self, mock_get_connection, admin_client, hook):
         config = {"bootstrap.servers": "localhost:9092"}
         mock_get_connection.return_value.extra_dejson = config
@@ -133,12 +134,10 @@ class TestKafkaBaseHook:
         mock_admin_instance.list_topics.assert_called_once_with(timeout=TIMEOUT)
         assert connection == (True, "Connection successful.")
 
-    @mock.patch(
-        "airflow.providers.apache.kafka.hooks.base.AdminClient",
-        return_value=MagicMock(list_topics=MagicMock(return_value=[])),
-    )
-    @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection")
+    @mock.patch("airflow.providers.apache.kafka.hooks.base.AdminClient", autospec=True)
+    @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection", autospec=True)
     def test_test_connection_no_topics(self, mock_get_connection, admin_client, hook):
+        admin_client.return_value.list_topics.return_value = []
         config = {"bootstrap.servers": "localhost:9092"}
         mock_get_connection.return_value.extra_dejson = config
         connection = hook.test_connection()
@@ -148,8 +147,8 @@ class TestKafkaBaseHook:
         assert connection == (False, "Failed to establish connection.")
 
     @conf_vars(CALLBACK_ALLOWLIST)
-    @mock.patch("airflow.providers.apache.kafka.hooks.base.AdminClient")
-    @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection")
+    @mock.patch("airflow.providers.apache.kafka.hooks.base.AdminClient", autospec=True)
+    @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection", autospec=True)
     def test_test_connection_resolves_callbacks(self, mock_get_connection, admin_client, hook):
         # ``test_connection`` runs the same callback resolution as the runtime clients,
         # so dotted-path strings on the connection are exercised by the UI test too.
@@ -160,8 +159,8 @@ class TestKafkaBaseHook:
         assert hook.test_connection() == (True, "Connection successful.")
         admin_client.assert_called_once_with({"bootstrap.servers": "localhost:9092", "error_cb": json.loads})
 
-    @mock.patch("airflow.providers.apache.kafka.hooks.base.AdminClient")
-    @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection")
+    @mock.patch("airflow.providers.apache.kafka.hooks.base.AdminClient", autospec=True)
+    @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection", autospec=True)
     def test_test_connection_reports_refused_callback(self, mock_get_connection, admin_client, hook):
         # A callback outside the allowlist must surface as a failed connection test, not build a client.
         mock_get_connection.return_value.extra_dejson = {
@@ -174,8 +173,8 @@ class TestKafkaBaseHook:
         assert "callback_allowlist" in message
         admin_client.assert_not_called()
 
-    @mock.patch("airflow.providers.apache.kafka.hooks.base.AdminClient")
-    @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection")
+    @mock.patch("airflow.providers.apache.kafka.hooks.base.AdminClient", autospec=True)
+    @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection", autospec=True)
     def test_test_connection_exception(self, mock_get_connection, admin_client, hook):
         config = {"bootstrap.servers": "localhost:9092"}
         mock_get_connection.return_value.extra_dejson = config
@@ -183,9 +182,9 @@ class TestKafkaBaseHook:
         connection = hook.test_connection()
         assert connection == (False, "some error")
 
-    @mock.patch("airflow.providers.google.cloud.hooks.managed_kafka.ManagedKafkaHook")
-    @mock.patch("airflow.providers.apache.kafka.hooks.base.AdminClient")
-    @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection")
+    @mock.patch("airflow.providers.google.cloud.hooks.managed_kafka.ManagedKafkaHook", autospec=True)
+    @mock.patch("airflow.providers.apache.kafka.hooks.base.AdminClient", autospec=True)
+    @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection", autospec=True)
     def test_test_connection_injects_managed_kafka_oauth(
         self, mock_get_connection, admin_client, managed_kafka_hook, hook
     ):
@@ -244,7 +243,7 @@ class TestKafkaBaseHook:
             assert "oauth_cb" not in result
             managed_kafka_hook.assert_not_called()
 
-    @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection")
+    @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection", autospec=True)
     def test_get_conn_msk_iam_provisioned(self, mock_get_connection, hook):
         config = {
             "bootstrap.servers": "b-1.demo.abcde1.c2.kafka.us-east-1.amazonaws.com:9098",
@@ -252,13 +251,15 @@ class TestKafkaBaseHook:
             "sasl.mechanism": "OAUTHBEARER",
         }
         mock_get_connection.return_value.extra_dejson = config
-        with mock.patch.dict("sys.modules", {"aws_msk_iam_sasl_signer": MagicMock()}):
+        fake_signer = types.ModuleType("aws_msk_iam_sasl_signer")
+        fake_signer.MSKAuthTokenProvider = mock.Mock(spec=["generate_auth_token"])
+        with mock.patch.dict("sys.modules", {"aws_msk_iam_sasl_signer": fake_signer}):
             result = hook.get_conn
         assert "oauth_cb" in result
         assert result["oauth_cb"].func is _msk_iam_oauth_cb
         assert result["oauth_cb"].args == ("us-east-1",)
 
-    @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection")
+    @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection", autospec=True)
     def test_get_conn_msk_iam_serverless(self, mock_get_connection, hook):
         config = {
             "bootstrap.servers": "boot-abcde1.c2.kafka-serverless.eu-west-1.amazonaws.com:9098",
@@ -266,12 +267,14 @@ class TestKafkaBaseHook:
             "sasl.mechanism": "OAUTHBEARER",
         }
         mock_get_connection.return_value.extra_dejson = config
-        with mock.patch.dict("sys.modules", {"aws_msk_iam_sasl_signer": MagicMock()}):
+        fake_signer = types.ModuleType("aws_msk_iam_sasl_signer")
+        fake_signer.MSKAuthTokenProvider = mock.Mock(spec=["generate_auth_token"])
+        with mock.patch.dict("sys.modules", {"aws_msk_iam_sasl_signer": fake_signer}):
             result = hook.get_conn
         assert "oauth_cb" in result
         assert result["oauth_cb"].args == ("eu-west-1",)
 
-    @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection")
+    @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection", autospec=True)
     def test_get_conn_regular_host_no_msk_injection(self, mock_get_connection, hook):
         config = {
             "bootstrap.servers": "localhost:9092",
@@ -281,7 +284,7 @@ class TestKafkaBaseHook:
         result = hook.get_conn
         assert "oauth_cb" not in result
 
-    @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection")
+    @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection", autospec=True)
     def test_get_conn_msk_host_without_oauthbearer_no_injection(self, mock_get_connection, hook):
         config = {
             "bootstrap.servers": "b-1.demo.abcde1.c2.kafka.us-east-1.amazonaws.com:9098",
@@ -292,9 +295,9 @@ class TestKafkaBaseHook:
         result = hook.get_conn
         assert "oauth_cb" not in result
 
-    @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection")
+    @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection", autospec=True)
     def test_get_conn_msk_iam_does_not_override_user_oauth_cb(self, mock_get_connection, hook):
-        user_cb = MagicMock()
+        user_cb = mock.create_autospec(lambda config_str: ("token", 0.0))
         config = {
             "bootstrap.servers": "b-1.demo.abcde1.c2.kafka.us-east-1.amazonaws.com:9098",
             "sasl.mechanism": "OAUTHBEARER",
@@ -304,7 +307,7 @@ class TestKafkaBaseHook:
         result = hook.get_conn
         assert result["oauth_cb"] is user_cb
 
-    @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection")
+    @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection", autospec=True)
     def test_get_conn_msk_iam_missing_library(self, mock_get_connection, hook):
         config = {
             "bootstrap.servers": "b-1.demo.abcde1.c2.kafka.us-east-1.amazonaws.com:9098",
@@ -316,7 +319,8 @@ class TestKafkaBaseHook:
                 _ = hook.get_conn
 
     def test_msk_iam_oauth_cb_returns_seconds(self):
-        fake_signer = MagicMock()
+        fake_signer = types.ModuleType("aws_msk_iam_sasl_signer")
+        fake_signer.MSKAuthTokenProvider = mock.Mock(spec=["generate_auth_token"])
         fake_signer.MSKAuthTokenProvider.generate_auth_token.return_value = ("my-token", 1_700_000_900_000)
         with mock.patch.dict("sys.modules", {"aws_msk_iam_sasl_signer": fake_signer}):
             token, expiry = _msk_iam_oauth_cb("us-east-1", "")

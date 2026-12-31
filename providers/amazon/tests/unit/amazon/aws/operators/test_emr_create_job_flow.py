@@ -23,7 +23,9 @@ from unittest import mock
 from unittest.mock import ANY, MagicMock, patch
 
 import pytest
+from botocore.client import ClientMeta
 from botocore.exceptions import ClientError, WaiterError
+from botocore.hooks import HierarchicalEmitter
 from botocore.waiter import Waiter
 from jinja2 import StrictUndefined
 
@@ -39,6 +41,7 @@ from tests_common.test_utils.compat import timezone
 from tests_common.test_utils.dag import sync_dag_to_db
 from tests_common.test_utils.taskinstance import create_task_instance, render_template_fields
 from tests_common.test_utils.version_compat import AIRFLOW_V_3_0_PLUS
+from unit.amazon.aws.utils.boto_specs import get_client_class
 from unit.amazon.aws.utils.test_template_fields import validate_template_fields
 from unit.amazon.aws.utils.test_waiter import assert_expected_waiter_type
 
@@ -47,6 +50,9 @@ TASK_ID = "test_task"
 TEST_DAG_ID = "test_dag_id"
 
 DEFAULT_DATE = timezone.datetime(2017, 1, 1)
+CLIENT_META = MagicMock(
+    spec=ClientMeta, region_name="us-east-1", partition="aws", events=HierarchicalEmitter()
+)
 
 JOB_FLOW_ID = "j-8989898989"
 RUN_JOB_FLOW_SUCCESS_RETURN = {"ResponseMetadata": {"HTTPStatusCode": 200}, "JobFlowId": JOB_FLOW_ID}
@@ -56,7 +62,9 @@ TEMPLATE_SEARCHPATH = Path(__file__).parents[1].joinpath("config_templates").as_
 
 @pytest.fixture
 def mocked_hook_client():
-    with patch("airflow.providers.amazon.aws.hooks.emr.EmrHook.conn") as m:
+    with patch(
+        "airflow.providers.amazon.aws.hooks.emr.EmrHook.conn", spec=get_client_class("emr"), meta=CLIENT_META
+    ) as m:
         yield m
 
 
@@ -92,7 +100,7 @@ class TestEmrCreateJobFlowOperator:
                 template_undefined=StrictUndefined,
             ),
         )
-        self.mock_context = MagicMock()
+        self.mock_context = {"ti": MagicMock(spec=["xcom_push"])}
 
     def test_init(self):
         assert self.operator.aws_conn_id == "aws_default"
@@ -301,10 +309,7 @@ class TestEmrCreateJobFlowOperator:
             {},
         )
 
-        with (
-            patch.object(self.operator.hook, "get_waiter", autospec=True) as mock_get_waiter,
-            patch.object(self.operator.hook.conn, "terminate_job_flows") as mock_terminate,
-        ):
+        with patch.object(self.operator.hook, "get_waiter", autospec=True) as mock_get_waiter:
             mock_get_waiter.return_value.wait.side_effect = waiter_error
 
             with pytest.raises(WaiterError) as exc:
@@ -314,7 +319,7 @@ class TestEmrCreateJobFlowOperator:
             assert exc.value is waiter_error
 
             # Cleanup must be attempted
-            mock_terminate.assert_called_once_with(JobFlowIds=[JOB_FLOW_ID])
+            mocked_hook_client.terminate_job_flows.assert_called_once_with(JobFlowIds=[JOB_FLOW_ID])
 
     def test_cleanup_failure_does_not_mask_original_exception(self, mocked_hook_client):
         """
@@ -342,12 +347,9 @@ class TestEmrCreateJobFlowOperator:
             operation_name="TerminateJobFlows",
         )
 
-        with (
-            patch.object(self.operator.hook, "get_waiter", autospec=True) as mock_get_waiter,
-            patch.object(self.operator.hook.conn, "terminate_job_flows") as mock_terminate,
-        ):
+        with patch.object(self.operator.hook, "get_waiter", autospec=True) as mock_get_waiter:
             mock_get_waiter.return_value.wait.side_effect = waiter_error
-            mock_terminate.side_effect = cleanup_error
+            mocked_hook_client.terminate_job_flows.side_effect = cleanup_error
 
             with pytest.raises(WaiterError) as exc:
                 self.operator.execute(self.mock_context)
@@ -356,4 +358,4 @@ class TestEmrCreateJobFlowOperator:
             assert exc.value is waiter_error
 
             # Cleanup attempted despite failure
-            mock_terminate.assert_called_once_with(JobFlowIds=[JOB_FLOW_ID])
+            mocked_hook_client.terminate_job_flows.assert_called_once_with(JobFlowIds=[JOB_FLOW_ID])

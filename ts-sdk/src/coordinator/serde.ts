@@ -56,6 +56,7 @@ import {
   type TaskRecord,
 } from "../sdk/dag.js";
 import { buildDagGraph, type DagGraph } from "../sdk/dag-graph.js";
+import type { Param, Params } from "../sdk/param.js";
 import { describeType, toPlainJson } from "../sdk/plain-json.js";
 
 /** A serialized Dag: JSON, by the time it reaches the supervisor as msgpack. */
@@ -207,12 +208,13 @@ export function serializeDag(
         graph.downstreamTaskIds.get(taskId),
         inputs.get(taskId),
         dag.spec.queue,
+        dag.spec.params,
       );
     }),
     dag_dependencies: dagDependencies,
     task_group: serializeTaskGroups(dag, graph),
     edge_info: serializeEdgeInfo(dag, graph),
-    params: [],
+    params: serializeParams(dag.spec.params, null),
     // Always written by Python's serializer, so a Dag without either still
     // round-trips to the same object.
     deadline: null,
@@ -226,11 +228,11 @@ export function serializeDag(
 }
 
 /**
- * The task's spec with the Dag's queue filled in, when the task named none.
+ * The task's spec with the Dag's queue filled in when the task names none.
  *
- * Merged before the fields are written rather than after, so a queue that
- * happens to equal the schema default is omitted the way any other defaulted
- * field is.
+ * Merged before the fields are written so a task-level queue takes precedence.
+ * A Dag-level queue is preserved even when it equals the schema default, just
+ * like any other task field the author explicitly set.
  */
 function withDagQueue(spec: object, dagQueue: string | undefined): object {
   if (dagQueue === undefined || ("queue" in spec && spec.queue !== undefined)) return spec;
@@ -245,6 +247,7 @@ function serializeTask(
   downstream: ReadonlySet<string> | undefined,
   inputs: RecordedInputs | undefined,
   dagQueue: string | undefined,
+  dagParams: Params | undefined,
 ): SerializedValue {
   const data: Record<string, SerializedValue> = {
     task_id: taskId,
@@ -286,10 +289,55 @@ function serializeTask(
   // Lets `NotPreviouslySkippedDep` re-skip a cleared downstream, as Python's SkipMixin does.
   if (record.canSkipDownstream) data["_can_skip_downstream"] = true;
   applySchemaFields(data, withDagQueue(record.spec, dagQueue), TASK_FIELD_RULES, label);
+  const params = serializeTaskParams(dagParams, record.spec.params);
+  if (params.length > 0) data["params"] = params;
   if (downstream?.size) {
     data["downstream_task_ids"] = [...downstream].sort();
   }
   return { __type: "operator", __var: data };
+}
+
+/**
+ * A Param as `BaseSerialization._serialize_param` writes it. A param with no default is
+ * `{"__type": "arg_not_set", "__var": null}`, which Python writes for its `NOTSET`; the server reads
+ * that back as a param the run's `conf` has to supply.
+ */
+function serializeParam(param: Param, source: "dag" | "task" | null): SerializedValue {
+  return {
+    __class: "airflow.sdk.definitions.param.Param",
+    default: "required" in param && param.required ? ARG_NOT_SET : serializeValue(param.value),
+    description: param.description ?? null,
+    schema: serializeValue(param.schema ?? {}),
+    source,
+  };
+}
+
+const ARG_NOT_SET: SerializedValue = { __type: "arg_not_set", __var: null };
+
+/** The Dag's params as `[name, param]` pairs, the ordered form Python writes. */
+function serializeParams(
+  params: Params | undefined,
+  source: "dag" | "task" | null,
+): SerializedValue[] {
+  return Object.entries(params ?? {}).map(([name, param]) => [name, serializeParam(param, source)]);
+}
+
+/**
+ * A task's params: the Dag's, marked as the Dag's, with the task's own on top, as the Task SDK's
+ * `get_merged_defaults` merges them. A name both declare keeps its place and takes the task's param.
+ */
+function serializeTaskParams(
+  dagParams: Params | undefined,
+  taskParams: Params | undefined,
+): SerializedValue[] {
+  const merged = new Map<string, SerializedValue>();
+  for (const [name, param] of Object.entries(dagParams ?? {})) {
+    merged.set(name, serializeParam(param, "dag"));
+  }
+  for (const [name, param] of Object.entries(taskParams ?? {})) {
+    merged.set(name, serializeParam(param, "task"));
+  }
+  return [...merged];
 }
 
 /**
@@ -541,8 +589,9 @@ function simpleTimetable(type: string): SerializedValue {
 }
 
 /**
- * Write the fields a spec set onto `data`, skipping any left at its schema
- * default — Python's serializer omits what the scheduler re-derives.
+ * Write every field a spec set onto `data`. A field left unset stays out so
+ * Airflow can fill the config-backed ones from its own config; a value the
+ * author set is written even when it equals the schema default.
  */
 function applySchemaFields(
   data: Record<string, SerializedValue>,
@@ -556,7 +605,7 @@ function applySchemaFields(
     // `schedule` becomes `timetable`.
     if (field.virtual || rules.omitted.has(field.key)) continue;
     const value = values[name];
-    if (value === undefined || value === field.default) continue;
+    if (value === undefined) continue;
     const encoded = encodeField(field, value, `${name} for ${label}`);
     data[field.key] = rules.decorated.has(field.key) ? encoded : unwrapTypeEncoding(encoded);
   }
@@ -642,7 +691,13 @@ export function serializeValue(value: unknown): SerializedValue {
 function serializeEntries(entries: Iterable<[unknown, unknown]>): Record<string, SerializedValue> {
   const encoded: Record<string, SerializedValue> = {};
   for (const [key, item] of entries) {
-    encoded[String(key)] = serializeValue(item);
+    // defineProperty, not assignment: `encoded["__proto__"] = x` sets the prototype and drops the key.
+    Object.defineProperty(encoded, String(key), {
+      value: serializeValue(item),
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
   }
   return encoded;
 }

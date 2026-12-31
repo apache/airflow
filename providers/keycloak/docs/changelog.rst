@@ -25,6 +25,35 @@
 Changelog
 ---------
 
+0.16.0
+......
+
+.. note::
+
+    In multi-team mode, re-run ``airflow keycloak-auth-manager create-team <team>`` for each
+    existing team to create its ``AdminView:<team>`` resource. This lets team admins see import
+    errors in their team's Dag bundles even when a file registers no Dag. Until then, only
+    ``SuperAdmin`` can see those errors.
+
+Features
+~~~~~~~~
+
+* ``Let Keycloak team admins see import errors of their own Dag bundles (#79358)``
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Fix Keycloak permission creation on Keycloak 26.8 (#79347)``
+
+Misc
+~~~~
+
+* ``Remove the Keycloak auth manager's dependency on airflow.utils.helpers (#79228)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Add spec/autospec to mocks in grpc, hashicorp, http, ibm, imap, influxdb, informatica, jdbc, jenkins, keycloak tests (#79546)``
+
 0.15.0
 ......
 

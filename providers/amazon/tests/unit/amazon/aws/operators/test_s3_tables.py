@@ -37,6 +37,7 @@ from airflow.providers.amazon.aws.operators.s3_tables import (
     S3TablesRenameTableOperator,
 )
 
+from unit.amazon.aws.utils.boto_specs import get_client_class
 from unit.amazon.aws.utils.test_template_fields import validate_template_fields
 
 TABLE_BUCKET_ARN = "arn:aws:s3tables:us-east-1:123456789012:bucket/test-bucket"
@@ -56,14 +57,12 @@ class TestS3TablesCreateTableOperator:
             table_name=TABLE_NAME,
         )
 
-    @mock.patch.object(AwsBaseHook, "conn", new_callable=mock.PropertyMock)
+    @mock.patch.object(AwsBaseHook, "conn", spec=get_client_class("s3tables"))
     def test_execute(self, mock_conn):
-        mock_client = mock.MagicMock()
-        mock_client.create_table.return_value = {"tableARN": TABLE_ARN, "versionToken": "v1"}
-        mock_conn.return_value = mock_client
+        mock_conn.create_table.return_value = {"tableARN": TABLE_ARN, "versionToken": "v1"}
 
         result = self.operator.execute({})
-        mock_client.create_table.assert_called_once_with(
+        mock_conn.create_table.assert_called_once_with(
             tableBucketARN=TABLE_BUCKET_ARN,
             namespace=NAMESPACE,
             name=TABLE_NAME,
@@ -71,7 +70,7 @@ class TestS3TablesCreateTableOperator:
         )
         assert result == TABLE_ARN
 
-    @mock.patch.object(AwsBaseHook, "conn", new_callable=mock.PropertyMock)
+    @mock.patch.object(AwsBaseHook, "conn", spec=get_client_class("s3tables"))
     def test_execute_with_metadata(self, mock_conn):
         metadata = {"iceberg": {"schema": {"fields": [{"name": "id", "type": "int", "required": True}]}}}
         op = S3TablesCreateTableOperator(
@@ -81,12 +80,10 @@ class TestS3TablesCreateTableOperator:
             table_name=TABLE_NAME,
             metadata=metadata,
         )
-        mock_client = mock.MagicMock()
-        mock_client.create_table.return_value = {"tableARN": TABLE_ARN, "versionToken": "v1"}
-        mock_conn.return_value = mock_client
+        mock_conn.create_table.return_value = {"tableARN": TABLE_ARN, "versionToken": "v1"}
 
         op.execute({})
-        mock_client.create_table.assert_called_once_with(
+        mock_conn.create_table.assert_called_once_with(
             tableBucketARN=TABLE_BUCKET_ARN,
             namespace=NAMESPACE,
             name=TABLE_NAME,
@@ -94,10 +91,8 @@ class TestS3TablesCreateTableOperator:
             metadata=metadata,
         )
 
-    @mock.patch.object(S3TablesHook, "conn", new_callable=mock.PropertyMock)
+    @mock.patch.object(S3TablesHook, "conn", spec=get_client_class("s3tables"))
     def test_execute_with_optional_args(self, mock_conn):
-        mock_client = mock.MagicMock()
-        mock_conn.return_value = mock_client
 
         op = S3TablesRenameTableOperator(
             task_id="rename_table_full",
@@ -110,7 +105,7 @@ class TestS3TablesCreateTableOperator:
         )
         op.execute({})
 
-        mock_client.rename_table.assert_called_once_with(
+        mock_conn.rename_table.assert_called_once_with(
             tableBucketARN=TABLE_BUCKET_ARN,
             namespace=NAMESPACE,
             name=TABLE_NAME,
@@ -132,19 +127,17 @@ class TestS3TablesDeleteTableOperator:
             table_name=TABLE_NAME,
         )
 
-    @mock.patch.object(AwsBaseHook, "conn", new_callable=mock.PropertyMock)
+    @mock.patch.object(AwsBaseHook, "conn", spec=get_client_class("s3tables"))
     def test_execute(self, mock_conn):
-        mock_client = mock.MagicMock()
-        mock_conn.return_value = mock_client
 
         self.operator.execute({})
-        mock_client.delete_table.assert_called_once_with(
+        mock_conn.delete_table.assert_called_once_with(
             tableBucketARN=TABLE_BUCKET_ARN,
             namespace=NAMESPACE,
             name=TABLE_NAME,
         )
 
-    @mock.patch.object(AwsBaseHook, "conn", new_callable=mock.PropertyMock)
+    @mock.patch.object(AwsBaseHook, "conn", spec=get_client_class("s3tables"))
     def test_execute_with_version_token(self, mock_conn):
         op = S3TablesDeleteTableOperator(
             task_id="test-delete-with-token",
@@ -153,11 +146,9 @@ class TestS3TablesDeleteTableOperator:
             table_name=TABLE_NAME,
             version_token="v1",
         )
-        mock_client = mock.MagicMock()
-        mock_conn.return_value = mock_client
 
         op.execute({})
-        mock_client.delete_table.assert_called_once_with(
+        mock_conn.delete_table.assert_called_once_with(
             tableBucketARN=TABLE_BUCKET_ARN,
             namespace=NAMESPACE,
             name=TABLE_NAME,
@@ -175,18 +166,16 @@ class TestS3TablesCreateTableBucketOperator:
             table_bucket_name=BUCKET_NAME,
         )
 
-    @mock.patch.object(S3TablesHook, "conn", new_callable=mock.PropertyMock)
+    @mock.patch.object(S3TablesHook, "conn", spec=get_client_class("s3tables"))
     def test_execute(self, mock_conn):
-        mock_client = mock.MagicMock()
-        mock_client.create_table_bucket.return_value = {"arn": BUCKET_ARN}
-        mock_conn.return_value = mock_client
+        mock_conn.create_table_bucket.return_value = {"arn": BUCKET_ARN}
 
         result = self.operator.execute({})
 
-        mock_client.create_table_bucket.assert_called_once_with(name=BUCKET_NAME)
+        mock_conn.create_table_bucket.assert_called_once_with(name=BUCKET_NAME)
         assert result == BUCKET_ARN
 
-    @mock.patch.object(S3TablesHook, "conn", new_callable=mock.PropertyMock)
+    @mock.patch.object(S3TablesHook, "conn", spec=get_client_class("s3tables"))
     def test_execute_with_encryption(self, mock_conn):
         enc = {"sseAlgorithm": "aws:kms", "kmsKeyArn": "arn:aws:kms:us-east-1:123:key/abc"}
         op = S3TablesCreateTableBucketOperator(
@@ -195,13 +184,11 @@ class TestS3TablesCreateTableBucketOperator:
             encryption_configuration=enc,
             tags={"env": "test"},
         )
-        mock_client = mock.MagicMock()
-        mock_client.create_table_bucket.return_value = {"arn": BUCKET_ARN}
-        mock_conn.return_value = mock_client
+        mock_conn.create_table_bucket.return_value = {"arn": BUCKET_ARN}
 
         result = op.execute({})
 
-        mock_client.create_table_bucket.assert_called_once_with(
+        mock_conn.create_table_bucket.assert_called_once_with(
             name=BUCKET_NAME,
             encryptionConfiguration=enc,
             tags={"env": "test"},
@@ -209,33 +196,29 @@ class TestS3TablesCreateTableBucketOperator:
         assert result == BUCKET_ARN
 
     @mock.patch.object(S3TablesHook, "get_table_bucket_arn_by_name", return_value=BUCKET_ARN, autospec=True)
-    @mock.patch.object(S3TablesHook, "conn", new_callable=mock.PropertyMock)
+    @mock.patch.object(S3TablesHook, "conn", spec=get_client_class("s3tables"))
     def test_execute_skip_existing(self, mock_conn, mock_get_arn):
-        mock_client = mock.MagicMock()
-        mock_client.create_table_bucket.side_effect = ClientError(
+        mock_conn.create_table_bucket.side_effect = ClientError(
             {"Error": {"Code": "ConflictException", "Message": "Already exists"}},
             "CreateTableBucket",
         )
-        mock_conn.return_value = mock_client
 
         result = self.operator.execute({})
 
         assert result == BUCKET_ARN
         mock_get_arn.assert_called_once_with(ANY, BUCKET_NAME)
 
-    @mock.patch.object(S3TablesHook, "conn", new_callable=mock.PropertyMock)
+    @mock.patch.object(S3TablesHook, "conn", spec=get_client_class("s3tables"))
     def test_execute_fail_on_conflict(self, mock_conn):
         op = S3TablesCreateTableBucketOperator(
             task_id="create_table_bucket",
             table_bucket_name=BUCKET_NAME,
             if_exists="fail",
         )
-        mock_client = mock.MagicMock()
-        mock_client.create_table_bucket.side_effect = ClientError(
+        mock_conn.create_table_bucket.side_effect = ClientError(
             {"Error": {"Code": "ConflictException", "Message": "Already exists"}},
             "CreateTableBucket",
         )
-        mock_conn.return_value = mock_client
 
         with pytest.raises(ClientError):
             op.execute({})
@@ -251,14 +234,12 @@ class TestS3TablesDeleteTableBucketOperator:
             table_bucket_arn=BUCKET_ARN,
         )
 
-    @mock.patch.object(S3TablesHook, "conn", new_callable=mock.PropertyMock)
+    @mock.patch.object(S3TablesHook, "conn", spec=get_client_class("s3tables"))
     def test_execute(self, mock_conn):
-        mock_client = mock.MagicMock()
-        mock_conn.return_value = mock_client
 
         self.operator.execute({})
 
-        mock_client.delete_table_bucket.assert_called_once_with(tableBucketARN=BUCKET_ARN)
+        mock_conn.delete_table_bucket.assert_called_once_with(tableBucketARN=BUCKET_ARN)
 
     def test_template_fields(self):
         validate_template_fields(self.operator)
@@ -275,31 +256,27 @@ class TestS3TablesCreateNamespaceOperator:
             namespace=NAMESPACE,
         )
 
-    @mock.patch.object(S3TablesHook, "conn", new_callable=mock.PropertyMock)
+    @mock.patch.object(S3TablesHook, "conn", spec=get_client_class("s3tables"))
     def test_execute(self, mock_conn):
-        mock_client = mock.MagicMock()
-        mock_conn.return_value = mock_client
 
         result = self.operator.execute({})
 
-        mock_client.create_namespace.assert_called_once_with(
+        mock_conn.create_namespace.assert_called_once_with(
             tableBucketARN=TABLE_BUCKET_ARN, namespace=[NAMESPACE]
         )
         assert result == NAMESPACE
 
-    @mock.patch.object(S3TablesHook, "conn", new_callable=mock.PropertyMock)
+    @mock.patch.object(S3TablesHook, "conn", spec=get_client_class("s3tables"))
     def test_execute_skip_existing(self, mock_conn):
-        mock_client = mock.MagicMock()
-        mock_client.create_namespace.side_effect = ClientError(
+        mock_conn.create_namespace.side_effect = ClientError(
             {"Error": {"Code": "ConflictException", "Message": "Already exists"}},
             "CreateNamespace",
         )
-        mock_conn.return_value = mock_client
 
         result = self.operator.execute({})
         assert result == NAMESPACE
 
-    @mock.patch.object(S3TablesHook, "conn", new_callable=mock.PropertyMock)
+    @mock.patch.object(S3TablesHook, "conn", spec=get_client_class("s3tables"))
     def test_execute_fail_on_conflict(self, mock_conn):
         op = S3TablesCreateNamespaceOperator(
             task_id="create_namespace",
@@ -307,12 +284,10 @@ class TestS3TablesCreateNamespaceOperator:
             namespace=NAMESPACE,
             if_exists="fail",
         )
-        mock_client = mock.MagicMock()
-        mock_client.create_namespace.side_effect = ClientError(
+        mock_conn.create_namespace.side_effect = ClientError(
             {"Error": {"Code": "ConflictException", "Message": "Already exists"}},
             "CreateNamespace",
         )
-        mock_conn.return_value = mock_client
 
         with pytest.raises(ClientError):
             op.execute({})
@@ -329,14 +304,12 @@ class TestS3TablesDeleteNamespaceOperator:
             namespace=NAMESPACE,
         )
 
-    @mock.patch.object(S3TablesHook, "conn", new_callable=mock.PropertyMock)
+    @mock.patch.object(S3TablesHook, "conn", spec=get_client_class("s3tables"))
     def test_execute(self, mock_conn):
-        mock_client = mock.MagicMock()
-        mock_conn.return_value = mock_client
 
         self.operator.execute({})
 
-        mock_client.delete_namespace.assert_called_once_with(
+        mock_conn.delete_namespace.assert_called_once_with(
             tableBucketARN=TABLE_BUCKET_ARN, namespace=NAMESPACE
         )
 
@@ -354,24 +327,20 @@ class TestS3TablesRenameTableOperator:
             new_name="new_table",
         )
 
-    @mock.patch.object(S3TablesHook, "conn", new_callable=mock.PropertyMock)
+    @mock.patch.object(S3TablesHook, "conn", spec=get_client_class("s3tables"))
     def test_execute(self, mock_conn):
-        mock_client = mock.MagicMock()
-        mock_conn.return_value = mock_client
 
         self.operator.execute({})
 
-        mock_client.rename_table.assert_called_once_with(
+        mock_conn.rename_table.assert_called_once_with(
             tableBucketARN=TABLE_BUCKET_ARN,
             namespace=NAMESPACE,
             name=TABLE_NAME,
             newName="new_table",
         )
 
-    @mock.patch.object(S3TablesHook, "conn", new_callable=mock.PropertyMock)
+    @mock.patch.object(S3TablesHook, "conn", spec=get_client_class("s3tables"))
     def test_execute_with_optional_args(self, mock_conn):
-        mock_client = mock.MagicMock()
-        mock_conn.return_value = mock_client
 
         op = S3TablesRenameTableOperator(
             task_id="rename_table_full",
@@ -384,7 +353,7 @@ class TestS3TablesRenameTableOperator:
         )
         op.execute({})
 
-        mock_client.rename_table.assert_called_once_with(
+        mock_conn.rename_table.assert_called_once_with(
             tableBucketARN=TABLE_BUCKET_ARN,
             namespace=NAMESPACE,
             name=TABLE_NAME,
@@ -408,14 +377,12 @@ class TestS3TablesPutTableBucketPolicyOperator:
             resource_policy=POLICY,
         )
 
-    @mock.patch.object(S3TablesHook, "conn", new_callable=mock.PropertyMock)
+    @mock.patch.object(S3TablesHook, "conn", spec=get_client_class("s3tables"))
     def test_execute(self, mock_conn):
-        mock_client = mock.MagicMock()
-        mock_conn.return_value = mock_client
 
         self.operator.execute({})
 
-        mock_client.put_table_bucket_policy.assert_called_once_with(
+        mock_conn.put_table_bucket_policy.assert_called_once_with(
             tableBucketARN=TABLE_BUCKET_ARN,
             resourcePolicy=POLICY,
         )
@@ -431,14 +398,12 @@ class TestS3TablesDeleteTableBucketPolicyOperator:
             table_bucket_arn=TABLE_BUCKET_ARN,
         )
 
-    @mock.patch.object(S3TablesHook, "conn", new_callable=mock.PropertyMock)
+    @mock.patch.object(S3TablesHook, "conn", spec=get_client_class("s3tables"))
     def test_execute(self, mock_conn):
-        mock_client = mock.MagicMock()
-        mock_conn.return_value = mock_client
 
         self.operator.execute({})
 
-        mock_client.delete_table_bucket_policy.assert_called_once_with(tableBucketARN=TABLE_BUCKET_ARN)
+        mock_conn.delete_table_bucket_policy.assert_called_once_with(tableBucketARN=TABLE_BUCKET_ARN)
 
     def test_template_fields(self):
         validate_template_fields(self.operator)

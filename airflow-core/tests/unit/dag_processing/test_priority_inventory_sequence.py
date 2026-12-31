@@ -296,7 +296,8 @@ def test_callback_for_removed_file_does_not_restore_acknowledged_priority_reques
     assert not manager._files_awaiting_source
     assert not manager._file_queue
     manager._collect_results()
-    manager.work_source.flush()
+    # The default one-second send budget can expire on a loaded CI worker before the first ack.
+    manager.work_source.flush(deadline=math.inf)
     manager._start_new_processes()
 
     create.assert_called_once_with(manager, file, source=DagParseSource.for_callback(None), team_name=None)
@@ -449,7 +450,8 @@ def test_rejected_inventory_retires_requeued_priority_parse(create, api_manager)
     assert file not in manager._priority_files
     client.publish_inventory.side_effect = make_status_error(413)
     manager._refresh_dag_bundles(known)
-    manager.work_source.flush()
+    # The default one-second send budget can expire on a loaded CI worker before the first ack.
+    manager.work_source.flush(deadline=math.inf)
     client.acknowledge_work.assert_called_once_with("priority", work)
     assert not manager.work_source.has_outstanding_work()
     manager._start_new_processes()

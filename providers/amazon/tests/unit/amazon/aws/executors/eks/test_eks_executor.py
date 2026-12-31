@@ -24,7 +24,7 @@ from datetime import UTC, datetime
 from unittest import mock
 
 import pytest
-from kubernetes.client import CoreV1Api
+from kubernetes.client import CoreV1Api, V1ListMeta, V1ObjectMeta, V1Pod, V1PodList, V1PodSpec, V1PodStatus
 from kubernetes.client.rest import ApiException
 
 from airflow.providers.amazon.aws.executors.eks import AwsEksExecutor, _client_factory
@@ -282,12 +282,12 @@ class TestCleanupPods:
         """``airflow kubernetes cleanup-pods --team`` connects through the team's AwsEksExecutor."""
         monkeypatch.setenv("AIRFLOW__TEAM_A___AWS_EKS_EXECUTOR__CLUSTER_NAME", "team-a-cluster")
         monkeypatch.setenv("AIRFLOW__TEAM_A___KUBERNETES_EXECUTOR__NAMESPACE", "team-a-namespace")
-        pod = mock.MagicMock()
-        pod.metadata.name = "finished-pod"
-        pod.metadata.creation_timestamp = datetime(2021, 12, 20, tzinfo=UTC)
-        pod.status.phase = "Succeeded"
-        pod.status.reason = None
-        mock_list_pods.return_value = mock.MagicMock(items=[pod], metadata=mock.MagicMock(_continue=None))
+        pod = V1Pod(
+            metadata=V1ObjectMeta(name="finished-pod", creation_timestamp=datetime(2021, 12, 20, tzinfo=UTC)),
+            spec=V1PodSpec(containers=[], restart_policy="Never"),
+            status=V1PodStatus(phase="Succeeded"),
+        )
+        mock_list_pods.return_value = V1PodList(items=[pod], metadata=V1ListMeta())
 
         kubernetes_command.cleanup_pods(
             argparse.Namespace(

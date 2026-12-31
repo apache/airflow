@@ -59,8 +59,8 @@ class TestComprehendPiiEntitiesDetectionJobCompletedTrigger(TestBaseComprehendTr
     @mock.patch.object(ComprehendHook, "get_waiter", autospec=True)
     @mock.patch.object(ComprehendHook, "get_async_conn", autospec=True)
     async def test_run_success(self, mock_async_conn, mock_get_waiter):
-        mock_async_conn.return_value.__aenter__.return_value = mock.MagicMock()
-        mock_get_waiter.return_value.wait = AsyncMock()
+        mock_async_conn.return_value.__aenter__.return_value = mock.sentinel.client
+        mock_get_waiter.return_value.wait = AsyncMock(spec=["__call__"])
         trigger = ComprehendPiiEntitiesDetectionJobCompletedTrigger(job_id=self.JOB_ID)
 
         generator = trigger.run()
@@ -90,8 +90,8 @@ class TestComprehendCreateDocumentClassifierCompletedTrigger:
     @mock.patch.object(ComprehendHook, "get_waiter", autospec=True)
     @mock.patch.object(ComprehendHook, "get_async_conn", autospec=True)
     async def test_run_success(self, mock_async_conn, mock_get_waiter):
-        mock_async_conn.return_value.__aenter__.return_value = mock.MagicMock()
-        mock_get_waiter.return_value.wait = AsyncMock()
+        mock_async_conn.return_value.__aenter__.return_value = mock.sentinel.client
+        mock_get_waiter.return_value.wait = AsyncMock(spec=["__call__"])
         trigger = ComprehendCreateDocumentClassifierCompletedTrigger(
             document_classifier_arn=self.DOCUMENT_CLASSIFIER_ARN
         )

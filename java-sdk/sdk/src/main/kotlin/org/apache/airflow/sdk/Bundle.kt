@@ -69,8 +69,9 @@ class Bundle(
    *    handlers are already registered against it, a task depends on an
    *    upstream not registered in the same Dag, a task that decides which task
    *    runs is not declared with `If` or `Switch`, a task loop is one Airflow
-   *    cannot run (see [LoopRef]), the dependencies contain a cycle, or a task after a
-   *    setup that is not a teardown has a trigger rule other than `all_success`.
+   *    cannot run (see [LoopRef]), a task in a loop's body is a Dag result, the
+   *    dependencies contain a cycle, or a task after a setup that is not a
+   *    teardown has a trigger rule other than `all_success`.
    * @throws IllegalStateException if [Server.serve] has already been called.
    */
   fun register(dag: DagDef): Bundle {

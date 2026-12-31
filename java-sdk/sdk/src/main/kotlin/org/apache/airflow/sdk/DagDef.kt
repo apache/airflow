@@ -21,6 +21,7 @@ package org.apache.airflow.sdk
 
 import org.apache.airflow.sdk.internal.DagSource
 import org.apache.airflow.sdk.internal.GROUP_ID
+import org.apache.airflow.sdk.internal.Refs
 import org.apache.airflow.sdk.internal.SchemaFields
 import org.apache.airflow.sdk.internal.TEARDOWN_TRIGGER_RULE
 import org.apache.airflow.sdk.internal.checkConfigValue
@@ -60,6 +61,7 @@ class DagDef(
 ) {
   internal val tasks = linkedMapOf<String, TaskDef>()
   internal val dagConfig = linkedMapOf<String, Any>()
+  internal val params = linkedMapOf<String, Param>()
 
   /** Task groups keyed by their full ID, parents before the groups nested in them. */
   internal val groups = linkedMapOf<String, TaskGroupRef>()
@@ -104,6 +106,37 @@ class DagDef(
     value: Any?,
   ): DagDef {
     dagConfig[key] = checkConfigValue("Dag", SchemaFields.DAG, key, value)
+    return this
+  }
+
+  /**
+   * Declares a param of this Dag: the Airflow UI builds the trigger form from it, and the server validates the
+   * conf of a triggered run against it.
+   *
+   * ```java
+   * dag.param("region", Param.of("us").schema(Map.of("enum", List.of("us", "eu"))))
+   *    .param("owner", Param.required().schema(Map.of("type", "string")));
+   * ```
+   *
+   * The trigger form lists the params in the order they are declared.
+   *
+   * A Dag with a schedule cannot have a [Param.required] param, as in Python, because a scheduled run has no
+   * conf: the Dag fails with an import error when it is serialized. The SDK does not check a default against its
+   * schema. Airflow does when it creates a run, and the scheduler creates none for a default that fails. See [Param].
+   *
+   * @param name Param name, which is the key of the run's conf that it validates.
+   * @param param Default value, description and schema of the param.
+   * @return This Dag, for chaining.
+   * @throws IllegalArgumentException if [name] is empty, or the Dag already has a param with that name.
+   *
+   * @see Param
+   */
+  fun param(
+    name: String,
+    param: Param,
+  ): DagDef {
+    requireParamName("Dag '$id'", name)
+    require(params.putIfAbsent(name, param) == null) { "Dag '$id' already has a param named: $name" }
     return this
   }
 
@@ -694,6 +727,9 @@ class TaskDef(
   }
 
   internal val configValues = linkedMapOf<String, Any>()
+
+  /** The task's own params, which override the Dag's for this task. */
+  internal val params = linkedMapOf<String, Param>()
   internal val inputs = mutableListOf<Arg<*>>()
 
   /** Name of the task parameter each of [inputs] feeds, in the same order. */
@@ -714,6 +750,9 @@ class TaskDef(
 
   /** Whether a failure of this teardown fails the Dag run, as `on_failure_fail_dagrun` says. */
   internal var onFailureFailDagrun: Boolean = false
+
+  /** Whether this task's return value is part of the Dag run's result, as [result] or `@Airflow.Result` says. */
+  internal var returnsDagResult: Boolean = false
 
   /** What this task decides to run, for a condition or a switch; null otherwise. */
   internal var decider: DeciderDef? = null
@@ -772,6 +811,66 @@ class TaskDef(
       }
       else -> configValues[key] = checkConfigValue("task", SchemaFields.TASK, key, value)
     }
+    return this
+  }
+
+  /**
+   * Declares a param of this task, which overrides the Dag's param of the same name for this task.
+   *
+   * ```java
+   * dag.addTask(new TaskDef("report", Report.class).param("dry_run", Param.of(false)));
+   * ```
+   *
+   * @param name Param name.
+   * @param param Default value, description and schema of the param.
+   * @return This task definition, for chaining.
+   * @throws IllegalArgumentException if [name] is empty, or the task already has a param with that name.
+   *
+   * @see Param
+   */
+  fun param(
+    name: String,
+    param: Param,
+  ): TaskDef {
+    requireParamName("task '$id'", name)
+    require(params.putIfAbsent(name, param) == null) { "Task '$id' already has a param named: $name" }
+    return this
+  }
+
+  /**
+   * Makes this task's return value part of the Dag run's result, as Python's `@result` does.
+   * `GET /api/v2/dags/{dag_id}/dagRuns/{run_id}/wait?interval=1` then returns it under the task's
+   * ID.
+   *
+   * This is the spelling of a Dag built with [DagDef]. An `@Airflow.Deps` wiring class marks the
+   * task method with [Airflow.Result] instead, so calling this while one runs throws. A condition,
+   * a switch, a loop's gate or a task that triggers another Dag cannot be a result. Nor can a task
+   * in a loop's body: [Bundle.register] then throws. A task that sets `do_xcom_push` to `false`
+   * cannot be one either: the Dag then fails to load.
+   *
+   * @return This task definition, for chaining.
+   * @throws IllegalStateException if this task is a condition, a switch, a loop's gate or a task
+   *    that triggers another Dag, or if an `@Airflow.Deps` wiring class is running.
+   */
+  fun result(): TaskDef {
+    check(trigger == null) {
+      "Cannot call result() on task '$id', which triggers Dag '${trigger?.dagId}'; that task returns no " +
+        "value, so it has no result"
+    }
+    check(decider == null && loopGate == null) {
+      val what =
+        when {
+          loopGate != null -> "gate '$id' of loop '${loopGate?.id}'"
+          decider is ConditionDef -> "condition '$id'"
+          else -> "switch '$id'"
+        }
+      "Cannot call result() on $what; only a task, a setup or a teardown can be a Dag result"
+    }
+    check(!Refs.isRecording()) {
+      "Cannot call result() on task '$id' in an @Airflow.Deps wiring class; " +
+        "put @Airflow.Result on the task method instead"
+    }
+    returnsDagResult = true
     return this
   }
 

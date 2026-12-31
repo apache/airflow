@@ -98,7 +98,9 @@ class TestADFPipelineRunStatusSensorTrigger:
             "Queued",
         ],
     )
-    @mock.patch(f"{MODULE}.hooks.data_factory.AzureDataFactoryAsyncHook.get_adf_pipeline_run_status")
+    @mock.patch(
+        f"{MODULE}.hooks.data_factory.AzureDataFactoryAsyncHook.get_adf_pipeline_run_status", autospec=True
+    )
     async def test_adf_pipeline_run_status_sensors_trigger_run_queued(self, mock_data_factory, mock_status):
         """
         Test if the task is run is in trigger successfully.
@@ -119,7 +121,9 @@ class TestADFPipelineRunStatusSensorTrigger:
             "InProgress",
         ],
     )
-    @mock.patch(f"{MODULE}.hooks.data_factory.AzureDataFactoryAsyncHook.get_adf_pipeline_run_status")
+    @mock.patch(
+        f"{MODULE}.hooks.data_factory.AzureDataFactoryAsyncHook.get_adf_pipeline_run_status", autospec=True
+    )
     async def test_adf_pipeline_run_status_sensors_trigger_run_inprogress(
         self, mock_data_factory, mock_status
     ):
@@ -140,7 +144,9 @@ class TestADFPipelineRunStatusSensorTrigger:
         "mock_status",
         ["Succeeded"],
     )
-    @mock.patch(f"{MODULE}.hooks.data_factory.AzureDataFactoryAsyncHook.get_adf_pipeline_run_status")
+    @mock.patch(
+        f"{MODULE}.hooks.data_factory.AzureDataFactoryAsyncHook.get_adf_pipeline_run_status", autospec=True
+    )
     async def test_adf_pipeline_run_status_sensors_trigger_completed(self, mock_data_factory, mock_status):
         """Test if the task pipeline status is in succeeded status."""
         mock_data_factory.return_value = mock_status
@@ -157,7 +163,9 @@ class TestADFPipelineRunStatusSensorTrigger:
             ("Failed", f"Pipeline run {RUN_ID} has Failed."),
         ],
     )
-    @mock.patch(f"{MODULE}.hooks.data_factory.AzureDataFactoryAsyncHook.get_adf_pipeline_run_status")
+    @mock.patch(
+        f"{MODULE}.hooks.data_factory.AzureDataFactoryAsyncHook.get_adf_pipeline_run_status", autospec=True
+    )
     async def test_adf_pipeline_run_status_sensors_trigger_failed(
         self, mock_data_factory, mock_status, mock_message
     ):
@@ -175,7 +183,9 @@ class TestADFPipelineRunStatusSensorTrigger:
             ("Cancelled", f"Pipeline run {RUN_ID} has been Cancelled."),
         ],
     )
-    @mock.patch(f"{MODULE}.hooks.data_factory.AzureDataFactoryAsyncHook.get_adf_pipeline_run_status")
+    @mock.patch(
+        f"{MODULE}.hooks.data_factory.AzureDataFactoryAsyncHook.get_adf_pipeline_run_status", autospec=True
+    )
     async def test_adf_pipeline_run_status_sensors_trigger_cancelled(
         self, mock_data_factory, mock_status, mock_message
     ):
@@ -187,8 +197,10 @@ class TestADFPipelineRunStatusSensorTrigger:
         assert TriggerEvent({"status": "error", "message": mock_message}) == actual
 
     @pytest.mark.asyncio
-    @mock.patch(f"{MODULE}.hooks.data_factory.AzureDataFactoryAsyncHook.refresh_conn")
-    @mock.patch(f"{MODULE}.hooks.data_factory.AzureDataFactoryAsyncHook.get_adf_pipeline_run_status")
+    @mock.patch(f"{MODULE}.hooks.data_factory.AzureDataFactoryAsyncHook.refresh_conn", autospec=True)
+    @mock.patch(
+        f"{MODULE}.hooks.data_factory.AzureDataFactoryAsyncHook.get_adf_pipeline_run_status", autospec=True
+    )
     async def test_adf_pipeline_run_status_sensors_trigger_exception(
         self, mock_data_factory, mock_refresh_token
     ):
@@ -252,7 +264,9 @@ class TestAzureDataFactoryTrigger:
         }
 
     @pytest.mark.asyncio
-    @mock.patch(f"{MODULE}.hooks.data_factory.AzureDataFactoryAsyncHook.get_adf_pipeline_run_status")
+    @mock.patch(
+        f"{MODULE}.hooks.data_factory.AzureDataFactoryAsyncHook.get_adf_pipeline_run_status", autospec=True
+    )
     async def test_azure_data_factory_trigger_run_without_wait(self, mock_pipeline_run_status):
         """Assert that run trigger without waiting if wait_for_termination is set to false"""
         mock_pipeline_run_status.return_value = AzureDataFactoryPipelineRunStatus.SUCCEEDED
@@ -277,7 +291,9 @@ class TestAzureDataFactoryTrigger:
         assert actual == expected
 
     @pytest.mark.asyncio
-    @mock.patch(f"{MODULE}.hooks.data_factory.AzureDataFactoryAsyncHook.get_adf_pipeline_run_status")
+    @mock.patch(
+        f"{MODULE}.hooks.data_factory.AzureDataFactoryAsyncHook.get_adf_pipeline_run_status", autospec=True
+    )
     async def test_azure_data_factory_trigger_run_queued(self, mock_pipeline_run_status):
         """Assert that run wait if pipeline run is in queued state"""
         mock_pipeline_run_status.return_value = AzureDataFactoryPipelineRunStatus.QUEUED
@@ -290,7 +306,9 @@ class TestAzureDataFactoryTrigger:
         asyncio.get_event_loop().stop()
 
     @pytest.mark.asyncio
-    @mock.patch(f"{MODULE}.hooks.data_factory.AzureDataFactoryAsyncHook.get_adf_pipeline_run_status")
+    @mock.patch(
+        f"{MODULE}.hooks.data_factory.AzureDataFactoryAsyncHook.get_adf_pipeline_run_status", autospec=True
+    )
     async def test_azure_data_factory_trigger_run_inprogress(self, mock_pipeline_run_status):
         """Assert that run wait if pipeline run is in progress state"""
         mock_pipeline_run_status.return_value = AzureDataFactoryPipelineRunStatus.IN_PROGRESS
@@ -303,7 +321,9 @@ class TestAzureDataFactoryTrigger:
         asyncio.get_event_loop().stop()
 
     @pytest.mark.asyncio
-    @mock.patch(f"{MODULE}.hooks.data_factory.AzureDataFactoryAsyncHook.get_adf_pipeline_run_status")
+    @mock.patch(
+        f"{MODULE}.hooks.data_factory.AzureDataFactoryAsyncHook.get_adf_pipeline_run_status", autospec=True
+    )
     async def test_azure_data_factory_trigger_run_canceling(self, mock_pipeline_run_status):
         """Assert that run wait if pipeline run is in canceling state"""
         mock_pipeline_run_status.return_value = AzureDataFactoryPipelineRunStatus.CANCELING
@@ -316,7 +336,9 @@ class TestAzureDataFactoryTrigger:
         asyncio.get_event_loop().stop()
 
     @pytest.mark.asyncio
-    @mock.patch(f"{MODULE}.hooks.data_factory.AzureDataFactoryAsyncHook.get_adf_pipeline_run_status")
+    @mock.patch(
+        f"{MODULE}.hooks.data_factory.AzureDataFactoryAsyncHook.get_adf_pipeline_run_status", autospec=True
+    )
     async def test_azure_data_factory_trigger_run_success(self, mock_pipeline_run_status):
         """Assert that the trigger generates success event in case of pipeline success"""
         mock_pipeline_run_status.return_value = AzureDataFactoryPipelineRunStatus.SUCCEEDED
@@ -334,7 +356,9 @@ class TestAzureDataFactoryTrigger:
         assert expected == actual
 
     @pytest.mark.asyncio
-    @mock.patch(f"{MODULE}.hooks.data_factory.AzureDataFactoryAsyncHook.get_adf_pipeline_run_status")
+    @mock.patch(
+        f"{MODULE}.hooks.data_factory.AzureDataFactoryAsyncHook.get_adf_pipeline_run_status", autospec=True
+    )
     async def test_azure_data_factory_trigger_run_failed(self, mock_pipeline_run_status):
         """Assert that run trigger error message in case of pipeline fail"""
         mock_pipeline_run_status.return_value = AzureDataFactoryPipelineRunStatus.FAILED
@@ -352,7 +376,9 @@ class TestAzureDataFactoryTrigger:
         assert expected == actual
 
     @pytest.mark.asyncio
-    @mock.patch(f"{MODULE}.hooks.data_factory.AzureDataFactoryAsyncHook.get_adf_pipeline_run_status")
+    @mock.patch(
+        f"{MODULE}.hooks.data_factory.AzureDataFactoryAsyncHook.get_adf_pipeline_run_status", autospec=True
+    )
     async def test_azure_data_factory_trigger_run_cancelled(self, mock_pipeline_run_status):
         """Assert that run trigger error message in case of pipeline fail"""
         mock_pipeline_run_status.return_value = AzureDataFactoryPipelineRunStatus.CANCELLED
@@ -371,8 +397,10 @@ class TestAzureDataFactoryTrigger:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(("cancel_on_error", "cancel_calls"), [(True, 1), (False, 0)])
-    @mock.patch(f"{MODULE}.hooks.data_factory.AzureDataFactoryAsyncHook.cancel_pipeline_run")
-    @mock.patch(f"{MODULE}.hooks.data_factory.AzureDataFactoryAsyncHook.get_adf_pipeline_run_status")
+    @mock.patch(f"{MODULE}.hooks.data_factory.AzureDataFactoryAsyncHook.cancel_pipeline_run", autospec=True)
+    @mock.patch(
+        f"{MODULE}.hooks.data_factory.AzureDataFactoryAsyncHook.get_adf_pipeline_run_status", autospec=True
+    )
     async def test_azure_data_factory_trigger_run_exception(
         self, mock_pipeline_run_status, mock_cancel_pipeline_run, cancel_on_error, cancel_calls
     ):
@@ -400,7 +428,9 @@ class TestAzureDataFactoryTrigger:
         assert mock_cancel_pipeline_run.call_count == cancel_calls
 
     @pytest.mark.asyncio
-    @mock.patch(f"{MODULE}.hooks.data_factory.AzureDataFactoryAsyncHook.get_adf_pipeline_run_status")
+    @mock.patch(
+        f"{MODULE}.hooks.data_factory.AzureDataFactoryAsyncHook.get_adf_pipeline_run_status", autospec=True
+    )
     async def test_azure_data_factory_trigger_run_timeout(self, mock_pipeline_run_status):
         """Assert that pipeline run times out after end_time elapses"""
         mock_pipeline_run_status.return_value = AzureDataFactoryPipelineRunStatus.QUEUED

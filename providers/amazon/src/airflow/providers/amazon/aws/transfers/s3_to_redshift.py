@@ -262,9 +262,11 @@ class S3ToRedshiftOperator(BaseOperator):
             facets=output_dataset_facets,
         )
 
-        input_dataset = Dataset(
-            namespace=f"s3://{self.s3_bucket}",
-            name=self.s3_key,
+        # Templated values can render to None (e.g. a missing XCom), which cannot identify a dataset
+        input_datasets = (
+            [Dataset(namespace=f"s3://{self.s3_bucket}", name=self.s3_key or "/")]
+            if self.s3_bucket and self.s3_key is not None
+            else []
         )
 
-        return OperatorLineage(inputs=[input_dataset], outputs=[output_dataset])
+        return OperatorLineage(inputs=input_datasets, outputs=[output_dataset])

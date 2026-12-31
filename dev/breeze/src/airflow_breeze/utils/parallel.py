@@ -29,7 +29,7 @@ from enum import Enum
 from multiprocessing.pool import ApplyResult, Pool
 from pathlib import Path
 from tempfile import NamedTemporaryFile
-from threading import Thread
+from threading import Event, Thread
 from typing import Any, NamedTuple
 
 from rich.table import Table
@@ -278,6 +278,7 @@ class ParallelMonitor(Thread):
         progress_matcher: AbstractProgressInfoMatcher | None = None,
     ):
         super().__init__(daemon=True)
+        self._stop_event = Event()
         self.outputs = outputs
         self.initial_time_in_seconds = initial_time_in_seconds
         self.time_in_seconds = time_in_seconds
@@ -333,12 +334,25 @@ class ParallelMonitor(Thread):
             for i, cpu_usage in enumerate(usage):
                 console_print(f"CPU {i}: {cpu_usage / 100:.0%}")
 
+    def stop(self, timeout: float | None = None):
+        """
+        Stop the monitor and wait for it to finish printing.
+
+        The monitor writes to stdout, so it must not be left running when the interpreter shuts down:
+        a daemon thread holding the stdout lock during finalization makes Python abort the process
+        (``Fatal Python error: _enter_buffered_busy``) even though all the work succeeded.
+        """
+        self._stop_event.set()
+        if self.is_alive():
+            self.join(timeout=timeout)
+
     def run(self):
         try:
-            time.sleep(self.initial_time_in_seconds)
-            while True:
+            if self._stop_event.wait(self.initial_time_in_seconds):
+                return
+            while not self._stop_event.is_set():
                 self.print_summary()
-                time.sleep(self.time_in_seconds)
+                self._stop_event.wait(self.time_in_seconds)
         except Exception:
             get_console().print_exception(show_locals=True)
 
@@ -581,6 +595,9 @@ def run_with_pool(
         progress_matcher=progress_matcher,
     )
     m.start()
-    yield pool, outputs
-    pool.close()
-    pool.join()
+    try:
+        yield pool, outputs
+        pool.close()
+        pool.join()
+    finally:
+        m.stop(timeout=60)

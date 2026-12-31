@@ -46,6 +46,7 @@ from sqlalchemy.orm.exc import StaleDataError
 from sqlalchemy.sql import visitors
 from sqlalchemy.sql.selectable import Select
 
+from airflow._shared.observability.metrics.base_stats_logger import StatsLogger
 from airflow._shared.observability.traces import OverrideableRandomIdGenerator
 from airflow._shared.state import TaskScope
 from airflow._shared.timezones import timezone
@@ -58,8 +59,13 @@ from airflow.api_fastapi.execution_api.datamodels.taskinstance import (
 )
 from airflow.api_fastapi.execution_api.datamodels.token import ExecutionToken, TIClaims, TIToken
 from airflow.api_fastapi.execution_api.routes import task_instances as task_instances_route
-from airflow.api_fastapi.execution_api.routes.task_instances import _emit_task_span, ti_update_state
+from airflow.api_fastapi.execution_api.routes.task_instances import (
+    _emit_task_finish_metrics,
+    _emit_task_span,
+    ti_update_state,
+)
 from airflow.api_fastapi.execution_api.security import require_auth
+from airflow.api_fastapi.execution_api.versions import bundle as version_bundle
 from airflow.crypto import get_fernet
 from airflow.exceptions import AirflowSkipException, TaskNotFound
 from airflow.jobs.scheduler_job_runner import SchedulerJobRunner
@@ -76,7 +82,7 @@ from airflow.models.taskinstance import TaskInstance, clear_loop_task_instances,
 from airflow.models.xcom import EXTERNAL_CLEAR_TARGET_XCOM_KEY, XComModel, XComModelV2
 from airflow.providers.standard.operators.empty import EmptyOperator
 from airflow.providers.standard.operators.python import PythonOperator
-from airflow.sdk import Asset, Param, TaskGroup, TriggerRule, task, task_group
+from airflow.sdk import Asset, Param, TaskGroup, TriggerRule, result, task, task_group
 from airflow.sdk.definitions._internal.loop import create_loop
 from airflow.serialization.definitions.param import SerializedParam, SerializedParamsDict
 from airflow.state.metastore import MetastoreBackend
@@ -817,6 +823,40 @@ class TestTIRunState:
         clear_db_dags()
         clear_db_assets()
 
+    @mock.patch("airflow._shared.observability.metrics.stats._get_backend", autospec=True)
+    def test_ti_run_updates_start_counter(self, mock_get_backend, client, session, create_task_instance):
+        backend = mock_get_backend.return_value = mock.MagicMock(spec=StatsLogger)
+        ti = create_task_instance(task_id="test_ti_run_counts_the_start", state=State.QUEUED, session=session)
+        session.commit()
+        # Creating the task instance emits its own counters.
+        backend.reset_mock()
+
+        response = client.patch(f"/execution/task-instances/{ti.id}/run", json=self.RUN_PAYLOAD)
+
+        assert response.status_code == 200
+        run_type = getattr(ti.dag_run.run_type, "value", ti.dag_run.run_type)
+        assert backend.incr.call_args_list == [
+            mock.call(f"ti.start.{ti.dag_id}.{ti.task_id}", tags={"run_type": run_type}),
+            mock.call("ti.start", tags={"dag_id": ti.dag_id, "run_type": run_type, "task_id": ti.task_id}),
+        ]
+
+    @mock.patch("airflow.api_fastapi.execution_api.routes.task_instances.stats", autospec=True)
+    def test_ti_run_duplicate_request_doesnt_update_start_counter(
+        self, mock_stats, client, session, create_task_instance
+    ):
+        ti = create_task_instance(
+            task_id="test_ti_run_duplicate_request", state=State.RUNNING, session=session
+        )
+        ti.hostname = self.RUN_PAYLOAD["hostname"]
+        ti.unixname = self.RUN_PAYLOAD["unixname"]
+        ti.pid = self.RUN_PAYLOAD["pid"]
+        session.commit()
+
+        response = client.patch(f"/execution/task-instances/{ti.id}/run", json=self.RUN_PAYLOAD)
+
+        assert response.status_code == 200
+        mock_stats.incr.assert_not_called()
+
     def test_ti_run_context_exposes_consumed_event_partition_key(self, client, session, create_task_instance):
         """The partition key of each consumed asset event is returned in the run context."""
         ti = create_task_instance(
@@ -1249,12 +1289,12 @@ class TestTIRunState:
         assert response.status_code == 500
         assert response.json()["detail"]["reason"] == "invalid_arg_bindings"
 
-    def test_ti_run_returns_no_arg_bindings_for_mapped_stub(self, client, dag_maker):
-        """Mapped stubs keep the legacy ignored-args behavior until per-map-index delivery lands."""
-        with dag_maker("test_mapped_stub_ignored_args", serialized=True):
+    def test_ti_run_returns_the_param_bindings_of_a_mapped_stub(self, client, dag_maker):
+        """The stored spec goes out as it is, and the runtime gets this index's values elsewhere."""
+        with dag_maker("test_mapped_stub_param_bindings", serialized=True):
 
             @task.stub
-            def transform(country: str): ...
+            def transform(country: str, limit: int | None = None): ...
 
             transform.expand(country=["uk", "fr"])
 
@@ -1264,12 +1304,20 @@ class TestTIRunState:
         dag_maker.session.flush()
 
         response = client.patch(f"/execution/task-instances/{ti.id}/run", json=self.RUN_PAYLOAD)
-        assert response.status_code == 200
-        assert "arg_bindings" not in response.json()
 
-    def test_ti_run_returns_no_arg_bindings_for_a_group_argument_param(self, client, dag_maker):
-        """A spec with a ``param`` entry for a group argument is not sent until #79317."""
-        with dag_maker("test_group_arg_stub_ignored_args", serialized=True):
+        assert response.status_code == 200
+        assert response.json()["arg_bindings"] == [
+            {"name": "country", "kind": "param", "value_schema": {"type": "string"}},
+            {
+                "name": "limit",
+                "kind": "param",
+                "value_schema": {"anyOf": [{"type": "integer", "format": "int64"}, {"type": "null"}]},
+                "default": None,
+            },
+        ]
+
+    def test_ti_run_returns_the_param_binding_of_a_group_argument(self, client, dag_maker):
+        with dag_maker("test_group_arg_stub_bindings", serialized=True):
 
             @task.stub
             def transform(country: str): ...
@@ -1286,12 +1334,19 @@ class TestTIRunState:
         dag_maker.session.flush()
 
         response = client.patch(f"/execution/task-instances/{ti.id}/run", json=self.RUN_PAYLOAD)
-        assert response.status_code == 200
-        assert "arg_bindings" not in response.json()
 
-    def test_ti_run_returns_no_arg_bindings_for_a_mapped_upstream_sequence(self, client, dag_maker):
-        """A spec with a ``sequence`` entry is not sent until #79317."""
-        with dag_maker("test_sequence_stub_ignored_args", serialized=True):
+        assert response.status_code == 200
+        assert response.json()["arg_bindings"] == [
+            {
+                "name": "country",
+                "kind": "param",
+                "group_arg": {"group_id": "group", "key": "country"},
+                "value_schema": {"type": "string"},
+            }
+        ]
+
+    def test_ti_run_returns_the_sequence_binding_of_a_mapped_upstream(self, client, dag_maker):
+        with dag_maker("test_sequence_stub_bindings", serialized=True):
 
             @task.stub
             def produce(n: int): ...
@@ -1307,8 +1362,154 @@ class TestTIRunState:
         dag_maker.session.flush()
 
         response = client.patch(f"/execution/task-instances/{ti.id}/run", json=self.RUN_PAYLOAD)
+
+        assert response.status_code == 200
+        assert response.json()["arg_bindings"] == [
+            {"name": "values", "kind": "sequence", "task_id": "produce", "value_schema": mock.ANY}
+        ]
+
+    def test_ti_run_returns_the_sequence_binding_of_a_task_in_a_mapped_task_group(self, client, dag_maker):
+        with dag_maker("test_group_reduce_stub_bindings", serialized=True):
+
+            @task
+            def produce(n):
+                return n
+
+            @task_group
+            def group(n):
+                return produce(n)
+
+            @task.stub
+            def consume(values: list[int]): ...
+
+            consume(group.expand(n=[1, 2]))
+
+        dr = dag_maker.create_dagrun()
+        ti = next(t for t in dr.get_task_instances() if t.task_id == "consume")
+        ti.set_state(State.QUEUED)
+        dag_maker.session.flush()
+
+        response = client.patch(f"/execution/task-instances/{ti.id}/run", json=self.RUN_PAYLOAD)
+
+        assert response.status_code == 200
+        assert response.json()["arg_bindings"] == [
+            {"name": "values", "kind": "sequence", "task_id": "group.produce", "value_schema": mock.ANY}
+        ]
+
+    def test_ti_run_sends_no_arg_bindings_for_a_mapped_stub_without_a_spec(self, client, dag_maker):
+        with dag_maker("test_mapped_stub_without_spec", serialized=True):
+
+            @task.stub
+            def transform(): ...
+
+            transform.expand_kwargs([{}, {}])
+
+        dr = dag_maker.create_dagrun()
+        ti = next(t for t in dr.get_task_instances() if t.map_index == 0)
+        ti.set_state(State.QUEUED)
+        dag_maker.session.flush()
+
+        response = client.patch(f"/execution/task-instances/{ti.id}/run", json=self.RUN_PAYLOAD)
+
         assert response.status_code == 200
         assert "arg_bindings" not in response.json()
+
+    @pytest.mark.parametrize(
+        ("has_mapped_dependant", "expected"),
+        [
+            pytest.param(True, True, id="mapped-dependant"),
+            pytest.param(False, False, id="no-mapped-dependant"),
+        ],
+    )
+    def test_ti_run_tells_a_stub_whether_its_return_value_is_mapped_over(
+        self, client, dag_maker, has_mapped_dependant, expected
+    ):
+        with dag_maker("test_needs_mapped_length", serialized=True):
+
+            @task.stub
+            def produce(): ...
+
+            @task.stub
+            def consume(item: str): ...
+
+            if has_mapped_dependant:
+                consume.expand(item=produce())
+            else:
+                consume(produce())
+
+        dr = dag_maker.create_dagrun()
+        ti = next(t for t in dr.get_task_instances() if t.task_id == "produce")
+        ti.set_state(State.QUEUED)
+        dag_maker.session.flush()
+
+        response = client.patch(f"/execution/task-instances/{ti.id}/run", json=self.RUN_PAYLOAD)
+
+        assert response.status_code == 200
+        assert response.json()["needs_mapped_length"] is expected
+
+    def test_ti_run_does_not_tell_a_mapped_stub_to_measure_its_return_value(self, client, dag_maker):
+        with dag_maker("test_mapped_needs_mapped_length", serialized=True):
+
+            @task.stub
+            def produce(n: int): ...
+
+            @task.stub
+            def consume(item: str): ...
+
+            consume.expand(item=produce.expand(n=[1, 2]))
+
+        dr = dag_maker.create_dagrun()
+        ti = next(t for t in dr.get_task_instances() if t.task_id == "produce" and t.map_index == 0)
+        ti.set_state(State.QUEUED)
+        dag_maker.session.flush()
+
+        response = client.patch(f"/execution/task-instances/{ti.id}/run", json=self.RUN_PAYLOAD)
+
+        assert response.status_code == 200
+        assert response.json()["needs_mapped_length"] is False
+
+    def test_ti_run_does_not_tell_a_python_task_to_measure_its_return_value(self, client, dag_maker):
+        with dag_maker("test_python_needs_mapped_length", serialized=True):
+
+            @task
+            def produce():
+                return [1, 2]
+
+            @task
+            def consume(item: int): ...
+
+            consume.expand(item=produce())
+
+        dr = dag_maker.create_dagrun()
+        ti = next(t for t in dr.get_task_instances() if t.task_id == "produce")
+        ti.set_state(State.QUEUED)
+        dag_maker.session.flush()
+
+        response = client.patch(f"/execution/task-instances/{ti.id}/run", json=self.RUN_PAYLOAD)
+
+        assert response.status_code == 200
+        assert "needs_mapped_length" not in response.json()
+
+    def test_ti_run_keeps_the_bindings_of_a_running_stub_on_a_duplicate_start(self, client, dag_maker):
+        with dag_maker("test_duplicate_mapped_stub_start", serialized=True):
+
+            @task.stub
+            def transform(country: str): ...
+
+            transform.expand(country=["uk", "fr"])
+
+        dr = dag_maker.create_dagrun()
+        ti = next(t for t in dr.get_task_instances() if t.map_index == 0)
+        ti.set_state(State.QUEUED)
+        dag_maker.session.flush()
+
+        first = client.patch(f"/execution/task-instances/{ti.id}/run", json=self.RUN_PAYLOAD)
+        second = client.patch(f"/execution/task-instances/{ti.id}/run", json=self.RUN_PAYLOAD)
+
+        assert first.status_code == second.status_code == 200
+        assert first.json()["arg_bindings"] == second.json()["arg_bindings"]
+        dag_maker.session.expire_all()
+        assert dag_maker.session.get(TaskInstance, ti.id).state == State.RUNNING
 
     @pytest.mark.parametrize(
         ("decorator", "expected"),
@@ -1555,6 +1756,8 @@ class TestTIRunState:
         dag_maker.session.flush()
         task_with_bad_params = SimpleNamespace(
             is_stub=True,
+            is_mapped=False,
+            iter_mapped_dependants=lambda: iter(()),
             arg_bindings=None,
             execution_timeout=None,
             dag=None,
@@ -1568,6 +1771,53 @@ class TestTIRunState:
 
         assert response.status_code == 500
         assert response.json()["detail"]["reason"] == "invalid_params"
+
+    @pytest.mark.parametrize(
+        ("stub", "marked", "expected"),
+        [
+            pytest.param(True, True, True, id="result-stub"),
+            pytest.param(True, False, False, id="plain-stub"),
+            # A Python task never loads the serialized Dag here, so it gets no flag.
+            pytest.param(False, True, False, id="result-python-task"),
+        ],
+    )
+    def test_ti_run_returns_dag_result_flag(self, client, dag_maker, stub, marked, expected):
+        with dag_maker("test_returns_dag_result_dag", serialized=True):
+
+            @(task.stub(queue="x") if stub else task)
+            def total(): ...
+
+            if marked:
+                result(total)
+            total()
+
+        (ti,) = dag_maker.create_dagrun().get_task_instances()
+        ti.set_state(State.QUEUED)
+        dag_maker.session.flush()
+
+        response = client.patch(f"/execution/task-instances/{ti.id}/run", json=self.RUN_PAYLOAD)
+        assert response.status_code == 200
+        body = response.json()
+        assert body.get("returns_dag_result", False) is expected
+        assert ("returns_dag_result" in body) == expected
+
+    def test_ti_run_returns_dag_result_flag_for_mapped_stub(self, client, dag_maker):
+        with dag_maker("test_mapped_stub_dag_result", serialized=True):
+
+            @result
+            @task.stub(queue="x")
+            def transform(country: str): ...
+
+            transform.expand(country=["uk", "fr"])
+
+        dr = dag_maker.create_dagrun()
+        ti = next(t for t in dr.get_task_instances() if t.map_index == 0)
+        ti.set_state(State.QUEUED)
+        dag_maker.session.flush()
+
+        response = client.patch(f"/execution/task-instances/{ti.id}/run", json=self.RUN_PAYLOAD)
+        assert response.status_code == 200
+        assert response.json()["returns_dag_result"] is True
 
     def test_arg_bindings_adapter_rejects_unknown_kind(self):
         """The discriminated union refuses serialized specs with an unrecognised kind."""
@@ -3181,6 +3431,8 @@ class TestTIUpdateState:
         barrier = Barrier(2)
 
         def complete():
+            # A direct call has no request to set the API version, which the version checks read.
+            version_bundle.api_version_var.set(None)
             with Session(bind=bind) as request_session:
                 barrier.wait(timeout=10)
                 result = ti_update_state(
@@ -3668,6 +3920,198 @@ class TestTIUpdateState:
         clear_db_assets()
         clear_db_logs()
         clear_db_runs()
+
+    @pytest.mark.parametrize(
+        ("payload", "expected_state", "expected_end_date"),
+        [
+            pytest.param(
+                {"state": "success", "end_date": DEFAULT_END_DATE.isoformat()},
+                TaskInstanceState.SUCCESS,
+                DEFAULT_END_DATE,
+                id="success",
+            ),
+            pytest.param(
+                {"state": "failed", "end_date": DEFAULT_END_DATE.isoformat()},
+                TaskInstanceState.FAILED,
+                DEFAULT_END_DATE,
+                id="failed",
+            ),
+            pytest.param(
+                {"state": "up_for_retry", "end_date": DEFAULT_END_DATE.isoformat()},
+                TaskInstanceState.UP_FOR_RETRY,
+                DEFAULT_END_DATE,
+                id="up_for_retry",
+            ),
+            pytest.param(
+                {"state": "skipped", "end_date": DEFAULT_END_DATE.isoformat()},
+                TaskInstanceState.SKIPPED,
+                DEFAULT_END_DATE,
+                id="skipped",
+            ),
+            pytest.param(
+                {
+                    "state": "up_for_reschedule",
+                    "reschedule_date": "2024-10-31T11:03:00+00:00",
+                    "end_date": DEFAULT_END_DATE.isoformat(),
+                },
+                TaskInstanceState.UP_FOR_RESCHEDULE,
+                DEFAULT_END_DATE,
+                id="up_for_reschedule",
+            ),
+            pytest.param(
+                {
+                    "state": "deferred",
+                    "trigger_kwargs": {"key": "value"},
+                    "classpath": "my-classpath",
+                    "next_method": "execute_callback",
+                    "next_kwargs": {},
+                    "trigger_timeout": "P1D",
+                },
+                TaskInstanceState.DEFERRED,
+                None,
+                id="deferred",
+            ),
+        ],
+    )
+    @mock.patch.object(task_instances_route, "_emit_task_finish_metrics", autospec=True)
+    def test_ti_update_state_emits_metrics_for_the_final_state(
+        self, mock_emit, client, session, create_task_instance, payload, expected_state, expected_end_date
+    ):
+        ti = create_task_instance(
+            task_id="test_ti_update_state_emits_metrics_for_the_final_state",
+            state=State.RUNNING,
+            session=session,
+        )
+        ti.start_date = DEFAULT_START_DATE
+        session.commit()
+
+        response = client.patch(f"/execution/task-instances/{ti.id}/state", json=payload)
+
+        assert response.status_code == 204
+        mock_emit.assert_called_once()
+        assert mock_emit.call_args.args == (expected_state, expected_end_date)
+        assert mock_emit.call_args.kwargs == {
+            "tags": ti.stats_tags,
+            "operator": ti.operator,
+            "start_date": DEFAULT_START_DATE,
+        }
+
+    @mock.patch.object(task_instances_route, "get_team_name_for_ti", autospec=True, return_value="my_team")
+    @mock.patch.object(task_instances_route, "_emit_task_finish_metrics", autospec=True)
+    def test_ti_update_state_tags_metrics_with_the_team_name(
+        self, mock_emit, mock_team_name, client, session, create_task_instance
+    ):
+        ti = create_task_instance(
+            task_id="test_ti_update_state_tags_metrics_with_the_team_name",
+            state=State.RUNNING,
+            session=session,
+        )
+        session.commit()
+
+        response = client.patch(
+            f"/execution/task-instances/{ti.id}/state",
+            json={"state": "success", "end_date": DEFAULT_END_DATE.isoformat()},
+        )
+
+        assert response.status_code == 204
+        assert mock_emit.call_args.kwargs["tags"]["team_name"] == "my_team"
+
+    @mock.patch.object(
+        task_instances_route.XComModel,
+        "set_for_attempt",
+        autospec=True,
+        side_effect=SQLAlchemyError("connection lost"),
+    )
+    @mock.patch.object(task_instances_route, "_emit_task_finish_metrics", autospec=True)
+    def test_ti_update_state_failed_request_emits_no_metrics(
+        self, mock_emit, mock_set_xcom, client, session, create_task_instance
+    ):
+        ti = create_task_instance(
+            task_id="test_ti_update_state_failed_request_emits_no_metrics",
+            state=State.RUNNING,
+            session=session,
+        )
+        session.commit()
+
+        response = client.patch(
+            f"/execution/task-instances/{ti.id}/state",
+            json={
+                "state": "success",
+                "end_date": DEFAULT_END_DATE.isoformat(),
+                "external_clear_target": {
+                    "dag_id": "child",
+                    "task_id": "wait",
+                    "logical_date": "2026-10-01T00:00:00Z",
+                    "recursion_depth": 3,
+                },
+            },
+        )
+
+        assert response.status_code == 500
+        mock_emit.assert_not_called()
+
+    @mock.patch.object(task_instances_route, "_emit_task_finish_metrics", autospec=True)
+    def test_ti_update_state_duplicate_request_emits_no_metrics(
+        self, mock_emit, client, session, create_task_instance
+    ):
+        ti = create_task_instance(
+            task_id="test_ti_update_state_duplicate_request", state=State.SUCCESS, session=session
+        )
+        session.commit()
+
+        response = client.patch(
+            f"/execution/task-instances/{ti.id}/state",
+            json={"state": "success", "end_date": DEFAULT_END_DATE.isoformat()},
+        )
+
+        assert response.status_code == 200
+        mock_emit.assert_not_called()
+
+    @mock.patch.object(
+        task_instances_route,
+        "_emit_task_finish_metrics",
+        autospec=True,
+        side_effect=RuntimeError("metrics down"),
+    )
+    def test_ti_update_state_survives_a_metrics_failure(
+        self, mock_emit, client, session, create_task_instance
+    ):
+        ti = create_task_instance(
+            task_id="test_ti_update_state_survives_a_metrics_failure", state=State.RUNNING, session=session
+        )
+        session.commit()
+
+        response = client.patch(
+            f"/execution/task-instances/{ti.id}/state",
+            json={"state": "success", "end_date": DEFAULT_END_DATE.isoformat()},
+        )
+
+        assert response.status_code == 204
+        session.expire_all()
+        assert session.get(TaskInstance, ti.id).state == State.SUCCESS
+
+    @mock.patch.object(task_instances_route, "_emit_task_finish_metrics", autospec=True)
+    @mock.patch.object(
+        task_instances_route,
+        "_create_ti_state_update_query_and_update_state",
+        autospec=True,
+        side_effect=RuntimeError("boom"),
+    )
+    def test_ti_update_state_internal_error_emits_failed_metrics(
+        self, mock_update, mock_emit, client, session, create_task_instance
+    ):
+        ti = create_task_instance(
+            task_id="test_ti_update_state_internal_error", state=State.RUNNING, session=session
+        )
+        session.commit()
+
+        response = client.patch(
+            f"/execution/task-instances/{ti.id}/state",
+            json={"state": "success", "end_date": DEFAULT_END_DATE.isoformat()},
+        )
+
+        assert response.status_code == 204
+        assert mock_emit.call_args.args[0] == TaskInstanceState.FAILED
 
     @pytest.mark.parametrize(
         ("state", "end_date", "expected_state"),
@@ -4229,6 +4673,7 @@ class TestTIUpdateState:
                             unixname=None,
                             pid=None,
                             next_kwargs=None,
+                            is_stub=False,
                             logical_date=timezone.utcnow(),
                             owners="test_owner",
                         )
@@ -7989,3 +8434,150 @@ class TestEmitTaskSpan:
         }
         _emit_task_span(ti, TaskInstanceState.SUCCESS, resolver=self.resolver)
         assert len(self.exporter.get_finished_spans()) == expected_spans
+
+
+class TestEmitTaskFinishMetrics:
+    def setup_method(self):
+        clear_db_runs()
+        clear_db_serialized_dags()
+        clear_db_dags()
+
+    def teardown_method(self):
+        clear_db_runs()
+        clear_db_serialized_dags()
+        clear_db_dags()
+
+    @pytest.fixture
+    def running_ti(self, create_task_instance, session):
+        ti = create_task_instance(task_id="finish_metrics", state=State.RUNNING, session=session)
+        ti.start_date = DEFAULT_START_DATE
+        session.flush()
+        return ti
+
+    @staticmethod
+    def _tags(ti):
+        run_type = getattr(ti.dag_run.run_type, "value", ti.dag_run.run_type)
+        return {"dag_id": ti.dag_id, "run_type": run_type, "task_id": ti.task_id}
+
+    @staticmethod
+    def _emit(ti, state, end_date):
+        _emit_task_finish_metrics(
+            state, end_date, tags=ti.stats_tags, operator=ti.operator, start_date=ti.start_date
+        )
+
+    @pytest.mark.parametrize(
+        ("state", "end_date", "expected_counters", "expect_duration"),
+        [
+            pytest.param(
+                TaskInstanceState.SUCCESS,
+                DEFAULT_END_DATE,
+                [
+                    ("ti.finish.{dag_id}.{task_id}.success", {}),
+                    ("ti.finish", {"state": "success"}),
+                    ("operator_successes_EmptyOperator", {}),
+                    ("operator_successes", {"operator_name": "EmptyOperator"}),
+                    ("ti_successes", {}),
+                ],
+                True,
+                id="success",
+            ),
+            pytest.param(
+                TaskInstanceState.FAILED,
+                DEFAULT_END_DATE,
+                [
+                    ("ti.finish.{dag_id}.{task_id}.failed", {}),
+                    ("ti.finish", {"state": "failed"}),
+                    ("operator_failures_EmptyOperator", {}),
+                    ("operator_failures", {"operator_name": "EmptyOperator"}),
+                    ("ti_failures", {}),
+                ],
+                True,
+                id="failed",
+            ),
+            pytest.param(
+                TaskInstanceState.UP_FOR_RETRY,
+                DEFAULT_END_DATE,
+                [
+                    ("ti.finish.{dag_id}.{task_id}.up_for_retry", {}),
+                    ("ti.finish", {"state": "up_for_retry"}),
+                    ("operator_failures_EmptyOperator", {}),
+                    ("operator_failures", {"operator_name": "EmptyOperator"}),
+                    ("ti_failures", {}),
+                ],
+                True,
+                id="up_for_retry",
+            ),
+            pytest.param(
+                TaskInstanceState.SKIPPED,
+                DEFAULT_END_DATE,
+                [
+                    ("ti.finish.{dag_id}.{task_id}.skipped", {}),
+                    ("ti.finish", {"state": "skipped"}),
+                ],
+                True,
+                id="skipped",
+            ),
+            pytest.param(
+                TaskInstanceState.DEFERRED,
+                None,
+                [
+                    ("ti.finish.{dag_id}.{task_id}.deferred", {}),
+                    ("ti.finish", {"state": "deferred"}),
+                ],
+                False,
+                id="deferred_has_no_end_date",
+            ),
+            pytest.param(
+                TaskInstanceState.UP_FOR_RESCHEDULE,
+                DEFAULT_END_DATE,
+                [
+                    ("ti.finish.{dag_id}.{task_id}.up_for_reschedule", {}),
+                    ("ti.finish", {"state": "up_for_reschedule"}),
+                ],
+                False,
+                id="up_for_reschedule_has_no_duration",
+            ),
+        ],
+    )
+    @mock.patch("airflow._shared.observability.metrics.stats._get_backend", autospec=True)
+    def test_counters_per_state(
+        self, mock_get_backend, running_ti, session, state, end_date, expected_counters, expect_duration
+    ):
+        backend = mock_get_backend.return_value = mock.MagicMock(spec=StatsLogger)
+        tags = self._tags(running_ti)
+        legacy_tags = {"run_type": tags["run_type"]}
+
+        self._emit(running_ti, state, end_date)
+
+        # A legacy name that holds the dag_id and task_id keeps only run_type as a tag.
+        assert backend.incr.call_args_list == [
+            mock.call(name.format(**tags), tags=legacy_tags if "{dag_id}" in name else {**tags, **extra})
+            for name, extra in expected_counters
+        ]
+        if expect_duration:
+            duration = (DEFAULT_END_DATE - DEFAULT_START_DATE).total_seconds() * 1000
+            assert backend.timing.call_args_list == [
+                mock.call(
+                    f"dag.{running_ti.dag_id}.{running_ti.task_id}.duration", duration, tags=legacy_tags
+                ),
+                mock.call("task.duration", duration, tags=tags),
+            ]
+        else:
+            backend.timing.assert_not_called()
+
+    @mock.patch.object(task_instances_route, "stats", autospec=True)
+    def test_no_operator_skips_the_operator_counters(self, mock_stats, running_ti, session):
+        running_ti.operator = None
+
+        self._emit(running_ti, TaskInstanceState.SUCCESS, DEFAULT_END_DATE)
+
+        assert [call.args[0] for call in mock_stats.incr.call_args_list] == ["ti.finish", "ti_successes"]
+
+    @mock.patch.object(task_instances_route, "stats", autospec=True)
+    def test_no_start_date_skips_the_duration(self, mock_stats, running_ti, session):
+        running_ti.start_date = None
+
+        self._emit(running_ti, TaskInstanceState.SUCCESS, DEFAULT_END_DATE)
+
+        assert mock_stats.incr.call_count == 3
+        mock_stats.timing.assert_not_called()
