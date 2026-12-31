@@ -23,6 +23,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
+	"net/url"
 	"testing"
 	"time"
 
@@ -189,6 +191,24 @@ func TestATaskWithoutRetrySettingsTakesThemFromTheCoreConfig(t *testing.T) {
 	}{
 		"a task that sets neither": {retries: " 4 ", wantRetries: 4, wantDelay: 90 * time.Second},
 		"a signed number":          {retries: "+4", wantRetries: 4, wantDelay: 90 * time.Second},
+		// Python's conf.getint takes a float with a whole value.
+		"a whole float": {retries: "3.0", wantRetries: 3, wantDelay: 90 * time.Second},
+		// And single underscores between digits.
+		"digit separators": {
+			retries:     "1_0",
+			wantRetries: 10,
+			wantDelay:   90 * time.Second,
+		},
+		"digit separators in a float": {
+			retries:     "1_0.0",
+			wantRetries: 10,
+			wantDelay:   90 * time.Second,
+		},
+		"a separator in an exponent": {
+			retries:     "1e0_1",
+			wantRetries: 10,
+			wantDelay:   90 * time.Second,
+		},
 		"a task that sets both": {
 			settings: retry.Settings{Retries: ptr(0), RetryDelay: durationPtr(0)},
 			retries:  "4", wantRetries: 0, wantDelay: 0,
@@ -235,10 +255,40 @@ func TestAnUnreadableCoreConfigTakesTheStandardLogic(t *testing.T) {
 			wantLog: "Cannot read AIRFLOW__CORE__DEFAULT_TASK_RETRY_DELAY, so the standard retry " +
 				`logic applies error="5m" is not a whole number of seconds`,
 		},
+		"retry delay with a fraction": {
+			env: map[string]string{defaultTaskRetryDelayEnv: "3.5"},
+			wantLog: "Cannot read AIRFLOW__CORE__DEFAULT_TASK_RETRY_DELAY, so the standard retry " +
+				`logic applies error="3.5" is not a whole number of seconds`,
+		},
+		"retry delay with the separator in _1": {
+			env: map[string]string{defaultTaskRetryDelayEnv: "_1"},
+			wantLog: "Cannot read AIRFLOW__CORE__DEFAULT_TASK_RETRY_DELAY, so the standard retry " +
+				`logic applies error="_1" is not a whole number of seconds`,
+		},
+		"retry delay with the separator in 1__0": {
+			env: map[string]string{defaultTaskRetryDelayEnv: "1__0"},
+			wantLog: "Cannot read AIRFLOW__CORE__DEFAULT_TASK_RETRY_DELAY, so the standard retry " +
+				`logic applies error="1__0" is not a whole number of seconds`,
+		},
+		"retry delay with the separator in 1._0": {
+			env: map[string]string{defaultTaskRetryDelayEnv: "1._0"},
+			wantLog: "Cannot read AIRFLOW__CORE__DEFAULT_TASK_RETRY_DELAY, so the standard retry " +
+				`logic applies error="1._0" is not a whole number of seconds`,
+		},
+		"retry delay in hexadecimal": {
+			env: map[string]string{defaultTaskRetryDelayEnv: "0x1p4"},
+			wantLog: "Cannot read AIRFLOW__CORE__DEFAULT_TASK_RETRY_DELAY, so the standard retry " +
+				`logic applies error="0x1p4" is not a whole number of seconds`,
+		},
 		"retry delay past the int32 range": {
 			env: map[string]string{defaultTaskRetryDelayEnv: "2147483648"},
 			wantLog: "Cannot read AIRFLOW__CORE__DEFAULT_TASK_RETRY_DELAY, so the standard retry " +
 				`logic applies error="2147483648" is not a whole number of seconds`,
+		},
+		"retry delay as a float past the int32 range": {
+			env: map[string]string{defaultTaskRetryDelayEnv: "2147483648.0"},
+			wantLog: "Cannot read AIRFLOW__CORE__DEFAULT_TASK_RETRY_DELAY, so the standard retry " +
+				`logic applies error="2147483648.0" is not a whole number of seconds`,
 		},
 		"retries": {
 			env:    map[string]string{defaultTaskRetriesEnv: "three"},
@@ -328,27 +378,31 @@ func TestThePolicyGetsTheTryAndAContextTheTimeoutDoesNotReach(t *testing.T) {
 	assert.Same(t, io.ErrUnexpectedEOF, gotErr)
 }
 
-func TestATaskAirflowStoppedFailsWithoutAskingThePolicy(t *testing.T) {
-	asked := false
-	policy := retry.Func(func(retry.Context, error) retry.Decision {
-		asked = true
+func TestATaskAirflowStoppedAsksThePolicyAboutItsError(t *testing.T) {
+	var seen []error
+	policy := retry.Func(func(_ retry.Context, err error) retry.Decision {
+		seen = append(seen, err)
 		return retry.Fail("from the policy")
 	})
-	end := genmodels.Time(failedAt)
+	f := newFailureHandler(t, retry.Settings{Policy: policy}, nil, nil)
 
+	// Python's SIGTERM handler only calls on_kill, so the error the task raises then reaches the
+	// policy.
 	stopped, stop := context.WithCancel(context.Background())
 	stop()
-	f := newFailureHandler(t, retry.Settings{Policy: policy}, nil, nil)
-	assert.Equal(t, genmodels.RetryTask{EndDate: end}, f.fail(stopped, context.Canceled),
-		"Python fails a task Airflow stopped without its policy, as AirflowTaskTerminated")
-	assert.False(t, asked)
+	state, ok := f.fail(stopped, context.Canceled).(genmodels.TaskState)
+	require.True(t, ok)
+	assert.Equal(t, "from the policy", state.RetryReason)
 
 	timedOut, timeOut := context.WithCancelCause(context.Background())
 	timeOut(sdk.TaskTimeout)
-	state, ok := f.fail(timedOut, sdk.TaskTimeout).(genmodels.TaskState)
+	state, ok = f.fail(timedOut, sdk.TaskTimeout).(genmodels.TaskState)
 	require.True(t, ok)
-	assert.Equal(t, "from the policy", state.RetryReason, "a timeout reaches the policy")
-	assert.True(t, asked)
+	assert.Equal(t, "from the policy", state.RetryReason)
+
+	require.Len(t, seen, 2)
+	assert.Same(t, context.Canceled, seen[0], "a stop hands the policy the task's own error")
+	assert.Same(t, sdk.TaskTimeout, seen[1], "a timeout hands it the timeout")
 }
 
 func TestFailPanicHandsThePolicyAnError(t *testing.T) {
@@ -604,6 +658,14 @@ func TestRunTaskAsksTheTasksPolicy(t *testing.T) {
 			task: func(contexttest.Context) error { panic("boom") },
 			want: "boom",
 		},
+		// errors.As panics on a typed-nil *url.Error, whose Unwrap reads a field.
+		"for a panic with an error wrapping a typed nil": {
+			task: func(contexttest.Context) error {
+				var nilURLError *url.Error
+				panic(fmt.Errorf("fetch: %w", nilURLError))
+			},
+			want: "fetch: <nil>",
+		},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -823,4 +885,91 @@ func TestRunTaskAsksThePolicyOfATaskFromTriggerDagRun(t *testing.T) {
 	state, ok := result.(genmodels.TaskState)
 	require.True(t, ok, "expected TaskState, got %#v", result)
 	assert.Equal(t, "paused downstream", state.RetryReason)
+}
+
+// socketLogger is a task logger with the runtime's own handler, which calls Error() on an error
+// without recovering.
+func socketLogger() *slog.Logger {
+	return slog.New(NewSocketLogHandler(io.Discard, slog.LevelDebug))
+}
+
+func TestRunTaskHandsThePolicyATypedNilError(t *testing.T) {
+	tests := map[string]func(contexttest.Context) error{
+		"returned": func(contexttest.Context) error {
+			var nilURLError *url.Error
+			return nilURLError
+		},
+		"panicked": func(contexttest.Context) error {
+			var nilURLError *url.Error
+			panic(error(nilURLError))
+		},
+	}
+	for name, task := range tests {
+		t.Run(name, func(t *testing.T) {
+			var seen error
+			b := policyBundle{
+				testBundle: testBundle{"test_dag": testDag{}},
+				settings: map[string]retry.Settings{"task": {Policy: retry.Func(
+					func(_ retry.Context, err error) retry.Decision {
+						seen = err
+						return retry.Fail("from the policy")
+					},
+				)}},
+			}
+			b.testBundle["test_dag"].AddTaskWithName("task", task)
+			details := newStartupDetails("task")
+			details.TIContext.ShouldRetry = true
+			comm := NewCoordinatorComm(bytes.NewReader(nil), io.Discard, discardLogger())
+
+			result := RunTask(context.Background(), b, details, comm, socketLogger())
+
+			state, ok := result.(genmodels.TaskState)
+			require.True(t, ok, "expected TaskState, got %#v", result)
+			assert.Equal(t, "from the policy", state.RetryReason)
+			var urlErr *url.Error
+			require.ErrorAs(t, seen, &urlErr, "the policy gets the task's own error")
+			assert.Nil(t, urlErr)
+		})
+	}
+}
+
+func TestLogTaskErrorLogsATypedNilError(t *testing.T) {
+	var nilURLError *url.Error
+	var logged bytes.Buffer
+	logger := slog.New(NewSocketLogHandler(&logged, slog.LevelDebug))
+
+	logTaskError(context.Background(), logger, nilURLError)
+	logTaskError(context.Background(), logger, fmt.Errorf("fetch: %w", nilURLError))
+
+	assert.Contains(t, logged.String(), `"error":"\u003cnil\u003e"`)
+	assert.Contains(t, logged.String(), `"error":"fetch: \u003cnil\u003e"`)
+}
+
+func TestALoopGateHandsThePolicyATypedNilErrorOfItsUntilFunction(t *testing.T) {
+	var seen error
+	gate := newUntilGate(t, func(contexttest.Context) (gateVerdict, error) {
+		var nilURLError *url.Error
+		return gateVerdict{}, nilURLError
+	})
+	b := policyBundle{
+		testBundle: testBundle{"test_dag": testDag{"refine.gate": gate}},
+		settings: map[string]retry.Settings{"refine.gate": {Policy: retry.Func(
+			func(_ retry.Context, err error) retry.Decision {
+				seen = err
+				return retry.Fail("from the policy")
+			},
+		)}},
+	}
+	details := newStartupDetails("refine.gate")
+	details.TIContext.Loop = loopAt(1, 3)
+	details.TIContext.ShouldRetry = true
+	comm := NewCoordinatorComm(bytes.NewReader(nil), io.Discard, discardLogger())
+
+	result := RunTask(context.Background(), b, details, comm, socketLogger())
+
+	state, ok := result.(genmodels.TaskState)
+	require.True(t, ok, "expected TaskState, got %#v", result)
+	assert.Equal(t, "from the policy", state.RetryReason)
+	var urlErr *url.Error
+	require.ErrorAs(t, seen, &urlErr, "the policy gets the until function's own error")
 }

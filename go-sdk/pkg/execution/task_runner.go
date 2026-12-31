@@ -204,12 +204,13 @@ func taskInstanceOf(details *genmodels.StartupDetails) sdk.TaskInstance {
 }
 
 // logTaskError writes the error a task failed with to the task log, which is the only place it
-// goes.
+// goes. It logs the error's text, as fmt.Sprint gives it, because the socket log handler calls
+// Error() without recovering, and that panics for a typed nil such as a nil *url.Error.
 func logTaskError(ctx context.Context, logger *slog.Logger, err error) {
-	if errors.Is(err, sdk.TaskTimeout) {
-		logger.ErrorContext(ctx, "Task timed out", "error", err)
+	if walkSafely(func() bool { return errors.Is(err, sdk.TaskTimeout) }) {
+		logger.ErrorContext(ctx, "Task timed out", "error", fmt.Sprint(err))
 	} else {
-		logger.ErrorContext(ctx, "Task failed", "error", err)
+		logger.ErrorContext(ctx, "Task failed", "error", fmt.Sprint(err))
 	}
 }
 
@@ -340,8 +341,10 @@ func recoveredPanic(r any, logger *slog.Logger) any {
 	if p, ok := r.(*taskPanic); ok {
 		r, stack = p.value, p.stack
 	}
+	// fmt.Sprint, as in logTaskError: a typed-nil error would panic in the log handler, and a
+	// panic inside this deferred recover is fatal.
 	logger.Error("Recovered panic in task",
-		"error", r,
+		"error", fmt.Sprint(r),
 		"stack", string(stack),
 	)
 	return r

@@ -30,12 +30,13 @@ type (
 	// or [RetryNone], and no other type implements it.
 	//
 	// A policy is asked about an error or a panic of the task's function, of reading its arguments,
-	// of a task from [TriggerDagRun], and of the Until function of a loop's gate, and about a task
-	// that ran past its ExecutionTimeout, or found it had already elapsed. It is not asked when
-	// Airflow stops the task, or when Airflow cannot start the task, such as for a malformed argument
-	// binding: those take the task's Retries. Nor is it asked when the gate of a loop fails on its
-	// own, which is never retried. A policy that panics, or returns a decision that the builders
-	// would reject, counts as [DecideDefault], and a [RetryChain] asks its next policy.
+	// of a task from [TriggerDagRun], and of the Until function of a loop's gate, about a task that
+	// ran past its ExecutionTimeout, or found it had already elapsed, and about the error a task
+	// returns after Airflow stops it, as in Python. It is not asked when Airflow cannot start the
+	// task, such as for a malformed argument binding: that takes the task's Retries. Nor is it
+	// asked when the gate of a loop fails on its own, which is never retried. A policy that panics,
+	// or returns a decision that the builders would reject, counts as [DecideDefault], and a
+	// [RetryChain] asks its next policy.
 	//
 	// The reason of a [DecideRetry] or [DecideFail] becomes the task instance's retry_reason, and so
 	// does a reschedule past its bound, with a reason that names the bound, such as "Reschedule

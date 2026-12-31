@@ -151,8 +151,8 @@ func runLoopGate(
 	})
 	var gateFailure *bundle.GateFailure
 	switch {
-	case errors.As(err, &gateFailure):
-		logger.ErrorContext(ctx, "Task failed", "error", err)
+	case walkSafely(func() bool { return errors.As(err, &gateFailure) }):
+		logger.ErrorContext(ctx, "Task failed", "error", fmt.Sprint(err))
 		return genmodels.TaskState{
 			State:        genmodels.TaskStateStateFailed,
 			EndDate:      genmodels.TimePtr(time.Now().UTC()),

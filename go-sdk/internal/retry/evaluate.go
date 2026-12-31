@@ -36,8 +36,10 @@ func Evaluate(p Policy, ctx Context, err error, logger *slog.Logger) Decision {
 func evaluateRecovering(p Policy, ctx Context, err error, logger *slog.Logger) (d Decision) {
 	defer func() {
 		if r := recover(); r != nil {
+			// fmt.Sprint, not r: a log handler calls Error() on an error, which panics for a typed
+			// nil such as a nil *url.Error and would end the chain.
 			logger.ErrorContext(ctx, "Retry policy panicked",
-				"policy", Name(p), "panic", r, "stack", string(debug.Stack()),
+				"policy", Name(p), "panic", fmt.Sprint(r), "stack", string(debug.Stack()),
 			)
 			d = Decision{Action: ActionDefault, Reason: "raised " + panicType(r)}
 		}

@@ -341,6 +341,26 @@ func TestFailTaskErrorIsFoundThroughWrapping(t *testing.T) {
 	assert.Equal(t, "task failed", (&FailTaskError{}).Error())
 }
 
+// errorTextHandler calls Error() on every error it logs, without recovering, as the runtime's
+// socket log handler does. slog's own handlers recover from a panicking Error().
+type errorTextHandler struct{}
+
+func (errorTextHandler) Enabled(context.Context, slog.Level) bool { return true }
+
+func (errorTextHandler) Handle(_ context.Context, r slog.Record) error {
+	r.Attrs(func(a slog.Attr) bool {
+		if err, ok := a.Value.Any().(error); ok {
+			_ = err.Error()
+		}
+		return true
+	})
+	return nil
+}
+
+func (h errorTextHandler) WithAttrs([]slog.Attr) slog.Handler { return h }
+
+func (h errorTextHandler) WithGroup(string) slog.Handler { return h }
+
 func TestAChainAsksTheNextPolicyAfterOneThatPanicsWithATypedNil(t *testing.T) {
 	var nilURLError *url.Error
 	chain := Chain(
@@ -348,7 +368,7 @@ func TestAChainAsksTheNextPolicyAfterOneThatPanicsWithATypedNil(t *testing.T) {
 		Func(func(Context, error) Decision { return Fail("second") }),
 	)
 
-	d := Evaluate(chain, testContext(), errors.New("boom"), discard())
+	d := Evaluate(chain, testContext(), errors.New("boom"), slog.New(errorTextHandler{}))
 
 	assert.Equal(t, ActionFail, d.Action)
 	assert.Equal(

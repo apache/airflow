@@ -44,7 +44,7 @@ func newRetryPolicyDag() *airflow.DagRef {
 	})
 	noDelay := time.Duration(0)
 	hourDelay := time.Hour
-	one, two, three := 1, 2, 3
+	zero, one, two, three := 0, 1, 2, 3
 
 	// The Dag's policy fails it on its first try, whatever its Retries.
 	dag.Task(login, airflow.TaskSpec{Retries: &three})
@@ -61,8 +61,10 @@ func newRetryPolicyDag() *airflow.DagRef {
 			},
 		),
 	})
-	// Rescheduled twice without using a retry, then failed with the bound as its reason.
+	// Rescheduled twice without using a retry, then failed with the bound as its reason. Retries is
+	// set so that [core] default_task_retries cannot retry it after the bound.
 	dag.Task(waitForCluster, airflow.TaskSpec{
+		Retries: &zero,
 		RetryPolicy: airflow.RetryRules(airflow.RetryOtherwise(airflow.DecideReschedule(
 			2, 0, airflow.WithRetryDelay(5*time.Second), airflow.WithRetryReason("still busy"),
 		))),

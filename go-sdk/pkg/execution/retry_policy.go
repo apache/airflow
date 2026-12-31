@@ -29,7 +29,6 @@ import (
 
 	"github.com/apache/airflow/go-sdk/internal/retry"
 	"github.com/apache/airflow/go-sdk/pkg/execution/genmodels"
-	"github.com/apache/airflow/go-sdk/sdk"
 )
 
 // A task whose TaskSpec sets no Retries or RetryDelay takes [core] default_task_retries or
@@ -64,14 +63,12 @@ type failureHandler struct {
 // fail returns the message that ends a task that failed with err. A *retry.FailTaskError fails it
 // at once, and a task without a policy takes the standard logic: a retry when it has one left.
 func (f *failureHandler) fail(ctx context.Context, err error) any {
-	var failErr *retry.FailTaskError
-	if errors.As(err, &failErr) {
+	if wrapsFailTask(err) {
 		return failedTaskState(f.now(), "")
 	}
-	// A task that Airflow stopped takes the standard logic without asking its policy. A timeout is
-	// not such a stop: it reaches the policy, as AirflowTaskTimeout does.
-	stopped := ctx.Err() != nil && !errors.Is(context.Cause(ctx), sdk.TaskTimeout)
-	if f.policy() == nil || stopped {
+	// A task that Airflow stopped asks its policy too, as in Python, whose SIGTERM handler only calls
+	// on_kill, so the error the task then raises reaches the policy.
+	if f.policy() == nil {
 		return standardFailure(f.details.TIContext.ShouldRetry, f.now(), nil, "")
 	}
 	// The policy runs after the task's code returned or was stopped, so a SIGTERM that cancelled
@@ -85,6 +82,23 @@ func (f *failureHandler) fail(ctx context.Context, err error) any {
 		"action", string(decision.Action), "reason", decision.Reason,
 	)
 	return f.outcome(ctx, decision)
+}
+
+// wrapsFailTask reports whether err wraps a *retry.FailTaskError.
+func wrapsFailTask(err error) bool {
+	var failErr *retry.FailTaskError
+	return walkSafely(func() bool { return errors.As(err, &failErr) })
+}
+
+// walkSafely returns what find, an errors.Is or errors.As over an error, returns, or false when it
+// panics: the Unwrap of a typed-nil error such as a nil *url.Error reads a field of nil.
+func walkSafely(find func() bool) (found bool) {
+	defer func() {
+		if recover() != nil {
+			found = false
+		}
+	}()
+	return find()
 }
 
 // failPanic returns the message that ends a task that panicked with r. The policy gets r when it
@@ -247,7 +261,8 @@ func (e *envSettingError) Error() string {
 }
 
 // envInt reads a whole number in the int32 range from the variable name, or returns fallback when
-// it is unset. want says what the value has to be, for the error.
+// it is unset. As Python's conf.getint, it takes an integer or a float with a whole value, such as
+// "3.0". want says what the value has to be, for the error.
 func envInt(
 	getenv func(string) string, name, want string, fallback int,
 ) (int, *envSettingError) {
@@ -255,8 +270,14 @@ func envInt(
 	if raw == "" {
 		return fallback, nil
 	}
-	value, err := strconv.ParseInt(raw, 10, 32)
-	if err != nil {
+	if value, err := strconv.ParseInt(raw, 10, 32); err == nil {
+		return int(value), nil
+	}
+	// ParseFloat takes underscores only between digits, as Python does, but also hexadecimal, which
+	// Python's float does not.
+	value, err := strconv.ParseFloat(raw, 64)
+	if err != nil || strings.ContainsAny(raw, "xX") || value != math.Trunc(value) ||
+		value < math.MinInt32 || value > math.MaxInt32 {
 		return 0, &envSettingError{name: name, raw: raw, want: want}
 	}
 	return int(value), nil

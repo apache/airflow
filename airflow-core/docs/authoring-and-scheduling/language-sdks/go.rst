@@ -512,8 +512,9 @@ A task's own policy replaces the Dag's, and ``airflow.RetryNone()`` opts a task 
   reschedule. ``0`` leaves a bound unset, and it needs at least one. Past a bound, the task's retries apply.
 * ``DecideDefault`` leaves the task to its ``Retries``.
 
-The reason of a ``DecideRetry`` or ``DecideFail``, set with ``WithRetryReason``, becomes the task instance's
-retry reason. A policy that panics, or returns a decision Airflow cannot use, counts as ``DecideDefault``.
+A ``DecideRetry`` takes its reason from ``WithRetryReason``, and a ``DecideFail`` from its argument. That reason
+becomes the task instance's retry reason. A policy that panics, or returns a decision Airflow cannot use, counts as
+``DecideDefault``. A task that Airflow stops also asks its policy, about the error it returns, as a Python task does.
 
 A task that sets no ``Retries`` or ``RetryDelay`` takes ``[core] default_task_retries`` or
 ``[core] default_task_retry_delay``, as a Python task does.
