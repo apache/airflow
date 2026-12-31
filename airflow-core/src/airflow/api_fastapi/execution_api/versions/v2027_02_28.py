@@ -38,7 +38,11 @@ from airflow.api_fastapi.execution_api.datamodels.task_arg_binding import (
     LiteralArgBinding,
     XComArgBinding,
 )
-from airflow.api_fastapi.execution_api.datamodels.taskinstance import TIRunContext, TISuccessStatePayload
+from airflow.api_fastapi.execution_api.datamodels.taskinstance import (
+    TIHeartbeatInfo,
+    TIRunContext,
+    TISuccessStatePayload,
+)
 from airflow.api_fastapi.execution_api.datamodels.variable import VariablePostBody, VariableResponse
 from airflow.api_fastapi.execution_api.datamodels.xcom import GetXcomFilterParams
 
@@ -212,6 +216,17 @@ class EmitTaskLifecycleMetricsFromServer(VersionChangeWithSideEffects):
     description = __doc__
 
     instructions_to_migrate_to_previous_version = ()
+
+
+class AddTaskResourceUsageFields(VersionChange):
+    """Add optional ``cpu_usage_percent`` and ``memory_usage_mb`` fields to task heartbeat payloads."""
+
+    description = __doc__
+
+    instructions_to_migrate_to_previous_version = (
+        schema(TIHeartbeatInfo).field("cpu_usage_percent").didnt_exist,
+        schema(TIHeartbeatInfo).field("memory_usage_mb").didnt_exist,
+    )
 
 
 class AddRegionToXComFilterParams(VersionChange):

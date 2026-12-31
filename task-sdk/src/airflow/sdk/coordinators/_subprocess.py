@@ -448,6 +448,7 @@ class PopenTracker(ProcessTracker):
 
     def __init__(self, impl: subprocess.Popen) -> None:
         self._impl = impl
+        self._psutil_process: psutil.Process | None = None
 
     @property
     def pid(self) -> int:
@@ -458,6 +459,12 @@ class PopenTracker(ProcessTracker):
 
     def wait(self, timeout: float | None) -> int:
         return self._impl.wait(timeout)
+
+    def get_psutil_process(self) -> psutil.Process | None:
+        if self._psutil_process is None:
+            with contextlib.suppress(psutil.NoSuchProcess, psutil.AccessDenied, OSError):
+                self._psutil_process = psutil.Process(self._impl.pid)
+        return self._psutil_process
 
 
 @attrs.define(kw_only=True)

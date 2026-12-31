@@ -8581,3 +8581,252 @@ class TestEmitTaskFinishMetrics:
 
         assert mock_stats.incr.call_count == 3
         mock_stats.timing.assert_not_called()
+
+
+class TestTaskResourceUsageMetrics:
+    def setup_method(self):
+        clear_db_runs()
+        clear_db_serialized_dags()
+        clear_db_dags()
+
+    def teardown_method(self):
+        clear_db_runs()
+        clear_db_serialized_dags()
+        clear_db_dags()
+
+    @staticmethod
+    def _tags(ti):
+        run_type = getattr(ti.dag_run.run_type, "value", ti.dag_run.run_type)
+        return {"dag_id": ti.dag_id, "run_type": run_type, "task_id": ti.task_id}
+
+    @pytest.mark.parametrize(
+        ("extra_body", "expected_calls"),
+        [
+            pytest.param(
+                {"cpu_usage_percent": 42.5, "memory_usage_mb": 128.75},
+                [("task.cpu_usage_percent", 42.5), ("task.memory_usage_mb", 128.75)],
+                id="both-metrics",
+            ),
+            pytest.param(
+                {"cpu_usage_percent": 0.0},
+                [("task.cpu_usage_percent", 0.0)],
+                id="cpu-only-zero",
+            ),
+            pytest.param(
+                {"memory_usage_mb": 64.0},
+                [("task.memory_usage_mb", 64.0)],
+                id="memory-only",
+            ),
+            pytest.param(
+                {},
+                [],
+                id="omitted-skips-emission",
+            ),
+        ],
+    )
+    @mock.patch.object(task_instances_route, "stats", autospec=True)
+    def test_ti_heartbeat_emits_resource_metrics(
+        self, mock_stats, client, session, create_task_instance, extra_body, expected_calls
+    ):
+        ti = create_task_instance(
+            task_id="test_heartbeat_resource_metrics",
+            state=State.RUNNING,
+            hostname="worker-1",
+            pid=1547,
+            session=session,
+        )
+        session.commit()
+
+        response = client.put(
+            f"/execution/task-instances/{ti.id}/heartbeat",
+            json={"hostname": "worker-1", "pid": 1547, **extra_body},
+        )
+
+        assert response.status_code == 204
+        tags = self._tags(ti)
+        assert mock_stats.gauge.call_args_list == [
+            mock.call(name, value, tags=tags) for name, value in expected_calls
+        ]
+
+    @mock.patch.object(task_instances_route, "stats", autospec=True)
+    def test_ti_heartbeat_fallback_path_emits_resource_metrics(
+        self, mock_stats, client, session, create_task_instance, monkeypatch
+    ):
+        ti = create_task_instance(
+            task_id="test_heartbeat_fallback_resource_metrics",
+            state=State.RUNNING,
+            hostname="worker-1",
+            pid=1547,
+            session=session,
+        )
+        session.commit()
+
+        original_execute = AsyncSession.execute
+        intercepted = False
+
+        async def miss_fast_path(session_obj, statement, *args, **kwargs):
+            nonlocal intercepted
+            if (
+                not intercepted
+                and getattr(statement, "is_update", False)
+                and statement.table.name == TaskInstance.__table__.name
+            ):
+                intercepted = True
+                return mock.MagicMock(rowcount=0)
+            return await original_execute(session_obj, statement, *args, **kwargs)
+
+        monkeypatch.setattr(AsyncSession, "execute", miss_fast_path)
+
+        response = client.put(
+            f"/execution/task-instances/{ti.id}/heartbeat",
+            json={"hostname": "worker-1", "pid": 1547, "cpu_usage_percent": 15.0, "memory_usage_mb": 200.5},
+        )
+
+        assert response.status_code == 204
+        assert intercepted
+        tags = self._tags(ti)
+        assert mock_stats.gauge.call_args_list == [
+            mock.call("task.cpu_usage_percent", 15.0, tags=tags),
+            mock.call("task.memory_usage_mb", 200.5, tags=tags),
+        ]
+
+    @conf_vars({("metrics", "dag_tags_in_metrics"): "True"})
+    @mock.patch.object(task_instances_route, "stats", autospec=True)
+    def test_ti_heartbeat_includes_dag_tags_when_enabled(self, mock_stats, client, session, dag_maker):
+        with dag_maker(
+            "dag_with_metric_tags",
+            tags=["env:prod", "dag_id:shadowed"],
+            serialized=True,
+            session=session,
+        ):
+            EmptyOperator(task_id="tagged_task")
+        (ti,) = dag_maker.create_dagrun().get_task_instances(session=session)
+        ti.state = State.RUNNING
+        ti.hostname = "worker-1"
+        ti.pid = 42
+        session.commit()
+
+        response = client.put(
+            f"/execution/task-instances/{ti.id}/heartbeat",
+            json={"hostname": "worker-1", "pid": 42, "cpu_usage_percent": 10.0, "memory_usage_mb": 50.0},
+        )
+
+        assert response.status_code == 204
+        expected_tags = {**self._tags(ti), "env": "prod"}
+        assert mock_stats.gauge.call_args_list == [
+            mock.call("task.cpu_usage_percent", 10.0, tags=expected_tags),
+            mock.call("task.memory_usage_mb", 50.0, tags=expected_tags),
+        ]
+
+    @conf_vars({("core", "multi_team"): "True"})
+    @mock.patch.object(task_instances_route, "stats", autospec=True)
+    def test_ti_heartbeat_includes_team_name_when_multi_team_enabled(
+        self, mock_stats, client, session, dag_maker
+    ):
+        from airflow.models.dagbundle import DagBundleModel
+        from airflow.models.team import Team
+
+        uid = uuid4().hex[:8]
+        dag_id = f"dag_multi_team_{uid}"
+        with dag_maker(dag_id=dag_id, session=session):
+            EmptyOperator(task_id="team_task")
+        (ti,) = dag_maker.create_dagrun().get_task_instances(session=session)
+        ti.state = State.RUNNING
+        ti.hostname = "worker-1"
+        ti.pid = 42
+
+        bundle_name = f"bundle-{uid}"
+        team_name = f"team-{uid}"
+        bundle = DagBundleModel(name=bundle_name)
+        bundle.teams.append(Team(name=team_name))
+        session.add(bundle)
+        session.flush()
+        session.execute(update(DagModel).where(DagModel.dag_id == dag_id).values(bundle_name=bundle_name))
+        session.commit()
+
+        response = client.put(
+            f"/execution/task-instances/{ti.id}/heartbeat",
+            json={"hostname": "worker-1", "pid": 42, "cpu_usage_percent": 12.5, "memory_usage_mb": 88.0},
+        )
+
+        assert response.status_code == 204
+        expected_tags = {**self._tags(ti), "team_name": team_name}
+        assert mock_stats.gauge.call_args_list == [
+            mock.call("task.cpu_usage_percent", 12.5, tags=expected_tags),
+            mock.call("task.memory_usage_mb", 88.0, tags=expected_tags),
+        ]
+
+    @mock.patch.object(task_instances_route, "stats", autospec=True)
+    def test_ti_heartbeat_not_running_does_not_emit_resource_metrics(
+        self, mock_stats, client, session, create_task_instance
+    ):
+        ti = create_task_instance(
+            task_id="test_heartbeat_not_running_no_metrics",
+            state=State.SUCCESS,
+            hostname="worker-1",
+            pid=1547,
+            session=session,
+        )
+        session.commit()
+
+        response = client.put(
+            f"/execution/task-instances/{ti.id}/heartbeat",
+            json={"hostname": "worker-1", "pid": 1547, "cpu_usage_percent": 10.0, "memory_usage_mb": 50.0},
+        )
+
+        assert response.status_code == 409
+        mock_stats.gauge.assert_not_called()
+
+    @mock.patch.object(task_instances_route, "stats", autospec=True)
+    def test_ti_heartbeat_swallows_metric_emission_error(
+        self, mock_stats, client, session, create_task_instance
+    ):
+        mock_stats.gauge.side_effect = RuntimeError("stats backend down")
+        ti = create_task_instance(
+            task_id="test_heartbeat_metric_error",
+            state=State.RUNNING,
+            hostname="worker-1",
+            pid=1547,
+            session=session,
+        )
+        session.commit()
+
+        response = client.put(
+            f"/execution/task-instances/{ti.id}/heartbeat",
+            json={"hostname": "worker-1", "pid": 1547, "cpu_usage_percent": 10.0, "memory_usage_mb": 50.0},
+        )
+
+        assert response.status_code == 204
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            pytest.param({"hostname": "worker-1", "pid": 1, "cpu_usage_percent": -1.0}, id="negative-cpu"),
+            pytest.param({"hostname": "worker-1", "pid": 1, "memory_usage_mb": -0.5}, id="negative-mem"),
+        ],
+    )
+    def test_ti_heartbeat_negative_resource_usage_rejected_with_422(
+        self, client, session, create_task_instance, body
+    ):
+        ti = create_task_instance(
+            task_id="test_negative_resource_usage",
+            state=State.RUNNING,
+            hostname="worker-1",
+            pid=1,
+            session=session,
+        )
+        session.commit()
+
+        response = client.put(f"/execution/task-instances/{ti.id}/heartbeat", json=body)
+
+        assert response.status_code == 422
+
+    @pytest.mark.parametrize("bad_value", [-0.1, float("nan"), float("inf"), float("-inf")])
+    @pytest.mark.parametrize("field", ["cpu_usage_percent", "memory_usage_mb"])
+    def test_non_negative_metric_validator_rejects_invalid_floats(self, field, bad_value):
+        from pydantic import ValidationError
+
+        from airflow.api_fastapi.execution_api.datamodels.taskinstance import TIHeartbeatInfo
+
+        with pytest.raises(ValidationError):
+            TIHeartbeatInfo(hostname="worker-1", pid=1, **{field: bad_value})

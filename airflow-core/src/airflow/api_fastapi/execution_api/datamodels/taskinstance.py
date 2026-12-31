@@ -16,6 +16,7 @@
 # under the License.
 from __future__ import annotations
 
+import math
 import uuid
 from collections.abc import Iterable
 from datetime import timedelta
@@ -23,6 +24,7 @@ from enum import Enum
 from typing import TYPE_CHECKING, Annotated, Any, Literal, TypeVar
 
 from pydantic import (
+    AfterValidator,
     AwareDatetime,
     Discriminator,
     Field,
@@ -56,6 +58,15 @@ if TYPE_CHECKING:
     from airflow.models.taskinstance import TaskInstance as TaskInstanceModel
 
 AwareDatetimeAdapter = TypeAdapter(AwareDatetime)
+
+
+def _validate_non_negative_metric(value: float | None) -> float | None:
+    if value is not None and (not math.isfinite(value) or value < 0):
+        raise ValueError("must be a finite non-negative number")
+    return value
+
+
+NonNegativeMetric = Annotated[float | None, AfterValidator(_validate_non_negative_metric)]
 
 
 class TIEnterRunningPayload(StrictBaseModel):
@@ -299,6 +310,8 @@ class TIHeartbeatInfo(StrictBaseModel):
 
     hostname: str
     pid: int
+    cpu_usage_percent: NonNegativeMetric = None
+    memory_usage_mb: NonNegativeMetric = None
 
 
 # This model is not used in the API, but it is included in generated OpenAPI schema

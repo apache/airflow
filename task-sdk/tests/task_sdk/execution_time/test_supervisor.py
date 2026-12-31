@@ -185,6 +185,7 @@ from airflow.sdk.execution_time.supervisor import (
     InProcessSupervisorComms,
     InProcessTestSupervisor,
     ProcessTracker,
+    PsutilTracker,
     WatchedSubprocess,
     _make_process_nondumpable,
     _remote_logging_conn,
@@ -1144,7 +1145,9 @@ class TestWatchedSubprocess:
 
         # Validate calls to the client
         mock_client.task_instances.start.assert_called_once_with(ti.id, mocker.ANY, mocker.ANY)
-        mock_client.task_instances.heartbeat.assert_called_once_with(ti.id, pid=mocker.ANY)
+        mock_client.task_instances.heartbeat.assert_called_once_with(
+            ti.id, pid=mocker.ANY, cpu_usage_percent=mocker.ANY, memory_usage_mb=mocker.ANY
+        )
         mock_client.task_instances.defer.assert_called_once_with(
             ti.id,
             # Since the message as serialized in the client upon sending, we expect it to be already encoded
@@ -7241,3 +7244,92 @@ class TestLengthPrefixedFrameReader:
                 break
 
         assert received == [_RequestFrame(id=42, body={"key": "foo"})]
+
+
+class TestTaskResourceUsage:
+    @pytest.fixture
+    def watched_subprocess(self, mocker):
+        read_end, write_end = socket.socketpair()
+        proc = ActivitySubprocess(
+            process_log=mocker.MagicMock(spec=FilteringBoundLogger),
+            id=TI_ID,
+            pid=12345,
+            stdin=write_end,
+            client=mocker.Mock(spec=sdk_client.Client),
+            process=ProcessTracker(),
+        )
+        try:
+            yield proc, read_end
+        finally:
+            proc.selector.close()
+            read_end.close()
+            write_end.close()
+
+    @staticmethod
+    def _attach_psutil_mock(
+        proc: ActivitySubprocess, *, cpu: float = 37.5, rss_bytes: int = 128 * 1024 * 1024
+    ):
+        ps_proc = MagicMock(spec=psutil.Process)
+        ps_proc.pid = proc.pid
+        ps_proc.cpu_percent.return_value = cpu
+        ps_proc.memory_info.return_value = MagicMock(rss=rss_bytes)
+        proc._process = PsutilTracker(ps_proc)
+        proc._init_resource_tracking()
+        return ps_proc
+
+    def test_init_resource_tracking_primes_cpu_percent(self, watched_subprocess):
+        proc, _ = watched_subprocess
+        ps_proc = self._attach_psutil_mock(proc)
+
+        assert proc._resource_process is ps_proc
+        ps_proc.cpu_percent.assert_called_once_with()
+
+    def test_init_resource_tracking_suppresses_priming_error(self, watched_subprocess):
+        proc, _ = watched_subprocess
+        ps_proc = MagicMock(spec=psutil.Process)
+        ps_proc.cpu_percent.side_effect = psutil.NoSuchProcess(pid=proc.pid)
+        proc._process = PsutilTracker(ps_proc)
+
+        proc._init_resource_tracking()
+
+        assert proc._resource_process is ps_proc
+
+    def test_init_resource_tracking_ignores_non_psutil_tracker(self, watched_subprocess):
+        proc, _ = watched_subprocess
+        proc._init_resource_tracking()
+
+        assert proc._resource_process is None
+        assert proc._sample_resource_usage() == {}
+
+    def test_heartbeat_sends_sampled_resource_usage(self, watched_subprocess):
+        proc, _ = watched_subprocess
+        self._attach_psutil_mock(proc, cpu=42.5, rss_bytes=64 * 1024 * 1024)
+        proc._last_heartbeat_attempt = 0
+
+        proc._send_heartbeat_if_needed()
+
+        proc.client.task_instances.heartbeat.assert_called_once_with(
+            proc.id,
+            pid=proc.pid,
+            cpu_usage_percent=42.5,
+            memory_usage_mb=64.0,
+        )
+
+    @pytest.mark.parametrize(
+        "exc",
+        [
+            pytest.param(psutil.NoSuchProcess(pid=1), id="no-such-process"),
+            pytest.param(psutil.AccessDenied(pid=1), id="access-denied"),
+            pytest.param(psutil.ZombieProcess(pid=1), id="zombie-process"),
+            pytest.param(OSError("proc unavailable"), id="os-error"),
+        ],
+    )
+    def test_sampling_errors_are_best_effort(self, watched_subprocess, exc):
+        proc, _ = watched_subprocess
+        ps_proc = self._attach_psutil_mock(proc)
+        ps_proc.cpu_percent.side_effect = exc
+        proc._last_heartbeat_attempt = 0
+
+        proc._send_heartbeat_if_needed()
+
+        proc.client.task_instances.heartbeat.assert_called_once_with(proc.id, pid=proc.pid)

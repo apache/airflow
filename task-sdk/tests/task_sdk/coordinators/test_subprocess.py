@@ -70,6 +70,7 @@ from airflow.sdk.coordinators._sidecar.jobs.xcom import LoadXCom, PurgeXCom, XCo
 from airflow.sdk.coordinators._sidecar.process import answer_call, read_reply
 from airflow.sdk.coordinators._sidecar.task import build_task_sidecar_app, run_task_sidecar
 from airflow.sdk.coordinators._subprocess import (
+    PopenTracker,
     SubprocessCoordinator,
     _accept_connections,
     _connection_owned_by_process_tree,
@@ -4310,3 +4311,31 @@ class TestParseDag:
 
         assert reported == []
         mock_execvpe.assert_not_called()
+
+
+class TestPopenTracker:
+    @patch("airflow.sdk.coordinators._subprocess.psutil.Process", autospec=True)
+    def test_get_psutil_process_caches_handle(self, mock_psutil_process):
+        popen = MagicMock(spec=subprocess.Popen)
+        popen.pid = 4321
+        tracker = PopenTracker(popen)
+
+        first = tracker.get_psutil_process()
+        second = tracker.get_psutil_process()
+
+        assert first is mock_psutil_process.return_value
+        assert second is first
+        mock_psutil_process.assert_called_once_with(4321)
+
+    @patch(
+        "airflow.sdk.coordinators._subprocess.psutil.Process",
+        side_effect=psutil.NoSuchProcess(pid=4321),
+        autospec=True,
+    )
+    def test_get_psutil_process_returns_none_when_gone(self, mock_psutil_process):
+        popen = MagicMock(spec=subprocess.Popen)
+        popen.pid = 4321
+        tracker = PopenTracker(popen)
+
+        assert tracker.get_psutil_process() is None
+        mock_psutil_process.assert_called_once_with(4321)

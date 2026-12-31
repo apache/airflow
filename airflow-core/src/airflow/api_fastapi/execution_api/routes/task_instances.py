@@ -40,12 +40,14 @@ from pydantic import JsonValue, ValidationError
 from sqlalchemy import and_, exists, func, or_, tuple_, union, update
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.exc import DataError, NoResultFound, SQLAlchemyError
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session, contains_eager, joinedload
 from sqlalchemy.sql import select
 from sqlalchemy.sql.dml import Update
 from structlog.contextvars import bind_contextvars
 
 from airflow._shared.observability.metrics import stats
+from airflow._shared.observability.metrics.stats import build_dag_metric_tags
 from airflow._shared.observability.traces import override_ids
 from airflow._shared.state import TaskScope
 from airflow._shared.timezones import timezone
@@ -84,6 +86,7 @@ from airflow.api_fastapi.execution_api.security import (
     DagInGrantedBundle,
     ExecutionAPIRoute,
     ExecutionOrDagParseToken,
+    _team_name_for_ti_stmt,
     get_team_name_for_ti,
     issue_execution_token,
     require_auth,
@@ -109,7 +112,7 @@ from airflow.configuration import conf
 from airflow.exceptions import InvalidPartitionKeyError, TaskNotFound
 from airflow.models.asset import AssetActive
 from airflow.models.base import ID_LEN
-from airflow.models.dag import DagModel
+from airflow.models.dag import DagModel, DagTag
 from airflow.models.dagbag import DBDagBag
 from airflow.models.dagrun import DagRun as DR, InvalidLoopDecision
 from airflow.models.dynamic_region import SENTINEL_REGION_ID, AmbiguousProducerError, regional_expression
@@ -129,6 +132,7 @@ from airflow.models.xcom import EXTERNAL_CLEAR_TARGET_XCOM_KEY, XComModel, build
 from airflow.serialization.definitions.assets import SerializedAsset, SerializedAssetUniqueKey
 from airflow.state import get_state_backend
 from airflow.triggers.base import TriggerEvent
+from airflow.utils.helpers import prune_dict
 from airflow.utils.sqlalchemy import get_dialect_name, is_deadlock_error
 from airflow.utils.state import DagRunState, IntermediateTIState, TaskInstanceState, TerminalTIState
 
@@ -963,6 +967,59 @@ def _build_rejected_gate_payload(
     return TITerminalStatePayload(state=TerminalStateNonSuccess.FAILED, retry_reason=reason, **carried)
 
 
+async def _get_ti_stats_tags_async(task_instance_id: UUID, *, session: AsyncSession) -> dict[str, str] | None:
+    """Build metric tags for a task instance on an async session without lazy loading."""
+    row = (
+        await session.execute(
+            select(TI.dag_id, TI.task_id, DR.run_type)
+            .select_from(TI)
+            .join(DR, and_(TI.dag_id == DR.dag_id, TI.run_id == DR.run_id))
+            .where(TI.id == task_instance_id)
+        )
+    ).one_or_none()
+    if row is None:
+        return None
+    dag_id, task_id, run_type = row
+    team_name = (
+        await session.scalar(_team_name_for_ti_stmt(task_instance_id))
+        if conf.getboolean("core", "multi_team")
+        else None
+    )
+    base = prune_dict(
+        {
+            "dag_id": dag_id,
+            "run_type": getattr(run_type, "value", run_type),
+            "team_name": team_name,
+            "task_id": task_id,
+        }
+    )
+    if not conf.getboolean("metrics", "dag_tags_in_metrics", fallback=False):
+        return base
+    tag_names = await session.scalars(select(DagTag.name).where(DagTag.dag_id == dag_id))
+    return {**build_dag_metric_tags(tag_names), **base}
+
+
+async def _emit_heartbeat_resource_metrics(
+    task_instance_id: UUID,
+    ti_payload: TIHeartbeatInfo,
+    *,
+    session: AsyncSession,
+) -> None:
+    """Best-effort emission of task resource usage gauges attached to a heartbeat."""
+    if ti_payload.cpu_usage_percent is None and ti_payload.memory_usage_mb is None:
+        return
+    try:
+        tags = await _get_ti_stats_tags_async(task_instance_id, session=session)
+        if tags is None:
+            return
+        if ti_payload.cpu_usage_percent is not None:
+            stats.gauge("task.cpu_usage_percent", ti_payload.cpu_usage_percent, tags=tags)
+        if ti_payload.memory_usage_mb is not None:
+            stats.gauge("task.memory_usage_mb", ti_payload.memory_usage_mb, tags=tags)
+    except Exception:
+        log.warning("Failed to emit task resource metrics", exc_info=True)
+
+
 def _emit_task_finish_metrics(
     state: TaskInstanceState,
     end_date: UtcDateTime | None,
@@ -1472,6 +1529,7 @@ async def ti_heartbeat(
     )
     if fast_path_result.rowcount is not None and fast_path_result.rowcount > 0:
         log.debug("Heartbeat updated via fast path")
+        await _emit_heartbeat_resource_metrics(task_instance_id, ti_payload, session=session)
         return
 
     log.debug("Heartbeat fast path missed; falling back to diagnostic checks")
@@ -1528,6 +1586,7 @@ async def ti_heartbeat(
     await session.execute(
         update(TI).where(TI.id == task_instance_id).values(last_heartbeat_at=timezone.utcnow())
     )
+    await _emit_heartbeat_resource_metrics(task_instance_id, ti_payload, session=session)
     log.debug("Heartbeat updated", state=previous_state)
 
 

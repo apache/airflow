@@ -369,12 +369,23 @@ class TaskInstanceOperations:
         # Create a reschedule state payload from msg
         self.client.patch(f"task-instances/{id}/state", content=body.model_dump_json())
 
-    def heartbeat(self, id: uuid.UUID, pid: int):
+    def heartbeat(
+        self,
+        id: uuid.UUID,
+        pid: int,
+        *,
+        cpu_usage_percent: float | None = None,
+        memory_usage_mb: float | None = None,
+    ):
         body = TIHeartbeatInfo(pid=pid, hostname=get_hostname())
+        if cpu_usage_percent is not None:
+            body.cpu_usage_percent = cpu_usage_percent
+        if memory_usage_mb is not None:
+            body.memory_usage_mb = memory_usage_mb
         self.client.request(
             "PUT",
             f"task-instances/{id}/heartbeat",
-            content=body.model_dump_json(),
+            content=body.model_dump_json(exclude_unset=True),
             retry=False,  # heartbeats do not retry: they are implicitly retried by the supervisor loop.
         )
 

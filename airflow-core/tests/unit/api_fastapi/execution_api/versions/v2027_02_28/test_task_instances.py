@@ -469,3 +469,65 @@ class TestTaskLifecycleMetricsByVersion:
 
         assert response.status_code == 204
         assert mock_emit.called is emitted
+
+
+@pytest.mark.parametrize("version", ["2026-12-01", "2027-02-28"])
+def test_task_resource_usage_schema_by_version(client, version):
+    response = client.get(f"/execution/openapi.json?version={version}")
+    assert response.status_code == 200
+    props = response.json()["components"]["schemas"]["TIHeartbeatInfo"]["properties"]
+    expected = version == "2027-02-28"
+    assert ("cpu_usage_percent" in props) is expected
+    assert ("memory_usage_mb" in props) is expected
+
+
+class TestTaskResourceUsageByVersion:
+    def setup_method(self):
+        clear_db_runs()
+
+    def teardown_method(self):
+        clear_db_runs()
+
+    @mock.patch.object(task_instances_route, "stats", autospec=True)
+    def test_older_version_rejects_resource_usage_on_heartbeat(
+        self, mock_stats, client, session, create_task_instance
+    ):
+        ti = create_task_instance(
+            task_id="test_older_version_heartbeat",
+            state=State.RUNNING,
+            hostname="worker-1",
+            pid=100,
+            session=session,
+        )
+        session.commit()
+        client.headers["Airflow-API-Version"] = "2026-12-01"
+
+        response = client.put(
+            f"/execution/task-instances/{ti.id}/heartbeat",
+            json={"hostname": "worker-1", "pid": 100, "cpu_usage_percent": 12.0, "memory_usage_mb": 64.0},
+        )
+
+        assert response.status_code == 422
+        mock_stats.gauge.assert_not_called()
+
+    @mock.patch.object(task_instances_route, "stats", autospec=True)
+    def test_older_version_heartbeat_without_resource_usage_succeeds(
+        self, mock_stats, client, session, create_task_instance
+    ):
+        ti = create_task_instance(
+            task_id="test_older_version_heartbeat_ok",
+            state=State.RUNNING,
+            hostname="worker-1",
+            pid=100,
+            session=session,
+        )
+        session.commit()
+        client.headers["Airflow-API-Version"] = "2026-12-01"
+
+        response = client.put(
+            f"/execution/task-instances/{ti.id}/heartbeat",
+            json={"hostname": "worker-1", "pid": 100},
+        )
+
+        assert response.status_code == 204
+        mock_stats.gauge.assert_not_called()

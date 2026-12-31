@@ -702,6 +702,8 @@ class TIHeartbeatInfo(BaseModel):
     )
     hostname: Annotated[str, Field(title="Hostname")]
     pid: Annotated[int, Field(title="Pid")]
+    cpu_usage_percent: Annotated[float | None, Field(title="Cpu Usage Percent")] = None
+    memory_usage_mb: Annotated[float | None, Field(title="Memory Usage Mb")] = None
 
 
 class TIRescheduleStatePayload(BaseModel):

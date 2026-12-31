@@ -831,6 +831,18 @@ metrics:
     legacy_name: "ti.awaiting_input.{queue}.{dag_id}.{task_id}"
     name_variables: ["queue", "dag_id", "task_id"]
 
+  - name: "task.cpu_usage_percent"
+    description: "CPU usage percentage of a task process. Metric with dag_id and task_id tagging."
+    type: "gauge"
+    legacy_name: "-"
+    name_variables: []
+
+  - name: "task.memory_usage_mb"
+    description: "Memory usage (RSS) in MB of a task process. Metric with dag_id and task_id tagging."
+    type: "gauge"
+    legacy_name: "-"
+    name_variables: []
+
   - name: "ol.event.size"
     description: "Size in bytes of an OpenLineage event by event type and operator."
     type: "gauge"

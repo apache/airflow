@@ -723,6 +723,8 @@ class TestTaskInstanceOperations:
             if request.url.path == f"/task-instances/{ti_id}/heartbeat":
                 actual_body = json.loads(request.read())
                 assert actual_body["pid"] == 100
+                assert "cpu_usage_percent" not in actual_body
+                assert "memory_usage_mb" not in actual_body
                 return httpx2.Response(
                     status_code=204,
                 )
@@ -730,6 +732,27 @@ class TestTaskInstanceOperations:
 
         client = make_client(transport=httpx2.MockTransport(handle_request))
         client.task_instances.heartbeat(ti_id, 100)
+
+    def test_task_instance_heartbeat_sends_resource_usage(self):
+        ti_id = uuid6.uuid7()
+        bodies = []
+
+        def handle_request(request: httpx2.Request) -> httpx2.Response:
+            assert request.url.path == f"/task-instances/{ti_id}/heartbeat"
+            bodies.append(json.loads(request.read()))
+            return httpx2.Response(status_code=204)
+
+        client = make_client(transport=httpx2.MockTransport(handle_request))
+        client.task_instances.heartbeat(
+            ti_id,
+            100,
+            cpu_usage_percent=23.5,
+            memory_usage_mb=145.25,
+        )
+
+        assert bodies[0]["pid"] == 100
+        assert bodies[0]["cpu_usage_percent"] == 23.5
+        assert bodies[0]["memory_usage_mb"] == 145.25
 
     def test_task_instance_heartbeat_is_not_retried(self):
         """A failing heartbeat surfaces at once so the supervisor's own retry budget governs it."""

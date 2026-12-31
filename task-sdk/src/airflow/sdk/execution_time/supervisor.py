@@ -765,6 +765,9 @@ class ProcessTracker:
     def wait(self, timeout: float | None) -> int:
         raise NotImplementedError
 
+    def get_psutil_process(self) -> psutil.Process | None:
+        return None
+
 
 class PsutilTracker(ProcessTracker):
     """
@@ -788,6 +791,9 @@ class PsutilTracker(ProcessTracker):
 
     def wait(self, timeout: float | None) -> int:
         return self._impl.wait(timeout)
+
+    def get_psutil_process(self) -> psutil.Process | None:
+        return self._impl
 
 
 def signal_process_tree(pid: int, sig: signal.Signals, *, fallback: Callable[[signal.Signals], None]) -> None:
@@ -1719,6 +1725,8 @@ class ActivitySubprocess(WatchedSubprocess):
     _execution_timeout_enforce_at: float | None = attrs.field(default=None, init=False)
     """Monotonic time at which the supervisor stops a task that has not reported a terminal state."""
 
+    _resource_process: psutil.Process | None = attrs.field(default=None, init=False, repr=False)
+
     decoder: ClassVar[TypeAdapter[ToSupervisor]] = TypeAdapter(ToSupervisor)
 
     ti: RuntimeTI | None = None
@@ -1790,6 +1798,8 @@ class ActivitySubprocess(WatchedSubprocess):
         if (prepared := self._prepare_ti_context(ti, ti_context)) is None:
             return
         ti_context = prepared
+
+        self._init_resource_tracking()
 
         # ti_context.start_date is only populated by the server when resuming from a deferral (to preserve the
         # original start_date rather than using the resume time). We fall back to now() otherwise. This ensures
@@ -1898,6 +1908,29 @@ class ActivitySubprocess(WatchedSubprocess):
                 when=datetime.now(tz=UTC),
                 rendered_map_index=self._rendered_map_index,
             )
+
+    def _init_resource_tracking(self) -> None:
+        """Attach a psutil handle to the child process and prime CPU percentage tracking."""
+        proc = self._process.get_psutil_process()
+        if not isinstance(proc, psutil.Process):
+            return
+        self._resource_process = proc
+        with suppress(psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess, OSError):
+            proc.cpu_percent()
+
+    def _sample_resource_usage(self) -> dict[str, float]:
+        """Return best-effort CPU and RSS memory usage kwargs for the child process."""
+        proc = self._resource_process
+        if proc is None:
+            return {}
+        try:
+            with proc.oneshot():
+                return {
+                    "cpu_usage_percent": proc.cpu_percent(),
+                    "memory_usage_mb": proc.memory_info().rss / (1024 * 1024),
+                }
+        except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess, OSError):
+            return {}
 
     def _send_terminal_state_msg(
         self, msg: TaskState | SucceedTask | RetryTask | DeferTask | RescheduleTask | AwaitInputTask
@@ -2109,7 +2142,9 @@ class ActivitySubprocess(WatchedSubprocess):
 
         self._last_heartbeat_attempt = time.monotonic()
         try:
-            self.client.task_instances.heartbeat(self.id, pid=self._process.pid)
+            self.client.task_instances.heartbeat(
+                self.id, pid=self._process.pid, **self._sample_resource_usage()
+            )
             # Update the last heartbeat time on success
             self._last_successful_heartbeat = time.monotonic()
 
