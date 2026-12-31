@@ -231,10 +231,8 @@ class AirflowProcessor : AbstractProcessor() {
   }
 
   /**
-   * Why [el] cannot carry [Airflow.Result], or null when it can. The annotation marks a task that a
-   * Java Dag declares with [Airflow.Task], [Airflow.Setup] or [Airflow.Teardown]. A condition, a switch
-   * or a loop's gate cannot be a result, nor can a task in a loop's body, as Python's `@result` refuses
-   * one, or a task that triggers another Dag, which returns no value. A task handler's task belongs to a
+   * Why [el] cannot carry [Airflow.Result], or null when it can. Only the kinds in [TaskKind.result] can
+   * be a result, so a new kind is refused until it is added there. A task handler's task belongs to a
    * Python Dag, which marks it with `@result` itself.
    */
   private fun checkResult(el: Element): String? {
@@ -260,8 +258,19 @@ class AirflowProcessor : AbstractProcessor() {
       loop != null ->
         "@Airflow.Result cannot go on '${el.simpleName}', which is inside @Airflow.Loop class ${loop.simpleName}; " +
           "a task in a loop cannot be a Dag result, so publish the result through a task outside the loop"
+      pushesNoXCom(el) ->
+        "@Airflow.Result cannot go on '${el.simpleName}', which sets do_xcom_push to false; it would push no " +
+          "value for the result, so drop one of the two"
       else -> null
     }
+  }
+
+  /** Whether the annotation that declares task [el] sets `do_xcom_push` to `false`. */
+  private fun pushesNoXCom(el: Element): Boolean {
+    val attribute = SchemaFields.TASK.getValue("do_xcom_push").attribute
+    return el.annotationMirrors
+      .filter { mirror -> TaskKind.result.any { mirror.names(it.annotation) } }
+      .any { mirror -> mirror.elementValues.any { (name, value) -> name.simpleName.contentEquals(attribute) && value.value == false } }
   }
 
   /**

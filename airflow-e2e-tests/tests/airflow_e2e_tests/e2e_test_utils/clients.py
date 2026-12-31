@@ -196,7 +196,6 @@ class AirflowClient:
         The line holds the run's ``state`` and, when a task is marked as the Dag result, ``results``, which
         maps each result task's id to its return value.
         """
-        # TODO: Cover a mapped result task, whose value is a list, once the language SDKs support them.
         deadline = time.monotonic() + timeout
         last_line = b""
         with requests.get(

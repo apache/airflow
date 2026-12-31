@@ -3991,6 +3991,31 @@ class AirflowProcessorTest {
   }
 
   @Test
+  @DisplayName("fail to compile @Airflow.Result on a task, a setup or a teardown that sets doXcomPush to false")
+  fun rejectDagResultThatPushesNothing() {
+    listOf("@Airflow.Task", "@Airflow.Setup", "@Airflow.Teardown").forEach { annotation ->
+      val compilation =
+        compile(
+          """
+          package org.apache.airflow.example;
+          import org.apache.airflow.sdk.Airflow;
+          @Airflow.Dag
+          public class TestExample {
+            @Airflow.Result
+            $annotation(doXcomPush = false) public long total() { return 1L; }
+          }
+        """,
+        )
+
+      assertThat(compilation).failed()
+      assertThat(compilation).hadErrorContaining(
+        "@Airflow.Result cannot go on 'total', which sets do_xcom_push to false; it would push no value for " +
+          "the result, so drop one of the two",
+      )
+    }
+  }
+
+  @Test
   @DisplayName("fail to compile @Airflow.Result on a task in a loop, or in a task group inside one")
   fun rejectDagResultInLoop() {
     listOf(

@@ -703,7 +703,7 @@ Returning a result from the Dag
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 A result task's return value is the Dag run's result. The
-``GET /api/v2/dags/{dag_id}/dagRuns/{run_id}/wait?interval=1`` API then returns it under the task id, as it does
+``GET /api/v2/dags/{dag_id}/dagRuns/{run_id}/wait`` API then returns it under the task id, as it does
 for a Python :ref:`Dag result <dag-result>`.
 
 A task, a setup or a teardown can be a result. A condition, a switch, a loop's gate and a task from
@@ -747,7 +747,8 @@ result as ``null``, where Python leaves out a task that returns ``None``.
 
 A result task cannot sit inside a task loop, as in Python: the build fails for an annotated method, and
 ``Bundle.register`` throws for the interface. It cannot set ``do_xcom_push`` to ``false`` either, because it would
-have nothing to return; the Dag then fails to load.
+have nothing to return: the build fails for an annotated method, and ``result()`` or ``config()`` throws for the
+interface.
 
 For a Python Dag, put ``@result`` above ``@task.stub``. The Java task handler does not change; it returns the value
 as any task does, and ``@Airflow.Result`` on it does not compile.

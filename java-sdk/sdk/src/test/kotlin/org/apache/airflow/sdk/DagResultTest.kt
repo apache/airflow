@@ -168,4 +168,25 @@ internal class DagResultTest {
 
     assertEquals(true, serialized(dag).getValue("total")["returns_dag_result"])
   }
+
+  @Test
+  @DisplayName("Should refuse a result task that sets do_xcom_push to false, in either order and from wiring")
+  fun shouldRefuseResultThatPushesNothing() {
+    val message =
+      "Task 't' is a Dag result and sets do_xcom_push to false, so it would push no value for the result; " +
+        "drop one of the two"
+    val resultFirst = TaskDef("t", NoopTask::class.java).result()
+    val configFirst = TaskDef("t", NoopTask::class.java).config("do_xcom_push", false)
+    val wired = TaskDef("t", NoopTask::class.java).config("do_xcom_push", false)
+
+    assertEquals(
+      message,
+      assertThrows(IllegalArgumentException::class.java) { resultFirst.config("do_xcom_push", false) }.message,
+    )
+    assertEquals(message, assertThrows(IllegalStateException::class.java) { configFirst.result() }.message)
+    assertEquals(message, assertThrows(IllegalStateException::class.java) { Refs.returnsDagResult(wired) }.message)
+    // Pushing stays allowed, and a task that is no result may turn it off.
+    TaskDef("u", NoopTask::class.java).result().config("do_xcom_push", true)
+    TaskDef("v", NoopTask::class.java).config("do_xcom_push", false)
+  }
 }
