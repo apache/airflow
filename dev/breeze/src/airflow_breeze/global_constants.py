@@ -240,7 +240,6 @@ DEFAULT_LOG_LEVEL = ALLOWED_LOG_LEVELS[0]
 #   - https://endoflife.date/azure-kubernetes-service
 #   - https://endoflife.date/google-kubernetes-engine
 ALLOWED_KUBERNETES_VERSIONS = [
-    "v1.31.12",
     "v1.32.11",
     "v1.33.12",
     "v1.34.11",
@@ -346,8 +345,8 @@ if MYSQL_INNOVATION_RELEASE:
 
 ALLOWED_INSTALL_MYSQL_CLIENT_TYPES = ["mariadb"]
 
-PIP_VERSION = "26.3"
-UV_VERSION = "0.13.13"
+PIP_VERSION = "26.3.1"
+UV_VERSION = "0.14.0"
 
 # packages that providers docs
 REGULAR_DOC_PACKAGES = [
@@ -983,7 +982,7 @@ ALL_PYTHON_VERSION_TO_PATCHLEVEL_VERSION: dict[str, str] = {
     "3.11": "3.11.18",
     "3.12": "3.12.16",
     "3.13": "3.13.18",
-    "3.14": "3.14.10",
+    "3.14": "3.14.11",
 }
 
 # Airflow images are based on Docker Hardened Images (https://dhi.io). The "-dev" variant carries

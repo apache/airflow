@@ -140,7 +140,8 @@ type LoopRef struct {
 //   - maxIterations is less than 1
 //   - an option is nil, or opts holds more than one Until
 //   - g is already a loop, is inside a loop, or holds one, since loops do not nest
-//   - g holds no task, or its tasks do not end in exactly one task
+//   - g holds no task, holds a task from Setup or Teardown, or its tasks do not end in exactly one
+//     task
 //   - an edge that only orders leads from a task in g, or from a group in g, to a node outside g
 //   - the function or options of Until are not valid for a task, or fn does not return
 //     (LoopDecision, error) or (bool, error)
@@ -205,7 +206,7 @@ func (g *TaskGroupRef) Loop(maxIterations int, opts ...LoopOption) *LoopRef {
 			panic(r)
 		}
 	}()
-	d.addTask(method, g, gateFn, gateOpts, loop)
+	d.addTask(method, g, gateFn, gateOpts, loop, false, false)
 
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -253,6 +254,19 @@ func (d *DagRef) prepareGate(method string, loop *LoopRef, cfg loopConfig) (any,
 				"before Loop",
 			method, g.groupID, d.dagID,
 		))
+	}
+	for _, task := range members {
+		if task.isSetup || task.isTeardown {
+			kind := "setup"
+			if task.isTeardown {
+				kind = "teardown"
+			}
+			panic(fmt.Sprintf(
+				"%s: task group %q of Dag %q holds %s task %q; a loop body cannot hold a setup or "+
+					"teardown task (ADR-0023)",
+				method, g.groupID, d.dagID, kind, task.taskID,
+			))
+		}
 	}
 	d.checkLoopExitsLocked(method, g, members)
 	loop.bodyEdges = d.expandBodyEdgesLocked(g)

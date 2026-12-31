@@ -19,6 +19,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 from unittest import mock
+from unittest.mock import ANY
 
 import pytest
 
@@ -43,8 +44,8 @@ BOTOCORE_CONFIG = {"read_timeout": 42}
 
 
 class TestSageMakerStartPipelineOperator:
-    @mock.patch.object(SageMakerHook, "start_pipeline")
-    @mock.patch.object(SageMakerHook, "check_status")
+    @mock.patch.object(SageMakerHook, "start_pipeline", autospec=True)
+    @mock.patch.object(SageMakerHook, "check_status", autospec=True)
     def test_execute(self, check_status, start_pipeline):
         op = SageMakerStartPipelineOperator(
             task_id="test_sagemaker_operator",
@@ -59,6 +60,7 @@ class TestSageMakerStartPipelineOperator:
         op.execute({})
 
         start_pipeline.assert_called_once_with(
+            ANY,
             pipeline_name="my_pipeline",
             display_name="test_disp_name",
             pipeline_params={"is_a_test": "yes"},
@@ -66,7 +68,7 @@ class TestSageMakerStartPipelineOperator:
         check_status.assert_called_once()
 
     @pytest.mark.parametrize("wait_for_completion", [True, False])
-    @mock.patch.object(SageMakerHook, "start_pipeline")
+    @mock.patch.object(SageMakerHook, "start_pipeline", autospec=True)
     def test_defer(self, start_mock, wait_for_completion):
         op = SageMakerStartPipelineOperator(
             task_id="test_sagemaker_operator",
@@ -84,7 +86,7 @@ class TestSageMakerStartPipelineOperator:
         assert isinstance(defer.value.trigger, SageMakerPipelineTrigger)
         assert defer.value.trigger.waiter_type == SageMakerPipelineTrigger.Type.COMPLETE
 
-    @mock.patch.object(SageMakerHook, "start_pipeline")
+    @mock.patch.object(SageMakerHook, "start_pipeline", autospec=True)
     def test_deferred_trigger_receives_hook_configuration(self, start_mock):
         op = SageMakerStartPipelineOperator(
             task_id="test_sagemaker_operator",
@@ -112,7 +114,7 @@ class TestSageMakerStartPipelineOperator:
 
 
 class TestSageMakerStopPipelineOperator:
-    @mock.patch.object(SageMakerHook, "stop_pipeline")
+    @mock.patch.object(SageMakerHook, "stop_pipeline", autospec=True)
     def test_execute(self, stop_pipeline):
         op = SageMakerStopPipelineOperator(
             task_id="test_sagemaker_operator", pipeline_exec_arn="pipeline_arn"
@@ -121,12 +123,13 @@ class TestSageMakerStopPipelineOperator:
         op.execute({})
 
         stop_pipeline.assert_called_once_with(
+            ANY,
             pipeline_exec_arn="pipeline_arn",
             fail_if_not_running=False,
         )
 
     @pytest.mark.parametrize("wait_for_completion", [True, False])
-    @mock.patch.object(SageMakerHook, "stop_pipeline")
+    @mock.patch.object(SageMakerHook, "stop_pipeline", autospec=True)
     def test_defer(self, stop_mock: MagicMock, wait_for_completion):
         stop_mock.return_value = "Stopping"
         op = SageMakerStopPipelineOperator(
@@ -145,7 +148,7 @@ class TestSageMakerStopPipelineOperator:
         assert isinstance(defer.value.trigger, SageMakerPipelineTrigger)
         assert defer.value.trigger.waiter_type == SageMakerPipelineTrigger.Type.STOPPED
 
-    @mock.patch.object(SageMakerHook, "stop_pipeline")
+    @mock.patch.object(SageMakerHook, "stop_pipeline", autospec=True)
     def test_deferred_trigger_receives_hook_configuration(self, stop_mock: MagicMock):
         stop_mock.return_value = "Stopping"
         op = SageMakerStopPipelineOperator(

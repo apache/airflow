@@ -40,7 +40,7 @@ from tests_common.test_utils.operators.run_deferrable import run_trigger
 
 @pytest.fixture
 def mock_get_connection():
-    with mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection") as get_connection:
+    with mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection", autospec=True) as get_connection:
         yield get_connection
 
 
@@ -52,7 +52,7 @@ def db_hook(mock_get_connection):
 
 
 class TestSQLExecuteQueryTrigger:
-    @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection")
+    @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection", autospec=True)
     def test_run(self, mock_get_connection):
         data = [(1, "Alice"), (2, "Bob")]
         mock_connection = mock.MagicMock(spec=Connection)
@@ -110,8 +110,10 @@ class TestSqlSensorTrigger:
         trigger = make_sensor_trigger()
 
         with (
-            mock.patch(f"{module}.sync_to_async", wraps=sync_to_async) as mock_sync_to_async,
-            mock.patch(f"{module}.asyncio.sleep") as sleep,
+            mock.patch(
+                f"{module}.sync_to_async", autospec=True, side_effect=sync_to_async
+            ) as mock_sync_to_async,
+            mock.patch(f"{module}.asyncio.sleep", autospec=True) as sleep,
         ):
             events = run_trigger(trigger)
 
@@ -140,7 +142,7 @@ class TestSqlSensorTrigger:
     def test_yields_failure(self, db_hook, get_records, message):
         db_hook.get_records.configure_mock(**get_records)
 
-        with mock.patch("airflow.providers.common.sql.triggers.sql.asyncio.sleep"):
+        with mock.patch("airflow.providers.common.sql.triggers.sql.asyncio.sleep", autospec=True):
             events = run_trigger(make_sensor_trigger(fail_on_empty=True))
 
         assert [event.payload for event in events] == [{"status": "failure", "message": message}]

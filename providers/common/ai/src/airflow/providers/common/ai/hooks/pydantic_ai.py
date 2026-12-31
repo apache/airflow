@@ -25,7 +25,7 @@ import math
 import re
 import time
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, ParamSpec, Protocol, TypeVar, overload
+from typing import TYPE_CHECKING, Any, ParamSpec, Protocol, TypeVar, cast, overload
 
 import pydantic_ai
 from pydantic_ai import Agent
@@ -37,6 +37,7 @@ from pydantic_ai.providers import infer_provider_class
 from airflow.providers.common.ai.durable.member_stamp import MemberStampingModel
 from airflow.providers.common.ai.hooks.ollama import OllamaBackend
 from airflow.providers.common.ai.observability import genai_instrumentation_settings
+from airflow.providers.common.ai.utils.attempt_failure import AttemptFailureCapability
 from airflow.providers.common.ai.utils.toolset_base import MaskingCapability
 from airflow.providers.common.compat.module_loading import import_string
 from airflow.providers.common.compat.sdk import BaseHook
@@ -89,6 +90,18 @@ _UNSET: Any = object()
 
 FALLBACK_CONN_IDS_EXTRA_KEY = "fallback_conn_ids"
 MODEL_PROVIDER_EXTRA_KEY = "model_provider"
+
+# Pin pydantic-ai's own default explicitly: the retry-layers docs pin this exact
+# scope (UnexpectedModelBehavior, UsageLimitExceeded, and ContentFilterError are
+# deliberately excluded), and pyproject has no upper bound on pydantic-ai-slim, so
+# an upstream default change would otherwise move that documented behaviour silently.
+_FALLBACK_ON = (ModelAPIError,)
+
+# google-genai sends a request once unless its client gets retry options, while the OpenAI and
+# Anthropic SDKs retry a failed request twice by default. Google providers get the same default.
+# ``google-interactions`` is not listed: it already retries on its own.
+_DEFAULT_REQUEST_RETRIES = 2
+_PROVIDERS_WITHOUT_DEFAULT_RETRIES = frozenset({"google", "google-cloud", "google-decisions"})
 
 # The only Extra keys sent to the provider class (``account`` is Snowflake's); any other key is ignored.
 _PROVIDER_EXTRA_KEYS = frozenset({"account"})
@@ -480,6 +493,12 @@ class PydanticAIHook(BaseHook):
            and wrapped in a ``provider_factory``.
         2. **Default resolution** — delegates to pydantic-ai ``infer_model``
            which reads standard env vars (``OPENAI_API_KEY``, ``AWS_PROFILE``, …).
+           A Google model still goes through a ``provider_factory``, with no
+           credentials, so that it gets its ``retry_options``.
+
+        A Google model retries a failed request twice by default, as the OpenAI and
+        Anthropic SDKs do on their own. ``max_retries`` in ``ModelSettings`` changes
+        the number for these three.
 
         A bare ``model_id`` (one with no recognized platform prefix) is qualified with
         this connection's own platform before either of the above -- see the class
@@ -492,8 +511,9 @@ class PydanticAIHook(BaseHook):
 
         Two costs of that wrapping are worth knowing before configuring a long
         chain.  A ``timeout`` in ``ModelSettings`` is applied by pydantic-ai to
-        every model in the chain rather than to the chain as a whole, so the
-        worst-case wait is the timeout multiplied by the number of connections.
+        every attempt at every model in the chain rather than to the chain as a
+        whole, so the worst-case wait is the timeout multiplied by the number of
+        connections, and by three for each one whose requests are retried twice.
         And there is no circuit breaker: every call retries the primary first,
         so during an outage each task instance pays the primary's timeout again.
         Keep the primary's timeout short to bound both.
@@ -505,22 +525,31 @@ class PydanticAIHook(BaseHook):
 
         model = self._resolve_own_model()
         fallback_members = self._resolve_fallback_models()
-        # Pin pydantic-ai's own default explicitly: the retry-layers docs pin this exact
-        # scope (UnexpectedModelBehavior, UsageLimitExceeded, and ContentFilterError are
-        # deliberately excluded), and pyproject has no upper bound on pydantic-ai-slim, so
-        # an upstream default change would otherwise move that documented behaviour silently.
         self._model = (
             FallbackModel(
                 *(
                     MemberStampingModel(member, conn_id=conn_id)
                     for conn_id, member in ((self.llm_conn_id, model), *fallback_members)
                 ),
-                fallback_on=(ModelAPIError,),
+                fallback_on=_FALLBACK_ON,
             )
             if fallback_members
             else model
         )
         return self._model
+
+    def get_fallback_model(self, after_conn_id: str) -> Model | None:
+        """Return the part of the fallback chain after ``after_conn_id``, or ``None`` when nothing is left."""
+        chain = self.get_conn()
+        if not isinstance(chain, FallbackModel):
+            return None
+        members = cast("list[MemberStampingModel]", chain.models)
+        conn_ids = [member.conn_id for member in members]
+        if after_conn_id not in conn_ids:
+            raise ValueError(f"Connection {after_conn_id!r} is not in the fallback chain {conn_ids}.")
+        position = conn_ids.index(after_conn_id)
+        rest = members[position + 1 :]
+        return FallbackModel(*rest, fallback_on=_FALLBACK_ON) if rest else None
 
     def get_primary_model(self, model_id: str | None = None) -> Model:
         """
@@ -710,16 +739,18 @@ class PydanticAIHook(BaseHook):
         base_url: str | None = conn.host or None
 
         provider_kwargs = self._get_provider_kwargs(api_key, base_url, extra)
-        if provider_kwargs:
+        # The part before ``:`` keeps a ``gateway/`` prefix, so a gateway model is not built as a direct one.
+        if provider_kwargs or model_name.partition(":")[0] in _PROVIDERS_WITHOUT_DEFAULT_RETRIES:
             _kwargs = provider_kwargs  # capture for closure
-            # Batch polling builds a model per call; the first line says it, the rest would only repeat it.
-            log_credentials = self.log.debug if self._logged_explicit_credentials else self.log.info
-            log_credentials(
-                "Using explicit credentials for provider with model '%s': %s",
-                model_name,
-                list(provider_kwargs),
-            )
-            self._logged_explicit_credentials = True
+            if provider_kwargs:
+                # Batch polling builds a model per call; the first line says it, the rest would only repeat it.
+                log_credentials = self.log.debug if self._logged_explicit_credentials else self.log.info
+                log_credentials(
+                    "Using explicit credentials for provider with model '%s': %s",
+                    model_name,
+                    list(provider_kwargs),
+                )
+                self._logged_explicit_credentials = True
 
             def _provider_factory(pname: str) -> Any:
                 if (
@@ -742,7 +773,7 @@ class PydanticAIHook(BaseHook):
                     log_adapted("Passing connection fields to provider '%s' as: %s", pname, ", ".join(kwargs))
                     self._logged_adapted_fields = True
                 try:
-                    return provider_cls(**kwargs)
+                    return provider_cls(**{**self._get_retry_kwargs(pname), **kwargs})
                 except TypeError as e:
                     raise ValueError(
                         f"Could not build provider '{pname}' from the fields on connection "
@@ -753,6 +784,20 @@ class PydanticAIHook(BaseHook):
             return infer_model(model_name, provider_factory=_provider_factory)
 
         return infer_model(model_name)
+
+    @staticmethod
+    def _get_retry_kwargs(provider_name: str) -> dict[str, Any]:
+        """
+        Return the default ``retry_options`` for a Google provider, or an empty dict for any other.
+
+        ``max_retries`` in the ``ModelSettings`` of a request replaces the number of retries, and a
+        ``retry_options`` that :meth:`_get_provider_kwargs` returns wins over these.
+        """
+        if provider_name not in _PROVIDERS_WITHOUT_DEFAULT_RETRIES:
+            return {}
+        from google.genai.types import HttpRetryOptions  # lazy: optional dep
+
+        return {"retry_options": HttpRetryOptions(attempts=_DEFAULT_REQUEST_RETRIES + 1)}
 
     def _build_missing_model_error(self) -> ValueError:
         return ValueError(
@@ -989,7 +1034,10 @@ class PydanticAIHook(BaseHook):
         masker before the model sees it, whichever toolset or capability supplied the
         tool: the agent gets a
         :class:`~airflow.providers.common.ai.utils.toolset_base.MaskingCapability` after
-        any ``capabilities`` passed in.
+        any ``capabilities`` passed in. A
+        :class:`~airflow.providers.common.ai.utils.attempt_failure.AttemptFailureCapability`
+        before it makes a tool error that has to fail the attempt do so from ``CodeMode``'s
+        ``run_code`` too.
 
         :param output_type: The expected output type from the agent (default: ``str``).
         :param instructions: System-level instructions for the agent.
@@ -1013,8 +1061,13 @@ class PydanticAIHook(BaseHook):
         # still wins over the provider's auto-instrumentation.
         caller_instrument = agent_kwargs.pop("instrument", _UNSET)
 
-        # Last, so it is the innermost capability; see MaskingCapability.
-        agent_kwargs["capabilities"] = [*(agent_kwargs.get("capabilities") or ()), MaskingCapability()]
+        # AttemptFailureCapability is added to every agent because a capability function can build
+        # CodeMode when the run starts.
+        agent_kwargs["capabilities"] = [
+            *(agent_kwargs.get("capabilities") or ()),
+            AttemptFailureCapability(),
+            MaskingCapability(),
+        ]
 
         if spec_file is not None:
             from_file_kwargs = dict(agent_kwargs)

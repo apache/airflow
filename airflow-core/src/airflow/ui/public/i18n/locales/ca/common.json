@@ -148,6 +148,7 @@
   "filters": {
     "addFilter": "Afegir filtre",
     "allIterations": "Totes",
+    "clearInput": "Netejar {{label}}",
     "completedAt": "Completat a",
     "date": "Data",
     "durationFrom": "Duració Des de",
@@ -163,6 +164,7 @@
     "maxActiveRunsFrom": "Màxim d'execucions actives des de",
     "maxActiveRunsTo": "Màxim d'execucions actives fins a",
     "removeFilter": "Eliminar filtre",
+    "removeNamedFilter": "Eliminar el filtre «{{label}}»",
     "runAfterFrom": "Executar Després de",
     "runAfterTo": "Executar Després de",
     "searchAsset": "Cercar Asset",
@@ -213,6 +215,7 @@
   },
   "no": "No",
   "noItemsFound": "No s'ha trobat {{modelName}}",
+  "none": "Cap",
   "note": {
     "add": "Afegir una nota",
     "dagRun": "Nota de l'execució del Dag",
@@ -275,6 +278,7 @@
   "search": {
     "advanced": {
       "description": "Coincidir en qualsevol lloc del valor (recerca de subcadena). Més lent en instàncies grans perquè no pot utilitzar l'índex B-tree predeterminat. Més detalls a la secció de documentació sobre índexs de metadades personalitzats.",
+      "noResultsHint": "Per defecte, la cerca només troba coincidències al principi de cada valor. Si esperàveu obtenir resultats, activeu l'opció «Coincidir en qualsevol lloc». En desplegaments grans, aquesta cerca pot ser lenta perquè no pot utilitzar els índexs predeterminats de la base de dades.",
       "title": "Coincidir en qualsevol lloc",
       "toggleLabel": "Alternar la cerca de coincidències en qualsevol posició"
     }
@@ -331,6 +335,10 @@
       "defaultDirection": {
         "helper": "Direcció de disposició dels gràfics de Dags i Assets que no hàgiu configurat individualment.",
         "label": "Direcció predeterminada del gràfic"
+      },
+      "showAllDependencies": {
+        "helper": "Mostrar els Assets i els Dags relacionats amb les tasques als gràfics de Dag on no hàgiu activat o desactivat aquesta opció manualment.",
+        "label": "Mostrar totes les dependències del Dag per defecte"
       },
       "taskGroupsExpanded": {
         "helper": "Expandir els grups de tasques dels Dags on no heu desat cap selecció de grups. Les seleccions existents es conserven.",

@@ -173,6 +173,7 @@ from airflow_breeze.utils.packages import (
     expand_all_provider_distributions,
     find_matching_long_package_names,
     get_available_distributions,
+    get_deprecated_provider_ids,
     get_provider_details,
     get_provider_distributions_metadata,
     get_short_package_name,
@@ -353,14 +354,14 @@ class VersionedFile(NamedTuple):
     file_name: str
 
 
-AIRFLOW_PIP_VERSION = "26.3"
-AIRFLOW_UV_VERSION = "0.13.13"
+AIRFLOW_PIP_VERSION = "26.3.1"
+AIRFLOW_UV_VERSION = "0.14.0"
 AIRFLOW_USE_UV = False
 GITPYTHON_VERSION = "3.2.1"
 RICH_VERSION = "15.0.0"
-PREK_VERSION = "0.6.0"
+PREK_VERSION = "0.6.2"
 HATCH_VERSION = "1.18.2"
-PYYAML_VERSION = "6.0.4"
+PYYAML_VERSION = "6.0.5"
 
 # prek environment and this is done with node, no python installation is needed.
 # Pin on virtualenv is temporary for pypa/hatch#2193
@@ -3830,7 +3831,14 @@ def generate_airflowctl_changelog(
 )
 @click.option(
     "--provider-id",
-    type=BetterChoice(get_available_distributions(include_removed=True, include_suspended=True)),
+    type=BetterChoice(
+        sorted(
+            [
+                *get_available_distributions(include_removed=True, include_suspended=True),
+                *get_deprecated_provider_ids(),
+            ]
+        )
+    ),
     envvar="PROVIDER_ID",
     help="Provider_id to generate metadata for. If not specified, metadata for all packages will be generated. "
     "This is debug-only option. When this option is specified, the metadata produced for "
@@ -3880,7 +3888,8 @@ def generate_providers_metadata(
         console_print(metadata_dict)
         return
 
-    package_ids = list(get_provider_dependencies().keys())
+    # This file is the release history, so a deprecated provider has to stay in it.
+    package_ids = sorted([*get_provider_dependencies(), *get_deprecated_provider_ids()])
 
     # Hygiene pass: every entry in `provider.yaml`'s `versions:` list except
     # the first is supposed to be a published PyPI release. The first entry
@@ -4249,7 +4258,7 @@ SOURCE_API_YAML_PATH = (
     AIRFLOW_ROOT_PATH / "airflow-core/src/airflow/api_fastapi/core_api/openapi/v2-rest-api-generated.yaml"
 )
 TARGET_API_YAML_PATH = PYTHON_CLIENT_DIR_PATH / "v2.yaml"
-OPENAPI_GENERATOR_CLI_VER = "7.28.0"
+OPENAPI_GENERATOR_CLI_VER = "7.29.0"
 
 GENERATED_CLIENT_DIRECTORIES_TO_COPY: list[Path] = [
     Path("airflow_client") / "client",

@@ -41,44 +41,44 @@ class TestEmrContainerSensor:
         # avoids an Airflow warning about connection cannot be found.
         self.sensor.hook.get_connection = lambda _: None
 
-    @mock.patch.object(EmrContainerHook, "check_query_status", side_effect=("PENDING",))
+    @mock.patch.object(EmrContainerHook, "check_query_status", side_effect=("PENDING",), autospec=True)
     def test_poke_pending(self, mock_check_query_status):
         assert not self.sensor.poke(None)
 
-    @mock.patch.object(EmrContainerHook, "check_query_status", side_effect=("SUBMITTED",))
+    @mock.patch.object(EmrContainerHook, "check_query_status", side_effect=("SUBMITTED",), autospec=True)
     def test_poke_submitted(self, mock_check_query_status):
         assert not self.sensor.poke(None)
 
-    @mock.patch.object(EmrContainerHook, "check_query_status", side_effect=("RUNNING",))
+    @mock.patch.object(EmrContainerHook, "check_query_status", side_effect=("RUNNING",), autospec=True)
     def test_poke_running(self, mock_check_query_status):
         assert not self.sensor.poke(None)
 
-    @mock.patch.object(EmrContainerHook, "check_query_status", side_effect=("COMPLETED",))
+    @mock.patch.object(EmrContainerHook, "check_query_status", side_effect=("COMPLETED",), autospec=True)
     def test_poke_completed(self, mock_check_query_status):
         assert self.sensor.poke(None)
 
-    @mock.patch.object(EmrContainerHook, "check_query_status", side_effect=("FAILED",))
+    @mock.patch.object(EmrContainerHook, "check_query_status", side_effect=("FAILED",), autospec=True)
     def test_poke_failed(self, mock_check_query_status):
         with pytest.raises(AirflowException) as ctx:
             self.sensor.poke(None)
         assert "EMR Containers sensor failed" in str(ctx.value)
         assert "FAILED" in str(ctx.value)
 
-    @mock.patch.object(EmrContainerHook, "check_query_status", side_effect=("CANCELLED",))
+    @mock.patch.object(EmrContainerHook, "check_query_status", side_effect=("CANCELLED",), autospec=True)
     def test_poke_cancelled(self, mock_check_query_status):
         with pytest.raises(AirflowException) as ctx:
             self.sensor.poke(None)
         assert "EMR Containers sensor failed" in str(ctx.value)
         assert "CANCELLED" in str(ctx.value)
 
-    @mock.patch.object(EmrContainerHook, "check_query_status", side_effect=("CANCEL_PENDING",))
+    @mock.patch.object(EmrContainerHook, "check_query_status", side_effect=("CANCEL_PENDING",), autospec=True)
     def test_poke_cancel_pending(self, mock_check_query_status):
         with pytest.raises(AirflowException) as ctx:
             self.sensor.poke(None)
         assert "EMR Containers sensor failed" in str(ctx.value)
         assert "CANCEL_PENDING" in str(ctx.value)
 
-    @mock.patch.object(EmrContainerHook, "check_query_status", side_effect=(None,))
+    @mock.patch.object(EmrContainerHook, "check_query_status", side_effect=(None,), autospec=True)
     def test_poke_unknown_state(self, mock_check_query_status):
         """An unknown state must not be reported as a successful job run.
 
@@ -88,12 +88,14 @@ class TestEmrContainerSensor:
         """
         assert not self.sensor.poke(None)
 
-    @mock.patch.object(EmrContainerHook, "check_query_status", side_effect=("SOME_FUTURE_STATE",))
+    @mock.patch.object(
+        EmrContainerHook, "check_query_status", side_effect=("SOME_FUTURE_STATE",), autospec=True
+    )
     def test_poke_unrecognised_state(self, mock_check_query_status):
         """A state added by AWS later must not be reported as a successful job run."""
         assert not self.sensor.poke(None)
 
-    @mock.patch("airflow.providers.amazon.aws.sensors.emr.EmrContainerSensor.poke")
+    @mock.patch("airflow.providers.amazon.aws.sensors.emr.EmrContainerSensor.poke", autospec=True)
     def test_sensor_defer(self, mock_poke):
         self.sensor.deferrable = True
         mock_poke.return_value = False
@@ -103,7 +105,7 @@ class TestEmrContainerSensor:
             f"{e.value.trigger} is not a EmrContainerTrigger"
         )
 
-    @mock.patch("airflow.providers.amazon.aws.sensors.emr.EmrContainerSensor.poke")
+    @mock.patch("airflow.providers.amazon.aws.sensors.emr.EmrContainerSensor.poke", autospec=True)
     def test_sensor_defer_with_timeout(self, mock_poke):
         self.sensor.deferrable = True
         mock_poke.return_value = False

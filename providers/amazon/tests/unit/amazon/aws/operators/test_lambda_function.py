@@ -19,9 +19,10 @@ from __future__ import annotations
 
 import base64
 from unittest import mock
-from unittest.mock import Mock, patch
+from unittest.mock import ANY, Mock, patch
 
 import pytest
+from botocore.response import StreamingBody
 
 from airflow.providers.amazon.aws.hooks.lambda_function import LambdaHook
 from airflow.providers.amazon.aws.operators.lambda_function import (
@@ -30,6 +31,7 @@ from airflow.providers.amazon.aws.operators.lambda_function import (
 )
 from airflow.providers.common.compat.sdk import TaskDeferred
 
+from unit.amazon.aws.utils.boto_specs import get_client_class
 from unit.amazon.aws.utils.test_deferral import expect_deferral_warning
 from unit.amazon.aws.utils.test_template_fields import validate_template_fields
 
@@ -70,8 +72,8 @@ class TestLambdaCreateFunctionOperator:
         assert op.verify == "/spam/egg.pem"
         assert op.botocore_config == {"baz": "qux"}
 
-    @mock.patch.object(LambdaHook, "create_lambda")
-    @mock.patch.object(LambdaHook, "conn")
+    @mock.patch.object(LambdaHook, "create_lambda", autospec=True)
+    @mock.patch.object(LambdaHook, "conn", spec=get_client_class("lambda"))
     def test_create_lambda_without_wait_for_completion(self, mock_hook_conn, mock_hook_create_lambda):
         operator = LambdaCreateFunctionOperator(
             task_id="task_test",
@@ -86,8 +88,8 @@ class TestLambdaCreateFunctionOperator:
         mock_hook_create_lambda.assert_called_once()
         mock_hook_conn.get_waiter.assert_not_called()
 
-    @mock.patch.object(LambdaHook, "create_lambda")
-    @mock.patch.object(LambdaHook, "conn")
+    @mock.patch.object(LambdaHook, "create_lambda", autospec=True)
+    @mock.patch.object(LambdaHook, "conn", spec=get_client_class("lambda"))
     @pytest.mark.parametrize(
         "op_kwargs",
         [
@@ -116,7 +118,7 @@ class TestLambdaCreateFunctionOperator:
         mock_hook_conn.get_waiter.assert_called_once_with("function_active_v2")
 
     @pytest.mark.parametrize("wait_for_completion", [True, False])
-    @mock.patch.object(LambdaHook, "create_lambda")
+    @mock.patch.object(LambdaHook, "create_lambda", autospec=True)
     def test_create_lambda_deferrable(self, _, wait_for_completion):
         operator = LambdaCreateFunctionOperator(
             task_id="task_test",
@@ -134,8 +136,8 @@ class TestLambdaCreateFunctionOperator:
         ):
             operator.execute(None)
 
-    @mock.patch.object(LambdaHook, "create_lambda")
-    @mock.patch.object(LambdaHook, "conn")
+    @mock.patch.object(LambdaHook, "create_lambda", autospec=True)
+    @mock.patch.object(LambdaHook, "conn", spec=get_client_class("lambda"))
     @pytest.mark.parametrize(
         "config",
         [
@@ -203,8 +205,8 @@ class TestLambdaInvokeFunctionOperator:
         assert lambda_operator.verify == "/spam/egg.pem"
         assert lambda_operator.botocore_config == {"baz": "qux"}
 
-    @mock.patch.object(LambdaHook, "invoke_lambda")
-    @mock.patch.object(LambdaHook, "conn")
+    @mock.patch.object(LambdaHook, "invoke_lambda", autospec=True)
+    @mock.patch.object(LambdaHook, "conn", spec=get_client_class("lambda"))
     @pytest.mark.parametrize(
         "keep_empty_log_lines", [pytest.param(True, id="keep"), pytest.param(False, id="truncate")]
     )
@@ -238,8 +240,8 @@ class TestLambdaInvokeFunctionOperator:
             payload=payload,
             qualifier="f",
         )
-        returned_payload = Mock()
-        returned_payload.read().decode.return_value = "data was read"
+        returned_payload = Mock(spec=StreamingBody)
+        returned_payload.read.return_value = b"data was read"
         fake_response = {
             "ResponseMetadata": "",
             "StatusCode": 200,
@@ -254,6 +256,7 @@ class TestLambdaInvokeFunctionOperator:
 
         assert value == "data was read"
         mock_invoke.assert_called_once_with(
+            ANY,
             function_name="a",
             invocation_type="b",
             log_type="c",
@@ -274,28 +277,28 @@ class TestLambdaInvokeFunctionOperator:
         else:
             assert "The last 4 KB of the Lambda execution log" not in caplog.text
 
-    @patch.object(LambdaInvokeFunctionOperator, "hook", new_callable=mock.PropertyMock)
+    @patch.object(LambdaInvokeFunctionOperator, "hook", spec=LambdaHook)
     def test_invoke_lambda_bad_http_code(self, hook_mock):
         operator = LambdaInvokeFunctionOperator(
             task_id="task_test",
             function_name="a",
         )
-        hook_mock().invoke_lambda.return_value = {"ResponseMetadata": "", "StatusCode": 404}
+        hook_mock.invoke_lambda.return_value = {"ResponseMetadata": "", "StatusCode": 404}
 
         with pytest.raises(ValueError, match=LAMBDA_FUNC_NO_EXECUTION):
             operator.execute(None)
 
-    @patch.object(LambdaInvokeFunctionOperator, "hook", new_callable=mock.PropertyMock)
+    @patch.object(LambdaInvokeFunctionOperator, "hook", spec=LambdaHook)
     def test_invoke_lambda_function_error(self, hook_mock):
         operator = LambdaInvokeFunctionOperator(
             task_id="task_test",
             function_name="a",
         )
-        hook_mock().invoke_lambda.return_value = {
+        hook_mock.invoke_lambda.return_value = {
             "ResponseMetadata": "",
             "StatusCode": 404,
             "FunctionError": "yes",
-            "Payload": Mock(),
+            "Payload": Mock(spec=StreamingBody),
         }
 
         with pytest.raises(ValueError, match=LAMBDA_FUNC_NO_EXECUTION):

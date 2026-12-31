@@ -344,6 +344,17 @@ internal class DagDefTest {
   }
 
   @Test
+  @DisplayName("Should not let an author set the retry policy flag")
+  fun shouldRejectRetryPolicyFlagTaskConfigKey() {
+    val error =
+      Assertions.assertThrows(IllegalArgumentException::class.java) {
+        TaskDef("extract", NoOp::class.java).config("has_retry_policy", true)
+      }
+
+    Assertions.assertEquals("Unknown task config key: 'has_retry_policy'", error.message)
+  }
+
+  @Test
   @DisplayName("Should reject an ISO-8601 string where a duration task config key expects a Duration")
   fun shouldRejectStringForDurationTaskConfigKey() {
     val error =

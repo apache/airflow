@@ -475,6 +475,16 @@ class LoopTest {
   }
 
   @Test
+  fun `toList reads every value in one call and decodes each`() {
+    val transport = LoopTransport(sequence = listOf(mapOf("estimate" to 1.5), null, mapOf("estimate" to 1.4)))
+    val sequence = Client(details(null), transport).getXComSequence(LoopMetrics::class.java, taskId = "refine.evaluate")
+
+    Assertions.assertEquals(listOf(1.5, null, 1.4), sequence.toList().map { it?.estimate })
+    Assertions.assertEquals(3, sequence.length())
+    Assertions.assertEquals(listOf("slice refine.evaluate previous=false"), transport.requests)
+  }
+
+  @Test
   fun `a pushed sequence is stored as its values`() {
     val transport = LoopTransport(sequence = listOf(1, "two"))
     val sequence = Client(details(null), transport).getXComSequence(Any::class.java, taskId = "refine.evaluate")

@@ -20,6 +20,51 @@
 Changelog
 ---------
 
+1.3.0
+.....
+
+.. note::
+    Starting with this release, Managed Agents is experimental because Anthropic's API is in beta.
+    The following features can change or be removed in a minor release of the provider.
+
+    * ``AnthropicAgentSessionOperator`` and the agent, environment and session methods of ``AnthropicHook``
+    * The ``SessionStatus``, ``SessionPollResult`` and ``BudgetSpec`` types
+    * ``AnthropicAgentSessionError``, ``AnthropicSessionBudgetExceeded`` and ``AnthropicAgentSessionTimeout``
+
+    See :doc:`stability` for details about which features are stable or experimental.
+
+.. note::
+    On Airflow 3.3 or later, marking a deferred ``AnthropicBatchSensor`` failed or successful,
+    or clearing it, no longer cancels the Message Batch. The sensor only monitors the batch.
+    To stop it, cancel the batch separately. Sensors already deferred at upgrade time still
+    cancel the batch when killed (see :ref:`Writing Deferrable Operators <apache-airflow:deferring/writing>`).
+
+    Upgrade triggerers before workers. During a rolling upgrade or rollback, an older triggerer
+    cannot load a sensor deferred by an upgraded worker. The task fails or, with ``soft_fail``
+    or ``never_fail``, is skipped. Clear the task once workers and triggerers run the same version.
+
+Features
+~~~~~~~~
+
+* ``Add asynchronous batch retrieval and cancellation to AnthropicHook and poll batches with the async client (#79333)``
+* ``Add asynchronous session polling and archiving to AnthropicHook for deferred agent runs (#79331)``
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Keep the batch running when a deferred AnthropicBatchSensor is killed (#80113)``
+
+Doc-only
+~~~~~~~~
+
+* ``Document which Anthropic provider features are stable (#80112)``
+* ``Normalize the license header format in the provider documentation files (#75838)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Add specs to mocks in amazon, anthropic and other provider tests (#79845)``
+   * ``Prepare providers release 2026-12-01 (#77912)``
+
 1.2.1
 .....
 
