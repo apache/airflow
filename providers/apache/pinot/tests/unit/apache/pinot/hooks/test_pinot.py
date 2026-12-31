@@ -18,8 +18,10 @@
 from __future__ import annotations
 
 import os
+import stat
 import subprocess
 from io import BytesIO
+from pathlib import Path
 from unittest import mock
 
 import pytest
@@ -361,7 +363,7 @@ class TestPinotDbApiHook:
 class TestPinotAdminHookWithAuth:
     def setup_method(self):
         self.conn = conn = Connection(
-            conn_type="pinot_admin", host="host", port=1000, login="user", password="pwd"
+            conn_type="pinot_admin", host="host", port=1000, login="user", password="S3cret"
         )
 
         class PinotAdminHookTest(PinotAdminHook):
@@ -370,8 +372,25 @@ class TestPinotAdminHookWithAuth:
 
         self.db_hook = PinotAdminHookTest()
 
+    def record_args_file(self, hook, cmd, verbose=True):
+        """Record the argument file as it is while the command runs."""
+        self.cmd = cmd
+        assert "-password" not in cmd
+        [arg] = [arg for arg in cmd if str(arg).startswith("@")]
+        self.args_file = Path(arg[1:])
+        self.args_file_content = self.args_file.read_bytes()
+        self.args_file_mode = stat.S_IMODE(self.args_file.stat().st_mode)
+
+    def assert_password_only_in_args_file(self, password, content):
+        assert not any(password in str(arg) for arg in self.cmd)
+        assert self.args_file_content == b"-password\n" + content + b"\n"
+        assert self.args_file_mode == 0o600
+        assert self.args_file.name.startswith("pinot_admin_")
+        assert not self.args_file.exists()
+
     @mock.patch("airflow.providers.apache.pinot.hooks.pinot.PinotAdminHook.run_cli", autospec=True)
     def test_add_schema_with_auth(self, mock_run_cli):
+        mock_run_cli.side_effect = self.record_args_file
         params = ["schema_file", False]
         self.db_hook.add_schema(*params)
         mock_run_cli.assert_called_once_with(
@@ -380,8 +399,7 @@ class TestPinotAdminHookWithAuth:
                 "AddSchema",
                 "-user",
                 self.conn.login,
-                "-password",
-                self.conn.password,
+                f"@{self.args_file}",
                 "-controllerHost",
                 self.conn.host,
                 "-controllerPort",
@@ -390,9 +408,11 @@ class TestPinotAdminHookWithAuth:
                 params[0],
             ],
         )
+        self.assert_password_only_in_args_file("S3cret", b"S3cret")
 
     @mock.patch("airflow.providers.apache.pinot.hooks.pinot.PinotAdminHook.run_cli", autospec=True)
     def test_add_table_with_auth(self, mock_run_cli):
+        mock_run_cli.side_effect = self.record_args_file
         params = ["config_file", False]
         self.db_hook.add_table(*params)
         mock_run_cli.assert_called_once_with(
@@ -401,8 +421,7 @@ class TestPinotAdminHookWithAuth:
                 "AddTable",
                 "-user",
                 self.conn.login,
-                "-password",
-                self.conn.password,
+                f"@{self.args_file}",
                 "-controllerHost",
                 self.conn.host,
                 "-controllerPort",
@@ -411,6 +430,7 @@ class TestPinotAdminHookWithAuth:
                 params[0],
             ],
         )
+        self.assert_password_only_in_args_file("S3cret", b"S3cret")
 
     @mock.patch("airflow.providers.apache.pinot.hooks.pinot.PinotAdminHook.run_cli", autospec=True)
     def test_create_segment_with_auth(self, mock_run_cli):
@@ -441,10 +461,6 @@ class TestPinotAdminHookWithAuth:
             mock.ANY,
             [
                 "CreateSegment",
-                "-user",
-                self.conn.login,
-                "-password",
-                self.conn.password,
                 "-generatorConfigFile",
                 params["generator_config_file"],
                 "-dataDir",
@@ -484,6 +500,7 @@ class TestPinotAdminHookWithAuth:
 
     @mock.patch("airflow.providers.apache.pinot.hooks.pinot.PinotAdminHook.run_cli", autospec=True)
     def test_upload_segment_with_auth(self, mock_run_cli):
+        mock_run_cli.side_effect = self.record_args_file
         params = ["segment_dir", False]
         self.db_hook.upload_segment(*params)
         mock_run_cli.assert_called_once_with(
@@ -492,8 +509,7 @@ class TestPinotAdminHookWithAuth:
                 "UploadSegment",
                 "-user",
                 self.conn.login,
-                "-password",
-                self.conn.password,
+                f"@{self.args_file}",
                 "-controllerHost",
                 self.conn.host,
                 "-controllerPort",
@@ -502,6 +518,40 @@ class TestPinotAdminHookWithAuth:
                 params[0],
             ],
         )
+        self.assert_password_only_in_args_file("S3cret", b"S3cret")
+
+    @pytest.mark.parametrize(
+        ("password", "content"),
+        [
+            pytest.param(r"a\b$c@d=e", rb"a\b$c@d=e", id="nothing-to-quote"),
+            pytest.param("@a", b"@a", id="at-first"),
+            pytest.param("pässwörd", "pässwörd".encode(), id="non-ascii"),
+            pytest.param("a b", b'"a b"', id="space"),
+            pytest.param(" a ", b'" a "', id="space-around"),
+            pytest.param("a\tb", b'"a\tb"', id="tab"),
+            pytest.param("a\x1fb", b'"a\x1fb"', id="control-character"),
+            pytest.param("a#b", b'"a#b"', id="comment"),
+            pytest.param("a'b", b'"a\'b"', id="single-quote"),
+            pytest.param('a"b', rb'"a\042b"', id="double-quote"),
+            pytest.param("a \\b", rb'"a \134b"', id="space-and-backslash"),
+            pytest.param("a\r\nb", rb'"a\015\012b"', id="line-break"),
+        ],
+    )
+    @mock.patch("airflow.providers.apache.pinot.hooks.pinot.PinotAdminHook.run_cli", autospec=True)
+    def test_password_in_args_file(self, mock_run_cli, password, content):
+        mock_run_cli.side_effect = self.record_args_file
+        self.db_hook.password = password
+        self.db_hook.add_schema("schema_file")
+        self.assert_password_only_in_args_file(password, content)
+
+    @mock.patch("subprocess.Popen", autospec=True)
+    def test_args_file_exists_only_while_process_runs(self, mock_popen):
+        mock_proc = mock_popen.return_value.__enter__.return_value
+        mock_proc.stdout = BytesIO(b"Error")
+        mock_proc.wait.side_effect = lambda: self.record_args_file(self.db_hook, mock_popen.call_args.args[0])
+        with pytest.raises(AirflowException, match="Error"):
+            self.db_hook.add_schema("schema_file")
+        self.assert_password_only_in_args_file("S3cret", b"S3cret")
 
 
 class TestPinotDbApiHookWithAuth:
