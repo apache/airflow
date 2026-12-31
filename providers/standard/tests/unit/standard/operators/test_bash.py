@@ -304,9 +304,12 @@ class TestBashOperator:
         mock_run_inline_command.assert_not_called()
 
     @mock.patch.object(
-        BashOperator, "_run_inline_command", return_value=SubprocessResult(exit_code=0, output="ok")
+        BashOperator,
+        "_run_inline_command",
+        return_value=SubprocessResult(exit_code=0, output="ok"),
+        autospec=True,
     )
-    @mock.patch.object(BashOperator, "_run_rendered_script_file")
+    @mock.patch.object(BashOperator, "_run_rendered_script_file", autospec=True)
     def test_execute_respects_instance_template_ext(
         self, mock_run_rendered_script_file, mock_run_inline_command, context
     ):
