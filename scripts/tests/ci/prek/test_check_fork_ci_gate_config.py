@@ -101,7 +101,9 @@ def test_rejects(base, new, message):
 @pytest.mark.parametrize(
     ("base_ref_env", "git_results", "expected"),
     [
-        pytest.param("v3-1-test", {"fetch": ""}, "FETCH_HEAD", id="ci-fetches-base-branch"),
+        pytest.param(
+            "v3-1-test", {"rev-parse": "false\n", "fetch": ""}, "FETCH_HEAD", id="ci-fetches-base-branch"
+        ),
         pytest.param(None, {"rev-parse": "x", "merge-base": "abc\n"}, "abc", id="local-merge-base"),
         pytest.param(None, {"fetch": ""}, "FETCH_HEAD", id="fork-push-fetches-upstream-branch"),
         pytest.param(
@@ -125,7 +127,7 @@ def test_resolve_base_ref(mock_git, mock_branch, monkeypatch, base_ref_env, git_
 
     assert resolve_base_ref() == expected
     if base_ref_env:
-        mock_git.assert_called_once_with("fetch", "--quiet", "--depth=1", "origin", "refs/heads/v3-1-test")
+        mock_git.assert_called_with("fetch", "--quiet", "origin", "refs/heads/v3-1-test")
 
 
 @mock.patch("check_fork_ci_gate_config._git", autospec=True)
@@ -156,7 +158,11 @@ def test_resolve_release_fork_push_base_ref(mock_git, mock_branch, monkeypatch, 
     monkeypatch.setenv("GITHUB_SHA", "a" * 40)
     read_second_parent = ("rev-parse", "--verify", "--quiet", "HEAD^2")
     fetch_branch = ("fetch", "--quiet", "--depth=1", UPSTREAM_URL, "refs/heads/v3-4-test")
-    git_results = {read_second_parent: second_parent, fetch_branch: ""}
+    git_results = {
+        read_second_parent: second_parent,
+        ("rev-parse", "--is-shallow-repository"): "true\n",
+        fetch_branch: "",
+    }
     mock_git.side_effect = lambda *args: git_results.get(args)
 
     assert resolve_base_ref() == expected
