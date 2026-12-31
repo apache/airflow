@@ -346,6 +346,25 @@ class TestGetDependencies:
 
         assert response.json() == expected_response
 
+    @pytest.mark.parametrize(("upstream", "downstream"), [("trigger", "sensor"), ("sensor", "trigger")])
+    def test_dag_ids_matching_dependency_types(self, dag_maker, test_client, upstream, downstream):
+        with dag_maker(dag_id=upstream, serialized=True):
+            TriggerDagRunOperator(task_id="start", trigger_dag_id=downstream)
+        with dag_maker(dag_id=downstream, serialized=True):
+            ExternalTaskSensor(task_id="wait", external_dag_id=upstream, external_task_id="start")
+        dag_maker.sync_dagbag_to_db()
+
+        response = test_client.get("/dependencies", params={"node_id": f"dag:{upstream}"})
+        assert response.status_code == 200
+        trigger = f"trigger:{upstream}:{downstream}:start"
+        sensor = f"sensor:{upstream}:{downstream}:wait"
+        assert {(edge["source_id"], edge["target_id"]) for edge in response.json()["edges"]} == {
+            (f"dag:{upstream}", trigger),
+            (trigger, f"dag:{downstream}"),
+            (f"dag:{upstream}", sensor),
+            (sensor, f"dag:{downstream}"),
+        }
+
     def test_with_node_id_filter_with_asset(
         self,
         test_client,
