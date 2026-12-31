@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any, Self
 
 from airflow.providers.common.ai.exceptions import MCPToolsetNotSupportedError
 from airflow.providers.common.ai.tools import _MCP_TOOLSET_NOT_SUPPORTED
+from airflow.providers.common.ai.utils.tool_prefix import validate_tool_prefix
 from airflow.providers.common.ai.utils.toolset_base import AirflowToolset, validate_max_retries
 
 if TYPE_CHECKING:
@@ -68,7 +69,8 @@ class MCPToolset(AirflowToolset):
     :param mcp_conn_id: Airflow connection ID for the MCP server. Templated when
         the toolset is passed to ``AgentOperator`` / ``@task.agent``.
     :param tool_prefix: Optional prefix joined to each tool name with an underscore
-        (e.g. ``"weather"`` → ``"weather_get_forecast"``). Defaults to ``""`` (no prefix).
+        (e.g. ``"weather"`` → ``"weather_get_forecast"``). Must be a valid Python identifier.
+        Defaults to ``""`` (no prefix).
     :param token_provider: Optional zero-argument callable returning a bearer
         token string, overriding the connection ``password`` for HTTP/SSE auth.
         Called once, the first time this toolset establishes a connection.
@@ -95,6 +97,7 @@ class MCPToolset(AirflowToolset):
         max_retries: int | None = None,
     ) -> None:
         self._max_retries = validate_max_retries(max_retries)
+        validate_tool_prefix(tool_prefix)
         self._mcp_conn_id = mcp_conn_id
         self._tool_prefix = tool_prefix
         self._token_provider = token_provider

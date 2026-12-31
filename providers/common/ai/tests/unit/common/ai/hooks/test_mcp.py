@@ -84,6 +84,16 @@ class TestMCPHookInit:
         hook = MCPHook(mcp_conn_id="my_mcp", tool_prefix="weather")
         assert hook.tool_prefix == "weather"
 
+    @pytest.mark.parametrize("tool_prefix", ["my-prefix", "a b", "1abc"])
+    def test_rejects_tool_prefix_that_is_not_an_identifier(self, tool_prefix):
+        with pytest.raises(ValueError, match="tool_prefix must be a valid Python identifier"):
+            MCPHook(mcp_conn_id="my_mcp", tool_prefix=tool_prefix)
+
+    @pytest.mark.parametrize("tool_prefix", ["", None, "weather", "weather_"])
+    def test_accepts_empty_none_or_identifier_tool_prefix(self, tool_prefix):
+        hook = MCPHook(mcp_conn_id="my_mcp", tool_prefix=tool_prefix)
+        assert hook.tool_prefix == tool_prefix
+
 
 class TestMCPHookGetConn:
     @patch(_MCP_TOOLSET, autospec=True)
