@@ -165,7 +165,11 @@ export async function resolveArgs(
           : // A reduce of a mapped task reads every instance's value through a sequence binding.
             binding.kind === "sequence" || deps.allIterationsArgs?.has(binding.name)
             ? // Nothing is fetched until the handler reads it, as Python's LazyXComSequence does.
-              new LazyXComSequence(deps.client, { key: XCOM_RETURN_KEY, taskId: binding.task_id })
+              new LazyXComSequence(
+                deps.client,
+                { key: XCOM_RETURN_KEY, taskId: binding.task_id },
+                elementCheck(binding),
+              )
             : await pullXComArg(binding, deps.client),
       ]),
     );
@@ -201,6 +205,20 @@ function checkBindable(binding: TaskArgBinding): BindableArg {
   }
   // A kind this SDK does not bind, or one a newer Airflow added.
   return rejectUnboundKind(binding);
+}
+
+/**
+ * The check a sequence applies to each element it reads: the integer check of the element schema
+ * that a Python stub's `list[int]` parameter gives as its `items`.
+ */
+function elementCheck(binding: BindableArg): ((value: unknown, index: number) => void) | undefined {
+  const schema = binding.value_schema;
+  const items = schema?.["type"] === "array" ? schema["items"] : undefined;
+  if (items === undefined || items === null || typeof items !== "object" || Array.isArray(items)) {
+    return undefined;
+  }
+  return (value, index) =>
+    checkExactInteger(`${binding.name}[${index}]`, value as JsonValue, items as ArgValueSchema);
 }
 
 /** Pull the upstream task's output this argument was called with. */

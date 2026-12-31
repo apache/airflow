@@ -27,6 +27,7 @@ import {
   getDagTaskInputs,
   getDagTaskMappings,
   getDagTaskRecords,
+  isTaskRef,
   Label,
   type TaskRef,
 } from "../../src/sdk/dag.js";
@@ -336,16 +337,21 @@ describe("refusals", () => {
     );
   });
 
-  it("takes no undefined padding, and a zip of at least two sources", () => {
+  it("takes a zip() or a concat() of one source, as Python does", () => {
+    const { files } = declare();
+
+    expect(shape((files.zip as (...others: unknown[]) => unknown)())).toEqual({
+      zip: ["list_files"],
+    });
+    expect(shape((files.concat as (...others: unknown[]) => unknown)())).toEqual({
+      concat: ["list_files"],
+    });
+  });
+
+  it("takes no undefined padding", () => {
     const { files, other } = declare();
 
     expect(() => files.zip(other, { padding: untyped<never>(undefined) })).toThrow(/pad with null/);
-    expect(() => (files.zip as (...others: unknown[]) => unknown)()).toThrow(
-      /needs at least one other source/,
-    );
-    expect(() => (files.concat as (...others: unknown[]) => unknown)()).toThrow(
-      /needs at least one other source/,
-    );
     expect(() => files.zip(untyped<never>([1]))).toThrow(
       /takes a task's reference or a concat\(\) result, not object/,
     );
@@ -493,11 +499,33 @@ describe("what tsc does not catch", () => {
     expect(() => finalizeDag(dag)).toThrow(/partial\(\) of task "measure".*never expanded/);
   });
 
-  it("fails a task declared without its inputs and never expanded", () => {
-    const { dag } = declare();
+  it("places a task declared without its inputs and never expanded, with no inputs", () => {
+    const { dag, measure } = declare();
+
+    expect(() => finalizeDag(dag)).not.toThrow();
+    expect(isTaskRef(measure)).toBe(true);
+    expect(getDagTaskInputs(dag).get("measure")).toEqual({});
+  });
+
+  it("places a task whose handler's parameter is unused, which tsc types as a TaskRef", () => {
+    const dag = new Dag("unused");
+    const unused = dag.task("unused", async (_args) => 1);
+    const after = dag.task("after", async () => 2);
+
+    expectTypeOf(unused).toEqualTypeOf<TaskRef<number>>();
+    expect(() => unused.before(after)).not.toThrow();
+    expect(() => finalizeDag(dag)).not.toThrow();
+    expect(getDagTaskInputs(dag).get("unused")).toEqual({});
+  });
+
+  it("refuses a read of an expanded task through the reference dag.task returned", () => {
+    const { dag, files, measure } = declare();
+    dag.task("reader", async (_: { size: unknown }) => 1, { size: untyped<never>(measure) });
+    measure.partial({ bucket: "raw" }).expand({ path: files });
 
     expect(() => finalizeDag(dag)).toThrow(
-      /Task "measure" of Dag "mapping" was declared without its inputs.*never expanded/,
+      'Task "reader" of Dag "mapping" reads task "measure" through the reference dag.task ' +
+        'returned, but "measure" is expanded; pass the reference expand() returned',
     );
   });
 
@@ -537,9 +565,8 @@ describe("what tsc does not catch", () => {
     );
     expect(() => sized.expandKwargs([{ min: 1 }])).toThrow(/cannot be expanded/);
     expect(() => sized.partial({ min: 1 })).toThrow(/cannot be expanded/);
-    expect(dag.task("counted", async ({ min = 1 }: { min?: number }) => min)).not.toHaveProperty(
-      "dagId",
-    );
+    const counted = dag.task("counted", async ({ min = 1 }: { min?: number }) => min);
+    expect(() => counted.expand({ min: [1] })).not.toThrow();
   });
 
   it("fails an expand with no key, though every other argument is optional", () => {
@@ -874,6 +901,16 @@ describe("what a call stores", () => {
     expect(() => fresh().expandKwargs(untyped<never>([{ path: "a" }, , { path: "b" }]))).toThrow(
       /expandKwargs\(\) of task "measure" of Dag "mapping" holds an empty slot at \[1\]/,
     );
+  });
+
+  it("refuses undefined in partial() for a required argument, at compile time", () => {
+    const { measure } = declare();
+    const optional = new Dag("optional").task("t", async (_: { path: string; min?: number }) => 1);
+
+    // @ts-expect-error `bucket` is required, so undefined would reach the handler.
+    measure.partial({ bucket: undefined });
+    optional.partial({ min: undefined });
+    measure.partial({ bucket: "raw" });
   });
 
   it("copies a zip padding", () => {

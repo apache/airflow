@@ -322,6 +322,18 @@ describe("a mapped task", () => {
     expect(mapped.__var).toMatchObject({ type: "map", arg: ref("files") });
   });
 
+  it("writes depends_on_past in partial_kwargs for waitForDownstream, as Python does", () => {
+    const dag = new Dag("d");
+    dag
+      .task("measure", async (_: { path: string }) => 1, undefined, { waitForDownstream: true })
+      .expand({ path: ["a"] });
+
+    expect(tasksOf(serialize(dag)).get("measure")!["partial_kwargs"]).toMatchObject({
+      wait_for_downstream: true,
+      depends_on_past: true,
+    });
+  });
+
   it("writes a partial that holds an upstream as an xcomref in its op_kwargs", () => {
     const { dag, files, measure } = declare();
     const bucket = dag.task("bucket", async (): Promise<string> => "raw");

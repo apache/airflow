@@ -2,11 +2,13 @@
 
 Nothing renders the Jinja template that ``mapIndexTemplate`` held, so it is no longer a ``TaskOptions`` field, and
 ``dag.task`` throws for options that still set it, with an error that names the replacement. ``TaskClient`` gains
-``setRenderedMapIndex``, which labels the running instance.
+``setRenderedMapIndex``, which labels the running instance, and ``TaskContext`` gains ``expandedTiCount``, the
+number of instances of a mapped task.
 
 **Migration:**
 
 - Drop ``mapIndexTemplate``, and label an instance of a mapped task from its handler with
   ``getClient().setRenderedMapIndex(label)``.
-- Add ``setRenderedMapIndex`` to an object written by hand to stand in for a ``TaskClient``, such as a fake in a
-  test.
+- Add ``setRenderedMapIndex`` to an object written by hand to stand in for a ``TaskClient``, and
+  ``expandedTiCount`` (``null`` for a task that is not mapped) to one that stands in for a ``TaskContext``, such
+  as a fake in a test.

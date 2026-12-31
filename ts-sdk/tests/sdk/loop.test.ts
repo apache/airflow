@@ -398,6 +398,7 @@ describe("TaskGroupRef.loop", () => {
   it.each([
     ["triggerRule", "always"],
     ["dependsOnPast", true],
+    ["waitForDownstream", true],
     ["startDate", new Date("2026-01-01")],
     ["endDate", new Date("2026-02-01")],
   ])("rejects %s on the gate, since it would change when the gate runs", (option, value) => {

@@ -149,6 +149,21 @@ describe("finishBindings", () => {
       expect(finished).toEqual({ name: "n", kind: "literal", value: 3 });
     });
 
+    it("leaves out an argument whose map() function returns undefined, so its default applies", () => {
+      const record = recordOf((dag, src) => {
+        dag
+          .task("t", async (_args: { path: string; min?: number }) => 1)
+          .expand({ path: ["a"], min: src.map(() => undefined) });
+      });
+
+      const finished = finishBindings(
+        [literal("path", "a"), literal("min", "x", { apply_map: true })],
+        record,
+      );
+
+      expect(finished).toEqual([{ name: "path", kind: "literal", value: "a" }]);
+    });
+
     it("leaves a binding without apply_map alone even when the Dag holds functions", () => {
       const fn = vi.fn((v: string) => v.trim());
       const record = recordOf((dag, src) => {

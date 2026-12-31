@@ -552,12 +552,12 @@ when the upstream task has finished. ``partial`` sets the arguments every instan
 
     dag.task("summarize", async ({ sizes }: { sizes: XComSequence<number> }) => sizes.length(), { sizes });
 
-Only ``expand`` or ``expandKwargs`` places the task, so a task declared this way that is never expanded fails
-when the Dag is read. Its options follow an ``undefined`` in place of the inputs:
-``dag.task("measure", measure, undefined, { retries: 2 }).expand({ ... })``. The SDK tells a handler that takes
-arguments by the parameter it declares, so a handler whose only parameter has a default counts as one that takes
-none, and ``dag.task`` places it. Calling ``expand`` on it throws. Give the defaults inside the destructuring
-pattern instead: ``async ({ min = 5 }: { min?: number }) => ...``.
+``expand`` or ``expandKwargs`` maps the task. A task declared this way that is never expanded runs once with
+no inputs, and a ``partial`` that is never expanded fails when the Dag is read. Its options follow an
+``undefined`` in place of the inputs: ``dag.task("measure", measure, undefined, { retries: 2 }).expand({ ... })``.
+The SDK tells a handler that takes arguments by the parameter it declares, so ``expand`` on a handler whose only
+parameter has a default throws. Give the defaults inside the destructuring pattern instead:
+``async ({ min = 5 }: { min?: number }) => ...``.
 
 ``expand`` takes one source for each argument it expands: an array, an object (whose elements are
 ``[key, value]`` pairs), or the reference of a task that returns one. Several arguments give every combination.
@@ -579,7 +579,8 @@ A source can be reshaped before it is used:
   ``{ padding: value }`` as the last argument. The padding cannot be or hold an object, since Airflow hands it to
   the handler as it was serialized. ``concat(other, ...)`` joins sources of the same element type. Both take
   arrays only: Python's zip has no position to read an object's entries by, and its concat yields an object's
-  keys, so ``map`` an object first. A ``zip`` result takes only ``map``, and a ``concat`` result takes ``map`` and
+  keys. A ``map`` result has neither method, so have the upstream task return an array of the object's
+  ``[key, value]`` entries instead. A ``zip`` result takes only ``map``, and a ``concat`` result takes ``map`` and
   ``concat``.
 
 A task that takes a mapped task's reference as an input argument typed ``XComSequence<T>`` runs once, after

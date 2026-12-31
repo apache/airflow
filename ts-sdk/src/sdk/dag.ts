@@ -463,8 +463,8 @@ export interface TaskGroupRef extends Node {
    * no handler. If a task already has that name, the gate gets a `__1` style suffix, as in Python.
    * A body task declared after `loop()` that takes the gate's name moves the gate on, as if the body
    * had come first. `options` also takes the gate's {@link TaskSpec}, such as `taskId` and
-   * `retries`, but not `triggerRule`, `dependsOnPast`, `startDate` or `endDate`, which would change
-   * when the gate runs. A handler that still says to continue at `maxIterations` fails the gate,
+   * `retries`, but not `triggerRule`, `dependsOnPast`, `waitForDownstream`, `startDate` or `endDate`,
+   * which would change when the gate runs. A handler that still says to continue at `maxIterations` fails the gate,
    * without a retry.
    *
    * The body has to end in one task, the terminal task, whose result is the iteration's answer and
@@ -507,7 +507,12 @@ export interface TaskGroupRef extends Node {
 /** Options of a loop, the trailing argument of `loop()`: the bound, and the gate task's own spec. */
 export interface LoopOptions extends Omit<
   TaskSpec,
-  "triggerRule" | "dependsOnPast" | "startDate" | "endDate" | "returnsDagResult"
+  | "triggerRule"
+  | "dependsOnPast"
+  | "waitForDownstream"
+  | "startDate"
+  | "endDate"
+  | "returnsDagResult"
 > {
   /**
    * The most iterations the loop runs, a positive integer. A loop with an `until` handler fails,
@@ -516,10 +521,14 @@ export interface LoopOptions extends Omit<
   readonly maxIterations: number;
 }
 
-/** The {@link TaskSpec} fields a loop's gate rejects: each would change when the gate runs. */
+/**
+ * The {@link TaskSpec} fields a loop's gate rejects: each would change when the gate runs.
+ * `waitForDownstream` sets `dependsOnPast`, as in Python.
+ */
 const LOOP_GATE_REJECTED_OPTIONS = [
   "triggerRule",
   "dependsOnPast",
+  "waitForDownstream",
   "startDate",
   "endDate",
 ] as const satisfies readonly Exclude<keyof TaskSpec, keyof LoopOptions>[];
@@ -1144,6 +1153,8 @@ export class Dag {
   // Tasks declared without their inputs, which only expanding places: the Dag fails when it is read
   // while one is left. The value says whether a partial() was taken, which names the failure.
   readonly #unexpanded = new Map<string, { readonly partial: boolean }>();
+  // Tasks placed with no inputs whose reference can still expand them.
+  readonly #expandable = new Set<string>();
   // Keyed by the two task ids, so declaring an edge twice records it once, and
   // insertion-ordered so the serialized Dag reads as written.
   readonly #orderEdges = new Map<string, OrderEdge>();
@@ -1777,23 +1788,25 @@ export class Dag {
           `${operator.executionTimeoutAlternative} instead`,
       );
     }
-    // A handler that takes arguments, declared without its inputs, is only placed once it is
-    // expanded (ts-sdk ADR-0004, decision 1).
-    const mapped =
-      mappable &&
-      operator === undefined &&
-      role === undefined &&
-      inputs === undefined &&
-      handler.length > 0;
+    // A handler declared without its inputs is placed with none, and its reference can still
+    // expand it (ts-sdk ADR-0004, decision 1). `tsc` types a handler that takes arguments as a
+    // MappableTask and one that takes none, such as `async (_args) => 1`, as a TaskRef, which the
+    // runtime cannot tell apart, so it places both and lets either expand.
+    const unwired =
+      mappable && operator === undefined && role === undefined && inputs === undefined;
+    // JavaScript does not count a parameter with a default value, or a rest parameter, so such a
+    // handler's reference says why it cannot be expanded.
+    const expandable = unwired && handler.length > 0;
     // Checked before the task is registered, so a bad input leaves no half-added task behind.
-    const recorded = mapped ? {} : this.#checkInputs(taskId, this.#inputsByName(taskId, inputs));
+    const recorded = this.#checkInputs(taskId, this.#inputsByName(taskId, inputs));
     this.#reserveNodeId(taskId, "Task");
-    // tsc types a handler whose only parameter has a default, or is a rest parameter, as one that
-    // takes arguments, but its `length` is 0, so it is placed here. A reference cannot tell that
-    // handler from one that takes nothing, so each such reference says so if it is expanded.
     const task = this.#createTaskRef(
       taskId,
-      mappable && operator === undefined && role === undefined && inputs === undefined,
+      expandable
+        ? (ref) => this.#mappingMethods(taskId, ref)
+        : unwired
+          ? () => this.#unexpandableMethods(taskId)
+          : undefined,
     );
     if (groupId !== undefined) this.#groups.get(groupId)!.taskIds.push(taskId);
     // The runtime dispatches every handler through one instantiation, as it
@@ -1813,19 +1826,16 @@ export class Dag {
       ...(role === "teardown" && { isTeardown: true }),
       ...(onFailureFailDagrun !== undefined && { onFailureFailDagrun }),
     });
-    if (mapped) {
-      this.#unexpanded.set(taskId, { partial: false });
-      return this.#mappableTask(taskId, task);
-    }
     this.#inputs.set(taskId, recorded);
+    if (expandable) this.#expandable.add(taskId);
     return task;
   }
 
-  /** What `task` returns for a handler that takes arguments, declared without its inputs. */
-  #mappableTask(taskId: string, task: TaskRef): MappableTask<object, unknown> {
+  /** The `expand`, `expandKwargs` and `partial` of a task placed with no inputs. */
+  #mappingMethods(taskId: string, task: () => TaskRef): MappableTask<object, unknown> {
     const expanders = (partial?: Record<string, unknown>) => ({
       expand: (inputs: unknown) =>
-        this.#wireMapped(taskId, task, partial, {
+        this.#wireMapped(taskId, task(), partial, {
           expand: this.#checkExpandInputs(taskId, inputs),
         }),
       expandKwargs: (source: unknown) => {
@@ -1836,10 +1846,10 @@ export class Dag {
               `task's reference or a map() result, not ${String(source)}`,
           );
         }
-        return this.#wireMapped(taskId, task, partial, { expandKwargs: source });
+        return this.#wireMapped(taskId, task(), partial, { expandKwargs: source });
       },
     });
-    return Object.freeze({
+    return {
       ...expanders(),
       partial: (inputs: unknown) => {
         if (!isPlainRecord(inputs) || isReferenceLike(inputs)) {
@@ -1851,12 +1861,24 @@ export class Dag {
         // Checked and copied now, so a change the author makes to the object afterwards changes
         // nothing.
         const fixed = this.#copyLiterals(taskId, this.#checkInputs(taskId, inputs));
-        // Only expanding it places the task, so a partial() that is never expanded is reported
-        // when the Dag is read.
-        if (this.#unexpanded.has(taskId)) this.#unexpanded.set(taskId, { partial: true });
+        // Python raises for a partial() that is never expanded, so the Dag read reports it.
+        if (this.#expandable.has(taskId)) this.#unexpanded.set(taskId, { partial: true });
         return Object.freeze(expanders(fixed));
       },
-    }) as MappableTask<object, unknown>;
+    } as MappableTask<object, unknown>;
+  }
+
+  /** The `expand`, `expandKwargs` and `partial` of a task whose handler declares no parameter. */
+  #unexpandableMethods(taskId: string): Record<"expand" | "expandKwargs" | "partial", () => never> {
+    const notExpandable = (): never => {
+      throw new Error(
+        `Task "${taskId}" of Dag "${this.dagId}" cannot be expanded: its handler declares no ` +
+          "parameter that JavaScript counts, so dag.task placed it as a task that takes no inputs. " +
+          "A parameter with a default value, or a rest parameter, is not counted; take one object " +
+          "and give the defaults inside its pattern: async ({ min = 5 }: { min?: number }) => ...",
+      );
+    };
+    return { expand: notExpandable, expandKwargs: notExpandable, partial: notExpandable };
   }
 
   #checkExpandInputs(taskId: string, inputs: unknown): Record<string, unknown> {
@@ -1960,7 +1982,7 @@ export class Dag {
           "declare and expand every task while the module is loading",
       );
     }
-    if (!this.#unexpanded.has(taskId)) {
+    if (!this.#expandable.has(taskId)) {
       throw new Error(
         `Task "${taskId}" of Dag "${this.dagId}" was already expanded; a task has one place in ` +
           "a Dag, so expand it once and reuse the reference",
@@ -2007,6 +2029,7 @@ export class Dag {
       );
     }
     this.#unexpanded.delete(taskId);
+    this.#expandable.delete(taskId);
     this.#inputs.set(taskId, fixed);
     this.#mappings.set(taskId, { partial: fixed, ...stored });
     const mappedRef: MappedTaskRef = makeMappedTaskRef({
@@ -2182,6 +2205,16 @@ export class Dag {
       spec["params"] = checkParams(spec["params"], `Dag "${this.dagId}" task "${taskId}"`);
     }
     rejectUnknownRules(spec, `Dag "${this.dagId}" task "${taskId}"`);
+    // Python's BaseOperator raises for it, mapped or not.
+    if (typeof spec["poolSlots"] === "number" && spec["poolSlots"] < 1) {
+      throw new Error(
+        `poolSlots of Dag "${this.dagId}" task "${taskId}" cannot be less than 1, got ` +
+          `${spec["poolSlots"]}`,
+      );
+    }
+    // Python's BaseOperator sets depends_on_past for wait_for_downstream, which waits on the
+    // previous run's instance of this task as well as on its downstream tasks.
+    if (spec["waitForDownstream"] === true) spec["dependsOnPast"] = true;
     return spec as TaskSpec;
   }
 
@@ -2647,16 +2680,8 @@ export class Dag {
     }
   }
 
-  #createTaskRef(taskId: string, explainsExpand = false): TaskRef {
+  #createTaskRef(taskId: string, methods?: (task: () => TaskRef) => object): TaskRef {
     const dagId = this.dagId;
-    const notExpandable = (): never => {
-      throw new Error(
-        `Task "${taskId}" of Dag "${dagId}" cannot be expanded: its handler declares no parameter ` +
-          "that JavaScript counts, so dag.task placed it as a task that takes no inputs. A " +
-          "parameter with a default value, or a rest parameter, is not counted; take one object " +
-          "and give the defaults inside its pattern: async ({ min = 5 }: { min?: number }) => ...",
-      );
-    };
     // Callable only to say it is not called. dag.task used to return a factory that placed the
     // task, and calling the reference instead, in code packed without tsc, would otherwise fail
     // with "<minified name> is not a function", which names neither the task nor the fix.
@@ -2679,11 +2704,8 @@ export class Dag {
           for (const other of upstream) this.#addOrderEdge(other, task, "after");
           return task;
         },
-        ...(explainsExpand && {
-          expand: notExpandable,
-          expandKwargs: notExpandable,
-          partial: notExpandable,
-        }),
+        // Called only once the reference exists, by an expand on it.
+        ...(methods && methods(() => task)),
       }),
       { kind: "ref", dagId, taskId, owner: placed },
     ) as TaskRef;
@@ -2944,20 +2966,53 @@ export class Dag {
     return Object.freeze({ ...inputs }) as RecordedInputs;
   }
 
+  /**
+   * Throw for a read of an expanded task through the reference `dag.task` returned, taken before or
+   * after `expand`: that reference reads the task as one value, which an expanded task is not.
+   */
+  #refusePlainReadsOfMappedTasks(): void {
+    const isPlainReadOfMapped = (value: unknown): value is TaskRef =>
+      isTaskRef(value) &&
+      this.#mappings.has(value.taskId) &&
+      this.#tasks.get(value.taskId)?.task === value;
+    const refuse = (reader: string, taskId: string): never => {
+      throw new Error(
+        `Task "${reader}" of Dag "${this.dagId}" reads task "${taskId}" through the reference ` +
+          `dag.task returned, but "${taskId}" is expanded; pass the reference expand() returned`,
+      );
+    };
+    for (const [reader, inputs] of this.#inputs) {
+      for (const value of Object.values(inputs)) {
+        // A loop's all() of the reference, as well as the reference itself.
+        const read = (isTaskRef(value) && allIterationReads.get(value)) || value;
+        if (isPlainReadOfMapped(read)) refuse(reader, read.taskId);
+      }
+    }
+    for (const [reader, mapping] of this.#mappings) {
+      const sources = [...Object.values(mapping.expand ?? {}), mapping.expandKwargs];
+      for (const source of sources) {
+        const node = getSourceNode(source);
+        if (node === undefined) continue;
+        for (const ref of getSourceRefs(node)) {
+          if (isPlainReadOfMapped(ref.owner)) refuse(reader, ref.taskId);
+        }
+      }
+    }
+  }
+
   #finalize(): void {
     if (this.#finalized) return;
     const [unexpanded] = this.#unexpanded;
     if (unexpanded !== undefined) {
       const [taskId, { partial }] = unexpanded;
-      throw new Error(
-        partial
-          ? `partial() of task "${taskId}" of Dag "${this.dagId}" was never expanded, so the task ` +
-              "has no place in the Dag; follow it with expand(...) or expandKwargs(...)"
-          : `Task "${taskId}" of Dag "${this.dagId}" was declared without its inputs, which maps ` +
-              "it, but never expanded, so it has no place in the Dag; follow it with " +
-              "expand(...) or expandKwargs(...), or give dag.task its inputs after the handler",
-      );
+      if (partial) {
+        throw new Error(
+          `partial() of task "${taskId}" of Dag "${this.dagId}" was never expanded, as Python ` +
+            "refuses; follow it with expand(...) or expandKwargs(...)",
+        );
+      }
     }
+    this.#refusePlainReadsOfMappedTasks();
     this.#addLoopGates();
     for (const [taskId, branches] of this.#conditions) {
       if (branches.whenTrue === undefined) {

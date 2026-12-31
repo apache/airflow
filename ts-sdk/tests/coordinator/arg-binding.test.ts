@@ -27,6 +27,7 @@ import { Bundle } from "../../src/sdk/bundle.js";
 import type { GetXComOpts } from "../../src/sdk/client-types.js";
 import { ArgBindingFailure } from "../../src/coordinator/mapped-args.js";
 import { LazyXComSequence } from "../../src/coordinator/xcom-sequence.js";
+import type { XComSequence } from "../../src/sdk/xcom-sequence.js";
 import { Dag, finalizeDag, getDagTaskMappings, type MappingRecord } from "../../src/sdk/dag.js";
 import { fakeOf, untyped } from "../helpers/casts.js";
 
@@ -667,6 +668,38 @@ describe("a mapped instance of a Python Dag's stub task", () => {
 
     expect((args as { totals: unknown }).totals).toBeInstanceOf(LazyXComSequence);
     expect(pulls).toEqual([]);
+  });
+
+  it("refuses an integer beyond JavaScript's range in a reduce a list[int] stub reads", async () => {
+    const tooBig = Number.MAX_SAFE_INTEGER + 2;
+    const client = fakeOf<CoordinatorClient>({
+      getXComSequenceSlice: vi.fn(async () => [1, tooBig]),
+      getXComSequenceItem: vi.fn(async () => ({ found: true, value: tooBig })),
+    });
+    const { args } = await resolveArgs(
+      [
+        {
+          name: "totals",
+          kind: "sequence",
+          task_id: "transform",
+          value_schema: { type: "array", items: { type: "integer", format: "int64" } },
+        },
+      ] as ArgBindings,
+      {
+        client,
+        signal: new AbortController().signal,
+        logs: makeLogs().logs,
+        argNames: NO_RENAMES,
+      },
+    );
+    const totals = (args as { totals: XComSequence<number> }).totals;
+
+    await expect(totals.slice()).rejects.toThrowError(
+      /Task argument "totals\[1\]" is a 64-bit integer of .*, beyond the/,
+    );
+    await expect(totals.at(4)).rejects.toThrowError(
+      /Task argument "totals\[4\]" is a 64-bit integer/,
+    );
   });
 
   it("refuses an integer beyond JavaScript's range at any map index", async () => {

@@ -443,6 +443,25 @@ describe("serializeDag", () => {
       });
     });
 
+    it.each([undefined, false])(
+      "writes depends_on_past for waitForDownstream, with dependsOnPast %s, as Python does",
+      (dependsOnPast) => {
+        const task = taskVar(
+          serializeWith(
+            {},
+            { waitForDownstream: true, ...(dependsOnPast !== undefined && { dependsOnPast }) },
+          ),
+        );
+        expect(task).toMatchObject({ wait_for_downstream: true, depends_on_past: true });
+      },
+    );
+
+    it("refuses poolSlots below 1 when the task is declared, as Python does", () => {
+      expect(() => serializeWith({}, { poolSlots: 0 })).toThrow(
+        'poolSlots of Dag "d" task "t" cannot be less than 1, got 0',
+      );
+    });
+
     it("leaves task fields out when the author does not set them", () => {
       const task = taskVar(serializeWith({}));
       for (const key of ["retries", "queue", "pool", "retry_delay", "owner"]) {

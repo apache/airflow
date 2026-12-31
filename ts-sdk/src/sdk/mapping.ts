@@ -161,7 +161,7 @@ export type KwargsSource<TArgs> =
 /** `never` for an argument type with no known keys, which turns every mapping method off. */
 export type Keyed<TArgs> = string extends keyof TArgs ? never : TArgs;
 
-/** What `partial` returns. Only expanding it places the task. */
+/** What `partial` returns: `expand` or `expandKwargs` maps the task with these arguments. */
 export interface PartialTask<TRest, TReturn> {
   /** `never` once `partial` has taken every argument, so `expand({})` does not compile. */
   expand(
@@ -172,14 +172,23 @@ export interface PartialTask<TRest, TReturn> {
 
 /**
  * What `dag.task(taskId, handler)` returns for a handler that takes arguments, when its inputs are
- * left out: a task that is only placed once it is expanded. It is not a `TaskRef`, so a task that is
- * never expanded cannot be used downstream, and the Dag fails when it is read.
+ * left out: `expand` or `expandKwargs` maps the task. It is not a `TaskRef`, so a task that is never
+ * expanded cannot be used downstream; it runs once with no inputs.
+ *
+ * `partial` refuses `undefined` for a required argument: the key would be left out, and the handler
+ * would get `undefined` where its type says it gets a value.
  */
 export interface MappableTask<TArgs extends object, TReturn> {
   expand(inputs: ExpandInputs<Keyed<TArgs>>): MappedTaskRef<Exclude<TReturn, undefined>>;
   expandKwargs(source: KwargsSource<Keyed<TArgs>>): MappedTaskRef<Exclude<TReturn, undefined>>;
   partial<const P extends Partial<TaskInputs<Keyed<TArgs>>>>(
-    inputs: P & Record<Exclude<keyof P, keyof TArgs>, never>,
+    inputs: P &
+      Record<Exclude<keyof P, keyof TArgs>, never> & {
+        [K in keyof P & keyof TArgs as undefined extends TArgs[K] ? never : K]: Exclude<
+          P[K],
+          undefined
+        >;
+      },
   ): PartialTask<Omit<TArgs, keyof P>, TReturn>;
 }
 
@@ -315,7 +324,7 @@ function zipNode(node: SourceNode, others: unknown[]): SourceNode {
     // A copy, so a change the author makes to the padding afterwards changes nothing.
     padding = { value: copyFillValue(value, "", new Set()) };
   }
-  if (others.length === 0) throw new TypeError("zip() needs at least one other source to zip with");
+  // Python's zip() takes no other source too, and pairs each element with nothing.
   const args = [node, ...others.map((other) => expandableNode(other, "zip()"))];
   return padding === undefined ? { kind: "zip", args } : { kind: "zip", args, padding };
 }
@@ -357,7 +366,7 @@ function copyFillValue(value: unknown, path: string, ancestors: Set<object>): Fi
 }
 
 function concatNode(node: SourceNode, others: unknown[]): SourceNode {
-  if (others.length === 0) throw new TypeError("concat() needs at least one other source");
+  // Python's concat() takes no other source too, and yields the elements of this one.
   const head = node.kind === "concat" ? node.args : [node];
   return {
     kind: "concat",

@@ -50,9 +50,14 @@ it returns: `undefined` pushes nothing, and `null` is a value it pushes, as `set
    instead, which carries only the three, so it reads as Python's
    `transform.partial(...).expand(...)`: `dag.task("transform", transform).expand({...})`,
    `.partial({...}).expand({...})`, `.expandKwargs(source)` and `.partial({...}).expandKwargs(source)`.
-   A `MappableTask` is not a `TaskRef`, so one that is never expanded cannot be used downstream; a
-   `partial` that is never expanded fails when the Dag is read. A task with no arguments has none of
-   the three: `dag.task` places it, and returns its `TaskRef`.
+   A `MappableTask` is not a `TaskRef` to `tsc`, so one that is never expanded cannot be used
+   downstream; a `partial` that is never expanded fails when the Dag is read. A task with no
+   arguments has none of the three: `dag.task` places it, and returns its `TaskRef`. At run time the
+   SDK cannot tell the two apart: `tsc` types `async (_args) => 1` as a `TaskRef`, though the
+   handler declares a parameter. So `dag.task` places every task declared without its inputs, with
+   none, and the reference it returns also carries the three; `expand` or `expandKwargs` maps the
+   task in place, and reading it afterwards through that reference rather than the `MappedTaskRef`
+   fails when the Dag is read.
 2. **The keys are the handler's own, and mapping does not change the handler.** `transform` takes
    `{ row: string }` whether it is mapped or not. With `expand`, every required key is supplied by
    `partial` or by `expand`, an optional one may be left to the handler's default, no key is
@@ -471,8 +476,8 @@ before `"2"`. The payload is written in that order, and that is the expansion or
   - an `expand` over a loop body task from outside its loop;
   - a mapped body task passed bare as a reduce from outside its loop, without the loop's `all()`.
 
-  One is left to the task's run: a `MappableTask` that is neither expanded nor used downstream is a
-  task placed without the inputs its handler needs, since the SDK cannot read a handler's arguments.
+  One is left to the task's run: a `MappableTask` that is never expanded is placed with no inputs,
+  and fails when it runs if its handler needs one, since the SDK cannot read a handler's arguments.
 - **`expandKwargs` over an upstream's objects is checked at run time only for a key `partial` also
   sets.** A key the handler requires but the object leaves out reaches it as `undefined`, and an
   extra one is passed on. Python raises for both. This is what lets the handler's own defaults apply.

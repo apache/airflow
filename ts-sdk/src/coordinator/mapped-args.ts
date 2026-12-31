@@ -212,6 +212,9 @@ export function finishBindings(
         value = kwargsItem.value;
       } else {
         value = applyFunctions(callablesOf(record?.expand?.[name], name), value);
+        // Left out, so the handler's default applies, as for a key set to undefined in a literal
+        // (ts-sdk ADR-0004, decision 3). Sent on, it would reach the handler as null.
+        if (value === undefined) continue;
       }
     }
 
