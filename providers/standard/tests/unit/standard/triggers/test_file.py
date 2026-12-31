@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import asyncio
+from unittest import mock
 
 import anyio
 import pytest
@@ -26,6 +27,7 @@ from airflow.providers.standard.triggers.file import (
     FileDeleteTrigger,
     FileTrigger,
 )
+from airflow.triggers.base import TriggerEvent
 
 from tests_common.test_utils.version_compat import AIRFLOW_V_3_0_PLUS
 
@@ -68,6 +70,33 @@ class TestFileTrigger:
         # detect → yield cycle on slow runners (ARM, Pendulum2 special job).
         await asyncio.wait_for(task, timeout=5.0)
         assert task.done() is True
+
+    @pytest.mark.asyncio
+    async def test_task_file_trigger_handles_disappearing_file_before_stat(self, tmp_path):
+        """Asserts that FileTrigger keeps polling if a file disappears between is_file() and stat()."""
+        p = tmp_path / "hello.txt"
+        p.touch()
+
+        orig_stat = anyio.Path.stat
+        calls = 0
+
+        async def flaky_stat(self_path, *args, **kwargs):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                raise FileNotFoundError(str(self_path))
+            return await orig_stat(self_path, *args, **kwargs)
+
+        trigger = FileTrigger(
+            filepath=str(p.resolve()),
+            poke_interval=0.01,
+        )
+
+        with mock.patch.object(anyio.Path, "stat", autospec=True, side_effect=flaky_stat):
+            event = await asyncio.wait_for(trigger.run().__anext__(), timeout=5.0)
+
+        assert event == TriggerEvent(True)
+        assert calls == 2
 
 
 @pytest.mark.skipif(not AIRFLOW_V_3_0_PLUS, reason="Skip on Airflow < 3.0")
