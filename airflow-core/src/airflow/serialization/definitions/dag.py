@@ -927,7 +927,8 @@ class SerializedDAG:
         :param commit: Commit changes
         :param past: Include all past TaskInstances of the given task_id
         """
-        from airflow.api.common.mark_tasks import set_state
+        from airflow.api.common.mark_tasks import get_run_ids, set_state
+        from airflow.models.dagrun import lock_dag_runs
 
         task = self.get_task(task_id)
         task.dag = self
@@ -937,6 +938,15 @@ class SerializedDAG:
             tasks_to_set_state = [task]
         else:
             tasks_to_set_state = [(task, map_index) for map_index in map_indexes]
+
+        if commit and run_id:
+            lock_dag_runs(
+                session,
+                [
+                    (self.dag_id, target_run_id)
+                    for target_run_id in get_run_ids(self, run_id, future, past, session=session)
+                ],
+            )
 
         altered = set_state(
             tasks=tasks_to_set_state,
@@ -1109,6 +1119,7 @@ class SerializedDAG:
         exclude_task_ids: Collection[str | tuple[str, int]] | None,
         exclude_run_ids: frozenset[str] | None,
         session: Session,
+        populate_existing: bool = False,
     ) -> Iterable[TaskInstance]:
         from airflow.models.taskinstance import TaskInstance
 
@@ -1171,7 +1182,7 @@ class SerializedDAG:
                 )
             )
 
-        return session.scalars(tis_full)
+        return session.scalars(tis_full.execution_options(populate_existing=populate_existing))
 
     @overload
     def clear(
@@ -1331,6 +1342,7 @@ class SerializedDAG:
 
         A dry run also lists the task instances of later loop passes that clearing a gate archives.
         """
+        from airflow.models.dagrun import lock_dag_runs
         from airflow.models.task_coordinates import LOOP_GATE_OPERATOR
         from airflow.models.taskinstance import (
             TaskInstance,
@@ -1349,6 +1361,11 @@ class SerializedDAG:
                 raise ValueError("only_new and only_running are mutually exclusive")
             if not run_id:
                 raise ValueError("only_new requires run_id to be specified")
+
+        if not dry_run and run_id is not None:
+            lock_dag_runs(session, [(self.dag_id, run_id)])
+
+        if only_new and run_id is not None:
             task_ids = _get_new_task_ids(self.dag_id, run_id, session)
 
             if dry_run:
@@ -1411,6 +1428,25 @@ class SerializedDAG:
             ]
 
         tis = list(tis_result)
+
+        if not tis:
+            return 0
+
+        if run_id is None:
+            lock_dag_runs(session, {(ti.dag_id, ti.run_id) for ti in tis})
+            tis = list(
+                self._get_task_instances(
+                    task_ids=task_ids,
+                    start_date=start_date,
+                    end_date=end_date,
+                    run_id=run_id,
+                    state=state,
+                    session=session,
+                    exclude_task_ids=exclude_task_ids,
+                    exclude_run_ids=exclude_run_ids,
+                    populate_existing=True,
+                )
+            )
 
         count = len(tis)
         if count == 0:

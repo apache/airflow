@@ -545,11 +545,28 @@ def clear_task_instances(
     :meta private:
     """
     from airflow.exceptions import AirflowClearRunningTaskException
-    from airflow.models.dagrun import DagRun, lock_dag_runs
+    from airflow.models.dagrun import _LOCKED_DAG_RUNS_KEY, DagRun, lock_dag_runs
 
     lock_dag_runs(
         session, {(ti.dag_id, ti.run_id) for ti in tis if is_regional(ti.region_id, ti.region_index)}
     )
+
+    # Callers of unmapped clear_task_instances that bypassed lock_dag_runs may hold a pre-loaded
+    # DagRun in session.identity_map; expire clean unlocked instances so dr.state is read fresh.
+    run_keys = {(ti.dag_id, ti.run_id) for ti in tis}
+    held_by, held = session.info.get(_LOCKED_DAG_RUNS_KEY, (None, frozenset()))
+    transaction = session.get_nested_transaction() or session.get_transaction()
+    if transaction is None or held_by is not transaction:
+        held = frozenset()
+    unlocked_runs = run_keys - held
+    if unlocked_runs:
+        for obj in list(session.identity_map.values()):
+            if (
+                isinstance(obj, DagRun)
+                and (obj.dag_id, obj.run_id) in unlocked_runs
+                and obj not in session.dirty
+            ):
+                session.expire(obj)
 
     legacy_keys = {
         (ti.dag_id, ti.run_id, ti.task_id)
@@ -1018,12 +1035,26 @@ def clear_task_instances_for_runs(
 
     Runs without a selected gate are retried in place as an ordinary clear.
     """
-    from airflow.models.dagrun import lock_dag_runs
+    from airflow.models.dagrun import _LOCKED_DAG_RUNS_KEY, lock_dag_runs
     from airflow.models.task_coordinates import LOOP_GATE_OPERATOR
 
     if not tis:
         return
-    lock_dag_runs(session, {(ti.dag_id, ti.run_id) for ti in tis})
+    run_keys = {(ti.dag_id, ti.run_id) for ti in tis}
+    held_by, held = session.info.get(_LOCKED_DAG_RUNS_KEY, (None, frozenset()))
+    transaction = session.get_nested_transaction() or session.get_transaction()
+    if transaction is None or held_by is not transaction:
+        held = frozenset()
+    newly_locked = bool(run_keys - held)
+    lock_dag_runs(session, run_keys)
+    if newly_locked:
+        clean_ti_ids = [ti.id for ti in tis if ti in session and ti not in session.dirty]
+        if clean_ti_ids:
+            session.scalars(
+                select(TaskInstance)
+                .where(TaskInstance.id.in_(clean_ti_ids))
+                .execution_options(populate_existing=True, include_all_attempts=True)
+            ).all()
     gate_runs = {(ti.dag_id, ti.run_id) for ti in tis if ti.operator == LOOP_GATE_OPERATOR}
     clear_task_instances(
         [ti for ti in tis if (ti.dag_id, ti.run_id) not in gate_runs],
