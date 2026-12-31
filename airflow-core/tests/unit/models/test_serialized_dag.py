@@ -539,7 +539,7 @@ class TestSerializedDagModel:
 
     def test_get_dependencies_with_asset_ref(self, dag_maker, session):
         asset_name = "name"
-        asset_uri = "test://asset1"
+        asset_uri = "test://assets/1"
         asset_id = 1
 
         db.clear_db_assets()
