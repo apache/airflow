@@ -561,14 +561,12 @@ in its own language they are *not applicable* (``n/a``) rather than unsupported.
     See `ADR-0023 <https://github.com/apache/airflow/blob/main/airflow-core/adr/lang-sdk/0023-setup-and-teardown-across-lang-sdks.md>`__.
 
 ``if-else-branching`` (SHOULD †)
-    A task can decide between two downstream paths and skip the one not taken. The condition writes
-    ``_can_skip_downstream`` and no ``_operator_name``. A task that mirrors a Python operator and can
-    skip, such as TypeScript's ``approval()``, writes that operator's name in ``_operator_name`` and has
-    a different ``task_type``, so that it is not taken for a condition or a switch.
+    A task can decide between two downstream paths and skip the one not taken. The deciding task is
+    the condition, which writes ``_can_skip_downstream`` and no ``_operator_name``.
 
 ``switch-case-branching`` (SHOULD †)
-    A task can pick one of several downstream paths and skip the others. The switch writes
-    ``_can_skip_downstream`` and no ``_operator_name``, as a condition does.
+    A task can pick one of several downstream paths and skip the others. The deciding task is the
+    switch, which writes ``_can_skip_downstream`` and no ``_operator_name``.
 
 ``trigger-dag-run`` (MAY †)
     A Dag definition can declare a task that triggers a run of another Dag, like
@@ -578,7 +576,8 @@ in its own language they are *not applicable* (``n/a``) rather than unsupported.
     One artifact can generate several Dags from code, for example in a loop.
 
 ``human-in-the-loop`` (MAY †)
-    A Dag definition can declare a task that waits for human input.
+    A Dag definition can declare a task that waits for human input. ``dag-result`` says what an
+    approval that can skip tasks must write to be a Dag result.
 
 ``task-test`` (SHOULD †)
     The SDK provides a documented way to run one task of a Dag definition locally the way Airflow

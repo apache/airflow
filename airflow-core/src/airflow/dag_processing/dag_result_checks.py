@@ -50,9 +50,8 @@ def _is_condition_or_switch(task: SerializedOperator) -> bool:
     Tell a condition or a switch from the other tasks of a Dag a language SDK serialized.
 
     No serialized field marks a condition or a switch. Either one can skip downstream tasks and has no
-    ``_operator_name``, so its operator name is its task type. A task that mirrors a Python operator,
-    such as the TypeScript SDK's ``approval()``, can skip tasks too, but its ``_operator_name`` names that
-    operator. A task that can skip and has the Python operator's name as its ``task_type`` would be
-    mistaken for a condition.
+    ``_operator_name``, so its operator name is its task type. Any other task that sets
+    ``_can_skip_downstream``, such as the TypeScript SDK's ``approval()``, needs an ``_operator_name``
+    that differs from its ``task_type``, or it is mistaken for a condition or a switch.
     """
     return task.inherits_from_skipmixin and task.operator_name == task.task_type
