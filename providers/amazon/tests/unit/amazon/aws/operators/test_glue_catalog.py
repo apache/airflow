@@ -31,6 +31,7 @@ from airflow.providers.amazon.aws.operators.glue_catalog import (
     GlueCatalogCreateTableOptimizerOperator,
     GlueCatalogDeleteDatabaseOperator,
     GlueCatalogDeleteTableOperator,
+    GlueCatalogUpdateTableOptimizerOperator,
 )
 
 from unit.amazon.aws.utils.boto_specs import get_client_class
@@ -367,3 +368,30 @@ class TestGlueCatalogCreateTableOptimizerOperator:
         with mock.patch.object(operator.log, "warning", autospec=True) as warning:
             assert operator.execute({}) is None
         warning.assert_called_once_with(mock.ANY, "compaction", DB_NAME, "events")
+
+
+class TestGlueCatalogUpdateTableOptimizerOperator:
+    @pytest.mark.parametrize("optimizer_type", ["compaction", "retention", "orphan_file_deletion"])
+    def test_execute(self, optimizer_type):
+        operator = GlueCatalogUpdateTableOptimizerOperator(
+            task_id="update_optimizer",
+            catalog_id="{{ params.catalog_id }}",
+            database_name="{{ params.database }}",
+            table_name="{{ params.table }}",
+            optimizer_type=optimizer_type,
+            table_optimizer_configuration={"roleArn": "{{ params.role }}", "enabled": False},
+        )
+        operator.hook.conn = MagicMock(spec=get_client_class("glue"))
+        role = "arn:aws:iam::123456789012:role/optimizer"
+        operator.render_template_fields(
+            {"params": {"catalog_id": "123456789012", "database": DB_NAME, "table": "events", "role": role}}
+        )
+
+        assert operator.execute({}) is None
+        operator.hook.conn.update_table_optimizer.assert_called_once_with(
+            CatalogId="123456789012",
+            DatabaseName=DB_NAME,
+            TableName="events",
+            Type=optimizer_type,
+            TableOptimizerConfiguration={"roleArn": role, "enabled": False},
+        )

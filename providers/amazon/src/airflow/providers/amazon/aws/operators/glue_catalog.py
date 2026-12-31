@@ -478,3 +478,58 @@ class GlueCatalogCreateTableOptimizerOperator(AwsBaseOperator[GlueCatalogHook]):
             self.log.info(
                 "Created %s optimizer for %s.%s.", self.optimizer_type, self.database_name, self.table_name
             )
+
+
+class GlueCatalogUpdateTableOptimizerOperator(AwsBaseOperator[GlueCatalogHook]):
+    """
+    Update an existing optimizer for an Apache Iceberg table in the AWS Glue Data Catalog.
+
+    The task returns ``None`` when Glue accepts the update. It fails if the optimizer does not exist.
+
+    .. seealso::
+        :ref:`howto/operator:GlueCatalogUpdateTableOptimizerOperator`
+
+    :param catalog_id: ID of the catalog containing the table. (templated)
+    :param database_name: Name of the database containing the table. (templated)
+    :param table_name: Name of the Iceberg table. (templated)
+    :param optimizer_type: One of ``compaction``, ``retention``, or ``orphan_file_deletion``. (templated)
+    :param table_optimizer_configuration: Glue ``TableOptimizerConfiguration`` dictionary. (templated)
+    :param aws_conn_id: AWS connection ID (default ``aws_default``). If empty or None, use boto3 credentials.
+    :param region_name: AWS region. Defaults to None to use the connection region or boto3 defaults.
+    :param verify: TLS verification setting or CA bundle path. Defaults to None to use the connection
+        setting or boto3 defaults.
+    :param botocore_config: Botocore configuration dictionary. Defaults to None to use the connection
+        configuration or boto3 defaults.
+    """
+
+    aws_hook_class = GlueCatalogHook
+    template_fields = aws_template_fields(
+        "catalog_id", "database_name", "table_name", "optimizer_type", "table_optimizer_configuration"
+    )
+    template_fields_renderers = {"table_optimizer_configuration": "json"}
+
+    def __init__(
+        self,
+        *,
+        catalog_id: str,
+        database_name: str,
+        table_name: str,
+        optimizer_type: Literal["compaction", "retention", "orphan_file_deletion"],
+        table_optimizer_configuration: dict[str, Any],
+        **kwargs,
+    ) -> None:
+        super().__init__(**kwargs)
+        self.catalog_id = catalog_id
+        self.database_name = database_name
+        self.table_name = table_name
+        self.optimizer_type = optimizer_type
+        self.table_optimizer_configuration = table_optimizer_configuration
+
+    def execute(self, context: Context) -> None:
+        self.hook.conn.update_table_optimizer(
+            CatalogId=self.catalog_id,
+            DatabaseName=self.database_name,
+            TableName=self.table_name,
+            Type=self.optimizer_type,
+            TableOptimizerConfiguration=self.table_optimizer_configuration,
+        )

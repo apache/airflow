@@ -18,8 +18,9 @@
 Test compaction on an empty Iceberg table in a temporary Glue database and S3 bucket.
 
 Set ROLE_ARN to a Glue service role with access to the test table and bucket.
-The test identity needs iam:PassRole, glue:CreateTableOptimizer, glue:DeleteTableOptimizer,
-and permission to create and remove the database, table, bucket and Iceberg metadata.
+The test identity needs iam:PassRole, glue:CreateTableOptimizer, glue:UpdateTableOptimizer,
+glue:GetTableOptimizer, glue:DeleteTableOptimizer and permission to create and remove the database, table, bucket
+and Iceberg metadata.
 """
 
 from __future__ import annotations
@@ -34,6 +35,7 @@ from airflow.providers.amazon.aws.operators.glue_catalog import (
     GlueCatalogCreateTableOptimizerOperator,
     GlueCatalogDeleteDatabaseOperator,
     GlueCatalogDeleteTableOperator,
+    GlueCatalogUpdateTableOptimizerOperator,
 )
 from airflow.providers.amazon.aws.operators.s3 import S3CreateBucketOperator, S3DeleteBucketOperator
 from airflow.providers.common.compat.sdk import DAG, TriggerRule, chain, task
@@ -72,6 +74,19 @@ def create_iceberg_table(database_name: str, table_name: str, bucket_name: str):
     )
 
 
+@task
+def verify_compaction_disabled(catalog_id: str, database_name: str, table_name: str):
+    response = (
+        GlueCatalogHook()
+        .get_conn()
+        .get_table_optimizer(
+            CatalogId=catalog_id, DatabaseName=database_name, TableName=table_name, Type="compaction"
+        )
+    )
+    if response["TableOptimizer"]["configuration"]["enabled"] is not False:
+        raise ValueError("Glue did not disable compaction")
+
+
 @task(trigger_rule=TriggerRule.ALL_DONE)
 def delete_optimizer(catalog_id: str, database_name: str, table_name: str):
     client = GlueCatalogHook().get_conn()
@@ -107,6 +122,17 @@ with DAG(dag_id=DAG_ID, schedule=None, start_date=datetime(2024, 1, 1), catchup=
     )
     # [END howto_operator_glue_create_table_optimizer]
 
+    # [START howto_operator_glue_update_table_optimizer]
+    update_optimizer = GlueCatalogUpdateTableOptimizerOperator(
+        task_id="update_optimizer",
+        catalog_id=catalog_id,
+        database_name=database_name,
+        table_name=table_name,
+        optimizer_type="compaction",
+        table_optimizer_configuration={"roleArn": role_arn, "enabled": False},
+    )
+    # [END howto_operator_glue_update_table_optimizer]
+
     delete_table = GlueCatalogDeleteTableOperator(
         task_id="delete_table",
         database_name=database_name,
@@ -124,6 +150,8 @@ with DAG(dag_id=DAG_ID, schedule=None, start_date=datetime(2024, 1, 1), catchup=
         [create_bucket, create_database],
         create_table,
         create_optimizer,
+        update_optimizer,
+        verify_compaction_disabled(catalog_id, database_name, table_name),
         delete_optimizer(catalog_id, database_name, table_name),
         delete_table,
         [delete_database, delete_bucket],

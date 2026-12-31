@@ -145,3 +145,25 @@ A successful task does not guarantee that a later optimization run will succeed.
     :dedent: 4
     :start-after: [START howto_operator_glue_create_table_optimizer]
     :end-before: [END howto_operator_glue_create_table_optimizer]
+
+.. _howto/operator:GlueCatalogUpdateTableOptimizerOperator:
+
+Update an Iceberg table optimizer
+---------------------------------
+
+Use :class:`~airflow.providers.amazon.aws.operators.glue_catalog.GlueCatalogUpdateTableOptimizerOperator`
+to change the configuration of an existing optimizer. For example, you can pause compaction
+during a bulk load by setting ``enabled`` to ``False``.
+
+.. exampleinclude:: /../../amazon/tests/system/amazon/aws/example_glue_table_optimizer.py
+    :language: python
+    :dedent: 4
+    :start-after: [START howto_operator_glue_update_table_optimizer]
+    :end-before: [END howto_operator_glue_update_table_optimizer]
+
+The operator passes ``table_optimizer_configuration`` directly to Glue. To check the resulting
+settings, use ``GetTableOptimizer``. The task returns ``None`` when Glue accepts the update
+and fails with ``EntityNotFoundException`` if the optimizer does not exist.
+
+The Airflow AWS identity needs ``glue:UpdateTableOptimizer`` and ``iam:PassRole`` for the
+optimizer role.
