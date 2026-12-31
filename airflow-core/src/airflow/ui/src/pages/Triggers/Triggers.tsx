@@ -52,6 +52,7 @@ import {
 
 import { TriggerUsedBy } from "./TriggerUsedBy";
 import { TriggersForbidden } from "./TriggersForbidden";
+import { getNextAttemptAt } from "./getNextAttemptAt";
 import { getScheduledDagIds } from "./getScheduledDagIds";
 import { getTriggerClassName } from "./getTriggerClassName";
 
@@ -149,8 +150,10 @@ const createColumns = (
   },
   {
     accessorKey: "last_error",
-    cell: ({ row: { original } }: TriggerRow) =>
-      original.last_error === null ? undefined : (
+    cell: ({ row: { original } }: TriggerRow) => {
+      const nextAttemptAt = getNextAttemptAt(original);
+
+      return original.last_error === null ? undefined : (
         // Kept after a recovery, so it is only an error colour until the trigger recovers, and says when.
         <Box>
           <TruncatedText
@@ -160,8 +163,14 @@ const createColumns = (
           <Text color="fg.muted" data-testid="trigger-last-failed" fontSize="xs">
             {formatRelative(original.last_failed_at)}
           </Text>
+          {nextAttemptAt ? (
+            <Text fontSize="xs">
+              {translate("triggers.detail.nextAttemptAt")} <Time datetime={nextAttemptAt} />
+            </Text>
+          ) : undefined}
         </Box>
-      ),
+      );
+    },
     enableSorting: false,
     header: translate("triggers.columns.lastError"),
   },
