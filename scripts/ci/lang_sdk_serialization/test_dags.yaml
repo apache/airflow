@@ -65,6 +65,8 @@
 #   every task that sets none of its own has, a loop's gate among them. compare.py ignores the value,
 #   since each side builds a policy of its own kind. Only the `has_retry_policy` flag that a task with
 #   a policy writes is compared.
+# - dag_result: a task's `dag_result: true` makes its return value part of the Dag run's result, as
+#   Python's `@result` does. Such a task writes `returns_dag_result: true`.
 dags:
   # No schedule and no options: NullTimetable plus the fields Python always emits.
   - dag_id: conformance_minimal
@@ -669,3 +671,31 @@ dags:
       - task_id: improve
         group: refine
         retry_policy: null
+
+  # A task, and a task in a group, mark the Dag result, as @result does. extract does not.
+  - dag_id: conformance_dag_result
+    requires: [dag_result]
+    groups: [report]
+    tasks:
+      - task_id: extract
+      - task_id: total
+        dag_result: true
+        upstream: [extract]
+      - task_id: summary
+        group: report
+        dag_result: true
+        upstream: [total]
+
+  # A setup and a teardown can mark the Dag result too.
+  - dag_id: conformance_dag_result_setup_teardown
+    requires: [dag_result, setup_teardown]
+    tasks:
+      - task_id: create_cluster
+        is_setup: true
+        dag_result: true
+      - task_id: run_query
+        upstream: [create_cluster]
+      - task_id: delete_cluster
+        is_teardown: true
+        dag_result: true
+        upstream: [create_cluster, run_query]
