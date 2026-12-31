@@ -275,7 +275,7 @@ will be disabled (if you are testing in the UI).
 .. note::
 
     When testing in the Airflow UI, the test runs on a worker, so it is subject to the network egress rules of
-    your workers. See :ref:`howto/connection:async-test`.
+    your workers. See :ref:`howto/connection-async-test`.
 
 .. note::
 
@@ -283,7 +283,7 @@ will be disabled (if you are testing in the UI).
     run the Airflow CLI) and your workers have different libs or providers installed, test results *might* differ.
 
 
-.. _howto/connection:async-test:
+.. _howto/connection-async-test:
 
 Asynchronous (worker-dispatched) connection testing
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
