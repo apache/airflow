@@ -389,6 +389,15 @@ func (d *DagRef) addTask(
 		decoded = prepassDecode(fn, opts)
 	}
 
+	// A log handler is author code too, so the warning goes out after d.mu is unlocked: this
+	// deferred call runs after the Unlock below. warning is set only once the task is added.
+	var warning string
+	defer func() {
+		if warning != "" {
+			slog.Warn(warning)
+		}
+	}()
+
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
@@ -555,13 +564,19 @@ func (d *DagRef) addTask(
 		}
 	}
 	spec := copySpec(cfg.spec)
+	// Python's BaseOperator sets depends_on_past for wait_for_downstream, without which the
+	// scheduler ignores wait_for_downstream.
+	if spec.WaitForDownstream {
+		spec.DependsOnPast = true
+	}
+	var deprecation string
 	if spec.MapIndexTemplate != "" {
-		slog.Warn(fmt.Sprintf(
+		deprecation = fmt.Sprintf(
 			"%s: task %q of Dag %q: TaskSpec.MapIndexTemplate is deprecated and ignored, because "+
 				"nothing renders its Jinja template; label an instance with "+
 				"airflow.SetRenderedMapIndex",
 			method, taskID, d.dagID,
-		))
+		)
 		spec.MapIndexTemplate = ""
 	}
 
@@ -602,6 +617,7 @@ func (d *DagRef) addTask(
 			d.addEdgeLocked(input.ref, task, "")
 		}
 	}
+	warning = deprecation
 	return task
 }
 

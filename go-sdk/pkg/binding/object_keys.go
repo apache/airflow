@@ -42,8 +42,24 @@ func CheckObjectKeys(value any, target reflect.Type) error {
 		reflect.PointerTo(target).Implements(jsonUnmarshalerType) {
 		return nil
 	}
-	for _, field := range jsonFields(target) {
-		if !field.optional && !hasKey(object, field.key) {
+	fields := jsonFields(target)
+	claimed := make([]bool, len(fields))
+	// Each key fills one field, as encoding/json gives it: the field it names exactly, or else the
+	// first whose name differs only in case.
+	for key := range object {
+		i := slices.IndexFunc(fields, func(f jsonField) bool { return f.key == key })
+		if i < 0 {
+			i = slices.IndexFunc(
+				fields,
+				func(f jsonField) bool { return strings.EqualFold(f.key, key) },
+			)
+		}
+		if i >= 0 {
+			claimed[i] = true
+		}
+	}
+	for i, field := range fields {
+		if !field.optional && !claimed[i] {
 			return fmt.Errorf(
 				"the object has no key %q for field %s of %s; "+
 					"tag the field omitempty or omitzero if it is optional",
@@ -54,18 +70,27 @@ func CheckObjectKeys(value any, target reflect.Type) error {
 	return nil
 }
 
-// hasKey reports whether the object has the key, or one that differs only in case, as
-// encoding/json binds a key to a field.
-func hasKey(object map[string]any, key string) bool {
-	if _, ok := object[key]; ok {
-		return true
+// CheckNullElements returns an error when value is a JSON array holding null and target is a slice
+// or an array whose element cannot hold nil, which encoding/json would fill with the zero value, as
+// a zip padded with None gives. A null for the whole value is refused where it is decoded.
+func CheckNullElements(value any, target reflect.Type) error {
+	list, ok := value.([]any)
+	if !ok || (target.Kind() != reflect.Slice && target.Kind() != reflect.Array) {
+		return nil
 	}
-	for k := range object {
-		if strings.EqualFold(k, key) {
-			return true
+	elem := target.Elem()
+	if isNilableType(elem) || implementsUnmarshaler(elem) {
+		return nil
+	}
+	for i, item := range list {
+		if item == nil {
+			return fmt.Errorf(
+				"item %d is null, which %s cannot hold; declare the element as a pointer or any",
+				i, elem,
+			)
 		}
 	}
-	return false
+	return nil
 }
 
 type jsonField struct {

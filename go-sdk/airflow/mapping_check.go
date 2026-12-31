@@ -31,14 +31,25 @@ import (
 )
 
 var (
-	jsonMarshalerType = reflect.TypeFor[json.Marshaler]()
-	textMarshalerType = reflect.TypeFor[encoding.TextMarshaler]()
-	stringType        = reflect.TypeFor[string]()
+	jsonMarshalerType   = reflect.TypeFor[json.Marshaler]()
+	jsonUnmarshalerType = reflect.TypeFor[json.Unmarshaler]()
+	textMarshalerType   = reflect.TypeFor[encoding.TextMarshaler]()
+	stringType          = reflect.TypeFor[string]()
 )
 
 func implementsMarshaler(t reflect.Type) bool {
 	for _, candidate := range []reflect.Type{t, reflect.PointerTo(t)} {
 		if candidate.Implements(jsonMarshalerType) || candidate.Implements(textMarshalerType) {
+			return true
+		}
+	}
+	return false
+}
+
+// implementsUnmarshaler reports whether t, or a pointer to it, decodes itself from JSON.
+func implementsUnmarshaler(t reflect.Type) bool {
+	for _, candidate := range []reflect.Type{t, reflect.PointerTo(t)} {
+		if candidate.Implements(jsonUnmarshalerType) {
 			return true
 		}
 	}
@@ -53,9 +64,10 @@ func derefOnce(t reflect.Type) reflect.Type {
 	return t
 }
 
-// isBytes reports a slice or array of bytes that encoding/json writes as a string.
+// isBytes reports a slice of bytes, which encoding/json writes as a string. It writes an array of
+// bytes as a list of numbers.
 func isBytes(t reflect.Type) bool {
-	if t.Kind() != reflect.Slice && t.Kind() != reflect.Array {
+	if t.Kind() != reflect.Slice {
 		return false
 	}
 	elem := t.Elem()
@@ -237,6 +249,29 @@ func (d *DagRef) checkExpandRef(
 
 func pointerTo(t reflect.Type) reflect.Type { return reflect.PointerTo(t) }
 
+// literalPairAccepts reports whether a parameter of type param can take the [key, value] pairs of
+// a literal map of type literal, as pairAccepts does for a task's map. The values of a map of an
+// interface are checked when they decode, so only the shape of the parameter is checked for them.
+func literalPairAccepts(param, literal reflect.Type) bool {
+	if implementsUnmarshaler(param) {
+		// It decodes the pair itself, which the decode of each entry checks.
+		return true
+	}
+	if literal != nil {
+		if t := derefOnce(literal); t.Kind() == reflect.Map &&
+			t.Elem().Kind() != reflect.Interface {
+			return pairAccepts(param, t.Elem())
+		}
+	}
+	switch {
+	case param.Kind() == reflect.Interface && param.NumMethod() == 0, isEntryType(param):
+		return true
+	case param.Kind() == reflect.Slice || (param.Kind() == reflect.Array && param.Len() == 2):
+		return stringType.AssignableTo(param.Elem())
+	}
+	return false
+}
+
 // pairAccepts reports whether a parameter of type param can take the [key, value] pair of a map
 // whose values have type value: an Entry whose V takes the value, a two-item array or a slice, or
 // any.
@@ -284,6 +319,13 @@ func (d *DagRef) checkExpandLiteral(
 			}
 		}
 	case map[string]any:
+		if !literalPairAccepts(paramType, lit.typ) {
+			panic(fmt.Sprintf(
+				"%sparameter %d takes %s from each entry of the airflow.Literal, which is a "+
+					"[key, value] pair; declare an airflow.Entry[V], a [2]any or a []any",
+				prefix, param, paramType,
+			))
+		}
 		keys := make([]string, 0, len(value))
 		for key := range value {
 			keys = append(keys, key)
@@ -608,18 +650,54 @@ func (d *DagRef) checkComposite(
 				prefix, param, paramType, len(info.zipped), len(info.zipped),
 			))
 		}
+		for _, part := range info.zipped {
+			checkMappedNull(prefix, param, paramType.Elem(), part)
+		}
 		d.checkFill(prefix, param, paramType, src, pre)
 		return
 	}
-	for _, part := range info.alternatives {
+	for _, part := range concatLeaves(info) {
 		if !accepts(paramType, part) {
+			if part.task == nil {
+				panic(fmt.Sprintf(
+					"%sparameter %d takes %s, which cannot take the elements of every part of "+
+						"the Concat", prefix, param, paramType,
+				))
+			}
 			panic(fmt.Sprintf(
 				"%sparameter %d takes %s from each element of task %q, which returns %s, so "+
 					"each element cannot be assigned to %s",
 				prefix, param, paramType, part.task.taskID, part.task.resultType, paramType,
 			))
 		}
+		checkMappedNull(prefix, param, paramType, part)
 	}
+}
+
+// concatLeaves returns the parts of a concat, with the parts of a concat among them in its place.
+func concatLeaves(info elemInfo) []elemInfo {
+	if info.alternatives == nil {
+		return []elemInfo{info}
+	}
+	var leaves []elemInfo
+	for _, part := range info.alternatives {
+		leaves = append(leaves, concatLeaves(part)...)
+	}
+	return leaves
+}
+
+// checkMappedNull panics when part reads every instance of a mapped task that can push null, and
+// target, which takes each of its elements, cannot hold nil, as a plain Expand of it panics.
+func checkMappedNull(prefix string, param int, target reflect.Type, part elemInfo) {
+	if part.task == nil || !part.task.mapped || !canPushNull(part.task.resultType) ||
+		binding.CanHoldNil(target) {
+		return
+	}
+	panic(fmt.Sprintf(
+		"%sparameter %d takes %s from each instance of task %q, which is mapped and returns %s, "+
+			"which can push null; declare it as %s or an interface",
+		prefix, param, target, part.task.taskID, part.task.resultType, pointerTo(target),
+	))
 }
 
 // holdsMap reports a JSON value that is or holds an object.
@@ -768,6 +846,8 @@ func (r decodeResults) prepassSource(param int, paramType reflect.Type, src *sou
 				// literal's dicts when it parses the Dag.
 				if r[key] == nil {
 					if err := binding.CheckObjectKeys(item, paramType); err != nil {
+						r[key] = err
+					} else if err := binding.CheckNullElements(item, paramType); err != nil {
 						r[key] = err
 					}
 				}

@@ -278,11 +278,15 @@ func applyMapFns(mapped *bundle.MappedTask, args []binding.Arg) ([]binding.Arg, 
 		}
 		if len(fns) == 0 {
 			if t, expanded := mapped.Expanded[resolved.Name]; expanded {
-				if err := binding.CheckObjectKeys(resolved.Value, t); err != nil {
-					return nil, fmt.Errorf("Task argument %q: %w", resolved.Name, err)
+				if err := checkElement(resolved, t); err != nil {
+					return nil, err
 				}
 			}
 			continue
+		}
+		// The first callable takes the element as a parameter takes it, so it gets the same checks.
+		if err := checkElement(resolved, fns[0].In); err != nil {
+			return nil, err
 		}
 		value, err := runMapFns(resolved, fns)
 		if err != nil {
@@ -291,6 +295,19 @@ func applyMapFns(mapped *bundle.MappedTask, args []binding.Arg) ([]binding.Arg, 
 		args[i] = binding.ValueArg{Name: resolved.Name, Value: value}
 	}
 	return args, nil
+}
+
+// checkElement fails an element that encoding/json would decode into target with a value lost: an
+// object that leaves out a required key, or a null where the element type cannot hold nil.
+func checkElement(resolved binding.ResolvedArg, target reflect.Type) error {
+	for _, check := range []func(any, reflect.Type) error{
+		binding.CheckObjectKeys, binding.CheckNullElements,
+	} {
+		if err := check(resolved.Value, target); err != nil {
+			return fmt.Errorf("Task argument %q: %w", resolved.Name, err)
+		}
+	}
+	return nil
 }
 
 func runMapFns(resolved binding.ResolvedArg, fns []bundle.MapFn) (reflect.Value, error) {

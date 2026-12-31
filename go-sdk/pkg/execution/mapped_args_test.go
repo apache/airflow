@@ -505,3 +505,44 @@ func TestMappedInstanceResolvesBeforeItSendsTheExecutionTimeout(t *testing.T) {
 	assert.Equal(t, "ResolveArgBindings", requests[0]["type"])
 	assert.Equal(t, "SetExecutionTimeout", requests[1]["type"])
 }
+
+func identityJob(job copyJob) (copyJob, error) { return job, nil }
+
+func TestMappedInstanceChecksTheElementBeforeTheFirstMapCallable(t *testing.T) {
+	task := mappedTask(t, func(contexttest.Context, copyJob) error { return nil },
+		map[string]reflect.Type{"arg0": reflect.TypeFor[copyJob]()},
+		map[string][]bundle.MapFn{"arg0": {mapFn(identityJob)}})
+
+	result, _ := mappedRun{
+		task: task, bindings: paramBindings("arg0"), shouldRetry: true,
+		replies: []sequenceReply{
+			literalReply(lit("arg0", map[string]any{"src": "a"}, "apply_map", true)),
+		},
+	}.run(t)
+
+	assertRetryTask(t, result, `the object has no key "Dst" for field Dst of copyJob`)
+}
+
+func TestMappedInstanceRefusesANullItemTheElementCannotHold(t *testing.T) {
+	task := mappedTask(t, func(contexttest.Context, []int) error { return nil },
+		map[string]reflect.Type{"arg0": reflect.TypeFor[[]int]()}, nil)
+
+	result, _ := mappedRun{
+		task: task, bindings: paramBindings("arg0"), shouldRetry: true,
+		replies: []sequenceReply{literalReply(lit("arg0", []any{nil, 5}))},
+	}.run(t)
+
+	assertRetryTask(t, result, `Task argument "arg0": item 0 is null, which int cannot hold`)
+}
+
+func TestMappedInstanceTakesANullItemTheElementCanHold(t *testing.T) {
+	task := mappedTask(t, func(contexttest.Context, []*int) error { return nil },
+		map[string]reflect.Type{"arg0": reflect.TypeFor[[]*int]()}, nil)
+
+	result, _ := mappedRun{
+		task: task, bindings: paramBindings("arg0"),
+		replies: []sequenceReply{literalReply(lit("arg0", []any{nil, 5}))},
+	}.run(t)
+
+	assertSucceedTask(t, result)
+}

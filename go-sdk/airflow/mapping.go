@@ -62,6 +62,13 @@ func (e *Entry[V]) UnmarshalJSON(data []byte) error {
 		return fmt.Errorf("airflow.Entry: the key must be a string: %w", err)
 	}
 	var value V
+	if bytes.Equal(bytes.TrimSpace(pair[1]), []byte("null")) &&
+		!binding.CanHoldNil(reflect.TypeFor[V]()) {
+		return fmt.Errorf(
+			"airflow.Entry: the value of %q is null, which %s cannot hold; declare V as a "+
+				"pointer or any", key, reflect.TypeFor[V](),
+		)
+	}
 	dec := json.NewDecoder(bytes.NewReader(pair[1]))
 	// A struct value is checked as an argument is: a key it does not name is an error.
 	dec.DisallowUnknownFields()

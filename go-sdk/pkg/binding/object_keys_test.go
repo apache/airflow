@@ -64,6 +64,11 @@ type shadowed struct {
 	Y string `json:"x,omitempty"`
 }
 
+type twoCases struct {
+	Upper int `json:"ID"`
+	Lower int `json:"id"`
+}
+
 type (
 	sharedLeaf struct{ Q int }
 	leftPath   struct{ sharedLeaf }
@@ -129,6 +134,12 @@ func TestCheckObjectKeysFollowsEncodingJSON(t *testing.T) {
 			reflect.TypeFor[twoPaths](),
 			map[string]any{"N": 1},
 			"",
+		},
+		{
+			"one key fills one field, the one it names exactly",
+			reflect.TypeFor[twoCases](),
+			map[string]any{"ID": 42},
+			`the object has no key "id" for field Lower of twoCases`,
 		},
 		{
 			"a plain field is required",

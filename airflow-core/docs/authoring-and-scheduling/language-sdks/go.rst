@@ -462,9 +462,10 @@ Mapping a task
 ``Expand`` takes a task whose result is a slice, an array or a ``map[string]T``, or an ``airflow.Literal`` of one.
 An instance gets one element of a slice, or one ``airflow.Entry[V]`` of a map, whose ``Key`` is a string and whose
 ``Value`` is a ``V``. With more than one ``Expand``, the task runs over their cross product and the last one varies
-fastest. A task that takes a mapped task's result without ``Expand`` declares the parameter as
-``airflow.XComSequence``, which reads every instance's result. ``MappedTask`` is on ``*airflow.TaskGroupRef`` too. A
-mapped task is not a setup, a teardown, a condition, a switch or the gate of a loop.
+fastest, up to 10 parameters; from 11, ``arg10`` sorts before ``arg2``. A task that takes a mapped task's result
+without ``Expand`` declares the parameter as ``airflow.XComSequence``, which reads every instance's result.
+``MappedTask`` is on ``*airflow.TaskGroupRef`` too. A mapped task is not a setup, a teardown, a condition, a switch
+or the gate of a loop.
 
 ``Expand(files).Map(f)`` runs ``f``, a ``func(T) (U, error)``, on each element before the instance gets it. Chained
 ``Map`` calls run in order, and a callable that returns ``airflow.SkipTask`` skips the instance. A callable runs in
@@ -495,6 +496,8 @@ the loop cannot expand over a task of the loop, and the method panics: outside t
 .. note::
 
     An instance that returns ``nil`` is an element like any other, read as ``null``, where Python's returns no value.
+    A ``null`` inside a zip's tuple or as an ``airflow.Entry`` value fails as it does for a plain parameter, unless
+    the element type is a pointer or an interface.
     An instance fails when a JSON object leaves out a key that its struct parameter reads, unless the field is
     tagged ``omitempty`` or ``omitzero``; for an object of a literal, the method panics instead. An ``Expand`` of a
     literal map reads its keys in sorted order, and a nil slice or map expands as an empty one, as a task pushes it.

@@ -155,8 +155,15 @@ var (
 // checkTaskSpec rejects a TaskSpec whose TriggerRule is not a TriggerRule constant or whose
 // WeightRule is not a WeightRule constant. An empty TriggerRule or WeightRule is valid and leaves
 // that rule unset. checkTaskSpec also rejects a StartDate or an EndDate that a Python datetime
-// cannot hold, and a PriorityWeight that the priority_weight column of task_instance cannot hold.
+// cannot hold, a PriorityWeight that the priority_weight column of task_instance cannot hold, and
+// a PoolSlots below 1, as Python's BaseOperator refuses it.
 func checkTaskSpec(spec TaskSpec) error {
+	if spec.PoolSlots != nil && *spec.PoolSlots < 1 {
+		return fmt.Errorf(
+			"airflow.TaskSpec.PoolSlots is %d, but a task takes at least 1 pool slot",
+			*spec.PoolSlots,
+		)
+	}
 	if err := checkRule("TriggerRule", "trigger rule", spec.TriggerRule, triggerRules); err != nil {
 		return err
 	}

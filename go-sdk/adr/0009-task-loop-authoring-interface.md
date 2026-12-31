@@ -214,7 +214,8 @@ type XComSequence interface {
   `TaskSpec{TaskID: "accurate_enough"}` is how it gets a snake_case id, as for any task. A loop with
   no `airflow.Until` has no name to take, so its gate is `__loop_gate`, as Python's is. Two things set
   it apart, as they do the TS gate: `Loop` refuses a `TaskSpec` that sets `TriggerRule`,
-  `DependsOnPast`, `StartDate` or `EndDate`, which would change when the gate runs, and only a name
+  `DependsOnPast`, `WaitForDownstream` (which sets `DependsOnPast`), `StartDate` or `EndDate`, which
+  would change when the gate runs, and only a name
   the gate falls back on is numbered when a task already has it, so a `TaskID` the author gave
   clashes as any task's does.
 - **The body's single leaf is checked twice**: at registration, for the faster message, and by the Dag
