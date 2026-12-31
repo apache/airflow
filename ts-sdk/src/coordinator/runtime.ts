@@ -68,7 +68,7 @@ import { SERIALIZATION_VERSION } from "../generated/dag-schema-fields.js";
 import { computeRelativeFileloc, serializeDag } from "./serde.js";
 import { buildOperatorContext, runOperator } from "./operator-runner.js";
 import { handleFailure, retrySettingsOf, type FailureHandler } from "./failure.js";
-import type { FailureOutcome } from "./retry-eval.js";
+import { isFailTaskError, type FailureOutcome } from "./retry-eval.js";
 import type { OperatorContext, OperatorOutcome, OperatorResult } from "../sdk/operator.js";
 import { createExecutionTimeout, type ExecutionTimeout } from "./execution-timeout.js";
 import {
@@ -449,6 +449,7 @@ async function handleTask(
   const scope: TaskScope = {
     ctx,
     client,
+    timing: timeout,
     ...(loop != null && { loop: createLoopSource(loop, client) }),
   };
   const allIterationsArgs = readsAllIterations(task.dag, ti.task_id);
@@ -472,21 +473,25 @@ async function handleTask(
   };
   let result: OperatorResult;
   try {
-    result = await timeout.run(() =>
-      runOperator(
-        task.operator,
-        buildOperatorContext({
-          details,
-          dag: task.dag,
-          ctx,
-          client,
-          logs,
-          fail,
-          scope,
-          ...(allIterationsArgs && { allIterationsArgs }),
-          doXcomPush,
-        }),
-      ),
+    result = await runWithTimeout(
+      timeout,
+      failureHandler,
+      () =>
+        runOperator(
+          task.operator,
+          buildOperatorContext({
+            details,
+            dag: task.dag,
+            ctx,
+            client,
+            logs,
+            fail,
+            scope,
+            ...(allIterationsArgs && { allIterationsArgs }),
+            doXcomPush,
+          }),
+        ),
+      (outcome) => (outcome.type === "OperatorFailure" ? outcome.error : undefined),
     );
   } catch (err) {
     return failTask(failureHandler, err);
@@ -559,7 +564,7 @@ async function runHandler(
     // The scope is installed around the call, not awaited inside it: the store
     // follows the handler across every `await` it makes, so `getContext()` and
     // `getClient()` work at any depth without the handler being handed either.
-    const result = await timeout.run(async () =>
+    const result = await runWithTimeout(timeout, failureHandler, async () =>
       runInTaskScope(scope, () => handler(bound.args as never)),
     );
     if (doXcomPush && result !== undefined) {
@@ -581,6 +586,60 @@ async function runHandler(
     // call actually delivered.
     return failTask(failureHandler, err, { bound_args: bound.names });
   }
+}
+
+/**
+ * Run a task's work under its execution timeout. After the timeout the task fails with it, whatever
+ * the work then ends with, except a `FailTaskError`: that still fails the task without asking its
+ * policy, as Python's `AirflowFailException` raised from an `AirflowTaskTimeout` does.
+ * `failureOf` reads the error of a failure the work returns rather than throws, which is logged
+ * where it is returned.
+ */
+async function runWithTimeout<T>(
+  timeout: ExecutionTimeout,
+  failureHandler: FailureHandler,
+  start: () => Promise<T>,
+  failureOf: (value: T) => unknown = () => undefined,
+): Promise<T> {
+  let ended: { readonly value: T } | { readonly error: unknown } | undefined;
+  try {
+    return await timeout.run(async () => {
+      try {
+        const value = await start();
+        ended = { value };
+        return value;
+      } catch (err) {
+        ended = { error: err };
+        throw err;
+      }
+    });
+  } catch (err) {
+    if (!(err instanceof TaskTimeoutError) || ended === undefined) throw err;
+    if ("value" in ended) {
+      if (isFailTaskError(failureOf(ended.value))) return ended.value;
+      throw err;
+    }
+    if (isFailTaskError(ended.error)) throw ended.error;
+    // The work's own abort at the timeout or stop, such as a `sleep` given the task's signal or a
+    // rethrown reason of that signal, says nothing new.
+    if (
+      ended.error instanceof TaskTimeoutError ||
+      ended.error === timeout.signal.reason ||
+      isAbortError(ended.error)
+    ) {
+      throw err;
+    }
+    failureHandler.logs.error("Task failed after its execution timeout", {
+      task_id: failureHandler.details.ti.task_id,
+      error: errorMessage(ended.error),
+      stack: errorStack(ended.error),
+    });
+    throw err;
+  }
+}
+
+function isAbortError(err: unknown): boolean {
+  return err instanceof Error && err.name === "AbortError";
 }
 
 /** Log the error a task's work ended with, and build the response its retry policy decides. */

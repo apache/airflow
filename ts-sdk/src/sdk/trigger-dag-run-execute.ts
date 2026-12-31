@@ -23,6 +23,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { isPlainRecord } from "./dag.js";
 import type { OperatorContext, OperatorResult } from "./operator.js";
 import type { TriggerDagRunTask } from "./trigger-dag-run.js";
+import { getTaskTiming } from "./task.js";
 
 const DAG_STATE_TRIGGER = "airflow.providers.standard.triggers.external_task.DagStateTrigger";
 /** `TriggerDagRunLink().xcom_key`: the XCom the "Triggered DAG" extra link reads. */
@@ -41,6 +42,15 @@ export async function executeTriggerDagRun(
     return op.fail(`Dag ${trigger.dagId} is paused`);
   }
 
+  // A task past its timeout, or stopped, fails anyway: triggering now would leave a run behind that
+  // its retry triggers again. Once the run exists, a task that does not wait here ends as the trigger
+  // leaves it, as in the Go and Java SDKs; a task that waits here stays timed while it waits.
+  const timing = op.runInScope(getTaskTiming);
+  if (timing === undefined || (trigger.waitForCompletion && !trigger.deferrable)) {
+    op.ctx.signal.throwIfAborted();
+  } else {
+    timing.stopTiming();
+  }
   logs.info("Triggering Dag Run.", { trigger_dag_id: trigger.dagId });
   const [, triggered] = await Promise.all([
     client.setXCom({ key: LINK_XCOM_KEY, value: dagRunUrl(trigger.dagId, runId) }),

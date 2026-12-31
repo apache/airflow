@@ -590,6 +590,10 @@ not rendered.
 The task runs on Node.js like the Dag's other tasks, and inherits the Dag's ``queue``. With ``deferrable``, it
 waits in the triggerer, which needs the standard provider installed.
 
+Past its ``executionTimeout``, the task sends no trigger. Once the run exists, a task that does not wait succeeds
+and a deferrable task defers, even if the timeout passes meanwhile. Only a task that polls is timed while it waits,
+and it stops waiting at the timeout.
+
 .. _typescript-sdk/retry-policies:
 
 Retry policies
@@ -611,13 +615,13 @@ does. Set ``retryPolicy`` on a task, or on the Dag for every task that sets none
       ),
     });
 
-    dag.task(
+    const orders = dag.task(
       "fetch_orders",
-      async () => {
-        if (!process.env.REGION) throw new FailTaskError("REGION is not set");
-        return api.orders();
+      async ({ region }: { region: string }) => {
+        if (region === "") throw new FailTaskError("no region given");
+        return api.orders(region);
       },
-      undefined,
+      { region: "eu-west" },
       {
         retries: 5,
         retryPolicy: (error) =>
@@ -627,7 +631,7 @@ does. Set ``retryPolicy`` on a task, or on the Dag for every task that sets none
       },
     );
 
-    dag.task("audit", auditLedger, undefined, { retries: 2, retryPolicy: RetryPolicy.none() });
+    dag.task("audit", auditLedger, { orders }, { retries: 2, retryPolicy: RetryPolicy.none() });
 
 A task's own policy replaces the Dag's, and ``RetryPolicy.none()`` opts a task out of it, as ``retry_policy=None``
 does in Python. A policy is a function, ``RetryPolicy.rules(...)`` or ``RetryPolicy.chain(...)``, and returns one of
@@ -828,9 +832,11 @@ When a task's ``executionTimeout`` passes, ``signal`` is aborted with a ``TaskTi
 handler then has until Airflow sends SIGTERM,
 :ref:`[core] killed_task_cleanup_time <config:core__killed_task_cleanup_time>` after the timeout, to finish. When it
 finishes, or at the SIGTERM, the task fails with the timeout, even if the handler returned a value, and retries if it
-has retries or as its retry policy decides. The process then exits, so any work still running stops with it. A
-handler that never yields to the event loop, such as one stuck in a synchronous loop, cannot see the signal or the
-SIGTERM; Airflow kills its process ``[core] killed_task_cleanup_time`` after the SIGTERM.
+has retries or as its retry policy decides. A handler that throws ``FailTaskError`` by then fails the task without a
+retry, as Python's ``AirflowFailException`` does. A SIGTERM before the timeout leaves the timeout running, as in
+Python. The process then exits, so any work still running stops with it. A handler that never yields to the event
+loop, such as one stuck in a synchronous loop, cannot see the signal or the SIGTERM; Airflow kills its process
+``[core] killed_task_cleanup_time`` after the SIGTERM.
 
 The ``TaskClient``
 ~~~~~~~~~~~~~~~~~~

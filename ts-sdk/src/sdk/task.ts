@@ -101,12 +101,25 @@ export class TaskTimeoutError extends Error {
   }
 }
 
+/** Internal: the task's `executionTimeout`, as the runtime enforces it. */
+export interface TaskTiming {
+  /** Whether the timeout passed while the task was running. */
+  readonly timedOut: boolean;
+  /**
+   * Stop timing the task: what its work ends with from now on stands, even past the timeout. Throws
+   * the reason of the task's signal when the timeout has already passed or Airflow stopped the task.
+   */
+  stopTiming(): void;
+}
+
 /** What the runtime puts in scope for the duration of one handler call. */
 export interface TaskScope {
   readonly ctx: TaskContext;
   readonly client: TaskClient;
   /** Reads the loop the task is in; absent for a task outside any loop. */
   readonly loop?: () => Promise<LoopContext>;
+  /** The task's timeout; absent outside the runtime. */
+  readonly timing?: TaskTiming;
 }
 
 // Keyed on a global symbol, as the serve latch is: two resolved copies of the
@@ -130,6 +143,11 @@ function scopeStorage(): AsyncLocalStorage<TaskScope> {
  */
 export function runInTaskScope<T>(scope: TaskScope, fn: () => T): T {
   return scopeStorage().run(scope, fn);
+}
+
+/** Internal: the timeout of the running task, or none outside a task or the runtime. */
+export function getTaskTiming(): TaskTiming | undefined {
+  return scopeStorage().getStore()?.timing;
 }
 
 type ScopeAccessor = "getContext" | "getClient" | "getLoop";
