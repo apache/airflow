@@ -566,6 +566,14 @@ jwtSecretName: ~
 #  data:
 #    jwt-secret: <base64_encoded_jwt_secret>
 
+# Stable generated secrets
+# When enabled, a pre-install/pre-upgrade hook Job creates the JWT, API secret key, and Fernet key
+# Secrets only when they do not exist. This keeps the keys stable across helm upgrades and GitOps
+# syncs such as Argo CD. Explicit jwtSecret, apiSecretKey, and fernetKey values and the
+# *SecretName settings still take priority.
+stableSecrets:
+  enabled: false
+
 # In order to use kerberos you need to create secret containing the keytab file.
 # The secret name should follow naming convention of the application where resources are
 # name '{{ .Release.Name }}-<postfix>'. In case of the keytab file, the '<postfix>' is "kerberos-keytab".
