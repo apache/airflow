@@ -26,10 +26,12 @@ import ssl
 import sys
 import tempfile
 from asyncio import Future
+from pathlib import Path
 from unittest import mock
 from unittest.mock import MagicMock, PropertyMock, patch
 
 import anyio
+import certifi
 import kubernetes
 import pytest
 import pytest_asyncio
@@ -261,6 +263,24 @@ def remove_default_conn(monkeypatch):
         monkeypatch.setenv(f"AIRFLOW_CONN_{DEFAULT_CONN_ID.upper()}", original_env_var)
 
 
+def _write_ca_bundle(path) -> str:
+    path.write_bytes(Path(certifi.where()).read_bytes())
+    return str(path)
+
+
+def _build_kube_config(ca_path: str) -> dict:
+    return {
+        "apiVersion": "v1",
+        "kind": "Config",
+        "clusters": [
+            {"name": "test", "cluster": {"server": "https://k8s.invalid", "certificate-authority": ca_path}}
+        ],
+        "users": [{"name": "test", "user": {"token": "static-token"}}],
+        "contexts": [{"name": "test", "context": {"cluster": "test", "user": "test"}}],
+        "current-context": "test",
+    }
+
+
 class TestKubernetesHook:
     # TODO: Potential performance issue, converted setup_class to a setup_connections function level fixture
     @pytest.fixture(autouse=True)
@@ -486,6 +506,58 @@ class TestKubernetesHook:
         api_conn = kubernetes_hook.get_conn()
         assert isinstance(api_conn, kubernetes.client.api_client.ApiClient)
         assert api_conn.configuration.verify_ssl is False
+
+    @pytest.mark.parametrize(
+        ("hook_ca", "connection_ca", "expected"),
+        [
+            pytest.param("hook", None, "hook", id="hook-argument"),
+            pytest.param(None, "connection", "connection", id="connection-extra"),
+            pytest.param("hook", "connection", "hook", id="hook-argument-wins"),
+        ],
+    )
+    @pytest.mark.parametrize("config_source", ["in_cluster", "kube_config_path", "kube_config", "default"])
+    @patch("kubernetes.config.incluster_config.InClusterConfigLoader", autospec=True)
+    def test_ssl_ca_cert_replaces_loaded_ca(
+        self, mock_incluster_loader, config_source, hook_ca, connection_ca, expected, tmp_path
+    ):
+        ca_paths = {
+            name: _write_ca_bundle(tmp_path / f"{name}.pem") for name in ("hook", "connection", "loaded")
+        }
+
+        def set_loaded_ca(configuration=None):
+            configuration = configuration or kubernetes.client.Configuration()
+            configuration.ssl_ca_cert = ca_paths["loaded"]
+            kubernetes.client.Configuration.set_default(configuration)
+
+        mock_incluster_loader.return_value.load_and_set.side_effect = set_loaded_ca
+        kube_config = _build_kube_config(ca_paths["loaded"])
+        kube_config_path = tmp_path / "config"
+        kube_config_path.write_text(json.dumps(kube_config))
+        extra = {
+            "in_cluster": {"in_cluster": True},
+            "kube_config_path": {"kube_config_path": str(kube_config_path)},
+            "kube_config": {"kube_config": kube_config},
+            "default": {},
+        }[config_source]
+        if connection_ca:
+            extra["ssl_ca_cert"] = ca_paths[connection_ca]
+
+        hook = KubernetesHook(conn_id="ca", ssl_ca_cert=ca_paths.get(hook_ca))
+        with (
+            mock.patch.object(KubernetesHook, "conn_extras", new=extra),
+            mock.patch.object(kubernetes.client.Configuration, "_default", None),
+        ):
+            api_client = hook.get_conn()
+
+        assert api_client.configuration.ssl_ca_cert == ca_paths[expected]
+
+    def test_ssl_ca_cert_replaces_ca_of_config_dict(self, tmp_path):
+        custom_ca = _write_ca_bundle(tmp_path / "custom.pem")
+        loaded_ca = _write_ca_bundle(tmp_path / "loaded.pem")
+        hook = KubernetesHook(conn_id=None, config_dict=_build_kube_config(loaded_ca), ssl_ca_cert=custom_ca)
+
+        with mock.patch.object(kubernetes.client.Configuration, "_default", None):
+            assert hook.get_conn().configuration.ssl_ca_cert == custom_ca
 
     @pytest.mark.parametrize(
         ("disable_tcp_keepalive", "conn_id", "expected"),
@@ -737,7 +809,11 @@ class TestKubernetesHook:
             kubernetes_hook = KubernetesHook(conn_id="kubernetes_default")
             kubernetes_hook.get_conn()
             mock_get_client.assert_called_with(
-                kubernetes_hook, cluster_context="test", disable_verify_ssl=None, enable_tcp_keepalive=True
+                kubernetes_hook,
+                cluster_context="test",
+                disable_verify_ssl=None,
+                enable_tcp_keepalive=True,
+                ssl_ca_cert=None,
             )
             assert kubernetes_hook.get_namespace() == "test"
 
@@ -1198,6 +1274,27 @@ class TestAsyncKubernetesHook:
         f = Future()
         f.set_result(return_value)
         return f
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("exec_auth", [False, True])
+    @pytest.mark.parametrize("ca_source", ["hook", "connection"])
+    async def test_ssl_ca_cert_replaces_ca_of_kube_config(self, ca_source, exec_auth, tmp_path):
+        custom_ca = _write_ca_bundle(tmp_path / "custom.pem")
+        loaded_ca = _write_ca_bundle(tmp_path / "loaded.pem")
+        hook = AsyncKubernetesHook(
+            conn_id=None,
+            config_dict=_build_kube_config(loaded_ca),
+            connection_extras={"ssl_ca_cert": custom_ca} if ca_source == "connection" else {},
+            ssl_ca_cert=custom_ca if ca_source == "hook" else None,
+        )
+        try:
+            with mock.patch.object(hook, "_uses_exec_auth", autospec=True, return_value=exec_auth):
+                # Exec-based auth loads the kubeconfig again for the second client.
+                for _ in range(2):
+                    async with hook.get_conn() as api_client:
+                        assert api_client.configuration.ssl_ca_cert == custom_ca
+        finally:
+            await hook.close()
 
     @pytest_asyncio.fixture
     async def kube_config_loader(self):

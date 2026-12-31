@@ -235,6 +235,12 @@ connection-types:
           type:
             - boolean
             - 'null'
+      ssl_ca_cert:
+        label: CA certificate path
+        schema:
+          type:
+            - string
+            - 'null'
       xcom_sidecar_container_image:
         label: XCom sidecar image
         schema:
