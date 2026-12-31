@@ -177,8 +177,8 @@ export interface TaskSpec extends Omit<
    * Make the task's return value part of the Dag run's result, as Python's `@result` does. Maps to
    * the schema key `returns_dag_result` (schema default `false`). A task, a setup or a teardown can
    * set it; a condition from `if`, a switch from `switch`, the gate of a `loop` and a task from
-   * `triggerDagRun`, which returns no value, cannot. Nor can a task in a loop's body: reading the
-   * Dag then throws. A task that sets `doXcomPush` to `false` cannot be a result either: the Dag
+   * `triggerDagRun`, which returns no value, cannot. Nor can a task in a loop's body: it fails when
+   * the Dag is read. A task that sets `doXcomPush` to `false` cannot be a result either: the Dag
    * then fails to load.
    */
   readonly returnsDagResult?: boolean;
@@ -1523,21 +1523,13 @@ export class Dag {
     }
     const { rest: ownOptions, onFailureFailDagrun } = this.#splitRoleOptions(taskId, options, role);
     const spec = this.#taskSpecOf(taskId, ownOptions);
-    if (
-      decider !== undefined &&
-      spec.returnsDagResult !== undefined &&
-      spec.returnsDagResult !== false
-    ) {
+    if (decider !== undefined && setsDagResult(spec)) {
       throw new Error(
         `${decider} "${taskId}" of Dag "${this.dagId}" sets returnsDagResult, which ${method} ` +
           "does not take: only a task, a setup or a teardown can return the Dag result",
       );
     }
-    if (
-      operator?.returnsNoValue === true &&
-      spec.returnsDagResult !== undefined &&
-      spec.returnsDagResult !== false
-    ) {
+    if (operator?.returnsNoValue === true && setsDagResult(spec)) {
       throw new Error(
         `Task "${taskId}" of Dag "${this.dagId}" is a ${operator.label ?? operator.operatorName} ` +
           "task, which returns no value, so it cannot set returnsDagResult",
@@ -1839,8 +1831,7 @@ export class Dag {
         );
       }
     }
-    const gateResult = gateSpec["returnsDagResult"];
-    if (gateResult !== undefined && gateResult !== false) {
+    if (setsDagResult(gateSpec)) {
       throw new Error(
         `The options of ${label} cannot set returnsDagResult: only a task, a setup or a teardown ` +
           "can return the Dag result",
@@ -2092,9 +2083,7 @@ export class Dag {
   /** Reject a Dag result task in a loop's body, as Python's `@result` does. */
   #checkLoopResults(): void {
     for (const [taskId, record] of this.#tasks) {
-      if (record.spec.returnsDagResult === undefined || record.spec.returnsDagResult === false) {
-        continue;
-      }
+      if (!setsDagResult(record.spec)) continue;
       const loop = this.#findEnclosingLoop(taskId);
       if (loop !== undefined) {
         throw new Error(
@@ -2464,6 +2453,14 @@ function describeValue(value: unknown): string {
   if (isTaskRef(value)) return `the reference to task "${value.taskId}"`;
   if (typeof value === "object") return Array.isArray(value) ? "an array" : "an object";
   return `the ${typeof value} ${typeof value === "string" ? JSON.stringify(value) : String(value)}`;
+}
+
+/**
+ * Whether a spec sets `returnsDagResult`. Any value other than `undefined` or `false` counts, including `0`,
+ * `""` and `null` from plain JavaScript.
+ */
+function setsDagResult(spec: { readonly returnsDagResult?: unknown }): boolean {
+  return spec.returnsDagResult !== undefined && spec.returnsDagResult !== false;
 }
 
 /**
