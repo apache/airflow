@@ -80,7 +80,8 @@ internal object TaskResult {
 /**
  * Runs a deciding task: Airflow skips every case it did not choose, and its
  * choice becomes the task's return value. A choice made after the task's
- * `execution_timeout` skips nothing, so the next try can still choose either case.
+ * `execution_timeout` skips nothing, so the next try can still choose either case. A choice made
+ * before it stands: the timeout cannot fail the task once the skip is on its way.
  */
 private fun decide(
   decider: DeciderDef,
@@ -91,7 +92,7 @@ private fun decide(
   timeout: ExecutionTimeout?,
 ) {
   val decision = decider.decide(taskDef, instance, context, client)
-  timeout?.check()
+  timeout?.stop()
   if (decision.skipped.isNotEmpty()) {
     // Written before the skip so a cleared case is skipped again, as SkipMixin does.
     client.setXCom(SKIPMIXIN_XCOM_KEY, mapOf(SKIPMIXIN_SKIPPED to decision.skipped))

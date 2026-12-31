@@ -149,7 +149,13 @@ internal object TriggerRunner {
         "Waiting for dag run to complete execution in allowed state.",
         mapOf("dag_id" to trigger.dagId, "run_id" to runId, "allowed_state" to allowedStates(trigger)),
       )
-      sleep(timeout?.remaining()?.let { minOf(it, pokeInterval) } ?: pokeInterval)
+      val left = timeout?.remaining()
+      if (left != null && left <= pokeInterval) {
+        // Not left to check(): a sleep can return just before the deadline, and the task would poll again.
+        sleep(left)
+        throw timeout.timeoutException(null)
+      }
+      sleep(pokeInterval)
       timeout?.check()
       val state = client.impl.getDagRunState(trigger.dagId, runId)
       // A state read after the deadline is a timeout, whatever it is, as in Go and TypeScript.

@@ -372,6 +372,21 @@ class TaskTest {
   }
 
   @Test
+  @DisplayName("Should let a condition succeed when its execution_timeout passes after it sent the skip")
+  @Timeout(value = 60, unit = TimeUnit.SECONDS)
+  fun shouldKeepADecisionSentBeforeTheTimeout() {
+    TestCondition.decision = true
+    // The task writes two XComs, so the timeout passes during the second, after the skip.
+    val transport = RecordingTransport().also { it.xComDelay = Duration.ofMillis(600) }
+    val request = startupDetails("gate").also { it.tiContext.executionTimeout = 1.0 }
+
+    val result = runTask(conditionBundle(withElse = true), request, Client(request, transport))
+
+    Assertions.assertInstanceOf(SucceedTask::class.java, result)
+    Assertions.assertEquals(listOf("report_empty"), transport.skipped)
+  }
+
+  @Test
   @DisplayName("Should stop waiting for a triggered Dag run once the task's execution_timeout has passed")
   @Timeout(value = 60, unit = TimeUnit.SECONDS)
   fun shouldStopWaitingPastTheTimeout() {

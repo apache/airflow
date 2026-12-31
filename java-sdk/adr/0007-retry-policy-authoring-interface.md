@@ -66,7 +66,8 @@ This ADR records the Java spelling of it on the interface surface (`DagDef`) and
    A task that ran past its `execution_timeout`, or whose timeout had already elapsed when it was due
    to start, gives its policy a `TaskTimeoutException`, as Python's policy gets `AirflowTaskTimeout`.
    The runtime compares the time the task failed with its own deadline, so the arrival time of a
-   stop signal does not decide it. It does not stop the task: the supervisor's `SIGTERM` does.
+   stop signal does not decide it. It stops only a `TriggerDagRun` task that waits for its run, at
+   the deadline. Any other task runs until the supervisor's `SIGTERM`.
 6. **The annotation surface has `@Airflow.RetryPolicy`.** On a method of the Dag class, it is the
    Dag's policy without `task`. With `task`, it is that task's policy, and goes in the class that
    declares the task and names it without its group's prefix, as `@Airflow.OnKill` does. The

@@ -216,6 +216,30 @@ internal class TriggerRunnerTest {
   }
 
   @Test
+  @DisplayName("Should time out without reading the run's state when the sleep to the deadline returns early")
+  fun shouldTimeOutWhenTheSleepToTheDeadlineReturnsEarly() {
+    var clock = 0L
+    val details = startupDetails().also { it.tiContext.executionTimeout = 10 }
+    val timeout = ExecutionTimeout.of(details) { clock }!!.also { it.start {} }
+    val transport = FakeTrigger(states = listOf("success"))
+
+    assertThrows(TaskTimeoutException::class.java) {
+      TriggerRunner.run(
+        TriggerDagRun("downstream").config("wait_for_completion", true).config("poke_interval", Duration.ofSeconds(300)),
+        details,
+        Client(details, transport),
+        env = { null },
+        // Thread.sleep takes whole milliseconds, so it can return up to 1 ms before the deadline.
+        sleep = { clock += it.toNanos() - 1 },
+        now = { NOW },
+        timeout = timeout,
+      )
+    }
+
+    assertEquals(0, transport.polls)
+  }
+
+  @Test
   @DisplayName("Should trigger the run, record its link and succeed without waiting")
   fun shouldTriggerAndSucceed() {
     val transport = FakeTrigger()
