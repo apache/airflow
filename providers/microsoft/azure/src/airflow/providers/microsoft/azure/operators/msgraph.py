@@ -54,6 +54,7 @@ if TYPE_CHECKING:
 
     from airflow.sdk import Context
     from airflow.sdk.execution_time.context import TaskStateStoreAccessor
+    from airflow.sdk.types import Logger
 
 # Keys in the task state store of a durable MSGraphAsyncOperator.
 _CURSOR_KEY = "msgraph_cursor"
@@ -81,8 +82,9 @@ class _KeptPages:
     can continue from the pages of an earlier try whichever way that try ran.
     """
 
-    def __init__(self, task_state_store: TaskStateStoreAccessor):
+    def __init__(self, task_state_store: TaskStateStoreAccessor, log: Logger):
         self._task_state_store = task_state_store
+        self._log = log
         self._count = 0
 
     async def load(self) -> tuple[_PaginationCursor | None, list[Any]]:
@@ -90,23 +92,31 @@ class _KeptPages:
         Return where to continue and the results of the pages kept by an earlier try.
 
         When a page is gone, or was kept by an earlier version of the provider, the pages are removed and
-        there is nothing to continue from.
+        there is nothing to continue from, which is logged.
         """
         cursor = cast("_PaginationCursor | None", await self._task_state_store.aget(_CURSOR_KEY))
         if cursor is None:
             return None, []
         self._count = cursor["pages"]
+        if cursor.get("version") != _CURSOR_VERSION:
+            self._log.info(
+                "Removing the pages kept by an earlier version of the provider, "
+                "starting again from the first page."
+            )
+            await self.remove()
+            return None, []
         results = []
-        if cursor.get("version") == _CURSOR_VERSION:
-            for page in range(self._count):
-                kept = await self._task_state_store.aget(f"{_PAGE_KEY_PREFIX}{page}")
-                if not isinstance(kept, dict) or "result" not in kept:
-                    break
-                results.append(kept["result"])
-            else:
-                return cursor, results
-        await self.remove()
-        return None, []
+        for page in range(self._count):
+            kept = await self._task_state_store.aget(f"{_PAGE_KEY_PREFIX}{page}")
+            if not isinstance(kept, dict) or "result" not in kept:
+                self._log.warning(
+                    "Page %s is no longer in the task state store, starting again from the first page.",
+                    page + 1,
+                )
+                await self.remove()
+                return None, []
+            results.append(kept["result"])
+        return cursor, results
 
     async def add(self, result: Any, next_url: str, next_query_parameters: dict[str, Any] | None) -> None:
         """Keep a page, then the cursor that counts it, so a crash in between only fetches it again."""
@@ -264,8 +274,8 @@ class MSGraphAsyncOperator(BaseAsyncOperator):
     :param deferrable: Send the requests from the triggerer instead of awaiting them on the worker.  The
         default is ``[operators] default_deferrable``, which is False unless configured.  The task always
         defers when an ``event_handler`` or ``start_from_trigger`` is given, on Airflow before 3.2, which
-        has no async operators, and when it is ``durable`` on Airflow before 3.4, which cannot access the
-        task state store asynchronously.
+        has no async operators, and when it is ``durable`` on Airflow 3.3, which cannot access the task state
+        store asynchronously (below 3.3, ``durable`` has no effect).
     """
 
     # Durable execution implemented directly against task_state_store, without ResumableJobMixin.
@@ -382,7 +392,7 @@ class MSGraphAsyncOperator(BaseAsyncOperator):
             if completed := await task_state_store.aget(_COMPLETED_KEY):
                 self.log.info("Returning the result of the request completed by an earlier try.")
                 return cast("dict[str, Any]", completed)["result"]
-            kept_pages = _KeptPages(task_state_store)
+            kept_pages = _KeptPages(task_state_store, self.log)
             cursor, kept_results = await kept_pages.load()
             if cursor:
                 url, query_parameters = cursor["url"], cursor["query_parameters"]

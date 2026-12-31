@@ -110,7 +110,8 @@ The default is ``[operators] default_deferrable``, which is ``False`` unless con
 
 * an ``event_handler`` or ``start_from_trigger=True`` is given, as both need a trigger;
 * Airflow is older than 3.2, which has no async operators;
-* ``durable=True`` is set and Airflow is older than 3.4.
+* ``durable=True`` is set on Airflow 3.3, which cannot access the task state store asynchronously. Below 3.3,
+  ``durable`` has no effect.
 
 Durable execution
 ~~~~~~~~~~~~~~~~~

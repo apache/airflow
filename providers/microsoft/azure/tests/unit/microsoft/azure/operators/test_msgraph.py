@@ -1391,21 +1391,25 @@ class TestDurableMSGraphAsyncOperatorOnTheWorker:
         assert urls == [users["@odata.nextLink"]]
 
     @pytest.mark.parametrize(
-        "kept",
+        ("kept", "message"),
         [
             pytest.param(
-                {f"{_PAGE_KEY_PREFIX}0": {"result": [1]}, _CURSOR_KEY: kept_cursor(pages=2)}, id="page_gone"
+                {f"{_PAGE_KEY_PREFIX}0": {"result": [1]}, _CURSOR_KEY: kept_cursor(pages=2)},
+                "Page 2 is no longer in the task state store, starting again from the first page.",
+                id="page_gone",
             ),
             pytest.param(
                 {
                     f"{_PAGE_KEY_PREFIX}0": [1],
                     _CURSOR_KEY: {"url": "users?p=2", "query_parameters": None, "pages": 1},
                 },
+                "Removing the pages kept by an earlier version of the provider, starting again from the first "
+                "page.",
                 id="earlier_version",
             ),
         ],
     )
-    def test_starts_again_when_the_kept_pages_cannot_be_used(self, kept):
+    def test_starts_again_when_the_kept_pages_cannot_be_used(self, kept, message, caplog):
         task_state_store = TaskStateStore(written_by_the_dag="kept", **kept)
 
         results, urls = self.execute(
@@ -1415,6 +1419,7 @@ class TestDurableMSGraphAsyncOperatorOnTheWorker:
         assert results == [1, 2]
         assert urls == ["users/delta()"]
         assert task_state_store.values == {"written_by_the_dag": "kept"}
+        assert message in caplog.messages
 
     def test_refuses_to_continue_at_a_cross_host_link(self):
         cursor = {**kept_cursor(), "url": "https://attacker.example/v1.0/users"}
