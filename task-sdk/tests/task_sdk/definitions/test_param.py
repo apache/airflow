@@ -592,6 +592,20 @@ class TestParamsDictDateBounds:
             ),
             pytest.param("2026-10-02", None, AFTER_START, "date", id="end-empty"),
             pytest.param(None, "2026-10-01", AFTER_START, "date", id="start-empty"),
+            pytest.param(
+                "2026-10-01",
+                "2026-09-01",
+                {"formatMinimum": "2026-10-01"},
+                "date",
+                id="literal-bound-ignored",
+            ),
+            pytest.param(
+                "2026-10-01",
+                "2026-09-01",
+                {"formatExclusiveMinimum": "2026-10-01"},
+                "date",
+                id="literal-exclusive-bound-ignored",
+            ),
         ],
     )
     def test_validate_passes(self, start, end, bound, fmt):
@@ -646,6 +660,14 @@ class TestParamsDictDateBounds:
                 },
             )
         assert "must be on or after start" in str(ctx.value.__cause__)
+
+    def test_scheduled_dag_ignores_literal_bound(self):
+        DAG(
+            "my-dag",
+            schedule="@daily",
+            start_date=datetime.datetime(2026, 1, 1, tzinfo=datetime.UTC),
+            params={"end": Param("2026-09-01", type="string", format="date", formatMinimum="2026-10-01")},
+        )
 
     def test_unscheduled_dag_accepts_defaults_that_break_a_bound(self):
         DAG(

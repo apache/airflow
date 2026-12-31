@@ -201,9 +201,10 @@ def _check_date_bounds(name: str, schema: Mapping[str, Any], resolved: Mapping[s
     if parse is None or (value := resolved[name]) is None:
         return
     for keyword, (compare, relation) in _DATE_BOUNDS.items():
-        if keyword not in schema:
+        # A literal bound such as "2020-01-01" was never enforced; keep ignoring it so existing Dags still load.
+        if not isinstance(schema.get(keyword), dict):
             continue
-        pointer = schema[keyword].get("$data", "") if isinstance(schema[keyword], dict) else ""
+        pointer = schema[keyword].get("$data", "")
         other = pointer.removeprefix("1/")
         if not pointer.startswith("1/") or other not in resolved:
             raise ParamValidationError(

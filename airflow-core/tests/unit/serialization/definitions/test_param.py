@@ -102,6 +102,20 @@ class TestSerializedParamsDictDateBounds:
             ),
             pytest.param("2026-10-02", None, AFTER_START, "date", id="end-empty"),
             pytest.param(None, "2026-10-01", AFTER_START, "date", id="start-empty"),
+            pytest.param(
+                "2026-10-01",
+                "2026-09-01",
+                {"formatMinimum": "2026-10-01"},
+                "date",
+                id="literal-bound-ignored",
+            ),
+            pytest.param(
+                "2026-10-01",
+                "2026-09-01",
+                {"formatExclusiveMinimum": "2026-10-01"},
+                "date",
+                id="literal-exclusive-bound-ignored",
+            ),
         ],
     )
     def test_validate_passes(self, start, end, bound, fmt):
@@ -125,14 +139,6 @@ class TestSerializedParamsDictDateBounds:
                 "date",
                 "must be on or after start",
                 id="on-or-after-before",
-            ),
-            pytest.param(
-                "2026-10-01",
-                "2026-10-02",
-                {"formatMinimum": "2026-10-01"},
-                "date",
-                "formatMinimum must be",
-                id="literal-bound",
             ),
             pytest.param(
                 "2026-10-01",
