@@ -84,6 +84,11 @@ export const useFilteredNodesAndEdges = ({
     }
   }
 
+  // A gate's edge into the Dag is lit by the gate-path selection, not by the Dag being selected.
+  const gateNodeIds = new Set(
+    (baseFilteredNodes ?? []).filter((node) => node.type === "asset-condition").map((node) => node.id),
+  );
+
   const edges = layoutEdges.map((edge) => ({
     ...edge,
     data: {
@@ -97,7 +102,7 @@ export const useFilteredNodesAndEdges = ({
           groupId === edge.source ||
           groupId === edge.target ||
           edge.source === `dag:${dagId}` ||
-          edge.target === `dag:${dagId}`,
+          (edge.target === `dag:${dagId}` && !gateNodeIds.has(edge.source)),
       },
     },
   })) as Array<FlowEdgeType<EdgeData>>;

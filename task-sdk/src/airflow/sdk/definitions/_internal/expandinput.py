@@ -22,7 +22,7 @@ import copy
 import math
 from abc import ABC, abstractmethod
 from collections import OrderedDict
-from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence, Sized
+from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence, Sized
 from functools import partial
 from typing import TYPE_CHECKING, Any, ClassVar, NamedTuple, Union
 
@@ -64,6 +64,13 @@ def own_copy(value: Any) -> Any:
     return copy.copy(value) if isinstance(value, COPIED_TYPES) else value
 
 
+class ResolvedItem(NamedTuple):
+    """The kwargs of one index, and the keys among them whose values are already resolved."""
+
+    kwargs: Mapping[str, Any]
+    resolved_keys: Collection[str]
+
+
 class Resolved(NamedTuple):
     """
     An expand input resolved for iteration: its item count and an async read by index.
@@ -71,13 +78,14 @@ class Resolved(NamedTuple):
     The ``.iterate()`` counterpart of ``ExpandInput.resolve``, which hands one mapped task
     instance the item at its ``map_index``: every source is pulled once, and ``aget(index)`` then
     picks the item an index maps to the way ``resolve`` does for ``.expand()`` (the cross product
-    of ``iterate(**kwargs)``, the mapping at that position for ``iterate_kwargs``). Reads run on
-    the task's event loop next to the indexed tasks' own SDK calls, so nothing here may block the loop
-    thread on the supervisor channel (see ``AsyncAwareExecutor.imap_unordered``).
+    of ``iterate(**kwargs)``, the mapping at that position for ``iterate_kwargs``), with the keys
+    ``resolve`` reports as resolved for it. Reads run on the task's event loop next to the indexed
+    tasks' own SDK calls, so nothing here may block the loop thread on the supervisor channel (see
+    ``AsyncAwareExecutor.imap_unordered``).
     """
 
     length: int
-    aget: Callable[[int], Awaitable[Mapping[str, Any]]]
+    aget: Callable[[int], Awaitable[ResolvedItem]]
 
 
 class Source:
@@ -305,16 +313,20 @@ class ExpandInput(ABC, ResolveMixin):
     def resolve(self, context: Mapping[str, Any]) -> Any:
         raise NotImplementedError()
 
-    def unwrap_item_kwargs(self, kwargs: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    def unwrap_item_kwargs(
+        self, kwargs: Mapping[str, Any], resolved_keys: Collection[str]
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
         """
         Unwrap ``literal()`` values in one item's ``kwargs``.
 
         Both ``.expand()`` and ``.iterate()`` build an operator from the unwrapped kwargs, and
         render it without the returned values, which are already resolved.
 
+        :param resolved_keys: The keys whose values are already resolved, as ``resolve`` and
+            ``aresolve`` find them.
         :return: The unwrapped kwargs, and the items among them whose values must not render.
         """
-        raise NotImplementedError()
+        return _unwrap_literal_values(kwargs, resolved_keys)
 
 
 @attrs.define(slots=False)
@@ -335,16 +347,19 @@ class DecoratedExpandInput(ExpandInput):
     async def aresolve(self, context: Mapping[str, Any]) -> Resolved:
         length, aget = await self.delegate.aresolve(context)
 
-        async def aget_op_kwargs(index: int) -> Mapping[str, Any]:
-            return {"op_kwargs": await aget(index)}
+        async def aget_op_kwargs(index: int) -> ResolvedItem:
+            item = await aget(index)
+            return ResolvedItem({"op_kwargs": item.kwargs}, item.resolved_keys)
 
         return Resolved(length, aget_op_kwargs)
 
     def resolve(self, context: Mapping[str, Any]) -> tuple[Mapping[str, Any], dict[str, Any]]:
         return self.delegate.resolve(context)
 
-    def unwrap_item_kwargs(self, kwargs: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
-        op_kwargs, resolved_kwargs = self.delegate.unwrap_item_kwargs(kwargs["op_kwargs"])
+    def unwrap_item_kwargs(
+        self, kwargs: Mapping[str, Any], resolved_keys: Collection[str]
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        op_kwargs, resolved_kwargs = self.delegate.unwrap_item_kwargs(kwargs["op_kwargs"], resolved_keys)
         return {"op_kwargs": op_kwargs}, resolved_kwargs
 
 
@@ -435,10 +450,12 @@ class DictOfListsExpandInput(ExpandInput):
                 key: source.copied() if key == last else source.shared() for key, source in sources.items()
             }
         lengths = {key: await source.alen() for key, source in sources.items()}
+        resolved_keys = self._get_run_time_resolved_keys()
 
-        async def aget(index: int) -> Mapping[str, Any]:
+        async def aget(index: int) -> ResolvedItem:
             positions = compute_index_for_each_field(index, lengths)
-            return {key: await source.aget(positions[key]) for key, source in sources.items()}
+            kwargs = {key: await source.aget(positions[key]) for key, source in sources.items()}
+            return ResolvedItem(kwargs, resolved_keys)
 
         return Resolved(math.prod(lengths.values()), aget)
 
@@ -459,11 +476,10 @@ class DictOfListsExpandInput(ExpandInput):
         all_lengths = self._get_map_lengths(sized_resolved)
 
         data = {k: self._expand_mapped_field(k, v, map_index, all_lengths) for k, v in resolved.items()}
-        return self.unwrap_item_kwargs(data)
+        return self.unwrap_item_kwargs(data, self._get_run_time_resolved_keys())
 
-    def unwrap_item_kwargs(self, kwargs: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
-        parse_time_keys = {k for k, _ in self._iter_parse_time_resolved_kwargs()}
-        return _unwrap_literal_values(kwargs, (k for k in kwargs if k not in parse_time_keys))
+    def _get_run_time_resolved_keys(self) -> frozenset[str]:
+        return frozenset(self.value).difference(k for k, _ in self._iter_parse_time_resolved_kwargs())
 
 
 def _unwrap_literal_values(
@@ -533,13 +549,18 @@ class ListOfDictsExpandInput(ExpandInput):
                 # As resolve() refuses it, once: as a source it would be read as its (key, value) pairs.
                 raise ValueError(f"iterate_kwargs() expects a list[dict], not {_describe_type(mappings)}")
             source = Source.from_value(mappings)
+            dag_file_positions: frozenset[int] = frozenset()
         else:
             source = Source(
                 [await item.aresolve(context) if isinstance(item, XComArg) else item for item in self.value]
             )
+            dag_file_positions = frozenset(
+                i for i, item in enumerate(self.value) if isinstance(item, Mapping)
+            )
 
-        async def aget(index: int) -> Mapping[str, Any]:
-            return _validate_kwargs_mapping(await source.aget(index), "iterate_kwargs")
+        async def aget(index: int) -> ResolvedItem:
+            mapping = _validate_kwargs_mapping(await source.aget(index), "iterate_kwargs")
+            return ResolvedItem(mapping, () if index in dag_file_positions else mapping.keys())
 
         return Resolved(await source.alen(), aget)
 
@@ -548,9 +569,12 @@ class ListOfDictsExpandInput(ExpandInput):
         if map_index is None or map_index < 0:
             raise RuntimeError("can't resolve task-mapping argument without expanding")
 
+        from_upstream = True
         if isinstance(self.value, Sized):
             mapping = self.value[map_index]
-            if not isinstance(mapping, Mapping):
+            if isinstance(mapping, Mapping):
+                from_upstream = False
+            else:
                 mapping = mapping.resolve(context)
         else:
             mappings = self.value.resolve(context)
@@ -559,10 +583,7 @@ class ListOfDictsExpandInput(ExpandInput):
             mapping = mappings[map_index]
 
         mapping = _validate_kwargs_mapping(mapping, "expand_kwargs")
-        return self.unwrap_item_kwargs(mapping)
-
-    def unwrap_item_kwargs(self, kwargs: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
-        return _unwrap_literal_values(kwargs, ())
+        return self.unwrap_item_kwargs(mapping, mapping.keys() if from_upstream else ())
 
 
 EXPAND_INPUT_EMPTY = DictOfListsExpandInput({})  # Sentinel value.

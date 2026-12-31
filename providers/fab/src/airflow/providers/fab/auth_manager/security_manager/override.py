@@ -1754,12 +1754,16 @@ class FabAirflowSecurityManagerOverride(AirflowSecurityManagerV2):
         last_name: str,
         email: str,
         role: list[Role] | Role | None,
+        *,
+        ignore_case: bool = False,
     ) -> User | None:
         """
         Create a user on first login; return ``None`` if no active user can be used.
 
         A parallel first login for the same username can win the insert, so the
         user it created is used instead of denying this login.
+
+        :param ignore_case: whether that user's username can differ in case, see :meth:`_is_same_username`.
         """
         user = self.add_user(
             username=username, first_name=first_name, last_name=last_name, email=email, role=role
@@ -1767,10 +1771,32 @@ class FabAirflowSecurityManagerOverride(AirflowSecurityManagerV2):
         if user is None:
             user = self.find_user(username=username)
             if user is not None:
+                if not self._is_same_username(user, username, ignore_case=ignore_case):
+                    return None
                 log.info("User %s was registered by a parallel login, using that user", username)
         if user is None or not user.is_active:
             return None
         return user
+
+    @staticmethod
+    def _is_same_username(user: User, username: str, *, ignore_case: bool = False) -> bool:
+        """
+        Check that the user ``find_user`` returned has the username that logged in.
+
+        ``find_user`` ignores case, and the collation of the database can make it ignore accents and
+        trailing spaces too, so it can return a user with a different username.
+
+        :param ignore_case: accept usernames that differ only in case, for login methods whose usernames
+            are case-insensitive.
+        """
+        if user.username == username or (ignore_case and user.username.lower() == username.lower()):
+            return True
+        log.warning(
+            "Login of %r refused: the Airflow user found for it has a different username, %r",
+            username,
+            user.username,
+        )
+        return False
 
     def load_user(self, pk: int) -> User | None:
         try:
@@ -2262,6 +2288,10 @@ class FabAirflowSecurityManagerOverride(AirflowSecurityManagerV2):
         # Search the DB for this user
         user = self.find_user(username=username)
 
+        # LDAP usernames are case-insensitive, but otherwise the user must be the one logging in
+        if user and not self._is_same_username(user, username, ignore_case=True):
+            return None
+
         # If user is not active, go away
         if user and (not user.is_active):
             return None
@@ -2405,6 +2435,7 @@ class FabAirflowSecurityManagerOverride(AirflowSecurityManagerV2):
                         f"{username}@email.notfound",
                     ),
                     role=self._ldap_calculate_user_roles(user_attributes),
+                    ignore_case=True,
                 )
                 log.debug("New user registered: %s", user)
 
@@ -2550,6 +2581,10 @@ class FabAirflowSecurityManagerOverride(AirflowSecurityManagerV2):
 
         # Search the DB for this user
         user = self.find_user(username=username)
+
+        # The provider may treat usernames that differ only in case as different users
+        if user and not self._is_same_username(user, username):
+            return None
 
         # If user is not active, go away
         if user and (not user.is_active):
@@ -2736,6 +2771,10 @@ class FabAirflowSecurityManagerOverride(AirflowSecurityManagerV2):
         """
         user = self.find_user(username=username)
 
+        # The case of REMOTE_USER can vary, but otherwise the user must be the one logging in
+        if user and not self._is_same_username(user, username, ignore_case=True):
+            return None
+
         # User does not exist, create one if auto user registration.
         if user is None and self.auth_user_registration:
             user = self._register_user_on_login(
@@ -2746,6 +2785,7 @@ class FabAirflowSecurityManagerOverride(AirflowSecurityManagerV2):
                 last_name="-",
                 email=username + "@email.notfound",
                 role=self.find_role(self.auth_user_registration_role),
+                ignore_case=True,
             )
 
         # If user does not exist on the DB and not auto user registration,

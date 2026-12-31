@@ -24,10 +24,12 @@ import threading
 import weakref
 from contextlib import AsyncExitStack, nullcontext
 from functools import cached_property
+from importlib.metadata import version
 from typing import TYPE_CHECKING, cast
 
 import attrs
 import structlog
+from packaging.version import Version
 from starlette.requests import Request
 
 from airflow.process_context import force_server_context
@@ -174,18 +176,24 @@ class InProcessExecutionAPI:
             thread.pydev_do_not_trace = True  # type: ignore[attr-defined]
         thread.start()
 
+        # httpx2 2.18.2 started to put PATH_INFO into the environ in PEP 3333 form; converting it again
+        # garbles it. SCRIPT_NAME is still passed on exactly as the caller gave it.
+        keys_to_convert = ["SCRIPT_NAME"]
+        if Version(version("httpx2")) < Version("2.18.2"):
+            keys_to_convert.append("PATH_INFO")
+
         class PEP3333PathMiddleware(ASGIMiddleware):
             """
             Pass ``PATH_INFO`` and ``SCRIPT_NAME`` on to a2wsgi in PEP 3333 form.
 
-            ``httpx2.WSGITransport`` puts the percent-decoded URL path into the environ as a regular ``str``,
-            whereas PEP 3333 (and ``a2wsgi``, which follows it) expects UTF-8 bytes decoded as latin-1.
+            ``httpx2.WSGITransport`` can put either into the environ as a regular ``str``, whereas PEP 3333
+            (and ``a2wsgi``, which follows it) expects UTF-8 bytes decoded as latin-1.
             Without this, any non-ASCII character in the path, such as a non-ASCII ``task_id``, fails with a
             ``UnicodeDecodeError`` or ``UnicodeEncodeError``.
             """
 
             def __call__(self, environ, start_response):
-                for key in ("PATH_INFO", "SCRIPT_NAME"):
+                for key in keys_to_convert:
                     if key in environ:
                         environ[key] = environ[key].encode("utf-8").decode("latin-1")
                 return super().__call__(environ, start_response)

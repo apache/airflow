@@ -18,7 +18,7 @@
 # /// script
 # requires-python = ">=3.11"
 # dependencies = [
-#   "pyyaml>=6.0.4",
+#   "pyyaml>=6.0.5",
 # ]
 # ///
 """Fail when a prek hook does not redirect Python bytecode out of the source tree.

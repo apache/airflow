@@ -31,8 +31,7 @@ Start here
 
 - :doc:`why_common_ai`: what this provider handles that an agent in a plain ``@task``
   leaves to you, and when a plain task is enough.
-- :doc:`features`: what the provider can do, with the page, extra, minimum Airflow
-  version and stability of each feature.
+- :doc:`features`: what the provider can do, with the page and extra for each feature.
 - :doc:`quickstart`: install, connect a vendor, run a two-task Dag and check its output.
 - :doc:`use_cases/index`: jobs a data team already has, each with the Dag that does it.
 - :doc:`model_providers`: which vendors work, and the extra, connection and prefix for each.
@@ -247,7 +246,7 @@ Extra                 Dependencies
 ``islo``              ``islo>=0.3.19``
 ``avro``              ``fastavro>=1.10.0; python_version < "3.14"``, ``fastavro>=1.12.1; python_version >= "3.14"``
 ``parquet``           ``pyarrow>=18.0.0; python_version < '3.14'``, ``pyarrow>=22.0.0; python_version >= '3.14'``
-``sql``               ``apache-airflow-providers-common-sql>=3.2.0``, ``sqlglot>=30.0.0``
+``sql``               ``apache-airflow-providers-common-sql>=3.2.0``, ``sqlglot>=30.10.0``
 ``common.sql``        ``apache-airflow-providers-common-sql>=3.2.0``
 ``langchain``         ``langchain>=1.0.0``
 ``llamaindex``        ``dataclasses-json>=0.6.7``, ``llama-index-core>=0.14.5``, ``llama-index-embeddings-openai>=0.7.0``, ``llama-index-llms-openai>=0.8.4``
