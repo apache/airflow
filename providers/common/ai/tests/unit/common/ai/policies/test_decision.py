@@ -49,6 +49,16 @@ class TestDecisionPolicy:
         with pytest.raises(ValueError, match="on_uncertain must be one of"):
             DecisionPolicy(on_uncertain="proceed")
 
+    def test_fallback_is_an_accepted_action(self):
+        policy = DecisionPolicy(min_confidence=0.7, on_uncertain="fallback")
+
+        assert policy.falls_back
+        assert not policy.reviews
+
+    def test_fallback_needs_a_bar(self):
+        with pytest.raises(ValueError, match="on_uncertain='fallback' needs min_confidence"):
+            DecisionPolicy(on_uncertain="fallback")
+
     def test_is_frozen(self):
         with pytest.raises(AttributeError):
             DecisionPolicy().min_confidence = 0.5

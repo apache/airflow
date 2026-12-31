@@ -67,7 +67,7 @@ class CloudBatchJobFinishedTrigger(BaseTrigger):
         If set as a sequence, the identities from the list must grant
         Service Account Token Creator IAM role to the directly preceding identity, with first
         account from the list granting this role to the originating account (templated).
-    :param poll_sleep: Polling period in seconds to check for the status
+    :param polling_period_seconds: Polling period in seconds to check for the status
 
     """
 
