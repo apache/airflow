@@ -18,6 +18,8 @@
 from __future__ import annotations
 
 import asyncio
+import copy
+import pickle
 from datetime import datetime
 from typing import TYPE_CHECKING
 from unittest.mock import MagicMock
@@ -322,6 +324,55 @@ class TestNestedLiteralsInContextLiveView:
         notifier._update_context(context := {})
         with pytest.raises(AttributeError, match="read-only"):
             context["payload"].title = "x"
+
+
+class _Rows:
+    template_fields = ("title",)
+
+    def __init__(self, title, data):
+        self.title = title
+        self.data = data
+
+    def __iter__(self):
+        return iter(self.data)
+
+    def __len__(self):
+        return len(self.data)
+
+    def __getitem__(self, key):
+        return self.data[key]
+
+    def __contains__(self, key):
+        return key in self.data
+
+
+class TestNestedLiteralsInContextSpecialMethods:
+    @pytest.mark.parametrize(
+        ("template", "expected"),
+        [
+            pytest.param("{% for r in payload %}{{ r }},{% endfor %}", "x,y,", id="iter"),
+            pytest.param("{{ payload | length }}", "2", id="len"),
+            pytest.param("{{ payload['x'] }}", "1", id="getitem"),
+            pytest.param("{{ 'y' in payload }}", "True", id="contains"),
+            pytest.param("{{ payload.title }}", "raw {{ x }}", id="attribute"),
+        ],
+    )
+    def test_view_forwards_special_methods_of_the_type(self, template, expected):
+        payload = _Rows(literal("raw {{ x }}"), {"x": "1", "y": "2"})
+        rendered, _ = render_notifier(_NestedNotifier(template, payload), {})
+        assert rendered.message == expected
+
+    def test_view_does_not_define_methods_the_type_lacks(self):
+        notifier = _NestedNotifier("m", _Report("t", literal("raw")))
+        notifier._update_context(context := {})
+        with pytest.raises(TypeError):
+            len(context["payload"])
+
+    @pytest.mark.parametrize("clone", [copy.copy, copy.deepcopy, lambda v: pickle.loads(pickle.dumps(v))])
+    def test_view_can_be_copied_and_pickled(self, clone):
+        notifier = _NestedNotifier("m", _Rows(literal("raw"), {"x": "1"}))
+        notifier._update_context(context := {})
+        assert clone(context["payload"]).title == "raw"
 
 
 class TestNestedLiteralsInContextIsolation:

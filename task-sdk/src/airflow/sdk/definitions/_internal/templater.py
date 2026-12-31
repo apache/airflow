@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import datetime
+import functools
 import logging
 import os
 from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
@@ -118,12 +119,30 @@ def _has_nested_literal(value: Any, seen: set[int]) -> bool:
     return False
 
 
+# Special methods the view forwards when the wrapped object's type defines them.
+# Python looks these up on the type, so ``__getattr__`` cannot forward them.
+_FORWARDED_SPECIAL_METHODS = (
+    "__iter__",
+    "__next__",
+    "__reversed__",
+    "__len__",
+    "__getitem__",
+    "__contains__",
+    "__bool__",
+    "__eq__",
+    "__ne__",
+    "__hash__",
+)
+
+
 class _UnwrappedView:
     """
     A read-only view of an object, with the literals on its template fields unwrapped.
 
     Attributes are read from the original at access time, so a field that renders
-    in place later shows its rendered value, as it does on the original.
+    in place later shows its rendered value, as it does on the original. A subclass
+    made by :func:`_get_view_class` also forwards the special methods the original's
+    type defines, so a template can still iterate over or index into the object.
     """
 
     __slots__ = ("_original",)
@@ -132,6 +151,9 @@ class _UnwrappedView:
         object.__setattr__(self, "_original", original)
 
     def __getattr__(self, name: str) -> Any:
+        # Special names are looked up while copying and pickling, before ``_original`` is set.
+        if name.startswith("__"):
+            raise AttributeError(name)
         original = self._original
         value = getattr(original, name)
         if name in original.template_fields:
@@ -141,11 +163,39 @@ class _UnwrappedView:
     def __setattr__(self, name: str, value: Any) -> None:
         raise AttributeError(f"{type(self).__name__!r} object is read-only")
 
+    def __reduce__(self):
+        return _make_view, (self._original,)
+
     def __repr__(self) -> str:
         return repr(self._original)
 
     def __str__(self) -> str:
         return str(self._original)
+
+
+def _make_forwarder(name: str) -> Callable[..., Any]:
+    def forward(self: _UnwrappedView, *args: Any, **kwargs: Any) -> Any:
+        return getattr(self._original, name)(*args, **kwargs)
+
+    forward.__name__ = name
+    return forward
+
+
+@functools.cache
+def _get_view_class(original_type: type) -> type[_UnwrappedView]:
+    namespace: dict[str, Any] = {"__slots__": ()}
+    for name in _FORWARDED_SPECIAL_METHODS:
+        method = getattr(original_type, name, None)
+        if method is None:
+            if name == "__hash__":
+                namespace[name] = None  # Defining ``__eq__`` without ``__hash__`` makes a type unhashable.
+        elif method is not getattr(object, name, None):
+            namespace[name] = _make_forwarder(name)
+    return type(f"_UnwrappedView[{original_type.__name__}]", (_UnwrappedView,), namespace)
+
+
+def _make_view(original: HasTemplateFields) -> _UnwrappedView:
+    return _get_view_class(type(original))(original)
 
 
 def unwrap_literals(value: Any) -> Any:
@@ -168,7 +218,7 @@ def unwrap_literals(value: Any) -> Any:
             return leaf.value
         if isinstance(leaf, HasTemplateFields) and not isinstance(leaf, type):
             if _has_nested_literal(leaf, set()):
-                return _UnwrappedView(leaf)
+                return _make_view(leaf)
         return leaf
 
     return map_template_leaves(value, unwrap_leaf)
