@@ -17,8 +17,19 @@
  * under the License.
  */
 
-export const trimText = (text: string, charLimit: number): { isTrimmed: boolean; trimmedText: string } => {
-  const isTrimmed = text.length > charLimit;
+const segmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 
-  return { isTrimmed, trimmedText: isTrimmed ? `${text.slice(0, charLimit)}...` : text };
+export const trimText = (text: string, charLimit: number): { isTrimmed: boolean; trimmedText: string } => {
+  if (text.length > charLimit) {
+    let count = 0;
+
+    for (const { index } of segmenter.segment(text)) {
+      if (count === charLimit) {
+        return { isTrimmed: true, trimmedText: `${text.slice(0, index)}...` };
+      }
+      count++;
+    }
+  }
+
+  return { isTrimmed: false, trimmedText: text };
 };
