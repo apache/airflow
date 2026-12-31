@@ -25,7 +25,11 @@ from unittest import mock
 import fsspec
 import pytest
 
-from airflow.exceptions import AirflowProviderDeprecationWarning
+from airflow.exceptions import (
+    AirflowProviderDeprecationWarning,
+    AirflowTaskTerminated,
+    AirflowTaskTimeout,
+)
 from airflow.providers.common.compat.openlineage.facet import Dataset
 from airflow.providers.common.io import path_copy
 from airflow.providers.common.io.operators.file_transfer import FileTransferOperator
@@ -717,6 +721,7 @@ class TestKeepPreviousTransfer:
             op.keep_previous_transfer(print, reason=reason, removal_release=removal_release)
 
 
+COPY_OBJECT = "airflow.providers.common.io.operators.file_transfer.copy_object"
 PUBLISH = "airflow.providers.common.io.operators.file_transfer.publish_transfer_stats"
 
 
@@ -814,6 +819,21 @@ class TestFileTransferOperatorTransferStats:
         assert stats.status == "failed"
         assert (stats.files_written, stats.bytes_written) == (None, None)
         assert stats.destination_uri == f"{memory_prefix}/b.txt"
+
+    @pytest.mark.parametrize("error", [AirflowTaskTimeout, AirflowTaskTerminated])
+    @mock.patch(COPY_OBJECT, autospec=True)
+    @mock.patch(PUBLISH, autospec=True)
+    def test_interrupted_task_reports_failed(self, publish, copy_object, memory_prefix, error):
+        _write(memory_prefix, {"a.txt": b"hello"})
+        copy_object.side_effect = error("stopped")
+        op = FileTransferOperator(task_id="t", src=f"{memory_prefix}/a.txt", dst=f"{memory_prefix}/b.txt")
+
+        with pytest.raises(error, match="stopped"):
+            op.execute(context={"ti": mock.sentinel.ti})
+
+        stats = _published(publish)
+        assert stats.status == "failed"
+        assert (stats.files_written, stats.bytes_written) == (None, None)
 
     @mock.patch(PUBLISH, autospec=True)
     def test_previous_transfer_publishes_nothing(self, publish, memory_prefix):

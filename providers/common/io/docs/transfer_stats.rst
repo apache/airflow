@@ -73,7 +73,8 @@ Operators that publish them
 
 :class:`~airflow.providers.common.io.operators.file_transfer.FileTransferOperator` reports the files
 it copied and their bytes, as one stream without a name; keys it skips count as neither. A failed
-copy reports ``status="failed"`` and no counts, because part of it may have been written. See
+copy, including one stopped by ``execution_timeout``, reports ``status="failed"`` and no counts,
+because part of it may have been written. See
 :ref:`howto/operator:FileTransferOperator`.
 
 Example

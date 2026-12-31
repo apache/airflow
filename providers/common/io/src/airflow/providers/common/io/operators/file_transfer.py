@@ -21,7 +21,7 @@ import time
 import warnings
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any, Literal, final
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple, final
 
 from airflow.exceptions import AirflowProviderDeprecationWarning
 from airflow.providers.common.io.path_copy import (
@@ -55,6 +55,14 @@ else:
 # fsspec protocols whose OpenLineage namespace uses another scheme: GCS is always ``gs://``,
 # ``s3a`` is S3, and a path without a scheme is a local file.
 _OPENLINEAGE_SCHEMES = {"gcs": "gs", "s3a": "s3", "": "file"}
+
+
+class _CopyResult(NamedTuple):
+    """What one copy returns from ``execute`` and moved; ``size`` is ``None`` when unknown."""
+
+    result: list[str] | None
+    files: int
+    size: int | None
 
 
 class FileTransferOperator(BaseOperator):
@@ -245,18 +253,19 @@ class FileTransferOperator(BaseOperator):
         started_at = datetime.now(UTC)
         start = time.monotonic()
         try:
-            result, files, size = self._transfer(context)
-        except Exception:
+            copied = self._transfer(context)
+        except BaseException:
+            # A task timeout or termination is not an ``Exception``.
             self._publish_stats(context, started_at, start, status="failed")
             raise
-        counts: TransferCounts = {"files_read": files, "files_written": files}
-        if size is not None:
-            counts.update({"bytes_read": size, "bytes_written": size})
+        counts: TransferCounts = {"files_read": copied.files, "files_written": copied.files}
+        if copied.size is not None:
+            counts.update({"bytes_read": copied.size, "bytes_written": copied.size})
         self._publish_stats(context, started_at, start, status="success", counts=counts)
-        return result
+        return copied.result
 
-    def _transfer(self, context: Context) -> tuple[list[str] | None, int, int | None]:
-        """Copy, and return the return value of ``execute``, the files copied and their bytes."""
+    def _transfer(self, context: Context) -> _CopyResult:
+        """Copy, and return what ``execute`` returns and reports."""
         src: ObjectStoragePath = self._get_path(self.src, self.source_conn_id)
         dst: ObjectStoragePath = self._get_path(self.dst, self.dst_conn_id)
 
@@ -274,7 +283,9 @@ class FileTransferOperator(BaseOperator):
             self.log.info("Copied %d object(s) from %s to %s", len(self._copied), src, dst)
             sizes = [item.size for item in self._copied]
             total = None if None in sizes else sum(sizes)  # type: ignore[arg-type]
-            return [str(item.destination) for item in self._copied], len(self._copied), total
+            return _CopyResult(
+                result=[str(item.destination) for item in self._copied], files=len(self._copied), size=total
+            )
 
         if self.match_glob is not None or not self.keep_structure:
             raise ValueError("match_glob and keep_structure only apply when src is a directory or prefix")
@@ -298,13 +309,13 @@ class FileTransferOperator(BaseOperator):
             if exists:
                 if if_exists == "skip":
                     self.log.info("Destination %s already exists; skipping", dst)
-                    return None, 0, 0
+                    return _CopyResult(result=None, files=0, size=0)
                 raise ValueError(f"Destination {dst} already exists")
 
         if not has_options and self._names_directory(dst, dst.fs):
             # ``ObjectStoragePath.copy`` picks the key inside the directory per backend.
             src.copy(dst)
-            return None, 1, self._get_size(src, source_fs)
+            return _CopyResult(result=None, files=1, size=self._get_size(src, source_fs))
         # ``ObjectStoragePath.copy`` reported these to the hook lineage collector; keep doing so.
         from airflow.providers.common.compat.lineage.hook import get_hook_lineage_collector
 
@@ -312,7 +323,7 @@ class FileTransferOperator(BaseOperator):
         collector.add_input_asset(context=src, uri=str(src))
         collector.add_output_asset(context=dst, uri=str(dst))
         copy_object(src, dst, chunk_size=self.chunk_size, source_fs=source_fs, destination_fs=destination_fs)
-        return None, 1, self._get_size(src, source_fs)
+        return _CopyResult(result=None, files=1, size=self._get_size(src, source_fs))
 
     def _get_size(self, src: ObjectStoragePath, source_fs: Any) -> int | None:
         """Return the size of the copied file, or ``None``: the stats never fail the copy."""

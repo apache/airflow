@@ -24,8 +24,10 @@ from airflow import DAG
 from airflow.providers.common.compat.sdk import BaseOperator
 from airflow.providers.common.io.transfer_stats import (
     XCOM_KEY,
+    TransferCounts,
     TransferStats,
     build_lineage,
+    build_transfer_stats,
     load_streams,
     publish_transfer_stats,
 )
@@ -68,20 +70,23 @@ class CsvCopyOperator(BaseOperator):
         self.dst.parent.mkdir(parents=True, exist_ok=True)
         self.dst.write_bytes(data)
         rows = max(data.count(b"\n") - 1, 0)
-        self.stats = TransferStats(
+        counts: TransferCounts = {
+            "rows_read": rows,
+            "rows_written": rows,
+            "bytes_read": len(data),
+            "bytes_written": len(data),
+            "files_read": 1,
+            "files_written": 1,
+        }
+        self.stats = build_transfer_stats(
+            counts,
+            status="success",
             stream="orders",
             source_uri=str(self.src),
             destination_uri=str(self.dst),
-            rows_read=rows,
-            rows_written=rows,
-            bytes_read=len(data),
-            bytes_written=len(data),
-            files_read=1,
-            files_written=1,
             started_at=started.isoformat(),
             ended_at=datetime.now(UTC).isoformat(),
             duration_s=time.monotonic() - start,
-            status="success",
         )
         publish_transfer_stats(context, [self.stats])
 
