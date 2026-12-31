@@ -3090,17 +3090,6 @@ def lock_dag_runs(session: Session, run_keys: Iterable[tuple[str, str]], *, refr
         .with_for_update()
         .execution_options(populate_existing=refresh)
     ).all()
-    if not refresh:
-        # Any DagRun already in the identity map was loaded before this lock was acquired;
-        # expire clean instances so subsequent reads see the committed row under the lock.
-        wanted_set = set(wanted)
-        for obj in list(session.identity_map.values()):
-            if (
-                isinstance(obj, DagRun)
-                and (obj.dag_id, obj.run_id) in wanted_set
-                and obj not in session.dirty
-            ):
-                session.expire(obj)
     # A savepoint's rollback releases the locks taken inside it, so they are recorded per savepoint.
     transaction = session.get_nested_transaction() or session.get_transaction()
     session.info[_LOCKED_DAG_RUNS_KEY] = (transaction, held | frozenset(wanted))

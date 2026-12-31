@@ -2771,50 +2771,6 @@ def test_dag_clear_requeues_run_that_finished_while_waiting_for_dagrun_lock(
     assert all(ti.state is None for ti in refreshed_dr.get_task_instances(session=session))
 
 
-def test_clear_task_instances_for_runs_refreshes_preloaded_dr_and_ti_after_lock(dag_maker, session, mocker):
-    with dag_maker("clear_for_runs_refreshes_ti_and_dr", serialized=True):
-        EmptyOperator(task_id="task")
-    dr = dag_maker.create_dagrun(state=DagRunState.RUNNING)
-    ti = dr.get_task_instance("task", session=session)
-    ti.state = TaskInstanceState.RUNNING
-    session.commit()
-
-    # Load TI (and joined DagRun) before clear_task_instances_for_runs acquires lock_dag_runs.
-    loaded_ti = session.scalar(select(TI).where(TI.id == ti.id))
-    assert loaded_ti.state == TaskInstanceState.RUNNING
-    assert loaded_ti.dag_run.state == DagRunState.RUNNING
-
-    bind = session.get_bind()
-    execute = Session._execute_internal
-    raced = False
-
-    def commit_scheduler_failure(request_session, statement, *args, **kwargs):
-        nonlocal raced
-        run_lock = (
-            isinstance(statement, Select)
-            and statement._for_update_arg is not None
-            and any(getattr(table, "name", None) == "dag_run" for table in statement.get_final_froms())
-        )
-        if run_lock and not raced:
-            raced = True
-            with Session(bind=bind) as other:
-                other_ti = other.get(TI, ti.id)
-                other_ti.state = TaskInstanceState.FAILED
-                other_ti.dag_run.state = DagRunState.FAILED
-                other.commit()
-        return execute(request_session, statement, *args, **kwargs)
-
-    mocker.patch.object(Session, "_execute_internal", autospec=True, side_effect=commit_scheduler_failure)
-    clear_task_instances_for_runs([loaded_ti], session=session, prevent_running_task=True)
-    session.commit()
-
-    assert raced
-    session.expire_all()
-    refreshed_dr = session.scalar(select(DagRun).where(DagRun.id == dr.id))
-    assert refreshed_dr.state == DagRunState.QUEUED
-    assert refreshed_dr.get_task_instance("task", session=session).state is None
-
-
 def test_direct_clear_task_instances_refreshes_preloaded_clean_dag_run(dag_maker, session):
     with dag_maker("direct_clear_refreshes_dr", serialized=True):
         EmptyOperator(task_id="task")

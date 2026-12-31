@@ -7022,37 +7022,6 @@ def test_lock_dag_runs_locks_again_after_a_savepoint_rolls_back(session, two_run
     assert locked_dag_run_keys == [[first], [first]]
 
 
-def test_lock_dag_runs_expires_preloaded_clean_dag_run(dag_maker, session):
-    with dag_maker("lock_expires_clean_dr", serialized=True):
-        EmptyOperator(task_id="task")
-    dr = dag_maker.create_dagrun(state=DagRunState.RUNNING)
-    session.commit()
-    assert dr.state == DagRunState.RUNNING
-
-    with Session(bind=session.get_bind()) as other:
-        other_dr = other.scalar(select(DagRun).where(DagRun.dag_id == dr.dag_id, DagRun.run_id == dr.run_id))
-        other_dr.state = DagRunState.FAILED
-        other.commit()
-
-    lock_dag_runs(session, [(dr.dag_id, dr.run_id)])
-
-    assert dr.state == DagRunState.FAILED
-
-
-def test_lock_dag_runs_preserves_dirty_dag_run(dag_maker, session):
-    with dag_maker("lock_preserves_dirty_dr", serialized=True):
-        EmptyOperator(task_id="task")
-    dr = dag_maker.create_dagrun(state=DagRunState.RUNNING)
-    session.commit()
-
-    dr.state = DagRunState.FAILED
-    assert dr in session.dirty
-
-    lock_dag_runs(session, [(dr.dag_id, dr.run_id)])
-
-    assert dr.state == DagRunState.FAILED
-
-
 @mock.patch.object(TI, "are_dependencies_met", autospec=True)
 def test_task_instance_scheduling_decisions_skips_retry_not_yet_due(mock_deps_met, dag_maker, session):
     with dag_maker(session=session):
