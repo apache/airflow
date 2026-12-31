@@ -121,6 +121,22 @@ The executable example below still imports the compatibility name
     :start-after: [START how_to_cloud_dataproc_create_cluster_operator]
     :end-before: [END how_to_cloud_dataproc_create_cluster_operator]
 
+Instead of a dictionary, ``cluster_config`` can be the path of a ``.yaml`` or ``.yml`` file that
+``gcloud dataproc clusters export`` wrote for an existing cluster:
+
+.. code-block:: python
+
+    DataprocCreateClusterOperator(
+        task_id="create_cluster_from_file",
+        project_id=PROJECT_ID,
+        region=REGION,
+        cluster_name=CLUSTER_NAME,
+        cluster_config="/opt/airflow/dags/configs/cluster.yaml",
+    )
+
+Only the ``config`` section of the file is used. Pass labels through the ``labels`` parameter. The file is read
+when the Dag is parsed, so it must exist on the Dag processor and on the workers. The values in it can be templated.
+
 Managed Spark on GKE deploys Managed Spark virtual clusters on a GKE cluster. Unlike Managed Spark on Compute Engine clusters,
 Managed Spark on GKE virtual clusters do not include separate main and worker VMs. Instead, when you create a Managed Spark on
 GKE virtual cluster, Managed Spark on GKE creates node pools within a GKE cluster. Managed Spark on GKE jobs are run as pods on

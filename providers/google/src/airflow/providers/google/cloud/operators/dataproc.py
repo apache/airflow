@@ -20,6 +20,7 @@
 from __future__ import annotations
 
 import inspect
+import json
 import re
 import time
 import uuid
@@ -30,10 +31,11 @@ from enum import Enum
 from functools import cached_property
 from typing import TYPE_CHECKING, Any
 
+import yaml
 from google.api_core.exceptions import AlreadyExists, NotFound
 from google.api_core.gapic_v1.method import DEFAULT, _MethodDefault
 from google.api_core.retry import Retry, exponential_sleep_generator
-from google.cloud.dataproc_v1 import Batch, Cluster, ClusterStatus, JobStatus
+from google.cloud.dataproc_v1 import Batch, Cluster, ClusterConfig, ClusterStatus, JobStatus
 
 from airflow.exceptions import AirflowProviderDeprecationWarning
 from airflow.providers.common.compat.sdk import AirflowException, AirflowTaskTimeout, conf, timezone
@@ -653,7 +655,10 @@ class DataprocCreateClusterOperator(GoogleCloudBaseOperator):
         values to parameter of DataprocCreateCluster operator.
     :param cluster_config: Required. The cluster config to create.
         If a dict is provided, it must be of the same form as the protobuf message
-        :class:`~google.cloud.dataproc_v1.types.ClusterConfig`
+        :class:`~google.cloud.dataproc_v1.types.ClusterConfig`.
+        If a string ending in ``.yaml`` or ``.yml`` is provided, it is the path of a file written by
+        ``gcloud dataproc clusters export``. Only the ``config`` section of that file is used.
+        The file is read when the Dag is parsed, so the path itself cannot be templated.
     :param virtual_cluster_config: Optional. The virtual cluster config, used when creating a Dataproc
         cluster that does not directly control the underlying compute resources, for example, when creating a
         `Dataproc-on-GKE cluster
@@ -705,7 +710,7 @@ class DataprocCreateClusterOperator(GoogleCloudBaseOperator):
         cluster_name: str,
         region: str,
         project_id: str = PROVIDE_PROJECT_ID,
-        cluster_config: dict | Cluster | None = None,
+        cluster_config: dict | Cluster | str | None = None,
         virtual_cluster_config: dict | None = None,
         labels: dict | None = None,
         request_id: str | None = None,
@@ -760,6 +765,25 @@ class DataprocCreateClusterOperator(GoogleCloudBaseOperator):
         self.deferrable = deferrable
         self.polling_interval_seconds = polling_interval_seconds
         self.num_retries_if_resource_is_not_ready = num_retries_if_resource_is_not_ready
+        self._is_cluster_config_from_file = False
+
+    def prepare_template(self) -> None:
+        if not isinstance(self.cluster_config, str) or not self.cluster_config.endswith((".yaml", ".yml")):
+            return
+        path = self.cluster_config
+        with open(path) as file:
+            exported_cluster = yaml.safe_load(file)
+        if not isinstance(exported_cluster, dict) or not isinstance(exported_cluster.get("config"), dict):
+            raise ValueError(f"The cluster config file {path} must contain a `config` mapping")
+        self.cluster_config = exported_cluster["config"]
+        self._is_cluster_config_from_file = True
+
+    def _get_cluster_config(self) -> dict | Cluster | ClusterConfig | str | None:
+        if self._is_cluster_config_from_file:
+            # An export uses the JSON form of the message (camelCase names, durations such as "1800s"),
+            # which the client does not accept as a dict.
+            return ClusterConfig.from_json(json.dumps(self.cluster_config))
+        return self.cluster_config
 
     def _create_cluster(self, hook: DataprocHook):
         return hook.create_cluster(
@@ -767,7 +791,7 @@ class DataprocCreateClusterOperator(GoogleCloudBaseOperator):
             region=self.region,
             cluster_name=self.cluster_name,
             labels=self.labels,
-            cluster_config=self.cluster_config,
+            cluster_config=self._get_cluster_config(),
             virtual_cluster_config=self.virtual_cluster_config,
             request_id=self.request_id,
             retry=self.retry,
