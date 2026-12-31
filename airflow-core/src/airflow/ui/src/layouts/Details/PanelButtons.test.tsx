@@ -108,15 +108,22 @@ describe("PanelButtons", () => {
   });
 
   it.each([
-    { afterG: [["graph"]], graphAsTab: false, views: ["showGridShortcut", "showGantt", "showGraphShortcut"] },
-    { afterG: [], graphAsTab: true, views: ["showGrid", "showGantt"] },
-  ])("offers the Graph view and its shortcut unless it is a tab: $graphAsTab", (testCase) => {
+    {
+      afterG: [["graph"]],
+      graphAsTab: false,
+      path: "/dags/my_dag/runs/run_1",
+      views: ["showGridShortcut", "showGantt", "showGraphShortcut"],
+    },
+    { afterG: [], graphAsTab: true, path: "/dags/my_dag/runs/run_1", views: ["showGrid", "showGantt"] },
+    // Without a run there is no Gantt either, and one button is not a choice.
+    { afterG: [], graphAsTab: true, path: "/dags/my_dag", views: [] },
+  ])("offers the views and the Graph shortcut on $path with the Graph as a tab: $graphAsTab", (testCase) => {
     const setDagView = vi.fn();
 
     localStorage.setItem(GRAPH_AS_TAB_KEY, JSON.stringify(testCase.graphAsTab));
     render(
       <BaseWrapper>
-        <MemoryRouter initialEntries={["/dags/my_dag/runs/run_1"]}>
+        <MemoryRouter initialEntries={[testCase.path]}>
           <Routes>
             <Route
               element={
@@ -131,7 +138,7 @@ describe("PanelButtons", () => {
                   showVersionIndicatorMode={VersionIndicatorOptions.ALL}
                 />
               }
-              path="/dags/:dagId/runs/:runId"
+              path="/dags/:dagId/runs?/:runId?"
             />
           </Routes>
         </MemoryRouter>
@@ -140,7 +147,7 @@ describe("PanelButtons", () => {
 
     expect(
       screen
-        .getAllByRole("button", { name: /panel\.buttons\.show/u })
+        .queryAllByRole("button", { name: /panel\.buttons\.show/u })
         .map((button) => button.getAttribute("aria-label")),
     ).toEqual(testCase.views.map((view) => `dag:panel.buttons.${view}`));
 

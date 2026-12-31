@@ -177,11 +177,15 @@ export const PanelButtons = ({
           },
         ]
       : []),
-    {
-      label: <MdOutlineAccountTree />,
-      title: translate("dag:panel.buttons.showGraphShortcut"),
-      value: "graph",
-    },
+    ...(graphAsTab
+      ? []
+      : [
+          {
+            label: <MdOutlineAccountTree />,
+            title: translate("dag:panel.buttons.showGraphShortcut"),
+            value: "graph" as const,
+          },
+        ]),
   ];
 
   const handleDagViewChange = (view: DagView) => {
@@ -207,15 +211,17 @@ export const PanelButtons = ({
   return (
     <Box position="relative" width="100%" zIndex={1}>
       <Flex justifyContent="space-between">
-        <ButtonGroupToggle
-          bg="bg"
-          borderRadius="md"
-          isIcon
-          onChange={handleDagViewChange}
-          options={graphAsTab ? dagViewOptions.filter(({ value }) => value !== "graph") : dagViewOptions}
-          value={dagView}
-        />
-        <Flex alignItems="center" gap={1} justifyContent="space-between">
+        {dagViewOptions.length > 1 && (
+          <ButtonGroupToggle
+            bg="bg"
+            borderRadius="md"
+            isIcon
+            onChange={handleDagViewChange}
+            options={dagViewOptions}
+            value={dagView}
+          />
+        )}
+        <Flex alignItems="center" gap={1} justifyContent="space-between" ms="auto">
           {dagView !== "graph" && <RunTypeLegend />}
           <ToggleGroups bg="bg" borderRadius="md" />
           {dagView === "graph" && <GraphTaskFilters />}
