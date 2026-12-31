@@ -35,11 +35,10 @@ from typing import TYPE_CHECKING, Any
 import attrs
 
 from airflow.sdk.importers.yaml_importer.models._document import Group, Task
-from airflow.sdk.importers.yaml_importer.models._mapping import ExpandPlaceholder, ExpandRef, KwargsListSource
 from airflow.sdk.importers.yaml_importer.models._values import ArgRef, Literal, MappedArgRef, XComRef
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator, Mapping, MutableMapping
+    from collections.abc import Iterator, MutableMapping
 
     from airflow.sdk.importers.yaml_importer.models._document import DagDocument
 
@@ -268,14 +267,8 @@ def _check_mapped_groups(root: Node) -> None:
 
 
 def _is_mapped(node: Node) -> bool:
-    """Whether ``$expand`` maps the task or group *node*, as its key or on an argument."""
-    if isinstance(item := node.item, Task):
-        args: Mapping[str, Any] = item.arguments
-    elif isinstance(item, Group):
-        args = item.with_
-    else:
-        return False
-    return item.expand_kwargs is not None or any(isinstance(v, ExpandRef) for v in args.values())
+    """Whether ``$expand`` maps the task or group *node*."""
+    return node.item is not None and node.item.get_expansion() is not None
 
 
 def _get_group_bindings(node: Node) -> dict[str, Any]:
@@ -286,30 +279,21 @@ def _get_group_bindings(node: Node) -> dict[str, Any]:
     task reads it, so it binds a :class:`MappedArgRef`.
     """
     group = node.group
+    expansion = group.get_expansion()
     source_refs = list(group.iter_expand_xcom_refs())
-    rows = group.expand_kwargs.root if isinstance(group.expand_kwargs, KwargsListSource) else []
     return {
         name: (
             MappedArgRef(
                 group_id=str(node.dag_id),
                 name=name,
                 source_refs=source_refs,
-                missing_from=_find_elements_missing(rows, name),
+                missing_from=expansion.find_elements_missing(name),
             )
-            if isinstance(value, (ExpandRef, ExpandPlaceholder))
+            if expansion is not None and name in expansion.names
             else value
         )
         for name, value in group.with_.items()
     }
-
-
-def _find_elements_missing(rows: list[Any], name: str) -> list[int]:
-    """Return the indexes of literal ``$expand`` mappings that lack *name*."""
-    return [
-        i
-        for i, row in enumerate(rows)
-        if isinstance(row, Literal) and isinstance(row.root, dict) and name not in row.root
-    ]
 
 
 def _bind_arguments(node: Node, *, scopes: list[dict[str, Any]]) -> None:

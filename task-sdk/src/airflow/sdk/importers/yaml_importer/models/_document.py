@@ -40,6 +40,7 @@ from pydantic import (
 from airflow.sdk.bases.xcom import BaseXCom
 from airflow.sdk.definitions.taskgroup import TaskGroup
 from airflow.sdk.importers.yaml_importer.coercion import FieldCoercer
+from airflow.sdk.importers.yaml_importer.models._expansion import Expansion, build_expansion
 from airflow.sdk.importers.yaml_importer.models._mapping import (
     ExpandPlaceholder,
     ExpandRef,
@@ -295,6 +296,10 @@ class Task(BaseModel):
     def arguments(self) -> dict[str, OperatorArgumentValue] | dict[str, HandlerArgumentValue]:
         """The task's arguments: ``run:`` on a ``run:`` task, else ``with:``."""
         return self.run if self.run is not None else self.with_
+
+    def get_expansion(self) -> Expansion | None:
+        """Return what maps the task, or None if it is not mapped."""
+        return build_expansion(self.arguments, self.expand_kwargs)
 
     @model_validator(mode="after")
     def _check_mapping(self):
@@ -624,13 +629,14 @@ class Group(BaseModel):
     def set_dag_id(self, dag_id: str) -> None:
         self._dag_group_id = dag_id
 
+    def get_expansion(self) -> Expansion | None:
+        """Return what maps the group, or None if it is not mapped."""
+        return build_expansion(self.with_, self.expand_kwargs)
+
     def iter_expand_xcom_refs(self) -> Iterator[XComRef]:
         """Yield every XCom reference the group expands over."""
-        for value in self.with_.values():
-            if isinstance(value, ExpandRef):
-                yield from value.iter_xcom_refs()
-        if (source := self.expand_kwargs) is not None:
-            yield from source.iter_xcom_refs()
+        if (expansion := self.get_expansion()) is not None:
+            yield from expansion.iter_xcom_refs()
 
     def iter_xcom_refs(self) -> Iterator[XComRef]:
         """Yield each XCom reference in the group's arguments, mapped or not."""
