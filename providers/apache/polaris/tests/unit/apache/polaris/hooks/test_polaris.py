@@ -19,6 +19,7 @@ from __future__ import annotations
 import base64
 import contextlib
 import json
+import logging
 import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import ClassVar
@@ -214,10 +215,10 @@ class TestTokens:
     def test_token_is_cached_then_refreshed_before_expiry(self, fake_polaris, polaris_conn):
         hook = PolarisHook(polaris_conn())
         now = time.monotonic()
-        with mock.patch(f"{HOOK_MODULE}.time.monotonic", return_value=now):
+        with mock.patch(f"{HOOK_MODULE}.time.monotonic", return_value=now, autospec=True):
             assert hook.get_token() == "tok-1"
             assert hook.get_token() == "tok-1"
-        with mock.patch(f"{HOOK_MODULE}.time.monotonic", return_value=now + 3600 - 59):
+        with mock.patch(f"{HOOK_MODULE}.time.monotonic", return_value=now + 3600 - 59, autospec=True):
             assert hook.get_token() == "tok-2"  # inside the 60 s refresh margin
         assert hook.get_token(force_refresh=True) == "tok-3"
 
@@ -1964,7 +1965,7 @@ class TestIcebergCatalog:
         assert props["audience"] == "aud"
         assert "auth" not in props
 
-    @mock.patch.object(PolarisCatalogHook, "log", new_callable=mock.PropertyMock)
+    @mock.patch.object(PolarisCatalogHook, "log", spec=logging.Logger)
     def test_oidc_with_custom_tls_uses_credential_flow(self, mock_log, polaris_conn):
         # pyiceberg's OAuth2 manager would request tokens without the connection's CA bundle.
         props = PolarisCatalogHook(
@@ -1973,7 +1974,7 @@ class TestIcebergCatalog:
         assert "auth" not in props
         assert props["credential"] == "client-id:s3cr3t"
         assert props["ssl"] == {"cabundle": "/ca.pem"}
-        warning = mock_log.return_value.warning
+        warning = mock_log.warning
         warning.assert_called_once()
         assert "client_secret_post" in warning.call_args.args[0]
 

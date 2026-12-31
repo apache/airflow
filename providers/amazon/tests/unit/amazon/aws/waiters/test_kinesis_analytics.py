@@ -48,7 +48,7 @@ class TestKinesisAnalyticsV2ApplicationStartWaiter(TestKinesisAnalyticsV2CustomW
 
     @pytest.fixture
     def mock_describe_application(self):
-        with mock.patch.object(self.client, "describe_application") as mock_getter:
+        with mock.patch.object(self.client, "describe_application", autospec=True) as mock_getter:
             yield mock_getter
 
     @pytest.mark.parametrize("state", KinesisAnalyticsV2StartApplicationCompletedSensor.SUCCESS_STATES)
@@ -80,7 +80,7 @@ class TestKinesisAnalyticsV2ApplicationStopWaiter(TestKinesisAnalyticsV2CustomWa
 
     @pytest.fixture
     def mock_describe_application(self):
-        with mock.patch.object(self.client, "describe_application") as mock_getter:
+        with mock.patch.object(self.client, "describe_application", autospec=True) as mock_getter:
             yield mock_getter
 
     @pytest.mark.parametrize("state", KinesisAnalyticsV2StopApplicationCompletedSensor.SUCCESS_STATES)

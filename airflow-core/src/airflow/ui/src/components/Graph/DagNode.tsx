@@ -61,7 +61,7 @@ export const DagNode = ({
           <DagIcon />
           <TogglePause
             dagId={dag?.dag_id ?? label}
-            disabled={!Boolean(dag)}
+            disabled={!dag}
             hasUnfinishedRuns={unfinishedRuns === undefined ? undefined : unfinishedRuns.dag_runs.length > 0}
             isPaused={dag?.is_paused}
             schedulingState={dag?.scheduling_state}

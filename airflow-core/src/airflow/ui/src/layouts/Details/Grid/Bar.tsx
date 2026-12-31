@@ -69,7 +69,7 @@ export const Bar = ({ max, onClick, run, showVersionIndicatorMode }: Props) => {
         height={BAR_HEIGHT}
         justifyContent="center"
         onClick={onClick}
-        pb="2px"
+        pb={0.5}
         px="5px"
         width="18px"
         zIndex={1}

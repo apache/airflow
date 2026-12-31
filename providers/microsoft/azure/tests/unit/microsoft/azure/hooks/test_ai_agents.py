@@ -20,7 +20,12 @@ from __future__ import annotations
 from unittest import mock
 
 import pytest
+from azure.ai.projects import AIProjectClient
+from azure.ai.projects.aio import AIProjectClient as AsyncAIProjectClient
+from azure.ai.projects.aio.operations import AgentsOperations as AsyncAgentsOperations
+from azure.ai.projects.operations import AgentsOperations
 from azure.core.exceptions import ResourceNotFoundError
+from azure.identity.aio import DefaultAzureCredential as AsyncDefaultAzureCredential
 
 from airflow.models import Connection
 from airflow.providers.microsoft.azure.hooks.ai_agents import (
@@ -48,7 +53,7 @@ BLUEPRINT_REFERENCE = {"type": "ManagedAgentIdentityBlueprint", "blueprint_id": 
 @pytest.fixture
 def hook_with_mocked_client():
     hook = AzureAIAgentsHook(azure_ai_agents_conn_id=CONN_ID)
-    hook._sync_client = mock.MagicMock()
+    hook._sync_client = mock.MagicMock(spec=AIProjectClient, agents=mock.MagicMock(spec=AgentsOperations))
     return hook
 
 
@@ -373,7 +378,7 @@ class TestAzureAIAgentsAsyncHook:
 
     @mock.patch(f"{MODULE}.get_async_default_azure_credential", autospec=True)
     @mock.patch(f"{MODULE}.AsyncAIProjectClient", autospec=True)
-    @mock.patch(f"{MODULE}.get_async_connection")
+    @mock.patch(f"{MODULE}.get_async_connection", autospec=True)
     async def test_get_async_conn(self, mock_get_connection, mock_client_cls, mock_default_credential):
         mock_get_connection.return_value = Connection(
             conn_id=CONN_ID, conn_type="azure_ai_agents", host=ENDPOINT
@@ -397,7 +402,7 @@ class TestAzureAIAgentsAsyncHook:
 
     @mock.patch(f"{MODULE}.AsyncClientSecretCredential", autospec=True)
     @mock.patch(f"{MODULE}.AsyncAIProjectClient", autospec=True)
-    @mock.patch(f"{MODULE}.get_async_connection")
+    @mock.patch(f"{MODULE}.get_async_connection", autospec=True)
     async def test_get_async_conn_uses_client_secret_credential(
         self, mock_get_connection, mock_client_cls, mock_credential_cls
     ):
@@ -433,9 +438,9 @@ class TestAzureAIAgentsAsyncHook:
 
     async def test_async_get_agent_version(self):
         hook = AzureAIAgentsAsyncHook(azure_ai_agents_conn_id=CONN_ID)
-        client = mock.MagicMock()
-        client.agents.get_version = mock.AsyncMock(return_value={"version": "1"})
-        hook.get_async_conn = mock.AsyncMock(return_value=client)
+        client = mock.MagicMock(spec=AsyncAIProjectClient, agents=mock.MagicMock(spec=AsyncAgentsOperations))
+        client.agents.get_version.return_value = {"version": "1"}
+        hook.get_async_conn = mock.create_autospec(hook.get_async_conn, return_value=client)
 
         result = await hook.async_get_agent_version(agent_name=AGENT_NAME, agent_version="1")
 
@@ -444,10 +449,8 @@ class TestAzureAIAgentsAsyncHook:
 
     async def test_close(self):
         hook = AzureAIAgentsAsyncHook(azure_ai_agents_conn_id=CONN_ID)
-        client = mock.MagicMock(spec=["close"])
-        client.close = mock.AsyncMock()
-        credential = mock.MagicMock(spec=["close"])
-        credential.close = mock.AsyncMock()
+        client = mock.AsyncMock(spec=AsyncAIProjectClient)
+        credential = mock.AsyncMock(spec=AsyncDefaultAzureCredential)
         hook._async_client = client
         hook._async_credential = credential
 
@@ -460,10 +463,9 @@ class TestAzureAIAgentsAsyncHook:
 
     async def test_close_closes_credential_when_client_close_fails(self):
         hook = AzureAIAgentsAsyncHook(azure_ai_agents_conn_id=CONN_ID)
-        client = mock.MagicMock(spec=["close"])
-        client.close = mock.AsyncMock(side_effect=RuntimeError("client close failed"))
-        credential = mock.MagicMock(spec=["close"])
-        credential.close = mock.AsyncMock()
+        client = mock.AsyncMock(spec=AsyncAIProjectClient)
+        client.close.side_effect = RuntimeError("client close failed")
+        credential = mock.AsyncMock(spec=AsyncDefaultAzureCredential)
         hook._async_client = client
         hook._async_credential = credential
 

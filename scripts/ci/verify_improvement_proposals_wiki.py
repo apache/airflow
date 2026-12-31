@@ -111,7 +111,11 @@ AIP_TREE = ProposalTree(
     "AIP",
     "89066602",
     "airflow-improvement-proposal",
-    build_state_folders("462816682", "462816536", "462816537", "173087665", "173087786"),
+    (
+        *build_state_folders("462816682", "462816536", "462816537", "173087665", "173087786"),
+        # AIPs only: ADIPs are decided by majority votes, which cannot end without consensus.
+        StateFolder("475759213", "lack-of-consensus", "Lack of consensus"),
+    ),
     # Pages under the old titles of the AIPs that became ADIPs.
     other_children=frozenset({"462816661"}),
 )

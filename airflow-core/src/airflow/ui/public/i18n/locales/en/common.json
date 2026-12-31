@@ -148,6 +148,7 @@
   "filters": {
     "addFilter": "Add Filter",
     "allIterations": "All",
+    "clearInput": "Clear {{label}}",
     "completedAt": "Completed At",
     "date": "Date",
     "durationFrom": "Duration From",
@@ -163,6 +164,7 @@
     "maxActiveRunsFrom": "Max Active Runs From",
     "maxActiveRunsTo": "Max Active Runs To",
     "removeFilter": "Remove Filter",
+    "removeNamedFilter": "Remove {{label}} Filter",
     "runAfterFrom": "Run After From",
     "runAfterTo": "Run After To",
     "searchAsset": "Search Asset",
@@ -213,6 +215,7 @@
   },
   "no": "No",
   "noItemsFound": "No {{modelName}} found",
+  "none": "None",
   "note": {
     "add": "Add a note",
     "dagRun": "Dag Run Note",
@@ -332,6 +335,10 @@
       "defaultDirection": {
         "helper": "Layout direction for Dag and asset graphs you haven't set individually.",
         "label": "Default graph direction"
+      },
+      "showAllDependencies": {
+        "helper": "Show the assets and Dags around the tasks in Dag graphs where you haven't turned them on or off yourself.",
+        "label": "Show all Dag dependencies by default"
       },
       "taskGroupsExpanded": {
         "helper": "Expand task groups in Dags where you haven't saved a group selection. Existing selections are kept.",

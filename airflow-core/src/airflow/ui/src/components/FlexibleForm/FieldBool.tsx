@@ -27,10 +27,8 @@ export const FieldBool = ({ name, namespace = "default" }: FlexibleFormElementPr
   const param = paramsDict[name] ?? paramPlaceholder;
   const onCheck = (value: boolean) => {
     if (paramsDict[name]) {
-      paramsDict[name].value = value;
+      setParamsDict({ ...paramsDict, [name]: { ...param, value } });
     }
-
-    setParamsDict(paramsDict);
   };
 
   return (

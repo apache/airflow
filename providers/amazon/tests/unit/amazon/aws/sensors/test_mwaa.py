@@ -58,7 +58,7 @@ SENSOR_STATE_KWARGS = {
 
 @pytest.fixture
 def mock_invoke_rest_api():
-    with mock.patch.object(MwaaHook, "invoke_rest_api") as m:
+    with mock.patch.object(MwaaHook, "invoke_rest_api", autospec=True) as m:
         yield m
 
 

@@ -124,8 +124,8 @@ as a task failure.
 ``require_approval=True needs Airflow 3.1+`` / ``DecisionPolicy(on_uncertain='review') needs Airflow 3.1+`` / ``approval_assigned_users needs Airflow 3.1+`` / ``Human in the loop functionality needs Airflow 3.1+``
     Human-in-the-loop review, whether through ``require_approval``,
     ``DecisionPolicy(on_uncertain="review")`` or ``enable_hitl_review``, needs Airflow 3.1
-    or later. Upgrade Airflow, or use ``on_uncertain="fail"`` and drop the review flags
-    on an older Airflow version. See :doc:`approval_gates` and :doc:`hitl_review`.
+    or later. Upgrade Airflow, or use ``on_uncertain="fail"`` or ``"fallback"`` and drop the
+    review flags on an older Airflow version. See :doc:`approval_gates` and :doc:`hitl_review`.
 
 ``durable execution needs a unique id on every MCPToolset, such as MCPToolset(..., id='weather')``
     Durable replay records each call of a pydantic-ai ``MCPToolset`` under the toolset's
@@ -151,10 +151,6 @@ as a task failure.
 ``durable=True attaches AirflowDurability itself; pass durable=True or the capability, not both.``
     ``AgentOperator(durable=True)`` adds the capability to the agent, so a second one in
     ``capabilities`` would record every step twice. Drop one of them.
-
-``message_history and enable_hitl_review=True cannot be used together`` and ``emit_message_history and enable_hitl_review=True cannot be used together``
-    The post-review transcript is not recoverable today, so the operator refuses rather
-    than silently dropping the reviewed turns. See :doc:`message_history`.
 
 ``... does not support decision_policy yet``
     Only ``LLMOperator`` and ``LLMBranchOperator`` honor a ``DecisionPolicy`` with a
@@ -185,6 +181,11 @@ Run-time errors
     ``AirflowDurability`` capability you attach yourself fail the task here; under the
     default the step is logged and runs again on retry, and the steps after it may run
     again too. See :doc:`durable_execution`.
+
+``Task '...' sets on_uncertain='fallback' but connection '...' has no other connection to fall back to``
+    ``DecisionPolicy(on_uncertain="fallback")`` needs a chain. Set ``fallback_conn_ids``
+    on the operator or in the connection's extra; an explicit ``[]`` on the operator
+    disables the connection's chain. See :ref:`provider-fallback-uncertain`.
 
 Durable execution on Airflow below 3.3 fails with a ``ValueError`` about ``durable_cache_path``
     On Airflow versions older than 3.3 the step cache lives in object storage and

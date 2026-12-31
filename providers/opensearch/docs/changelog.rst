@@ -27,6 +27,33 @@
 Changelog
 ---------
 
+1.16.0
+......
+
+.. note::
+  If you set ``[opensearch_configs] http_auth``, leave both ``username`` and ``password``
+  unset in ``[opensearch]``. Combining these settings previously caused a ``TypeError``
+  when creating the client. Airflow now raises a ``ValueError`` naming the conflicting settings.
+  The ``http_auth`` option supports command and secret lookups and is masked in
+  configuration output.
+
+Features
+~~~~~~~~
+
+* ``Support command and secret lookups for OpenSearch 'http_auth' and mask credentials (#78263)``
+
+Doc-only
+~~~~~~~~
+
+* ``Correct the log parsing method name in the OpenSearch log handler documentation (#76560)``
+* ``Normalize the license header format in the provider documentation files (#75838)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Prepare providers release 2026-12-18 (#79320)``
+   * ``Prepare providers release 2026-12-01 (#77912)``
+   * ``[main] Upgrade important CI environment (#76278)``
+
 1.15.0
 ......
 

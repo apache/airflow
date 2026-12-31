@@ -53,7 +53,7 @@ def _get_dag_run_by_run_id(api_client: Client, dag_id: str, run_id: str) -> DAGR
 def _get_dag_run_by_logical_date(api_client: Client, dag_id: str, value: str) -> DAGRunResponse:
     """Get the Dag run with an exact logical date match."""
     try:
-        logical_date = datetime.datetime.fromisoformat(value.replace("Z", "+00:00"))
+        logical_date = datetime.datetime.fromisoformat(value)
     except ValueError:
         rich.print(f"[red]Invalid --logical-date: {escape(repr(value))}[/red]")
         sys.exit(1)

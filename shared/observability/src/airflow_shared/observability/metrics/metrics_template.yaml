@@ -711,6 +711,13 @@ metrics:
     legacy_name: "scheduler.dagruns.queued.{dag_id}"
     name_variables: ["dag_id"]
 
+  - name: "dag.schedule_overdue_seconds"
+    description: "Seconds since a time-scheduled Dag's next run became due, emitted only while
+    ``max_active_runs`` prevents that run from being created."
+    type: "gauge"
+    legacy_name: "dag.schedule_overdue_seconds.{dag_id}"
+    name_variables: ["dag_id"]
+
   - name: "executor.open_slots"
     description: "Number of open slots on executor. Legacy metric only emitted
     when multiple executors are configured."
@@ -783,6 +790,12 @@ metrics:
   - name: "triggers.failing"
     description: "Triggers currently failing on a triggerer, that is failed since they last recovered.
     One value per trigger_kind (asset_watcher, callback or task)."
+    type: "gauge"
+    legacy_name: "-"
+    name_variables: []
+
+  - name: "triggerer.log_uploads.pending"
+    description: "Finished trigger logs a triggerer has queued or is still uploading to remote logging."
     type: "gauge"
     legacy_name: "-"
     name_variables: []

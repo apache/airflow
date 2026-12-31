@@ -59,8 +59,8 @@ export const GridSelectionActionBar = ({
   const deselectKeys = (keys: Array<string>) => {
     const updatedCellKeys = new Set(
       selectedTaskInstances
-        .filter((ti) => keys.includes(ti.id))
-        .map((ti) => getCellKey(ti.dag_run_id, ti.task_id)),
+        .filter((taskInstance) => keys.includes(taskInstance.id))
+        .map((taskInstance) => getCellKey(taskInstance.dag_run_id, taskInstance.task_id)),
     );
 
     deselectCells(

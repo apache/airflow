@@ -27,6 +27,84 @@
 Changelog
 ---------
 
+4.2.0
+.....
+
+.. note::
+   With ``[celery] ssl_active = True`` and a Redis broker, the scheduler and workers now check
+   the broker certificate against the host in ``broker_url`` by default. A mismatch can prevent
+   them from connecting. Before upgrading, use a broker address covered by the certificate or
+   issue a certificate that includes the host name or IP address. For Redis Sentinel
+   (``sentinel://``), check the master address that Sentinel reports.
+
+   If neither fix is possible, set ``[celery] ssl_check_hostname = False`` to disable host name
+   verification. If the broker URL includes any ``ssl_*`` query parameters, they replace all
+   ``[celery]`` SSL options. In that case, set ``ssl_check_hostname`` in the URL instead.
+
+Features
+~~~~~~~~
+
+* ``Support connection-test workloads in CeleryExecutor (#74928)``
+* ``Check the Redis broker host name when Celery SSL is active (#78273)``
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Keep Celery worker's gc frozen after worker_ready (#76298)``
+* ``Fail Celery callbacks stuck in QUEUED instead of leaving them queued forever (#79386)``
+
+Misc
+~~~~
+
+* ``Remove version-gated fallbacks from typing-only executor imports (#79715)``
+* ``Fix overcomplicated import in Celery executor (#79565)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Add specs to mocks in apache, celery and other provider tests (#79790)``
+
+4.1.0
+.....
+
+.. note::
+   With ``[celery] ssl_active = True`` and a RabbitMQ (AMQP) broker, the host name in the broker
+   certificate is now checked against the host in ``broker_url``. If the certificate does not
+   contain that host name or IP address, set the new ``[celery] ssl_check_hostname`` option to
+   ``False``. The check is not made when the broker host is ``localhost``, ``127.0.0.1`` or ``::1``,
+   when ``broker_url``, ``broker_read_url`` or ``broker_write_url`` lists several brokers (separated
+   by ``;`` or given as a list), or when ``broker_read_url`` or ``broker_write_url`` points to a
+   different host. The broker URLs are read from ``[celery]``, ``extra_celery_config``, the
+   ``celery_config_options`` module and the ``CELERY_BROKER_URL``, ``CELERY_BROKER_READ_URL`` and
+   ``CELERY_BROKER_WRITE_URL`` environment variables. A skipped check is logged as a warning unless
+   the broker is local.
+
+Features
+~~~~~~~~
+
+* ``Check the RabbitMQ broker host name when Celery SSL is active (#79013)``
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Read only task state from the Celery result backend (#78087)``
+* ``Fix reading Celery task state from the database result backend with celery 5.7 (#78151)``
+
+Misc
+~~~~
+
+* ``Declare the 'lockfile' dependency the provider imports directly (#78925)``
+
+Doc-only
+~~~~~~~~
+
+* ``Normalize the license header format in the provider documentation files (#75838)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Consolidate Celery default configuration tests (#72857)``
+   * ``Prepare providers release 2026-12-01 (#77912)``
+   * ``Upgrade kubernetes client to version 37 (#77168)``
+
 4.0.1
 .....
 

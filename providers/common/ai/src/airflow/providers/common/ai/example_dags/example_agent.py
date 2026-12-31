@@ -18,22 +18,13 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
 from datetime import timedelta
-from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel
-from pydantic_ai.tools import ToolDefinition
-from pydantic_ai.toolsets.abstract import ToolsetTool
-from pydantic_core import SchemaValidator, core_schema
 
 from airflow.providers.common.ai.operators.agent import AgentOperator
-from airflow.providers.common.ai.utils.toolset_base import AirflowToolset
+from airflow.providers.common.ai.toolsets import HttpToolset
 from airflow.providers.common.compat.sdk import ObjectStoragePath, dag, task
-from airflow.providers.http.hooks.http import HttpHook
-
-if TYPE_CHECKING:
-    from pydantic_ai import RunContext
 
 try:
     from airflow.providers.common.ai.toolsets.sql import SQLToolset
@@ -103,53 +94,11 @@ if SQLToolset is not None:
 
 
 # ---------------------------------------------------------------------------
-# 2. Custom toolset against a GET-only endpoint (self-hosted models tutorial)
+# 2. HttpToolset against a GET-only endpoint (self-hosted models tutorial)
 # ---------------------------------------------------------------------------
 
 
 # [START howto_agent_self_hosted]
-class ListModelsToolset(AirflowToolset):
-    """List the models the server hosts: a fixed ``GET /v1/models`` on an HTTP connection."""
-
-    agent_template_fields: Sequence[str] = ("http_conn_id",)
-
-    def __init__(self, http_conn_id: str = "my_api") -> None:
-        self.http_conn_id = http_conn_id
-
-    @property
-    def id(self) -> str:
-        return f"list-models-{self.http_conn_id}"
-
-    async def get_tools(self, ctx: RunContext[Any]) -> dict[str, ToolsetTool[Any]]:
-        return {
-            "list_models": ToolsetTool(
-                toolset=self,
-                tool_def=ToolDefinition(
-                    name="list_models",
-                    description="List the models the server hosts.",
-                    parameters_json_schema={"type": "object", "properties": {}},
-                ),
-                max_retries=ctx.max_retries,
-                args_validator=SchemaValidator(core_schema.typed_dict_schema({})),
-            )
-        }
-
-    async def execute_tool(
-        self,
-        name: str,
-        tool_args: dict[str, Any],
-        *,
-        ctx: RunContext[Any],
-        tool: ToolsetTool[Any],
-    ) -> Any:
-        # The method and the endpoint are fixed here; the model chooses neither.
-        hook = HttpHook(method="GET", http_conn_id=self.http_conn_id)
-        # run_blocking runs one hook call at a time, so a stalled request would hold up every
-        # other blocking call in the worker; bound it with a timeout.
-        response = await self.run_blocking(hook.run, "v1/models", extra_options={"timeout": 30})
-        return response.json()
-
-
 @dag(tags=["example"])
 def example_agent_self_hosted():
     AgentOperator(
@@ -157,7 +106,14 @@ def example_agent_self_hosted():
         prompt="Which models are available?",
         llm_conn_id="pydanticai_default",
         system_prompt="You are an API assistant. Use the tools to answer questions.",
-        toolsets=[ListModelsToolset(http_conn_id="my_api")],
+        toolsets=[
+            HttpToolset(
+                http_conn_id="my_api",
+                endpoint="v1/models",
+                name="list_models",
+                description="List the models the server hosts.",
+            )
+        ],
     )
 
 

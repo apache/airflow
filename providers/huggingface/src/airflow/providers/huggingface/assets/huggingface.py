@@ -18,37 +18,104 @@
 
 from __future__ import annotations
 
+from functools import cache
 from urllib.parse import SplitResult, urlsplit, urlunsplit
+
+from airflow.providers.huggingface import __version__ as provider_version
+
+HF_NAMESPACE = "https://huggingface.co"
 
 
 def sanitize_uri(uri: SplitResult) -> SplitResult:
-    """Normalize dataset URIs and leave other Hub paths unchanged."""
+    """Normalize dataset URIs; revision lives in asset extra, not the URI."""
     if uri.scheme != "hf":
         raise ValueError(f"Invalid Hugging Face dataset asset URI: {uri}")
     if uri.netloc != "datasets":
         return uri
     if not uri.path.strip("/"):
         raise ValueError(f"Invalid Hugging Face dataset asset URI: {uri}")
-    return uri._replace(scheme="hf", netloc="datasets", path=f"/{uri.path.strip('/')}", query="", fragment="")
+    return uri._replace(path=f"/{uri.path.strip('/')}", query="", fragment="")
 
 
 def _sanitize_uri_string(uri: str) -> str:
-    """Return a string URI with the canonical form applied when needed."""
+    """Return the URI string in canonical form when sanitization changes it."""
     parsed = urlsplit(uri)
     normalized = sanitize_uri(parsed)
     return uri if normalized == parsed else urlunsplit(normalized)
 
 
 def create_asset(*, repo_id: str, extra: dict | None = None):
-    """Build a dataset asset from the repo ID supplied by Airflow's URI factory."""
+    """Create a dataset asset for a Hugging Face repository ID."""
     from airflow.sdk import Asset
 
     return Asset(uri=_sanitize_uri_string(f"hf://datasets/{repo_id}"), extra=extra)
 
 
+@cache
+def _provenance_facet_cls():
+    """Build the custom facet lazily so openlineage isn't a hard import."""
+    import attrs
+    from openlineage.client.generated.base import DatasetFacet
+
+    @attrs.define
+    class HuggingFaceDatasetFacet(DatasetFacet):
+        repository_id: str | None = None
+        source_repository_id: str | None = None
+        source_revision: str | None = None
+        commit_sha: str | None = None
+        commit_url: str | None = None
+        fingerprint: str | None = None
+        source_config_name: str | None = None
+        source_split: str | None = None
+        row_count: int | None = None
+        file_format: str | None = None
+
+        @staticmethod
+        def _get_schema() -> str:
+            return (
+                "https://raw.githubusercontent.com/apache/airflow/"
+                f"providers-huggingface/{provider_version}/"
+                "providers/huggingface/src/airflow/providers/huggingface/assets/"
+                "HuggingFaceDatasetFacet.json"
+            )
+
+    return HuggingFaceDatasetFacet
+
+
 def convert_asset_to_openlineage(asset, lineage_context):
-    """Convert an Airflow Hugging Face dataset asset to an OpenLineage dataset."""
-    from airflow.providers.common.compat.openlineage.facet import Dataset
+    """Convert a Hugging Face dataset asset to an OpenLineage dataset."""
+    from airflow.providers.common.compat.openlineage.facet import (
+        Dataset,
+        DatasetVersionDatasetFacet,
+    )
 
     canonical = _sanitize_uri_string(asset.uri)
-    return Dataset(namespace="https://huggingface.co", name=canonical.removeprefix("hf://"), facets={})
+    extra = asset.extra or {}
+    facets: dict = {}
+
+    # Output assets carry commit_sha; input assets carry the pinned revision.
+    source_revision = extra.get("source_revision")
+    version = extra.get("commit_sha") or source_revision
+    if version:
+        facets["version"] = DatasetVersionDatasetFacet(datasetVersion=version)
+
+    provenance = {
+        "repository_id": extra.get("repository_id"),
+        "source_repository_id": extra.get("source_repository_id"),
+        "source_revision": source_revision,
+        "commit_sha": extra.get("commit_sha"),
+        "commit_url": extra.get("commit_url"),
+        "fingerprint": extra.get("fingerprint"),
+        "source_config_name": extra.get("source_config_name") or extra.get("configuration"),
+        "source_split": extra.get("source_split") or extra.get("split"),
+        "row_count": extra.get("row_count"),
+        "file_format": extra.get("file_format"),
+    }
+    if any(provenance.values()):
+        facets["huggingface"] = _provenance_facet_cls()(**provenance)
+
+    return Dataset(
+        namespace=HF_NAMESPACE,
+        name=canonical.removeprefix("hf://"),
+        facets=facets,
+    )

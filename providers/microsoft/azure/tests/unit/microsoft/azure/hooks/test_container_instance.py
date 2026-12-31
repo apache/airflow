@@ -17,15 +17,20 @@
 # under the License.
 from __future__ import annotations
 
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
 import pytest
 from azure.core.exceptions import ResourceNotFoundError
-from azure.identity import AzureAuthorityHosts
-from azure.identity.aio import ClientSecretCredential as AsyncClientSecretCredential
+from azure.identity import AzureAuthorityHosts, DefaultAzureCredential
+from azure.identity.aio import (
+    ClientSecretCredential as AsyncClientSecretCredential,
+    DefaultAzureCredential as AsyncDefaultAzureCredential,
+)
+from azure.mgmt.containerinstance import ContainerInstanceManagementClient
 from azure.mgmt.containerinstance.aio import (
     ContainerInstanceManagementClient as AsyncContainerInstanceManagementClient,
 )
+from azure.mgmt.containerinstance.aio.operations import ContainerGroupsOperations, ContainersOperations
 from azure.mgmt.containerinstance.models import (
     ContainerGroup,
     Logs,
@@ -69,7 +74,7 @@ class TestAzureContainerInstanceHook:
         self.resources = ResourceRequirements(requests=ResourceRequests(memory_in_gb="4", cpu="1"))
         self.hook = AzureContainerInstanceHook(azure_conn_id=mock_connection.conn_id)
         with (
-            patch("azure.mgmt.containerinstance.ContainerInstanceManagementClient"),
+            patch("azure.mgmt.containerinstance.ContainerInstanceManagementClient", autospec=True),
             patch(
                 "azure.common.credentials.ServicePrincipalCredentials.__init__",
                 autospec=True,
@@ -78,16 +83,19 @@ class TestAzureContainerInstanceHook:
         ):
             yield
 
-    @patch("azure.mgmt.containerinstance.models.ContainerGroup")
-    @patch("azure.mgmt.containerinstance.operations.ContainerGroupsOperations.begin_create_or_update")
+    @patch("azure.mgmt.containerinstance.models.ContainerGroup", autospec=True)
+    @patch(
+        "azure.mgmt.containerinstance.operations.ContainerGroupsOperations.begin_create_or_update",
+        autospec=True,
+    )
     def test_create_or_update(self, create_or_update_mock, container_group_mock):
         self.hook.create_or_update("resource_group", "aci-test", container_group_mock)
-        create_or_update_mock.assert_called_once_with("resource_group", "aci-test", container_group_mock)
+        create_or_update_mock.assert_called_once_with(ANY, "resource_group", "aci-test", container_group_mock)
 
-    @patch("azure.mgmt.containerinstance.operations.ContainerGroupsOperations.get")
+    @patch("azure.mgmt.containerinstance.operations.ContainerGroupsOperations.get", autospec=True)
     def test_get_state(self, get_state_mock):
         self.hook.get_state("resource_group", "aci-test")
-        get_state_mock.assert_called_once_with("resource_group", "aci-test")
+        get_state_mock.assert_called_once_with(ANY, "resource_group", "aci-test")
 
     @pytest.mark.parametrize(
         ("content", "expected"),
@@ -96,7 +104,7 @@ class TestAzureContainerInstanceHook:
             (None, []),
         ],
     )
-    @patch("azure.mgmt.containerinstance.operations.ContainersOperations.list_logs")
+    @patch("azure.mgmt.containerinstance.operations.ContainersOperations.list_logs", autospec=True)
     def test_get_logs(self, list_logs_mock, content, expected):
         logs = Logs(content=content)
         list_logs_mock.return_value = logs
@@ -105,40 +113,40 @@ class TestAzureContainerInstanceHook:
 
         assert result == expected
 
-    @patch("azure.mgmt.containerinstance.operations.ContainerGroupsOperations.begin_delete")
+    @patch("azure.mgmt.containerinstance.operations.ContainerGroupsOperations.begin_delete", autospec=True)
     def test_delete(self, delete_mock):
         self.hook.delete("resource_group", "aci-test")
-        delete_mock.assert_called_once_with("resource_group", "aci-test")
+        delete_mock.assert_called_once_with(ANY, "resource_group", "aci-test")
 
-    @patch("azure.mgmt.containerinstance.operations.ContainerGroupsOperations.get")
+    @patch("azure.mgmt.containerinstance.operations.ContainerGroupsOperations.get", autospec=True)
     def test_exists_with_existing(self, get_mock):
-        get_mock.return_value = MagicMock()
+        get_mock.return_value = MagicMock(spec=ContainerGroup)
 
         assert self.hook.exists("test", "test1")
-        get_mock.assert_called_once_with("test", "test1")
+        get_mock.assert_called_once_with(ANY, "test", "test1")
 
-    @patch("azure.mgmt.containerinstance.operations.ContainerGroupsOperations.get")
+    @patch("azure.mgmt.containerinstance.operations.ContainerGroupsOperations.get", autospec=True)
     def test_exists_with_not_existing(self, get_mock):
         get_mock.side_effect = ResourceNotFoundError("not found")
 
         assert not self.hook.exists("test", "not found")
-        get_mock.assert_called_once_with("test", "not found")
+        get_mock.assert_called_once_with(ANY, "test", "not found")
 
-    @patch("azure.mgmt.containerinstance.operations.ContainerGroupsOperations.get")
+    @patch("azure.mgmt.containerinstance.operations.ContainerGroupsOperations.get", autospec=True)
     def test_exists_unexpected_exception(self, get_mock):
         get_mock.side_effect = RuntimeError("Unexpected Exception")
 
         with pytest.raises(RuntimeError):
             self.hook.exists("test", "test")
 
-    @patch("azure.mgmt.containerinstance.operations.ContainerGroupsOperations.list")
+    @patch("azure.mgmt.containerinstance.operations.ContainerGroupsOperations.list", autospec=True)
     def test_connection_success(self, mock_container_groups_list):
         mock_container_groups_list.return_value = iter([])
         status, msg = self.hook.test_connection()
         assert status is True
         assert msg == "Successfully connected to Azure Container Instance."
 
-    @patch("azure.mgmt.containerinstance.operations.ContainerGroupsOperations.list")
+    @patch("azure.mgmt.containerinstance.operations.ContainerGroupsOperations.list", autospec=True)
     def test_connection_failure(self, mock_container_groups_list):
         mock_container_groups_list.side_effect = Exception("Authentication failed.")
         status, msg = self.hook.test_connection()
@@ -147,9 +155,15 @@ class TestAzureContainerInstanceHook:
 
 
 class TestAzureContainerInstanceHookWithoutSetupCredential:
-    @patch("airflow.providers.microsoft.azure.hooks.container_instance.ContainerInstanceManagementClient")
-    @patch("azure.common.credentials.ServicePrincipalCredentials")
-    @patch("airflow.providers.microsoft.azure.hooks.container_instance.get_sync_default_azure_credential")
+    @patch(
+        "airflow.providers.microsoft.azure.hooks.container_instance.ContainerInstanceManagementClient",
+        autospec=True,
+    )
+    @patch("azure.common.credentials.ServicePrincipalCredentials", autospec=True)
+    @patch(
+        "airflow.providers.microsoft.azure.hooks.container_instance.get_sync_default_azure_credential",
+        autospec=True,
+    )
     def test_get_conn_fallback_to_default_azure_credential(
         self,
         mock_default_azure_credential,
@@ -157,10 +171,10 @@ class TestAzureContainerInstanceHookWithoutSetupCredential:
         mock_client_cls,
         connection_without_login_password_tenant_id,
     ):
-        mock_credential = MagicMock()
+        mock_credential = MagicMock(spec=DefaultAzureCredential)
         mock_default_azure_credential.return_value = mock_credential
 
-        mock_client_instance = MagicMock()
+        mock_client_instance = MagicMock(spec=ContainerInstanceManagementClient)
         mock_client_cls.return_value = mock_client_instance
 
         hook = AzureContainerInstanceHook(azure_conn_id=connection_without_login_password_tenant_id.conn_id)
@@ -213,8 +227,11 @@ class TestAzureContainerInstanceHookCloudEnvironment:
             ),
         ],
     )
-    @patch("airflow.providers.microsoft.azure.hooks.container_instance.ContainerInstanceManagementClient")
-    @patch("airflow.providers.microsoft.azure.hooks.container_instance.ClientSecretCredential")
+    @patch(
+        "airflow.providers.microsoft.azure.hooks.container_instance.ContainerInstanceManagementClient",
+        autospec=True,
+    )
+    @patch("airflow.providers.microsoft.azure.hooks.container_instance.ClientSecretCredential", autospec=True)
     def test_get_conn_cloud_environment(
         self,
         mock_credential_cls,
@@ -241,9 +258,6 @@ class TestAzureContainerInstanceHookCloudEnvironment:
                 extra=extras,
             )
         )
-
-        mock_credential_cls.return_value = MagicMock()
-        mock_client_cls.return_value = MagicMock()
 
         hook = AzureContainerInstanceHook(azure_conn_id=mock_connection.conn_id)
         hook.get_conn()
@@ -291,9 +305,13 @@ def async_conn_without_credentials(create_mock_connection):
 
 class TestAzureContainerInstanceAsyncHook:
     @patch(
-        "airflow.providers.microsoft.azure.hooks.container_instance.AsyncContainerInstanceManagementClient"
+        "airflow.providers.microsoft.azure.hooks.container_instance.AsyncContainerInstanceManagementClient",
+        autospec=True,
     )
-    @patch("airflow.providers.microsoft.azure.hooks.container_instance.AsyncClientSecretCredential")
+    @patch(
+        "airflow.providers.microsoft.azure.hooks.container_instance.AsyncClientSecretCredential",
+        autospec=True,
+    )
     @pytest.mark.asyncio
     async def test_get_async_conn_with_client_secret(
         self,
@@ -302,10 +320,8 @@ class TestAzureContainerInstanceAsyncHook:
         async_conn_with_credentials,
     ):
         mock_credential = MagicMock(spec=AsyncClientSecretCredential)
-        mock_credential.close = AsyncMock()
         mock_credential_cls.return_value = mock_credential
         mock_client_instance = MagicMock(spec=AsyncContainerInstanceManagementClient)
-        mock_client_instance.close = AsyncMock()
         mock_client_cls.return_value = mock_client_instance
 
         hook = AzureContainerInstanceAsyncHook(azure_conn_id=async_conn_with_credentials.conn_id)
@@ -322,9 +338,13 @@ class TestAzureContainerInstanceAsyncHook:
             assert conn is mock_client_instance
 
     @patch(
-        "airflow.providers.microsoft.azure.hooks.container_instance.AsyncContainerInstanceManagementClient"
+        "airflow.providers.microsoft.azure.hooks.container_instance.AsyncContainerInstanceManagementClient",
+        autospec=True,
     )
-    @patch("airflow.providers.microsoft.azure.hooks.container_instance.get_async_default_azure_credential")
+    @patch(
+        "airflow.providers.microsoft.azure.hooks.container_instance.get_async_default_azure_credential",
+        autospec=True,
+    )
     @pytest.mark.asyncio
     async def test_get_async_conn_with_default_credential(
         self,
@@ -332,11 +352,9 @@ class TestAzureContainerInstanceAsyncHook:
         mock_client_cls,
         async_conn_without_credentials,
     ):
-        mock_credential = MagicMock()
-        mock_credential.close = AsyncMock()
+        mock_credential = MagicMock(spec=AsyncDefaultAzureCredential)
         mock_default_cred.return_value = mock_credential
         mock_client_instance = MagicMock(spec=AsyncContainerInstanceManagementClient)
-        mock_client_instance.close = AsyncMock()
         mock_client_cls.return_value = mock_client_instance
 
         hook = AzureContainerInstanceAsyncHook(azure_conn_id=async_conn_without_credentials.conn_id)
@@ -348,9 +366,13 @@ class TestAzureContainerInstanceAsyncHook:
             assert conn is mock_client_instance
 
     @patch(
-        "airflow.providers.microsoft.azure.hooks.container_instance.AsyncContainerInstanceManagementClient"
+        "airflow.providers.microsoft.azure.hooks.container_instance.AsyncContainerInstanceManagementClient",
+        autospec=True,
     )
-    @patch("airflow.providers.microsoft.azure.hooks.container_instance.AsyncClientSecretCredential")
+    @patch(
+        "airflow.providers.microsoft.azure.hooks.container_instance.AsyncClientSecretCredential",
+        autospec=True,
+    )
     @pytest.mark.asyncio
     async def test_get_async_conn_closes_client_and_credential(
         self,
@@ -371,9 +393,13 @@ class TestAzureContainerInstanceAsyncHook:
         mock_credential.close.assert_called_once()
 
     @patch(
-        "airflow.providers.microsoft.azure.hooks.container_instance.AsyncContainerInstanceManagementClient"
+        "airflow.providers.microsoft.azure.hooks.container_instance.AsyncContainerInstanceManagementClient",
+        autospec=True,
     )
-    @patch("airflow.providers.microsoft.azure.hooks.container_instance.get_async_default_azure_credential")
+    @patch(
+        "airflow.providers.microsoft.azure.hooks.container_instance.get_async_default_azure_credential",
+        autospec=True,
+    )
     @pytest.mark.asyncio
     async def test_get_async_conn_skips_credential_close_when_not_closeable(
         self,
@@ -395,9 +421,13 @@ class TestAzureContainerInstanceAsyncHook:
         assert not hasattr(mock_credential, "close")
 
     @patch(
-        "airflow.providers.microsoft.azure.hooks.container_instance.AsyncContainerInstanceManagementClient"
+        "airflow.providers.microsoft.azure.hooks.container_instance.AsyncContainerInstanceManagementClient",
+        autospec=True,
     )
-    @patch("airflow.providers.microsoft.azure.hooks.container_instance.AsyncClientSecretCredential")
+    @patch(
+        "airflow.providers.microsoft.azure.hooks.container_instance.AsyncClientSecretCredential",
+        autospec=True,
+    )
     @pytest.mark.asyncio
     async def test_get_async_conn_closes_on_exception(
         self,
@@ -419,9 +449,13 @@ class TestAzureContainerInstanceAsyncHook:
         mock_credential.close.assert_called_once()
 
     @patch(
-        "airflow.providers.microsoft.azure.hooks.container_instance.AsyncContainerInstanceManagementClient"
+        "airflow.providers.microsoft.azure.hooks.container_instance.AsyncContainerInstanceManagementClient",
+        autospec=True,
     )
-    @patch("airflow.providers.microsoft.azure.hooks.container_instance.AsyncClientSecretCredential")
+    @patch(
+        "airflow.providers.microsoft.azure.hooks.container_instance.AsyncClientSecretCredential",
+        autospec=True,
+    )
     @pytest.mark.asyncio
     async def test_get_state(
         self,
@@ -431,9 +465,9 @@ class TestAzureContainerInstanceAsyncHook:
     ):
         mock_credential_cls.return_value = AsyncMock(spec=AsyncClientSecretCredential)
         mock_cg = MagicMock(spec=ContainerGroup)
-        mock_client = MagicMock()
-        mock_client.close = AsyncMock()
-        mock_client.container_groups.get = AsyncMock(return_value=mock_cg)
+        mock_client = MagicMock(spec=AsyncContainerInstanceManagementClient)
+        mock_client.container_groups = MagicMock(spec=ContainerGroupsOperations)
+        mock_client.container_groups.get.return_value = mock_cg
         mock_client_cls.return_value = mock_client
 
         hook = AzureContainerInstanceAsyncHook(azure_conn_id=async_conn_with_credentials.conn_id)
@@ -443,9 +477,13 @@ class TestAzureContainerInstanceAsyncHook:
         assert result is mock_cg
 
     @patch(
-        "airflow.providers.microsoft.azure.hooks.container_instance.AsyncContainerInstanceManagementClient"
+        "airflow.providers.microsoft.azure.hooks.container_instance.AsyncContainerInstanceManagementClient",
+        autospec=True,
     )
-    @patch("airflow.providers.microsoft.azure.hooks.container_instance.AsyncClientSecretCredential")
+    @patch(
+        "airflow.providers.microsoft.azure.hooks.container_instance.AsyncClientSecretCredential",
+        autospec=True,
+    )
     @pytest.mark.asyncio
     async def test_get_logs(
         self,
@@ -456,9 +494,9 @@ class TestAzureContainerInstanceAsyncHook:
         mock_credential_cls.return_value = AsyncMock(spec=AsyncClientSecretCredential)
         mock_logs = MagicMock(spec=Logs)
         mock_logs.content = "line1\nline2\n"
-        mock_client = MagicMock()
-        mock_client.close = AsyncMock()
-        mock_client.containers.list_logs = AsyncMock(return_value=mock_logs)
+        mock_client = MagicMock(spec=AsyncContainerInstanceManagementClient)
+        mock_client.containers = MagicMock(spec=ContainersOperations)
+        mock_client.containers.list_logs.return_value = mock_logs
         mock_client_cls.return_value = mock_client
 
         hook = AzureContainerInstanceAsyncHook(azure_conn_id=async_conn_with_credentials.conn_id)
@@ -470,9 +508,13 @@ class TestAzureContainerInstanceAsyncHook:
         assert result == ["line1\n", "line2\n"]
 
     @patch(
-        "airflow.providers.microsoft.azure.hooks.container_instance.AsyncContainerInstanceManagementClient"
+        "airflow.providers.microsoft.azure.hooks.container_instance.AsyncContainerInstanceManagementClient",
+        autospec=True,
     )
-    @patch("airflow.providers.microsoft.azure.hooks.container_instance.AsyncClientSecretCredential")
+    @patch(
+        "airflow.providers.microsoft.azure.hooks.container_instance.AsyncClientSecretCredential",
+        autospec=True,
+    )
     @pytest.mark.asyncio
     async def test_get_logs_returns_none_sentinel_when_content_is_none(
         self,
@@ -483,9 +525,9 @@ class TestAzureContainerInstanceAsyncHook:
         mock_credential_cls.return_value = AsyncMock(spec=AsyncClientSecretCredential)
         mock_logs = MagicMock(spec=Logs)
         mock_logs.content = None
-        mock_client = MagicMock()
-        mock_client.close = AsyncMock()
-        mock_client.containers.list_logs = AsyncMock(return_value=mock_logs)
+        mock_client = MagicMock(spec=AsyncContainerInstanceManagementClient)
+        mock_client.containers = MagicMock(spec=ContainersOperations)
+        mock_client.containers.list_logs.return_value = mock_logs
         mock_client_cls.return_value = mock_client
 
         hook = AzureContainerInstanceAsyncHook(azure_conn_id=async_conn_with_credentials.conn_id)
@@ -493,9 +535,13 @@ class TestAzureContainerInstanceAsyncHook:
         assert result == [None]
 
     @patch(
-        "airflow.providers.microsoft.azure.hooks.container_instance.AsyncContainerInstanceManagementClient"
+        "airflow.providers.microsoft.azure.hooks.container_instance.AsyncContainerInstanceManagementClient",
+        autospec=True,
     )
-    @patch("airflow.providers.microsoft.azure.hooks.container_instance.AsyncClientSecretCredential")
+    @patch(
+        "airflow.providers.microsoft.azure.hooks.container_instance.AsyncClientSecretCredential",
+        autospec=True,
+    )
     @pytest.mark.asyncio
     async def test_delete(
         self,
@@ -504,9 +550,8 @@ class TestAzureContainerInstanceAsyncHook:
         async_conn_with_credentials,
     ):
         mock_credential_cls.return_value = AsyncMock(spec=AsyncClientSecretCredential)
-        mock_client = MagicMock()
-        mock_client.close = AsyncMock()
-        mock_client.container_groups.begin_delete = AsyncMock()
+        mock_client = MagicMock(spec=AsyncContainerInstanceManagementClient)
+        mock_client.container_groups = MagicMock(spec=ContainerGroupsOperations)
         mock_client_cls.return_value = mock_client
 
         hook = AzureContainerInstanceAsyncHook(azure_conn_id=async_conn_with_credentials.conn_id)

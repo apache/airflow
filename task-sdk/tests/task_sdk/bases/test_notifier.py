@@ -26,7 +26,7 @@ import jinja2
 import pytest
 
 from airflow.providers.standard.operators.empty import EmptyOperator
-from airflow.sdk.bases.notifier import BaseNotifier
+from airflow.sdk.bases.notifier import BaseNotifier, render_notifier
 from airflow.sdk.definitions.dag import DAG
 
 from tests_common.test_utils.dag import create_scheduler_dag
@@ -111,7 +111,6 @@ class TestBaseNotifier:
 
     def test_render_template_fields_with_serialized_dag(self):
         serialized_dag = _make_serialized_dag("serialized_dag_id")
-        assert not hasattr(serialized_dag, "get_template_env")
         notifier = MockNotifier(message="Dag {{ dag.dag_id }} failed")
         context: Context = {"dag": serialized_dag}
         notifier.render_template_fields(context)
@@ -209,3 +208,17 @@ class TestBaseNotifierRendersFromCopy:
         asyncio.run(run_twice())
         assert sent.messages == ["{{ 7 * 7 }}", "{{ 7 * 7 }}"]
         assert notifier.message == "{{ params.x }}"
+
+
+class TestRenderNotifier:
+    def test_renders_a_copy_with_the_notifiers_own_fields_in_the_context(self):
+        notifier = MockNotifier("hello {{ run_id }}")
+
+        given: Context = {"run_id": "world"}
+
+        rendered, context = render_notifier(notifier, given)
+
+        assert rendered.message == "hello world"
+        assert context["message"] == "hello {{ run_id }}"
+        assert notifier.message == "hello {{ run_id }}"
+        assert "message" not in given

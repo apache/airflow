@@ -124,7 +124,7 @@ export const CalendarLegend = ({
           </HStack>
 
           <HStack gap={2}>
-            <Box bg={PLANNED_COLOR} borderRadius="2px" boxShadow="sm" height="14px" width="14px" />
+            <Box bg={PLANNED_COLOR} borderRadius="xs" boxShadow="sm" height="14px" width="14px" />
             <Text color="fg.muted" fontSize="xs">
               {translate("common:states.planned")}
             </Text>
@@ -146,7 +146,7 @@ export const CalendarLegend = ({
           </HStack>
 
           <HStack gap={2}>
-            <Box fontSize="14px" lineHeight={1}>
+            <Box fontSize="sm" lineHeight={1}>
               <RunTypeIcon runType="backfill" />
             </Box>
             <Text color="fg.muted" fontSize="xs">
@@ -167,7 +167,7 @@ export const CalendarLegend = ({
         />
       ) : undefined}
 
-      {Boolean(hasDeadlines) && (
+      {hasDeadlines ? (
         <Box mt={4}>
           <Text color="fg.muted" fontSize="sm" fontWeight="medium" mb={3} textAlign="center">
             {translate("overview.deadlines.title")}
@@ -191,7 +191,7 @@ export const CalendarLegend = ({
             </HStack>
           </HStack>
         </Box>
-      )}
+      ) : undefined}
     </Box>
   );
 };

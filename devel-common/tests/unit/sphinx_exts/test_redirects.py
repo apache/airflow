@@ -95,6 +95,20 @@ def app(tmp_path):
             "../../../../providers/example/new.html",
             id="provider-api-destination",
         ),
+        pytest.param(
+            "old.rst",
+            "../../apache-airflow-providers-example/stable/new.rst",
+            "old.html",
+            "../../apache-airflow-providers-example/stable/new.html",
+            id="other-package-from-root-page",
+        ),
+        pytest.param(
+            "hooks/old.rst",
+            "../../apache-airflow-providers-example/stable/new.rst",
+            "hooks/old.html",
+            "../../../apache-airflow-providers-example/stable/new.html",
+            id="other-package-from-nested-page",
+        ),
     ],
 )
 def test_iter_redirects(app, source, target, expected_source, expected_target):
