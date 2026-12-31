@@ -29,7 +29,11 @@ from airflow.providers.common.compat.sdk import (
     BaseSensorOperator,
     TaskDeferred,
 )
-from airflow.providers.databricks.exceptions import DatabricksDataQualityError, DatabricksDataQualityTimeout
+from airflow.providers.databricks.exceptions import (
+    DatabricksDataQualityError,
+    DatabricksDataQualityTimeout,
+    DatabricksSqlExecutionTimeout,
+)
 from airflow.providers.databricks.hooks.databricks_sql import DatabricksSqlHook
 from airflow.providers.databricks.sensors.data_quality import DatabricksAnomalyDetectionSensor
 from airflow.providers.databricks.triggers.data_quality import DatabricksAnomalyDetectionTrigger
@@ -179,6 +183,16 @@ def test_never_fail_skips_on_first_check(run, version):
         task_id="quality", table_name=TABLE, deferrable=True, never_fail=True
     )
     with pytest.raises(AirflowSkipException):
+        sensor.execute(context={})
+
+
+@pytest.mark.parametrize(
+    ("soft_fail", "expected"), [(True, AirflowSkipException), (False, AirflowSensorTimeout)]
+)
+@patch.object(DatabricksSqlHook, "run", autospec=True, side_effect=DatabricksSqlExecutionTimeout("Timed out"))
+def test_sql_timeout_respects_soft_fail(run, sensor, soft_fail, expected):
+    sensor.soft_fail = soft_fail
+    with pytest.raises(expected):
         sensor.execute(context={})
 
 

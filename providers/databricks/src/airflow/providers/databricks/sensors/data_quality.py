@@ -25,7 +25,7 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from airflow.providers.common.compat.sdk import AirflowSensorTimeout, BaseSensorOperator, conf
-from airflow.providers.databricks.exceptions import DatabricksDataQualityError
+from airflow.providers.databricks.exceptions import DatabricksDataQualityError, DatabricksSqlExecutionTimeout
 from airflow.providers.databricks.hooks.data_quality import _get_anomaly_status
 from airflow.providers.databricks.triggers.data_quality import DatabricksAnomalyDetectionTrigger
 from airflow.providers.databricks.version_compat import get_base_airflow_version_tuple
@@ -77,7 +77,12 @@ class DatabricksAnomalyDetectionSensor(BaseSensorOperator):
             raise DatabricksDataQualityError(f"Anomaly detection for {self.table_name} returned {status}.")
 
     def poke(self, context: Context) -> bool:
-        status = _get_anomaly_status(self.table_name, self.databricks_conn_id, self.timeout)
+        try:
+            status = _get_anomaly_status(self.table_name, self.databricks_conn_id, self.timeout)
+        except DatabricksSqlExecutionTimeout as err:
+            raise AirflowSensorTimeout(
+                f"Timed out waiting for anomaly detection for {self.table_name}."
+            ) from err
         if status is None:
             return False
         self._check_status(status)
