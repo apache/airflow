@@ -116,6 +116,11 @@ mode via the shared trigger.
 AnthropicAgentSessionOperator
 -----------------------------
 
+.. note::
+
+    Experimental: this operator can change or be removed in a minor release of this provider,
+    because Anthropic's Managed Agents API is in beta. See :doc:`/stability`.
+
 :class:`~airflow.providers.anthropic.operators.agent.AnthropicAgentSessionOperator` runs a
 `Managed Agents <https://platform.claude.com/docs/en/managed-agents/overview>`__ session:
 Anthropic runs the agent loop server-side while the worker drives a session and waits for it

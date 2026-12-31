@@ -54,7 +54,6 @@ from airflow.providers.common.ai.utils.decision import (
     ModelConfidence,
     ReviewReason,
     described_choices,
-    picked_key,
     review_reason,
     threshold_for,
 )
@@ -611,7 +610,8 @@ class ClassifierRetryPolicy(_ModelRetryPolicy):
             )
         # A fresh dict, not the caller's mapping: DEFAULT_CATEGORIES is a mappingproxy, which
         # deepcopy rejects, and TaskGroup(default_args=...) and operator copies deep-copy the policy.
-        return dict(categories)
+        # Plain names too: a ``str`` Enum key would reach the retry reason as ``Kind.AUTH``, not ``auth``.
+        return {str.__str__(name): category for name, category in categories.items()}
 
     @property
     def _category_bars(self) -> dict[str, float]:
@@ -720,7 +720,7 @@ class ClassifierRetryPolicy(_ModelRetryPolicy):
         )
         agent = self._hook().create_agent(output_type=output_type, instructions=self.instructions)
         result = self._run(agent, exception, try_number, max_tries)
-        name = picked_key(result.output)
+        name = result.output
         category = self.categories.get(name)
         if category is None:
             # The output type constrains the answer to the configured names, so reaching this needs

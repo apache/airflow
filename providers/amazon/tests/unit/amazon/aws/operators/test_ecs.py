@@ -157,12 +157,8 @@ class TestEcsBaseOperator(EcsBaseTestCase):
         assert op.hook.aws_conn_id == (aws_conn_id if aws_conn_id is not NOTSET else "aws_default")
         assert op.hook.region_name == (region_name if region_name is not NOTSET else None)
 
-        with mock.patch.object(EcsBaseOperator, "hook", new_callable=mock.PropertyMock) as m:
-            mocked_hook = mock.MagicMock(spec=EcsHook)
-            m.return_value = mocked_hook
-
-            assert op.client == mocked_hook.conn
-            m.assert_called_once()
+        with mock.patch.object(op, "hook", spec=EcsHook) as mock_hook:
+            assert op.client == mock_hook.conn
 
 
 class TestEcsRunTaskOperator(EcsBaseTestCase):

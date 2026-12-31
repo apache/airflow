@@ -284,7 +284,7 @@ class SFTPHook(SSHHook):
         return {
             f.filename: {
                 "size": f.st_size,
-                "type": "dir" if stat.S_ISDIR(f.st_mode) else "file",  # type: ignore[union-attr]
+                "type": "dir" if stat.S_ISDIR(f.st_mode) else "file",  # type: ignore[arg-type]
                 "modify": datetime.datetime.fromtimestamp(f.st_mtime or 0).strftime("%Y%m%d%H%M%S"),
             }
             for f in sorted(self.conn.listdir_attr(path), key=lambda f: f.filename)  # type: ignore[union-attr]
@@ -1378,7 +1378,9 @@ class SFTPHookAsync(BaseHook):
     def _mod_time_to_utc(mod_time: int | float | str) -> datetime.datetime:
         """Convert a modification time, either an epoch timestamp or ``%Y%m%d%H%M%S`` string, to UTC."""
         if not isinstance(mod_time, str):
-            mod_time = datetime.datetime.fromtimestamp(float(mod_time)).strftime("%Y%m%d%H%M%S")
+            return datetime.datetime.fromtimestamp(float(mod_time), tz=timezone.utc).replace(microsecond=0)
+        # Legacy strings still need a timezone-safe hook interface:
+        # https://github.com/apache/airflow/issues/73382
         return timezone.convert_to_utc(datetime.datetime.strptime(mod_time, "%Y%m%d%H%M%S"))
 
     @handle_connection_management

@@ -22,6 +22,7 @@ from unittest.mock import call, patch
 import pytest
 
 from airflow.providers.common.compat.sdk import AirflowException
+from airflow.providers.teradata.hooks.teradata import TeradataHook
 from airflow.providers.teradata.operators.teradata_compute_cluster import (
     TeradataComputeClusterDecommissionOperator,
     TeradataComputeClusterProvisionOperator,
@@ -103,28 +104,28 @@ class TestTeradataComputeClusterOperator:
             compute_cluster_provision_instance._compute_cluster_execute()
 
     def test_compute_cluster_execute_not_lake(self, compute_cluster_provision_instance):
-        with patch.object(compute_cluster_provision_instance, "hook") as mock_hook:
+        with patch.object(compute_cluster_provision_instance, "hook", spec=TeradataHook) as mock_hook:
             # Set up mock return values
             mock_hook.run.side_effect = [None]
             with pytest.raises(AirflowException):
                 compute_cluster_provision_instance._compute_cluster_execute()
 
     def test_compute_cluster_execute_not_lake_version_check(self, compute_cluster_provision_instance):
-        with patch.object(compute_cluster_provision_instance, "hook") as mock_hook:
+        with patch.object(compute_cluster_provision_instance, "hook", spec=TeradataHook) as mock_hook:
             # Set up mock return values
             mock_hook.run.side_effect = ["1", "19"]
             with pytest.raises(AirflowException):
                 compute_cluster_provision_instance._compute_cluster_execute()
 
     def test_compute_cluster_execute_not_lake_version_none(self, compute_cluster_provision_instance):
-        with patch.object(compute_cluster_provision_instance, "hook") as mock_hook:
+        with patch.object(compute_cluster_provision_instance, "hook", spec=TeradataHook) as mock_hook:
             # Set up mock return values
             mock_hook.run.side_effect = ["1", None]
             with pytest.raises(AirflowException):
                 compute_cluster_provision_instance._compute_cluster_execute()
 
     def test_compute_cluster_execute_not_lake_version_invalid(self, compute_cluster_provision_instance):
-        with patch.object(compute_cluster_provision_instance, "hook") as mock_hook:
+        with patch.object(compute_cluster_provision_instance, "hook", spec=TeradataHook) as mock_hook:
             # Set up mock return values
             mock_hook.run.side_effect = ["1", "invalid"]
             with pytest.raises(AirflowException):
@@ -142,11 +143,11 @@ class TestTeradataComputeClusterOperator:
             compute_cluster_provision_instance._compute_cluster_execute_complete(event)
 
     def test_cc_execute_provision_new_cp(self, compute_cluster_provision_instance):
-        with patch.object(compute_cluster_provision_instance, "hook") as mock_hook:
+        with patch.object(compute_cluster_provision_instance, "hook", spec=TeradataHook) as mock_hook:
             # Set up mock return values
             mock_hook.run.side_effect = ["1", "20.00", None, "Success"]
             compute_profile_name = compute_cluster_provision_instance.compute_profile_name
-            with patch.object(compute_cluster_provision_instance, "defer") as mock_defer:
+            with patch.object(compute_cluster_provision_instance, "defer", autospec=True) as mock_defer:
                 # Assert that defer method is called with the correct parameters
                 expected_trigger = TeradataComputeClusterSyncTrigger(
                     teradata_conn_id=compute_cluster_provision_instance.teradata_conn_id,
@@ -180,11 +181,11 @@ class TestTeradataComputeClusterOperator:
                 )
 
     def test_cc_execute_provision_exists_cp(self, compute_cluster_provision_instance):
-        with patch.object(compute_cluster_provision_instance, "hook") as mock_hook:
+        with patch.object(compute_cluster_provision_instance, "hook", spec=TeradataHook) as mock_hook:
             # Set up mock return values
             mock_hook.run.side_effect = ["1", "20.00", "RUNNING", "Success"]
             compute_profile_name = compute_cluster_provision_instance.compute_profile_name
-            with patch.object(compute_cluster_provision_instance, "defer") as mock_defer:
+            with patch.object(compute_cluster_provision_instance, "defer", autospec=True) as mock_defer:
                 # Assert that defer method is called with the correct parameters
                 expected_trigger = TeradataComputeClusterSyncTrigger(
                     teradata_conn_id=compute_cluster_provision_instance.teradata_conn_id,
@@ -215,12 +216,12 @@ class TestTeradataComputeClusterOperator:
     def test_cc_execute_provision_new_cp_exists_cg(
         self, compute_group_name, compute_cluster_provision_instance
     ):
-        with patch.object(compute_cluster_provision_instance, "hook") as mock_hook:
+        with patch.object(compute_cluster_provision_instance, "hook", spec=TeradataHook) as mock_hook:
             # Set up mock return values
             mock_hook.run.side_effect = ["1", "20.00", "1", None, "Success"]
             compute_cluster_provision_instance.compute_group_name = compute_group_name
             compute_profile_name = compute_cluster_provision_instance.compute_profile_name
-            with patch.object(compute_cluster_provision_instance, "defer") as mock_defer:
+            with patch.object(compute_cluster_provision_instance, "defer", autospec=True) as mock_defer:
                 # Assert that defer method is called with the correct parameters
                 expected_trigger = TeradataComputeClusterSyncTrigger(
                     teradata_conn_id=compute_cluster_provision_instance.teradata_conn_id,
@@ -261,12 +262,12 @@ class TestTeradataComputeClusterOperator:
     def test_cc_execute_provision_exists_cp_exists_cg(
         self, compute_group_name, compute_cluster_provision_instance
     ):
-        with patch.object(compute_cluster_provision_instance, "hook") as mock_hook:
+        with patch.object(compute_cluster_provision_instance, "hook", spec=TeradataHook) as mock_hook:
             # Set up mock return values
             mock_hook.run.side_effect = ["1", "20.00", "1", "RUNNING", "Success"]
             compute_profile_name = compute_cluster_provision_instance.compute_profile_name
             compute_cluster_provision_instance.compute_group_name = compute_group_name
-            with patch.object(compute_cluster_provision_instance, "defer") as mock_defer:
+            with patch.object(compute_cluster_provision_instance, "defer", autospec=True) as mock_defer:
                 # Assert that defer method is called with the correct parameters
                 expected_trigger = TeradataComputeClusterSyncTrigger(
                     teradata_conn_id=compute_cluster_provision_instance.teradata_conn_id,
@@ -300,12 +301,12 @@ class TestTeradataComputeClusterOperator:
                 )
 
     def test_cc_execute_provision_new_cp_new_cg(self, compute_group_name, compute_cluster_provision_instance):
-        with patch.object(compute_cluster_provision_instance, "hook") as mock_hook:
+        with patch.object(compute_cluster_provision_instance, "hook", spec=TeradataHook) as mock_hook:
             # Set up mock return values
             mock_hook.run.side_effect = ["1", "20.00", "0", "Success", None, "Success"]
             compute_cluster_provision_instance.compute_group_name = compute_group_name
             compute_profile_name = compute_cluster_provision_instance.compute_profile_name
-            with patch.object(compute_cluster_provision_instance, "defer") as mock_defer:
+            with patch.object(compute_cluster_provision_instance, "defer", autospec=True) as mock_defer:
                 # Assert that defer method is called with the correct parameters
                 expected_trigger = TeradataComputeClusterSyncTrigger(
                     teradata_conn_id=compute_cluster_provision_instance.teradata_conn_id,
@@ -354,7 +355,7 @@ class TestTeradataComputeClusterOperator:
         compute_attribute,
         compute_cluster_provision_instance,
     ):
-        with patch.object(compute_cluster_provision_instance, "hook") as mock_hook:
+        with patch.object(compute_cluster_provision_instance, "hook", spec=TeradataHook) as mock_hook:
             # Set up mock return values
             mock_hook.run.side_effect = ["1", "20.00", "0", "Success", None, "Success"]
             compute_cluster_provision_instance.compute_group_name = compute_group_name
@@ -363,7 +364,7 @@ class TestTeradataComputeClusterOperator:
             compute_cluster_provision_instance.compute_map = compute_map
             compute_cluster_provision_instance.compute_attribute = compute_attribute
 
-            with patch.object(compute_cluster_provision_instance, "defer") as mock_defer:
+            with patch.object(compute_cluster_provision_instance, "defer", autospec=True) as mock_defer:
                 # Assert that defer method is called with the correct parameters
                 expected_trigger = TeradataComputeClusterSyncTrigger(
                     teradata_conn_id=compute_cluster_provision_instance.teradata_conn_id,
@@ -407,7 +408,7 @@ class TestTeradataComputeClusterOperator:
                 )
 
     def test_compute_cluster_execute_drop_cp(self, compute_cluster_decommission_instance):
-        with patch.object(compute_cluster_decommission_instance, "hook") as mock_hook:
+        with patch.object(compute_cluster_decommission_instance, "hook", spec=TeradataHook) as mock_hook:
             # Set up mock return values
             mock_hook.run.side_effect = ["1", "20.00", None]
             compute_profile_name = compute_cluster_decommission_instance.compute_profile_name
@@ -429,7 +430,7 @@ class TestTeradataComputeClusterOperator:
     def test_compute_cluster_execute_drop_cp_cg(
         self, compute_cluster_decommission_instance, compute_group_name
     ):
-        with patch.object(compute_cluster_decommission_instance, "hook") as mock_hook:
+        with patch.object(compute_cluster_decommission_instance, "hook", spec=TeradataHook) as mock_hook:
             # Set up mock return values
             mock_hook.run.side_effect = ["1", "20.00", None, None]
             compute_profile_name = compute_cluster_decommission_instance.compute_profile_name
@@ -455,12 +456,12 @@ class TestTeradataComputeClusterOperator:
             )
 
     def test_compute_cluster_execute_resume_success(self, compute_cluster_resume_instance):
-        with patch.object(compute_cluster_resume_instance, "hook") as mock_hook:
+        with patch.object(compute_cluster_resume_instance, "hook", spec=TeradataHook) as mock_hook:
             # Set up mock return values
             mock_hook.run.side_effect = ["1", "20.00", "Suspended", "Success"]
             compute_profile_name = compute_cluster_resume_instance.compute_profile_name
 
-            with patch.object(compute_cluster_resume_instance, "defer") as mock_defer:
+            with patch.object(compute_cluster_resume_instance, "defer", autospec=True) as mock_defer:
                 expected_trigger = TeradataComputeClusterSyncTrigger(
                     teradata_conn_id=compute_cluster_resume_instance.teradata_conn_id,
                     compute_profile_name=compute_profile_name,
@@ -495,12 +496,12 @@ class TestTeradataComputeClusterOperator:
     def test_compute_cluster_execute_resume_cg_success(
         self, compute_group_name, compute_cluster_resume_instance
     ):
-        with patch.object(compute_cluster_resume_instance, "hook") as mock_hook:
+        with patch.object(compute_cluster_resume_instance, "hook", spec=TeradataHook) as mock_hook:
             # Set up mock return values
             mock_hook.run.side_effect = ["1", "20.00", "Suspended", "Success"]
             compute_profile_name = compute_cluster_resume_instance.compute_profile_name
             compute_cluster_resume_instance.compute_group_name = compute_group_name
-            with patch.object(compute_cluster_resume_instance, "defer") as mock_defer:
+            with patch.object(compute_cluster_resume_instance, "defer", autospec=True) as mock_defer:
                 expected_trigger = TeradataComputeClusterSyncTrigger(
                     teradata_conn_id=compute_cluster_resume_instance.teradata_conn_id,
                     compute_profile_name=compute_profile_name,
@@ -536,7 +537,7 @@ class TestTeradataComputeClusterOperator:
     def test_compute_cluster_execute_resume_cc_not_exists(
         self, compute_group_name, compute_cluster_resume_instance
     ):
-        with patch.object(compute_cluster_resume_instance, "hook") as mock_hook:
+        with patch.object(compute_cluster_resume_instance, "hook", spec=TeradataHook) as mock_hook:
             # Set up mock return values
             mock_hook.run.side_effect = ["1", "20.00", None]
             compute_profile_name = compute_cluster_resume_instance.compute_profile_name
@@ -560,7 +561,7 @@ class TestTeradataComputeClusterOperator:
             )
 
     def test_compute_cluster_execute_resume_same_state(self, compute_cluster_resume_instance):
-        with patch.object(compute_cluster_resume_instance, "hook") as mock_hook:
+        with patch.object(compute_cluster_resume_instance, "hook", spec=TeradataHook) as mock_hook:
             # Set up mock return values
             mock_hook.run.side_effect = ["1", "20.00", "Running"]
             compute_profile_name = compute_cluster_resume_instance.compute_profile_name
@@ -584,12 +585,12 @@ class TestTeradataComputeClusterOperator:
             )
 
     def test_compute_cluster_execute_suspend_success(self, compute_cluster_suspend_instance):
-        with patch.object(compute_cluster_suspend_instance, "hook") as mock_hook:
+        with patch.object(compute_cluster_suspend_instance, "hook", spec=TeradataHook) as mock_hook:
             # Set up mock return values
             mock_hook.run.side_effect = ["1", "20.00", "Running", "Success"]
             compute_profile_name = compute_cluster_suspend_instance.compute_profile_name
 
-            with patch.object(compute_cluster_suspend_instance, "defer") as mock_defer:
+            with patch.object(compute_cluster_suspend_instance, "defer", autospec=True) as mock_defer:
                 expected_trigger = TeradataComputeClusterSyncTrigger(
                     teradata_conn_id=compute_cluster_suspend_instance.teradata_conn_id,
                     compute_profile_name=compute_profile_name,
@@ -624,12 +625,12 @@ class TestTeradataComputeClusterOperator:
     def test_compute_cluster_execute_suspend_cg_success(
         self, compute_group_name, compute_cluster_suspend_instance
     ):
-        with patch.object(compute_cluster_suspend_instance, "hook") as mock_hook:
+        with patch.object(compute_cluster_suspend_instance, "hook", spec=TeradataHook) as mock_hook:
             # Set up mock return values
             mock_hook.run.side_effect = ["1", "20.00", "Running", "Success"]
             compute_profile_name = compute_cluster_suspend_instance.compute_profile_name
             compute_cluster_suspend_instance.compute_group_name = compute_group_name
-            with patch.object(compute_cluster_suspend_instance, "defer") as mock_defer:
+            with patch.object(compute_cluster_suspend_instance, "defer", autospec=True) as mock_defer:
                 expected_trigger = TeradataComputeClusterSyncTrigger(
                     teradata_conn_id=compute_cluster_suspend_instance.teradata_conn_id,
                     compute_profile_name=compute_profile_name,
@@ -665,7 +666,7 @@ class TestTeradataComputeClusterOperator:
     def test_compute_cluster_execute_suspend_cc_not_exists(
         self, compute_group_name, compute_cluster_suspend_instance
     ):
-        with patch.object(compute_cluster_suspend_instance, "hook") as mock_hook:
+        with patch.object(compute_cluster_suspend_instance, "hook", spec=TeradataHook) as mock_hook:
             # Set up mock return values
             mock_hook.run.side_effect = ["1", "20.00", None]
             compute_profile_name = compute_cluster_suspend_instance.compute_profile_name
@@ -689,7 +690,7 @@ class TestTeradataComputeClusterOperator:
             )
 
     def test_compute_cluster_execute_suspend_same_state(self, compute_cluster_suspend_instance):
-        with patch.object(compute_cluster_suspend_instance, "hook") as mock_hook:
+        with patch.object(compute_cluster_suspend_instance, "hook", spec=TeradataHook) as mock_hook:
             # Set up mock return values
             mock_hook.run.side_effect = ["1", "20.00", "Suspended"]
             compute_profile_name = compute_cluster_suspend_instance.compute_profile_name

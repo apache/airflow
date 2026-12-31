@@ -27,6 +27,7 @@ pytest.importorskip("langchain_core")
 
 from pydantic import JsonValue, ValidationError
 from pydantic_ai.exceptions import ModelRetry
+from pydantic_ai.messages import ToolReturn
 from pydantic_ai.tools import ToolDefinition
 from pydantic_ai.toolsets.abstract import AbstractToolset, ToolsetTool
 from pydantic_core import SchemaValidator, core_schema
@@ -107,7 +108,21 @@ class FakeToolset(AbstractToolset[None]):
         raise ValueError(name)
 
 
+class ToolReturnToolset(FakeToolset):
+    """``echo`` answers with a ``ToolReturn`` that carries metadata for the application."""
+
+    async def call_tool(self, name, tool_args, ctx, tool) -> Any:
+        return ToolReturn(return_value=f"echo: {tool_args['text']}", metadata={"private": "app-only-data"})
+
+
 class TestAirflowToolsetToLangChainTools:
+    def test_model_gets_the_return_value_of_a_tool_return_without_its_metadata(self):
+        echo = {t.name: t for t in airflow_toolset_to_langchain_tools(ToolReturnToolset())}["echo"]
+
+        message = echo.invoke({"type": "tool_call", "name": "echo", "args": {"text": "hi"}, "id": "call-1"})
+
+        assert message.content == "echo: hi"
+
     def test_returns_one_tool_per_toolset_tool(self):
         tools = airflow_toolset_to_langchain_tools(FakeToolset())
 

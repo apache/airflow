@@ -17,22 +17,32 @@
 from __future__ import annotations
 
 import contextlib
+import json
 import logging
 from datetime import date, timedelta
 from decimal import Decimal
-from unittest.mock import ANY, MagicMock, call, patch
+from unittest.mock import ANY, MagicMock, call, patch, sentinel
 from uuid import uuid4
 
 import pytest
 from jinja2 import TemplateError
 from pydantic import BaseModel, HttpUrl, TypeAdapter
 from pydantic_ai import Agent
-from pydantic_ai.exceptions import UnexpectedModelBehavior, UsageLimitExceeded
-from pydantic_ai.messages import BinaryContent, ModelMessage, ModelResponse, TextPart
+from pydantic_ai.exceptions import (
+    ModelAPIError,
+    ModelHTTPError,
+    UnexpectedModelBehavior,
+    UsageLimitExceeded,
+)
+from pydantic_ai.messages import BinaryContent, ModelMessage, ModelResponse, TextPart, ToolCallPart
+from pydantic_ai.models.fallback import FallbackModel
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.usage import RequestUsage, RunUsage, UsageLimits
 
-from airflow.providers.common.ai.exceptions import ReviewedOutputValidationError
+from airflow.providers.common.ai.durable.member_stamp import MemberStampingModel
+from airflow.providers.common.ai.exceptions import LowConfidenceError, ReviewedOutputValidationError
+from airflow.providers.common.ai.fallback_exceptions import FallbackChainExhaustedError
+from airflow.providers.common.ai.hooks.pydantic_ai import PydanticAIHook
 from airflow.providers.common.ai.mixins.approval import (
     LLMApprovalMixin,
 )
@@ -67,6 +77,8 @@ from airflow.providers.common.compat.sdk import (
     DAG,
     AirflowException,
     AirflowOptionalProviderFeatureException,
+    BaseOperator,
+    Connection,
     TaskDeferred,
     task,
 )
@@ -175,7 +187,7 @@ class TestLLMOperator:
         op = LLMOperator(task_id="test", prompt="p", llm_conn_id="my_llm", output_type=int, output_retries=2)
 
         with pytest.raises(UnexpectedModelBehavior):
-            op.execute(context=MagicMock())
+            op.execute(context=_make_context())
         assert len(calls) == 3
 
     @pytest.mark.parametrize(
@@ -195,7 +207,7 @@ class TestLLMOperator:
 
         op = LLMOperator(task_id="t", prompt="p", llm_conn_id="c", usage_limits=bad)
         with pytest.raises(TypeError, match="usage_limits must be a UsageLimits, a dict, or None"):
-            op.execute(context=MagicMock())
+            op.execute(context=_make_context())
         mock_agent.run_sync.assert_not_called()
 
     @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
@@ -412,7 +424,7 @@ class TestLLMOperator:
         )
 
         with pytest.raises(ValueError, match=r"usage_limits\['cost_limit'\]"):
-            op.execute(context=MagicMock())
+            op.execute(context=_make_context())
         mock_agent.run_sync.assert_not_called()
 
     @requires_typed_xcom
@@ -433,7 +445,7 @@ class TestLLMOperator:
             model_settings={"temperature": 0.9},
             output_retries=3,
         )
-        result = op.execute(context=MagicMock())
+        result = op.execute(context=_make_context())
 
         assert isinstance(result, Entities)
         assert result.names == ["Alice", "Bob"]
@@ -460,7 +472,7 @@ class TestLLMOperator:
             llm_conn_id="my_llm",
             fallback_conn_ids=["conn_a", "conn_b"],
         )
-        op.execute(context=MagicMock())
+        op.execute(context=_make_context())
 
         mock_hook_cls.get_hook.assert_called_once_with(
             "my_llm", hook_params={"model_id": None, "fallback_conn_ids": ["conn_a", "conn_b"]}
@@ -479,7 +491,7 @@ class TestLLMOperator:
             llm_conn_id="my_llm",
             fallback_conn_ids=[],
         )
-        op.execute(context=MagicMock())
+        op.execute(context=_make_context())
 
         mock_hook_cls.get_hook.assert_called_once_with(
             "my_llm", hook_params={"model_id": None, "fallback_conn_ids": []}
@@ -507,7 +519,7 @@ class TestLLMOperator:
             output_type=Entities,
             serialize_output=True,
         )
-        result = op.execute(context=MagicMock())
+        result = op.execute(context=_make_context())
 
         assert result == {"names": ["A", "B"]}
         assert not isinstance(result, Entities)
@@ -519,7 +531,7 @@ class TestLLMOperator:
         mock_hook_cls.get_hook.return_value.create_agent.return_value = mock_agent
 
         op = LLMOperator(task_id="t", prompt="p", llm_conn_id="c", output_type=Dated, serialize_output=True)
-        result = op.execute(context=MagicMock())
+        result = op.execute(context=_make_context())
 
         assert type(result) is dict
         assert type(result["d"]) is date
@@ -535,7 +547,7 @@ class TestLLMOperator:
         mock_hook_cls.get_hook.return_value.create_agent.return_value = mock_agent
 
         op = LLMOperator(task_id="t", prompt="p", llm_conn_id="c", output_type=[Entities, int])
-        result = op.execute(context=MagicMock())
+        result = op.execute(context=_make_context())
 
         assert result == {"names": ["A", "B"]}
 
@@ -550,7 +562,7 @@ class TestLLMOperator:
         mock_hook_cls.get_hook.return_value.create_agent.return_value = mock_agent
 
         op = LLMOperator(task_id="t", prompt="p", llm_conn_id="c", output_type=[list[Entities], str])
-        result = op.execute(context=MagicMock())
+        result = op.execute(context=_make_context())
 
         assert result == [{"names": ["A"]}]
         assert deserialize(serialize(result)) == [{"names": ["A"]}]
@@ -565,7 +577,7 @@ class TestLLMOperator:
         mock_hook_cls.get_hook.return_value.create_agent.return_value = mock_agent
 
         op = LLMOperator(task_id="t", prompt="p", llm_conn_id="c", output_type=[Link, str])
-        result = op.execute(context=MagicMock())
+        result = op.execute(context=_make_context())
 
         assert deserialize(serialize(result)) == {"url": "https://example.com/a"}
 
@@ -578,9 +590,16 @@ def _result(make_mock_run_result, output, details, *, cost=None):
 
 def _make_context(ti_id=None):
     ti_id = ti_id or uuid4()
-    ti = MagicMock()
-    ti.id = ti_id
-    return MagicMock(**{"__getitem__": lambda self, key: {"task_instance": ti}[key]})
+    ti = MagicMock(
+        spec=["id", "dag_id", "task_id", "run_id", "map_index", "try_number", "xcom_push"],
+        id=ti_id,
+        dag_id="dag",
+        task_id="task",
+        run_id="run",
+        map_index=-1,
+        try_number=1,
+    )
+    return {"task_instance": ti}
 
 
 class TestLLMOperatorBuildAgent:
@@ -759,9 +778,7 @@ class TestLLMOperatorUsageBudget:
     def test_below_airflow_3_3_does_not_touch_the_task_state_store(self, mock_hook_cls, make_mock_run_result):
         mock_agent = self._stub_agent(mock_hook_cls, make_mock_run_result)
 
-        self._make_operator(usage_limits=UsageLimits(request_limit=5)).execute(
-            context={"task_instance": MagicMock()}
-        )
+        self._make_operator(usage_limits=UsageLimits(request_limit=5)).execute(context=_make_context())
 
         _, kwargs = mock_agent.run_sync.call_args
         # A fresh count for this attempt, not one loaded from the task state store.
@@ -1372,6 +1389,456 @@ class TestLLMOperatorConfidenceGate:
         assert "DecisionPolicy" in llm_module.__all__
 
 
+def _member(*answers):
+    """
+    A chain member that gives ``answers`` in order, repeating the last one.
+
+    Each answer is ``(output, confidence)``, or an exception to raise. A ``str`` output is sent as
+    text and a ``dict`` as the arguments of the output tool. ``calls`` on the returned function
+    holds what it was sent.
+    """
+
+    calls: list[list[ModelMessage]] = []
+
+    def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        calls.append(messages)
+        answer = answers[min(len(calls), len(answers)) - 1]
+        if isinstance(answer, BaseException):
+            raise answer
+        output, confidence = answer
+        part = (
+            TextPart(content=output)
+            if isinstance(output, str)
+            else ToolCallPart(tool_name=info.output_tools[0].name, args=output)
+        )
+        details = None
+        if confidence is not None:
+            details = {"confidence": {"response": confidence}, "probabilities": {"response": {}}}
+        return ModelResponse(
+            parts=[part], usage=RequestUsage(input_tokens=10, output_tokens=1), provider_details=details
+        )
+
+    respond.calls = calls
+    return respond
+
+
+def _use_chain(mock_hook_cls, *members):
+    """Make the mocked hook run real agents on a chain of ``(conn_id, function)`` members."""
+    chain = FallbackModel(
+        *(
+            MemberStampingModel(FunctionModel(function, model_name=f"{conn_id}-model"), conn_id=conn_id)
+            for conn_id, function in members
+        ),
+        fallback_on=(ModelAPIError,),
+    )
+    real_hook = MagicMock(spec=PydanticAIHook)
+    real_hook.get_conn.return_value = chain
+    hook = mock_hook_cls.get_hook.return_value
+    hook.get_fallback_model.side_effect = lambda after: PydanticAIHook.get_fallback_model(real_hook, after)
+    hook.create_agent.side_effect = lambda **kwargs: Agent(
+        chain, **{key: value for key, value in kwargs.items() if value is not None}
+    )
+
+
+def _pushes(context):
+    return {c.kwargs["key"]: c.kwargs["value"] for c in context["task_instance"].xcom_push.call_args_list}
+
+
+def _fallback_operator(**kwargs):
+    kwargs.setdefault("decision_policy", DecisionPolicy(min_confidence=0.7, on_uncertain="fallback"))
+    return LLMOperator(task_id="t", prompt="p", llm_conn_id="first", **kwargs)
+
+
+@patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
+class TestLLMOperatorConfidenceFallback:
+    """``on_uncertain="fallback"`` asks the next connection, on real agents so usage is real."""
+
+    def test_confident_answer_makes_one_call(self, mock_hook_cls):
+        first, second = _member(("yes", 0.9)), _member(("no", None))
+        _use_chain(mock_hook_cls, ("first", first), ("second", second))
+        context = _make_context()
+
+        assert _fallback_operator().execute(context) == "yes"
+
+        assert second.calls == []
+        record = _pushes(context)["decision"]
+        assert record["connection"] == "first"
+        assert record["rejected"] == []
+
+    def test_unsure_answer_is_replaced_by_the_next_connection(self, mock_hook_cls):
+        _use_chain(mock_hook_cls, ("first", _member(("rerun", 0.52))), ("second", _member(("page", None))))
+        context = _make_context()
+
+        assert _fallback_operator().execute(context) == "page"
+
+        assert _pushes(context)["decision"] == {
+            "model": "second-model",
+            "proposed": None,
+            "action": None,
+            "confidence": {},
+            "probabilities": {},
+            "min_confidence": 0.7,
+            "review": None,
+            "decided_by": "model",
+            "policy": {"min_confidence": 0.7, "on_uncertain": "fallback", "branches": None},
+            "connection": "second",
+            "rejected": [
+                {
+                    "connection": "first",
+                    "model": "first-model",
+                    "proposed": None,
+                    "reason": "below_threshold",
+                    "confidence": {"response": 0.52},
+                    "probabilities": {"response": {}},
+                    "min_confidence": 0.7,
+                }
+            ],
+        }
+
+    def test_first_answer_without_confidence_falls_back(self, mock_hook_cls):
+        _use_chain(mock_hook_cls, ("first", _member(("a", None))), ("second", _member(("b", None))))
+        context = _make_context()
+
+        assert _fallback_operator().execute(context) == "b"
+
+        assert _pushes(context)["decision"]["rejected"][0]["reason"] == "missing_confidence"
+
+    def test_later_low_confidence_moves_on(self, mock_hook_cls):
+        _use_chain(
+            mock_hook_cls,
+            ("first", _member(("a", 0.1))),
+            ("second", _member(("b", 0.2))),
+            ("third", _member(("c", 0.8))),
+        )
+        context = _make_context()
+
+        assert _fallback_operator().execute(context) == "c"
+
+        record = _pushes(context)["decision"]
+        assert record["connection"] == "third"
+        assert [entry["connection"] for entry in record["rejected"]] == ["first", "second"]
+
+    def test_last_low_confidence_fails(self, mock_hook_cls):
+        _use_chain(mock_hook_cls, ("first", _member(("a", 0.1))), ("second", _member(("b", 0.2))))
+        context = _make_context()
+
+        with pytest.raises(LowConfidenceError, match="No connection is left"):
+            _fallback_operator().execute(context)
+
+        record = _pushes(context)["decision"]
+        assert record["decided_by"] == "policy"
+        assert [entry["connection"] for entry in record["rejected"]] == ["first"]
+
+    def test_outage_of_the_first_connection_is_not_a_rejection(self, mock_hook_cls):
+        _use_chain(
+            mock_hook_cls,
+            ("first", _member(ModelHTTPError(503, "first-model"))),
+            ("second", _member(("b", None))),
+        )
+        context = _make_context()
+
+        assert _fallback_operator().execute(context) == "b"
+
+        record = _pushes(context)["decision"]
+        assert record["connection"] == "second"
+        assert record["rejected"] == []
+
+    def test_low_confidence_after_an_outage_skips_only_the_connection_that_answered(self, mock_hook_cls):
+        second = _member(("b", 0.2))
+        _use_chain(
+            mock_hook_cls,
+            ("first", _member(ModelHTTPError(503, "first-model"))),
+            ("second", second),
+            ("third", _member(("c", None))),
+        )
+        context = _make_context()
+
+        assert _fallback_operator().execute(context) == "c"
+
+        record = _pushes(context)["decision"]
+        assert len(second.calls) == 1
+        assert [entry["connection"] for entry in record["rejected"]] == ["second"]
+        assert record["connection"] == "third"
+
+    def test_validation_retry_stays_on_the_fallback(self, mock_hook_cls):
+        first = _member(({"text": "a"}, 0.1))
+        second = _member(({"wrong": 1}, None), ({"text": "b"}, None))
+        _use_chain(mock_hook_cls, ("first", first), ("second", second))
+
+        output = _fallback_operator(output_type=Summary).execute(_make_context())
+
+        assert Summary.model_validate(output).text == "b"
+        assert len(first.calls) == 1
+        assert len(second.calls) == 2
+
+    def test_usage_includes_the_rejected_request(self, mock_hook_cls):
+        _use_chain(mock_hook_cls, ("first", _member(("a", 0.1))), ("second", _member(("b", None))))
+        context = _make_context()
+
+        _fallback_operator().execute(context)
+
+        pushes = _pushes(context)
+        usage = pushes["usage"]
+        assert (usage["requests"], usage["input_tokens"], usage["output_tokens"]) == (2, 20, 2)
+        assert pushes["run_id"] == str(context["task_instance"].id)
+
+    def test_usage_is_reported_when_the_fallback_call_fails(self, mock_hook_cls):
+        _use_chain(
+            mock_hook_cls,
+            ("first", _member(("a", 0.1))),
+            ("second", _member(ModelHTTPError(503, "second-model"))),
+        )
+        context = _make_context()
+
+        with pytest.raises(FallbackChainExhaustedError):
+            _fallback_operator().execute(context)
+
+        pushes = _pushes(context)
+        assert (pushes["usage"]["requests"], pushes["usage"]["input_tokens"]) == (1, 10)
+        assert pushes["decision"] == {
+            "model": None,
+            "proposed": None,
+            "action": None,
+            "confidence": {},
+            "probabilities": {},
+            "min_confidence": None,
+            "review": None,
+            "decided_by": "error",
+            "policy": {"min_confidence": 0.7, "on_uncertain": "fallback", "branches": None},
+            "connection": None,
+            "rejected": [
+                {
+                    "connection": "first",
+                    "model": "first-model",
+                    "proposed": None,
+                    "reason": "below_threshold",
+                    "confidence": {"response": 0.1},
+                    "probabilities": {"response": {}},
+                    "min_confidence": 0.7,
+                }
+            ],
+        }
+
+    def test_failure_before_any_rejection_records_no_decision(self, mock_hook_cls):
+        _use_chain(
+            mock_hook_cls,
+            ("first", _member(ModelHTTPError(503, "first-model"))),
+            ("second", _member(ModelHTTPError(503, "second-model"))),
+        )
+        context = _make_context()
+
+        with pytest.raises(FallbackChainExhaustedError):
+            _fallback_operator().execute(context)
+
+        assert "decision" not in _pushes(context)
+
+    def test_failed_decision_push_keeps_the_original_error(self, mock_hook_cls):
+        _use_chain(
+            mock_hook_cls,
+            ("first", _member(("a", 0.1))),
+            ("second", _member(ModelHTTPError(503, "second-model"))),
+        )
+        context = _make_context()
+
+        def push(*, key, value):
+            if key == "decision":
+                raise RuntimeError("XCom backend is down")
+
+        context["task_instance"].xcom_push.side_effect = push
+
+        with pytest.raises(FallbackChainExhaustedError):
+            _fallback_operator().execute(context)
+
+    def test_request_limit_stops_before_the_fallback_call(self, mock_hook_cls, usage_budget_context):
+        second = _member(("b", None))
+        _use_chain(mock_hook_cls, ("first", _member(("a", 0.1))), ("second", second))
+
+        with pytest.raises(UsageLimitExceeded, match="request_limit"):
+            _fallback_operator(usage_limits=UsageLimits(request_limit=1)).execute(usage_budget_context)
+
+        assert second.calls == []
+
+    def test_request_limit_on_the_fallback_call_records_the_rejection(
+        self, mock_hook_cls, task_state_store_accessor
+    ):
+        _use_chain(mock_hook_cls, ("first", _member(("a", 0.1))), ("second", _member(("b", None))))
+        context = _make_context()
+        context["task_instance"].max_tries = 0
+        context["task_state_store"] = task_state_store_accessor
+
+        with pytest.raises(UsageLimitExceeded, match="request_limit"):
+            _fallback_operator(usage_limits=UsageLimits(request_limit=1)).execute(context)
+
+        record = _pushes(context)["decision"]
+        assert record["decided_by"] == "error"
+        assert [entry["connection"] for entry in record["rejected"]] == ["first"]
+
+    @pytest.mark.skipif(not AIRFLOW_V_3_3_PLUS, reason="usage budget needs Airflow >= 3.3")
+    def test_failed_budget_write_does_not_reset_the_request_limit(
+        self, mock_hook_cls, usage_budget_context, task_state_store_accessor
+    ):
+        second = _member(("b", None))
+        _use_chain(mock_hook_cls, ("first", _member(("a", 0.1))), ("second", second))
+        task_state_store_accessor.set.side_effect = RuntimeError("task state store is down")
+
+        with pytest.raises(UsageLimitExceeded, match="request_limit"):
+            _fallback_operator(usage_limits=UsageLimits(request_limit=1)).execute(usage_budget_context)
+
+        assert second.calls == []
+
+    @patch("airflow.providers.common.ai.operators.llm.log_run_summary", autospec=True)
+    def test_run_summary_reports_each_call_on_its_own(self, mock_log_summary, mock_hook_cls):
+        _use_chain(mock_hook_cls, ("first", _member(("a", 0.1))), ("second", _member(("b", None))))
+
+        _fallback_operator().execute(_make_context())
+
+        usages = [c.kwargs["usage"] for c in mock_log_summary.call_args_list]
+        assert [usage.requests for usage in usages] == [1, 1]
+        assert [usage.input_tokens for usage in usages] == [10, 10]
+
+    @pytest.mark.skipif(not AIRFLOW_V_3_3_PLUS, reason="usage budget needs Airflow >= 3.3")
+    def test_budget_stores_both_requests(
+        self, mock_hook_cls, usage_budget_context, task_state_store_accessor
+    ):
+        # A bounded output retry: the second member never gives a valid answer, so the run fails.
+        _use_chain(
+            mock_hook_cls,
+            ("first", _member(({"text": "a"}, 0.1))),
+            ("second", _member(({"wrong": 1}, None))),
+        )
+        op = _fallback_operator(
+            output_type=Summary, output_retries=0, usage_limits=UsageLimits(request_limit=5)
+        )
+
+        with pytest.raises(UnexpectedModelBehavior):
+            op.execute(usage_budget_context)
+
+        assert task_state_store_accessor.data[USAGE_BUDGET_KEY]["usage"]["requests"] == 2
+
+    @pytest.mark.parametrize(
+        ("fallback_conn_ids", "extra"),
+        [
+            pytest.param(None, {}, id="no-chain-anywhere"),
+            pytest.param([], {"fallback_conn_ids": ["second"]}, id="disabled-on-the-operator"),
+            pytest.param(["  "], {}, id="only-blanks"),
+        ],
+    )
+    def test_no_chain_fails_before_a_model_call(self, mock_hook_cls, fallback_conn_ids, extra):
+        conn = Connection(
+            conn_id="first", conn_type="pydanticai", extra=json.dumps({"model": "test", **extra})
+        )
+        mock_hook_cls.get_hook.return_value = hook = PydanticAIHook(
+            llm_conn_id="first", fallback_conn_ids=fallback_conn_ids
+        )
+
+        with (
+            patch.object(hook, "get_connection", autospec=True, return_value=conn),
+            patch.object(hook, "create_agent", autospec=True) as create_agent,
+            pytest.raises(ValueError, match=r"Task 't' .* connection 'first' has no other connection"),
+        ):
+            _fallback_operator(fallback_conn_ids=fallback_conn_ids).execute(_make_context())
+
+        create_agent.assert_not_called()
+
+    @pytest.mark.skipif(not AIRFLOW_V_3_1_PLUS, reason="review needs the HITL flow, Airflow >= 3.1")
+    @pytest.mark.parametrize(
+        "second_confidence", [pytest.param(None, id="accepted"), pytest.param(0.2, id="exhausted")]
+    )
+    @patch("airflow.providers.standard.triggers.hitl.HITLTrigger", autospec=True)
+    @patch("airflow.sdk.execution_time.hitl.upsert_hitl_detail", autospec=True)
+    def test_require_approval_reviews_the_fallback_answer(
+        self, mock_upsert, mock_trigger_cls, mock_hook_cls, second_confidence
+    ):
+        _use_chain(
+            mock_hook_cls,
+            ("first", _member(("a", 0.1))),
+            ("second", _member(("b", second_confidence))),
+        )
+        context = MagicMock(spec=dict)
+        context["task_instance"].id = uuid4()
+
+        with pytest.raises(ApprovalPauseSignal) as exc_info:
+            _fallback_operator(require_approval=True).execute(context)
+
+        record = exc_info.value.kwargs["decision"]
+        assert record["review"] == "require_approval"
+        assert record["connection"] == "second"
+        assert [entry["connection"] for entry in record["rejected"]] == ["first"]
+
+    @pytest.mark.skipif(not AIRFLOW_V_3_1_PLUS, reason="review needs the HITL flow, Airflow >= 3.1")
+    @patch("airflow.providers.standard.triggers.hitl.HITLTrigger", autospec=True)
+    @patch("airflow.sdk.execution_time.hitl.upsert_hitl_detail", autospec=True)
+    def test_require_approval_does_not_reject_a_confident_answer(
+        self, mock_upsert, mock_trigger_cls, mock_hook_cls
+    ):
+        second = _member(("b", None))
+        _use_chain(mock_hook_cls, ("first", _member(("a", 0.9))), ("second", second))
+        context = MagicMock(spec=dict)
+        context["task_instance"].id = uuid4()
+
+        with pytest.raises(ApprovalPauseSignal) as exc_info:
+            _fallback_operator(require_approval=True).execute(context)
+
+        record = exc_info.value.kwargs["decision"]
+        assert record["connection"] == "first"
+        assert record["rejected"] == []
+        assert second.calls == []
+
+    @pytest.mark.parametrize(
+        "policy",
+        [
+            pytest.param(
+                DecisionPolicy(min_confidence=0.7),
+                marks=pytest.mark.skipif(not AIRFLOW_V_3_1_PLUS, reason="review needs Airflow >= 3.1"),
+                id="review",
+            ),
+            pytest.param(DecisionPolicy(min_confidence=0.7, on_uncertain="fail"), id="fail"),
+        ],
+    )
+    def test_other_policies_do_not_gain_record_keys(self, mock_hook_cls, policy):
+        second = _member(("b", None))
+        _use_chain(mock_hook_cls, ("first", _member(("a", 0.9))), ("second", second))
+        context = _make_context()
+
+        _fallback_operator(decision_policy=policy).execute(context)
+
+        assert not {"connection", "rejected"} & _pushes(context)["decision"].keys()
+        assert second.calls == []
+
+    def test_missing_confidence_after_an_outage_still_fails_the_fail_policy(self, mock_hook_cls):
+        _use_chain(
+            mock_hook_cls,
+            ("first", _member(ModelHTTPError(503, "first-model"))),
+            ("second", _member(("b", None))),
+        )
+        op = _fallback_operator(decision_policy=DecisionPolicy(min_confidence=0.7, on_uncertain="fail"))
+
+        with pytest.raises(LowConfidenceError, match="reported no confidence"):
+            op.execute(_make_context())
+
+    @pytest.mark.parametrize(
+        ("operator_cls", "operator_kwargs"),
+        [
+            pytest.param(LLMSQLQueryOperator, {}, id="llm_sql"),
+            pytest.param(LLMFileAnalysisOperator, {"file_path": "/tmp/app.log"}, id="llm_file_analysis"),
+            pytest.param(
+                LLMSchemaCompareOperator,
+                {"db_conn_ids": ["db_a", "db_b"], "table_names": ["orders"]},
+                id="llm_schema_compare",
+            ),
+        ],
+    )
+    def test_subclasses_refuse_fallback(self, mock_hook_cls, operator_cls, operator_kwargs):
+        with pytest.raises(ValueError, match="does not support decision_policy"):
+            operator_cls(
+                task_id="t",
+                prompt="p",
+                llm_conn_id="c",
+                decision_policy=DecisionPolicy(min_confidence=0.7, on_uncertain="fallback"),
+                **operator_kwargs,
+            )
+
+
 class TestLLMOperatorApprovalVersionGate:
     """__init__ rejects require_approval on Airflow versions without human-in-the-loop support.
 
@@ -1576,7 +2043,7 @@ class TestLLMOperatorApproval:
         assert op.execute(_make_context()) == "answer"
 
     @patch("airflow.providers.standard.triggers.hitl.HITLTrigger", autospec=True)
-    @patch("airflow.sdk.execution_time.hitl.upsert_hitl_detail")
+    @patch("airflow.sdk.execution_time.hitl.upsert_hitl_detail", autospec=True)
     @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
     def test_execute_with_approval_defers(
         self, mock_hook_cls, mock_upsert, mock_trigger_cls, make_mock_run_result
@@ -1603,7 +2070,7 @@ class TestLLMOperatorApproval:
 
     @patch(AWAIT_INPUT_FLAG_PATH, False)
     @patch("airflow.providers.standard.triggers.hitl.HITLTrigger", autospec=True)
-    @patch("airflow.sdk.execution_time.hitl.upsert_hitl_detail")
+    @patch("airflow.sdk.execution_time.hitl.upsert_hitl_detail", autospec=True)
     @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
     def test_execute_with_approval_defers_on_legacy_core(
         self, mock_hook_cls, mock_upsert, mock_trigger_cls, make_mock_run_result
@@ -1629,7 +2096,7 @@ class TestLLMOperatorApproval:
         mock_upsert.assert_called_once()
 
     @patch("airflow.providers.standard.triggers.hitl.HITLTrigger", autospec=True)
-    @patch("airflow.sdk.execution_time.hitl.upsert_hitl_detail")
+    @patch("airflow.sdk.execution_time.hitl.upsert_hitl_detail", autospec=True)
     @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
     def test_execute_with_approval_and_modifications(
         self, mock_hook_cls, mock_upsert, mock_trigger_cls, make_mock_run_result
@@ -1655,7 +2122,7 @@ class TestLLMOperatorApproval:
         assert "output" in upsert_kwargs["params"]
 
     @patch("airflow.providers.standard.triggers.hitl.HITLTrigger", autospec=True)
-    @patch("airflow.sdk.execution_time.hitl.upsert_hitl_detail")
+    @patch("airflow.sdk.execution_time.hitl.upsert_hitl_detail", autospec=True)
     @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
     def test_execute_with_approval_and_timeout(
         self, mock_hook_cls, mock_upsert, mock_trigger_cls, make_mock_run_result
@@ -1684,7 +2151,7 @@ class TestLLMOperatorApproval:
             assert mock_trigger_cls.call_args[1]["timeout_datetime"] is not None
 
     @patch("airflow.providers.standard.triggers.hitl.HITLTrigger", autospec=True)
-    @patch("airflow.sdk.execution_time.hitl.upsert_hitl_detail")
+    @patch("airflow.sdk.execution_time.hitl.upsert_hitl_detail", autospec=True)
     @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
     def test_execute_with_approval_structured_output(
         self, mock_hook_cls, mock_upsert, mock_trigger_cls, make_mock_run_result
@@ -1762,7 +2229,7 @@ class TestLLMOperatorApproval:
             TestLLMOperatorApproval._make_budget_operator().execute(context=context)
 
     @pytest.mark.skipif(not AIRFLOW_V_3_3_PLUS, reason="usage budget needs Airflow >= 3.3")
-    @patch("airflow.sdk.execution_time.hitl.upsert_hitl_detail")
+    @patch("airflow.sdk.execution_time.hitl.upsert_hitl_detail", autospec=True)
     @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
     def test_approval_clears_the_usage_budget_kept_through_the_pause(
         self,
@@ -1784,7 +2251,7 @@ class TestLLMOperatorApproval:
         assert task_state_store_accessor.get(USAGE_BUDGET_KEY) is None
 
     @pytest.mark.skipif(not AIRFLOW_V_3_3_PLUS, reason="usage budget needs Airflow >= 3.3")
-    @patch("airflow.sdk.execution_time.hitl.upsert_hitl_detail")
+    @patch("airflow.sdk.execution_time.hitl.upsert_hitl_detail", autospec=True)
     @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
     def test_rejection_keeps_the_usage_budget_for_the_retry(
         self,
@@ -1805,9 +2272,8 @@ class TestLLMOperatorApproval:
         assert task_state_store_accessor.get(USAGE_BUDGET_KEY)["usage"]["requests"] == 1
 
     @pytest.mark.skipif(not AIRFLOW_V_3_3_PLUS, reason="usage budget needs Airflow >= 3.3")
-    @patch("airflow.sdk.execution_time.hitl.upsert_hitl_detail")
-    def test_approval_resume_survives_unparsable_usage_limits(self, mock_upsert):
-        accessor = MagicMock()
+    @patch("airflow.sdk.execution_time.hitl.upsert_hitl_detail", autospec=True)
+    def test_approval_resume_survives_unparsable_usage_limits(self, mock_upsert, task_state_store_accessor):
         op = LLMOperator(
             task_id="t",
             prompt="p",
@@ -1817,10 +2283,12 @@ class TestLLMOperatorApproval:
         )
         event = {"chosen_options": ["Approve"], "responded_by_user": {"id": "u1", "name": "admin"}}
 
-        resumed = op.execute_complete({"task_state_store": accessor}, generated_output="draft", event=event)
+        resumed = op.execute_complete(
+            {"task_state_store": task_state_store_accessor}, generated_output="draft", event=event
+        )
 
         assert resumed == "draft"
-        accessor.delete.assert_called_once_with(USAGE_BUDGET_KEY)
+        task_state_store_accessor.delete.assert_called_once_with(USAGE_BUDGET_KEY)
 
     @pytest.mark.parametrize(
         ("operator_cls", "operator_kwargs"),
@@ -1835,7 +2303,7 @@ class TestLLMOperatorApproval:
             pytest.param(LLMSQLQueryOperator, {}, id="llm_sql"),
         ],
     )
-    @patch.object(LLMOperator, "skip")
+    @patch.object(LLMOperator, "skip", autospec=True)
     def test_execute_complete_reject_skips_downstream_without_fail_on_reject(
         self, mock_skip, operator_cls, operator_kwargs
     ):
@@ -1847,11 +2315,10 @@ class TestLLMOperatorApproval:
             fail_on_reject=False,
             **operator_kwargs,
         )
-        downstream = MagicMock(is_teardown=False)
-        task = MagicMock()
-        task.get_direct_relatives.return_value = [downstream, MagicMock(is_teardown=True)]
-        ti = MagicMock()
-        ctx = MagicMock(**{"__getitem__": lambda self, key: {"task": task, "ti": ti}[key]})
+        downstream = MagicMock(spec=BaseOperator, is_teardown=False)
+        task = MagicMock(spec=BaseOperator)
+        task.get_direct_relatives.return_value = [downstream, MagicMock(spec=BaseOperator, is_teardown=True)]
+        ctx = {"task": task, "ti": sentinel.ti}
 
         result = op.execute_complete(
             ctx,
@@ -1860,7 +2327,7 @@ class TestLLMOperatorApproval:
         )
 
         assert result is None
-        assert mock_skip.call_args.kwargs["ti"] is ti
+        assert mock_skip.call_args.kwargs["ti"] is sentinel.ti
         assert list(mock_skip.call_args.kwargs["tasks"]) == [downstream]
 
     @pytest.mark.parametrize(
@@ -2041,7 +2508,7 @@ class TestLLMOperatorMultimodalPromptApproval:
         ],
     )
     @patch("airflow.providers.standard.triggers.hitl.HITLTrigger", autospec=True)
-    @patch("airflow.sdk.execution_time.hitl.upsert_hitl_detail")
+    @patch("airflow.sdk.execution_time.hitl.upsert_hitl_detail", autospec=True)
     @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
     def test_execute_with_approval_reviews_a_sequence_prompt(
         self, mock_hook_cls, mock_upsert, mock_trigger_cls, make_mock_run_result, review_kwargs
