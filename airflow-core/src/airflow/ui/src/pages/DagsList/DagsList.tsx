@@ -67,6 +67,7 @@ import { MAX_RECENT_RUNS } from "./recentRunsLayout";
 import { usePausedDefault } from "./usePausedDefault";
 
 const {
+  BUNDLE_NAME,
   DAG_BUNDLE,
   DAG_FOLDER,
   DAG_RUN_STATE,
@@ -188,7 +189,8 @@ export const DagsList = () => {
   const teams = searchParams.getAll(TEAMS);
   const timetableType = searchParams.getAll(TIMETABLE_TYPE).filter((value) => value !== "");
   const selectedFolder = getNonEmptyParam(searchParams.get(DAG_FOLDER));
-  const selectedBundle = getNonEmptyParam(searchParams.get(DAG_BUNDLE));
+  const selectedBundle =
+    getNonEmptyParam(searchParams.get(BUNDLE_NAME)) ?? getNonEmptyParam(searchParams.get(DAG_BUNDLE));
 
   const { folders, isLoading: foldersLoading } = useDagFolders();
   const [showFolders, setShowFolders] = useLocalStorage<boolean>(DAGS_LIST_SHOW_FOLDERS_KEY, true);
@@ -236,10 +238,11 @@ export const DagsList = () => {
       searchParams.set(DAG_FOLDER, folder);
     }
     if (bundleName === undefined || bundleName === "") {
-      searchParams.delete(DAG_BUNDLE);
+      searchParams.delete(BUNDLE_NAME);
     } else {
-      searchParams.set(DAG_BUNDLE, bundleName);
+      searchParams.set(BUNDLE_NAME, bundleName);
     }
+    searchParams.delete(DAG_BUNDLE);
     searchParams.delete(OFFSET);
     setSearchParams(searchParams);
   };
