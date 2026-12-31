@@ -163,8 +163,6 @@ class _TaskGroupFactory(ExpandableFactory, Generic[FParams, FReturn]):
     def expand(self, **kwargs: OperatorExpandArgument) -> DAGNode:
         # Set before validating: a call that raises reports its own error, not "never mapped".
         self._task_group_created = True
-        if not kwargs:
-            raise TypeError("no arguments to expand against")
         self._validate_arg_names("expand", kwargs)
         prevent_duplicates(self.partial_kwargs, kwargs, fail_reason="mapping already partial")
         expand_input, mapped_arguments = build_group_expand(kwargs)
@@ -211,19 +209,14 @@ def build_group_expand(
     if not kwargs:
         raise TypeError("no arguments to expand against")
     expand_input = DictOfListsExpandInput(dict(kwargs))
-
-    # Similar to @task, @task_group should not be "mappable" over an XCom with a custom key. This will
-    # raise an exception, rather than having an ambiguous exception similar to the one found in #51109.
-    ensure_xcomarg_return_value(expand_input.value)
-
-    return expand_input, {k: MappedArgument(input=expand_input, key=k) for k in kwargs}
+    return expand_input, _build_mapped_arguments(expand_input, kwargs)
 
 
 def build_group_expand_kwargs(
     kwargs: OperatorExpandKwargsArgument, names: Iterable[str]
 ) -> tuple[ListOfDictsExpandInput, dict[str, MappedArgument]]:
     """
-    Build what ``expand_kwargs()`` on a ``@task_group`` function maps the group with.
+    Build what ``expand_kwargs()`` on a ``@task_group`` maps the group with.
 
     This returns the expand input to create a :class:`MappedTaskGroup` with,
     and the :class:`MappedArgument` each of *names*, the group's arguments not
@@ -236,12 +229,17 @@ def build_group_expand_kwargs(
     elif not isinstance(kwargs, XComArg):
         raise TypeError(f"expected XComArg or list[dict], not {type(kwargs).__name__}")
     expand_input = ListOfDictsExpandInput(kwargs)
+    return expand_input, _build_mapped_arguments(expand_input, names)
 
+
+def _build_mapped_arguments(
+    expand_input: DictOfListsExpandInput | ListOfDictsExpandInput, names: Iterable[str]
+) -> dict[str, MappedArgument]:
+    """Build the :class:`MappedArgument` each of *names* reads from *expand_input*."""
     # Similar to @task, @task_group should not be "mappable" over an XCom with a custom key. This will
     # raise an exception, rather than having an ambiguous exception similar to the one found in #51109.
     ensure_xcomarg_return_value(expand_input.value)
-
-    return expand_input, {k: MappedArgument(input=expand_input, key=k) for k in names}
+    return {k: MappedArgument(input=expand_input, key=k) for k in names}
 
 
 # This covers the @task_group() case. Annotations are copied from the TaskGroup

@@ -39,7 +39,7 @@ from airflow.sdk.importers.yaml_importer.models._mapping import ExpandPlaceholde
 from airflow.sdk.importers.yaml_importer.models._values import ArgRef, Literal, MappedArgRef, XComRef
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator, MutableMapping
+    from collections.abc import Iterator, Mapping, MutableMapping
 
     from airflow.sdk.importers.yaml_importer.models._document import DagDocument
 
@@ -78,18 +78,6 @@ class Node:
     def needs(self) -> list[str]:
         """What this node's ``needs:`` names; nothing for the root group."""
         return [] if self.item is None else self.item.needs
-
-    @property
-    def is_mapped_group(self) -> bool:
-        return isinstance(self.item, Group) and self.item.is_mapped
-
-    @property
-    def is_mapped_task(self) -> bool:
-        if not isinstance(task := self.item, Task):
-            return False
-        return task.expand_kwargs is not None or any(
-            isinstance(v, ExpandRef) for v in task.arguments.values()
-        )
 
     @property
     def depth(self) -> int:
@@ -272,16 +260,27 @@ def _resolve_references(node: Node, nodes: dict[str, Node], *, templates: set[st
 
 
 def _check_mapped_groups(root: Node) -> None:
-    """Reject mapping a task or group inside a mapped group, which is not supported yet."""
+    """Reject a mapped task or group inside a mapped group (not supported)."""
     for node in root.iter_descendants():
-        if not node.is_mapped_group:
+        if not node.is_group or not _is_mapped(node):
             continue
         for inner in node.iter_descendants():
-            if inner.is_mapped_group or inner.is_mapped_task:
+            if _is_mapped(inner):
                 raise ValueError(
                     f"{inner.describe()} is mapped inside mapped {node.describe()}; "
                     f"$expand inside a mapped group is not supported yet"
                 )
+
+
+def _is_mapped(node: Node) -> bool:
+    """Whether ``$expand`` maps the task or group *node*, as its key or on an argument."""
+    if isinstance(item := node.item, Task):
+        args: Mapping[str, Any] = item.arguments
+    elif isinstance(item, Group):
+        args = item.with_
+    else:
+        return False
+    return item.expand_kwargs is not None or any(isinstance(v, ExpandRef) for v in args.values())
 
 
 def _get_group_bindings(node: Node) -> dict[str, Any]:
@@ -292,9 +291,7 @@ def _get_group_bindings(node: Node) -> dict[str, Any]:
     task reads it, so it binds a :class:`MappedArgRef`.
     """
     group = node.group
-    if not group.is_mapped:
-        return group.with_
-    source_refs = tuple(group.iter_expand_xcom_refs())
+    source_refs = list(group.iter_expand_xcom_refs())
     rows = group.expand_kwargs.root if isinstance(group.expand_kwargs, KwargsListSource) else []
     return {
         name: (
@@ -302,17 +299,22 @@ def _get_group_bindings(node: Node) -> dict[str, Any]:
                 group_id=str(node.dag_id),
                 name=name,
                 source_refs=source_refs,
-                missing_from=tuple(
-                    i
-                    for i, row in enumerate(rows)
-                    if isinstance(row, Literal) and isinstance(row.root, dict) and name not in row.root
-                ),
+                missing_from=_find_elements_missing(rows, name),
             )
             if isinstance(value, (ExpandRef, ExpandPlaceholder))
             else value
         )
         for name, value in group.with_.items()
     }
+
+
+def _find_elements_missing(rows: list[Any], name: str) -> list[int]:
+    """Return the indexes of literal ``$expand`` mappings that lack *name*."""
+    return [
+        i
+        for i, row in enumerate(rows)
+        if isinstance(row, Literal) and isinstance(row.root, dict) and name not in row.root
+    ]
 
 
 def _bind_arguments(node: Node, *, scopes: list[dict[str, Any]]) -> None:
@@ -412,7 +414,7 @@ class _TaskGraph:
 def _iter_expand_needs(root: Node, nodes: dict[str, Node]) -> Iterator[tuple[Node, Node]]:
     """Yield an edge from each task a mapped group expands over to the group."""
     for node in root.iter_descendants():
-        if not node.is_mapped_group:
+        if not node.is_group:
             continue
         for ref in node.group.iter_expand_xcom_refs():
             if node.contains(upstream := nodes[ref.target]):

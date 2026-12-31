@@ -150,7 +150,11 @@ HandlerArgumentValue = Annotated[
 
 
 def _group_argument_discriminator(v: Any) -> str:
-    """Route a group argument's whole value; it may also be ``$arg``, ``$expand`` or ``{$: expand}``."""
+    """
+    Route a group argument's whole value.
+
+    The value may also be ``$arg``, ``$expand`` or ``{$: expand}``.
+    """
     return _get_marker_tag(v, (ArgRef, ExpandRef, ExpandPlaceholder)) or _value_discriminator(v)
 
 
@@ -177,7 +181,7 @@ def _get_arguments_key(task: Mapping[str, Any]) -> str:
 
 
 def _move_expand_key(data: dict[str, Any], name: str) -> dict[str, Any]:
-    """Move the ``$expand`` key of *data*'s arguments under *name* to *data* itself."""
+    """Move the ``$expand`` key of *data*'s arguments under *name* to *data*."""
     args = dict(data[name])
     if (source := args.pop(EXPAND_KEY)) is None:
         raise ValueError(f"$expand in {name!r} needs a source to expand over")
@@ -534,7 +538,7 @@ class Group(BaseModel):
         validation_alias=AliasChoices(EXPAND_KEY),
         title="Keyword arguments to expand over",
     )
-    """The ``$expand`` key of ``with:``, moved here so ``with:`` stays an argument map."""
+    """The ``$expand`` key of ``with:``, so ``with:`` stays an argument map."""
     tooltip: DisplayString = ""
     group_display_name: DisplayString = ""
     doc_md: DocMd = ""
@@ -620,11 +624,6 @@ class Group(BaseModel):
     def set_dag_id(self, dag_id: str) -> None:
         self._dag_group_id = dag_id
 
-    @property
-    def is_mapped(self) -> bool:
-        """Whether the group is mapped, by the ``$expand`` key or ``$expand`` on an argument."""
-        return self.expand_kwargs is not None or any(isinstance(v, ExpandRef) for v in self.with_.values())
-
     def iter_expand_xcom_refs(self) -> Iterator[XComRef]:
         """Yield every XCom reference the group expands over."""
         for value in self.with_.values():
@@ -634,7 +633,7 @@ class Group(BaseModel):
             yield from source.iter_xcom_refs()
 
     def iter_xcom_refs(self) -> Iterator[XComRef]:
-        """Yield every XCom reference in the group's own arguments, expanded ones included."""
+        """Yield each XCom reference in the group's arguments, mapped or not."""
         for value in self.with_.values():
             if isinstance(value, (XComRef, Literal)):
                 yield from _iter_value_xcom_refs(value)

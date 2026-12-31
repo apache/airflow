@@ -40,9 +40,9 @@ into the Dags folder and the opt-in ``YamlDagImporter`` builds it (see
 * ``verify.recheck_object`` is in the ``verify`` task group, so its id carries the group's prefix.
   It runs after ``list_objects`` through the group's ``needs:``, before ``done`` through
   ``done``'s, and reads its templated key from the group's ``with:`` through ``$arg``.
-* ``per_key`` is a mapped task group over the listing's XCom: ``per_key.check`` runs once per
-  listed key, reads its own key through ``$arg``, and runs after ``list_objects``, which the
-  group expands over.
+* ``per_key`` is a mapped task group over the listing's XCom:
+  ``per_key.check`` runs once per listed key, reads its own key through
+  ``$arg``, and runs after ``list_objects``, which the group expands over.
 """
 
 from __future__ import annotations
@@ -142,7 +142,7 @@ def completed_run() -> _CompletedRun:
 
 
 def test_every_task_succeeded(completed_run: _CompletedRun):
-    """The importer built all ten tasks and the run drove each of them to success."""
+    """The importer built all ten tasks, and the run made each succeed."""
     expected = {
         "create_bucket": "success",
         "write_object": "success",
@@ -249,7 +249,7 @@ def test_mapped_tasks_expanded_into_one_instance_per_element(completed_run: _Com
 
 
 def test_mapped_group_expanded_over_the_listing(completed_run: _CompletedRun):
-    """The mapped group runs one instance per listed key, after the task it expands over."""
+    """The group runs once per listed key, after the task it expands over."""
     tasks = {task["task_id"]: task for task in completed_run.client.get_tasks(_DAG_ID).get("tasks", [])}
 
     assert completed_run.map_indexes["per_key.check"] == [0]

@@ -774,10 +774,13 @@ class MappedArgRef:
     """The mapped group's id in the Dag."""
     name: str
     """The argument's name in the group's ``with:``."""
-    source_refs: tuple[XComRef, ...]
-    """The XCom references the group expands over, which a task reading this depends on."""
-    missing_from: tuple[int, ...] = ()
-    """Indexes of the elements of the group's literal ``$expand`` list that lack this argument."""
+    source_refs: list[XComRef]
+    """What the group expands over, which a task reading this depends on."""
+    missing_from: list[int] = attrs.field(factory=list)
+    """
+    Indexes of the elements of the group's literal ``$expand`` list that
+    lack this argument.
+    """
 
     def build_marker_flags(self) -> _MarkerFlags:
         return _MarkerFlags(needs_render=True, has_marker=True)  # Resolved as a field renders, as $x is.
@@ -793,7 +796,7 @@ class MappedArgRef:
         if self.missing_from:
             return (
                 f"$arg {self.name!r} of mapped group {self.group_id!r} is missing from literal $expand "
-                f"element(s) {list(self.missing_from)}; a 'run:' task needs every element to have it"
+                f"element(s) {self.missing_from}; a 'run:' task needs every element to have it"
             )
         return None
 

@@ -117,19 +117,7 @@ def build_dag(doc: DagDocument, *, definition: DagDefinition, bundle: BaseDagBun
         **builder.build_callbacks(doc, DAG_CALLBACK_KEYS),
     ) as dag:
         _set_doc_md(dag, doc.doc_md, builder=builder)
-        task_builder = _TaskBuilder.derive(builder, dag=dag)
-        structure = doc.structure
-        for node in structure.build_order:
-            if node.parent is None or node.parent.item is None:
-                task_group = None
-            else:
-                task_group = task_builder.get_task_group(node.parent)
-            task_builder.build(node.task, task_group=task_group)
-        groups = task_builder.task_groups
-        _order_group_children(structure, dag=dag, groups=groups)
-        nodes: dict[str, DependencyMixin] = {**dag.task_dict, **groups}
-        for upstream, downstream in structure.edges:
-            nodes[upstream] >> nodes[downstream]
+        _TaskBuilder.derive(builder, dag=dag).populate(doc.structure)
     _validate_stub_handlers(doc, dag=dag, bundle=bundle)
     dag.bundle_name = bundle.name
     dag.fileloc = repr(definition)
@@ -176,22 +164,6 @@ def _set_doc_md(target: DAG | TaskGroup, doc_md: DocMd | None, *, builder: _Buil
     if doc_md is not None:
         # DAG's and TaskGroup's converters read a doc_md ending in .md from a file; only $f does in YAML.
         object.__setattr__(target, "doc_md", doc_md)
-
-
-def _order_group_children(structure: DocumentStructure, *, dag: DAG, groups: dict[str, TaskGroup]) -> None:
-    """
-    Put each group's children in document order, as a ``with`` block adds them in Python.
-
-    Groups are created before any task and tasks are built in dependency
-    order, so the groups' children are added out of document order.
-    """
-    for node in (structure.root, *structure.iter_groups()):
-        task_group = dag.task_group if node.dag_id is None else groups[node.dag_id]
-        children = dict(task_group.children)
-        task_group.children.clear()
-        task_group.children.update(
-            (str(child.dag_id), children[str(child.dag_id)]) for child in node.children.values()
-        )
 
 
 def _validate_stub_handlers(doc: DagDocument, *, dag: DAG, bundle: BaseDagBundle) -> None:
@@ -422,34 +394,65 @@ class _TaskBuilder(_DagBoundBuilder):
     """
 
     _stub_callables: _StubCallables = attrs.field(factory=_StubCallables, init=False)
-    task_groups: dict[str, TaskGroup] = attrs.field(factory=dict, init=False)
+    _task_groups: dict[str, TaskGroup] = attrs.field(factory=dict, init=False)
     """Each group created so far, by its id in the Dag."""
     _mapped_arguments: dict[str, dict[str, MappedArgument]] = attrs.field(factory=dict, init=False)
-    """What each mapped group passes its tasks for each mapped argument, by the group's id in the Dag."""
+    """The argument each mapped group passes its tasks, by group id and name."""
 
     @classmethod
     def derive(cls, builder: _Builder, *, dag: DAG) -> Self:
         """Create a task builder for *dag* from *builder*."""
         return cls(definition=builder._definition, dag=dag)
 
-    def get_task_group(self, node: Node) -> TaskGroup:
-        """
-        Return the group of *node*, creating it and its parents if they do not exist yet.
+    def populate(self, structure: DocumentStructure) -> None:
+        """Add the tasks and groups of *structure* to the Dag, with their dependencies."""
+        for node in structure.build_order:
+            self._build_task(node.task, task_group=self._get_task_group(node.parent))
+        self._order_group_children(structure)
+        self._set_dependencies(structure)
 
-        A group is created just before its first task is built, which is after
-        every task it expands over if it is mapped.
+    def _order_group_children(self, structure: DocumentStructure) -> None:
         """
-        if (task_group := self.task_groups.get(group_id := str(node.dag_id))) is not None:
+        Put each group's children in document order, as a ``with`` block would.
+
+        Tasks are built in dependency order, and a task or group joins its
+        parent group when it is created, so the children are added out of
+        document order.
+        """
+        for node in (structure.root, *structure.iter_groups()):
+            task_group = self._get_task_group(node)
+            children = dict(task_group.children)
+            task_group.children.clear()
+            task_group.children.update(
+                (str(child.dag_id), children[str(child.dag_id)]) for child in node.children.values()
+            )
+
+    def _set_dependencies(self, structure: DocumentStructure) -> None:
+        """Set a dependency between the tasks or groups of each edge."""
+        nodes: dict[str, DependencyMixin] = {**self._dag.task_dict, **self._task_groups}
+        for upstream, downstream in structure.edges:
+            nodes[upstream] >> nodes[downstream]
+
+    def _get_task_group(self, node: Node | None) -> TaskGroup:
+        """
+        Return the group of *node*, creating it and its parents if needed.
+
+        The root node, or None, gives the Dag's root group. A group is created
+        just before its first task is built, which is after every task it
+        expands over if it is mapped.
+        """
+        if node is None or node.item is None:
+            return self._dag.task_group
+        if (task_group := self._task_groups.get(group_id := str(node.dag_id))) is not None:
             return task_group
-        if node.parent is None or node.parent.item is None:
-            parent = self._dag.task_group
-        else:
-            parent = self.get_task_group(node.parent)
+        parent = self._get_task_group(node.parent)
         group = node.group
         display = group.get_display_args()
         doc_md = display.pop("doc_md", None)
-        if group.is_mapped:
-            expand_input, self._mapped_arguments[group_id] = self._build_group_expand_input(node)
+        if (expansion := self._build_group_expand_input(node)) is None:
+            task_group = TaskGroup(group_id=group.group_id, parent_group=parent, dag=self._dag, **display)
+        else:
+            expand_input, self._mapped_arguments[group_id] = expansion
             task_group = MappedTaskGroup(
                 group_id=group.group_id,
                 parent_group=parent,
@@ -457,14 +460,16 @@ class _TaskBuilder(_DagBoundBuilder):
                 expand_input=expand_input,
                 **display,
             )
-        else:
-            task_group = TaskGroup(group_id=group.group_id, parent_group=parent, dag=self._dag, **display)
         _set_doc_md(task_group, doc_md, builder=self)
-        self.task_groups[group_id] = task_group
+        self._task_groups[group_id] = task_group
         return task_group
 
-    def _build_group_expand_input(self, node: Node) -> tuple[Any, dict[str, MappedArgument]]:
-        """Build what mapped group *node* expands over, and the argument each mapped name is read as."""
+    def _build_group_expand_input(self, node: Node) -> tuple[Any, dict[str, MappedArgument]] | None:
+        """
+        Build what group *node* expands over, or None if it is not mapped.
+
+        This also returns the argument each mapped name is read as.
+        """
         group = node.group
         try:
             if (source := group.expand_kwargs) is not None:
@@ -478,14 +483,14 @@ class _TaskBuilder(_DagBoundBuilder):
                 for name, value in group.with_.items()
                 if isinstance(value, ExpandRef)
             }
-            return build_group_expand(expanded)
+            return build_group_expand(expanded) if expanded else None
         except (TypeError, ValueError) as exc:
             raise YamlDagBuildError(f"{node.describe()}: {exc}") from exc
 
     def build_mapped_argument(self, ref: MappedArgRef) -> MappedArgument:
         return self._mapped_arguments[ref.group_id][ref.name]
 
-    def build(self, task: Task, *, task_group: TaskGroup | None) -> None:
+    def _build_task(self, task: Task, *, task_group: TaskGroup) -> None:
         """Build *task* into the Dag and *task_group*; the operator registers itself with both."""
         _check_task_level_args(task)
         try:
@@ -496,7 +501,7 @@ class _TaskBuilder(_DagBoundBuilder):
         except EnvsubConversionError as exc:
             raise YamlDagBuildError(f"task {task.task_id!r}: {exc}") from exc
 
-    def _build_uses_task(self, task: Task, *, task_group: TaskGroup | None) -> None:
+    def _build_uses_task(self, task: Task, *, task_group: TaskGroup) -> None:
         """Build a ``uses:`` task (or a bodyless one) as the operator it names."""
         op_cls: Any
         if task.uses is None:  # uses: null (or omitted) becomes EmptyOperator.
@@ -542,7 +547,7 @@ class _TaskBuilder(_DagBoundBuilder):
         _restrict_template_fields(operator, keep=keep)
 
     def _build_run_task(
-        self, task: Task, args: dict[str, HandlerArgumentValue], *, task_group: TaskGroup | None
+        self, task: Task, args: dict[str, HandlerArgumentValue], *, task_group: TaskGroup
     ) -> None:
         """
         Build a stub from a "run:" task.

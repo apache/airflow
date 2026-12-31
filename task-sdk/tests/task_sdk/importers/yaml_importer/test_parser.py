@@ -2025,7 +2025,6 @@ def test_mapped_group_binds_mapped_arguments_and_substitutes_partial_ones():
         """
     )
     group = doc.tasks[1]
-    assert group.is_mapped
     a, inner = group.tasks
     assert a.run["bucket"].root == "raw"
     assert a.run["region"] == inner.tasks[0].run["r"]
@@ -2051,7 +2050,7 @@ def test_mapped_group_by_expand_key_binds_its_placeholders():
     group = doc.tasks[0]
     assert isinstance(group.expand_kwargs, KwargsListSource)
     copy = group.tasks[0]
-    assert copy.run["src"] == MappedArgRef(group_id="g", name="source", source_refs=())
+    assert copy.run["src"] == MappedArgRef(group_id="g", name="source", source_refs=[])
     assert copy.run["mode"].root == "append"
 
 

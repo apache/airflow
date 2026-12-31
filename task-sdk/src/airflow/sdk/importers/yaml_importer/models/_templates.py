@@ -80,7 +80,7 @@ def validate_extends(value: Any, *, where: str) -> list[str]:
 
 def get_placeholder_names(args: dict[str, Any]) -> set[str]:
     """
-    Get the arguments of a raw ``run:`` or group ``with:`` that are $expand placeholders.
+    Get which arguments of a raw ``run:`` or ``with:`` are ``{$: expand}``.
 
     This does not check for ``{$: expand}`` exactly, but looks up the key-value
     pair ("$", "expand"), since the placeholder may contain additional options.
@@ -292,7 +292,7 @@ class TemplateResolver:
         self, merged: dict[str, Any], extends: list[str], *, key: str, where: str
     ) -> None:
         """
-        Reject a ``{$: expand}`` an item inherits without the ``$expand`` key it needs.
+        Reject an inherited ``{$: expand}`` that has no ``$expand`` key.
 
         *key* holds the arguments: a task's ``run:``, or a group's ``with:``.
         """
