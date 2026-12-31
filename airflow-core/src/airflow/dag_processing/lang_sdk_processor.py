@@ -37,11 +37,8 @@ from uuid6 import uuid7
 from airflow import settings
 from airflow.configuration import conf
 from airflow.dag_processing.bundles.base import BundleParseContext  # noqa: TC001
-from airflow.dag_processing.dag_result_checks import check_dag_result_tasks
-from airflow.dag_processing.dagbag import _get_bundle_team_name, _validate_executor_fields
 from airflow.dag_processing.importer_routing import get_claiming_importer
-from airflow.dag_processing.loop_checks import normalize_loops
-from airflow.dag_processing.mapped_task_checks import check_mapped_tasks
+from airflow.dag_processing.post_parse import PostParseContext, run_steps
 from airflow.dag_processing.processor import (
     BaseDagFileProcessorProcess,
     DagFileParseRequest,
@@ -49,7 +46,6 @@ from airflow.dag_processing.processor import (
     ToManagerMessage,
 )
 from airflow.exceptions import DeserializationError
-from airflow.models.pool import Pool
 from airflow.sdk._shared.secrets_masker import redact  # noqa: SDK001
 from airflow.sdk.coordinators._subprocess import _is_connection_from_pid, _start_server
 from airflow.sdk.execution_time import supervisor
@@ -62,8 +58,6 @@ from airflow.sdk.execution_time.supervisor import (
     register_request_method,
 )
 from airflow.sdk.importers import DagImporterRegistry, DagSourceCode, FilesystemDagDefinition
-from airflow.serialization.enums import Encoding
-from airflow.serialization.serialized_objects import DagSerialization, LazyDeserializedDAG
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator
@@ -71,7 +65,7 @@ if TYPE_CHECKING:
     from structlog.typing import FilteringBoundLogger
 
     from airflow.sdk.execution_time.supervisor import RequestHandler, RequestResult
-    from airflow.serialization.definitions.dag import SerializedDAG
+    from airflow.serialization.serialized_objects import LazyDeserializedDAG
     from airflow.typing_compat import Self
 
 # How long a runtime may keep running after its parse result, as Node does while a handle stays open.
@@ -448,14 +442,10 @@ class LangSDKDagFileProcessorProcess(BaseDagFileProcessorProcess):
             return ResponseSent.ALREADY_SENT
         import_errors = dict(msg.import_errors or {})
         serialized_dags = []
+        ctx = PostParseContext(bundle_name=self.bundle_name, bundle_config=self.bundle_config)
         for dag in msg.serialized_dags:
-            DagSerialization.fill_config_defaults(dag.data)
             try:
-                deserialized = DagSerialization.validate_serialized_dag(dag.data)
-                self._apply_team_rules(dag.data, deserialized)
-                normalize_loops(dag.data, deserialized)
-                check_mapped_tasks(dag.data, deserialized)
-                check_dag_result_tasks(deserialized)
+                run_steps(dag.data, ctx)
             except DeserializationError as e:
                 message = f"Cannot load the serialized Dag: {e}"
             except Exception as e:
@@ -476,31 +466,6 @@ class LangSDKDagFileProcessorProcess(BaseDagFileProcessorProcess):
         )
         self._parsing_result_monotonic = time.monotonic()
         return None, {}
-
-    def _apply_team_rules(self, data: dict, dag: SerializedDAG) -> None:
-        """
-        Check each task's executor and move tasks in the default pool to the team's, as the Dag bag does.
-
-        The bundle's team owns the Dag. *data* is a serialized Dag that validates, *dag* is that Dag
-        deserialized, and *data*'s pools are changed in place.
-
-        :raises UnknownExecutorException: if a task's executor is not available to the team or globally.
-        """
-        if self.bundle_config is not None:
-            team_name = self.bundle_config.team_name
-        else:
-            team_name = _get_bundle_team_name(self.bundle_name)
-        _validate_executor_fields(dag, self.bundle_name, team_name=team_name)
-        if not team_name:
-            return
-        tasks = {task.task_id: task for task in dag.tasks}
-        for encoded in data["dag"]["tasks"]:
-            task_data = encoded[Encoding.VAR]
-            if tasks[task_data["task_id"]].pool != Pool.DEFAULT_POOL_NAME:
-                continue
-            # A mapped task reads its pool from its partial kwargs first.
-            target = task_data.setdefault("partial_kwargs", {}) if task_data.get("_is_mapped") else task_data
-            target["pool"] = Pool.get_default_team_pool_name(team_name)
 
     def _read_dag_source_codes(self, serialized_dags: list[LazyDeserializedDAG]) -> dict[str, DagSourceCode]:
         """
