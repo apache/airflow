@@ -1208,6 +1208,22 @@ class TestTaskInstance:
         date = ti.next_retry_datetime()
         assert date == ti.end_date + max_delay
 
+    def test_next_retry_datetime_with_zero_max_retry_delay(self, dag_maker):
+        with dag_maker(dag_id="fail_dag"):
+            task = BashOperator(
+                task_id="task_with_zero_max_retry_delay",
+                bash_command="exit 1",
+                retries=3,
+                retry_delay=datetime.timedelta(seconds=30),
+                retry_exponential_backoff=2.0,
+                max_retry_delay=datetime.timedelta(0),
+            )
+        ti = dag_maker.create_dagrun().task_instances[0]
+        ti.task = task
+        ti.end_date = pendulum.instance(timezone.utcnow())
+        # timedelta(0) is falsy, but it is still an explicit cap.
+        assert ti.next_retry_datetime() == ti.end_date
+
     @pytest.mark.parametrize("seconds", [0, 0.5, 1])
     def test_next_retry_datetime_short_or_zero_intervals(self, dag_maker, seconds):
         delay = datetime.timedelta(seconds=seconds)
