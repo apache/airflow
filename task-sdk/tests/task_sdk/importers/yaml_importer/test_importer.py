@@ -20,6 +20,7 @@ from __future__ import annotations
 import datetime
 import functools
 import inspect
+import sys
 import textwrap
 import zipfile
 from collections.abc import Mapping
@@ -32,7 +33,7 @@ import pytest
 from dateutil.relativedelta import relativedelta
 
 from airflow.providers.standard.operators.empty import EmptyOperator
-from airflow.sdk import DAG, Asset, BaseOperator, Context, TaskGroup, XComArg
+from airflow.sdk import DAG, Asset, BaseOperator, Context, DeadlineReference, TaskGroup, XComArg
 from airflow.sdk.definitions._internal.expandinput import DictOfListsExpandInput, ListOfDictsExpandInput
 from airflow.sdk.definitions._internal.templater import LiteralValue
 from airflow.sdk.definitions._internal.types import NOTSET
@@ -1277,6 +1278,16 @@ def _callback(context):
     pass
 
 
+class _Namespace:
+    operator = _RecordingOperator
+    timetable = OnceTimetable
+
+    class Nested:
+        @classmethod
+        def make(cls, *args):
+            return _make(*args)
+
+
 M = __name__
 
 
@@ -1315,6 +1326,119 @@ def test_import_import_marker(mock_bundle, value, expected):
     result = _import_one(mock_bundle, f"- {{id: t, uses: {OP}, with: {{payload: x, note: {value}}}}}")
     assert result.success, result.errors
     assert result.dags[0].get_task("t").note == expected  # Any field takes $import, not only templated ones.
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        pytest.param(f"{{$import: '{M}:_make'}}", _make, id="top-level"),
+        pytest.param(f"{{$import: '{M}:_Namespace.Nested'}}", _Namespace.Nested, id="nested-class"),
+        pytest.param(f"{{$import: '{M}:_Namespace.Nested.make', args: [1]}}", _make(1), id="classmethod"),
+        pytest.param(
+            "{$import: 'airflow.sdk:DeadlineReference.DAGRUN_QUEUED_AT'}",
+            DeadlineReference.DAGRUN_QUEUED_AT,
+            id="deadline-class-attribute",
+        ),
+        pytest.param(
+            "{$import: 'airflow.sdk:DeadlineReference.AVERAGE_RUNTIME', kwargs: {max_runs: 5}}",
+            DeadlineReference.AVERAGE_RUNTIME(max_runs=5),
+            id="deadline-classmethod",
+        ),
+    ],
+)
+def test_import_import_nested_attribute(mock_bundle, value, expected):
+    result = _import_one(mock_bundle, f"- {{id: t, uses: {OP}, with: {{note: {value}}}}}")
+    assert result.success, result.errors
+    assert result.dags[0].get_task("t").note == expected
+
+
+def test_import_uses_nested_attribute(mock_bundle):
+    dag = _import_dag(
+        mock_bundle,
+        f"- {{id: t, uses: '{M}:_Namespace.operator'}}",
+        extra=f"schedule: {{uses: '{M}:_Namespace.timetable'}}\n",
+    )
+    assert isinstance(dag.get_task("t"), _RecordingOperator)
+    assert isinstance(dag.timetable, OnceTimetable)
+
+
+@pytest.fixture
+def lazy_package(mock_bundle, monkeypatch):
+    """A package whose ``__init__`` imports none of its submodules."""
+    name = "yaml_import_lazy_package"
+    package = mock_bundle.path / name
+    package.mkdir()
+    (package / "__init__.py").write_text("")
+    (package / "child.py").write_text("class Holder:\n    value = 'v'\n")
+    (package / "broken.py").write_text("import yaml_import_missing_dependency\n")
+    monkeypatch.syspath_prepend(str(mock_bundle.path))
+    yield name
+    for module in [m for m in sys.modules if m.partition(".")[0] == name]:
+        del sys.modules[module]
+
+
+@pytest.mark.parametrize(
+    ("attr_path", "get_expected"),
+    [
+        pytest.param("child", lambda name: sys.modules[f"{name}.child"], id="submodule"),
+        pytest.param("child.Holder.value", lambda name: "v", id="attribute-of-submodule"),
+    ],
+)
+def test_import_colon_path_imports_submodule(mock_bundle, lazy_package, attr_path, get_expected):
+    result = _import_one(
+        mock_bundle, f"- {{id: t, uses: {OP}, with: {{note: {{$import: '{lazy_package}:{attr_path}'}}}}}}"
+    )
+    assert result.success, result.errors
+    assert result.dags[0].get_task("t").note == get_expected(lazy_package)
+
+
+@pytest.mark.parametrize("module", ["math", "{}", "{}.child"], ids=["top-level", "package", "submodule"])
+def test_import_path_with_trailing_colon_is_module(mock_bundle, lazy_package, module):
+    name = module.format(lazy_package)
+    result = _import_one(mock_bundle, f"- {{id: t, uses: {OP}, with: {{note: {{$import: '{name}:'}}}}}}")
+    assert result.success, result.errors
+    assert result.dags[0].get_task("t").note is sys.modules[name]
+
+
+@pytest.mark.parametrize(
+    ("path", "message"),
+    [
+        pytest.param("{0}:nope", "module '{0}' has no attribute 'nope'", id="no-such-submodule"),
+        pytest.param("{}:broken", "No module named 'yaml_import_missing_dependency'", id="broken-submodule"),
+        pytest.param("{}.broken:", "No module named 'yaml_import_missing_dependency'", id="broken-module"),
+        pytest.param("{}.child", 'Module "{}" does not define a "child" attribute/class', id="dotted-path"),
+    ],
+)
+def test_import_submodule_errors(mock_bundle, lazy_package, path, message):
+    result = _import_one(
+        mock_bundle, f"- {{id: t, uses: {OP}, with: {{note: {{$import: '{path.format(lazy_package)}'}}}}}}"
+    )
+    assert not result.dags
+    assert any(message.format(lazy_package) in e.message for e in result.errors), result.errors
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        pytest.param(":name", id="no-module"),
+        pytest.param(f"{M}:_Namespace:Nested", id="two-colons"),
+        pytest.param(f"{M}:_Namespace..Nested", id="empty-attribute-name"),
+        pytest.param(f".{M}:_Namespace", id="relative-module"),
+    ],
+)
+def test_import_malformed_nested_path_errors(mock_bundle, path):
+    result = _import_one(mock_bundle, f"- {{id: t, uses: {OP}, with: {{note: {{$import: '{path}'}}}}}}")
+    assert not result.dags
+    message = f"{path!r} is not a valid 'module:attr' import path"
+    assert any(message in e.message for e in result.errors), result.errors
+
+
+def test_import_missing_nested_attribute_errors(mock_bundle):
+    path = f"{M}:_Namespace.Nested.nope"
+    result = _import_one(mock_bundle, f"- {{id: t, uses: {OP}, with: {{note: {{$import: '{path}'}}}}}}")
+    assert not result.dags
+    message = "type object 'Nested' has no attribute 'nope'"
+    assert any(message in e.message for e in result.errors), result.errors
 
 
 def test_import_import_coerces_call_arguments(mock_bundle):
@@ -1390,14 +1514,13 @@ def test_import_import_call_failure_names_import(mock_bundle):
     assert any(f"$import '{M}._fail': the call raised RuntimeError: boom" in e.message for e in result.errors)
 
 
-def test_import_import_error_inside_module_is_reported_as_is(mock_bundle, monkeypatch):
+@pytest.mark.parametrize("path", ["yaml_import_broken_module.f", "yaml_import_broken_module:f"])
+def test_import_import_error_inside_module_is_reported_as_is(mock_bundle, monkeypatch, path):
     (mock_bundle.path / "yaml_import_broken_module.py").write_text(
         "import yaml_import_missing_dependency\nf = 1\n"
     )
     monkeypatch.syspath_prepend(str(mock_bundle.path))
-    result = _import_one(
-        mock_bundle, f"- {{id: t, uses: {OP}, with: {{note: {{$import: yaml_import_broken_module.f}}}}}}"
-    )
+    result = _import_one(mock_bundle, f"- {{id: t, uses: {OP}, with: {{note: {{$import: '{path}'}}}}}}")
     assert not result.dags
     assert any("No module named 'yaml_import_missing_dependency'" in e.message for e in result.errors)
 
