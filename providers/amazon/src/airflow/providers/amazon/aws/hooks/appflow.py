@@ -24,6 +24,10 @@ from airflow.providers.amazon.aws.utils.waiter_with_logging import wait
 if TYPE_CHECKING:
     from mypy_boto3_appflow.client import AppflowClient  # noqa: F401
 
+# The run_complete waiter inspects a single page of execution records, so the execution
+# lookup must request a page of the same size to see the execution the waiter saw.
+_EXECUTION_RECORDS_PAGE_SIZE = 100
+
 
 class AppflowHook(AwsGenericHook["AppflowClient"]):
     """
@@ -68,7 +72,7 @@ class AppflowHook(AwsGenericHook["AppflowClient"]):
                 waiter=self.get_waiter("run_complete", {"EXECUTION_ID": execution_id}),
                 waiter_delay=poll_interval,
                 waiter_max_attempts=max_attempts,
-                args={"flowName": flow_name},
+                args={"flowName": flow_name, "maxResults": _EXECUTION_RECORDS_PAGE_SIZE},
                 failure_message="error while waiting for flow to complete",
                 status_message="waiting for flow completion, status",
                 status_args=[
@@ -80,11 +84,19 @@ class AppflowHook(AwsGenericHook["AppflowClient"]):
 
         return execution_id
 
-    def _log_execution_description(self, flow_name: str, execution_id: str):
-        response_desc = self.conn.describe_flow_execution_records(flowName=flow_name)
-        last_execs = {fe["executionId"]: fe for fe in response_desc["flowExecutions"]}
-        exec_details = last_execs[execution_id]
-        self.log.info("Run complete, execution details: %s", exec_details)
+    def _log_execution_description(self, flow_name: str, execution_id: str) -> None:
+        # The waiter only succeeds once it sees this execution in that page, so there is no
+        # need to follow nextToken here.
+        response_desc = self.conn.describe_flow_execution_records(
+            flowName=flow_name, maxResults=_EXECUTION_RECORDS_PAGE_SIZE
+        )
+        for fe in response_desc.get("flowExecutions", []):
+            if fe.get("executionId") == execution_id:
+                self.log.info("Run complete, execution details: %s", fe)
+                return
+        self.log.warning(
+            "Execution %s for flow %s was not found in execution records.", execution_id, flow_name
+        )
 
     def update_flow_filter(self, flow_name: str, filter_tasks, set_trigger_ondemand: bool = False) -> None:
         """
