@@ -81,6 +81,7 @@ FEATURES = frozenset(
         "params",
         "map_index_template",
         "retry_policy",
+        "dag_result",
     }
 )
 
