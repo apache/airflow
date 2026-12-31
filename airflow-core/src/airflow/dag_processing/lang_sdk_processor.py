@@ -38,11 +38,7 @@ from airflow import settings
 from airflow.configuration import conf
 from airflow.dag_processing.bundles.base import BundleParseContext  # noqa: TC001
 from airflow.dag_processing.importer_routing import get_claiming_importer
-from airflow.dag_processing.post_parse import (
-    POST_VALIDATE_STEPS,
-    PRE_VALIDATE_STEPS,
-    PostParseContext,
-)
+from airflow.dag_processing.post_parse import PostParseContext, run_steps
 from airflow.dag_processing.processor import (
     BaseDagFileProcessorProcess,
     DagFileParseRequest,
@@ -62,7 +58,6 @@ from airflow.sdk.execution_time.supervisor import (
     register_request_method,
 )
 from airflow.sdk.importers import DagImporterRegistry, DagSourceCode, FilesystemDagDefinition
-from airflow.serialization.serialized_objects import DagSerialization, LazyDeserializedDAG
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator
@@ -70,6 +65,7 @@ if TYPE_CHECKING:
     from structlog.typing import FilteringBoundLogger
 
     from airflow.sdk.execution_time.supervisor import RequestHandler, RequestResult
+    from airflow.serialization.serialized_objects import LazyDeserializedDAG
     from airflow.typing_compat import Self
 
 # How long a runtime may keep running after its parse result, as Node does while a handle stays open.
@@ -446,18 +442,10 @@ class LangSDKDagFileProcessorProcess(BaseDagFileProcessorProcess):
             return ResponseSent.ALREADY_SENT
         import_errors = dict(msg.import_errors or {})
         serialized_dags = []
-        ctx = PostParseContext(
-            bundle_name=self.bundle_name,
-            dag_file_rel_path=self.dag_file_rel_path,
-            bundle_config=self.bundle_config,
-        )
+        ctx = PostParseContext(bundle_name=self.bundle_name, bundle_config=self.bundle_config)
         for dag in msg.serialized_dags:
             try:
-                for raw_step in PRE_VALIDATE_STEPS:
-                    raw_step.apply(dag.data, ctx)
-                deserialized = DagSerialization.validate_serialized_dag(dag.data)
-                for step in POST_VALIDATE_STEPS:
-                    step.apply(dag.data, deserialized, ctx)
+                run_steps(dag.data, ctx)
             except DeserializationError as e:
                 message = f"Cannot load the serialized Dag: {e}"
             except Exception as e:

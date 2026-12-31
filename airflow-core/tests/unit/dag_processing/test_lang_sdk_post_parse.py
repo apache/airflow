@@ -27,13 +27,14 @@ from unittest.mock import MagicMock, patch
 
 from structlog.typing import FilteringBoundLogger
 
-from airflow.dag_processing import lang_sdk_processor
 from airflow.dag_processing.lang_sdk_processor import LangSDKDagFileProcessorProcess
 from airflow.dag_processing.post_parse import (
     POST_VALIDATE_STEPS,
     PRE_VALIDATE_STEPS,
     PostParseContext,
     RawDagStep,
+    SerializedDagStep,
+    steps as post_parse_steps,
 )
 from airflow.dag_processing.post_parse.steps import FillConfigDefaults
 from airflow.dag_processing.processor import DagFileParseRequest, DagFileParsingResult
@@ -89,12 +90,12 @@ class RecordingRawStep(RawDagStep):
 
     def apply(self, data: dict[str, Any], ctx: PostParseContext) -> None:
         dag_id = data["dag"]["dag_id"]
-        self.events.append((self.name, dag_id, ctx.bundle_name, ctx.dag_file_rel_path))
+        self.events.append((self.name, dag_id, ctx.bundle_name))
         if dag_id == self.fail_for:
             raise ValueError(f"{self.name} refuses {dag_id}")
 
 
-class RecordingStep:
+class RecordingStep(SerializedDagStep):
     def __init__(self, name: str, events: list[Any], *, fail_for: str | None = None):
         self.name = name
         self.events = events
@@ -103,12 +104,14 @@ class RecordingStep:
     def apply(self, data: dict[str, Any], dag: SerializedDAG, ctx: PostParseContext) -> None:
         assert isinstance(dag, SerializedDAG)
         assert data["dag"]["dag_id"] == dag.dag_id
-        self.events.append((self.name, dag.dag_id, ctx.bundle_name, ctx.dag_file_rel_path))
+        self.events.append((self.name, dag.dag_id, ctx.bundle_name))
         if dag.dag_id == self.fail_for:
             raise ValueError(f"{self.name} refuses {dag.dag_id}")
 
 
 def test_the_built_in_steps_run_in_a_fixed_order():
+    assert isinstance(PRE_VALIDATE_STEPS, tuple)
+    assert isinstance(POST_VALIDATE_STEPS, tuple)
     assert [type(step).__name__ for step in PRE_VALIDATE_STEPS] == ["FillConfigDefaults", "BuildTimetables"]
     assert [type(step).__name__ for step in POST_VALIDATE_STEPS] == [
         "ApplyTeamRules",
@@ -123,9 +126,7 @@ def test_the_config_defaults_step_fills_the_settings_the_runtime_left_unset():
     del dag.data["dag"]["max_active_tasks"]
 
     with conf_vars({("core", "max_active_tasks_per_dag"): "7"}):
-        FillConfigDefaults().apply(
-            dag.data, PostParseContext(bundle_name=BUNDLE_NAME, dag_file_rel_path="dag.native")
-        )
+        FillConfigDefaults().apply(dag.data, PostParseContext(bundle_name=BUNDLE_NAME))
 
     assert dag.data["dag"]["max_active_tasks"] == 7
 
@@ -133,14 +134,14 @@ def test_the_config_defaults_step_fills_the_settings_the_runtime_left_unset():
 def test_each_dag_runs_its_pre_steps_then_validation_then_its_post_steps(monkeypatch):
     events: list[Any] = []
     monkeypatch.setattr(
-        lang_sdk_processor,
+        post_parse_steps,
         "PRE_VALIDATE_STEPS",
-        [RecordingRawStep("pre-1", events), RecordingRawStep("pre-2", events)],
+        (RecordingRawStep("pre-1", events), RecordingRawStep("pre-2", events)),
     )
     monkeypatch.setattr(
-        lang_sdk_processor,
+        post_parse_steps,
         "POST_VALIDATE_STEPS",
-        [RecordingStep("post-1", events), RecordingStep("post-2", events)],
+        (RecordingStep("post-1", events), RecordingStep("post-2", events)),
     )
 
     proc = _parse(_serialize_dag("north"), _serialize_dag("south"))
@@ -148,7 +149,7 @@ def test_each_dag_runs_its_pre_steps_then_validation_then_its_post_steps(monkeyp
     assert proc.parsing_result.import_errors is None
     assert [dag.dag_id for dag in proc.parsing_result.serialized_dags] == ["north", "south"]
     assert events == [
-        (name, dag_id, BUNDLE_NAME, "dag.native")
+        (name, dag_id, BUNDLE_NAME)
         for dag_id in ("north", "south")
         for name in ("pre-1", "pre-2", "post-1", "post-2")
     ]
@@ -160,8 +161,8 @@ def test_a_pre_step_change_is_validated_and_stops_the_post_steps(monkeypatch):
             data["dag"]["max_active_runs"] = "many"
 
     events: list[Any] = []
-    monkeypatch.setattr(lang_sdk_processor, "PRE_VALIDATE_STEPS", [BreakSchema()])
-    monkeypatch.setattr(lang_sdk_processor, "POST_VALIDATE_STEPS", [RecordingStep("post", events)])
+    monkeypatch.setattr(post_parse_steps, "PRE_VALIDATE_STEPS", (BreakSchema(),))
+    monkeypatch.setattr(post_parse_steps, "POST_VALIDATE_STEPS", (RecordingStep("post", events),))
 
     proc = _parse(_serialize_dag("broken"))
 
@@ -175,9 +176,9 @@ def test_a_pre_step_change_is_validated_and_stops_the_post_steps(monkeypatch):
 def test_a_failing_pre_step_is_an_import_error_for_that_dag_only(monkeypatch):
     events: list[Any] = []
     monkeypatch.setattr(
-        lang_sdk_processor, "PRE_VALIDATE_STEPS", [RecordingRawStep("pre", events, fail_for="broken")]
+        post_parse_steps, "PRE_VALIDATE_STEPS", (RecordingRawStep("pre", events, fail_for="broken"),)
     )
-    monkeypatch.setattr(lang_sdk_processor, "POST_VALIDATE_STEPS", [RecordingStep("post", events)])
+    monkeypatch.setattr(post_parse_steps, "POST_VALIDATE_STEPS", (RecordingStep("post", events),))
 
     proc = _parse(_serialize_dag("broken"), _serialize_dag("ok"))
 
@@ -193,9 +194,9 @@ def test_a_failing_pre_step_is_an_import_error_for_that_dag_only(monkeypatch):
 def test_a_failing_post_step_is_an_import_error_for_that_dag_only(monkeypatch):
     events: list[Any] = []
     monkeypatch.setattr(
-        lang_sdk_processor,
+        post_parse_steps,
         "POST_VALIDATE_STEPS",
-        [RecordingStep("first", events, fail_for="broken"), RecordingStep("second", events)],
+        (RecordingStep("first", events, fail_for="broken"), RecordingStep("second", events)),
     )
 
     proc = _parse(_serialize_dag("broken"), _serialize_dag("ok"))
@@ -212,9 +213,9 @@ def test_a_failing_post_step_is_an_import_error_for_that_dag_only(monkeypatch):
 def test_the_errors_of_several_dags_are_joined_under_the_file(monkeypatch):
     events: list[Any] = []
     monkeypatch.setattr(
-        lang_sdk_processor,
+        post_parse_steps,
         "PRE_VALIDATE_STEPS",
-        [RecordingRawStep("pre", events, fail_for="one"), RecordingRawStep("again", events, fail_for="two")],
+        (RecordingRawStep("pre", events, fail_for="one"), RecordingRawStep("again", events, fail_for="two")),
     )
 
     proc = _parse(_serialize_dag("one"), _serialize_dag("two"))
@@ -227,17 +228,15 @@ def test_the_errors_of_several_dags_are_joined_under_the_file(monkeypatch):
 
 @conf_vars({("core", "multi_team"): "True"})
 @patch("airflow.dag_processing.bundles.manager.DagBundlesManager", autospec=True)
-def test_a_step_appended_to_the_built_in_list_runs_after_the_built_in_steps(
-    mock_bundles_manager, monkeypatch
-):
+def test_a_step_added_after_the_built_in_steps_sees_their_changes(mock_bundles_manager, monkeypatch):
     mock_bundles_manager.return_value._bundle_config = {BUNDLE_NAME: SimpleNamespace(team_name="team_a")}
     seen_pools: list[str] = []
 
-    class ReadPool:
+    class ReadPool(SerializedDagStep):
         def apply(self, data: dict[str, Any], dag: SerializedDAG, ctx: PostParseContext) -> None:
             seen_pools.extend(task["__var"]["pool"] for task in data["dag"]["tasks"])
 
-    monkeypatch.setattr(lang_sdk_processor, "POST_VALIDATE_STEPS", [*POST_VALIDATE_STEPS, ReadPool()])
+    monkeypatch.setattr(post_parse_steps, "POST_VALIDATE_STEPS", (*POST_VALIDATE_STEPS, ReadPool()))
 
     proc = _parse(_serialize_dag("native_dag"))
 

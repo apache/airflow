@@ -29,5 +29,4 @@ class PostParseContext:
     """What the steps of one Dag file's parse share."""
 
     bundle_name: str
-    dag_file_rel_path: str
     bundle_config: BundleParseContext | None = None

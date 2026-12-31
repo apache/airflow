@@ -18,10 +18,10 @@ r"""
 Serialize the Dags of test_dags.yaml with Airflow's own serializer.
 
 Each Dag is built with the Python authoring API and written as ``DagSerialization.to_dict`` returns it,
-keyed by Dag id. ``--receive`` also takes a language SDK's output as Airflow receives it: it runs the steps
-the Dag processor applies before it validates a Dag, such as filling in the Dag and task defaults the SDK
-leaves to Airflow's config and building the timetable from a schedule, checks every Dag with
-``DagSerialization.validate_serialized_dag``, and writes the result after the steps that follow validation.
+keyed by Dag id. ``--receive`` also takes a language SDK's output as Airflow receives it: it runs every Dag
+through the steps of the Dag processor, such as filling in the Dag and task defaults the SDK leaves to
+Airflow's config, building the timetable from a schedule and validating the result, and writes what they
+produce.
 compare.py runs it as::
 
     uv run --project airflow-core --no-dev python scripts/ci/lang_sdk_serialization/serialize_python.py \
@@ -40,7 +40,7 @@ from typing import Any
 
 import yaml
 
-from airflow.dag_processing.post_parse import POST_VALIDATE_STEPS, PRE_VALIDATE_STEPS, PostParseContext
+from airflow.dag_processing.post_parse import PostParseContext, run_steps
 from airflow.providers.standard.operators.trigger_dagrun import TriggerDagRunOperator
 from airflow.sdk import DAG, BaseOperator, Label, Param, TaskGroup
 from airflow.sdk.bases.branch import BaseBranchOperator
@@ -194,15 +194,11 @@ def get_node(tasks: dict[str, BaseOperator], groups: dict[str, TaskGroup], node_
 
 def receive(sdk_output: Path, received_output: Path) -> None:
     received = json.loads(sdk_output.read_text())
-    ctx = PostParseContext(bundle_name="conformance", dag_file_rel_path="bundle")
+    ctx = PostParseContext(bundle_name="conformance")
     try:
         for dag_id, data in received.items():
             try:
-                for raw_step in PRE_VALIDATE_STEPS:
-                    raw_step.apply(data, ctx)
-                deserialized = DagSerialization.validate_serialized_dag(data)
-                for step in POST_VALIDATE_STEPS:
-                    step.apply(data, deserialized, ctx)
+                run_steps(data, ctx)
             except Exception:
                 print(f"Airflow cannot load Dag {dag_id!r} as the SDK wrote it", file=sys.stderr)
                 raise

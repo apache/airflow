@@ -17,7 +17,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING, Any
 
 from airflow.dag_processing.dag_result_checks import check_dag_result_tasks
 from airflow.dag_processing.dagbag import _get_bundle_team_name, _validate_executor_fields
@@ -43,9 +43,10 @@ class RawDagStep(ABC):
         """Change *data* in place; an exception is the import error of this Dag."""
 
 
-class SerializedDagStep(Protocol):
+class SerializedDagStep(ABC):
     """A step on a Dag that validated, with the raw data that gets stored."""
 
+    @abstractmethod
     def apply(self, data: dict[str, Any], dag: SerializedDAG, ctx: PostParseContext) -> None:
         """
         Check *dag* and change *data* in place; an exception is the import error of this Dag.
@@ -126,11 +127,26 @@ class CheckDagResultTasks(SerializedDagStep):
         check_dag_result_tasks(dag)
 
 
-# Run in list order. A step appended to a list runs after the built-in ones.
-PRE_VALIDATE_STEPS: list[RawDagStep] = [FillConfigDefaults(), BuildTimetables()]
-POST_VALIDATE_STEPS: list[SerializedDagStep] = [
+PRE_VALIDATE_STEPS: tuple[RawDagStep, ...] = (FillConfigDefaults(), BuildTimetables())
+POST_VALIDATE_STEPS: tuple[SerializedDagStep, ...] = (
     ApplyTeamRules(),
     NormalizeLoops(),
     CheckMappedTasks(),
     CheckDagResultTasks(),
-]
+)
+
+
+def run_steps(data: dict[str, Any], ctx: PostParseContext) -> SerializedDAG:
+    """
+    Run the pre-validate steps, the validation and the post-validate steps on one Dag, in order.
+
+    *data* is changed in place into what gets stored. An exception is the import error of this Dag.
+
+    :return: the Dag that validated.
+    """
+    for raw_step in PRE_VALIDATE_STEPS:
+        raw_step.apply(data, ctx)
+    dag = DagSerialization.validate_serialized_dag(data)
+    for step in POST_VALIDATE_STEPS:
+        step.apply(data, dag, ctx)
+    return dag
