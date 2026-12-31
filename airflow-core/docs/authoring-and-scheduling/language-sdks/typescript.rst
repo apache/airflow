@@ -550,7 +550,13 @@ when the upstream task has finished. ``partial`` sets the arguments every instan
         }),
       });
 
-    dag.task("summarize", async ({ sizes }: { sizes: XComSequence<number> }) => sizes.length(), { sizes });
+    // "c.csv" skips its instance, so summarize runs with none_failed rather than all_success.
+    dag.task(
+      "summarize",
+      async ({ sizes }: { sizes: XComSequence<number> }) => sizes.length(),
+      { sizes },
+      { triggerRule: "none_failed" },
+    );
 
 ``expand`` or ``expandKwargs`` maps the task. A task declared this way that is never expanded runs once with
 no inputs, and a ``partial`` that is never expanded fails when the Dag is read. Its options follow an
@@ -609,7 +615,7 @@ ordered by iteration and then by map index:
       values: loop.all(double),
     });
 
-When a mapped task ends the loop body, ``getLoop().getPrevious()`` and the ``until`` handler receive that
+When a mapped task ends the loop body, ``(await getLoop()).getPrevious()`` and the ``until`` handler receive that
 iteration's instances as an ``XComSequence``. A task outside the loop cannot expand over a body task, and it cannot
 take a mapped body task without ``all()``. The Dag fails to load in both cases. A mapped task outside the loop can
 take the loop's ``all()`` through ``partial``.

@@ -283,6 +283,17 @@ describe("a reduce", () => {
     expect(getDagTaskInputs(dag).get("report")).toEqual({ sizes });
   });
 
+  it("takes a mapped task's reference for an optional sequence argument too", () => {
+    const { dag, files, measure } = declare();
+    const sizes = measure.partial({ bucket: "raw" }).expand({ path: files });
+    const report = async ({ sizes: read }: { sizes?: XComSequence<number> }) =>
+      (await read?.length()) ?? 0;
+
+    expect(() => dag.task("report", report, { sizes })).not.toThrow();
+    // @ts-expect-error a sequence of numbers does not take a mapped task's strings.
+    dag.task("bad", report, { sizes: untyped<MappedTaskRef<string>>(sizes) });
+  });
+
   it("must be the reference this Dag handed out", () => {
     const { dag } = declare();
     const summarize = async (_: { sizes: XComSequence<number> }) => 1;
@@ -903,14 +914,45 @@ describe("what a call stores", () => {
     );
   });
 
-  it("refuses undefined in partial() for a required argument, at compile time", () => {
-    const { measure } = declare();
+  it("types partial() keys set to undefined as left out, for expand to give", () => {
+    const { files, measure } = declare();
     const optional = new Dag("optional").task("t", async (_: { path: string; min?: number }) => 1);
+    const maybe = untyped<string | undefined>("raw");
 
-    // @ts-expect-error `bucket` is required, so undefined would reach the handler.
-    measure.partial({ bucket: undefined });
+    // Left out, so expand gives it, as the runtime does.
+    expect(() =>
+      measure.partial({ bucket: undefined }).expand({ path: files, bucket: ["raw"] }),
+    ).not.toThrow();
     optional.partial({ min: undefined });
-    measure.partial({ bucket: "raw" });
+    // @ts-expect-error `bucket` is required, and a value that may be undefined could reach it so.
+    declare().measure.partial({ bucket: maybe });
+  });
+
+  it("types expandKwargs elements as objects once partial() gives every argument", () => {
+    const { measure } = declare();
+    const given = measure.partial({ path: "a", bucket: "raw" });
+
+    // Checked by tsc only: calling it would expand the task.
+    const typeOnly = (): void => {
+      // @ts-expect-error a number is no instance's arguments.
+      given.expandKwargs(untyped<1[]>([1]));
+    };
+    void typeOnly;
+    expect(() => given.expandKwargs([{}, {}])).not.toThrow();
+  });
+
+  it("types every value of an object expanded as entries", () => {
+    const dag = new Dag("entries");
+    const tag = dag.task("tag", async ({ entry }: { entry: ["a", number] }) => entry[1]);
+    const wrong = { a: 1, b: "wrong" };
+
+    // Checked by tsc only: calling it would expand the task.
+    const typeOnly = (): void => {
+      // @ts-expect-error "b" holds a string where the handler takes a number.
+      tag.expand({ entry: untyped<typeof wrong>(wrong) });
+    };
+    void typeOnly;
+    expect(() => tag.expand({ entry: { a: 1 } })).not.toThrow();
   });
 
   it("copies a zip padding", () => {

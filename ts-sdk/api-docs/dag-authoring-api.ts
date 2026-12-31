@@ -42,6 +42,7 @@ export type {
   ExpandInputs,
   ExpandSource,
   FillValue,
+  GivenKeys,
   HasElements,
   HasItems,
   Keyed,

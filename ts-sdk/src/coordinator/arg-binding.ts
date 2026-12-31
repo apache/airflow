@@ -212,13 +212,30 @@ function checkBindable(binding: TaskArgBinding): BindableArg {
  * that a Python stub's `list[int]` parameter gives as its `items`.
  */
 function elementCheck(binding: BindableArg): ((value: unknown, index: number) => void) | undefined {
-  const schema = binding.value_schema;
-  const items = schema?.["type"] === "array" ? schema["items"] : undefined;
-  if (items === undefined || items === null || typeof items !== "object" || Array.isArray(items)) {
-    return undefined;
-  }
+  // `list[int] | None` puts the array schema in an anyOf with null.
+  const array = schemaBranches(binding.value_schema).find((branch) => branch["type"] === "array");
+  const items = array?.["items"];
+  if (!isSchema(items)) return undefined;
   return (value, index) =>
-    checkExactInteger(`${binding.name}[${index}]`, value as JsonValue, items as ArgValueSchema);
+    checkExactInteger(`${binding.name}[${index}]`, value as JsonValue, items);
+}
+
+function isSchema(value: unknown): value is ArgValueSchema {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * `schema` and the branches of its `anyOf` or `oneOf`, where pydantic puts an optional type such as
+ * `int | None` beside `null`.
+ */
+function schemaBranches(schema: ArgValueSchema | null | undefined): ArgValueSchema[] {
+  if (!isSchema(schema)) return [];
+  const branches = [schema];
+  for (const key of ["anyOf", "oneOf"]) {
+    const listed = schema[key];
+    if (Array.isArray(listed)) branches.push(...listed.filter(isSchema));
+  }
+  return branches;
 }
 
 /** Pull the upstream task's output this argument was called with. */
@@ -245,7 +262,7 @@ function checkExactInteger(
   value: JsonValue,
   schema: ArgValueSchema | null | undefined,
 ): void {
-  if (schema?.["format"] !== INT64_FORMAT) return;
+  if (!schemaBranches(schema).some((branch) => branch["format"] === INT64_FORMAT)) return;
   if (typeof value !== "number" || Math.abs(value) <= Number.MAX_SAFE_INTEGER) return;
   throw new Error(
     `Task argument "${name}" is a 64-bit integer of ${value}, beyond the ` +

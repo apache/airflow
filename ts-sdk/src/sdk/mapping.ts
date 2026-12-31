@@ -140,7 +140,9 @@ export type ElementsOrFill<S extends readonly unknown[], F> = {
 export type ExpandSource<T> =
   | readonly JsonCompatible<T>[]
   | (T extends readonly [infer K extends string, infer V]
-      ? Readonly<Record<K, JsonCompatible<V>>> | TaskRef<Readonly<Record<K, V>>>
+      ? // The index signature holds every value to `V`, also for an object that is not a literal.
+        | (Readonly<Record<K, JsonCompatible<V>>> & { readonly [key: string]: JsonCompatible<V> })
+        | TaskRef<Readonly<Record<K, V>>>
       : never)
   | TaskRef<readonly T[]>
   | MappedTaskRef<T>
@@ -151,15 +153,23 @@ export type ExpandSource<T> =
 /** The inputs of an `expand` call: one source per expanded argument. */
 export type ExpandInputs<TArgs> = { [K in keyof TArgs]: ExpandSource<TArgs[K]> };
 
-/** What `expandKwargs` takes: elements that are each one instance's remaining arguments. */
+/**
+ * What `expandKwargs` takes: elements that are each one instance's remaining arguments, an object
+ * even when `partial` has given every argument.
+ */
 export type KwargsSource<TArgs> =
-  | readonly JsonCompatible<TArgs>[]
-  | TaskRef<readonly TArgs[]>
-  | MappedTaskRef<TArgs>
-  | MapSource<TArgs>;
+  | readonly (JsonCompatible<TArgs> & object)[]
+  | TaskRef<readonly (TArgs & object)[]>
+  | MappedTaskRef<TArgs & object>
+  | MapSource<TArgs & object>;
 
 /** `never` for an argument type with no known keys, which turns every mapping method off. */
 export type Keyed<TArgs> = string extends keyof TArgs ? never : TArgs;
+
+/** The keys `partial` gives a value: one set to `undefined` is left out, for `expand` to give. */
+export type GivenKeys<P> = {
+  [K in keyof P]-?: [P[K]] extends [never] ? K : [P[K]] extends [undefined] ? never : K;
+}[keyof P];
 
 /** What `partial` returns: `expand` or `expandKwargs` maps the task with these arguments. */
 export interface PartialTask<TRest, TReturn> {
@@ -184,12 +194,15 @@ export interface MappableTask<TArgs extends object, TReturn> {
   partial<const P extends Partial<TaskInputs<Keyed<TArgs>>>>(
     inputs: P &
       Record<Exclude<keyof P, keyof TArgs>, never> & {
-        [K in keyof P & keyof TArgs as undefined extends TArgs[K] ? never : K]: Exclude<
-          P[K],
-          undefined
-        >;
+        // A required argument can be left out with an undefined, for `expand` to give it, but
+        // not given a value that may be undefined.
+        [K in keyof P & keyof TArgs as undefined extends TArgs[K] ? never : K]: [P[K]] extends [
+          undefined,
+        ]
+          ? undefined
+          : Exclude<P[K], undefined>;
       },
-  ): PartialTask<Omit<TArgs, keyof P>, TReturn>;
+  ): PartialTask<Omit<TArgs, GivenKeys<P>>, TReturn>;
 }
 
 /** Internal: a task's reference, as a leaf of a source tree. `owner` is the reference itself. */

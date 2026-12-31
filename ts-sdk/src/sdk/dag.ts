@@ -903,8 +903,9 @@ export type TaskInputs<TArgs> = {
   [K in keyof TArgs]:
     | TaskRef
     | JsonCompatible<TArgs[K]>
-    // A mapped task is read whole, as a reduce, only where the argument is a sequence.
-    | (TArgs[K] extends XComSequence<infer E> ? MappedTaskRef<E> : never);
+    // A mapped task is read whole, as a reduce, only where the argument is a sequence, optional
+    // or not.
+    | (Exclude<TArgs[K], undefined> extends XComSequence<infer E> ? MappedTaskRef<E> : never);
 };
 
 /**
@@ -917,8 +918,8 @@ export type TaskOptions = TaskSpec;
 
 /**
  * What `task` returns when a handler's inputs are left out: a {@link MappableTask} for a handler that
- * takes arguments, which only `expand` or `expandKwargs` places, and the reference of a task that
- * takes none.
+ * takes arguments, which `expand` or `expandKwargs` maps, and the reference of a task that takes
+ * none. A `MappableTask` that is never expanded runs once with no inputs.
  *
  * The SDK counts a handler's parameter at run time, and JavaScript does not count one with a
  * default value, or a rest parameter: `async ({ a }: { a: number } = { a: 1 }) => a` is placed as a
@@ -1150,8 +1151,8 @@ export class Dag {
   readonly #mappings = new Map<string, MappingRecord>();
   // The one reference each mapped task was handed out as, checked by identity like a task's.
   readonly #mappedRefs = new Map<string, MappedTaskRef>();
-  // Tasks declared without their inputs, which only expanding places: the Dag fails when it is read
-  // while one is left. The value says whether a partial() was taken, which names the failure.
+  // Tasks whose partial() was taken but not yet expanded, as Python refuses: the Dag fails when it
+  // is read while one is left.
   readonly #unexpanded = new Map<string, { readonly partial: boolean }>();
   // Tasks placed with no inputs whose reference can still expand them.
   readonly #expandable = new Set<string>();
@@ -1236,9 +1237,10 @@ export class Dag {
    * Declare a task without its inputs, to map it: one instance per element it expands over.
    *
    * For a handler that takes arguments, this returns a {@link MappableTask}, whose `expand`,
-   * `expandKwargs` and `partial` read as Python's `.partial(...).expand(...)`. Only expanding it
-   * places the task, and the Dag fails when it is read while a task is left unexpanded. A handler
-   * that takes no arguments has nothing to expand, so this places it and returns its reference.
+   * `expandKwargs` and `partial` read as Python's `.partial(...).expand(...)`. Expanding it maps the
+   * task; one that is never expanded runs once with no inputs, and a `partial` that is never
+   * expanded fails when the Dag is read. A handler that takes no arguments has nothing to expand, so
+   * this places it and returns its reference.
    *
    * ```ts
    * const files = dag.task("list_files", async (): Promise<string[]> => ["a.csv", "b.csv"]);
@@ -1625,8 +1627,8 @@ export class Dag {
   }
 
   // `method` is the call the author made, so the hints below show the one they can copy. Only
-  // `task` itself is `mappable`: a handler that takes arguments, declared there without its inputs,
-  // gives a MappableTask instead of a placed task.
+  // `task` itself is `mappable`: a task declared there without its inputs is placed with none, and
+  // its reference can still expand it.
   #addTask(
     groupId: string | undefined,
     taskIdOrBody: unknown,

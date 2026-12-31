@@ -670,36 +670,59 @@ describe("a mapped instance of a Python Dag's stub task", () => {
     expect(pulls).toEqual([]);
   });
 
-  it("refuses an integer beyond JavaScript's range in a reduce a list[int] stub reads", async () => {
-    const tooBig = Number.MAX_SAFE_INTEGER + 2;
-    const client = fakeOf<CoordinatorClient>({
-      getXComSequenceSlice: vi.fn(async () => [1, tooBig]),
-      getXComSequenceItem: vi.fn(async () => ({ found: true, value: tooBig })),
-    });
-    const { args } = await resolveArgs(
-      [
+  it.each([
+    ["list[int]", { type: "array", items: { type: "integer", format: "int64" } }],
+    [
+      "list[int | None]",
+      { type: "array", items: { anyOf: [{ type: "integer", format: "int64" }, { type: "null" }] } },
+    ],
+    [
+      "list[int] | None",
+      { anyOf: [{ type: "array", items: { type: "integer", format: "int64" } }, { type: "null" }] },
+    ],
+  ])(
+    "refuses an integer beyond JavaScript's range in a reduce a %s stub reads",
+    async (_type, schema) => {
+      const tooBig = Number.MAX_SAFE_INTEGER + 2;
+      const client = fakeOf<CoordinatorClient>({
+        getXComSequenceSlice: vi.fn(async () => [1, tooBig]),
+        getXComSequenceItem: vi.fn(async () => ({ found: true, value: tooBig })),
+      });
+      const { args } = await resolveArgs(
+        [
+          {
+            name: "totals",
+            kind: "sequence",
+            task_id: "transform",
+            value_schema: schema,
+          },
+        ] as ArgBindings,
         {
-          name: "totals",
-          kind: "sequence",
-          task_id: "transform",
-          value_schema: { type: "array", items: { type: "integer", format: "int64" } },
+          client,
+          signal: new AbortController().signal,
+          logs: makeLogs().logs,
+          argNames: NO_RENAMES,
         },
-      ] as ArgBindings,
-      {
-        client,
-        signal: new AbortController().signal,
-        logs: makeLogs().logs,
-        argNames: NO_RENAMES,
-      },
-    );
-    const totals = (args as { totals: XComSequence<number> }).totals;
+      );
+      const totals = (args as { totals: XComSequence<number> }).totals;
 
-    await expect(totals.slice()).rejects.toThrowError(
-      /Task argument "totals\[1\]" is a 64-bit integer of .*, beyond the/,
-    );
-    await expect(totals.at(4)).rejects.toThrowError(
-      /Task argument "totals\[4\]" is a 64-bit integer/,
-    );
+      await expect(totals.slice()).rejects.toThrowError(
+        /Task argument "totals\[1\]" is a 64-bit integer of .*, beyond the/,
+      );
+      await expect(totals.at(4)).rejects.toThrowError(
+        /Task argument "totals\[4\]" is a 64-bit integer/,
+      );
+    },
+  );
+
+  it("refuses an int | None literal beyond JavaScript's range", async () => {
+    await expect(
+      bind([
+        literal("count", Number.MAX_SAFE_INTEGER + 2, {
+          value_schema: { anyOf: [{ type: "integer", format: "int64" }, { type: "null" }] },
+        }),
+      ]),
+    ).rejects.toThrowError(/is a 64-bit integer/);
   });
 
   it("refuses an integer beyond JavaScript's range at any map index", async () => {
