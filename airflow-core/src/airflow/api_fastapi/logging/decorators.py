@@ -25,7 +25,6 @@ from uuid import UUID
 
 import pendulum
 from fastapi import Request
-from fastapi.dependencies.models import Dependant
 from pendulum.parsing.exceptions import ParserError
 from pydantic import BaseModel
 from sqlalchemy import select
@@ -35,7 +34,11 @@ from airflow.api_fastapi.common.db.common import AsyncSessionDep
 from airflow.api_fastapi.core_api.datamodels.connections import ConnectionBody
 from airflow.api_fastapi.core_api.datamodels.pools import PoolBody
 from airflow.api_fastapi.core_api.datamodels.variables import VariableBody
-from airflow.api_fastapi.core_api.security import TEAM_SCOPED_RESOURCES, GetUserDep
+from airflow.api_fastapi.core_api.security import (
+    TEAM_SCOPED_RESOURCES,
+    GetUserDep,
+    get_declared_query_param_names,
+)
 from airflow.configuration import conf
 from airflow.models import Log
 from airflow.models.task_coordinates import build_coordinate_filters
@@ -243,15 +246,7 @@ def _get_body_field_keys(body_model: type[BaseModel], name: str) -> tuple[str, .
 
 def _get_declared_query_params(request: Request, route) -> dict:
     """Return the query parameters of ``request`` that the route declares, the only ones it reads."""
-    dependant = getattr(route, "dependant", None)
-    if not isinstance(dependant, Dependant):
-        return {}
-    declared: set[str] = set()
-    dependants = [dependant]
-    while dependants:
-        current = dependants.pop()
-        declared.update(param.alias for param in current.query_params)
-        dependants.extend(current.dependencies)
+    declared = get_declared_query_param_names(route)
     return {key: value for key, value in request.query_params.items() if key in declared}
 
 
