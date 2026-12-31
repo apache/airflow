@@ -144,6 +144,23 @@ describe("useAdvancedSearch toggle", () => {
     expect(result.current.searchParams.getAll(SearchParamsKeys.ADVANCED_SEARCH)).toEqual(["dags"]);
   });
 
+  it("goes back to the first page and keeps the page size", () => {
+    const { result } = renderAdvancedSearch("dags", ["/dags?limit=10&offset=3"]);
+
+    act(() => result.current.advanced.onToggle(true));
+
+    expect(result.current.searchParams.get(SearchParamsKeys.OFFSET)).toBe("0");
+    expect(result.current.searchParams.get(SearchParamsKeys.LIMIT)).toBe("10");
+  });
+
+  it("drops the pagination cursor", () => {
+    const { result } = renderAdvancedSearch("task_id", ["/task_instances?cursor=abc"]);
+
+    act(() => result.current.advanced.onToggle(true));
+
+    expect(result.current.searchParams.has(SearchParamsKeys.CURSOR)).toBe(false);
+  });
+
   it("persists the toggle to localStorage as well", () => {
     const { result } = renderAdvancedSearch("dags");
 

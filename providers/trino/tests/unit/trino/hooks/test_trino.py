@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 from unittest import mock
 from unittest.mock import patch
@@ -34,6 +35,7 @@ from airflow.providers.common.compat.openlineage.facet import (
 )
 from airflow.providers.common.compat.sdk import AirflowException
 from airflow.providers.common.sql.operators.sql import SQLExecuteQueryOperator
+from airflow.providers.trino.get_provider_info import get_provider_info
 from airflow.providers.trino.hooks.trino import TrinoHook
 
 from tests_common.test_utils.version_compat import AIRFLOW_V_3_0_PLUS
@@ -270,6 +272,80 @@ class TestTrinoHookConn:
         TrinoHook().get_conn()
         self.assert_connection_called_with(mock_connect, extra_credential=extras["extra_credential"])
 
+    @patch(HOOK_GET_CONNECTION, spec=TrinoHook.get_connection)
+    @patch(TRINO_DBAPI_CONNECT, autospec=True)
+    def test_get_conn_extra_credential_as_json_string(self, mock_connect, mock_get_connection):
+        """The connection form stores the field as a string holding the list as JSON."""
+        extra_credential = [["a.username", "bar"], ["a.password", "foo"]]
+        extras = {"extra_credential": json.dumps(extra_credential)}
+        self.set_get_connection_return_value(mock_get_connection, extra=json.dumps(extras))
+        TrinoHook().get_conn()
+        self.assert_connection_called_with(mock_connect, extra_credential=extra_credential)
+
+    @pytest.mark.parametrize("extra_credential", [None, "", "[]", []])
+    @patch(HOOK_GET_CONNECTION, spec=TrinoHook.get_connection)
+    @patch(TRINO_DBAPI_CONNECT, autospec=True)
+    def test_get_conn_empty_extra_credential(self, mock_connect, mock_get_connection, extra_credential):
+        extras = {"extra_credential": extra_credential}
+        self.set_get_connection_return_value(mock_get_connection, extra=json.dumps(extras))
+        TrinoHook().get_conn()
+        self.assert_connection_called_with(mock_connect, extra_credential=None)
+
+    @patch(HOOK_GET_CONNECTION, spec=TrinoHook.get_connection)
+    @patch(TRINO_DBAPI_CONNECT, autospec=True)
+    def test_get_conn_invalid_extra_credential_string(self, mock_connect, mock_get_connection):
+        extras = {"extra_credential": "a.password=foo"}
+        self.set_get_connection_return_value(mock_get_connection, extra=json.dumps(extras))
+        with pytest.raises(ValueError, match="must be a JSON list") as err:
+            TrinoHook().get_conn()
+        assert "foo" not in str(err.value)
+        mock_connect.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "extra_credential",
+        [
+            '{"a.password": "foo"}',
+            '"foo"',
+            "1",
+            '["foo"]',
+            '[["a.password"]]',
+            '[["a.username", "bar", "baz"]]',
+            '[["a.password", 1]]',
+            [["a.password", None]],
+        ],
+    )
+    @patch(HOOK_GET_CONNECTION, spec=TrinoHook.get_connection)
+    @patch(TRINO_DBAPI_CONNECT, autospec=True)
+    def test_get_conn_extra_credential_not_list_of_pairs(
+        self, mock_connect, mock_get_connection, extra_credential
+    ):
+        extras = {"extra_credential": extra_credential}
+        self.set_get_connection_return_value(mock_get_connection, extra=json.dumps(extras))
+        with pytest.raises(ValueError, match="must be a JSON list"):
+            TrinoHook().get_conn()
+        mock_connect.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "extra_credential",
+        [
+            [["a.username", "bar"], ["a.password", "foo"]],
+            json.dumps([["a.username", "bar"], ["a.password", "foo"]]),
+        ],
+    )
+    @patch("airflow.providers.trino.hooks.trino.mask_secret", autospec=True)
+    @patch(HOOK_GET_CONNECTION, spec=TrinoHook.get_connection)
+    @patch(TRINO_DBAPI_CONNECT, autospec=True)
+    def test_get_conn_extra_credential_values_are_masked(
+        self, mock_connect, mock_get_connection, mock_mask_secret, extra_credential
+    ):
+        extras = {"extra_credential": extra_credential}
+        self.set_get_connection_return_value(mock_get_connection, extra=json.dumps(extras))
+        TrinoHook().get_conn()
+        mock_mask_secret.assert_has_calls([mock.call("bar"), mock.call("foo")])
+        masked = [call.args[0] for call in mock_mask_secret.call_args_list]
+        assert "a.username" not in masked
+        assert "a.password" not in masked
+
     @patch(HOOK_GET_CONNECTION, autospec=True)
     @patch(TRINO_DBAPI_CONNECT, autospec=True)
     def test_get_conn_roles(self, mock_connect, mock_get_connection):
@@ -277,6 +353,27 @@ class TestTrinoHookConn:
         self.set_get_connection_return_value(mock_get_connection, extra=json.dumps(extras))
         TrinoHook().get_conn()
         self.assert_connection_called_with(mock_connect, roles=extras["roles"])
+
+    @pytest.mark.parametrize(
+        ("extras", "expected_connect_kwargs"),
+        [
+            pytest.param({}, {}, id="not_set"),
+            pytest.param({"allow_insecure_auth": False}, {}, id="false"),
+            pytest.param({"allow_insecure_auth": "false"}, {}, id="false_str"),
+            pytest.param({"allow_insecure_auth": True}, {"allow_insecure_auth": True}, id="true"),
+            pytest.param({"allow_insecure_auth": "True"}, {"allow_insecure_auth": True}, id="true_str"),
+        ],
+    )
+    @patch(HOOK_GET_CONNECTION, spec=TrinoHook.get_connection)
+    @patch(TRINO_DBAPI_CONNECT, autospec=True)
+    def test_get_conn_allow_insecure_auth(
+        self, mock_connect, mock_get_connection, extras, expected_connect_kwargs, caplog
+    ):
+        self.set_get_connection_return_value(mock_get_connection, extra=json.dumps(extras))
+        with caplog.at_level(logging.WARNING):
+            TrinoHook().get_conn()
+        self.assert_connection_called_with(mock_connect, **expected_connect_kwargs)
+        assert ("allow_insecure_auth" in caplog.text) == bool(expected_connect_kwargs)
 
     @staticmethod
     def set_get_connection_return_value(mock_get_connection, extra=None, password=None):
@@ -296,6 +393,7 @@ class TestTrinoHookConn:
         timezone=None,
         extra_credential=None,
         roles=None,
+        **optional_connect_kwargs,
     ):
         mock_connect.assert_called_once_with(
             catalog="hive",
@@ -314,6 +412,7 @@ class TestTrinoHookConn:
             timezone=timezone,
             extra_credential=extra_credential,
             roles=roles,
+            **optional_connect_kwargs,
         )
 
 
@@ -640,6 +739,14 @@ def test_execute_openlineage_events_resolves_unqualified_table_to_connection_sch
             },
             "trino://user@host.example.com/hive?param1=value1&param2=value2",
         ),
+        (
+            {"host": "localhost", "extra": json.dumps({"allow_insecure_auth": True})},
+            "trino://localhost?allow_insecure_auth=true",
+        ),
+        (
+            {"host": "localhost", "extra": json.dumps({"allow_insecure_auth": "True"})},
+            "trino://localhost?allow_insecure_auth=true",
+        ),
     ],
     ids=[
         "basic-connection",
@@ -647,6 +754,8 @@ def test_execute_openlineage_events_resolves_unqualified_table_to_connection_sch
         "special-chars",
         "no-credentials",
         "extra-params",
+        "allow-insecure-auth-bool",
+        "allow-insecure-auth-str",
     ],
 )
 def test_get_uri(conn_params, expected_uri):
@@ -655,3 +764,11 @@ def test_get_uri(conn_params, expected_uri):
         mock_get_connection.return_value = Connection(**conn_params)
         hook = TrinoHook()
         assert hook.get_uri() == expected_uri
+
+
+def test_extra_credential_conn_field_is_password_string():
+    (conn_type_info,) = (
+        info for info in get_provider_info()["connection-types"] if info["connection-type"] == "trino"
+    )
+    schema = conn_type_info["conn-fields"]["extra_credential"]["schema"]
+    assert schema == {"type": ["string", "null"], "format": "password"}

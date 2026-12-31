@@ -25,7 +25,6 @@ import { useTranslation } from "react-i18next";
 import { useMatches, useNavigate } from "react-router-dom";
 import { useDebouncedCallback } from "use-debounce";
 
-import { UseDagServiceGetDagsUiKeyFn } from "openapi/queries";
 import { DagService } from "openapi/requests/services.gen";
 import type { DAGWithLatestDagRunsCollectionResponse } from "openapi/requests/types.gen";
 
@@ -66,7 +65,9 @@ export const SearchDags = ({
   const [found, setFound] = useState<Array<DagSearchOption>>();
   // Its own key rather than the Dags list's: toggling here should not quietly change what that
   // page does. A user who wants it everywhere has the global default setting for that.
-  const { enabled: matchAnywhere, onToggle } = useAdvancedSearch(ADVANCED_SEARCH_KEY);
+  const { enabled: matchAnywhere, onToggle } = useAdvancedSearch(ADVANCED_SEARCH_KEY, {
+    resetPagination: false,
+  });
   const queryClient = useQueryClient();
   const matches = useMatches();
   const navigate = useNavigate();
@@ -92,10 +93,7 @@ export const SearchDags = ({
             dagRunsLimit: 1,
             limit: SEARCH_LIMIT,
           }),
-        queryKey: UseDagServiceGetDagsUiKeyFn({
-          ...buildNameArg(value, anywhere),
-          dagRunsLimit: 1,
-        }),
+        queryKey: ["searchDags", buildNameArg(value, anywhere)],
         staleTime: 0,
       })
       .then((matched: DAGWithLatestDagRunsCollectionResponse) => setFound(matched.dags.map(buildDagOption)));
@@ -124,7 +122,12 @@ export const SearchDags = ({
   return (
     <SearchSelect
       controlEnd={
-        <AdvancedSearchToggle enabled={matchAnywhere} onToggle={onToggleMatchAnywhere} variant="addon" />
+        <AdvancedSearchToggle
+          enabled={matchAnywhere}
+          onToggle={onToggleMatchAnywhere}
+          roundedRight={false}
+          variant="addon"
+        />
       }
       formatOptionLabel={formatOptionLabel}
       inputValue={text}

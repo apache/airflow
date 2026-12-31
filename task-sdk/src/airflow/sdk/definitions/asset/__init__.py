@@ -453,7 +453,7 @@ class AssetNameRef(AssetRef):
 class AssetUriRef(AssetRef):
     """URI reference to an asset."""
 
-    uri: str
+    uri: str = attrs.field(converter=_sanitize_uri)
 
 
 class Dataset(Asset):

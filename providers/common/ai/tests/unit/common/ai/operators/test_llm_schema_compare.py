@@ -37,7 +37,11 @@ from airflow.providers.common.ai.operators.llm_schema_compare import (
     SchemaMismatch,
 )
 from airflow.providers.common.ai.utils.usage_budget import USAGE_BUDGET_KEY
-from airflow.providers.common.compat.sdk import AirflowOptionalProviderFeatureException, TaskDeferred
+from airflow.providers.common.compat.sdk import (
+    AirflowOptionalProviderFeatureException,
+    BaseHook,
+    TaskDeferred,
+)
 from airflow.providers.common.sql.config import DataSourceConfig
 from airflow.providers.common.sql.datafusion.engine import DataFusionEngine
 from airflow.providers.common.sql.hooks.sql import DbApiHook
@@ -51,9 +55,16 @@ else:
 
 
 def _make_context():
-    ti = MagicMock()
-    ti.id = uuid4()
-    return MagicMock(**{"__getitem__": lambda self, key: {"task_instance": ti}[key]})
+    ti = MagicMock(
+        spec=["id", "dag_id", "task_id", "run_id", "map_index", "try_number", "xcom_push"],
+        id=uuid4(),
+        dag_id="dag",
+        task_id="task",
+        run_id="run",
+        map_index=-1,
+        try_number=1,
+    )
+    return {"task_instance": ti}
 
 
 _BASE_KWARGS = dict(task_id="test_task", prompt="test prompt", llm_conn_id="llm_conn")
@@ -174,7 +185,7 @@ class TestLLMSchemaCompareOperator:
         assert op.system_prompt == "additional instructions"
         assert op.model_settings == {"temperature": 0.5}
 
-    @mock.patch("airflow.providers.common.ai.operators.llm_schema_compare.BaseHook")
+    @mock.patch("airflow.providers.common.ai.operators.llm_schema_compare.BaseHook", autospec=True)
     def test_get_db_hook_success(self, mock_base_hook):
         mock_hook = MagicMock(spec=DbApiHook)
         mock_base_hook.get_connection.return_value.get_hook.return_value = mock_hook
@@ -183,29 +194,28 @@ class TestLLMSchemaCompareOperator:
         assert result == mock_hook
         mock_base_hook.get_connection.assert_called_once_with("conn_a")
 
-    @mock.patch("airflow.providers.common.ai.operators.llm_schema_compare.BaseHook")
+    @mock.patch("airflow.providers.common.ai.operators.llm_schema_compare.BaseHook", autospec=True)
     def test_get_db_hook_raises_value_error_for_non_dbapi_hook(self, mock_base_hook):
-        mock_non_dbapi_hook = mock.Mock()
-        mock_non_dbapi_hook.__class__.__name__ = "NonDbApiHook"
+        mock_non_dbapi_hook = mock.Mock(spec=BaseHook)
         mock_base_hook.get_connection.return_value.get_hook.return_value = mock_non_dbapi_hook
         op = LLMSchemaCompareOperator(**_BASE_KWARGS, db_conn_ids=["conn_a", "conn_b"], table_names=["t"])
         with pytest.raises(ValueError, match="does not provide a DbApiHook"):
             op._get_db_hook("conn_a")
 
-    @mock.patch("airflow.providers.common.ai.operators.llm_schema_compare.BaseHook")
+    @mock.patch("airflow.providers.common.ai.operators.llm_schema_compare.BaseHook", autospec=True)
     def test_is_dbapi_connection_returns_true(self, mock_base_hook):
         mock_hook = MagicMock(spec=DbApiHook)
         mock_base_hook.get_connection.return_value.get_hook.return_value = mock_hook
         op = LLMSchemaCompareOperator(**_BASE_KWARGS, db_conn_ids=["conn_a", "conn_b"], table_names=["t"])
         assert op._is_dbapi_connection("conn_a") is True
 
-    @mock.patch("airflow.providers.common.ai.operators.llm_schema_compare.BaseHook")
+    @mock.patch("airflow.providers.common.ai.operators.llm_schema_compare.BaseHook", autospec=True)
     def test_is_dbapi_connection_returns_false_for_non_dbapi_hook(self, mock_base_hook):
-        mock_base_hook.get_connection.return_value.get_hook.return_value = mock.Mock()
+        mock_base_hook.get_connection.return_value.get_hook.return_value = mock.Mock(spec=BaseHook)
         op = LLMSchemaCompareOperator(**_BASE_KWARGS, db_conn_ids=["conn_a", "conn_b"], table_names=["t"])
         assert op._is_dbapi_connection("conn_a") is False
 
-    @mock.patch("airflow.providers.common.ai.operators.llm_schema_compare.BaseHook")
+    @mock.patch("airflow.providers.common.ai.operators.llm_schema_compare.BaseHook", autospec=True)
     def test_is_dbapi_connection_returns_exception_on_connection_errors(self, mock_base_hook):
         mock_base_hook.get_connection.side_effect = Exception("Connection error")
         op = LLMSchemaCompareOperator(**_BASE_KWARGS, db_conn_ids=["conn_a", "conn_b"], table_names=["t"])
@@ -213,19 +223,22 @@ class TestLLMSchemaCompareOperator:
             op._is_dbapi_connection("conn_a")
 
     @mock.patch(
-        "airflow.providers.common.ai.operators.llm_schema_compare.LLMSchemaCompareOperator._introspect_db_schema"
+        "airflow.providers.common.ai.operators.llm_schema_compare.LLMSchemaCompareOperator._introspect_db_schema",
+        autospec=True,
     )
     @mock.patch(
-        "airflow.providers.common.ai.operators.llm_schema_compare.LLMSchemaCompareOperator._introspect_datasource_schema"
+        "airflow.providers.common.ai.operators.llm_schema_compare.LLMSchemaCompareOperator._introspect_datasource_schema",
+        autospec=True,
     )
     @mock.patch(
-        "airflow.providers.common.ai.operators.llm_schema_compare.LLMSchemaCompareOperator._get_db_hook"
+        "airflow.providers.common.ai.operators.llm_schema_compare.LLMSchemaCompareOperator._get_db_hook",
+        autospec=True,
     )
     def test_build_schema_context(self, mock_get_db_hook, mock_introspect_ds, mock_introspect_db):
         mock_introspect_db.return_value = "db_schema"
         mock_introspect_ds.return_value = "ds_schema"
 
-        mock_hook = mock.Mock(dialect_name="test_dialect")
+        mock_hook = MagicMock(spec=DbApiHook, dialect_name="test_dialect")
         mock_get_db_hook.return_value = mock_hook
 
         ds = _make_ds_config(conn_id="ds_conn")
@@ -242,8 +255,8 @@ class TestLLMSchemaCompareOperator:
         assert "Table: db_table" in result
         assert "db_schema" in result
         assert "ds_schema" in result
-        mock_introspect_db.assert_called_once_with(mock_hook, "db_table")
-        mock_introspect_ds.assert_called_once_with(ds)
+        mock_introspect_db.assert_called_once_with(mock.ANY, mock_hook, "db_table")
+        mock_introspect_ds.assert_called_once_with(mock.ANY, ds)
 
     def test_build_system_prompt(self):
         op = LLMSchemaCompareOperator(
@@ -259,10 +272,12 @@ class TestLLMSchemaCompareOperator:
         assert "Additional instructions:\nextra instructions" in prompt
 
     @mock.patch(
-        "airflow.providers.common.ai.operators.llm_schema_compare.LLMSchemaCompareOperator._build_schema_context"
+        "airflow.providers.common.ai.operators.llm_schema_compare.LLMSchemaCompareOperator._build_schema_context",
+        autospec=True,
     )
     @mock.patch(
-        "airflow.providers.common.ai.operators.llm_schema_compare.LLMSchemaCompareOperator._build_system_prompt"
+        "airflow.providers.common.ai.operators.llm_schema_compare.LLMSchemaCompareOperator._build_system_prompt",
+        autospec=True,
     )
     def test_execute(self, mock_build_system_prompt, mock_build_schema_context, make_mock_run_result):
         mock_build_schema_context.return_value = "schema_context"
@@ -277,8 +292,8 @@ class TestLLMSchemaCompareOperator:
             model_settings={"temperature": 0},
         )
 
-        mock_llm_hook = mock.Mock()
-        mock_agent = mock.Mock()
+        mock_llm_hook = mock.Mock(spec=PydanticAIHook)
+        mock_agent = mock.Mock(spec=["run_sync", "instrument"])
         mock_agent.run_sync.return_value = make_mock_run_result(
             SchemaCompareResult(compatible=True, mismatches=[], summary="All good")
         )
@@ -288,7 +303,7 @@ class TestLLMSchemaCompareOperator:
         result = op.execute(context={})
 
         mock_build_schema_context.assert_called_once()
-        mock_build_system_prompt.assert_called_once_with("schema_context")
+        mock_build_system_prompt.assert_called_once_with(mock.ANY, "schema_context")
         mock_llm_hook.create_agent.assert_called_once_with(
             output_type=SchemaCompareResult,
             instructions="system_prompt",
@@ -301,7 +316,9 @@ class TestLLMSchemaCompareOperator:
         assert result == {"compatible": True, "mismatches": [], "summary": "All good"}
 
     @pytest.mark.parametrize("model_name", ["gpt-5", None])
-    @mock.patch.object(LLMSchemaCompareOperator, "_build_schema_context", return_value="schema_context")
+    @mock.patch.object(
+        LLMSchemaCompareOperator, "_build_schema_context", return_value="schema_context", autospec=True
+    )
     def test_run_usage_run_id_and_model_name_pushed_to_xcom(
         self, mock_build_schema_context, make_reporting_agent, reporting_task_instance, model_name
     ):
@@ -324,10 +341,12 @@ class TestLLMSchemaCompareOperator:
         assert {c.kwargs["key"]: c.kwargs["value"] for c in ti.xcom_push.call_args_list} == expected_pushes
 
     @mock.patch(
-        "airflow.providers.common.ai.operators.llm_schema_compare.LLMSchemaCompareOperator._build_schema_context"
+        "airflow.providers.common.ai.operators.llm_schema_compare.LLMSchemaCompareOperator._build_schema_context",
+        autospec=True,
     )
     @mock.patch(
-        "airflow.providers.common.ai.operators.llm_schema_compare.LLMSchemaCompareOperator._build_system_prompt"
+        "airflow.providers.common.ai.operators.llm_schema_compare.LLMSchemaCompareOperator._build_system_prompt",
+        autospec=True,
     )
     def test_execute_coerces_usage_limits_dict_before_run_sync(
         self,
@@ -349,8 +368,8 @@ class TestLLMSchemaCompareOperator:
             usage_limits={"cost_limit": "0.5"},
         )
 
-        mock_llm_hook = mock.Mock()
-        mock_agent = mock.Mock()
+        mock_llm_hook = mock.Mock(spec=PydanticAIHook)
+        mock_agent = mock.Mock(spec=["run_sync", "instrument"])
         mock_agent.run_sync.return_value = make_mock_run_result(
             SchemaCompareResult(compatible=True, mismatches=[], summary="All good")
         )
@@ -363,7 +382,8 @@ class TestLLMSchemaCompareOperator:
         assert kwargs["usage_limits"].cost_limit == Decimal("0.5")
 
     @mock.patch(
-        "airflow.providers.common.ai.operators.llm_schema_compare.LLMSchemaCompareOperator._get_db_hook"
+        "airflow.providers.common.ai.operators.llm_schema_compare.LLMSchemaCompareOperator._get_db_hook",
+        autospec=True,
     )
     def test_execute_schema_comparison_mixed_conn(self, mock_get_db_hook, db_hook, make_mock_run_result):
         """Test validates schema comparison for mixed connection types.
@@ -397,12 +417,9 @@ class TestLLMSchemaCompareOperator:
                 return_value=(
                     f"Source: aws_default \nFormat: (parquet)\nTable: orders_parquet\nColumns: {df_schema}"
                 ),
+                autospec=True,
             ) as mock_df_introspect,
-            mock.patch.object(
-                op,
-                "_is_dbapi_connection",
-                return_value=False,
-            ),
+            mock.patch.object(op, "_is_dbapi_connection", return_value=False, autospec=True),
         ):
             schema_context = op._build_schema_context()
 
@@ -418,8 +435,8 @@ class TestLLMSchemaCompareOperator:
             assert "Table: orders_parquet" in schema_context
             assert "id: int64" in schema_context
 
-        mock_llm_hook = mock.Mock()
-        mock_agent = mock.Mock()
+        mock_llm_hook = mock.Mock(spec=PydanticAIHook)
+        mock_agent = mock.Mock(spec=["run_sync", "instrument"])
         mock_agent.run_sync.return_value = make_mock_run_result(
             SchemaCompareResult(
                 compatible=True, mismatches=[], summary="S3 and Postgres schemas are compatible"
@@ -428,7 +445,7 @@ class TestLLMSchemaCompareOperator:
         mock_llm_hook.create_agent.return_value = mock_agent
         op.llm_hook = mock_llm_hook
 
-        with mock.patch.object(op, "_build_schema_context", return_value=schema_context):
+        with mock.patch.object(op, "_build_schema_context", return_value=schema_context, autospec=True):
             result = op.execute(context={})
 
         instructions = mock_llm_hook.create_agent.call_args[1]["instructions"]
@@ -446,7 +463,8 @@ class TestLLMSchemaCompareOperator:
         assert result["summary"] == "S3 and Postgres schemas are compatible"
 
     @mock.patch(
-        "airflow.providers.common.ai.operators.llm_schema_compare.LLMSchemaCompareOperator._get_db_hook"
+        "airflow.providers.common.ai.operators.llm_schema_compare.LLMSchemaCompareOperator._get_db_hook",
+        autospec=True,
     )
     def test_execute_schema_comparison_db_conn_ids_only(self, mock_get_db_hook, make_mock_run_result):
         """End-to-end execute using only db_conn_ids (no data_sources).
@@ -499,15 +517,15 @@ class TestLLMSchemaCompareOperator:
         pg_hook.get_table_schema.assert_called_once_with("customers")
         sf_hook.get_table_schema.assert_called_once_with("customers")
 
-        mock_llm_hook = mock.Mock()
-        mock_agent = mock.Mock()
+        mock_llm_hook = mock.Mock(spec=PydanticAIHook)
+        mock_agent = mock.Mock(spec=["run_sync", "instrument"])
         mock_agent.run_sync.return_value = make_mock_run_result(
             SchemaCompareResult(compatible=True, mismatches=[], summary="Schemas are compatible")
         )
         mock_llm_hook.create_agent.return_value = mock_agent
         op.llm_hook = mock_llm_hook
 
-        with mock.patch.object(op, "_build_schema_context", return_value=schema_context):
+        with mock.patch.object(op, "_build_schema_context", return_value=schema_context, autospec=True):
             result = op.execute(context={})
 
         instructions = mock_llm_hook.create_agent.call_args[1]["instructions"]
@@ -533,9 +551,7 @@ class TestLLMSchemaCompareOperator:
         csv_schema = "Source: aws_staging \nFormat: (csv)\nTable: events_csv\nColumns: id: int64, ts: string, event: string"
 
         with mock.patch.object(
-            op,
-            "_introspect_datasource_schema",
-            side_effect=[parquet_schema, csv_schema],
+            op, "_introspect_datasource_schema", side_effect=[parquet_schema, csv_schema], autospec=True
         ) as mock_introspect_ds:
             schema_context = op._build_schema_context()
 
@@ -548,8 +564,8 @@ class TestLLMSchemaCompareOperator:
             assert "aws_staging" in schema_context
             assert "events_csv" in schema_context
 
-        mock_llm_hook = mock.Mock()
-        mock_agent = mock.Mock()
+        mock_llm_hook = mock.Mock(spec=PydanticAIHook)
+        mock_agent = mock.Mock(spec=["run_sync", "instrument"])
         mock_agent.run_sync.return_value = make_mock_run_result(
             SchemaCompareResult(
                 compatible=False,
@@ -560,7 +576,7 @@ class TestLLMSchemaCompareOperator:
         mock_llm_hook.create_agent.return_value = mock_agent
         op.llm_hook = mock_llm_hook
 
-        with mock.patch.object(op, "_build_schema_context", return_value=schema_context):
+        with mock.patch.object(op, "_build_schema_context", return_value=schema_context, autospec=True):
             result = op.execute(context={})
 
         instructions = mock_llm_hook.create_agent.call_args[1]["instructions"]
@@ -662,10 +678,12 @@ class TestLLMSchemaCompareOperatorUsageBudget:
     @mock.patch(
         "airflow.providers.common.ai.operators.llm_schema_compare.LLMSchemaCompareOperator._build_schema_context",
         return_value="schema_context",
+        autospec=True,
     )
     @mock.patch(
         "airflow.providers.common.ai.operators.llm_schema_compare.LLMSchemaCompareOperator._build_system_prompt",
         return_value="system_prompt",
+        autospec=True,
     )
     def test_earlier_attempts_usage_counts_against_the_limit(
         self,
@@ -683,7 +701,8 @@ class TestLLMSchemaCompareOperatorUsageBudget:
             return ModelResponse(parts=[TextPart(content="unused")])
 
         op = self._make_operator()
-        op.llm_hook = mock.Mock(create_agent=lambda **kw: Agent(FunctionModel(respond), **kw))
+        op.llm_hook = mock.Mock(spec=PydanticAIHook)
+        op.llm_hook.create_agent.side_effect = lambda **kw: Agent(FunctionModel(respond), **kw)
 
         with pytest.raises(UsageLimitExceeded, match="request_limit"):
             op.execute(usage_budget_context)
@@ -693,10 +712,12 @@ class TestLLMSchemaCompareOperatorUsageBudget:
     @mock.patch(
         "airflow.providers.common.ai.operators.llm_schema_compare.LLMSchemaCompareOperator._build_schema_context",
         return_value="schema_context",
+        autospec=True,
     )
     @mock.patch(
         "airflow.providers.common.ai.operators.llm_schema_compare.LLMSchemaCompareOperator._build_system_prompt",
         return_value="system_prompt",
+        autospec=True,
     )
     def test_successful_run_clears_the_budget(
         self,
@@ -708,12 +729,13 @@ class TestLLMSchemaCompareOperatorUsageBudget:
         usage_budget_context,
     ):
         seed_usage_budget(task_state_store_accessor, requests=1)
-        mock_agent = mock.Mock()
+        mock_agent = mock.Mock(spec=["run_sync", "instrument"])
         mock_agent.run_sync.return_value = make_mock_run_result(
             SchemaCompareResult(compatible=True, mismatches=[], summary="All good")
         )
         op = self._make_operator()
-        op.llm_hook = mock.Mock(create_agent=mock.Mock(return_value=mock_agent))
+        op.llm_hook = mock.Mock(spec=PydanticAIHook)
+        op.llm_hook.create_agent.return_value = mock_agent
 
         op.execute(usage_budget_context)
 
@@ -777,13 +799,15 @@ class TestLLMSchemaCompareOperatorApproval:
         assert op.output_type is SchemaCompareResult
 
     @mock.patch(
-        "airflow.providers.common.ai.operators.llm_schema_compare.LLMSchemaCompareOperator._build_schema_context"
+        "airflow.providers.common.ai.operators.llm_schema_compare.LLMSchemaCompareOperator._build_schema_context",
+        autospec=True,
     )
     @mock.patch(
-        "airflow.providers.common.ai.operators.llm_schema_compare.LLMSchemaCompareOperator._build_system_prompt"
+        "airflow.providers.common.ai.operators.llm_schema_compare.LLMSchemaCompareOperator._build_system_prompt",
+        autospec=True,
     )
     @mock.patch("airflow.providers.standard.triggers.hitl.HITLTrigger", autospec=True)
-    @mock.patch("airflow.sdk.execution_time.hitl.upsert_hitl_detail")
+    @mock.patch("airflow.sdk.execution_time.hitl.upsert_hitl_detail", autospec=True)
     def test_execute_with_approval_pauses_with_summary_body(
         self,
         mock_upsert,
@@ -814,9 +838,10 @@ class TestLLMSchemaCompareOperatorApproval:
         )
 
         op = LLMSchemaCompareOperator(**_BASE_KWARGS, **self._APPROVAL_KWARGS)
-        mock_agent = mock.Mock()
+        mock_agent = mock.Mock(spec=["run_sync", "instrument"])
         mock_agent.run_sync.return_value = make_mock_run_result(result)
-        op.llm_hook = mock.Mock(create_agent=mock.Mock(return_value=mock_agent))
+        op.llm_hook = mock.Mock(spec=PydanticAIHook)
+        op.llm_hook.create_agent.return_value = mock_agent
 
         with pytest.raises(TaskAwaitingInput) as exc_info:
             op.execute(context=_make_context())
@@ -854,13 +879,15 @@ class TestLLMSchemaCompareOperatorApproval:
             op.execute_complete({}, generated_output=result.model_dump_json(), event=event)
 
     @mock.patch(
-        "airflow.providers.common.ai.operators.llm_schema_compare.LLMSchemaCompareOperator._build_schema_context"
+        "airflow.providers.common.ai.operators.llm_schema_compare.LLMSchemaCompareOperator._build_schema_context",
+        autospec=True,
     )
     @mock.patch(
-        "airflow.providers.common.ai.operators.llm_schema_compare.LLMSchemaCompareOperator._build_system_prompt"
+        "airflow.providers.common.ai.operators.llm_schema_compare.LLMSchemaCompareOperator._build_system_prompt",
+        autospec=True,
     )
     @mock.patch("airflow.providers.standard.triggers.hitl.HITLTrigger", autospec=True)
-    @mock.patch("airflow.sdk.execution_time.hitl.upsert_hitl_detail")
+    @mock.patch("airflow.sdk.execution_time.hitl.upsert_hitl_detail", autospec=True)
     def test_execute_with_approval_reviews_a_sequence_prompt(
         self,
         mock_upsert,
