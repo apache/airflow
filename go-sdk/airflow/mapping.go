@@ -75,6 +75,13 @@ func (e *Entry[V]) UnmarshalJSON(data []byte) error {
 	if err := dec.Decode(&value); err != nil {
 		return fmt.Errorf("airflow.Entry: the value of %q: %w", key, err)
 	}
+	// encoding/json leaves a missing key or a null at its zero value, where Python fails the call.
+	var raw any
+	if err := json.Unmarshal(pair[1], &raw); err == nil {
+		if err := binding.CheckElement(raw, reflect.TypeFor[V]()); err != nil {
+			return fmt.Errorf("airflow.Entry: the value of %q: %w", key, err)
+		}
+	}
 	*e = Entry[V]{Key: key, Value: value}
 	return nil
 }

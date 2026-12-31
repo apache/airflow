@@ -24,29 +24,117 @@ import (
 	"strings"
 )
 
-// CheckObjectKeys returns an error when value is a JSON object that leaves out a key that
-// encoding/json would fill a field of target from, as Python fails a missing argument. A field
-// tagged omitempty or omitzero is optional, and so is a field that an embedded pointer promotes,
-// since a nil pointer pushes none of its keys. It checks nothing when target is not a struct or a
-// pointer to one, when target decodes itself with an UnmarshalJSON method, or when value is not an
-// object.
-func CheckObjectKeys(value any, target reflect.Type) error {
+// CheckElement returns an error when encoding/json would decode value into target with something
+// lost, where Python would have failed the call or kept the value. It walks the value with the
+// type, as encoding/json does, through pointers, slices, arrays, maps and struct fields:
+//   - an object that leaves out the key of a field that is not tagged omitempty or omitzero, as
+//     Python fails a missing argument; a field that an embedded pointer promotes is optional;
+//   - a null where the type cannot hold nil, which encoding/json leaves at its zero value;
+//   - a list whose length is not an array's, which encoding/json pads or cuts.
+//
+// It stops at a type that decodes itself with UnmarshalJSON or UnmarshalText, and at an
+// interface. A null for the whole value is refused where it is decoded.
+func CheckElement(value any, target reflect.Type) error {
+	if value == nil {
+		return nil
+	}
+	for target.Kind() == reflect.Pointer && !implementsUnmarshaler(target) {
+		target = target.Elem()
+	}
+	if implementsUnmarshaler(target) {
+		return nil
+	}
+	switch target.Kind() {
+	case reflect.Slice, reflect.Array:
+		return checkList(value, target)
+	case reflect.Map:
+		return checkMap(value, target)
+	case reflect.Struct:
+		return checkObject(value, target)
+	}
+	return nil
+}
+
+// holdsNull reports whether a null decodes into t without the value being lost.
+func holdsNull(t reflect.Type) bool {
+	return isNilableType(t) || implementsUnmarshaler(t)
+}
+
+func checkList(value any, target reflect.Type) error {
+	list, ok := value.([]any)
+	if !ok {
+		return nil
+	}
+	if target.Kind() == reflect.Array && len(list) != target.Len() {
+		return fmt.Errorf(
+			"the list has %d items, but %s holds exactly %d", len(list), target, target.Len(),
+		)
+	}
+	elem := target.Elem()
+	for i, item := range list {
+		if item == nil {
+			if !holdsNull(elem) {
+				return fmt.Errorf(
+					"item %d is null, which %s cannot hold; declare the element as a pointer or any",
+					i,
+					elem,
+				)
+			}
+			continue
+		}
+		if err := CheckElement(item, elem); err != nil {
+			return fmt.Errorf("item %d: %w", i, err)
+		}
+	}
+	return nil
+}
+
+func checkMap(value any, target reflect.Type) error {
 	object, ok := value.(map[string]any)
 	if !ok {
 		return nil
 	}
-	if target.Kind() == reflect.Pointer {
-		target = target.Elem()
+	keys := make([]string, 0, len(object))
+	for key := range object {
+		keys = append(keys, key)
 	}
-	if target.Kind() != reflect.Struct || target.Implements(jsonUnmarshalerType) ||
-		reflect.PointerTo(target).Implements(jsonUnmarshalerType) {
+	slices.Sort(keys)
+	elem := target.Elem()
+	for _, key := range keys {
+		if object[key] == nil {
+			if !holdsNull(elem) {
+				return fmt.Errorf(
+					"the value of key %q is null, which %s cannot hold; declare the map's values as "+
+						"a pointer or any",
+					key,
+					elem,
+				)
+			}
+			continue
+		}
+		if err := CheckElement(object[key], elem); err != nil {
+			return fmt.Errorf("the value of key %q: %w", key, err)
+		}
+	}
+	return nil
+}
+
+func checkObject(value any, target reflect.Type) error {
+	object, ok := value.(map[string]any)
+	if !ok {
 		return nil
 	}
 	fields := jsonFields(target)
-	claimed := make([]bool, len(fields))
+	claimed := make([]string, len(fields))
+	found := make([]bool, len(fields))
+	keys := make([]string, 0, len(object))
+	for key := range object {
+		keys = append(keys, key)
+	}
+	slices.Sort(keys)
 	// Each key fills one field, as encoding/json gives it: the field it names exactly, or else the
 	// first whose name differs only in case.
-	for key := range object {
+	for _, key := range keys {
 		i := slices.IndexFunc(fields, func(f jsonField) bool { return f.key == key })
 		if i < 0 {
 			i = slices.IndexFunc(
@@ -54,40 +142,33 @@ func CheckObjectKeys(value any, target reflect.Type) error {
 				func(f jsonField) bool { return strings.EqualFold(f.key, key) },
 			)
 		}
-		if i >= 0 {
-			claimed[i] = true
+		if i >= 0 && !found[i] {
+			claimed[i], found[i] = key, true
 		}
 	}
 	for i, field := range fields {
-		if !field.optional && !claimed[i] {
-			return fmt.Errorf(
-				"the object has no key %q for field %s of %s; "+
-					"tag the field omitempty or omitzero if it is optional",
-				field.key, field.goName, target.Name(),
-			)
+		if !found[i] {
+			if !field.optional {
+				return fmt.Errorf(
+					"the object has no key %q for field %s of %s; "+
+						"tag the field omitempty or omitzero if it is optional",
+					field.key, field.goName, target.Name(),
+				)
+			}
+			continue
 		}
-	}
-	return nil
-}
-
-// CheckNullElements returns an error when value is a JSON array holding null and target is a slice
-// or an array whose element cannot hold nil, which encoding/json would fill with the zero value, as
-// a zip padded with None gives. A null for the whole value is refused where it is decoded.
-func CheckNullElements(value any, target reflect.Type) error {
-	list, ok := value.([]any)
-	if !ok || (target.Kind() != reflect.Slice && target.Kind() != reflect.Array) {
-		return nil
-	}
-	elem := target.Elem()
-	if isNilableType(elem) || implementsUnmarshaler(elem) {
-		return nil
-	}
-	for i, item := range list {
+		item := object[claimed[i]]
 		if item == nil {
-			return fmt.Errorf(
-				"item %d is null, which %s cannot hold; declare the element as a pointer or any",
-				i, elem,
-			)
+			if !holdsNull(field.typ) {
+				return fmt.Errorf(
+					"key %q is null, which field %s of %s cannot hold, as a %s; declare the field "+
+						"as a pointer", claimed[i], field.goName, target.Name(), field.typ,
+				)
+			}
+			continue
+		}
+		if err := CheckElement(item, field.typ); err != nil {
+			return fmt.Errorf("field %s of %s: %w", field.goName, target.Name(), err)
 		}
 	}
 	return nil
@@ -95,6 +176,7 @@ func CheckNullElements(value any, target reflect.Type) error {
 
 type jsonField struct {
 	key, goName string
+	typ         reflect.Type
 	optional    bool
 	tagged      bool
 	depth       int
@@ -157,7 +239,7 @@ func jsonFields(t reflect.Type) []jsonField {
 					continue
 				}
 				field := jsonField{
-					key: name, goName: sf.Name, tagged: name != "", depth: l.depth,
+					key: name, goName: sf.Name, typ: sf.Type, tagged: name != "", depth: l.depth,
 					optional: l.optional || isOptionalField(options),
 				}
 				if name == "" {

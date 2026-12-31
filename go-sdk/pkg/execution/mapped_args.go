@@ -297,15 +297,11 @@ func applyMapFns(mapped *bundle.MappedTask, args []binding.Arg) ([]binding.Arg, 
 	return args, nil
 }
 
-// checkElement fails an element that encoding/json would decode into target with a value lost: an
-// object that leaves out a required key, or a null where the element type cannot hold nil.
+// checkElement fails an element that encoding/json would decode into target with something lost:
+// see binding.CheckElement.
 func checkElement(resolved binding.ResolvedArg, target reflect.Type) error {
-	for _, check := range []func(any, reflect.Type) error{
-		binding.CheckObjectKeys, binding.CheckNullElements,
-	} {
-		if err := check(resolved.Value, target); err != nil {
-			return fmt.Errorf("Task argument %q: %w", resolved.Name, err)
-		}
+	if err := binding.CheckElement(resolved.Value, target); err != nil {
+		return fmt.Errorf("Task argument %q: %w", resolved.Name, err)
 	}
 	return nil
 }

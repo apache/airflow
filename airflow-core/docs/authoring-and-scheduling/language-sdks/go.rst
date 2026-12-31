@@ -496,10 +496,10 @@ the loop cannot expand over a task of the loop, and the method panics: outside t
 .. note::
 
     An instance that returns ``nil`` is an element like any other, read as ``null``, where Python's returns no value.
-    A ``null`` inside a zip's tuple or as an ``airflow.Entry`` value fails as it does for a plain parameter, unless
-    the element type is a pointer or an interface.
     An instance fails when a JSON object leaves out a key that its struct parameter reads, unless the field is
-    tagged ``omitempty`` or ``omitzero``; for an object of a literal, the method panics instead. An ``Expand`` of a
+    tagged ``omitempty`` or ``omitzero``, and so does one that ``encoding/json`` would decode with something else
+    lost, at any depth: a ``null`` where the type is not a pointer or an interface, or a list whose length is not an
+    array's. For an element of a literal, the method panics instead. An ``Expand`` of a
     literal map reads its keys in sorted order, and a nil slice or map expands as an empty one, as a task pushes it.
     The GoDoc of ``airflow.Expand`` gives the order of a cross product and how a key matches a field.
 

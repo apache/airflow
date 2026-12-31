@@ -20,9 +20,11 @@ package airflow
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log"
 	"log/slog"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -107,7 +109,7 @@ func TestMappedShapesRefusedWhenTheTaskIsAdded(t *testing.T) {
 		{"a literal map into an array that cannot hold a pair", func(d *DagRef) {
 			d.MappedTask(
 				takeOneString,
-				Inputs(Expand(Literal(map[string]int{"eu": 42}))),
+				Inputs(Expand(Literal(map[string]string{"eu": "west"}))),
 				TaskSpec{TaskID: "x"},
 			)
 		}, where + "parameter 1 takes [1]string from each entry of the airflow.Literal"},
@@ -221,4 +223,88 @@ func TestALoopGateRefusesWaitForDownstream(t *testing.T) {
 		))
 	})
 	assert.Contains(t, msg, "the TaskSpec of airflow.Until sets WaitForDownstream, which would")
+}
+
+type srcOnlyJob struct {
+	Src string `json:"src"`
+}
+
+func takeEntryJob(Context, Entry[srcOnlyJob]) (int, error) { return 0, nil }
+func takeStrings(Context, []string) (int, error)           { return 0, nil }
+
+func TestMappedLiteralValuesAreCheckedWhenTheTaskIsAdded(t *testing.T) {
+	const where = `airflow.DagRef.MappedTask: task "x" of Dag "d": `
+	tests := []struct {
+		name string
+		add  func(d *DagRef)
+		want string
+	}{
+		{"an Entry value that leaves out a key", func(d *DagRef) {
+			d.MappedTask(
+				takeEntryJob,
+				Inputs(Expand(Literal(map[string]any{"a": map[string]any{}}))),
+				TaskSpec{TaskID: "x"},
+			)
+		}, `airflow.Entry: the value of "a": the object has no key "src" for field Src of srcOnlyJob`},
+		{"a null literal map value into a slice of string", func(d *DagRef) {
+			d.MappedTask(
+				takeStrings,
+				Inputs(Expand(Literal(map[string]any{"a": nil}))),
+				TaskSpec{TaskID: "x"},
+			)
+		}, where + `parameter 1: entry "a" of the airflow.Literal cannot be decoded into []string: ` +
+			"item 1 is null, which string cannot hold"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Contains(t, panicMessage(t, func() { tt.add(Dag("d")) }), tt.want)
+		})
+	}
+}
+
+func listTimes(Context) ([]time.Time, error) { return nil, nil }
+
+func TestMapCallablesAndZipsAreCheckedAsAPlainExpandIs(t *testing.T) {
+	const where = `airflow.DagRef.MappedTask: task "x" of Dag "d": `
+	tests := []struct {
+		name string
+		add  func(d *DagRef)
+		want string
+	}{
+		{"a first Map callable that takes an interface with methods", func(d *DagRef) {
+			d.MappedTask(
+				takeStringArg,
+				Inputs(Expand(d.Task(listTimes)).Map(
+					func(s fmt.Stringer) (string, error) { return s.String(), nil },
+				)),
+				TaskSpec{TaskID: "x"},
+			)
+		}, where + "parameter 1: the Map callable 1 takes fmt.Stringer, which an element cannot be " +
+			"decoded into"},
+		{"a Map over a nullable mapped producer", func(d *DagRef) {
+			m := d.MappedTask(labelOf, Inputs(Expand(d.Task(listStrings))), TaskSpec{TaskID: "m"})
+			d.MappedTask(
+				takeLabel,
+				Inputs(
+					Expand(m).Map(func(l nullableLabel) (nullableLabel, error) { return l, nil }),
+				),
+				TaskSpec{TaskID: "x"},
+			)
+		}, where + `parameter 1 takes airflow.nullableLabel from each instance of task "m"`},
+		{"a Zip of a Concat that reads a nullable mapped producer", func(d *DagRef) {
+			m := d.MappedTask(labelOf, Inputs(Expand(d.Task(listStrings))), TaskSpec{TaskID: "m"})
+			labels := d.Task(listLabels, TaskSpec{TaskID: "labels"})
+			more := d.Task(listLabels, TaskSpec{TaskID: "more"})
+			d.MappedTask(
+				takeLabels,
+				Inputs(Expand(labels).Zip(Expand(more).Concat(Expand(m)))),
+				TaskSpec{TaskID: "x"},
+			)
+		}, where + `parameter 1 takes airflow.nullableLabel from each instance of task "m"`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Contains(t, panicMessage(t, func() { tt.add(Dag("d")) }), tt.want)
+		})
+	}
 }

@@ -594,6 +594,15 @@ func (d *DagRef) mapInfo(prefix string, param int, src *source) elemInfo {
 		}
 		switch {
 		case n == 0:
+			if !binding.IsDecodableType(t.In(0)) {
+				panic(fmt.Sprintf(
+					"%sparameter %d: the Map callable 1 takes %s, which an element cannot be "+
+						"decoded into; declare its parameter as the element type of the source, "+
+						"or as any",
+					prefix, param, t.In(0),
+				))
+			}
+			checkMappedNullIn(prefix, param, t.In(0), input)
 			if !accepts(t.In(0), input) {
 				hint := "the element type of the source, or as any"
 				if input.zipped != nil {
@@ -650,9 +659,7 @@ func (d *DagRef) checkComposite(
 				prefix, param, paramType, len(info.zipped), len(info.zipped),
 			))
 		}
-		for _, part := range info.zipped {
-			checkMappedNull(prefix, param, paramType.Elem(), part)
-		}
+		checkMappedNullIn(prefix, param, paramType, info)
 		d.checkFill(prefix, param, paramType, src, pre)
 		return
 	}
@@ -684,6 +691,24 @@ func concatLeaves(info elemInfo) []elemInfo {
 		leaves = append(leaves, concatLeaves(part)...)
 	}
 	return leaves
+}
+
+// checkMappedNullIn applies checkMappedNull to every task that info reads, where target takes its
+// elements: each part of a concat, nested ones too, and each part of a zip, whose tuple target
+// holds.
+func checkMappedNullIn(prefix string, param int, target reflect.Type, info elemInfo) {
+	if info.zipped != nil {
+		if target.Kind() != reflect.Slice && target.Kind() != reflect.Array {
+			return
+		}
+		for _, part := range info.zipped {
+			checkMappedNullIn(prefix, param, target.Elem(), part)
+		}
+		return
+	}
+	for _, leaf := range concatLeaves(info) {
+		checkMappedNull(prefix, param, target, leaf)
+	}
 }
 
 // checkMappedNull panics when part reads every instance of a mapped task that can push null, and
@@ -845,16 +870,16 @@ func (r decodeResults) prepassSource(param int, paramType reflect.Type, src *sou
 				// The runtime fails an instance whose object leaves out a key; Python checks a
 				// literal's dicts when it parses the Dag.
 				if r[key] == nil {
-					if err := binding.CheckObjectKeys(item, paramType); err != nil {
-						r[key] = err
-					} else if err := binding.CheckNullElements(item, paramType); err != nil {
-						r[key] = err
-					}
+					r[key] = binding.CheckElement(item, paramType)
 				}
 			}
 		case map[string]any:
 			for key, item := range value {
-				r.decode(decodeKey{param: param, part: partEntry, key: key}, []any{key, item}, paramType)
+				k := decodeKey{param: param, part: partEntry, key: key}
+				r.decode(k, []any{key, item}, paramType)
+				if r[k] == nil {
+					r[k] = binding.CheckElement([]any{key, item}, paramType)
+				}
 			}
 		}
 	case sourceZip:

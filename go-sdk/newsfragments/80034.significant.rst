@@ -1,9 +1,18 @@
-``TaskSpec.MapIndexTemplate`` is deprecated and has no effect
+``MapIndexTemplate`` is deprecated, ``WaitForDownstream`` sets ``DependsOnPast``, ``PoolSlots`` must be 1 or more
 
 Nothing renders the Jinja template that ``MapIndexTemplate`` holds for a task that Go runs, so a task that sets it now
 logs a warning, and the value is left out of the serialized Dag. The field stays, so code that sets it keeps compiling.
+
+A task that sets ``WaitForDownstream`` now also has ``depends_on_past``, as a Python task does. In 1.0.0 it did
+nothing on its own, since Airflow checks ``wait_for_downstream`` only for a task that depends on past. A Dag that sets
+it now waits for the previous run of the task, and of the tasks right after it, and is blocked when that run did not
+succeed.
+
+A ``PoolSlots`` below 1, which loaded in 1.0.0, now makes the method that adds the task panic, as Python refuses it.
 
 **Migration:**
 
 - Drop ``MapIndexTemplate``, and label an instance of a mapped task from the task itself with
   ``airflow.SetRenderedMapIndex(ctx, label)``.
+- Drop ``WaitForDownstream`` from a task that should not wait for the previous run.
+- Set ``PoolSlots`` to 1 or more, or leave it unset.

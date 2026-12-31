@@ -995,6 +995,11 @@ func decodeValue(raw any, target reflect.Type) (reflect.Value, error) {
 }
 
 // Struct fields are checked only if the wire value names them.
+// IsDecodableType reports whether encoding/json can decode into a value of type t: an interface
+// with methods, a func, a chan or an unsafe pointer, alone or inside a pointer, slice, array or map,
+// cannot be decoded, unless the type decodes itself.
+func IsDecodableType(t reflect.Type) bool { return isDecodableType(t) }
+
 func isDecodableType(inType reflect.Type) bool {
 	if implementsUnmarshaler(inType) {
 		return true

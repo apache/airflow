@@ -546,3 +546,19 @@ func TestMappedInstanceTakesANullItemTheElementCanHold(t *testing.T) {
 
 	assertSucceedTask(t, result)
 }
+
+func TestMappedInstanceRefusesAListThatAnArrayCannotHold(t *testing.T) {
+	task := mappedTask(t, func(contexttest.Context, [2]string) error { return nil },
+		map[string]reflect.Type{"arg0": reflect.TypeFor[[2]string]()}, nil)
+
+	result, _ := mappedRun{
+		task: task, bindings: paramBindings("arg0"), shouldRetry: true,
+		replies: []sequenceReply{literalReply(lit("arg0", []any{"a", "b", "c"}))},
+	}.run(t)
+
+	assertRetryTask(
+		t,
+		result,
+		`Task argument "arg0": the list has 3 items, but [2]string holds exactly 2`,
+	)
+}

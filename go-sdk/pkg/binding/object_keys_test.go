@@ -86,7 +86,7 @@ type (
 	}
 )
 
-func TestCheckObjectKeysFollowsEncodingJSON(t *testing.T) {
+func TestCheckElementFollowsEncodingJSON(t *testing.T) {
 	tests := []struct {
 		name    string
 		target  reflect.Type
@@ -156,7 +156,7 @@ func TestCheckObjectKeysFollowsEncodingJSON(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := CheckObjectKeys(tt.object, tt.target)
+			err := CheckElement(tt.object, tt.target)
 			if tt.wantErr == "" {
 				assert.NoError(t, err)
 				return
@@ -166,12 +166,71 @@ func TestCheckObjectKeysFollowsEncodingJSON(t *testing.T) {
 	}
 }
 
-// TestCheckObjectKeysAgreesWithEncodingJSON decodes each object the check accepts, so that a key the
+// TestCheckElementAgreesWithEncodingJSON decodes each object the check accepts, so that a key the
 // check calls optional is one encoding/json can leave out.
-func TestCheckObjectKeysAgreesWithEncodingJSON(t *testing.T) {
+func TestCheckElementAgreesWithEncodingJSON(t *testing.T) {
 	data, err := json.Marshal(viaNilPointer{ID: 1})
 	assert.NoError(t, err)
 	var object map[string]any
 	assert.NoError(t, json.Unmarshal(data, &object))
-	assert.NoError(t, CheckObjectKeys(object, reflect.TypeFor[viaNilPointer]()))
+	assert.NoError(t, CheckElement(object, reflect.TypeFor[viaNilPointer]()))
+}
+
+type srcJob struct {
+	Src string `json:"src"`
+}
+
+func TestCheckElementWalksNestedValues(t *testing.T) {
+	tests := []struct {
+		name    string
+		target  reflect.Type
+		value   any
+		wantErr string
+	}{
+		{
+			"a list longer than an array",
+			reflect.TypeFor[[2]string](),
+			[]any{"a", "b", "c"},
+			"the list has 3 items, but [2]string holds exactly 2",
+		},
+		{
+			"a list shorter than an array",
+			reflect.TypeFor[[2]string](),
+			[]any{"a"},
+			"the list has 1 items, but [2]string holds exactly 2",
+		},
+		{"a list as long as an array", reflect.TypeFor[[2]string](), []any{"a", "b"}, ""},
+		{
+			"an object in a tuple that leaves out a key",
+			reflect.TypeFor[[]srcJob](),
+			[]any{map[string]any{}},
+			`item 0: the object has no key "src" for field Src of srcJob`,
+		},
+		{
+			"a null for a string field",
+			reflect.TypeFor[srcJob](),
+			map[string]any{"src": nil},
+			`key "src" is null, which field Src of srcJob cannot hold, as a string`,
+		},
+		{
+			"a null map value",
+			reflect.TypeFor[map[string]string](),
+			map[string]any{"a": nil},
+			`the value of key "a" is null, which string cannot hold`,
+		},
+		{"an array inside a field", reflect.TypeFor[struct {
+			Pair [2]int `json:"pair"`
+		}](), map[string]any{"pair": []any{1}}, "field Pair of : the list has 1 items, but [2]int holds exactly 2"},
+		{"a pointer element takes null", reflect.TypeFor[[]*int](), []any{nil}, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := CheckElement(tt.value, tt.target)
+			if tt.wantErr == "" {
+				assert.NoError(t, err)
+				return
+			}
+			assert.ErrorContains(t, err, tt.wantErr)
+		})
+	}
 }
