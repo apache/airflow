@@ -134,8 +134,9 @@ interface Deps {
    * and creates no dependency edge.
    *
    * The Dag's call arguments travel to Airflow as JSON, so the value has to be
-   * a string, number, boolean, list, or map; anything else fails when the Dag
-   * is parsed.
+   * a string, number, boolean, collection, or map; anything else fails when the
+   * Dag is parsed. A map's keys and a set's elements are written sorted, and any
+   * other collection in the order it iterates in.
    *
    * @param value Constant to bind; may be null for a nullable parameter.
    */

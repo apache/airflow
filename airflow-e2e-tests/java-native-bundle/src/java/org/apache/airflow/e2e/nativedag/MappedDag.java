@@ -17,7 +17,6 @@
  * under the License.
  */
 
-
 package org.apache.airflow.e2e.nativedag;
 
 import static org.apache.airflow.e2e.NativeBundleBuilder.QUEUE;
@@ -30,7 +29,7 @@ import org.apache.airflow.sdk.*;
  * Mapped tasks declared with annotations. {@code list_files} returns four names, one blank, and
  * {@code measure} runs once for each, after a {@code map} that strips them. The others show each
  * form: a record per instance, a dict's items, {@code zip} with a fill value, {@code concat}, a
- * label and the instance count, a skip from a callable and from a method, and a reduce.
+ * label and the instance count, a skip from a method, and a reduce.
  */
 @Airflow.Dag(
     id = "java_native_mapped_e2e",

@@ -62,6 +62,32 @@ internal class MappedLoopTest {
   }
 
   @Test
+  @DisplayName("Should let a mapped task outside the loop read every iteration of a body task through a sequence")
+  fun shouldReadLoopHistoryFromAMappedTask() {
+    val dag =
+      DagDef("d").also { dag ->
+        Refs.record(dag, emptyList(), listOf("lp"), mapOf("lp" to 3)) {
+          val names = Refs.node<List<String>>("", def("names"))
+          val step = LoopTaskRef.of(Refs.node<Long>("lp", def("lp.step")))
+          Refs.callMapped<String>(
+            "",
+            Refs.readsSequences(def("fmt"), listOf("history")),
+            listOf("name", "history"),
+            deps.expand(names),
+            step,
+          )
+        }
+      }
+    val fmt = task(serialized(dag), "fmt")
+    assertEquals(listOf(mapOf("name" to "name", "kind" to "param"), mapOf("name" to "history", "kind" to "param")), fmt["_arg_bindings"])
+    val partial = (fmt["partial_kwargs"] as Map<*, *>)["op_kwargs"] as Map<*, *>
+    assertEquals(
+      mapOf("history" to mapOf("__type" to "xcomref", "__var" to mapOf("task_id" to "lp.step", "key" to "return_value"))),
+      partial["__var"],
+    )
+  }
+
+  @Test
   @DisplayName("Should let a task outside the loop reduce a mapped body task, which waits for the gate")
   fun shouldReduceFromOutside() {
     val dag =

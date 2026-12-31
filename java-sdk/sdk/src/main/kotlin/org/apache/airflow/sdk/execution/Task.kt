@@ -252,7 +252,10 @@ internal object TaskRunner {
           TaskResult.of(TaskState.State.SKIPPED)
         }
         ArgBindingsFailed.Outcome.FAIL -> {
-          logger.error(e.message ?: "Failed to resolve the task's arguments", mapOf("ti" to request.ti))
+          // A failing map callable is the author's exception, so its trace is logged as a failing task's is.
+          val fields =
+            e.cause?.let { mapOf("ti" to request.ti, "error" to it, "trace" to it.stackTraceToString()) } ?: mapOf("ti" to request.ti)
+          logger.error(e.message ?: "Failed to resolve the task's arguments", fields)
           TaskResult.failure(request.tiContext.shouldRetry)
         }
         ArgBindingsFailed.Outcome.FAIL_WITHOUT_RETRY -> {

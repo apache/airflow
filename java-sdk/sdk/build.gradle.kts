@@ -666,6 +666,9 @@ abstract class GenerateDagDslTask : DefaultTask() {
             |   * public long total(long rows) { return rows * 2; }
             |   * ```
             |   *
+            |   * Beside [Mapped], the value is a list ordered by map index, which leaves out the instances
+            |   * that pushed nothing. A mapped task with no instances has no entry in the result.
+            |   *
             |   * A Dag built with [DagDef] calls `result()` on the task's handle instead. Beside [If],
             |   * [Switch] or [Until], on a method that returns a `TriggerDagRun` or on one inside a
             |   * [Loop] class, it fails the build. A task that sets `do_xcom_push` to `false` cannot be a

@@ -433,7 +433,9 @@ private fun plainJson(
     is List<*> -> value.map { plainJson(it, name, taskId) }
     // A set keeps no order worth keeping, so it is written as a list sorted as Python sorts it: a Set.of or a HashSet
     // would otherwise write a different Dag in each JVM, which lit(Set) has always accepted.
-    is Collection<*> -> sortedSet(value.map { plainJson(it, name, taskId) }, name, taskId)
+    is Set<*> -> sortedSet(value.map { plainJson(it, name, taskId) }, name, taskId)
+    // Any other collection, such as a queue, keeps the order it iterates in.
+    is Collection<*> -> value.map { plainJson(it, name, taskId) }
     is Array<*> -> value.map { plainJson(it, name, taskId) }
     is IntArray -> value.toList()
     is LongArray -> value.toList()
@@ -483,7 +485,19 @@ private fun sortedSet(
       else -> java.math.BigDecimal((element as Number).toString())
     }
   return when {
-    numbers -> elements.sortedWith { a, b -> number(a).compareTo(number(b)) }
+    numbers ->
+      elements.sortedWith { a, b -> number(a).compareTo(number(b)) }.also { sorted ->
+        // Python's set holds one of 1 and True, of 1 and 1.0, and of 0.0 and -0.0, so which one it keeps depends on
+        // the order they were added in, which a Java set does not give.
+        sorted.zipWithNext().firstOrNull { (a, b) -> number(a).compareTo(number(b)) == 0 }?.let { pair ->
+          // Named in a fixed order, since the set's own order is the one that is missing.
+          val (a, b) = pair.toList().map { it.toString() }.sorted()
+          throw IllegalArgumentException(
+            "Argument '$name' of task '$taskId' is a set holding both $a and $b, which Python counts as one element; " +
+              "keep only one of them",
+          )
+        }
+      }
     strings -> elements.sortedWith { a, b -> compareCodePoints(a as String, b as String) }
     else -> elements
   }

@@ -42,9 +42,13 @@ private class FixtureNoop : Task {
   ) = Unit
 }
 
+/** Set to `1` to rewrite the fixtures from what the SDK writes now, instead of checking them. */
+private const val REGENERATE = "AIRFLOW_REGENERATE_FIXTURES"
+
 /**
- * Writes the mapped Dags that core's own tests read, `mapped-dag.json` and `mapped-loop-dag.json`, so that what
- * the SDK writes is checked by the Dag processor's checks and resolved by the sidecar, not only by this module.
+ * Checks the mapped Dags that core's own tests read, `mapped-dag.json` and `mapped-loop-dag.json`, against what the
+ * SDK writes now, so that the Dag processor's checks and the sidecar run on the SDK's real output, not only this
+ * module's tests.
  */
 internal class MappedFixtureTest {
   private val deps = object : Deps {}
@@ -60,8 +64,13 @@ internal class MappedFixtureTest {
     val document = mapOf("__version" to 3, "dag" to serializeDag(dag, "mapped.jar", "mapped.jar"))
     val text = mapper.writeValueAsString(document) + "\n"
     val file = File("src/test/resources/$name")
-    if (!file.exists() || file.readText() != text) file.writeText(text)
-    assertEquals(text, file.readText())
+    if (System.getenv(REGENERATE) == "1") file.writeText(text)
+    assertEquals(
+      text,
+      if (file.exists()) file.readText() else "",
+      "$name is not what the SDK writes now; run the tests with $REGENERATE=1 to rewrite it, and commit it with " +
+        "the change, since core's tests read the committed file",
+    )
   }
 
   @Test

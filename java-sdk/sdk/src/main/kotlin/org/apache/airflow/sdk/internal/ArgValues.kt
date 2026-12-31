@@ -372,7 +372,7 @@ object ArgValues {
   ): MissingXComException =
     when (binding) {
       is ArgBinding.XCom -> MissingXComException(binding.taskId, target)
-      // A sequence always has a value, an empty one at worst, and a param or kwargs binding never gets this far.
+      // A sequence always has a value, an empty one at worst, and a param binding never gets this far.
       is ArgBinding.Sequence -> MissingXComException(binding.taskId, target)
       is ArgBinding.Param ->
         MissingXComException("Task parameter '$target' of task '$taskId' has no value: its binding arrived unresolved.")
@@ -460,8 +460,8 @@ object ArgValues {
     if (type is Class<*>) {
       if (type.isInstance(value)) return value
       if (value is Number) {
-        require(!(value is Double || value is Float) || type == java.lang.Float::class.java || type == java.lang.Double::class.java) {
-          "The number $value is a fraction, which cannot be read into ${type.simpleName}"
+        require(!((value is Double || value is Float) && type in INTEGER_TYPES)) {
+          "The number $value is a float, which cannot be read into ${type.simpleName}"
         }
         numberConverter(type)?.let { return it(value) }
       }
@@ -526,6 +526,24 @@ object ArgValues {
     fun passed(): List<String> = bindings.map { it.name }
   }
 
+  private const val TWO_TO_63 = 9.223372036854775808E18
+
+  /** The number types that hold no fraction, which [decodeObject] reads no float into, `5.0` included. */
+  private val INTEGER_TYPES: Set<Class<*>> =
+    setOf(
+      java.lang.Byte::class.java,
+      java.lang.Short::class.java,
+      java.lang.Integer::class.java,
+      java.lang.Long::class.java,
+      java.lang.Byte.TYPE,
+      java.lang.Short.TYPE,
+      java.lang.Integer.TYPE,
+      java.lang.Long.TYPE,
+      java.math.BigInteger::class.java,
+      java.util.concurrent.atomic.AtomicInteger::class.java,
+      java.util.concurrent.atomic.AtomicLong::class.java,
+    )
+
   private fun numberConverter(type: Class<*>): ((Number) -> Any)? =
     when (type) {
       java.lang.Byte::class.java -> { n -> fitting(n, Byte.MIN_VALUE.toLong(), Byte.MAX_VALUE.toLong(), type).toByte() }
@@ -537,7 +555,10 @@ object ArgValues {
       else -> null
     }
 
-  /** [n] as a long within [min] and [max], so a number that does not fit its type fails rather than wraps. */
+  /**
+   * [n] as a long within [min] and [max], so a number that does not fit its type fails rather than wraps, saturates
+   * or turns NaN into zero. A fraction keeps its whole part, as [Number.toLong] gives it.
+   */
   private fun fitting(
     n: Number,
     min: Long,
@@ -547,6 +568,11 @@ object ArgValues {
     val value =
       when (n) {
         is java.math.BigInteger -> if (n.bitLength() < 64) n.toLong() else null
+        // A long has at most 19 digits before the point, so a larger exponent is refused before it is expanded.
+        is java.math.BigDecimal ->
+          if (n.precision() - n.scale() > 19) null else n.toBigInteger().takeIf { it.bitLength() < 64 }?.toLong()
+        // -2^63 is a long and 2^63 is not; both are exact doubles, so the bounds compare without rounding.
+        is Double, is Float -> n.toDouble().takeIf { it.isFinite() && it >= -TWO_TO_63 && it < TWO_TO_63 }?.toLong()
         else -> n.toLong()
       }
     require(value != null && value in min..max) { "The number $n does not fit ${type.simpleName}" }

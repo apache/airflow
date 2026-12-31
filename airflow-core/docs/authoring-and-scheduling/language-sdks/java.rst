@@ -233,8 +233,11 @@ the graph by calling the task methods:
 
 The annotation processor generates the ``EtlPipelineDeps`` interface, with one method per task. Passing the
 value one call returned into another call makes the second task wait for the first and receive its value.
-``lit(...)`` passes a constant instead, which must be a string, number, boolean, list or map. A map's keys are
-written sorted, whatever order the map keeps, so the Dag does not change between JVMs.
+``lit(...)`` passes a constant instead, which must be a string, number, boolean, collection or map. A map's keys are
+written sorted, whatever order the map keeps, so the Dag does not change between JVMs. A set is written as a list
+sorted as Python's ``sorted()`` orders it, with strings by code point, and any other collection as a list in the order
+it iterates in. A set Python could not sort, such as strings beside numbers, is refused, and so is a set holding two
+numbers Python counts as one, such as ``1`` and ``true``.
 
 * Every task method is called in the wiring class. A task the wiring leaves out fails when the Dag is read.
 * A task method that takes arguments is called once; keep its result in a local variable to use it twice.
@@ -726,19 +729,20 @@ every instance, as Python's ``partial()`` makes it:
       }
     }
 
-``expand`` takes a task that returns a ``List``, a mapped task, or an inline list. ``expandEntries`` does the same
-for a ``Map<String, V>``, and an instance receives a ``Map.Entry``. The handle of a mapped task passed plainly to an
+``expand`` takes a task that returns a ``List``, a mapped task, or an inline list. ``expandEntries`` does the same for
+a ``Map<String, V>``, and an instance receives a ``Map.Entry``. The handle of a mapped task passed plainly to an
 ``XComSequence`` parameter reads the results of every instance; ``expand(handle)`` instead maps over them. A parameter
-that takes one element can be a record, which an instance receives built from its object. A key the object leaves
-out, ``null`` for a primitive field, a fraction read into an integer, and a string read into a number fail the
-instance, as a missing argument fails in Python. Only a type that Jackson builds through its constructor can tell that
-a key is missing, such as a record or a class with a ``@JsonCreator`` constructor. A ``TaskInput`` or a class of public
-fields defaults a key the object leaves out. ``XComSequence`` parameters and handles are valid only in the task call
-that received them.
+that takes one element can be a record, which an instance receives built from its object. A key the object leaves out,
+``null`` for a primitive field, a float read into an integer type, ``5.0`` included, a number that does not fit its
+type, and a string read into a number fail the instance, as a missing argument fails in Python. An integer is read into
+a ``float`` or ``double`` field, and an integer or a float into a ``BigDecimal``. Only a type that Jackson builds
+through its constructor can tell that a key is missing, such as a record or a class with a ``@JsonCreator``
+constructor. A ``TaskInput`` or a class of public fields defaults a key the object leaves out. ``XComSequence``
+parameters and handles are valid only in the task call that received them.
 
 With several ``expand`` arguments the instances are their cross product, and the argument of the last parameter that is
 expanded varies fastest, as the last keyword of Python's ``expand()`` does. Java writes the expand input in the order
-the method declares its parameters, and Airflow takes the element of each source in that order.
+the method declares its parameters, as Python writes the keywords of ``expand()`` in the order the call gives them.
 
 ``map`` applies a function to each element in the runtime, as Python's ``XComArg.map()`` does, and chained calls are
 one ``map``. ``zip`` takes sources together by index, so an instance receives a ``List<Object>``. It is as short as the
@@ -778,10 +782,11 @@ A result task's return value is the Dag run's result. The
 ``GET /api/v2/dags/{dag_id}/dagRuns/{run_id}/wait?interval=1`` API then returns it under the task id, as it does
 for a Python :ref:`Dag result <dag-result>`.
 
-A task, a setup or a teardown can be a result. A condition, a switch, a loop's gate and a task from
-``TriggerDagRun``, which returns no value, cannot: the build fails for an annotated method, and ``result()`` throws
-for the interface. With annotations, put ``@Airflow.Result`` beside the ``@Airflow.Task``, ``@Airflow.Setup`` or
-``@Airflow.Teardown`` that declares the task:
+A task, a setup or a teardown can be a result. A mapped result task comes back as a list ordered by map index, which
+leaves out the instances that pushed nothing, and a mapped result task with no instances has no entry. A condition, a
+switch, a loop's gate and a task from ``TriggerDagRun``, which returns no value, cannot: the build fails for an
+annotated method, and ``result()`` throws for the interface. With annotations, put ``@Airflow.Result`` beside the
+``@Airflow.Task``, ``@Airflow.Setup`` or ``@Airflow.Teardown`` that declares the task:
 
 .. code-block:: java
 

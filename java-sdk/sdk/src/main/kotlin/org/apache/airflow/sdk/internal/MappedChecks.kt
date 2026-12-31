@@ -85,10 +85,13 @@ private fun checkWholeOutputs(task: TaskDef) {
   for ((name, producer) in readers) {
     if (!producer.isMapped) continue
     val (declared, element) = task.sequenceLookalikes[name] ?: continue
+    // An unmapped reader runs once per instance only once it is mapped too.
+    val perInstance =
+      if (task.isMapped) "pass expand(${producer.id})" else "mark task '${task.id}' @Airflow.Mapped and pass expand(${producer.id})"
     throw IllegalArgumentException(
       "Parameter '$name' of task '${task.id}' is $declared, but it is wired to the mapped task '${producer.id}', " +
         "which passes the results of every instance; declare the parameter as " +
-        "XComSequence<${element.ifEmpty { producer.returnTypeName ?: "E" }}>, or pass expand(${producer.id}) to run once per instance",
+        "XComSequence<${element.ifEmpty { producer.returnTypeName ?: "E" }}>, or $perInstance to run once per instance",
     )
   }
 }

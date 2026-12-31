@@ -40,6 +40,7 @@ import org.apache.airflow.sdk.execution.comm.XComResult
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertThrows
+import org.junit.jupiter.api.Assertions.assertTimeoutPreemptively
 import org.junit.jupiter.api.DisplayName
 import org.junit.jupiter.api.Test
 import java.time.OffsetDateTime
@@ -303,5 +304,34 @@ internal class ArgValuesTest {
       "Task 'consumer' declares 1 data parameter(s) but the stub call bound 0 argument(s)",
       error.message,
     )
+  }
+
+  @Test
+  @DisplayName("Should refuse a number past a long's range, or NaN, rather than saturate, wrap or read zero")
+  fun shouldRefuseNumbersPastLong() {
+    val bad =
+      listOf<Number>(
+        1e19,
+        -1e19,
+        9.223372036854775808E18,
+        Double.NaN,
+        Double.POSITIVE_INFINITY,
+        Float.NaN,
+        java.math.BigDecimal("18446744073709551617"),
+        java.math.BigDecimal("9223372036854775808.5"),
+      )
+    for (n in bad) {
+      val error = assertThrows(IllegalArgumentException::class.java) { ArgValues.decode(n, java.lang.Long::class.java) }
+      assertEquals("The number $n does not fit Long", error.message)
+    }
+    // Refused from its digit count, without expanding a billion zeros.
+    assertTimeoutPreemptively(java.time.Duration.ofSeconds(5)) {
+      assertThrows(IllegalArgumentException::class.java) {
+        ArgValues.decode(java.math.BigDecimal("1e1000000000"), java.lang.Long::class.java)
+      }
+    }
+    assertEquals(Long.MIN_VALUE, ArgValues.decode(-9.223372036854775808E18, java.lang.Long::class.java))
+    assertEquals(Long.MAX_VALUE, ArgValues.decode(java.math.BigDecimal("9223372036854775807.9"), java.lang.Long::class.java))
+    assertEquals(5L, ArgValues.decode(5.7, java.lang.Long::class.java))
   }
 }

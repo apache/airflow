@@ -83,6 +83,21 @@ internal class MappedWiringTest {
   }
 
   @Test
+  @DisplayName("Should write returns_dag_result on a mapped result task itself, not in its partial_kwargs, as Python does")
+  fun shouldMarkMappedResult() {
+    val dag =
+      record(listOf("files", "measure")) {
+        val files = Refs.node<List<String>>("", def("files"))
+        Refs.callMapped<Long>("", Refs.returnsDagResult(def("measure")), listOf("path"), deps.expand(files))
+      }
+
+    val measure = task(dag, "measure")
+
+    assertEquals(true, measure["returns_dag_result"])
+    assertTrue("returns_dag_result" !in (measure["partial_kwargs"] as Map<*, *>), measure.toString())
+  }
+
+  @Test
   @DisplayName("Should make the sources of an inline list, an inline map, a task's map and a mapped task's results")
   fun shouldMakeSources() {
     val files = TaskRef<List<String>>(def("files"))
@@ -202,10 +217,11 @@ internal class MappedWiringTest {
     }
 
     for (mappedReader in listOf(false, true)) {
+      val perInstance = if (mappedReader) "pass expand(measure)" else "mark task 'report' @Airflow.Mapped and pass expand(measure)"
       assertEquals(
         "Parameter 'sizes' of task 'report' is java.lang.Iterable<java.lang.Long>, but it is wired to the mapped task 'measure', " +
           "which passes the results of every instance; declare the parameter as XComSequence<Long>, " +
-          "or pass expand(measure) to run once per instance",
+          "or $perInstance to run once per instance",
         assertThrows(IllegalArgumentException::class.java) { reduce(true, mappedReader) }.message,
         "mapped reader $mappedReader",
       )

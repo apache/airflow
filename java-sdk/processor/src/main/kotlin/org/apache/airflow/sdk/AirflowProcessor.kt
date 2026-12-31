@@ -576,8 +576,8 @@ class AirflowProcessor : AbstractProcessor() {
   }
 
   /**
-   * One task's methods on the wiring view: injected arguments stripped, inputs lifted to [Arg]. A task
-   * with an [XComSequence] parameter gets a second method, which takes a loop body task's
+   * One task's methods on the wiring view: injected arguments stripped, inputs lifted to [Arg], or to [MapInput]
+   * for a mapped task. A task with an [XComSequence] parameter gets a second method, which takes a loop body task's
    * [LoopTaskRef] there, so javac checks whichever reading the wiring declares. The second method is
    * generated only for a parameter that some loop body task of the Dag, returning one of
    * [loopResults], can feed, so the pair does not multiply where no loop task could be read.
@@ -592,15 +592,15 @@ class AirflowProcessor : AbstractProcessor() {
       decl.dataParams.filter { param ->
         with(processingEnv) { isSequence(param.type) } && loopResults.any { canFeedSequence(it, param.type) }
       }
-    if (decl.mapped) return listOf(viewMethod(decl, builderName, inGroup) { mapInType(it.type) })
-    val asArgs = viewMethod(decl, builderName, inGroup) { inType(it.type) }
+    val lifted: (DataParam) -> TypeName = if (decl.mapped) { param -> mapInType(param.type) } else { param -> inType(param.type) }
+    val asArgs = viewMethod(decl, builderName, inGroup, lifted)
     if (sequences.isEmpty()) return listOf(asArgs)
     val asLoopRefs =
       viewMethod(decl, builderName, inGroup) { param ->
         if (param in sequences) {
           ParameterizedTypeName.get(LOOP_TASK_REF_TYPE, WildcardTypeName.subtypeOf(getSequenceElement(param.type)))
         } else {
-          inType(param.type)
+          lifted(param)
         }
       }
     return listOf(asArgs, asLoopRefs)

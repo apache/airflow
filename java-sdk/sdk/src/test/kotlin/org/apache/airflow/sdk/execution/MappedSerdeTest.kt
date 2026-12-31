@@ -572,7 +572,8 @@ internal class MappedSerdeTest {
 
     assertEquals(listOf(-1L, 0.5, 2L, 10L), sorted(setOf(10L, 2L, -1L, 0.5)))
     assertEquals(listOf(false, 1L, 2.5), sorted(setOf(2.5, false, 1L)))
-    assertEquals(listOf("a", "b", "\uD83D\uDE00"), sorted(setOf("\uD83D\uDE00", "b", "a")))
+    // A character past U+FFFF sorts after one in U+E000..U+FFFF by code point, though its UTF-16 form sorts before it.
+    assertEquals(listOf("a", "b", "\uE000", "\uD83D\uDE00"), sorted(setOf("\uD83D\uDE00", "\uE000", "b", "a")))
     assertEquals(emptyList<Any?>(), sorted(emptySet()))
     assertEquals(listOf(null), sorted(setOf<Any?>(null)))
   }
@@ -601,6 +602,37 @@ internal class MappedSerdeTest {
         "$set",
       )
     }
+  }
+
+  @Test
+  @DisplayName("Should refuse a Set holding two numbers Python counts as one element, such as 1 and true")
+  fun shouldRefuseSetsOfEqualNumbers() {
+    val bad =
+      listOf(
+        setOf<Any?>(1L, true) to "1 and true",
+        setOf<Any?>(true, 1L) to "1 and true",
+        setOf<Any?>(1L, 1.0) to "1 and 1.0",
+        setOf<Any?>(0.0, -0.0) to "-0.0 and 0.0",
+      )
+    for ((set, pair) in bad) {
+      val error =
+        assertThrows(IllegalArgumentException::class.java) {
+          task(dag(listOf("p")) { listOf(MappedInput.Expand(SourceNode.Items(listOf(set)))) })
+        }
+      assertEquals(
+        "Argument 'p' of task 'measure' is a set holding both $pair, which Python counts as one element; keep only one of them",
+        error.message,
+        "$set",
+      )
+    }
+  }
+
+  @Test
+  @DisplayName("Should write a collection that is not a set, such as a queue, as a list in the order it iterates in")
+  fun shouldWriteOtherCollectionsInOrder() {
+    val queue = java.util.ArrayDeque<Any?>(listOf(2L, true, "a", 1L))
+    val dag = dag(listOf("p")) { listOf(MappedInput.Expand(SourceNode.Items(listOf(queue)))) }
+    assertEquals(listOf(2L, true, "a", 1L), (expandInput(task(dag))["p"] as List<*>).single())
   }
 
   @Test

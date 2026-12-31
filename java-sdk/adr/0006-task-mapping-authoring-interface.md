@@ -232,9 +232,9 @@ it varies, as passing it to Python's `.expand(...)` does.
 13. **`triggerRule = "always"` is rejected on a task that expands over another task's output**, when
     the Dag is read, as Python rejects it: `always` runs the task even when that upstream failed and
     left nothing to expand over.
-14. **Four things are not mapped, each behind its own capability flag** (ADR-0016, decision 4),
-    declared unsupported in `capabilities.yaml` from the start. The Go SDK uses the same names for the
-    kinds it shares.
+14. **Four things are not mapped.** Three have their own capability flag (ADR-0016, decision 4),
+    declared unsupported in `capabilities.yaml` from the start, with the names the Go SDK uses for the
+    same kinds. The interface surface has no flag: the `mapped-tasks` note says it.
     - **Task groups (`mapped-task-groups`).** `@Airflow.TaskGroup` takes no inputs, so there is
       nothing to expand. A later ADR designs groups that take inputs, together with ADR-0016's rules
       for them: no mapped task inside a mapped group, no loop inside one, and the deeper-nesting rule.
@@ -243,7 +243,7 @@ it varies, as passing it to Python's `.expand(...)` does.
     - **Deciders (`mapped-deciders`).** The processor rejects `@Airflow.Mapped` on a method that is
       not an `@Airflow.Task`, so `@Airflow.Mapped` beside `@Airflow.If`, `@Airflow.Switch` or
       `@Airflow.Until` does not compile.
-    - **The interface surface (`mapped-interface-tasks`).** `DagDef.task(id, Class)` wires no data, so
+    - **The interface surface.** `DagDef.task(id, Class)` wires no data, so
       it has nothing to expand. A task written against `Task` can still read a mapped task's output
       with `client.getXComSequence(E.class, taskId)` (ADR-0003) and label itself with
       `client.setRenderedMapIndex`. When that surface gains data inputs, `DagDef` can take

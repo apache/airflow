@@ -313,7 +313,7 @@ class Client internal constructor(
   // A literal binding carries the inline value from the Dag file; an XCom
   // binding pulls the bound upstream task's return-value XCom. A sequence is
   // read lazily by a parameter that declares an XComSequence, never here, and a
-  // param or kwargs binding is the stored form that Airflow resolves first.
+  // param binding is the stored form that Airflow resolves first.
   internal fun resolveBinding(binding: ArgBinding): Any? =
     when (binding) {
       is ArgBinding.Literal -> binding.value

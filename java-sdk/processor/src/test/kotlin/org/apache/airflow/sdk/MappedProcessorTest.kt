@@ -268,6 +268,43 @@ internal class MappedProcessorTest {
   }
 
   @Test
+  @DisplayName("give a mapped task a loop overload, so it reads every iteration of a loop body task through a sequence")
+  fun loopOverloadForMappedTask() {
+    val compilation =
+      compileMapped(
+        """
+        import org.apache.airflow.sdk.LoopDecision;
+        @Airflow.Dag(id = "etl")
+        public class Etl {
+          @Airflow.Task public List<String> names() { return List.of(); }
+
+          @Airflow.Loop(id = "lp", maxIterations = 3)
+          static class Lp {
+            @Airflow.Task public Long step() { return 1L; }
+            @Airflow.Until(id = "done") public LoopDecision done(Long step) { return new LoopDecision(true); }
+          }
+
+          @Airflow.Mapped @Airflow.Task public String fmt(String name, XComSequence<Long> history) { return name; }
+
+          @Airflow.Deps
+          static class Wiring implements EtlDeps {
+            void depends() {
+              var step = lp().step();
+              lp().done(step);
+              fmt(expand(names()), step);
+            }
+          }
+        }
+        """,
+      )
+
+    assertThat(compilation).succeeded()
+    val deps = compilation.deps()
+    deps.has("MappedTaskRef<String> fmt(MapInput<? extends String> name, MapInput<? extends XComSequence<Long>> history)")
+    deps.has("MappedTaskRef<String> fmt(MapInput<? extends String> name, LoopTaskRef<? extends Long> history)")
+  }
+
+  @Test
   @DisplayName("compile map, zip, concat and fillValue where Python allows them")
   fun acceptSourceShapes() {
     val compilation =
@@ -362,5 +399,47 @@ internal class MappedProcessorTest {
       .generatedSourceFile("org.apache.airflow.example.EtlDeps")
       .contentsAsUtf8String()
       .contains("MappedTaskRef<Long> score(MapInput<? extends String> path)")
+  }
+
+  @Test
+  @DisplayName("mark a mapped task carrying @Airflow.Result as a Dag result, as Python's @result does on expand()")
+  fun markMappedResult() {
+    val compilation =
+      compileMapped(
+        etl(
+          ALL_CALLED + "scored(expand(files));",
+          extra = "@Airflow.Result @Airflow.Mapped @Airflow.Task public long scored(String path) { return 1L; }",
+        ),
+      )
+
+    assertThat(compilation).succeeded()
+    compilation.deps().has("Refs.mappedTypes(Refs.returnsDagResult(new TaskDef(\"scored\"")
+  }
+
+  @Test
+  @DisplayName("refuse @Airflow.Result on a mapped task inside a loop, as on any task in a loop")
+  fun refuseMappedResultInLoop() {
+    val compilation =
+      compileMapped(
+        """
+        @Airflow.Dag(id = "etl")
+        public class Etl {
+          @Airflow.Task public List<String> listFiles() { return List.of(); }
+
+          @Airflow.Loop(id = "refine", maxIterations = 3)
+          static class Refine {
+            @Airflow.Result @Airflow.Mapped @Airflow.Task public Long score(String path) { return 1L; }
+          }
+
+          @Airflow.Deps
+          static class Wiring implements EtlDeps {
+            void depends() { refine().score(expand(listFiles())); }
+          }
+        }
+        """,
+      )
+
+    assertThat(compilation).failed()
+    assertThat(compilation).hadErrorContaining("which is inside @Airflow.Loop class Refine")
   }
 }

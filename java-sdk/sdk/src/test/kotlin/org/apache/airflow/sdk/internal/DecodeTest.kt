@@ -218,6 +218,15 @@ internal class DecodeTest {
         IllegalArgumentException::class.java,
       ) { ArgValues.decodeObject(mapOf("name" to "x", "points" to value), Score::class.java) }
     }
+    assertEquals(
+      "The number 5.0 is a float, which cannot be read into Long",
+      assertThrows(IllegalArgumentException::class.java) { ArgValues.decodeObject(5.0, long) }.message,
+    )
+    for (type in listOf(java.math.BigInteger::class.java, java.util.concurrent.atomic.AtomicLong::class.java)) {
+      assertThrows(IllegalArgumentException::class.java) { ArgValues.decodeObject(2.0, type) }
+    }
+    // A BigDecimal holds a fraction, so a float reaches it as one does a double.
+    assertEquals(java.math.BigDecimal("2.5"), ArgValues.decodeObject(2.5, java.math.BigDecimal::class.java))
     // The lenient decode of every other argument keeps reading them as before.
     assertEquals(Score("x", 7L), ArgValues.decode(mapOf("name" to "x", "points" to "7"), Score::class.java))
     assertEquals(Score("x", 1L), ArgValues.decode(mapOf("name" to "x", "points" to 1.9), Score::class.java))

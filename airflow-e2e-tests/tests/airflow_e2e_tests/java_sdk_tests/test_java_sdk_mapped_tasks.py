@@ -113,7 +113,7 @@ def test_every_instance_ran_with_its_element_and_its_label(completed_run):
     }
 
 
-def test_a_callable_can_skip_an_instance(completed_run):
+def test_a_method_can_skip_an_instance(completed_run):
     client, run_id, _, tis = completed_run
     skipped = _instances(tis, "skip_blank")
 

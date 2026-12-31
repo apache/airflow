@@ -190,7 +190,7 @@ class TaskArgs private constructor(
           is ArgBinding.XCom -> binding.taskId
           is ArgBinding.Sequence -> binding.taskId
           else -> {
-            // A param or kwargs binding refuses itself here, as it does everywhere it is read.
+            // A param binding refuses itself here, as it does everywhere it is read.
             client.resolveBinding(binding)
             null
           }

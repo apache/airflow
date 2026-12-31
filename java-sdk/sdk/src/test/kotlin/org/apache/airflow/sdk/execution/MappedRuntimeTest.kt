@@ -353,6 +353,18 @@ internal class MappedRuntimeTest {
   }
 
   @Test
+  @DisplayName("Should log the stack trace of the exception a failing callable threw, as a failing task's is logged")
+  fun shouldLogCallableTrace() {
+    ProbeTask.body = { _, _ -> }
+    LogSender.messages.clear()
+
+    runWithCallable(MapFns.uncheckedFailure(), 3L)
+
+    val logged = LogSender.messages.single { it.event.startsWith("Map callable 1 of argument") }
+    assertTrue((logged.arguments["trace"] as String).contains("MapFns"), "${logged.arguments}")
+  }
+
+  @Test
   @DisplayName("Should decode the element into the class the first callable takes: a number, an object, a named class")
   fun shouldDecodeElementForCallable() {
     var seen: Any? = null
