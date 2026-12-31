@@ -593,7 +593,7 @@ class DmsDescribeReplicationConfigsOperator(AwsBaseOperator[DmsHook]):
         For more information on how to use this operator, take a look at the guide:
         :ref:`howto/operator:DmsDescribeReplicationConfigsOperator`
 
-    :param describe_config_filter: Filters block for filtering results.
+    :param filter: Filters block for filtering results.
     :param aws_conn_id: The Airflow connection used for AWS credentials.
         If this is ``None`` or empty then the default boto3 behaviour is used. If
         running Airflow in a distributed manner and aws_conn_id is None or
