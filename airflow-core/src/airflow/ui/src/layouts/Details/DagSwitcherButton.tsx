@@ -35,8 +35,8 @@ const NO_DAGS: Array<DagSearchOption> = [];
 
 type Props = {
   readonly children: ReactNode;
-  readonly dagId: string;
   readonly shape: CrumbShape;
+  readonly to: string;
 };
 
 /**
@@ -45,7 +45,7 @@ type Props = {
  * The Dags the panel lists are loaded here rather than inside it: a query that only starts when
  * the panel opens has nothing to show until it answers.
  */
-export const DagSwitcherButton = ({ children, dagId, shape }: Props) => {
+export const DagSwitcherButton = ({ children, shape, to }: Props) => {
   const { t: translate } = useTranslation();
   const [open, setOpen] = useState(false);
   const { data } = useDagServiceGetDagsUi({ dagRunsLimit: 1, limit: SEARCH_LIMIT });
@@ -66,7 +66,7 @@ export const DagSwitcherButton = ({ children, dagId, shape }: Props) => {
       search={<SearchDags dags={dags} onClose={() => setOpen(false)} />}
       shape={shape}
       testId="switch-dag"
-      to={`/dags/${dagId}`}
+      to={to}
     >
       {children}
     </CrumbSwitcher>

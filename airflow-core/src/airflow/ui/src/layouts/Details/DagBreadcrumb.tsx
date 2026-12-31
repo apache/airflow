@@ -95,9 +95,9 @@ const BreadcrumbItem = ({
     );
   }
 
-  if (crumb.key === "dag") {
+  if (crumb.key === "dag" && crumb.to !== undefined) {
     return (
-      <DagSwitcherButton dagId={dagId} shape={shape}>
+      <DagSwitcherButton shape={shape} to={crumb.to}>
         {content}
       </DagSwitcherButton>
     );
@@ -152,6 +152,7 @@ export const DagBreadcrumb = () => {
   // A task inside a loop is named for it, so either level resolves to the same loop.
   const { options: loopOptions } = useLoopFilterOptions({ dagId, groupId: groupId ?? taskId, runId });
   const { pathname } = useLocation();
+  const graphTabPath = getGraphTabPath(pathname);
   const coordinates = useTaskInstanceCoordinates();
   const refetchInterval = useAutoRefresh({ dagId });
   const parsedMapIndex = parseInt(mapIndex, 10);
@@ -194,7 +195,7 @@ export const DagBreadcrumb = () => {
   // `is_mapped: false`, so the route is the reliable signal: both `/mapped` and `/mapped/:mapIndex`
   // mean a list of instances exists behind this task.
   const hasExpandedInstances =
-    Boolean(task?.is_mapped) || mapIndex !== "-1" || pathname.endsWith(`/mapped${getGraphTabPath(pathname)}`);
+    Boolean(task?.is_mapped) || mapIndex !== "-1" || pathname.endsWith(`/mapped${graphTabPath}`);
 
   // Expanded instances are a list rather than one instance, so there is no single state to show —
   // and asking for one without a map index is a guaranteed 404.
@@ -211,7 +212,7 @@ export const DagBreadcrumb = () => {
     {
       caption: translate("dag_one"),
       key: "dag",
-      to: `/dags/${dagId}`,
+      to: `/dags/${dagId}${graphTabPath}`,
       value: dag?.dag_display_name ?? dagId,
     },
   ];
@@ -231,7 +232,7 @@ export const DagBreadcrumb = () => {
       hasState: true,
       key: "dagRun",
       state: dagRun?.state,
-      to: `/dags/${dagId}/runs/${runId}`,
+      to: `/dags/${dagId}/runs/${runId}${graphTabPath}`,
       value: dagRun === undefined ? runId : dagRun.dag_run_id,
     });
   }
@@ -253,7 +254,7 @@ export const DagBreadcrumb = () => {
       crumbs.push({
         caption: translate("taskInstance_other"),
         key: "task",
-        to: `/dags/${dagId}/runs/${runId}/tasks/${taskId}/mapped`,
+        to: `/dags/${dagId}/runs/${runId}/tasks/${taskId}/mapped${graphTabPath}`,
         value: `${task?.task_display_name ?? taskId} [ ]`,
       });
     } else {
