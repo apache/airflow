@@ -1317,9 +1317,10 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
             # would pick an order the Dag author never wrote down.
             raise ValueError("Pass capabilities either as capabilities=... or in agent_params, not both.")
         # create_agent adds a MaskingCapability that masks every tool call. The toolsets are
-        # masked here as well because toolset wrappers a capability adds (get_wrapper_toolset,
-        # as ToolLoggingCapability does) run below the capability hooks and would otherwise see
-        # the unmasked result. The durable journal masks what it records on its own.
+        # masked here as well because a toolset wrapper from a capability that declares innermost
+        # (get_wrapper_toolset, as ToolLoggingCapability does) can sit below MaskingCapability's
+        # own and would otherwise see the unmasked result. The durable journal masks what it
+        # records on its own.
         given_ids: _GivenIds = {}
 
         def prepare(toolset: AbstractToolset[Any] | ToolsetFunc[Any]) -> AbstractToolset[Any]:

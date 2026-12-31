@@ -83,8 +83,8 @@ class CloudRunJobFinishedTrigger(BaseTrigger):
         If set as a sequence, the identities from the list must grant
         Service Account Token Creator IAM role to the directly preceding identity, with first
         account from the list granting this role to the originating account (templated).
-    :param poll_sleep: Polling period in seconds to check for the status.
-    :timeout: The time to wait before failing the operation.
+    :param polling_period_seconds: Polling period in seconds to check for the status.
+    :param timeout: The time to wait before failing the operation.
     :param transport: Optional. The transport to use for API requests. Can be 'rest' or 'grpc'.
         Defaults to 'grpc'. Use 'rest' if gRPC is not available or fails in your environment
         (e.g., Docker containers with certain network configurations).

@@ -295,9 +295,11 @@ Parameters
   for structured output.
 - ``decision_policy``: A ``DecisionPolicy(min_confidence=..., on_uncertain=...)``.
   ``min_confidence`` is the confidence the least confident reporting field needs for
-  the operator to return the output without a person, from 0 to 1; no reported
-  confidence counts as uncertain. ``on_uncertain`` is ``"review"`` (default) or
-  ``"fail"``. Default ``None``: no gate.
+  the operator to return the output without a person, from 0 to 1. ``on_uncertain``
+  is ``"review"`` (default), ``"fail"``, or ``"fallback"`` to ask the next connection
+  (see :ref:`provider-fallback-uncertain`). No reported confidence counts as
+  uncertain with ``"review"`` or ``"fail"``; with ``"fallback"``, a later connection
+  that reports no confidence is accepted. Default ``None``: no gate.
 - ``model_settings``: Pydantic AI ``ModelSettings`` for the model call, such as
   ``temperature`` or ``max_tokens``. Supports Jinja templating.
 - ``output_retries``: How many times the model is asked again when its output fails

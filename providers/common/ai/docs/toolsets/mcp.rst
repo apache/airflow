@@ -70,6 +70,9 @@ Parameters
   is minted fresh per call (e.g. a Splunk/Vault token), rather than storing it
   statically on the connection. Called once, the first time this toolset
   establishes a connection. See below.
+- ``max_retries``: How many times the model may correct a failed call before the run
+  fails. ``None`` (the default) uses the agent's tool retry budget. See
+  :ref:`toolset-retry-budget`.
 
 Short-lived or minted tokens
 ----------------------------

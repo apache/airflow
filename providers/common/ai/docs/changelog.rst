@@ -26,6 +26,30 @@ Changelog
 ---------
 
 .. warning::
+  **More tool output is now masked before other capabilities see it**
+
+  This affects agents with a capability you add, your own or a library's, that looks at tool
+  calls, built by ``AgentOperator`` or ``PydanticAIHook.create_agent``, or given
+  ``MaskingCapability``. With pydantic-ai 2.78.0, a tool hook on a capability that declares
+  the innermost position could get a result before it was masked, depending on how many
+  capabilities the agent had (without durable execution, with ``AgentOperator``'s other
+  defaults, three capabilities you add were enough); pydantic-ai 2.84.0 changed the
+  ordering. A toolset wrapper added with ``get_wrapper_toolset`` could get it unmasked too.
+  Both concern tools that were not already masked by their toolset, such as those a
+  capability supplies itself.
+
+  Tool results and errors are now also masked by a toolset wrapper, under those hooks. For
+  such tools, a hook or wrapper that used to run inside the masking now gets what it already got
+  for ``toolsets=`` in ``AgentOperator``: an error without the cause the tool raised it from,
+  whether or not it held a secret, and a Pydantic model that holds a registered secret as a
+  ``dict``.
+
+  Two cases are still not covered: a toolset wrapper from a capability that declares the
+  innermost position, and a tool that a capability adds from its own
+  ``get_wrapper_toolset``. In both, other capabilities can still see unmasked values (see
+  :ref:`the capabilities guide <capabilities-secret-masking>`).
+
+.. warning::
   ``approval_notifiers`` **change how they render, send and time out**
 
   For ``LLMOperator``, its subclasses and ``@task.llm``:
@@ -46,6 +70,22 @@ Changelog
     wait for the review. A message not yet sent can be lost when the task process exits.
     Before 3.2.1 there is no limit: the task waits for the notifier, so set a timeout on the
     notifier's own client.
+
+.. warning::
+  **A** ``ToolReturn`` **now reaches another framework's agent as its** ``return_value`` **only**
+
+  When a toolset used through ``airflow_tools()`` or the LangChain bridge returned pydantic-ai's
+  ``ToolReturn``, the whole object was handed on, and in most frameworks the model saw it as
+  text, ``content`` and ``metadata`` included. An ``MCPToolset`` used through the LangChain
+  bridge returns one for a tool that declares an MCP Apps UI resource, and from pydantic-ai
+  2.84.0 also for a result that carries application ``_meta`` or a block meant only for the
+  user. The model now gets ``return_value``. ``metadata`` is not sent, and neither is
+  ``content``: a custom toolset has to put any text the model needs in ``return_value``.
+  pydantic-ai's own media types, such as ``BinaryContent``, cannot be passed this way,
+  because these adapters do not turn them into media. A ``ToolReturn`` nested inside another
+  value, such as a list, a dict or another ``ToolReturn``'s ``return_value``, is still handed
+  on as before.
+  ``AgentOperator`` does not use these adapters, so its behavior does not change.
 
 .. warning::
   ``ModalSandboxBackend`` **no longer runs the image's default command**
@@ -87,6 +127,20 @@ Changelog
   the SQL, but the database runs it as written, and some databases read comments and
   ``U&`` escapes differently from the parser. Without a ``dialect``, the SQL is also read
   as MySQL and PostgreSQL would read it.
+
+.. warning::
+  **Locking reads and engine functions that reach outside the query now fail SQL validation**
+
+  The same validation now also rejects locking reads (``FOR UPDATE``, ``FOR SHARE``,
+  ``LOCK IN SHARE MODE``, T-SQL ``WITH (UPDLOCK)`` and other locking table hints) and, for
+  a known dialect, calls to functions that read files or other servers, change state, take
+  locks or wait: for example ``pg_sleep``, ``nextval``, ``dblink`` and ``query_to_xml`` on
+  PostgreSQL, ``sleep`` and ``load_file`` on MySQL, and ``read_csv``, ``read_parquet`` and
+  ``FROM 'data.csv'`` on DuckDB. Generated SQL that used them now fails the task. To let
+  one through, name it in ``allowed_functions`` (``allowed_functions=["read_parquet"]``):
+  ``LLMSQLQueryOperator`` now takes that parameter, and in ``SQLToolset`` it now applies in
+  read-only mode without ``allowed_tables`` too. These checks need ``sqlglot`` 30.10.0 or
+  newer, which is now the minimum version.
 
 .. warning::
   ``SandboxToolset`` **renders** ``SandboxSpec.env`` **values that contain Jinja markers**
@@ -135,8 +189,8 @@ Changelog
 .. warning::
   **More tool errors raised inside CodeMode's** ``run_code`` **now fail the attempt**
 
-  With ``CodeMode``, an error from a tool called inside ``run_code`` used to reach the model as
-  a retry, so the task could succeed although a tool could not do its job. These errors now
+  With ``CodeMode`` or ``IPythonCodeMode``, an error from a tool called inside ``run_code``
+  used to reach the model as a retry, so the task could succeed although a tool could not do its job. These errors now
   fail the attempt, with their original type unless secret masking replaces the exception with a
   ``RuntimeError``, even when the snippet catches them:
 
@@ -149,8 +203,12 @@ Changelog
     retrying, as it already did for a direct tool call, even if another tool failed first.
 
   Tools the snippet calls after such an error do not run. A capability of your own recovers
-  the failed call only if it runs the tool again from ``wrap_tool_execute`` and that run succeeds;
-  one that only returns another value or raises ``ModelRetry`` leaves the attempt failing.
+  the failed call if it runs the tool again from ``wrap_tool_execute`` and that run succeeds,
+  or if its ``on_tool_execute_error`` returns a value, or raises ``ModelRetry`` or a new
+  exception that would not fail the attempt itself; raising the error it was handed again does
+  not count (pydantic-ai 2.78.0 runs that hook inside ``wrap_tool_execute``). One that only
+  returns another value or raises ``ModelRetry`` from ``wrap_tool_execute``, without running
+  the tool again, leaves the attempt failing.
   ``PydanticAIHook.create_agent`` adds the ``AttemptFailureCapability`` that fails the attempt
   to every agent it builds, which includes those of ``AgentOperator`` and ``@task.agent``. A
   pydantic-ai ``Agent`` you build with ``Agent(...)`` needs ``AttemptFailureCapability()`` in its
