@@ -45,23 +45,25 @@ dag.task("publish", publish, undefined, { triggerRule: "none_failed_min_one_succ
 
 ## Decision
 
-1. **`branch.output()` returns a value that stands for the chosen case's output.** It goes in a
-   task's inputs wherever a `TaskRef` can, and the serializer writes it as the `case` binding of
-   ADR-0032 decision 1.
+1. **A `Branch` goes in a task's inputs wherever a `TaskRef` can, and stands for the chosen case's
+   output.** An author passes a switch as they pass any upstream task, and the serializer writes
+   it as the `case` binding of ADR-0032 decision 1. The deciding task's own XCom, the task_id it
+   chose, is not something a task can take as an input.
 2. **Passing it wires the join.** The task gets an edge from every case. When its options set no
-   `triggerRule`, the task gets `none_failed_min_one_success`.
-3. **`dag.task()` throws** when a task takes `output()` and sets any `triggerRule` other than
-   `none_failed_min_one_success` or `one_success`. These are the rules ADR-0032 decision 2 accepts,
-   so the mistake surfaces where the Dag is built and not in the Dag processor.
-4. **`output()` reads the cases when the Dag is serialized, not when it is called.** A case added
-   after the call is still in the binding, which keeps `case` and `output()` in any order, as
-   `case` already reads its candidates when the task runs.
-5. **A switch with no case throws at serialization when a task takes its `output()`**, as a switch
+   `triggerRule`, the task gets `none_failed_min_one_success`. A `Branch` in `after()` or
+   `before()` keeps its meaning: an edge to or from the deciding task, carrying no value.
+3. **`dag.task()` throws** when a task takes a `Branch` as an input and sets any `triggerRule` other
+   than `none_failed_min_one_success` or `one_success`. These are the rules ADR-0032 decision 2
+   accepts, so the mistake surfaces where the Dag is built and not in the Dag processor.
+4. **The cases are read when the Dag is serialized, not when the task is added.** A case added
+   after the task that takes the `Branch` is still in the binding, which keeps `case` and the
+   consuming task in any order, as `case` already reads its candidates when the task runs.
+5. **A switch with no case throws at serialization when a task takes it as an input**, as a switch
    with no case already does when the Dag is read.
 6. **`Branch` gains a type parameter, the union of its cases' return types**, which `case` widens.
-   `output()` carries that union in the same way a `TaskRef` carries its return type. TypeScript
-   does not check a `TaskRef` input against the handler's argument type today, and `output()` is not
-   checked either. A later check of `TaskRef` inputs can cover both.
+   A `Branch` carries that union in the same way a `TaskRef` carries its return type. TypeScript
+   does not check a `TaskRef` input against the handler's argument type today, and a `Branch` input
+   is not checked either. A later check of `TaskRef` inputs can cover both.
 7. **The runtime binds the `case` kind** with the two reads of ADR-0032 decision 4, next to `xcom`
    and `literal` in `src/coordinator/arg-binding.ts`. Its errors name the task argument, as the
    `xcom` errors do.
@@ -70,25 +72,18 @@ dag.task("publish", publish, undefined, { triggerRule: "none_failed_min_one_succ
 
 ```ts
 // src/sdk/dag.ts
-export interface CaseOutput<TReturn = unknown> {
-  /** Airflow task ID of the switch whose chosen case this reads. */
-  readonly switchTaskId: string;
-  /** @internal Never set. */
-  readonly [RETURN_TYPE]?: TReturn;
-}
-
 export interface Branch<TCases = never> extends Node {
   /** Airflow task ID of the deciding task. */
   readonly taskId: string;
+  /** @internal Never set; see {@link RETURN_TYPE}. */
+  readonly [RETURN_TYPE]?: TCases;
   case<TReturn>(taskRef: TaskRef<TReturn>): Branch<TCases | TReturn>;
-  /** The output of whichever case runs, for a task's inputs. */
-  output(): CaseOutput<TCases>;
   before(...downstream: readonly Node[]): Branch<TCases>;
   after(...upstream: readonly Node[]): Branch<TCases>;
 }
 
 export type TaskInputs<TArgs> = {
-  [K in keyof TArgs]: TaskRef | CaseOutput | JsonCompatible<TArgs[K]>;
+  [K in keyof TArgs]: TaskRef | Branch<unknown> | JsonCompatible<TArgs[K]>;
 };
 ```
 
@@ -109,7 +104,7 @@ const picked = dag.switch("pick_cadence", pickCadence).case(daily).case(weekly);
 dag.task(
   "send",
   async ({ report }: { report: Report }) => sendEmail(report.title, report.body),
-  { report: picked.output() },
+  { report: picked },
 );
 ```
 
@@ -123,9 +118,10 @@ cases upstream:
 
 ## Consequences
 
-- The hand-wired join above becomes one input, and the task code no longer names the switch's
-  task_id.
+- The hand-wired join above becomes one input, passed like any other upstream task, and the task
+  code no longer names the switch's task_id.
 - `Branch` stays assignable where a plain `Branch` is used today, because `TCases` defaults to
   `never`.
-- A Dag that uses `output()` needs an Airflow with the Execution API version of ADR-0032. On an
-  older Airflow, `ti_run` fails the task instance, as it does for any binding the worker cannot read.
+- A Dag that passes a switch as an input needs an Airflow with the Execution API version of
+  ADR-0032. On an older Airflow, `ti_run` fails the task instance, as it does for any binding the
+  worker cannot read.

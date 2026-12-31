@@ -87,8 +87,10 @@ feedback (#76370, F-15) asks for this to be a single input.
 
    The reads go through the XCom backend in the same way as any other `xcom` read, so a custom
    backend needs no change.
-5. **Each SDK spells it as a method on the switch reference that returns an input.** Passing that
-   input to a task:
+5. **The author passes the switch itself as the task's input, as they pass any upstream task.** As
+   an input, a switch stands for the output of the case it chose, in the way a switch expression's
+   value is the value of its chosen branch. The decider's own `return_value`, the task_id it chose,
+   only drives the skipping and is not something a task can take as an input. Passing the switch:
    - writes the `case` binding;
    - adds an edge from every case to the task;
    - writes `none_failed_min_one_success` when the task sets no trigger rule. A task that sets a
@@ -96,13 +98,8 @@ feedback (#76370, F-15) asks for this to be a single input.
 
    | SDK | Spelling |
    |---|---|
-   | TypeScript | `branch.output()`, passed in the task's inputs ([`ts-sdk/adr/0016`](../../../ts-sdk/adr/0016-switch-case-output-authoring-interface.md)) |
-   | Go | to be decided in a Go ADR |
-   | Java | to be decided in a Java ADR |
-
-   The name `result()` is not used for this. Java's interface style already spells a Dag result
-   task `dag.task(...).result()` ([ADR-0024](0024-dag-result-across-lang-sdks.md)), and the same
-   word on a switch would mean something else.
+   | TypeScript | `{ report: picked }` in the task's inputs ([`ts-sdk/adr/0016`](../../../ts-sdk/adr/0016-switch-case-output-authoring-interface.md)) |
+   | Go | `airflow.Inputs(pick)` ([`go-sdk/adr/0023`](../../../go-sdk/adr/0023-switch-case-output-authoring-interface.md)) |
 
 ```
 SDK, where the Dag is built --> _arg_bindings: {kind: "case", switch_task_id, task_ids}
@@ -123,6 +120,8 @@ runtime                     --> XCom(switch).return_value = "publish_weekly"
 - Each runtime implements the kind. A runtime that does not know it already fails the task and names
   the kind, as the TypeScript runtime does for any kind it cannot bind, instead of leaving the input
   empty.
+- A switch passed as an input never means its decider's own XCom. No SDK accepted a switch as an
+  input before, so no Dag changes meaning.
 - Python Dags are unchanged. A Python branch has no case list to write, and `@task.stub` never writes
   the kind.
 - A switch still chooses exactly one case and has no default case (ADR-0008), so the binding always
@@ -142,5 +141,8 @@ runtime                     --> XCom(switch).return_value = "publish_weekly"
   record of the choice that every SDK already writes (ADR-0008 decision 2). Task states would need a
   new runtime request. If only the consumer is cleared, it reads the same XCom again. If the switch
   is cleared, the switch rewrites its XCom and skips again.
-- **Pass the switch reference itself as the input.** A reader would take it for the decider's own
-  output, the task_id it chose, and not for the output of the chosen case.
+- **A method on the switch that returns the input, such as `picked.output()`.** Every other upstream
+  task is passed by its reference, so the switch would be the one upstream that needs a call. The
+  name is also hard to pick: `result()` already means a Dag result
+  ([ADR-0024](0024-dag-result-across-lang-sdks.md)), and Python's `operator.output` is an
+  operator's own XCom, which for a switch is the task_id it chose.
