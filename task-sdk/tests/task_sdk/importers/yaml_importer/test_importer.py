@@ -2228,6 +2228,27 @@ def test_import_mapped_group_expand_kwargs(mock_bundle):
         copy.payload.resolve(context)
 
 
+@pytest.mark.usefixtures("_environment")
+def test_import_envsub_in_mapped_group(mock_bundle):
+    n = '{$envsub: "${N}"}'
+    dag = _import_dag(
+        mock_bundle,
+        f"""
+        - group: g
+          with: {{n: {{$expand: [1, {n}]}}}}
+          tasks: [{{id: r, run: {{v: {{$arg: n}}}}}}]
+        - group: h
+          with: {{n: {{$: expand}}, $expand: [{{n: {n}}}]}}
+          tasks: [{{id: r, run: {{v: {{$arg: n}}}}}}]
+        """,
+    )
+    assert dag.task_group.children["g"]._expand_input.value == {"n": [1, "3"]}
+    assert dag.task_group.children["h"]._expand_input.value == [{"n": "3"}]
+    assert build_arg_bindings(dag.get_task("g.r")) == [
+        {"name": "v", "kind": "param", "group_arg": {"group_id": "g", "key": "n"}}
+    ]
+
+
 def test_import_mapped_group_code_task_binds_group_argument(mock_bundle):
     dag = _import_dag(
         mock_bundle,

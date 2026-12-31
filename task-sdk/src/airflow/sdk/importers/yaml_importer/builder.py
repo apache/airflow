@@ -474,7 +474,7 @@ class _TaskBuilder(_DagBoundBuilder):
                 )
                 return build_group_expand_kwargs(kwargs, names)
             expanded = {
-                name: value.as_expand_argument(self, lambda item: item)
+                name: value.as_expand_argument(self, _unwrap_envsub)
                 for name, value in group.with_.items()
                 if isinstance(value, ExpandRef)
             }
@@ -691,6 +691,11 @@ def _coerce_run_item(task_id: str, name: str, value: Any) -> Any:
     string, as there is no Python type to convert it to.
     """
     return _check_run_literal(task_id, name, value.value if isinstance(value, EnvsubValue) else value)
+
+
+def _unwrap_envsub(value: Any) -> Any:
+    """Return the string of a ``$envsub`` element, which no field converts."""
+    return value.value if isinstance(value, EnvsubValue) else value
 
 
 def _check_run_literal(task_id: str, name: str, value: _T) -> _T:

@@ -937,11 +937,11 @@ value every instance shares. An argument that is mapped has its value only when
 the task runs, so a task cannot read part of it with ``at``. On a ``uses:``
 task, a mapped argument may only be passed to a field the operator templates.
 
-A mapped argument's elements reach the task as written. Unlike the elements of a
-task's own ``$expand``, they are not converted for the field that reads them
-(see `Accepting a date, datetime, or delta argument`_), since one argument may
-feed fields of different types. An argument that is not mapped is converted as
-usual. If a field needs a date, datetime, or delta, map the task itself, or have
+A mapped argument's elements reach the task as written, and an ``$envsub``
+gives its string. Unlike the elements of a task's own ``$expand``, they are not
+converted for the field that reads them (see `Accepting a date, datetime, or
+delta argument`_), since one argument may feed fields of different types. An
+argument that is not mapped is converted as usual. If a field needs a date, datetime, or delta, map the task itself, or have
 it accept the written form.
 
 Inside the group, ``$x`` to another of its tasks reads that task's result in the
