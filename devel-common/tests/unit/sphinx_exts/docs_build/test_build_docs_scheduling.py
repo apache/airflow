@@ -16,7 +16,11 @@
 # under the License.
 from __future__ import annotations
 
+import os
+from concurrent.futures.process import BrokenProcessPool
 from unittest import mock
+
+import pytest
 
 from docs import build_docs
 
@@ -39,3 +43,17 @@ def test_estimated_build_weight_ranks_real_packages_sensibly():
     assert google > ftp > 0
     assert core > ftp
     assert build_docs._estimated_build_weight("docker-stack") == 0
+
+
+def _crash_worker(spec):
+    os._exit(1)
+
+
+@pytest.mark.execution_timeout(30)
+@mock.patch.object(build_docs.AirflowDocsBuilder, "clean_files", autospec=True)
+@mock.patch.object(build_docs, "perform_docs_build_for_single_package", _crash_worker)
+def test_parallel_build_fails_if_worker_exits(mock_clean_files):
+    with pytest.raises(BrokenProcessPool):
+        build_docs.build_docs_for_packages(
+            ["apache-airflow", "task-sdk"], is_autobuild=False, jobs=2, verbose=False
+        )

@@ -17,7 +17,7 @@
 # under the License.
 from __future__ import annotations
 
-from unittest.mock import AsyncMock, MagicMock, call, patch
+from unittest.mock import patch
 
 import pytest
 
@@ -84,7 +84,7 @@ def setup_connections(create_connection_without_db):
     )
 
 
-@patch("airflow.providers.discord.notifications.discord.DiscordWebhookHook.execute")
+@patch("airflow.providers.discord.notifications.discord.DiscordWebhookHook.execute", autospec=True)
 def test_discord_notifier_notify(mock_execute):
     notifier = DiscordNotifier(
         discord_conn_id="my_discord_conn_id",
@@ -93,7 +93,7 @@ def test_discord_notifier_notify(mock_execute):
         avatar_url="https://example.com/avatar.png",
         tts=False,
     )
-    context = MagicMock()
+    context = {}
 
     notifier.notify(context)
 
@@ -107,7 +107,7 @@ def test_discord_notifier_notify(mock_execute):
 @pytest.mark.asyncio
 @patch(
     "airflow.providers.discord.notifications.discord.DiscordWebhookAsyncHook.execute",
-    new_callable=AsyncMock,
+    autospec=True,
 )
 async def test_async_notifier(mock_async_hook):
     notifier = DiscordNotifier(
@@ -118,10 +118,10 @@ async def test_async_notifier(mock_async_hook):
         tts=False,
     )
     await notifier.async_notify({})
-    assert mock_async_hook.mock_calls == [call()]
+    mock_async_hook.assert_awaited_once()
 
 
-@patch("airflow.providers.discord.notifications.discord.DiscordWebhookHook")
+@patch("airflow.providers.discord.notifications.discord.DiscordWebhookHook", autospec=True)
 def test_discord_hook_templated(mock_hook, create_dag_without_db):
     notifier = DiscordNotifier(embed=long_embed_fixture)
     notifier(

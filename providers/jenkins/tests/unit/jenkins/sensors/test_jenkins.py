@@ -21,8 +21,8 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from airflow.providers.common.compat.sdk import AirflowException
-from airflow.providers.jenkins.hooks.jenkins import JenkinsHook
+from airflow.models import Connection
+from airflow.providers.common.compat.sdk import AirflowException, BaseHook
 from airflow.providers.jenkins.sensors.jenkins import JenkinsBuildSensor
 
 
@@ -42,17 +42,16 @@ class TestJenkinsBuildSensor:
             ),
         ],
     )
-    @patch("jenkins.Jenkins")
+    @patch("jenkins.Jenkins", autospec=True)
     def test_poke_buliding(self, mock_jenkins, build_number, build_state, result):
         target_build_number = build_number or 10
 
-        jenkins_mock = MagicMock()
+        jenkins_mock = mock_jenkins.return_value
         jenkins_mock.get_job_info.return_value = {"lastBuild": {"number": target_build_number}}
         jenkins_mock.get_build_info.return_value = {"building": build_state}
-        mock_jenkins.return_value = jenkins_mock
 
-        with patch.object(JenkinsHook, "get_connection") as mock_get_connection:
-            mock_get_connection.return_value = MagicMock()
+        with patch.object(BaseHook, "get_connection", autospec=True) as mock_get_connection:
+            mock_get_connection.return_value = MagicMock(spec=Connection)
 
             sensor = JenkinsBuildSensor(
                 dag=None,
@@ -80,21 +79,20 @@ class TestJenkinsBuildSensor:
             (
                 2,
                 False,
-                "FAILED",
+                "FAILURE",
             ),
         ],
     )
-    @patch("jenkins.Jenkins")
+    @patch("jenkins.Jenkins", autospec=True)
     def test_poke_finish_building(self, mock_jenkins, build_number, build_state, result):
         target_build_number = build_number or 10
 
-        jenkins_mock = MagicMock()
+        jenkins_mock = mock_jenkins.return_value
         jenkins_mock.get_job_info.return_value = {"lastBuild": {"number": target_build_number}}
         jenkins_mock.get_build_info.return_value = {"building": build_state, "result": result}
-        mock_jenkins.return_value = jenkins_mock
 
-        with patch.object(JenkinsHook, "get_connection") as mock_get_connection:
-            mock_get_connection.return_value = MagicMock()
+        with patch.object(BaseHook, "get_connection", autospec=True) as mock_get_connection:
+            mock_get_connection.return_value = MagicMock(spec=Connection)
 
             sensor = JenkinsBuildSensor(
                 dag=None,
@@ -113,3 +111,18 @@ class TestJenkinsBuildSensor:
                 assert output == (not build_state)
                 assert jenkins_mock.get_job_info.call_count == 0 if build_number else 1
                 assert jenkins_mock.get_build_info.call_count == 2
+
+    @patch("airflow.providers.jenkins.sensors.jenkins.JenkinsHook", autospec=True)
+    def test_poke_failed_build_passes_with_default_target_states(self, mock_hook):
+        mock_hook.return_value.get_build_building_state.return_value = False
+        mock_hook.return_value.get_build_result.return_value = "FAILURE"
+
+        sensor = JenkinsBuildSensor(
+            jenkins_connection_id="fake_jenkins_connection",
+            task_id="sensor_test",
+            job_name="a_job_on_jenkins",
+            build_number=1,
+        )
+
+        assert sensor.poke(None) is True
+        mock_hook.return_value.get_build_result.assert_called_once_with("a_job_on_jenkins", 1)

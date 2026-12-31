@@ -52,8 +52,8 @@ Pass one or more ``MCPToolset`` instances to
 :class:`~airflow.providers.common.ai.operators.agent.AgentOperator`'s
 ``toolsets`` parameter and it drives ``MCPHook`` internally on every call.
 Under the hood, ``MCPToolset`` builds an ``MCPHook`` from ``mcp_conn_id``,
-``tool_prefix``, ``token_provider``, and ``env_provider``, then calls
-``hook.get_conn()`` the first time it needs the server.
+``tool_prefix``, ``token_provider``, ``env_provider``, and ``max_retries``, then
+calls ``hook.get_conn()`` the first time it needs the server.
 
 What ``MCPHook`` itself does
 -----------------------------

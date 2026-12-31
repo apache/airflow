@@ -27,7 +27,7 @@ TEST_CASSANDRA_TABLE_WITH_KEYSPACE = "keyspacename.tablename"
 
 
 class TestCassandraTableSensor:
-    @patch("airflow.providers.apache.cassandra.sensors.table.CassandraHook")
+    @patch("airflow.providers.apache.cassandra.sensors.table.CassandraHook", autospec=True)
     def test_poke(self, mock_hook):
         sensor = CassandraTableSensor(
             task_id="test_task",
@@ -41,7 +41,7 @@ class TestCassandraTableSensor:
         mock_hook.return_value.table_exists.assert_called_once_with(TEST_CASSANDRA_TABLE)
         mock_hook.assert_called_once_with(TEST_CASSANDRA_CONN_ID)
 
-    @patch("airflow.providers.apache.cassandra.sensors.table.CassandraHook")
+    @patch("airflow.providers.apache.cassandra.sensors.table.CassandraHook", autospec=True)
     def test_poke_should_return_false_for_non_existing_table(self, mock_hook):
         mock_hook.return_value.table_exists.return_value = False
 
@@ -57,7 +57,7 @@ class TestCassandraTableSensor:
         mock_hook.return_value.table_exists.assert_called_once_with(TEST_CASSANDRA_TABLE)
         mock_hook.assert_called_once_with(TEST_CASSANDRA_CONN_ID)
 
-    @patch("airflow.providers.apache.cassandra.sensors.table.CassandraHook")
+    @patch("airflow.providers.apache.cassandra.sensors.table.CassandraHook", autospec=True)
     def test_poke_should_succeed_for_table_with_mentioned_keyspace(self, mock_hook):
         sensor = CassandraTableSensor(
             task_id="test_task",
@@ -71,7 +71,7 @@ class TestCassandraTableSensor:
         mock_hook.return_value.table_exists.assert_called_once_with(TEST_CASSANDRA_TABLE_WITH_KEYSPACE)
         mock_hook.assert_called_once_with(TEST_CASSANDRA_CONN_ID)
 
-    @patch("airflow.providers.apache.cassandra.sensors.table.CassandraHook")
+    @patch("airflow.providers.apache.cassandra.sensors.table.CassandraHook", autospec=True)
     def test_init_with_default_conn(self, mock_hook):
         sensor = CassandraTableSensor(task_id="test_task", table=TEST_CASSANDRA_TABLE)
 

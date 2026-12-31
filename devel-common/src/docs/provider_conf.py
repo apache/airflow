@@ -54,6 +54,7 @@ from docs.utils.conf_constants import (
     SWAGGER_BUNDLE_URI,
     SWAGGER_CSS_URI,
     SWAGGER_PRESENT_URI,
+    cache_swagger_ui_asset,
     filter_autoapi_ignore_entries,
     get_autodoc_mock_imports,
     get_configs_and_deprecations,
@@ -65,11 +66,15 @@ from docs.utils.conf_constants import (
     get_rst_epilogue,
 )
 from docs.utils.example_source import example_source_ref
-from sphinx_exts.provider_yaml_utils import load_package_data
+from sphinx_exts.provider_yaml_utils import (
+    get_provider_path,
+    load_deprecated_package_data,
+    load_package_data,
+)
 
 PACKAGE_NAME = os.environ.get("AIRFLOW_PACKAGE_NAME", "")
 
-ALL_PROVIDER_YAMLS = load_package_data(include_suspended=True)
+ALL_PROVIDER_YAMLS = [*load_package_data(include_suspended=True), *load_deprecated_package_data()]
 try:
     CURRENT_PROVIDER = next(
         provider_yaml for provider_yaml in ALL_PROVIDER_YAMLS if provider_yaml["package-name"] == PACKAGE_NAME
@@ -78,7 +83,7 @@ except StopIteration:
     raise RuntimeError(f"Could not find provider.yaml file for package: {PACKAGE_NAME}")
 
 PACKAGE_ID = PACKAGE_NAME[len("apache-airflow-providers-") :].replace("-", ".")
-PROVIDER_PATH = (AIRFLOW_REPO_ROOT_PATH / "providers").joinpath(*PACKAGE_ID.split("."))
+PROVIDER_PATH = get_provider_path(PACKAGE_ID)
 BASE_PROVIDER_SRC_PATH = PROVIDER_PATH / "src" / "airflow"
 PACKAGE_VERSION = CURRENT_PROVIDER["versions"][0]
 SYSTEM_TESTS_DIR = PROVIDER_PATH / "tests" / "system"
@@ -131,9 +136,9 @@ PROVIDER_PACKAGES_WITH_API_REFERENCE = [
 if PACKAGE_NAME in PROVIDER_PACKAGES_WITH_API_REFERENCE:
     extensions.append(SPHINX_SWAGGER_EXTENSION)
 
-    swagger_present_uri = SWAGGER_PRESENT_URI
-    swagger_bundle_uri = SWAGGER_BUNDLE_URI
-    swagger_css_uri = SWAGGER_CSS_URI
+    swagger_present_uri = cache_swagger_ui_asset(SWAGGER_PRESENT_URI)
+    swagger_bundle_uri = cache_swagger_ui_asset(SWAGGER_BUNDLE_URI)
+    swagger_css_uri = cache_swagger_ui_asset(SWAGGER_CSS_URI)
     swagger_mirror_external_resources = True  # Ensure we embed external resources prevent tracking
 
 extensions.append("autoapi.extension")
@@ -178,9 +183,15 @@ if PACKAGE_NAME in PROVIDER_PACKAGES_WITH_LLMS_TXT:
     # rewrites the ``_api`` sources in place while the other build may be reading them.
     llms_txt_build_parallel = False
 
+if CURRENT_PROVIDER.get("lifecycle") == "deprecated":
+    extensions.append("deprecated_provider_banner")
+
 # List of patterns, relative to source directory, that match files and
 # directories to ignore when looking for source files.
-empty_subpackages = ["apache", "atlassian", "common", "cncf", "dbt", "ibm", "microsoft"]
+empty_subpackages = ["apache", "atlassian", "common", "cncf", "dbt", "ibm", "microsoft", "oracle"]
+# The deprecated oracle provider has the name of the folder that is empty for the other providers.
+if PACKAGE_ID in empty_subpackages:
+    empty_subpackages.remove(PACKAGE_ID)
 exclude_patterns = [
     "operators/_partials",
     "_api/airflow/index.rst",
@@ -244,7 +255,7 @@ html_show_copyright = False
 html_theme_options: dict[str, Any] = get_html_theme_options()
 
 
-conf_py_path = f"/providers/{PACKAGE_ID.replace('.', '/')}/docs/"
+conf_py_path = f"/{PROVIDER_PATH.relative_to(AIRFLOW_REPO_ROOT_PATH).as_posix()}/docs/"
 # A dictionary of values to pass into the template engine's context for all pages.
 html_context = get_html_context(conf_py_path)
 
@@ -345,7 +356,7 @@ autoapi_ignore.extend(
 # Here we remove all other providers from the autoapi list, only leaving the current provider,
 # Otherwise all the other provider indexes will no be found in any TOC.
 
-for p in load_package_data(include_suspended=True):
+for p in ALL_PROVIDER_YAMLS:
     if p["package-name"] == PACKAGE_NAME:
         continue
     autoapi_ignore.extend((p["package-dir"] + "/*", p["system-tests-dir"] + "/*"))
