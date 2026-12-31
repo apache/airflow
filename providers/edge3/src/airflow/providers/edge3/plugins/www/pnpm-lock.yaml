@@ -87,8 +87,8 @@ importers:
         version: 10.1.1(react@19.3.1)
     devDependencies:
       '@7nohe/openapi-react-query-codegen':
-        specifier: ^2.2.0
-        version: 2.2.0(commander@15.0.0)(magicast@0.5.5)(ts-morph@28.0.0)(typescript@6.0.3)
+        specifier: ^3.2.1
+        version: 3.2.1(@tanstack/react-query@5.108.9(@types/react@19.3.4)(react@19.3.1))(commander@15.0.0)(magicast@0.5.5)(ts-morph@28.0.0)(typescript@6.0.3)
       '@eslint/compat':
         specifier: ^2.1.1
         version: 2.1.1(eslint@10.17.0(jiti@2.7.0))
@@ -197,12 +197,13 @@ importers:
 
 packages:
 
-  '@7nohe/openapi-react-query-codegen@2.2.0':
-    resolution: {integrity: sha512-QSvdjXpAL2JaT85LEBC7U65uQ+/wqOKkMdDrmX56RmEI/1QBDf68f12Gd5Xsxp3r55hs/NCJ7gPZ/vJw5a78fg==}
+  '@7nohe/openapi-react-query-codegen@3.2.1':
+    resolution: {integrity: sha512-6phv4NXL5iWDxTg9uGHiIAHN9dyU/sGg9AzVcX6FNzKp2GxRfdL6HYLoIlUHgFrQpw6cZqUyAWAS8+Ja3o0IUQ==}
     engines: {node: '>=22.18.0', pnpm: '>=9'}
     hasBin: true
     peerDependencies:
-      commander: 12.x
+      '@tanstack/react-query': ^5.0.0
+      commander: 12.x || 13.x || 14.x || 15.x
       ts-morph: 28.x
       typescript: 5.x || 6.x
 
@@ -2106,9 +2107,6 @@ packages:
     resolution: {integrity: sha512-KfYbmpRm0VbLjEvVa9yGwCi9GI34xvi7A/HXYWQO65CSD2u3MczUJSuwXKFIxlGsgBQizV9q5J9NHj4VG0n+pA==}
     engines: {node: '>=12.0.0'}
 
-  exsolve@1.1.1:
-    resolution: {integrity: sha512-9U/jZUgjnSGyntRr6y5Muu1MJcwFl6kPu7k8qLF0IMNfLqvw0NZ4nnVDq0RVoZ0RvCyumib4Ez3KYrVfilrw+g==}
-
   exsolve@1.1.3:
     resolution: {integrity: sha512-kuzL9zherLQoqDeQaS55AiiIg1kb4KYXaSusTtgZTPlvKP2gGCI82LNmBNh5RjDVUXIcmgx+/Mx7vPwRzBbhJA==}
 
@@ -3555,11 +3553,12 @@ packages:
 
 snapshots:
 
-  '@7nohe/openapi-react-query-codegen@2.2.0(commander@15.0.0)(magicast@0.5.5)(ts-morph@28.0.0)(typescript@6.0.3)':
+  '@7nohe/openapi-react-query-codegen@3.2.1(@tanstack/react-query@5.108.9(@types/react@19.3.4)(react@19.3.1))(commander@15.0.0)(magicast@0.5.5)(ts-morph@28.0.0)(typescript@6.0.3)':
     dependencies:
       '@hey-api/openapi-ts': 0.99.0(magicast@0.5.5)(typescript@6.0.3)
+      '@tanstack/react-query': 5.108.9(@types/react@19.3.4)(react@19.3.1)
       commander: 15.0.0
-      cross-spawn: 7.0.6
+      cross-spawn: 7.1.2
       ts-morph: 28.0.0
       typescript: 6.0.3
     transitivePeerDependencies:
@@ -5517,7 +5516,7 @@ snapshots:
       confbox: 0.2.4
       defu: 6.1.7
       dotenv: 17.4.2
-      exsolve: 1.1.1
+      exsolve: 1.1.3
       giget: 3.3.1
       jiti: 2.7.0
       ohash: 2.0.11
@@ -6018,8 +6017,6 @@ snapshots:
   esutils@2.0.3: {}
 
   expect-type@1.4.0: {}
-
-  exsolve@1.1.1: {}
 
   exsolve@1.1.3: {}
 
