@@ -23,7 +23,9 @@ import {
   Outlet,
   RouterProvider,
   createMemoryRouter,
+  generatePath,
   matchRoutes,
+  resolvePath,
   type LazyRouteFunction,
   type RouteObject,
 } from "react-router-dom";
@@ -33,7 +35,7 @@ import { CancelablePromise } from "openapi/requests/core/CancelablePromise";
 import { DagRunService, DagService, TaskInstanceService } from "openapi/requests/services.gen";
 import type { TaskInstanceResponse } from "openapi/requests/types.gen";
 
-import { TabEntity, TaskInstanceTab } from "src/constants/tab";
+import { TabEntity, TabName, TaskInstanceTab } from "src/constants/tab";
 import { loadRouteModule, reloadAfterFailedRouteModuleLoad } from "src/utils/routeModule";
 import { getGraphTabPath, getTabPath } from "src/utils/tab";
 
@@ -44,6 +46,14 @@ vi.mock("src/pages/DagsList", () => ({ DagsList: () => null }));
 
 const getDescendantRoutes = (routes: ReadonlyArray<RouteObject>): Array<RouteObject> =>
   routes.flatMap((route) => [route, ...getDescendantRoutes(route.children ?? [])]);
+
+const getLevelsWithGraphTab = (routes: ReadonlyArray<RouteObject>, parent = "/"): Array<string> =>
+  routes.flatMap(({ children = [], path = "" }) => {
+    const { pathname } = resolvePath(path, parent);
+    const hasGraphTab = children.some((child) => child.path === TabName.Graph);
+
+    return [...(hasGraphTab ? [pathname] : []), ...getLevelsWithGraphTab(children, pathname)];
+  });
 
 const getAdditionalPath = (pathname: string) => {
   const matches = matchRoutes(routerConfig, pathname) ?? [];
@@ -72,30 +82,21 @@ describe("Dag route handles", () => {
     },
   );
 
-  it.each([
-    "/dags/example",
-    "/dags/example/runs/run_1",
-    "/dags/example/runs/run_1/tasks/task_1",
-    "/dags/example/runs/run_1/tasks/task_1/mapped",
-    "/dags/example/runs/run_1/tasks/task_1/mapped/0",
-    "/dags/example/runs/run_1/tasks/group/group_1",
-    "/dags/example/tasks/task_1",
-    "/dags/example/tasks/group/group_1",
-    // Every id can be the name of the tab.
-    "/dags/graph",
-    "/dags/example/runs/graph",
-    "/dags/example/runs/run_1/tasks/graph",
-    "/dags/example/runs/run_1/tasks/graph/mapped",
-    "/dags/example/runs/run_1/tasks/group/graph",
-    "/dags/example/tasks/graph",
-    "/dags/example/tasks/group/graph",
-  ])("tells the Graph tab of %s from the level itself, by route and by path", (level) => {
-    for (const getPath of [getAdditionalPath, getGraphTabPath]) {
-      expect(getPath(`${level}/graph`)).toBe("/graph");
-      expect(getPath(`${level}/graph/`)).toBe("/graph");
-      expect(getPath(level)).toBe("");
-    }
-  });
+  it.each(getLevelsWithGraphTab(routerConfig as Array<RouteObject>))(
+    "tells the Graph tab of %s from the level itself, by route and by path",
+    (level) => {
+      // Every id can be the name of the tab.
+      for (const id of ["example", "graph"]) {
+        const path = generatePath(level, { dagId: id, groupId: id, mapIndex: "0", runId: id, taskId: id });
+
+        for (const getPath of [getAdditionalPath, getGraphTabPath]) {
+          expect(getPath(`${path}/graph`)).toBe("/graph");
+          expect(getPath(`${path}/graph/`)).toBe("/graph");
+          expect(getPath(path)).toBe("");
+        }
+      }
+    },
+  );
 
   it("does not preserve a plugin route when destination compatibility is unknown", () => {
     expect(getAdditionalPath("/dags/example/plugin/test/nested/detail/42")).toBe("");
