@@ -561,10 +561,14 @@ in its own language they are *not applicable* (``n/a``) rather than unsupported.
     See `ADR-0023 <https://github.com/apache/airflow/blob/main/airflow-core/adr/lang-sdk/0023-setup-and-teardown-across-lang-sdks.md>`__.
 
 ``if-else-branching`` (SHOULD †)
-    A task can decide between two downstream paths and skip the one not taken.
+    A task can decide between two downstream paths and skip the one not taken. The condition writes
+    ``_can_skip_downstream`` and no ``_operator_name``. A task that mirrors a Python operator and can
+    skip, such as TypeScript's ``approval()``, writes that operator's name in ``_operator_name`` and has
+    a different ``task_type``, so that it is not taken for a condition or a switch.
 
 ``switch-case-branching`` (SHOULD †)
-    A task can pick one of several downstream paths and skip the others.
+    A task can pick one of several downstream paths and skip the others. The switch writes
+    ``_can_skip_downstream`` and no ``_operator_name``, as a condition does.
 
 ``trigger-dag-run`` (MAY †)
     A Dag definition can declare a task that triggers a run of another Dag, like

@@ -18,9 +18,9 @@
 Check the Dag result tasks of a Dag a language SDK serialized.
 
 A Dag result is a task's return value. A task with ``do_xcom_push`` off pushes nothing, so it has no
-result to report. A condition or a switch returns what it decided, which the language SDKs do not take as a
-result. The Dag processor refuses both for a Dag a language SDK serialized. A Python Dag is still accepted
-as written.
+result to report. A condition or a switch returns what it decided, and that is not accepted as a result
+either. The Dag processor refuses all of these tasks as a Dag result in a Dag a language SDK serialized. A
+Python Dag is still accepted as written.
 """
 
 from __future__ import annotations
@@ -33,7 +33,7 @@ if TYPE_CHECKING:
 
 
 def check_dag_result_tasks(dag: SerializedDAG) -> None:
-    """Raise ``ValueError`` for a Dag result task that cannot be one."""
+    """Raise ``ValueError`` for a Dag result task that pushes no XCom or is a condition or a switch."""
     for task in dag.task_dict.values():
         if not task.returns_dag_result:
             continue
@@ -49,9 +49,10 @@ def _is_condition_or_switch(task: SerializedOperator) -> bool:
     """
     Tell a condition or a switch from the other tasks of a Dag a language SDK serialized.
 
-    No field says so. Both can skip downstream tasks and run under the SDK's own task type. A task that
-    mirrors a Python operator, such as the TypeScript SDK's ``approval()``, can skip tasks too, but
-    ``_operator_name`` names that operator. One serialized with that name as its task type instead would be
-    taken for a condition.
+    No serialized field marks a condition or a switch. Either one can skip downstream tasks and has no
+    ``_operator_name``, so its operator name is its task type. A task that mirrors a Python operator,
+    such as the TypeScript SDK's ``approval()``, can skip tasks too, but its ``_operator_name`` names that
+    operator. A task that can skip and has the Python operator's name as its ``task_type`` would be
+    mistaken for a condition.
     """
     return task.inherits_from_skipmixin and task.operator_name == task.task_type
