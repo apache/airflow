@@ -161,6 +161,8 @@ Deferrable mode runs the request in the Triggerer. A Triggerer restart can repla
 it, so non-idempotent methods (including the default ``POST``) log a warning.
 See :ref:`howto/deferrable:HttpOperator` for the idempotent method set and how
 to silence the warning with ``warn_on_non_idempotent=False``.
+In deferrable mode, ``json`` is the only supported key in ``request_kwargs``; any other key raises
+``ValueError``.
 
 .. warning:: Configuring ``https`` via HttpOperator is counter-intuitive
 

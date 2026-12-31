@@ -185,10 +185,18 @@ class HttpOperator(BaseOperator):
 
     def execute(self, context: Context) -> Any:
         if self.deferrable:
+            self._check_deferrable_request_kwargs()
             self._warn_if_deferrable_non_idempotent_method()
             self.execute_async(context=context)
         else:
             return self.execute_sync(context=context)
+
+    def _check_deferrable_request_kwargs(self) -> None:
+        if unsupported := sorted(self.request_kwargs.keys() - {"json"}):
+            raise ValueError(
+                "HttpOperator with deferrable=True only supports 'json' in request_kwargs, "
+                f"got: {', '.join(unsupported)}"
+            )
 
     def _warn_if_deferrable_non_idempotent_method(self) -> None:
         """Log once per attempt when a deferrable request may be re-sent on Triggerer restart."""
@@ -258,6 +266,7 @@ class HttpOperator(BaseOperator):
                 headers=self.headers,
                 data=self.data,
                 extra_options=self.extra_options,
+                **self.request_kwargs,
             ),
             method_name="execute_complete",
         )

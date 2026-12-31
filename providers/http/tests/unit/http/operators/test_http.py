@@ -456,6 +456,39 @@ class TestHttpOperator:
         )
         assert result == ['{"value": 5}', '{"value": 10}']
 
+    def test_async_request_sends_json_on_every_page(self):
+        operator = HttpOperator(
+            task_id="test_HTTP_op",
+            deferrable=True,
+            request_kwargs={"json": {"query": "a"}},
+            pagination_function=lambda response: {"data": {"page": 2}},
+        )
+
+        response = Response()
+        response._content = b"ok"
+
+        with pytest.raises(TaskDeferred) as first_page:
+            operator.execute(context={})
+        with pytest.raises(TaskDeferred) as next_page:
+            operator.execute_complete(
+                context={},
+                event={"status": "success", "response": HttpResponseSerializer.serialize(response)},
+            )
+
+        assert first_page.value.trigger.json == {"query": "a"}
+        assert next_page.value.trigger.json == {"query": "a"}
+        assert next_page.value.trigger.data == {"page": 2}
+
+    def test_async_request_rejects_unsupported_request_kwargs(self):
+        operator = HttpOperator(
+            task_id="test_HTTP_op",
+            deferrable=True,
+            request_kwargs={"json": {}, "params": {"a": "b"}, "cookies": {}},
+        )
+
+        with pytest.raises(ValueError, match="got: cookies, params"):
+            operator.execute(context={})
+
     def test_async_pagination_with_response_filter(self, requests_mock):
         """The response_filter must receive every accumulated page on the final resume."""
         values = iter([1, 2, 3])

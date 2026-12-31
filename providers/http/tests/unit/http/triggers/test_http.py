@@ -155,6 +155,19 @@ class TestHttpTrigger:
         )
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(("data", "sent"), [({}, None), (None, None), ({"a": "b"}, {"a": "b"})])
+    @mock.patch(HTTP_PATH.format("HttpAsyncHook"), autospec=True)
+    async def test_trigger_sends_json_without_empty_data(self, mock_hook, data, sent, client_response):
+        mock_hook.return_value.run.return_value = client_response
+        classpath, kwargs = HttpTrigger(data=data, json={"query": "a"}).serialize()
+
+        await HttpTrigger(**kwargs).run().asend(None)
+
+        run_kwargs = mock_hook.return_value.run.call_args.kwargs
+        assert run_kwargs["json"] == {"query": "a"}
+        assert run_kwargs["data"] == sent
+
+    @pytest.mark.asyncio
     @mock.patch(HTTP_PATH.format("HttpAsyncHook"), autospec=True)
     async def test_trigger_on_exec_yield_successfully(self, mock_hook, trigger):
         """

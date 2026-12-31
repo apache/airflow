@@ -122,6 +122,7 @@ class HttpTrigger(BaseTrigger):
         For example, ``run(json=obj)`` is passed as
         ``aiohttp.ClientSession().get(json=obj)``.
         2XX or 3XX status codes
+    :param json: Payload to be uploaded as JSON.
     """
 
     def __init__(
@@ -133,6 +134,7 @@ class HttpTrigger(BaseTrigger):
         headers: dict[str, str] | None = None,
         data: dict[str, Any] | str | None = None,
         extra_options: dict[str, Any] | None = None,
+        json: Any = None,
     ):
         super().__init__()
         self.http_conn_id = http_conn_id
@@ -142,12 +144,15 @@ class HttpTrigger(BaseTrigger):
         self.headers = headers
         self.data = data
         self.extra_options = extra_options
+        self.json = json
 
     def serialize(self) -> tuple[str, dict[str, Any]]:
         """Serialize HttpTrigger arguments and classpath."""
+        kwargs = {} if self.json is None else {"json": self.json}
         return (
             "airflow.providers.http.triggers.http.HttpTrigger",
             {
+                **kwargs,
                 "http_conn_id": self.http_conn_id,
                 "method": self.method,
                 "auth_type": serialize_auth_type(self.auth_type),
@@ -193,7 +198,9 @@ class HttpTrigger(BaseTrigger):
             client_response = await hook.run(
                 session=session,
                 endpoint=self.endpoint,
-                data=self.data,
+                # aiohttp rejects data and json together, even when data is an empty dict
+                data=self.data if self.json is None else self.data or None,
+                json=self.json,
                 headers=self.headers,
                 extra_options=self.extra_options,
             )
