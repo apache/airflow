@@ -39,6 +39,11 @@ from airflow.providers.common.compat.version_compat import get_base_airflow_vers
 if TYPE_CHECKING:
     from airflow.sdk import DAG, Context
 
+try:
+    from airflow.sdk.bases.notifier import render_notifier
+except ImportError:  # TODO: Remove when Airflow 3.5.0 is the minimum version
+    render_notifier = None  # type: ignore[assignment]
+
 log = logging.getLogger(__name__)
 
 # How long one notifier may take. The request is already open and can be answered, so a
@@ -126,18 +131,22 @@ def render_notifiers(
     template. A templated object nested in a field renders in place too, so each template field's
     value is deep-copied as well.
     """
-    rendered = []
-    for notifier in notifiers:
-        prepared = copy.copy(notifier)
-        for name in prepared.template_fields:
-            setattr(prepared, name, copy.deepcopy(getattr(prepared, name)))
-        prepared_context: Context = {**context}
-        # The notifier's own fields go in as ``BaseNotifier.__call__`` puts them, before it renders.
-        own_fields = {name: getattr(prepared, name) for name in prepared.template_fields}
-        context_merge(prepared_context, {"task": task, **own_fields})
-        prepared.render_template_fields(prepared_context)
-        rendered.append(RenderedNotifier(prepared, prepared_context))
-    return rendered
+    return [_render_notifier(notifier, context, task=task) for notifier in notifiers]
+
+
+def _render_notifier(notifier: BaseNotifier, context: Context, *, task: object) -> RenderedNotifier:
+    context_merge(task_context := copy.copy(context), {"task": task})
+    if render_notifier is not None:
+        return RenderedNotifier(*render_notifier(notifier, task_context))
+    # TODO: Remove the fallback below when Airflow 3.5.0 is the minimum version
+    # Released versions only have the private methods, and no copy made for rendering. Deep-copy
+    # the template fields, as ``render_notifier`` does, because rendering changes nested values.
+    prepared = copy.copy(notifier)
+    for name in prepared.template_fields:
+        setattr(prepared, name, copy.deepcopy(getattr(prepared, name)))
+    prepared._update_context(task_context)
+    prepared.render_template_fields(task_context)
+    return RenderedNotifier(prepared, task_context)
 
 
 def send_notifications(rendered: Iterable[RenderedNotifier]) -> None:

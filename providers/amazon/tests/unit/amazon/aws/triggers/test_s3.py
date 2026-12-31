@@ -273,8 +273,8 @@ def _head(etag, last_modified=None, size=None):
     return {"ETag": etag, "LastModified": last_modified, "ContentLength": size}
 
 
-async def _collect(trigger, count, timeout=10.0):
-    """Pull up to ``count`` payloads off the trigger, giving up after ``timeout``."""
+async def _collect(trigger, count):
+    """Pull ``count`` payloads off the trigger, giving up after ten seconds."""
     payloads = []
     generator = trigger.run()
     async with aclosing(generator):
@@ -286,7 +286,33 @@ async def _collect(trigger, count, timeout=10.0):
                     return
 
         with suppress(asyncio.TimeoutError):
-            await asyncio.wait_for(pump(), timeout=timeout)
+            await asyncio.wait_for(pump(), timeout=10)
+    return payloads
+
+
+class _StopPolling(Exception):
+    """Raised from the trigger's sleep to end its endless loop."""
+
+
+async def _collect_until_sleep(trigger, number):
+    """
+    Return every payload emitted before the trigger starts its sleep ``number``, without waiting.
+
+    The trigger sleeps after each poll and after each failed read of its state. It saves the state
+    of a poll at the start of the next one, so checking that save takes one more sleep.
+    """
+    payloads = []
+    sleeps = itertools.count(1)
+
+    async def sleep(delay):
+        if next(sleeps) >= number:
+            raise _StopPolling
+
+    with async_mock.patch("airflow.providers.amazon.aws.triggers.s3.asyncio", wraps=asyncio) as mock_asyncio:
+        mock_asyncio.sleep.side_effect = sleep
+        with suppress(_StopPolling):
+            async for event in trigger.run():
+                payloads.append(event.payload)
     return payloads
 
 
@@ -423,7 +449,7 @@ class TestS3KeyUpdateTrigger:
             bucket_name="b", bucket_key="k", poke_interval=0.01, last_seen_etag='"aaa"'
         )
 
-        payloads = await _collect(trigger, 1, timeout=0.2)
+        payloads = await _collect_until_sleep(trigger, 3)
 
         assert payloads == []
         mock_head.assert_awaited()
@@ -456,7 +482,7 @@ class TestS3KeyUpdateTrigger:
         mock_head.return_value = _head(None)
         trigger = S3KeyUpdateTrigger(bucket_name="b", bucket_key="k", poke_interval=0.01)
 
-        payloads = await _collect(trigger, 1, timeout=0.2)
+        payloads = await _collect_until_sleep(trigger, 3)
 
         assert payloads == []
 
@@ -514,7 +540,7 @@ class TestS3KeyUpdateTrigger:
         )
         trigger.asset_state_store = store
 
-        payloads = await _collect(trigger, 1, timeout=0.2)
+        payloads = await _collect_until_sleep(trigger, 3)
 
         assert payloads == []
         if supports_async:
@@ -536,7 +562,7 @@ class TestS3KeyUpdateTrigger:
         trigger = S3KeyUpdateTrigger(bucket_name="b", bucket_key="k", poke_interval=0.01)
         trigger.asset_state_store = store
 
-        payloads = await _collect(trigger, 3, timeout=0.2)
+        payloads = await _collect_until_sleep(trigger, 4)
 
         assert [p["etag"] for p in payloads] == ['"aaa"', '"bbb"']
         key = trigger._watermark_key
@@ -567,7 +593,7 @@ class TestS3KeyUpdateTrigger:
         trigger.asset_state_store = store
         trigger._log = async_mock.MagicMock(spec=logging.Logger)
 
-        payloads = await _collect(trigger, 3, timeout=0.2)
+        payloads = await _collect_until_sleep(trigger, 5)
 
         assert [(p["previous_etag"], p["etag"]) for p in payloads] == [(None, '"aaa"'), ('"aaa"', '"bbb"')]
         assert set_method.call_count == 2
@@ -611,7 +637,7 @@ class TestS3KeyUpdateTrigger:
         trigger = S3KeyUpdateTrigger(bucket_name="b", bucket_key="k", poke_interval=0.01)
         trigger.asset_state_store = store
 
-        payloads = await _collect(trigger, 3, timeout=0.2)
+        payloads = await _collect_until_sleep(trigger, 6)
 
         assert [(p["previous_etag"], p["etag"]) for p in payloads] == [(None, '"aaa"'), (None, '"aaa"')]
         key = trigger._watermark_key
@@ -816,7 +842,7 @@ class TestS3KeyUpdateTrigger:
         trigger.asset_state_store = store
         trigger._log = async_mock.MagicMock(spec=logging.Logger)
 
-        payloads = await _collect(trigger, 1, timeout=0.2)
+        payloads = await _collect_until_sleep(trigger, 3)
 
         assert payloads == []
         assert store.aget.await_count == 2
@@ -838,7 +864,7 @@ class TestS3KeyUpdateTrigger:
         trigger.asset_state_store = store
         trigger._log = async_mock.MagicMock(spec=logging.Logger)
 
-        payloads = await _collect(trigger, 1, timeout=0.2)
+        payloads = await _collect_until_sleep(trigger, 3)
 
         assert payloads == []
         assert store.aget.await_count == 2
@@ -859,7 +885,7 @@ class TestS3KeyUpdateTrigger:
         trigger.asset_state_store = store
         trigger._log = async_mock.MagicMock(spec=logging.Logger)
 
-        payloads = await _collect(trigger, 2, timeout=0.2)
+        payloads = await _collect_until_sleep(trigger, 4)
 
         assert [p["etag"] for p in payloads] == ['"aaa"']
         key = trigger._watermark_key
@@ -952,7 +978,7 @@ class TestS3KeyUpdateTriggerPrefix:
             bucket_name="b", bucket_key="dir/", poke_interval=0.01, max_upload_duration=max_upload_duration
         )
 
-        payloads = await _collect(trigger, 3, timeout=0.3)
+        payloads = await _collect_until_sleep(trigger, 3)
 
         assert [p["bucket_key"] for p in payloads] == expected
 
@@ -973,7 +999,7 @@ class TestS3KeyUpdateTriggerPrefix:
         trigger = S3KeyUpdateTrigger(bucket_name="b", bucket_key="dir/", poke_interval=0.01)
         trigger.asset_state_store = store
 
-        payloads = await _collect(trigger, 2, timeout=0.3)
+        payloads = await _collect_until_sleep(trigger, 4)
 
         assert [p["bucket_key"] for p in payloads] == ["dir/late.csv"]
         assert [c.args[1] for c in store.aset.call_args_list] == [
@@ -1005,7 +1031,7 @@ class TestS3KeyUpdateTriggerPrefix:
         )
         trigger = S3KeyUpdateTrigger(bucket_name="b", bucket_key="dir/", poke_interval=0.01)
 
-        payloads = await _collect(trigger, 2, timeout=0.3)
+        payloads = await _collect_until_sleep(trigger, 3)
 
         assert [(p["bucket_key"], p["previous_etag"]) for p in payloads] == [("dir/old.csv", None)]
 
@@ -1023,7 +1049,7 @@ class TestS3KeyUpdateTriggerPrefix:
         trigger = S3KeyUpdateTrigger(bucket_name="b", bucket_key="dir/", poke_interval=0.01)
         trigger.asset_state_store = store
 
-        await _collect(trigger, 1, timeout=0.1)
+        await _collect_until_sleep(trigger, 2)
 
         assert store.aset.call_args_list[0].args == (
             trigger._watermark_key,
@@ -1080,7 +1106,7 @@ class TestS3KeyUpdateTriggerPrefix:
         )
         trigger = S3KeyUpdateTrigger(bucket_name="b", bucket_key="dir/", poke_interval=0.01)
 
-        payloads = await _collect(trigger, 2, timeout=0.3)
+        payloads = await _collect_until_sleep(trigger, 4)
 
         assert [(p["bucket_key"], p["previous_etag"]) for p in payloads] == [("dir/a.csv", None)]
 
@@ -1091,7 +1117,7 @@ class TestS3KeyUpdateTriggerPrefix:
             bucket_name="b", bucket_key="dir/", poke_interval=0.01, hook_params={"requester_pays": True}
         )
 
-        await _collect(trigger, 1, timeout=0.05)
+        await _collect_until_sleep(trigger, 1)
 
         client.get_paginator.return_value.paginate.assert_called_with(
             Bucket="b", Prefix="dir/", RequestPayer="requester"
@@ -1112,7 +1138,7 @@ class TestS3KeyUpdateTriggerPrefix:
         trigger = S3KeyUpdateTrigger(bucket_name="b", bucket_key="dir/", poke_interval=0.01)
         trigger.asset_state_store = store
 
-        payloads = await _collect(trigger, 2, timeout=0.3)
+        payloads = await _collect_until_sleep(trigger, 5)
 
         assert [p["bucket_key"] for p in payloads] == ["dir/b.csv"]
         key = trigger._watermark_key

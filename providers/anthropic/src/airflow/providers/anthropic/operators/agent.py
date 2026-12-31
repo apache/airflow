@@ -43,6 +43,11 @@ class AnthropicAgentSessionOperator(BaseOperator):
     """
     Run a Managed Agents session against a pre-created agent and environment.
 
+    .. note::
+
+        Experimental: this can change or be removed in a minor release of this provider.
+        See :ref:`howto/stability:anthropic`.
+
     Anthropic runs the agent loop server-side; the worker creates a session, sends the
     initial instruction, and waits for the session to reach a terminal status. In
     deferrable mode it releases the worker slot while a trigger polls the session status.

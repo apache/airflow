@@ -16,13 +16,13 @@
 # under the License.
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import Any
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
 import pytest
 from pydantic import TypeAdapter
 from pydantic_ai.messages import ModelResponse
+from pydantic_ai.models.anthropic import AnthropicModel
+from pydantic_ai.providers.anthropic import AnthropicProvider
 
 from airflow.providers.common.ai.exceptions import LowConfidenceError as ExportedLowConfidenceError
 from airflow.providers.common.ai.policies.decision import (
@@ -39,7 +39,6 @@ from airflow.providers.common.ai.utils.decision import (
     described_choices,
     finalize_record,
     initial_decided_by,
-    picked_key,
     policy_fails,
     policy_record,
     review_reason,
@@ -133,6 +132,13 @@ class TestReviewReason:
     def test_missing_confidence_counts_as_uncertain(self):
         assert review_reason(require_approval=False, threshold=0.7, confidence=None) == "missing_confidence"
 
+    def test_accept_missing_only_waives_a_missing_confidence(self):
+        waived = review_reason(require_approval=False, threshold=0.7, confidence=None, accept_missing=True)
+        low = review_reason(require_approval=False, threshold=0.7, confidence=0.4, accept_missing=True)
+
+        assert waived is None
+        assert low == "below_threshold"
+
 
 class TestPolicyFails:
     @pytest.mark.parametrize(
@@ -143,6 +149,10 @@ class TestPolicyFails:
             ("below_threshold", "review", False),
             ("below_threshold", "fail", True),
             ("missing_confidence", "fail", True),
+            (None, "fallback", False),
+            ("require_approval", "fallback", False),
+            ("below_threshold", "fallback", True),
+            ("missing_confidence", "fallback", True),
         ],
     )
     def test_predicate(self, review, action, expected):
@@ -160,6 +170,10 @@ class TestInitialDecidedBy:
             ("missing_confidence", "review", None),
             ("below_threshold", "fail", "policy"),
             ("missing_confidence", "fail", "policy"),
+            (None, "fallback", "model"),
+            ("require_approval", "fallback", None),
+            ("below_threshold", "fallback", "policy"),
+            ("missing_confidence", "fallback", "policy"),
         ],
     )
     def test_who_decides_at_first_write(self, review, action, expected):
@@ -182,6 +196,13 @@ class TestCheckUncertainAction:
     def test_fail_on_missing_confidence(self):
         with pytest.raises(LowConfidenceError, match="reported no confidence"):
             check_uncertain_action("missing_confidence", "fail", what="t", confidence=None, threshold=0.7)
+
+    @pytest.mark.parametrize(
+        ("review", "confidence"), [("below_threshold", 0.4), ("missing_confidence", None)]
+    )
+    def test_fallback_message_says_no_connection_is_left(self, review, confidence):
+        with pytest.raises(LowConfidenceError, match="No connection is left in fallback_conn_ids to ask"):
+            check_uncertain_action(review, "fallback", what="t", confidence=confidence, threshold=0.7)
 
 
 class TestDescribeConfidence:
@@ -255,57 +276,32 @@ class TestRecords:
         assert BranchOption("x").template_fields == ("description",)
 
 
-@dataclass(frozen=True)
-class _FakeChoice:
-    """pydantic-ai 2.46's ``Choice(description=None, *, value=UNSET)``, as far as the builder uses it."""
-
-    description: str | None = None
-
-
-@dataclass(frozen=True)
-class _FakeChoices:
-    """pydantic-ai 2.46's ``Choices(choices, *, name=None, description=None)``, recording the call shape."""
-
-    choices: Any
-    name: str | None = None
-
-
 class TestDescribedChoices:
-    """CI runs on a pydantic-ai without ``Choices``, so the 2.46+ call shape is pinned against a stand-in."""
+    @pytest.mark.parametrize(
+        ("options", "schema"),
+        [
+            pytest.param(
+                {"b": "Second.", "a": None},
+                {"type": "string", "anyOf": [{"const": "b", "description": "Second."}, {"const": "a"}]},
+                id="described",
+            ),
+            pytest.param({"b": None, "a": None}, {"type": "string", "enum": ["b", "a"]}, id="undescribed"),
+        ],
+    )
+    def test_offers_the_keys_in_order_and_answers_with_the_key(self, options, schema):
+        adapter = TypeAdapter(described_choices("Options", options))
 
-    @patch("airflow.providers.common.ai.utils.decision.Choices", _FakeChoices)
-    @patch("airflow.providers.common.ai.utils.decision.Choice", _FakeChoice)
-    def test_choices_gets_the_keys_with_descriptions_in_order(self):
-        built = described_choices("Options", {"b": "Second.", "a": None})
+        assert adapter.json_schema() == schema
+        assert adapter.validate_python("a") == "a"
 
-        assert built == _FakeChoices({"b": _FakeChoice("Second."), "a": _FakeChoice(None)}, name="Options")
+    def test_described_options_survive_the_anthropic_strict_schema(self):
+        """pydantic-ai has to add a type to each option before the Anthropic SDK transforms the schema."""
+        model = AnthropicModel("claude-haiku-5-5", provider=AnthropicProvider(api_key="test"))
+        schema = TypeAdapter(described_choices("Options", {"b": "Second.", "a": None})).json_schema()
 
-    @patch("airflow.providers.common.ai.utils.decision.Choices", _FakeChoices)
-    @patch("airflow.providers.common.ai.utils.decision.Choice", _FakeChoice)
-    def test_choices_gets_a_plain_list_when_nothing_is_described(self):
-        assert described_choices("Options", {"b": None, "a": None}) == _FakeChoices(
-            ["b", "a"], name="Options"
-        )
+        strict = model.profile["json_schema_transformer"](schema, strict=True).walk()
 
-    @patch("airflow.providers.common.ai.utils.decision.Choices", None)
-    @patch("airflow.providers.common.ai.utils.decision.Choice", None)
-    def test_enum_fallback_keeps_keys_as_values_and_emits_the_described_schema(self):
-        built = described_choices(
-            "Options", {"_sunder_": "Reserved by Enum.", "mro": None, "plain key": None}
-        )
-
-        assert [member.value for member in built] == ["_sunder_", "mro", "plain key"]
-        assert picked_key(built("mro")) == "mro"
-        assert TypeAdapter(built).json_schema()["anyOf"] == [
-            {"const": "_sunder_", "type": "string", "description": "Reserved by Enum."},
-            {"const": "mro", "type": "string"},
-            {"const": "plain key", "type": "string"},
+        assert strict["anyOf"] == [
+            {"type": "string", "enum": ["b"], "description": "Second."},
+            {"type": "string", "enum": ["a"]},
         ]
-
-    @patch("airflow.providers.common.ai.utils.decision.Choices", None)
-    @patch("airflow.providers.common.ai.utils.decision.Choice", None)
-    def test_enum_fallback_without_descriptions_is_a_plain_enum(self):
-        built = described_choices("Options", {"x": None, "y": None})
-
-        assert TypeAdapter(built).json_schema()["enum"] == ["x", "y"]
-        assert picked_key("x") == "x"

@@ -19,8 +19,9 @@ Serialize the Dags of test_dags.yaml with Airflow's own serializer.
 
 Each Dag is built with the Python authoring API and written as ``DagSerialization.to_dict`` returns it,
 keyed by Dag id. ``--receive`` also takes a language SDK's output as Airflow receives it: it fills in the
-Dag fields the SDK leaves to Airflow's config with ``DagSerialization.fill_config_defaults``, writes the
-result, and checks every Dag with ``DagSerialization.validate_serialized_dag``. compare.py runs it as::
+Dag and task defaults the SDK leaves to Airflow's config with ``DagSerialization.fill_config_defaults``,
+writes the result, and checks every Dag with ``DagSerialization.validate_serialized_dag``. compare.py runs
+it as::
 
     uv run --project airflow-core --no-dev python scripts/ci/lang_sdk_serialization/serialize_python.py \
         scripts/ci/lang_sdk_serialization/test_dags.yaml serialized_python.json \
@@ -119,8 +120,16 @@ def build_task(dag: DAG, task: dict[str, Any], group: TaskGroup | None) -> BaseO
         operator = NoopBranchOperator if "branch" in task else NoopOperator
         built = operator(task_id=task_id, dag=dag, task_group=group, **spec)
     if is_teardown:
-        return built.as_teardown(on_failure_fail_dagrun=on_failure_fail_dagrun)
-    return built.as_setup() if is_setup else built
+        built = built.as_teardown(on_failure_fail_dagrun=on_failure_fail_dagrun)
+    elif is_setup:
+        built = built.as_setup()
+    if task.get("dag_result"):
+        # The language SDKs refuse a condition or a switch, which Python's add_result accepts.
+        if "branch" in task:
+            raise ValueError(f"task {task_id!r}: a condition or a switch cannot be a Dag result")
+        # returns_dag_result is not an operator argument: add_result sets it, as @result does.
+        dag.add_result(built.output)
+    return built
 
 
 def build_dag(case: dict[str, Any]) -> DAG:

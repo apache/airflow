@@ -26,12 +26,64 @@
 Changelog
 ---------
 
+9.44.0
+......
+
 .. note::
-  CloudWatch remote log stream names now percent-encode ``%``, ``:``, and ``*`` (for example, ``:`` becomes
-  ``%3A`` instead of ``_``) and hash paths over 460 characters so streams stay distinct and within CloudWatch's
-  512-character limit. Airflow falls back to reading pre-upgrade stream names, so existing logs remain readable
-  in the UI, but external CloudWatch Logs Insights queries and metric or subscription filters matching stream
-  names (such as ``manual__`` and ``scheduled__`` runs) will need to be updated.
+  CloudWatch log stream names now percent-encode ``%``, ``:`` and ``*``. For example, a colon
+  in a run ID now becomes ``%3A`` instead of ``_``. Airflow shortens encoded base names over
+  460 characters and appends a hash. Update external queries and filters that match stream names.
+
+  Airflow looks for the old name only when it cannot find the new stream or prefix. During
+  a rolling upgrade, check both names in CloudWatch if a task's logs appear incomplete.
+
+.. note::
+  The CloudWatch handler now sends buffered logs every five seconds by default.
+  This can increase the number of requests. Set ``send_interval`` to ``60`` in
+  ``[logging] remote_task_handler_kwargs`` to restore the previous interval.
+  A flush timeout logs a warning and leaves the task result unchanged.
+
+.. note::
+  The SQS sensor and trigger now wait for all batches before deleting messages.
+  If a later receive fails, earlier messages remain in the queue. The ``messages`` XCom
+  contains one message per ``MessageId`` with the latest receipt handle, even with
+  ``delete_message_on_reception=False``. Count the returned messages to determine the batch size.
+
+Features
+~~~~~~~~
+
+* ``Lower CloudWatch send interval and warn on flush timeout (#79294)``
+* ``Add 'S3KeyUpdateTrigger' for event-driven scheduling on S3 updates (#74293)``
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Omit invalid S3 inputs from S3ToRedshiftOperator OpenLineage events (#80046)``
+* ``Fix SageMakerNotebookSensor failing on every poke (#79847)``
+* ``Fail Glue job tasks when the job run ends in ERROR or EXPIRED (#78909)``
+* ``Build valid, distinct CloudWatch log stream names within 512 chars (#79300)``
+* ``Preserve Kinesis shard recovery position after triggerer restart (#79391)``
+* ``Guard empty or missing Snapshots in RedshiftHook.get_cluster_snapshot_status() (#79467)``
+* ``Keep CloudWatchRemoteLogIO live across uploads and logging resets (#79298)``
+* ``Fix S3 remote signer sending its URI instead of signer_token (#79440)``
+* ``Fix premature SQS batch deletion in sensors and triggers (#79222)``
+* ``Omit unset optional parameters in RdsCopyDbSnapshotOperator (#79465)``
+
+Misc
+~~~~
+
+* ``Raise the minimum versions of boto3 and botocore to 1.43.39 (#78534)``
+* ``Remove version-gated fallbacks from typing-only executor imports (#79715)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Prepare providers release 2026-12-29 (#80137)``
+   * ``Fix flaky CloudWatch per-stream flush tests (#80007)``
+   * ``Strengthen unspecced mock validation & fix new entries (#79908)``
+   * ``Spec hook mocks in Comprehend and ECS operator tests (#79848)``
+   * ``Add specs to mocks in amazon, anthropic and other provider tests (#79845)``
+   * ``Add autospec to patched mocks in amazon provider tests (#79624)``
+   * ``Fix setup and cleanup assumptions in the Glue system tests (#79394)``
 
 9.43.0
 ......

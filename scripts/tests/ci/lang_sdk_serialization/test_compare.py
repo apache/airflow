@@ -92,6 +92,20 @@ def test_accepts_the_differences_an_sdk_is_allowed():
     assert compare(PYTHON, SDK, DEFAULTS) == []
 
 
+def test_accepts_an_explicit_task_field_at_its_schema_default():
+    sdk = copy.deepcopy(SDK)
+    get_task(sdk, index=1)["owner"] = get_task_defaults()["owner"]
+
+    assert compare(PYTHON, sdk, get_task_defaults()) == []
+
+
+def test_accepts_an_explicit_dag_field_at_its_schema_default():
+    sdk = copy.deepcopy(SDK)
+    sdk["d"]["dag"]["fail_fast"] = False
+
+    assert compare(PYTHON, sdk, get_task_defaults()) == []
+
+
 @pytest.mark.parametrize(
     ("change", "expected"),
     [
@@ -419,8 +433,9 @@ def test_main_fails_when_the_sdk_writes_other_dags_than_it_supports(
     assert mock_run.call_count == 1
     assert (
         "The go SDK wrote the Dags ['d'], but it supports "
-        "['branch', 'derived_gate_names', 'edge_labels', 'group_options', 'literal_inputs', 'loops', "
-        "'map_index_template', 'params', 'retry_policy', 'setup_teardown', 'switch', 'trigger_dag_run'] "
+        "['branch', 'dag_result', 'derived_gate_names', 'edge_labels', 'group_options', 'literal_inputs', "
+        "'loops', 'map_index_template', 'params', 'retry_policy', 'setup_teardown', 'switch', "
+        "'trigger_dag_run'] "
         "and so should write ['branchy', 'd', 'labelled_switch']"
     ) in capsys.readouterr().err
 
@@ -504,6 +519,7 @@ KEY_FEATURES = {
     "trigger_dag_run": {"trigger_dag_run"},
     "literals": {"literal_inputs"},
     "retry_policy": {"retry_policy"},
+    "dag_result": {"dag_result"},
 }
 
 
