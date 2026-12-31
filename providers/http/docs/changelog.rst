@@ -27,6 +27,11 @@
 Changelog
 ---------
 
+.. note::
+  ``HttpOperator`` with ``deferrable=True`` now sends ``request_kwargs["json"]``.
+  Other keys in ``request_kwargs`` were previously ignored on the first request and
+  now raise ``ValueError``. Remove those keys or use ``deferrable=False`` if you need them.
+
 6.5.0
 .....
 

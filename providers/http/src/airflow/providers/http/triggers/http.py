@@ -140,12 +140,6 @@ class HttpTrigger(BaseTrigger):
         self.auth_type = deserialize_auth_type(auth_type)
         self.endpoint = endpoint
         self.headers = headers
-        if json is not None and (method or "").upper() in {"POST", "PUT", "PATCH", "DELETE"}:
-            # requests prefers non-empty form data, but aiohttp rejects even data={} alongside json.
-            if data:
-                json = None
-            else:
-                data = None
         self.data = data
         self.extra_options = extra_options
         self.json = json

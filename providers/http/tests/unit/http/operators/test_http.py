@@ -327,7 +327,6 @@ class TestHttpOperator:
             operator.execute(context={})
         _, kwargs = deferred.value.trigger.serialize()
         assert kwargs["json"] == {}
-        assert kwargs["data"] is None
 
     def test_deferrable_rejects_unsupported_request_kwargs_before_deferring(self):
         operator = HttpOperator(

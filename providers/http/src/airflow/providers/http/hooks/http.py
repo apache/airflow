@@ -780,10 +780,14 @@ class AsyncHttpSession(LoggingMixin):
                 _build_connection_header_middleware(connection_header_names),
                 *other_middlewares,
             )
+        body = data if self.method in {"POST", "PUT", "PATCH", "DELETE"} else None
+        if json is not None:
+            # Match requests: non-empty data wins. aiohttp rejects even data={} alongside json.
+            body, json = (body, None) if body else (None, json)
         return await self._request(
             url,
             params=data if self.method == "GET" else None,
-            data=data if self.method in {"POST", "PUT", "PATCH", "DELETE"} else None,
+            data=body,
             json=json,
             headers=headers,
             auth=self.auth,
