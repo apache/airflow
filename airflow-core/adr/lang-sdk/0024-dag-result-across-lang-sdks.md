@@ -52,7 +52,7 @@ schema's `DagResult` message is the reply to `GetDag` and is unrelated.
    |---|---|
    | TypeScript | `returnsDagResult: true` in the task options |
    | Go | `ReturnsDagResult: true` in `airflow.TaskSpec` |
-   | Java, annotations | `@Airflow.Result` on the `@Airflow.Task` method |
+   | Java, annotations | `@Airflow.Result` on the `@Airflow.Task`, `@Airflow.Setup` or `@Airflow.Teardown` method |
    | Java, interface | `dag.task(...).result()`, interface style only |
 
    TypeScript and Go take `returns_dag_result` off their excluded task keys. Java keeps it off
@@ -64,7 +64,13 @@ schema's `DagResult` message is the reply to `GetDag` and is unrelated.
    inside a loop. It also rejects a result task with `do_xcom_push` off (TypeScript `doXcomPush`, Go
    `DoXComPush`, Java `config("do_xcom_push", false)`). A Python Dag that does this now gets a
    `RemovedInAirflow4Warning`, which Airflow 4 turns into an error. A Lang SDK Dag is rejected now
-   because it has no older Dags to keep working. SDKs add no check of their own.
+   because it has no older Dags to keep working.
+6. **Each SDK refuses some result tasks when the Dag is declared.** A condition, a switch, a loop's
+   gate, a task in a loop's body and a TriggerDagRun task cannot be a result task, so the author
+   learns of it before the Dag processor reads the Dag. Python's `add_result` also refuses a task in
+   a loop. It accepts a branch operator, but the SDKs refuse a condition or a switch: that keeps the
+   interface small, and allowing one later breaks no Dag, where refusing one later would. A
+   TriggerDagRun task returns no value. The Dag processor does not check for a condition or a switch.
 
 ```
 Dag definition / Python Dag --> serialized task: returns_dag_result

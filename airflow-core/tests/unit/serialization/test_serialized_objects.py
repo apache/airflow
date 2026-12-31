@@ -113,6 +113,7 @@ from airflow.serialization.encoders import (
 )
 from airflow.serialization.enums import DagAttributeTypes as DAT, Encoding
 from airflow.serialization.helpers import PartitionMapperNotFound
+from airflow.serialization.json_schema import load_dag_schema_dict
 from airflow.serialization.serialized_objects import (
     BaseSerialization,
     DagSerialization,
@@ -1496,6 +1497,23 @@ class TestRetryPolicySerialization:
         serialized = DagSerialization.serialize_dag(dag)
         deserialized = DagSerialization.deserialize_dag(serialized)
         assert deserialized.task_dict["mapped"].has_retry_policy is False
+
+    def test_has_retry_policy_has_no_schema_default_so_python_hash_is_stable(self):
+        """
+        ``has_retry_policy`` has no schema default, so the hash of an existing Python Dag stays the same.
+
+        The serializer drops a field that equals its schema default, and Python already writes
+        ``has_retry_policy: false`` on every task. A default would drop it, which changes the serialized
+        form and the hash of every existing Python Dag, so each would get a new Dag version on upgrade.
+        """
+        flag_schema = load_dag_schema_dict()["definitions"]["operator"]["properties"]["has_retry_policy"]
+        assert "default" not in flag_schema
+        with SdkDAG(dag_id="test_retry_policy_schema", start_date=DEFAULT_DATE) as dag:
+            BaseOperator(task_id="op")
+
+        task = DagSerialization.to_dict(dag)["dag"]["tasks"][0]["__var"]
+
+        assert task["has_retry_policy"] is False
 
 
 class TestKubernetesImportAvoidance:

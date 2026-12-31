@@ -1010,7 +1010,7 @@ class TestOutletEventAccessors:
         (
             (Asset.ref(name="test"), Asset(name="test")),
             (Asset.ref(name="test1"), Asset(name="test1", uri="test://asset-uri")),
-            (Asset.ref(uri="test://asset-uri"), Asset(uri="test://asset-uri")),
+            (Asset.ref(uri="test://asset-by-uri"), Asset(uri="test://asset-by-uri")),
         ),
     )
     def test__get_item__asset_ref(self, access_key, asset, mock_supervisor_comms):
@@ -3227,7 +3227,7 @@ class TestTriggerAssetStateStoreAccessors:
 
     def test_set_and_delete_write_every_asset(self, mock_supervisor_comms):
         mock_supervisor_comms.send.return_value = OKResponse(ok=True)
-        store = _TriggerAssetStateStoreAccessors([self.A1, AssetUriRef(uri="s3://other"), self.A2])
+        store = _TriggerAssetStateStoreAccessors([self.A1, AssetUriRef(uri="s3://bucket/other"), self.A2])
 
         store.set("etag", "etag-2")
         store.delete("etag")
@@ -3235,10 +3235,10 @@ class TestTriggerAssetStateStoreAccessors:
         assert mock_supervisor_comms.send.call_args_list == [
             mock.call(SetAssetStateStoreByName(name="asset_one", key="etag", value="etag-2")),
             mock.call(SetAssetStateStoreByName(name="asset_two", key="etag", value="etag-2")),
-            mock.call(SetAssetStateStoreByUri(uri="s3://other", key="etag", value="etag-2")),
+            mock.call(SetAssetStateStoreByUri(uri="s3://bucket/other", key="etag", value="etag-2")),
             mock.call(DeleteAssetStateStoreByName(name="asset_one", key="etag")),
             mock.call(DeleteAssetStateStoreByName(name="asset_two", key="etag")),
-            mock.call(DeleteAssetStateStoreByUri(uri="s3://other", key="etag")),
+            mock.call(DeleteAssetStateStoreByUri(uri="s3://bucket/other", key="etag")),
         ]
 
     def test_clear_raises_with_several_assets(self, mock_supervisor_comms):

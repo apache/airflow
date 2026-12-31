@@ -263,9 +263,12 @@ nuanced than `bugfixes only`. We cherry-pick:
 
 * **Bug-fixes** (obviously) - but not all of them - often we might decide to not cherry-pick bug-fixes that are
   not relevant to the latest release or difficult to cherry-pick
-* **CI changes** - we cherry-pick most CI changes because our CI has a lot of dependencies on external factors
-  (such as dependencies, Python versions, etc.) and we want to keep it up-to-date in the bugfix branch to
-  keep CI green and to make latest workflows work in the same way as in the main branch
+* **CI changes** - we bring most CI and dev-tooling changes over because our CI has a lot of dependencies on
+  external factors (such as dependencies, Python versions, etc.) and we want to keep it up-to-date in the
+  bugfix branch to keep CI green and to make latest workflows work in the same way as in the main branch.
+  They are not backported one PR at a time and need no backport label: they are synced in one PR
+  periodically and always before a release, as described in
+  [Syncing CI and dev-tooling changes](README_RELEASE_AIRFLOW.md#syncing-ci-and-dev-tooling-changes-to-vx-y-test)
 * **Documentation changes** - we cherry-pick documentation changes that are relevant to the latest release
   and that help users to understand how to use the latest release. We do not cherry-pick documentation changes
   that refer to features that are added in `main` branch and not in the latest release.

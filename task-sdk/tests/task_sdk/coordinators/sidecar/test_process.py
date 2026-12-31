@@ -59,6 +59,7 @@ from airflow.sdk.coordinators._sidecar.process import (
     _SidecarComms,
     answer_call,
     build_decoder,
+    close_inherited_sockets,
     read_reply,
     serve,
 )
@@ -463,7 +464,8 @@ def test_starts_like_a_task_process(mock_start, uses_exec):
     selector.close()
 
     kwargs = mock_start.call_args.kwargs
-    assert kwargs["target"] is run_task_sidecar
+    # A fresh interpreter inherits no socket, so only a forked process closes them before its target.
+    assert (kwargs["target"] is run_task_sidecar) is uses_exec
     assert kwargs["use_exec"] is uses_exec
     assert kwargs["new_process_group"] is True
     assert kwargs["id"] == task_id
@@ -471,6 +473,29 @@ def test_starts_like_a_task_process(mock_start, uses_exec):
     assert kwargs["selector"] is selector
     assert kwargs["on_ready"] is on_ready
     assert kwargs["on_exit"] is on_exit
+
+
+def test_close_inherited_sockets_closes_what_the_selector_watches_before_the_target_runs():
+    watched, peer = socket.socketpair()
+    seen: list[int] = []
+    with selectors.DefaultSelector() as selector, watched, peer:
+        selector.register(watched, selectors.EVENT_READ)
+
+        close_inherited_sockets(selector, lambda: seen.append(watched.fileno()))()
+
+        assert seen == [-1]
+        # The epoll set is shared with the supervisor, so nothing is unregistered.
+        assert watched in {key.fileobj for key in selector.get_map().values()}
+
+
+def test_close_inherited_sockets_runs_the_target_for_a_closed_selector():
+    selector = selectors.DefaultSelector()
+    selector.close()
+    ran: list[bool] = []
+
+    close_inherited_sockets(selector, lambda: ran.append(True))()
+
+    assert ran == [True]
 
 
 def _service_until(proc: PythonSidecar, done: Any, what: str) -> None:
@@ -497,7 +522,22 @@ class TestPythonSidecarProcess:
         return _make_callback()
 
     @pytest.fixture
-    def sidecar_process(self, on_exit):
+    def selector(self):
+        """The selector of the task that the sidecar serves."""
+        with selectors.DefaultSelector() as selector:
+            yield selector
+
+    @pytest.fixture
+    def runtime_channel(self, selector):
+        """The supervisor's end and the runtime's end of a channel that the task's selector watches."""
+        supervisor_end, runtime_end = socket.socketpair()
+        selector.register(supervisor_end, selectors.EVENT_READ, (lambda sock: True, lambda sock: None))
+        yield supervisor_end, runtime_end
+        supervisor_end.close()
+        runtime_end.close()
+
+    @pytest.fixture
+    def sidecar_process(self, on_exit, selector):
         def handle_request(request: httpx2.Request) -> httpx2.Response:
             if request.url.path == "/connections/xcom_store":
                 return httpx2.Response(
@@ -529,14 +569,13 @@ class TestPythonSidecarProcess:
                 id=uuid7(),
                 client=client,
                 logger=_LOG,
-                selector=selectors.DefaultSelector(),
+                selector=selector,
                 target=run_task_sidecar,
                 on_ready=_make_callback(),
                 on_exit=on_exit,
             )
         yield proc
         proc.close_now()
-        proc.selector.close()
 
     def test_runs_the_calls_and_exits_when_asked(self, sidecar_process, on_exit):
         coordinate = XComCoordinate("dag", "run", "task", uuid7())
@@ -550,6 +589,21 @@ class TestPythonSidecarProcess:
         assert loaded.value == {"__classname__": "builtins.tuple", "__version__": 1, "__data__": [12, 3402.0]}
         assert sidecar_process._exit_code == 0
         on_exit.assert_called_once_with(sidecar_process)
+
+    def test_holds_no_duplicate_of_a_socket_that_the_task_watches(
+        self, runtime_channel, sidecar_process, selector
+    ):
+        supervisor_end, runtime_end = runtime_channel
+        _service_until(sidecar_process, lambda: sidecar_process.is_idle, "The Python sidecar did not ask")
+
+        selector.unregister(supervisor_end)
+        supervisor_end.close()
+
+        # A copy in the sidecar would keep the kernel from closing the socket, so the runtime would never
+        # see the end of its stream.
+        runtime_end.settimeout(5)
+        assert runtime_end.recv(1) == b""
+        assert sidecar_process._exit_code is None
 
     def test_reports_the_error_of_a_failed_call(self, sidecar_process):
         result = _run_call(sidecar_process, PurgeXCom(key="return_value", row={}))

@@ -28,6 +28,7 @@ import yaml
 
 AIRFLOW_ROOT_PATH = Path(__file__).parents[3].resolve()
 AIRFLOW_PROVIDERS_PATH = AIRFLOW_ROOT_PATH / "providers"
+AIRFLOW_DEPRECATED_PROVIDERS_PATH = AIRFLOW_ROOT_PATH / "deprecated-providers"
 AIRFLOW_PROVIDERS_SRC = AIRFLOW_PROVIDERS_PATH / "src"
 PROVIDER_DATA_SCHEMA_PATH = (
     AIRFLOW_ROOT_PATH / "airflow-core" / "src" / "airflow" / "provider.yaml.schema.json"
@@ -68,6 +69,20 @@ def get_all_provider_yaml_paths() -> list[Path]:
 
 
 @cache
+def get_deprecated_provider_yaml_paths() -> list[Path]:
+    """Return provider.yaml files of the providers in ``deprecated-providers``."""
+    return sorted(AIRFLOW_DEPRECATED_PROVIDERS_PATH.glob("**/provider.yaml"))
+
+
+def get_provider_path(provider_id: str) -> Path:
+    """Return the folder of the provider, which is in ``deprecated-providers`` for a deprecated provider."""
+    deprecated_provider_path = AIRFLOW_DEPRECATED_PROVIDERS_PATH.joinpath(*provider_id.split("."))
+    if deprecated_provider_path / "provider.yaml" in get_deprecated_provider_yaml_paths():
+        return deprecated_provider_path
+    return AIRFLOW_PROVIDERS_PATH.joinpath(*provider_id.split("."))
+
+
+@cache
 def _provider_yaml_validator() -> jsonschema.protocols.Validator:
     """Return a validator compiled once for the provider.yaml schema.
 
@@ -81,11 +96,13 @@ def _provider_yaml_validator() -> jsonschema.protocols.Validator:
 
 
 @cache
-def _load_all_provider_yamls() -> tuple[dict[str, Any], ...]:
+def _load_all_provider_yamls(deprecated: bool = False) -> tuple[dict[str, Any], ...]:
     """Parse and validate every provider.yaml once per process, suspended providers included."""
     validator = _provider_yaml_validator()
     result = []
-    for provider_yaml_path in get_all_provider_yaml_paths():
+    for provider_yaml_path in (
+        get_deprecated_provider_yaml_paths() if deprecated else get_all_provider_yaml_paths()
+    ):
         with open(provider_yaml_path) as yaml_file:
             provider = yaml.load(yaml_file, Loader=_YAML_LOADER)
         try:
@@ -116,3 +133,12 @@ def load_package_data(include_suspended: bool = False) -> list[dict[str, Any]]:
         for provider in _load_all_provider_yamls()
         if include_suspended or provider["state"] != "suspended"
     ]
+
+
+def load_deprecated_package_data() -> list[dict[str, Any]]:
+    """
+    Load all data of the providers in ``deprecated-providers``.
+
+    They are not in ``load_package_data``, so that only a build that names them includes them.
+    """
+    return list(_load_all_provider_yamls(deprecated=True))

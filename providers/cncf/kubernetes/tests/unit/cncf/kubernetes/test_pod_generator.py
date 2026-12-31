@@ -313,7 +313,7 @@ class TestPodGenerator:
         result = PodGenerator.reconcile_pods(base_pod, mutator_pod)
         assert base_pod == result
 
-    @mock.patch("airflow.providers.cncf.kubernetes.kubernetes_helper_functions.rand_str")
+    @mock.patch("airflow.providers.cncf.kubernetes.kubernetes_helper_functions.rand_str", autospec=True)
     def test_reconcile_pods(self, mock_rand_str, data_file):
         mock_rand_str.return_value = self.rand_str
         template_file = data_file("pods/generator_base_with_secrets.yaml").as_posix()
@@ -499,7 +499,7 @@ class TestPodGenerator:
         worker_config_result = self.k8s_client.sanitize_for_serialization(worker_config)
         assert sanitized_result == worker_config_result
 
-    @mock.patch("airflow.providers.cncf.kubernetes.kubernetes_helper_functions.rand_str")
+    @mock.patch("airflow.providers.cncf.kubernetes.kubernetes_helper_functions.rand_str", autospec=True)
     def test_construct_pod_attribute_error(self, mock_rand_str, data_file):
         """
         After upgrading k8s library we might get attribute error.
@@ -525,7 +525,7 @@ class TestPodGenerator:
                 scheduler_job_id="uuid",
             )
 
-    @mock.patch("airflow.providers.cncf.kubernetes.kubernetes_helper_functions.rand_str")
+    @mock.patch("airflow.providers.cncf.kubernetes.kubernetes_helper_functions.rand_str", autospec=True)
     def test_ensure_max_identifier_length(self, mock_rand_str, data_file):
         mock_rand_str.return_value = self.rand_str
         pod_template = data_file("pods/generator_base_with_secrets.yaml")

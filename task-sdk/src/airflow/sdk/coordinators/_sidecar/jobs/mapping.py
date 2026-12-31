@@ -22,18 +22,30 @@ The sidecar resolves a mapped stub task's arguments at one map index with the Ta
 resolution, the code a Python task resolves itself with, and tells the supervisor what each argument
 resolved to. It renders no templates, so a ``partial()`` literal stays literal, as it does for an
 unmapped stub.
+
+A Python Dag's task comes from importing its Dag file. A Dag definition has no Python file, so its task
+is rebuilt from the serialized Dag its runtime sends, and the runtime finishes any ``map()`` callables.
 """
 
 from __future__ import annotations
 
 import inspect
 import json
+import re
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal
 
 import structlog
-from pydantic import BaseModel, Field, SerializationInfo, field_serializer, field_validator
+from pydantic import (
+    BaseModel,
+    Field,
+    JsonValue,
+    SerializationInfo,
+    field_serializer,
+    field_validator,
+    model_validator,
+)
 
 from airflow.sdk.api.datamodels._generated import BundleInfo, TaskInstance, TaskInstanceState, TIRunContext
 from airflow.sdk.bases.xcom import BaseXCom
@@ -47,6 +59,8 @@ from airflow.sdk.execution_time.lazy_sequence import LazyXComSequence
 from airflow.sdk.serde import serialize
 
 if TYPE_CHECKING:
+    from typing import Self
+
     from airflow.sdk.api.datamodels._generated import TaskArgBinding
     from airflow.sdk.bases.decorator import DecoratedMappedOperator, DecoratedOperator
     from airflow.sdk.coordinators._sidecar.context import SidecarContext
@@ -74,16 +88,19 @@ class ResolveTaskArgs(SidecarCall[ArgBindingsResult | ArgBindingsFailed]):
     """
     Resolve the arguments of a mapped stub task at one map index.
 
-    The sidecar imports the Dag file of a Python Dag with a stub TaskHandler, and resolves the bindings in
-    ``ti_context`` from the task it finds there. It replies with ``ArgBindingsFailed`` to tell the
+    The task comes from one of two places. For a Python Dag with a stub TaskHandler, ``bundle_info`` and
+    ``dag_rel_path`` name the Dag file, which the sidecar imports. For a Dag definition, ``dag`` is the
+    serialized Dag its runtime sent, and the sidecar rebuilds the task from it. The sidecar resolves the
+    bindings in ``ti_context`` from that task. It replies with ``ArgBindingsFailed`` to tell the
     supervisor how to end a task that cannot be resolved.
     """
 
     type: Literal["ResolveTaskArgs"] = "ResolveTaskArgs"
     ti: TaskInstance
     ti_context: TIRunContext = Field(repr=False)
-    bundle_info: BundleInfo
-    dag_rel_path: str
+    bundle_info: BundleInfo | None = None
+    dag_rel_path: str | None = None
+    dag: dict[str, JsonValue] | None = Field(default=None, repr=False)
 
     @field_serializer("ti_context")
     def _dump_only_the_stored_fields(
@@ -100,27 +117,40 @@ class ResolveTaskArgs(SidecarCall[ArgBindingsResult | ArgBindingsFailed]):
             return value.model_dump()
         return value
 
+    @model_validator(mode="after")
+    def _check_where_the_task_comes_from(self) -> Self:
+        in_file = (self.bundle_info is not None) + (self.dag_rel_path is not None)
+        if in_file == 1:
+            raise ValueError("bundle_info and dag_rel_path come together")
+        if (in_file == 2) == (self.dag is not None):
+            raise ValueError(
+                "Give either the Dag file as bundle_info and dag_rel_path, or the serialized dag"
+            )
+        return self
+
     def get_timeout(self) -> float | None:
         """
         Allow the Dag file's import timeout plus ``CALL_HEADROOM``.
 
         The ``get_dagbag_import_timeout`` policy gets the bundle-relative path here, where the Dag processor
-        passes a full path, so a policy that fails on it falls back to ``[core] dagbag_import_timeout``. The
-        headroom covers the rest of the call: the bundle setup, the upstream XCom reads and the ``map()``
-        callables. An import timeout of 0 or less is no limit.
+        passes a full path, so a policy that fails on it falls back to ``[core] dagbag_import_timeout``. A Dag
+        definition has no Dag file, so building its task gets ``[core] dagbag_import_timeout``. The headroom
+        covers the rest of the call: the bundle setup, the upstream XCom reads and the ``map()`` callables.
+        An import timeout of 0 or less is no limit.
         """
         import_timeout = conf.getfloat("core", "dagbag_import_timeout", fallback=30.0)
-        try:
-            from airflow import settings  # noqa: SDK002
+        if self.dag_rel_path is not None:
+            try:
+                from airflow import settings  # noqa: SDK002
 
-            import_timeout = settings.get_dagbag_import_timeout(self.dag_rel_path)
-        except (ImportError, AttributeError):
-            pass
-        except Exception:
-            log.warning(
-                "The get_dagbag_import_timeout policy failed; using [core] dagbag_import_timeout",
-                exc_info=True,
-            )
+                import_timeout = settings.get_dagbag_import_timeout(self.dag_rel_path)
+            except (ImportError, AttributeError):
+                pass
+            except Exception:
+                log.warning(
+                    "The get_dagbag_import_timeout policy failed; using [core] dagbag_import_timeout",
+                    exc_info=True,
+                )
         return import_timeout + CALL_HEADROOM if import_timeout > 0 else None
 
     def get_fallback(self, error: str) -> ArgBindingsFailed:
@@ -144,23 +174,34 @@ def should_resolve_mapped_bindings(ti: TaskInstance, arg_bindings: Iterable[Task
 
 def resolve_task_args(request: ResolveTaskArgs) -> ArgBindingsResult | ArgBindingsFailed:
     """Resolve the arguments *request* asks for, or say how to end the task when they cannot be."""
-    from airflow.dag_processing.bundles.base import BundleVersionLock  # noqa: SDK002
-
-    bundle = request.bundle_info
     try:
-        # Stale bundle cleanup must keep the Dag's version while its file and map() callables run.
-        with BundleVersionLock(bundle_name=bundle.name, bundle_version=bundle.version):
-            task = load_stub_task(request)
-            entries = resolve_python_dag_bindings(request.ti, request.ti_context, task)
+        entries = _resolve_request(request)
         return ArgBindingsResult.model_validate({"bindings": entries})
     except AirflowSkipException as e:
         return ArgBindingsFailed(outcome="skip", error=str(e))
     except (BindingsMismatchError, AirflowFailException, AirflowSensorTimeout) as e:
         # These fail a Python task without retry when a map() callable raises them, so they do here too.
+        if isinstance(e, BindingsMismatchError) and e.__cause__ is not None:
+            log.warning("Failed to rebuild the task's arguments", task_id=request.ti.task_id, exc_info=e)
         return ArgBindingsFailed(outcome="fail_without_retry", error=str(e))
     except Exception as e:
         log.exception("Failed to resolve the task's arguments", task_id=request.ti.task_id)
         return ArgBindingsFailed(outcome="fail", error=f"{type(e).__name__}: {e}")
+
+
+def _resolve_request(request: ResolveTaskArgs) -> list[dict[str, Any]]:
+    if request.dag is not None:
+        from airflow.sdk.coordinators._dag_definition_mapping import resolve_dag_definition_bindings
+
+        return resolve_dag_definition_bindings(request.ti, request.ti_context, request.dag)
+    from airflow.dag_processing.bundles.base import BundleVersionLock  # noqa: SDK002
+
+    if (bundle := request.bundle_info) is None or request.dag_rel_path is None:
+        raise ValueError("A Python Dag's task needs its bundle and Dag file to be resolved")
+    # Stale bundle cleanup must keep the Dag's version while its file and map() callables run.
+    with BundleVersionLock(bundle_name=bundle.name, bundle_version=bundle.version):
+        task = load_stub_task(request)
+        return resolve_python_dag_bindings(request.ti, request.ti_context, task)
 
 
 def load_stub_task(request: ResolveTaskArgs) -> DecoratedOperator | DecoratedMappedOperator:
@@ -174,6 +215,9 @@ def load_stub_task(request: ResolveTaskArgs) -> DecoratedOperator | DecoratedMap
     from airflow.sdk.execution_time.context import set_current_team_name
     from airflow.sdk.execution_time.task_runner import load_dag_task
 
+    if TYPE_CHECKING:
+        assert request.bundle_info is not None
+        assert request.dag_rel_path is not None
     set_current_team_name(request.ti_context.dag_run.team_name)
     with _airflow_parsing_context_manager(dag_id=request.ti.dag_id, task_id=request.ti.task_id):
         task = load_dag_task(request.bundle_info, request.dag_rel_path, request.ti.dag_id, request.ti.task_id)
@@ -242,7 +286,9 @@ def build_resolution_context(ti: TaskInstance, ti_context: TIRunContext, task: A
     return build_runtime_ti(ti, ti_context, task).get_template_context()
 
 
-def bind_call_arguments(task: Any, context: Context) -> tuple[inspect.BoundArguments, set[str]]:
+def bind_call_arguments(
+    task: Any, context: Context, *, aliases: Mapping[str, str] | None = None
+) -> tuple[inspect.BoundArguments, set[str]]:
     """
     Resolve the arguments *task* is called with at this map index, and bind them to its signature.
 
@@ -252,10 +298,22 @@ def bind_call_arguments(task: Any, context: Context) -> tuple[inspect.BoundArgum
 
     The call is checked against *task*'s callable, so only a stub's own defaults count. A mapped task is
     unmapped first, as a Python task is, so its constructor fills parameters from ``default_args``.
+
+    :param aliases: The name *task*'s signature uses for each stored parameter name, which an
+        ``expand_kwargs()`` dict read from an upstream output still has.
     """
     if task.is_mapped:
         mapped, _ = task._expand_mapped_kwargs(context)
-        task = task.unmap(mapped)
+        if aliases:
+            op_kwargs = mapped["op_kwargs"]
+            mapped = {
+                **mapped,
+                "op_kwargs": {aliases.get(name, name): value for name, value in op_kwargs.items()},
+            }
+        try:
+            task = task.unmap(mapped)
+        except TypeError as e:
+            raise TypeError(_restore_stored_names(str(e), aliases)) from e
     args = [resolve_value(value, context) for value in task.op_args]
     kwargs = {name: resolve_value(value, context) for name, value in task.op_kwargs.items()}
     bound = inspect.signature(task.python_callable).bind_partial(*args, **kwargs)
@@ -264,33 +322,65 @@ def bind_call_arguments(task: Any, context: Context) -> tuple[inspect.BoundArgum
     return bound, given
 
 
+def _restore_stored_names(message: str, aliases: Mapping[str, str] | None) -> str:
+    """Write each placeholder parameter name in *message* as the stored name it stands for."""
+    if not aliases:
+        return message
+    names = {alias: name for name, alias in aliases.items()}
+    pattern = "|".join(re.escape(alias) for alias in sorted(names, key=len, reverse=True))
+    return re.sub(pattern, lambda match: names[match.group()], message)
+
+
 def resolve_value(value: Any, context: Context) -> Any:
     return value.resolve(context) if isinstance(value, ResolveMixin) else value
 
 
 def resolve_entries(
-    task: Any, entries: Sequence[Mapping[str, Any]], context: Context
+    task: Any,
+    entries: Sequence[Mapping[str, Any]],
+    context: Context,
+    *,
+    apply_map_names: Collection[str] = (),
+    overrides: Mapping[int, dict[str, Any]] | None = None,
+    aliases: Mapping[str, str] | None = None,
 ) -> list[dict[str, Any]]:
     """
     Bind each stored entry to what *task* resolves it to at this map index.
 
+    :param apply_map_names: The parameters whose value is the element under a ``map()`` that the runtime
+        applies, which each get ``apply_map``.
+    :param overrides: Bindings built elsewhere, by index of the entry they replace.
+    :param aliases: The name *task*'s signature uses for each stored parameter name, if not the same.
     :raises ArgResolutionError: if an argument has no value at this map index.
     """
-    bound, given = bind_call_arguments(task, context)
-    return [
-        dict(entry) if entry["kind"] == "literal" else build_argument_binding(entry, bound, given)
-        for entry in entries
-    ]
+    bound, given = bind_call_arguments(task, context, aliases=aliases)
+    bindings = []
+    for index, entry in enumerate(entries):
+        if overrides and index in overrides:
+            bindings.append(overrides[index])
+        elif entry["kind"] == "literal":
+            bindings.append(dict(entry))
+        else:
+            binding = build_argument_binding(entry, bound, given, aliases=aliases)
+            if entry["name"] in apply_map_names and binding["kind"] == "literal":
+                binding["apply_map"] = True
+            bindings.append(binding)
+    return bindings
 
 
 def build_argument_binding(
-    entry: Mapping[str, Any], bound: inspect.BoundArguments, given: Collection[str]
+    entry: Mapping[str, Any],
+    bound: inspect.BoundArguments,
+    given: Collection[str],
+    *,
+    aliases: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     """Get the binding for *entry* from the argument it was bound to."""
     name = entry["name"]
-    if name not in bound.arguments:
+    key = aliases.get(name, name) if aliases else name
+    if key not in bound.arguments:
         raise ArgResolutionError(f"Argument {name!r} has no value at this map index")
-    return build_value_binding(entry, bound.arguments[name], from_default=name not in given)
+    return build_value_binding(entry, bound.arguments[key], from_default=key not in given)
 
 
 def build_value_binding(
@@ -324,17 +414,32 @@ def build_literal(entry: Mapping[str, Any], value: Any, *, from_default: bool = 
 
     :raises ArgResolutionError: if *value* is not JSON-serializable.
     """
-    try:
-        json_value = to_json(value)
-        json.dumps(json_value, allow_nan=False)
-    except (TypeError, ValueError) as e:
-        raise ArgResolutionError(f"Argument {entry['name']!r} is not JSON-serializable: {e}") from e
-    binding: dict[str, Any] = {"name": entry["name"], "kind": "literal", "value": json_value}
+    binding: dict[str, Any] = {
+        "name": entry["name"],
+        "kind": "literal",
+        "value": encode_json(entry["name"], value),
+    }
     if (value_schema := entry.get("value_schema")) is not None:
         binding["value_schema"] = value_schema
     if from_default:
         binding["from_default"] = True
     return binding
+
+
+def encode_json(name: str, value: Any) -> Any:
+    """
+    Get *value* of the argument *name* as the JSON the runtime receives.
+
+    :raises ArgResolutionError: if *value* is not JSON-serializable.
+    """
+    try:
+        json_value = to_json(value)
+        json.dumps(json_value, allow_nan=False)
+    except ArgResolutionError:
+        raise
+    except (TypeError, ValueError) as e:
+        raise ArgResolutionError(f"Argument {name!r} is not JSON-serializable: {e}") from e
+    return json_value
 
 
 def to_json(value: Any) -> Any:

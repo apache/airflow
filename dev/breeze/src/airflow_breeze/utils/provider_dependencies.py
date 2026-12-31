@@ -208,6 +208,27 @@ def generate_provider_dependencies_if_needed():
             _force_regenerate_provider_dependencies()
 
 
+def get_cross_provider_dependencies(provider_id: str) -> list[str]:
+    """Return ids of the providers that the provider depends on."""
+    # Lazy import: packages.py depends on this module
+    from airflow_breeze.utils.packages import (
+        LONG_PROVIDERS_PREFIX,
+        get_deprecated_provider_ids,
+        get_provider_requirements,
+        get_short_package_name,
+    )
+
+    if provider_id not in get_deprecated_provider_ids():
+        return get_provider_dependencies()[provider_id]["cross-providers-deps"]
+    # The generated dependencies cover only the providers in the workspace.
+    from packaging.requirements import Requirement
+
+    required_packages = {Requirement(dep).name for dep in get_provider_requirements(provider_id)}
+    return sorted(
+        get_short_package_name(name) for name in required_packages if name.startswith(LONG_PROVIDERS_PREFIX)
+    )
+
+
 def get_related_providers(
     provider_to_check: str,
     upstream_dependencies: bool,
@@ -231,8 +252,7 @@ def get_related_providers(
                 related_providers.add(provider)
     # and providers we use directly
     if downstream_dependencies:
-        for dep_name in get_provider_dependencies()[provider_to_check]["cross-providers-deps"]:
-            related_providers.add(dep_name)
+        related_providers.update(get_cross_provider_dependencies(provider_to_check))
     return related_providers
 
 

@@ -22,7 +22,8 @@
     },
     "favoriteState": "Favorisierter Zustand",
     "favoriteStatePlaceholder": "Favorisierten Zustand auswählen…",
-    "hasImportErrors": "Hat Fehler mein Parsen",
+    "hasAssetSchedule": "Hat Datenset (Asset)-basierte Planung",
+    "hasImportErrors": "Hat Fehler beim Parsen",
     "noTimetableTypesFound": "Keine Zeitplantypen gefunden",
     "paused": {
       "active": "Aktiv",

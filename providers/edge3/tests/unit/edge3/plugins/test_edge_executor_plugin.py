@@ -59,7 +59,7 @@ def test_plugin_active_apiserver():
     with (
         conf_vars({("edge", "api_enabled"): "true"}),
         patch("sys.argv", mock_cli),
-        patch("airflow.providers.edge3.models.db.check_db_manager_config"),
+        patch("airflow.providers.edge3.models.db.check_db_manager_config", autospec=True),
     ):
         importlib.reload(edge_executor_plugin)
 
@@ -81,7 +81,7 @@ def test_plugin_active_apiserver():
 def test_plugin_active_non_apiserver():
     with (
         conf_vars({("edge", "api_enabled"): "true"}),
-        patch("airflow.providers.edge3.models.db.check_db_manager_config"),
+        patch("airflow.providers.edge3.models.db.check_db_manager_config", autospec=True),
     ):
         importlib.reload(edge_executor_plugin)
 

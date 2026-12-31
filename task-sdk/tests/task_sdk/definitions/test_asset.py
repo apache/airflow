@@ -429,6 +429,23 @@ def test_normalize_uri_valid_uri(mock_get_normalized_scheme):
     assert asset.normalized_uri == "valid_aip60_uri"
 
 
+@pytest.mark.parametrize(
+    ("uri", "normalized"),
+    [
+        ("s3://partner/feed/", "s3://partner/feed"),
+        ("S3://partner/feed?b=2&a=1#top", "s3://partner/feed?a=1&b=2"),
+        (ObjectStoragePath("file:///tmp/feed/"), "file:///tmp/feed"),
+    ],
+)
+def test_asset_uri_ref_normalizes_uri_as_asset_does(uri, normalized):
+    assert Asset.ref(uri=uri).uri == Asset(uri=uri).uri == normalized
+
+
+def test_asset_uri_ref_rejects_reserved_scheme():
+    with pytest.raises(ValueError, match="Asset scheme 'airflow' is reserved"):
+        Asset.ref(uri="airflow://partner/feed")
+
+
 class TestAssetUniqueKey:
     def test_to_asset(self):
         assert AssetUniqueKey(name="test", uri="test://test/").to_asset() == Asset(

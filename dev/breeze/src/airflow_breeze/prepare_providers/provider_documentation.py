@@ -199,16 +199,16 @@ def classification_result(provider_id, changed_files):
         return "other"
 
     def is_doc(f):
-        return re.match(r"^providers/.+/docs/", f) and f.endswith(".rst")
+        return re.match(r"^(deprecated-)?providers/.+/docs/", f) and f.endswith(".rst")
 
     def is_not_shipped(f):
         # tests, example DAGs and dev/ (local-only tooling such as simulators, generators, etc.) are
         # never part of the sdist (see the provider's `[tool.flit.sdist] include` list), so changes
         # confined to these paths have no PyPI-facing impact.
         return (
-            re.match(r"^providers/.+/tests/", f)
-            or re.match(r"^providers/.+/src/airflow/providers/.+/example_dags/", f)
-            or re.match(r"^providers/.+/dev/", f)
+            re.match(r"^(deprecated-)?providers/.+/tests/", f)
+            or re.match(r"^(deprecated-)?providers/.+/src/airflow/providers/.+/example_dags/", f)
+            or re.match(r"^(deprecated-)?providers/.+/dev/", f)
         )
 
     all_docs = all(is_doc(f) for f in changed_files)

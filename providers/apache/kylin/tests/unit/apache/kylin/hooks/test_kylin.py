@@ -21,6 +21,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from kylinpy.exceptions import KylinCubeError
+from kylinpy.job import KylinJob
 
 from airflow.providers.apache.kylin.hooks.kylin import KylinHook
 from airflow.providers.common.compat.sdk import AirflowException
@@ -32,14 +33,12 @@ class TestKylinHook:
     def setup_method(self) -> None:
         self.hook = KylinHook(kylin_conn_id="kylin_default", project="learn_kylin")
 
-    @patch("kylinpy.Kylin.get_job")
+    @patch("kylinpy.Kylin.get_job", autospec=True)
     def test_get_job_status(self, mock_job):
-        job = MagicMock()
-        job.status = "ERROR"
-        mock_job.return_value = job
+        mock_job.return_value = MagicMock(spec=KylinJob, status="ERROR")
         assert self.hook.get_job_status("123") == "ERROR"
 
-    @patch("kylinpy.Kylin.get_datasource")
+    @patch("kylinpy.Kylin.get_datasource", autospec=True)
     def test_cube_run(self, cube_source):
         class MockCubeSource:
             def invoke_command(self, command, **kwargs):
