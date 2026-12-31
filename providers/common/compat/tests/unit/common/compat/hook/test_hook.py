@@ -21,7 +21,7 @@ from unittest import mock
 import pytest
 
 from airflow.providers.common.compat.hook import get_async_hook
-from airflow.providers.common.compat.sdk import BaseHook
+from airflow.providers.common.compat.sdk import BaseHook, Connection
 
 _MOCK_HOOK = mock.MagicMock(spec=BaseHook)
 
@@ -35,7 +35,16 @@ class MockAgetBaseHook:
 
 class MockBaseHook:
     def __init__(self, *args, **kwargs):
-        self.get_hook = mock.MagicMock(return_value=_MOCK_HOOK)
+        self.get_hook = mock.create_autospec(self.get_hook, return_value=_MOCK_HOOK)
+
+    def get_hook(self, conn_id: str, hook_params: dict | None = None): ...
+
+
+class MockLegacyBaseHook:
+    def __init__(self, *args, **kwargs):
+        connection = mock.create_autospec(Connection, instance=True)
+        connection.get_hook.return_value = _MOCK_HOOK
+        self.get_connection = mock.create_autospec(BaseHook.get_connection, return_value=connection)
 
 
 class TestGetAsyncHook:
@@ -48,9 +57,21 @@ class TestGetAsyncHook:
         mock_hook_class.aget_hook.assert_called_once_with(conn_id="test_conn", hook_params=hook_params)
 
     @pytest.mark.parametrize("hook_params", [None, {"key": "value"}])
+    @mock.patch("airflow.providers.common.compat.hook.AIRFLOW_V_3_0_PLUS", True)
     @mock.patch("airflow.providers.common.compat.hook.BaseHook", new_callable=MockBaseHook)
     @pytest.mark.asyncio
     async def test_get_async_hook_falls_back_to_get_hook(self, mock_hook_class, hook_params):
         result = await get_async_hook("test_conn", hook_params=hook_params)
         assert result is _MOCK_HOOK
         mock_hook_class.get_hook.assert_called_once_with(conn_id="test_conn", hook_params=hook_params)
+
+    @pytest.mark.parametrize("hook_params", [None, {"key": "value"}])
+    @mock.patch("airflow.providers.common.compat.hook.AIRFLOW_V_3_0_PLUS", False)
+    @mock.patch("airflow.providers.common.compat.hook.BaseHook", new_callable=MockLegacyBaseHook)
+    @pytest.mark.asyncio
+    async def test_get_async_hook_uses_legacy_connection(self, mock_hook_class, hook_params):
+        result = await get_async_hook("test_conn", hook_params=hook_params)
+
+        assert result is _MOCK_HOOK
+        mock_hook_class.get_connection.assert_called_once_with("test_conn")
+        mock_hook_class.get_connection.return_value.get_hook.assert_called_once_with(hook_params=hook_params)

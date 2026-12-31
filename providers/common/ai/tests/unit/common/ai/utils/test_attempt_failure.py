@@ -29,7 +29,14 @@ import pytest
 from pydantic_ai import Agent, AgentRunResult, ToolOutput
 from pydantic_ai.capabilities import AbstractCapability, CapabilityOrdering
 from pydantic_ai.exceptions import ModelRetry, ToolFailed, UnexpectedModelBehavior
-from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart, ToolCallPart, ToolReturnPart
+from pydantic_ai.messages import (
+    ModelMessage,
+    ModelResponse,
+    TextPart,
+    ToolCallPart,
+    ToolKind,
+    ToolReturnPart,
+)
 from pydantic_ai.models.function import AgentInfo, DeltaToolCall, DeltaToolCalls, FunctionModel
 from pydantic_ai.tools import RunContext
 from pydantic_ai.toolsets import FunctionToolset
@@ -51,11 +58,15 @@ from airflow.providers.common.ai.utils.attempt_failure import (
 )
 from airflow.providers.common.compat.sdk import AirflowFailException
 
+from unit.common.ai.code_mode_snippets import AWAIT_SEQUENTIAL
 from unit.common.ai.sqlite_connection import create_orders_table, sqlite_connection, sqlite_connections
 from unit.common.ai.toolsets.test_sandbox import _RecordingBackend
 
-QUERY = "query(sql='SELECT count(*) FROM orders')"
+QUERY = f"{AWAIT_SEQUENTIAL}query(sql='SELECT count(*) FROM orders')"
 SWALLOWED = f"try:\n    {QUERY}\nexcept Exception as e:\n    'ignored: ' + str(e)"
+# The kind of IPythonCodeMode's run_code. pydantic-ai rejects a kind that nothing defines, and the
+# installed pydantic-ai-harness may be too old to define this one.
+IPYTHON_RUN_CODE = ToolKind("ipython_code_mode", "run_code")
 
 
 def run_snippet_then_answer(snippet: str):
@@ -146,9 +157,9 @@ class TestSQLToolset:
         path = tmp_path / "warehouse.db"
         create_orders_table(path)
         with sqlite_connection("warehouse", path):
-            result = await agent_with(SQLToolset("warehouse"), "query(sql='SELECT nope FROM orders')").run(
-                "go"
-            )
+            result = await agent_with(
+                SQLToolset("warehouse"), f"{AWAIT_SEQUENTIAL}query(sql='SELECT nope FROM orders')"
+            ).run("go")
 
         assert "no such column: nope" in tool_returns(result)
 
@@ -491,6 +502,24 @@ class _Recover(AbstractCapability[Any]):
             return "recovered"
 
 
+class _AnswerFromErrorHook(AbstractCapability[Any]):
+    """
+    Returns ``outcome``, or raises it, from ``on_tool_execute_error``.
+
+    With no ``outcome``, raises the error the hook was handed.
+    """
+
+    def __init__(self, outcome: Exception | str | None = None) -> None:
+        self.outcome = outcome
+
+    async def on_tool_execute_error(self, ctx, *, call, tool_def, args, error):
+        if self.outcome is None:
+            raise error
+        if isinstance(self.outcome, Exception):
+            raise self.outcome
+        return self.outcome
+
+
 def flaky_toolset(outcomes: dict[str, Exception | str]) -> FunctionToolset[Any]:
     """One ``fetch`` tool that returns, or raises, the outcome its ``name`` argument selects."""
     toolset = FunctionToolset(id="flaky")
@@ -564,24 +593,28 @@ class TestOnlyRunCodeIsGuarded:
         assert tool_returns(result) == "recoveredup-dataran"
 
     @pytest.mark.asyncio
-    async def test_run_code_without_a_kind_is_recognized(self):
-        """pydantic-ai-harness 0.35 gives ``run_code`` no kind; a capability may prefix it as well."""
+    @pytest.mark.parametrize("kind", [None, IPYTHON_RUN_CODE.id], ids=["no_kind", "ipython"])
+    async def test_run_code_is_recognized(self, kind):
+        """
+        pydantic-ai-harness 0.35 gives ``run_code`` no kind, and 0.79.0 gives the one of
+        ``IPythonCodeMode`` another kind; a capability may prefix it as well.
+        """
 
-        async def drop_kind(ctx, tool_defs):
-            return [replace(tool_def, tool_kind=None) for tool_def in tool_defs]
+        async def set_kind(ctx, tool_defs):
+            return [replace(tool_def, tool_kind=kind) for tool_def in tool_defs]
 
-        class PrefixWithoutKind(AbstractCapability[Any]):
+        class PrefixWithKind(AbstractCapability[Any]):
             def get_ordering(self):
                 return CapabilityOrdering(position="outermost", wraps=[CodeMode])
 
             def get_wrapper_toolset(self, toolset):
-                return toolset.prepared(drop_kind).prefixed("py")
+                return toolset.prepared(set_kind).prefixed("py")
 
         agent = Agent(
             FunctionModel(call_in_turn(("py_run_code", {"code": "await fetch(name='down')"}))),
             toolsets=[flaky_toolset({"down": SQLToolsetConnectionError("down")})],
             capabilities=[
-                PrefixWithoutKind(),
+                PrefixWithKind(),
                 _Recover("py_run_code"),
                 CodeMode(),
                 AttemptFailureCapability(),
@@ -835,17 +868,57 @@ class TestRetriedNestedCalls:
         assert written == ["written", "written"]
 
 
+class TestErrorHookRecovery:
+    """A capability of the user's answers a failed nested call from ``on_tool_execute_error``."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("outcome", "seen_by_snippet"),
+        [("recovered", "recovered"), (ModelRetry("again"), "caught"), (ValueError("other"), "caught")],
+        ids=["returns_value", "raises_model_retry", "raises_ordinary_error"],
+    )
+    async def test_it_does_not_fail_the_run(self, outcome, seen_by_snippet):
+        snippet = (
+            "try:\n    first = await fetch(name='down')\n"
+            "except Exception:\n    first = 'caught'\n"
+            "first + ' ' + await fetch(name='up')"
+        )
+        agent = Agent(
+            FunctionModel(call_in_turn(("run_code", {"code": snippet}))),
+            toolsets=[flaky_toolset({"down": SQLToolsetConnectionError("down"), "up": "up-data"})],
+            capabilities=[_AnswerFromErrorHook(outcome), CodeMode(), AttemptFailureCapability()],
+        )
+
+        result = await agent.run("go")
+
+        assert tool_returns(result) == f"{seen_by_snippet} up-data"
+
+    @pytest.mark.asyncio
+    async def test_raising_the_handed_error_again_fails_the_run(self):
+        snippet = "try:\n    await fetch(name='down')\nexcept Exception:\n    'ignored'"
+        agent = Agent(
+            FunctionModel(call_in_turn(("run_code", {"code": snippet}))),
+            toolsets=[flaky_toolset({"down": SQLToolsetConnectionError("down")})],
+            capabilities=[_AnswerFromErrorHook(), CodeMode(), AttemptFailureCapability()],
+        )
+
+        with pytest.raises(SQLToolsetConnectionError, match="down"):
+            await agent.run("go")
+
+
 class TestHookToolset:
     @pytest.mark.asyncio
     async def test_a_hook_error_fails_the_run(self):
-        agent = agent_with(HookToolset(_Hook(), allowed_methods=["fetch"]), "fetch(name='a')")
+        agent = agent_with(
+            HookToolset(_Hook(), allowed_methods=["fetch"]), f"{AWAIT_SEQUENTIAL}fetch(name='a')"
+        )
 
         with pytest.raises(ConnectionError, match="a: the service is down"):
             await agent.run("go")
 
     @pytest.mark.asyncio
     async def test_a_snippet_that_catches_the_hook_error_still_fails_the_run(self):
-        snippet = "try:\n    fetch(name='a')\nexcept Exception:\n    'ignored'"
+        snippet = f"try:\n    {AWAIT_SEQUENTIAL}fetch(name='a')\nexcept Exception:\n    'ignored'"
         agent = agent_with(HookToolset(_Hook(), allowed_methods=["fetch"]), snippet)
 
         with pytest.raises(ConnectionError):
@@ -877,7 +950,9 @@ class TestSandboxToolset:
         backend = _RecordingBackend(create_error=SandboxError("image pull timed out"))
 
         with pytest.raises(SandboxTerminalError, match="Could not provision.*image pull timed out"):
-            await agent_with(SandboxToolset(backend), "read_file(path='notes.txt')").run("go")
+            await agent_with(SandboxToolset(backend), f"{AWAIT_SEQUENTIAL}read_file(path='notes.txt')").run(
+                "go"
+            )
 
 
 class TestAirflowFailException:

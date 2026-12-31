@@ -178,4 +178,5 @@ through ``airflow_tools()``, which returns them as framework-neutral
 run there is no real ``RunContext``: ``ctx.deps`` is ``None`` and ``ctx.model`` is a
 stand-in, and only ``ctx.retry`` and ``ctx.max_retries`` are kept per tool, with
 ``max_retries`` set to ``1``. A toolset meant for other frameworks should read nothing
-else from ``ctx``.
+else from ``ctx``. When a tool returns a ``ToolReturn``, only its ``return_value`` is
+passed on; its ``content`` and ``metadata`` are not.

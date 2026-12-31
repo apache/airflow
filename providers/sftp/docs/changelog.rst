@@ -30,9 +30,17 @@ Changelog
 7.0.1
 .....
 
+.. note::
+  When the remote path is a symbolic link, ``SFTPHookAsync.retrieve_file`` now
+  downloads the target contents to the local path. If your task needs a local
+  symbolic link, create it explicitly after downloading the file.
+
 Bug Fixes
 ~~~~~~~~~
 
+* ``Fix SFTP pattern timestamp comparisons with non-UTC settings (#73386)``
+* ``Close SSH connection when SFTPClientPool fails to start SFTP (#79798)``
+* ``Download files whose size the server omits in SFTPHookAsync (#79722)``
 * ``Stream remote content in SFTPHookAsync.retrieve_file for path targets (#78268)``
 
 Doc-only
@@ -42,6 +50,8 @@ Doc-only
 
 .. Below changes are excluded from the changelog. Move them to
    appropriate section above if needed. Do not delete the lines(!):
+   * ``[main] Upgrade important CI environment (#78534)``
+   * ``Prepare providers release 2026-12-18 (#79320)``
    * ``Prepare providers release 2026-12-01 (#77912)``
    * ``[main] Upgrade important CI environment (#76278)``
    * ``Remove duplicate SFTP missing-file sensor test (#75901)``
