@@ -51,7 +51,6 @@ interface HostOptions {
   readonly rescheduleCount?: number;
   readonly firstRescheduleStart?: string;
   readonly settings?: RetrySettings;
-  readonly stopped?: boolean;
 }
 
 function makeHost(options: HostOptions = {}) {
@@ -79,7 +78,6 @@ function makeHost(options: HostOptions = {}) {
     ctx,
     client: fakeOf<CoordinatorClient>({ getTaskRescheduleStartDate }),
     ...(options.settings && { retrySettings: options.settings }),
-    ...(options.stopped !== undefined && { stopped: () => options.stopped === true }),
   };
   return { host, logs, ctx, getTaskRescheduleStartDate };
 }
@@ -225,27 +223,6 @@ describe("handleFailure", () => {
       });
     });
 
-    it("still asks it for a task that timed out, as Python asks it for AirflowTaskTimeout", async () => {
-      const policy = vi.fn(() => RetryDecision.retry({ reason: "after the timeout" }));
-      const { host } = makeHost({ settings: { policy }, stopped: false });
-
-      expect(await handleFailure(host, new Error("timed out"))).toMatchObject({
-        type: "RetryTask",
-        retry_reason: "after the timeout",
-      });
-    });
-
-    it("does not ask it for a task Airflow stopped, as Python does not", async () => {
-      const policy = vi.fn(() => RetryDecision.fail("never asked"));
-      const { host } = makeHost({ settings: { policy }, stopped: true });
-
-      expect(await handleFailure(host, new Error("Task aborted by SIGTERM"))).toEqual({
-        type: "RetryTask",
-        end_date: NOW.toISOString(),
-      });
-      expect(policy).not.toHaveBeenCalled();
-    });
-
     it("falls back to the standard logic for a policy that throws", async () => {
       const policy: RetryPolicyFn = () => {
         throw new Error("bug in the policy");
@@ -311,6 +288,10 @@ describe("handleFailure", () => {
     it.each([
       ["7", 7_000],
       [" +7 ", 7_000],
+      ["7.0", 7_000],
+      ["7e1", 70_000],
+      [".7e1", 7_000],
+      ["1_000", 1_000_000],
       [undefined, 300_000],
       ["", 300_000],
     ])(
@@ -350,6 +331,18 @@ describe("handleFailure", () => {
       expect(getTaskRescheduleStartDate).not.toHaveBeenCalled();
     });
 
+    it("does not read [core] default_task_retries when the run context has the first date", async () => {
+      vi.stubEnv("AIRFLOW__CORE__DEFAULT_TASK_RETRIES", "3.5");
+      const { host, getTaskRescheduleStartDate } = makeHost({
+        settings: { policy: reschedule({ rescheduleTimeout: 600 }) },
+        rescheduleCount: 1,
+        firstRescheduleStart: new Date(NOW.getTime() - 60_000).toISOString(),
+      });
+
+      expect(await handleFailure(host, new Error("x"))).toMatchObject({ type: "RescheduleTask" });
+      expect(getTaskRescheduleStartDate).not.toHaveBeenCalled();
+    });
+
     it("asks the supervisor for the first date of try max_tries - retries + 1 otherwise", async () => {
       const { host, getTaskRescheduleStartDate } = makeHost({
         settings: { policy: reschedule({ rescheduleTimeout: 600 }), retries: 2 },
@@ -367,6 +360,7 @@ describe("handleFailure", () => {
 
     it.each([
       ["2", 1],
+      ["2.0", 1],
       ["2147483647", 2 - 2147483647 + 1],
       [undefined, 3],
       ["", 3],
@@ -388,6 +382,7 @@ describe("handleFailure", () => {
 
     it.each([
       ["AIRFLOW__CORE__DEFAULT_TASK_RETRIES", "two", "a whole number", { rescheduleTimeout: 600 }],
+      ["AIRFLOW__CORE__DEFAULT_TASK_RETRIES", "3.5", "a whole number", { rescheduleTimeout: 600 }],
       [
         "AIRFLOW__CORE__DEFAULT_TASK_RETRIES",
         "-2147483649",

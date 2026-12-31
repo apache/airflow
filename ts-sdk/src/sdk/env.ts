@@ -27,17 +27,25 @@ export function getBooleanEnv(name: string, fallback: boolean): boolean {
   throw new Error(`${name} is ${JSON.stringify(raw)}, which is not a boolean; use true or false`);
 }
 
+const DIGITS = String.raw`\d(?:_?\d)*`;
+// Python's float() literal, which conf.getint falls back to: "3.0" and "1e3" are whole numbers.
+const DECIMAL = new RegExp(
+  `^[+-]?(?:${DIGITS}(?:\\.(?:${DIGITS})?)?|\\.${DIGITS})(?:[eE][+-]?${DIGITS})?$`,
+);
+
 /**
  * Internal: a whole-number Airflow option from the environment, or undefined when it is unset or
- * empty. A value that is not a whole number in the 32-bit integer range throws an error that says
+ * empty. It takes what Python's `conf.getint` takes: an integer, or a decimal with a whole value
+ * such as `3.0`. Any other value, or one outside the 32-bit integer range, throws an error that says
  * the option is not `kind`.
  */
 export function getIntegerEnv(name: string, kind: string): number | undefined {
   const raw = process.env[name];
   if (raw === undefined || raw.trim() === "") return undefined;
-  const value = /^[+-]?\d+$/.test(raw.trim()) ? Number(raw.trim()) : Number.NaN;
-  if (!(value >= -2147483648 && value <= 2147483647)) {
+  const text = raw.trim();
+  const value = DECIMAL.test(text) ? Number(text.replace(/_/g, "")) : Number.NaN;
+  if (!(Number.isInteger(value) && value >= -2147483648 && value <= 2147483647)) {
     throw new Error(`${name} is ${JSON.stringify(raw)}, which is not ${kind}`);
   }
-  return value;
+  return value === 0 ? 0 : value;
 }

@@ -416,15 +416,16 @@ export function retryChainOf(policy: ChainPolicy): readonly RetryPolicy[] {
  *
  * A policy is asked about an error of the task's handler, of reading its arguments, of a
  * `triggerDagRun` or human-in-the-loop task, and of the `until` handler of a loop's gate, and about
- * a task that ran past its `executionTimeout`. It is not asked when Airflow stops the task, and such
- * a task takes its `retries`. Nor is it asked when the gate of a loop fails on its own, which is
- * never retried. A policy that throws, or returns something that is not a decision, counts as
+ * a task that ran past its `executionTimeout`. It is also asked, as in Python, about the error a
+ * task throws after Airflow stops it. It is not asked when the gate of a loop fails on its own, which
+ * is never retried. A policy that throws, or returns something that is not a decision, counts as
  * `default`, and a chain asks its next policy.
  *
  * A policy runs once the task's handler has returned or thrown. After an `executionTimeout`, it runs
  * when the handler finishes or Airflow's SIGTERM arrives, and the runtime exits 30 seconds after the
  * SIGTERM, sooner when `[core] killed_task_cleanup_time` is shorter, so keep it quick. A handler that
- * has not finished then is left running beside its policy.
+ * has not finished then is left running beside its policy. The same 30 seconds apply after any
+ * SIGTERM, not only one after a timeout, so a policy still running then gives no decision.
  */
 export type RetryPolicy = RetryPolicyFn | RulesPolicy | ChainPolicy;
 

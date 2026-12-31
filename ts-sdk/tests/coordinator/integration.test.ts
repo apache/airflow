@@ -3584,8 +3584,10 @@ describe("coordinator runtime integration", () => {
       });
     });
 
-    it("is not asked for a task Airflow stopped, as Python does not ask it", async () => {
-      const policy = vi.fn(() => RetryDecision.fail("must not run"));
+    it("is asked about the error of a task Airflow stopped, as Python's is", async () => {
+      const policy = vi.fn((error: unknown) =>
+        RetryDecision.fail(`stopped: ${(error as Error).message}`),
+      );
       declareDag(policy);
       testDag.task("stopped", async () => {
         process.emit("SIGTERM");
@@ -3596,8 +3598,12 @@ describe("coordinator runtime integration", () => {
         makeStartupDetails("stopped", "test_dag", "r1", retryable),
       );
 
-      expectFailureLogged(result, "RetryTask", "interrupted");
-      expect(policy).not.toHaveBeenCalled();
+      expect(result.firstResponse!.body).toMatchObject({
+        type: "TaskState",
+        state: "failed",
+        retry_reason: "stopped: interrupted",
+      });
+      expect(policy).toHaveBeenCalledOnce();
     });
 
     it("leaves a stub TaskHandler to the task's retries, since it can have no policy", async () => {

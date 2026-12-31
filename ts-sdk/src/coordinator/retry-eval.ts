@@ -146,31 +146,30 @@ export async function evaluatePolicy(
     } catch (thrown) {
       const raised = describeError(thrown);
       deps.log.error("Retry policy raised", {
+        task_id: ctx.ti.taskId,
         policy: name,
         error: raised.message,
         stack: raised.stack,
       });
       return defaultWith(`raised ${raised.errorTypes[0]}`);
     }
-    return checked(returned, name, deps);
+    return checked(returned, name, ctx, deps);
   }
 
   if (policy instanceof RulesPolicy) {
-    for (const rule of retryRulesOf(policy)) {
-      const { errors, matchSubclasses, decision } = retryRuleForm(rule);
-      const matched =
-        errors === undefined ||
-        errors.some((cls) =>
-          matchSubclasses
-            ? err instanceof cls
-            : typeof err === "object" &&
-              err !== null &&
-              Object.getPrototypeOf(err)?.constructor === cls,
-        );
-      if (matched)
-        return withReason(decision, reasonOr(decision, `Matched rule for ${error.errorTypes[0]}`));
+    try {
+      return matchRules(policy, err, error);
+    } catch (thrown) {
+      // An error class's `Symbol.hasInstance` can throw.
+      const raised = describeError(thrown);
+      deps.log.error("Retry policy raised", {
+        task_id: ctx.ti.taskId,
+        policy: name,
+        error: raised.message,
+        stack: raised.stack,
+      });
+      return defaultWith(`raised ${raised.errorTypes[0]}`);
     }
-    return DEFAULT_DECISION;
   }
 
   // A chain: the first decision other than `default` wins.
@@ -191,10 +190,34 @@ export async function evaluatePolicy(
   return defaultWith(`no policy decided (${trail.join("; ")})`);
 }
 
-function checked(returned: unknown, name: string, deps: PolicyDeps): RetryDecision {
+function matchRules(policy: RulesPolicy, err: unknown, error: ErrorDescription): RetryDecision {
+  for (const rule of retryRulesOf(policy)) {
+    const { errors, matchSubclasses, decision } = retryRuleForm(rule);
+    const matched =
+      errors === undefined ||
+      errors.some((cls) =>
+        matchSubclasses
+          ? err instanceof cls
+          : typeof err === "object" &&
+            err !== null &&
+            Object.getPrototypeOf(err)?.constructor === cls,
+      );
+    if (matched)
+      return withReason(decision, reasonOr(decision, `Matched rule for ${error.errorTypes[0]}`));
+  }
+  return DEFAULT_DECISION;
+}
+
+function checked(
+  returned: unknown,
+  name: string,
+  ctx: RetryContext,
+  deps: PolicyDeps,
+): RetryDecision {
   const decision = validateDecision(returned);
   if (decision !== undefined) return decision;
   deps.log.error("Retry policy returned something that is not a valid decision", {
+    task_id: ctx.ti.taskId,
     policy: name,
     returned: describeReturned(returned),
   });
@@ -416,10 +439,9 @@ async function rescheduleLimit(
     return `max_reschedules=${maxReschedules}`;
   }
   if (rescheduleTimeout === undefined || rescheduleCount === 0) return undefined;
-  const retries = taskRetries(handler);
   const first =
     toDate(context.first_task_reschedule_start_date) ??
-    (await handler.client.getTaskRescheduleStartDate(context.max_tries - retries + 1));
+    (await handler.client.getTaskRescheduleStartDate(context.max_tries - taskRetries(handler) + 1));
   if (first !== null && new Date().getTime() - first.getTime() >= rescheduleTimeout * 1000) {
     return `reschedule_timeout=${pyTimedelta(rescheduleTimeout)}`;
   }

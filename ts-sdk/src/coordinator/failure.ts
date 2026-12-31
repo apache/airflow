@@ -58,11 +58,6 @@ export interface FailureHandler {
   readonly client: CoordinatorClient;
   /** None when the task cannot be found in the bundle, so the standard retry logic applies. */
   readonly retrySettings?: RetrySettings;
-  /**
-   * Whether Airflow stopped the task, by SIGTERM, before it failed. A timeout is not such a stop:
-   * Python's policy sees an `AirflowTaskTimeout`, so the policy here sees the `TaskTimeoutError`.
-   */
-  stopped?(): boolean;
 }
 
 /** Internal: the retry settings of task `taskId` of `dag`, or none for a task of a Python Dag. */
@@ -87,12 +82,13 @@ export interface FailureOptions {
 /**
  * The message that ends a task that failed with `err`, which may be any thrown value.
  *
- * A `FailTaskError` fails the task at once, and so does `retry: false`. A task that Airflow stopped,
- * and a task with no policy, take the standard logic: a retry when it has one left. Otherwise the
- * task's policy decides. A policy that throws, or a message that cannot be built, falls back to the
- * standard logic too, so a policy never fails the task for its own faults. The policy runs after the
- * task's code returned or was stopped, so an abort that already fired does not cut it short. Call it
- * once per failed task, outside the task's execution timeout.
+ * A `FailTaskError` fails the task at once, and so does `retry: false`. A task with no policy takes
+ * the standard logic: a retry when it has one left. Otherwise the task's policy decides, also for a
+ * task that Airflow stopped, as in Python, where the SIGTERM handler only calls `on_kill()`. A
+ * policy that throws, or a message that cannot be built, falls back to the standard logic too, so a
+ * policy never fails the task for its own faults. The policy runs after the task's code returned or
+ * was stopped, so an abort that already fired does not cut it short. Call it once per failed task,
+ * outside the task's execution timeout.
  */
 export async function handleFailure(
   handler: FailureHandler,
@@ -107,8 +103,7 @@ export async function handleFailure(
     });
   }
   const policy = retrySettings?.policy;
-  // Python fails a task that Airflow stopped without asking its policy.
-  if (policy === undefined || handler.stopped?.() === true) {
+  if (policy === undefined) {
     return buildStandardFailure(shouldRetry);
   }
   try {

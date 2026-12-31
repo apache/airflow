@@ -425,7 +425,6 @@ async function handleTask(
     logs,
     ctx,
     client,
-    stopped: () => timeout.signal.aborted && !timeout.timedOut,
     ...(retrySettings && { retrySettings }),
   };
   if (lookupFailure !== undefined) return failTask(failureHandler, lookupFailure.error);

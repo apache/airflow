@@ -222,7 +222,7 @@ export interface TaskSpec extends Omit<
    * policy, so only its `retries` apply. Throw a `FailTaskError` to fail without asking the policy.
    *
    * ```ts
-   * dag.task("fetch", fetch, {
+   * dag.task("fetch", fetch, undefined, {
    *   retries: 3,
    *   retryPolicy: (error) =>
    *     error instanceof RateLimitError

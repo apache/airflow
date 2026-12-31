@@ -74,6 +74,7 @@ dag.task(
   },
   undefined,
   {
+    retries: 0,
     retryPolicy: RetryPolicy.rules(
       RetryRule.otherwise(
         RetryDecision.reschedule({ delay: 5, maxReschedules: 2, reason: "still busy" }),

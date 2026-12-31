@@ -191,6 +191,7 @@ describe("evaluatePolicy", () => {
         reason: "raised TypeError",
       });
       expect(log.error).toHaveBeenCalledWith("Retry policy raised", {
+        task_id: TI.taskId,
         policy: "RetryPolicyFunc",
         error: "bad policy",
         stack: expect.stringContaining("bad policy"),
@@ -223,7 +224,7 @@ describe("evaluatePolicy", () => {
       });
       expect(log.error).toHaveBeenCalledWith(
         "Retry policy returned something that is not a valid decision",
-        expect.objectContaining({ policy: "RetryPolicyFunc" }),
+        expect.objectContaining({ task_id: TI.taskId, policy: "RetryPolicyFunc" }),
       );
     });
 
@@ -358,6 +359,32 @@ describe("evaluatePolicy", () => {
           "RetryPolicyFunc: last resort (after RetryRules: no decision; RetryPolicyFunc: raised TypeError; " +
           "RetryPolicyFunc: invalid decision; RetryPolicyFunc: unsure)",
       });
+    });
+
+    it("asks the next policy when a rule's error class throws while matching", async () => {
+      const { deps, log } = makeDeps();
+      class Throwing extends Error {
+        static override [Symbol.hasInstance](): boolean {
+          throw new RangeError("no instanceof here");
+        }
+      }
+      const chain = RetryPolicy.chain(
+        RetryPolicy.rules(RetryRule.on(Throwing, RetryDecision.fail("matched"))),
+        () => RetryDecision.fail("next"),
+      );
+
+      expect(await evaluatePolicy(chain, new Error("x"), CTX, deps)).toEqual({
+        action: "fail",
+        reason: "RetryPolicyFunc: next (after RetryRules: raised RangeError)",
+      });
+      expect(log.error).toHaveBeenCalledWith(
+        "Retry policy raised",
+        expect.objectContaining({
+          task_id: TI.taskId,
+          policy: "RetryRules",
+          error: "no instanceof here",
+        }),
+      );
     });
 
     it("asks the next policy when one returns an object without a prototype", async () => {
