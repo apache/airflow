@@ -195,12 +195,16 @@ class HttpTrigger(BaseTrigger):
 
     async def _get_response(self, hook):
         async with aiohttp.ClientSession() as session:
+            data, json = self.data, self.json
+            if json is not None and self.method in {"POST", "PUT", "PATCH", "DELETE"}:
+                # aiohttp rejects data and json together, even when data is an empty dict.
+                # Non-empty data wins, as it does in requests.
+                data, json = (data, None) if data else (None, json)
             client_response = await hook.run(
                 session=session,
                 endpoint=self.endpoint,
-                # aiohttp rejects data and json together, even when data is an empty dict
-                data=self.data if self.json is None else self.data or None,
-                json=self.json,
+                data=data,
+                json=json,
                 headers=self.headers,
                 extra_options=self.extra_options,
             )

@@ -155,17 +155,27 @@ class TestHttpTrigger:
         )
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize(("data", "sent"), [({}, None), (None, None), ({"a": "b"}, {"a": "b"})])
+    @pytest.mark.parametrize(
+        ("method", "data", "sent_data", "sent_json"),
+        [
+            ("POST", {}, None, {"query": "a"}),
+            ("POST", None, None, {"query": "a"}),
+            ("POST", {"page": 2}, {"page": 2}, None),
+            ("GET", {"page": 2}, {"page": 2}, {"query": "a"}),
+        ],
+    )
     @mock.patch(HTTP_PATH.format("HttpAsyncHook"), autospec=True)
-    async def test_trigger_sends_json_without_empty_data(self, mock_hook, data, sent, client_response):
+    async def test_trigger_never_sends_two_bodies(
+        self, mock_hook, method, data, sent_data, sent_json, client_response
+    ):
         mock_hook.return_value.run.return_value = client_response
-        classpath, kwargs = HttpTrigger(data=data, json={"query": "a"}).serialize()
+        classpath, kwargs = HttpTrigger(method=method, data=data, json={"query": "a"}).serialize()
 
         await HttpTrigger(**kwargs).run().asend(None)
 
         run_kwargs = mock_hook.return_value.run.call_args.kwargs
-        assert run_kwargs["json"] == {"query": "a"}
-        assert run_kwargs["data"] == sent
+        assert run_kwargs["json"] == sent_json
+        assert run_kwargs["data"] == sent_data
 
     @pytest.mark.asyncio
     @mock.patch(HTTP_PATH.format("HttpAsyncHook"), autospec=True)
