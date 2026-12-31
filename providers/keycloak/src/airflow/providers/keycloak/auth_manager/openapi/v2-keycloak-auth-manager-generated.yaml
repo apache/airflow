@@ -103,7 +103,8 @@ paths:
       tags:
       - KeycloakAuthManagerLogin
       summary: Logout
-      description: Log out the user from Keycloak.
+      description: Revoke the API tokens, clear their cookie and log out the user
+        from Keycloak.
       operationId: logout
       responses:
         '200':
@@ -111,6 +112,8 @@ paths:
           content:
             application/json:
               schema: {}
+      security:
+      - HTTPBearer: []
   /auth/logout_callback:
     get:
       tags:
@@ -128,6 +131,8 @@ paths:
           content:
             application/json:
               schema: {}
+      security:
+      - HTTPBearer: []
   /auth/token:
     post:
       tags:
@@ -491,3 +496,7 @@ components:
       - msg
       - type
       title: ValidationError
+  securitySchemes:
+    HTTPBearer:
+      type: http
+      scheme: bearer

@@ -21,18 +21,23 @@ import base64
 import hashlib
 import logging
 import secrets
+from collections.abc import Iterable
 from typing import Annotated, Literal
 from urllib.parse import quote, urljoin
 
-from fastapi import HTTPException, Query, Request, status
+from fastapi import Depends, HTTPException, Query, Request, status
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from starlette.requests import cookie_parser
 
 from airflow.api_fastapi.app import AUTH_MANAGER_FASTAPI_APP_PREFIX, get_auth_manager
 from airflow.api_fastapi.auth.managers.base_auth_manager import COOKIE_NAME_JWT_TOKEN
 from airflow.providers.keycloak.version_compat import (
     AIRFLOW_V_3_1_1_PLUS,
     AIRFLOW_V_3_1_8_PLUS,
+    AIRFLOW_V_3_2_PLUS,
     AIRFLOW_V_3_3_PLUS,
+    AIRFLOW_V_3_4_1_PLUS,
 )
 
 if AIRFLOW_V_3_1_8_PLUS:
@@ -67,6 +72,52 @@ login_router = AirflowRouter(tags=["KeycloakAuthManagerLogin"])
 
 KEYCLOAK_SIDE_LOGIN_ERRORS = frozenset({"server_error", "temporarily_unavailable"})
 _MAX_LOGGED_ERROR_LENGTH = 200
+# Logout needs no authentication, so this caps how many tokens one request makes it validate. Same limit
+# as core's ``MAX_TOKENS_REVOKED_PER_LOGOUT``, which Airflow < 3.4.1 lacks.
+MAX_TOKENS_REVOKED_PER_LOGOUT = 5
+
+# Core's ``bearer_scheme`` only exists from Airflow 3.2.0.
+bearer_scheme = HTTPBearer(auto_error=False)
+
+
+def collect_request_tokens_compat(
+    request: Request, bearer_credentials: HTTPAuthorizationCredentials | None
+) -> list[str]:
+    """Return the bearer token and every ``_token`` cookie of the request, as core does from Airflow 3.4.1."""
+    tokens = []
+    if bearer_credentials and bearer_credentials.scheme.lower() == "bearer":
+        tokens.append(bearer_credentials.credentials)
+    # A browser sends one ``_token`` cookie per path, e.g. one left at ``/`` after a move behind a subpath,
+    # and ``request.cookies`` keeps only the last one.
+    tokens.extend(
+        value
+        for header in request.headers.getlist("cookie")
+        for chunk in header.split(";")
+        for name, value in cookie_parser(chunk).items()
+        if name == COOKIE_NAME_JWT_TOKEN
+    )
+    return tokens
+
+
+if AIRFLOW_V_3_4_1_PLUS:
+    from airflow.api_fastapi.core_api.security import collect_request_tokens
+else:
+    collect_request_tokens = collect_request_tokens_compat
+
+
+def revoke_api_tokens(tokens: Iterable[str]) -> None:
+    """
+    Revoke the API tokens sent with a logout request, so that they can no longer be used.
+
+    At most ``MAX_TOKENS_REVOKED_PER_LOGOUT`` distinct tokens are revoked, since logout needs no
+    authentication. Airflow < 3.2 has no token revocation: there the tokens stay valid until they expire.
+    """
+    tokens = list(dict.fromkeys(token for token in tokens if token))[:MAX_TOKENS_REVOKED_PER_LOGOUT]
+    if not tokens or not AIRFLOW_V_3_2_PLUS:
+        return
+    auth_manager = get_auth_manager()
+    for token in tokens:
+        auth_manager.revoke_token(token)
 
 
 def _build_code_challenge(code_verifier: str) -> str:
@@ -255,8 +306,21 @@ def login_callback(request: Request):
 
 
 @login_router.get("/logout")
-def logout(request: Request) -> Response:
-    """Log out the user from Keycloak."""
+def logout(
+    request: Request,
+    bearer_credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
+) -> Response:
+    """Revoke the API tokens, clear their cookie and log out the user from Keycloak."""
+    revoke_api_tokens(collect_request_tokens(request, bearer_credentials))
+    response = _build_logout_response(request)
+    # Cleared here as well as in the callback, which the browser does not reach when Keycloak is down.
+    secure = request.base_url.scheme == "https" or bool(conf.get("api", "ssl_cert", fallback=""))
+    response.delete_cookie(key=COOKIE_NAME_JWT_TOKEN, path=get_cookie_path(), secure=secure, httponly=True)
+    return response
+
+
+def _build_logout_response(request: Request) -> Response:
+    """Redirect to Keycloak's end session endpoint, or straight to the callback without a valid id token."""
     id_token = request.cookies.get(COOKIE_NAME_ID_TOKEN)
     base_url = conf.get("api", "base_url", fallback="/")
     post_logout_redirect_uri = urljoin(base_url, f"{AUTH_MANAGER_FASTAPI_APP_PREFIX}/logout_callback")
@@ -279,12 +343,16 @@ def logout(request: Request) -> Response:
 
 
 @login_router.get("/logout_callback")
-def logout_callback(request: Request):
+def logout_callback(
+    request: Request,
+    bearer_credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
+):
     """
     Complete the log-out.
 
     This callback is redirected by Keycloak after the user has been logged out from Keycloak.
     """
+    revoke_api_tokens(collect_request_tokens(request, bearer_credentials))
     login_url = get_auth_manager().get_url_login()
     secure = request.base_url.scheme == "https" or bool(conf.get("api", "ssl_cert", fallback=""))
     cookie_path = get_cookie_path()
