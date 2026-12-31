@@ -121,15 +121,14 @@ def get_package_version(package_name: str, airflow_root: Path) -> str | None:
         # Get provider version from provider.yaml
         provider_short_name = package_name.replace("apache-airflow-providers-", "").replace("-", "/")
 
-        # Try Airflow 3.x location first (providers/{provider}/provider.yaml)
-        provider_yaml = airflow_root / "providers" / provider_short_name / "provider.yaml"
-        version = get_version_from_provider_yaml(provider_yaml)
-        if version:
-            return version
-
-        # Fallback to Airflow 2.x location (airflow/providers/{provider}/provider.yaml)
-        provider_yaml = airflow_root / "airflow" / "providers" / provider_short_name / "provider.yaml"
-        return get_version_from_provider_yaml(provider_yaml)
+        # airflow/providers is the Airflow 2.x location
+        for providers_dir in ("providers", "deprecated-providers", "airflow/providers"):
+            version = get_version_from_provider_yaml(
+                airflow_root / providers_dir / provider_short_name / "provider.yaml"
+            )
+            if version:
+                return version
+        return None
 
     print(f"Unknown package type: {package_name}")
     return None

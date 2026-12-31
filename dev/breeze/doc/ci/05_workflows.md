@@ -119,11 +119,13 @@ them, for the contributors the repository's approval setting covers. The
 - the PR targets `main`; PRs to release branches (`v3-4-test`, `airflow-ctl/v0-1-test`, ...) run those
   branches' own workflows and wait for a maintainer, unless a maintainer approved their head commit
   (see below)
-- the PR changes no file the fork CI reconciler counts as CI-defining (`.github/`, `dev/breeze/src/`,
-  `dev/breeze/pyproject.toml`, `dev/breeze/uv.lock`, `scripts/ci/install_breeze.sh` and
-  `scripts/ci/prek/`), which decide which jobs run and on which runners. Changes to the other files
-  CI uses (the rest of `dev/breeze/` and `scripts/ci/`, `scripts/docker/`, `scripts/in_container/`,
-  `Dockerfile*`, `.pre-commit-config.yaml`) are not held, but get a one-time
+- the PR changes no file the fork CI reconciler counts as CI-defining (`.github/` except its
+  exempt files, `dev/breeze/src/`, `dev/breeze/pyproject.toml`, `dev/breeze/uv.lock`,
+  `scripts/ci/install_breeze.sh` and `scripts/ci/prek/`), which decide which jobs run and on which
+  runners. Changes to the exempt files of `.github/` (see
+  [Trusting a green fork run](08_fork_ci_for_external_contributors.md#trusting-a-green-fork-run)) and
+  to the other files CI uses (the rest of `dev/breeze/` and `scripts/ci/`, `scripts/docker/`,
+  `scripts/in_container/`, `Dockerfile*`, `.pre-commit-config.yaml`) are not held, but get a one-time
   `<!-- workflow-approval: ci-modification -->` note comment on the PR for the reviewer
 - the PR changes no dependency manifest or lock file (`pyproject.toml`, `uv.lock`, `package.json`,
   `pnpm-lock.yaml`, `go.mod`, Gradle build files, ...) and adds no new provider (selective checks
@@ -422,8 +424,8 @@ Before running expensive tests, we validate basic functionality:
 - React UI component tests
 - Code formatting and style checks
 
-These quick checks catch obvious problems early. The shared distributions tests and the translation
-completeness check run only when the files they depend on changed (see
+These quick checks catch obvious problems early. The shared distributions tests, the
+deprecated providers tests and the translation completeness check run only when the files they depend on changed (see
 [Selective checks](04_selective_checks.md)); the Breeze unit tests, the standalone Airflow test and the
 Windows checkout test run for every change.
 
@@ -621,7 +623,9 @@ the workflow, in one of two forms, both with public runners as the fallback:
   workflow from an external contributor is never approved automatically, so these jobs
   cannot be repurposed without review. The hardened base image mirror
   (`mirror-hardened-base-images.yml`) and the upgrade check that dispatches it and waits
-  for it (`upgrade-check.yml`) run their bookkeeping jobs on the same small runner.
+  for it (`upgrade-check.yml`) run their bookkeeping jobs on the same small runner, and so
+  do the jobs of the fork CI monitor (`fork-ci-monitor.yml`), which run no code of a pull
+  request either.
 - **Jobs that run the pull request's code** (CodeQL's `analyze`, `registry-tests.yml`,
   `java-sdk-release-verify.yml`) follow the routing of selective checks'
   `runner-type` (see [04_selective_checks.md](04_selective_checks.md)): RunsOn for pushes,

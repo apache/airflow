@@ -54,6 +54,7 @@ AIRFLOW_TASK_SDK_ROOT_PATH = AIRFLOW_ROOT_PATH / "task-sdk"
 AIRFLOW_TASK_SDK_PYPROJECT_TOML_FILE = AIRFLOW_TASK_SDK_ROOT_PATH / "pyproject.toml"
 
 PROVIDERS_DIR = AIRFLOW_ROOT_PATH / "providers"
+DEPRECATED_PROVIDERS_DIR = AIRFLOW_ROOT_PATH / "deprecated-providers"
 
 START_OPTIONAL_DEPENDENCIES = (
     "# Automatically generated airflow optional dependencies (update_airflow_pyproject_toml.py)"
@@ -122,6 +123,13 @@ file_list = sys.argv[1:]
 
 def _read_toml(path: Path) -> dict[str, Any]:
     return tomllib.loads(path.read_text())
+
+
+def get_deprecated_provider_ids() -> set[str]:
+    return {
+        path.parent.relative_to(DEPRECATED_PROVIDERS_DIR).as_posix().replace("/", ".")
+        for path in DEPRECATED_PROVIDERS_DIR.glob("**/provider.yaml")
+    }
 
 
 def get_all_workspace_component_names() -> list[str]:
@@ -309,7 +317,8 @@ if __name__ == "__main__":
     # `all_providers` still has an extra named after it, and testing only against the included ones
     # would sweep that extra in here instead of dropping it - which is how a not-ready provider would
     # come back into `all` through the side door.
-    every_provider_id = set(get_all_provider_ids())
+    # Deprecated providers keep a hand-maintained extra, which must not get into `all` either.
+    every_provider_id = set(get_all_provider_ids()) | get_deprecated_provider_ids()
     all_local_extras = [
         extra
         for extra in sorted(optional_apache_airflow_dependencies)

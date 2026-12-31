@@ -29,6 +29,9 @@ from pydantic import (
     BaseModel,
     BeforeValidator,
     ConfigDict,
+    JsonValue,
+    SerializeAsAny,
+    WrapValidator,
     field_validator,
     model_serializer,
     model_validator,
@@ -38,6 +41,16 @@ from airflow._shared.timezones import timezone
 
 UtcDateTime = Annotated[AwareDatetime, AfterValidator(lambda d: d.astimezone(timezone.utc))]
 """UTCDateTime is a datetime with timezone information"""
+
+
+def _reject_dot_segments(key: str) -> str:
+    if any(segment in (".", "..") for segment in key.split("/")):
+        raise ValueError("must not contain '.' or '..' path segments")
+    return key
+
+
+KeyWithoutDotSegments = Annotated[str, AfterValidator(_reject_dot_segments)]
+"""A key that may contain ``/`` but no ``.`` or ``..`` segment, which secrets backends building a path from the key would resolve."""
 
 
 def _validate_timedelta_field(td: timedelta | None) -> TimeDelta | None:
@@ -69,6 +82,17 @@ class TimeDelta(BaseModel):
 
 
 TimeDeltaWithValidation = Annotated[TimeDelta, BeforeValidator(_validate_timedelta_field)]
+
+
+DecodedJsonValue = Annotated[JsonValue, WrapValidator(lambda value, _handler: value), SerializeAsAny()]
+"""
+Use this only when the caller can guarantee the value is decoded JSON, such as a parsed request
+body or a value read from a JSON store.
+
+Pydantic validates and serializes ``JsonValue`` with a Python callback for every element, which takes
+tens of milliseconds for a value of a few hundred kilobytes. This type skips JSON validation and
+serializes the value based on its runtime type, while publishing the same schema as ``JsonValue``.
+"""
 
 
 # Common validator for theme icon fields (SVG-only, http(s) or app-relative path).

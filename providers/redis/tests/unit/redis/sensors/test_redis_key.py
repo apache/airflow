@@ -17,7 +17,7 @@
 # under the License.
 from __future__ import annotations
 
-from unittest.mock import MagicMock, patch
+from unittest.mock import ANY, MagicMock, patch
 
 from airflow.models.dag import DAG
 from airflow.providers.common.compat.sdk import timezone
@@ -32,14 +32,14 @@ class TestRedisPublishOperator:
 
         self.dag = DAG("test_dag_id", schedule=None, default_args=args)
 
-        self.mock_context = MagicMock()
+        self.mock_context = MagicMock(spec=dict)
 
-    @patch("airflow.providers.redis.hooks.redis.RedisHook.get_conn")
+    @patch("airflow.providers.redis.hooks.redis.RedisHook.get_conn", autospec=True)
     def test_execute_operator(self, mock_redis_conn):
         sensor = RedisKeySensor(
             key="test_key", redis_conn_id="redis_default", task_id="test_task", dag=self.dag
         )
         sensor.poke(self.mock_context)
 
-        mock_redis_conn.assert_called_once_with()
-        mock_redis_conn().exists.assert_called_once_with("test_key")
+        mock_redis_conn.assert_called_once_with(ANY)
+        mock_redis_conn.return_value.exists.assert_called_once_with("test_key")

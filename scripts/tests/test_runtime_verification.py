@@ -106,8 +106,10 @@ exec /bin/mkdir "$@"
 if [[ $# -eq 0 && -n "${PUBLICATION_FD:-}" ]]; then
     read -r first
     printf '%s\n' "$first"
-    printf '1' >&"$START_NOTIFY_FD"
-    read -r permission <&"$PUBLICATION_FD"
+    if [[ "$first" == RUN=* ]]; then
+        printf '1' >&"$START_NOTIFY_FD"
+        read -r permission <&"$PUBLICATION_FD"
+    fi
 fi
 exec /bin/cat "$@"
 """,
@@ -224,7 +226,7 @@ case "$1" in
         export FIXTURE_CONTAINER_PROJECT="$project"
         export PYTHONPYCACHEPREFIX=/root/.cache/pycache
         if [[ "${CACHE_PROBE:-0}" == 1 ]]; then /bin/ln -sfn "$PWD/airflow-core" "$FIXTURE_ROOT/mounted"; fi
-        /bin/bash -c "${!#}" ;;
+        /bin/bash -c "$(sed 's|source /files/|source ./files/|' <<< "${!#}")" ;;
     down)
         if [[ -n "${DOWN_SIGNAL:-}" ]]; then kill -"$DOWN_SIGNAL" "$FIXTURE_SCRIPT_PID"; exit 1; fi
         [[ "${DOWN_STATUS:-0}" == 0 ]] || exit "$DOWN_STATUS"

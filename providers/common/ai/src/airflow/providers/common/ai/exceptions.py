@@ -87,7 +87,20 @@ class UnsupportedToolDeferralError(AirflowFailException):
     """
 
 
-class SQLToolsetConnectionError(AirflowException):
+class AttemptFailingError(Exception):
+    """
+    Mixin for an exception a tool raises to fail the attempt, however the tool was called.
+
+    Called directly, any exception but a ``ModelRetry`` fails the attempt. Called from the
+    ``run_code`` snippet of a ``CodeMode`` agent, the harness hands the error to the model as a
+    retry instead, so the task could succeed on an unreachable database or a dead sandbox.
+    An agent built with ``PydanticAIHook.create_agent``, as ``AgentOperator`` does, fails the
+    attempt with an exception that subclasses this one even then, including when the snippet
+    catches it.
+    """
+
+
+class SQLToolsetConnectionError(AirflowException, AttemptFailingError):
     """
     Raised when a ``SQLToolset`` tool cannot reach its database.
 
@@ -125,6 +138,19 @@ class DurableJournalError(AirflowFailException):
     """
 
 
+class SkillsConfigurationError(AirflowFailException):
+    """
+    Raised when ``AgentSkills`` cannot load its skills because of how it is configured.
+
+    The harness or GitPython is not installed, a local source does not exist, ``include`` or
+    ``exclude`` names a skill no source holds, a ``GitSkills`` embeds credentials in its URL, uses
+    ``http://`` with ``conn_id``, or has a path that is outside the repository or missing from it, or a
+    second ``AgentSkills`` that the Dag load did not catch.
+    Every attempt would fail the same way, so the task fails without retrying. A failed
+    clone is not one of these: it raises ``RuntimeError`` and is retried as usual.
+    """
+
+
 class LLMFileAnalysisError(ValueError):
     """Base class for file-analysis validation errors."""
 
@@ -153,6 +179,8 @@ class ReviewedOutputValidationError(ValueError):
 class LowConfidenceError(ValueError):
     """
     Raised by an LLM operator whose ``DecisionPolicy`` says ``on_uncertain="fail"``.
+
+    Also raised when ``on_uncertain="fallback"`` ran out of connections to ask.
 
     The model's confidence in its answer was under the policy's bar, or the model reported no
     confidence at all. Airflow's default retry behaviour retries it like any other exception;

@@ -800,6 +800,43 @@ class TestDagRun:
         assert dr.state == DagRunState.RUNNING
         assert dr2.state == DagRunState.RUNNING
 
+    @pytest.mark.parametrize("limit", ["max_active_tis_per_dag", "max_active_tis_per_dagrun"])
+    def test_dagrun_deadlock_with_concurrency_limit(self, dag_maker, session, limit):
+        with dag_maker(schedule=datetime.timedelta(days=1), session=session):
+            first = EmptyOperator(task_id="first")
+            second = EmptyOperator(task_id="second")
+            third = EmptyOperator(task_id="third", **{limit: 1})
+            first >> second >> third
+
+        dr = dag_maker.create_dagrun(session=session)
+        dr.get_task_instance(task_id="first", session=session).set_state(
+            TaskInstanceState.SUCCESS, session=session
+        )
+        # A task instance deleted from a running run leaves its downstream task unable to run.
+        session.delete(dr.get_task_instance(task_id="second", session=session))
+        session.flush()
+
+        dr.update_state(session=session)
+        assert dr.state == DagRunState.FAILED
+
+    @pytest.mark.parametrize("limit", ["max_active_tis_per_dag", "max_active_tis_per_dagrun"])
+    def test_dagrun_no_deadlock_with_task_waiting_for_concurrency_slot(self, dag_maker, session, limit):
+        with dag_maker(schedule=datetime.timedelta(days=1), session=session):
+            first = EmptyOperator(task_id="first")
+            second = EmptyOperator(task_id="second", **{limit: 1})
+            first >> second
+
+        dr = dag_maker.create_dagrun(session=session)
+        dr.get_task_instance(task_id="first", session=session).set_state(
+            TaskInstanceState.SUCCESS, session=session
+        )
+        dr.get_task_instance(task_id="second", session=session).set_state(
+            TaskInstanceState.SCHEDULED, session=session
+        )
+
+        dr.update_state(session=session)
+        assert dr.state == DagRunState.RUNNING
+
     def test_dagrun_success_callback(self, dag_maker, session):
         def on_success_callable(context):
             assert context["dag_run"].dag_id == "test_dagrun_success_callback"

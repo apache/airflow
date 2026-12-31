@@ -18,17 +18,19 @@
 from __future__ import annotations
 
 import gc
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
 from unittest import mock
 
+import jinja2
 import pendulum
+import pydantic
 import pytest
 
 from airflow.providers.standard.operators.empty import EmptyOperator
-from airflow.sdk import ExceptionRetryPolicy, TaskInstanceState, TriggerRule
+from airflow.sdk import ExceptionRetryPolicy, TaskInstanceState, TriggerRule, literal, task as task_decorator
 from airflow.sdk.bases.operator import BaseOperator
 from airflow.sdk.bases.xcom import BaseXCom
 from airflow.sdk.definitions.asset import Asset, AssetAlias, AssetRef
@@ -219,6 +221,19 @@ def test_map_xcom_arg():
         mapped >> finish
 
     assert task1.downstream_list == [mapped]
+
+
+def test_expand_over_classes_that_define_iter_for_their_instances():
+    class ModelA(pydantic.BaseModel):
+        pass
+
+    class ModelB(pydantic.BaseModel):
+        pass
+
+    with DAG("test-dag"):
+        mapped = MockOperator.partial(task_id="task_2").expand(arg2=[ModelA, ModelB])
+
+    assert mapped.expand_input.value == {"arg2": [ModelA, ModelB]}
 
 
 def test_partial_on_instance() -> None:
@@ -474,6 +489,306 @@ def test_expand_kwargs_render_template_fields_validating_operator(
     assert isinstance(ti.task, MockOperator)
     assert ti.task.arg1 == expected
     assert ti.task.arg2 == "a"
+
+
+def test_unmap_carries_template_settings():
+    with DAG("test_dag"):
+        mapped = MockOperator.partial(task_id="a").expand(arg1=["x"])
+    mapped.template_fields = ("arg1",)
+    mapped.template_ext = (".sql",)
+
+    unmapped = mapped.unmap({"arg1": "x"})
+    assert unmapped.template_fields == ("arg1",)
+    assert unmapped.template_ext == (".sql",)
+
+
+class _ExtOperator(BaseOperator):
+    """An operator that sets its template_ext when constructed, as PythonOperator does."""
+
+    template_fields = ("arg",)
+
+    def __init__(self, *, arg: str, exts: Sequence[str], **kwargs):
+        super().__init__(**kwargs)
+        self.arg = arg
+        self.template_ext = exts
+
+    def execute(self, context):
+        pass
+
+
+def test_unmap_keeps_template_ext_set_when_constructed():
+    with DAG("test_dag"):
+        mapped = _ExtOperator.partial(task_id="a", exts=[".sql"]).expand(arg=["x"])
+
+    unmapped = mapped.unmap({"arg": "x"})
+    assert unmapped.template_ext == [".sql"]
+
+
+class _StrOperator(BaseOperator):
+    """An operator that checks its templated arguments when constructed."""
+
+    template_fields = ("arg", "other")
+
+    def __init__(self, *, arg: str, other: str = "", **kwargs):
+        if not isinstance(arg, str):
+            raise TypeError(f"expected str, got {type(arg).__name__}")
+        super().__init__(**kwargs)
+        self.arg = arg
+        self.other = other
+
+    def execute(self, context):
+        pass
+
+
+@pytest.mark.parametrize(
+    "expand",
+    [
+        pytest.param(lambda partial: partial.expand(arg=[literal("{{ ds }}")]), id="expand"),
+        pytest.param(
+            lambda partial: partial.expand_kwargs([{"arg": literal("{{ ds }}")}]), id="expand_kwargs"
+        ),
+    ],
+)
+def test_mapped_literal_value_is_unwrapped_and_not_rendered(expand, create_runtime_ti):
+    with DAG("test_dag"):
+        mapped = expand(_StrOperator.partial(task_id="a"))
+
+    ti = create_runtime_ti(task=mapped, map_index=0)
+    ti.task.render_template_fields(context=ti.get_template_context())
+    assert ti.task.arg == "{{ ds }}"  # Constructed with the value, not the wrapper.
+
+
+@pytest.mark.parametrize(
+    "expand",
+    [
+        pytest.param(lambda show: show.expand(x=[literal("{{ ds }}")]), id="expand"),
+        pytest.param(lambda show: show.expand_kwargs([{"x": literal("{{ ds }}")}]), id="expand_kwargs"),
+    ],
+)
+def test_mapped_decorated_literal_value_is_unwrapped_and_not_rendered(expand, create_runtime_ti):
+    with DAG("test_dag"):
+
+        @task_decorator
+        def show(x):
+            pass
+
+        mapped = expand(show)
+
+    ti = create_runtime_ti(task=mapped.operator, map_index=0)
+    ti.task.render_template_fields(context=ti.get_template_context())
+    assert ti.task.op_kwargs == {"x": "{{ ds }}"}
+
+
+def test_mapped_literal_value_does_not_stop_same_object_rendering(create_runtime_ti):
+    # Equal string constants in one code object are one object, so this is
+    # what "{{ ds }}" written twice in a Dag file amounts to.
+    template = "{{ ds }}"
+    with DAG("test_dag"):
+        mapped = _StrOperator.partial(task_id="a", other=template).expand(arg=[literal(template)])
+
+    ti = create_runtime_ti(task=mapped, map_index=0)
+    ti.task.render_template_fields(context=ti.get_template_context())
+    assert ti.task.arg == "{{ ds }}"
+    assert ti.task.other == "2024-12-01"
+
+
+class _ConvertingOperator(BaseOperator):
+    """An operator that converts a field after rendering, as SqlToS3Operator does."""
+
+    template_fields = ("arg", "size")
+
+    def __init__(self, *, arg: str, size: str, **kwargs):
+        super().__init__(**kwargs)
+        self.arg = arg
+        self.size = size
+
+    def _do_render_template_fields(self, parent, template_fields, context, jinja_env, seen_oids):
+        super()._do_render_template_fields(parent, template_fields, context, jinja_env, seen_oids)
+        if parent is self:
+            self.size = int(self.size)
+
+    def execute(self, context):
+        pass
+
+
+def test_mapped_render_calls_operator_once_for_all_fields(create_runtime_ti):
+    with DAG("test_dag"):
+        mapped = _ConvertingOperator.partial(task_id="a", size="{{ 1 + 1 }}").expand(arg=["{{ ds }}"])
+
+    ti = create_runtime_ti(task=mapped, map_index=0)
+    ti.task.render_template_fields(context=ti.get_template_context())
+    assert ti.task.arg == "2024-12-01"
+    assert ti.task.size == 2
+
+
+# One object for both uses below, as one constant in a Dag file would be.
+_SHARED_TEMPLATE = "{{ ds }}"
+
+
+def _mock_upstream_output(mock_supervisor_comms):
+    def mock_comms(msg):
+        if isinstance(msg, GetXCom):
+            return XComResult(key=BaseXCom.XCOM_RETURN_KEY, value=["x"])
+        return mock.DEFAULT
+
+    mock_supervisor_comms.send.side_effect = mock_comms
+
+
+def test_mapped_upstream_object_does_not_stop_partial_field_rendering(
+    create_runtime_ti, mock_supervisor_comms
+):
+    with DAG("test_dag"):
+        upstream = BaseOperator(task_id="op1")
+        mapped = MockOperator.partial(task_id="a", arg2=_SHARED_TEMPLATE).expand(
+            arg1=upstream.output.map(lambda _: _SHARED_TEMPLATE)
+        )
+    _mock_upstream_output(mock_supervisor_comms)
+
+    ti = create_runtime_ti(task=mapped, map_index=0)
+    ti.task.render_template_fields(context=ti.get_template_context())
+    assert ti.task.arg1 == "{{ ds }}"  # An upstream value does not render.
+    assert ti.task.arg2 == "2024-12-01"
+
+
+def test_mapped_upstream_object_does_not_stop_partial_op_kwarg_rendering(
+    create_runtime_ti, mock_supervisor_comms
+):
+    with DAG("test_dag"):
+        upstream = BaseOperator(task_id="op1")
+
+        @task_decorator
+        def show(a, b):
+            pass
+
+        mapped = show.partial(b=_SHARED_TEMPLATE).expand(a=upstream.output.map(lambda _: _SHARED_TEMPLATE))
+    _mock_upstream_output(mock_supervisor_comms)
+
+    ti = create_runtime_ti(task=mapped.operator, map_index=0)
+    ti.task.render_template_fields(context=ti.get_template_context())
+    assert ti.task.op_kwargs == {"a": "{{ ds }}", "b": "2024-12-01"}
+
+
+def test_mapped_partial_op_kwarg_render_error_is_logged(create_runtime_ti, caplog):
+    with DAG("test_dag"):
+
+        @task_decorator
+        def show(a, b):
+            pass
+
+        mapped = show.partial(b="{{ undefined_fn() }}").expand(a=[1])
+
+    ti = create_runtime_ti(task=mapped.operator, map_index=0)
+    with pytest.raises(jinja2.UndefinedError):
+        ti.task.render_template_fields(context=ti.get_template_context())
+    assert (
+        "Exception rendering Jinja template for task 'show', field 'op_kwargs'. "
+        "Template: {'b': '{{ undefined_fn() }}', 'a': 1}"
+    ) in caplog
+
+
+def test_mapped_partial_op_kwargs_not_in_template_fields_are_not_rendered(create_runtime_ti):
+    with DAG("test_dag"):
+
+        @task_decorator
+        def show(a, b):
+            pass
+
+        mapped = show.partial(b="{{ ds }}").expand(a=[literal("{{ ds }}")])
+        mapped.operator.template_fields = ("op_args",)
+
+    ti = create_runtime_ti(task=mapped.operator, map_index=0)
+    ti.task.render_template_fields(context=ti.get_template_context())
+    assert ti.task.op_kwargs == {"a": "{{ ds }}", "b": "{{ ds }}"}
+
+
+class _RenamingOperator(BaseOperator):
+    """An operator that stores an argument under another name."""
+
+    template_fields = ("source",)
+
+    def __init__(self, *, src: str, **kwargs):
+        super().__init__(**kwargs)
+        self.source = src
+
+    def execute(self, context):
+        pass
+
+
+@pytest.mark.parametrize(
+    "expand",
+    [
+        pytest.param(
+            lambda partial, upstream: partial.expand(src=upstream.output.map(lambda _: "{{ ds }}")),
+            id="upstream",
+        ),
+        pytest.param(lambda partial, upstream: partial.expand(src=[literal("{{ ds }}")]), id="literal"),
+    ],
+)
+def test_mapped_resolved_value_under_another_name_is_not_rendered(
+    expand, create_runtime_ti, mock_supervisor_comms
+):
+    with DAG("test_dag"):
+        upstream = BaseOperator(task_id="op1")
+        mapped = expand(_RenamingOperator.partial(task_id="a"), upstream)
+    _mock_upstream_output(mock_supervisor_comms)
+
+    ti = create_runtime_ti(task=mapped, map_index=0)
+    ti.task.render_template_fields(context=ti.get_template_context())
+    assert ti.task.source == "{{ ds }}"
+
+
+class _DefaultingOperator(BaseOperator):
+    """An operator that replaces an empty argument with a template."""
+
+    template_fields = ("arg",)
+
+    def __init__(self, *, arg: str | None, **kwargs):
+        super().__init__(**kwargs)
+        self.arg = arg or "{{ ds }}"
+
+    def execute(self, context):
+        pass
+
+
+@pytest.mark.parametrize(
+    "expand",
+    [
+        pytest.param(
+            lambda partial, upstream: partial.expand(arg=upstream.output.map(lambda _: None)),
+            id="upstream",
+        ),
+        pytest.param(lambda partial, upstream: partial.expand(arg=[literal(None)]), id="literal"),
+    ],
+)
+def test_mapped_resolved_value_replaced_when_constructed_is_rendered(
+    expand, create_runtime_ti, mock_supervisor_comms
+):
+    with DAG("test_dag"):
+        upstream = BaseOperator(task_id="op1")
+        mapped = expand(_DefaultingOperator.partial(task_id="a"), upstream)
+    _mock_upstream_output(mock_supervisor_comms)
+
+    ti = create_runtime_ti(task=mapped, map_index=0)
+    ti.task.render_template_fields(context=ti.get_template_context())
+    assert ti.task.arg == "2024-12-01"
+
+
+def test_expand_kwargs_literal_row_renders_upstream_output(create_runtime_ti, mock_supervisor_comms):
+    with DAG("test_dag"):
+        task1 = BaseOperator(task_id="op1")
+        mapped = MockOperator.partial(task_id="a").expand_kwargs([{"arg1": task1.output, "arg2": "{{ ds }}"}])
+
+    def mock_comms(msg):
+        if isinstance(msg, GetXCom):
+            return XComResult(key=BaseXCom.XCOM_RETURN_KEY, value="{{ ti.task_id }}")
+        return mock.DEFAULT
+
+    mock_supervisor_comms.send.side_effect = mock_comms
+
+    ti = create_runtime_ti(task=mapped, map_index=0)
+    ti.task.render_template_fields(context=ti.get_template_context())
+    assert ti.task.arg1 == "{{ ti.task_id }}"  # Resolved when the field renders, as when passed directly.
+    assert ti.task.arg2 == "2024-12-01"
 
 
 def test_xcomarg_property_of_mapped_operator():

@@ -28,8 +28,9 @@ import { useDefaultMatchAnywhere } from "src/hooks/useUserSettings";
 // order: an explicit URL entry wins, so a shared link reproduces the sender's on/off choices whatever
 // the recipient's own preferences; otherwise the user's per-searchbar localStorage choice; otherwise
 // the global "match anywhere by default" setting. Toggling writes the explicit on/off entry and
-// localStorage.
-export const useAdvancedSearch = (key: string) => {
+// localStorage. Toggling also goes back to the first page, since the current one may not exist in the
+// new results; pass ``resetPagination: false`` for a search that does not filter the page's table.
+export const useAdvancedSearch = (key: string, { resetPagination = true } = {}) => {
   const [defaultEnabled] = useDefaultMatchAnywhere();
   const [enabled, onToggle] = useUrlOrStoredState<boolean>({
     defaultValue: defaultEnabled,
@@ -47,6 +48,13 @@ export const useAdvancedSearch = (key: string) => {
       params.delete(SearchParamsKeys.ADVANCED_SEARCH);
       retained.forEach((value) => params.append(SearchParamsKeys.ADVANCED_SEARCH, value));
       params.append(SearchParamsKeys.ADVANCED_SEARCH, nextEnabled ? key : `-${key}`);
+      if (resetPagination) {
+        // Kept at 0 rather than dropped: the table reads ``limit`` only alongside ``offset``.
+        if (params.has(SearchParamsKeys.OFFSET)) {
+          params.set(SearchParamsKeys.OFFSET, "0");
+        }
+        params.delete(SearchParamsKeys.CURSOR);
+      }
     },
   });
 

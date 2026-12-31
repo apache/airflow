@@ -89,17 +89,15 @@ def hook():
     return client
 
 
-@patch(f"{MODULE}.ClientSecretCredential")
+@patch(f"{MODULE}.ClientSecretCredential", autospec=True)
 def test_get_connection_by_credential_client_secret(mock_credential):
     hook = AzureSynapseHook(DEFAULT_CONNECTION_CLIENT_SECRET)
 
-    with patch.object(hook, "_create_client") as mock_create_client:
-        mock_create_client.return_value = MagicMock()
-
+    with patch.object(hook, "_create_client", autospec=True) as mock_create_client:
         connection = hook.get_conn()
         assert connection is not None
         mock_create_client.assert_called_with(
-            mock_credential(),
+            mock_credential.return_value,
             "https://testsynapse.dev.azuresynapse.net",
             "",
             "2022-02-22-preview",
@@ -107,13 +105,11 @@ def test_get_connection_by_credential_client_secret(mock_credential):
         )
 
 
-@patch(f"{MODULE}.get_sync_default_azure_credential")
+@patch(f"{MODULE}.get_sync_default_azure_credential", autospec=True)
 def test_get_conn_by_default_azure_credential(mock_credential):
     hook = AzureSynapseHook(DEFAULT_CONNECTION_DEFAULT_CREDENTIAL)
 
-    with patch.object(hook, "_create_client") as mock_create_client:
-        mock_create_client.return_value = MagicMock()
-
+    with patch.object(hook, "_create_client", autospec=True) as mock_create_client:
         connection = hook.get_conn()
         assert connection is not None
         mock_credential.assert_called()
@@ -122,7 +118,7 @@ def test_get_conn_by_default_azure_credential(mock_credential):
         assert args.kwargs["workload_identity_tenant_id"] is None
 
         mock_create_client.assert_called_with(
-            mock_credential(),
+            mock_credential.return_value,
             "https://testsynapse.dev.azuresynapse.net",
             "",
             "2022-02-22-preview",
@@ -171,7 +167,7 @@ _wait_for_job_run_status_test_args = [
 def test_wait_for_job_run_status(hook, job_run_status, expected_status, expected_output):
     config = {"job_id": ID, "timeout": 3, "check_interval": 1, "expected_statuses": expected_status}
 
-    with patch.object(AzureSynapseHook, "get_job_run_status") as mock_job_run:
+    with patch.object(AzureSynapseHook, "get_job_run_status", autospec=True) as mock_job_run:
         mock_job_run.return_value = job_run_status
 
         if expected_output != "timeout":

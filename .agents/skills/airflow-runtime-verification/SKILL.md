@@ -100,6 +100,11 @@ loopback port binding and send HTTP requests to `127.0.0.1`.
    and `BREEZE_INIT_COMMAND` are refused for startup and CLI execution because they can override
    the isolated database or server configuration. Cleanup remains available.
 
+   Save this run's Dag files in `files/verify/<run>/dags/`, which the script creates. Breeze mounts
+   `files/` at `/files`. The run's `airflow.env` selects the local `dags-folder` bundle, points it at
+   `/files/verify/<run>/dags` and disables example Dags. Both `airflow standalone` and the
+   [CLI commands](../../../airflow-core/src/airflow/cli/AGENTS.md#runtime-verification) use this file.
+
 3. **Wait until every component is healthy.** An open port is not enough.
 
    ```bash
@@ -150,9 +155,8 @@ loopback port binding and send HTTP requests to `127.0.0.1`.
    that project's containers, network and volumes, including its build cache volume. A failed
    cleanup retains the state for retry. A successful cleanup renames `instance.env` to
    `stopped.env`, so later commands cannot reuse it. The background command from step 2 then exits.
-   It may report code 143 when the container is stopped. Delete the Dag files this run added to
-   `files/dags/`.
-   The evidence stays.
+   It may report code 143 when the container is stopped. The Dag files stay with the
+   evidence in `files/verify/<run>/`.
    If startup is still provisioning, stop refuses cleanup until the container command begins or
    start exits with a failure. Retry after that, so a delayed start cannot create resources after
    cleanup.
@@ -165,7 +169,7 @@ loopback port binding and send HTTP requests to `127.0.0.1`.
   later `GET`.
 - A second surface: a run triggered through the API is read back in the CLI or the UI.
 - For a before and after claim, two instances from two worktrees (the change and its merge base),
-  two run names, two sets of ports, the same Dag and the same commands.
+  two run names, two sets of ports, the same Dag file in each run's `dags/` folder and the same commands.
 - A step that could not be done is reported as skipped with the reason, never as verified another
   way.
 
@@ -201,7 +205,7 @@ loopback port binding and send HTTP requests to `127.0.0.1`.
   curl -q --noproxy '*' -s -H "Authorization: Bearer <access_token>" http://127.0.0.1:<web>/api/v2/dags
   ```
 
-- `files/dags/` belongs to the checkout, so every instance started from it parses the same files.
-  Start each Dag file name and Dag id with `verify_`, so they are easy to find and to delete.
+- The Dag processor ignores Breeze's default `files/dags/` and the Dag folders of other verification
+  runs. Copy any Dag you want to verify into this run's folder.
 - Breeze also writes the task logs to `logs/` in the checkout. Git ignores that folder and
   `breeze down` does not empty it.

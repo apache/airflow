@@ -16,7 +16,7 @@
 # under the License.
 from __future__ import annotations
 
-from unittest.mock import AsyncMock, patch
+from unittest.mock import patch
 
 import pytest
 
@@ -56,11 +56,11 @@ class TestMQTrigger:
         assert kwargs["open_options"] == 8192
 
     @pytest.mark.asyncio
-    @patch("airflow.providers.ibm.mq.triggers.mq.IBMMQHook")
+    @patch("airflow.providers.ibm.mq.triggers.mq.IBMMQHook", autospec=True)
     async def test_trigger_run_yields_event(self, mock_hook_class):
         """run() delegates to consume() and yields the result as a TriggerEvent."""
         mock_hook = mock_hook_class.return_value
-        mock_hook.aconsume = AsyncMock(return_value="test message")
+        mock_hook.aconsume.return_value = "test message"
 
         trigger = AwaitMessageTrigger(
             mq_conn_id="mq_default",

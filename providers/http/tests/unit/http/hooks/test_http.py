@@ -25,7 +25,9 @@ import logging
 import os
 import sys
 from http import HTTPStatus
+from types import SimpleNamespace
 from unittest import mock
+from unittest.mock import ANY
 from urllib.parse import urljoin
 
 import aiohttp
@@ -34,6 +36,7 @@ import requests
 import tenacity
 import time_machine
 from aiohttp import web
+from aiohttp.client_reqrep import ConnectionKey
 from aiohttp.test_utils import TestServer
 from multidict import CIMultiDict
 from requests.adapters import HTTPAdapter, Response
@@ -61,6 +64,7 @@ from tests_common.test_utils.aiohttp import MockAiohttpClientResponse
 # urllib3 requires a pool/connection on these exceptions; the fail-over path never reads them.
 _DUMMY_POOL = HTTPConnectionPool("example.com")
 _DUMMY_CONN = HTTPConnection("example.com")
+CONNECTION_KEY = mock.create_autospec(ConnectionKey, instance=True)
 
 
 def get_airflow_dummy_connection(conn_id: str = "http_default"):
@@ -393,7 +397,7 @@ class TestHttpHook:
         resp = post_hook.run("v1/test")
         assert resp.status_code == 418
 
-    @mock.patch("requests.Session.send")
+    @mock.patch("requests.Session.send", autospec=True)
     def test_retry_on_conn_error(self, mock_session_send):
         retry_args = dict(
             wait=tenacity.wait_none(),
@@ -401,7 +405,7 @@ class TestHttpHook:
             retry=tenacity.retry_if_exception_type(requests.exceptions.ConnectionError),
         )
 
-        def send_and_raise(unused_request, **kwargs):
+        def send_and_raise(unused_self, unused_request, **kwargs):
             raise requests.exceptions.ConnectionError
 
         mock_session_send.side_effect = send_and_raise
@@ -423,19 +427,21 @@ class TestHttpHook:
         assert isinstance(response, requests.Response)
 
     def test_header_from_extra_and_run_method_are_merged(self):
-        def run_and_return(unused_session, prepped_request, unused_extra_options, **kwargs):
+        def run_and_return(unused_self, unused_session, prepped_request, unused_extra_options, **kwargs):
             return prepped_request
 
         # The job failed for some reason
         with mock.patch(
-            "airflow.providers.http.hooks.http.HttpHook.run_and_check", side_effect=run_and_return
+            "airflow.providers.http.hooks.http.HttpHook.run_and_check",
+            side_effect=run_and_return,
+            autospec=True,
         ):
             prepared_request = self.get_hook.run("v1/test", headers={"some_other_header": "test"})
             actual = dict(prepared_request.headers)
             assert actual.get("bearer") == "test"
             assert actual.get("some_other_header") == "test"
 
-    @mock.patch("airflow.providers.http.hooks.http.HttpHook.get_connection")
+    @mock.patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
     def test_http_connection(self, mock_get_connection):
         conn = Connection(conn_id="http_default", conn_type="http", host="localhost", schema="http")
         mock_get_connection.return_value = conn
@@ -443,7 +449,7 @@ class TestHttpHook:
         hook.get_conn({})
         assert hook.base_url == "http://localhost"
 
-    @mock.patch("airflow.providers.http.hooks.http.HttpHook.get_connection")
+    @mock.patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
     def test_https_connection(self, mock_get_connection):
         conn = Connection(conn_id="http_default", conn_type="http", host="localhost", schema="https")
         mock_get_connection.return_value = conn
@@ -451,7 +457,7 @@ class TestHttpHook:
         hook.get_conn({})
         assert hook.base_url == "https://localhost"
 
-    @mock.patch("airflow.providers.http.hooks.http.HttpHook.get_connection")
+    @mock.patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
     def test_https_connection_port(self, mock_get_connection):
         conn = Connection(
             conn_id="http_default", conn_type="http", host="https://localhost", schema="https", port=8080
@@ -461,7 +467,7 @@ class TestHttpHook:
         hook.get_conn({})
         assert hook.base_url == "https://localhost:8080"
 
-    @mock.patch("airflow.providers.http.hooks.http.HttpHook.get_connection")
+    @mock.patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
     def test_host_encoded_http_connection(self, mock_get_connection):
         conn = Connection(conn_id="http_default", conn_type="http", host="http://localhost")
         mock_get_connection.return_value = conn
@@ -469,7 +475,7 @@ class TestHttpHook:
         hook.get_conn({})
         assert hook.base_url == "http://localhost"
 
-    @mock.patch("airflow.providers.http.hooks.http.HttpHook.get_connection")
+    @mock.patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
     def test_host_encoded_https_connection(self, mock_get_connection):
         conn = Connection(conn_id="http_default", conn_type="http", host="https://localhost")
         mock_get_connection.return_value = conn
@@ -480,7 +486,7 @@ class TestHttpHook:
     def test_method_converted_to_uppercase_when_created_in_lowercase(self):
         assert self.get_lowercase_hook.method == "GET"
 
-    @mock.patch("airflow.providers.http.hooks.http.HttpHook.get_connection")
+    @mock.patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
     def test_connection_without_host(self, mock_get_connection):
         conn = Connection(conn_id="http_default", conn_type="http")
         mock_get_connection.return_value = conn
@@ -501,10 +507,11 @@ class TestHttpHook:
         # will raise NoMockAddress exception if obj1 != request.json()
         HttpHook(method=method).run("v1/test", json=obj1)
 
-    @mock.patch("requests.Session.send")
+    @mock.patch("requests.Session.send", autospec=True)
     def test_verify_set_to_true_by_default(self, mock_session_send):
         self.get_hook.run("/some/endpoint")
         mock_session_send.assert_called_once_with(
+            ANY,
             mock.ANY,
             allow_redirects=True,
             cert=None,
@@ -514,12 +521,13 @@ class TestHttpHook:
             verify=True,
         )
 
-    @mock.patch("requests.Session.send")
+    @mock.patch("requests.Session.send", autospec=True)
     @mock.patch.dict(os.environ, {"REQUESTS_CA_BUNDLE": "/tmp/test.crt"})
     def test_requests_ca_bundle_env_var(self, mock_session_send):
         self.get_hook.run("/some/endpoint")
 
         mock_session_send.assert_called_once_with(
+            ANY,
             mock.ANY,
             allow_redirects=True,
             cert=None,
@@ -529,12 +537,13 @@ class TestHttpHook:
             verify="/tmp/test.crt",
         )
 
-    @mock.patch("requests.Session.send")
+    @mock.patch("requests.Session.send", autospec=True)
     @mock.patch.dict(os.environ, {"REQUESTS_CA_BUNDLE": "/tmp/test.crt"})
     def test_verify_respects_requests_ca_bundle_env_var(self, mock_session_send):
         self.get_hook.run("/some/endpoint", extra_options={"verify": True})
 
         mock_session_send.assert_called_once_with(
+            ANY,
             mock.ANY,
             allow_redirects=True,
             cert=None,
@@ -544,12 +553,13 @@ class TestHttpHook:
             verify="/tmp/test.crt",
         )
 
-    @mock.patch("requests.Session.send")
+    @mock.patch("requests.Session.send", autospec=True)
     @mock.patch.dict(os.environ, {"REQUESTS_CA_BUNDLE": "/tmp/test.crt"})
     def test_verify_false_parameter_overwrites_set_requests_ca_bundle_env_var(self, mock_session_send):
         self.get_hook.run("/some/endpoint", extra_options={"verify": False})
 
         mock_session_send.assert_called_once_with(
+            ANY,
             mock.ANY,
             allow_redirects=True,
             cert=None,
@@ -573,14 +583,14 @@ class TestHttpHook:
         assert status is False
         assert msg == "500:NOT_OK"
 
-    @mock.patch("requests.auth.AuthBase.__init__")
+    @mock.patch("requests.auth.AuthBase.__init__", autospec=True)
     def test_loginless_custom_auth_initialized_with_no_args(self, auth):
         auth.return_value = None
         hook = HttpHook("GET", "http_default", AuthBase)
         hook.get_conn()
         auth.assert_called_once_with()
 
-    @mock.patch("requests.auth.AuthBase.__init__")
+    @mock.patch("requests.auth.AuthBase.__init__", autospec=True)
     def test_loginless_custom_auth_initialized_with_args(self, auth):
         auth.return_value = None
         auth_with_args = functools.partial(AuthBase, "test_arg")
@@ -588,14 +598,14 @@ class TestHttpHook:
         hook.get_conn()
         auth.assert_called_once_with("test_arg")
 
-    @mock.patch("requests.auth.HTTPBasicAuth.__init__")
+    @mock.patch("requests.auth.HTTPBasicAuth.__init__", autospec=True)
     def test_login_password_basic_auth_initialized(self, auth):
         auth.return_value = None
         hook = HttpHook("GET", "http_conn_with_user_pwd", HTTPBasicAuth)
         hook.get_conn()
-        auth.assert_called_once_with("username", "pass")
+        auth.assert_called_once_with(ANY, "username", "pass")
 
-    @mock.patch("requests.auth.HTTPBasicAuth.__init__")
+    @mock.patch("requests.auth.HTTPBasicAuth.__init__", autospec=True)
     def test_default_auth_not_initialized(self, auth):
         auth.return_value = None
         hook = HttpHook("GET", "http_default")
@@ -605,9 +615,9 @@ class TestHttpHook:
     def test_keep_alive_enabled(self):
         with (
             mock.patch(
-                "requests_toolbelt.adapters.socket_options.TCPKeepAliveAdapter.send"
+                "requests_toolbelt.adapters.socket_options.TCPKeepAliveAdapter.send", autospec=True
             ) as tcp_keep_alive_send,
-            mock.patch("requests.adapters.HTTPAdapter.send") as http_send,
+            mock.patch("requests.adapters.HTTPAdapter.send", autospec=True) as http_send,
         ):
             hook = HttpHook(method="GET")
             response = Response()
@@ -621,9 +631,9 @@ class TestHttpHook:
     def test_keep_alive_disabled(self):
         with (
             mock.patch(
-                "requests_toolbelt.adapters.socket_options.TCPKeepAliveAdapter.send"
+                "requests_toolbelt.adapters.socket_options.TCPKeepAliveAdapter.send", autospec=True
             ) as tcp_keep_alive_send,
-            mock.patch("requests.adapters.HTTPAdapter.send") as http_send,
+            mock.patch("requests.adapters.HTTPAdapter.send", autospec=True) as http_send,
         ):
             hook = HttpHook(method="GET", tcp_keep_alive=False)
             response = Response()
@@ -647,11 +657,11 @@ class TestHttpHook:
         hook._base_url_initialized = True  # Mark as initialized to prevent lazy loading
         assert hook.url_from_endpoint(endpoint) == expected_url
 
-    @mock.patch("airflow.providers.http.hooks.http.HttpHook.get_connection")
+    @mock.patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
     def test_url_from_endpoint_lazy_initialization(self, mock_get_connection):
         """Test that url_from_endpoint works without calling get_conn() first."""
         # Mock the connection
-        mock_connection = mock.MagicMock()
+        mock_connection = mock.MagicMock(spec=Connection)
         mock_connection.host = "foo.bar.com"
         mock_connection.schema = "https"
         mock_connection.port = None
@@ -764,14 +774,9 @@ class TestHttpHookSrvLookup:
 
     @staticmethod
     def _make_srv_answer(priority: int, port: int, target: str, weight: int = 0):
-        answer = mock.Mock()
-        answer.priority = priority
-        answer.port = port
-        answer.target = target
-        answer.weight = weight
-        return answer
+        return SimpleNamespace(priority=priority, port=port, target=target, weight=weight)
 
-    @mock.patch("airflow.providers.http.hooks.http.HttpHook.get_connection")
+    @mock.patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
     def test_set_base_url_enables_srv_lookup_from_extra(self, mock_get_connection):
         conn = Connection(
             conn_id="http_default",
@@ -793,7 +798,7 @@ class TestHttpHookSrvLookup:
         hook._set_base_url(conn)
         assert hook._srv_lookup_enabled is False
 
-    @mock.patch("airflow.providers.http.hooks.http.HttpHook.get_connection")
+    @mock.patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
     def test_get_conn_only_puts_string_values_in_headers(self, mock_get_connection):
         # Any consumed (non-header) extra option that isn't a string, e.g. srv_lookup, must never
         # reach session.headers: requests rejects non-str/bytes header values outright.
@@ -810,7 +815,7 @@ class TestHttpHookSrvLookup:
 
         assert all(isinstance(value, str) for value in session.headers.values())
 
-    @mock.patch("dns.resolver.resolve")
+    @mock.patch("dns.resolver.resolve", autospec=True)
     def test_resolve_srv_targets_orders_by_priority(self, mock_resolve):
         backup = self._make_srv_answer(priority=20, port=9999, target="backup.example.com.")
         primary = self._make_srv_answer(priority=10, port=8080, target="primary.example.com.")
@@ -831,8 +836,8 @@ class TestHttpHookSrvLookup:
             pytest.param(5, [("heavy.example.com", 8081), ("zero.example.com", 8080)], id="weighted-first"),
         ],
     )
-    @mock.patch("random.randint")
-    @mock.patch("random.shuffle")
+    @mock.patch("random.randint", autospec=True)
+    @mock.patch("random.shuffle", autospec=True)
     def test_order_srv_targets_uses_weighted_order_within_priority(
         self, mock_shuffle, mock_randint, threshold, expected_targets
     ):
@@ -842,7 +847,7 @@ class TestHttpHookSrvLookup:
 
         assert _order_srv_targets([heavy, zero]) == expected_targets
 
-    @mock.patch("dns.resolver.resolve")
+    @mock.patch("dns.resolver.resolve", autospec=True)
     def test_resolve_srv_targets_dns_failure_raises(self, mock_resolve):
         import dns.exception
 
@@ -858,8 +863,8 @@ class TestHttpHookSrvLookup:
             with pytest.raises(HttpSrvLookupException, match="dnspython"):
                 hook._resolve_srv_targets("_http._tcp.example.com")
 
-    @mock.patch("airflow.providers.http.hooks.http.HttpHook._resolve_srv_targets")
-    @mock.patch("airflow.providers.http.hooks.http.HttpHook.get_connection")
+    @mock.patch("airflow.providers.http.hooks.http.HttpHook._resolve_srv_targets", autospec=True)
+    @mock.patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
     def test_url_from_endpoint_resolves_srv_record(self, mock_get_connection, mock_resolve):
         conn = Connection(
             conn_id="http_default",
@@ -875,10 +880,10 @@ class TestHttpHookSrvLookup:
         url = hook.url_from_endpoint("v1/test")
 
         assert url == "https://svc-1.example.com:8443/v1/test"
-        mock_resolve.assert_called_once_with("_http._tcp.example.com")
+        mock_resolve.assert_called_once_with(ANY, "_http._tcp.example.com")
 
-    @mock.patch("airflow.providers.http.hooks.http.HttpHook._resolve_srv_targets")
-    @mock.patch("airflow.providers.http.hooks.http.HttpHook.get_connection")
+    @mock.patch("airflow.providers.http.hooks.http.HttpHook._resolve_srv_targets", autospec=True)
+    @mock.patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
     def test_url_from_endpoint_resolves_srv_record_on_every_call(self, mock_get_connection, mock_resolve):
         conn = Connection(
             conn_id="http_default",
@@ -923,8 +928,8 @@ class TestHttpHookSrvLookup:
             ),
         ],
     )
-    @mock.patch("airflow.providers.http.hooks.http.HttpHook._resolve_srv_targets")
-    @mock.patch("airflow.providers.http.hooks.http.HttpHook.get_connection")
+    @mock.patch("airflow.providers.http.hooks.http.HttpHook._resolve_srv_targets", autospec=True)
+    @mock.patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
     def test_run_fails_over_to_next_srv_target(
         self, mock_get_connection, mock_resolve, requests_mock, primary_error, expected_urls
     ):
@@ -948,8 +953,8 @@ class TestHttpHookSrvLookup:
 
         assert [request.url for request in requests_mock.request_history] == expected_urls
 
-    @mock.patch("airflow.providers.http.hooks.http.HttpHook._resolve_srv_targets")
-    @mock.patch("airflow.providers.http.hooks.http.HttpHook.get_connection")
+    @mock.patch("airflow.providers.http.hooks.http.HttpHook._resolve_srv_targets", autospec=True)
+    @mock.patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
     def test_run_raises_when_all_srv_targets_unreachable(
         self, mock_get_connection, mock_resolve, requests_mock
     ):
@@ -991,7 +996,9 @@ class TestHttpAsyncHook:
         """Test api call asynchronously with non retryable error."""
         hook = HttpAsyncHook(method="GET")
 
-        with mock.patch("aiohttp.ClientSession.get", new_callable=mock.AsyncMock) as mocked_get:
+        with mock.patch(
+            "aiohttp.ClientSession.get", new_callable=mock.AsyncMock, spec=aiohttp.ClientSession.get
+        ) as mocked_get:
             mocked_get.return_value = MockAiohttpClientResponse(
                 status=400,
                 reason="Bad Request",
@@ -1040,7 +1047,9 @@ class TestHttpAsyncHook:
         caplog.set_level(logging.WARNING, logger="airflow.providers.http.hooks.http")
         hook = HttpAsyncHook(method="GET")
 
-        with mock.patch("aiohttp.ClientSession.get", new_callable=mock.AsyncMock) as mocked_get:
+        with mock.patch(
+            "aiohttp.ClientSession.get", new_callable=mock.AsyncMock, spec=aiohttp.ClientSession.get
+        ) as mocked_get:
             mocked_get.side_effect = [
                 MockAiohttpClientResponse(
                     status=500,
@@ -1086,7 +1095,9 @@ class TestHttpAsyncHook:
         """Test api call asynchronously for POST request."""
         hook = HttpAsyncHook()
 
-        with mock.patch("aiohttp.ClientSession.get", new_callable=mock.AsyncMock) as mocked_get:
+        with mock.patch(
+            "aiohttp.ClientSession.get", new_callable=mock.AsyncMock, spec=aiohttp.ClientSession.get
+        ) as mocked_get:
             mocked_get.return_value = MockAiohttpClientResponse(
                 status=200,
                 payload={"status": {"status": 200}},
@@ -1102,7 +1113,9 @@ class TestHttpAsyncHook:
         """Test api call asynchronously for POST request."""
         hook = HttpAsyncHook()
 
-        with mock.patch("aiohttp.ClientSession.post", new_callable=mock.AsyncMock) as mocked_post:
+        with mock.patch(
+            "aiohttp.ClientSession.post", new_callable=mock.AsyncMock, spec=aiohttp.ClientSession.post
+        ) as mocked_post:
             mocked_post.return_value = MockAiohttpClientResponse(
                 status=200,
                 payload={"status": {"status": 200}},
@@ -1142,7 +1155,9 @@ class TestHttpAsyncHook:
         """Test api call asynchronously for POST request with error."""
         hook = HttpAsyncHook()
 
-        with mock.patch("aiohttp.ClientSession.post", new_callable=mock.AsyncMock) as mocked_post:
+        with mock.patch(
+            "aiohttp.ClientSession.post", new_callable=mock.AsyncMock, spec=aiohttp.ClientSession.post
+        ) as mocked_post:
             mocked_post.return_value = MockAiohttpClientResponse(
                 status=418,
                 reason="I am teapot",
@@ -1161,7 +1176,9 @@ class TestHttpAsyncHook:
         connection_extra = {"bearer": "test"}
 
         hook = HttpAsyncHook()
-        with mock.patch("aiohttp.ClientSession.post", new_callable=mock.AsyncMock) as mocked_function:
+        with mock.patch(
+            "aiohttp.ClientSession.post", new_callable=mock.AsyncMock, spec=aiohttp.ClientSession.post
+        ) as mocked_function:
             mocked_function.return_value = MockAiohttpClientResponse(
                 status=200,
                 payload={"status": {"status": 200}},
@@ -1199,7 +1216,9 @@ class TestHttpAsyncHook:
 
         hook = HttpAsyncHook(http_conn_id="http_conn_with_extras")
 
-        with mock.patch("aiohttp.ClientSession.post", new_callable=mock.AsyncMock) as mocked_function:
+        with mock.patch(
+            "aiohttp.ClientSession.post", new_callable=mock.AsyncMock, spec=aiohttp.ClientSession.post
+        ) as mocked_function:
             mocked_function.return_value = MockAiohttpClientResponse(
                 status=200,
                 payload={"status": {"status": 200}},
@@ -1230,7 +1249,9 @@ class TestHttpAsyncHook:
         """stream/cert/trust_env have no aiohttp equivalent and must not reach the request call."""
         hook = HttpAsyncHook(http_conn_id="http_conn_with_extras")
 
-        with mock.patch("aiohttp.ClientSession.post", new_callable=mock.AsyncMock) as mocked_function:
+        with mock.patch(
+            "aiohttp.ClientSession.post", new_callable=mock.AsyncMock, spec=aiohttp.ClientSession.post
+        ) as mocked_function:
             mocked_function.return_value = MockAiohttpClientResponse(
                 status=200,
                 payload={"status": {"status": 200}},
@@ -1260,7 +1281,9 @@ class TestHttpAsyncHook:
     ):
         hook = HttpAsyncHook(http_conn_id="http_conn_with_extras", method="GET")
 
-        with mock.patch("aiohttp.ClientSession.get", new_callable=mock.AsyncMock) as mocked_get:
+        with mock.patch(
+            "aiohttp.ClientSession.get", new_callable=mock.AsyncMock, spec=aiohttp.ClientSession.get
+        ) as mocked_get:
             mocked_get.return_value = MockAiohttpClientResponse(
                 status=500,
                 reason="Internal Server Error",
@@ -1278,7 +1301,9 @@ class TestHttpAsyncHook:
         schema = conn.schema or "http"  # default to http
         hook = HttpAsyncHook()
 
-        with mock.patch("aiohttp.ClientSession.post", new_callable=mock.AsyncMock) as mocked_function:
+        with mock.patch(
+            "aiohttp.ClientSession.post", new_callable=mock.AsyncMock, spec=aiohttp.ClientSession.post
+        ) as mocked_function:
             mocked_function.return_value = MockAiohttpClientResponse(
                 status=200,
                 payload={"status": {"status": 200}},
@@ -1293,7 +1318,9 @@ class TestHttpAsyncHook:
     async def test_build_request_url_from_endpoint_param(self):
         hook = HttpAsyncHook(http_conn_id="http_empty_conn")
 
-        with mock.patch("aiohttp.ClientSession.post", new_callable=mock.AsyncMock) as mocked_function:
+        with mock.patch(
+            "aiohttp.ClientSession.post", new_callable=mock.AsyncMock, spec=aiohttp.ClientSession.post
+        ) as mocked_function:
             mocked_function.return_value = MockAiohttpClientResponse(
                 status=200,
                 payload={"status": {"status": 200}},
@@ -1305,7 +1332,7 @@ class TestHttpAsyncHook:
                 assert mocked_function.call_args.args[0] == "http://test.com:8080/v1/test"
 
     @pytest.mark.asyncio
-    @mock.patch("aiohttp.ClientSession.get", new_callable=mock.AsyncMock)
+    @mock.patch("aiohttp.ClientSession.get", new_callable=mock.AsyncMock, spec=aiohttp.ClientSession.get)
     async def test_async_request_without_extra_headers_uses_native_redirects(self, mocked_get):
         hook = HttpAsyncHook(method="GET", http_conn_id="http_empty_conn")
         mocked_get.return_value = MockAiohttpClientResponse(
@@ -1333,7 +1360,7 @@ class TestHttpAsyncHook:
         assert config.extra_options.get("max_redirects") == 3
 
     @pytest.mark.asyncio
-    @mock.patch("aiohttp.ClientSession.get", new_callable=mock.AsyncMock)
+    @mock.patch("aiohttp.ClientSession.get", new_callable=mock.AsyncMock, spec=aiohttp.ClientSession.get)
     async def test_async_extra_headers_pass_middleware_without_forcing_redirects(
         self, mocked_get, create_connection_without_db
     ):
@@ -1371,7 +1398,7 @@ class TestHttpAsyncHook:
             pytest.param((), (), id="empty-per-request-disables-session"),
         ],
     )
-    @mock.patch("aiohttp.ClientSession.get", new_callable=mock.AsyncMock)
+    @mock.patch("aiohttp.ClientSession.get", new_callable=mock.AsyncMock, spec=aiohttp.ClientSession.get)
     async def test_async_extra_headers_compose_middlewares(
         self, mocked_get, create_connection_without_db, extra_middlewares_spec, expected_after_ours
     ):
@@ -1411,7 +1438,7 @@ class TestHttpAsyncHook:
         assert middlewares[1:] == tuple(by_name[name] for name in expected_after_ours)
 
     @pytest.mark.asyncio
-    @mock.patch("aiohttp.ClientSession.get", new_callable=mock.AsyncMock)
+    @mock.patch("aiohttp.ClientSession.get", new_callable=mock.AsyncMock, spec=aiohttp.ClientSession.get)
     async def test_async_allow_redirects_false_is_a_single_call(
         self, mocked_get, create_connection_without_db
     ):
@@ -1445,7 +1472,7 @@ class TestHttpAsyncHook:
         assert mocked_get.call_args.kwargs.get("allow_redirects") is False
 
     @pytest.mark.asyncio
-    @mock.patch("aiohttp.ClientSession.head", new_callable=mock.AsyncMock)
+    @mock.patch("aiohttp.ClientSession.head", new_callable=mock.AsyncMock, spec=aiohttp.ClientSession.head)
     async def test_async_head_with_extra_does_not_force_allow_redirects(
         self, mocked_head, create_connection_without_db
     ):
@@ -1707,20 +1734,17 @@ class TestHttpAsyncHookSrvLookup:
 
     @staticmethod
     def _make_srv_answer(priority: int, port: int, target: str, weight: int = 0):
-        answer = mock.Mock()
-        answer.priority = priority
-        answer.port = port
-        answer.target = target
-        answer.weight = weight
-        return answer
+        return SimpleNamespace(priority=priority, port=port, target=target, weight=weight)
 
     @pytest.mark.asyncio
-    @mock.patch("dns.asyncresolver.resolve", new_callable=mock.AsyncMock)
+    @mock.patch("dns.asyncresolver.resolve", autospec=True)
     async def test_run_resolves_srv_record(self, mock_resolve):
         mock_resolve.return_value = [self._make_srv_answer(10, 8443, "svc-1.example.com.")]
         hook = HttpAsyncHook(http_conn_id="http_async_srv_conn", method="GET")
 
-        with mock.patch("aiohttp.ClientSession.get", new_callable=mock.AsyncMock) as mocked_get:
+        with mock.patch(
+            "aiohttp.ClientSession.get", new_callable=mock.AsyncMock, spec=aiohttp.ClientSession.get
+        ) as mocked_get:
             mocked_get.return_value = MockAiohttpClientResponse(
                 status=200,
                 payload={"status": {"status": 200}},
@@ -1734,12 +1758,14 @@ class TestHttpAsyncHookSrvLookup:
         mock_resolve.assert_called_once_with("_http._tcp.example.com", "SRV")
 
     @pytest.mark.asyncio
-    @mock.patch("dns.asyncresolver.resolve", new_callable=mock.AsyncMock)
+    @mock.patch("dns.asyncresolver.resolve", autospec=True)
     async def test_run_resolves_srv_record_on_every_call(self, mock_resolve):
         mock_resolve.return_value = [self._make_srv_answer(10, 8080, "svc-1.example.com.")]
         hook = HttpAsyncHook(http_conn_id="http_async_srv_conn", method="GET")
 
-        with mock.patch("aiohttp.ClientSession.get", new_callable=mock.AsyncMock) as mocked_get:
+        with mock.patch(
+            "aiohttp.ClientSession.get", new_callable=mock.AsyncMock, spec=aiohttp.ClientSession.get
+        ) as mocked_get:
             mocked_get.return_value = MockAiohttpClientResponse(
                 status=200, payload={}, method="GET", url="https://svc-1.example.com:8080"
             )
@@ -1752,12 +1778,14 @@ class TestHttpAsyncHookSrvLookup:
     @pytest.mark.parametrize(
         "primary_error",
         [
-            pytest.param(aiohttp.ClientConnectorError(mock.Mock(), OSError("refused")), id="connector-error"),
+            pytest.param(
+                aiohttp.ClientConnectorError(CONNECTION_KEY, OSError("refused")), id="connector-error"
+            ),
             pytest.param(aiohttp.ConnectionTimeoutError("timed out"), id="connection-timeout"),
         ],
     )
     @pytest.mark.asyncio
-    @mock.patch("dns.asyncresolver.resolve", new_callable=mock.AsyncMock)
+    @mock.patch("dns.asyncresolver.resolve", autospec=True)
     async def test_run_fails_over_to_next_srv_target(self, mock_resolve, primary_error):
         mock_resolve.return_value = [
             self._make_srv_answer(20, 8443, "backup.example.com."),
@@ -1768,7 +1796,9 @@ class TestHttpAsyncHookSrvLookup:
             status=200, payload={}, method="GET", url="https://backup.example.com:8443/v1/test"
         )
 
-        with mock.patch("aiohttp.ClientSession.get", new_callable=mock.AsyncMock) as mocked_get:
+        with mock.patch(
+            "aiohttp.ClientSession.get", new_callable=mock.AsyncMock, spec=aiohttp.ClientSession.get
+        ) as mocked_get:
             mocked_get.side_effect = [primary_error, backup_response]
             async with aiohttp.ClientSession() as session:
                 response = await hook.run(session=session, endpoint="v1/test")
@@ -1783,7 +1813,7 @@ class TestHttpAsyncHookSrvLookup:
         ("errors", "expected_error"),
         [
             pytest.param(
-                [aiohttp.ClientConnectorError(mock.Mock(), OSError("refused"))] * 2,
+                [aiohttp.ClientConnectorError(CONNECTION_KEY, OSError("refused"))] * 2,
                 aiohttp.ClientConnectorError,
                 id="all-targets-unreachable",
             ),
@@ -1795,7 +1825,7 @@ class TestHttpAsyncHookSrvLookup:
         ],
     )
     @pytest.mark.asyncio
-    @mock.patch("dns.asyncresolver.resolve", new_callable=mock.AsyncMock)
+    @mock.patch("dns.asyncresolver.resolve", autospec=True)
     async def test_run_raises_without_further_failover(self, mock_resolve, errors, expected_error):
         mock_resolve.return_value = [
             self._make_srv_answer(10, 8443, "primary.example.com."),
@@ -1803,7 +1833,9 @@ class TestHttpAsyncHookSrvLookup:
         ]
         hook = HttpAsyncHook(http_conn_id="http_async_srv_conn", method="GET")
 
-        with mock.patch("aiohttp.ClientSession.get", new_callable=mock.AsyncMock) as mocked_get:
+        with mock.patch(
+            "aiohttp.ClientSession.get", new_callable=mock.AsyncMock, spec=aiohttp.ClientSession.get
+        ) as mocked_get:
             mocked_get.side_effect = errors
             async with aiohttp.ClientSession() as session:
                 with pytest.raises(expected_error):
@@ -1832,7 +1864,7 @@ class TestHttpAsyncHookSrvLookup:
     async def test_resolve_srv_targets_async_dns_failure_raises(self):
         import dns.exception
 
-        with mock.patch("dns.asyncresolver.resolve", new_callable=mock.AsyncMock) as mock_resolve:
+        with mock.patch("dns.asyncresolver.resolve", autospec=True) as mock_resolve:
             mock_resolve.side_effect = dns.exception.DNSException("boom")
             hook = HttpAsyncHook()
 

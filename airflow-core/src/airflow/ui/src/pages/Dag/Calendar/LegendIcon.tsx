@@ -34,7 +34,7 @@ export const LegendIcon = ({ color, cursor }: Props) => {
   if (isMixedState) {
     return (
       <Box
-        borderRadius="2px"
+        borderRadius="xs"
         boxShadow="sm"
         cursor={cursor}
         height="14px"
@@ -60,5 +60,5 @@ export const LegendIcon = ({ color, cursor }: Props) => {
     );
   }
 
-  return <Box bg={color} borderRadius="2px" boxShadow="sm" cursor={cursor} height="14px" width="14px" />;
+  return <Box bg={color} borderRadius="xs" boxShadow="sm" cursor={cursor} height="14px" width="14px" />;
 };

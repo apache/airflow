@@ -27,6 +27,53 @@
 Changelog
 ---------
 
+6.22.2
+......
+
+.. note::
+   ``SnowflakeNotebookOperator`` now builds the SQL statement after rendering its
+   arguments. Jinja expressions in mapped values are passed through as text.
+   For example, if you map over ``notebook_parameters``, have the upstream task
+   resolve the date and return a value such as ``report_20261229``. Passing
+   ``report_{{ ds_nodash }}`` sends the literal expression to the notebook.
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Skip malformed query IDs when retrieving Snowflake query history for OpenLineage (#78220)``
+* ``Preserve mapped notebook parameters when building SQL in SnowflakeNotebookOperator (#79801)``
+
+Misc
+~~~~
+
+* ``Refactor the Snowpark Container Services trigger's service status lookup (#78534)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Add specs to mocks in common, snowflake and other provider tests (#79912)``
+   * ``Avoid deprecated in-place column renaming when building pandas DataFrames (#79754)``
+
+6.22.1
+......
+
+.. note::
+   ``CopyFromExternalStageToSnowflakeOperator`` now passes each entry of ``files`` as a literal file name:
+   backslashes are escaped automatically. If you doubled backslashes in ``files`` yourself, remove the extra ones.
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Escape backslashes in COPY INTO file names for Snowflake (#78214)``
+* ``Percent-encode statement handle in Snowflake SQL API request URL (#78229)``
+* ``Fail SnowflakeSqlApiOperator on stored handles of unexpected shape (#78242)``
+* ``Run Snowflake OpenLineage query-history lookup as a single statement (#78228)``
+* ``Standardise 'workload_identity' to lower-case for Snowflake authenticator (#77733)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``[main] Upgrade important CI environment (#78321)``
+   * ``[main] CI: Upgrade important CI environment (#78151)``
+
 6.22.0
 ......
 

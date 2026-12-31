@@ -17,9 +17,12 @@
 from __future__ import annotations
 
 import asyncio
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import MagicMock, create_autospec, patch
 
 import pytest
+from pydantic_ai import RunContext
+from pydantic_ai.mcp import MCPToolset as PydanticAIMCPToolset
+from pydantic_ai.toolsets.abstract import ToolsetTool
 
 from airflow.providers.common.ai.exceptions import MCPToolsetNotSupportedError
 from airflow.providers.common.ai.toolsets.mcp import MCPToolset
@@ -43,33 +46,33 @@ class TestMCPToolsetInit:
 class TestMCPToolsetGetServer:
     @patch(_HOOK_PATH, autospec=True)
     def test_delegates_to_hook(self, mock_hook_cls):
-        mock_server = MagicMock()
+        mock_server = create_autospec(PydanticAIMCPToolset, instance=True)
         mock_hook_cls.return_value.get_conn.return_value = mock_server
 
         ts = MCPToolset("mcp_conn")
         server = ts._get_server()
 
         mock_hook_cls.assert_called_once_with(
-            mcp_conn_id="mcp_conn", tool_prefix="", token_provider=None, env_provider=None
+            mcp_conn_id="mcp_conn", tool_prefix="", token_provider=None, env_provider=None, max_retries=None
         )
         mock_hook_cls.return_value.get_conn.assert_called_once()
         assert server is mock_server
 
     @patch(_HOOK_PATH, autospec=True)
     def test_passes_tool_prefix_to_hook(self, mock_hook_cls):
-        mock_hook_cls.return_value.get_conn.return_value = MagicMock()
-
         ts = MCPToolset("mcp_conn", tool_prefix="weather")
         ts._get_server()
 
         mock_hook_cls.assert_called_once_with(
-            mcp_conn_id="mcp_conn", tool_prefix="weather", token_provider=None, env_provider=None
+            mcp_conn_id="mcp_conn",
+            tool_prefix="weather",
+            token_provider=None,
+            env_provider=None,
+            max_retries=None,
         )
 
     @patch(_HOOK_PATH, autospec=True)
     def test_passes_token_provider_to_hook(self, mock_hook_cls):
-        mock_hook_cls.return_value.get_conn.return_value = MagicMock()
-
         def provider() -> str:
             return "minted"
 
@@ -77,13 +80,15 @@ class TestMCPToolsetGetServer:
         ts._get_server()
 
         mock_hook_cls.assert_called_once_with(
-            mcp_conn_id="mcp_conn", tool_prefix="", token_provider=provider, env_provider=None
+            mcp_conn_id="mcp_conn",
+            tool_prefix="",
+            token_provider=provider,
+            env_provider=None,
+            max_retries=None,
         )
 
     @patch(_HOOK_PATH, autospec=True)
     def test_passes_env_provider_to_hook(self, mock_hook_cls):
-        mock_hook_cls.return_value.get_conn.return_value = MagicMock()
-
         def env_provider() -> dict[str, str]:
             return {"SPLUNK_API_KEY": "minted"}
 
@@ -91,12 +96,27 @@ class TestMCPToolsetGetServer:
         ts._get_server()
 
         mock_hook_cls.assert_called_once_with(
-            mcp_conn_id="mcp_conn", tool_prefix="", token_provider=None, env_provider=env_provider
+            mcp_conn_id="mcp_conn",
+            tool_prefix="",
+            token_provider=None,
+            env_provider=env_provider,
+            max_retries=None,
         )
+
+    @pytest.mark.parametrize("max_retries", [0, 5])
+    @patch(_HOOK_PATH, autospec=True)
+    def test_passes_max_retries_to_hook(self, mock_hook_cls, max_retries):
+        MCPToolset("mcp_conn", max_retries=max_retries)._get_server()
+
+        assert mock_hook_cls.call_args.kwargs["max_retries"] == max_retries
+
+    def test_rejects_negative_max_retries(self):
+        with pytest.raises(ValueError, match="max_retries"):
+            MCPToolset("mcp_conn", max_retries=-1)
 
     @patch(_HOOK_PATH, autospec=True)
     def test_caches_server(self, mock_hook_cls):
-        mock_server = MagicMock()
+        mock_server = create_autospec(PydanticAIMCPToolset, instance=True)
         mock_hook_cls.return_value.get_conn.return_value = mock_server
 
         ts = MCPToolset("mcp_conn")
@@ -111,13 +131,13 @@ class TestMCPToolsetGetServer:
 class TestMCPToolsetDelegation:
     @patch(_HOOK_PATH, autospec=True)
     def test_get_tools_delegates(self, mock_hook_cls):
-        mock_server = MagicMock()
-        expected_tools = {"tool1": MagicMock()}
-        mock_server.get_tools = AsyncMock(return_value=expected_tools)
+        mock_server = create_autospec(PydanticAIMCPToolset, instance=True)
+        expected_tools = {"tool1": MagicMock(spec=ToolsetTool)}
+        mock_server.get_tools.return_value = expected_tools
         mock_hook_cls.return_value.get_conn.return_value = mock_server
 
         ts = MCPToolset("mcp_conn")
-        ctx = MagicMock()
+        ctx = MagicMock(spec=RunContext)
         result = asyncio.run(ts.get_tools(ctx))
 
         assert result is expected_tools
@@ -125,13 +145,13 @@ class TestMCPToolsetDelegation:
 
     @patch(_HOOK_PATH, autospec=True)
     def test_call_tool_delegates(self, mock_hook_cls):
-        mock_server = MagicMock()
-        mock_server.call_tool = AsyncMock(return_value="tool result")
+        mock_server = create_autospec(PydanticAIMCPToolset, instance=True)
+        mock_server.call_tool.return_value = "tool result"
         mock_hook_cls.return_value.get_conn.return_value = mock_server
 
         ts = MCPToolset("mcp_conn")
-        ctx = MagicMock()
-        tool = MagicMock()
+        ctx = MagicMock(spec=RunContext)
+        tool = MagicMock(spec=ToolsetTool)
         result = asyncio.run(ts.call_tool("my_tool", {"arg": "value"}, ctx, tool))
 
         assert result == "tool result"
