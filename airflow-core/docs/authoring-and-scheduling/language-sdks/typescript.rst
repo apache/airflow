@@ -590,9 +590,10 @@ not rendered.
 The task runs on Node.js like the Dag's other tasks, and inherits the Dag's ``queue``. With ``deferrable``, it
 waits in the triggerer, which needs the standard provider installed.
 
-Past its ``executionTimeout``, the task sends no trigger. Once the run exists, a task that does not wait succeeds
-and a deferrable task defers, even if the timeout passes meanwhile. Only a task that polls is timed while it waits,
-and it stops waiting at the timeout.
+Past its ``executionTimeout``, the task sends no trigger. Once it has sent one, Airflow's answer stands even if the
+timeout passes meanwhile, as in Python: a task that does not wait succeeds, a deferrable task defers, and a failed
+request or a run that already exists ends the task as it would without a timeout. Only a task that polls is timed
+while it waits, and it stops waiting at the timeout.
 
 .. _typescript-sdk/retry-policies:
 

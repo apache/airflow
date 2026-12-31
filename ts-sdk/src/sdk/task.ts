@@ -110,6 +110,8 @@ export interface TaskTiming {
    * the reason of the task's signal when the timeout has already passed or Airflow stopped the task.
    */
   stopTiming(): void;
+  /** Time the task again, against the deadline it had; at once a timeout when that has passed. */
+  resumeTiming(): void;
 }
 
 /** What the runtime puts in scope for the duration of one handler call. */

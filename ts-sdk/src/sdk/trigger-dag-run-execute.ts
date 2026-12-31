@@ -43,14 +43,12 @@ export async function executeTriggerDagRun(
   }
 
   // A task past its timeout, or stopped, fails anyway: triggering now would leave a run behind that
-  // its retry triggers again. Once the run exists, a task that does not wait here ends as the trigger
-  // leaves it, as in the Go and Java SDKs; a task that waits here stays timed while it waits.
+  // its retry triggers again. Once the request is sent, what it answers stands past the timeout, as
+  // Python's task runner sends it outside the timeout. A task that polls is timed again while it
+  // waits.
   const timing = op.runInScope(getTaskTiming);
-  if (timing === undefined || (trigger.waitForCompletion && !trigger.deferrable)) {
-    op.ctx.signal.throwIfAborted();
-  } else {
-    timing.stopTiming();
-  }
+  if (timing === undefined) op.ctx.signal.throwIfAborted();
+  else timing.stopTiming();
   logs.info("Triggering Dag Run.", { trigger_dag_id: trigger.dagId });
   const [, triggered] = await Promise.all([
     client.setXCom({ key: LINK_XCOM_KEY, value: dagRunUrl(trigger.dagId, runId) }),
@@ -104,6 +102,7 @@ export async function executeTriggerDagRun(
     });
   }
 
+  timing?.resumeTiming();
   while (true) {
     logs.info("Waiting for dag run to complete execution in allowed state.", {
       dag_id: trigger.dagId,

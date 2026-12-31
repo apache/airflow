@@ -1,0 +1,9 @@
+A TypeScript SDK task no longer copies its error into ``retry_reason``
+
+A task that failed and was retried used to send its error message, cut to 500 characters, as its
+``retry_reason``. Now only a retry policy's decision, or a reschedule bound that a decision reached,
+sets ``retry_reason``, as in Python. The error stays in the task log.
+
+**Migration:**
+
+- Read why a try failed from its task log, rather than from its ``retry_reason``.

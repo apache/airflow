@@ -271,10 +271,12 @@ async function driveSupervisor(initialFrame: unknown, responder?: Responder): Pr
   });
   logsSock.on("data", (chunk: Buffer) => logChunks.push(chunk));
 
-  // Wait for the runtime to finish AND for the comm socket to deliver
-  // its final bytes (FIN signals that all preceding frames are flushed).
+  // Wait for the runtime to finish AND for both sockets to deliver their
+  // final bytes (FIN signals that all preceding frames and log lines are
+  // flushed), so assertions on either never race the last write.
   const commSocketEnded = new Promise<void>((resolve) => commSock.on("end", () => resolve()));
-  await Promise.all([runtimeDone, commSocketEnded]);
+  const logsSocketEnded = new Promise<void>((resolve) => logsSock.on("end", () => resolve()));
+  await Promise.all([runtimeDone, commSocketEnded, logsSocketEnded]);
 
   comm.server.close();
   logs.server.close();
@@ -2610,6 +2612,187 @@ describe("coordinator runtime integration", () => {
         expect(requestsOf(result, "TriggerDagRun")).toHaveLength(1);
       },
     );
+
+    /** Keep the event loop busy for `ms`, as synchronous work does. */
+    function blockFor(ms: number): void {
+      const end = performance.now() + ms;
+      while (performance.now() < end) {
+        // Nothing yields, so no timer can fire meanwhile.
+      }
+    }
+
+    it.each([
+      ["returns", () => "late value"],
+      [
+        "throws",
+        () => {
+          throw new Error("late error");
+        },
+      ],
+    ])(
+      "times out a handler that blocks the event loop past its timeout and then %s",
+      async (_label, end) => {
+        const policy = vi.fn((error: unknown) =>
+          RetryDecision.retry({ reason: (error as Error).name }),
+        );
+        testDag.task(
+          "blocking",
+          async () => {
+            blockFor(400);
+            return end();
+          },
+          undefined,
+          { retryPolicy: policy },
+        );
+
+        const result = await driveSupervisor(
+          makeStartupDetails("blocking", "test_dag", "r1", {
+            execution_timeout: 0.1,
+            should_retry: true,
+          }),
+        );
+
+        expect(result.firstResponse!.body).toMatchObject({
+          type: "RetryTask",
+          retry_reason: "TaskTimeoutError",
+        });
+        expect(requestsOf(result, "SetXCom")).toEqual([]);
+      },
+    );
+
+    it("skips nothing for a condition that blocks the event loop past its timeout", async () => {
+      const whenTrue = testDag.task("when_true", async () => undefined);
+      const whenFalse = testDag.task("when_false", async () => undefined);
+      testDag
+        .if(
+          async () => {
+            // After an await, so the decision runs on before the timer can fire.
+            await new Promise((resolve) => setTimeout(resolve, 1));
+            blockFor(400);
+            return false;
+          },
+          undefined,
+          { taskId: "decide" },
+        )
+        .whenTrue(whenTrue)
+        .whenFalse(whenFalse);
+
+      const result = await driveSupervisor(
+        makeStartupDetails("decide", "test_dag", "r1", {
+          execution_timeout: 0.1,
+          should_retry: true,
+        }),
+      );
+
+      expectFailureLogged(result, "RetryTask", "Task timed out after 0.1 seconds");
+      expect(requestsOf(result, "SkipDownstreamTasks")).toEqual([]);
+      expect(requestsOf(result, "SetXCom")).toEqual([]);
+    });
+
+    it("sends no trigger once the task is past its timeout", async () => {
+      testDag.task(triggerDagRun({ dagId: "downstream", failWhenDagIsPaused: true }), undefined, {
+        taskId: "trigger",
+      });
+
+      const result = await driveSupervisor(
+        makeStartupDetails("trigger", "test_dag", "r1", {
+          execution_timeout: 0.05,
+          should_retry: true,
+        }),
+        (msgType) =>
+          msgType === "GetDag"
+            ? {
+                body: { type: "DagResult", dag_id: "downstream", is_paused: false },
+                delayMs: 150,
+              }
+            : null,
+      );
+
+      expectFailureLogged(result, "RetryTask", "Task timed out after 0.05 seconds");
+      expect(requestsOf(result, "TriggerDagRun")).toEqual([]);
+    });
+
+    it("hands the policy the error of a trigger request answered after the timeout", async () => {
+      const policy = vi.fn((error: unknown) =>
+        RetryDecision.retry({ reason: (error as Error).message.split(" ").slice(0, 3).join(" ") }),
+      );
+      testDag.task(triggerDagRun({ dagId: "missing" }), undefined, {
+        taskId: "trigger",
+        retryPolicy: policy,
+      });
+
+      const result = await driveSupervisor(
+        makeStartupDetails("trigger", "test_dag", "r1", {
+          execution_timeout: 0.05,
+          should_retry: true,
+        }),
+        (msgType) =>
+          msgType === "TriggerDagRun"
+            ? { body: { type: "ErrorResponse", error: "API_SERVER_ERROR" }, delayMs: 150 }
+            : null,
+      );
+
+      expect(result.firstResponse!.body).toMatchObject({
+        type: "RetryTask",
+        retry_reason: "TriggerDagRun failed: API_SERVER_ERROR",
+      });
+    });
+
+    it.each([
+      [true, "skipped"],
+      [false, "failed"],
+    ])(
+      "ends a polling trigger whose run exists, answered after the timeout, as skipWhenAlreadyExists=%s says",
+      async (skip, state) => {
+        const policy = vi.fn(() => RetryDecision.retry({ reason: "must not run" }));
+        testDag.task(
+          triggerDagRun({
+            dagId: "downstream",
+            waitForCompletion: true,
+            pokeInterval: 0,
+            skipWhenAlreadyExists: skip,
+          }),
+          undefined,
+          { taskId: "trigger", retryPolicy: policy },
+        );
+
+        const result = await driveSupervisor(
+          makeStartupDetails("trigger", "test_dag", "r1", {
+            execution_timeout: 0.05,
+            should_retry: true,
+          }),
+          (msgType) =>
+            msgType === "TriggerDagRun"
+              ? { body: { type: "ErrorResponse", error: "DAGRUN_ALREADY_EXISTS" }, delayMs: 150 }
+              : null,
+        );
+
+        expect(result.firstResponse!.body).toMatchObject({ type: "TaskState", state });
+        expect(policy).not.toHaveBeenCalled();
+      },
+    );
+
+    it("times a polling trigger again once its run exists, against the deadline it had", async () => {
+      testDag.task(
+        triggerDagRun({ dagId: "downstream", waitForCompletion: true, pokeInterval: 60 }),
+        undefined,
+        { taskId: "trigger" },
+      );
+
+      const result = await driveSupervisor(
+        makeStartupDetails("trigger", "test_dag", "r1", {
+          execution_timeout: 0.05,
+          should_retry: true,
+        }),
+        (msgType) =>
+          msgType === "TriggerDagRun"
+            ? { body: { type: "OKResponse", ok: true }, delayMs: 150 }
+            : null,
+      );
+
+      expectFailureLogged(result, "RetryTask", "Task timed out after 0.05 seconds");
+      expect(requestsOf(result, "GetDagRunState")).toEqual([]);
+    });
 
     /** Wait 40 ms, emit Airflow's SIGTERM, then wait past a 0.1 s timeout before `end`. */
     function stoppedThen<T>(end: () => T): () => Promise<T> {
