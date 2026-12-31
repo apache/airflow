@@ -1010,7 +1010,7 @@ class GKEStartJobOperator(GKEOperatorMixin, KubernetesJobOperator):
         Service Account Token Creator IAM role to the directly preceding identity, with first
         account from the list granting this role to the originating account (templated).
     :param deferrable: Run operator in the deferrable mode.
-    :param poll_interval: (Deferrable mode only) polling period in seconds to
+    :param job_poll_interval: (Deferrable mode only) polling period in seconds to
         check for the status of job.
     """
 

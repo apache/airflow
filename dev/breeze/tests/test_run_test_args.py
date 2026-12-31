@@ -657,6 +657,19 @@ def test_explicit_path_skips_provider_image_preparation(path, run_providers, moc
     assert "providers/mongo/tests" not in launch
 
 
+def test_explicit_test_type_wins_over_default_parallel_test_types_with_skip_db_tests(
+    run_providers, mock_run_command
+):
+    mock_run_command.return_value = subprocess.CompletedProcess([], 0)
+    result = run_providers("Providers", "--test-type", "Providers[grpc]")
+    assert result.exit_code == 0
+    commands = [call.args[0] for call in mock_run_command.call_args_list]
+    (launch,) = [cmd for cmd in commands if "run" in cmd]
+    assert "providers/grpc/tests" in launch
+    assert "providers/mongo/tests" not in launch
+    assert "providers/http/tests" not in launch
+
+
 def test_pool_prepares_mongo_once_before_workers(mongo_image, mock_run_command, mock_is_ci_environment):
     pool = ShellParams(
         test_group=GroupOfTests.PROVIDERS, parallel_test_types_list=["Providers[mongo]"], skip_db_tests=True

@@ -1,5 +1,42 @@
 {
   "$defs": {
+    "ArgRef": {
+      "additionalProperties": false,
+      "description": "An argument of an enclosing group, as its ``with:`` binds it.\n\nThis is replaced by the bound value once the document's structure is\nresolved, so it is never built.",
+      "properties": {
+        "$arg": {
+          "minLength": 1,
+          "title": "Group argument name",
+          "type": "string"
+        },
+        "at": {
+          "oneOf": [
+            {
+              "type": [
+                "string",
+                "integer"
+              ]
+            },
+            {
+              "items": {
+                "type": [
+                  "string",
+                  "integer"
+                ]
+              },
+              "minItems": 1,
+              "type": "array"
+            }
+          ],
+          "title": "Where to read in the argument"
+        }
+      },
+      "required": [
+        "$arg"
+      ],
+      "title": "ArgRef",
+      "type": "object"
+    },
     "ConcatRef": {
       "additionalProperties": false,
       "description": "Python's ``concat()`` of several sources.",
@@ -41,6 +78,21 @@
         "$const"
       ],
       "title": "ConstRef",
+      "type": "object"
+    },
+    "EnvsubRef": {
+      "additionalProperties": false,
+      "description": "A string with environment variables substituted when the Dag is parsed. ${NAME} is the variable's value, and ${NAME:-default} is the default if the variable is unset or empty. The result can be stored in plain text with the Dag, so this must not be used for a secret.",
+      "properties": {
+        "$envsub": {
+          "title": "String with environment variable references",
+          "type": "string"
+        }
+      },
+      "required": [
+        "$envsub"
+      ],
+      "title": "EnvsubRef",
       "type": "object"
     },
     "ExpandPlaceholder": {
@@ -109,15 +161,247 @@
       ],
       "properties": {
         "$f": {
-          "title": "File path",
-          "type": "string"
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/EnvsubRef"
+            }
+          ],
+          "title": "File path"
         },
         "$file": {
-          "title": "File path",
-          "type": "string"
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/EnvsubRef"
+            }
+          ],
+          "title": "File path"
         }
       },
       "title": "FileRef",
+      "type": "object"
+    },
+    "Group": {
+      "additionalProperties": false,
+      "description": "A task group, holding tasks and groups of its own.",
+      "properties": {
+        "group": {
+          "oneOf": [
+            {
+              "minLength": 1,
+              "pattern": "^[\\w-]+$",
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/EnvsubRef"
+            },
+            {
+              "$ref": "#/$defs/ConstRef"
+            }
+          ],
+          "title": "Group ID"
+        },
+        "tasks": {
+          "items": {
+            "oneOf": [
+              {
+                "$ref": "#/$defs/Task"
+              },
+              {
+                "$ref": "#/$defs/Group"
+              }
+            ]
+          },
+          "title": "Tasks and groups",
+          "type": "array"
+        },
+        "needs": {
+          "items": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "$ref": "#/$defs/EnvsubRef"
+              },
+              {
+                "$ref": "#/$defs/ConstRef"
+              }
+            ]
+          },
+          "title": "Needs",
+          "type": "array"
+        },
+        "extends": {
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/EnvsubRef"
+            },
+            {
+              "$ref": "#/$defs/ConstRef"
+            },
+            {
+              "items": {
+                "oneOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "$ref": "#/$defs/EnvsubRef"
+                  },
+                  {
+                    "$ref": "#/$defs/ConstRef"
+                  }
+                ]
+              },
+              "type": "array"
+            }
+          ],
+          "title": "Template names"
+        },
+        "with": {
+          "additionalProperties": {
+            "oneOf": [
+              {
+                "$ref": "#/$defs/ArgRef"
+              },
+              {
+                "$ref": "#/$defs/ConstRef"
+              },
+              {
+                "$ref": "#/$defs/EnvsubRef"
+              },
+              {
+                "$ref": "#/$defs/FileRef"
+              },
+              {
+                "$ref": "#/$defs/ImportRef"
+              },
+              {
+                "$ref": "#/$defs/TemplateRef"
+              },
+              {
+                "$ref": "#/$defs/XComRef"
+              },
+              {
+                "$ref": "#/$defs/Literal"
+              }
+            ]
+          },
+          "propertyNames": {
+            "not": {
+              "pattern": "^\\$"
+            }
+          },
+          "title": "Group arguments",
+          "type": "object"
+        },
+        "tooltip": {
+          "default": "",
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/EnvsubRef"
+            },
+            {
+              "$ref": "#/$defs/ConstRef"
+            }
+          ],
+          "title": "Tooltip"
+        },
+        "group_display_name": {
+          "default": "",
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/EnvsubRef"
+            },
+            {
+              "$ref": "#/$defs/ConstRef"
+            }
+          ],
+          "title": "Group Display Name"
+        },
+        "doc_md": {
+          "default": "",
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/EnvsubRef"
+            },
+            {
+              "$ref": "#/$defs/ConstRef"
+            },
+            {
+              "$ref": "#/$defs/FileRef"
+            }
+          ],
+          "title": "Doc Md"
+        },
+        "ui_color": {
+          "default": "CornflowerBlue",
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/EnvsubRef"
+            },
+            {
+              "$ref": "#/$defs/ConstRef"
+            }
+          ],
+          "title": "Ui Color"
+        },
+        "ui_fgcolor": {
+          "default": "#000",
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/EnvsubRef"
+            },
+            {
+              "$ref": "#/$defs/ConstRef"
+            }
+          ],
+          "title": "Ui Fgcolor"
+        },
+        "prefix_group_id": {
+          "default": true,
+          "oneOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "$ref": "#/$defs/EnvsubRef"
+            },
+            {
+              "$ref": "#/$defs/ConstRef"
+            }
+          ],
+          "title": "Prefix Group Id"
+        }
+      },
+      "required": [
+        "group"
+      ],
+      "title": "Group",
       "type": "object"
     },
     "ImportArgumentLiteral": {
@@ -141,6 +425,9 @@
                 "$ref": "#/$defs/ConstRef"
               },
               {
+                "$ref": "#/$defs/EnvsubRef"
+              },
+              {
                 "$ref": "#/$defs/ImportRef"
               },
               {
@@ -158,6 +445,9 @@
               },
               {
                 "$ref": "#/$defs/ConstRef"
+              },
+              {
+                "$ref": "#/$defs/EnvsubRef"
               },
               {
                 "$ref": "#/$defs/ImportRef"
@@ -194,6 +484,9 @@
               "type": "string"
             },
             {
+              "$ref": "#/$defs/EnvsubRef"
+            },
+            {
               "$ref": "#/$defs/ImportRef"
             }
           ],
@@ -209,6 +502,9 @@
                   },
                   {
                     "$ref": "#/$defs/ConstRef"
+                  },
+                  {
+                    "$ref": "#/$defs/EnvsubRef"
                   },
                   {
                     "$ref": "#/$defs/ImportRef"
@@ -236,6 +532,9 @@
                   },
                   {
                     "$ref": "#/$defs/ConstRef"
+                  },
+                  {
+                    "$ref": "#/$defs/EnvsubRef"
                   },
                   {
                     "$ref": "#/$defs/ImportRef"
@@ -277,6 +576,9 @@
             "$ref": "#/$defs/ConstRef"
           },
           {
+            "$ref": "#/$defs/EnvsubRef"
+          },
+          {
             "$ref": "#/$defs/ImportRef"
           },
           {
@@ -314,6 +616,9 @@
                 "$ref": "#/$defs/ConstRef"
               },
               {
+                "$ref": "#/$defs/EnvsubRef"
+              },
+              {
                 "$ref": "#/$defs/ImportRef"
               },
               {
@@ -337,6 +642,9 @@
               },
               {
                 "$ref": "#/$defs/ConstRef"
+              },
+              {
+                "$ref": "#/$defs/EnvsubRef"
               },
               {
                 "$ref": "#/$defs/ImportRef"
@@ -380,6 +688,9 @@
             "$ref": "#/$defs/ConstRef"
           },
           {
+            "$ref": "#/$defs/EnvsubRef"
+          },
+          {
             "$ref": "#/$defs/ImportRef"
           },
           {
@@ -398,7 +709,10 @@
           {
             "properties": {
               "uses": {
-                "type": "string"
+                "type": [
+                  "string",
+                  "object"
+                ]
               }
             },
             "required": [
@@ -419,13 +733,34 @@
       },
       "properties": {
         "id": {
-          "minLength": 1,
-          "title": "Task ID",
-          "type": "string"
+          "oneOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/EnvsubRef"
+            },
+            {
+              "$ref": "#/$defs/ConstRef"
+            }
+          ],
+          "pattern": "^[^.]",
+          "title": "Task ID"
         },
         "needs": {
           "items": {
-            "type": "string"
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "$ref": "#/$defs/EnvsubRef"
+              },
+              {
+                "$ref": "#/$defs/ConstRef"
+              }
+            ]
           },
           "title": "Needs",
           "type": "array"
@@ -436,8 +771,24 @@
               "type": "string"
             },
             {
+              "$ref": "#/$defs/EnvsubRef"
+            },
+            {
+              "$ref": "#/$defs/ConstRef"
+            },
+            {
               "items": {
-                "type": "string"
+                "oneOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "$ref": "#/$defs/EnvsubRef"
+                  },
+                  {
+                    "$ref": "#/$defs/ConstRef"
+                  }
+                ]
               },
               "type": "array"
             }
@@ -448,22 +799,28 @@
           "additionalProperties": {
             "oneOf": [
               {
-                "$ref": "#/$defs/XComRef"
-              },
-              {
-                "$ref": "#/$defs/TemplateRef"
-              },
-              {
-                "$ref": "#/$defs/FileRef"
+                "$ref": "#/$defs/ArgRef"
               },
               {
                 "$ref": "#/$defs/ConstRef"
               },
               {
-                "$ref": "#/$defs/ImportRef"
+                "$ref": "#/$defs/EnvsubRef"
               },
               {
                 "$ref": "#/$defs/ExpandRef"
+              },
+              {
+                "$ref": "#/$defs/FileRef"
+              },
+              {
+                "$ref": "#/$defs/ImportRef"
+              },
+              {
+                "$ref": "#/$defs/TemplateRef"
+              },
+              {
+                "$ref": "#/$defs/XComRef"
               },
               {
                 "$ref": "#/$defs/Literal"
@@ -504,30 +861,46 @@
           "type": "object"
         },
         "uses": {
-          "minLength": 1,
-          "title": "Operator class",
-          "type": [
-            "string",
-            "null"
-          ]
+          "oneOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/EnvsubRef"
+            },
+            {
+              "$ref": "#/$defs/ConstRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Operator class"
         },
         "run": {
           "additionalProperties": {
             "oneOf": [
               {
-                "$ref": "#/$defs/XComRef"
-              },
-              {
-                "$ref": "#/$defs/FileRef"
+                "$ref": "#/$defs/ArgRef"
               },
               {
                 "$ref": "#/$defs/ConstRef"
               },
               {
-                "$ref": "#/$defs/ExpandRef"
+                "$ref": "#/$defs/EnvsubRef"
               },
               {
                 "$ref": "#/$defs/ExpandPlaceholder"
+              },
+              {
+                "$ref": "#/$defs/ExpandRef"
+              },
+              {
+                "$ref": "#/$defs/FileRef"
+              },
+              {
+                "$ref": "#/$defs/XComRef"
               },
               {
                 "$ref": "#/$defs/Literal"
@@ -695,7 +1068,8 @@
           ],
           "default": null,
           "title": "Outlets"
-        }
+        },
+        "group": false
       },
       "required": [
         "id"
@@ -732,6 +1106,9 @@
               "type": "string"
             },
             {
+              "$ref": "#/$defs/EnvsubRef"
+            },
+            {
               "$ref": "#/$defs/FileRef"
             }
           ],
@@ -741,6 +1118,9 @@
           "oneOf": [
             {
               "type": "string"
+            },
+            {
+              "$ref": "#/$defs/EnvsubRef"
             },
             {
               "$ref": "#/$defs/FileRef"
@@ -757,9 +1137,19 @@
       "description": "A constructed timetable.",
       "properties": {
         "uses": {
-          "minLength": 1,
-          "title": "Timetable class",
-          "type": "string"
+          "oneOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/EnvsubRef"
+            },
+            {
+              "$ref": "#/$defs/ConstRef"
+            }
+          ],
+          "title": "Timetable class"
         },
         "with": {
           "additionalProperties": true,
@@ -790,17 +1180,38 @@
       ],
       "properties": {
         "$x": {
-          "title": "XCom task ID",
-          "type": "string"
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/EnvsubRef"
+            }
+          ],
+          "title": "XCom task ID"
         },
         "$xcom": {
-          "title": "XCom task ID",
-          "type": "string"
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/EnvsubRef"
+            }
+          ],
+          "title": "XCom task ID"
         },
         "key": {
           "default": "return_value",
-          "title": "XCom key",
-          "type": "string"
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/EnvsubRef"
+            }
+          ],
+          "title": "XCom key"
         }
       },
       "title": "XComRef",
@@ -847,15 +1258,31 @@
       "type": "string"
     },
     "dag_id": {
-      "minLength": 1,
-      "title": "Dag ID",
-      "type": "string"
+      "oneOf": [
+        {
+          "minLength": 1,
+          "type": "string"
+        },
+        {
+          "$ref": "#/$defs/EnvsubRef"
+        },
+        {
+          "$ref": "#/$defs/ConstRef"
+        }
+      ],
+      "title": "Dag ID"
     },
     "schedule": {
       "default": null,
       "oneOf": [
         {
           "type": "string"
+        },
+        {
+          "$ref": "#/$defs/EnvsubRef"
+        },
+        {
+          "$ref": "#/$defs/ConstRef"
         },
         {
           "$ref": "#/$defs/TimetableSchedule"
@@ -875,7 +1302,14 @@
     },
     "tasks": {
       "items": {
-        "$ref": "#/$defs/Task"
+        "oneOf": [
+          {
+            "$ref": "#/$defs/Task"
+          },
+          {
+            "$ref": "#/$defs/Group"
+          }
+        ]
       },
       "title": "Tasks",
       "type": "array"
@@ -915,6 +1349,31 @@
       ],
       "default": null,
       "title": "On Failure Callback"
+    },
+    "doc_md": {
+      "anyOf": [
+        {
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/EnvsubRef"
+            },
+            {
+              "$ref": "#/$defs/ConstRef"
+            },
+            {
+              "$ref": "#/$defs/FileRef"
+            }
+          ]
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Dag documentation"
     }
   },
   "required": [

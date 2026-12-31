@@ -27,6 +27,7 @@ from airflow.providers.common.compat.lineage.hook import (
     _lacks_add_extra_method,
     _lacks_asset_methods,
 )
+from airflow.providers.common.compat.sdk import BaseHook
 
 from tests_common.test_utils.version_compat import AIRFLOW_V_3_0_PLUS
 
@@ -46,7 +47,7 @@ def collector():
         if AIRFLOW_V_3_2_PLUS:
             patch_target = "airflow.sdk.lineage.get_hook_lineage_collector"
 
-        with mock.patch(patch_target, return_value=hlc):
+        with mock.patch(patch_target, autospec=True, return_value=hlc):
             from airflow.providers.common.compat.lineage.hook import get_hook_lineage_collector
 
             yield get_hook_lineage_collector()
@@ -74,7 +75,7 @@ def noop_collector():
         if AIRFLOW_V_3_2_PLUS:
             patch_target = "airflow.sdk.lineage.get_hook_lineage_collector"
 
-        with mock.patch(patch_target, return_value=noop):
+        with mock.patch(patch_target, autospec=True, return_value=noop):
             from airflow.providers.common.compat.lineage.hook import get_hook_lineage_collector
 
             yield get_hook_lineage_collector()
@@ -223,7 +224,7 @@ def test_af3_collector_do_not_have_dataset_methods(any_collector):
 class TestCollectorAddExtra:
     def test_add_extra_basic_functionality(self, collector):
         """Test basic add_extra functionality."""
-        mock_context = mock.MagicMock()
+        mock_context = mock.MagicMock(spec=BaseHook)
         collector.add_extra(mock_context, "test_key", {"data": "value"})
 
         assert collector.has_collected
@@ -238,7 +239,7 @@ class TestCollectorAddExtra:
 
     def test_add_extra_count_tracking(self, collector):
         """Test that duplicate extra entries are counted correctly."""
-        mock_context = mock.MagicMock()
+        mock_context = mock.MagicMock(spec=BaseHook)
 
         # Add same extra multiple times
         collector.add_extra(mock_context, "test_key", {"data": "value"})
@@ -253,7 +254,7 @@ class TestCollectorAddExtra:
 
     def test_add_extra_different_values(self, collector):
         """Test that different values are tracked separately."""
-        mock_context = mock.MagicMock()
+        mock_context = mock.MagicMock(spec=BaseHook)
 
         # Add different values
         collector.add_extra(mock_context, "key1", {"data": "value1"})
@@ -279,8 +280,8 @@ class TestCollectorAddExtra:
 
     def test_add_extra_different_contexts(self, collector):
         """Test that different contexts are tracked separately."""
-        mock_context1 = mock.MagicMock()
-        mock_context2 = mock.MagicMock()
+        mock_context1 = mock.MagicMock(spec=BaseHook)
+        mock_context2 = mock.MagicMock(spec=BaseHook)
 
         # Add same key/value with different contexts
         collector.add_extra(mock_context1, "test_key", {"data": "value"})
@@ -300,7 +301,7 @@ class TestCollectorAddExtra:
 
     def test_add_extra_missing_key(self, collector):
         """Test that add_extra handles missing key gracefully."""
-        mock_context = mock.MagicMock()
+        mock_context = mock.MagicMock(spec=BaseHook)
 
         # Try to add with empty key
         collector.add_extra(mock_context, "", {"data": "value"})
@@ -313,7 +314,7 @@ class TestCollectorAddExtra:
 
     def test_add_extra_missing_value(self, collector):
         """Test that add_extra handles missing value gracefully."""
-        mock_context = mock.MagicMock()
+        mock_context = mock.MagicMock(spec=BaseHook)
 
         # Try to add with empty/None value
         collector.add_extra(mock_context, "key", "")
@@ -326,7 +327,7 @@ class TestCollectorAddExtra:
 
     def test_add_extra_max_limit(self, collector):
         """Test that add_extra respects maximum limit."""
-        mock_context = mock.MagicMock()
+        mock_context = mock.MagicMock(spec=BaseHook)
         max_limit = 200
 
         # Add more than max allowed
@@ -340,7 +341,7 @@ class TestCollectorAddExtra:
 
     def test_add_extra_complex_values(self, collector):
         """Test that add_extra handles complex JSON-serializable values."""
-        mock_context = mock.MagicMock()
+        mock_context = mock.MagicMock(spec=BaseHook)
 
         # Add various complex types
         collector.add_extra(mock_context, "dict", {"nested": {"data": "value"}})
@@ -373,7 +374,7 @@ class TestCollectorAddExtra:
 class TestCollectorAddAssets:
     def test_add_asset_basic_functionality(self, collector):
         """Test basic add_input_asset and add_output_asset functionality."""
-        mock_context = mock.MagicMock()
+        mock_context = mock.MagicMock(spec=BaseHook)
 
         collector.add_input_asset(mock_context, uri="s3://bucket/input-file")
         collector.add_output_asset(mock_context, uri="s3://bucket/output-file")
@@ -393,7 +394,7 @@ class TestCollectorAddAssets:
 
     def test_add_asset_count_tracking(self, collector):
         """Test that duplicate assets are counted correctly."""
-        mock_context = mock.MagicMock()
+        mock_context = mock.MagicMock(spec=BaseHook)
 
         # Add same input multiple times
         collector.add_input_asset(mock_context, uri="s3://bucket/input")
@@ -420,7 +421,7 @@ class TestCollectorAddAssets:
 
     def test_add_asset_different_uris(self, collector):
         """Test that different URIs are tracked separately."""
-        mock_context = mock.MagicMock()
+        mock_context = mock.MagicMock(spec=BaseHook)
 
         # Add different input URIs
         collector.add_input_asset(mock_context, uri="s3://bucket/file1")
@@ -445,8 +446,8 @@ class TestCollectorAddAssets:
 
     def test_add_asset_different_contexts(self, collector):
         """Test that different contexts are tracked separately."""
-        mock_context1 = mock.MagicMock()
-        mock_context2 = mock.MagicMock()
+        mock_context1 = mock.MagicMock(spec=BaseHook)
+        mock_context2 = mock.MagicMock(spec=BaseHook)
 
         # Add same URI with different contexts
         collector.add_input_asset(mock_context1, uri="s3://bucket/file")
@@ -477,7 +478,7 @@ class TestCollectorAddAssets:
     @pytest.mark.skipif(not AIRFLOW_V_3_0_PLUS, reason="Test requires Airflow 3.0+")
     def test_add_asset_with_name_and_group(self, collector):
         """Test adding assets with name and group parameters."""
-        mock_context = mock.MagicMock()
+        mock_context = mock.MagicMock(spec=BaseHook)
 
         collector.add_input_asset(mock_context, uri="s3://bucket/file", name="my-input", group="input-group")
         collector.add_output_asset(
@@ -503,7 +504,7 @@ class TestCollectorAddAssets:
 
     def test_add_asset_with_extra_metadata(self, collector):
         """Test adding assets with extra metadata."""
-        mock_context = mock.MagicMock()
+        mock_context = mock.MagicMock(spec=BaseHook)
 
         collector.add_input_asset(
             mock_context,
@@ -533,7 +534,7 @@ class TestCollectorAddAssets:
 
     def test_add_asset_different_extra_values(self, collector):
         """Test that assets with different extra values are tracked separately."""
-        mock_context = mock.MagicMock()
+        mock_context = mock.MagicMock(spec=BaseHook)
 
         # Same URI but different extra metadata
         collector.add_input_asset(mock_context, uri="s3://bucket/file", asset_extra={"version": "1"})
@@ -568,7 +569,7 @@ class TestCollectorAddAssets:
     @pytest.mark.skipif(not AIRFLOW_V_3_0_PLUS, reason="Test requires Airflow 3.0+")
     def test_add_asset_max_limit_af3(self, collector):
         """Test that asset operations respect maximum limit."""
-        mock_context = mock.MagicMock()
+        mock_context = mock.MagicMock(spec=BaseHook)
         max_limit = 100
         added_assets = max_limit + 50
 
@@ -592,7 +593,7 @@ class TestCollectorAddAssets:
     @pytest.mark.skipif(AIRFLOW_V_3_0_PLUS, reason="Test requires < Airflow 3.0")
     def test_add_asset_max_limit_af2(self, collector):
         """Test that asset operations do not respect maximum limit."""
-        mock_context = mock.MagicMock()
+        mock_context = mock.MagicMock(spec=BaseHook)
         max_limit = 100
         added_assets = max_limit + 50
 
@@ -620,7 +621,7 @@ class TestEdgeCases:
     @pytest.mark.parametrize("uri", ["", None])
     def test_invalid_uri_none(self, collector, uri):
         """Test handling of None URI - should not raise."""
-        mock_context = mock.MagicMock()
+        mock_context = mock.MagicMock(spec=BaseHook)
 
         # Should not raise exceptions
         collector.add_input_asset(mock_context, uri=uri)
@@ -636,7 +637,7 @@ class TestEdgeCases:
 
     def test_malformed_uri(self, collector):
         """Test handling of malformed URIs - should not raise."""
-        mock_context = mock.MagicMock()
+        mock_context = mock.MagicMock(spec=BaseHook)
 
         # Various malformed URIs should not cause crashes
         collector.add_input_asset(mock_context, uri="not-a-valid-uri")
@@ -666,7 +667,7 @@ class TestEdgeCases:
     @pytest.mark.skipif(not AIRFLOW_V_3_0_PLUS, reason="Test requires Airflow 3.0+")
     def test_very_long_uri(self, collector):
         """Test handling of very long URIs - 1000 chars OK, 2000 chars raises ValueError."""
-        mock_context = mock.MagicMock()
+        mock_context = mock.MagicMock(spec=BaseHook)
 
         # Create very long URI (1000 chars - should work)
         long_path = "a" * 1000
@@ -720,7 +721,7 @@ class TestEdgeCases:
 
     def test_special_characters_in_extra_key(self, collector):
         """Test that extra keys with special characters work."""
-        mock_context = mock.MagicMock()
+        mock_context = mock.MagicMock(spec=BaseHook)
 
         collector.add_extra(mock_context, "key-with-dashes", {"data": "value"})
         collector.add_extra(mock_context, "key.with.dots", {"data": "value"})
@@ -740,7 +741,7 @@ class TestEdgeCases:
 
     def test_unicode_in_extra_key_and_value(self, collector):
         """Test that unicode characters in extra work correctly."""
-        mock_context = mock.MagicMock()
+        mock_context = mock.MagicMock(spec=BaseHook)
 
         collector.add_extra(mock_context, "clé_française", {"données": "valeur"})
         collector.add_extra(mock_context, "中文键", {"中文": "值"})
@@ -773,7 +774,7 @@ class TestEdgeCases:
 
     def test_very_large_extra_value(self, collector):
         """Test that large extra values are handled."""
-        mock_context = mock.MagicMock()
+        mock_context = mock.MagicMock(spec=BaseHook)
 
         # Create a large value
         large_value = {"data": "x" * 10000, "list": list(range(1000))}
@@ -794,7 +795,7 @@ class TestEdgeCases:
 
     def test_deeply_nested_extra_value(self, collector):
         """Test that deeply nested data structures in extra are handled."""
-        mock_context = mock.MagicMock()
+        mock_context = mock.MagicMock(spec=BaseHook)
 
         # Create deeply nested structure
         nested_value = {"level1": {"level2": {"level3": {"level4": {"level5": {"data": "deep"}}}}}}
@@ -815,7 +816,7 @@ class TestEdgeCases:
 
     def test_extra_value_with_various_types(self, collector):
         """Test that extra can handle various data types."""
-        mock_context = mock.MagicMock()
+        mock_context = mock.MagicMock(spec=BaseHook)
 
         collector.add_extra(mock_context, "string", "text")
         collector.add_extra(mock_context, "integer", 42)
@@ -860,7 +861,7 @@ class TestEdgeCases:
 
     def test_non_json_serializable_value_in_extra(self, collector):
         """Test that non-JSON-serializable values are handled gracefully."""
-        mock_context = mock.MagicMock()
+        mock_context = mock.MagicMock(spec=BaseHook)
 
         # Create a non-serializable object
         class CustomObject:
@@ -879,7 +880,7 @@ class TestEdgeCases:
 
     def test_empty_asset_extra(self, collector):
         """Test that empty asset_extra is handled correctly."""
-        mock_context = mock.MagicMock()
+        mock_context = mock.MagicMock(spec=BaseHook)
 
         collector.add_input_asset(mock_context, uri="s3://bucket/file", asset_extra={})
         collector.add_output_asset(mock_context, uri="s3://bucket/file", asset_extra={})
@@ -895,7 +896,7 @@ class TestEdgeCases:
     @pytest.mark.skipif(not AIRFLOW_V_3_0_PLUS, reason="Test requires Airflow 3.0+")
     def test_asset_with_all_optional_parameters(self, collector):
         """Test asset creation with all optional parameters provided."""
-        mock_context = mock.MagicMock()
+        mock_context = mock.MagicMock(spec=BaseHook)
 
         collector.add_input_asset(
             mock_context,
@@ -916,7 +917,7 @@ class TestEdgeCases:
 
     def test_rapid_repeated_calls(self, collector):
         """Test that rapid repeated calls don't cause issues."""
-        mock_context = mock.MagicMock()
+        mock_context = mock.MagicMock(spec=BaseHook)
 
         # Simulate rapid repeated calls
         for _ in range(50):
@@ -937,7 +938,7 @@ class TestEdgeCases:
 
     def test_mixed_valid_invalid_operations(self, collector):
         """Test mixing valid and invalid operations."""
-        mock_context = mock.MagicMock()
+        mock_context = mock.MagicMock(spec=BaseHook)
 
         # Mix valid and invalid calls
         collector.add_input_asset(mock_context, uri="s3://bucket/valid")
@@ -973,7 +974,7 @@ class TestEdgeCases:
 
     def test_collector_collected_assets_called_multiple_times(self, collector):
         """Test that collected_assets property can be called multiple times."""
-        mock_context = mock.MagicMock()
+        mock_context = mock.MagicMock(spec=BaseHook)
 
         collector.add_input_asset(mock_context, uri="s3://bucket/file")
 
@@ -993,7 +994,7 @@ class TestEdgeCases:
     @pytest.mark.skipif(not AIRFLOW_V_3_0_PLUS, reason="Test requires Airflow 3.0+")
     def test_empty_name_and_group(self, collector):
         """Test that empty strings for name and group are handled."""
-        mock_context = mock.MagicMock()
+        mock_context = mock.MagicMock(spec=BaseHook)
 
         # Empty strings for optional parameters
         collector.add_input_asset(mock_context, uri="s3://bucket/file", name="", group="")
@@ -1013,7 +1014,7 @@ class TestEdgeCases:
 
     def test_extremely_long_extra_key(self, collector):
         """Test that extremely long extra keys are handled."""
-        mock_context = mock.MagicMock()
+        mock_context = mock.MagicMock(spec=BaseHook)
 
         long_key = "k" * 10000
         collector.add_extra(mock_context, long_key, "value")
@@ -1079,7 +1080,7 @@ class TestAddExtraPolyfillIdempotency:
             _add_extra_polyfill(fake_collector_cls())
 
         collector = _add_extra_polyfill(fake_collector_cls())
-        collector.add_extra(mock.MagicMock(), "k", "v")
+        collector.add_extra(mock.MagicMock(spec=BaseHook), "k", "v")
 
         lineage = collector.collected_assets  # must not raise RecursionError
         assert [extra.key for extra in lineage.extra] == ["k"]
@@ -1101,7 +1102,7 @@ class TestAddExtraPolyfillIdempotency:
         collector = fake_collector_cls()
         fake_collector_cls.collected_assets = property(lambda self, _g=real_getter: _g(self))
         collector = _add_extra_polyfill(collector)
-        collector.add_extra(mock.MagicMock(), "k", "v")
+        collector.add_extra(mock.MagicMock(spec=BaseHook), "k", "v")
 
         lineage = collector.collected_assets
         assert hasattr(lineage, "extra")
@@ -1127,5 +1128,5 @@ class TestAddExtraPolyfillIdempotency:
         collector = _add_extra_polyfill(SubCollector())
         assert SubCollector.__dict__["_compat_original_collected_assets"].fget is sub_getter
 
-        collector.add_extra(mock.MagicMock(), "k", "v")
+        collector.add_extra(mock.MagicMock(spec=BaseHook), "k", "v")
         assert [extra.key for extra in collector.collected_assets.extra] == ["k"]

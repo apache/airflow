@@ -202,7 +202,7 @@ class TestSparkJDBCHook:
             SparkJDBCHook(jdbc_conn_id="jdbc-invalid-schema", **self._config)
 
     @pytest.mark.db_test
-    @patch("airflow.providers.apache.spark.hooks.spark_submit.SparkSubmitHook.submit")
+    @patch("airflow.providers.apache.spark.hooks.spark_submit.SparkSubmitHook.submit", autospec=True)
     def test_invalid_extra_conn_prefix(self, mock_submit):
         hook = SparkJDBCHook(jdbc_conn_id="jdbc-invalid-extra-conn-prefix", **self._config)
         with pytest.raises(ValueError, match="extra conn_prefix should not contain a"):

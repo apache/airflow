@@ -35,8 +35,17 @@ from airflow.providers.openlineage.sqlparser import DatabaseInfo
 from airflow.providers.snowflake.transfers.copy_into_snowflake import CopyFromExternalStageToSnowflakeOperator
 
 
+@pytest.fixture
+def mock_hook():
+    with mock.patch(
+        "airflow.providers.snowflake.transfers.copy_into_snowflake.SnowflakeHook", autospec=True
+    ) as mock_hook_cls:
+        mock_hook_cls.return_value.conn_name_attr = "snowflake_conn_id"
+        mock_hook_cls.return_value.snowflake_conn_id = "snowflake_default"
+        yield mock_hook_cls
+
+
 class TestCopyFromExternalStageToSnowflake:
-    @mock.patch("airflow.providers.snowflake.transfers.copy_into_snowflake.SnowflakeHook")
     def test_execute(self, mock_hook):
         CopyFromExternalStageToSnowflakeOperator(
             table="table",
@@ -83,7 +92,6 @@ class TestCopyFromExternalStageToSnowflake:
         handler = mock_hook.return_value.run.mock_calls[0].kwargs.get("handler")
         assert isinstance(handler, Callable)
 
-    @mock.patch("airflow.providers.snowflake.transfers.copy_into_snowflake.SnowflakeHook", autospec=True)
     def test_execute_escapes_backslashes_in_file_names(self, mock_hook):
         CopyFromExternalStageToSnowflakeOperator(
             table="table",
@@ -101,7 +109,6 @@ class TestCopyFromExternalStageToSnowflake:
         # SnowflakeHook.run splits the text into statements with the connector's lexer.
         assert len([stmt for stmt, _ in util_text.split_statements(StringIO(sql)) if stmt]) == 1
 
-    @mock.patch("airflow.providers.snowflake.transfers.copy_into_snowflake.SnowflakeHook")
     def test_get_openlineage_facets_on_complete(self, mock_hook):
         mock_hook().run.return_value = [
             {"file": "s3://aws_bucket_name/dir1/file.csv"},
@@ -152,7 +159,6 @@ class TestCopyFromExternalStageToSnowflake:
         )
 
     @pytest.mark.parametrize("rows", (None, []))
-    @mock.patch("airflow.providers.snowflake.transfers.copy_into_snowflake.SnowflakeHook")
     def test_get_openlineage_facets_on_complete_with_empty_inputs(self, mock_hook, rows):
         mock_hook().run.return_value = rows
         mock_hook().get_openlineage_database_info.return_value = DatabaseInfo(
@@ -187,7 +193,6 @@ class TestCopyFromExternalStageToSnowflake:
             job_facets={"sql": SQLJobFacet(query=expected_sql)},
         )
 
-    @mock.patch("airflow.providers.snowflake.transfers.copy_into_snowflake.SnowflakeHook")
     def test_get_openlineage_facets_on_complete_unsupported_azure_uri(self, mock_hook):
         mock_hook().run.return_value = [
             {"file": "s3://aws_bucket_name/dir1/file.csv"},
@@ -250,7 +255,6 @@ class TestCopyFromExternalStageToSnowflake:
             job_facets={"sql": SQLJobFacet(query=expected_sql)},
         )
 
-    @mock.patch("airflow.providers.snowflake.transfers.copy_into_snowflake.SnowflakeHook")
     def test_get_openlineage_facets_on_complete_with_multiple_files_in_same_directory(self, mock_hook):
         # Test that files in the same directory are tracked individually
         mock_hook().run.return_value = [
@@ -299,7 +303,6 @@ class TestCopyFromExternalStageToSnowflake:
             job_facets={"sql": SQLJobFacet(query=expected_sql)},
         )
 
-    @mock.patch("airflow.providers.snowflake.transfers.copy_into_snowflake.SnowflakeHook")
     def test_extract_openlineage_unique_dataset_paths_directly(self, mock_hook):
         # Direct test of the _extract_openlineage_unique_dataset_paths method
         test_cases = [
@@ -387,7 +390,6 @@ class TestCopyFromExternalStageToSnowflake:
                 [e for e in expected_errors if e is not None]
             )
 
-    @mock.patch("airflow.providers.snowflake.transfers.copy_into_snowflake.SnowflakeHook")
     def test_get_openlineage_facets_on_complete_with_actual_snowflake_output(self, mock_hook):
         # Test with actual output format from Snowflake
         mock_hook().run.return_value = [
@@ -439,7 +441,6 @@ class TestCopyFromExternalStageToSnowflake:
             job_facets={"sql": SQLJobFacet(query=expected_sql)},
         )
 
-    @mock.patch("airflow.providers.snowflake.transfers.copy_into_snowflake.SnowflakeHook")
     def test_get_openlineage_facets_on_complete_with_mixed_valid_and_invalid_uris(self, mock_hook):
         # Test with a mix of valid and invalid URIs from different cloud providers
         mock_hook().run.return_value = [
@@ -521,7 +522,6 @@ class TestCopyFromExternalStageToSnowflake:
         assert "externalQuery" in result.run_facets
         assert result.job_facets["sql"].query == expected_sql
 
-    @mock.patch("airflow.providers.snowflake.transfers.copy_into_snowflake.SnowflakeHook")
     def test_get_openlineage_facets_on_complete_with_empty_directory(self, mock_hook):
         # Test with a response indicating no files were processed (empty directory)
         mock_hook().run.return_value = [

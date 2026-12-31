@@ -40,6 +40,7 @@ from pydantic_ai.toolsets.abstract import AbstractToolset
 from pydantic_ai.toolsets.wrapper import WrapperToolset
 
 from airflow.providers.common.ai.tools._from_toolset import airflow_tools_from_toolset
+from airflow.providers.common.ai.utils.attempt_failure import fails_attempt, mark_attempt_failing
 from airflow.providers.common.ai.utils.masking import mask_secrets
 from airflow.providers.common.ai.utils.tool_metrics import record_tool_call
 
@@ -154,6 +155,9 @@ def _strip(error: Exception) -> Exception:
             stripped = RuntimeError(f"{type(error).__name__}: {masked}")
     except Exception:
         stripped = RuntimeError(f"{type(error).__name__}: details withheld, they could not be masked")
+    if stripped is not error and fails_attempt(error):
+        # The replacement is no longer the type that told the attempt to fail.
+        mark_attempt_failing(stripped)
     setattr(stripped, _STRIPPED, True)
     return stripped
 
@@ -291,7 +295,9 @@ class MaskingCapability(AbstractCapability[Any]):
     :class:`MaskingToolset` only covers a toolset the operator can find and wrap. A
     capability can supply tools the operator never sees as a toolset: ``MCP``, a
     ``Toolset`` built per run, or a ``Toolset`` inside ``PrefixTools`` or a
-    ``CombinedCapability``. This masks around every tool call instead.
+    ``CombinedCapability``. This masks around every tool call instead, in two places: a toolset
+    wrapper around the agent's function tools, below every capability's tool hooks, and a
+    ``wrap_tool_execute`` hook of its own.
 
     :meth:`~airflow.providers.common.ai.hooks.pydantic_ai.PydanticAIHook.create_agent`
     adds it to every agent it builds, so add it yourself only to an agent you build with
@@ -301,17 +307,29 @@ class MaskingCapability(AbstractCapability[Any]):
 
         agent = Agent(model, toolsets=[my_toolset], capabilities=[*my_capabilities, MaskingCapability()])
 
-    It declares the innermost position, and pydantic-ai breaks ties between capabilities
-    that declare it by list order, the last one innermost, so the agent's other capabilities
-    hooking tool execution see a result only after it is masked. Two kinds still see it
-    first: a capability passed to ``run(capabilities=...)``, which wraps inside the agent's
-    own, and a toolset wrapper a capability adds with ``get_wrapper_toolset``, which runs
-    below every capability's hooks.
+    The hooks and toolset wrappers of other capabilities therefore see a masked result
+    wherever they are listed, with two exceptions:
+
+    * A toolset wrapper another capability adds with ``get_wrapper_toolset`` can still see it
+      unmasked if that capability also declares the innermost position, unless the tool's own
+      toolset already masks it.
+    * A tool that a capability adds from its own ``get_wrapper_toolset`` is not under that
+      masking wrapper. A hook on an innermost capability, or the toolset wrapper of a
+      capability listed before it, can see its result or error unmasked.
     """
 
     def get_ordering(self) -> CapabilityOrdering:
-        """Join the innermost capabilities; list order decides which of them is closest to the tool."""
+        """Join the innermost capabilities."""
         return CapabilityOrdering(position="innermost")
+
+    def get_wrapper_toolset(self, toolset: AbstractToolset[Any]) -> AbstractToolset[Any]:
+        """
+        Mask below every capability's tool hooks.
+
+        The hook below cannot do this alone: an innermost capability passed to
+        ``run(capabilities=...)`` can end up inside it.
+        """
+        return MaskingToolset(wrapped=toolset)
 
     async def wrap_tool_execute(
         self,
