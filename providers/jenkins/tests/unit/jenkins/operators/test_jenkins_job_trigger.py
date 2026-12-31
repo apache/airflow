@@ -58,9 +58,12 @@ class TestJenkinsOperator:
                 JenkinsJobTriggerOperator,
                 "hook",
                 new_callable=mocker.PropertyMock,
+                spec=JenkinsJobTriggerOperator.hook,
+                return_value=hook_mock,
             ) as hook_mocked,
             patch(
-                "airflow.providers.jenkins.operators.jenkins_job_trigger.jenkins_request_with_headers"
+                "airflow.providers.jenkins.operators.jenkins_job_trigger.jenkins_request_with_headers",
+                autospec=True,
             ) as mock_make_request,
         ):
             mock_make_request.return_value = {
@@ -85,7 +88,7 @@ class TestJenkinsOperator:
             jenkins_mock.get_build_info.assert_called_once_with(name="a_job_on_jenkins", number="1")
 
     @pytest.mark.parametrize("parameters", TEST_PARAMETERS)
-    @mock.patch.object(JenkinsJobTriggerOperator, "log")
+    @mock.patch.object(JenkinsJobTriggerOperator, "log", autospec=True)
     def test_execute_job_polling_loop(self, mock_log, parameters, mocker):
         jenkins_mock = Mock(spec=jenkins.Jenkins, auth="secret")
         jenkins_mock.get_job_info.return_value = {"nextBuildNumber": "1"}
@@ -111,9 +114,12 @@ class TestJenkinsOperator:
                 JenkinsJobTriggerOperator,
                 "hook",
                 new_callable=mocker.PropertyMock,
+                spec=JenkinsJobTriggerOperator.hook,
+                return_value=hook_mock,
             ) as hook_mocked,
             patch(
-                "airflow.providers.jenkins.operators.jenkins_job_trigger.jenkins_request_with_headers"
+                "airflow.providers.jenkins.operators.jenkins_job_trigger.jenkins_request_with_headers",
+                autospec=True,
             ) as mock_make_request,
         ):
             mock_make_request.return_value = {
@@ -162,9 +168,12 @@ class TestJenkinsOperator:
                 JenkinsJobTriggerOperator,
                 "hook",
                 new_callable=mocker.PropertyMock,
+                spec=JenkinsJobTriggerOperator.hook,
+                return_value=hook_mock,
             ) as hook_mocked,
             patch(
-                "airflow.providers.jenkins.operators.jenkins_job_trigger.jenkins_request_with_headers"
+                "airflow.providers.jenkins.operators.jenkins_job_trigger.jenkins_request_with_headers",
+                autospec=True,
             ) as mock_make_request,
         ):
             mock_make_request.return_value = {
@@ -227,9 +236,12 @@ class TestJenkinsOperator:
                 JenkinsJobTriggerOperator,
                 "hook",
                 new_callable=mocker.PropertyMock,
+                spec=JenkinsJobTriggerOperator.hook,
+                return_value=hook_mock,
             ) as hook_mocked,
             patch(
                 "airflow.providers.jenkins.operators.jenkins_job_trigger.jenkins_request_with_headers",
+                autospec=True,
             ) as mock_make_request,
         ):
             mock_make_request.return_value = {
@@ -298,9 +310,12 @@ class TestJenkinsOperator:
                 JenkinsJobTriggerOperator,
                 "hook",
                 new_callable=mocker.PropertyMock,
+                spec=JenkinsJobTriggerOperator.hook,
+                return_value=hook_mock,
             ) as hook_mocked,
             patch(
-                "airflow.providers.jenkins.operators.jenkins_job_trigger.jenkins_request_with_headers"
+                "airflow.providers.jenkins.operators.jenkins_job_trigger.jenkins_request_with_headers",
+                autospec=True,
             ) as mock_make_request,
         ):
             mock_make_request.return_value = {
@@ -326,7 +341,8 @@ class TestJenkinsOperator:
         jenkins_mock.build_job_url.return_value = "http://apache.org"
 
         with patch(
-            "airflow.providers.jenkins.operators.jenkins_job_trigger.jenkins_request_with_headers"
+            "airflow.providers.jenkins.operators.jenkins_job_trigger.jenkins_request_with_headers",
+            autospec=True,
         ) as mock_make_request:
             operator = JenkinsJobTriggerOperator(
                 dag=None,

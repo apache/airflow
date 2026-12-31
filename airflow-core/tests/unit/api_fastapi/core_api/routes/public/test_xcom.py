@@ -436,8 +436,8 @@ class TestGetXComEntry(TestXComEndpoint):
             pytest.param(AssetAlias("x"), "AssetAlias(name='x', group='asset')", id="nonjsonable"),
             pytest.param([42, AssetAlias("x")], [42, "AssetAlias(name='x', group='asset')"], id="nested"),
             pytest.param(
-                Asset("s3://bucket/key", extra={"a": 1}),
-                repr(Asset("s3://bucket/key", extra={"a": 1})),
+                Asset("s3://bucket/key", extra={"a": 1}, description="One row per order"),
+                repr(Asset("s3://bucket/key", extra={"a": 1}, description="One row per order")),
                 id="asset",
             ),
         ],
@@ -1059,6 +1059,15 @@ class TestCreateXComEntry(TestXComEndpoint):
                 404,
                 f"Dag Run with ID: `invalid-dag-run-id` not found for dag: `{TEST_DAG_ID}`",
                 id="dag-run-not-found",
+            ),
+            pytest.param(
+                TEST_DAG_ID,
+                TEST_TASK_ID,
+                run_id,
+                XComCreateBody(key=TEST_XCOM_KEY, value=TEST_XCOM_VALUE, map_index=99),
+                404,
+                "Task instance not found for selected coordinates",
+                id="task-instance-not-found",
             ),
             # Test case: XCom entry already exists
             pytest.param(

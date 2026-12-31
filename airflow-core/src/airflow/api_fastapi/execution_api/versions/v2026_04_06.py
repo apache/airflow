@@ -284,12 +284,15 @@ def _translate_asset(data: Any) -> dict[str, Any]:
     required = {"name", "uri", "group", "extra"}
     if (
         not isinstance(data, dict)
-        or not required <= data.keys() <= required | {"watchers", "access_control"}
+        or not required <= data.keys() <= required | {"watchers", "access_control", "description"}
         or data.get("watchers")
         or not _is_plain_json(data["extra"])
+        or not isinstance(description := data.get("description"), str | None)
     ):
         raise unconvertible
     var = {key: data[key] for key in ("name", "uri", "group", "extra")}
+    if description is not None:
+        var["description"] = description
 
     if (envelope := data.get("access_control")) is None:
         return var

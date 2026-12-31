@@ -27,6 +27,60 @@
 Changelog
 ---------
 
+5.3.0
+.....
+
+.. note::
+  Before running connection tests through ``EdgeExecutor``, upgrade the Edge workers
+  that can receive them to provider version 5.3.0 or later. Older workers may not
+  recognize connection-test jobs. Existing Dag tasks use the same workload format.
+
+Features
+~~~~~~~~
+
+* ``Support connection-test workloads in EdgeExecutor (#75598)``
+
+Bug Fixes
+~~~~~~~~~
+
+* ``List only the jobs of readable Dags on the Edge Worker Jobs page (#79954)``
+
+Misc
+~~~~
+
+* ``Pass workloads to new Edge worker subprocesses in a temporary file instead of a command-line argument (#79958)``
+* ``Bump @tanstack/react-query to 5.108.9, react-router-dom to 7.18.8, @trivago/prettier-plugin-sort-imports to 6.1.2, @types/node to 26.6.12, @types/react to 19.3.4, @typescript-eslint/eslint-plugin, @typescript-eslint/parser, @typescript-eslint/utils and typescript-eslint to 8.76.0, @vitejs/plugin-react to 6.3.1, eslint to 10.17.0, eslint-config-prettier to 10.2.0, globals to 17.15.0, prettier to 3.10.3 and vite to 8.4.5 (#79865)``
+* ``Bump axios to 1.22.0 (#79731)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Add specs to mocks in edge3, duckdb and other provider tests (#79876)``
+
+5.2.2
+.....
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Use the routed path when checking the edge worker token method (#78241)``
+
+Misc
+~~~~
+
+* ``Declare the 'lockfile' dependency the provider imports directly (#78925)``
+* ``Bump Edge UI dependencies (@tanstack/react-query 5.108.4, react-router-dom 7.18.7, vite 8.4.0, typescript-eslint 8.74.0, eslint 10.16.0) (#78088)``
+
+Doc-only
+~~~~~~~~
+
+* ``Fix typos and grammar errors across documentation (#78438)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Sync pnpm to 10.34.9 everywhere it is pinned (#77219)``
+   * ``Block imports of the core Variable model in provider code (#77854)``
+   * ``[main] CI: Upgrade important CI environment (#78151)``
+
 5.2.1
 .....
 

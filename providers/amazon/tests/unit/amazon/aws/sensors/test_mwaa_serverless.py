@@ -23,6 +23,7 @@ import pytest
 from airflow.providers.amazon.aws.hooks.base_aws import AwsBaseHook
 from airflow.providers.amazon.aws.sensors.mwaa_serverless import MwaaServerlessWorkflowRunSensor
 
+from unit.amazon.aws.utils.boto_specs import get_client_class
 from unit.amazon.aws.utils.test_template_fields import validate_template_fields
 
 WORKFLOW_ARN = "arn:aws:mwaa-serverless:us-east-1:123456789012:workflow/test"
@@ -38,34 +39,28 @@ class TestMwaaServerlessWorkflowRunSensor:
             poke_interval=5,
         )
 
-    @mock.patch.object(AwsBaseHook, "conn", new_callable=mock.PropertyMock)
+    @mock.patch.object(AwsBaseHook, "conn", spec=get_client_class("mwaa-serverless"))
     def test_poke_success(self, mock_conn):
-        mock_client = mock.MagicMock()
-        mock_client.get_workflow_run.return_value = {"RunDetail": {"RunState": "SUCCESS", "ErrorMessage": ""}}
-        mock_conn.return_value = mock_client
+        mock_conn.get_workflow_run.return_value = {"RunDetail": {"RunState": "SUCCESS", "ErrorMessage": ""}}
 
         assert self.sensor.poke({}) is True
 
-    @mock.patch.object(AwsBaseHook, "conn", new_callable=mock.PropertyMock)
+    @mock.patch.object(AwsBaseHook, "conn", spec=get_client_class("mwaa-serverless"))
     def test_poke_running(self, mock_conn):
-        mock_client = mock.MagicMock()
-        mock_client.get_workflow_run.return_value = {"RunDetail": {"RunState": "RUNNING", "ErrorMessage": ""}}
-        mock_conn.return_value = mock_client
+        mock_conn.get_workflow_run.return_value = {"RunDetail": {"RunState": "RUNNING", "ErrorMessage": ""}}
 
         assert self.sensor.poke({}) is False
 
-    @mock.patch.object(AwsBaseHook, "conn", new_callable=mock.PropertyMock)
+    @mock.patch.object(AwsBaseHook, "conn", spec=get_client_class("mwaa-serverless"))
     def test_poke_failed(self, mock_conn):
-        mock_client = mock.MagicMock()
-        mock_client.get_workflow_run.return_value = {
+        mock_conn.get_workflow_run.return_value = {
             "RunDetail": {"RunState": "FAILED", "ErrorMessage": "Task failed"}
         }
-        mock_conn.return_value = mock_client
 
         with pytest.raises(RuntimeError, match="Task failed"):
             self.sensor.poke({})
 
-    @mock.patch.object(AwsBaseHook, "conn", new_callable=mock.PropertyMock)
+    @mock.patch.object(AwsBaseHook, "conn", spec=get_client_class("mwaa-serverless"))
     def test_poke_custom_states(self, mock_conn):
         sensor = MwaaServerlessWorkflowRunSensor(
             task_id="wait_for_run",
@@ -74,9 +69,7 @@ class TestMwaaServerlessWorkflowRunSensor:
             success_states={"SUCCESS", "STOPPED"},
             failure_states={"FAILED"},
         )
-        mock_client = mock.MagicMock()
-        mock_client.get_workflow_run.return_value = {"RunDetail": {"RunState": "STOPPED", "ErrorMessage": ""}}
-        mock_conn.return_value = mock_client
+        mock_conn.get_workflow_run.return_value = {"RunDetail": {"RunState": "STOPPED", "ErrorMessage": ""}}
 
         assert sensor.poke({}) is True
 

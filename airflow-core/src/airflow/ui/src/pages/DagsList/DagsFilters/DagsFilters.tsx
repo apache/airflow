@@ -34,6 +34,7 @@ export const DagsFilters = () => {
     SearchParamsKeys.TIMETABLE_TYPE,
     SearchParamsKeys.FAVORITE,
     SearchParamsKeys.HAS_IMPORT_ERRORS,
+    SearchParamsKeys.HAS_ASSET_SCHEDULE,
   ];
 
   if (multiTeamEnabled) {
@@ -43,7 +44,9 @@ export const DagsFilters = () => {
   const { filterConfigs, handleFiltersChange, initialValues, searchParams } =
     useFiltersHandler(searchParamKeys);
   const hasFolderSelection =
-    searchParams.has(SearchParamsKeys.DAG_FOLDER) || searchParams.has(SearchParamsKeys.DAG_BUNDLE);
+    searchParams.has(SearchParamsKeys.DAG_FOLDER) ||
+    searchParams.has(SearchParamsKeys.BUNDLE_NAME) ||
+    searchParams.has(SearchParamsKeys.DAG_BUNDLE);
 
   return (
     <FilterBar
@@ -52,7 +55,16 @@ export const DagsFilters = () => {
       initialValues={initialValues}
       onFiltersChange={handleFiltersChange}
       onReset={() =>
-        handleFiltersChange({}, { clearKeys: [SearchParamsKeys.DAG_FOLDER, SearchParamsKeys.DAG_BUNDLE] })
+        handleFiltersChange(
+          {},
+          {
+            clearKeys: [
+              SearchParamsKeys.DAG_FOLDER,
+              SearchParamsKeys.BUNDLE_NAME,
+              SearchParamsKeys.DAG_BUNDLE,
+            ],
+          },
+        )
       }
     />
   );

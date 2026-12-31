@@ -31,6 +31,7 @@ import { ErrorPage } from "src/pages/Error";
 import { TabEntity, TabName, TaskInstanceTab } from "src/constants/tab";
 import {
   createDagLoader,
+  createDashboardLoader,
   createRunLoader,
   createTaskLogsLoader,
   shouldRevalidateRoutePrefetch,
@@ -192,9 +193,11 @@ export const routerConfig = [
       {
         index: true,
         lazy: loadLandingPage,
+        loader: createDashboardLoader(client, { isLandingPage: true }),
       },
       {
         lazy: loadDashboard,
+        loader: createDashboardLoader(client, { isLandingPage: false }),
         path: "home",
       },
       {

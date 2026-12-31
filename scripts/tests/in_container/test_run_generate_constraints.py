@@ -19,6 +19,7 @@ from __future__ import annotations
 import json
 import re
 from pathlib import Path
+from threading import Barrier
 from types import SimpleNamespace
 from unittest import mock
 
@@ -416,6 +417,26 @@ class TestFindNewestVersionInPypi:
         monkeypatch.setattr(m.requests, "get", lambda url, timeout: _FakeResponse({}, status_code=404))
 
         assert m.find_newest_version_in_pypi("apache-airflow-providers-brand-new", "3.11", True) is None
+
+
+@mock.patch.object(m.requests.Session, "close", autospec=True)
+@mock.patch.object(m.requests.Session, "get", autospec=True)
+@pytest.mark.parametrize("workers", [1, 2])
+def test_provider_lookups_reuse_and_close_the_worker_session(mock_get, mock_close, monkeypatch, workers):
+    monkeypatch.setattr(m, "PYPI_LOOKUP_PARALLELISM", workers)
+    monkeypatch.setattr(m, "get_all_active_provider_distributions", lambda _: ["a", "b"])
+    ready = Barrier(workers, timeout=10)
+
+    def respond(session, url, timeout):
+        ready.wait()
+        return _FakeResponse({"releases": {"1.0": [_file()]}})
+
+    mock_get.side_effect = respond
+    assert m.build_pinned_provider_requirements("3.11", False) == ["a==1.0", "b==1.0"]
+    sessions = {call.args[0] for call in mock_get.call_args_list}
+    assert len(sessions) == workers
+    assert mock_close.call_count == workers
+    mock_close.assert_has_calls([mock.call(session) for session in sessions], any_order=True)
 
 
 class TestBuildPinnedProviderRequirements:

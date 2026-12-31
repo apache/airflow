@@ -383,6 +383,13 @@ class TestPostConnection(TestConnectionEndpoint):
             ]
         }
 
+    @pytest.mark.parametrize("port", [-1, 65536, 99999999])
+    def test_post_should_respond_422_for_invalid_port(self, test_client, port):
+        response = test_client.post(
+            "/connections", json={"connection_id": TEST_CONN_ID, "conn_type": TEST_CONN_TYPE, "port": port}
+        )
+        assert response.status_code == 422
+
     @pytest.mark.parametrize(
         "body",
         [
@@ -1053,6 +1060,43 @@ class TestPatchConnection(TestConnectionEndpoint):
         session.expire_all()
         db_conn = session.scalar(select(Connection).filter_by(conn_id=TEST_CONN_ID))
         assert json.loads(db_conn.extra) == {key: "secret-config", "tag": "updated"}
+
+    @mock.patch(
+        "airflow.api_fastapi.core_api.datamodels.connections._sensitive_extra_keys",
+        autospec=True,
+        return_value=frozenset({"extra_credential", "extra__trino__extra_credential"}),
+    )
+    @pytest.mark.parametrize(
+        "stored_value",
+        [
+            pytest.param([["a.username", "user"], ["a.password", "secret"]], id="list"),
+            pytest.param('[["a.username", "user"], ["a.password", "secret"]]', id="json-string"),
+        ],
+    )
+    def test_patch_keeps_masked_provider_sensitive_extra_of_any_type(
+        self, _, test_client, session, stored_value
+    ):
+        session.add(
+            Connection(
+                conn_id=TEST_CONN_ID,
+                conn_type="trino",
+                extra=json.dumps({"extra_credential": stored_value, "catalog": "hive"}),
+            )
+        )
+        session.commit()
+        masked_extra = test_client.get(f"/connections/{TEST_CONN_ID}").json()["extra"]
+        assert json.loads(masked_extra) == {"extra_credential": "***", "catalog": "hive"}
+
+        response = test_client.patch(
+            f"/connections/{TEST_CONN_ID}",
+            json={"connection_id": TEST_CONN_ID, "conn_type": "trino", "extra": masked_extra},
+        )
+
+        assert response.status_code == 200
+        assert json.loads(response.json()["extra"]) == {"extra_credential": "***", "catalog": "hive"}
+        session.expire_all()
+        db_conn = session.scalar(select(Connection).filter_by(conn_id=TEST_CONN_ID))
+        assert json.loads(db_conn.extra) == {"extra_credential": stored_value, "catalog": "hive"}
 
     @mock.patch(
         "airflow.api_fastapi.core_api.datamodels.connections._sensitive_extra_keys",
@@ -2114,6 +2158,91 @@ class TestBulkConnections(TestConnectionEndpoint):
             },
         )
         assert response.status_code == 403
+
+    def test_bulk_update_only_changes_fields_in_update_mask(self, test_client, session):
+        self.create_connection()
+        connection = session.scalar(select(Connection).where(Connection.conn_id == TEST_CONN_ID))
+        connection.password = "stored_password"
+        connection.extra = TEST_CONN_EXTRA
+        session.commit()
+
+        response = test_client.patch(
+            "/connections",
+            json={
+                "actions": [
+                    {
+                        "action": "update",
+                        "entities": [
+                            {
+                                "connection_id": TEST_CONN_ID,
+                                "conn_type": "new_type",
+                                "description": "updated",
+                                "host": "new_host",
+                                "password": "new_password",
+                                "extra": '{"new_key": "new_value"}',
+                            }
+                        ],
+                        "update_mask": ["description"],
+                    }
+                ]
+            },
+        )
+
+        assert response.status_code == 200
+        assert response.json()["update"] == {"success": [TEST_CONN_ID], "errors": []}
+        session.expire_all()
+        connection = session.scalar(select(Connection).where(Connection.conn_id == TEST_CONN_ID))
+        assert connection.description == "updated"
+        assert connection.conn_type == TEST_CONN_TYPE
+        assert connection.host == TEST_CONN_HOST
+        assert connection.password == "stored_password"
+        assert connection.extra == TEST_CONN_EXTRA
+
+    @pytest.mark.parametrize(
+        ("masked_fields", "expected_description"),
+        [
+            pytest.param({"description": "updated"}, "updated", id="some-masked-fields"),
+            pytest.param({}, TEST_CONN_DESCRIPTION_2, id="no-masked-fields"),
+        ],
+    )
+    def test_bulk_update_mask_keeps_fields_omitted_by_one_entity(
+        self, test_client, session, masked_fields, expected_description
+    ):
+        self.create_connections()
+        for connection in session.scalars(select(Connection)):
+            connection.extra = TEST_CONN_EXTRA
+        session.commit()
+
+        response = test_client.patch(
+            "/connections",
+            json={
+                "actions": [
+                    {
+                        "action": "update",
+                        "entities": [
+                            {"connection_id": TEST_CONN_ID, "conn_type": TEST_CONN_TYPE, "extra": None},
+                            {
+                                "connection_id": TEST_CONN_ID_2,
+                                "conn_type": TEST_CONN_TYPE_2,
+                                "host": "new_host",
+                                **masked_fields,
+                            },
+                        ],
+                        "update_mask": ["description", "extra"],
+                    }
+                ]
+            },
+        )
+
+        assert response.status_code == 200
+        assert response.json()["update"] == {"success": [TEST_CONN_ID, TEST_CONN_ID_2], "errors": []}
+        session.expire_all()
+        connections = {connection.conn_id: connection for connection in session.scalars(select(Connection))}
+        assert connections[TEST_CONN_ID].extra is None
+        assert connections[TEST_CONN_ID].description == TEST_CONN_DESCRIPTION
+        assert connections[TEST_CONN_ID_2].extra == TEST_CONN_EXTRA
+        assert connections[TEST_CONN_ID_2].description == expected_description
+        assert connections[TEST_CONN_ID_2].host == TEST_CONN_HOST_2
 
     def test_bulk_update_avoids_n_plus_one_queries(self, session):
         self.create_connections()
