@@ -128,6 +128,9 @@ def dag_edges(dag: SerializedDAG):
                     tasks_to_trace_next.append(child)
         tasks_to_trace = tasks_to_trace_next
 
+    # Keep setup/teardown links explicit so their metadata survives TaskGroup edge reduction.
+    edges_to_skip.difference_update(setup_teardown_edges)
+
     result = []
     # Build result dicts with the two ends of the edge, plus any extra metadata
     # if we have it.
