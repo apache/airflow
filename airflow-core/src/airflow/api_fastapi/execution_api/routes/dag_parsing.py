@@ -162,8 +162,11 @@ def _validate_job(
     if job_id != token.claims.job_id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail={"reason": "not_found"})
     query = select(Job).where(Job.id == job_id)
-    # Publications lock the Job to serialize receipt creation and fence completion or replacement.
-    job = session.scalar(query.with_for_update() if for_update else query)
+    if for_update:
+        # Publications lock the Job to serialize receipt creation and fence completion or replacement.
+        # A Job already loaded in the session would otherwise keep the values it had before the lock.
+        query = query.with_for_update().execution_options(populate_existing=True)
+    job = session.scalar(query)
     if job is None or job.session_id != token.id or job.end_date is not None:
         raise HTTPException(status.HTTP_403_FORBIDDEN, detail={"reason": "job_closed"})
 
@@ -209,11 +212,8 @@ def publish_parse_result(
     # Attempt IDs are unique, so a matching receipt is final even without the Job lock.
     _validate_job(job_id, token, session=session, for_update=False)
     receipt = session.get(DagProcessorPublicationReceipt, (job_id, source_key))
-    if receipt is not None:
-        if receipt.attempt_id == body.attempt_id:
-            return _build_replay_response(receipt, payload_hash)
-        # Force a fresh read under the Job lock.
-        session.expunge(receipt)
+    if receipt is not None and receipt.attempt_id == body.attempt_id:
+        return _build_replay_response(receipt, payload_hash)
 
     dags = [LazyDeserializedDAG(data=document) for document in body.serialized_dags]
     dag_ids = [dag.dag_id for dag in dags]
@@ -222,7 +222,7 @@ def publish_parse_result(
     dags = reject_unpublishable_dags(body.bundle_name, dags, import_errors, session=session)
 
     _validate_job(job_id, token, session=session)
-    receipt = session.get(DagProcessorPublicationReceipt, (job_id, source_key))
+    receipt = session.get(DagProcessorPublicationReceipt, (job_id, source_key), populate_existing=True)
     if receipt is not None:
         if receipt.attempt_id == body.attempt_id:
             return _build_replay_response(receipt, payload_hash)

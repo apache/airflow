@@ -262,6 +262,26 @@ def test_publication_committed_during_validation_is_seen_under_the_lock(
     update.assert_called_once()
 
 
+@mock.patch("airflow.api_fastapi.execution_api.routes.dag_parsing.reject_unpublishable_dags", autospec=True)
+def test_job_closed_during_validation_is_seen_under_the_lock(reject, client, session, job, body):
+    held_jobs = []
+
+    def close_the_job_concurrently(*args, **kwargs):
+        # The session only reuses the open Job it already loaded while something still references it.
+        held_jobs.append(kwargs["session"].get(Job, job.id))
+        with Session(settings.engine) as other, other.begin():
+            other.get(Job, job.id).end_date = timezone.utcnow()
+        return reject_unpublishable_dags(*args, **kwargs)
+
+    reject.side_effect = close_the_job_concurrently
+
+    response = client.post(f"/execution/jobs/{job.id}/parse-results", json=body)
+
+    assert response.status_code == 403, response.json()
+    assert response.json() == {"detail": {"reason": "job_closed"}}
+    assert session.get(DagModel, "published") is None
+
+
 @pytest.mark.parametrize("first", ["parse", "inventory"])
 def test_parse_and_inventory_receipts_have_separate_namespaces(client, session, exec_app, job, first):
     session.add_all([DagBundleModel(name="inventory"), DagBundleModel(name="a.py")])
