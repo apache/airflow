@@ -40,3 +40,5 @@ bin
 
 # We do not want to include our Python Helm Chart Unit test files
 tests
+# Sources of the separately published PgBouncer images — not used by the chart.
+dockerfiles/

@@ -375,6 +375,10 @@ airflowLocalSettings: |-
   {{- end }}
   {{- end }}
 
+# Mount the Airflow config ConfigMap as a directory (at ``{airflowHome}/config``) and set
+# accordingly, instead of mounting ``airflow.cfg`` via ``subPath``.
+mountConfigAsDir: false
+
 # Enable RBAC (default on most clusters these days)
 rbac:
   # Specifies whether RBAC resources should be created
@@ -440,6 +444,8 @@ priorityClasses: []
 #    preemptionPolicy: PreemptLowerPriority
 #    value: 10000
 #  - name: class2
+#    annotations:
+#      class2.annotation.key: class2_annotation_value
 #    preemptionPolicy: Never
 #    value: 100000
 
@@ -1304,6 +1310,7 @@ workers:
       failureThreshold: ~
       periodSeconds: ~
       command: ~
+      terminationGracePeriodSeconds: ~
 
     # Enable the default workers defined by the root `workers` and `workers.celery`
     # configurations to be created.
@@ -2384,7 +2391,9 @@ apiServer:
   # Example: To configure FORWARDED_ALLOW_IPS when running behind a reverse proxy:
   # env:
   #   - name: FORWARDED_ALLOW_IPS
-  #     value: "*"  # Use "*" for trusted environments, or specify proxy IP ranges for production
+  #     # The range of your ingress controller pods, as narrow as you can.
+  #     # Do not use "*": clients could then choose their own address.
+  #     value: "10.244.0.0/16"
 
   # Allow Horizontal Pod Autoscaler (HPA) configuration for api-server. (optional)
   # HPA automatically scales the number of api-server pods based on observed metrics.
@@ -2525,6 +2534,9 @@ apiServer:
   # requests:
   #   cpu: 100m
   #   memory: 128Mi
+
+  # Grace period for API server to finish after SIGTERM is sent from Kubernetes
+  terminationGracePeriodSeconds: 30
 
   # Add custom annotations to the `apiServer` ConfigMap
   configMapAnnotations: {}
@@ -3765,6 +3777,8 @@ otelCollector:
   labels: {}
   podAnnotations: {}
 
+  # Detailed security contexts for the OTel Collector.
+  # By default, the container disallows privilege escalation and drops all capabilities.
   securityContexts:
     pod: {}
     container: {}
@@ -3926,6 +3940,9 @@ pgbouncer:
 
   # Launch additional containers into PgBouncer pod.
   extraContainers: []
+
+  # Add additional init containers into PgBouncer pod (templated).
+  extraInitContainers: []
 
   # Select certain nodes for PgBouncer pods.
   nodeSelector: {}

@@ -110,9 +110,9 @@ spec:
         tier: airflow
         component: worker
         release: {{ .Release.Name }}
-        {{- if ne .Values.workers.name "default" }}
+        {{- /* Set for every worker set, unlike the immutable spec.selector, so the worker Service can tell
+          Celery workers apart from KubernetesExecutor pods, which carry the same labels above. */}}
         worker-set: {{ .Values.workers.name }}
-        {{- end }}
         {{- if or .Values.labels .Values.workers.labels }}
           {{- mustMerge .Values.workers.labels .Values.labels | toYaml | nindent 8 }}
         {{- end }}
@@ -244,7 +244,7 @@ spec:
           {{- end }}
           volumeMounts:
             - name: logs
-              mountPath: "/opt/airflow/logs"
+              mountPath: {{ template "airflow_logs" . }}
               {{- if .Values.logs.persistence.subPath }}
               subPath: {{ .Values.logs.persistence.subPath }}
               {{- end }}
@@ -296,6 +296,9 @@ spec:
             timeoutSeconds: {{ .Values.workers.livenessProbe.timeoutSeconds }}
             failureThreshold: {{ .Values.workers.livenessProbe.failureThreshold }}
             periodSeconds: {{ .Values.workers.livenessProbe.periodSeconds }}
+            {{- if .Values.workers.livenessProbe.terminationGracePeriodSeconds }}
+            terminationGracePeriodSeconds: {{ .Values.workers.livenessProbe.terminationGracePeriodSeconds }}
+            {{- end }}
             exec:
               command:
                 {{- if .Values.workers.livenessProbe.command }}

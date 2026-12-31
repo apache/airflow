@@ -60,8 +60,13 @@ To do so, you need to set the following setting in your ``airflow.cfg``::
 
 - If your proxy server is not on the same host (or in the same docker container) as Airflow, then you will need to
   set the ``FORWARDED_ALLOW_IPS`` environment variable so Uvicorn knows who to trust this header from. See
-  `Uvicorn's docs <https://www.uvicorn.org/deployment/#proxies-and-forwarded-headers>`_. For the full options you can pass here.
+  `Uvicorn's docs <https://uvicorn.dev/deployment/#proxies-and-forwarded-headers>`_. For the full options you can pass here.
   (Please note the ``--forwarded-allow-ips`` CLI option does not exist in Airflow.)
+
+- Set ``FORWARDED_ALLOW_IPS`` to the addresses of your proxies only, not to ``*``. Any client can send its own
+  ``X-Forwarded-For`` header. With ``*``, the application server takes the first address in it, which the
+  client chose, so a client can get around limits that count by address, such as the FAB auth manager's
+  login rate limit. With your proxies listed, it takes the right-most address that is not a trusted proxy.
 
 - Please make sure your proxy does not enforce http-only status on the Set-Cookie headers.
   Airflow frontend needs to access the cookies through javascript, and a http-only flag would disturb this functionality.
@@ -76,13 +81,17 @@ Configure the API server arguments to include the ``--proxy-headers`` flag::
     apiServer:
       args: ["bash", "-c", "exec airflow api-server --proxy-headers"]
 
-If your proxy server is not on the same host as Airflow, set the ``FORWARDED_ALLOW_IPS`` environment variable::
+If your proxy server is not on the same host as Airflow, set the ``FORWARDED_ALLOW_IPS`` environment variable
+to the range of your ingress controller pods. Keep it as narrow as you can, since every address in it is trusted::
 
     apiServer:
       args: ["bash", "-c", "exec airflow api-server --proxy-headers"]
       env:
         - name: FORWARDED_ALLOW_IPS
-          value: "*"  # Use "*" for trusted environments, or specify proxy IP ranges for production
+          value: "10.244.0.0/16"  # Replace with the range of your ingress controller pods
+
+Do not use ``"*"`` here: the ingress annotations below add the client's address to the ``X-Forwarded-For``
+header the client sent, so the API server would use an address the client chose.
 
 Additionally, configure your ingress annotations to pass the necessary headers. For nginx ingress, add these annotations::
 
