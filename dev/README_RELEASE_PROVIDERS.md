@@ -1453,6 +1453,68 @@ Please modify the message above accordingly to clearly exclude those packages.
 
 Note, For RC2/3 you may refer to shorten vote period as agreed in mailing list [thread](https://lists.apache.org/thread/cv194w1fqqykrhswhmm54zy9gnnv6kgm).
 
+### Prepare the voting email for a vote run in ATR
+
+When the release candidate is in [Apache Trusted Releases](https://releases.apache.org) (ATR), ATR sends the
+voting email instead. It builds the email from
+[`templates/atr_vote_email_providers.txt`](templates/atr_vote_email_providers.txt), and puts the text that is
+different in every wave in place of `{{RELEASE_NOTES}}`. ATR refuses to start the vote without that text, or
+when the release has no commit recorded with `atr release commit`.
+
+Prepare the text in `files/release_notes.txt`, and then edit the file to describe the changes:
+
+```shell script
+cd "${AIRFLOW_REPO_ROOT}"
+export GITHUB_ISSUE_LINK="TODO:ISSUE_LINK"
+
+{
+cat <<EOF
+Consider this my (binding) +1.
+
+<ADD ANY HIGH-LEVEL DESCRIPTION OF THE CHANGES HERE!>
+
+The status of testing the providers by the community is kept here:
+${GITHUB_ISSUE_LINK}
+
+The issue is also the easiest way to see important PRs included in the RC candidates.
+Detailed changelog for the providers will be published in the documentation after the
+RC candidates are released.
+
+You can find the RC packages in PyPI following these links:
+
+EOF
+cat files/packages.txt
+} > files/release_notes.txt
+```
+
+Keep the `Consider this my (binding) +1.` line only if you have already
+[verified the release candidate](#verify-the-release-candidate-by-pmc-members), and remove it otherwise. ATR
+sends the email from your `@apache.org` address and counts this line as your vote. If you are a non-PMC
+Delegate, change it to `(non-binding)`, and also say that a PMC member will cast the binding votes needed to
+pass the release.
+
+ATR also refuses to start the vote until you have acknowledged every group of concerns that its checks found.
+List them, and look at each one:
+
+```shell script
+atr check concerns airflow-providers "${RELEASE_DATE}"
+```
+
+License header concerns about files that `.rat-excludes` covers are expected. If a concern is a real problem,
+fix it and do not start the vote.
+
+Then paste the text in the **Release notes** box on the page where you start the vote and acknowledge the
+concerns there, or start the vote with the ATR client. Pass the keys of the groups you have looked at to
+`--concerns-noted`, separated by commas, or leave the option out if there are none:
+
+```shell script
+atr vote start airflow-providers "${RELEASE_DATE}" -m dev@airflow.apache.org \
+    --release-notes-file files/release_notes.txt \
+    --concerns-noted atr.tasks.checks.license.headers
+```
+
+ATR does not run votes shorter than 72 hours, so send the email above by hand for a shortened vote.
+
 # Release verification
 
 ## Verify the release candidate by PMC members
