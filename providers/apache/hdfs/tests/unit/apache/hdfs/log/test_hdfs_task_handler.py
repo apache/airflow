@@ -16,6 +16,7 @@
 # under the License.
 from __future__ import annotations
 
+import logging
 import os
 import tempfile
 from pathlib import Path
@@ -414,3 +415,28 @@ def test_upload_delete_local_copy_removes_empty_parent_and_keeps_base_folder(tmp
         subject.upload(root_log)
         assert not root_log.exists()
         assert tmp_path.exists()
+
+
+def test_upload_skips_path_outside_base_log_folder(tmp_path, caplog):
+    """A traversing log path is refused before the file is uploaded or removed.
+
+    ``base_log_folder.joinpath(path)`` is purely lexical, so a ``..``-bearing relative path
+    escapes the log folder. Without the containment check the file would be uploaded to HDFS
+    and, with ``delete_local_copy``, removed locally.
+    """
+    base = tmp_path / "logs"
+    base.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    secret = outside / "secret.log"
+    secret.write_text("sensitive")
+
+    hook_mock = mock.create_autospec(WebHDFSHook, instance=True)
+    subject = HdfsRemoteLogIO(remote_base="/remote/logs", base_log_folder=base, delete_local_copy=True)
+    with mock.patch.object(HdfsRemoteLogIO, "hook", new=hook_mock), caplog.at_level(logging.WARNING):
+        subject.upload(os.path.join("..", "outside", "secret.log"))
+
+    hook_mock.load_file.assert_not_called()
+    assert secret.exists()
+    assert outside.exists()
+    assert "outside base_log_folder" in caplog.text
