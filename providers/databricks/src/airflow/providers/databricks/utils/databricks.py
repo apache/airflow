@@ -17,6 +17,7 @@
 # under the License.
 from __future__ import annotations
 
+import math
 import re
 from typing import Any
 
@@ -83,6 +84,25 @@ def _latest_attempts(tasks: list[dict]) -> list[dict]:
         if previous is None or task.get("attempt_number", 0) >= previous.get("attempt_number", 0):
             latest[task_key] = task
     return list(latest.values())
+
+
+def find_latest_task_attempt(run_info: dict[str, Any], task_key: str) -> dict[str, Any] | None:
+    """
+    Find the most recent attempt of one task in a run.
+
+    A retry and a repair each add another entry with the same ``task_key``, in no particular order.
+
+    :param run_info: Run information dictionary from Databricks API
+    :param task_key: Key of the task to look up
+    :return: Task entry of the latest attempt, or ``None`` if the run does not list the task
+    """
+    # start_time cannot order attempts: it is 0 while a retry is queued. end_time is 0 until an attempt
+    # ends, and attempts run one after another, so an unfinished attempt is always the newest.
+    return max(
+        (task for task in run_info.get("tasks", []) if task["task_key"] == task_key),
+        key=lambda task: (task.get("attempt_number") or 0, task.get("end_time") or math.inf),
+        default=None,
+    )
 
 
 def extract_failed_task_errors(

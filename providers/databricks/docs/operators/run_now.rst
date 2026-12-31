@@ -236,9 +236,93 @@ The operator emits a warning when outlets are configured in this mode.
 
 With synchronous or deferrable execution, task success follows successful remote
 completion. A declared outlet does not prove that a new Delta commit was written.
-If downstream tasks need the table to be ready, use ``wait_for_termination=True``
-or ``DatabricksSqlSensor``. Remote failure or cancellation does not produce a
-successful outlet event.
+If downstream tasks need the table to be ready, use ``wait_for_termination=True``,
+:ref:`DatabricksJobRunSensor <howto/sensor:DatabricksJobRunSensor>` or ``DatabricksSqlSensor``.
+Remote failure or cancellation does not produce a successful outlet event.
+
+.. _howto/sensor:DatabricksJobRunSensor:
+
+DatabricksJobRunSensor
+======================
+
+Use the :class:`~airflow.providers.databricks.sensors.databricks.DatabricksJobRunSensor` to wait for an
+existing Databricks job run, or for one task in it. The run can be started by another Dag, by a schedule in
+Databricks or by any other system. For a run that the same Dag starts, ``DatabricksRunNowOperator`` with
+``deferrable=True`` is usually simpler.
+
+The sensor only reads the run. Clearing, failing or timing out the sensor never cancels it. The connection
+needs the ``CAN VIEW`` permission on the job.
+
+Using the Sensor
+^^^^^^^^^^^^^^^^
+
+Wait for a whole run:
+
+.. exampleinclude:: /../../databricks/tests/system/databricks/example_databricks_job_run_sensor.py
+    :language: python
+    :dedent: 4
+    :start-after: [START howto_sensor_databricks_job_run]
+    :end-before: [END howto_sensor_databricks_job_run]
+
+Wait for one task in the run. The sensor succeeds as soon as that task succeeds, even if other tasks are still
+running, and it follows automatic retries of the task:
+
+.. exampleinclude:: /../../databricks/tests/system/databricks/example_databricks_job_run_sensor.py
+    :language: python
+    :dedent: 4
+    :start-after: [START howto_sensor_databricks_job_run_task]
+    :end-before: [END howto_sensor_databricks_job_run_task]
+
+In these examples, the task that starts the run uses ``wait_for_termination=False``. Otherwise it already waits
+for the whole run itself. It must also push XComs, which is the default (``do_xcom_push=True``).
+
+If another system starts the run, it can pass the run ID in the Dag run configuration. In a Databricks job, the
+`dynamic value reference <https://docs.databricks.com/aws/en/jobs/dynamic-value-references>`_
+``{{job.run_id}}`` gives this ID.
+
+.. code-block:: python
+
+    DatabricksJobRunSensor(
+        task_id="wait_for_external_run",
+        run_id="{{ dag_run.conf['databricks_run_id'] }}",
+        mode="reschedule",
+    )
+
+To wait for several tasks of one run, map the sensor over the task keys:
+
+.. code-block:: python
+
+    DatabricksJobRunSensor.partial(
+        task_id="wait_for_task",
+        run_id=run_now.output["run_id"],
+        mode="reschedule",
+    ).expand(databricks_task_key=["bronze", "silver"])
+
+Pass the ID of the job run, not the ID of a task run. A task run ID is accepted, but the sensor then follows
+only that one attempt. For a ``For each`` task, use the key of the outer task.
+
+Outcome
+^^^^^^^
+
+Only the result state ``SUCCESS`` counts as success, as in the Databricks operators. All other final states
+fail the sensor. This includes ``SUCCESS_WITH_FAILURES``, and tasks that did not run because a condition
+excluded them. To accept a run with ``SUCCESS_WITH_FAILURES``, wait for all tasks that no other task depends
+on, instead of the whole run.
+
+A repair keeps the run ID. If the sensor failed before the run was repaired, clear the sensor, or give it
+``retries`` with a long enough ``retry_delay``. On Airflow 2.11 in ``reschedule`` mode, all tries share one
+``timeout``, so it must also cover the failed tries and the retry delays.
+
+With ``soft_fail=True`` or ``never_fail=True``, a failed run skips the sensor. With ``silent_fail=True``, a
+failed run is only logged, and the sensor keeps checking until its timeout.
+
+Databricks can queue a run for up to 48 hours, so set ``timeout`` to match your job and prefer
+``mode="reschedule"``. Databricks removes runs after 60 days. A sensor for an older run fails.
+
+If the run updates a table, declare ``outlets`` on the sensor and not on the operator that starts the run. The
+asset event is then sent only after the run, or the task, has succeeded.
+
+The sensor cannot be placed inside a ``DatabricksWorkflowTaskGroup``.
 
 DatabricksRunNowDeferrableOperator
 ==================================
