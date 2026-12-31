@@ -83,11 +83,6 @@ class Node:
     def depth(self) -> int:
         return 0 if self.parent is None else self.parent.depth + 1
 
-    @property
-    def parent_group_id(self) -> str | None:
-        """The id of the group holding this node; None for one at the Dag's top level."""
-        return None if self.parent is None else self.parent.dag_id
-
     def describe(self) -> str:
         if self.item is None:
             return "the Dag"
