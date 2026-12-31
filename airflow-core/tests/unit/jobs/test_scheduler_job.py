@@ -286,6 +286,10 @@ TRY_NUMBER = 1
 PRIOR_OUTPUT = "reported by the supervisor"
 
 
+def empty_sync_callback():
+    pass
+
+
 def get_callback_ti(ti):
     return TIDataModel.model_validate(ti, from_attributes=True).model_copy(
         update={"region_id": None, "region_index": None}
@@ -1298,13 +1302,10 @@ class TestSchedulerJob:
 
     @time_machine.travel(DEFAULT_DATE, tick=False)
     def test_enqueue_executor_callbacks_only_selects_pending_state(self, dag_maker, session):
-        def test_callback():
-            pass
-
         def create_callback_in_state(state: CallbackState):
             callback = Deadline(
                 deadline_time=timezone.utcnow(),
-                callback=SyncCallback(test_callback),
+                callback=SyncCallback(empty_sync_callback),
                 dagrun_id=dag_run.id,
                 deadline_alert_id=None,
             ).callback
@@ -1346,12 +1347,9 @@ class TestSchedulerJob:
 
     @staticmethod
     def _create_executor_callback(dag_run, *, state, queued_at, queued_by_job_id):
-        def test_callback():
-            pass
-
         callback = Deadline(
             deadline_time=timezone.utcnow(),
-            callback=SyncCallback(test_callback),
+            callback=SyncCallback(empty_sync_callback),
             dagrun_id=dag_run.id,
             deadline_alert_id=None,
         ).callback
@@ -1500,16 +1498,13 @@ class TestSchedulerJob:
         later executor event must not replace the outcome the supervisor reported, nor its output.
         """
 
-        def test_callback():
-            pass
-
         with dag_maker(dag_id="test_callback_forward_only"):
             pass
         dag_run = dag_maker.create_dagrun()
 
         callback = Deadline(
             deadline_time=timezone.utcnow(),
-            callback=SyncCallback(test_callback),
+            callback=SyncCallback(empty_sync_callback),
             dagrun_id=dag_run.id,
             deadline_alert_id=None,
         ).callback
@@ -1546,16 +1541,13 @@ class TestSchedulerJob:
         and the reason the write itself has to carry the in-flight predicate.
         """
 
-        def test_callback():
-            pass
-
         with dag_maker(dag_id="test_callback_concurrent_report"):
             pass
         dag_run = dag_maker.create_dagrun()
 
         callback = Deadline(
             deadline_time=timezone.utcnow(),
-            callback=SyncCallback(test_callback),
+            callback=SyncCallback(empty_sync_callback),
             dagrun_id=dag_run.id,
             deadline_alert_id=None,
         ).callback
