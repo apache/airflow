@@ -23,6 +23,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, Path, status
 
 from airflow.api_fastapi.common.db.common import AsyncSessionDep
+from airflow.api_fastapi.common.types import KeyWithoutDotSegments
 from airflow.api_fastapi.execution_api.datamodels.connection import ConnectionResponse
 from airflow.api_fastapi.execution_api.security import (
     CurrentExecutionToken,
@@ -73,7 +74,7 @@ log = logging.getLogger(__name__)
     },
 )
 async def get_connection(
-    connection_id: Annotated[str, Path(min_length=1)],
+    connection_id: Annotated[KeyWithoutDotSegments, Path(min_length=1)],
     *,
     session: AsyncSessionDep,
     team_name: Annotated[str | None, Depends(get_team_name_dep)],

@@ -14,7 +14,11 @@
 # KIND, either express or implied.  See the License for the
 # specific language governing permissions and limitations
 # under the License.
-"""Let a tool's attempt-failing error reach Airflow when the tool was called from ``CodeMode``'s ``run_code``."""
+"""
+Let a tool's attempt-failing error reach Airflow when the tool was called from ``run_code``.
+
+That is the ``run_code`` of ``CodeMode`` or ``IPythonCodeMode``.
+"""
 
 from __future__ import annotations
 
@@ -39,7 +43,7 @@ if TYPE_CHECKING:
 
 _MARK = "_airflow_fails_attempt"
 
-_RUN_CODE_KIND = "code_mode.run_code"
+_RUN_CODE_KINDS = frozenset({"code_mode.run_code", "ipython_code_mode.run_code"})
 _NESTED_CALL_ID = re.compile(r".+__(?:spec_)?\d+", re.DOTALL)
 
 
@@ -74,9 +78,14 @@ def fails_attempt(error: BaseException) -> bool:
 
 
 def _is_run_code(tool_def: ToolDefinition) -> bool:
-    """Whether ``tool_def`` is ``CodeMode``'s ``run_code``, also after a capability renamed or prefixed it."""
+    """
+    Whether ``tool_def`` is the ``run_code`` of ``CodeMode`` or ``IPythonCodeMode``.
+
+    Also after a capability renamed or prefixed it. pydantic-ai-harness 0.79.0 gives the
+    ``run_code`` of ``IPythonCodeMode`` a kind of its own.
+    """
     if tool_def.tool_kind is not None:
-        return tool_def.tool_kind == _RUN_CODE_KIND
+        return tool_def.tool_kind in _RUN_CODE_KINDS
     # pydantic-ai-harness 0.35, the oldest the ``code-mode`` extra allows, gives run_code no kind.
     return tool_def.name.endswith("run_code") and "code_arg_name" in (tool_def.metadata or {})
 
@@ -152,17 +161,22 @@ def _pick(errors: Iterable[Exception]) -> Exception | None:
 @dataclass
 class AttemptFailureCapability(AbstractCapability[Any]):
     """
-    Fail the attempt with the error of a tool called from ``CodeMode``'s ``run_code``.
+    Fail the attempt with the error of a tool called from ``run_code``.
 
-    ``CodeMode`` hands the model an uncaught error of a nested tool call as a ``ModelRetry``, and
-    lets the snippet catch it. ``CodeMode`` runs each nested call through the capability hooks, so
+    That is the ``run_code`` of ``CodeMode`` or ``IPythonCodeMode``.
+
+    Both hand the model an uncaught error of a nested tool call as a ``ModelRetry``, let the
+    snippet catch it, and run each nested call through the capability hooks, so
     this sees it fail; when the ``run_code`` call ends, retry or result, an error that
     :func:`fails_attempt` recognizes is raised instead. Of several, an ``AirflowFailException`` is
     raised first, so Airflow does not retry a task a tool said not to, and otherwise the earliest
     one. A capability of yours recovers the call by running it again from ``wrap_tool_execute``,
-    where the last run of the tool is what counts. One that answers a failed call from that hook
-    without running the tool again, with another value or a ``ModelRetry``, does not recover it,
-    and the attempt still fails.
+    where the last run of the tool is what counts, or from ``on_tool_execute_error`` by returning
+    a value, or raising ``ModelRetry`` or a new exception that :func:`fails_attempt` does not
+    recognize; raising the error it was handed again does not recover the call. pydantic-ai 2.78.0
+    runs that hook inside the handler this capability wraps, so only its outcome is seen. One that answers a
+    failed call from ``wrap_tool_execute`` without running the tool again, with another value or a
+    ``ModelRetry``, does not recover it, and the attempt still fails.
 
     ``eager`` and ``speculate`` start calls before ``run_code`` does, and since the tool did run,
     its error counts even if the snippet does not use the call or never runs: the next
@@ -185,7 +199,12 @@ class AttemptFailureCapability(AbstractCapability[Any]):
         return None
 
     def get_ordering(self) -> CapabilityOrdering:
-        """Join the innermost capabilities, so the hook sees an error as the tool raised it."""
+        """
+        Join the innermost capabilities, so the hook sits next to the tool.
+
+        An error from a tool under a :class:`~airflow.providers.common.ai.utils.toolset_base.MaskingToolset`
+        reaches it already masked and without its cause.
+        """
         return CapabilityOrdering(position="innermost")
 
     async def for_run(self, ctx: RunContext[Any]) -> AbstractCapability[Any]:

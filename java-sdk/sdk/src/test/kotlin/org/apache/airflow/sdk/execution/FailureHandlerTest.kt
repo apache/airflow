@@ -112,6 +112,7 @@ private class RescheduleClient(
     taskId: String,
     runId: String,
     mapIndex: Int,
+    dagResult: Boolean,
   ) = Unit
 
   override fun getTaskStateStore(

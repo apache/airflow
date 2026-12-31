@@ -242,6 +242,7 @@ private fun serializeTask(
   if (effectiveRetryPolicy(def, dagPolicy) != null) data["has_retry_policy"] = true
   // The role comes from the verb that declared the task, never from configuration.
   if (def.isSetup) data["is_setup"] = true
+  if (def.returnsDagResult) data["returns_dag_result"] = true
   if (def.isTeardown) {
     data["is_teardown"] = true
     data["trigger_rule"] = TEARDOWN_TRIGGER_RULE

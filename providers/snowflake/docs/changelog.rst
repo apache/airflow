@@ -27,6 +27,32 @@
 Changelog
 ---------
 
+6.22.2
+......
+
+.. note::
+   ``SnowflakeNotebookOperator`` now builds the SQL statement after rendering its
+   arguments. Jinja expressions in mapped values are passed through as text.
+   For example, if you map over ``notebook_parameters``, have the upstream task
+   resolve the date and return a value such as ``report_20261229``. Passing
+   ``report_{{ ds_nodash }}`` sends the literal expression to the notebook.
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Skip malformed query IDs when retrieving Snowflake query history for OpenLineage (#78220)``
+* ``Preserve mapped notebook parameters when building SQL in SnowflakeNotebookOperator (#79801)``
+
+Misc
+~~~~
+
+* ``Refactor the Snowpark Container Services trigger's service status lookup (#78534)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Add specs to mocks in common, snowflake and other provider tests (#79912)``
+   * ``Avoid deprecated in-place column renaming when building pandas DataFrames (#79754)``
+
 6.22.1
 ......
 

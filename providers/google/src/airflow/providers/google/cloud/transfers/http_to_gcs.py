@@ -45,14 +45,6 @@ class HttpToGCSOperator(BaseOperator):
     :param data: The data to pass. POST-data in POST/PUT and params
         in the URL for a GET request. (templated)
     :param headers: The HTTP headers to be added to the GET request
-    :param response_check: A check against the 'requests' response object.
-        The callable takes the response object as the first positional argument
-        and optionally any number of keyword arguments available in the context dictionary.
-        It should return True for 'pass' and False otherwise.
-    :param response_filter: A function allowing you to manipulate the response
-        text. e.g response_filter=lambda response: json.loads(response.text).
-        The callable takes the response object as the first positional argument
-        and optionally any number of keyword arguments available in the context dictionary.
     :param extra_options: Extra options for the 'requests' library, see the
         'requests' documentation (options to modify timeout, ssl, etc.)
     :param log_response: Log the response (default: False)
@@ -78,7 +70,7 @@ class HttpToGCSOperator(BaseOperator):
     :param timeout: Request timeout in seconds.
     :param num_max_attempts: Number of attempts to try to upload the file.
     :param metadata: The metadata to be uploaded with the file.
-    :param cache_contro: Cache-Control metadata field.
+    :param cache_control: Cache-Control metadata field.
     :param user_project: The identifier of the Google Cloud project to bill for the request. Required for Requester Pays buckets.
     """
 
