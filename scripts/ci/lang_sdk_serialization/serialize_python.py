@@ -120,8 +120,16 @@ def build_task(dag: DAG, task: dict[str, Any], group: TaskGroup | None) -> BaseO
         operator = NoopBranchOperator if "branch" in task else NoopOperator
         built = operator(task_id=task_id, dag=dag, task_group=group, **spec)
     if is_teardown:
-        return built.as_teardown(on_failure_fail_dagrun=on_failure_fail_dagrun)
-    return built.as_setup() if is_setup else built
+        built = built.as_teardown(on_failure_fail_dagrun=on_failure_fail_dagrun)
+    elif is_setup:
+        built = built.as_setup()
+    if task.get("dag_result"):
+        # The language SDKs refuse a condition or a switch, which Python's add_result accepts.
+        if "branch" in task:
+            raise ValueError(f"task {task_id!r}: a condition or a switch cannot be a Dag result")
+        # returns_dag_result is not an operator argument: add_result sets it, as @result does.
+        dag.add_result(built.output)
+    return built
 
 
 def build_dag(case: dict[str, Any]) -> DAG:
