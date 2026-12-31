@@ -91,6 +91,13 @@ describe("parseStreamingLogContent", () => {
     expect(parseStreamingLogContent(data)).toEqual([]);
   });
 
+  it("keeps valid log records on both sides of a malformed line", () => {
+    const data =
+      '{"event":"started"}\n{"event":\n{"event":"finished"}' as unknown as TaskInstancesLogResponse;
+
+    expect(parseStreamingLogContent(data)).toEqual([{ event: "started" }, { event: "finished" }]);
+  });
+
   it("handles single log line as string", () => {
     const data = '"single log line"' as unknown as TaskInstancesLogResponse;
 
