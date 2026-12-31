@@ -1259,6 +1259,16 @@ class TestOpensearchRemoteLogIOAssetWatcherLogs:
                 id="mapping-conflict-400",
             ),
             pytest.param(
+                [{"index": {"_id": "id-b", "status": 400, "error": {"type": "document_parsing_exception"}}}],
+                True,
+                id="document-parsing-400",
+            ),
+            pytest.param(
+                [{"index": {"_id": "id-b", "status": 400, "error": {"type": "index_closed_exception"}}}],
+                False,
+                id="index-closed-400",
+            ),
+            pytest.param(
                 [{"index": {"_id": "id-b", "status": 403, "error": {"type": "cluster_block_exception"}}}],
                 False,
                 id="write-block-403",
@@ -1339,12 +1349,13 @@ class TestOpensearchRemoteLogIOAssetWatcherLogs:
             assert {"event": str(error), "log_level": "error"} in caplog
 
     @pytest.mark.parametrize(
-        ("status", "removed"),
+        ("status", "error_type", "removed"),
         [
-            pytest.param(400, True, id="permanent-rejection-removes-file"),
-            pytest.param(403, False, id="write-block-403-keeps-file"),
-            pytest.param(429, False, id="retryable-429-keeps-file"),
-            pytest.param(503, False, id="retryable-503-keeps-file"),
+            pytest.param(400, "mapper_parsing_exception", True, id="per-document-rejection-removes-file"),
+            pytest.param(400, "index_closed_exception", False, id="index-level-400-keeps-file"),
+            pytest.param(403, "cluster_block_exception", False, id="write-block-403-keeps-file"),
+            pytest.param(429, "es_rejected_execution_exception", False, id="retryable-429-keeps-file"),
+            pytest.param(503, "unavailable_shards_exception", False, id="retryable-503-keeps-file"),
         ],
     )
     @pytest.mark.parametrize(
@@ -1355,11 +1366,11 @@ class TestOpensearchRemoteLogIOAssetWatcherLogs:
         ],
     )
     def test_upload_delete_local_copy_depends_on_error_retryability(
-        self, bulk, status, removed, relative_path, with_ti
+        self, bulk, status, error_type, removed, relative_path, with_ti
     ):
         self.opensearch_io.delete_local_copy = True
         log_file = self._write(relative_path, _watcher_line("polling"))
-        bulk.return_value = (0, [{"index": {"_id": "id-a", "status": status, "error": {"type": "err"}}}])
+        bulk.return_value = (0, [{"index": {"_id": "id-a", "status": status, "error": {"type": error_type}}}])
 
         self.opensearch_io.upload(relative_path, _MockTI() if with_ti else None)
 
@@ -1413,40 +1424,38 @@ class TestOpensearchRemoteLogIOAssetWatcherLogs:
 
     def test_read_whole_trigger_keeps_to_watcher_lines(self):
         # A deferred task's trigger logs its trigger_id too, into the task's log, which has no triggerer field.
+        # Job triggerers and triggerers without a job are searched separately, so each gets its own size.
         self.opensearch_io.client.search.return_value = _build_os_search_response()
 
         self.opensearch_io.read("triggers/trigger_id=5/", None)
 
-        assert self.opensearch_io.client.search.call_args.kwargs["body"]["query"] == {
-            "bool": {
-                "filter": [
-                    {"term": {"trigger_id": 5}},
-                    {
-                        "bool": {
-                            "should": [
-                                {"exists": {"field": "triggerer_job_id"}},
-                                {"exists": {"field": "triggerer_supervisor_id"}},
-                            ],
-                            "minimum_should_match": 1,
-                        }
-                    },
-                ]
-            }
-        }
+        queries = [call.kwargs["body"]["query"] for call in self.opensearch_io.client.search.call_args_list]
+        assert queries == [
+            {"bool": {"filter": [{"term": {"trigger_id": 5}}, {"exists": {"field": "triggerer_job_id"}}]}},
+            {
+                "bool": {
+                    "filter": [{"term": {"trigger_id": 5}}, {"exists": {"field": "triggerer_supervisor_id"}}]
+                }
+            },
+        ]
 
     def test_read_whole_trigger_groups_lines_by_triggerer_log_dir(self):
-        # Newest first, interleaved across two jobs and a jobless triggerer.
-        self.opensearch_io.client.search.return_value = _build_os_search_response(
-            {"event": "job2-second", "trigger_id": 5, "triggerer_job_id": 2, "offset": 4},
-            {"event": "job4-only", "trigger_id": 5, "triggerer_job_id": 4, "offset": 3},
-            {
-                "event": "jobless-only",
-                "trigger_id": 5,
-                "triggerer_supervisor_id": self.SUPERVISOR_ID,
-                "offset": 2,
-            },
-            {"event": "job2-first", "trigger_id": 5, "triggerer_job_id": 2, "offset": 1},
-        )
+        # Newest first in each search: the job triggerers, then the jobless one.
+        self.opensearch_io.client.search.side_effect = [
+            _build_os_search_response(
+                {"event": "job2-second", "trigger_id": 5, "triggerer_job_id": 2, "offset": 4},
+                {"event": "job4-only", "trigger_id": 5, "triggerer_job_id": 4, "offset": 3},
+                {"event": "job2-first", "trigger_id": 5, "triggerer_job_id": 2, "offset": 1},
+            ),
+            _build_os_search_response(
+                {
+                    "event": "jobless-only",
+                    "trigger_id": 5,
+                    "triggerer_supervisor_id": self.SUPERVISOR_ID,
+                    "offset": 2,
+                },
+            ),
+        ]
 
         sources, logs = self.opensearch_io.read("triggers/trigger_id=5/", None)
 
@@ -1460,6 +1469,46 @@ class TestOpensearchRemoteLogIOAssetWatcherLogs:
             ["jobless-only"],
             ["job4-only"],
         ]
+
+    def test_read_whole_trigger_jobless_lines_survive_a_busy_job_triggerer(self):
+        # The job triggerer logged more than size lines after the jobless one. Core drops the job
+        # triggerer's source when reading for jobless triggerers, so the jobless lines must still be read.
+        def search(*, index, body, size):
+            filters = body["query"]["bool"]["filter"]
+            if {"exists": {"field": "triggerer_job_id"}} in filters:
+                return _build_os_search_response(
+                    *(
+                        {"event": f"job-{i}", "trigger_id": 5, "triggerer_job_id": 2, "offset": 100 + i}
+                        for i in range(size, 0, -1)
+                    )
+                )
+            return _build_os_search_response(
+                {
+                    "event": "jobless-second",
+                    "trigger_id": 5,
+                    "triggerer_supervisor_id": self.SUPERVISOR_ID,
+                    "offset": 2,
+                },
+                {
+                    "event": "jobless-first",
+                    "trigger_id": 5,
+                    "triggerer_supervisor_id": self.SUPERVISOR_ID,
+                    "offset": 1,
+                },
+            )
+
+        self.opensearch_io.client.search.side_effect = search
+
+        sources, logs = self.opensearch_io.read("triggers/trigger_id=5/", None, tail_lines=2)
+
+        assert [call.kwargs["size"] for call in self.opensearch_io.client.search.call_args_list] == [2, 2]
+        by_source = dict(zip(sources, logs, strict=True))
+        assert [json.loads(line)["event"] for line in by_source[self.SUPERVISOR_LOG_DIR].split("\n")] == [
+            "jobless-first",
+            "jobless-second",
+        ]
+        job_events = [json.loads(line)["event"] for line in by_source[self.LOG_DIR].split("\n")]
+        assert job_events == ["job-1", "job-2"]
 
     def test_read_whole_trigger_falls_back_to_host_without_triggerer_field(self):
         self.opensearch_io.client.search.return_value = _build_os_search_response(

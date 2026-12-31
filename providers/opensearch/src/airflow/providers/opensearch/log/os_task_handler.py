@@ -348,17 +348,25 @@ def _get_timestamp_ns(value: Any) -> int | None:
     return (parsed - _EPOCH) // timedelta(microseconds=1) * 1000
 
 
+# Bulk item errors that reject the document itself, however often it is sent. Only these lines are dropped;
+# an index-level rejection (a closed index, a shard limit) rejects every line in the file, so dropping those
+# lines would lose the whole file when the local copy is deleted.
+_PER_DOCUMENT_BULK_ERROR_TYPES = frozenset({"mapper_parsing_exception", "document_parsing_exception"})
+
+
 def _is_retryable_bulk_error(error: Any) -> bool:
-    """Return whether a bulk item error should leave the file unstored (anything other than HTTP 400)."""
+    """Return whether a bulk item error should leave the file unstored for a later retry."""
     if not isinstance(error, dict) or len(error) != 1:
         return True
     info = next(iter(error.values()))
     if not isinstance(info, dict):
         return True
-    status = info.get("status")
-    if not isinstance(status, int) or isinstance(status, bool):
+    if info.get("status") != 400:
         return True
-    return status != 400
+    detail = info.get("error")
+    if not isinstance(detail, dict):
+        return True
+    return detail.get("type") not in _PER_DOCUMENT_BULK_ERROR_TYPES
 
 
 def _resolve_nested(hit: dict[Any, Any], parent_class=None) -> type[Hit]:
@@ -1182,9 +1190,9 @@ class OpensearchRemoteLogIO(LoggingMixin):  # noqa: D101
         """
         Write logs to OpenSearch; return `True` if stored and `False` on retryable failure.
 
-        HTTP 400 per-line rejections (such as mapping conflicts) are logged and dropped so a file with a bad
-        line does not fail on every retry. Other rejections (such as 403 write blocks, 429, or 5xx) leave
-        the file unstored.
+        Per-document rejections (such as mapping conflicts) are logged and dropped so a file with a bad
+        line does not fail on every retry. Every other rejection, including index-level HTTP 400s, 403 write
+        blocks, 429, and 5xx, leaves the file unstored.
 
         :param log_lines: The parsed log lines to write to OpenSearch.
         :param doc_ids: An id for each line, replacing a document already stored with that id.
@@ -1205,8 +1213,8 @@ class OpensearchRemoteLogIO(LoggingMixin):  # noqa: D101
             self.log.error("Bulk upload failed for %d log(s)", len(errors))
             for error in errors:
                 self.log.error(error)
-            # Only HTTP 400 rejections (such as mapping conflicts) are logged and dropped; other failures
-            # such as 403 write blocks, 429, or 5xx leave the file unstored.
+            # Only per-document rejections (such as mapping conflicts) are logged and dropped; every other
+            # failure leaves the file unstored, so its lines are not lost with the local copy.
             return not any(_is_retryable_bulk_error(error) for error in errors)
         return True
 
@@ -1277,38 +1285,49 @@ class OpensearchRemoteLogIO(LoggingMixin):  # noqa: D101
         the whole trigger directory for triggerers without a job. Each line is returned as it was written, so
         that core sees it as the same line when it also reads it from a triggerer's disk.
         """
-        filters: list[dict[str, Any]] = [{"term": {"trigger_id": trigger_id}}]
         if triggerer_id is None:
-            # A deferred task's trigger logs its trigger_id too, but into the task's log, without a triggerer.
-            filters.append(
-                {
-                    "bool": {
-                        "should": [
-                            {"exists": {"field": _TRIGGERER_JOB_ID_FIELD}},
-                            {"exists": {"field": _TRIGGERER_SUPERVISOR_ID_FIELD}},
-                        ],
-                        "minimum_should_match": 1,
-                    }
-                }
-            )
+            # Job triggerers and triggerers without a job are read separately, each with its own ``size``:
+            # core drops the job triggerers' sources when it reads for the jobless ones, so one shared
+            # newest-``size`` query would let a busy job triggerer starve the jobless lines entirely. The
+            # exists filters also keep out a deferred task's trigger lines, which carry a trigger_id but
+            # no triggerer.
+            filter_sets: list[list[dict[str, Any]]] = [
+                [{"term": {"trigger_id": trigger_id}}, {"exists": {"field": field}}]
+                for field in (_TRIGGERER_JOB_ID_FIELD, _TRIGGERER_SUPERVISOR_ID_FIELD)
+            ]
         else:
             [(field, value)] = _get_triggerer_fields(triggerer_id).items()
             # A supervisor id is text, which an index can map as analysed text rather than as a keyword.
-            filters.append({"term" if field == _TRIGGERER_JOB_ID_FIELD else "match_phrase": {field: value}})
-        body = {
-            "query": {"bool": {"filter": filters}},
-            # Indexes the pattern matches that hold no line with an offset must not fail the search.
-            "sort": [{self.offset_field: {"order": "desc", "unmapped_type": "long"}}],
-        }
-        try:
-            # Core asks for at most 10,000 lines, which is also an index's default max_result_window.
-            res = self.client.search(index=self._get_index_patterns(None), body=body, size=size)
-        except NotFoundError:
-            # No index matches the pattern yet, so no line was stored.
-            return [], []
-        hits = res.get("hits", {}).get("hits", [])
+            filter_sets = [
+                [
+                    {"term": {"trigger_id": trigger_id}},
+                    {"term" if field == _TRIGGERER_JOB_ID_FIELD else "match_phrase": {field: value}},
+                ]
+            ]
+        hits: list[dict[str, Any]] = []
+        seen: set[tuple[Any, Any]] = set()
+        for filters in filter_sets:
+            body = {
+                "query": {"bool": {"filter": filters}},
+                # Indexes the pattern matches that hold no line with an offset must not fail the search.
+                "sort": [{self.offset_field: {"order": "desc", "unmapped_type": "long"}}],
+            }
+            try:
+                # Core asks for at most 10,000 lines, which is also an index's default max_result_window.
+                res = self.client.search(index=self._get_index_patterns(None), body=body, size=size)
+            except NotFoundError:
+                # No index matches the pattern yet, so no line was stored.
+                continue
+            for hit in res.get("hits", {}).get("hits", []):
+                # A line carrying both triggerer fields would come back from both searches.
+                key = (hit.get("_index"), hit.get("_id"))
+                if key not in seen:
+                    seen.add(key)
+                    hits.append(hit)
         if not hits:
             return [], []
+        # Newest first across the searches, as one search would have returned them.
+        hits.sort(key=lambda hit: hit["_source"].get(self.offset_field) or 0, reverse=True)
         by_source: dict[str, list[str]] = defaultdict(list)
         for hit in reversed(hits):
             source = hit["_source"]
