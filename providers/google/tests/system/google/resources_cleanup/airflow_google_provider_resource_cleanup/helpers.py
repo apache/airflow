@@ -78,7 +78,11 @@ async def run_command_async(
     if stderr_text:
         print(f"{log_prefix}Stderr:\n{stderr_text}")
     if process.returncode:
-        if ignore_not_found and any(marker in stderr_text.lower() for marker in NOT_FOUND_STDERR_MARKERS):
+        if (
+            ignore_not_found
+            and process.returncode != 127  # the shell's "command not found"
+            and any(marker in stderr_text.lower() for marker in NOT_FOUND_STDERR_MARKERS)
+        ):
             print(f"{log_prefix}Resource no longer exists.")
             return False
         if check:

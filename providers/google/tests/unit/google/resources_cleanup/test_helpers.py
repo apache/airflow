@@ -17,9 +17,11 @@
 # under the License.
 from __future__ import annotations
 
+import asyncio
 import subprocess
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, create_autospec, patch
 
+import google.auth.credentials
 import pytest
 from airflow_google_provider_resource_cleanup import constants as c, helpers
 from airflow_google_provider_resource_cleanup.helpers import (
@@ -382,39 +384,54 @@ async def test_run_command_async():
         "curl: (22) The requested URL returned error: 404",
     ],
 )
-async def test_checked_command_accepts_resource_that_is_already_gone(stdout, stderr):
-    process = MagicMock(returncode=1)
-    process.communicate = AsyncMock(return_value=(stdout, stderr.encode()))
+@patch.object(helpers.asyncio, "create_subprocess_shell", autospec=True)
+async def test_checked_command_accepts_resource_that_is_already_gone(
+    mock_create_subprocess_shell, stdout, stderr
+):
+    process = create_autospec(asyncio.subprocess.Process, instance=True)
+    process.returncode = 1
+    process.communicate.return_value = (stdout, stderr.encode())
+    mock_create_subprocess_shell.return_value = process
 
-    with patch.object(helpers.asyncio, "create_subprocess_shell", return_value=process):
-        result = await helpers.run_command_async("delete command", check=True, ignore_not_found=True)
+    result = await helpers.run_command_async("delete command", check=True, ignore_not_found=True)
 
     assert result is False
 
 
 @pytest.mark.anyio
-async def test_checked_command_raises_for_real_delete_failure():
-    process = MagicMock(returncode=1)
-    process.communicate = AsyncMock(return_value=(b"", b"PERMISSION_DENIED"))
+@pytest.mark.parametrize(
+    ("returncode", "stderr"),
+    [
+        pytest.param(1, b"PERMISSION_DENIED", id="permission-denied"),
+        pytest.param(127, b"/bin/sh: gcloud: command not found", id="command-not-found"),
+    ],
+)
+@patch.object(helpers.asyncio, "create_subprocess_shell", autospec=True)
+async def test_checked_command_raises_for_real_delete_failure(
+    mock_create_subprocess_shell, returncode, stderr
+):
+    process = create_autospec(asyncio.subprocess.Process, instance=True)
+    process.returncode = returncode
+    process.communicate.return_value = (b"", stderr)
+    mock_create_subprocess_shell.return_value = process
 
-    with (
-        patch.object(helpers.asyncio, "create_subprocess_shell", return_value=process),
-        pytest.raises(subprocess.CalledProcessError),
-    ):
+    with pytest.raises(subprocess.CalledProcessError) as exc_info:
         await helpers.run_command_async("delete command", check=True, ignore_not_found=True)
 
+    assert exc_info.value.returncode == returncode
 
-def test_get_access_token_refreshes_and_reuses_credentials(monkeypatch):
-    credentials = MagicMock(valid=False, token=None)
+
+@patch.object(helpers.google.auth, "default", autospec=True)
+def test_get_access_token_refreshes_and_reuses_credentials(mock_default, monkeypatch):
+    credentials = MagicMock(spec=google.auth.credentials.Credentials, valid=False, token=None)
 
     def refresh(_request):
         credentials.valid = True
         credentials.token = "test-token"
 
     credentials.refresh.side_effect = refresh
-    mock_default = MagicMock(return_value=(credentials, None))
+    mock_default.return_value = (credentials, None)
     monkeypatch.setattr(helpers, "_google_credentials", None)
-    monkeypatch.setattr(helpers.google.auth, "default", mock_default)
 
     assert helpers._get_access_token() == "test-token"
     assert helpers._get_access_token() == "test-token"
@@ -424,7 +441,7 @@ def test_get_access_token_refreshes_and_reuses_credentials(monkeypatch):
 
 
 def test_get_access_token_requires_token(monkeypatch):
-    credentials = MagicMock(valid=True, token=None)
+    credentials = MagicMock(spec=google.auth.credentials.Credentials, valid=True, token=None)
     monkeypatch.setattr(helpers, "_google_credentials", credentials)
 
     with pytest.raises(RuntimeError, match="did not provide an access token"):
@@ -432,15 +449,13 @@ def test_get_access_token_requires_token(monkeypatch):
 
 
 @pytest.mark.anyio
-async def test_curl_uses_http1_and_retries():
+@patch.object(helpers, "run_command_async", autospec=True, return_value=None)
+@patch.object(helpers, "_get_access_token", autospec=True, return_value="test-token")
+async def test_curl_uses_http1_and_retries(mock_get_token, mock_run):
     url = "https://dlp.googleapis.com/v2/projects/test-project/locations/global/dlpJobs/test-job"
     data = {"key": "value"}
 
-    with (
-        patch.object(helpers, "_get_access_token", return_value="test-token") as mock_get_token,
-        patch.object(helpers, "run_command_async", AsyncMock(return_value=None)) as mock_run,
-    ):
-        await helpers.curl(url, method="PUT", log_prefix="[1/1] ", data=data)
+    await helpers.curl(url, method="PUT", log_prefix="[1/1] ", data=data)
 
     command = mock_run.await_args.args[0]
     assert command.startswith("curl --fail --silent --show-error --http1.1")
@@ -457,15 +472,17 @@ async def test_curl_uses_http1_and_retries():
 
 
 @pytest.mark.anyio
-async def test_curl_sets_quota_project_header_when_present(monkeypatch):
+@patch.object(helpers, "run_command_async", autospec=True, return_value=None)
+@patch.object(helpers, "_get_access_token", autospec=True, return_value="test-token")
+async def test_curl_sets_quota_project_header_when_present(_mock_get_token, mock_run, monkeypatch):
     url = "https://dlp.googleapis.com/v2/projects/test-project/locations/global/dlpJobs/test-job"
-    monkeypatch.setattr(helpers, "_google_credentials", MagicMock(quota_project_id="quota-project"))
+    monkeypatch.setattr(
+        helpers,
+        "_google_credentials",
+        MagicMock(spec=google.auth.credentials.Credentials, quota_project_id="quota-project"),
+    )
 
-    with (
-        patch.object(helpers, "_get_access_token", return_value="test-token"),
-        patch.object(helpers, "run_command_async", AsyncMock(return_value=None)) as mock_run,
-    ):
-        await helpers.curl(url, log_prefix="[1/1] ", check=False, ignore_not_found=False)
+    await helpers.curl(url, log_prefix="[1/1] ", check=False, ignore_not_found=False)
 
     command = mock_run.await_args.args[0]
     assert "-H 'x-goog-user-project: quota-project'" in command
