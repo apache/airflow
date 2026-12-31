@@ -216,16 +216,27 @@ internal class TriggerRunnerTest {
   }
 
   @Test
-  @DisplayName("Should sleep at least as long as asked, the part below a millisecond too")
-  fun shouldSleepFully() {
-    repeat(50) { i ->
-      val asked = Duration.ofNanos(1_900_000L + 10_000L * i)
-      val start = System.nanoTime()
+  @DisplayName("Should time out without reading the run's state when the sleep to the deadline returns early")
+  fun shouldTimeOutWhenTheSleepToTheDeadlineReturnsEarly() {
+    var clock = 0L
+    val details = startupDetails().also { it.tiContext.executionTimeout = 10 }
+    val timeout = ExecutionTimeout.of(details) { clock }!!.also { it.start {} }
+    val transport = FakeTrigger(states = listOf("success"))
 
-      sleepFully(asked)
-
-      assertTrue(System.nanoTime() - start >= asked.toNanos(), "slept less than $asked")
+    assertThrows(TaskTimeoutException::class.java) {
+      TriggerRunner.run(
+        TriggerDagRun("downstream").config("wait_for_completion", true).config("poke_interval", Duration.ofSeconds(300)),
+        details,
+        Client(details, transport),
+        env = { null },
+        // Thread.sleep takes whole milliseconds, so it can return up to 1 ms before the deadline.
+        sleep = { clock += it.toNanos() - 1 },
+        now = { NOW },
+        timeout = timeout,
+      )
     }
+
+    assertEquals(0, transport.polls)
   }
 
   @Test

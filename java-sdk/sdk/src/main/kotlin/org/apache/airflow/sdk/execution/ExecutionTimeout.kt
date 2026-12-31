@@ -26,8 +26,9 @@ import java.util.concurrent.TimeUnit
 
 /**
  * Times a task against its `execution_timeout`, so that a failure is told to be a timeout by when it
- * happened and not by when a stop signal arrived. It does not stop the task: the supervisor's
- * `SIGTERM` does, `killed_task_cleanup_time` after the timeout.
+ * happened and not by when a stop signal arrived. It stops only a `TriggerDagRun` task that waits
+ * for its run, which [TriggerRunner] ends at the deadline. Any other task runs until the supervisor's
+ * `SIGTERM`, `killed_task_cleanup_time` after the timeout.
  *
  * The deadline counts from the supervisor's answer to `SetExecutionTimeout`. The supervisor restarts
  * its own deadline when the message arrives, so its `SIGTERM` comes after this deadline has passed.
@@ -62,7 +63,7 @@ internal class ExecutionTimeout private constructor(
   /** Whether the timeout passed at [at], a [System.nanoTime] reading, or before. */
   fun firedBy(at: Long): Boolean = deadline?.let { at - it >= 0 } == true
 
-  /** The time left before the deadline, zero once it has passed, or null before [start]. */
+  /** The time left before the deadline, zero once it has passed, or null while the clock is not running. */
   fun remaining(): Duration? = deadline?.let { Duration.ofNanos((it - nanoTime()).coerceAtLeast(0)) }
 
   /** Throws [TaskTimeoutException] when the timeout has passed. */
@@ -71,10 +72,10 @@ internal class ExecutionTimeout private constructor(
   }
 
   /**
-   * Ends the timed part of the task: throws [TaskTimeoutException] when the timeout has passed, and
-   * otherwise stops timing, so that what the task does next, such as pushing its result, is not timed.
+   * Stops the clock, so that nothing from here on is a timeout, as Python's timer stops when
+   * `execute()` returns. Throws [TaskTimeoutException] when the timeout has already passed.
    */
-  fun finish() {
+  fun stop() {
     check()
     deadline = null
   }

@@ -281,9 +281,9 @@ public class DailyReport {
   `deadline`, which it writes as `null` today. It also writes the Python references to
   `callback_defs` and the callback types with a method to `sdk_callback_types`, in `partial_kwargs`
   for a mapped task (core ADR-0020 decision 2).
-- The Java runtime times `execution_timeout` but does not stop the task. When the supervisor kills a
-  task for it, the SDK-function failure and retry callbacks of a task that is not a `StoppableTask`
-  do not run (core ADR-0020 decision 13).
+- The Java runtime times `execution_timeout` but stops only a `TriggerDagRun` task that waits for
+  its run. When the supervisor kills a task for it, the SDK-function failure and retry callbacks of
+  a task that is not a `StoppableTask` do not run (core ADR-0020 decision 13).
 - The runtime handles the callback startup messages of core ADR-0020 beside `StartupDetails`, and
   sends `TaskStarted`, with the task's metadata, as its first message. `TaskState` and `RetryTask`
   carry the failure message in their new `error`.

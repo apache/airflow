@@ -81,7 +81,8 @@ internal object TaskResult {
 /**
  * Runs a deciding task: Airflow skips every case it did not choose, and its
  * choice becomes the task's return value. A choice made after the task's
- * `execution_timeout` skips nothing, so the next try can still choose either case.
+ * `execution_timeout` skips nothing, so the next try can still choose either case. A choice made
+ * before it stands: the timeout cannot fail the task once the skip is on its way.
  */
 private fun decide(
   decider: DeciderDef,
@@ -92,8 +93,7 @@ private fun decide(
   timeout: ExecutionTimeout?,
 ) {
   val decision = decider.decide(taskDef, instance, context, client)
-  timeout?.finish()
-  // The choice came in time, so the skip and the push stand however long they take.
+  timeout?.stop()
   if (decision.skipped.isNotEmpty()) {
     // Written before the skip so a cleared case is skipped again, as SkipMixin does.
     client.setXCom(SKIPMIXIN_XCOM_KEY, mapOf(SKIPMIXIN_SKIPPED to decision.skipped))
@@ -236,19 +236,19 @@ internal object TaskRunner {
       // once the task's code returns, and before anything is pushed for it, as Python pushes what
       // execute returns only after its timer.
       if (taskDef.loopGate != null) {
-        runLoopGate(request, instance as UntilTask, context, client).also { timeout?.finish() }
+        runLoopGate(request, instance as UntilTask, context, client).also { timeout?.stop() }
       } else {
         val decider = taskDef.decider
         when {
           decider != null -> decide(decider, taskDef, instance, context, client, timeout)
           instance is ValueTask -> {
             val value = instance.call(context, client)
-            timeout?.finish()
+            timeout?.stop()
             client.setXCom(value = value)
           }
           else -> {
             instance.execute(context, client)
-            timeout?.finish()
+            timeout?.stop()
           }
         }
         TaskResult.success()

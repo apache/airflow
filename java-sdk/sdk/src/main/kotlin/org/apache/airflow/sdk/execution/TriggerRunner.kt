@@ -33,7 +33,6 @@ import java.time.Instant
 import java.time.OffsetDateTime
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
-import java.util.concurrent.TimeUnit
 import kotlin.random.asKotlinRandom
 
 /** `DagStateTrigger`, the Python triggerer runs the wait of a deferred task with. */
@@ -68,7 +67,7 @@ internal object TriggerRunner {
     request: StartupDetails,
     client: Client,
     env: (String) -> String? = System::getenv,
-    sleep: (Duration) -> Unit = ::sleepFully,
+    sleep: (Duration) -> Unit = { Thread.sleep(it.toMillis()) },
     now: () -> OffsetDateTime = { OffsetDateTime.now(ZoneOffset.UTC) },
     randomSuffix: () -> String = ::randomRunIdSuffix,
     timeout: ExecutionTimeout? = null,
@@ -105,7 +104,7 @@ internal object TriggerRunner {
     client.setXCom(LINK_XCOM_KEY, dagRunUrl(env, trigger.dagId, runId))
     // As in Python, whose timer ends before the trigger request, a task that does not poll for its
     // run is not timed once it sends the request, even when the request fails.
-    if (polls(trigger, env)) timeout?.check() else timeout?.finish()
+    if (polls(trigger, env)) timeout?.check() else timeout?.stop()
     val alreadyExists =
       client.impl.triggerDagRun(
         dagId = trigger.dagId,
@@ -152,7 +151,13 @@ internal object TriggerRunner {
         "Waiting for dag run to complete execution in allowed state.",
         mapOf("dag_id" to trigger.dagId, "run_id" to runId, "allowed_state" to allowedStates(trigger)),
       )
-      sleep(timeout?.remaining()?.let { minOf(it, pokeInterval) } ?: pokeInterval)
+      val left = timeout?.remaining()
+      if (left != null && left <= pokeInterval) {
+        // Not left to check(): a sleep can return just before the deadline, and the task would poll again.
+        sleep(left)
+        throw timeout.timeoutException(null)
+      }
+      sleep(pokeInterval)
       timeout?.check()
       val state = client.impl.getDagRunState(trigger.dagId, runId)
       // A state read after the deadline is a timeout, whatever it is, as in Go and TypeScript.
@@ -272,19 +277,6 @@ internal object TriggerRunner {
   ): Boolean =
     trigger.setting<Boolean>("deferrable")
       ?: booleanEnv(env, "AIRFLOW__OPERATORS__DEFAULT_DEFERRABLE", false)
-}
-
-/**
- * Sleeps for at least [duration]. `Thread.sleep(duration.toMillis())` drops the part below a
- * millisecond, so a task capped at its timeout would wake just before the timeout and poll again.
- */
-internal fun sleepFully(duration: Duration) {
-  val end = System.nanoTime() + duration.toNanos()
-  var left = duration.toNanos()
-  while (left > 0) {
-    TimeUnit.NANOSECONDS.sleep(left)
-    left = end - System.nanoTime()
-  }
 }
 
 @Suppress("UNCHECKED_CAST")
