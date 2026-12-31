@@ -107,9 +107,14 @@ export interface TaskTiming {
   readonly timedOut: boolean;
   /**
    * Stop timing the task: what its work ends with from now on stands, even past the timeout. Throws
-   * the reason of the task's signal when the timeout has already passed or Airflow stopped the task.
+   * the timeout when it has already passed.
    */
   stopTiming(): void;
+  /**
+   * Time the task again after {@link stopTiming}, against the timeout it started with: one that
+   * passed in the meantime ends the task now.
+   */
+  resumeTiming(): void;
 }
 
 /** What the runtime puts in scope for the duration of one handler call. */

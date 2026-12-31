@@ -45,7 +45,7 @@ import {
   type RetryPolicy,
 } from "./retry.js";
 import { isPlainRecord } from "./plain-record.js";
-import { getClient, getContext, getTaskTiming, type TaskFunction } from "./task.js";
+import { getClient, getTaskTiming, type TaskFunction } from "./task.js";
 
 export { isPlainRecord };
 
@@ -1323,8 +1323,9 @@ export class Dag {
     const wrapped: TaskFunction = async (args) => {
       const { skip, result } = await decide(await inner(args as never));
       // A decision made after the timeout fails the task, so it must not skip the other side, or a
-      // retry that picks that side would find it skipped too.
-      if (getTaskTiming()?.timedOut === true) throw getContext().signal.reason;
+      // retry that picks that side would find it skipped too. A decision made in time stands, also
+      // when the timeout passes while the skip is sent.
+      getTaskTiming()?.stopTiming();
       if (skip.length > 0) await skipTasks(getClient() as CoordinatorClient, skip);
       return result;
     };

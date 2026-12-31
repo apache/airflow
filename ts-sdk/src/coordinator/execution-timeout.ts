@@ -32,6 +32,10 @@ const TIMED_OUT = Symbol("timed out");
 // How long a timed-out task gets to clean up when the supervisor has no deadline to send SIGTERM.
 const UNARMED_CLEANUP_MS = 30_000;
 
+// How long after Airflow's SIGTERM a task stopped before its timeout has to end by itself. Below the
+// runtime's ABORT_GRACE_PERIOD_MS, at which the process exits without reporting an outcome.
+const STOPPED_CLEANUP_MS = 25_000;
+
 /** Runs one task's work under its `execution_timeout`, or under none. */
 export interface ExecutionTimeout extends TaskTiming {
   /** What the task's signal is: aborted when Airflow stops the task or its timeout passes. */
@@ -46,7 +50,8 @@ export interface ExecutionTimeout extends TaskTiming {
    * out never succeeds. The runtime still lets a `FailTaskError` thrown by then
    * fail the task. At the SIGTERM the timeout is reported, and the runtime
    * then ends the process. A stop before the timeout leaves the timeout running,
-   * as in Python; the timeout then waits for the work's outcome. A task that calls
+   * as in Python; the timeout then waits for the work's outcome, but reports itself
+   * before the runtime's exit after that stop. A task that calls
    * {@link TaskTiming.stopTiming} is no longer timed: it ends with what its work
    * returns or throws.
    */
@@ -76,9 +81,9 @@ class NoTimeout implements ExecutionTimeout {
 
   constructor(readonly signal: AbortSignal) {}
 
-  stopTiming(): void {
-    this.signal.throwIfAborted();
-  }
+  stopTiming(): void {}
+
+  resumeTiming(): void {}
 
   run<T>(start: () => Promise<T>): Promise<T> {
     return start();
@@ -95,6 +100,7 @@ class EnforcedTimeout implements ExecutionTimeout {
     private readonly tellSupervisor: (seconds: number) => Promise<boolean>,
   ) {
     this.signal = AbortSignal.any([stop, this.controller.signal]);
+    stop.addEventListener("abort", () => (this.stoppedAt = performance.now()), { once: true });
   }
 
   get timedOut(): boolean {
@@ -105,53 +111,75 @@ class EnforcedTimeout implements ExecutionTimeout {
   private timer: ReturnType<typeof setTimeout> | undefined;
   // Work can stop being timed before the timer is armed, while `start` still runs.
   private untimed = false;
+  // What the timer does at the timeout, while the work is raced against it.
+  private timeUp: (() => void) | undefined;
+  // When the timeout passes and when Airflow stopped the task, on the `performance` clock.
+  private deadline = Infinity;
+  private stoppedAt: number | undefined;
 
   stopTiming(): void {
-    this.signal.throwIfAborted();
+    if (this.timedOut) throw this.controller.signal.reason;
     this.untimed = true;
     clearTimeout(this.timer);
+  }
+
+  resumeTiming(): void {
+    this.untimed = false;
+    // Before the race starts there is no timer yet: `raceTimer` arms it.
+    if (this.timeUp !== undefined) this.arm(Math.ceil(this.deadline - performance.now()));
   }
 
   async run<T>(start: () => Promise<T>): Promise<T> {
     if (this.seconds < 0) throw new TaskTimeoutError(this.seconds);
     // Last thing before the work starts, so both deadlines count from the same moment.
     const supervisorArmed = await this.tellSupervisor(this.seconds);
+    this.deadline = performance.now() + this.seconds * 1000;
     const running = start();
 
     const first = await this.raceTimer(running);
     if (first !== TIMED_OUT) return first;
 
-    // After a stop that came before the timeout, the runtime's exit after that SIGTERM bounds the
-    // wait, so the task's own outcome, such as a FailTaskError, can still be seen.
-    const waitPastStop = this.stop.aborted;
-    await this.finishedOrStopped(
-      running,
-      supervisorArmed ? null : UNARMED_CLEANUP_MS,
-      waitPastStop,
-    );
+    // After a stop that came before the timeout, the task's own outcome, such as a FailTaskError,
+    // can still be seen. The wait for it ends before the runtime's exit after that SIGTERM, so the
+    // timeout is still reported.
+    const stoppedAt = this.stoppedAt;
+    if (stoppedAt === undefined) {
+      await this.finishedOrStopped(running, supervisorArmed ? null : UNARMED_CLEANUP_MS, false);
+    } else {
+      const leftMs = stoppedAt + STOPPED_CLEANUP_MS - performance.now();
+      await this.finishedOrStopped(running, Math.max(leftMs, 0), true);
+    }
     throw this.controller.signal.reason as TaskTimeoutError;
   }
 
   private async raceTimer<T>(running: Promise<T>): Promise<T | typeof TIMED_OUT> {
-    const timeUp = new Promise<typeof TIMED_OUT>((resolve) => {
-      const arm = (leftMs: number) => {
-        this.timer =
-          leftMs > MAX_TIMER_MS
-            ? setTimeout(() => arm(leftMs - MAX_TIMER_MS), MAX_TIMER_MS)
-            : setTimeout(() => {
-                // Settles the race before the abort lets the work return. Aborted here rather than
-                // once the race settles, so the signal shows the timeout to work that checks it.
-                resolve(TIMED_OUT);
-                this.controller.abort(new TaskTimeoutError(this.seconds));
-              }, leftMs);
+    const timedOut = new Promise<typeof TIMED_OUT>((resolve) => {
+      this.timeUp = () => {
+        // Settles the race before the abort lets the work return. Aborted here rather than
+        // once the race settles, so the signal shows the timeout to work that checks it.
+        resolve(TIMED_OUT);
+        this.controller.abort(new TaskTimeoutError(this.seconds));
       };
-      if (!this.untimed) arm(this.seconds * 1000);
     });
+    if (!this.untimed) this.arm(this.seconds * 1000);
     try {
-      return await Promise.race([running, timeUp]);
+      return await Promise.race([running, timedOut]);
     } finally {
       clearTimeout(this.timer);
+      this.timeUp = undefined;
     }
+  }
+
+  private arm(leftMs: number): void {
+    clearTimeout(this.timer);
+    if (leftMs <= 0) {
+      this.timeUp?.();
+      return;
+    }
+    this.timer =
+      leftMs > MAX_TIMER_MS
+        ? setTimeout(() => this.arm(leftMs - MAX_TIMER_MS), MAX_TIMER_MS)
+        : setTimeout(() => this.timeUp?.(), leftMs);
   }
 
   /**

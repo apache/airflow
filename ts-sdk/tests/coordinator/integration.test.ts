@@ -2611,6 +2611,95 @@ describe("coordinator runtime integration", () => {
       },
     );
 
+    it.each([
+      [
+        "skipped when the run already exists",
+        { skipWhenAlreadyExists: true },
+        { type: "ErrorResponse", error: "DAGRUN_ALREADY_EXISTS" },
+        { type: "TaskState", state: "skipped" },
+      ],
+      [
+        "failed when the run already exists",
+        {},
+        { type: "ErrorResponse", error: "DAGRUN_ALREADY_EXISTS" },
+        { type: "TaskState", state: "failed" },
+      ],
+      [
+        "with the error of the trigger request",
+        {},
+        { type: "ErrorResponse", error: "API_SERVER_ERROR", detail: { message: "no such Dag" } },
+        { type: "RetryTask" },
+      ],
+    ])(
+      "ends a task that waits %s, though the answer comes past the timeout",
+      async (_label, options, body, response) => {
+        testDag.task(
+          triggerDagRun({ dagId: "downstream", waitForCompletion: true, ...options }),
+          undefined,
+          { taskId: "trigger" },
+        );
+
+        const result = await driveSupervisor(
+          makeStartupDetails("trigger", "test_dag", "r1", {
+            execution_timeout: 0.1,
+            should_retry: true,
+          }),
+          (msgType) => (msgType === "TriggerDagRun" ? { body, delayMs: 250 } : null),
+        );
+
+        expect(result.firstResponse!.body).toMatchObject(response);
+        expect(
+          result.logRecords.some((r) => r["event"] === "[ts-sdk.runtime] Task timed out"),
+        ).toBe(false);
+        expect(requestsOf(result, "GetDagRunState")).toEqual([]);
+      },
+    );
+
+    it("times out a task that waits before its first poll, when its run was created past the timeout", async () => {
+      testDag.task(
+        triggerDagRun({ dagId: "downstream", waitForCompletion: true, pokeInterval: 0 }),
+        undefined,
+        { taskId: "trigger" },
+      );
+
+      const result = await driveSupervisor(
+        makeStartupDetails("trigger", "test_dag", "r1", {
+          execution_timeout: 0.1,
+          should_retry: true,
+        }),
+        (msgType) =>
+          msgType === "TriggerDagRun"
+            ? { body: { type: "OKResponse", ok: true }, delayMs: 250 }
+            : msgType === "GetDagRunState"
+              ? { body: { type: "DagRunStateResult", state: "success" } }
+              : null,
+      );
+
+      expectFailureLogged(result, "RetryTask", "Task timed out after 0.1 seconds");
+      expect(requestsOf(result, "SetXCom").map((b) => b["key"])).toContain("trigger_run_id");
+      expect(requestsOf(result, "GetDagRunState")).toEqual([]);
+    });
+
+    it("lets a condition that decided in time succeed, though its skip is sent past the timeout", async () => {
+      const whenTrue = testDag.task("when_true", async () => undefined);
+      const whenFalse = testDag.task("when_false", async () => undefined);
+      testDag
+        .if(async () => true, undefined, { taskId: "decide" })
+        .whenTrue(whenTrue)
+        .whenFalse(whenFalse);
+
+      const result = await driveSupervisor(
+        makeStartupDetails("decide", "test_dag", "r1", {
+          execution_timeout: 0.1,
+          should_retry: true,
+        }),
+        (msgType) => (msgType === "SkipDownstreamTasks" ? { body: null, delayMs: 250 } : null),
+      );
+
+      expect(result.firstResponse!.body).toMatchObject({ type: "SucceedTask" });
+      expect(requestsOf(result, "SkipDownstreamTasks")).toHaveLength(1);
+    });
+
     /** Wait 40 ms, emit Airflow's SIGTERM, then wait past a 0.1 s timeout before `end`. */
     function stoppedThen<T>(end: () => T): () => Promise<T> {
       return async () => {
