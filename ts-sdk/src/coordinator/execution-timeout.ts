@@ -32,6 +32,10 @@ const TIMED_OUT = Symbol("timed out");
 // How long a timed-out task gets to clean up when the supervisor has no deadline to send SIGTERM.
 const UNARMED_CLEANUP_MS = 30_000;
 
+// How long after Airflow's SIGTERM a task stopped before its timeout has to end by itself. Below the
+// runtime's ABORT_GRACE_PERIOD_MS, at which the process exits without reporting an outcome.
+const STOPPED_CLEANUP_MS = 25_000;
+
 /** Runs one task's work under its `execution_timeout`, or under none. */
 export interface ExecutionTimeout extends TaskTiming {
   /** What the task's signal is: aborted when Airflow stops the task or its timeout passes. */
@@ -46,9 +50,11 @@ export interface ExecutionTimeout extends TaskTiming {
    * out never succeeds. The runtime still lets a `FailTaskError` thrown by then
    * fail the task. At the SIGTERM the timeout is reported, and the runtime
    * then ends the process. A stop before the timeout leaves the timeout running,
-   * as in Python; the timeout then waits for the work's outcome. A task that calls
+   * as in Python; the timeout then waits for the work's outcome, but reports itself
+   * before the runtime's exit after that stop. A task that calls
    * {@link TaskTiming.stopTiming} is no longer timed: it ends with what its work
-   * returns or throws.
+   * returns or throws. A timeout that passes while synchronous work blocks the
+   * event loop still counts once the work yields, as Python's alarm interrupts it.
    */
   run<T>(start: () => Promise<T>): Promise<T>;
 }
@@ -76,9 +82,7 @@ class NoTimeout implements ExecutionTimeout {
 
   constructor(readonly signal: AbortSignal) {}
 
-  stopTiming(): void {
-    this.signal.throwIfAborted();
-  }
+  stopTiming(): void {}
 
   resumeTiming(): void {}
 
@@ -90,13 +94,6 @@ class NoTimeout implements ExecutionTimeout {
 class EnforcedTimeout implements ExecutionTimeout {
   readonly signal: AbortSignal;
   private readonly controller = new AbortController();
-  // Set before the work starts. Synchronous work can block the event loop past it, so the timer
-  // cannot be the only judge: every check also reads the clock.
-  private deadline = Number.POSITIVE_INFINITY;
-  private timer: ReturnType<typeof setTimeout> | undefined;
-  private untimed = false;
-  // Settles the race in `run` as timed out; set while `run` waits.
-  private settleTimedOut: (() => void) | undefined;
 
   constructor(
     private readonly seconds: number,
@@ -104,6 +101,7 @@ class EnforcedTimeout implements ExecutionTimeout {
     private readonly tellSupervisor: (seconds: number) => Promise<boolean>,
   ) {
     this.signal = AbortSignal.any([stop, this.controller.signal]);
+    stop.addEventListener("abort", () => (this.stoppedAt = performance.now()), { once: true });
   }
 
   get timedOut(): boolean {
@@ -111,15 +109,26 @@ class EnforcedTimeout implements ExecutionTimeout {
     return this.controller.signal.aborted;
   }
 
+  // Cleared when the task stops being timed, so the timeout never fires after that.
+  private timer: ReturnType<typeof setTimeout> | undefined;
+  // Work can stop being timed before the timer is armed, while `start` still runs.
+  private untimed = false;
+  // What the timer does at the timeout, while the work is raced against it.
+  private timeUp: (() => void) | undefined;
+  // When the timeout passes and when Airflow stopped the task, on the `performance` clock.
+  private deadline = Infinity;
+  private stoppedAt: number | undefined;
+
   stopTiming(): void {
-    this.expireIfDue();
-    this.signal.throwIfAborted();
+    if (this.timedOut) throw this.controller.signal.reason;
     this.untimed = true;
+    clearTimeout(this.timer);
   }
 
   resumeTiming(): void {
     this.untimed = false;
-    this.arm();
+    // Before the race starts there is no timer yet: `raceTimer` arms it.
+    if (this.timeUp !== undefined) this.arm(Math.ceil(this.deadline - performance.now()));
   }
 
   async run<T>(start: () => Promise<T>): Promise<T> {
@@ -127,66 +136,73 @@ class EnforcedTimeout implements ExecutionTimeout {
     // Last thing before the work starts, so both deadlines count from the same moment.
     const supervisorArmed = await this.tellSupervisor(this.seconds);
     this.deadline = performance.now() + this.seconds * 1000;
-    const timeUp = new Promise<typeof TIMED_OUT>((resolve) => {
-      this.settleTimedOut = () => resolve(TIMED_OUT);
-    });
     const running = start();
-    this.arm();
 
     let first: T | typeof TIMED_OUT;
     try {
-      first = await Promise.race([running, timeUp]);
+      first = await this.raceTimer(running);
     } catch (err) {
       // The work threw, but after the deadline if it blocked the event loop past it.
-      if (this.timedOut) throw this.timeoutError();
+      if (this.timedOut) throw this.controller.signal.reason as TaskTimeoutError;
       throw err;
-    } finally {
-      clearTimeout(this.timer);
-      this.settleTimedOut = undefined;
     }
     if (first !== TIMED_OUT) {
-      if (this.timedOut) throw this.timeoutError();
+      if (this.timedOut) throw this.controller.signal.reason as TaskTimeoutError;
       return first;
     }
 
-    // After a stop that came before the timeout, the runtime's exit after that SIGTERM bounds the
-    // wait, so the task's own outcome, such as a FailTaskError, can still be seen.
-    const waitPastStop = this.stop.aborted;
-    await this.finishedOrStopped(
-      running,
-      supervisorArmed ? null : UNARMED_CLEANUP_MS,
-      waitPastStop,
-    );
-    throw this.timeoutError();
-  }
-
-  private timeoutError(): TaskTimeoutError {
-    return this.controller.signal.reason as TaskTimeoutError;
-  }
-
-  // Arm the timer for what is left of the deadline, or expire now when none is left.
-  private arm(): void {
-    clearTimeout(this.timer);
-    if (this.untimed || this.controller.signal.aborted) return;
-    const leftMs = this.deadline - performance.now();
-    if (leftMs <= 0) {
-      this.expire();
-      return;
+    // After a stop that came before the timeout, the task's own outcome, such as a FailTaskError,
+    // can still be seen. The wait for it ends before the runtime's exit after that SIGTERM, so the
+    // timeout is still reported.
+    const stoppedAt = this.stoppedAt;
+    if (stoppedAt === undefined) {
+      await this.finishedOrStopped(running, supervisorArmed ? null : UNARMED_CLEANUP_MS, false);
+    } else {
+      const leftMs = stoppedAt + STOPPED_CLEANUP_MS - performance.now();
+      await this.finishedOrStopped(running, Math.max(leftMs, 0), true);
     }
-    this.timer = setTimeout(() => this.arm(), Math.min(leftMs, MAX_TIMER_MS));
+    throw this.controller.signal.reason as TaskTimeoutError;
   }
 
+  private async raceTimer<T>(running: Promise<T>): Promise<T | typeof TIMED_OUT> {
+    const timedOut = new Promise<typeof TIMED_OUT>((resolve) => {
+      this.timeUp = () => {
+        // Settles the race before the abort lets the work return. Aborted here rather than
+        // once the race settles, so the signal shows the timeout to work that checks it.
+        resolve(TIMED_OUT);
+        this.controller.abort(new TaskTimeoutError(this.seconds));
+      };
+    });
+    // What is left of the deadline: work that blocked the event loop in `start` used some of it.
+    if (!this.untimed) this.arm(Math.ceil(this.deadline - performance.now()));
+    try {
+      return await Promise.race([running, timedOut]);
+    } finally {
+      clearTimeout(this.timer);
+      this.timeUp = undefined;
+    }
+  }
+
+  // Synchronous work can block the event loop past the deadline, so that no timer fires at it; every
+  // check of the timeout also reads the clock, as Python's alarm interrupts such work.
   private expireIfDue(): void {
     if (this.untimed || this.controller.signal.aborted) return;
-    if (performance.now() >= this.deadline) this.expire();
+    if (performance.now() < this.deadline) return;
+    clearTimeout(this.timer);
+    if (this.timeUp === undefined) this.controller.abort(new TaskTimeoutError(this.seconds));
+    else this.timeUp();
   }
 
-  private expire(): void {
+  private arm(leftMs: number): void {
     clearTimeout(this.timer);
-    // Settles the race before the abort lets the work return. Aborted here rather than once the
-    // race settles, so the signal shows the timeout to work that checks it.
-    this.settleTimedOut?.();
-    this.controller.abort(new TaskTimeoutError(this.seconds));
+    if (leftMs <= 0) {
+      this.timeUp?.();
+      return;
+    }
+    this.timer =
+      leftMs > MAX_TIMER_MS
+        ? setTimeout(() => this.arm(leftMs - MAX_TIMER_MS), MAX_TIMER_MS)
+        : setTimeout(() => this.timeUp?.(), leftMs);
   }
 
   /**
