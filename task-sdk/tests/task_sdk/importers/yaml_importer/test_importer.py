@@ -44,7 +44,7 @@ from airflow.sdk.definitions._internal.types import NOTSET
 from airflow.sdk.definitions.mappedoperator import MappedOperator
 from airflow.sdk.definitions.taskgroup import MappedTaskGroup
 from airflow.sdk.definitions.timetables.simple import OnceTimetable
-from airflow.sdk.definitions.xcom_arg import ConcatXComArg, LiteralKeysXComArg, PlainXComArg, ZipXComArg
+from airflow.sdk.definitions.xcom_arg import ConcatXComArg, PlainXComArg, ZipXComArg
 from airflow.sdk.importers import ZipMemberDagDefinition
 from airflow.sdk.importers.base import FilesystemDagDefinition
 from airflow.sdk.importers.yaml_importer.importer import YamlDagImporter
@@ -954,7 +954,7 @@ def test_import_expand_keeps_partial_template_and_operator_default(mock_bundle):
     assert t.template_ext == ()
 
 
-def test_import_expand_kwargs_xcom_keeps_rows_literal(mock_bundle):
+def test_import_expand_kwargs_xcom_keeps_template_fields(mock_bundle):
     t = _import_mapped(
         mock_bundle,
         f"""
@@ -964,36 +964,10 @@ def test_import_expand_kwargs_xcom_keeps_rows_literal(mock_bundle):
     )
     assert isinstance(t.expand_input, ListOfDictsExpandInput)
     source = t.expand_input.value
-    assert isinstance(source, LiteralKeysXComArg)
+    assert type(source) is PlainXComArg
     assert source.operator.task_id == "up"
-    assert source._litkeys == {"payload", "preset"}  # A row's values for these stay literal when resolved.
     assert set(t.template_fields) == {"payload", "preset"}  # A default a row leaves unset still renders.
     assert t.upstream_task_ids == {"up"}
-
-
-def test_import_expand_kwargs_concat_keeps_each_part_literal(mock_bundle):
-    t = _import_mapped(
-        mock_bundle,
-        f"""
-        - {{id: a, uses: {OP}, with: {{payload: x}}}}
-        - {{id: b, uses: {OP}, with: {{payload: x}}}}
-        - {{id: t, uses: {OP}, with: {{$expand: {{$concat: [{{$x: a}}, {{$x: b}}]}}}}}}
-        """,
-    )
-    concat = t.expand_input.value
-    assert isinstance(concat, ConcatXComArg)
-    assert all(isinstance(part, LiteralKeysXComArg) and part._litkeys == {"payload"} for part in concat.args)
-
-
-def test_import_expand_kwargs_xcom_without_template_fields(mock_bundle):
-    t = _import_mapped(
-        mock_bundle,
-        f"""
-        - {{id: up, uses: {OP_TEMPORAL}}}
-        - {{id: t, uses: {OP_TEMPORAL}, with: {{$expand: {{$x: up}}}}}}
-        """,
-    )
-    assert type(t.expand_input.value) is PlainXComArg  # Nothing to keep literal.
 
 
 def test_import_expand_kwargs_literal_rows(mock_bundle):
@@ -1015,8 +989,7 @@ def test_import_expand_kwargs_literal_rows(mock_bundle):
     assert plain == {"payload": LiteralValue("{{ ds }}"), "note": "n"}  # Literal by default.
     assert type(xcom_value["payload"]) is PlainXComArg  # A value, resolved when the field renders.
     assert template == {"payload": "{{ ds }}"}  # Marked, so it renders.
-    assert isinstance(xcom_row, LiteralKeysXComArg)
-    assert xcom_row._litkeys == {"payload"}
+    assert type(xcom_row) is PlainXComArg  # A whole row from an upstream task.
     assert "payload" in t.template_fields
     assert t.upstream_task_ids == {"up"}
 
@@ -1044,7 +1017,7 @@ def test_import_expand_kwargs_upstream_rows_resolve_unwrapped(mock_bundle):
         mapping, resolved = _resolve(t, 0)
     assert mapping == rows[0]  # Not wrapped, so the operator is constructed with the value.
     assert "payload" in resolved  # And rendering leaves it alone.
-    assert "note" not in resolved  # Not a template field, so never rendered.
+    assert "note" in resolved  # The whole row came from an upstream task.
 
 
 def test_import_mapped_instance_reads_no_file_by_suffix(mock_bundle):
