@@ -589,9 +589,7 @@ class TestImapHook:
 
     @pytest.mark.parametrize("value", ["true", "True", "1", "", "unknown"])
     @patch(imaplib_string, autospec=True)
-    def test_use_ssl_stays_on_for_other_string_extra(
-        self, mock_imaplib, value, create_connection_without_db
-    ):
+    def test_use_ssl_stays_on_for_other_string_extra(self, mock_imaplib, value, create_connection_without_db):
         _create_fake_imap(mock_imaplib)
         create_connection_without_db(
             Connection(
