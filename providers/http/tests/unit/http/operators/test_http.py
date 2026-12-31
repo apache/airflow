@@ -28,7 +28,8 @@ from unittest.mock import ANY, call, patch
 
 import pytest
 import tenacity
-from aiohttp import BasicAuth
+from aiohttp import BasicAuth, web
+from aiohttp.test_utils import TestServer
 from requests import Response
 from requests.models import RequestEncodingMixin
 
@@ -258,6 +259,87 @@ class TestHttpOperator:
         assert len(self._defer_warning_records(caplog)) == 1
         # Initial execute defers once; execute_complete with pagination defers again — still one warn.
         assert len(captured_defers) == 2
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("method", "payload", "next_page", "expected_second_request"),
+        [
+            ("POST", {"query": "a"}, {"endpoint": "items?page=2"}, ({"page": "2"}, {"query": "a"})),
+            ("POST", {"query": "a"}, {"data": {"page": 2}}, ({}, "page=2")),
+            ("GET", {}, {"data": {"page": 2}}, ({"page": "2"}, {})),
+        ],
+    )
+    async def test_deferrable_request_kwargs_on_each_page(
+        self, create_connection_without_db, method, payload, next_page, expected_second_request
+    ):
+        received = []
+
+        async def run_trigger(trigger: HttpTrigger):
+            _, kwargs = trigger.serialize()
+            event = await anext(HttpTrigger(**json.loads(json.dumps(kwargs))).run())
+            assert event.payload["status"] == "success", event.payload
+            return event.payload
+
+        async def capture(request: web.Request) -> web.Response:
+            body = (
+                await request.json() if request.content_type == "application/json" else await request.text()
+            )
+            received.append((dict(request.query), body))
+            return web.Response(text="ok")
+
+        app = web.Application()
+        app.router.add_route(method, "/items", capture)
+        async with TestServer(app) as server:
+            create_connection_without_db(
+                Connection(
+                    conn_id="http_items", conn_type="http", host=server.host, port=server.port, schema="http"
+                )
+            )
+            operator = HttpOperator(
+                task_id="search",
+                http_conn_id="http_items",
+                method=method,
+                endpoint="items",
+                deferrable=True,
+                request_kwargs={"json": payload},
+                pagination_function=lambda response: next_page,
+            )
+
+            with pytest.raises(TaskDeferred) as first:
+                operator.execute(context={})
+            event = await run_trigger(first.value.trigger)
+            assert received == [({}, payload)]
+
+            with pytest.raises(TaskDeferred) as second:
+                operator.execute_complete(context={}, event=event)
+            await run_trigger(second.value.trigger)
+            assert received == [({}, payload), expected_second_request]
+
+    def test_deferrable_json_with_empty_rendered_headers(self):
+        operator = HttpOperator(
+            task_id="search",
+            headers="{{ optional_headers }}",
+            deferrable=True,
+            request_kwargs={"json": {}},
+        )
+        operator.render_template_fields(context={"optional_headers": ""})
+        with pytest.raises(TaskDeferred) as deferred:
+            operator.execute(context={})
+        _, kwargs = deferred.value.trigger.serialize()
+        assert kwargs["json"] == {}
+        assert kwargs["data"] is None
+
+    def test_deferrable_rejects_unsupported_request_kwargs_before_deferring(self):
+        operator = HttpOperator(
+            task_id="search",
+            deferrable=True,
+            request_kwargs={"json": {}, "files": {}, "cookies": {}},
+            pagination_function=lambda _: {"endpoint": "items?page=2"},
+        )
+        with pytest.raises(ValueError, match="request_kwargs.*cookies, files"):
+            operator.execute(context={})
+        with pytest.raises(ValueError, match="request_kwargs.*cookies, files"):
+            operator.paginate_async(context={}, response=Response())
 
     def test_http_trigger_deserialize_emits_no_warning(self, caplog):
         """E4/E5: Trigger reconstruct from serialized kwargs (Triggerer restart) must not warn."""

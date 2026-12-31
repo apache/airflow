@@ -118,10 +118,8 @@ class HttpTrigger(BaseTrigger):
     :param endpoint: Endpoint to be called, i.e. ``resource/v1/query?``.
     :param headers: Additional headers to be passed through as a dict.
     :param data: Payload to be uploaded or request parameters.
-    :param extra_options: Additional kwargs to pass when creating a request.
-        For example, ``run(json=obj)`` is passed as
-        ``aiohttp.ClientSession().get(json=obj)``.
-        2XX or 3XX status codes
+    :param extra_options: Additional options for the HTTP client.
+    :param json: JSON body to send unless non-empty body data takes precedence.
     """
 
     def __init__(
@@ -133,6 +131,8 @@ class HttpTrigger(BaseTrigger):
         headers: dict[str, str] | None = None,
         data: dict[str, Any] | str | None = None,
         extra_options: dict[str, Any] | None = None,
+        *,
+        json: dict[str, Any] | str | None = None,
     ):
         super().__init__()
         self.http_conn_id = http_conn_id
@@ -140,8 +140,15 @@ class HttpTrigger(BaseTrigger):
         self.auth_type = deserialize_auth_type(auth_type)
         self.endpoint = endpoint
         self.headers = headers
+        if json is not None and (method or "").upper() in {"POST", "PUT", "PATCH", "DELETE"}:
+            # requests prefers non-empty form data, but aiohttp rejects even data={} alongside json.
+            if data:
+                json = None
+            else:
+                data = None
         self.data = data
         self.extra_options = extra_options
+        self.json = json
 
     def serialize(self) -> tuple[str, dict[str, Any]]:
         """Serialize HttpTrigger arguments and classpath."""
@@ -155,6 +162,7 @@ class HttpTrigger(BaseTrigger):
                 "headers": self.headers,
                 "data": self.data,
                 "extra_options": self.extra_options,
+                **({"json": self.json} if self.json is not None else {}),
             },
         )
 
@@ -194,6 +202,7 @@ class HttpTrigger(BaseTrigger):
                 session=session,
                 endpoint=self.endpoint,
                 data=self.data,
+                json=self.json,
                 headers=self.headers,
                 extra_options=self.extra_options,
             )

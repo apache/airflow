@@ -25,6 +25,11 @@ Deferrable HttpOperator
 defers immediately and the HTTP request is executed in the Triggerer by
 :class:`~airflow.providers.http.triggers.http.HttpTrigger`.
 
+To send a JSON body, use ``request_kwargs={"json": {"query": "a"}}``. The operator sends
+the JSON on each page unless non-empty ``data`` supplies the body for a ``POST``, ``PUT``,
+``PATCH`` or ``DELETE`` request. For ``GET``, ``data`` supplies query parameters and can be
+used alongside JSON. Other keys in ``request_kwargs`` raise ``ValueError`` before deferral.
+
 Triggerer restart can replay the request
 ----------------------------------------
 
