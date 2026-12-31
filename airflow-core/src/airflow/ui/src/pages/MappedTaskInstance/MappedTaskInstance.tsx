@@ -24,9 +24,12 @@ import { useDagRunServiceGetDagRun } from "openapi/queries";
 
 import { DetailsPanel } from "src/layouts/Details/DetailsPanel";
 
+import { HeaderCardSkeleton } from "src/components/HeaderCardSkeleton";
+
 import { useGridTiSummariesStream } from "src/queries/useGridTISummaries.ts";
 import { formatNumber, useDocumentTitle } from "src/utils";
 
+import { TASK_INSTANCE_STAT_SKELETON } from "../TaskInstance/headerSkeleton";
 import { Header } from "./Header";
 
 export const MappedTaskInstance = () => {
@@ -65,6 +68,9 @@ export const MappedTaskInstance = () => {
 
   return (
     <DetailsPanel outletContext={taskInstance} tabs={tabs}>
+      {gridTISummaries === undefined ? (
+        <HeaderCardSkeleton stats={TASK_INSTANCE_STAT_SKELETON} type="taskInstance" />
+      ) : undefined}
       {taskInstance === undefined ? undefined : <Header taskInstance={taskInstance} />}
     </DetailsPanel>
   );
