@@ -181,7 +181,8 @@ model saying how clear-cut the question was, and it is the signal you gate on.
 ``DecisionPolicy(min_confidence=0.6)`` is the bar a pick has to clear, and
 ``on_uncertain`` is what happens under it: ``"review"`` (default) sends the pick
 to human review, through the same approval flow as ``require_approval``;
-``"fail"`` fails the task. A ``BranchOption`` in ``branches`` can raise or lower
+``"fail"`` fails the task; ``"fallback"`` asks the next connection in
+``fallback_conn_ids`` (see :ref:`provider-fallback-uncertain`). A ``BranchOption`` in ``branches`` can raise or lower
 the bar for its own branch, so a branch whose wrong pick costs more can demand
 more certainty; every other branch takes the policy's bar, so a new downstream
 task never slips past the gate by accident:
@@ -206,12 +207,15 @@ Four situations, each with a defined outcome:
   ``airflow.providers.common.ai.exceptions``) and the record says why. Airflow
   retries that like any other failure, so with ``retries`` set the model is
   asked again on each attempt; match the exception in a retry rule to fail
-  fast instead.
+  fast instead. With ``"fallback"`` the next connection is asked, each answer
+  is held against the bar of its own pick, and the task fails with the same
+  error when the last one is still under it.
 - **No confidence reported**, because the model is a text model or the
   metadata was lost on the way: treated as uncertain, so switching the
   connection to a model that reports nothing does not silently switch off a
   bar you set. The record shows ``"missing_confidence"`` and the model that
-  answered.
+  answered. With ``"fallback"``, only an answer from ``llm_conn_id`` is unsure
+  for this reason; a later connection that reports no confidence is accepted.
 - **``require_approval=True``**: every pick goes to a person, whatever the
   confidence. ``decision_policy`` is the conditional setting and does not
   change what ``require_approval`` means.
@@ -262,13 +266,25 @@ the pick, after any per-branch override. ``review`` is ``null``,
 ``on_approval_timeout`` answered the review, ``"timeout"`` when it expired with
 no default and the task failed, ``"policy"`` when ``on_uncertain="fail"``
 failed the task, or ``"error"`` when the review did not open because a notifier
-failed to render after the model call or the review could not be written. ``model``
+failed to render after the model call or the review could not be written. With
+``on_uncertain="fallback"``, ``"error"`` also covers a later call that raised
+after an answer was rejected, and a pick of no branches. ``model``
 is the versioned name
 that answered, so a bar tuned against one release can be tied to it. ``policy``
 is the ``DecisionPolicy`` in force plus any per-branch bars, and
 ``descriptions`` the branch descriptions the model read
 (``null`` when none were given), so the record explains a decision on its own
 after the Dag file has changed.
+
+With ``on_uncertain="fallback"`` the record has two more keys: ``connection``,
+the connection whose answer the rest of the record describes, and ``rejected``,
+a list with one entry per unsure answer that was replaced (``connection``,
+``model``, ``proposed``, ``reason``, ``confidence``, ``probabilities`` and
+``min_confidence``), empty when the first answer was accepted. ``decided_by`` is
+``"policy"`` when the last connection was still unsure and the task failed.
+When a later call raised, no answer was kept: ``connection``, ``model``,
+``proposed`` and ``min_confidence`` are ``null``, and ``confidence`` and
+``probabilities`` are empty.
 
 When a pick goes to review, the pending record is also checkpointed with the
 paused task, next to the proposed pick. The task finalizes the record from that
@@ -292,7 +308,9 @@ At execution time, the operator:
 4. Reads the model's confidence for the pick from ``provider_details`` (a
    decision model reports one; a text model does not), pushes the
    ``decision`` XCom, and if the ``decision_policy`` or ``require_approval`` says
-   so, pauses for human review (or fails, with ``on_uncertain="fail"``).
+   so, pauses for human review (or fails, with ``on_uncertain="fail"``). With
+   ``on_uncertain="fallback"``, an unsure pick is first asked again of the next
+   connection.
 5. Converts the LLM's structured output to task ID string(s) and calls
    ``do_branch()`` to skip non-selected downstream tasks.
 
@@ -321,8 +339,10 @@ Parameters
   Default ``None``. See :ref:`Usage Limits <howto/operator:llm_usage_limits>`.
 - ``decision_policy``: A ``DecisionPolicy(min_confidence=..., on_uncertain=...)``.
   ``min_confidence`` is the confidence a pick needs for the operator to branch on it
-  without a person, from 0 to 1; no reported confidence counts as uncertain.
-  ``on_uncertain`` is ``"review"`` (default) or ``"fail"``. A ``BranchOption``'s own
+  without a person, from 0 to 1. ``on_uncertain`` is ``"review"`` (default), ``"fail"``
+  or ``"fallback"``. No reported confidence counts as uncertain with ``"review"`` or
+  ``"fail"``; with ``"fallback"``, a later connection that reports no confidence is
+  accepted. A ``BranchOption``'s own
   ``min_confidence`` overrides the policy's for that branch and requires the policy to
   set one. Default ``None``: no gate.
 - ``require_approval``: If ``True``, the task pauses after the LLM chooses the

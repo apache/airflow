@@ -199,7 +199,12 @@ class AttemptFailureCapability(AbstractCapability[Any]):
         return None
 
     def get_ordering(self) -> CapabilityOrdering:
-        """Join the innermost capabilities, so the hook sees an error as the tool raised it."""
+        """
+        Join the innermost capabilities, so the hook sits next to the tool.
+
+        An error from a tool under a :class:`~airflow.providers.common.ai.utils.toolset_base.MaskingToolset`
+        reaches it already masked and without its cause.
+        """
         return CapabilityOrdering(position="innermost")
 
     async def for_run(self, ctx: RunContext[Any]) -> AbstractCapability[Any]:

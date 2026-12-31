@@ -25,7 +25,7 @@ import math
 import re
 import time
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, ParamSpec, Protocol, TypeVar, overload
+from typing import TYPE_CHECKING, Any, ParamSpec, Protocol, TypeVar, cast, overload
 
 import pydantic_ai
 from pydantic_ai import Agent
@@ -90,6 +90,12 @@ _UNSET: Any = object()
 
 FALLBACK_CONN_IDS_EXTRA_KEY = "fallback_conn_ids"
 MODEL_PROVIDER_EXTRA_KEY = "model_provider"
+
+# Pin pydantic-ai's own default explicitly: the retry-layers docs pin this exact
+# scope (UnexpectedModelBehavior, UsageLimitExceeded, and ContentFilterError are
+# deliberately excluded), and pyproject has no upper bound on pydantic-ai-slim, so
+# an upstream default change would otherwise move that documented behaviour silently.
+_FALLBACK_ON = (ModelAPIError,)
 
 # google-genai sends a request once unless its client gets retry options, while the OpenAI and
 # Anthropic SDKs retry a failed request twice by default. Google providers get the same default.
@@ -519,22 +525,31 @@ class PydanticAIHook(BaseHook):
 
         model = self._resolve_own_model()
         fallback_members = self._resolve_fallback_models()
-        # Pin pydantic-ai's own default explicitly: the retry-layers docs pin this exact
-        # scope (UnexpectedModelBehavior, UsageLimitExceeded, and ContentFilterError are
-        # deliberately excluded), and pyproject has no upper bound on pydantic-ai-slim, so
-        # an upstream default change would otherwise move that documented behaviour silently.
         self._model = (
             FallbackModel(
                 *(
                     MemberStampingModel(member, conn_id=conn_id)
                     for conn_id, member in ((self.llm_conn_id, model), *fallback_members)
                 ),
-                fallback_on=(ModelAPIError,),
+                fallback_on=_FALLBACK_ON,
             )
             if fallback_members
             else model
         )
         return self._model
+
+    def get_fallback_model(self, after_conn_id: str) -> Model | None:
+        """Return the part of the fallback chain after ``after_conn_id``, or ``None`` when nothing is left."""
+        chain = self.get_conn()
+        if not isinstance(chain, FallbackModel):
+            return None
+        members = cast("list[MemberStampingModel]", chain.models)
+        conn_ids = [member.conn_id for member in members]
+        if after_conn_id not in conn_ids:
+            raise ValueError(f"Connection {after_conn_id!r} is not in the fallback chain {conn_ids}.")
+        position = conn_ids.index(after_conn_id)
+        rest = members[position + 1 :]
+        return FallbackModel(*rest, fallback_on=_FALLBACK_ON) if rest else None
 
     def get_primary_model(self, model_id: str | None = None) -> Model:
         """
@@ -1046,8 +1061,8 @@ class PydanticAIHook(BaseHook):
         # still wins over the provider's auto-instrumentation.
         caller_instrument = agent_kwargs.pop("instrument", _UNSET)
 
-        # MaskingCapability last, so it is the innermost; see its docstring. AttemptFailureCapability
-        # is added to every agent because a capability function can build CodeMode when the run starts.
+        # AttemptFailureCapability is added to every agent because a capability function can build
+        # CodeMode when the run starts.
         agent_kwargs["capabilities"] = [
             *(agent_kwargs.get("capabilities") or ()),
             AttemptFailureCapability(),
