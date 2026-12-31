@@ -35,3 +35,4 @@ every Language SDK, including how YAML `run:` tasks reach a task handler, are in
 - [ADR-0008](0008-assets.md): assets and asset schedules — the `assets:` list, the `$asset` marker, and asset conditions in `schedule:`.
 - [ADR-0009](0009-nested-import-paths.md): nested import paths — the `module:attr` form of an import path, for `$import` and `uses:`.
 - [ADR-0010](0010-python-values-in-more-places.md): Python values in more places — `$import` on the remaining Dag- and task-level keys, in a timetable's arguments, and in `run:`.
+- [ADR-0011](0011-file-paths.md): file paths — `$f` paths anywhere in the Dag bundle, and the `relative_to` option.
