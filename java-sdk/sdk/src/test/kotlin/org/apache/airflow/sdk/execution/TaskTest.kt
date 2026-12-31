@@ -562,6 +562,7 @@ class TaskTest {
           taskId: String,
           runId: String,
           mapIndex: Int,
+          dagResult: Boolean,
         ): Unit = throw UnsupportedOperationException("not used in test")
 
         override fun getTaskStateStore(
@@ -673,6 +674,7 @@ class TaskTest {
       taskId: String,
       runId: String,
       mapIndex: Int,
+      dagResult: Boolean,
     ) {
       xComs += key to value
       events += "xcom:$key"

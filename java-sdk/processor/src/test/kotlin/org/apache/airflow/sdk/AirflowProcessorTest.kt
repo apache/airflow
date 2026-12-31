@@ -3861,6 +3861,169 @@ class AirflowProcessorTest {
   }
 
   @Test
+  @DisplayName("mark each task, setup or teardown whose method carries @Airflow.Result")
+  fun generateDagResult() {
+    val compilation =
+      compile(
+        """
+        package org.apache.airflow.example;
+        import org.apache.airflow.sdk.Airflow;
+        @Airflow.Dag
+        public class TestExample {
+          @Airflow.Task public long extract() { return 8L; }
+
+          @Airflow.Result
+          @Airflow.Task(id = "total", retries = 2)
+          public long total(long rows) { return rows * 2; }
+
+          @Airflow.Result
+          @Airflow.Setup public String create() { return "c"; }
+
+          @Airflow.Result
+          @Airflow.Teardown public void delete(String cluster) {}
+
+          @Airflow.Deps
+          static class Wiring implements TestExampleDeps {
+            void depends() {
+              var rows = extract();
+              var cluster = create();
+              var sum = total(rows).after(cluster);
+              delete(cluster).after(sum);
+            }
+          }
+        }
+      """,
+      )
+
+    assertThat(compilation).succeeded()
+    val view = assertThat(compilation).generatedSourceFile("org.apache.airflow.example.TestExampleDeps").contentsAsUtf8String()
+    view.contains("Refs.returnsDagResult(new TaskDef(\"total\", TestExampleBuilder.Total.class).config(\"retries\", 2))")
+    view.contains("Refs.returnsDagResult(TaskDef.setup(\"create\", TestExampleBuilder.Create.class))")
+    view.contains("Refs.returnsDagResult(TaskDef.teardown(\"delete\", TestExampleBuilder.Delete.class))")
+    view.doesNotContain("Refs.returnsDagResult(new TaskDef(\"extract\"")
+  }
+
+  @Test
+  @DisplayName("fail to compile @Airflow.Result on a method that declares no task, or on a task handler")
+  fun rejectDagResultWithoutTask() {
+    val withoutTask =
+      compile(
+        """
+        package org.apache.airflow.example;
+        import org.apache.airflow.sdk.Airflow;
+        @Airflow.Dag
+        public class TestExample {
+          @Airflow.Result public long total() { return 1L; }
+        }
+      """,
+      )
+    assertThat(withoutTask).failed()
+    assertThat(withoutTask).hadErrorContaining("@Airflow.Result on 'total' needs @Airflow.Task")
+
+    val onHandler =
+      compile(
+        """
+        package org.apache.airflow.example;
+        import org.apache.airflow.sdk.Airflow;
+        public class TestExample {
+          @Airflow.Result
+          @Airflow.TaskHandler(dag = "d", task = "total")
+          public long total() { return 1L; }
+        }
+      """,
+      )
+    assertThat(onHandler).failed()
+    assertThat(onHandler).hadErrorContaining("put @result on the @task.stub")
+  }
+
+  @Test
+  @DisplayName("fail to compile @Airflow.Result on a condition, a switch or a loop's gate")
+  fun rejectDagResultOnDecider() {
+    listOf(
+      Triple("@Airflow.If", "boolean", "true"),
+      Triple("@Airflow.Switch", "Class<? extends org.apache.airflow.sdk.Task>", "null"),
+      Triple("@Airflow.Until", "boolean", "true"),
+    ).forEach { (annotation, returnType, returned) ->
+      val compilation =
+        compile(
+          """
+          package org.apache.airflow.example;
+          import org.apache.airflow.sdk.Airflow;
+          @Airflow.Dag
+          public class TestExample {
+            @Airflow.Result
+            $annotation public $returnType decide() { return $returned; }
+          }
+        """,
+        )
+
+      assertThat(compilation).failed()
+      assertThat(compilation).hadErrorContaining(
+        "@Airflow.Result cannot go on $annotation method 'decide'; only a task from @Airflow.Task, " +
+          "@Airflow.Setup or @Airflow.Teardown can be a Dag result",
+      )
+    }
+  }
+
+  @Test
+  @DisplayName("fail to compile @Airflow.Result on a method that returns a TriggerDagRun")
+  fun rejectDagResultOnTrigger() {
+    val compilation =
+      compile(
+        """
+        package org.apache.airflow.example;
+        import org.apache.airflow.sdk.Airflow;
+        import org.apache.airflow.sdk.TriggerDagRun;
+        @Airflow.Dag
+        public class TestExample {
+          @Airflow.Result
+          @Airflow.Task(id = "trigger_downstream")
+          public TriggerDagRun triggerDownstream() { return new TriggerDagRun("downstream_etl"); }
+        }
+      """,
+      )
+
+    assertThat(compilation).failed()
+    assertThat(compilation).hadErrorContaining(
+      "@Airflow.Result cannot go on 'triggerDownstream', which returns a TriggerDagRun; that task returns no " +
+        "value, so it has no result",
+    )
+  }
+
+  @Test
+  @DisplayName("fail to compile @Airflow.Result on a task in a loop, or in a task group inside one")
+  fun rejectDagResultInLoop() {
+    listOf(
+      "@Airflow.Result @Airflow.Task(id = \"improve\") public long improve() { return 1L; }",
+      "@Airflow.TaskGroup(id = \"step\") static class Step {\n" +
+        "  @Airflow.Result @Airflow.Task(id = \"improve\") public long improve() { return 1L; }\n}",
+    ).forEach { body ->
+      val compilation =
+        compile(
+          """
+          package org.apache.airflow.example;
+          import org.apache.airflow.sdk.Airflow;
+          import org.apache.airflow.sdk.LoopDecision;
+          @Airflow.Dag
+          public class TestExample {
+            @Airflow.Loop(id = "refine", maxIterations = 3)
+            static class Refine {
+              $body
+              @Airflow.Until(id = "done") public LoopDecision done() { return new LoopDecision(true, "done"); }
+            }
+          }
+        """,
+        )
+
+      assertThat(compilation).failed()
+      assertThat(compilation).hadErrorContaining(
+        "@Airflow.Result cannot go on 'improve', which is inside @Airflow.Loop class Refine; a task in a loop " +
+          "cannot be a Dag result, so publish the result through a task outside the loop",
+      )
+    }
+  }
+
+  @Test
   @DisplayName("fail to compile a teardown that sets a trigger rule")
   fun rejectTriggerRuleOnTeardown() {
     val compilation =

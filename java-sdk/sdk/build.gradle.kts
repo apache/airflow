@@ -275,7 +275,6 @@ abstract class GenerateDagDslTask : DefaultTask() {
         val fieldType: String,
         val attrType: String,
         val attrDefault: String,
-        val defaultJson: String?,
         val doc: String,
         val notBlank: Boolean = false,
         val deprecated: String? = null,
@@ -334,7 +333,6 @@ abstract class GenerateDagDslTask : DefaultTask() {
                     "STRING",
                     "String",
                     quote(default.asText("")),
-                    defaultJson,
                     "Airflow's `$key` setting.",
                 )
             "boolean" ->
@@ -344,7 +342,6 @@ abstract class GenerateDagDslTask : DefaultTask() {
                     "BOOLEAN",
                     "Boolean",
                     default.asBoolean(false).toString(),
-                    defaultJson,
                     "Airflow's `$key` setting.",
                 )
             "integer", "number" ->
@@ -355,7 +352,6 @@ abstract class GenerateDagDslTask : DefaultTask() {
                         "NUMBER",
                         "Double",
                         if (defaultJson != null) default.asDouble().toString() else "-1.0",
-                        defaultJson,
                         "Airflow's `$key` setting.",
                     )
                 } else {
@@ -365,7 +361,6 @@ abstract class GenerateDagDslTask : DefaultTask() {
                         "INTEGER",
                         "Int",
                         if (defaultJson != null) default.asInt().toString() else "-1",
-                        defaultJson,
                         "Airflow's `$key` setting.",
                     )
                 }
@@ -380,7 +375,6 @@ abstract class GenerateDagDslTask : DefaultTask() {
                     } else {
                         quote("")
                     },
-                    defaultJson,
                     "Airflow's `$key` setting; an ISO-8601 duration such as `\"PT5M\"`.",
                 )
             "datetime" ->
@@ -390,7 +384,6 @@ abstract class GenerateDagDslTask : DefaultTask() {
                     "DATETIME",
                     "String",
                     quote(""),
-                    defaultJson,
                     "Airflow's `$key` setting; an ISO-8601 date-time such as `\"2026-01-01T00:00:00Z\"`.",
                 )
             "array" ->
@@ -401,7 +394,6 @@ abstract class GenerateDagDslTask : DefaultTask() {
                         "STRING_ARRAY",
                         "Array<String>",
                         "[]",
-                        defaultJson,
                         "Airflow's `$key` setting.",
                     )
                 } else {
@@ -413,8 +405,10 @@ abstract class GenerateDagDslTask : DefaultTask() {
 
     @TaskAction
     fun generate() {
-        // Python-only "operator" keys deliberately not exposed, mirroring the
-        // Go SDK's TaskSpec generator exclusion list.
+        // Keys left out of the generated @Airflow.Task attributes and SchemaFields.TASK: Python-only
+        // "operator" keys, keys a method or annotation of their own sets (is_setup through
+        // @Airflow.Setup, returns_dag_result through @Airflow.Result), and on_failure_fail_dagrun,
+        // which only a teardown takes.
         val excludedTaskKeys =
             setOf(
                 "doc",
@@ -472,7 +466,6 @@ abstract class GenerateDagDslTask : DefaultTask() {
                         "STRING",
                         "String",
                         quote(""),
-                        null,
                         "`\"@once\"`, `\"@continuous\"`, a cron expression, or empty for no schedule.",
                     ),
                 )
@@ -488,7 +481,6 @@ abstract class GenerateDagDslTask : DefaultTask() {
                         "STRING",
                         "String",
                         quote(""),
-                        null,
                         "Queue each task of the Dag runs on, unless the task sets its own `queue`. It cannot be blank.",
                     ),
                 )
@@ -661,6 +653,27 @@ abstract class GenerateDagDslTask : DefaultTask() {
             |    val id: String = "",
             |${attrLines(teardownFields)}
             |  )
+            |
+            |  /**
+            |   * Marks a task method whose return value is part of the Dag run's result, as Python's
+            |   * `@result` does. It goes on a method that [Task], [Setup] or [Teardown] declares, and
+            |   * `GET /api/v2/dags/{dag_id}/dagRuns/{run_id}/wait?interval=1` then returns the value
+            |   * under the task's ID:
+            |   *
+            |   * ```java
+            |   * @Airflow.Result
+            |   * @Airflow.Task(id = "total")
+            |   * public long total(long rows) { return rows * 2; }
+            |   * ```
+            |   *
+            |   * A Dag built with [DagDef] calls `result()` on the task's handle instead. Beside [If],
+            |   * [Switch] or [Until], on a method that returns a `TriggerDagRun` or on one inside a
+            |   * [Loop] class, it fails the build. A task that sets `do_xcom_push` to `false` cannot be a
+            |   * result either: the Dag then fails to load.
+            |   */
+            |  @Target(AnnotationTarget.FUNCTION)
+            |  @MustBeDocumented
+            |  annotation class Result
             |
             |  /**
             |   * Marks a task method whose `boolean` picks one of two tasks; the
@@ -1005,14 +1018,12 @@ abstract class GenerateDagDslTask : DefaultTask() {
 
         fun tableLines(fields: List<DslField>): String =
             fields.joinToString("\n") { f ->
-                val defaultRepr = f.defaultJson?.let { quote(it) } ?: "null"
                 listOf(
                     "      \"${f.key}\" to",
                     "        Field(",
                     "          \"${f.key}\",",
                     "          \"${f.attribute}\",",
                     "          FieldType.${f.fieldType},",
-                    "          $defaultRepr,",
                     "          ${f.notBlank},",
                     "        ),",
                 ).joinToString("\n")
@@ -1024,13 +1035,11 @@ abstract class GenerateDagDslTask : DefaultTask() {
             indent: Int,
         ): String {
             val pad = " ".repeat(indent)
-            val defaultRepr = f.defaultJson?.let { quote(it) } ?: "null"
             return listOf(
                 "${pad}Field(",
                 "$pad  \"${f.key}\",",
                 "$pad  \"${f.attribute}\",",
                 "$pad  FieldType.${f.fieldType},",
-                "$pad  $defaultRepr,",
                 "$pad  ${f.notBlank},",
                 "$pad)",
             ).joinToString("\n")

@@ -60,6 +60,18 @@ supplied the tool. To get that masking on an agent you build with ``Agent(...)``
 
     agent = Agent(model, toolsets=[my_toolset], capabilities=[MaskingCapability()])
 
+On an agent you build either way, two cases are not covered:
+
+* A toolset wrapper that another capability adds with ``get_wrapper_toolset``, and that
+  declares the innermost position, can still see a result or error before it is masked.
+  A toolset that masks its own output, such as ``SQLToolset`` or any other
+  ``AirflowToolset`` subclass that leaves ``call_tool`` as it is, is not affected.
+* For a tool that a capability adds from its own ``get_wrapper_toolset``, a hook on an
+  innermost capability, or the toolset wrapper of a capability listed before it, can see
+  its result or error unmasked.
+
+See :ref:`what is masked for other capabilities <capabilities-secret-masking>`.
+
 ``create_agent`` also makes a tool error that has to fail the task do so when ``CodeMode``'s
 ``run_code`` called the tool; see :doc:`../code_mode`. For that on an agent you build with
 ``Agent(...)``, add ``AttemptFailureCapability()``, from

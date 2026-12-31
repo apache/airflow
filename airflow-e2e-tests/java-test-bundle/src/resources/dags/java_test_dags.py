@@ -18,7 +18,7 @@
 
 from __future__ import annotations
 
-from airflow.sdk import dag, task, task_group
+from airflow.sdk import dag, result, task, task_group
 
 
 @task.stub(queue="java-test")
@@ -126,3 +126,16 @@ def java_mapped_stub():
 
 
 java_mapped_stub()
+
+
+@result
+@task.stub(queue="java-test")
+def summarize(): ...
+
+
+@dag(dag_id="java_dag_result_stub")
+def java_dag_result_stub():
+    summarize()
+
+
+java_dag_result_stub()

@@ -80,6 +80,19 @@ class TestAnthropicBatchSensorDeferrable:
         assert exc.value.trigger.batch_id == "b1"
         assert exc.value.method_name == "execute_complete"
 
+    @pytest.mark.asyncio
+    @mock.patch("airflow.providers.anthropic.triggers.batch.AnthropicHook", autospec=True)
+    async def test_killing_deferred_sensor_leaves_batch_running(self, mock_hook_cls):
+        sensor = AnthropicBatchSensor(task_id="s", batch_id="b1", deferrable=True)
+        with pytest.raises(TaskDeferred) as exc:
+            sensor.execute({})
+
+        # The sensor does not own the batch: killing it must not cancel, even after the
+        # triggerer has rebuilt the trigger from its serialized form.
+        _, kwargs = exc.value.trigger.serialize()
+        await AnthropicBatchTrigger(**kwargs).on_kill()
+        mock_hook_cls.return_value.acancel_batch.assert_not_awaited()
+
     def test_execute_complete_error_raises(self):
         sensor = AnthropicBatchSensor(task_id="s", batch_id="b1")
         with pytest.raises(AnthropicBatchJobError, match="boom"):

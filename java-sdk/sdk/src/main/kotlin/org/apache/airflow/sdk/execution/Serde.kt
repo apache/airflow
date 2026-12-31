@@ -19,7 +19,6 @@
 
 package org.apache.airflow.sdk.execution
 
-import com.fasterxml.jackson.databind.ObjectMapper
 import org.apache.airflow.sdk.Bundle
 import org.apache.airflow.sdk.DagDef
 import org.apache.airflow.sdk.EdgeLabel
@@ -40,8 +39,6 @@ import org.apache.airflow.sdk.TriggerDagRun
 import org.apache.airflow.sdk.callableName
 import org.apache.airflow.sdk.checkSetupDownstream
 import org.apache.airflow.sdk.execution.comm.DagFileParseRequest
-import org.apache.airflow.sdk.internal.Field
-import org.apache.airflow.sdk.internal.SchemaFields
 import org.apache.airflow.sdk.internal.TEARDOWN_TRIGGER_RULE
 import java.nio.file.InvalidPathException
 import java.nio.file.Paths
@@ -52,8 +49,6 @@ import java.time.OffsetDateTime
 // Serializes Dags to Airflow DagSerialization v3 JSON, mirroring the TypeScript
 // SDK's serde (ts-sdk/src/coordinator/serde.ts), which in turn matches Python's
 // DagSerialization output.
-
-private val defaultsMapper = ObjectMapper()
 
 // Python drops both unless the operator names an email recipient. A Java task
 // has no email field to name one, so they are never written.
@@ -244,16 +239,15 @@ private fun serializeTask(
   // The worker picks a runtime by queue, so a trigger task takes the Dag's queue too.
   val config =
     if (dagQueue == null || "queue" in def.configValues) def.configValues else def.configValues + ("queue" to dagQueue)
-  // Emit only config entries that differ from their schema default, mirroring
-  // Python BaseSerialization's "omit hard-coded default" behavior, which the Go
-  // and TypeScript SDKs mirror too. Operator fields are stored unwrapped, so the
-  // __type encoding is stripped. If core grows a task-level fill_config_defaults,
-  // every SDK has to keep explicitly set values instead, or an explicit retries=0
-  // reads as unset and picks up the configured default.
+  // Preserve every task config entry explicitly set by the Dag author, even
+  // when it equals the schema default. Core fills omitted config-backed fields
+  // from its own config; dropping an explicit default here would let that fill
+  // override the author's value. Operator fields are stored unwrapped, so strip
+  // the __type encoding.
   // A mapped task keeps its settings in partial_kwargs, as Python's mapped operator does, except its dates.
   val partialKwargs = if (mapped == null) null else linkedMapOf<String, Any?>()
   config.forEach { (key, value) ->
-    if (key !in OMITTED_TASK_KEYS && !matchesSchemaDefault(SchemaFields.TASK[key], value)) {
+    if (key !in OMITTED_TASK_KEYS) {
       val written = unwrapTypeEncoding(serializeValue(value))
       if (partialKwargs == null || key in MAPPED_TASK_OWN_FIELDS) data[key] = written else partialKwargs[key] = written
     }
@@ -261,6 +255,7 @@ private fun serializeTask(
   if (mapped != null) writeMapping(data, taskId, def, mapped, partialKwargs!!)
   // The role comes from the verb that declared the task, never from configuration.
   if (def.isSetup) data["is_setup"] = true
+  if (def.returnsDagResult) data["returns_dag_result"] = true
   if (def.isTeardown) {
     data["is_teardown"] = true
     data["trigger_rule"] = TEARDOWN_TRIGGER_RULE
@@ -861,22 +856,6 @@ internal fun unwrapTypeEncoding(value: Any?): Any? {
   val map = value as? Map<*, *> ?: return value
   if ("__type" !in map) return value
   return if ("__var" in map) map["__var"] else value
-}
-
-/** Whether a config value equals the schema default and can be omitted. */
-private fun matchesSchemaDefault(
-  field: Field?,
-  value: Any,
-): Boolean {
-  val defaultJson = field?.defaultJson ?: return false
-  val node = defaultsMapper.readTree(defaultJson)
-  return when (value) {
-    is String -> node.isTextual && node.asText() == value
-    is Boolean -> node.isBoolean && node.asBoolean() == value
-    is Number -> node.isNumber && node.asDouble() == value.toDouble()
-    is Duration -> node.isNumber && node.asDouble() == value.toNanos() / 1e9
-    else -> false
-  }
 }
 
 private fun computeRelativeFileloc(
