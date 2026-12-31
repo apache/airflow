@@ -233,8 +233,8 @@ virtualenv, so no image is built there: static checks run on the host (`basic-ch
 airflow-ctl integration tests, the docs and the dependency upgrade check, which need an image, do not run. The PROD image is built for
 the chart's tests only, so `run-generic-prod-image-tests` (Docker
 Compose, image-building examples, basic and canary end-to-end tests) is off, and so is
-`run-generic-basic-tests` (the standalone Airflow test), `run-shared-distributions-tests` and
-`run-translation-check`. Provider tests are skipped, and on `chart/` docs, when they changed, build only the
+`run-generic-basic-tests` (the standalone Airflow test), `run-shared-distributions-tests`,
+`run-deprecated-providers-tests` and `run-translation-check`. Provider tests are skipped, and on `chart/` docs, when they changed, build only the
 chart's package. Static checks, scripts and Breeze integration tests, and the CodeQL scans run as usual. A test
 in `test_selective_checks.py` fails when a new `run_*` output is neither scoped nor listed as a general
 check, so a new job does not start running on these branches by accident.
@@ -463,6 +463,8 @@ We have the following Groups of files for CI that determine which tests are run:
 * `All Providers Python files` - files that are checked by `mypy-providers` static checks
 * `All Dev Python files` - files that are checked by `mypy-dev` static checks
 * `All Scripts Python files` - files that are checked by `mypy-scripts` static checks
+* `Scripts files` - Python files under `scripts/ci`, `scripts/cov`, `scripts/tools` and `scripts/tests`,
+  and the Go, Java and TypeScript SDK `AGENTS.md` files. A change runs the scripts tests.
 * `Task SDK files` - files that are checked by `mypy-task-sdk` static checks
 * `All Airflow CTL Python files` - files that are checked by `mypy-airflow-ctl` static checks
 * `All Devel Common Python files` - files that are checked by `mypy-devel-common` static checks
@@ -602,6 +604,10 @@ together using `pytest-xdist` (pytest-xdist distributes the tests among parallel
     `IMPORT_GRAPH_NARROWING=true` repository variable. Otherwise it runs in shadow mode: the
     `Selective checks` step of `Build info` prints the providers it would drop, and the selection
     stays the same. Integration test selection is not narrowed.
+* `Deprecated providers tests` (the redirect tests of the providers in `deprecated-providers/`, exposed as
+  the `run-deprecated-providers-tests` output) run when `Deprecated providers files` change: the Python
+  files and `pyproject.toml` in `deprecated-providers/`, and those of the providers that the old import
+  paths redirect to (`providers/oracle/oracledb/`). They run on the host with uv, on `main` only.
 * `TS SDK unit tests` (the vitest suite run by `pnpm test` in `ts-sdk/`, exposed as the
   `run-ts-sdk-tests` output) run when `TS SDK files` change: anything under `ts-sdk/` except `.md`
   files, `ts-sdk/api-docs/`, and `ts-sdk/docs/` (the docs toolchain's own package).
@@ -860,6 +866,7 @@ GitHub Actions to pass the list of parameters to a command to execute
 | run-api-codegen                                         | Whether "api-codegen" are needed to run ("true"/"false")                                                | true                                     |      |
 | run-api-tests                                           | Whether "api-tests" are needed to run ("true"/"false")                                                  | true                                     |      |
 | run-generic-prod-image-tests                            | Whether the PROD image's own tests run (Docker Compose, examples, basic e2e): off on component branches | true                                     |      |
+| run-deprecated-providers-tests                          | Whether the tests of the deprecated providers run: `deprecated-providers/` or a provider they redirect to changed; only on main, off on component branches | true                                     |      |
 | run-docs-publish                                        | Whether the built docs are published locally and their versions validated: docs, provider versions or docs tooling changed | true                                     |      |
 | run-generic-basic-tests                                 | Whether the standalone Airflow test runs: on for full/canary runs, core packaging changes (`airflow-core/pyproject.toml`, `airflow-core/hatch_build.py`, `uv.lock`), or unit tests; off on component branches and non-canary text-only or doc-only PRs | true                                     |      |
 | run-helm-tests                                          | Whether Helm tests are needed to run ("true"/"false")                                                   | true                                     |      |
@@ -907,8 +914,12 @@ RunsOn (see below). The `runner-type` output is decided as follows, first match 
 3. PRs with the `use public runners` label use public runners.
 4. Any `push`, `schedule` or `workflow_dispatch` in `apache/airflow` (canary runs and the release
    branch pushes, all triggered by people with write access) uses RunsOn.
-5. Other events than `pull_request` use public runners.
-6. PRs with the `use self-hosted runners` label use RunsOn, if a committer's (`COMMITTERS` in
+5. A `workflow_run` uses RunsOn when the run that triggered it was a `push`, `schedule` or
+   `workflow_dispatch` in `apache/airflow`, and public runners otherwise. It runs the workflow as it is
+   on `main`, but on the triggering run's artifacts, so it is routed as that run (e.g. `Publish
+   artifacts to S3` after a dispatched `Publish Docs to S3`).
+6. Other events than `pull_request` use public runners.
+7. PRs with the `use self-hosted runners` label use RunsOn, if a committer's (`COMMITTERS` in
    `global_constants.py`) latest review of the PR's head commit is an approval and no committer's
    request for changes stands. The label outlives the commit it was added for, so on its own it would
    vouch for every later push: a new push sends the PR back to public runners until the head commit is
@@ -917,8 +928,8 @@ RunsOn (see below). The `runner-type` output is decided as follows, first match 
    a merge on GitHub, until that committer reviews again or the review is dismissed. The label must
    also still be on the PR: a re-run reuses the labels of its original event, so they are checked
    against the PR's current ones. If the PR or its reviews cannot be read, the label is ignored as well.
-7. PRs with the `non committer build` label use public runners.
-8. PRs from a branch of `apache/airflow` use RunsOn, whoever opened them; PRs from forks use public
+8. PRs with the `non committer build` label use public runners.
+9. PRs from a branch of `apache/airflow` use RunsOn, whoever opened them; PRs from forks use public
    runners. Only committers, the repository's own workflows and Dependabot can write those branches. Bot
    PRs count too: the backport PRs `cherry_picker` opens as `github-actions[bot]` after a committer's
    merge, the `ci-upgrade-*` PRs of `upgrade-check.yml`, whose scheduled upgrade job has already run the

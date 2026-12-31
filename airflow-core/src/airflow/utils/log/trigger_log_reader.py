@@ -39,7 +39,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 from uuid import UUID
 
 import requests
-from sqlalchemy import not_, select
+from sqlalchemy import select
 
 from airflow._shared.timezones import timezone
 from airflow.configuration import conf
@@ -1086,7 +1086,7 @@ def _read_watcher_tail(
     last_job_id = owner[0] if owner else stopped_owner_id
     # The owner (or last stopped job) first, then the last to heartbeat: a watcher moves to an older job when a newer one stops.
     job_ids = list(dict.fromkeys([*([last_job_id] if last_job_id is not None else []), *newest, *local_only]))
-    dead_on_live_host = _get_last_dead_jobs_on_live_hosts(newest, session=session)
+    on_live_host = _get_jobs_on_live_hosts(newest, session=session)
     if not job_ids:
         # The trailing slash keeps "trigger_id=1/" from also matching "trigger_id=10/".
         return _read_tail(stored=f"{get_trigger_log_dir(trigger.id)}/", local=jobless, tail_lines=tail_lines)
@@ -1135,7 +1135,7 @@ def _read_watcher_tail(
         if is_owner:
             live_on = owner
         else:
-            live_on = (job_id, dead_on_live_host[job_id]) if job_id in dead_on_live_host else None
+            live_on = (job_id, on_live_host[job_id]) if job_id in on_live_host else None
         live = get_trigger_log_relative_path(trigger.id, job_id) if live_on else None
         job_sources, job_lines, size = _read_sources(
             # A streaming handler keeps one stream per job, named after the live file: read it by name.
@@ -1193,31 +1193,36 @@ def _get_triggerer_job_ids(trigger: Trigger, *, session: Session, limit: int | N
     )
 
 
-def _get_last_dead_jobs_on_live_hosts(job_ids: list[int], *, session: Session) -> dict[int, str]:
+def _get_jobs_on_live_hosts(job_ids: list[int], *, session: Session) -> dict[int, str]:
     """
-    Return the last of these triggerer jobs to stop on each host a live triggerer runs on, with that host.
+    Return these triggerer jobs whose log server is up, with their host.
 
-    A triggerer restarted in place uploads the killed job's files a health check threshold after it starts;
-    until then its log server serves them.
+    That is every live job, as one that ran a watcher before another job took it or it was paused, and the
+    last job to stop on each host a live triggerer runs on: a triggerer restarted in place uploads the killed
+    job's files a health check threshold after it starts, and until then its log server serves them.
     """
     if not job_ids:
         return {}
     alive = Job.is_alive_clause(["TriggererJob"])
     rows = session.execute(
-        select(Job.id, Job.hostname)
+        select(Job.id, Job.hostname, alive)
         .where(
             Job.id.in_(job_ids),
-            not_(alive),
             Job.hostname.in_(select(Job.hostname).where(Job.job_type == "TriggererJob", alive)),
         )
         .order_by(Job.latest_heartbeat.desc(), Job.id.desc())
     )
-    last: dict[str, int] = {}
-    for job_id, hostname in rows:
+    found: dict[int, str] = {}
+    last_dead: dict[str, int] = {}
+    for job_id, hostname, is_alive in rows:
         if hostname is None:
             continue
-        last.setdefault(hostname, job_id)
-    return {job_id: hostname for hostname, job_id in last.items()}
+        if is_alive:
+            found[job_id] = hostname
+        else:
+            last_dead.setdefault(hostname, job_id)
+    found.update((job_id, hostname) for hostname, job_id in last_dead.items())
+    return found
 
 
 def _get_triggerer_job_ends(job_ids: Iterable[int], *, session: Session) -> dict[int, datetime.datetime]:

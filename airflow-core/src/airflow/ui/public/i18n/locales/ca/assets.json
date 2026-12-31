@@ -46,6 +46,7 @@
     },
     "title": "Crear esdeveniment d'Asset per {{name}}"
   },
+  "description": "Descripció",
   "events": "Esdeveniments",
   "filters": {
     "groupPlaceholder": "Cercar grup",

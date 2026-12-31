@@ -27,6 +27,8 @@ from airflow.providers.amazon.aws.sensors.glue import (
 )
 from airflow.providers.common.compat.sdk import AirflowException, TaskDeferred
 
+from unit.amazon.aws.utils.boto_specs import get_client_class
+
 SAMPLE_RESPONSE_GET_DATA_QUALITY_EVALUATION_RUN_SUCCEEDED = {
     "RunId": "12345",
     "Status": "SUCCEEDED",
@@ -117,7 +119,7 @@ class TestGlueDataQualityRuleSetEvaluationRunSensor:
         assert op.hook._config is not None
         assert op.hook._config.read_timeout == 42
 
-    @mock.patch.object(GlueDataQualityHook, "conn")
+    @mock.patch.object(GlueDataQualityHook, "conn", spec=get_client_class("glue"))
     def test_poke_success_state(self, mock_conn):
         mock_conn.get_data_quality_ruleset_evaluation_run.return_value = (
             SAMPLE_RESPONSE_GET_DATA_QUALITY_EVALUATION_RUN_SUCCEEDED
@@ -125,7 +127,7 @@ class TestGlueDataQualityRuleSetEvaluationRunSensor:
 
         assert self.sensor.poke({}) is True
 
-    @mock.patch.object(GlueDataQualityHook, "conn")
+    @mock.patch.object(GlueDataQualityHook, "conn", spec=get_client_class("glue"))
     def test_poke_intermediate_state(self, mock_conn):
         mock_conn.get_data_quality_ruleset_evaluation_run.return_value = (
             SAMPLE_RESPONSE_GET_DATA_QUALITY_EVALUATION_RUN_RUNNING
@@ -134,7 +136,7 @@ class TestGlueDataQualityRuleSetEvaluationRunSensor:
         assert self.sensor.poke({}) is False
 
     @pytest.mark.parametrize("state", SENSOR.FAILURE_STATES)
-    @mock.patch.object(GlueDataQualityHook, "conn")
+    @mock.patch.object(GlueDataQualityHook, "conn", spec=get_client_class("glue"))
     def test_poke_failure_states(self, mock_conn, state):
         mock_conn.get_data_quality_ruleset_evaluation_run.return_value = {
             "RunId": "12345",
@@ -165,15 +167,20 @@ class TestGlueDataQualityRuleSetEvaluationRunSensor:
         with pytest.raises(TaskDeferred):
             sensor.execute(context=None)
 
-    @mock.patch.object(GlueDataQualityHook, "conn")
+    @mock.patch.object(GlueDataQualityHook, "conn", spec=get_client_class("glue"))
     def test_execute_complete_succeeds_if_status_in_succeeded_states(self, mock_conn, caplog):
-        mock_conn.get_evaluation_run_results.return_value = SAMPLE_RESPONSE_GET_DATA_QUALITY_RESULT
+        mock_conn.get_data_quality_ruleset_evaluation_run.return_value = (
+            SAMPLE_RESPONSE_GET_DATA_QUALITY_EVALUATION_RUN_SUCCEEDED
+        )
+        mock_conn.batch_get_data_quality_result.return_value = SAMPLE_RESPONSE_GET_DATA_QUALITY_RESULT
 
         op = GlueDataQualityRuleSetEvaluationRunSensor(
             task_id="test_data_quality_ruleset_evaluation_run_sensor",
             evaluation_run_id="12345",
             poke_interval=0,
             aws_conn_id="aws_default",
+            show_results=False,
+            verify_result_status=False,
             deferrable=True,
         )
         event = {"status": "success", "evaluation_run_id": "12345"}
@@ -226,14 +233,14 @@ class TestGlueDataQualityRuleRecommendationRunSensor:
         assert op.hook._config is not None
         assert op.hook._config.read_timeout == 42
 
-    @mock.patch.object(GlueDataQualityHook, "conn")
+    @mock.patch.object(GlueDataQualityHook, "conn", spec=get_client_class("glue"))
     def test_poke_success_state(self, mock_conn):
         mock_conn.get_data_quality_rule_recommendation_run.return_value = (
             SAMPLE_RESPONSE_GET_DATA_RULE_RECOMMENDATION_RUN_SUCCEEDED
         )
         assert self.sensor.poke({}) is True
 
-    @mock.patch.object(GlueDataQualityHook, "conn")
+    @mock.patch.object(GlueDataQualityHook, "conn", spec=get_client_class("glue"))
     def test_poke_intermediate_state(self, mock_conn):
         mock_conn.get_data_quality_rule_recommendation_run.return_value = (
             SAMPLE_RESPONSE_DATA_RULE_RECOMMENDATION_RUN_RUNNING
@@ -241,7 +248,7 @@ class TestGlueDataQualityRuleRecommendationRunSensor:
         assert self.sensor.poke({}) is False
 
     @pytest.mark.parametrize("state", SENSOR.FAILURE_STATES)
-    @mock.patch.object(GlueDataQualityHook, "conn")
+    @mock.patch.object(GlueDataQualityHook, "conn", spec=get_client_class("glue"))
     def test_poke_failure_states(self, mock_conn, state):
         mock_conn.get_data_quality_rule_recommendation_run.return_value = {
             "RunId": "12345",
@@ -273,7 +280,7 @@ class TestGlueDataQualityRuleRecommendationRunSensor:
         with pytest.raises(TaskDeferred):
             sensor.execute(context=None)
 
-    @mock.patch.object(GlueDataQualityHook, "conn")
+    @mock.patch.object(GlueDataQualityHook, "conn", spec=get_client_class("glue"))
     def test_execute_complete_succeeds_if_status_in_succeeded_states(self, mock_conn, caplog):
         mock_conn.get_data_quality_rule_recommendation_run.return_value = (
             SAMPLE_RESPONSE_GET_DATA_RULE_RECOMMENDATION_RUN_SUCCEEDED

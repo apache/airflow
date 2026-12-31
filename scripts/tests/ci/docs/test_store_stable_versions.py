@@ -183,6 +183,13 @@ class TestGetPackageVersion:
 
         assert get_package_version("apache-airflow-providers-google", tmp_path) == "10.5.0"
 
+    def test_deprecated_provider_location(self, tmp_path):
+        provider_yaml = tmp_path / "deprecated-providers" / "oracle" / "provider.yaml"
+        provider_yaml.parent.mkdir(parents=True)
+        provider_yaml.write_text(yaml.dump({"versions": ["4.8.0"]}))
+
+        assert get_package_version("apache-airflow-providers-oracle", tmp_path) == "4.8.0"
+
     def test_provider_2x_fallback(self, tmp_path):
         provider_yaml = tmp_path / "airflow" / "providers" / "amazon" / "provider.yaml"
         provider_yaml.parent.mkdir(parents=True)

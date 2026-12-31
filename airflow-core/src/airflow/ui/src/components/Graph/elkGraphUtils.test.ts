@@ -16,7 +16,8 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { describe, expect, it } from "vitest";
+import i18next from "i18next";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { EdgeResponse, NodeResponse } from "openapi/requests/types.gen";
 
@@ -385,17 +386,24 @@ describe("generateElkGraph — asset watchers", () => {
 });
 
 describe("generateElkGraph — layout options", () => {
-  it("keeps ELK's default node placement so nodes are not squeezed toward one line", () => {
-    const root = generateElkGraph({
-      direction: "RIGHT",
-      edges: [buildEdge("t1", "t2")],
-      font: "12px sans-serif",
-      nodes: [buildNode({ id: "t1", label: "t1" }), buildNode({ id: "t2", label: "t2" })],
-      openGroupIds: [],
-    });
+  it.each(["RIGHT", "LEFT", "DOWN", "UP"] as const)(
+    "balances node placement for direction %s",
+    (direction) => {
+      const root = generateElkGraph({
+        direction,
+        edges: [buildEdge("t1", "t2")],
+        font: "12px sans-serif",
+        nodes: [buildNode({ id: "t1", label: "t1" }), buildNode({ id: "t2", label: "t2" })],
+        openGroupIds: [],
+      });
 
-    expect(root.layoutOptions).not.toHaveProperty("elk.layered.nodePlacement.strategy");
-  });
+      expect(root.layoutOptions).toMatchObject({
+        "elk.direction": direction,
+        "elk.layered.nodePlacement.bk.fixedAlignment": "BALANCED",
+        "elk.layered.nodePlacement.strategy": "BRANDES_KOEPF",
+      });
+    },
+  );
 });
 
 describe("generateElkGraph — expanded mapped task", () => {
@@ -482,5 +490,39 @@ describe("open loop group header", () => {
     const plain = buildNode({ ...buildLoopGroup(10), is_loop: false });
 
     expect(getNodeHeaderWidth(buildLoopGroup(10), font)).toBeGreaterThan(getNodeHeaderWidth(plain, font));
+  });
+});
+
+const getGateWidth = (label: string, inputCount = 0) => {
+  vi.spyOn(i18next, "t").mockReturnValue(label);
+  const root = generateElkGraph({
+    direction: "RIGHT",
+    edges: Array.from({ length: inputCount }, (_, index) => buildEdge(`asset:${index}`, "dag:d-or-gate-0")),
+    font: "bold 18px sans-serif",
+    nodes: [
+      buildNode({
+        asset_condition_type: "or-gate",
+        id: "dag:d-or-gate-0",
+        label: "g",
+        type: "asset-condition",
+      }),
+    ],
+    openGroupIds: [],
+  });
+
+  return root.children?.[0]?.width ?? 0;
+};
+
+describe("generateElkGraph — asset-condition gates", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("sizes the gate to its translated All/Any label", () => {
+    expect(getGateWidth("Οποιοδήποτε")).toBeGreaterThan(getGateWidth("Any"));
+  });
+
+  it("leaves room for a three-digit input count", () => {
+    expect(getGateWidth("Any", 120)).toBeGreaterThan(getGateWidth("Any", 3));
   });
 });

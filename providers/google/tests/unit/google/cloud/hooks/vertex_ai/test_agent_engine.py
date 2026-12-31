@@ -84,19 +84,16 @@ class TestAgentEngineHookWithDefaultProjectId:
         assert result == mock_client.return_value.agent_engines
 
     @pytest.mark.parametrize(
-        ("location", "is_default_universe", "expected"),
+        ("location", "universe_domain", "expected"),
         [
-            (GCP_LOCATION, True, f"{GCP_LOCATION}-aiplatform.googleapis.com:443"),
-            ("global", True, None),
-            (GCP_LOCATION, False, None),
+            (GCP_LOCATION, "googleapis.com", f"{GCP_LOCATION}-aiplatform.googleapis.com:443"),
+            ("global", "googleapis.com", None),
+            (GCP_LOCATION, "apis-example.goog", f"{GCP_LOCATION}-aiplatform.apis-example.goog:443"),
         ],
     )
-    def test_get_api_endpoint(self, location, is_default_universe, expected):
-        self.hook.is_default_universe = mock.create_autospec(
-            AgentEngineHook.is_default_universe, return_value=is_default_universe
-        )
-
-        assert self.hook._get_api_endpoint(location=location) == expected
+    def test_get_api_endpoint(self, location, universe_domain, expected):
+        with mock.patch.dict("os.environ", {"GOOGLE_CLOUD_UNIVERSE_DOMAIN": universe_domain}):
+            assert self.hook._get_api_endpoint(location=location) == expected
 
     @mock.patch(AGENT_ENGINE_STRING.format("ReasoningEngineExecutionServiceClient"), autospec=True)
     def test_get_reasoning_engine_execution_service_client(self, mock_client):
@@ -395,6 +392,23 @@ class TestAgentEngineHookWithDefaultProjectId:
         mock_session.return_value.get.assert_called_once_with(
             f"https://{GCP_LOCATION}-aiplatform.googleapis.com/v1beta1/{OPERATION_NAME}",
             timeout=10,
+        )
+
+    @mock.patch.dict("os.environ", {"GOOGLE_CLOUD_UNIVERSE_DOMAIN": "apis-example.goog"})
+    @mock.patch(AGENT_ENGINE_STRING.format("google.auth.transport.requests.AuthorizedSession"), autospec=True)
+    def test_get_agent_engine_operation_in_non_default_universe(self, mock_session):
+        self.hook.get_credentials = mock.Mock(return_value=mock.sentinel.credentials, spec=())
+        mock_session.return_value.get.return_value.json.return_value = {"name": OPERATION_NAME, "done": True}
+
+        self.hook.get_agent_engine_operation(
+            project_id=GCP_PROJECT,
+            location=GCP_LOCATION,
+            operation_id=OPERATION_ID,
+        )
+
+        mock_session.return_value.get.assert_called_once_with(
+            f"https://{GCP_LOCATION}-aiplatform.apis-example.goog/v1beta1/{OPERATION_NAME}",
+            timeout=60.0,
         )
 
     @mock.patch(AGENT_ENGINE_STRING.format("AgentEngineHook.get_agent_engine_operation"), autospec=True)

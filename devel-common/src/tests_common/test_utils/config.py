@@ -88,17 +88,17 @@ def conf_vars(overrides):
             original_env_vars[env] = os.environ.pop(env)
 
         option = (section.lower(), key.lower())
-        for i, conf in enumerate(configs):
+        for i, config in enumerate(configs):
             # conf.get() would turn a fallback or a command's output into a literal on teardown.
-            original = ConfigParser.get(conf, *option, raw=True, fallback=None)
+            original = ConfigParser.get(config, *option, raw=True, fallback=None)
             default = None
             if value is not None:
-                if not conf.has_section(section):
-                    conf.add_section(section)
-                conf.set(section, key, value)
-            elif conf.has_section(section):
-                default = conf._default_values.get(*option, raw=True, fallback=None)
-                conf.remove_option(section, key)
+                if not config.has_section(section):
+                    config.add_section(section)
+                config.set(section, key, value)
+            elif config.has_section(section):
+                default = config._default_values.get(*option, raw=True, fallback=None)
+                config.remove_option(section, key)
             originals[i][option] = (original, default)
 
     if "airflow.configuration" in sys.modules:
@@ -109,16 +109,16 @@ def conf_vars(overrides):
     try:
         yield
     finally:
-        for i, conf in enumerate(configs):
+        for i, config in enumerate(configs):
             for (section, key), (value, default) in originals[i].items():
                 if value is not None:
-                    if not conf.has_section(section):
-                        conf.add_section(section)
-                    conf.set(section, key, value)
+                    if not config.has_section(section):
+                        config.add_section(section)
+                    config.set(section, key, value)
                 else:
-                    conf.remove_option(section, key, remove_default=False)
+                    config.remove_option(section, key, remove_default=False)
                 if default is not None:
-                    conf._default_values.set(section, key, default)
+                    config._default_values.set(section, key, default)
 
         for env, value in original_env_vars.items():
             os.environ[env] = value

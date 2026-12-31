@@ -20,7 +20,6 @@
 from __future__ import annotations
 
 import itertools
-import multiprocessing
 import os
 import re
 import shutil
@@ -28,6 +27,7 @@ import subprocess
 import sys
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Sequence
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple, TypeVar
 
@@ -44,6 +44,7 @@ from sphinx_exts.docs_build.code_utils import AIRFLOW_CONTENT_ROOT_PATH, CONSOLE
 from sphinx_exts.docs_build.docs_builder import (
     AirflowDocsBuilder,
     get_available_packages,
+    get_deprecated_packages,
     get_long_form,
     get_short_form,
 )
@@ -79,6 +80,9 @@ ON_GITHUB_ACTIONS = os.environ.get("GITHUB_ACTIONS", "false") == "true"
 MERMAID_DIRECTIVE = re.compile(r"^\s*\.\. mermaid::", re.MULTILINE)
 INSTALL_MERMAID_CLI_SCRIPT = AIRFLOW_CONTENT_ROOT_PATH / "scripts" / "in_container" / "install_mermaid_cli.sh"
 CHROMIUM_PATH = Path("/usr/bin/chromium")
+
+# Keep in sync with task-sdk/docs/conf.py and dev/mypy/docs/conf.py, which omit pagefind_search.
+PACKAGES_WITHOUT_PAGEFIND = {"task-sdk", "apache-airflow-mypy"}
 
 console = Console(force_terminal=True, color_system="standard", width=CONSOLE_WIDTH)
 
@@ -212,14 +216,9 @@ def build_docs_for_packages(
     with with_group("Running docs building"):
         console.print()
         if jobs > 1 and len(packages_to_build) > 1:
-            with multiprocessing.Pool(processes=jobs) as pool:
-                # chunksize=1 hands packages out one at a time, so a worker that finishes early picks up
-                # the next package instead of the fixed chunk pool.map would have pre-assigned to it.
-                results = list(
-                    pool.imap_unordered(
-                        perform_docs_build_for_single_package, build_specifications, chunksize=1
-                    )
-                )
+            # A dead Pool worker loses its result forever. The executor raises BrokenProcessPool instead.
+            with ProcessPoolExecutor(max_workers=jobs) as executor:
+                results = list(executor.map(perform_docs_build_for_single_package, build_specifications))
         else:
             results = [perform_docs_build_for_single_package(spec) for spec in build_specifications]
     for result in results:
@@ -328,6 +327,20 @@ def do_list_packages():
 def is_command_available(command):
     """Check if a command is available in the system's PATH."""
     return shutil.which(command) is not None
+
+
+def check_pagefind(packages: Iterable[str]) -> None:
+    """Check the search binary before each Sphinx worker can stall waiting for a dead service."""
+    if not set(packages) - PACKAGES_WITHOUT_PAGEFIND:
+        return
+    try:
+        subprocess.run(
+            [sys.executable, "-m", "pagefind", "--version"], check=True, timeout=10, stdout=subprocess.DEVNULL
+        )
+    except (OSError, subprocess.SubprocessError) as e:
+        raise click.ClickException(
+            f"Pagefind failed to start. Set PAGEFIND_BINARY_PATH to a working executable.\n{e}"
+        ) from e
 
 
 def _uses_mermaid(package_name: str) -> bool:
@@ -464,7 +477,9 @@ click.rich_click.OPTION_GROUPS = {
 @click.argument(
     "packages",
     nargs=-1,
-    type=BetterChoice(get_available_packages(short_form=True)),
+    type=BetterChoice(
+        [*get_available_packages(short_form=True), *(get_short_form(p) for p in get_deprecated_packages())]
+    ),
 )
 def build_docs(
     autobuild,
@@ -506,7 +521,10 @@ def build_docs(
                 sys.exit(1)
     if filters_to_add:
         package_filters = tuple(set(package_filters).union(set(filters_to_add)))
+    # Only an exact name selects a deprecated provider, so that a glob for all providers leaves it out.
+    available_packages.extend(p for p in get_deprecated_packages() if p in package_filters)
     packages_to_build = find_packages_to_build(available_packages, package_filters)
+    check_pagefind(packages_to_build)
     for package_name in packages_to_build:
         builder = AirflowDocsBuilder(package_name=package_name)
         api_dir = builder._api_dir

@@ -104,7 +104,7 @@ const reportedEmpty = dag.task("report_empty", reportEmpty);
 // supplies.
 const hasRows = async ({ summary }: { summary: { total: number } }) => summary.total > 0;
 
-dag.if("has_rows", hasRows, { summary: summarized }).then(loaded).else(reportedEmpty);
+dag.if("has_rows", hasRows, { summary: summarized }).whenTrue(loaded).whenFalse(reportedEmpty);
 
 // --- A multi-way branch ---------------------------------------------------
 //
