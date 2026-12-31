@@ -452,6 +452,13 @@ class TestDbApiHook:
 
     @pytest.mark.db_test
     @pytest.mark.asyncio
+    async def test_aget_autocommit_not_implemented_by_default(self):
+        hook = mock_db_hook(DbApiHook)
+        with pytest.raises(NotImplementedError, match="does not implement _aget_autocommit"):
+            await hook._aget_autocommit(_make_connection_mock())
+
+    @pytest.mark.db_test
+    @pytest.mark.asyncio
     async def test_acommit_not_implemented_by_default(self):
         hook = mock_db_hook(DbApiHook)
         with pytest.raises(NotImplementedError, match="does not implement _acommit"):
@@ -579,6 +586,7 @@ class TestDbApiHook:
 
         with (
             patch.object(hook, "_acreate_autocommit_connection", _conn_cm),
+            patch.object(hook, "_aget_autocommit", autospec=True, return_value=False),
             patch.object(hook, "_acommit", autospec=True),
         ):
             assert await hook.arun(sql="INSERT INTO t VALUES (1)") is None
@@ -722,6 +730,7 @@ class TestDbApiHook:
 
         with (
             patch.object(hook, "_acreate_autocommit_connection", _conn_cm),
+            patch.object(hook, "_aget_autocommit", autospec=True, return_value=False),
             patch.object(hook, "_acommit", autospec=True),
         ):
             results = await hook.arun(
@@ -751,6 +760,7 @@ class TestDbApiHook:
 
         with (
             patch.object(hook, "_acreate_autocommit_connection", _conn_cm),
+            patch.object(hook, "_aget_autocommit", autospec=True, return_value=False),
             patch.object(hook, "_acommit", autospec=True) as mock_commit,
         ):
             await hook.arun(sql="INSERT INTO t VALUES (1)")
@@ -774,6 +784,7 @@ class TestDbApiHook:
 
         with (
             patch.object(hook, "_acreate_autocommit_connection", _conn_cm),
+            patch.object(hook, "_aget_autocommit", autospec=True, return_value=False),
             patch.object(hook, "_acommit", autospec=True) as mock_commit,
             patch.object(hook, "_arollback", autospec=True) as mock_rollback,
         ):
@@ -804,6 +815,7 @@ class TestDbApiHook:
 
         with (
             patch.object(hook, "_acreate_autocommit_connection", _conn_cm),
+            patch.object(hook, "_aget_autocommit", autospec=True, return_value=False),
             patch.object(hook, "_acommit", autospec=True),
         ):
             result = await hook.arun(sql="SELECT 1", handler=async_handler)

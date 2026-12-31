@@ -812,6 +812,20 @@ class TestPostgresHookConnPPG3:
         conn.set_autocommit.assert_awaited_once_with(autocommit)
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("supports_autocommit", "conn_autocommit", "expected"),
+        [(True, True, True), (True, False, False), (False, True, False)],
+    )
+    async def test_aget_autocommit_reads_connection_autocommit(
+        self, mocker, supports_autocommit, conn_autocommit, expected
+    ):
+        conn = mocker.create_autospec(psycopg.AsyncConnection, instance=True)
+        conn.autocommit = conn_autocommit
+        mocker.patch.object(self.db_hook, "supports_autocommit", supports_autocommit)
+
+        assert await self.db_hook._aget_autocommit(conn) is expected
+
+    @pytest.mark.asyncio
     async def test_acommit_awaits_commit(self, mocker):
         conn = mocker.create_autospec(psycopg.AsyncConnection, instance=True)
 

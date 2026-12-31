@@ -448,6 +448,10 @@ class PostgresHook(DbApiHook):
         """Set autocommit on the psycopg3 async connection."""
         await conn.set_autocommit(autocommit)
 
+    async def _aget_autocommit(self, conn) -> bool:
+        """Return the autocommit setting of the psycopg3 async connection."""
+        return self.supports_autocommit and conn.autocommit
+
     async def _acommit(self, conn) -> None:
         """Commit the current transaction on the psycopg3 async connection."""
         await conn.commit()

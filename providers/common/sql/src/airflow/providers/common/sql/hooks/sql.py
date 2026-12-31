@@ -1240,6 +1240,18 @@ class DbApiHook(BaseHook):
             "autocommit with a native async driver."
         )
 
+    async def _aget_autocommit(self, conn) -> bool:
+        """
+        Return the autocommit setting of an async connection opened by :meth:`aget_conn`.
+
+        DB-specific hooks override this with their driver's call, since async drivers
+        do not share a common connection interface.
+        """
+        raise NotImplementedError(
+            f"{type(self).__name__} does not implement _aget_autocommit. Override it to support "
+            "deferrable execution with a native async driver."
+        )
+
     async def _acommit(self, conn) -> None:
         """
         Commit the current transaction on an async connection opened by :meth:`aget_conn`.
@@ -1377,10 +1389,10 @@ class DbApiHook(BaseHook):
                             else:
                                 results.append(result)
                                 self.descriptions.append(cur.description)
-                if not self.get_autocommit(conn):
+                if not await self._aget_autocommit(conn):
                     await self._acommit(conn)
             except Exception:
-                if not self.get_autocommit(conn):
+                if not await self._aget_autocommit(conn):
                     await self._arollback(conn)
                 raise
             finally:
