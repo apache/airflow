@@ -256,13 +256,16 @@ You can create custom callables for more complex handling. If ``kwargs`` are spe
 they are passed to the callback function. **Asynchronous callbacks** must be defined somewhere in the
 Triggerer's system path.  **Synchronous callbacks** must be importable on the worker where they will be executed.
 
+The callable must currently be a function or class defined at the top level of its module. Methods, nested
+functions and classes, lambdas, and callable objects such as ``functools.partial`` are not supported yet, and
+a Dag that passes one directly fails to parse.
+
 
 .. note::
     Regarding Async Custom Deadline callbacks:
 
     * Async callbacks are executed by the Triggerer, so users must ensure they are importable by the Triggerer.
-    * One easy way to do this is to place the callable as a top-level method in a new file in the plugins folder.
-      Nested callables are not currently supported.
+    * One easy way to do this is to place the callable as a top-level function in a new file in the plugins folder.
     * The Triggerer will need to be restarted when a callback is added or changed in order to reload the file.
 
 .. note::
