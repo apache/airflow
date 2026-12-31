@@ -27,6 +27,24 @@
 Changelog
 ---------
 
+5.7.3
+.....
+
+.. note::
+    ``TableauOperator`` now returns ``None`` after a successful ``delete`` or ``remove``.
+    If several resources match, the operator fails before deleting anything.
+    Set ``match_with="id"`` and pass the resource ID as ``find`` to select one resource.
+    Use ``resource="schedules"`` for schedules.
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Fix TableauOperator failing for delete and remove methods (#79433)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Add specs to mocks in teradata, standard and other provider tests (#79851)``
+
 5.7.2
 .....
 

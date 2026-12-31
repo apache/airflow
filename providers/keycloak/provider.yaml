@@ -23,9 +23,10 @@ description: |
 
 state: ready
 lifecycle: production
-source-date-epoch: 1797560604
+source-date-epoch: 1798502620
 # note that those versions are maintained by release manager - do not update them manually
 versions:
+  - 0.16.0
   - 0.15.0
   - 0.14.0
   - 0.13.0

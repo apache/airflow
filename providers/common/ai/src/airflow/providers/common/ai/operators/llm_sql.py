@@ -126,10 +126,14 @@ class LLMSQLQueryOperator(LLMOperator):
         ``validate_sql=True`` and a SQL dialect (``dialect``, or ``db_conn_id`` to detect it),
         and must name at least one table. Omit it for no restriction; an explicit ``None``
         is rejected like an empty list.
-    :param allowed_functions: Names of functions sqlglot does not recognize that are
-        safe to run while ``allowed_tables`` is set, e.g. ``["json_build_object"]`` or a
-        project UDF. Matching ignores ASCII case. Only consulted when ``allowed_tables``
-        is set; ``None`` (default) rejects every unrecognized function.
+    :param allowed_functions: Names of functions that are safe to run. A listed function
+        is let through the per-engine list of functions that read files or other servers,
+        change state, take locks or wait, e.g. ``["read_parquet"]`` on DuckDB; a package
+        member is named with its package (``dbms_lock.sleep``). With ``allowed_tables`` set,
+        it is also let through the check that rejects functions sqlglot does not recognize,
+        e.g. ``["json_build_object"]`` or a project UDF, but not as a table source, in
+        ``FROM`` or under ``LATERAL``. Matching ignores ASCII case. ``None`` (default) lets
+        nothing through either check. Every other check still applies.
     :param dialect: SQL dialect for parsing (``postgres``, ``mysql``, etc.).
         Auto-detected from the database hook if not set.
     :param datasource_config: A
@@ -296,11 +300,13 @@ class LLMSQLQueryOperator(LLMOperator):
 
     def _check_sql(self, sql: str) -> None:
         """Validate the statement types of ``sql`` and, when set, the tables it may reference."""
+        allowed_functions = canonical_allowed_functions(self.allowed_functions)
         statements = _validate_sql(
             sql,
             allowed_types=self.allowed_sql_types,
             dialect=self._resolved_dialect,
             dialect_readings=self._dialect_readings,
+            allowed_functions=allowed_functions,
         )
         if self.allowed_tables is None:
             return
@@ -309,7 +315,7 @@ class LLMSQLQueryOperator(LLMOperator):
         violations = find_allowed_tables_violations(
             statements,
             canonical_allowed_tables(self.allowed_tables),
-            allowed_functions=canonical_allowed_functions(self.allowed_functions),
+            allowed_functions=allowed_functions,
         )
         if violations.unverifiable_sources:
             raise SQLSafetyError(
