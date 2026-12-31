@@ -535,18 +535,19 @@ class TestImapHook:
         mock_conn.search.assert_not_called()
 
     @patch(imaplib_string, autospec=True)
-    def test_download_mail_attachments_with_invalid_not_found_mode(self, mock_imaplib):
+    def test_download_mail_attachments_with_invalid_not_found_mode(self, mock_imaplib, tmp_path):
         mock_conn = _create_fake_imap(mock_imaplib, with_mail=True)
 
         with ImapHook() as imap_hook:
             with pytest.raises(ValueError, match='Invalid "not_found_mode"'):
                 imap_hook.download_mail_attachments(
                     "test1.csv",
-                    "test_directory",
+                    str(tmp_path),
                     not_found_mode="error",
                 )
 
         mock_conn.search.assert_not_called()
+        assert not list(tmp_path.iterdir())
 
     @patch(imaplib_string, autospec=True)
     def test_retrieve_mail_attachments_with_rfc2047_encoded_filename(self, mock_imaplib):
