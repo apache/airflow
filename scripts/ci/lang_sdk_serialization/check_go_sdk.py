@@ -61,7 +61,7 @@ def main() -> int:
         "--sdk",
         "go",
         "--supports",
-        "all,-map_index_template,-retry_policy",
+        "all,-map_index_template,-retry_policy,-dag_result",
         "--",
         *SERIALIZER,
     ]
