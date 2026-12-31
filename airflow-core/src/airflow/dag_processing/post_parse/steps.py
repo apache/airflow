@@ -272,16 +272,23 @@ class CheckDagResultTasks(SerializedDagStep):
 
 class DeriveDagDependencies(SerializedDagStep):
     """
-    Add the dependencies of the Dag's assets to the ones the SDK wrote.
+    Derive every asset dependency of the Dag, and keep the trigger and sensor dependencies the SDK wrote.
 
     It runs the detectors Python runs when it serializes a Dag, on the normalized assets of the schedule and
-    of the task outlets.
+    of the task outlets. An asset dependency the SDK wrote is dropped, since its URI is not normalized.
     """
 
     def apply(self, data: dict[str, Any], dag: SerializedDAG, ctx: PostParseContext) -> None:
         derived = [*_detect_schedule_dependencies(dag), *_detect_outlet_dependencies(dag)]
-        written = data["dag"].get("dag_dependencies") or ()
+        written = [
+            dep
+            for dep in data["dag"].get("dag_dependencies") or ()
+            if dep.get("dependency_type") in _WRITTEN_DEPENDENCY_TYPES
+        ]
         data["dag"]["dag_dependencies"] = _merge_dependencies(derived, written)
+
+
+_WRITTEN_DEPENDENCY_TYPES = frozenset({"trigger", "sensor"})
 
 
 def _detect_schedule_dependencies(dag: SerializedDAG) -> list[DagDependency]:

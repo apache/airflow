@@ -26,7 +26,7 @@ import socket
 import uuid
 from collections.abc import Callable, Sequence
 from pathlib import Path
-from typing import Any, BinaryIO
+from typing import TYPE_CHECKING, Any, BinaryIO
 from unittest.mock import MagicMock, patch
 from urllib.parse import SplitResult
 
@@ -36,7 +36,7 @@ from sqlalchemy import select
 from structlog.typing import FilteringBoundLogger
 
 from airflow.dag_processing import lang_sdk_processor
-from airflow.dag_processing.collection import AssetModelOperation
+from airflow.dag_processing.collection import AssetModelOperation, update_dag_parsing_results_in_db
 from airflow.dag_processing.lang_sdk_processor import LangSDKDagFileProcessorProcess
 from airflow.dag_processing.post_parse import DagRequests, PostParseContext, collect_requests
 from airflow.dag_processing.post_parse.assets import iter_declared_assets
@@ -48,6 +48,7 @@ from airflow.dag_processing.post_parse.steps import (
 from airflow.dag_processing.processor import DagFileParseRequest, DagFileParsingResult
 from airflow.example_dags.plugins.custom_partition_mapper import PrefixStripMapper
 from airflow.example_dags.plugins.custom_partition_timetable import ScheduledRuntimePartitionTimetable
+from airflow.models.serialized_dag import SerializedDagModel
 from airflow.providers.standard.operators.bash import BashOperator
 from airflow.providers.standard.triggers.file import FileDeleteTrigger, FileTrigger
 from airflow.sdk import (
@@ -88,6 +89,9 @@ from unit.dag_processing.fake_lang_sdk import (
     play_runtime,
     write_native_file,
 )
+
+if TYPE_CHECKING:
+    from airflow.serialization.dag_dependency import DagDependency
 
 BUNDLE_NAME = "testing"
 
@@ -1655,7 +1659,7 @@ class TestDeriveDagDependencies:
         assert trigger in deps
         assert deps == sorted([trigger, *expected], key=lambda d: (d["source"], d["target"], d["label"]))
 
-    def test_a_dependency_the_sdk_wrote_replaces_the_derived_one_of_its_type_only(self):
+    def test_a_trigger_dependency_the_sdk_wrote_is_kept_next_to_the_derived_asset_one(self):
         python_dag = _python_dag("pipeline", outlets=[Asset("a", "gs://b/a")])
         [derived] = DagSerialization.to_dict(python_dag)["dag"]["dag_dependencies"]
         labelled = {**derived, "label": "mine"}
@@ -1663,7 +1667,7 @@ class TestDeriveDagDependencies:
         dag = _sdk_dag(python_dag)
         dag.data["dag"]["dag_dependencies"] = [labelled, other_type]
 
-        assert self._derive(dag) == [labelled, other_type]
+        assert self._derive(dag) == [derived, other_type]
 
     def test_a_dag_without_assets_keeps_the_dependencies_the_sdk_wrote(self):
         trigger = {
@@ -1683,6 +1687,61 @@ class TestDeriveDagDependencies:
         del dag.data["dag"]["dag_dependencies"]
 
         assert self._derive(dag) == []
+
+    def test_an_asset_dependency_the_sdk_wrote_is_dropped(self):
+        python_dag = _python_dag("pipeline", outlets=[Asset("a", "gs://b/a")])
+        [derived] = DagSerialization.to_dict(python_dag)["dag"]["dag_dependencies"]
+        written = {**derived, "dependency_id": '{"name": "a", "uri": "GS://b/a/"}'}
+        trigger = {**derived, "label": "start", "dependency_type": "trigger"}
+        dag = _sdk_dag(python_dag)
+        dag.data["dag"]["dag_dependencies"] = [written, trigger]
+
+        assert self._derive(dag) == sorted(
+            [derived, trigger], key=lambda d: (d["source"], d["target"], d["label"])
+        )
+
+    @staticmethod
+    def _store_and_get_dependencies(session, *dags: LazyDeserializedDAG) -> dict[str, list[DagDependency]]:
+        update_dag_parsing_results_in_db("testing", None, list(dags), {}, None, set(), session=session)
+        session.flush()
+        return SerializedDagModel.get_dag_dependencies(session=session)
+
+    @pytest.mark.db_test
+    @pytest.mark.usefixtures("testing_dag_bundle")
+    def test_a_python_dag_and_a_lang_sdk_dag_meet_at_one_asset(self, session):
+        orders = Asset("orders", "gs://b/orders")
+        producer = LazyDeserializedDAG(
+            data=DagSerialization.to_dict(_python_dag("producer", outlets=[orders]))
+        )
+        consumer = _sdk_dag(_python_dag("consumer", schedule=[orders]))
+        for asset in iter_declared_assets(consumer.data["dag"]):
+            asset.fields["uri"] = "GS://b/orders/"
+        [consumer] = _parse(consumer).parsing_result.serialized_dags
+
+        dependencies = self._store_and_get_dependencies(session, producer, consumer)
+
+        [produced] = dependencies["producer"]
+        [scheduled] = dependencies["consumer"]
+        assert (produced.source, produced.target) == ("producer", "asset")
+        assert (scheduled.source, scheduled.target) == ("asset", "consumer")
+        assert produced.dependency_id == scheduled.dependency_id
+
+    @pytest.mark.db_test
+    @pytest.mark.usefixtures("testing_dag_bundle")
+    def test_an_asset_dependency_the_sdk_wrote_does_not_break_the_dependency_graph(self, session):
+        python_dag = _python_dag("pipeline", outlets=[Asset("a", "gs://b/a")])
+        [derived] = DagSerialization.to_dict(python_dag)["dag"]["dag_dependencies"]
+        dag = _sdk_dag(python_dag)
+        dag.data["dag"]["dag_dependencies"] = [
+            {**derived, "dependency_id": '{"name": "a", "uri": "GS://b/a/"}'}
+        ]
+        [dag] = _parse(dag).parsing_result.serialized_dags
+
+        dependencies = self._store_and_get_dependencies(session, dag)
+
+        assert [(d.source, d.target, d.dependency_type) for d in dependencies["pipeline"]] == [
+            ("pipeline", "asset", "asset")
+        ]
 
     def test_the_dependencies_name_the_normalized_uri(self):
         python_dag = _python_dag(
