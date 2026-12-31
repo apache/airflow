@@ -298,6 +298,11 @@ in the ``Airflow-Connection-Test-Token`` header. A result can only be read back 
 users authorized for the connection; in multi-team deployments a test for a connection owned by another team
 is not visible to you.
 
+To test a saved connection with its stored credentials, send its ``connection_id`` without any other connection
+field. Only connections saved in the metadata database can be tested this way. Otherwise, send the connection's
+fields, including its credentials: the connection is tested exactly as sent. Masked values (``***``) are
+rejected.
+
 The worker that runs the test is authorized separately from the polling token above. The scheduler issues the
 worker a short-lived JWT for that single request, whose subject is the connection-test request id and whose
 scope is ``workload``. The Execution API endpoints the worker calls enforce a ``ct:self`` check -- the token
