@@ -20,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import json
+import os
 import re
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -67,6 +68,7 @@ from airflow.sdk.exceptions import (
     AirflowSecretsBackendAccessDenied,
     ErrorType,
 )
+from airflow.sdk.execution_time import context as context_module
 from airflow.sdk.execution_time.comms import (
     AssetEventDagRunReferenceResult,
     AssetEventResult,
@@ -137,8 +139,10 @@ from airflow.sdk.execution_time.context import (
     build_dag_run_context,
     build_deadline_callback_context,
     context_to_airflow_vars,
+    current_team_name,
     render_callback_kwargs,
     set_current_context,
+    set_current_team_name,
     set_indexed_context,
 )
 from airflow.sdk.execution_time.secrets import ExecutionAPISecretsBackend
@@ -3910,3 +3914,63 @@ class TestRenderCallbackKwargs:
             "error": "UndefinedError: 'no_such_key' is undefined",
             "level": "warning",
         }.items() <= captured_logs[0].items()
+
+
+class TestCurrentTeamName:
+    @mock.patch.dict(os.environ)
+    def test_scopes_the_team_and_restores_the_previous_one(self, monkeypatch):
+        monkeypatch.setattr(context_module, "_current_team_name", None)
+        set_current_team_name("outer")
+
+        with current_team_name("inner"):
+            assert context_module._current_team_name == "inner"
+            assert os.environ["_AIRFLOW__CURRENT_TEAM_NAME"] == "inner"
+
+        assert context_module._current_team_name == "outer"
+        assert os.environ["_AIRFLOW__CURRENT_TEAM_NAME"] == "outer"
+
+    @mock.patch.dict(os.environ)
+    def test_restores_no_team_even_when_the_body_raises(self, monkeypatch):
+        monkeypatch.setattr(context_module, "_current_team_name", None)
+        os.environ.pop("_AIRFLOW__CURRENT_TEAM_NAME", None)
+
+        with pytest.raises(RuntimeError, match="boom"):
+            with current_team_name("team_a"):
+                raise RuntimeError("boom")
+
+        assert context_module._current_team_name is None
+        assert "_AIRFLOW__CURRENT_TEAM_NAME" not in os.environ
+
+    @mock.patch.dict(os.environ)
+    def test_scopes_from_different_threads_do_not_interleave(self, monkeypatch):
+        monkeypatch.setattr(context_module, "_current_team_name", None)
+        os.environ.pop("_AIRFLOW__CURRENT_TEAM_NAME", None)
+        a_inside, release_a, b_inside = threading.Event(), threading.Event(), threading.Event()
+
+        def scope_a():
+            with current_team_name("team_a"):
+                a_inside.set()
+                release_a.wait(timeout=5)
+
+        def scope_b():
+            with current_team_name("team_b"):
+                b_inside.set()
+                assert context_module._current_team_name == "team_b"
+
+        thread_a = threading.Thread(target=scope_a)
+        thread_b = threading.Thread(target=scope_b)
+        thread_a.start()
+        assert a_inside.wait(timeout=5)
+        thread_b.start()
+
+        # B must wait for A to leave; otherwise it would save "team_a" as its previous team.
+        assert not b_inside.wait(timeout=0.3)
+        assert context_module._current_team_name == "team_a"
+
+        release_a.set()
+        thread_a.join(timeout=5)
+        thread_b.join(timeout=5)
+
+        assert b_inside.is_set()
+        assert context_module._current_team_name is None
+        assert "_AIRFLOW__CURRENT_TEAM_NAME" not in os.environ

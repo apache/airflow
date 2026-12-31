@@ -236,6 +236,75 @@ def test_get_bundle():
     assert bundle.version is None
 
 
+class TeamRecordingBundle(BasicBundle):
+    """Records the team that connection lookups are scoped to while the bundle is constructed."""
+
+    teams_seen: list[tuple[str, str | None]] = []
+
+    def __init__(self, *, fail: bool = False, **kwargs):
+        from airflow.sdk.execution_time import context as sdk_context
+
+        super().__init__(**kwargs)
+        TeamRecordingBundle.teams_seen.append((self.name, sdk_context._current_team_name))
+        if fail:
+            raise RuntimeError("boom")
+
+
+def _team_recording_config(*, fail: bool = False) -> list[dict]:
+    classpath = "unit.dag_processing.bundles.test_dag_bundle_manager.TeamRecordingBundle"
+    return [
+        {"name": "team-bundle", "classpath": classpath, "kwargs": {"fail": fail}, "team_name": "team-a"},
+        {"name": "unscoped-bundle", "classpath": classpath, "kwargs": {}},
+    ]
+
+
+@pytest.fixture
+def team_recording_bundles(monkeypatch):
+    from airflow.sdk.execution_time import context as sdk_context
+
+    monkeypatch.setattr(sdk_context, "_current_team_name", None)
+    monkeypatch.setattr(TeamRecordingBundle, "teams_seen", [])
+    return TeamRecordingBundle.teams_seen
+
+
+@conf_vars({("core", "multi_team"): "True"})
+def test_get_bundle_scopes_construction_to_the_bundle_team(team_recording_bundles):
+    """A bundle resolves its own connection when built, so it must see its team (#79246)."""
+    from airflow.sdk.execution_time import context as sdk_context
+
+    with patch.dict(os.environ, _bundle_config_env(_team_recording_config())):
+        manager = DagBundlesManager()
+        manager.get_bundle("team-bundle")
+        manager.get_bundle("unscoped-bundle")
+
+    assert team_recording_bundles == [("team-bundle", "team-a"), ("unscoped-bundle", None)]
+    assert sdk_context._current_team_name is None
+
+
+@conf_vars({("core", "multi_team"): "True"})
+def test_get_all_dag_bundles_scopes_each_bundle_to_its_own_team(team_recording_bundles):
+    from airflow.sdk.execution_time import context as sdk_context
+
+    with patch.dict(os.environ, _bundle_config_env(_team_recording_config())):
+        bundles = list(DagBundlesManager().get_all_dag_bundles())
+
+    assert len(bundles) == 2
+    assert team_recording_bundles == [("team-bundle", "team-a"), ("unscoped-bundle", None)]
+    assert sdk_context._current_team_name is None
+
+
+@conf_vars({("core", "multi_team"): "True"})
+def test_bundle_team_is_restored_when_construction_fails(team_recording_bundles):
+    from airflow.sdk.execution_time import context as sdk_context
+
+    with patch.dict(os.environ, _bundle_config_env(_team_recording_config(fail=True))):
+        with pytest.raises(RuntimeError, match="boom"):
+            DagBundlesManager().get_bundle("team-bundle")
+
+    assert team_recording_bundles == [("team-bundle", "team-a")]
+    assert sdk_context._current_team_name is None
+
+
 @pytest.fixture(autouse=True)
 def _clear_bundle_config_snapshot_cache():
     _get_bundle_config_source.cache_clear()

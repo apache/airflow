@@ -1160,10 +1160,24 @@ class DagBundlesManager(LoggingMixin):
         :return: The DAG bundle.
         """
         cfg_bundle = self._get_bundle_config(name)
-        with self._bundle_context(name):
+        with self._bundle_context(name), self._bundle_team_context(cfg_bundle):
             return cfg_bundle.bundle_class(
                 name=name, version=version, version_data=version_data, **cfg_bundle.kwargs
             )
+
+    @staticmethod
+    def _bundle_team_context(cfg: _InternalBundleConfig) -> AbstractContextManager[object]:
+        """
+        Scope connection and variable lookups to the bundle's team while the bundle is built.
+
+        Bundles resolve their own connection when constructed (for example a Git bundle reading its
+        connection), so a team-scoped connection is only found if the bundle's team is known then.
+        """
+        if not cfg.team_name:
+            return nullcontext()
+        from airflow.sdk.execution_time.context import current_team_name
+
+        return current_team_name(cfg.team_name)
 
     @classmethod
     def is_bundle_configured(cls, name: str) -> bool:
@@ -1183,7 +1197,7 @@ class DagBundlesManager(LoggingMixin):
         """
         for name, cfg in self._bundle_config.items():
             try:
-                with self._bundle_context(name):
+                with self._bundle_context(name), self._bundle_team_context(cfg):
                     bundle = cfg.bundle_class(name=name, version=None, **cfg.kwargs)
                 yield bundle
             except Exception as e:
