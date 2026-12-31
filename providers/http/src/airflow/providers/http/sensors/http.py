@@ -67,6 +67,9 @@ class HttpSensor(BaseSensorOperator):
     :param method: The HTTP request method to use
     :param endpoint: The relative part of the full url
     :param request_params: The parameters to be added to the GET url
+    :param request_kwargs: Additional kwargs to pass when creating a request.
+        For example, ``request_kwargs={"json": obj}`` is passed as ``requests.Request(json=obj)``.
+        In deferrable mode, only ``json`` is forwarded to the trigger; other keys keep polling on the worker.
     :param headers: The HTTP headers to be added to the GET request
     :param response_error_codes_allowlist: An allowlist to return False on poke(), not to raise exception.
         If the ``None`` value comes in, it is assigned ["404"] by default, for backward compatibility.
@@ -162,15 +165,22 @@ class HttpSensor(BaseSensorOperator):
         return True
 
     def execute(self, context: Context) -> Any:
-        if not self.deferrable or self.response_check or self.auth_type:
+        unsupported_request_kwargs = self.request_kwargs.keys() - {"json"}
+        if not self.deferrable or self.response_check or self.auth_type or unsupported_request_kwargs:
             return super().execute(context=context)
         if not self.poke(context):
+            json_payload = self.request_kwargs.get("json")
+            trigger_data: dict[str, Any] | None = self.request_params
+            if json_payload is not None and self.method.upper() in {"POST", "PUT", "PATCH", "DELETE"}:
+                # Match requests: non-empty data wins over json; aiohttp rejects data={} alongside json.
+                trigger_data, json_payload = (trigger_data, None) if trigger_data else (None, json_payload)
             self.defer(
                 timeout=timedelta(seconds=self.timeout),
                 trigger=HttpSensorTrigger(
                     endpoint=self.endpoint,
                     http_conn_id=self.http_conn_id,
-                    data=self.request_params,
+                    data=trigger_data,
+                    json=json_payload,
                     headers=self.headers,
                     method=self.method,
                     extra_options=self.extra_options,

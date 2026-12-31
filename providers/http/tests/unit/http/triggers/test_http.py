@@ -230,6 +230,40 @@ class TestHttpSensorTrigger:
             "poke_interval": 5.0,
         }
 
+    @pytest.mark.parametrize("json_payload", [{"query": "a"}, False, 0, []])
+    def test_serialization_with_json(self, json_payload):
+        trigger = HttpSensorTrigger(
+            http_conn_id=TEST_CONN_ID,
+            endpoint=TEST_ENDPOINT,
+            method=TEST_METHOD,
+            headers=TEST_HEADERS,
+            json=json_payload,
+            extra_options=TEST_EXTRA_OPTIONS,
+        )
+        classpath, kwargs = trigger.serialize()
+        assert classpath == "airflow.providers.http.triggers.http.HttpSensorTrigger"
+        assert kwargs["json"] == json_payload
+        assert kwargs["data"] is None
+
+    @pytest.mark.asyncio
+    @mock.patch(HTTP_PATH.format("HttpAsyncHook"), autospec=True)
+    async def test_trigger_passes_json_to_hook(self, mock_hook):
+        trigger = HttpSensorTrigger(
+            http_conn_id=TEST_CONN_ID,
+            endpoint=TEST_ENDPOINT,
+            method=TEST_METHOD,
+            headers=TEST_HEADERS,
+            json={"query": "a"},
+            extra_options=TEST_EXTRA_OPTIONS,
+        )
+        event = await anext(trigger.run())
+
+        assert event == TriggerEvent(True)
+        mock_hook.return_value.run.assert_awaited_once()
+        _, call_kwargs = mock_hook.return_value.run.call_args
+        assert call_kwargs["data"] is None
+        assert call_kwargs["json"] == {"query": "a"}
+
 
 class TestHttpEventTrigger:
     @staticmethod
