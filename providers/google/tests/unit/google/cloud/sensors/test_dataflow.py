@@ -17,6 +17,7 @@
 # under the License.
 from __future__ import annotations
 
+from datetime import timedelta
 from unittest import mock
 
 import pytest
@@ -122,6 +123,8 @@ class TestDataflowJobStatusSensor:
             gcp_conn_id=TEST_GCP_CONN_ID,
             impersonation_chain=TEST_IMPERSONATION_CHAIN,
             deferrable=True,
+            timeout=60,
+            execution_timeout=timedelta(seconds=300),
         )
         mock_hook.return_value.exists.return_value = False
         mock_poke.return_value = False
@@ -130,6 +133,7 @@ class TestDataflowJobStatusSensor:
         assert isinstance(exc.value.trigger, DataflowJobStatusTrigger), (
             "Trigger is not a DataflowJobStatusTrigger"
         )
+        assert exc.value.timeout == timedelta(seconds=60)
 
     def test_execute_complete_success(self):
         """Tests that the trigger event contains expected values if no callback function is provided."""
@@ -273,6 +277,8 @@ class TestDataflowJobMetricsSensor:
             gcp_conn_id=TEST_GCP_CONN_ID,
             impersonation_chain=TEST_IMPERSONATION_CHAIN,
             deferrable=True,
+            timeout=60,
+            execution_timeout=timedelta(seconds=300),
             callback=None,
         )
         mock_hook.return_value.exists.return_value = False
@@ -281,6 +287,7 @@ class TestDataflowJobMetricsSensor:
         assert isinstance(exc.value.trigger, DataflowJobMetricsTrigger), (
             "Trigger is not a DataflowJobMetricsTrigger"
         )
+        assert exc.value.timeout == timedelta(seconds=60)
 
     def test_execute_complete_success_without_callback_function(self):
         """Tests that the trigger event contains expected values if no callback function is provided."""
@@ -468,6 +475,8 @@ class TestDataflowJobMessagesSensor:
             gcp_conn_id=TEST_GCP_CONN_ID,
             impersonation_chain=TEST_IMPERSONATION_CHAIN,
             deferrable=True,
+            timeout=60,
+            execution_timeout=timedelta(seconds=300),
             callback=None,
         )
         mock_hook.return_value.exists.return_value = False
@@ -476,6 +485,7 @@ class TestDataflowJobMessagesSensor:
         assert isinstance(exc.value.trigger, DataflowJobMessagesTrigger), (
             "Trigger is not a DataflowJobMessagesTrigger"
         )
+        assert exc.value.timeout == timedelta(seconds=60)
 
     def test_execute_complete_success_without_callback_function(self):
         """Tests that the trigger event contains expected values if no callback function is provided."""
@@ -661,6 +671,8 @@ class TestDataflowJobAutoScalingEventsSensor:
             gcp_conn_id=TEST_GCP_CONN_ID,
             impersonation_chain=TEST_IMPERSONATION_CHAIN,
             deferrable=True,
+            timeout=60,
+            execution_timeout=timedelta(seconds=300),
             callback=None,
         )
         mock_hook.return_value.exists.return_value = False
@@ -669,6 +681,7 @@ class TestDataflowJobAutoScalingEventsSensor:
         assert isinstance(exc.value.trigger, DataflowJobAutoScalingEventTrigger), (
             "Trigger is not a DataflowJobAutoScalingEventTrigger"
         )
+        assert exc.value.timeout == timedelta(seconds=60)
 
     def test_execute_complete_success_without_callback_function(self):
         """Tests that the trigger event contains expected values if no callback function is provided."""

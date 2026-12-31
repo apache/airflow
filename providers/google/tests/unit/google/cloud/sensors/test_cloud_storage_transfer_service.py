@@ -17,6 +17,7 @@
 # under the License.
 from __future__ import annotations
 
+from datetime import timedelta
 from unittest import mock
 
 import pytest
@@ -255,6 +256,8 @@ class TestGcpStorageTransferOperationWaitForJobStatusSensor:
             project_id="project-id",
             expected_statuses=GcpTransferOperationStatus.SUCCESS,
             deferrable=True,
+            timeout=60,
+            execution_timeout=timedelta(seconds=300),
         )
 
         mock_hook.operations_contain_expected_statuses.return_value = False
@@ -263,6 +266,7 @@ class TestGcpStorageTransferOperationWaitForJobStatusSensor:
         with pytest.raises(TaskDeferred) as exc:
             op.execute(context)
         assert isinstance(exc.value.trigger, CloudStorageTransferServiceCheckJobStatusTrigger)
+        assert exc.value.timeout == timedelta(seconds=60)
 
     def test_execute_deferred_failure(self):
         op = CloudDataTransferServiceJobStatusSensor(
