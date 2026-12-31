@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import time
 from contextlib import ExitStack, nullcontext
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -47,6 +48,9 @@ if TYPE_CHECKING:
 _CLONE_STOP = stop_after_attempt(2)
 _GITHUB_APP_CLONE_STOP = stop_after_attempt(5)
 _GITHUB_APP_CLONE_WAIT = wait_exponential(multiplier=2, max=15)
+
+# Must exceed the longest expected reset, since a git process that is still running may own the lock.
+_STALE_INDEX_LOCK_SECONDS = 600
 
 
 def _bare_clone_stop(retry_state: RetryCallState) -> bool:
@@ -172,13 +176,18 @@ class GitDagBundle(BaseDagBundle):
 
         A process killed during an earlier reset leaves ``.git/index.lock`` behind, and git then refuses
         every later reset, so all tasks pinned to this version fail until the storage is cleared by hand.
-        Every git operation on a versioned clone runs under ``lock()``, so a lock file found here belongs
-        to a process that no longer exists.
+        Holding ``lock()`` does not prove the file is stale: when only the Python process is killed, its
+        git child keeps running after ``lock()`` is released. So only an old file is removed, and a recent
+        one makes the reset fail as git intends.
         """
         index_lock = Path(repo.git_dir) / "index.lock"
-        if index_lock.exists():
+        try:
+            lock_age = time.time() - index_lock.stat().st_mtime
+        except FileNotFoundError:
+            lock_age = 0
+        if lock_age > _STALE_INDEX_LOCK_SECONDS:
             self._log.warning("Removing index.lock left by an interrupted git process", path=index_lock)
-            index_lock.unlink()
+            index_lock.unlink(missing_ok=True)
         # Discard any working-tree mutations a previous task left behind
         # so the bundle is the clean state callers expect.
         repo.git.reset("--hard", "HEAD")
@@ -225,6 +234,10 @@ class GitDagBundle(BaseDagBundle):
                 else:
                     try:
                         self._discard_working_tree_changes(repo)
+                        if self.submodules:
+                            # The process that made this clone may have died before fetching them.
+                            self.repo = repo
+                            self._initialize_submodules()
                     finally:
                         repo.close()
                     if self.prune_dotgit_folder:
@@ -268,12 +281,7 @@ class GitDagBundle(BaseDagBundle):
                 self.repo.head.reset(index=True, working_tree=True)
 
                 if self.submodules:
-                    cm_sub = self.hook.configure_hook_env() if self.hook else nullcontext()
-                    with cm_sub:
-                        try:
-                            self._fetch_submodules()
-                        except GitCommandError as e:
-                            raise RuntimeError("Error pulling submodule from repository") from e
+                    self._initialize_submodules()
 
                 if self.prune_dotgit_folder:
                     self.repo.close()
@@ -525,6 +533,14 @@ class GitDagBundle(BaseDagBundle):
         with cm:
             self.repo.git.submodule("sync", "--recursive")
             self.repo.git.submodule("update", "--init", "--recursive", "--jobs", "1")
+
+    def _initialize_submodules(self) -> None:
+        cm = self.hook.configure_hook_env() if self.hook else nullcontext()
+        with cm:
+            try:
+                self._fetch_submodules()
+            except GitCommandError as e:
+                raise RuntimeError("Error pulling submodule from repository") from e
 
     def refresh(self) -> None:
         if self.version:
