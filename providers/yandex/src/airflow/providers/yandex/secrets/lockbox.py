@@ -18,6 +18,7 @@
 
 from __future__ import annotations
 
+import logging
 from functools import cached_property
 from typing import Any
 
@@ -36,12 +37,11 @@ from airflow.providers.yandex.utils.defaults import default_conn_name
 from airflow.providers.yandex.utils.fields import get_field_from_extras
 from airflow.providers.yandex.utils.user_agent import provider_user_agent
 from airflow.secrets import BaseSecretsBackend
-from airflow.utils.log.logging_mixin import LoggingMixin
 
 TEAM_SEP_MULTIPLIER = 2
 
 
-class LockboxSecretBackend(BaseSecretsBackend, LoggingMixin):
+class LockboxSecretBackend(BaseSecretsBackend):
     """
     Retrieves connections or variables or configs from Yandex Lockbox.
 
@@ -280,6 +280,10 @@ class LockboxSecretBackend(BaseSecretsBackend, LoggingMixin):
         if not conf.getboolean("core", "multi_team", fallback=False):
             return False
         return self.sep * TEAM_SEP_MULTIPLIER in secret_id
+
+    @property
+    def log(self) -> logging.Logger:
+        return logging.getLogger(f"{self.__class__.__module__}.{self.__class__.__name__}")
 
     def _log_refusal(self, kind: str, secret_id: str) -> None:
         self.log.warning(
