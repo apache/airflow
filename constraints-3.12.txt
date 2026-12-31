@@ -1,6 +1,6 @@
 
 #
-# This constraints file was automatically generated on 2026-12-30T00:20:16.765561
+# This constraints file was automatically generated on 2026-12-30T23:51:46.826246
 # via `uv pip install --resolution highest` for the "main" branch of Airflow.
 # This variant of constraints install uses the HEAD of the branch version for 'apache-airflow' but installs
 # the providers from PIP-released packages at the moment of the constraint generation.
@@ -285,7 +285,7 @@ colorlog==6.12.0
 comm==0.2.3
 confluent-kafka==2.16.2
 crcmod-plus==2.3.7
-cron_descriptor==2.3.24
+cron_descriptor==2.3.26
 croniter==8.0.1
 cryptography==51.0.1
 curlify==3.0.0
@@ -318,7 +318,7 @@ facebook_business==27.0.2
 fastapi-cli==0.0.35
 fastapi==0.168.5
 fastavro==1.14.0
-fastcore==2.3.42
+fastcore==2.3.43
 fasteners==0.20
 fastjsonschema==2.22.3
 filelock==4.7.0
@@ -584,7 +584,7 @@ pyasn1_modules==0.4.2
 pybreaker==1.4.1
 pycountry==26.2.16
 pycparser==3.12
-pycryptodome==4.8.0
+pycryptodome==4.8.1
 pydantic-ai-slim==2.84.0
 pydantic-extra-types==2.11.1
 pydantic-graph==2.84.0
@@ -598,7 +598,7 @@ pygtrie==2.6.2
 pyiceberg==0.12.0
 pykerberos==1.2.4
 pymongo==4.20.3
-pymssql==2.4.8
+pymssql==2.5.0
 pyodbc==5.5.0
 pyodps==0.13.3.1
 pyparsing==3.3.4
@@ -610,13 +610,13 @@ python-arango==8.3.8
 python-daemon==3.1.2
 python-dateutil==2.9.0.post0
 python-discovery==1.9.16
-python-dotenv==1.2.4
+python-dotenv==1.2.5
 python-http-client==3.3.7
 python-jenkins==1.8.3
 python-keycloak==7.1.1
 python-ldap==3.4.8
 python-multipart==0.0.37
-python-slugify==9.2.1
+python-slugify==10.0.1
 python-telegram-bot==22.8
 python3-saml==1.16.0
 pytokens==0.4.1
@@ -658,7 +658,7 @@ shellingham==1.5.4
 simple-salesforce==1.12.11
 six==1.17.0
 slack_sdk==3.53.0
-smart_open==10.0.6
+smart_open==10.1.0
 smbprotocol==1.18.0
 smmap==5.0.3
 sniffio==1.3.1
@@ -701,10 +701,10 @@ traitlets==5.16.1
 trino==0.341.0
 truststore==0.10.5
 turbohtml==1.18.1
-typer==0.29.5
+typer==0.30.1
 types-certifi==2021.10.8.3
 types-requests==2.33.0.20261030
-types-toml==0.10.8.20260518
+types-toml==0.10.8.20261226
 typing-inspection==0.4.5
 typing_extensions==4.16.0
 tzdata==2026.6
