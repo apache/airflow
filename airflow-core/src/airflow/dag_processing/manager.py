@@ -1628,25 +1628,33 @@ class DagFileProcessorManager(LoggingMixin):
                     )
                     continue
 
-                # Persistence failure must not skip file scanning (bundle is already refreshed locally).
-                # _bundle_versions is only advanced on success to stay consistent with the DB.
-                try:
-                    self.update_bundle_state(bundle.name, last_refreshed=now, version=version_after_refresh)
-                except Exception:
-                    self.log.exception("Error persisting state for bundle %s", bundle.name)
-                    self._delay_draining_refresh_retry(bundle, discovery.files)
-                else:
-                    self._bundle_versions[bundle.name] = version_after_refresh
-
                 self._bundle_failed_sources[bundle.name] = discovery.failed_sources
                 known_files[bundle.name] = found_files
 
                 # Subclass overrides may keep the original signatures, so failed sources go through instance state.
-                self.deactivate_deleted_dags(bundle_name=bundle.name, present=found_files)
-                self.clear_orphaned_import_errors(
+                deactivated = self.deactivate_deleted_dags(bundle_name=bundle.name, present=found_files)
+                errors_cleared = self.clear_orphaned_import_errors(
                     bundle_name=bundle.name,
                     observed_filelocs=self._get_observed_filelocs(found_files),
                 )
+                if deactivated is False or errors_cleared is False:
+                    # A cleanup step did not land (for example, the deactivation lock was held past
+                    # its timeout). Leave the version unadvanced so the next refresh lists the bundle
+                    # again and retries the cleanup, and take the retry delay a failed listing gets,
+                    # so a held lock does not drain active parses.
+                    self._delay_draining_refresh_retry(bundle, discovery.files)
+                else:
+                    # Persistence failure must not skip file scanning (bundle is already refreshed locally).
+                    # _bundle_versions is only advanced on success to stay consistent with the DB.
+                    try:
+                        self.update_bundle_state(
+                            bundle.name, last_refreshed=now, version=version_after_refresh
+                        )
+                    except Exception:
+                        self.log.exception("Error persisting state for bundle %s", bundle.name)
+                        self._delay_draining_refresh_retry(bundle, discovery.files)
+                    else:
+                        self._bundle_versions[bundle.name] = version_after_refresh
 
         if self.api_client is not None:
             any_refreshed = self._publish_pending_inventories(known_files) or any_refreshed
@@ -1800,11 +1808,15 @@ class DagFileProcessorManager(LoggingMixin):
         """Return the bundle-relative locations of the files and of the definitions found in them."""
         return {loc for file in present for loc in (str(file.rel_path), *file.definition_locs)}
 
-    def deactivate_deleted_dags(self, bundle_name: str, present: set[DagFileInfo]) -> None:
+    def deactivate_deleted_dags(self, bundle_name: str, present: set[DagFileInfo]) -> bool:
         """
         Deactivate Dags whose files are no longer present in the bundle.
 
         Failed discovery does not prove deletion; later import failures and stale-Dag checks still apply.
+
+        :return: True when the deactivation landed; False when it was skipped because the
+            database lock was not available, so the caller can retry it on a later refresh.
+            Subclass overrides that return None are treated as landed by the caller.
         """
         observed_filelocs = self._get_observed_filelocs(present)
         failed_sources = self._bundle_failed_sources.get(bundle_name, frozenset())
@@ -1839,8 +1851,9 @@ class DagFileProcessorManager(LoggingMixin):
                         bundle_name,
                     )
                     session.rollback()
-                else:
-                    raise
+                    return False
+                raise
+        return True
 
     def print_stats(self, known_files: dict[str, set[DagFileInfo]]):
         """Occasionally print out stats about how fast the files are getting processed."""
@@ -1852,13 +1865,16 @@ class DagFileProcessorManager(LoggingMixin):
     @provide_session
     def clear_orphaned_import_errors(
         self, bundle_name: str, observed_filelocs: set[str], *, session: Session = NEW_SESSION
-    ):
+    ) -> bool:
         """
         Clear import errors for files that no longer exist.
 
         Errors under a source whose discovery failed in the bundle's latest listing are kept.
 
         :param session: session for ORM operations
+        :return: True when the cleanup landed; False when it failed, so the caller can retry
+            it on a later refresh. Subclass overrides that return None are treated as landed
+            by the caller.
         """
         failed_sources = self._bundle_failed_sources.get(bundle_name, frozenset())
         self.log.debug("Removing old import errors")
@@ -1875,6 +1891,8 @@ class DagFileProcessorManager(LoggingMixin):
                     session.delete(error)
         except Exception:
             self.log.exception("Error removing old import errors")
+            return False
+        return True
 
     def _log_file_processing_stats(self, known_files: dict[str, set[DagFileInfo]]):
         """

@@ -1350,6 +1350,101 @@ class TestDagFileProcessorManager:
         assert manager.seen_bundle_name == "bundleone"
         assert manager.seen_observed_filelocs == {"test_dag.py"}
 
+    def _refresh_with_cleanup_results(self, manager, bundle, state, *, deactivate_result, clear_result):
+        """Run one refresh with the bundle-state and cleanup legs mocked to the given results."""
+        manager._dag_bundles = [bundle]
+        found_file = DagFileInfo(bundle_name=bundle.name, rel_path=Path("dag.py"), bundle_path=bundle.path)
+        with (
+            mock.patch.object(manager, "get_bundle_state", autospec=True, return_value=state),
+            mock.patch.object(manager, "update_bundle_state", autospec=True) as update_state,
+            mock.patch.object(
+                manager,
+                "_find_files_in_bundle",
+                autospec=True,
+                return_value=DagBundleDiscoveryResult(files={found_file}, failed_sources=frozenset()),
+            ),
+            mock.patch.object(
+                manager, "deactivate_deleted_dags", autospec=True, return_value=deactivate_result
+            ) as deactivate,
+            mock.patch.object(
+                manager, "clear_orphaned_import_errors", autospec=True, return_value=clear_result
+            ) as clear,
+            mock.patch.object(manager, "handle_removed_files", autospec=True),
+            mock.patch.object(manager, "_resort_file_queue", autospec=True),
+            mock.patch.object(manager, "_add_new_files_to_queue", autospec=True),
+        ):
+            manager._refresh_dag_bundles({})
+        return update_state, deactivate, clear
+
+    def test_refresh_does_not_advance_version_until_deactivation_lands(self):
+        """A skipped deactivation leaves the version unadvanced, so the next refresh retries it."""
+        manager = DagFileProcessorManager(max_runs=1, bundle_refresh_check_interval=0)
+        bundle = self._make_refresh_bundle(supports_versioning=True, current_version="v2")
+        manager._bundle_versions[bundle.name] = "v1"
+        manager._bundle_parse_sources[bundle.name] = DagParseSource(bundle_version="v1")
+        state = BundleState(last_refreshed=None, version="v1")
+
+        update_state, deactivate, _clear = self._refresh_with_cleanup_results(
+            manager, bundle, state, deactivate_result=False, clear_result=True
+        )
+        deactivate.assert_called_once()
+        update_state.assert_not_called()
+        assert manager._bundle_versions[bundle.name] == "v1"
+        assert bundle.name in manager._bundle_refresh_retry_at
+
+        update_state, deactivate, _clear = self._refresh_with_cleanup_results(
+            manager, bundle, state, deactivate_result=True, clear_result=True
+        )
+        deactivate.assert_called_once()
+        update_state.assert_called_once_with(bundle.name, last_refreshed=mock.ANY, version="v2")
+        assert manager._bundle_versions[bundle.name] == "v2"
+
+    def test_refresh_does_not_advance_version_until_import_error_cleanup_lands(self):
+        """A failed import-error cleanup leaves the version unadvanced, so the next refresh retries it."""
+        manager = DagFileProcessorManager(max_runs=1, bundle_refresh_check_interval=0)
+        bundle = self._make_refresh_bundle(supports_versioning=True, current_version="v2")
+        manager._bundle_versions[bundle.name] = "v1"
+        manager._bundle_parse_sources[bundle.name] = DagParseSource(bundle_version="v1")
+        state = BundleState(last_refreshed=None, version="v1")
+
+        update_state, _deactivate, clear = self._refresh_with_cleanup_results(
+            manager, bundle, state, deactivate_result=True, clear_result=False
+        )
+        clear.assert_called_once()
+        update_state.assert_not_called()
+        assert manager._bundle_versions[bundle.name] == "v1"
+        assert bundle.name in manager._bundle_refresh_retry_at
+
+        update_state, _deactivate, clear = self._refresh_with_cleanup_results(
+            manager, bundle, state, deactivate_result=True, clear_result=True
+        )
+        clear.assert_called_once()
+        update_state.assert_called_once_with(bundle.name, last_refreshed=mock.ANY, version="v2")
+        assert manager._bundle_versions[bundle.name] == "v2"
+
+    def test_refresh_advances_version_and_short_circuits_when_cleanup_lands(self):
+        """A clean refresh advances the version once; the next same-version refresh short-circuits."""
+        manager = DagFileProcessorManager(max_runs=1, bundle_refresh_check_interval=0)
+        bundle = self._make_refresh_bundle(supports_versioning=True, current_version="v2")
+        manager._bundle_versions[bundle.name] = "v1"
+        manager._bundle_parse_sources[bundle.name] = DagParseSource(bundle_version="v1")
+        state = BundleState(last_refreshed=None, version="v1")
+
+        update_state, deactivate, clear = self._refresh_with_cleanup_results(
+            manager, bundle, state, deactivate_result=True, clear_result=True
+        )
+        deactivate.assert_called_once()
+        clear.assert_called_once()
+        update_state.assert_called_once_with(bundle.name, last_refreshed=mock.ANY, version="v2")
+        assert manager._bundle_versions[bundle.name] == "v2"
+
+        update_state, deactivate, clear = self._refresh_with_cleanup_results(
+            manager, bundle, state, deactivate_result=True, clear_result=True
+        )
+        deactivate.assert_not_called()
+        clear.assert_not_called()
+        update_state.assert_called_once_with(bundle.name, last_refreshed=mock.ANY, version=None)
+
     @conf_vars({("core", "load_examples"): "False"})
     def test_max_runs_when_no_files(self, tmp_path):
         with conf_vars({("core", "dags_folder"): str(tmp_path)}):
@@ -2516,6 +2611,37 @@ class TestDagFileProcessorManager:
         manager.deactivate_deleted_dags(bundle_name="testing_bundle", present=set())
 
         assert "Lock not available when deactivating deleted DAGs for bundle testing_bundle" in caplog.text
+
+    @mock.patch("airflow.dag_processing.manager.is_lock_not_available_error")
+    @mock.patch("airflow.models.dag.DagModel.deactivate_deleted_dags")
+    def test_deactivate_deleted_dags_returns_false_when_lock_not_available(
+        self, mock_deactivate_deleted_dags, mock_is_lock_not_available
+    ):
+        """A lock-skipped deactivation reports False, so the caller can retry it on a later refresh."""
+        mock_deactivate_deleted_dags.side_effect = OperationalError(
+            "Lock wait timeout exceeded", params={}, orig=Exception()
+        )
+        mock_is_lock_not_available.return_value = True
+
+        manager = DagFileProcessorManager(max_runs=1)
+        assert manager.deactivate_deleted_dags(bundle_name="testing_bundle", present=set()) is False
+
+    def test_clear_orphaned_import_errors_reports_whether_it_landed(self, session):
+        """The import-error cleanup reports True when it lands and False when it fails."""
+        manager = DagFileProcessorManager(max_runs=1)
+        assert (
+            manager.clear_orphaned_import_errors(
+                bundle_name="testing_bundle", observed_filelocs=set(), session=session
+            )
+            is True
+        )
+        with mock.patch.object(session, "scalars", side_effect=RuntimeError("database unavailable")):
+            assert (
+                manager.clear_orphaned_import_errors(
+                    bundle_name="testing_bundle", observed_filelocs=set(), session=session
+                )
+                is False
+            )
 
     @mock.patch("airflow.dag_processing.bundles.manager.BundleUsageTrackingManager")
     def test_cleanup_stale_bundle_versions_interval(self, mock_bundle_manager):
