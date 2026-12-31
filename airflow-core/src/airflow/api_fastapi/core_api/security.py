@@ -846,13 +846,16 @@ def requires_access_pool_bulk() -> Callable[[BulkBody[PoolBody], BaseUser], None
                     requests.append(req)
                 # Authorize the destination team_name when the entity body requests a team change.
                 if multi_team and _bulk_action_sets_team(action):
-                    dest_team = cast("PoolBody", pool).team_name
-                    if dest_team is not None and dest_team != pool_name_to_team.get(pool_name):
+                    pool_body = cast("PoolBody", pool)
+                    if (
+                        "team_name" in pool_body.model_fields_set
+                        and pool_body.team_name != pool_name_to_team.get(pool_name)
+                    ):
                         for method in methods:
                             requests.append(
                                 {
                                     "method": method,
-                                    "details": PoolDetails(name=pool_name, team_name=dest_team),
+                                    "details": PoolDetails(name=pool_name, team_name=pool_body.team_name),
                                 }
                             )
 
@@ -963,13 +966,18 @@ def requires_access_connection_bulk() -> Callable[[BulkBody[ConnectionBody], Bas
                     requests.append(req)
                 # Authorize the destination team_name when the entity body requests a team change.
                 if multi_team and _bulk_action_sets_team(action):
-                    dest_team = cast("ConnectionBody", connection).team_name
-                    if dest_team is not None and dest_team != conn_id_to_team.get(connection_id):
+                    conn_body = cast("ConnectionBody", connection)
+                    if (
+                        "team_name" in conn_body.model_fields_set
+                        and conn_body.team_name != conn_id_to_team.get(connection_id)
+                    ):
                         for method in methods:
                             requests.append(
                                 {
                                     "method": method,
-                                    "details": ConnectionDetails(conn_id=connection_id, team_name=dest_team),
+                                    "details": ConnectionDetails(
+                                        conn_id=connection_id, team_name=conn_body.team_name
+                                    ),
                                 }
                             )
 
@@ -1117,13 +1125,18 @@ def requires_access_variable_bulk() -> Callable[[BulkBody[VariableBody], BaseUse
                     requests.append(req)
                 # Authorize the destination team_name when the entity body requests a team change.
                 if multi_team and _bulk_action_sets_team(action):
-                    dest_team = cast("VariableBody", variable).team_name
-                    if dest_team is not None and dest_team != var_key_to_team.get(variable_key):
+                    var_body = cast("VariableBody", variable)
+                    if (
+                        "team_name" in var_body.model_fields_set
+                        and var_body.team_name != var_key_to_team.get(variable_key)
+                    ):
                         for method in methods:
                             requests.append(
                                 {
                                     "method": method,
-                                    "details": VariableDetails(key=variable_key, team_name=dest_team),
+                                    "details": VariableDetails(
+                                        key=variable_key, team_name=var_body.team_name
+                                    ),
                                 }
                             )
 
