@@ -100,6 +100,11 @@ feedback (#76370, F-15) asks for this to be a single input.
    |---|---|
    | TypeScript | `{ report: picked }` in the task's inputs ([`ts-sdk/adr/0016`](../../../ts-sdk/adr/0016-switch-case-output-authoring-interface.md)) |
    | Go | `airflow.Inputs(pick)` ([`go-sdk/adr/0023`](../../../go-sdk/adr/0023-switch-case-output-authoring-interface.md)) |
+   | Java | `picked.output()`, passed to a wiring method of an `@Airflow.Deps` class ([`java-sdk/adr/0018`](../../../java-sdk/adr/0018-switch-case-output-authoring-interface.md)) |
+
+   Java uses a method because a data parameter takes an `Arg<T>`, and a switch has no `T` that
+   javac could check or infer. Its name is `output()`, the value this decision gives a switch, and
+   never `result()`, which means a Dag result ([ADR-0024](0024-dag-result-across-lang-sdks.md)).
 
 ```
 SDK, where the Dag is built --> _arg_bindings: {kind: "case", switch_task_id, task_ids}
