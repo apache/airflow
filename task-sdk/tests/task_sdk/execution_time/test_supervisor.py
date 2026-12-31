@@ -7700,15 +7700,22 @@ class TestLengthPrefixedFrameReader:
             while True:
                 yield
 
+        eof_calls = 0
+
+        def on_eof():
+            nonlocal eof_calls
+            eof_calls += 1
+
         reader, writer = socket.socketpair()
-        on_eof = MagicMock()
-        cb, _ = supervisor.length_prefixed_frame_reader(consume(), on_close=MagicMock(), on_clean_eof=on_eof)
+        cb, _ = supervisor.length_prefixed_frame_reader(
+            consume(), on_close=lambda sock: None, on_clean_eof=on_eof
+        )
         try:
             writer.sendall(wire)
             writer.close()
             while cb(reader):
                 pass
-            assert on_eof.call_count == int(clean)
+            assert eof_calls == int(clean)
         finally:
             reader.close()
             writer.close()
