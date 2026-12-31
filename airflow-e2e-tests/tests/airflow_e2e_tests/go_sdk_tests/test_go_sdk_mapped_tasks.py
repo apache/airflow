@@ -91,6 +91,22 @@ def test_every_form_of_a_mapped_task_ran_one_instance_per_element(mapped_run):
         assert sorted(_instances(tis, task_id)) == list(range(count)), task_id
 
 
+def test_each_instance_gets_its_element(mapped_run):
+    client, run_id, *_ = mapped_run
+
+    def values(task_id: str, count: int) -> list:
+        return [_value(client, "go_native_mapped", run_id, task_id, i) for i in range(count)]
+
+    # A map expands into one airflow.Entry per key, in the order of the stored dict.
+    assert values("tag", 2) == ["north=ana", "south=bo"]
+    # The zip pads the shorter part with the FillValue; fmt.Sprint puts no space between two strings.
+    assert values("pair", 3) == [" a.csvd.csv", "b.csv -", "c.csv-"]
+    # The concat gives the elements of files, then those of extra, untrimmed.
+    assert values("chain", 4) == [" a.csv", "b.csv ", "c.csv", "d.csv"]
+    # Each object of the literal fills the struct parameter.
+    assert values("copyFile", 2) == ["a.csv>x/a.csv", "b.csv>x/b.csv"]
+
+
 def test_an_instance_labels_itself_and_reads_the_expanded_count(mapped_run):
     client, run_id, _, tis = mapped_run
     measure = _instances(tis, "measure")
@@ -149,3 +165,11 @@ def test_the_python_dag_runs_go_handlers_for_its_mapped_stubs(stub_run):
         3: "success",
     }
     assert _value(client, "go_mapped_stub", run_id, "total") == 6
+    # A Python dict arrives as an airflow.Entry per key, and a zip as a slice of its parts' elements.
+    assert [_value(client, "go_mapped_stub", run_id, "tag", i) for i in range(2)] == ["north=1", "south=2"]
+    assert [_value(client, "go_mapped_stub", run_id, "pair", i) for i in range(4)] == [
+        "aa",
+        "bbbb",
+        "",
+        "cccccc",
+    ]

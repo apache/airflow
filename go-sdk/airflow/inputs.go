@@ -66,7 +66,9 @@ func (literal) input() {}
 //
 // The method that adds the task panics if the literal does not decode into the parameter type, or
 // if value holds a *TaskRef, because a literal is data and a TaskRef is an edge. Pass the TaskRef
-// to Inputs itself instead. A literal adds no edge to the Dag.
+// to Inputs itself instead. A literal adds no edge to the Dag. The method decodes the literal
+// before its other checks, so the parameter type's UnmarshalJSON runs even for a task that one of
+// those checks then refuses, such as one whose id is taken.
 func Literal(value any) Expandable {
 	copied, err := copyLiteral(value)
 	return literal{value: copied, err: err, typ: reflect.TypeOf(value)}
@@ -78,7 +80,9 @@ func Literal(value any) Expandable {
 func copyLiteral(value any) (any, error) {
 	data, err := json.Marshal(value)
 	if err != nil {
-		return nil, err
+		// Keep only the text: the error can come from the author's MarshalJSON, and the check that
+		// reports it runs under the Dag's lock.
+		return nil, errors.New(err.Error())
 	}
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.UseNumber()

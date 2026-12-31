@@ -208,7 +208,7 @@ func TestSerializeWritesTheSettingsOfAMappedTaskInPartialKwargs(t *testing.T) {
 	files := dag.Task(produceFiles)
 	addMapped(t, dag, measureTwo,
 		TaskSpec{
-			TaskID: "measure", Retries: 3, PoolSlots: &slots, Pool: "p",
+			TaskID: "measure", Retries: ptr(3), PoolSlots: &slots, Pool: "p",
 			RetryDelay: &delay, StartDate: time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC),
 			EndDate: time.Date(2027, 1, 2, 0, 0, 0, 0, time.UTC),
 		},

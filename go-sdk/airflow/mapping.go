@@ -156,25 +156,30 @@ func (c *ConcatRef) sourceOf() *source { return c.src }
 
 // Map applies fn to each element, as Python's XComArg.map() does. fn is a func(T) (U, error): T
 // takes the element, and each later Map takes the U of the one before. A fn that returns
-// [SkipTask], or an error that wraps it, skips the instance; any other error fails it, and it is
-// retried. The function runs in the SDK, once for each instance, not in Airflow.
-func (e *ExpandRef) Map(fn any) *MapRef { return &MapRef{src: mapOf(e.src, fn)} }
+// [SkipTask], or an error that wraps it, skips the instance; any other error fails it, and Airflow
+// retries it if the task has retries. The function runs in the SDK, once for each instance, not in
+// Airflow.
+func (e *ExpandRef) Map(fn any) *MapRef {
+	return &MapRef{src: mapOf("airflow.ExpandRef.Map", e.src, fn)}
+}
 
 // Map applies another fn after the one before. See [ExpandRef.Map].
-func (m *MapRef) Map(fn any) *MapRef { return &MapRef{src: mapOf(m.src, fn)} }
+func (m *MapRef) Map(fn any) *MapRef { return &MapRef{src: mapOf("airflow.MapRef.Map", m.src, fn)} }
 
 // Map applies fn to each tuple of the zip, which it takes as a slice of the parts' elements. See
 // [ExpandRef.Map].
-func (z *ZipRef) Map(fn any) *MapRef { return &MapRef{src: mapOf(z.src, fn)} }
+func (z *ZipRef) Map(fn any) *MapRef { return &MapRef{src: mapOf("airflow.ZipRef.Map", z.src, fn)} }
 
 // Map applies fn to each element of the chain. See [ExpandRef.Map].
-func (c *ConcatRef) Map(fn any) *MapRef { return &MapRef{src: mapOf(c.src, fn)} }
+func (c *ConcatRef) Map(fn any) *MapRef {
+	return &MapRef{src: mapOf("airflow.ConcatRef.Map", c.src, fn)}
+}
 
-// mapOf returns the source for the map of operand by fn. Chained maps are one source with several
-// callables, as Python flattens them.
-func mapOf(operand *source, fn any) *source {
+// mapOf returns the source for the map of operand by fn, for the method the author called.
+// Chained maps are one source with several callables, as Python flattens them.
+func mapOf(method string, operand *source, fn any) *source {
 	if operand == nil {
-		panic("airflow.Map: the receiver is an airflow.Expand of nothing")
+		panic(method + ": the receiver is an airflow.Expand of nothing")
 	}
 	name := "nil"
 	if fn != nil {
@@ -197,25 +202,31 @@ func mapOf(operand *source, fn any) *source {
 // zip() does: an instance gets a slice of one element from each part. The zip stops at the
 // shortest part, unless [ZipRef.FillValue] pads the others.
 func (e *ExpandRef) Zip(others ...ListSource) *ZipRef {
-	return &ZipRef{src: &source{kind: sourceZip, operands: partsOf(e.src, others)}}
+	return &ZipRef{
+		src: &source{kind: sourceZip, operands: partsOf("airflow.ExpandRef.Zip", e.src, others)},
+	}
 }
 
 // Concat chains this source and others, as Python's concat() does: an instance gets an element of
 // the first source, then one of the next, and so on.
 func (e *ExpandRef) Concat(others ...ListSource) *ConcatRef {
-	return &ConcatRef{src: &source{kind: sourceConcat, operands: partsOf(e.src, others)}}
+	return &ConcatRef{src: &source{
+		kind: sourceConcat, operands: partsOf("airflow.ExpandRef.Concat", e.src, others),
+	}}
 }
 
 // Concat chains more sources after those it already chains, as one chain.
 func (c *ConcatRef) Concat(others ...ListSource) *ConcatRef {
-	return &ConcatRef{src: &source{kind: sourceConcat, operands: partsOf(c.src, others)}}
+	return &ConcatRef{src: &source{
+		kind: sourceConcat, operands: partsOf("airflow.ConcatRef.Concat", c.src, others),
+	}}
 }
 
-// partsOf returns the parts of a zip or a concat of first and others. A concat that is a part of
-// a concat is flattened, as Python flattens it.
-func partsOf(first *source, others []ListSource) []*source {
+// partsOf returns the parts of a zip or a concat of first and others, for the method the author
+// called. A concat that is a part of a concat is flattened, as Python flattens it.
+func partsOf(method string, first *source, others []ListSource) []*source {
 	if first == nil {
-		panic("airflow.Zip: the receiver is an airflow.Expand of nothing")
+		panic(method + ": the receiver is an airflow.Expand of nothing")
 	}
 	var parts []*source
 	if first.kind == sourceConcat {
@@ -225,7 +236,7 @@ func partsOf(first *source, others []ListSource) []*source {
 	}
 	for i, other := range others {
 		if other == nil || reflect.ValueOf(other).IsNil() || other.listSource() == nil {
-			panic(fmt.Sprintf("airflow.Zip or airflow.Concat: source %d is nil", i+1))
+			panic(fmt.Sprintf("%s: source %d is nil", method, i+1))
 		}
 		parts = append(parts, other.listSource())
 	}
@@ -261,6 +272,10 @@ func (z *ZipRef) FillValue(value any) *ZipRef {
 // arguments are ordered by name, so with 11 or more parameters arg10 sorts before arg2 and the
 // cross product varies them in that order; every instance sees the same order, so the instances
 // still cover each combination once.
+//
+// An element that is a JSON object fills a struct parameter as encoding/json fills it, matching a
+// key to a field without regard to case. The instance fails when the object leaves out the key of
+// a field that is not tagged omitempty or omitzero, as Python fails a missing argument.
 //
 // A task whose result is a mapped task's passes it plainly, without Expand, to a parameter of
 // type [XComSequence], which reads the results of every instance.

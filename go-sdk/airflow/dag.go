@@ -539,7 +539,7 @@ func (d *DagRef) addTask(
 		}
 		d.checkResultType(method, taskID, resultType)
 		if mapped {
-			// When the loop is not made yet, Register checks the read.
+			// When the loop does not exist when the task is added, Register checks the read.
 			for _, input := range taskInputs {
 				if input.expand == nil {
 					continue

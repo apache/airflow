@@ -47,6 +47,7 @@ func intKeyMap(Context) (map[int]string, error)                 { return nil, ni
 func rawBytes(Context) ([]byte, error)                          { return nil, nil }
 func rawJSON(Context) (json.RawMessage, error)                  { return nil, nil }
 func onlyError(Context) error                                   { return nil }
+func takeStringNoResult(Context, string) error                  { return nil }
 func ptrFromString(Context, string) (*int, error)               { return nil, nil }
 func ptrResult(Context) (*int, error)                           { return nil, nil }
 func sliceFromString(Context, string) ([]int, error)            { return nil, nil }
@@ -259,6 +260,37 @@ func TestMappedTaskRejectsWhatItCannotExpand(t *testing.T) {
 			)
 			d.Task(takeIntArg, Inputs(m), TaskSpec{TaskID: "x"})
 		}, `airflow.DagRef.Task: task "x" of Dag "d": parameter 1 is int, but task "sizes" is mapped, so airflow.Inputs passes it as the results of every instance; declare the parameter as airflow.XComSequence, or pass airflow.Expand(sizes) to run once per instance`},
+		{"an XComSequence parameter takes no Expand", func(d *DagRef) {
+			d.MappedTask(takeSequence, Inputs(Expand(d.Task(listAny))), TaskSpec{TaskID: "x"})
+		}, where + "parameter 1 is an airflow.XComSequence, which reads every result of a task, " +
+			"and gets an airflow.Expand"},
+		{"an XComSequence parameter takes no Expand of a literal", func(d *DagRef) {
+			d.MappedTask(takeSequence, Inputs(Expand(Literal([]int{1, 2}))), TaskSpec{TaskID: "x"})
+		}, where + "parameter 1 is an airflow.XComSequence"},
+		{"Map over an error-only mapped task", func(d *DagRef) {
+			m := d.MappedTask(
+				takeStringNoResult,
+				Inputs(Expand(d.Task(listStrings))),
+				TaskSpec{TaskID: "m"},
+			)
+			d.MappedTask(
+				takeAnyArg,
+				Inputs(Expand(m).Map(func(v any) (any, error) { return v, nil })),
+				TaskSpec{TaskID: "x"},
+			)
+		}, where + `parameter 1 expands over task "m", which returns only an error`},
+		{"Concat with an error-only mapped task", func(d *DagRef) {
+			m := d.MappedTask(
+				takeStringNoResult,
+				Inputs(Expand(d.Task(listStrings))),
+				TaskSpec{TaskID: "m"},
+			)
+			d.MappedTask(
+				takeStringArg,
+				Inputs(Expand(d.Task(listStrings, TaskSpec{TaskID: "l"})).Concat(Expand(m))),
+				TaskSpec{TaskID: "x"},
+			)
+		}, where + `parameter 1 expands over task "m", which returns only an error`},
 		{"G17 trigger rule always", func(d *DagRef) {
 			d.MappedTask(
 				takeStringArg,
@@ -724,7 +756,7 @@ func TestMapZipConcatRejectWhatTheParameterCannotTake(t *testing.T) {
 				Inputs(Expand(list(d, "a")).Zip(Expand(list(d, "b"))).FillValue(func() {})),
 				TaskSpec{TaskID: "x"},
 			)
-		}, "the airflow.Literal for parameter 1 is not valid"},
+		}, "parameter 1: the FillValue is not valid: json: unsupported type: func()"},
 		{"G15 a map", func(d *DagRef) {
 			d.MappedTask(
 				takeAnyZip,
@@ -920,7 +952,7 @@ func mappedFixtureDag() *DagRef {
 	more := dag.Task(listStrings, TaskSpec{TaskID: "more"})
 	owners := dag.Task(listOwners)
 	sizes := dag.MappedTask(sizeOfFile, Inputs(Literal("csv"), Expand(files).Map(trimString)),
-		TaskSpec{TaskID: "measure", Retries: 2, TaskDisplayName: "Measure files"})
+		TaskSpec{TaskID: "measure", Retries: ptr(2), TaskDisplayName: "Measure files"})
 	dag.MappedTask(pairUp, Inputs(Expand(files).Zip(Expand(more)).FillValue([]any{"-"})),
 		TaskSpec{TaskID: "pair"})
 	dag.MappedTask(
@@ -967,6 +999,38 @@ func TestTheFixturesCoreChecksReadAreWhatTheSerializerWrites(t *testing.T) {
 			want, err := os.ReadFile(path)
 			require.NoError(t, err, "run the test with UPDATE_GOLDEN=1 to write the file")
 			assert.JSONEq(t, string(want), string(raw))
+		})
+	}
+}
+
+func TestMapZipAndConcatOfNothingNameTheMethodCalled(t *testing.T) {
+	tests := []struct {
+		name string
+		call func()
+		want string
+	}{
+		{
+			"Map",
+			func() { Expand(nil).Map(func(v any) (any, error) { return v, nil }) },
+			"airflow.ExpandRef.Map: the receiver is an airflow.Expand of nothing",
+		},
+		{
+			"Zip",
+			func() { Expand(nil).Zip() },
+			"airflow.ExpandRef.Zip: the receiver is an airflow.Expand of nothing",
+		},
+		{
+			"Concat",
+			func() { Expand(nil).Concat() },
+			"airflow.ExpandRef.Concat: the receiver is an airflow.Expand of nothing",
+		},
+		{"a nil part of a Concat", func() {
+			Expand(Literal([]int{1})).Concat(Expand(nil))
+		}, "airflow.ExpandRef.Concat: source 1 is nil"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, panicMessage(t, tt.call))
 		})
 	}
 }

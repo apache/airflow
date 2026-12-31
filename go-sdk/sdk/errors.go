@@ -53,7 +53,7 @@ var TaskTimeout = errors.New("task timed out")
 // SkipTask ends the task instance as skipped when a handler returns it, or an error that wraps
 // it: errors.Is(err, airflow.SkipTask). The handler's result is not pushed. It is named as
 // fs.SkipDir is, a sentinel that tells the caller what to do next. Python's AirflowSkipException
-// does the same.
+// skips too, but only when raised itself, not when it is the cause of another exception.
 //
 // It lives in package sdk because the runtime that recognises it cannot import package airflow;
 // airflow.SkipTask is the same value.

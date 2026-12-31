@@ -39,9 +39,10 @@ type (
 	XComSequence = sdk.XComSequence
 )
 
-// SkipTask ends the task instance as skipped when a handler returns it, or an error that wraps it,
-// as Python's AirflowSkipException does: errors.Is(err, airflow.SkipTask). Nothing the handler
-// returned is pushed. It is the same value as [sdk.SkipTask].
+// SkipTask ends the task instance as skipped when a handler returns it, as Python's
+// AirflowSkipException does. An error that wraps it with %w skips too, since
+// errors.Is(err, airflow.SkipTask) finds it. Nothing the handler returned is pushed. It is the same
+// value as [sdk.SkipTask].
 var SkipTask = sdk.SkipTask
 
 // SetRenderedMapIndex labels the task instance that actx runs, as Python's map_index_template does,

@@ -199,17 +199,22 @@ func countNulls(actx airflow.Context, results airflow.XComSequence) (int, error)
 	return nulls, nil
 }
 
-// newMappedFailuresDag has an instance whose Map callable fails and is retried, then fails the
-// task, and a task whose callable skips every instance.
+// newMappedFailuresDag fails on purpose. It has an instance whose Map callable fails and is
+// retried, then fails the task, and a task whose callable skips every instance.
 func newMappedFailuresDag() *airflow.DagRef {
-	dag := airflow.Dag("go_native_mapped_failures", airflow.DagSpec{Queue: "golang"})
+	dag := airflow.Dag("go_native_mapped_failures", airflow.DagSpec{
+		Queue: "golang",
+		Description: "Fails on purpose: a Map callable fails one instance after its retry, " +
+			"and another task's callable skips every instance.",
+	})
 	files := dag.Task(listFiles)
 	// A short delay keeps the run fast.
 	retryDelay := 5 * time.Second
+	oneRetry := 1
 	dag.MappedTask(
 		measure,
 		airflow.Inputs(airflow.Literal("csv"), airflow.Expand(files).Map(failOnB)),
-		airflow.TaskSpec{TaskID: "fails", Retries: 1, RetryDelay: &retryDelay},
+		airflow.TaskSpec{TaskID: "fails", Retries: &oneRetry, RetryDelay: &retryDelay},
 	)
 	dag.MappedTask(
 		measure,

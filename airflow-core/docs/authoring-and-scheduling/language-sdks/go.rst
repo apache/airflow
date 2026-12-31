@@ -495,12 +495,9 @@ the loop cannot expand over a task of the loop, and the method panics: outside t
 .. note::
 
     An instance that returns ``nil`` is an element like any other, read as ``null``, where Python's returns no value.
-    When a struct parameter is filled from an element that is a JSON object, an instance fails, and is retried,
-    if the object leaves out a key the struct reads, unless the field is tagged ``omitempty``. A key matches a field
-    as ``encoding/json`` matches it, ignoring case. An ``Expand`` of a
-    literal map reads its keys in sorted order. With 11 or more parameters, the cross product varies the arguments in
-    the order of their names, so ``arg10`` comes before ``arg2``. Every instance sees the same order, so the
-    instances still cover each combination once.
+    An instance fails when a JSON object leaves out a key that its struct parameter reads, unless the field is
+    tagged ``omitempty`` or ``omitzero``. An ``Expand`` of a literal map reads its keys in sorted order. The GoDoc of
+    ``airflow.Expand`` gives the order of a cross product and how a key matches a field.
 
 Triggering another Dag
 ~~~~~~~~~~~~~~~~~~~~~~
@@ -721,10 +718,10 @@ or ``MarshalText`` method is not replaced, so that method decides what is stored
 stores null.
 A non-nil ``error``, or a panic, fails the task, and retries it if the task has retries.
 
-A task that returns ``airflow.SkipTask``, or an error that wraps it, ends as skipped, as Python's
-``AirflowSkipException`` does. It is not retried and pushes nothing, and the tasks after it follow their trigger
-rules. The function of ``airflow.Until`` is a task too: one that returns ``airflow.SkipTask`` ends its gate as
-skipped, and Airflow starts no further iteration.
+A task that returns ``airflow.SkipTask`` ends as skipped, as one that raises Python's ``AirflowSkipException``
+does. So does an error that wraps ``airflow.SkipTask`` with ``%w``, which ``errors.Is`` finds. It is not retried
+and pushes nothing, and the tasks after it follow their trigger rules. The function of ``airflow.Until`` is a task
+too: one that returns ``airflow.SkipTask`` ends its gate as skipped, and Airflow starts no further iteration.
 
 ``airflow.SetRenderedMapIndex(actx, label)`` labels the task instance in the Airflow UI in place of its map index,
 as Python's ``map_index_template`` does. The server refuses an empty label, and its refusal is the error returned.

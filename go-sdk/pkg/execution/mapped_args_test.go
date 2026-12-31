@@ -398,6 +398,7 @@ type copyJob struct {
 	Src   string `json:"src"`
 	Dst   string
 	Note  string `json:"note,omitempty"`
+	Tag   string `json:"tag,omitzero"`
 	Skip  string `json:"-"`
 	inner string
 }
@@ -419,7 +420,7 @@ func TestMappedInstanceFailsAnObjectThatLeavesOutAKeyOfTheStruct(t *testing.T) {
 	}{
 		{
 			"every key", func(contexttest.Context, copyJob) error { return nil }, reflect.TypeFor[copyJob](),
-			map[string]any{"src": "a", "Dst": "b", "note": "n"},
+			map[string]any{"src": "a", "Dst": "b", "note": "n", "tag": "t"},
 			"",
 		},
 		{
@@ -429,7 +430,8 @@ func TestMappedInstanceFailsAnObjectThatLeavesOutAKeyOfTheStruct(t *testing.T) {
 			"",
 		},
 		{
-			"omitempty, json dash and unexported are optional", func(contexttest.Context, copyJob) error { return nil },
+			"omitempty, omitzero, json dash and unexported are optional",
+			func(contexttest.Context, copyJob) error { return nil },
 			reflect.TypeFor[copyJob](),
 			map[string]any{"src": "a", "Dst": "b"},
 			"",
@@ -437,7 +439,8 @@ func TestMappedInstanceFailsAnObjectThatLeavesOutAKeyOfTheStruct(t *testing.T) {
 		{
 			"missing Dst", func(contexttest.Context, copyJob) error { return nil }, reflect.TypeFor[copyJob](),
 			map[string]any{"src": "a"},
-			`Task argument "arg0": the object has no key "Dst" for field Dst of copyJob; tag the field omitempty if it is optional`,
+			`Task argument "arg0": the object has no key "Dst" for field Dst of copyJob; ` +
+				"tag the field omitempty or omitzero if it is optional",
 		},
 		{
 			"missing src, pointer parameter", func(contexttest.Context, *copyJob) error { return nil }, reflect.TypeFor[*copyJob](),

@@ -318,9 +318,9 @@ func runMapFns(resolved binding.ResolvedArg, fns []bundle.MapFn) (reflect.Value,
 }
 
 // checkObjectKeys fails an instance whose element is a JSON object that leaves out a key of the
-// struct the parameter takes, as Python fails a missing argument. A field tagged omitempty is
-// optional. It applies only when the parameter is a struct or a pointer to one, and the element
-// an object.
+// struct the parameter takes, as Python fails a missing argument. A field tagged omitempty or
+// omitzero is optional. It applies only when the parameter is a struct or a pointer to one, and
+// the element an object.
 func checkObjectKeys(name string, value any, target reflect.Type) error {
 	object, ok := value.(map[string]any)
 	if !ok {
@@ -336,7 +336,7 @@ func checkObjectKeys(name string, value any, target reflect.Type) error {
 		if !hasKey(object, field.key) && !field.optional {
 			return fmt.Errorf(
 				"Task argument %q: the object has no key %q for field %s of %s; "+
-					"tag the field omitempty if it is optional",
+					"tag the field omitempty or omitzero if it is optional",
 				name, field.key, field.goName, target.Name(),
 			)
 		}
@@ -392,8 +392,14 @@ func jsonFields(t reflect.Type) []jsonField {
 		}
 		fields = append(fields, jsonField{
 			key: name, goName: f.Name,
-			optional: slices.Contains(strings.Split(options, ","), "omitempty"),
+			optional: isOptionalField(options),
 		})
 	}
 	return fields
+}
+
+// isOptionalField reports whether the options of a json tag mark the field optional.
+func isOptionalField(options string) bool {
+	opts := strings.Split(options, ",")
+	return slices.Contains(opts, "omitempty") || slices.Contains(opts, "omitzero")
 }

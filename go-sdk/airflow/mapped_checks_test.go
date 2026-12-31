@@ -18,6 +18,7 @@
 package airflow
 
 import (
+	"fmt"
 	"testing"
 	"time"
 
@@ -76,6 +77,85 @@ func TestAuthorUnmarshalJSONRunsWithoutTheDagLock(t *testing.T) {
 			lockedDag = Dag("d")
 			finishes(t, func() { add(lockedDag) })
 			assert.Contains(t, lockedDag.tasksByID, "added_by_unmarshal")
+		})
+	}
+}
+
+// errorProbe is an error whose text comes from author code that adds a task to the Dag, which
+// deadlocks if the Dag's lock is held while the text is read.
+type errorProbe struct{}
+
+var errorProbeCalls int
+
+func (errorProbe) Error() string {
+	errorProbeCalls++
+	lockedDag.Task(listStrings, TaskSpec{TaskID: fmt.Sprintf("added_by_error_%d", errorProbeCalls)})
+	return "probe failed"
+}
+
+// marshalProbe fails to marshal with an errorProbe, and failingDecodeProbe fails to decode with
+// one.
+type (
+	marshalProbe       struct{}
+	failingDecodeProbe struct{}
+)
+
+func (marshalProbe) MarshalJSON() ([]byte, error)      { return nil, errorProbe{} }
+func (*failingDecodeProbe) UnmarshalJSON([]byte) error { return errorProbe{} }
+
+func takeFailingProbe(Context, failingDecodeProbe) (int, error) { return 0, nil }
+
+// panicsWithoutDeadlock returns the panic of f, and fails the test when f has not returned after a
+// few seconds, which is a deadlock.
+func panicsWithoutDeadlock(t *testing.T, f func()) string {
+	t.Helper()
+	done := make(chan any, 1)
+	go func() {
+		defer func() { done <- recover() }()
+		f()
+	}()
+	select {
+	case r := <-done:
+		require.NotNil(t, r)
+		return fmt.Sprint(r)
+	case <-time.After(5 * time.Second):
+		t.Fatal("deadlock: author code ran while the Dag's lock was held")
+		return ""
+	}
+}
+
+func TestAuthorErrorTextIsReadWithoutTheDagLock(t *testing.T) {
+	tests := map[string]struct {
+		add  func(d *DagRef)
+		want string
+	}{
+		"a literal that does not marshal": {func(d *DagRef) {
+			d.Task(takeAnyArg, Inputs(Literal(marshalProbe{})), TaskSpec{TaskID: "x"})
+		}, "probe failed"},
+		"an expanded literal that does not marshal": {func(d *DagRef) {
+			d.MappedTask(takeAnyArg, Inputs(Expand(Literal(marshalProbe{}))), TaskSpec{TaskID: "x"})
+		}, "probe failed"},
+		"a FillValue that does not marshal": {func(d *DagRef) {
+			d.MappedTask(
+				takeAnyZip,
+				Inputs(Expand(d.Task(listStrings, TaskSpec{TaskID: "a"})).
+					Zip(Expand(d.Task(listStrings, TaskSpec{TaskID: "b"}))).
+					FillValue(marshalProbe{})),
+				TaskSpec{TaskID: "x"},
+			)
+		}, "probe failed"},
+		"a literal that does not decode": {func(d *DagRef) {
+			d.Task(takeFailingProbe, Inputs(Literal(1)), TaskSpec{TaskID: "x"})
+		}, "probe failed"},
+		"an expanded item that does not decode": {func(d *DagRef) {
+			d.MappedTask(takeFailingProbe, Inputs(Expand(Literal([]int{1}))), TaskSpec{TaskID: "x"})
+		}, "probe failed"},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			lockedDag = Dag("d")
+			msg := panicsWithoutDeadlock(t, func() { tt.add(lockedDag) })
+			assert.Contains(t, msg, tt.want)
 		})
 	}
 }

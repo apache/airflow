@@ -20,6 +20,7 @@ package airflow
 import (
 	"encoding"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"reflect"
 	"slices"
@@ -138,6 +139,14 @@ func (d *DagRef) checkExpandInput(
 	method, taskID string, param int, paramType reflect.Type, src *source, pre decodeResults,
 ) {
 	prefix := fmt.Sprintf("%s: task %q of Dag %q: ", method, taskID, d.dagID)
+	if paramType == xcomSequenceType {
+		panic(fmt.Sprintf(
+			"%sparameter %d is an airflow.XComSequence, which reads every result of a task, and "+
+				"gets an airflow.Expand, which gives each instance one element; pass the task to "+
+				"airflow.Inputs itself to read all its results, or declare the element's type",
+			prefix, param,
+		))
+	}
 	switch src.kind {
 	case sourceLiteral:
 		d.checkExpandLiteral(prefix, param, paramType, src, pre)
@@ -441,14 +450,22 @@ func zipAccepts(param reflect.Type, parts []elemInfo) bool {
 // refInfo returns what an instance gets from one task, for a Map, a Zip or a Concat. forList is
 // true for a Zip or Concat part, which cannot read a map.
 func (d *DagRef) refInfo(prefix string, param int, upstream *TaskRef, forList bool) elemInfo {
-	if upstream.mapped {
-		return elemInfo{typ: upstream.resultType, task: upstream}
-	}
-	if upstream.triggerDagRun != nil || upstream.resultType == nil {
+	// Checked before the mapped case: a mapped task that returns only an error pushes nothing.
+	switch {
+	case upstream.triggerDagRun != nil:
 		panic(fmt.Sprintf(
-			"%sparameter %d expands over task %q, which returns no result",
+			"%sparameter %d expands over task %q, which comes from airflow.TriggerDagRun and "+
+				"returns no result",
 			prefix, param, upstream.taskID,
 		))
+	case upstream.resultType == nil:
+		panic(fmt.Sprintf(
+			"%sparameter %d expands over task %q, which returns only an error",
+			prefix, param, upstream.taskID,
+		))
+	}
+	if upstream.mapped {
+		return elemInfo{typ: upstream.resultType, task: upstream}
 	}
 	result := upstream.resultType
 	notExpandable := func() {
@@ -631,7 +648,7 @@ func (d *DagRef) checkFill(
 	}
 	if zip.fillErr != nil {
 		panic(fmt.Sprintf(
-			"%sthe airflow.Literal for parameter %d is not valid: %v", prefix, param, zip.fillErr,
+			"%sparameter %d: the FillValue is not valid: %v", prefix, param, zip.fillErr,
 		))
 	}
 	if holdsMap(zip.fill) {
@@ -725,6 +742,11 @@ func prepassDecode(fn any, opts []TaskOption) decodeResults {
 
 func (r decodeResults) decode(key decodeKey, raw any, t reflect.Type) {
 	_, err := binding.DecodeLiteral(raw, t)
+	if err != nil {
+		// Keep only the text: Error() can run the author's code, and the checks read it under the
+		// Dag's lock.
+		err = errors.New(err.Error())
+	}
 	r[key] = err
 }
 
