@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import pytest
 
-from airflow.providers.common.ai.utils.schema_context import format_columns_for_prompt
+from airflow.providers.common.ai.utils.schema_context import format_columns_for_prompt, split_table_name
 
 
 class TestFormatColumnsForPrompt:
@@ -37,3 +37,16 @@ class TestFormatColumnsForPrompt:
     )
     def test_joins_columns_with_comma(self, columns, expected):
         assert format_columns_for_prompt(columns) == expected
+
+
+class TestSplitTableName:
+    @pytest.mark.parametrize(
+        ("table_name", "expected"),
+        [
+            pytest.param("orders", (None, "orders"), id="table"),
+            pytest.param("sales.orders", ("sales", "orders"), id="schema-and-table"),
+            pytest.param("db.sales.orders", ("db.sales", "orders"), id="database-schema-and-table"),
+        ],
+    )
+    def test_splits_schema_from_table(self, table_name, expected):
+        assert split_table_name(table_name) == expected

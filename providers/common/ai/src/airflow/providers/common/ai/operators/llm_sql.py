@@ -41,7 +41,7 @@ except ImportError as e:
 from pydantic_ai.exceptions import ModelRetry, UnexpectedModelBehavior
 
 from airflow.providers.common.ai.operators.llm import LLMOperator
-from airflow.providers.common.ai.utils.schema_context import format_columns_for_prompt
+from airflow.providers.common.ai.utils.schema_context import format_columns_for_prompt, split_table_name
 from airflow.providers.common.ai.utils.usage import coerce_usage_limits
 from airflow.providers.common.compat.sdk import BaseHook
 
@@ -103,8 +103,9 @@ class LLMSQLQueryOperator(LLMOperator):
         fails validation. See :class:`~airflow.providers.common.ai.operators.llm.LLMOperator`.
     :param db_conn_id: Connection ID for database schema introspection.
         The connection must resolve to a ``DbApiHook``.
-    :param table_names: Tables to include in the LLM's schema context.
-        Requires ``db_conn_id`` for automatic introspection unless ``schema_context`` is provided.
+    :param table_names: Tables to include in the LLM's schema context, as ``TABLE`` or
+        ``SCHEMA.TABLE``. Requires ``db_conn_id`` for automatic introspection unless
+        ``schema_context`` is provided.
         This does not restrict the tables the generated SQL may reference; use
         ``allowed_tables`` for that.
     :param schema_context: Manual schema context string. When provided,
@@ -376,7 +377,8 @@ class LLMSQLQueryOperator(LLMOperator):
         """Build schema context by introspecting tables via the database hook."""
         parts: list[str] = []
         for table in self.table_names or []:
-            columns = self.db_hook.get_table_schema(table)  # type: ignore[union-attr]
+            schema, name = split_table_name(table)
+            columns = self.db_hook.get_table_schema(name, schema=schema)  # type: ignore[union-attr]
             if not columns:
                 self.log.warning("Table %r returned no columns — it may not exist.", table)
                 continue

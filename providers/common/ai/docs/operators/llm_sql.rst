@@ -56,6 +56,8 @@ the actual column names and types:
     :start-after: [START howto_operator_llm_sql_schema]
     :end-before: [END howto_operator_llm_sql_schema]
 
+For a table outside the connection's default schema, use ``SCHEMA.TABLE``.
+
 With Object Storage
 -------------------
 

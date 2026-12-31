@@ -28,7 +28,7 @@ from pydantic import BaseModel, Field
 
 from airflow.providers.common.ai.operators.llm import LLMOperator
 from airflow.providers.common.ai.utils.prompt import describe_prompt
-from airflow.providers.common.ai.utils.schema_context import format_columns_for_prompt
+from airflow.providers.common.ai.utils.schema_context import format_columns_for_prompt, split_table_name
 from airflow.providers.common.ai.utils.usage import coerce_usage_limits
 from airflow.providers.common.compat.sdk import AirflowException, BaseHook
 
@@ -119,7 +119,8 @@ class LLMSchemaCompareOperator(LLMOperator):
         ``common.sql`` pins below 52.
     :param db_conn_ids: Connection IDs for databases to compare (used with
         ``table_names``).
-    :param table_names: Tables to introspect from each ``db_conn_id``.
+    :param table_names: Tables to introspect from each ``db_conn_id``, as ``TABLE`` or
+        ``SCHEMA.TABLE``.
     :param context_strategy: ``"basic"`` for column names and types only;
         ``"full"`` to include primary keys, foreign keys, and indexes.
         Default ``"full"``.
@@ -212,7 +213,8 @@ class LLMSchemaCompareOperator(LLMOperator):
 
     def _introspect_db_schema(self, hook: DbApiHook, table_name: str) -> str:
         """Introspect schema from a database connection via DbApiHook."""
-        columns = hook.get_table_schema(table_name)
+        schema, table = split_table_name(table_name)
+        columns = hook.get_table_schema(table, schema=schema)
         if not columns:
             self.log.warning("Table %r returned no columns — it may not exist.", table_name)
             return ""
@@ -222,7 +224,7 @@ class LLMSchemaCompareOperator(LLMOperator):
 
         if self.context_strategy == "full":
             try:
-                pks = hook.dialect.get_primary_keys(table_name)
+                pks = hook.dialect.get_primary_keys(table, schema=schema)
                 if pks:
                     parts.append(f"Primary Key: {', '.join(pks)}")
             except NotImplementedError:
@@ -233,7 +235,7 @@ class LLMSchemaCompareOperator(LLMOperator):
                 self.log.warning("Could not retrieve PK for %r: %s", table_name, ex)
 
             try:
-                fks = hook.inspector.get_foreign_keys(table_name)
+                fks = hook.inspector.get_foreign_keys(table, schema=schema)
                 for fk in fks:
                     cols = ", ".join(fk.get("constrained_columns", []))
                     ref = fk.get("referred_table", "?")
@@ -247,7 +249,7 @@ class LLMSchemaCompareOperator(LLMOperator):
                 self.log.warning("Could not retrieve FK for %r: %s", table_name, ex)
 
             try:
-                indexes = hook.inspector.get_indexes(table_name)
+                indexes = hook.inspector.get_indexes(table, schema=schema)
                 for idx in indexes:
                     column_names = [c for c in idx.get("column_names", []) if c is not None]
                     idx_cols = ", ".join(column_names)

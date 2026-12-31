@@ -200,7 +200,8 @@ Parameters
   Default ``None``. See :ref:`Usage Limits <howto/operator:llm_usage_limits>`.
 - ``db_conn_ids``: List of database connection IDs to compare. Each must resolve
   to a ``DbApiHook``.
-- ``table_names``: Tables to introspect from each ``db_conn_id``.
+- ``table_names``: Tables to introspect from each ``db_conn_id``, as ``TABLE`` or
+  ``SCHEMA.TABLE``.
 - ``data_sources``: List of ``DataSourceConfig`` objects for object-storage
   or catalog-managed sources. An entry with neither ``uri`` nor ``format``
   set works only if its ``conn_id`` resolves to a ``DbApiHook``.
