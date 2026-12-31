@@ -206,6 +206,20 @@ class TestSQLExecuteQueryTrigger:
         assert len(events) == 1
         assert events[0].payload == {"status": "success"}
 
+    def test_run_returns_rows_for_trigger_serialized_before_fetch_results_existed(self):
+        rows = [("val1",), ("val2",)]
+        mock_hook = self._make_mock_hook()
+        mock_hook.arun.return_value = rows
+        mock_hook.descriptions = []
+        old_kwargs = {"sql": "SELECT 1", "conn_id": "test_conn", "hook_params": None, "parameters": None}
+        trigger = SQLExecuteQueryTrigger(**old_kwargs)
+        with mock.patch.object(trigger, "aget_hook", autospec=True, return_value=mock_hook):
+            events = run_trigger(trigger)
+
+        assert len(events) == 1
+        assert events[0].payload["status"] == "success"
+        assert events[0].payload["results"] == rows
+
     def test_jsonsafe_descriptions_stringifies_non_native_type_codes(self):
         class _Type:
             def __str__(self):

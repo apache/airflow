@@ -71,7 +71,8 @@ class SQLExecuteQueryTrigger(BaseTrigger):
 
     :param sql: the sql statement to be executed (str) or a list of sql statements to execute
     :param conn_id: the connection ID used to connect to the database
-    :param fetch_results: whether the query results should be fetched and returned to the worker
+    :param fetch_results: whether the query results should be fetched and returned to the worker. Defaults
+        to true, as the trigger always returned rows before this parameter existed.
     :param hook_params: hook parameters
     :param database: database (``schema`` for non-Postgres hooks) to use instead of the connection's default
     :param max_result_bytes: maximum size, in bytes of JSON, of the fetched results. The ``TriggerEvent``
@@ -88,7 +89,7 @@ class SQLExecuteQueryTrigger(BaseTrigger):
         split_statements: bool = False,
         return_last: bool = True,
         parameters: Iterable[Any] | Mapping[str, Any] | None = None,
-        fetch_results: bool = False,
+        fetch_results: bool = True,
         read_only: bool = False,
         hook_params: dict | None = None,
         database: str | None = None,
@@ -348,6 +349,7 @@ class SqlSensorTrigger(SQLExecuteQueryTrigger):
         fail_on_empty: bool = False,
         **kwargs,
     ):
+        kwargs.setdefault("fetch_results", False)
         super().__init__(sql=sql, conn_id=conn_id, hook_params=hook_params, parameters=parameters, **kwargs)
         self.poke_interval = poke_interval
         self.fail_on_empty = fail_on_empty
