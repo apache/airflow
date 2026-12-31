@@ -640,8 +640,8 @@ the other, so each one is declared once per mode. In a Dag definition the tier a
     XComs it pushes for a task that returns the Dag result. In a Dag definition the SDK also
     emits ``returns_dag_result`` on the task, which must not be a loop member and must push
     an XCom. The Dag processor rejects a result task that has ``do_xcom_push`` off or is
-    inside a loop. An SDK refuses a condition, a switch or a loop's gate as a result task
-    when the Dag is declared.
+    inside a loop. It does not refuse a condition or a switch, so an SDK should refuse one as
+    a result task when the Dag is declared; ADR-0024 decision 6 says why.
 
 Compatibility matrix
 ~~~~~~~~~~~~~~~~~~~~
