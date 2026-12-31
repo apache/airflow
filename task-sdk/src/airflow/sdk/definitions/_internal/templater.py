@@ -18,11 +18,12 @@
 from __future__ import annotations
 
 import datetime
+import functools
 import logging
 import os
-from collections.abc import Collection, Iterable, Iterator, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 import jinja2
 import jinja2.nativetypes
@@ -56,6 +57,171 @@ class LiteralValue(ResolveMixin):
 
 
 log = logging.getLogger(__name__)
+
+
+@runtime_checkable
+class HasTemplateFields(Protocol):
+    """
+    An object that lists attributes to render in ``template_fields``.
+
+    Rendering walks into any such object, a :class:`Templater` or not. The
+    check only sees the attribute, not what the object does with it.
+    """
+
+    template_fields: Collection[str]
+
+
+def iter_template_leaves(value: Any) -> Iterator[Any]:
+    """Yield each leaf of *value*, walking the collections :func:`map_template_leaves` does."""
+    match value:
+        case list() | tuple() | set():
+            for item in value:
+                yield from iter_template_leaves(item)
+        case dict():
+            for item in value.values():
+                yield from iter_template_leaves(item)
+        case _:
+            yield value
+
+
+def map_template_leaves(value: Any, func: Callable[[Any], Any]) -> Any:
+    """
+    Rebuild *value* with each leaf replaced by ``func(leaf)``.
+
+    This walks the collections :meth:`Templater.render_template` renders into: a
+    list, tuple (a named tuple keeps its type), dict (values only) and set. Any
+    other value, a string included, is a leaf. *value* itself is not changed.
+    """
+    match value:
+        case list():
+            return [map_template_leaves(item, func) for item in value]
+        case tuple() if hasattr(value, "_fields"):
+            return type(value)(*(map_template_leaves(item, func) for item in value))
+        case tuple():
+            return tuple(map_template_leaves(item, func) for item in value)
+        case dict():
+            return {key: map_template_leaves(item, func) for key, item in value.items()}
+        case set():
+            return {map_template_leaves(item, func) for item in value}
+    return func(value)
+
+
+def _has_nested_literal(value: Any, seen: set[int]) -> bool:
+    for leaf in iter_template_leaves(value):
+        if isinstance(leaf, LiteralValue):
+            return True
+        if isinstance(leaf, HasTemplateFields) and not isinstance(leaf, type) and id(leaf) not in seen:
+            seen.add(id(leaf))
+            if any(
+                _has_nested_literal(getattr(leaf, f), seen) for f in leaf.template_fields if hasattr(leaf, f)
+            ):
+                return True
+    return False
+
+
+# Special methods the view forwards when the wrapped object's type defines them.
+# Python looks these up on the type, so ``__getattr__`` cannot forward them.
+_FORWARDED_SPECIAL_METHODS = (
+    "__iter__",
+    "__next__",
+    "__reversed__",
+    "__len__",
+    "__getitem__",
+    "__contains__",
+    "__bool__",
+    "__eq__",
+    "__ne__",
+    "__hash__",
+)
+
+
+class _UnwrappedView:
+    """
+    A read-only view of an object, with the literals on its template fields unwrapped.
+
+    Attributes are read from the original at access time, so a field that renders
+    in place later shows its rendered value, as it does on the original. A subclass
+    made by :func:`_get_view_class` also forwards the special methods the original's
+    type defines, so a template can still iterate over or index into the object.
+    """
+
+    __slots__ = ("_original",)
+
+    def __init__(self, original: HasTemplateFields) -> None:
+        object.__setattr__(self, "_original", original)
+
+    def __getattr__(self, name: str) -> Any:
+        # Special names are looked up while copying and pickling, before ``_original`` is set.
+        if name.startswith("__"):
+            raise AttributeError(name)
+        original = self._original
+        value = getattr(original, name)
+        if name in original.template_fields:
+            return unwrap_literals(value)
+        return value
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        raise AttributeError(f"{type(self).__name__!r} object is read-only")
+
+    def __reduce__(self):
+        return _make_view, (self._original,)
+
+    def __repr__(self) -> str:
+        return repr(self._original)
+
+    def __str__(self) -> str:
+        return str(self._original)
+
+
+def _make_forwarder(name: str) -> Callable[..., Any]:
+    def forward(self: _UnwrappedView, *args: Any, **kwargs: Any) -> Any:
+        return getattr(self._original, name)(*args, **kwargs)
+
+    forward.__name__ = name
+    return forward
+
+
+@functools.cache
+def _get_view_class(original_type: type) -> type[_UnwrappedView]:
+    namespace: dict[str, Any] = {"__slots__": ()}
+    for name in _FORWARDED_SPECIAL_METHODS:
+        method = getattr(original_type, name, None)
+        if method is None:
+            if name == "__hash__":
+                namespace[name] = None  # Defining ``__eq__`` without ``__hash__`` makes a type unhashable.
+        elif method is not getattr(object, name, None):
+            namespace[name] = _make_forwarder(name)
+    return type(f"_UnwrappedView[{original_type.__name__}]", (_UnwrappedView,), namespace)
+
+
+def _make_view(original: HasTemplateFields) -> _UnwrappedView:
+    return _get_view_class(type(original))(original)
+
+
+def unwrap_literals(value: Any) -> Any:
+    """
+    Replace each :class:`LiteralValue` in *value* with what it wraps.
+
+    This goes into the collections :func:`map_template_leaves` walks, and into the
+    template fields of nested :class:`HasTemplateFields` objects. Those objects render in
+    place and keep their wrappers, so an object that holds a literal is replaced by a
+    read-only view of it that unwraps on access, and *value* is not changed. The view reads
+    the original live, so what rendering has already done to the object shows through. An
+    object that holds no literal is returned as it is.
+
+    Use this on a template field's value before it goes into a render context, so a
+    template that reads from it sees the value and not the wrapper.
+    """
+
+    def unwrap_leaf(leaf: Any) -> Any:
+        if isinstance(leaf, LiteralValue):
+            return leaf.value
+        if isinstance(leaf, HasTemplateFields) and not isinstance(leaf, type):
+            if _has_nested_literal(leaf, set()):
+                return _make_view(leaf)
+        return leaf
+
+    return map_template_leaves(value, unwrap_leaf)
 
 
 class Templater:

@@ -27,6 +27,14 @@
 Changelog
 ---------
 
+.. note::
+  ``HiveCliHook`` now passes the password of the connection to Beeline on its standard input (``-w /dev/stdin``)
+  instead of on the command line. With ``use_beeline``, a connection with a password requires Beeline 1.2.0 or
+  later and, unless ``hive_cli_params`` has its own ``-w``, ``/dev/stdin`` on the worker and a ``beeline``
+  wrapper script that does not replace the standard input.
+  Beeline trims this password, and an extra double quote that was added to it because Beeline dropped one from the
+  command line has to be removed.
+
 10.0.1
 ......
 

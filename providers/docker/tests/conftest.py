@@ -50,7 +50,7 @@ def hook_conn(request):
     except ImportError:
         basehook_pp = "airflow.hooks.base.BaseHook"
 
-    with mock.patch(f"{basehook_pp}.get_connection") as m:
+    with mock.patch(f"{basehook_pp}.get_connection", autospec=True) as m:
         if not conn:
             pass  # Don't do anything if param not specified or empty
         elif isinstance(conn, dict):

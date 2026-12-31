@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import functools
 from collections.abc import Callable, Iterable, Mapping
+from functools import cached_property
 from typing import TYPE_CHECKING, Any, overload
 
 from vertica_python import connect
@@ -25,9 +26,12 @@ from vertica_python import connect
 from airflow.providers.common.compat.sdk import AirflowOptionalProviderFeatureException
 from airflow.providers.common.sql.hooks.handlers import fetch_all_handler
 from airflow.providers.common.sql.hooks.sql import DbApiHook
+from airflow.providers.vertica.dialects.vertica import VerticaDialect
 
 if TYPE_CHECKING:
     from sqlalchemy.engine import URL
+
+    from airflow.providers.common.sql.dialects.dialect import Dialect
 
 
 def _drain_result_sets(cursor) -> None:
@@ -94,6 +98,16 @@ class VerticaHook(DbApiHook):
     conn_type = "vertica"
     hook_name = "Vertica"
     supports_autocommit = True
+
+    @property
+    def dialect_name(self) -> str:
+        # Without this, the name would come from the SQLAlchemy URL, which gives "default" unless a
+        # Vertica SQLAlchemy dialect package is installed.
+        return "vertica"
+
+    @cached_property
+    def dialect(self) -> Dialect:
+        return VerticaDialect(self)
 
     def get_conn(self) -> connect:
         """Return vertica connection object."""

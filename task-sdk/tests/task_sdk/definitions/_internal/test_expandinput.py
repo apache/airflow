@@ -83,9 +83,9 @@ def _async_only_xcom_arg(values):
 
 
 async def _items(expand_input: ExpandInput, context=None) -> list:
-    """Every item of the input in index order, the way IterableOperator.execute reads it."""
+    """The kwargs of every item of the input in index order, the way IterableOperator.execute reads them."""
     length, aget = await expand_input.aresolve(context or {})
-    return [await aget(index) for index in range(length)]
+    return [(await aget(index)).kwargs for index in range(length)]
 
 
 class TestExpandInput:
@@ -117,7 +117,7 @@ class TestExpandInput:
         assert isinstance(resolved, Resolved)
 
         # Read from this resolution: a generator argument is consumed by the pull and cannot be resolved twice.
-        items = [await resolved.aget(index) for index in range(resolved.length)]
+        items = [(await resolved.aget(index)).kwargs for index in range(resolved.length)]
         if expected is None:
             expected = [
                 {"a": a, "b": b, "c": "x"} for a in (1, 2) for b in (10, 20)
@@ -148,10 +148,10 @@ class TestExpandInput:
 
         assert length == 6
         assert source.reads == []
-        assert await aget(0) == {"a": 0, "b": 10}
-        assert await aget(1) == {"a": 0, "b": 20}
+        assert (await aget(0)).kwargs == {"a": 0, "b": 10}
+        assert (await aget(1)).kwargs == {"a": 0, "b": 20}
         assert source.reads == [0]
-        assert await aget(2) == {"a": 1, "b": 10}
+        assert (await aget(2)).kwargs == {"a": 1, "b": 10}
         assert source.reads == [0, 1]
 
     @pytest.mark.asyncio
@@ -164,7 +164,7 @@ class TestExpandInput:
         a, b = AsyncOnlyValues(list(range(20))), AsyncOnlyValues(list(range(5)))
         length, aget = await DictOfListsExpandInput({"a": a, "b": b}).aresolve({})
 
-        combinations = [await aget(index) for index in range(length)]
+        combinations = [(await aget(index)).kwargs for index in range(length)]
 
         assert len(combinations) == 100
         assert a.reads == list(range(20))
@@ -188,7 +188,7 @@ class TestExpandInput:
         values = {name: AsyncOnlyValues([1, 2]) for name in names}
         length, aget = await DictOfListsExpandInput(values).aresolve({})
 
-        assert [await aget(index) for index in range(length)]
+        assert [(await aget(index)).kwargs for index in range(length)]
         assert all(value is not values[names[-1]] for value in wrapped)
         assert len(wrapped) == len(names) - 1
 
@@ -221,11 +221,40 @@ class TestExpandInput:
         assert await _items(per_item) == [{"a": 0}, {"a": 1}]
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("expand_input", "expected"),
+        [
+            pytest.param(
+                ListOfDictsExpandInput([{"a": 0}, make_xcom_arg({"a": 1})]),
+                [set(), {"a"}],
+                id="kwargs-dag-file-dict-and-upstream-dict",
+            ),
+            pytest.param(
+                ListOfDictsExpandInput(make_xcom_arg([{"a": 0}, {"a": 1}])),
+                [{"a"}, {"a"}],
+                id="kwargs-upstream-list",
+            ),
+            pytest.param(
+                DictOfListsExpandInput({"a": [0, 1], "b": make_xcom_arg([10])}),
+                [{"b"}, {"b"}],
+                id="dag-file-list-and-upstream-list",
+            ),
+        ],
+    )
+    async def test_resolve_and_aresolve_report_the_same_resolved_keys(self, expand_input, expected):
+        _, aget = await expand_input.aresolve({})
+        for map_index, expected_keys in enumerate(expected):
+            ti = type("TI", (), {"map_index": map_index})()
+            _, resolved_kwargs = expand_input.resolve({"ti": ti})
+            assert set(resolved_kwargs) == expected_keys
+            assert set((await aget(map_index)).resolved_keys) == expected_keys
+
+    @pytest.mark.asyncio
     async def test_list_of_dicts_expand_input_aresolve_rejects_non_mapping_items(self):
         expand_input = ListOfDictsExpandInput(_async_only_xcom_arg([{"a": 1}, 2]))
         _, aget = await expand_input.aresolve({})
 
-        assert await aget(0) == {"a": 1}
+        assert (await aget(0)).kwargs == {"a": 1}
         with pytest.raises(ValueError, match=r"iterate_kwargs\(\) expects a list\[dict\], not list\[int\]"):
             await aget(1)
 
@@ -243,7 +272,7 @@ class TestExpandInput:
         expand_input = ListOfDictsExpandInput(_async_only_xcom_arg([{"a": 1}, {1: "a"}]))
         _, aget = await expand_input.aresolve({})
 
-        assert await aget(0) == {"a": 1}
+        assert (await aget(0)).kwargs == {"a": 1}
         with pytest.raises(
             ValueError, match=r"iterate_kwargs\(\) input dict keys must all be str, but 1 is of type int"
         ):
@@ -482,7 +511,7 @@ class TestCrossProductElementsAreEachIndexedTasksOwn:
         ).aresolve({})
 
         for index in range(length):
-            kwargs = await aget(index)
+            kwargs = (await aget(index)).kwargs
             assert kwargs["a"] == {"x": 1}
             kwargs["a"]["seen_by"] = index
 
@@ -498,7 +527,7 @@ class TestCrossProductElementsAreEachIndexedTasksOwn:
         ).aresolve({})
 
         for index in range(length):
-            kwargs = await aget(index)
+            kwargs = (await aget(index)).kwargs
             assert kwargs["b"] == {"x": 1}
             kwargs["b"]["seen_by"] = index
 
@@ -510,7 +539,7 @@ class TestCrossProductElementsAreEachIndexedTasksOwn:
         only = [{"x": 1}, {"x": 2}]
         length, aget = await DictOfListsExpandInput({"a": only}).aresolve({})
 
-        handed = [(await aget(index))["a"] for index in range(length)]
+        handed = [(await aget(index)).kwargs["a"] for index in range(length)]
 
         assert all(element is only[index] for index, element in enumerate(handed))
 
@@ -579,7 +608,7 @@ class TestIndexForEachField:
         for map_index in range(6):
             ti = type("TI", (), {"map_index": map_index})()
             expanded, _ = expand_input.resolve({"ti": ti})
-            assert await aget(map_index) == dict(expanded)
+            assert (await aget(map_index)).kwargs == dict(expanded)
 
 
 def test_mapped_argument_is_keyword_only():

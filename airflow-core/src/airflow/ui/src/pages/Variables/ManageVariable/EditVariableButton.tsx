@@ -36,7 +36,17 @@ type Props = {
 
 const formatValue = (value: string): string => {
   try {
-    const parsed: unknown = JSON.parse(value);
+    const { rawJSON } = JSON as typeof JSON & { rawJSON?: (text: string) => unknown };
+    const parsed: unknown = JSON.parse(value, (_key, item: unknown, context?: { source: string }) => {
+      if (typeof item !== "number") {
+        return item;
+      }
+      if (!context || !rawJSON) {
+        throw new Error("Cannot preserve JSON numbers");
+      }
+
+      return rawJSON(context.source);
+    });
 
     return JSON.stringify(parsed, undefined, 2);
   } catch {

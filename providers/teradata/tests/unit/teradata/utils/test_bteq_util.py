@@ -21,6 +21,8 @@ import stat
 from unittest.mock import MagicMock, call, patch
 
 import pytest
+from paramiko import SFTPAttributes, SFTPClient, SSHClient
+from paramiko.channel import Channel, ChannelFile, ChannelStderrFile, ChannelStdinFile
 
 from airflow.providers.common.compat.sdk import AirflowException
 from airflow.providers.teradata.utils.bteq_util import (
@@ -40,10 +42,14 @@ from airflow.providers.teradata.utils.bteq_util import (
 class TestBteqUtils:
     def test_identify_os_linux(self):
         # Arrange
-        ssh_client = MagicMock()
-        stdout_mock = MagicMock()
+        ssh_client = MagicMock(spec=SSHClient)
+        stdout_mock = MagicMock(spec=ChannelFile, channel=MagicMock(spec=Channel))
         stdout_mock.read.return_value = b"Linux\n"
-        ssh_client.exec_command.return_value = (MagicMock(), stdout_mock, MagicMock())
+        ssh_client.exec_command.return_value = (
+            MagicMock(spec=ChannelStdinFile),
+            stdout_mock,
+            MagicMock(spec=ChannelStderrFile),
+        )
 
         # Act
         os_info = identify_os(ssh_client)
@@ -54,10 +60,14 @@ class TestBteqUtils:
 
     def test_identify_os_windows(self):
         # Arrange
-        ssh_client = MagicMock()
-        stdout_mock = MagicMock()
+        ssh_client = MagicMock(spec=SSHClient)
+        stdout_mock = MagicMock(spec=ChannelFile, channel=MagicMock(spec=Channel))
         stdout_mock.read.return_value = b"Microsoft Windows [Version 10.0.19045.3324]\n"
-        ssh_client.exec_command.return_value = (MagicMock(), stdout_mock, MagicMock())
+        ssh_client.exec_command.return_value = (
+            MagicMock(spec=ChannelStdinFile),
+            stdout_mock,
+            MagicMock(spec=ChannelStderrFile),
+        )
 
         # Act
         os_info = identify_os(ssh_client)
@@ -68,10 +78,14 @@ class TestBteqUtils:
 
     def test_identify_os_macos(self):
         # Arrange
-        ssh_client = MagicMock()
-        stdout_mock = MagicMock()
+        ssh_client = MagicMock(spec=SSHClient)
+        stdout_mock = MagicMock(spec=ChannelFile, channel=MagicMock(spec=Channel))
         stdout_mock.read.return_value = b"Darwin\n"
-        ssh_client.exec_command.return_value = (MagicMock(), stdout_mock, MagicMock())
+        ssh_client.exec_command.return_value = (
+            MagicMock(spec=ChannelStdinFile),
+            stdout_mock,
+            MagicMock(spec=ChannelStderrFile),
+        )
 
         # Act
         os_info = identify_os(ssh_client)
@@ -82,10 +96,14 @@ class TestBteqUtils:
 
     def test_identify_os_empty_response(self):
         # Arrange
-        ssh_client = MagicMock()
-        stdout_mock = MagicMock()
+        ssh_client = MagicMock(spec=SSHClient)
+        stdout_mock = MagicMock(spec=ChannelFile, channel=MagicMock(spec=Channel))
         stdout_mock.read.return_value = b""
-        ssh_client.exec_command.return_value = (MagicMock(), stdout_mock, MagicMock())
+        ssh_client.exec_command.return_value = (
+            MagicMock(spec=ChannelStdinFile),
+            stdout_mock,
+            MagicMock(spec=ChannelStderrFile),
+        )
 
         # Act
         os_info = identify_os(ssh_client)
@@ -94,14 +112,14 @@ class TestBteqUtils:
         ssh_client.exec_command.assert_called_once_with("uname || ver")
         assert os_info == ""
 
-    @patch("shutil.which")
+    @patch("shutil.which", autospec=True)
     def test_verify_bteq_installed_success(self, mock_which):
         mock_which.return_value = "/usr/bin/bteq"
         # Should not raise
         verify_bteq_installed()
         mock_which.assert_called_with("bteq")
 
-    @patch("shutil.which")
+    @patch("shutil.which", autospec=True)
     def test_verify_bteq_installed_fail(self, mock_which):
         mock_which.return_value = None
         with pytest.raises(AirflowException):
@@ -121,38 +139,50 @@ class TestBteqUtils:
         assert "SELECT 1;" in script
         assert ".EXIT" in script
 
-    @patch("airflow.providers.teradata.utils.bteq_util.identify_os", return_value="linux")
+    @patch("airflow.providers.teradata.utils.bteq_util.identify_os", return_value="linux", autospec=True)
     def test_verify_bteq_installed_remote_linux(self, mock_os):
-        ssh_client = MagicMock()
-        stdout_mock = MagicMock()
+        ssh_client = MagicMock(spec=SSHClient)
+        stdout_mock = MagicMock(spec=ChannelFile, channel=MagicMock(spec=Channel))
         stdout_mock.read.return_value = b"/usr/bin/bteq"
         stdout_mock.channel.recv_exit_status.return_value = 0
 
-        ssh_client.exec_command.return_value = (MagicMock(), stdout_mock, MagicMock())
+        ssh_client.exec_command.return_value = (
+            MagicMock(spec=ChannelStdinFile),
+            stdout_mock,
+            MagicMock(spec=ChannelStderrFile),
+        )
 
         verify_bteq_installed_remote(ssh_client)
         ssh_client.exec_command.assert_called_once_with("which bteq")
 
-    @patch("airflow.providers.teradata.utils.bteq_util.identify_os", return_value="windows")
+    @patch("airflow.providers.teradata.utils.bteq_util.identify_os", return_value="windows", autospec=True)
     def test_verify_bteq_installed_remote_windows(self, mock_os):
-        ssh_client = MagicMock()
-        stdout_mock = MagicMock()
+        ssh_client = MagicMock(spec=SSHClient)
+        stdout_mock = MagicMock(spec=ChannelFile, channel=MagicMock(spec=Channel))
         stdout_mock.read.return_value = b"C:\\Program Files\\bteq.exe"
         stdout_mock.channel.recv_exit_status.return_value = 0
 
-        ssh_client.exec_command.return_value = (MagicMock(), stdout_mock, MagicMock())
+        ssh_client.exec_command.return_value = (
+            MagicMock(spec=ChannelStdinFile),
+            stdout_mock,
+            MagicMock(spec=ChannelStderrFile),
+        )
 
         verify_bteq_installed_remote(ssh_client)
         ssh_client.exec_command.assert_called_once_with("where bteq")
 
-    @patch("airflow.providers.teradata.utils.bteq_util.identify_os", return_value="darwin")
+    @patch("airflow.providers.teradata.utils.bteq_util.identify_os", return_value="darwin", autospec=True)
     def test_verify_bteq_installed_remote_macos(self, mock_os):
-        ssh_client = MagicMock()
-        stdout_mock = MagicMock()
+        ssh_client = MagicMock(spec=SSHClient)
+        stdout_mock = MagicMock(spec=ChannelFile, channel=MagicMock(spec=Channel))
         stdout_mock.read.return_value = b"/usr/local/bin/bteq"
         stdout_mock.channel.recv_exit_status.return_value = 0
 
-        ssh_client.exec_command.return_value = (MagicMock(), stdout_mock, MagicMock())
+        ssh_client.exec_command.return_value = (
+            MagicMock(spec=ChannelStdinFile),
+            stdout_mock,
+            MagicMock(spec=ChannelStderrFile),
+        )
 
         verify_bteq_installed_remote(ssh_client)
 
@@ -163,30 +193,25 @@ class TestBteqUtils:
             ]
         )
 
-    @patch("airflow.providers.teradata.utils.bteq_util.identify_os", return_value="darwin")
+    @patch("airflow.providers.teradata.utils.bteq_util.identify_os", return_value="darwin", autospec=True)
     def test_verify_bteq_installed_remote_macos_which_called_when_no_zsh(self, mock_os):
-        ssh_client = MagicMock()
+        ssh_client = MagicMock(spec=SSHClient)
 
         # Mock for "command -v zsh" returning empty (no zsh)
-        stdin_mock_1 = MagicMock()
-        stdout_mock_1 = MagicMock()
-        stderr_mock_1 = MagicMock()
+        stdin_mock_1 = MagicMock(spec=ChannelStdinFile)
+        stdout_mock_1 = MagicMock(spec=ChannelFile, channel=MagicMock(spec=Channel))
+        stderr_mock_1 = MagicMock(spec=ChannelStderrFile)
         stdout_mock_1.read.return_value = b""  # No zsh path found
         stderr_mock_1.read.return_value = b""  # Return empty bytes here!
-        ssh_client.exec_command.side_effect = [
-            (stdin_mock_1, stdout_mock_1, stderr_mock_1),  # command -v zsh
-            (MagicMock(), MagicMock(), MagicMock()),  # which bteq
-        ]
 
         # Mock for "which bteq" command response
-        stdin_mock_2 = MagicMock()
-        stdout_mock_2 = MagicMock()
-        stderr_mock_2 = MagicMock()
+        stdin_mock_2 = MagicMock(spec=ChannelStdinFile)
+        stdout_mock_2 = MagicMock(spec=ChannelFile, channel=MagicMock(spec=Channel))
+        stderr_mock_2 = MagicMock(spec=ChannelStderrFile)
         stdout_mock_2.channel.recv_exit_status.return_value = 0
         stdout_mock_2.read.return_value = b"/usr/local/bin/bteq"
         stderr_mock_2.read.return_value = b""  # Also return bytes here
 
-        # Since side_effect was already assigned, override second call manually
         ssh_client.exec_command.side_effect = [
             (stdin_mock_1, stdout_mock_1, stderr_mock_1),  # command -v zsh
             (stdin_mock_2, stdout_mock_2, stderr_mock_2),  # which bteq
@@ -201,24 +226,27 @@ class TestBteqUtils:
             ]
         )
 
-    @patch("airflow.providers.teradata.utils.bteq_util.identify_os", return_value="darwin")
+    @patch("airflow.providers.teradata.utils.bteq_util.identify_os", return_value="darwin", autospec=True)
     def test_verify_bteq_installed_remote_macos_which_fails_no_zsh(self, mock_os):
-        ssh_client = MagicMock()
+        ssh_client = MagicMock(spec=SSHClient)
 
         # Mock for "command -v zsh" returning empty (no zsh)
-        stdin_mock_1 = MagicMock()
-        stdout_mock_1 = MagicMock()
-        stderr_mock_1 = MagicMock()
+        stdin_mock_1 = MagicMock(spec=ChannelStdinFile)
+        stdout_mock_1 = MagicMock(spec=ChannelFile, channel=MagicMock(spec=Channel))
+        stderr_mock_1 = MagicMock(spec=ChannelStderrFile)
         stdout_mock_1.read.return_value = b""  # No zsh path found
-        ssh_client.exec_command.side_effect = [
-            (stdin_mock_1, stdout_mock_1, stderr_mock_1),  # command -v zsh
-            (MagicMock(), MagicMock(), MagicMock()),  # which bteq
-        ]
 
         # For which bteq failure
-        ssh_client.exec_command.return_value[1].channel.recv_exit_status.return_value = 1
-        ssh_client.exec_command.return_value[1].read.return_value = b""
-        ssh_client.exec_command.return_value[2].read.return_value = b"command not found"
+        stdin_mock_2 = MagicMock(spec=ChannelStdinFile)
+        stdout_mock_2 = MagicMock(spec=ChannelFile, channel=MagicMock(spec=Channel))
+        stderr_mock_2 = MagicMock(spec=ChannelStderrFile)
+        stdout_mock_2.channel.recv_exit_status.return_value = 1
+        stdout_mock_2.read.return_value = b""
+        stderr_mock_2.read.return_value = b"command not found"
+        ssh_client.exec_command.side_effect = [
+            (stdin_mock_1, stdout_mock_1, stderr_mock_1),  # command -v zsh
+            (stdin_mock_2, stdout_mock_2, stderr_mock_2),  # which bteq
+        ]
 
         with pytest.raises(AirflowException) as exc_info:
             verify_bteq_installed_remote(ssh_client)
@@ -232,48 +260,45 @@ class TestBteqUtils:
             ]
         )
 
-    @patch("airflow.providers.teradata.utils.bteq_util.identify_os", return_value="linux")
+    @patch("airflow.providers.teradata.utils.bteq_util.identify_os", return_value="linux", autospec=True)
     def test_verify_bteq_installed_remote_fail(self, mock_os):
-        ssh_client = MagicMock()
-        stdout_mock = MagicMock()
-        stderr_mock = MagicMock()
+        ssh_client = MagicMock(spec=SSHClient)
+        stdout_mock = MagicMock(spec=ChannelFile, channel=MagicMock(spec=Channel))
+        stderr_mock = MagicMock(spec=ChannelStderrFile)
         stdout_mock.read.return_value = b""
         stderr_mock.read.return_value = b"command not found"
         stdout_mock.channel.recv_exit_status.return_value = 1
 
-        ssh_client.exec_command.return_value = (MagicMock(), stdout_mock, stderr_mock)
+        ssh_client.exec_command.return_value = (MagicMock(spec=ChannelStdinFile), stdout_mock, stderr_mock)
 
         with pytest.raises(AirflowException, match="BTEQ is not installed or not available in PATH"):
             verify_bteq_installed_remote(ssh_client)
         ssh_client.exec_command.assert_called_once_with("which bteq")
 
-    @patch("paramiko.SSHClient.exec_command")
-    def test_verify_bteq_installed_remote_success(self, mock_exec):
-        mock_stdin = MagicMock()
-        mock_stdout = MagicMock()
-        mock_stderr = MagicMock()
+    @patch("airflow.providers.teradata.utils.bteq_util.identify_os", return_value="linux", autospec=True)
+    def test_verify_bteq_installed_remote_success(self, mock_os):
+        mock_stdin = MagicMock(spec=ChannelStdinFile)
+        mock_stdout = MagicMock(spec=ChannelFile, channel=MagicMock(spec=Channel))
+        mock_stderr = MagicMock(spec=ChannelStderrFile)
         mock_stdout.channel.recv_exit_status.return_value = 0
         mock_stdout.read.return_value = b"/usr/bin/bteq"
         mock_stderr.read.return_value = b""
-        mock_exec.return_value = (mock_stdin, mock_stdout, mock_stderr)
 
-        ssh_client = MagicMock()
-        ssh_client.exec_command = mock_exec
+        ssh_client = MagicMock(spec=SSHClient)
+        ssh_client.exec_command.return_value = (mock_stdin, mock_stdout, mock_stderr)
 
         # Should not raise
         verify_bteq_installed_remote(ssh_client)
 
-    @patch("paramiko.SSHClient.open_sftp")
-    def test_transfer_file_sftp(self, mock_open_sftp):
-        mock_sftp = MagicMock()
-        mock_open_sftp.return_value = mock_sftp
+    def test_transfer_file_sftp(self):
+        mock_sftp = MagicMock(spec=SFTPClient)
 
-        ssh_client = MagicMock()
-        ssh_client.open_sftp = mock_open_sftp
+        ssh_client = MagicMock(spec=SSHClient)
+        ssh_client.open_sftp.return_value = mock_sftp
 
         transfer_file_sftp(ssh_client, "local_file.txt", "remote_file.txt")
 
-        mock_open_sftp.assert_called_once()
+        ssh_client.open_sftp.assert_called_once()
         mock_sftp.put.assert_called_once_with("local_file.txt", "remote_file.txt")
         mock_sftp.close.assert_called_once()
 
@@ -311,39 +336,35 @@ class TestBteqUtils:
         with pytest.raises(FileNotFoundError):
             read_file("non_existent_file.txt")
 
-    @patch("paramiko.SSHClient.open_sftp")
-    def test_is_valid_remote_bteq_script_file_exists(self, mock_open_sftp):
-        mock_sftp = MagicMock()
-        mock_open_sftp.return_value = mock_sftp
+    def test_is_valid_remote_bteq_script_file_exists(self):
+        mock_sftp = MagicMock(spec=SFTPClient)
 
         # Mock stat to return a regular file mode
-        mock_stat = MagicMock()
+        mock_stat = SFTPAttributes()
         mock_stat.st_mode = stat.S_IFREG
         mock_sftp.stat.return_value = mock_stat
 
-        ssh_client = MagicMock()
-        ssh_client.open_sftp = mock_open_sftp
+        ssh_client = MagicMock(spec=SSHClient)
+        ssh_client.open_sftp.return_value = mock_sftp
 
         result = is_valid_remote_bteq_script_file(ssh_client, "/remote/path/to/file")
         assert result is True
         mock_sftp.close.assert_called_once()
 
-    @patch("paramiko.SSHClient.open_sftp")
-    def test_is_valid_remote_bteq_script_file_not_exists(self, mock_open_sftp):
-        mock_sftp = MagicMock()
-        mock_open_sftp.return_value = mock_sftp
+    def test_is_valid_remote_bteq_script_file_not_exists(self):
+        mock_sftp = MagicMock(spec=SFTPClient)
 
         # Raise FileNotFoundError for stat
         mock_sftp.stat.side_effect = FileNotFoundError
 
-        ssh_client = MagicMock()
-        ssh_client.open_sftp = mock_open_sftp
+        ssh_client = MagicMock(spec=SSHClient)
+        ssh_client.open_sftp.return_value = mock_sftp
 
         result = is_valid_remote_bteq_script_file(ssh_client, "/remote/path/to/file")
         assert result is False
         mock_sftp.close.assert_called_once()
 
     def test_is_valid_remote_bteq_script_file_none_path(self):
-        ssh_client = MagicMock()
+        ssh_client = MagicMock(spec=SSHClient)
         result = is_valid_remote_bteq_script_file(ssh_client, None)
         assert result is False

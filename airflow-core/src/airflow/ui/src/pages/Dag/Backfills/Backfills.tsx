@@ -26,8 +26,8 @@ import { useLocation, useNavigate, useParams, useSearchParams } from "react-rout
 
 import {
   useBackfillServiceCancelBackfill,
-  useBackfillServiceListBackfillsUi,
-  useBackfillServiceListBackfillsUiKey,
+  useBackfillServiceListBackfills,
+  useBackfillServiceListBackfillsKey,
   useBackfillServicePauseBackfill,
   useBackfillServiceUnpauseBackfill,
 } from "openapi/queries";
@@ -237,7 +237,7 @@ export const Backfills = () => {
   const activeParam = searchParams.get(ACTIVE_PARAM);
   const reprocessBehavior = isReprocessBehavior(reprocessBehaviorParam) ? reprocessBehaviorParam : undefined;
 
-  const { data, error, isLoading } = useBackfillServiceListBackfillsUi(
+  const { data, error, isLoading } = useBackfillServiceListBackfills(
     {
       // The backend reads this as "completed_at is null", so only an explicit choice sends it.
       active: activeParam === null || activeParam === "" ? undefined : activeParam === "true",
@@ -291,7 +291,7 @@ export const Backfills = () => {
   };
   const queryClient = useQueryClient();
   const onSuccess = async () => {
-    await queryClient.invalidateQueries({ queryKey: [useBackfillServiceListBackfillsUiKey] });
+    await queryClient.invalidateQueries({ queryKey: [useBackfillServiceListBackfillsKey] });
   };
   const { isPending: isPausePending, mutate: pauseMutate } = useBackfillServicePauseBackfill({ onSuccess });
   const { isPending: isUnpausePending, mutate: unpauseMutate } = useBackfillServiceUnpauseBackfill({

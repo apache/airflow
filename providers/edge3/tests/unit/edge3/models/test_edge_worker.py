@@ -50,8 +50,12 @@ stats_reference = f"{Stats.__module__}.Stats"
 def test_set_metrics():
     worker_name = "test_worker1"
     if AIRFLOW_V_3_3_PLUS:
-        with mock.patch("airflow.sdk._shared.observability.metrics.stats._get_backend") as mock_get_backend:
-            mock_backend = mock.MagicMock()
+        from airflow.sdk._shared.observability.metrics.base_stats_logger import StatsLogger
+
+        with mock.patch(
+            "airflow.sdk._shared.observability.metrics.stats._get_backend", autospec=True
+        ) as mock_get_backend:
+            mock_backend = mock.MagicMock(spec=StatsLogger)
             mock_get_backend.return_value = mock_backend
 
             set_metrics(
@@ -66,7 +70,7 @@ def test_set_metrics():
 
             metric_names = [call.args[0] for call in mock_backend.gauge.call_args_list]
     else:
-        with mock.patch(f"{stats_reference}.gauge") as mock_gauge:
+        with mock.patch(f"{stats_reference}.gauge", autospec=True) as mock_gauge:
             set_metrics(
                 worker_name=worker_name,
                 state=EdgeWorkerState.IDLE,

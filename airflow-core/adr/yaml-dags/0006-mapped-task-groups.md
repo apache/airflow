@@ -21,7 +21,7 @@
 
 ## Status
 
-Proposed.
+Accepted
 
 ## Context
 
@@ -61,6 +61,7 @@ Python does not yet allow mapping inside a mapped task group, neither a mapped t
    - An element never targets a task. It fills the group's arguments, and each task decides through `{$arg: name}` which of them it reads, and under which of its own argument names.
    - As in Python, a group's argument reads its key from the element when a task reads it. An element without that key fails the task instances that read it, not the whole group instance. A key that is no argument of the group is ignored.
    - `default` on a group's `{$: expand}` is an error. Python fills every argument of a group mapped by `expand_kwargs()` from the element, so a group has no default to fall back to. Allowing it later is an addition.
+   - In a literal list of elements, `$t` and `$x` inside an element are errors. A task reads an element's value as it is, so neither would be rendered or resolved. An element that comes from an upstream is a `$x` for the whole element, or for the whole list.
 
 3. **A mapping marker belongs to the item it is written on.**
    - A group's `$expand` key and `{$: expand}` arguments are in the group's `with:`, and describe the group's elements. A task's are in its own `with:` or `run:`, and describe the task's elements.
@@ -68,6 +69,9 @@ Python does not yet allow mapping inside a mapped task group, neither a mapped t
 
 4. **Every task in a mapped group runs once per element. It is built as Python builds it.**
    - `{$arg: name}` of an argument that is mapped reads this instance's value. An argument that is not mapped is passed as in an unmapped group (ADR-0005 Decision 7).
+   - `at` on an argument that is mapped is an error. Its value is known only when a task runs, as for a `$x`, which ADR-0005 Decision 7 does not let `at` go into either.
+   - An element of a mapped argument reaches the task as written, without the field conversion a task's own `$expand` applies (ADR-0001). The argument is not tied to one field: tasks may read it into fields of different types, or into a `run:` argument with no field type, and the element is chosen per instance only at run time. A Python `@task_group` passes its elements through the same way. An argument that is not mapped is substituted when the document is parsed, so the field reading it converts it as usual.
+   - The group runs after every task it expands over, as Python adds those edges when it creates a mapped group. A group cannot expand over one of its own tasks.
    - The importer builds the group as `@task_group` does: a `MappedTaskGroup` with its expand input, and a `MappedArgument` wherever a task reads a mapped argument. Such an argument serializes as Language SDK ADR-0016's `param` binding with `group_arg`, so nothing new reaches the server.
 
 5. **A `$x` inside a mapped group reads one instance, and a `$x` from outside reads them all.**
@@ -92,9 +96,14 @@ Python does not yet allow mapping inside a mapped task group, neither a mapped t
    | both forms of `$expand` on one group | model validation |
    | `default` on a group's `{$: expand}` | model validation |
    | `{$: expand}` on a task without its own `$expand` key | model validation; the message suggests `$arg` |
+   | `at` on `{$arg: name}` of a mapped argument | model validation; the message says its value is known only at run time |
+   | `$t` or `$x` inside an element of a literal list of elements | model validation |
+   | a group that expands over one of its own tasks | model validation |
    | a `$expand` on a task or group inside a mapped group | model validation |
    | a `$expand` in a template, as a key or a value | model validation, after merging; the message names the template |
-   | an element without a key a task reads | run time, in the task instances that read it, as in Python |
+   | a `run:` task reading an argument that an element of a literal list of elements lacks | model validation, as the Dag processor rejects it when serializing the stub |
+   | a task with `trigger_rule: always` directly in a mapped group that is connected to another task | build, as Python raises it |
+   | otherwise, an element without a key a task reads | run time, in the task instances that read it, as in Python |
 
 ## More examples
 
@@ -209,7 +218,7 @@ tasks:
 - **A mapped group reads like an unmapped one with marked arguments**, as ADR-0001 makes a mapped task read like an unmapped one. No marker changes meaning.
 - **The server receives the bindings a Python `@task_group` already produces.** Nothing YAML-specific reaches the Dag processor or the UI.
 - **A group's signature can be shared through a template, but its source cannot.** Each group repeats its `$expand`, as a task does.
-- **An element is checked against the group less strictly than against a `run:` task.** A missing key fails only the tasks that read it, and an extra key is ignored, as in Python. ADR-0001 fails a `run:` task's instance on both, since a task's element is checked against one call.
+- **An element is checked against the group less strictly than against a `run:` task.** A missing key fails only the tasks that read it, and an extra key is ignored, as in Python. The exception is a `run:` task reading a key that an element of a literal list lacks: the Dag processor checks a stub's bindings against each literal element, so the document is rejected. ADR-0001 fails a `run:` task's instance on both, since a task's element is checked against one call.
 - **Mapping inside a mapped group waits for Python.** Its YAML meaning is fixed now, so supporting it later is a change to validation only.
 - **ADR-0001's text is not changed.** This ADR extends its Decision 6 to a group's `with:`, and its consequence that mapped task groups wait for task groups is settled by ADR-0005 and this ADR.
 

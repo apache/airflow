@@ -16,10 +16,11 @@
 # under the License.
 from __future__ import annotations
 
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, create_autospec, patch
 
 import pytest
 from kubernetes.client import (
+    CoreV1Api,
     CustomObjectsApi,
     V1ContainerState,
     V1ContainerStateWaiting,
@@ -46,14 +47,15 @@ def mock_launcher():
     }
 
     custom_object_api = CustomObjectsApi()
-    custom_object_api.create_namespaced_custom_object = MagicMock(
-        return_value={"spec": spec, "metadata": {"name": name}}
+    custom_object_api.create_namespaced_custom_object = create_autospec(
+        custom_object_api.create_namespaced_custom_object,
+        return_value={"spec": spec, "metadata": {"name": name}},
     )
 
     launcher = CustomObjectLauncher(
         name=name,
         namespace="default",
-        kube_client=MagicMock(),
+        kube_client=MagicMock(spec=CoreV1Api),
         custom_obj_api=custom_object_api,
         template_body={
             "spark": {
@@ -64,13 +66,19 @@ def mock_launcher():
         },
     )
     launcher.pod_spec = V1Pod()
-    launcher.spark_job_not_running = MagicMock(return_value=False)
+    launcher.spark_job_not_running = create_autospec(launcher.spark_job_not_running, return_value=False)
     return launcher
 
 
 class TestSparkJobSpec:
-    @patch("airflow.providers.cncf.kubernetes.operators.custom_object_launcher.SparkJobSpec.update_resources")
-    @patch("airflow.providers.cncf.kubernetes.operators.custom_object_launcher.SparkJobSpec.validate")
+    @patch(
+        "airflow.providers.cncf.kubernetes.operators.custom_object_launcher.SparkJobSpec.update_resources",
+        autospec=True,
+    )
+    @patch(
+        "airflow.providers.cncf.kubernetes.operators.custom_object_launcher.SparkJobSpec.validate",
+        autospec=True,
+    )
     def test_spark_job_spec_initialization(self, mock_validate, mock_update_resources):
         entries = {
             "spec": {
@@ -154,7 +162,8 @@ class TestSparkJobSpec:
 
 class TestSparkResources:
     @patch(
-        "airflow.providers.cncf.kubernetes.operators.custom_object_launcher.SparkResources.convert_resources"
+        "airflow.providers.cncf.kubernetes.operators.custom_object_launcher.SparkResources.convert_resources",
+        autospec=True,
     )
     def test_spark_resources_initialization(self, mock_convert_resources):
         driver = {
@@ -191,6 +200,29 @@ class TestSparkResources:
         assert spark_resources.executor["cpu"]["limit"] == "4"
         assert spark_resources.driver["gpu"]["quantity"] == 1
         assert spark_resources.executor["gpu"]["quantity"] == 2
+
+    @pytest.mark.parametrize(
+        ("limit", "expected"),
+        [
+            pytest.param("512Mi", "365m", id="mebibytes"),
+            pytest.param("512M", "365m", id="megabytes"),
+            pytest.param("2g", "1462m", id="spark-gigabytes"),
+            pytest.param(".5G", "365m", id="leading-decimal-point"),
+            pytest.param("2.G", "1462m", id="trailing-decimal-point"),
+        ],
+    )
+    def test_spark_resources_memory_limit_units(self, limit, expected):
+        spark_resources = SparkResources(
+            driver={"memory": {"limit": limit}}, executor={"memory": {"limit": limit}}
+        )
+
+        assert spark_resources.driver["memory"]["limit"] == expected
+        assert spark_resources.executor["memory"]["limit"] == expected
+
+    @pytest.mark.parametrize("limit", ["2Ti", "1024"])
+    def test_spark_resources_unsupported_memory_limit(self, limit):
+        with pytest.raises(ValueError, match=f"Unsupported memory limit '{limit}'"):
+            SparkResources(driver={"memory": {"limit": limit}})
 
 
 class TestCustomObjectLauncher:
@@ -234,23 +266,24 @@ class TestCustomObjectLauncher:
         assert body["metadata"]["name"] == mock_launcher.name
         assert body["metadata"]["namespace"] == mock_launcher.namespace
 
-    @patch("airflow.providers.cncf.kubernetes.operators.custom_object_launcher.PodManager")
+    @patch("airflow.providers.cncf.kubernetes.operators.custom_object_launcher.PodManager", autospec=True)
     def test_start_spark_job_no_error(self, mock_pod_manager, mock_launcher):
         mock_launcher.start_spark_job()
 
     @patch(
-        "airflow.providers.cncf.kubernetes.operators.custom_object_launcher.CustomObjectLauncher.delete_spark_job"
+        "airflow.providers.cncf.kubernetes.operators.custom_object_launcher.CustomObjectLauncher.delete_spark_job",
+        autospec=True,
     )
     def test_start_spark_job_deletes_on_timeout(self, mock_delete_spark_job, mock_launcher):
-        mock_launcher.spark_job_not_running = MagicMock(return_value=True)
-        mock_launcher.check_pod_start_failure = MagicMock()
+        mock_launcher.spark_job_not_running.return_value = True
+        mock_launcher.check_pod_start_failure = create_autospec(mock_launcher.check_pod_start_failure)
 
         with pytest.raises(AirflowException):
             mock_launcher.start_spark_job(startup_timeout=0)
 
-        mock_delete_spark_job.assert_called_once_with(spark_job_name=mock_launcher.name)
+        mock_delete_spark_job.assert_called_once_with(mock_launcher, spark_job_name=mock_launcher.name)
 
-    @patch("airflow.providers.cncf.kubernetes.operators.custom_object_launcher.PodManager")
+    @patch("airflow.providers.cncf.kubernetes.operators.custom_object_launcher.PodManager", autospec=True)
     def test_check_pod_start_failure_no_error(self, mock_pod_manager, mock_launcher):
         mock_pod_manager.return_value.read_pod.return_value.status = self.get_pod_status("ContainerCreating")
         mock_launcher.check_pod_start_failure()
@@ -258,7 +291,7 @@ class TestCustomObjectLauncher:
         mock_pod_manager.return_value.read_pod.return_value.status = self.get_pod_status("PodInitializing")
         mock_launcher.check_pod_start_failure()
 
-    @patch("airflow.providers.cncf.kubernetes.operators.custom_object_launcher.PodManager")
+    @patch("airflow.providers.cncf.kubernetes.operators.custom_object_launcher.PodManager", autospec=True)
     def test_check_pod_start_failure_with_error(self, mock_pod_manager, mock_launcher):
         mock_pod_manager.return_value.read_pod.return_value.status = self.get_pod_status(
             "CrashLoopBackOff", "Error message"

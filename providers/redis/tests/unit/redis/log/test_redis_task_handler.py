@@ -18,7 +18,7 @@
 from __future__ import annotations
 
 import logging
-from unittest.mock import patch
+from unittest.mock import ANY, patch
 
 import pytest
 
@@ -123,7 +123,7 @@ class TestRedisTaskHandler:
             "/task_id=task_for_testing_redis_log_handler/attempt=1.log"
         )
 
-        with patch("redis.Redis.pipeline") as pipeline:
+        with patch("redis.Redis.pipeline", autospec=True) as pipeline:
             logger.info("Test log event")
 
         pipeline.return_value.rpush.assert_called_once_with(key, "Test log event")
@@ -144,7 +144,7 @@ class TestRedisTaskHandler:
             "/task_id=task_for_testing_redis_log_handler/attempt=1.log"
         )
 
-        with patch("redis.Redis.lrange") as lrange:
+        with patch("redis.Redis.lrange", autospec=True) as lrange:
             lrange.return_value = [b"Line 1", b"Line 2"]
             logs = handler.read(ti)
 
@@ -157,4 +157,4 @@ class TestRedisTaskHandler:
                 assert metadata == {"end_of_log": True}
         else:
             assert logs == ([[("", "Line 1\nLine 2")]], [{"end_of_log": True}])
-        lrange.assert_called_once_with(key, start=0, end=-1)
+        lrange.assert_called_once_with(ANY, key, start=0, end=-1)

@@ -15,7 +15,7 @@
 # specific language governing permissions and limitations
 # under the License.
 """
-Positional-argument binding spec for stub (foreign-runtime) tasks.
+Argument binding spec for stub (foreign-runtime) tasks.
 
 Captured at parse time from the ``@task.stub`` TaskFlow call, stored in the serialized
 Dag, and delivered to the lang-SDK runtime via ``TIRunContext.arg_bindings``.
@@ -74,13 +74,57 @@ class LiteralArgBinding(_ArgBindingBase):
     """True when the value was filled from the stub signature's default rather than passed in the call."""
 
 
+class XComSequenceArgBinding(_ArgBindingBase):
+    """A mapped producer's whole output, read as a lazy sequence."""
+
+    kind: Literal["sequence"]
+    """No default, for the same generated-client reason as ``XComArgBinding.kind``."""
+
+    task_id: str
+    """The mapped task whose output is read."""
+
+
+class GroupArg(BaseModel):
+    """The expand argument of an enclosing mapped task group that a ``param`` binding reads."""
+
+    group_id: str
+    key: str
+
+
+class ParamArgBinding(_ArgBindingBase):
+    """A parameter whose value differs per map index."""
+
+    kind: Literal["param"]
+    """No default, for the same generated-client reason as ``XComArgBinding.kind``."""
+
+    default: JsonValue | None = None
+    """Present exactly when the parameter has a default; ``null`` is a default of ``None``."""
+
+    group_arg: GroupArg | None = None
+    """The expand argument of an enclosing mapped task group that fills this parameter."""
+
+
+class KwargsArgBinding(BaseModel):
+    """
+    A Dag definition's own task only: this index's ``expand_kwargs()`` dict, which the runtime spreads.
+
+    Has no name; the binding it resolves to is named ``**``.
+    """
+
+    kind: Literal["kwargs"]
+    """No default, for the same generated-client reason as ``XComArgBinding.kind``."""
+
+
 # A named alias with an explicit title so the union lands in every schema as its own
 # named definition, which the supervisor-schema dump dedups with its task-sdk twin by title.
 TaskArgBinding = TypeAliasType(
     "TaskArgBinding",
-    Annotated[XComArgBinding | LiteralArgBinding, Field(discriminator="kind", title="TaskArgBinding")],
+    Annotated[
+        XComArgBinding | LiteralArgBinding | XComSequenceArgBinding | ParamArgBinding | KwargsArgBinding,
+        Field(discriminator="kind", title="TaskArgBinding"),
+    ],
 )
-"""One positional argument of a stub (foreign-runtime) task, in declaration order."""
+"""One argument of a stub (foreign-runtime) task, in declaration order."""
 
 
 @cache

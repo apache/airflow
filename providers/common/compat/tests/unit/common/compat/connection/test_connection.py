@@ -97,6 +97,17 @@ class TestGetAsyncConnection:
 class _ConnectionBeforeAirflow332:
     """The Task SDK ``Connection`` before Airflow 3.3.2, without ``aextra_dejson``."""
 
+    extra: str | None = None
+
+    @property
+    def extra_dejson(self): ...
+
+
+class _ConnectionSinceAirflow332(_ConnectionBeforeAirflow332):
+    """The Task SDK ``Connection`` from Airflow 3.3.2 on, with ``aextra_dejson``."""
+
+    async def aextra_dejson(self): ...
+
 
 @mock.patch("airflow.providers.common.compat.connection.Connection", _ConnectionBeforeAirflow332)
 class TestGetAsyncConnectionBeforeAirflow332:
@@ -165,8 +176,8 @@ class TestGetAsyncExtraDejson:
     @pytest.mark.asyncio
     async def test_uses_aextra_dejson_when_available(self, caplog):
         """Airflow 3.3.2+: the extra comes from ``Connection.aextra_dejson()``, masked asynchronously."""
-        conn = mock.Mock(spec=["extra", "extra_dejson", "aextra_dejson"])
-        conn.aextra_dejson = mock.AsyncMock(return_value={"api_key": "secret"})
+        conn = mock.Mock(spec=_ConnectionSinceAirflow332)
+        conn.aextra_dejson.return_value = {"api_key": "secret"}
         type(conn).extra_dejson = _raising_extra_dejson()
 
         with caplog.at_level(logging.DEBUG):
@@ -179,7 +190,7 @@ class TestGetAsyncExtraDejson:
     @pytest.mark.asyncio
     async def test_falls_back_to_extra_dejson_in_a_worker_thread(self, caplog):
         """Older Airflow: ``extra_dejson`` runs off the event loop thread, where its sync masking is safe."""
-        conn = mock.Mock(spec=["extra", "extra_dejson"])
+        conn = mock.Mock(spec=_ConnectionBeforeAirflow332)
         loop_thread = threading.get_ident()
         threads = []
 

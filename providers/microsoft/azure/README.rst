@@ -58,7 +58,7 @@ PIP package                                 Version required
 ``adlfs``                                   ``>=2026.5.0``
 ``aiohttp``                                 ``>=3.14.0``
 ``azure-batch``                             ``>=15.1.0``
-``azure-ai-projects``                       ``>=2.2.0``
+``azure-ai-projects``                       ``>=2.3.0``
 ``azure-common``                            ``>=1.1.28``
 ``azure-cosmos``                            ``>=4.16.1``
 ``azure-mgmt-cosmosdb``                     ``>=9.9.0``
@@ -76,7 +76,7 @@ PIP package                                 Version required
 ``azure-kusto-data``                        ``>=4.1.0,!=5.0.0``
 ``azure-mgmt-datafactory``                  ``>=10.0.0``
 ``azure-mgmt-containerregistry``            ``>=15.0.0``
-``azure-mgmt-compute``                      ``>=38.0.0``
+``azure-mgmt-compute``                      ``>=38.1.0``
 ``azure-mgmt-containerinstance``            ``>=11.0.0``
 ``msgraph-core``                            ``>=1.3.3``
 ``msgraphfs``                               ``>=0.3.0``

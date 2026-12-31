@@ -241,11 +241,19 @@ public <T> T getXCom(Class<T> type, String taskId);
 // index nor includePriorDates.
 public <E> XComSequence<E> getXComSequence(Class<E> elementType, String taskId);
 
-/** The lazy sequence of ADR-0016, reached as a declared parameter type or as Loop's T. */
+/**
+ * The lazy sequence of ADR-0016, reached as a declared parameter type or as Loop's T. length()
+ * fetches the count once and get() one value per call; toList() fetches every value in one call, as
+ * the TS SDK's slice() does. It is not Iterable: a for-each loop, or Kotlin's last() or first(),
+ * would then fetch every value where get(-1) or get(0) fetches one, so reading them all stays a
+ * call the author can see.
+ */
 public interface XComSequence<E> {
   int length();
 
   E get(int offset);
+
+  List<E> toList();
 }
 
 /** What an until method returns. A boolean return is a decision with no reason. */
