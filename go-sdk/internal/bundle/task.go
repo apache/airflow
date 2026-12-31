@@ -53,12 +53,16 @@ type ExecutionTimeout interface {
 	// unless fn returns true, which says its own outcome stands, or the error that kept it from
 	// applying the timeout, in which case fn does not run.
 	Run(fn func() bool) error
+	// Expired reports whether the timeout has passed, even after a stop cancelled the task first.
+	Expired() bool
 }
 
 // NoExecutionTimeout runs the task function without a timeout.
 var NoExecutionTimeout ExecutionTimeout = noExecutionTimeout{}
 
 type noExecutionTimeout struct{}
+
+func (noExecutionTimeout) Expired() bool { return false }
 
 func (noExecutionTimeout) Run(fn func() bool) error {
 	fn()
@@ -227,6 +231,9 @@ func (f *taskFunction) handleResults(
 	if err != nil {
 		return err
 	}
+	// A task that returns after Airflow stopped it still pushes what it returned, as in Python,
+	// whose SIGTERM handler only calls on_kill.
+	ctx = context.WithoutCancel(ctx)
 	if branch != nil {
 		// The task pushes the value that decide returns.
 		value, skipped, err := f.decide(retValues[0].Interface())

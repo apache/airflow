@@ -466,9 +466,10 @@ When ``Deferrable`` is unset, it follows ``[operators] default_deferrable``. A d
 triggerer, which needs the standard provider installed. Without it, ``WaitForCompletion`` polls from the task
 and holds its worker slot.
 
-Past its ``execution_timeout``, the task sends no trigger. Once the run exists, a task that does not wait succeeds
-and a deferrable task defers, even if the timeout passes meanwhile. Only a task that polls is timed while it waits,
-and it stops waiting at the timeout.
+Past its ``execution_timeout``, the task sends no trigger. Once it has sent one, the timeout no longer applies, as in
+Python, whose timer covers only the operator's ``execute``: the task ends as Airflow's answer says, and a refused
+trigger reaches the retry policy as that error. Only a task that polls is timed while it waits, and it stops waiting
+at the timeout.
 
 .. _go-sdk/retry-policy:
 
@@ -693,7 +694,8 @@ Its first parameter is an ``airflow.Context``, which gives it what Airflow provi
 
 ``airflow.Context`` is a ``context.Context``, so pass it to a client call or to ``http.NewRequestWithContext``. Its
 ``Done()`` fires when Airflow stops the task, so long-running work can stop cleanly. Cleanup that must outlive
-that runs under ``context.WithoutCancel(actx)``. A helper that takes a plain ``context.Context`` gets the
+that runs under ``context.WithoutCancel(actx)``. A task that still returns a value then succeeds, and the value is
+pushed, as in Python. A helper that takes a plain ``context.Context`` gets the
 ``airflow.Context`` back with ``airflow.FromContext``.
 
 When the task runs past its ``execution_timeout``, ``Done()`` fires with ``sdk.TaskTimeout`` as the cause, so

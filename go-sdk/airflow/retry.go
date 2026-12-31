@@ -155,5 +155,6 @@ func RetryChain(policies ...RetryPolicy) RetryPolicy { return retry.Chain(polici
 func RetryNone() RetryPolicy { return retry.None() }
 
 // FailTask wraps err in a *[FailTaskError]. Return it from a task, wrapped or not, to fail the task
-// without consulting its retry policy and without using its retries.
+// without consulting its retry policy and without using its retries. FailTask(nil) fails the task
+// too, with "task failed" as its error.
 func FailTask(err error) error { return retry.FailTask(err) }

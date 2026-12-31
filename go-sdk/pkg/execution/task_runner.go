@@ -161,15 +161,13 @@ func runTask(
 	if trigger, ok := task.(*bundle.TriggerTask); ok {
 		var result any
 		err := timeout.Run(func() bool {
-			result = runTriggerDagRun(
+			var sent bool
+			result, sent = runTriggerDagRun(
 				ctx, details, trigger.Spec, handler.client, logger, defaultTriggerEnv,
+				timeout.Expired,
 			)
-			// Once the run exists, the success of a task that does not wait and the deferral of a
-			// deferrable one stand over the timeout: Python's timer stops before it sends the
-			// trigger. Only a task that waits here is timed while it waits.
-			_, failed := result.(triggerFailure)
-			_, deferred := result.(genmodels.DeferTask)
-			return !failed && (!trigger.Spec.WaitForCompletion || deferred)
+			// What follows the trigger request stands over the timeout, but a wait that polls.
+			return sent
 		})
 		// The policy is asked once: about the timeout when it ended the task, and otherwise about the
 		// error the task failed with.

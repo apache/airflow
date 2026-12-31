@@ -24,6 +24,7 @@ import (
 	"log/slog"
 	"math"
 	"runtime/debug"
+	"sync/atomic"
 	"time"
 
 	"github.com/apache/airflow/go-sdk/internal/bundle"
@@ -61,6 +62,7 @@ func resolveExecutionTimeout(
 		)
 	}
 	return enabledExecutionTimeout{
+		expired:  &atomic.Bool{},
 		seconds:  seconds,
 		logger:   logger,
 		client:   client,
@@ -71,6 +73,9 @@ func resolveExecutionTimeout(
 }
 
 type enabledExecutionTimeout struct {
+	// expired is set when the timer fires. The task's context keeps the cause of its first
+	// cancellation, so after a stop it cannot tell that the timeout passed.
+	expired  *atomic.Bool
 	seconds  float64
 	logger   *slog.Logger
 	client   *CoordinatorClient
@@ -93,7 +98,10 @@ func (t enabledExecutionTimeout) Run(fn func() bool) error {
 	}
 
 	timeoutErr := fmt.Errorf("%w after %g seconds", sdk.TaskTimeout, t.seconds)
-	timer := time.AfterFunc(secondsToDuration(t.seconds), func() { t.cancel(timeoutErr) })
+	timer := time.AfterFunc(secondsToDuration(t.seconds), func() {
+		t.expired.Store(true)
+		t.cancel(timeoutErr)
+	})
 	done := make(chan fnOutcome, 1)
 	go func() {
 		var stands bool
@@ -123,12 +131,22 @@ func (t enabledExecutionTimeout) Run(fn func() bool) error {
 		case o := <-done:
 			return t.afterTimeout(o, timeoutErr)
 		case <-t.shutdown.Done():
+			// A select picks at random between ready cases, so an fn that has returned, maybe with
+			// a FailTask error, is taken first.
+			select {
+			case o := <-done:
+				return t.afterTimeout(o, timeoutErr)
+			default:
+			}
 			// fn is still running after Run returns, until the process exits.
 			go func() { t.logPanicAfterTimeout((<-done).panic) }()
 			return timeoutErr
 		}
 	}
 }
+
+// Expired reports whether the timer has fired.
+func (t enabledExecutionTimeout) Expired() bool { return t.expired.Load() }
 
 // fnOutcome is how the function Run calls ended: whether its own outcome stands over a timeout,
 // or the panic it raised.

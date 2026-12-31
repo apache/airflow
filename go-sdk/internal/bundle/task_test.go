@@ -331,6 +331,8 @@ type recordingTimeout struct {
 	client *recordingClient
 }
 
+func (recordingTimeout) Expired() bool { return false }
+
 func (r recordingTimeout) Run(fn func() bool) error {
 	r.client.calls = append(r.client.calls, "timeout starts")
 	fn()
@@ -389,6 +391,8 @@ func (s *TaskSuite) TestExecuteDoesNotRunTheTaskFunctionWhenTheTimeoutFails() {
 }
 
 type failingTimeout struct{}
+
+func (failingTimeout) Expired() bool { return false }
 
 func (failingTimeout) Run(func() bool) error { return errors.New("supervisor refused") }
 
