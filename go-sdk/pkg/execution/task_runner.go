@@ -161,13 +161,12 @@ func runTask(
 	if trigger, ok := task.(*bundle.TriggerTask); ok {
 		var result any
 		err := timeout.Run(func() bool {
-			var sent bool
-			result, sent = runTriggerDagRun(
+			var timed bool
+			result, timed = runTriggerDagRun(
 				ctx, details, trigger.Spec, handler.client, logger, defaultTriggerEnv,
 				timeout.Expired,
 			)
-			// What follows the trigger request stands over the timeout, but a wait that polls.
-			return sent
+			return !timed
 		})
 		// The policy is asked once: about the timeout when it ended the task, and otherwise about the
 		// error the task failed with.

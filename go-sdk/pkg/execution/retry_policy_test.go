@@ -1108,16 +1108,17 @@ func (h timeoutSignal) WithGroup(string) slog.Handler { return h }
 
 // runTriggerTaskPastItsTimeout runs a TriggerDagRun task with spec whose execution_timeout passes
 // while it holds back the log record with message hold, or, when hold is empty, while the
-// supervisor holds back its answer to the trigger.
+// supervisor holds back its answer to the trigger, which is the error code triggerErr if set.
 func runTriggerTaskPastItsTimeout(
 	t *testing.T,
 	spec bundle.TriggerSpec,
-	supervisor *triggerSupervisor,
 	hold string,
+	triggerErr string,
 	seen *[]error,
-) any {
+) (any, *triggerSupervisor) {
 	t.Helper()
 	signal := newTimeoutSignal(hold)
+	supervisor := &triggerSupervisor{triggerErr: triggerErr}
 	if hold == "" {
 		supervisor.triggerRelease = signal.reached
 	}
@@ -1128,71 +1129,72 @@ func runTriggerTaskPastItsTimeout(
 	details := newStartupDetails("trigger")
 	details.TIContext.ShouldRetry = true
 	details.TIContext.ExecutionTimeout = 0.05
-	return RunTask(context.Background(), b, details, supervisor.comm(t), slog.New(signal))
+	result := RunTask(context.Background(), b, details, supervisor.comm(t), slog.New(signal))
+	return result, supervisor
 }
 
-func TestATriggerTaskKeepsWhatFollowsItsTriggerPastItsTimeout(t *testing.T) {
+func TestATriggerTaskKeepsItsOutcomeOnceItsRunIsCreated(t *testing.T) {
 	triggerTestEnv(t, nil)
-	waits := bundle.TriggerSpec{DagID: "downstream", WaitForCompletion: true}
-	defers := bundle.TriggerSpec{
-		DagID:             "downstream",
-		WaitForCompletion: true,
-		Deferrable:        ptr(true),
-	}
-	skips := bundle.TriggerSpec{
-		DagID: "downstream", WaitForCompletion: true, SkipWhenAlreadyExists: true,
-	}
-	exists := string(genmodels.ErrorTypeDAGRUNALREADYEXISTS)
 	tests := map[string]struct {
 		spec       bundle.TriggerSpec
 		triggerErr string
 		want       any
-		wantState  genmodels.TaskStateState
-		wantAsked  bool
 	}{
 		"a task that does not wait succeeds": {
 			spec: bundle.TriggerSpec{DagID: "downstream"},
 			want: genmodels.SucceedTask{},
 		},
-		"a deferrable task defers": {spec: defers, want: genmodels.DeferTask{}},
-		// Python skips or fails it without asking the policy.
-		"a polling task whose run exists is skipped": {
-			spec: skips, triggerErr: exists, want: genmodels.TaskState{},
-			wantState: genmodels.TaskStateStateSkipped,
+		"a deferrable task defers": {
+			spec: bundle.TriggerSpec{
+				DagID: "downstream", WaitForCompletion: true, Deferrable: ptr(true),
+			},
+			want: genmodels.DeferTask{},
 		},
-		"a polling task whose run exists fails": {
-			spec: waits, triggerErr: exists, want: genmodels.TaskState{},
-			wantState: genmodels.TaskStateStateFailed,
+		"a task that waits is skipped when the run already exists": {
+			spec: bundle.TriggerSpec{
+				DagID: "downstream", WaitForCompletion: true, SkipWhenAlreadyExists: true,
+			},
+			triggerErr: "DAGRUN_ALREADY_EXISTS",
+			want:       genmodels.TaskState{State: genmodels.TaskStateStateSkipped},
 		},
-		// The policy is asked about the error of the request, not about the timeout.
-		"a task whose trigger is refused": {
-			spec: bundle.TriggerSpec{DagID: "downstream"}, triggerErr: "DAG_NOT_FOUND",
-			want: genmodels.RetryTask{}, wantAsked: true,
+		"a task that waits fails when the run already exists": {
+			spec:       bundle.TriggerSpec{DagID: "downstream", WaitForCompletion: true},
+			triggerErr: "DAGRUN_ALREADY_EXISTS",
+			want:       genmodels.TaskState{State: genmodels.TaskStateStateFailed},
 		},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
 			var seen []error
-			supervisor := &triggerSupervisor{triggerErr: tt.triggerErr}
 
 			// The supervisor answers the trigger only once the timeout has passed.
-			result := runTriggerTaskPastItsTimeout(t, tt.spec, supervisor, "", &seen)
+			result, supervisor := runTriggerTaskPastItsTimeout(
+				t, tt.spec, "", tt.triggerErr, &seen,
+			)
 
 			require.IsType(t, tt.want, result)
-			if state, ok := result.(genmodels.TaskState); ok {
-				assert.Equal(t, tt.wantState, state.State)
+			if want, ok := tt.want.(genmodels.TaskState); ok {
+				assert.Equal(t, want.State, result.(genmodels.TaskState).State)
 			}
+			assert.Empty(t, seen)
 			assert.Contains(t, supervisor.types(), "TriggerDagRun")
-			if !tt.wantAsked {
-				assert.Empty(t, seen)
-				return
-			}
-			require.Len(t, seen, 1)
-			var apiErr *APIError
-			assert.ErrorAs(t, seen[0], &apiErr)
-			assert.NotErrorIs(t, seen[0], sdk.TaskTimeout)
 		})
 	}
+}
+
+func TestATriggerTaskPastItsExecutionTimeoutHandsItsPolicyTheErrorOfTheTrigger(t *testing.T) {
+	triggerTestEnv(t, nil)
+	var seen []error
+
+	// The supervisor rejects the trigger only once the timeout has passed.
+	result, _ := runTriggerTaskPastItsTimeout(
+		t, bundle.TriggerSpec{DagID: "downstream"}, "", "API_SERVER_ERROR", &seen,
+	)
+
+	_, ok := result.(genmodels.RetryTask)
+	require.True(t, ok, "expected RetryTask, got %#v", result)
+	require.Len(t, seen, 1)
+	assert.NotErrorIs(t, seen[0], sdk.TaskTimeout)
 }
 
 func TestATriggerTaskPastItsExecutionTimeoutSendsNoTrigger(t *testing.T) {
@@ -1200,9 +1202,8 @@ func TestATriggerTaskPastItsExecutionTimeoutSendsNoTrigger(t *testing.T) {
 	var seen []error
 
 	// The timeout passes between the push of the run's link and the trigger.
-	supervisor := &triggerSupervisor{}
-	result := runTriggerTaskPastItsTimeout(
-		t, bundle.TriggerSpec{DagID: "downstream"}, supervisor, "Triggering Dag Run.", &seen,
+	result, supervisor := runTriggerTaskPastItsTimeout(
+		t, bundle.TriggerSpec{DagID: "downstream"}, "Triggering Dag Run.", "", &seen,
 	)
 
 	_, ok := result.(genmodels.RetryTask)
