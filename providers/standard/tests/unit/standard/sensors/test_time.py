@@ -151,6 +151,54 @@ class TestTimeSensor:
             late = TimeSensor(task_id="late", target_time=time(23, 0), start_from_trigger=True)
 
         assert early.start_trigger_args is not late.start_trigger_args
-        assert early.start_trigger_args.trigger_kwargs["moment"] == early.target_datetime
-        assert late.start_trigger_args.trigger_kwargs["moment"] == late.target_datetime
+        assert early.start_trigger_args.trigger_kwargs["target_time"] == "01:00:00"
+        assert late.start_trigger_args.trigger_kwargs["target_time"] == "23:00:00"
         assert early.target_datetime != late.target_datetime
+
+    def test_start_trigger_args_do_not_depend_on_parse_date(self):
+        """Serializing the Dag must not bake in the date the Dag file was parsed.
+
+        ``__init__`` runs at parse time, so an absolute moment in
+        ``start_trigger_args`` changed the serialized Dag hash every day and
+        created a new Dag version on every parse.
+        """
+        kwargs_by_date = []
+        for parse_date in ("2020-07-07 00:00:00+00:00", "2020-07-08 00:00:00+00:00"):
+            with time_machine.travel(parse_date, tick=False):
+                with DAG(
+                    dag_id="test_start_trigger_args_parse_stable",
+                    schedule=None,
+                    start_date=datetime(2020, 1, 1, tzinfo=DEFAULT_TIMEZONE),
+                ):
+                    op = TimeSensor(task_id="test", target_time=time(10, 0), start_from_trigger=True)
+            kwargs_by_date.append(op.start_trigger_args.trigger_kwargs)
+
+        assert kwargs_by_date[0] == kwargs_by_date[1]
+        assert kwargs_by_date[0] == {
+            "target_time": "10:00:00",
+            "tz": "Asia/Singapore",
+            "end_from_trigger": False,
+        }
+        assert op.start_trigger_args.trigger_cls.endswith("TimeOfDayTrigger")
+
+    def test_start_from_trigger_without_dag_raises(self):
+        """The trigger needs the Dag timezone, so fail at construction without one."""
+        with pytest.raises(ValueError, match="must be assigned to a Dag"):
+            TimeSensor(task_id="test", target_time=time(10, 0), start_from_trigger=True)
+
+    def test_target_datetime_resolved_on_access_not_construction(self):
+        """A sensor constructed before midnight targets the day it first runs."""
+        with time_machine.travel("2020-07-07 23:00:00+00:00", tick=False):
+            with DAG(
+                dag_id="test_target_datetime_lazy",
+                schedule=None,
+                start_date=datetime(2020, 1, 1),
+            ):
+                op = TimeSensor(task_id="test", target_time=time(10, 0))
+
+        with time_machine.travel("2020-07-08 01:00:00+00:00", tick=False):
+            assert op.target_datetime == pendulum.datetime(2020, 7, 8, 10, 0, tz="UTC")
+
+        # Cached for the life of the instance: midnight does not move it.
+        with time_machine.travel("2020-07-09 01:00:00+00:00", tick=False):
+            assert op.target_datetime == pendulum.datetime(2020, 7, 8, 10, 0, tz="UTC")
