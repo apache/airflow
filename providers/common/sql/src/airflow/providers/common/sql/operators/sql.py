@@ -38,7 +38,11 @@ from airflow.providers.common.compat.sdk import (
 from airflow.providers.common.sql.hooks.handlers import fetch_all_handler, return_single_query_results
 from airflow.providers.common.sql.hooks.sql import DbApiHook, apply_database_override
 from airflow.providers.common.sql.operators.read_only_guard import scan_for_writes
-from airflow.providers.common.sql.triggers.sql import DEFAULT_MAX_RESULT_BYTES, SQLExecuteQueryTrigger
+from airflow.providers.common.sql.triggers.sql import (
+    DEFAULT_MAX_RESULT_BYTES,
+    SQLExecuteQueryTrigger,
+    check_read_only_support,
+)
 from airflow.utils.helpers import merge_dicts
 
 if TYPE_CHECKING:
@@ -649,6 +653,7 @@ class SQLExecuteQueryOperator(BaseSQLOperator):
         self.log.info("Executing: %s", self.sql)
         if self.deferrable:
             if self.enforce_read_only:
+                check_read_only_support(self.get_db_hook())
                 is_write, reason = scan_for_writes(self.sql)
                 if is_write:
                     raise ValueError(

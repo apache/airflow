@@ -474,6 +474,14 @@ def test_with_no_openlineage_provider():
 
 
 class TestSQLExecuteQueryOperatorDeferrable:
+    @pytest.fixture(autouse=True)
+    def mock_db_hook(self, mocker):
+        hook = mocker.create_autospec(DbApiHook, instance=True)
+        hook.supports_async_execution = True
+        hook.supports_readonly_execution = True
+        mocker.patch.object(SQLExecuteQueryOperator, "get_db_hook", autospec=True, return_value=hook)
+        return hook
+
     def test_execute_defers(self):
         op = SQLExecuteQueryOperator(task_id=TASK_ID, sql="SELECT 1", deferrable=True)
         with pytest.raises(TaskDeferred) as exc:
@@ -604,6 +612,29 @@ class TestSQLExecuteQueryOperatorDeferrable:
         with pytest.raises(TaskDeferred) as exc:
             op.execute({})
         assert exc.value.trigger.read_only is False
+
+    @pytest.mark.parametrize(
+        ("flag", "supported"),
+        [
+            pytest.param("supports_async_execution", False, id="no-async-driver"),
+            pytest.param("supports_readonly_execution", False, id="no-read-only-support"),
+        ],
+    )
+    def test_execute_raises_before_deferring_when_hook_cannot_enforce_read_only(
+        self, mock_db_hook, flag, supported
+    ):
+        setattr(mock_db_hook, flag, supported)
+        op = SQLExecuteQueryOperator(task_id=TASK_ID, sql="SELECT 1", deferrable=True)
+        with pytest.raises(NotImplementedError, match="does not support read-only execution"):
+            op.execute({})
+
+    def test_execute_defers_without_read_only_support_when_not_enforced(self, mock_db_hook):
+        mock_db_hook.supports_readonly_execution = False
+        op = SQLExecuteQueryOperator(
+            task_id=TASK_ID, sql="SELECT 1", deferrable=True, enforce_read_only=False
+        )
+        with pytest.raises(TaskDeferred):
+            op.execute({})
 
     @pytest.mark.parametrize(
         ("kwargs", "expected"),

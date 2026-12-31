@@ -44,6 +44,21 @@ DEFAULT_MAX_RESULT_BYTES = 1024 * 1024
 NO_ROWS_MESSAGE = "No rows returned, raising as per fail_on_empty flag"
 
 
+def check_read_only_support(hook: DbApiHook) -> None:
+    """
+    Raise if ``hook`` cannot run a deferred query in a read-only transaction.
+
+    :raises NotImplementedError: if the hook lacks a native async driver or read-only support.
+    """
+    if not (hook.supports_async_execution and hook.supports_readonly_execution):
+        raise NotImplementedError(
+            f"{hook.__class__.__name__} does not support read-only execution, so it cannot run a"
+            " deferred query safely (a triggerer restart could re-run it). Set"
+            " enforce_read_only=False to run without the read-only guard if the query is"
+            " idempotent, or deferrable=False to run it on the worker."
+        )
+
+
 class SQLExecuteQueryTrigger(BaseTrigger):
     """
     A SQL trigger that executes SQL code in async mode.
@@ -187,13 +202,8 @@ class SQLExecuteQueryTrigger(BaseTrigger):
                 f" Got {hook.__class__.__name__} with class hierarchy: {hook.__class__.mro()}"
             )
         apply_database_override(hook, self.database)
-        if self.read_only and not (hook.supports_async_execution and hook.supports_readonly_execution):
-            raise NotImplementedError(
-                f"{hook.__class__.__name__} does not support read-only execution, so it cannot run a"
-                " deferred query safely (a triggerer restart could re-run it). Set"
-                " enforce_read_only=False to run without the read-only guard if the query is"
-                " idempotent, or deferrable=False to run it on the worker."
-            )
+        if self.read_only:
+            check_read_only_support(hook)
         return hook
 
     async def _run_query(self, hook: DbApiHook, fetch_results: bool):
