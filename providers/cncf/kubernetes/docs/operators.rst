@@ -795,6 +795,67 @@ An alternative method, apart from using YAML or JSON files, is to directly pass 
 if you prefer not to employ a file for configuration.
 
 
+Passing arguments when triggering a Dag
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+``application_file`` is templated, including the content of the file, so a Dag
+:ref:`param <apache-airflow:concepts:params>` can supply the arguments of the Spark application. The param is shown as a field in the
+trigger form of the Airflow UI and is validated before the run starts:
+
+.. code-block:: python
+
+    from airflow.sdk import DAG, Param
+
+    with DAG(
+        dag_id="spark_with_arguments",
+        schedule=None,
+        params={
+            "arguments": Param(
+                ["--date", "2026-01-01"],
+                type="array",
+                items={"type": "string"},
+                description="Arguments of the Spark application, one per line",
+            ),
+        },
+    ):
+        SparkKubernetesOperator(
+            task_id="spark_task",
+            application_file="spark_application.yaml",
+        )
+
+In ``spark_application.yaml``, use the ``tojson`` filter so that the list stays a list and values with special
+characters are quoted:
+
+.. code-block:: yaml+jinja
+
+    apiVersion: sparkoperator.k8s.io/v1beta2
+    kind: SparkApplication
+    metadata:
+      name: spark-with-arguments
+      namespace: default
+    spec:
+      type: Python
+      mode: cluster
+      image: apache/spark-py:v3.4.0
+      mainApplicationFile: local:///path/to/spark/code.py
+      sparkVersion: 3.4.0
+      arguments: {{ params.arguments | tojson }}
+
+To let the user supply the whole specification as JSON, use a param of type ``object`` and no file. Anyone who can
+trigger the Dag can then choose the image and the service account of the application:
+
+.. code-block:: python
+
+    with DAG(
+        dag_id="spark_from_json",
+        schedule=None,
+        params={"application": Param({}, type="object")},
+    ):
+        SparkKubernetesOperator(
+            task_id="spark_task",
+            application_file="{{ params.application | tojson }}",
+        )
+
+
 Reference
 ^^^^^^^^^
 For further information, look at:
