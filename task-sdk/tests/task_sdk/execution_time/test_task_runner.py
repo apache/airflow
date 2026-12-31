@@ -69,6 +69,7 @@ from airflow.sdk import (
     ExternalClearTarget,
     dag as dag_decorator,
     get_current_context,
+    get_parsing_context,
     task as task_decorator,
     task_group,
     timezone,
@@ -101,6 +102,7 @@ from airflow.sdk.definitions.asset import (
     Dataset,
     Model,
 )
+from airflow.sdk.definitions.context import _AIRFLOW_PARSING_CONTEXT_BUNDLE_NAME
 from airflow.sdk.definitions.iterableoperator import IterationState
 from airflow.sdk.definitions.param import DagParam
 from airflow.sdk.definitions.retry_policy import (
@@ -226,7 +228,7 @@ from airflow.sdk.execution_time.task_runner import (
     startup,
 )
 from airflow.sdk.execution_time.xcom import XCom
-from airflow.sdk.importers import DagSourceCode
+from airflow.sdk.importers import AbstractDagImporter, DagImporterRegistry, DagSourceCode, PythonDagImporter
 from airflow.sdk.serde import deserialize
 from airflow.sdk.state import BaseStoreBackend
 from airflow.triggers.base import BaseEventTrigger, BaseTrigger, TriggerEvent
@@ -324,18 +326,62 @@ def test_parse(test_dags_dir: Path, make_ti_context, coordinates, map_index):
     assert ti.map_index == map_index
 
 
-@pytest.mark.parametrize(
-    ("policy_timeout", "expected_sends"),
-    [
-        pytest.param(
-            12.5,
-            [
-                mock.call(SetExecutionTimeout(timeout_seconds=12.5)),
-                mock.call(SetExecutionTimeout(timeout_seconds=0)),
-            ],
-            id="armed_then_cleared",
+def _make_bundle_startup(make_ti_context, bundle_path: Path, dag_id: str, dag_rel_path: str, importers=None):
+    """Startup details for a task whose Dag file is in a local bundle named ``my-bundle``."""
+    bundle_config = [
+        {
+            "name": "my-bundle",
+            "classpath": "airflow.dag_processing.bundles.local.LocalDagBundle",
+            "kwargs": {"path": str(bundle_path), "refresh_interval": 1},
+            "importers": importers,
+        }
+    ]
+    what = StartupDetails(
+        ti=TaskInstance(
+            id=uuid7(),
+            task_id="a",
+            dag_id=dag_id,
+            run_id="c",
+            try_number=1,
+            dag_version_id=uuid7(),
+            queue="default",
         ),
-        pytest.param(0, [], id="policy_disables_timeout"),
+        dag_rel_path=dag_rel_path,
+        bundle_info=BundleInfo(name="my-bundle", version=None),
+        ti_context=make_ti_context(),
+        start_date=timezone.utcnow(),
+        sentry_integration="",
+    )
+    return what, conf_vars({("dag_processor", "dag_bundle_config_list"): json.dumps(bundle_config)})
+
+
+def _raise_policy_error(path):
+    raise RuntimeError("policy failed")
+
+
+ARMED_WITH_12_5 = [
+    mock.call(SetExecutionTimeout(timeout_seconds=12.5)),
+    mock.call(SetExecutionTimeout(timeout_seconds=0)),
+]
+ARMED_WITH_30 = [
+    mock.call(SetExecutionTimeout(timeout_seconds=30)),
+    mock.call(SetExecutionTimeout(timeout_seconds=0)),
+]
+
+
+@pytest.mark.parametrize(
+    ("policy", "expected_sends"),
+    [
+        pytest.param(lambda path: 12.5, ARMED_WITH_12_5, id="armed_then_cleared"),
+        pytest.param(lambda path: 0, [], id="policy_disables_timeout"),
+        pytest.param(lambda path: -1, [], id="policy_negative_disables_timeout"),
+        pytest.param(lambda path: float("nan"), [], id="policy_nan"),
+        pytest.param(
+            lambda path: 12.5 if get_parsing_context().bundle_name == "my-bundle" else 0,
+            ARMED_WITH_12_5,
+            id="policy_reads_bundle_name",
+        ),
+        pytest.param(_raise_policy_error, [], id="policy_raises"),
     ],
 )
 @mock.patch("airflow.sdk.execution_time.task_runner.get_dagbag_import_timeout", autospec=True)
@@ -344,42 +390,16 @@ def test_parse_arms_supervisor_import_timeout(
     test_dags_dir: Path,
     make_ti_context,
     mock_supervisor_comms,
-    policy_timeout,
+    monkeypatch,
+    policy,
     expected_sends,
 ):
-    mock_get_timeout.return_value = policy_timeout
+    mock_get_timeout.side_effect = policy
+    monkeypatch.setenv(_AIRFLOW_PARSING_CONTEXT_BUNDLE_NAME, "")
+    monkeypatch.delenv(_AIRFLOW_PARSING_CONTEXT_BUNDLE_NAME)
+    what, bundle_conf = _make_bundle_startup(make_ti_context, test_dags_dir, "super_basic", "super_basic.py")
 
-    what = StartupDetails(
-        ti=TaskInstance(
-            id=uuid7(),
-            task_id="a",
-            dag_id="super_basic",
-            run_id="c",
-            try_number=1,
-            dag_version_id=uuid7(),
-            queue="default",
-        ),
-        dag_rel_path="super_basic.py",
-        bundle_info=BundleInfo(name="my-bundle", version=None),
-        ti_context=make_ti_context(),
-        start_date=timezone.utcnow(),
-        sentry_integration="",
-    )
-
-    with patch.dict(
-        os.environ,
-        {
-            "AIRFLOW__DAG_PROCESSOR__DAG_BUNDLE_CONFIG_LIST": json.dumps(
-                [
-                    {
-                        "name": "my-bundle",
-                        "classpath": "airflow.dag_processing.bundles.local.LocalDagBundle",
-                        "kwargs": {"path": str(test_dags_dir), "refresh_interval": 1},
-                    }
-                ]
-            ),
-        },
-    ):
+    with bundle_conf:
         parse(what, mock.MagicMock(spec=structlog.typing.FilteringBoundLogger))
 
     mock_get_timeout.assert_called_once_with(str(test_dags_dir / "super_basic.py"))
@@ -387,49 +407,159 @@ def test_parse_arms_supervisor_import_timeout(
 
 
 @mock.patch("airflow.sdk.execution_time.task_runner.get_dagbag_import_timeout", autospec=True)
-def test_parse_does_not_arm_supervisor_import_timeout_for_zipped_dag(
-    mock_get_timeout, test_dags_dir: Path, tmp_path: Path, make_ti_context, mock_supervisor_comms
+def test_parse_does_not_arm_supervisor_import_timeout_for_missing_dag_file(
+    mock_get_timeout, tmp_path: Path, make_ti_context, mock_supervisor_comms
 ):
-    mock_get_timeout.return_value = 30
-    source = (test_dags_dir / "super_basic.py").read_text().replace("super_basic", "zipped_basic")
-    with zipfile.ZipFile(tmp_path / "zipped.zip", "w") as archive:
-        archive.writestr("zipped_basic.py", source)
-    what = StartupDetails(
-        ti=TaskInstance(
-            id=uuid7(),
-            task_id="a",
-            dag_id="zipped_basic",
-            run_id="c",
-            try_number=1,
-            dag_version_id=uuid7(),
-            queue="default",
-        ),
-        dag_rel_path="zipped.zip",
-        bundle_info=BundleInfo(name="my-bundle", version=None),
-        ti_context=make_ti_context(),
-        start_date=timezone.utcnow(),
-        sentry_integration="",
-    )
+    what, bundle_conf = _make_bundle_startup(make_ti_context, tmp_path, "missing", "missing.py")
 
-    with patch.dict(
-        os.environ,
-        {
-            "AIRFLOW__DAG_PROCESSOR__DAG_BUNDLE_CONFIG_LIST": json.dumps(
-                [
-                    {
-                        "name": "my-bundle",
-                        "classpath": "airflow.dag_processing.bundles.local.LocalDagBundle",
-                        "kwargs": {"path": str(tmp_path), "refresh_interval": 1},
-                    }
-                ]
-            ),
-        },
-    ):
-        ti = parse(what, mock.MagicMock(spec=structlog.typing.FilteringBoundLogger))
+    with bundle_conf, pytest.raises(AirflowRescheduleException):
+        parse(what, mock.MagicMock(spec=structlog.typing.FilteringBoundLogger))
 
-    assert ti.task.dag.dag_id == "zipped_basic"
     mock_get_timeout.assert_not_called()
     mock_supervisor_comms.send.assert_not_called()
+
+
+@mock.patch(
+    "airflow.sdk.execution_time.task_runner.get_dagbag_import_timeout", autospec=True, return_value=30
+)
+def test_parse_clears_supervisor_import_timeout_for_missing_zip_member(
+    mock_get_timeout, tmp_path: Path, make_ti_context, mock_supervisor_comms
+):
+    with zipfile.ZipFile(tmp_path / "dags.zip", "w") as archive:
+        archive.writestr("other.py", "")
+    what, bundle_conf = _make_bundle_startup(make_ti_context, tmp_path, "missing", "dags.zip/dag.py")
+
+    with bundle_conf, pytest.raises(AirflowRescheduleException):
+        parse(what, mock.MagicMock(spec=structlog.typing.FilteringBoundLogger))
+
+    assert mock_supervisor_comms.send.call_args_list == ARMED_WITH_30
+
+
+@mock.patch.object(DagImporterRegistry, "get_path_importer", autospec=True, side_effect=OSError("lookup"))
+@mock.patch("airflow.sdk.execution_time.task_runner.get_dagbag_import_timeout", autospec=True)
+def test_parse_does_not_arm_supervisor_import_timeout_when_importer_lookup_fails(
+    mock_get_timeout, mock_get_path_importer, test_dags_dir: Path, make_ti_context, mock_supervisor_comms
+):
+    what, bundle_conf = _make_bundle_startup(make_ti_context, test_dags_dir, "super_basic", "super_basic.py")
+
+    with bundle_conf:
+        ti = parse(what, mock.MagicMock(spec=structlog.typing.FilteringBoundLogger))
+
+    assert ti.task.dag.dag_id == "super_basic"
+    mock_get_timeout.assert_not_called()
+    mock_supervisor_comms.send.assert_not_called()
+
+
+class WrappingPythonDagImporter(AbstractDagImporter):
+    """A bundle's own importer for ``.py`` files that is not a ``PythonDagImporter``."""
+
+    supported_extensions = [".py"]
+
+    def __init__(self):
+        self._python = PythonDagImporter()
+
+    def can_handle(self, definition):
+        return self._python.can_handle(definition)
+
+    def list_dag_definitions(self, bundle, *, safe_mode=True):
+        return self._python.list_dag_definitions(bundle, safe_mode=safe_mode)
+
+    def import_definition(self, definition, bundle):
+        return self._python.import_definition(definition, bundle)
+
+    def get_source_code(self, definition, dag_id=None):
+        return self._python.get_source_code(definition, dag_id)
+
+
+WRAPPING_IMPORTER = f"{__name__}.WrappingPythonDagImporter"
+
+
+@pytest.mark.parametrize(
+    ("dag_rel_path", "importers", "expected_sends"),
+    [
+        pytest.param("dag.py", None, ARMED_WITH_30, id="default_py"),
+        pytest.param(
+            "dag.custom",
+            [{"classpath": "airflow.sdk.importers.PythonDagImporter", "extensions": [".custom"]}],
+            ARMED_WITH_30,
+            id="other_extension_to_python_importer",
+        ),
+        pytest.param(
+            "dag.py",
+            [{"classpath": WRAPPING_IMPORTER, "extensions": [".py"]}],
+            [],
+            id="py_to_non_python_importer",
+        ),
+        pytest.param("dags.zip/dag.py", None, ARMED_WITH_30, id="zip_member"),
+        pytest.param(
+            "dags.zip/dag.py",
+            [
+                {
+                    "classpath": "airflow.sdk.importers.zip_importer.ZipImporter",
+                    "kwargs": {"internal_importers": {".py": {"classpath": WRAPPING_IMPORTER}}},
+                    "extensions": [".zip"],
+                }
+            ],
+            [],
+            id="zip_member_to_non_python_importer",
+        ),
+        pytest.param("dags.zip", None, [], id="whole_archive"),
+    ],
+)
+@mock.patch(
+    "airflow.sdk.execution_time.task_runner.get_dagbag_import_timeout", autospec=True, return_value=30
+)
+def test_parse_arms_supervisor_import_timeout_by_bundle_importer(
+    mock_get_timeout,
+    tmp_path: Path,
+    make_ti_context,
+    mock_supervisor_comms,
+    dag_rel_path,
+    importers,
+    expected_sends,
+):
+    source = textwrap.dedent(
+        """\
+        from airflow.sdk import DAG, BaseOperator
+
+        with DAG("bundle_importer") as dag:
+            BaseOperator(task_id="a")
+        """
+    )
+    if dag_rel_path.startswith("dags.zip"):
+        with zipfile.ZipFile(tmp_path / "dags.zip", "w") as archive:
+            archive.writestr("dag.py", source)
+    else:
+        tmp_path.joinpath(dag_rel_path).write_text(source)
+    what, bundle_conf = _make_bundle_startup(
+        make_ti_context, tmp_path, "bundle_importer", dag_rel_path, importers=importers
+    )
+
+    with bundle_conf:
+        ti = parse(what, mock.MagicMock(spec=structlog.typing.FilteringBoundLogger))
+
+    assert ti.task.dag.dag_id == "bundle_importer"
+    assert mock_supervisor_comms.send.call_args_list == expected_sends
+
+
+@mock.patch("airflow.sdk.execution_time.task_runner.parse_bundle_dag_file", autospec=True)
+@mock.patch(
+    "airflow.sdk.execution_time.task_runner.get_dagbag_import_timeout", autospec=True, return_value=30
+)
+def test_parse_clears_supervisor_import_timeout_when_parsing_raises(
+    mock_get_timeout, mock_parse_file, test_dags_dir: Path, make_ti_context, mock_supervisor_comms
+):
+    def fail_while_armed(*args, **kwargs):
+        assert mock_supervisor_comms.send.call_args_list == ARMED_WITH_30[:1]
+        raise RuntimeError("parse failed")
+
+    mock_parse_file.side_effect = fail_while_armed
+    what, bundle_conf = _make_bundle_startup(make_ti_context, test_dags_dir, "super_basic", "super_basic.py")
+
+    with bundle_conf, pytest.raises(RuntimeError, match="parse failed"):
+        parse(what, mock.MagicMock(spec=structlog.typing.FilteringBoundLogger))
+
+    assert mock_supervisor_comms.send.call_args_list == ARMED_WITH_30
 
 
 @mock.patch("airflow.sdk.execution_time.task_runner.check_xcom_backend_supports_loops", autospec=True)
@@ -496,6 +626,7 @@ def test_parse_dag_bag(mock_dagbag, mock_check_xcom_backend, test_dags_dir: Path
 
 @pytest.mark.parametrize("source_change", ["unavailable", "malformed", "changed-importers"])
 @patch.object(LocalDagBundle, "initialize", autospec=True)
+@pytest.mark.usefixtures("mock_supervisor_comms")
 def test_parse_reuses_accepted_importers_when_bundle_source_changes(
     initialize, tmp_path, make_ti_context, source_change
 ):

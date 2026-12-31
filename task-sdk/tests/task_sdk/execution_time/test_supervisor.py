@@ -1847,6 +1847,7 @@ class TestWatchedSubprocess:
         mock_kill = mocker.patch(
             "airflow.sdk.execution_time.supervisor.WatchedSubprocess.kill", autospec=True
         )
+        mocker.patch("airflow.sdk.execution_time.supervisor.KILLED_TASK_CLEANUP_TIME", 5.0)
         monotonic = mocker.patch("time.monotonic", autospec=True, return_value=1.0)
         proc = self._start_activity_subprocess(mocker, execution_timeout=30.0)
         proc._handle_request(

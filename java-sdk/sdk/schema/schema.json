@@ -4410,7 +4410,7 @@
       "type": "object"
     },
     "SetExecutionTimeout": {
-      "description": "Tell the supervisor how long the task process may take before it must be stopped from outside.\n\nSent before parsing a plain Python Dag file with ``dagbag_import_timeout`` and before ``execute()``\nwith the task's ``execution_timeout``. ``0`` clears the deadline.",
+      "description": "Tell the supervisor to stop the task process from outside if it still runs after timeout_seconds from now.\n\nThe supervisor allows a grace period after the deadline before it stops the process.\n\nA value of 0 clears the deadline.",
       "properties": {
         "timeout_seconds": {
           "minimum": 0,

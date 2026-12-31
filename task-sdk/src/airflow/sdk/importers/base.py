@@ -557,6 +557,27 @@ class DagImporterRegistry:
                 return importer
         return None
 
+    def get_path_importer(self, path: Path) -> AbstractDagImporter[Any] | None:
+        """
+        Get the importer that imports the file at *path*, or the archive member *path* names.
+
+        A member is named by the archive's path joined with its name, as in ``dags.zip/dag.py``; the
+        archive's importer picks the member's importer by name, without opening the archive. ``None`` if
+        no file on disk matches or no importer handles it.
+        """
+        # Not at module level: zip_importer imports this module.
+        from airflow.sdk.importers.zip_importer import ZipImporter
+
+        container = next((p for p in (path, *path.parents) if p.is_file()), None)
+        if container is None:
+            return None
+        importer = self.get_importer(container)
+        if container == path:
+            return importer
+        if not isinstance(importer, ZipImporter):
+            return None
+        return importer.get_member_importer(path.relative_to(container).as_posix())
+
     def can_handle(self, definition: DagDefinition | str | Path) -> bool:
         """Check if any registered importer can handle this definition/file."""
         suffix = get_file_suffix(definition)

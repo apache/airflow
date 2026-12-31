@@ -2101,10 +2101,11 @@ export interface SetAssetStateStoreByUri {
   type?: Type75;
 }
 /**
- * Tell the supervisor how long the task process may take before it must be stopped from outside.
+ * Tell the supervisor to stop the task process from outside if it still runs after timeout_seconds from now.
  *
- * Sent before parsing a plain Python Dag file with ``dagbag_import_timeout`` and before ``execute()``
- * with the task's ``execution_timeout``. ``0`` clears the deadline.
+ * The supervisor allows a grace period after the deadline before it stops the process.
+ *
+ * A value of 0 clears the deadline.
  *
  * This interface was referenced by `SupervisorWireSchema`'s JSON-Schema
  * via the `definition` "SetExecutionTimeout".

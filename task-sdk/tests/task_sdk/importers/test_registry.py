@@ -115,6 +115,15 @@ def _coordinators(**coordinator_classes: str) -> dict[tuple[str, str], str]:
     return {("sdk", "coordinators"): json.dumps(specs)}
 
 
+class JobsMemberImporter(PythonDagImporter):
+    """Imports archive members under ``jobs/``, whatever their extension."""
+
+    supported_extensions: list[str] = []
+
+    def can_handle(self, definition):
+        return str(definition).startswith("jobs/")
+
+
 class TestDagImporterRegistry:
     """Test the DagImporterRegistry."""
 
@@ -161,6 +170,31 @@ class TestDagImporterRegistry:
         importer = registry.get_importer("test.txt")
 
         assert importer is None
+
+    def test_get_path_importer_for_file(self, tmp_path):
+        tmp_path.joinpath("dag.py").touch()
+
+        assert isinstance(DagImporterRegistry().get_path_importer(tmp_path / "dag.py"), PythonDagImporter)
+
+    def test_get_path_importer_routes_zip_member_by_member_name(self, tmp_path):
+        with zipfile.ZipFile(tmp_path / "dags.zip", "w") as archive:
+            archive.writestr("jobs/dag", "")
+        registry = DagImporterRegistry()
+        registry.register(ZipImporter(internal_importers=[{"classpath": f"{__name__}.JobsMemberImporter"}]))
+
+        importer = registry.get_path_importer(tmp_path / "dags.zip" / "jobs" / "dag")
+
+        assert isinstance(importer, JobsMemberImporter)
+
+    @pytest.mark.parametrize(
+        "relative_path",
+        ["missing.py", "dags.zip/dag.py", "dag.py/member.py"],
+        ids=["missing", "missing_archive", "nested_in_non_archive"],
+    )
+    def test_get_path_importer_returns_none_without_an_importing_file(self, tmp_path, relative_path):
+        tmp_path.joinpath("dag.py").touch()
+
+        assert DagImporterRegistry().get_path_importer(tmp_path / relative_path) is None
 
     def test_can_handle_supported_files(self):
         """can_handle should return True for supported file types."""
