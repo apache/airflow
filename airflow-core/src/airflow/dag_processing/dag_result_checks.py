@@ -54,4 +54,6 @@ def _is_condition_or_switch(task: SerializedOperator) -> bool:
     ``_can_skip_downstream``, such as the TypeScript SDK's ``approval()``, needs an ``_operator_name``
     that differs from its ``task_type``, or it is mistaken for a condition or a switch.
     """
+    # TODO: Find a stricter way to tell whether a task is a condition or a switch, such as a serialized
+    #  field that each SDK writes for one. This infers it from fields that serve other purposes.
     return task.inherits_from_skipmixin and task.operator_name == task.task_type
