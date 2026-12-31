@@ -1,4 +1,5 @@
 {
+  "allMapIndexes": "すべての Map Index",
   "allRuns": "すべての実行",
   "blockingDeps": {
     "dependency": "依存関係",
@@ -6,6 +7,7 @@
     "title": "スケジュール済タスクをブロック中の依存関係"
   },
   "calendar": {
+    "backfill": "過去分再実行",
     "daily": "日単位",
     "hourly": "時間単位",
     "legend": {
@@ -34,23 +36,73 @@
       "wednesday": "水"
     }
   },
+  "callbacks": {
+    "callback_one": "コールバック",
+    "callback_other": "コールバック",
+    "columns": {
+      "alertName": "期限アラート",
+      "callback": "コールバック",
+      "deadlineTime": "期限時刻",
+      "missedBy": "超過分",
+      "type": "タイプ"
+    },
+    "types": {
+      "executor": "同期",
+      "triggerer": "非同期"
+    }
+  },
   "code": {
     "bundleUrl": "バンドル URL",
     "noCode": "コードが見つかりません",
     "parseDuration": "パース時間:",
     "parsedAt": "パース日時:"
   },
+  "deadlineAlerts": {
+    "completionRule": "{{reference}} から {{interval}} 以内に完了する必要があります",
+    "completionRuleDynamic": "{{reference}} から測った可変の期間内に完了する必要があります",
+    "count_one": "{{count, number}} 件の期限",
+    "count_other": "{{count, number}} 件の期限",
+    "referenceType": {
+      "AverageRuntimeDeadline": "平均実行時間",
+      "DagRunLogicalDateDeadline": "論理日",
+      "DagRunQueuedAtDeadline": "キュー時刻"
+    }
+  },
+  "deadlineStatus": {
+    "actual": "実際",
+    "expected": "予定",
+    "finishedEarly": "期限の {{duration}} 前に完了しました",
+    "finishedLate": "期限の {{duration}} 後に完了しました",
+    "label": "期限",
+    "met": "達成",
+    "missed": "未達",
+    "missedCount_one": "{{count, number}} 件の期限超過",
+    "missedCount_other": "{{count, number}} 件の期限超過",
+    "mixedCount": "{{missedCount, number}} 件が超過、{{upcomingCount, number}} 件が今後",
+    "stillRunning": "まだ実行中です",
+    "upcoming": "今後",
+    "upcomingCount_one": "{{count, number}} 件の今後の期限",
+    "upcomingCount_other": "{{count, number}} 件の今後の期限"
+  },
   "extraLinks": "追加リンク",
+  "failingWatcherTriggers_one": "{{count, number}} 件の失敗している Watcher トリガー",
+  "failingWatcherTriggers_other": "{{count, number}} 件の失敗している Watcher トリガー",
   "grid": {
     "buttons": {
+      "newerRuns": "新しい実行",
+      "olderRuns": "古い実行",
       "resetToLatest": "Reset to latest",
       "toggleGroup": "グループを切り替え"
-    }
+    },
+    "runTypeLegend": "実行タイプの凡例"
   },
   "header": {
     "buttons": {
       "advanced": "Advanced",
       "dagDocs": "Dag ドキュメント"
+    },
+    "status": {
+      "deactivated": "無効化済み"
     }
   },
   "logs": {
@@ -58,20 +110,90 @@
     "allSources": "全ソース",
     "critical": "CRITICAL",
     "debug": "DEBUG",
+    "durable": {
+      "detail": {
+        "already_succeeded": "ジョブはすでに終了していたため、新しい実行は不要でした。",
+        "reconnected": "約 {{duration}} のジョブの2つ目のコピーの実行を回避しました。",
+        "reconnectedFailed": "2つ目のコピーを開始せず既存のジョブを待ちましたが、失敗しました。",
+        "reconnectedNoDuration": "2つ目のコピーを開始せず既存のジョブを使用しました。",
+        "reconnectedRunning": "ジョブを再び開始せず、実行中のジョブを待っています。",
+        "resumed": "ジョブを最初からやり直さず、失敗した部分のみを再実行しました。",
+        "resumedFailed": "ジョブの失敗した部分のみを再実行しましたが、再び失敗しました。",
+        "resumedRunning": "ジョブを最初からやり直さず、失敗した部分のみを再実行しています。"
+      },
+      "job": {
+        "id": "ジョブ ID: {{id}}",
+        "runTime": "実行時間: {{duration}}",
+        "submittedAt": "送信日時:"
+      },
+      "title": {
+        "already_succeeded": "すでに終了したジョブの結果を使用しました",
+        "reconnected": "既存のジョブに再接続しました",
+        "resumed": "失敗したジョブを再開しました"
+      }
+    },
     "error": "ERROR",
+    "info": "INFO",
+    "noTryNumber": "試行回数なし",
+    "search": {
+      "matchCount": "{{total, number}} 件中 {{current, number}} 件目",
+      "nextMatch": "次の一致",
+      "noMatches": "一致なし",
+      "placeholder": "ログを検索...",
+      "previousMatch": "前の一致"
+    },
+    "settings": "ログ設定",
+    "trigger": {
+      "forbidden": "このトリガーのログを読む権限がありません。読むには、実行対象のタスク、コールバック、または Dag のログへのアクセスが必要です。",
+      "openOwnerLog": "完全なログを開く"
+    },
+    "tryNotStarted": "この試行はまだ開始していません。",
+    "viewFailedTry": "失敗した試行 {{tryNumber}} のログを表示",
+    "viewInExternal": "{{name}} でログを見る ({{attempt}} 試行目)",
+    "viewPreviousTry": "前の試行 {{tryNumber}} のログを表示",
+    "waitingToRetry": "試行 {{tryNumber}} は再試行を待っています。",
+    "warning": "WARNING",
     "fullscreen": {
       "button": "全画面",
       "tooltip": "全画面で表示するには {{hotkey}} を押してください"
-    },
-    "info": "INFO",
-    "noTryNumber": "試行回数なし",
-    "settings": "ログ設定",
-    "viewInExternal": "{{name}} でログを見る ({{attempt}} 試行目)",
-    "warning": "WARNING"
+    }
   },
-  "navigation": {
-    "navigation": "Navigation: Shift+{{arrow}}",
-    "toggleGroup": "Toggle group: Space"
+  "loop": {
+    "history": {
+      "capLabel": "上限: {{max}}",
+      "iterationsAxis": "イテレーション",
+      "stats": {
+        "capHits": "上限に到達",
+        "medianIterations": "イテレーションの中央値"
+      },
+      "title": "実行ごとのイテレーション"
+    },
+    "iterationLabel": "イテレーション {{index}}",
+    "iterations": "イテレーション",
+    "outcome": "結果",
+    "reason": {
+      "cap_reached": "イテレーションの上限 ({{max}}) に到達しました",
+      "failed": "イテレーション {{index}} で失敗しました",
+      "iteration_failed": "イテレーション {{index}} が {{taskId}} で失敗しました",
+      "ran_to_cap": "許可された {{max}} 回のイテレーションをすべて実行しました",
+      "removed": "削除済み",
+      "running": "実行中",
+      "skipped": "スキップ済み",
+      "stopped_early": "イテレーション {{index}} で早期に停止しました"
+    },
+    "rules": {
+      "behaviour": "動作",
+      "boundedFor": "固定回数のイテレーションを実行します",
+      "exitCriteria": "終了条件",
+      "maxIterations": "最大イテレーション数",
+      "whileUntil": "{{criteria}} まで繰り返します"
+    }
+  },
+  "notFound": {
+    "back": "戻る",
+    "backToDags": "Dags に戻る",
+    "message": "Dag「{{dagId}}」は存在しません。",
+    "title": "Dag が見つかりません"
   },
   "overview": {
     "buttons": {
@@ -85,6 +207,10 @@
     "charts": {
       "assetEvent_one": "作成されたアセットイベント",
       "assetEvent_other": "作成されたアセットイベント"
+    },
+    "deadlines": {
+      "showAll": "すべて表示",
+      "title": "期限"
     },
     "failedLogs": {
       "hideLogs": "ログを隠す",
@@ -104,6 +230,7 @@
       "label": "Dag 実行数"
     },
     "dependencies": {
+      "allDagDependencies": "すべての Dag の依存関係",
       "label": "依存関係",
       "options": {
         "allDagDependencies": "すべての Dag 依存関係",
@@ -115,11 +242,38 @@
     "graphDirection": {
       "label": "グラフの向き"
     },
+    "graphFilters": {
+      "clearFilters": "フィルターをクリア",
+      "durationGte": "最小期間 (秒)",
+      "durationGteHint": "マッピング済みタスクについては、すべてのインスタンスにわたる合計スパンを測ります",
+      "mapIndex": "最小 Map Index",
+      "mapIndexHint": "マッピング済みタスクを少なくともこのインデックスまで展開して表示します",
+      "selectStatus": "状態を選択",
+      "selectTaskGroup": "タスクグループを選択",
+      "title": "タスクフィルター"
+    },
+    "showVersionIndicator": {
+      "label": "バージョンインジケーターを表示",
+      "options": {
+        "hideAll": "すべて隠す",
+        "showAll": "すべて表示",
+        "showBundleVersion": "バンドルのバージョンを表示",
+        "showDagVersion": "Dag のバージョンを表示"
+      }
+    },
     "taskStreamFilter": {
       "activeFilter": "アクティブフィルタ",
       "clearFilter": "フィルタのリセット",
       "clickTask": "フィルタルートとして選択するにはタスクを選択します",
+      "depth": "深さ",
+      "direction": "方向",
       "label": "フィルタ",
+      "mode": "モード",
+      "modeTooltip": "静的モードでは、別のタスクへ移動しても現在の表示が保持されます。トラバースモードでは、クリックしたタスクにアクティブなフィルターが自動的に更新され、Dag の移動が容易になります。",
+      "modes": {
+        "static": "静的",
+        "traverse": "トラバース"
+      },
       "options": {
         "both": "上流と下流の両方",
         "downstream": "下流",
@@ -146,6 +300,7 @@
     "auditLog": "監査ログ",
     "backfills": "過去分実行",
     "calendar": "カレンダー",
+    "callbacks": "コールバック",
     "code": "コード",
     "details": "詳細",
     "logs": "ログ",
@@ -156,11 +311,104 @@
     "requiredActions": "要対応項目",
     "runs": "実行",
     "taskInstances": "タスクインスタンス",
+    "taskStateStore": "Task State Store",
     "tasks": "タスク",
+    "versions": "バージョン",
     "xcom": "XCom"
   },
   "taskGroups": {
     "collapseAll": "タスクグループをすべて閉じる",
     "expandAll": "タスクグループをすべて展開"
+  },
+  "taskStateStore": {
+    "add": "Task State Store を追加",
+    "clearAll": {
+      "resource": "すべての Task State Store",
+      "title": "Task State Store をすべてクリア",
+      "warning": "すべての Task State Store が消去されます。タスクログページに表示される永続的な実行履歴も含まれます。このストアを使って外部の作業を追跡しているタスクは、最初から再実行しないと再開できなくなります。"
+    },
+    "delete": "Task State Store を削除",
+    "deleteWarning": "タスクはこの永続化されたメモリを失います。タスクがこのキーを使って外部の作業 (外部ジョブ ID など) を追跡している場合、それを再開できなくなります。",
+    "edit": "Task State Store を編集",
+    "emptyStore": "Task State Store は、リトライをまたいで保持される値を保存します。ワーカーは Task SDK を介して Task State Store に書き込めます。",
+    "entry_one": "エントリ",
+    "entry_other": "エントリ",
+    "expiresAt": {
+      "column": "有効期限",
+      "custom": "カスタム",
+      "default": "デフォルト ({{interval}})",
+      "label": "有効期限",
+      "never": "なし"
+    },
+    "title": "Task State Store"
+  },
+  "versions": {
+    "base": "比較元",
+    "categories": {
+      "asset": "Asset",
+      "authorization": "認可",
+      "callback": "コールバック",
+      "deadline": "期限",
+      "dependency": "依存関係",
+      "metadata": "メタデータ",
+      "param": "パラメーター",
+      "provenance": "来歴",
+      "schedule": "スケジュール",
+      "task": "タスク",
+      "unknown": "不明"
+    },
+    "codeAccess": "値の表示には Dag コードへのアクセスが必要です",
+    "columns": {
+      "after": "変更後",
+      "before": "変更前",
+      "category": "カテゴリ",
+      "impact": "影響",
+      "operation": "操作",
+      "path": "パス"
+    },
+    "heading": "バージョン {{base}} → バージョン {{target}}",
+    "impacts": {
+      "authorization": "認可",
+      "execution": "実行",
+      "metadata": "メタデータ",
+      "provenance": "来歴",
+      "unknown": "不明"
+    },
+    "limitReached": {
+      "description": "変更の最大数の上限を超える変更があります。上限を上げると残りを表示できます。",
+      "descriptionDefault": "デフォルトの上限を超える変更があります。最大変更数を大きく設定すると残りを表示できます。",
+      "title": "最初の {{limit, number}} 件の変更のみを表示しています"
+    },
+    "maxChanges": "最大変更数",
+    "maxChangesDefault": "デフォルト",
+    "noChanges": "これらのバージョンは同じ状態です。",
+    "operations": {
+      "added": "追加済み",
+      "changed": "変更済み",
+      "removed": "削除済み"
+    },
+    "pathOccurrences_one": "{{count, number}} 件の変更がこのパスを共有しています",
+    "pathOccurrences_other": "{{count, number}} 件の変更がこのパスを共有しています",
+    "pathOccurrencesAtLeast_one": "少なくとも {{count, number}} 件の変更がこのパスを共有しています",
+    "pathOccurrencesAtLeast_other": "少なくとも {{count, number}} 件の変更がこのパスを共有しています",
+    "record_one": "レコード",
+    "record_other": "レコード",
+    "schemaChange": "シリアライズされたスキーマ {{baseSchema}} → {{targetSchema}}",
+    "selectPrompt": "2つのバージョンを選択すると、その間の変更点が表示されます。",
+    "summary_one": "{{count, number}} 件の変更",
+    "summary_other": "{{count, number}} 件の変更",
+    "summaryAtLeast_one": "少なくとも {{count, number}} 件の変更",
+    "summaryAtLeast_other": "少なくとも {{count, number}} 件の変更",
+    "target": "比較先",
+    "unavailable": {
+      "description": "これらのバージョンは比較できませんでした。理由:",
+      "title": "比較できません",
+      "withoutReason": "これらのバージョンは比較できませんでした。"
+    },
+    "valuesHidden": "値は非表示です"
+  },
+  "navigation": {
+    "navigation": "Navigation: Shift+{{arrow}}",
+    "toggleGroup": "Toggle group: Space"
   }
 }
