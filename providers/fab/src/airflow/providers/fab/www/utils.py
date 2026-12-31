@@ -36,8 +36,8 @@ if TYPE_CHECKING:
 
     from airflow.providers.fab.auth_manager.fab_auth_manager import FabAuthManager
 
-# Logout needs no authentication, so a crafted Cookie header could otherwise make it validate any
-# number of tokens. Same limit as core's ``MAX_TOKENS_REVOKED_PER_LOGOUT``, which Airflow < 3.4.1 lacks.
+# Logout needs no authentication, so this caps how many tokens one request makes it validate. Same limit
+# as core's ``MAX_TOKENS_REVOKED_PER_LOGOUT``, which Airflow < 3.4.1 lacks.
 MAX_TOKENS_REVOKED_PER_LOGOUT = 5
 
 # Convert methods to FAB action name.
@@ -81,7 +81,7 @@ def get_fab_auth_manager() -> FabAuthManager:
 
 def revoke_api_tokens(tokens: Iterable[str]) -> None:
     """
-    Revoke the API tokens sent with a logout request, so that copies of them stop working.
+    Revoke the API tokens sent with a logout request, so that they can no longer be used.
 
     At most ``MAX_TOKENS_REVOKED_PER_LOGOUT`` distinct tokens are revoked, since logout needs no
     authentication. Airflow < 3.2 has no token revocation: there the tokens stay valid until they expire.
