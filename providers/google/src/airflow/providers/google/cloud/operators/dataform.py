@@ -945,7 +945,7 @@ class DataformMakeDirectoryOperator(GoogleCloudBaseOperator):
     :param region: Required. The ID of the Google Cloud region where workspace located.
     :param repository_id: Required. The ID of the Dataform repository where workspace located.
     :param workspace_id: Required. The ID of the Dataform workspace where directory should be created.
-    :param path: Required. The directory's full path including directory name, relative to the workspace root.
+    :param directory_path: Required. The directory's full path including directory name, relative to the workspace root.
     :param retry: Designation of what errors, if any, should be retried.
     :param timeout: The timeout for this request.
     :param metadata: Strings which should be sent along with the request as metadata.
@@ -1107,7 +1107,7 @@ class DataformRemoveDirectoryOperator(GoogleCloudBaseOperator):
     :param region: Required. The ID of the Google Cloud region where workspace located.
     :param repository_id: Required. The ID of the Dataform repository where workspace located.
     :param workspace_id: Required. The ID of the Dataform workspace where directory located.
-    :param path: Required. The directory's full path including directory name, relative to the workspace root.
+    :param directory_path: Required. The directory's full path including directory name, relative to the workspace root.
     :param retry: Designation of what errors, if any, should be retried.
     :param timeout: The timeout for this request.
     :param metadata: Strings which should be sent along with the request as metadata.

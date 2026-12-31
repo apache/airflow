@@ -18,6 +18,8 @@
 from __future__ import annotations
 
 import asyncio
+import copy
+import pickle
 from datetime import datetime
 from typing import TYPE_CHECKING
 from unittest.mock import MagicMock
@@ -26,6 +28,7 @@ import jinja2
 import pytest
 
 from airflow.providers.standard.operators.empty import EmptyOperator
+from airflow.sdk import literal
 from airflow.sdk.bases.notifier import BaseNotifier, render_notifier
 from airflow.sdk.definitions.dag import DAG
 
@@ -222,3 +225,175 @@ class TestRenderNotifier:
         assert context["message"] == "hello {{ run_id }}"
         assert notifier.message == "hello {{ run_id }}"
         assert "message" not in given
+
+
+class _Body:
+    template_fields = ("body",)
+
+    def __init__(self, body):
+        self.body = body
+
+
+class _Wrapper:
+    template_fields = ("inner",)
+
+    def __init__(self, inner):
+        self.inner = inner
+
+
+class _NestedNotifier(BaseNotifier):
+    template_fields = ("message", "payload")
+
+    def __init__(self, message, payload):
+        super().__init__()
+        self.message = message
+        self.payload = payload
+
+    def notify(self, context):
+        pass
+
+
+@pytest.mark.parametrize("payload_first", [False, True])
+class TestNestedLiteralsInContext:
+    def _make(self, message, payload, payload_first):
+        if payload_first:
+            _NestedNotifier.template_fields = ("payload", "message")
+        else:
+            _NestedNotifier.template_fields = ("message", "payload")
+        return _NestedNotifier(message, payload)
+
+    @pytest.fixture(autouse=True)
+    def _restore_fields(self):
+        yield
+        _NestedNotifier.template_fields = ("message", "payload")
+
+    @pytest.mark.parametrize(
+        ("payload", "expression"),
+        [
+            pytest.param(_Body(literal("raw {{ x }}")), "payload.body", id="direct"),
+            pytest.param([_Body(literal("raw {{ x }}"))], "payload[0].body", id="in-list"),
+            pytest.param({"k": _Body(literal("raw {{ x }}"))}, "payload.k.body", id="in-dict"),
+            pytest.param(_Wrapper(_Body(literal("raw {{ x }}"))), "payload.inner.body", id="two-levels"),
+        ],
+    )
+    def test_template_reads_literal_value_of_nested_object(self, payload, expression, payload_first):
+        notifier = self._make("{{ " + expression + " }}", payload, payload_first)
+        rendered, _ = render_notifier(notifier, {})
+        assert rendered.message == "raw {{ x }}"
+
+    def test_nested_literal_is_not_rendered_as_template(self, payload_first):
+        notifier = self._make("m", _Body(literal("{{ 1 + 1 }}")), payload_first)
+        rendered, _ = render_notifier(notifier, {})
+        assert rendered.payload.body == "{{ 1 + 1 }}"
+
+
+class _Report:
+    template_fields = ("title", "body")
+
+    def __init__(self, title, body):
+        self.title = title
+        self.body = body
+
+    def __str__(self):
+        return f"report {self.title}"
+
+
+class TestNestedLiteralsInContextLiveView:
+    @pytest.mark.parametrize(
+        ("fields", "expected"),
+        [
+            pytest.param(("payload", "message"), "2024-01-01 report|raw {{ x }}", id="payload-first"),
+            pytest.param(("message", "payload"), "{{ ds }} report|raw {{ x }}", id="payload-last"),
+        ],
+    )
+    def test_templated_field_of_mixed_object_is_live(self, fields, expected, monkeypatch):
+        monkeypatch.setattr(_NestedNotifier, "template_fields", fields)
+        payload = _Report("{{ ds }} report", literal("raw {{ x }}"))
+        notifier = _NestedNotifier("{{ payload.title }}|{{ payload.body }}", payload)
+        rendered, _ = render_notifier(notifier, {"ds": "2024-01-01"})
+        assert rendered.message == expected
+
+    def test_view_prints_as_the_original(self):
+        payload = _Report("t", literal("raw"))
+        notifier = _NestedNotifier("{{ payload }}", payload)
+        rendered, _ = render_notifier(notifier, {})
+        assert rendered.message == "report t"
+
+    def test_view_is_read_only(self):
+        notifier = _NestedNotifier("m", _Report("t", literal("raw")))
+        notifier._update_context(context := {})
+        with pytest.raises(AttributeError, match="read-only"):
+            context["payload"].title = "x"
+
+
+class _Rows:
+    template_fields = ("title",)
+
+    def __init__(self, title, data):
+        self.title = title
+        self.data = data
+
+    def __iter__(self):
+        return iter(self.data)
+
+    def __len__(self):
+        return len(self.data)
+
+    def __getitem__(self, key):
+        return self.data[key]
+
+    def __contains__(self, key):
+        return key in self.data
+
+
+class TestNestedLiteralsInContextSpecialMethods:
+    @pytest.mark.parametrize(
+        ("template", "expected"),
+        [
+            pytest.param("{% for r in payload %}{{ r }},{% endfor %}", "x,y,", id="iter"),
+            pytest.param("{{ payload | length }}", "2", id="len"),
+            pytest.param("{{ payload['x'] }}", "1", id="getitem"),
+            pytest.param("{{ 'y' in payload }}", "True", id="contains"),
+            pytest.param("{{ payload.title }}", "raw {{ x }}", id="attribute"),
+        ],
+    )
+    def test_view_forwards_special_methods_of_the_type(self, template, expected):
+        payload = _Rows(literal("raw {{ x }}"), {"x": "1", "y": "2"})
+        rendered, _ = render_notifier(_NestedNotifier(template, payload), {})
+        assert rendered.message == expected
+
+    def test_view_does_not_define_methods_the_type_lacks(self):
+        notifier = _NestedNotifier("m", _Report("t", literal("raw")))
+        notifier._update_context(context := {})
+        with pytest.raises(TypeError):
+            len(context["payload"])
+
+    @pytest.mark.parametrize("clone", [copy.copy, copy.deepcopy, lambda v: pickle.loads(pickle.dumps(v))])
+    def test_view_can_be_copied_and_pickled(self, clone):
+        notifier = _NestedNotifier("m", _Rows(literal("raw"), {"x": "1"}))
+        notifier._update_context(context := {})
+        assert clone(context["payload"]).title == "raw"
+
+
+class TestNestedLiteralsInContextIsolation:
+    def test_notifier_is_left_as_written(self):
+        payload = _Body(literal("raw"))
+        notifier = _NestedNotifier("{{ payload.body }}", payload)
+        render_notifier(notifier, {})
+        notifier({})
+        assert isinstance(payload.body, type(literal("raw")))
+        assert notifier.payload is payload
+
+    def test_object_without_literal_keeps_identity(self):
+        payload = _Body("{{ x }}")
+        notifier = _NestedNotifier("m", payload)
+        notifier._update_context(context := {})
+        assert context["payload"] is payload
+
+    def test_cyclic_object_does_not_recurse_forever(self):
+        payload = _Body(literal("raw"))
+        payload.self_ref = payload
+        payload.template_fields = ("body", "self_ref")
+        notifier = _NestedNotifier("{{ payload.self_ref.body }}", payload)
+        rendered, _ = render_notifier(notifier, {})
+        assert rendered.message == "raw"

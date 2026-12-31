@@ -252,6 +252,28 @@ def test_2027_02_28_accepts_group_argument_in_older_versions(body):
     _migrate_from_2026_10_30(**body)
 
 
+@pytest.mark.parametrize(
+    "body",
+    [
+        pytest.param({"tasks": [{"id": "a", "uses": "m:A.B"}]}, id="task"),
+        pytest.param(
+            {"templates": {"tpl": {"uses": "m:A.B"}}, "tasks": [{"id": "a", "extends": ["tpl"]}]},
+            id="template",
+        ),
+        pytest.param({"tasks": [], "schedule": {"uses": "m:A.B"}}, id="timetable"),
+    ],
+)
+def test_2027_02_28_rejects_nested_import_path_in_older_versions(body):
+    with pytest.raises(ValidationError, match=r"'module:attr' import path needs \$schema version 2027-02-28"):
+        _migrate_from_2026_10_30(**body)
+
+
+def test_2027_02_28_accepts_colon_elsewhere_in_older_versions():
+    _migrate_from_2026_10_30(
+        schedule="0 3 * * *", tasks=[{"id": "a", "uses": "m.A", "with": {"uses": "m:A"}}]
+    )
+
+
 def test_2027_02_28_rejects_dotted_task_id_after_migration():
     with pytest.raises(ValidationError, match="may not start with a dot"):
         _migrate_from_2026_10_30(tasks=[{"id": ".a"}])
