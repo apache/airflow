@@ -67,7 +67,7 @@ from airflow.sdk.log import mask_secret
 from airflow.serialization.serialized_objects import DagSerialization, LazyDeserializedDAG
 
 from tests_common.test_utils.config import conf_vars
-from unit.dag_processing.dag_result_helpers import serialize_result_dag
+from unit.dag_processing.dag_result_helpers import read_go_dag, serialize_result_dag
 from unit.dag_processing.fake_lang_sdk import (
     FakeCoordinator,
     FakeCoordinatorDagImporter,
@@ -1098,6 +1098,23 @@ def test_a_dag_result_task_that_pushes_no_xcom_is_an_import_error():
     assert proc.parsing_result.import_errors == {
         "dag.native": "ValueError: Task 'total' is a Dag result but sets do_xcom_push to false, "
         "so it has no result"
+    }
+
+
+def test_a_switch_that_is_a_dag_result_is_an_import_error():
+    broken = LazyDeserializedDAG(data=read_go_dag("conformance_switch", result_task_id="pick"))
+    ok = LazyDeserializedDAG(data=read_go_dag("conformance_branch"))
+    proc = _make_process()
+
+    proc._handle_request(
+        DagFileParsingResult(fileloc="/b/dag.native", serialized_dags=[broken, ok]),
+        MagicMock(spec=FilteringBoundLogger),
+        1,
+    )
+
+    assert [dag.dag_id for dag in proc.parsing_result.serialized_dags] == ["conformance_branch"]
+    assert proc.parsing_result.import_errors == {
+        "dag.native": "ValueError: Task 'pick' is a condition or a switch and cannot be a Dag result"
     }
 
 

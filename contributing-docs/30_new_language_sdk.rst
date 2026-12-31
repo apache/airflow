@@ -639,9 +639,12 @@ the other, so each one is declared once per mode. In a Dag definition the tier a
     later. A runtime treats an absent flag as false, and sets ``SetXCom.dag_result`` on the
     XComs it pushes for a task that returns the Dag result. In a Dag definition the SDK also
     emits ``returns_dag_result`` on the task, which must not be a loop member and must push
-    an XCom. The Dag processor rejects a result task that has ``do_xcom_push`` off or is
-    inside a loop. It does not refuse a condition or a switch, so an SDK should refuse one as
-    a result task when the Dag is declared; ADR-0024 decision 6 says why.
+    an XCom. The Dag processor rejects a result task that has ``do_xcom_push`` off, is inside
+    a loop, or is a condition or a switch. It counts a result task that sets
+    ``_can_skip_downstream`` as a condition or a switch, unless the task also has an
+    ``_operator_name`` that differs from its ``task_type``, as TypeScript's ``approval()``
+    does. An SDK should also refuse a condition or a switch as a result task when the Dag is
+    declared; ADR-0024 decision 6 says why.
 
 Compatibility matrix
 ~~~~~~~~~~~~~~~~~~~~
