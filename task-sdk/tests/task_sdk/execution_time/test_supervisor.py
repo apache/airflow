@@ -80,6 +80,7 @@ from airflow.sdk.api.datamodels._generated import (
     VariableResponse,
 )
 from airflow.sdk.definitions._internal.loop import create_loop
+from airflow.sdk.definitions._internal.types import NOTSET
 from airflow.sdk.exceptions import AirflowRuntimeError, ErrorType, TaskAlreadyRunningError
 from airflow.sdk.execution_time import supervisor, task_runner
 from airflow.sdk.execution_time.comms import (
@@ -393,6 +394,19 @@ class TestSuperviseTaskLaunchError:
             retry_reason="no jar for 'extract'",
         )
         client.task_instances.retry.assert_not_called()
+
+    @pytest.mark.parametrize(("should_retry", "api_method"), [(True, "retry"), (False, "finish")])
+    def test_keeps_the_rendered_map_index_of_a_try_that_resumed(
+        self, client, ti, make_ti_context, upload_to_remote, should_retry, api_method
+    ):
+        client.task_instances.start.return_value = make_ti_context(
+            should_retry=should_retry, max_tries=2
+        ).model_copy(update={"next_method": "execute_complete"})
+
+        self._supervise(client, ti, TaskLaunchError("no jar for 'extract'"))
+
+        api_call = getattr(client.task_instances, api_method)
+        assert api_call.call_args.kwargs["rendered_map_index"] is NOTSET
 
     def test_retries_the_try_when_the_task_has_retries_left(
         self, client, ti, make_ti_context, upload_to_remote
@@ -4377,31 +4391,49 @@ class TestHandleRequest:
         assert api_call.call_args.kwargs["rendered_map_index"] == reported
 
     @pytest.mark.parametrize(
-        "msg",
+        ("resumed", "reported"),
         [
-            DeferTask(next_method="execute_complete", classpath="test.Trigger", trigger_kwargs={}),
-            AwaitInputTask(next_method="execute_complete"),
+            pytest.param({"next_method": "execute_complete"}, NOTSET, id="after-a-deferral"),
+            pytest.param({"task_reschedule_count": 1}, NOTSET, id="after-a-reschedule"),
+            pytest.param({}, None, id="new-try"),
         ],
     )
-    def test_set_rendered_map_index_survives_suspending_message(self, watched_subprocess, msg):
+    @pytest.mark.parametrize(
+        ("msg", "api_method"),
+        [
+            (TaskState(state=TaskInstanceState.FAILED), "finish"),
+            (SucceedTask(end_date=timezone.parse("2024-10-31T12:00:00Z")), "succeed"),
+            (RetryTask(end_date=timezone.parse("2024-10-31T12:00:00Z")), "retry"),
+        ],
+    )
+    def test_only_a_resumed_try_keeps_the_stored_rendered_map_index(
+        self, watched_subprocess, make_ti_context, msg, api_method, resumed, reported
+    ):
+        process, _ = watched_subprocess
+        ti_context = make_ti_context().model_copy(update=resumed)
+        process.client.task_instances.start.return_value = ti_context
+        ti = TaskInstance(id=TI_ID, task_id="b", dag_id="c", run_id="d", try_number=1, dag_version_id=uuid7())
+        process._on_child_started(ti=ti, dag_rel_path="d.py", bundle_info=FAKE_BUNDLE, sentry_integration="")
+
+        process._handle_request(msg, structlog.get_logger(), req_id=1)
+        process._exit_code = 0
+        process.update_task_state_if_needed()
+
+        api_call = getattr(process.client.task_instances, api_method)
+        assert api_call.call_args.kwargs["rendered_map_index"] is reported
+
+    def test_failed_set_rendered_map_index_is_not_reported_with_final_message(self, watched_subprocess):
         process, _ = watched_subprocess
         log = structlog.get_logger()
-
-        process._handle_request(SetRenderedMapIndex(rendered_map_index="early label"), log, req_id=1)
-        process._handle_request(msg, log, req_id=2)
-
-        assert process._rendered_map_index == "early label"
-
-    def test_failed_set_rendered_map_index_is_not_remembered(self, watched_subprocess):
-        process, _ = watched_subprocess
         process.client.task_instances.set_rendered_map_index.side_effect = httpx2.ConnectError("refused")
 
         with pytest.raises(httpx2.ConnectError):
             process._handle_set_rendered_map_index(
-                SetRenderedMapIndex(rendered_map_index="label"), structlog.get_logger(), req_id=1
+                SetRenderedMapIndex(rendered_map_index="label"), log, req_id=1
             )
+        process._handle_request(SucceedTask(end_date=timezone.parse("2024-10-31T12:00:00Z")), log, req_id=2)
 
-        assert process._rendered_map_index is None
+        assert process.client.task_instances.succeed.call_args.kwargs["rendered_map_index"] is None
 
     def test_failed_finish_retains_pending_report(self, watched_subprocess, mocker):
         process, _ = watched_subprocess
@@ -5485,6 +5517,31 @@ class TestInProcessTestSupervisor:
             retry_reason=None,
         )
         client.task_instances.finish.assert_not_called()
+
+    def test_keeps_the_rendered_map_index_of_a_try_that_resumed(self, make_ti_context, mocker):
+        client = mocker.Mock(spec=sdk_client.Client)
+        client.task_instances = mocker.create_autospec(sdk_client.TaskInstanceOperations, instance=True)
+        client.task_instances.start.return_value = make_ti_context(task_reschedule_count=1)
+
+        class PassingOperator(BaseOperator):
+            def execute(self, context):
+                return None
+
+        with DAG(dag_id="test_dag"):
+            task = PassingOperator(task_id="passing")
+        ti = TaskInstance(
+            id=uuid7(),
+            dag_version_id=uuid7(),
+            dag_id="test_dag",
+            task_id=task.task_id,
+            run_id="test_run",
+            try_number=1,
+            queue="default",
+        )
+
+        InProcessTestSupervisor.start(what=ti, task=task, client=client)
+
+        assert client.task_instances.succeed.call_args.kwargs["rendered_map_index"] is NOTSET
 
     @pytest.mark.parametrize("finalization_error", [RuntimeError, KeyboardInterrupt])
     def test_pending_retry_is_reported_when_finalization_raises(
