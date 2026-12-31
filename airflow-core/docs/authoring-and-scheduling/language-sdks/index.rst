@@ -367,16 +367,8 @@ the Python Dag file. The scheduler treats a stub like any other task.
 
     my_pipeline()
 
-The ``queue`` parameter determines which coordinator handles the task. Scheduling arguments such as
-``retries``, ``pool`` and ``trigger_rule`` work as they do on a Python task. Stub tasks do not support every
-task feature. The :ref:`compatibility matrix <language-sdks/compat-matrix>` shows which language SDKs support
-features such as task callbacks and asset ``outlets``.
-
-A stub task runs only its implementation in the target language, so it does not support ``pre_execute``,
-``post_execute`` or ``retry_policy``, including values from ``default_args``. Setting ``pre_execute`` or
-``post_execute`` causes an import error. ``@task.run_if`` and ``@task.skip_if`` set ``pre_execute``, so using
-either on a stub is also an import error. To ignore a ``default_args`` value, pass the same argument to
-``@task.stub`` as ``None``, for example ``@task.stub(pre_execute=None)``. Use ``retries`` to retry a stub task.
+The ``queue`` parameter determines which coordinator handles the task. Stub tasks do not support
+``pre_execute``, ``post_execute`` or ``retry_policy``, including values set in ``default_args``.
 
 A stub task that sets no ``execution_timeout`` uses the
 :ref:`[core] default_task_execution_timeout <config:core__default_task_execution_timeout>` of the worker that
