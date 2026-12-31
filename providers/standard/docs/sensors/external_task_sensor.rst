@@ -62,6 +62,23 @@ Also for this action you can use sensor in the deferrable mode:
     :end-before: [END howto_external_task_async_sensor]
 
 
+Choosing the logical date to wait for
+-------------------------------------
+By default the sensor waits for the run of the other Dag that has the same logical date as its own run. Use the
+templated ``logical_date`` parameter to wait for a different one. It accepts a datetime or an ISO 8601 string, so
+the date can come from a macro, a Dag param or an XCom:
+
+.. code-block:: python
+
+    ExternalTaskSensor(
+        task_id="wait_for_upstream",
+        external_dag_id="upstream_dag",
+        external_task_id="load",
+        logical_date="{{ params.upstream_logical_date or data_interval_end }}",
+    )
+
+``logical_date`` cannot be combined with ``execution_delta`` or ``execution_date_fn``.
+
 ExternalTaskSensor with mapped tasks
 ------------------------------------
 With ``external_task_ids``, a mapped task (dynamic task mapping) counts as done only when all of its map
