@@ -1003,8 +1003,8 @@ def _confirm_drop_archives(*, tables: list[str]) -> None:
     if len(tables) > 3:
         show_tables = ask_yesno("Show tables that will be dropped? (y/n): ")
         if show_tables:
-            for table in tables:
-                print(f"  {table}")
+            for table_name in tables:
+                print(f"  {table_name}")
             print("\n")
     answer = input("Enter 'drop archived tables' (without quotes) to proceed.\n").strip()
     if answer != "drop archived tables":

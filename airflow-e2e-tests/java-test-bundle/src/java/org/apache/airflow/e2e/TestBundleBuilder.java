@@ -32,7 +32,8 @@ import org.jetbrains.annotations.NotNull;
 /**
  * Bundle for the runner-behaviour E2E tests: deliberately broken task classes that exercise
  * instantiation failures, tasks that round-trip Airflow Variables and task state through the
- * supervisor, and tasks that run until Airflow asks them to stop.
+ * supervisor, tasks that run until Airflow asks them to stop, and the task of a Python Dag whose
+ * stub is a Dag result.
  */
 public class TestBundleBuilder implements BundleBuilder {
   public static class MissingNoArgConstructor implements Task {
@@ -143,6 +144,16 @@ public class TestBundleBuilder implements BundleBuilder {
     }
   }
 
+  /**
+   * The task of {@code java_dag_result_stub}. The Python Dag marks its stub with {@code @result}, so
+   * its value is the Dag run's result with no change here.
+   */
+  public static class Summarize implements Task {
+    public void execute(@NotNull Context context, Client client) {
+      client.setXCom(Map.of("ok", true));
+    }
+  }
+
   @NotNull
   @Override
   public Iterable<DagDef> getDags() {
@@ -155,7 +166,9 @@ public class TestBundleBuilder implements BundleBuilder {
     taskState.addTask("roundtrip_task_state", RoundtripTaskState.class);
     var stopRequest = new DagDef("java_stop_request");
     stopRequest.addTask("wait_for_stop_request", WaitForStopRequest.class);
-    return List.of(uninstantiable, variableWrite, taskState, stopRequest);
+    var dagResultStub = new DagDef("java_dag_result_stub");
+    dagResultStub.addTask("summarize", Summarize.class);
+    return List.of(uninstantiable, variableWrite, taskState, stopRequest, dagResultStub);
   }
 
   public static void main(String[] args) {

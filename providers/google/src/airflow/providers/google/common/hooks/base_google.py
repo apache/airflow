@@ -624,7 +624,7 @@ class GoogleBaseHook(BaseHook):
         """Provide a mechanism to repeat requests in response to exceeding a temporary quota limit."""
 
         def decorator(func: Callable):
-            default_kwargs = {
+            default_kwargs: dict[str, Any] = {
                 "wait": tenacity.wait_exponential(multiplier=1, max=100),
                 "retry": retry_if_temporary_quota(),
                 "before": tenacity.before_log(log, logging.DEBUG),
@@ -640,7 +640,7 @@ class GoogleBaseHook(BaseHook):
         """Provide a mechanism to repeat requests in response to operation in progress (HTTP 409) limit."""
 
         def decorator(func: T):
-            default_kwargs = {
+            default_kwargs: dict[str, Any] = {
                 "wait": tenacity.wait_exponential(multiplier=1, max=300),
                 "retry": retry_if_operation_in_progress(),
                 "before": tenacity.before_log(log, logging.DEBUG),
@@ -656,7 +656,7 @@ class GoogleBaseHook(BaseHook):
         """Provide a mechanism to repeat requests in response to a temporary refresh credential issue."""
 
         def decorator(func: T):
-            default_kwargs = {
+            default_kwargs: dict[str, Any] = {
                 "wait": tenacity.wait_exponential(multiplier=1, max=5),
                 "stop": tenacity.stop_after_attempt(3),
                 "retry": retry_if_temporary_refresh_credentials(),

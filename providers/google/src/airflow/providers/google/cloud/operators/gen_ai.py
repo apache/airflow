@@ -679,7 +679,6 @@ class GenAIGeminiGetBatchJobOperator(GoogleCloudBaseOperator):
 
     :param project_id: Required. The ID of the Google Cloud project that the service belongs to.
     :param location: Required. The ID of the Google Cloud location that the service belongs to.
-    :param model: Required. The name of the publisher model to use for Batch job.
     :param gemini_api_key: Optional. Key to interact with the Gemini Developer API. Required when
         ``use_vertex_ai`` is False.
     :param job_name: Required. Name of the batch job.
@@ -755,7 +754,6 @@ class GenAIGeminiListBatchJobsOperator(GoogleCloudBaseOperator):
 
     :param project_id: Required. The ID of the Google Cloud project that the service belongs to.
     :param location: Required. The ID of the Google Cloud location that the service belongs to.
-    :param model: Required. The name of the publisher model to use for Batch job.
     :param gemini_api_key: Optional. Key to interact with the Gemini Developer API. Required when
         ``use_vertex_ai`` is False.
     :param gcp_conn_id: The connection ID to use connecting to Google Cloud.
@@ -841,7 +839,6 @@ class GenAIGeminiDeleteBatchJobOperator(GoogleCloudBaseOperator):
 
     :param project_id: Required. The ID of the Google Cloud project that the service belongs to.
     :param location: Required. The ID of the Google Cloud location that the service belongs to.
-    :param model: Required. The name of the publisher model to use for Batch job.
     :param gemini_api_key: Optional. Key to interact with the Gemini Developer API. Required when
         ``use_vertex_ai`` is False.
     :param job_name: Required. Name of the batch job.
@@ -923,7 +920,6 @@ class GenAIGeminiCancelBatchJobOperator(GoogleCloudBaseOperator):
 
     :param project_id: Required. The ID of the Google Cloud project that the service belongs to.
     :param location: Required. The ID of the Google Cloud location that the service belongs to.
-    :param model: Required. The name of the publisher model to use for Batch job.
     :param gemini_api_key: Optional. Key to interact with the Gemini Developer API. Required when
         ``use_vertex_ai`` is False.
     :param job_name: Required. Name of the batch job.

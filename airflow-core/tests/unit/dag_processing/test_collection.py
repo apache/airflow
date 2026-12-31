@@ -920,10 +920,10 @@ class TestAssetModelOperation:
                 id="name-ref",
             ),
             pytest.param(
-                Asset.ref(uri="foo://1"),
+                Asset.ref(uri="foo://bucket/1"),
                 DagScheduleAssetUriReference,
                 (DagScheduleAssetUriReference.uri, DagScheduleAssetUriReference.dag_id),
-                [("foo://1", "test")],
+                [("foo://bucket/1", "test")],
                 id="uri-ref",
             ),
         ],
@@ -2550,7 +2550,7 @@ class TestPartitionMapperInfoSync:
         """Cover regular Asset, name ref, and uri ref entries in partition_mapper_info."""
         rollup_asset = Asset(uri="s3://bucket/rollup", name="rollup")
         name_ref = Asset.ref(name="ref_by_name")
-        uri_ref = Asset.ref(uri="s3://ref")
+        uri_ref = Asset.ref(uri="s3://bucket/ref")
         rollup_mapper = RollupMapper(upstream_mapper=StartOfDayMapper(), window=DayWindow())
 
         with dag_maker(
@@ -2571,12 +2571,12 @@ class TestPartitionMapperInfoSync:
         assert dag_model.partition_mapper_info == [
             {"name": "rollup", "uri": "s3://bucket/rollup", "is_rollup": True},
             {"name": "ref_by_name", "is_rollup": True},
-            {"uri": "s3://ref", "is_rollup": True},
+            {"uri": "s3://bucket/ref", "is_rollup": True},
         ]
         assert dag_model.has_rollup_mappers is True
         assert dag_model.is_rollup_asset(name="rollup", uri="s3://bucket/rollup") is True
         assert dag_model.is_rollup_asset(name="ref_by_name", uri="") is True
-        assert dag_model.is_rollup_asset(name="", uri="s3://ref") is True
+        assert dag_model.is_rollup_asset(name="", uri="s3://bucket/ref") is True
 
     def test_partitioned_dag_with_default_rollup_mapper(self, dag_maker, session):
         """

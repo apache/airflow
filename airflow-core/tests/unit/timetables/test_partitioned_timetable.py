@@ -175,7 +175,7 @@ class TestPartitionedAssetTimetable:
 
     def test_partition_mapper_info_handles_asset_refs(self):
         ref_by_name = ensure_serialized_asset(Asset.ref(name="ref_by_name"))
-        ref_by_uri = ensure_serialized_asset(Asset.ref(uri="s3://ref"))
+        ref_by_uri = ensure_serialized_asset(Asset.ref(uri="s3://bucket/ref"))
         timetable = PartitionedAssetTimetable(
             assets=[ref_by_name, ref_by_uri],
             partition_mapper_config={
@@ -187,7 +187,7 @@ class TestPartitionedAssetTimetable:
         info = timetable.partition_mapper_info
         assert info == [
             {"name": "ref_by_name", "is_rollup": True},
-            {"uri": "s3://ref", "is_rollup": False},
+            {"uri": "s3://bucket/ref", "is_rollup": False},
         ]
 
     def test_serialize(self):

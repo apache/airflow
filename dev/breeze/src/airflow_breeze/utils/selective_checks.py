@@ -685,6 +685,7 @@ CI_FILE_GROUP_MATCHES: HashableDict[FileGroupForCi] = HashableDict(
             r"^scripts/cov/.*\.py$",
             r"^scripts/tools/.*\.py$",
             r"^scripts/tests/.*\.py$",
+            r"^(go|java|ts)-sdk/AGENTS\.md$",
         ],
         # Deprecated providers and the providers that their old import paths redirect to.
         FileGroupForCi.DEPRECATED_PROVIDERS_FILES: [

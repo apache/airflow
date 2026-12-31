@@ -26,6 +26,7 @@ import re
 import shutil
 import sys
 import tempfile
+import venv
 import warnings
 from collections import namedtuple
 from collections.abc import Generator
@@ -1998,7 +1999,7 @@ class _SubprocessBehaviourTests:
 
     Argument pickling, string args, environment handling, error propagation and result
     return all live in ``_BasePythonVirtualenvOperator._execute_python_callable_in_subprocess``.
-    They need a real interpreter subprocess but no virtualenv, so they run once, on
+    They need a real interpreter subprocess, so they run once, on
     ``ExternalPythonOperator``; the virtualenv-specific classes only test what differs.
     """
 
@@ -2011,10 +2012,13 @@ class _SubprocessBehaviourTests:
 
     def test_fail_with_message(self):
         def f():
-            raise RuntimeError("Custom error message")
+            import os
 
+            raise RuntimeError(os.environ["ERROR_MESSAGE"])
+
+        # An Airflow subprocess still needs the supervisor socket when it starts with a clean environment.
         with pytest.raises(AirflowException, match="Custom error message"):
-            self.run_as_task(f)
+            self.run_as_task(f, inherit_env=False, env_vars={"ERROR_MESSAGE": "Custom error message"})
 
     def test_string_args(self):
         def f():
@@ -2087,47 +2091,32 @@ class _SubprocessBehaviourTests:
             )
             assert ti.state == expected_state
 
-    def test_environment_variables(self):
-        def f():
-            import os
-
-            return os.environ["MY_ENV_VAR"]
-
-        ti = self.run_as_task(f, env_vars={"MY_ENV_VAR": "ABCDE"}, return_ti=True)
-        assert self._pull_xcom(ti) == "ABCDE"
-
-    def test_environment_variables_with_inherit_env_true(self, monkeypatch):
-        monkeypatch.setenv("MY_ENV_VAR", "QWERT")
-
-        def f():
-            import os
-
-            return os.environ["MY_ENV_VAR"]
-
-        ti = self.run_as_task(f, inherit_env=True, return_ti=True)
-        assert self._pull_xcom(ti) == "QWERT"
-
-    def test_environment_variables_with_inherit_env_false(self, monkeypatch):
-        monkeypatch.setenv("MY_ENV_VAR", "TYUIO")
+    @pytest.mark.parametrize(
+        ("kwargs", "expected"),
+        [
+            pytest.param({"env_vars": {"CHILD_VAR": "child"}}, ["parent", "child"], id="explicit"),
+            pytest.param({"inherit_env": True}, ["parent", None], id="inherit"),
+            pytest.param({"inherit_env": False}, [None, None], id="no-inherit"),
+            pytest.param(
+                {"env_vars": {"PARENT_VAR": "child"}, "inherit_env": True}, ["child", None], id="override"
+            ),
+        ],
+    )
+    def test_environment_variables(self, monkeypatch, tmp_path, kwargs, expected):
+        monkeypatch.setenv("PARENT_VAR", "parent")
+        monkeypatch.delenv("CHILD_VAR", raising=False)
+        # A clean interpreter avoids importing Airflow and reconnecting to the supervisor just to read os.environ.
+        venv.create(tmp_path, with_pip=False)
 
         def f():
             import os
 
-            return os.environ["MY_ENV_VAR"]
+            return [os.getenv("PARENT_VAR"), os.getenv("CHILD_VAR")]
 
-        with pytest.raises(AirflowException):
-            self.run_as_task(f, inherit_env=False)
-
-    def test_environment_variables_overriding(self, monkeypatch):
-        monkeypatch.setenv("MY_ENV_VAR", "ABCDE")
-
-        def f():
-            import os
-
-            return os.environ["MY_ENV_VAR"]
-
-        ti = self.run_as_task(f, env_vars={"MY_ENV_VAR": "EFGHI"}, inherit_env=True, return_ti=True)
-        assert self._pull_xcom(ti) == "EFGHI"
+        ti = self.run_as_task(
+            f, python=str(tmp_path / "bin" / "python"), expect_airflow=False, return_ti=True, **kwargs
+        )
+        assert self._pull_xcom(ti) == expected
 
 
 # when venv tests are run in parallel to other test they create new processes and this might take
@@ -2141,7 +2130,7 @@ class TestExternalPythonOperator(_SubprocessBehaviourTests, _VenvTestBase):
 
     @staticmethod
     def default_kwargs(*, python_version=DEFAULT_PYTHON_VERSION, **kwargs):
-        kwargs["python"] = sys.executable
+        kwargs.setdefault("python", sys.executable)
         return kwargs
 
     @mock.patch("pickle.loads", autospec=True)

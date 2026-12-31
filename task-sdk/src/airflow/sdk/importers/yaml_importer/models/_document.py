@@ -29,6 +29,7 @@ from pydantic import (
     Discriminator,
     Field,
     PrivateAttr,
+    StrictBool,
     StrictStr,
     Tag,
     ValidationInfo,
@@ -37,6 +38,8 @@ from pydantic import (
 )
 
 from airflow.sdk.bases.xcom import BaseXCom
+from airflow.sdk.definitions.taskgroup import TaskGroup
+from airflow.sdk.importers.yaml_importer.coercion import FieldCoercer
 from airflow.sdk.importers.yaml_importer.models._mapping import (
     ExpandPlaceholder,
     ExpandRef,
@@ -50,19 +53,26 @@ from airflow.sdk.importers.yaml_importer.models._values import (
     IMPORT_KEY,
     ArgRef,
     ConstRef,
+    DocumentString,
+    EnvsubRef,
     FileRef,
     ImportRef,
     Literal,
+    MappedArgRef,
+    NonEmptyDocumentString,
     TemplateRef,
     Value,
     XComRef,
     _as_exclusive_union,
+    _ExclusiveUnionSchema,
     _get_marker_key,
     _get_marker_tag,
     _is_reserved_key,
     _iter_value_xcom_refs,
     _Misplaced,
+    _resolve_document_string,
     _value_discriminator,
+    resolve_untyped_argument,
 )
 
 if TYPE_CHECKING:
@@ -112,6 +122,7 @@ def _handler_argument_discriminator(v: Any) -> str:
 OperatorArgumentValue = Annotated[
     Annotated[ArgRef, Tag(ArgRef._marker_keys[0])]
     | Annotated[ConstRef, Tag(ConstRef._marker_keys[0])]
+    | Annotated[EnvsubRef, Tag(EnvsubRef._marker_keys[0])]
     | Annotated[ExpandRef, Tag(ExpandRef._marker_keys[0])]
     | Annotated[FileRef, Tag(FileRef._marker_keys[0])]
     | Annotated[ImportRef, Tag(ImportRef._marker_keys[0])]
@@ -126,6 +137,7 @@ OperatorArgumentValue = Annotated[
 HandlerArgumentValue = Annotated[
     Annotated[ArgRef, Tag(ArgRef._marker_keys[0])]
     | Annotated[ConstRef, Tag(ConstRef._marker_keys[0])]
+    | Annotated[EnvsubRef, Tag(EnvsubRef._marker_keys[0])]
     | Annotated[ExpandPlaceholder, Tag(ExpandPlaceholder._marker_keys[0])]
     | Annotated[ExpandRef, Tag(ExpandRef._marker_keys[0])]
     | Annotated[FileRef, Tag(FileRef._marker_keys[0])]
@@ -138,13 +150,20 @@ HandlerArgumentValue = Annotated[
 
 
 def _group_argument_discriminator(v: Any) -> str:
-    """Route a group argument's whole value; it may also be ``$arg``."""
-    return _get_marker_tag(v, (ArgRef,)) or _value_discriminator(v)
+    """
+    Route a group argument's whole value.
+
+    The value may also be ``$arg``, ``$expand`` or ``{$: expand}``.
+    """
+    return _get_marker_tag(v, (ArgRef, ExpandRef, ExpandPlaceholder)) or _value_discriminator(v)
 
 
 GroupArgumentValue = Annotated[
     Annotated[ArgRef, Tag(ArgRef._marker_keys[0])]
     | Annotated[ConstRef, Tag(ConstRef._marker_keys[0])]
+    | Annotated[EnvsubRef, Tag(EnvsubRef._marker_keys[0])]
+    | Annotated[ExpandPlaceholder, Tag(ExpandPlaceholder._marker_keys[0])]
+    | Annotated[ExpandRef, Tag(ExpandRef._marker_keys[0])]
     | Annotated[FileRef, Tag(FileRef._marker_keys[0])]
     | Annotated[ImportRef, Tag(ImportRef._marker_keys[0])]
     | Annotated[TemplateRef, Tag(TemplateRef._marker_keys[0])]
@@ -161,6 +180,14 @@ def _get_arguments_key(task: Mapping[str, Any]) -> str:
     return "run" if task.get("run") is not None else "with"
 
 
+def _move_expand_key(data: dict[str, Any], name: str) -> dict[str, Any]:
+    """Move the ``$expand`` key of *data*'s arguments under *name* to *data*."""
+    args = dict(data[name])
+    if (source := args.pop(EXPAND_KEY)) is None:
+        raise ValueError(f"$expand in {name!r} needs a source to expand over")
+    return {**data, EXPAND_KEY: source, name: args}
+
+
 def _extract_expand_kwargs(data: dict[str, Any]) -> dict[str, Any]:
     """Move the ``$expand`` key out of ``with:`` or ``run:``, and reject any other ``$`` key there."""
     if EXPAND_KEY in data:
@@ -175,11 +202,7 @@ def _extract_expand_kwargs(data: dict[str, Any]) -> dict[str, Any]:
         if EXPAND_KEY in args:
             if name != arguments_key:
                 raise ValueError("a 'run:' task takes $expand under 'run:', not 'with:'")
-            if args[EXPAND_KEY] is None:
-                raise ValueError(f"$expand in {name!r} needs a source to expand over")
-            args = dict(args)
-            data[EXPAND_KEY] = args.pop(EXPAND_KEY)
-            data[name] = args
+            data = _move_expand_key(data, name)
     return data
 
 
@@ -211,13 +234,13 @@ class Task(BaseModel):
     ``EmptyOperator``. Unknown keys pass through untyped as operator arguments.
     """
 
-    id_: str = Field(alias="id", min_length=1, title="Task ID", json_schema_extra={"pattern": r"^[^.]"})
-    needs: list[str] = Field(default_factory=list)
-    extends: list[str] = Field(default_factory=list, title="Template names")
+    id_: NonEmptyDocumentString = Field(alias="id", title="Task ID", json_schema_extra={"pattern": r"^[^.]"})
+    needs: list[DocumentString] = Field(default_factory=list)
+    extends: list[DocumentString] = Field(default_factory=list, title="Template names")
     with_: dict[str, OperatorArgumentValue] = Field(
         default_factory=dict, alias="with", title="Operator arguments"
     )
-    uses: str | None = Field(default=None, min_length=1, title="Operator class")
+    uses: NonEmptyDocumentString | None = Field(default=None, title="Operator class")
     run: dict[str, HandlerArgumentValue] | None = Field(default=None, title="Task handler arguments")
     expand_kwargs: KwargsSource | None = Field(
         default=None,
@@ -279,7 +302,10 @@ class Task(BaseModel):
         if self.run is not None:
             placeholders = [k for k, v in self.run.items() if isinstance(v, ExpandPlaceholder)]
             if placeholders and self.expand_kwargs is None:
-                raise ValueError(f"{placeholders} are {{$: expand}}, but 'run:' has no $expand key")
+                raise ValueError(
+                    f"{placeholders} are {{$: expand}}, but 'run:' has no $expand key; "
+                    f"to read an argument of an enclosing group, use {{$arg: name}}"
+                )
             if self.expand_kwargs is not None and not placeholders:
                 raise ValueError("a 'run:' task with an $expand key needs at least one {$: expand} argument")
         if self.expand_kwargs is not None and (
@@ -349,7 +375,7 @@ class Task(BaseModel):
     def iter_xcom_refs(self) -> Iterator[XComRef]:
         """Yield every XCom reference in the task's arguments, nested and expanded ones included."""
         for value in itertools.chain(self.with_.values(), (self.run or {}).values()):
-            if isinstance(value, ExpandRef):
+            if isinstance(value, (ExpandRef, MappedArgRef)):
                 yield from value.iter_xcom_refs()
             elif isinstance(value, (XComRef, Literal)):
                 yield from _iter_value_xcom_refs(value)
@@ -375,7 +401,7 @@ class Task(BaseModel):
         schema = handler(core_schema)
         schema["not"] = {
             "allOf": [
-                {"required": ["uses"], "properties": {"uses": {"type": "string"}}},
+                {"required": ["uses"], "properties": {"uses": {"type": ["string", "object"]}}},
                 {"required": ["run"], "properties": {"run": {"type": "object"}}},
             ]
         }
@@ -393,8 +419,7 @@ class Task(BaseModel):
         }
         properties["uses"] = {
             "title": properties["uses"]["title"],
-            "type": ["string", "null"],
-            "minLength": 1,
+            "oneOf": _as_exclusive_union(properties["uses"])["oneOf"],
         }
         properties["run"] = {
             "additionalProperties": properties["run"]["anyOf"][0]["additionalProperties"],
@@ -403,15 +428,20 @@ class Task(BaseModel):
             "title": properties["run"]["title"],
             "type": ["object", "null"],
         }
-        properties["extends"] = _EXTENDS_SCHEMA | {"title": properties["extends"]["title"]}
+        _allow_single_extends(properties)
         properties["group"] = False  # An item with group: is a group, so the two are disjoint.
 
         return schema
 
 
-_EXTENDS_SCHEMA: JsonSchemaValue = {
-    "oneOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}}],
-}
+def _allow_single_extends(properties: dict[str, JsonSchemaValue]) -> None:
+    """Accept one bare template name as ``extends`` in *properties*, besides a list."""
+    names = properties["extends"]["items"]
+    properties["extends"] = {
+        "title": properties["extends"]["title"],
+        "oneOf": [*names["oneOf"], {"type": "array", "items": names}],
+    }
+
 
 GROUP_DISPLAY_ARGS = ("tooltip", "group_display_name", "doc_md", "ui_color", "ui_fgcolor", "prefix_group_id")
 
@@ -426,9 +456,11 @@ _REJECTED_GROUP_KEYS = {
 
 
 def _check_doc_md(value: Any) -> Any:
-    """Reject a marker other than ``$f`` as a ``doc_md``."""
-    if (key := _get_marker_key(value)) is not None and key not in FileRef._marker_keys:
-        raise ValueError(f"doc_md is a string or a $f, not {key}")
+    """Resolve ``$envsub`` and ``$const`` as a ``doc_md``, and reject another marker than ``$f``."""
+    if (key := _get_marker_key(value)) in (*EnvsubRef._marker_keys, *ConstRef._marker_keys):
+        return _resolve_document_string(value)
+    if key is not None and key not in FileRef._marker_keys:
+        raise ValueError(f"doc_md takes a string, $f, $envsub or $const, not {key}")
     return value
 
 
@@ -440,9 +472,51 @@ def _doc_md_discriminator(v: Any) -> str:
 DocMd = Annotated[
     Annotated[FileRef, Tag(FileRef._marker_keys[0])] | Annotated[StrictStr, Tag(_LITERAL_TAG)],
     Discriminator(_doc_md_discriminator),
-    BeforeValidator(_check_doc_md),
+    BeforeValidator(
+        _check_doc_md,
+        json_schema_input_type=Annotated[DocumentString | FileRef, _ExclusiveUnionSchema],
+    ),
 ]
 """The Dag's or a group's ``doc_md``: the Markdown as written, or a ``$f`` that reads it from a file."""
+
+_GROUP_ID_PATTERN = r"^[\w-]+$"
+
+GroupId = Annotated[
+    str,
+    Field(min_length=1, pattern=_GROUP_ID_PATTERN),
+    BeforeValidator(
+        _resolve_document_string,
+        json_schema_input_type=Annotated[
+            Annotated[str, Field(min_length=1, pattern=_GROUP_ID_PATTERN)] | EnvsubRef | ConstRef,
+            _ExclusiveUnionSchema,
+        ],
+    ),
+]
+
+
+def _resolve_display_arg(value: Any, info: ValidationInfo) -> Any:
+    """Resolve ``$envsub`` and ``$const`` in a display argument, as ``TaskGroup`` types it."""
+    if info.field_name is None:  # Never: this only validates fields.
+        raise TypeError("a display argument is a field of a group")
+    return FieldCoercer.for_class(TaskGroup).coerce(
+        info.field_name, resolve_untyped_argument(value, reject_others=True)
+    )
+
+
+DisplayString = Annotated[
+    StrictStr,
+    BeforeValidator(
+        _resolve_display_arg,
+        json_schema_input_type=Annotated[str | EnvsubRef | ConstRef, _ExclusiveUnionSchema],
+    ),
+]
+DisplayBool = Annotated[
+    StrictBool,
+    BeforeValidator(
+        _resolve_display_arg,
+        json_schema_input_type=Annotated[bool | EnvsubRef | ConstRef, _ExclusiveUnionSchema],
+    ),
+]
 
 
 class Group(BaseModel):
@@ -453,17 +527,24 @@ class Group(BaseModel):
     Unlike a task, a group passes nothing through, so any other key is an error.
     """
 
-    group_id: str = Field(alias="group", min_length=1, pattern=r"^[\w-]+$", title="Group ID")
+    group_id: GroupId = Field(alias="group", title="Group ID")
     tasks: list[TaskItem] = Field(default_factory=list, title="Tasks and groups")
-    needs: list[str] = Field(default_factory=list)
-    extends: list[str] = Field(default_factory=list, title="Template names")
+    needs: list[DocumentString] = Field(default_factory=list)
+    extends: list[DocumentString] = Field(default_factory=list, title="Template names")
     with_: dict[str, GroupArgumentValue] = Field(default_factory=dict, alias="with", title="Group arguments")
-    tooltip: str = Field(default="", strict=True)
-    group_display_name: str = Field(default="", strict=True)
+    expand_kwargs: KwargsSource | None = Field(
+        default=None,
+        serialization_alias=EXPAND_KEY,
+        validation_alias=AliasChoices(EXPAND_KEY),
+        title="Keyword arguments to expand over",
+    )
+    """The ``$expand`` key of ``with:``, so ``with:`` stays an argument map."""
+    tooltip: DisplayString = ""
+    group_display_name: DisplayString = ""
     doc_md: DocMd = ""
-    ui_color: str = Field(default="CornflowerBlue", strict=True)
-    ui_fgcolor: str = Field(default="#000", strict=True)
-    prefix_group_id: bool = Field(default=True, strict=True)
+    ui_color: DisplayString = "CornflowerBlue"
+    ui_fgcolor: DisplayString = "#000"
+    prefix_group_id: DisplayBool = True
 
     _dag_group_id: str | None = PrivateAttr(default=None)
 
@@ -486,11 +567,48 @@ class Group(BaseModel):
             raise ValueError(
                 f"group {data.get('group')!r}: {callbacks} are not supported; put callbacks on its tasks"
             )
-        if isinstance(args := data.get("with"), dict) and (
-            reserved := sorted(k for k in args if _is_reserved_key(k))
-        ):
+        if EXPAND_KEY in data:
+            raise ValueError(f"group {data.get('group')!r}: $expand goes under 'with:', not at group level")
+        if not isinstance(args := data.get("with"), dict):
+            return data
+        if reserved := sorted(k for k in args if _is_reserved_key(k) and k != EXPAND_KEY):
             raise ValueError(f"group {data.get('group')!r}: unexpected key {reserved[0]!r} in 'with:'")
+        if EXPAND_KEY in args:
+            data = _move_expand_key(data, "with")
         return data
+
+    @model_validator(mode="after")
+    def _check_mapping(self):
+        where = f"group {self.group_id!r}"
+        expanded = [k for k, v in self.with_.items() if isinstance(v, ExpandRef)]
+        placeholders = [k for k, v in self.with_.items() if isinstance(v, ExpandPlaceholder)]
+        if self.expand_kwargs is not None and expanded:
+            raise ValueError(f"{where} may not use both the $expand key and $expand on arguments {expanded}")
+        if placeholders and self.expand_kwargs is None:
+            raise ValueError(f"{where}: {placeholders} are {{$: expand}}, but 'with:' has no $expand key")
+        if self.expand_kwargs is not None and not placeholders:
+            raise ValueError(f"{where}: an $expand key needs at least one {{$: expand}} argument in 'with:'")
+        if defaulted := [
+            k for k, v in self.with_.items() if isinstance(v, ExpandPlaceholder) and v.has_default
+        ]:
+            raise ValueError(
+                f"{where}: {defaulted} cannot have a default; "
+                f"each element of the group's $expand fills every {{$: expand}} argument"
+            )
+        if isinstance(self.expand_kwargs, KwargsListSource):
+            for row in self.expand_kwargs.root:
+                # A task reads an element's value as it is, so nothing in a row is rendered or resolved.
+                if isinstance(row, Literal) and any(
+                    v.build_marker_flags().needs_render for v in row.root.values()
+                ):
+                    raise ValueError(
+                        f"{where}: a literal $expand row of a group cannot hold $t or $x; "
+                        f"expand over an $x that returns the rows instead"
+                    )
+        for ref in self.iter_expand_xcom_refs():
+            if ref.key != BaseXCom.XCOM_RETURN_KEY:
+                raise ValueError(f"cannot expand over a non-return XCom ({ref.target!r}, key {ref.key!r})")
+        return self
 
     @model_validator(mode="after")
     def _check_not_empty(self):
@@ -506,11 +624,20 @@ class Group(BaseModel):
     def set_dag_id(self, dag_id: str) -> None:
         self._dag_group_id = dag_id
 
+    def iter_expand_xcom_refs(self) -> Iterator[XComRef]:
+        """Yield every XCom reference the group expands over."""
+        for value in self.with_.values():
+            if isinstance(value, ExpandRef):
+                yield from value.iter_xcom_refs()
+        if (source := self.expand_kwargs) is not None:
+            yield from source.iter_xcom_refs()
+
     def iter_xcom_refs(self) -> Iterator[XComRef]:
-        """Yield every XCom reference in the group's own arguments."""
+        """Yield each XCom reference in the group's arguments, mapped or not."""
         for value in self.with_.values():
             if isinstance(value, (XComRef, Literal)):
                 yield from _iter_value_xcom_refs(value)
+        yield from self.iter_expand_xcom_refs()
 
     def get_display_args(self) -> dict[str, Any]:
         """Return the display arguments written on the group, to pass to ``TaskGroup``."""
@@ -522,8 +649,10 @@ class Group(BaseModel):
     ) -> JsonSchemaValue:
         schema = handler(core_schema)
         properties = schema["properties"]
-        properties["extends"] = _EXTENDS_SCHEMA | {"title": properties["extends"]["title"]}
-        properties["with"]["propertyNames"] = {"not": {"pattern": r"^\$"}}
+        _allow_single_extends(properties)
+        # The $expand key sits beside the arguments in with:.
+        properties["with"]["properties"] = {EXPAND_KEY: properties.pop(EXPAND_KEY)["anyOf"][0]}
+        properties["with"]["propertyNames"] = {"anyOf": [{"const": EXPAND_KEY}, {"not": {"pattern": r"^\$"}}]}
         _as_exclusive_union(properties["tasks"]["items"])
         return schema
 
@@ -572,13 +701,13 @@ class TaskTemplate(BaseModel):
 class TimetableSchedule(BaseModel):
     """A constructed timetable."""
 
-    uses: str = Field(min_length=1, title="Timetable class")
+    uses: NonEmptyDocumentString = Field(title="Timetable class")
     with_: dict[str, Any] = Field(default_factory=dict, alias="with", title="Timetable arguments")
 
     model_config = ConfigDict(extra="forbid")
 
 
-Schedule = str | None | TimetableSchedule
+Schedule = Annotated[DocumentString | None | TimetableSchedule, BeforeValidator(_resolve_document_string)]
 
 
 class DagDocument(BaseModel):
@@ -589,7 +718,7 @@ class DagDocument(BaseModel):
     """
 
     schema_: str = Field(alias="$schema", title="Dag format schema URL")
-    dag_id: str = Field(min_length=1, title="Dag ID")
+    dag_id: NonEmptyDocumentString = Field(title="Dag ID")
     schedule: Schedule = None
     templates: dict[str, TaskTemplate] = Field(default_factory=dict)
     tasks: list[TaskItem] = Field(default_factory=list)

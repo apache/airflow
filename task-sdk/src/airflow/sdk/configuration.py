@@ -264,7 +264,7 @@ def get_custom_secret_backend(worker_mode: bool = False):
     Uses SDK's conf instead of Core's conf.
     """
     # Lazy import to trigger __getattr__ and lazy initialization
-    from airflow.sdk.configuration import conf
+    from airflow.sdk.configuration import conf  # noqa: PLW0406
 
     return conf._get_custom_secret_backend(worker_mode=worker_mode)
 

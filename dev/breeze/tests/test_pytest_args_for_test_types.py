@@ -211,6 +211,15 @@ def test_pytest_args_for_regular_test_types(
     )
 
 
+def test_provider_pytest_args_do_not_leak_between_runs():
+    args = convert_test_type_to_pytest_args(test_group=GroupOfTests.PROVIDERS, test_type="Providers")
+    args.append("--skip-db-tests")
+
+    assert "--skip-db-tests" not in convert_test_type_to_pytest_args(
+        test_group=GroupOfTests.PROVIDERS, test_type="Providers"
+    )
+
+
 def test_pytest_args_for_provider_outside_checkout(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
 
