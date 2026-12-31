@@ -60,6 +60,8 @@ internal sealed class ArgBinding {
     override val fromDefault: Boolean = false,
     /** Whether [value] is the element a `map` still has to be applied to, which only the runtime can do. */
     val applyMap: Boolean = false,
+    /** Whether [value] is what the callables of a `map` returned: a Java object, not JSON. */
+    val fromMap: Boolean = false,
   ) : ArgBinding()
 
   /**

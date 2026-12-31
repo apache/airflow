@@ -88,6 +88,38 @@ internal class MappedLoopTest {
   }
 
   @Test
+  @DisplayName("Should let one task read every iteration of a loop task and every instance of a mapped task together")
+  fun shouldReadLoopAndMappedSequencesTogether() {
+    val dag =
+      DagDef("d").also { dag ->
+        Refs.record(dag, emptyList(), listOf("lp"), mapOf("lp" to 3)) {
+          val names = Refs.node<List<String>>("", def("names"))
+          val step = LoopTaskRef.of(Refs.node<Long>("lp", def("lp.step")))
+          val sizes = Refs.callMapped<Long>("", def("size"), listOf("name"), deps.expand(names))
+          Refs.call<Unit>("", Refs.readsSequences(def("reduce"), listOf("a", "b")), listOf("a", "b"), step, sizes)
+          Refs.callMapped<Unit>(
+            "",
+            Refs.readsSequences(def("each"), listOf("a", "b")),
+            listOf("name", "a", "b"),
+            deps.expand(names),
+            sizes,
+            step,
+          )
+        }
+      }
+    val data = serialized(dag)
+    assertEquals(
+      listOf(
+        mapOf("name" to "a", "kind" to "xcom", "task_id" to "lp.step"),
+        mapOf("name" to "b", "kind" to "sequence", "task_id" to "size"),
+      ),
+      task(data, "reduce")["_arg_bindings"],
+    )
+    val partial = ((task(data, "each")["partial_kwargs"] as Map<*, *>)["op_kwargs"] as Map<*, *>)["__var"] as Map<*, *>
+    assertEquals(setOf("a", "b"), partial.keys)
+  }
+
+  @Test
   @DisplayName("Should let a task outside the loop reduce a mapped body task, which waits for the gate")
   fun shouldReduceFromOutside() {
     val dag =

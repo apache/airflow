@@ -55,6 +55,14 @@ public final class MapFns {
     return parts -> parts.toString();
   }
 
+  public static MapFn<String, java.util.Map.Entry<String, Long>> entry() {
+    return name -> java.util.Map.entry(name, 1L);
+  }
+
+  public static MapFn<String, java.util.Optional<String>> optional() {
+    return java.util.Optional::of;
+  }
+
   public static MapFn<Integer, Integer> twice() {
     return i -> i * 2;
   }
@@ -115,6 +123,28 @@ public final class MapFns {
     @Override
     public String apply(Integer value) {
       return "int " + value;
+    }
+  }
+
+  /** A sub-interface that fixes MapFn's element type. */
+  public interface RowFn extends MapFn<Row, String> {}
+
+  /** Takes the element class through a sub-interface of MapFn. */
+  public static final class RowNameViaInterface implements RowFn {
+    @Override
+    public String apply(Row row) {
+      return row.name + "/" + row.size;
+    }
+  }
+
+  /** A generic base class that leaves MapFn's element type to its subclass. */
+  public abstract static class Labeler<T> implements MapFn<T, String> {}
+
+  /** Takes the element class through a generic base class. */
+  public static final class RowNameViaBase extends Labeler<Row> {
+    @Override
+    public String apply(Row row) {
+      return row.name + "|" + row.size;
     }
   }
 

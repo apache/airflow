@@ -8,6 +8,9 @@ These changes come with mapped tasks and affect Dags written for 1.0.0:
 - ``lit`` refuses a set that has no such order: one that mixes types, holds ``null`` beside other elements, or holds
   a list or a map. It also refuses a set holding two numbers Python counts as one, such as ``1`` and ``true`` or
   ``1`` and ``1.0``. Pass a ``List`` instead.
+- A number that does not fit the parameter it is read into now fails the task, for every task, mapped or not. For
+  example, ``5000000000`` read into an ``int`` fails where 1.0.0 wrapped it, and ``1e19``, NaN or infinity read into
+  a ``long`` fails where 1.0.0 saturated it or read zero.
 - A task method can no longer be named ``expand`` or ``expandEntries``, since the generated Dag view has methods of
   those names. Rename such a method.
 - ``mapIndexTemplate`` on ``@Airflow.Task`` and ``config("map_index_template", ...)`` are deprecated. Nothing renders

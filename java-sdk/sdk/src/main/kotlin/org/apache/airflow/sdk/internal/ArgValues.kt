@@ -220,7 +220,14 @@ object ArgValues {
     if (binding is ArgBinding.Sequence && rawClassOf(type) == XComSequence::class.java) {
       sequenceOf(client, binding.taskId, type)
     } else if (client.isMappedInstance) {
-      decodeObject(client.resolveBinding(binding), type)
+      // What a map callable returned reaches the task unchanged, as in Python, when it is an instance of the
+      // parameter's raw class: a Map.Entry or an Optional has no JSON form to read it back from. Only the raw class is
+      // checked, so the elements of a generic type are not converted: a List of maps reaches a List<Row> as it is.
+      if (binding is ArgBinding.Literal && binding.fromMap && rawClassOf(type)?.isInstance(binding.value) == true) {
+        binding.value
+      } else {
+        decodeObject(client.resolveBinding(binding), type)
+      }
     } else {
       decode(client.resolveBinding(binding), type)
     }

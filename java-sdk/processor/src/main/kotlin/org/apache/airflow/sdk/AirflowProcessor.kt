@@ -577,10 +577,10 @@ class AirflowProcessor : AbstractProcessor() {
 
   /**
    * One task's methods on the wiring view: injected arguments stripped, inputs lifted to [Arg], or to [MapInput]
-   * for a mapped task. A task with an [XComSequence] parameter gets a second method, which takes a loop body task's
-   * [LoopTaskRef] there, so javac checks whichever reading the wiring declares. The second method is
-   * generated only for a parameter that some loop body task of the Dag, returning one of
-   * [loopResults], can feed, so the pair does not multiply where no loop task could be read.
+   * for a mapped task. An [XComSequence] parameter can also take a loop body task's [LoopTaskRef], so javac checks
+   * whichever reading the wiring declares, through one method for each choice of the parameters that do. Only a
+   * parameter that some loop body task of the Dag, returning one of [loopResults], can feed takes one, so the
+   * methods do not multiply where no loop task could be read.
    */
   private fun viewMethods(
     decl: TaskDeclaration,
@@ -593,17 +593,19 @@ class AirflowProcessor : AbstractProcessor() {
         with(processingEnv) { isSequence(param.type) } && loopResults.any { canFeedSequence(it, param.type) }
       }
     val lifted: (DataParam) -> TypeName = if (decl.mapped) { param -> mapInType(param.type) } else { param -> inType(param.type) }
-    val asArgs = viewMethod(decl, builderName, inGroup, lifted)
-    if (sequences.isEmpty()) return listOf(asArgs)
-    val asLoopRefs =
+    // One method for each choice of which sequence parameters read a loop task, so a task can read a loop task
+    // through one parameter and a mapped task through another. A LoopTaskRef fits only the loop form of a parameter,
+    // and a mapped task's handle only the other, so javac never finds two of them applicable.
+    return (0 until (1 shl sequences.size)).map { mask ->
+      val fromLoop = sequences.filterIndexed { index, _ -> mask and (1 shl index) != 0 }
       viewMethod(decl, builderName, inGroup) { param ->
-        if (param in sequences) {
+        if (param in fromLoop) {
           ParameterizedTypeName.get(LOOP_TASK_REF_TYPE, WildcardTypeName.subtypeOf(getSequenceElement(param.type)))
         } else {
           lifted(param)
         }
       }
-    return listOf(asArgs, asLoopRefs)
+    }
   }
 
   private fun viewMethod(

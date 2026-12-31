@@ -305,6 +305,51 @@ internal class MappedProcessorTest {
   }
 
   @Test
+  @DisplayName("let one task read a loop task through one sequence parameter and a mapped task through another")
+  fun mixLoopAndMappedSequences() {
+    val compilation =
+      compileMapped(
+        """
+        import org.apache.airflow.sdk.LoopDecision;
+        @Airflow.Dag(id = "etl")
+        public class Etl {
+          @Airflow.Task public List<String> names() { return List.of(); }
+
+          @Airflow.Loop(id = "lp", maxIterations = 3)
+          static class Lp {
+            @Airflow.Task public Long step() { return 1L; }
+            @Airflow.Until(id = "done") public LoopDecision done(Long step) { return new LoopDecision(true); }
+          }
+
+          @Airflow.Mapped @Airflow.Task public Long size(String name) { return 1L; }
+          @Airflow.Task public void reduce(XComSequence<Long> a, XComSequence<Long> b) {}
+          @Airflow.Mapped @Airflow.Task public void each(String name, XComSequence<Long> a, XComSequence<Long> b) {}
+
+          @Airflow.Deps
+          static class Wiring implements EtlDeps {
+            void depends() {
+              var step = lp().step();
+              lp().done(step);
+              var sizes = size(expand(names()));
+              reduce(step, sizes);
+              each(expand(names()), sizes, step);
+            }
+          }
+        }
+        """,
+      )
+
+    assertThat(compilation).succeeded()
+    val deps = compilation.deps()
+    deps.has("TaskRef<Void> reduce(LoopTaskRef<? extends Long> a, Arg<? extends XComSequence<Long>> b)")
+    deps.has("TaskRef<Void> reduce(Arg<? extends XComSequence<Long>> a, LoopTaskRef<? extends Long> b)")
+    deps.has(
+      "MappedTaskRef<Void> each(MapInput<? extends String> name, MapInput<? extends XComSequence<Long>> a, " +
+        "LoopTaskRef<? extends Long> b)",
+    )
+  }
+
+  @Test
   @DisplayName("compile map, zip, concat and fillValue where Python allows them")
   fun acceptSourceShapes() {
     val compilation =

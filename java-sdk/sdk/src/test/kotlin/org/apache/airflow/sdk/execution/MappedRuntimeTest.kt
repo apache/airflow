@@ -365,6 +365,23 @@ internal class MappedRuntimeTest {
   }
 
   @Test
+  @DisplayName("Should hand a task what a callable returned unchanged, a Map.Entry or an Optional, as Python does")
+  fun shouldPassCallableResultThrough() {
+    var seen: Any? = null
+    ProbeTask.body = { context, client ->
+      seen = TaskArgs.of(context, client, 2).get(1, object : TypeRef<Map.Entry<String, Long>>() {})
+    }
+    runWithCallable(MapFns.entry(), "a")
+    assertEquals(java.util.Map.entry("a", 1L), seen)
+
+    ProbeTask.body = { context, client ->
+      seen = TaskArgs.of(context, client, 2).get(1, object : TypeRef<java.util.Optional<String>>() {})
+    }
+    runWithCallable(MapFns.optional(), "b")
+    assertEquals(java.util.Optional.of("b"), seen)
+  }
+
+  @Test
   @DisplayName("Should decode the element into the class the first callable takes: a number, an object, a named class")
   fun shouldDecodeElementForCallable() {
     var seen: Any? = null
@@ -375,6 +392,13 @@ internal class MappedRuntimeTest {
 
     runWithCallable(MapFns.rowName(), mapOf("name" to "x", "size" to 3L))
     assertEquals("x:3", seen)
+
+    // A named class finds the element class through a sub-interface or a generic base class too.
+    runWithCallable(MapFns.RowNameViaInterface(), mapOf("name" to "y", "size" to 4L))
+    assertEquals("y/4", seen)
+
+    runWithCallable(MapFns.RowNameViaBase(), mapOf("name" to "z", "size" to 5L))
+    assertEquals("z|5", seen)
 
     runWithCallable(MapFns.Describe(), 7L)
     assertEquals("int 7", seen)

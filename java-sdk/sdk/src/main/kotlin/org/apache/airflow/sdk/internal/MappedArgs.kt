@@ -36,6 +36,7 @@ import java.lang.invoke.MethodType
 import java.lang.invoke.SerializedLambda
 import java.lang.reflect.ParameterizedType
 import java.lang.reflect.Type
+import java.lang.reflect.TypeVariable
 
 /**
  * @suppress
@@ -79,7 +80,7 @@ internal object MappedArgs {
     client.resolvedBindings =
       bindings.mapIndexed { index, binding ->
         if (binding is ArgBinding.Literal && binding.applyMap) {
-          ArgBinding.Literal(binding.name, applyMap(mapped, index, binding), binding.fromDefault)
+          ArgBinding.Literal(binding.name, applyMap(mapped, index, binding), binding.fromDefault, fromMap = true)
         } else {
           binding
         }
@@ -140,12 +141,34 @@ internal object MappedArgs {
       null
     }
 
-  private fun fromInterface(type: Class<*>): Type? {
-    for (supertype in type.genericInterfaces) {
-      if (supertype is ParameterizedType && supertype.rawType == MapFn::class.java) {
-        return supertype.actualTypeArguments[0].takeUnless { it is java.lang.reflect.TypeVariable<*> }
+  private fun fromInterface(type: Class<*>): Type? = mapFnElement(type, emptyMap())
+
+  /**
+   * The `T` that [type] gives `MapFn<T, U>`, found through its interfaces and superclasses, with each type variable
+   * replaced by what the class below it gave it: `RowFn extends MapFn<Row, String>`, or `Base<T> implements MapFn<T,
+   * String>` under `Sub extends Base<Row>`. Null where it stays a type variable.
+   */
+  private fun mapFnElement(
+    type: Type,
+    given: Map<TypeVariable<*>, Type>,
+  ): Type? {
+    val raw: Class<*>
+    val own: Map<TypeVariable<*>, Type>
+    when (type) {
+      is Class<*> -> {
+        raw = type
+        own = emptyMap()
       }
+      is ParameterizedType -> {
+        raw = type.rawType as? Class<*> ?: return null
+        own = raw.typeParameters.zip(type.actualTypeArguments.map { (it as? TypeVariable<*>)?.let(given::get) ?: it }).toMap()
+      }
+      else -> return null
     }
-    return type.superclass?.let(::fromInterface)
+    if (raw == MapFn::class.java) return own[raw.typeParameters[0]]?.takeUnless { it is TypeVariable<*> }
+    for (supertype in raw.genericInterfaces.toList() + listOfNotNull(raw.genericSuperclass)) {
+      mapFnElement(supertype, own)?.let { return it }
+    }
+    return null
   }
 }
