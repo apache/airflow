@@ -35,6 +35,7 @@ import org.apache.airflow.sdk.TaskTimeoutException
 import org.apache.airflow.sdk.TriggerDagRun
 import org.apache.airflow.sdk.execution.comm.BundleInfo
 import org.apache.airflow.sdk.execution.comm.DagRun
+import org.apache.airflow.sdk.execution.comm.DeferTask
 import org.apache.airflow.sdk.execution.comm.RetryTask
 import org.apache.airflow.sdk.execution.comm.StartupDetails
 import org.apache.airflow.sdk.execution.comm.SucceedTask
@@ -389,22 +390,38 @@ class TaskTest {
   }
 
   @Test
-  @DisplayName("Should fail a trigger task that does not wait when it finishes after its execution_timeout")
+  @DisplayName("Should let a trigger task that does not wait succeed when its run was triggered past its execution_timeout")
   @Timeout(value = 60, unit = TimeUnit.SECONDS)
-  fun shouldFailATriggerThatFinishesPastTheTimeout() {
+  fun shouldKeepARunTriggeredPastTheTimeout() {
+    // As in Python, whose timer covers only execute(): failing here would make a retry trigger a second run.
     val transport = RecordingTransport().also { it.triggerDelay = Duration.ofMillis(500) }
     val request = startupDetails("trigger").also { it.tiContext.executionTimeout = 0.1 }
 
     val result = runTask(triggerBundle(), request, Client(request, transport))
 
-    Assertions.assertEquals(TaskState.State.FAILED, (result as TaskState).state)
+    Assertions.assertInstanceOf(SucceedTask::class.java, result)
     Assertions.assertEquals(listOf("downstream"), transport.triggered)
   }
 
   @Test
-  @DisplayName("Should ask the policy once, about a timeout, when the triggered run fails after the execution_timeout")
+  @DisplayName("Should trigger no run once the task's execution_timeout has passed")
   @Timeout(value = 60, unit = TimeUnit.SECONDS)
-  fun shouldAskOnceWhenTheRunFailsPastTheTimeout() {
+  fun shouldNotTriggerPastTheTimeout() {
+    val dag = DagDef("test_dag")
+    dag.task("trigger", TriggerDagRun("downstream").config("fail_when_dag_is_paused", true))
+    val transport = RecordingTransport().also { it.pausedDelay = Duration.ofMillis(500) }
+    val request = startupDetails("trigger").also { it.tiContext.executionTimeout = 0.1 }
+
+    val result = runTask(Bundle(listOf(dag)), request, Client(request, transport))
+
+    Assertions.assertEquals(TaskState.State.FAILED, (result as TaskState).state)
+    Assertions.assertEquals(emptyList<String>(), transport.triggered)
+  }
+
+  @Test
+  @DisplayName("Should time out a trigger task that waits when it reads its run's state past the execution_timeout")
+  @Timeout(value = 60, unit = TimeUnit.SECONDS)
+  fun shouldTimeOutOnAStateReadPastTheTimeout() {
     val seen = mutableListOf<Throwable>()
     val dag = DagDef("test_dag")
     dag
@@ -415,9 +432,10 @@ class TaskTest {
         seen += e
         RetryDecision.fail("asked")
       }
+    // The read starts before the deadline and returns after it.
     val transport =
       RecordingTransport().also {
-        it.dagRunStates += "failed"
+        it.dagRunStates += "success"
         it.stateDelay = Duration.ofSeconds(1)
       }
     val request = startupDetails("trigger").also { it.tiContext.executionTimeout = 1.5 }
@@ -425,8 +443,35 @@ class TaskTest {
     val result = runTask(Bundle(listOf(dag)), request, Client(request, transport))
 
     Assertions.assertEquals("asked", (result as TaskState).retryReason)
-    Assertions.assertInstanceOf(TaskTimeoutException::class.java, seen.single())
-    Assertions.assertEquals("downstream failed with failed state failed", seen.single().cause?.message)
+    Assertions.assertInstanceOf(TaskTimeoutException::class.java, seen.single(), "asked once, about the timeout")
+  }
+
+  @Test
+  @DisplayName("Should keep the deferral of a trigger task whose run was triggered past its execution_timeout")
+  @Timeout(value = 60, unit = TimeUnit.SECONDS)
+  fun shouldDeferARunTriggeredPastTheTimeout() {
+    val dag = DagDef("test_dag")
+    dag.task("trigger", TriggerDagRun("downstream").config("wait_for_completion", true).config("deferrable", true))
+    val transport = RecordingTransport().also { it.triggerDelay = Duration.ofMillis(500) }
+    val request = startupDetails("trigger").also { it.tiContext.executionTimeout = 0.1 }
+
+    val result = runTask(Bundle(listOf(dag)), request, Client(request, transport))
+
+    Assertions.assertInstanceOf(DeferTask::class.java, result)
+    Assertions.assertEquals(listOf("downstream"), transport.triggered)
+  }
+
+  @Test
+  @DisplayName("Should trigger no run when the execution_timeout passes while the run's link is written")
+  @Timeout(value = 60, unit = TimeUnit.SECONDS)
+  fun shouldNotTriggerAfterASlowLink() {
+    val transport = RecordingTransport().also { it.xComDelay = Duration.ofMillis(500) }
+    val request = startupDetails("trigger").also { it.tiContext.executionTimeout = 0.1 }
+
+    val result = runTask(triggerBundle(), request, Client(request, transport))
+
+    Assertions.assertEquals(TaskState.State.FAILED, (result as TaskState).state)
+    Assertions.assertEquals(emptyList<String>(), transport.triggered)
   }
 
   @Test
@@ -657,6 +702,8 @@ class TaskTest {
     val dagRunStates = ArrayDeque<String>()
     var triggerDelay: Duration = Duration.ZERO
     var stateDelay: Duration = Duration.ZERO
+    var pausedDelay: Duration = Duration.ZERO
+    var xComDelay: Duration = Duration.ZERO
 
     override fun setXCom(
       key: String,
@@ -667,6 +714,7 @@ class TaskTest {
       mapIndex: Int,
       dagResult: Boolean,
     ) {
+      Thread.sleep(xComDelay.toMillis())
       xComs += key to value
       events += "xcom:$key"
     }
@@ -739,7 +787,10 @@ class TaskTest {
       return dagRunStates.removeFirst()
     }
 
-    override fun isDagPaused(dagId: String): Boolean = throw UnsupportedOperationException("not used in test")
+    override fun isDagPaused(dagId: String): Boolean {
+      Thread.sleep(pausedDelay.toMillis())
+      return false
+    }
   }
 
   class SuccessTask : Task {

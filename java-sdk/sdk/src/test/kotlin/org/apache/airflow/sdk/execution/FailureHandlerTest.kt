@@ -643,6 +643,19 @@ class FailureHandlerTest {
   }
 
   @Test
+  @DisplayName("Should fail at once for an AirflowFailException after the timeout, without asking the policy")
+  fun shouldFailFastPastTheTimeout() {
+    val clock = FakeClock()
+    val timed = timed(clock)
+    clock.advance(1.0)
+
+    val result = timed.handler.failTask(AirflowFailException("give up"), clock.now)
+
+    assertEquals(TaskState.State.FAILED, (result as TaskState).state)
+    assertEquals(emptyList<Throwable>(), timed.seen, "Python fails an AirflowFailException at once")
+  }
+
+  @Test
   @DisplayName("Should not count a timeout that passed after the task threw")
   fun shouldNotCountALaterTimeout() {
     val clock = FakeClock()

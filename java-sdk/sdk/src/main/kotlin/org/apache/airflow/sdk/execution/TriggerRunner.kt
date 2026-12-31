@@ -56,9 +56,11 @@ internal object TriggerRunner {
    * leaves the task instance in.
    *
    * A task resumed by the triggerer reads its outcome from the event the
-   * trigger fired with, rather than triggering a second run. A task that waits for
-   * the run sleeps no longer than [timeout] has left, and stops waiting once it has
-   * passed, before the supervisor's SIGTERM.
+   * trigger fired with, rather than triggering a second run. Once [timeout] has passed, a
+   * task triggers no run, and one that waits for its run here times out, sleeping no
+   * longer than the timeout has left so that it stops before the supervisor's SIGTERM.
+   * Once the run exists, a task that does not wait, or that defers the wait, keeps its
+   * outcome, as in Python.
    */
   fun run(
     trigger: TriggerDagRun,
@@ -100,6 +102,7 @@ internal object TriggerRunner {
 
     logger.info("Triggering Dag Run.", mapOf("trigger_dag_id" to trigger.dagId))
     client.setXCom(LINK_XCOM_KEY, dagRunUrl(env, trigger.dagId, runId))
+    timeout?.check()
     val alreadyExists =
       client.impl.triggerDagRun(
         dagId = trigger.dagId,
@@ -149,6 +152,8 @@ internal object TriggerRunner {
       sleep(timeout?.remaining()?.let { minOf(it, pokeInterval) } ?: pokeInterval)
       timeout?.check()
       val state = client.impl.getDagRunState(trigger.dagId, runId)
+      // A state read after the deadline is a timeout, whatever it is, as in Go and TypeScript.
+      timeout?.check()
       if (state in failedStates(trigger)) {
         logger.error("DagRun finished with failed state.", mapOf("dag_id" to trigger.dagId, "state" to state))
         return failed("${trigger.dagId} failed with failed state $state")

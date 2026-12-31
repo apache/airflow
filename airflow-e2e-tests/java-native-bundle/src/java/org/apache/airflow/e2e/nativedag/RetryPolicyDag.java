@@ -101,6 +101,7 @@ public class RetryPolicyDag {
             (error, context) ->
                 RetryDecision.retry().delay(Duration.ZERO).reason("rate limited"));
     dag.task("wait_for_cluster", WaitForCluster.class)
+        .config("retries", 0)
         .retryPolicy(
             (error, context) ->
                 RetryDecision.reschedule(2, null).delay(Duration.ZERO).reason("still busy"));

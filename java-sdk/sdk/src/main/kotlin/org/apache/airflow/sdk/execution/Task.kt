@@ -187,17 +187,9 @@ internal object TaskRunner {
     val timeout = ExecutionTimeout.of(request)
     val failureHandler = FailureHandler(request, RetrySettings.of(taskDef), client.impl, cancellation, timeout)
     taskDef.trigger?.let { trigger ->
-      // The policy is asked once: about the failure the trigger reported, or about what it threw.
-      var reported = false
       return try {
         timeout?.start(client.impl::setExecutionTimeout)
-        val result =
-          TriggerRunner.run(trigger, request, client, timeout = timeout) { e ->
-            reported = true
-            failureHandler.failTask(e, System.nanoTime())
-          }
-        if (!reported) timeout?.check()
-        result
+        TriggerRunner.run(trigger, request, client, timeout = timeout) { e -> failureHandler.failTask(e, System.nanoTime()) }
       } catch (e: Throwable) {
         val failedAt = System.nanoTime()
         logger.error(
