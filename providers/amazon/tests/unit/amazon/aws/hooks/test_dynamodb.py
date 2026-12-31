@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import uuid
 from unittest import mock
+from unittest.mock import ANY
 
 import pytest
 from botocore.exceptions import ClientError
@@ -69,7 +70,7 @@ class TestDynamoDBHook:
         table.meta.client.get_waiter("table_exists").wait(TableName="test_airflow")
         assert table.item_count == 10
 
-    @mock.patch("pathlib.Path.exists", return_value=True)
+    @mock.patch("pathlib.Path.exists", return_value=True, autospec=True)
     def test_waiter_path_generated_from_resource_type(self, _):
         hook = DynamoDBHook(aws_conn_id="aws_default")
         path = hook.waiter_path
@@ -101,12 +102,12 @@ class TestDynamoDBHook:
             ),
         ],
     )
-    @mock.patch("botocore.client.BaseClient._make_api_call")
+    @mock.patch("botocore.client.BaseClient._make_api_call", autospec=True)
     def test_get_s3_import_status(self, mock_make_api_call, response, status, error):
         mock_make_api_call.return_value = response
         hook = DynamoDBHook(aws_conn_id="aws_default")
         sta, code, msg = hook.get_import_status(import_arn=TEST_IMPORT_ARN)
-        mock_make_api_call.assert_called_once_with("DescribeImport", {"ImportArn": TEST_IMPORT_ARN})
+        mock_make_api_call.assert_called_once_with(ANY, "DescribeImport", {"ImportArn": TEST_IMPORT_ARN})
         assert sta == status
         if error:
             assert code == "Failure1"
@@ -136,7 +137,7 @@ class TestDynamoDBHook:
             ),
         ],
     )
-    @mock.patch("botocore.client.BaseClient._make_api_call")
+    @mock.patch("botocore.client.BaseClient._make_api_call", autospec=True)
     def test_get_s3_import_status_with_error(self, mock_make_api_call, effect, error):
         mock_make_api_call.side_effect = effect
         hook = DynamoDBHook(aws_conn_id="aws_default")

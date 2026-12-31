@@ -21,6 +21,15 @@ import { describe, expect, it } from "vitest";
 import { createTheme } from "./theme";
 
 describe("createTheme", () => {
+  it("includes Flo's tokens, semantic tokens, recipes and slot recipes", () => {
+    const system = createTheme();
+
+    expect(system.token("colors.brand.500")).toBeDefined();
+    expect(system.token("colors.brand.solid")).toBeDefined();
+    expect(system.getRecipe("button")).toMatchObject({ defaultVariants: { size: "sm" } });
+    expect(system.getSlotRecipe("dialog")).toMatchObject({ defaultVariants: { size: "xl" } });
+  });
+
   it("skips a deployment theme's null tokens", () => {
     expect(() => createTheme({ tokens: null })).not.toThrow();
   });

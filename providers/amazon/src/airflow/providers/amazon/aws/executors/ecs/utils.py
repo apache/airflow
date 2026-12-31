@@ -36,10 +36,7 @@ from airflow.providers.amazon.version_compat import AIRFLOW_V_3_3_PLUS
 from airflow.utils.state import State
 
 if TYPE_CHECKING:
-    if AIRFLOW_V_3_3_PLUS:
-        from airflow.executors.workloads.types import WorkloadKey
-    else:
-        from airflow.models.taskinstance import TaskInstanceKey as WorkloadKey  # type: ignore[assignment]
+    from airflow.executors.workloads.types import WorkloadKey
 
 if AIRFLOW_V_3_3_PLUS:
     from airflow.executors.workloads import ExecuteCallback, ExecuteTask, TestConnection

@@ -43,9 +43,9 @@ package org.apache.airflow.sdk
  * [Context.loop]. A task outside the loop reads every iteration of a body task
  * with [Client.getXComSequence].
  *
- * Bundle registration checks the loop: its body ends in exactly one task, it is
- * not inside another loop, and no edge that only orders leads from a task of its
- * body to a task outside the loop. Order the whole loop with [before] instead.
+ * Bundle registration checks the loop: its body ends in exactly one task, holds
+ * no setup or teardown task, is not inside another loop, and no edge that only
+ * orders leads from a task of its body to a task outside the loop. Order the whole loop with [before] instead.
  *
  * @property maxIterations The most iterations the loop runs.
  */
@@ -171,6 +171,7 @@ internal fun TaskGroupRef?.enclosingLoop(): LoopRef? {
  */
 internal fun settleLoops(dag: DagDef): () -> Unit {
   checkLoopReads(dag)
+  checkLoopResults(dag)
   val loops =
     dag.groups.values
       .filterIsInstance<LoopRef>()
@@ -205,6 +206,15 @@ private fun settle(
   loops: List<LoopRef>,
   gateless: List<LoopRef>,
 ) {
+  // First, since such a body can also fail the check on how it ends, which would hide the reason.
+  for (loop in loops) {
+    loop.nodes().firstOrNull { it.isSetup || it.isTeardown }?.let { task ->
+      throw IllegalArgumentException(
+        "The body of loop '${loop.id}' of Dag '${dag.id}' holds ${if (task.isSetup) "setup" else "teardown"} task " +
+          "'${task.id}'; a loop body cannot hold a setup or teardown task",
+      )
+    }
+  }
   for (loop in gateless) {
     loop.addGate(TaskDef(dag.findUniqueTaskId(loop.qualify(FIXED_COUNT_GATE_ID)), FixedCountGate::class.java))
   }
@@ -276,6 +286,20 @@ private fun Endpoint.isInBodyOf(loop: LoopRef): Boolean =
     is TaskDef -> this !== loop.gate && this in loop.nodes()
     is TaskGroupRef -> this !== loop && parent.enclosingLoop() === loop
   }
+
+/** Rejects a Dag result task in a loop's body, as Python's `@result` does. */
+private fun checkLoopResults(dag: DagDef) {
+  for (group in dag.groups.values) {
+    val loop = group.enclosingLoop() ?: continue
+    for (taskId in group.taskIds) {
+      val task = dag.tasks.getValue(taskId)
+      require(!task.returnsDagResult) {
+        "Task '${task.id}' of Dag '${dag.id}' is inside loop '${loop.id}' and cannot be a Dag result; " +
+          "publish the result through a task outside the loop"
+      }
+    }
+  }
+}
 
 /**
  * Rejects a task that reads a loop body task the wrong way for where it sits.

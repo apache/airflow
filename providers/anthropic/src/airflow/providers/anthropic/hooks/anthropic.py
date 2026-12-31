@@ -54,7 +54,10 @@ from airflow.providers.anthropic.exceptions import (
     AnthropicSessionBudgetExceeded,
     AnthropicTriggerEventError,
 )
-from airflow.providers.common.compat.connection import get_async_connection
+from airflow.providers.common.compat.connection import (
+    get_async_connection,
+    get_async_extra_dejson,
+)
 from airflow.providers.common.compat.sdk import AirflowSkipException, BaseHook
 
 logger = logging.getLogger(__name__)
@@ -464,14 +467,18 @@ class AnthropicHook(BaseHook):
         return self.get_connection(self.conn_id)
 
     @cached_property
+    def _extras(self) -> dict[str, Any]:
+        return self._connection.extra_dejson
+
+    @cached_property
     def platform(self) -> str:
         """Return the configured platform (defaults to ``anthropic``)."""
-        return (self._connection.extra_dejson.get("platform") or "anthropic").lower()
+        return (self._extras.get("platform") or "anthropic").lower()
 
     @cached_property
     def default_model(self) -> str:
         """Default model id — connection ``extra['model']`` if set, else :data:`DEFAULT_MODEL`."""
-        return self._connection.extra_dejson.get("model") or DEFAULT_MODEL
+        return self._extras.get("model") or DEFAULT_MODEL
 
     @cached_property
     def conn(self) -> AnthropicClient:
@@ -500,7 +507,7 @@ class AnthropicHook(BaseHook):
     def _build_client(self, factories: _ClientFactories[_ClientT]) -> _ClientT:
         """Build the client for the connection's platform from the given sync or async classes."""
         conn = self._connection
-        extras = conn.extra_dejson
+        extras = self._extras
         client_kwargs = dict(extras.get("anthropic_client_kwargs", {}))
         platform = self.platform
         self.log.debug("Building Anthropic client for platform %r (conn_id=%s)", platform, self.conn_id)
@@ -548,11 +555,18 @@ class AnthropicHook(BaseHook):
         return self._build_client(factories)
 
     async def _aensure_connection(self) -> None:
-        """Look the connection up without blocking the event loop, once per hook."""
+        """
+        Load the connection and its extra without blocking the event loop, once per hook.
+
+        Async callers must await this before reading ``platform`` or ``default_model``:
+        reading ``Connection.extra_dejson`` calls the supervisor synchronously, which fails
+        on a running event loop.
+        """
+        # These fill the cached properties, so later reads neither repeat the lookup nor block.
         if "_connection" not in self.__dict__:
-            # Fills the cached property, so later reads of ``platform`` and ``default_model``
-            # use this connection instead of a second, blocking lookup.
             self._connection = await get_async_connection(self.conn_id, hook=self)
+        if "_extras" not in self.__dict__:
+            self._extras = await get_async_extra_dejson(self._connection)
 
     async def get_async_conn(self) -> AsyncAnthropicClient:
         """
@@ -769,6 +783,32 @@ class AnthropicHook(BaseHook):
         """Request cancellation of a Message Batch."""
         self._require_first_party("The Message Batches API")
         return self.conn.messages.batches.cancel(batch_id)
+
+    async def aget_batch(self, batch_id: str, *, client: AsyncAnthropicClient | None = None) -> MessageBatch:
+        """
+        Retrieve a Message Batch by ID without blocking the event loop.
+
+        :param batch_id: The batch to retrieve.
+        :param client: An async client from :meth:`get_async_conn` to reuse across calls. The
+            caller keeps ownership and closes it. It must be used only on the event loop it
+            was built on. When omitted, a client is built for this call and closed afterwards.
+        """
+        async with self._open_first_party_client_scope(client, "The Message Batches API") as scoped:
+            return await scoped.messages.batches.retrieve(batch_id)
+
+    async def acancel_batch(
+        self, batch_id: str, *, client: AsyncAnthropicClient | None = None
+    ) -> MessageBatch:
+        """
+        Request cancellation of a Message Batch without blocking the event loop.
+
+        :param batch_id: The batch to cancel.
+        :param client: An async client from :meth:`get_async_conn` to reuse. The caller keeps
+            ownership and closes it. It must be used only on the event loop it was built on.
+            When omitted, a client is built for this call and closed afterwards.
+        """
+        async with self._open_first_party_client_scope(client, "The Message Batches API") as scoped:
+            return await scoped.messages.batches.cancel(batch_id)
 
     def list_batches(self, **kwargs: Any) -> Any:
         """Return a (paginated) list of Message Batches."""

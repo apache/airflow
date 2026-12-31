@@ -35,6 +35,12 @@ def get_provider_info():
                 "tags": ["software"],
             }
         ],
+        "dialects": [
+            {
+                "dialect-type": "vertica",
+                "dialect-class-name": "airflow.providers.vertica.dialects.vertica.VerticaDialect",
+            }
+        ],
         "hooks": [
             {"integration-name": "Vertica", "python-modules": ["airflow.providers.vertica.hooks.vertica"]}
         ],

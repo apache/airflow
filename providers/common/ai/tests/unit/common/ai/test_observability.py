@@ -35,7 +35,7 @@ from airflow.providers.common.ai.hooks.pydantic_ai import PydanticAIHook
 def _conf(*, enabled: bool = False, capture: bool = False) -> MagicMock:
     """Return a conf double whose getboolean reflects the two flags."""
     values = {"otel_export_enabled": enabled, "capture_content": capture}
-    m = MagicMock()
+    m = MagicMock(spec=type(observability.conf))
     m.getboolean.side_effect = lambda section, key, fallback=False: values.get(key, fallback)
     return m
 
@@ -48,14 +48,16 @@ class TestGenaiInstrumentationSettings:
     def test_returns_none_when_no_live_provider(self):
         with (
             patch.object(observability, "conf", _conf(enabled=True)),
-            patch.object(observability, "_live_tracer_provider", return_value=None),
+            patch.object(observability, "_live_tracer_provider", return_value=None, autospec=True),
         ):
             assert observability.genai_instrumentation_settings() is None
 
     def test_returns_settings_when_enabled_with_provider(self):
         with (
             patch.object(observability, "conf", _conf(enabled=True, capture=False)),
-            patch.object(observability, "_live_tracer_provider", return_value=TracerProvider()),
+            patch.object(
+                observability, "_live_tracer_provider", return_value=TracerProvider(), autospec=True
+            ),
         ):
             settings = observability.genai_instrumentation_settings()
 
@@ -70,7 +72,9 @@ class TestGenaiInstrumentationSettings:
     def test_capture_content_opt_in_enables_content(self):
         with (
             patch.object(observability, "conf", _conf(enabled=True, capture=True)),
-            patch.object(observability, "_live_tracer_provider", return_value=TracerProvider()),
+            patch.object(
+                observability, "_live_tracer_provider", return_value=TracerProvider(), autospec=True
+            ),
         ):
             settings = observability.genai_instrumentation_settings()
 
@@ -84,12 +88,12 @@ class TestLiveTracerProvider:
     def test_none_when_provider_is_not_sdk(self):
         # The API's no-op proxy default (anything that is not an SDK
         # TracerProvider) must be rejected, so we never emit orphan spans.
-        with patch("opentelemetry.trace.get_tracer_provider", return_value=object()):
+        with patch("opentelemetry.trace.get_tracer_provider", return_value=object(), autospec=True):
             assert observability._live_tracer_provider() is None
 
     def test_returns_sdk_provider(self):
         provider = TracerProvider()
-        with patch("opentelemetry.trace.get_tracer_provider", return_value=provider):
+        with patch("opentelemetry.trace.get_tracer_provider", return_value=provider, autospec=True):
             assert observability._live_tracer_provider() is provider
 
 
@@ -109,8 +113,8 @@ class TestEndToEndSpanEmission:
         hook = PydanticAIHook(llm_conn_id="c", model_id="test")
         with (
             patch.object(observability, "conf", _conf(enabled=True, capture=capture)),
-            patch.object(observability, "_live_tracer_provider", return_value=provider),
-            patch.object(hook, "get_conn", return_value=TestModel()),
+            patch.object(observability, "_live_tracer_provider", return_value=provider, autospec=True),
+            patch.object(hook, "get_conn", return_value=TestModel(), autospec=True),
         ):
             agent = hook.create_agent(instructions="be helpful")
             # Stand in for the worker's task span: open a parent and run inside it.
@@ -200,8 +204,8 @@ class TestStampIdentityOnAgentSpans:
         hook = PydanticAIHook(llm_conn_id="c", model_id="test")
         with (
             patch.object(observability, "conf", _conf(enabled=True)),
-            patch.object(observability, "_live_tracer_provider", return_value=provider),
-            patch.object(hook, "get_conn", return_value=TestModel()),
+            patch.object(observability, "_live_tracer_provider", return_value=provider, autospec=True),
+            patch.object(hook, "get_conn", return_value=TestModel(), autospec=True),
         ):
             agent = hook.create_agent(instructions="be helpful")
             observability.stamp_identity_on_agent_spans(agent, self._ATTRS)

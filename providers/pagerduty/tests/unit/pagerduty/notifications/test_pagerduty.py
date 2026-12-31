@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 from unittest import mock
+from unittest.mock import ANY
 
 import pytest
 
@@ -32,7 +33,7 @@ PAGERDUTY_API_DEFAULT_CONN_ID = PagerdutyEventsHook.default_conn_name
 
 
 class TestPagerdutyNotifier:
-    @mock.patch("airflow.providers.pagerduty.notifications.pagerduty.PagerdutyEventsHook")
+    @mock.patch("airflow.providers.pagerduty.notifications.pagerduty.PagerdutyEventsHook", autospec=True)
     def test_notifier(self, mock_pagerduty_event_hook):
         dag = DAG("test_notifier")
         notifier = send_pagerduty_notification(summary="DISK at 99%", severity="critical", action="trigger")
@@ -51,7 +52,7 @@ class TestPagerdutyNotifier:
             dedup_key=None,
         )
 
-    @mock.patch("airflow.providers.pagerduty.notifications.pagerduty.PagerdutyEventsHook")
+    @mock.patch("airflow.providers.pagerduty.notifications.pagerduty.PagerdutyEventsHook", autospec=True)
     def test_notifier_with_notifier_class(self, mock_pagerduty_event_hook):
         dag = DAG("test_notifier")
         notifier = PagerdutyNotifier(summary="DISK at 99%", severity="critical", action="trigger")
@@ -70,7 +71,7 @@ class TestPagerdutyNotifier:
             dedup_key=None,
         )
 
-    @mock.patch("airflow.providers.pagerduty.notifications.pagerduty.PagerdutyEventsHook")
+    @mock.patch("airflow.providers.pagerduty.notifications.pagerduty.PagerdutyEventsHook", autospec=True)
     def test_notifier_templated(self, mock_pagerduty_event_hook):
         dag = DAG("test_notifier")
 
@@ -113,12 +114,13 @@ class TestPagerdutyNotifier:
     @pytest.mark.asyncio
     @mock.patch(
         "airflow.providers.pagerduty.notifications.pagerduty.PagerdutyEventsAsyncHook.send_event",
-        new_callable=mock.AsyncMock,
+        autospec=True,
     )
     async def test_async_notifier(self, mock_async_hook, create_dag_without_db):
         notifier = send_pagerduty_notification(summary="DISK at 99%", severity="critical", action="trigger")
         await notifier.async_notify({"dag": create_dag_without_db("test_pagerduty_notifier")})
         mock_async_hook.assert_called_once_with(
+            ANY,
             summary="DISK at 99%",
             severity="critical",
             action="trigger",

@@ -59,11 +59,6 @@ def _modal_version():
         yield
 
 
-def _missing_connection():
-    """Stand-in for ``BaseHook.get_connection`` when the connection id does not exist anywhere."""
-    return mock.Mock(spec=ModalHook.get_connection, side_effect=AirflowNotFoundException("nope"))
-
-
 @pytest.fixture
 def modal_client_cls():
     """Patch ``modal.Client`` so no network call is made; yields the patched class."""
@@ -240,7 +235,11 @@ class TestCredentialResolution:
     def test_missing_default_connection_falls_back_to_ambient(self, modal_client_cls):
         hook = ModalHook()
 
-        with mock.patch.object(ModalHook, "get_connection", new=_missing_connection()):
+        with mock.patch.object(
+            ModalHook,
+            "get_connection",
+            new=mock.Mock(spec=hook.get_connection, side_effect=AirflowNotFoundException("nope")),
+        ):
             hook.get_conn()
 
         modal_client_cls.from_env.assert_called_once_with()
@@ -249,7 +248,11 @@ class TestCredentialResolution:
         hook = ModalHook(modal_conn_id="modal_typo")
 
         with (
-            mock.patch.object(ModalHook, "get_connection", new=_missing_connection()),
+            mock.patch.object(
+                ModalHook,
+                "get_connection",
+                new=mock.Mock(spec=hook.get_connection, side_effect=AirflowNotFoundException("nope")),
+            ),
             pytest.raises(AirflowNotFoundException),
         ):
             hook.get_conn()
@@ -259,7 +262,7 @@ class TestCredentialResolution:
     def test_none_conn_id_skips_lookup_entirely(self, modal_client_cls):
         hook = ModalHook(modal_conn_id=None)
 
-        get_connection = mock.Mock(spec=ModalHook.get_connection)
+        get_connection = mock.create_autospec(ModalHook.get_connection)
         with mock.patch.object(ModalHook, "get_connection", new=get_connection):
             hook.get_conn()
 
