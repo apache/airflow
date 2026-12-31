@@ -51,11 +51,9 @@ class ExpansionHooks:
     """How to build what a task or group expands over."""
 
     context: ArgumentContext
-    """Builds the sources of ``$expand`` on arguments."""
+    """Builds what ``$expand`` maps over, on arguments or as a key."""
     coerce: Callable[[str, Any], Any]
     """Converts a literal item an argument expands over, given its name."""
-    kwargs_context: ArgumentContext
-    """Builds the source of the ``$expand`` key."""
     build_row_value: Callable[[str, Value], Any]
     """Builds a value of a literal row of the ``$expand`` key, given its key."""
 
@@ -166,7 +164,7 @@ class KwargsExpansion(Expansion):
         return make_partial().expand_kwargs(source)
 
     def _build_source(self, hooks: ExpansionHooks) -> Any:
-        return self.source.as_expand_kwargs_argument(hooks.kwargs_context, hooks.build_row_value)
+        return self.source.as_expand_kwargs_argument(hooks.context, hooks.build_row_value)
 
 
 def build_expansion(arguments: Mapping[str, Any], expand_kwargs: KwargsSource | None) -> Expansion | None:
