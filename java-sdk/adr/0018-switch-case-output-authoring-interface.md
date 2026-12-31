@@ -35,8 +35,8 @@ Today the documentation of `SwitchRef` tells the author to give the joining task
 that tolerates a skipped upstream, such as `none_failed_min_one_success`. The task then reads the
 switch's XCom and the chosen case's XCom through the `Client`.
 
-A data parameter of a wiring method in an `@Airflow.Deps` class takes an `Arg<T>`, a sealed class
-that `TaskRef<T>` extends. `SwitchRef` is not an `Arg`, and it keeps no type for its cases:
+A data parameter of type `P` becomes a wiring-method parameter of type `Arg<? extends P>` in the
+generated `@Airflow.Deps` view. `Arg<T>` is a sealed class that `TaskRef<T>` extends. `SwitchRef` is not an `Arg`, and it keeps no type for its cases:
 `Case(task: TaskRef<*>)` takes a task of any return type.
 
 ## Decision
@@ -44,12 +44,13 @@ that `TaskRef<T>` extends. `SwitchRef` is not an `Arg`, and it keeps no type for
 1. **`SwitchRef.output()` returns an `Arg<T>`** that stands for the chosen case's output. It goes
    wherever an `Arg<T>` can, which is a data parameter of a wiring method in an `@Airflow.Deps`
    class. The Dag writes it as the `case` binding of ADR-0032 decision 1.
-2. **`SwitchRef` itself does not become an `Arg<T>`.** To fit a parameter typed `Arg<Report>`, it
-   would have to be a `SwitchRef<T>`. The wiring view returns the switch before any `Case` call, so
-   javac has no `T` to infer there, and `Case` cannot narrow it, because Java generics have no union
-   of the cases' types. An author would get a raw `SwitchRef` and an unchecked warning on every
-   join, or the annotation processor would have to type each switch from its cases. A method
-   whose `T` javac infers from the parameter it fills needs neither.
+2. **`SwitchRef` itself does not become an `Arg<T>`.** To fit a parameter of type
+   `Arg<? extends Report>`, it would have to be a `SwitchRef<Report>`, and the annotation processor
+   generates the wiring view's return type before the author calls `Case`. The processor cannot
+   take the type from the cases: they are named by `Case` calls inside the wiring method's body,
+   which an annotation processor does not see. A raw `SwitchRef` compiles, with unchecked warnings
+   on every join and no check of the cases, and a `SwitchRef<?>` rejects every `Case` call. A method
+   whose `T` javac infers from the parameter it fills needs no type from the processor.
 3. **`T` is not checked against the cases**, because `SwitchRef` carries no case types. This is the
    same as a `Class<? extends Task>` choice that is not a case: it compiles, and fails when the task
    runs.
@@ -107,3 +108,26 @@ static class Wiring implements ReportsDeps {
   as the explicit spelling.
 - An interface-style Dag gets no new spelling. It passes no data arguments today, and reads the
   chosen case's XCom through the `Client` as before.
+
+## Alternatives considered
+
+- **The author declares the switch's output type, and the switch itself is the input.**
+  `@Airflow.Switch(id = "pick_cadence", output = Report.class)` would make the processor return a
+  `SwitchRef<Report>` that extends `Arg<Report>`, with `Case(TaskRef<? extends T>)`. The author then
+  writes `send(picked)` as in TypeScript and Go, and javac rejects a case whose return type does
+  not fit, which `output()` cannot do. The costs:
+  - the type is written twice, on the switch and on the consuming parameter;
+  - a class literal cannot express a generic type such as `List<Report>`, so such a switch still
+    needs another spelling;
+  - without `output`, the processor returns `SwitchRef<Object>`, which only an `Object` parameter
+    takes;
+  - `SwitchRef` becomes generic, and `DagDef.Switch` in the interface style returns
+    `SwitchRef<Object>`, because a `SwitchRef<?>` rejects every `Case` call.
+
+  The Java SDK has no release yet, so the change breaks no user. This is the main open question of
+  this ADR.
+- **The switch's cases move to its annotation**, such as `cases = {"publish_daily",
+  "publish_weekly"}`, so the processor reads their return types. It is rejected: the cases would
+  leave the `@Airflow.Deps` class, which is meant to be the one place a Dag's dependencies are
+  declared, they would become strings, and `javax.lang.model` offers no common supertype for cases
+  that return different types.
