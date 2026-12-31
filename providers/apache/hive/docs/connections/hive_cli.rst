@@ -52,7 +52,10 @@ Login (optional)
     Specify your username for a proxy user or for the Beeline CLI.
 
 Password (optional)
-    Specify your Beeline CLI password.
+    Specify your Beeline CLI password. It is passed to Beeline on its standard input, with
+    ``-w /dev/stdin`` (Beeline 1.2.0 or later). Beeline removes spaces, tabs and newlines at both ends of it.
+    If the ``hive_cli_params`` argument of ``HiveCliHook`` or ``HiveOperator`` contains ``-w``, the file named
+    there is used instead.
 
 Host (optional)
     Specify your JDBC Hive host that is used for Hive Beeline.
@@ -95,7 +98,6 @@ with the ``jdbc_params`` argument:
        jdbc_params={
            "transportMode": "http",
            "sslTrustStore": "/opt/hive/truststore.jks",
-           "trustStorePassword": "secret",
        }
    )
 
@@ -103,6 +105,10 @@ These parameters are appended to the Beeline JDBC URL. Parameter names must matc
 ``^[A-Za-z]([A-Za-z0-9._-]*[A-Za-z0-9])?$`` (start with a letter, contain only letters, digits,
 dots, underscores, or hyphens, and not end in a separator). Values must be strings. Empty strings
 are ignored; semicolons are rejected.
+
+Do not put secrets such as ``trustStorePassword`` in ``jdbc_params`` or ``hive_cli_params``: both are part of the
+Beeline command line, which is logged and which other users of the worker host can read in the process list. Only
+the Password field of the connection is kept out of it.
 
 ``jdbc_params`` can only be set through ``HiveCliHook`` or ``HiveOperator``; arbitrary JDBC
 parameters are not read from connection extras.

@@ -1,0 +1,19 @@
+Fix ``expand_kwargs`` rendering templates in values returned by an upstream task
+
+Values returned by an upstream task are passed to a mapped task as they are, but ``expand_kwargs``
+rendered them. This affects Dags where an upstream task returns the dicts for ``expand_kwargs``, or
+they are built from its output with ``.map()``, and a value in them holds a template, such as
+``"{{ ds }}"``, or the name of a template file, such as ``"query.sql"``. The mapped task now gets the
+value as it is, and dicts written in the Dag file still render. To keep the old result, render the
+template or read the file in the upstream task.
+
+* Types of change
+
+  * [ ] Dag changes
+  * [ ] Config changes
+  * [ ] API changes
+  * [ ] CLI changes
+  * [x] Behaviour changes
+  * [ ] Plugin changes
+  * [ ] Dependency changes
+  * [ ] Code interface changes

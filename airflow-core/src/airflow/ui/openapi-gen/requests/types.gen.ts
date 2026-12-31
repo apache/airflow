@@ -946,7 +946,7 @@ export type ConnectionTestQueuedResponse = {
  */
 export type ConnectionTestRequestBody = {
     connection_id: string;
-    conn_type: string;
+    conn_type?: string | null;
     description?: string | null;
     host?: string | null;
     login?: string | null;
@@ -7216,6 +7216,10 @@ export type $OpenApiTs = {
                  * Forbidden
                  */
                 403: HTTPExceptionResponse;
+                /**
+                 * Not Found
+                 */
+                404: HTTPExceptionResponse;
                 /**
                  * Conflict
                  */
