@@ -118,5 +118,10 @@ the connection enables ``use_inline_params``.
 
 In deferrable mode, the first check and all subsequent polls share one deadline.
 The trigger passes the remaining time to the SQL hook for each poll. The sensor
-rejects results that arrive after the deadline. A connection attempt can delay
-timeout reporting.
+rejects results that arrive at or after the deadline, even if the first check
+returns ``Healthy``.
+
+When the worker handles polling, each SQL query gets the full ``timeout``.
+The base sensor checks elapsed time only after an unsuccessful poll, so it can
+accept a ``Healthy`` result after the deadline. In either mode, a connection
+attempt can delay timeout reporting.

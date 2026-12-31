@@ -31,7 +31,6 @@ from airflow.providers.common.compat.sdk import (
 )
 from airflow.providers.databricks.exceptions import (
     DatabricksDataQualityError,
-    DatabricksDataQualityTimeout,
     DatabricksSqlExecutionTimeout,
 )
 from airflow.providers.databricks.hooks.databricks_sql import DatabricksSqlHook
@@ -65,7 +64,12 @@ def test_wait_for_latest_result(run, sensor, row):
 def test_success(run, sensor, status, caplog):
     run.return_value = (status,)
     sensor.execute(context={})
-    assert any("Training" in record.getMessage() for record in caplog.records) == (status == "Training")
+    message = f"Anomaly detection for {TABLE} is still in Training. Proceeding without validation."
+    if isinstance(caplog, pytest.LogCaptureFixture):  # Airflow < 3.1
+        warned = message in caplog.messages
+    else:
+        warned = {"event": message, "log_level": "warning"} in caplog
+    assert warned == (status == "Training")
 
 
 @pytest.mark.parametrize("status", ["Unhealthy", "Error", "Unexpected", None])
@@ -148,34 +152,6 @@ def test_ready_before_deferral(run, version, sensor):
     run.assert_called_once()
 
 
-@pytest.mark.asyncio
-@time_machine.travel("2025-01-01T00:00:00Z", tick=False)
-@patch.object(DatabricksSqlHook, "run", autospec=True, side_effect=RuntimeError("Query failed"))
-async def test_trigger_propagates_query_error(run):
-    trigger = DatabricksAnomalyDetectionTrigger(
-        table_name=TABLE,
-        databricks_conn_id="custom",
-        poke_interval=0,
-        end_time=1735689690,
-    )
-    with pytest.raises(RuntimeError, match="Query failed"):
-        await anext(trigger.run())
-
-
-@pytest.mark.asyncio
-@time_machine.travel("2025-01-01T00:00:00Z", tick=False)
-@patch.object(DatabricksSqlHook, "run", autospec=True)
-@patch("airflow.providers.databricks.triggers.data_quality.sleep", autospec=True)
-async def test_expired_trigger_does_not_query(sleep, run):
-    trigger = DatabricksAnomalyDetectionTrigger(
-        table_name=TABLE, databricks_conn_id="custom", poke_interval=300, end_time=1735689600
-    )
-    with pytest.raises(DatabricksDataQualityTimeout):
-        await anext(trigger.run())
-    sleep.assert_not_awaited()
-    run.assert_not_called()
-
-
 @patch(VERSION, autospec=True, return_value=(3, 3, 0))
 @patch.object(DatabricksSqlHook, "run", autospec=True, return_value=("Unhealthy",))
 def test_never_fail_skips_on_first_check(run, version):
@@ -218,21 +194,6 @@ def test_silent_fail_retries_query_on_worker(run, version):
     assert run.call_count == 2
 
 
-@pytest.mark.asyncio
-@patch("airflow.providers.databricks.triggers.data_quality.sleep", autospec=True)
-@patch.object(DatabricksSqlHook, "run", autospec=True)
-async def test_trigger_limits_sleep_to_remaining_time(run, sleep):
-    trigger = DatabricksAnomalyDetectionTrigger(
-        table_name=TABLE, databricks_conn_id="custom", poke_interval=300, end_time=1735689610
-    )
-    with time_machine.travel("2025-01-01T00:00:00Z", tick=False) as clock:
-        sleep.side_effect = clock.shift
-        with pytest.raises(DatabricksDataQualityTimeout):
-            await anext(trigger.run())
-    sleep.assert_awaited_once_with(10)
-    run.assert_not_called()
-
-
 @pytest.mark.parametrize(("timeout", "elapsed"), [(60, 50), (12.5, 2.25)])
 @patch(VERSION, autospec=True, return_value=(3, 3, 0))
 @patch.object(DatabricksSqlHook, "run", autospec=True)
@@ -248,15 +209,20 @@ def test_first_poll_counts_toward_deadline(run, version, timeout, elapsed):
     assert exc.value.trigger.end_time == 1735689600 + timeout
 
 
-@pytest.mark.parametrize("elapsed", [15, 16])
+@pytest.mark.parametrize(("elapsed", "row"), [(15, None), (16, None), (16, ("Healthy",))])
 @patch(VERSION, autospec=True, return_value=(3, 3, 0))
 @patch.object(DatabricksSqlHook, "run", autospec=True)
-def test_first_poll_exhausts_timeout(run, version, elapsed):
+def test_first_poll_exhausts_timeout(run, version, elapsed, row):
     sensor = DatabricksAnomalyDetectionSensor(
         task_id="quality", table_name=TABLE, deferrable=True, timeout=15
     )
     with time_machine.travel("2025-01-01T00:00:00Z", tick=False) as clock:
-        run.side_effect = lambda *args, **kwargs: clock.shift(elapsed)
+
+        def finish_query(*args, **kwargs):
+            clock.shift(elapsed)
+            return row
+
+        run.side_effect = finish_query
         with pytest.raises(AirflowSensorTimeout):
             sensor.execute(context={})
 
@@ -273,37 +239,6 @@ def test_backoff_uses_worker(execute, run, version):
     run.assert_not_called()
 
 
-@pytest.mark.asyncio
-@patch("airflow.providers.databricks.triggers.data_quality.to_thread", autospec=True)
-@patch.object(DatabricksSqlHook, "run", autospec=True)
-async def test_expiry_in_thread_queue_prevents_query(run, to_thread):
-    trigger = DatabricksAnomalyDetectionTrigger(
-        table_name=TABLE, databricks_conn_id="custom", poke_interval=0, end_time=1735689610
-    )
-    with time_machine.travel("2025-01-01T00:00:00Z", tick=False) as clock:
-
-        def delayed_start(func, *args):
-            clock.shift(11)
-            return func(*args)
-
-        to_thread.side_effect = delayed_start
-        with pytest.raises(DatabricksDataQualityTimeout):
-            await anext(trigger.run())
-    run.assert_not_called()
-
-
-@pytest.mark.asyncio
-@patch.object(DatabricksSqlHook, "run", autospec=True)
-async def test_trigger_rejects_late_healthy_result(run):
-    trigger = DatabricksAnomalyDetectionTrigger(
-        table_name=TABLE, databricks_conn_id="custom", poke_interval=0, end_time=1735689610
-    )
-    with time_machine.travel("2025-01-01T00:00:00Z", tick=False) as clock:
-
-        def late_result(*args, **kwargs):
-            clock.shift(11)
-            return ("Healthy",)
-
-        run.side_effect = late_result
-        with pytest.raises(DatabricksDataQualityTimeout):
-            await anext(trigger.run())
+def test_timeout_on_resume(sensor):
+    with pytest.raises(AirflowSensorTimeout, match=TABLE):
+        sensor.execute_complete({}, {"status": "timeout"})

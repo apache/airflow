@@ -53,7 +53,7 @@ class DatabricksDataQualityRefreshFailedError(DatabricksDataQualityError):
 
 
 class DatabricksDataQualityTimeout(DatabricksDataQualityError):
-    """Raised when waiting for a data quality refresh times out."""
+    """Raised when waiting for a data quality check or refresh times out."""
 
 
 class DatabricksAgentInvocationError(AirflowException):

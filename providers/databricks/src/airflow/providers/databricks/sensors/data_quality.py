@@ -121,4 +121,6 @@ class DatabricksAnomalyDetectionSensor(BaseSensorOperator):
 
     def execute_complete(self, context: Context, event: dict[str, Any]) -> None:
         """Apply the same status policy after deferral as on the worker."""
+        if event["status"] == "timeout":
+            raise AirflowSensorTimeout(f"Timed out waiting for anomaly detection for {self.table_name}.")
         self._check_status(event["status"])

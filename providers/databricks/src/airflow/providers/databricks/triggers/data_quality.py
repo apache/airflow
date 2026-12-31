@@ -26,6 +26,7 @@ from typing import Any
 from airflow.providers.databricks.exceptions import (
     DatabricksDataQualityRefreshFailedError,
     DatabricksDataQualityTimeout,
+    DatabricksSqlExecutionTimeout,
 )
 from airflow.providers.databricks.hooks.data_quality import (
     DatabricksDataQualityHook,
@@ -132,10 +133,13 @@ class DatabricksAnomalyDetectionTrigger(BaseTrigger):
         return _get_anomaly_status(self.table_name, self.databricks_conn_id, self._get_remaining_time())
 
     async def run(self) -> AsyncIterator[TriggerEvent]:
-        while True:
-            await sleep(min(self.poke_interval, self._get_remaining_time()))
-            status = await to_thread(self._poll)
-            self._get_remaining_time()
-            if status is not None:
-                yield TriggerEvent({"status": status})
-                return
+        try:
+            while True:
+                await sleep(min(self.poke_interval, self._get_remaining_time()))
+                status = await to_thread(self._poll)
+                self._get_remaining_time()
+                if status is not None:
+                    break
+        except (DatabricksDataQualityTimeout, DatabricksSqlExecutionTimeout):
+            status = "timeout"
+        yield TriggerEvent({"status": status})

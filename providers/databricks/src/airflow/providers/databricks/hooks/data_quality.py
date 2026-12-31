@@ -27,6 +27,7 @@ from urllib.parse import quote
 
 from tenacity import stop_after_attempt, wait_exponential
 
+from airflow.providers.common.sql.hooks.handlers import fetch_one_handler
 from airflow.providers.databricks.exceptions import (
     DatabricksDataQualityError,
     DatabricksDataQualityRefreshFailedError,
@@ -163,7 +164,6 @@ class DatabricksDataQualityHook(BaseDatabricksHook):
 def _get_anomaly_status(table_name: str, databricks_conn_id: str, timeout: float) -> str | None:
     """Return the latest reported status, or None while waiting for a result."""
     # Keep the SQL connector out of Dag parsing and the refresh-only trigger.
-    from airflow.providers.common.sql.hooks.handlers import fetch_one_handler
     from airflow.providers.databricks.hooks.databricks_sql import DatabricksSqlHook
 
     parts = table_name.lower().split(".")
