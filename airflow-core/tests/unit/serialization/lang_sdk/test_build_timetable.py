@@ -59,8 +59,12 @@ from airflow.serialization.encoders import (
     encode_asset_like,
     encode_partition_mapper,
     encode_timetable,
+    get_builtin_partition_mapper_classes,
+    get_builtin_timetable_classes,
+    get_builtin_wait_policy_classes,
+    get_builtin_window_classes,
 )
-from airflow.serialization.lang_sdk.encoders import build_timetable
+from airflow.serialization.lang_sdk.encoders import _takes_assets, build_timetable
 from airflow.serialization.lang_sdk.helpers import is_stored_form
 
 from tests_common.test_utils.config import conf_vars
@@ -597,6 +601,30 @@ CRON = {"expression": "@daily", "timezone": "UTC"}
 
 
 ASSET_AND_ONCE = {"assets": asset("a"), "timetable": env(OnceTimetable)}
+
+
+class TestTakesAssets:
+    def test_only_the_asset_timetables_take_assets(self):
+        classes = {
+            **get_builtin_timetable_classes(),
+            **get_builtin_partition_mapper_classes(),
+            **get_builtin_window_classes(),
+            **get_builtin_wait_policy_classes(),
+        }
+
+        assert {path for path, cls in classes.items() if _takes_assets(cls)} == {
+            "airflow.timetables.assets.AssetAndTimeSchedule",
+            "airflow.timetables.assets.AssetOrTimeSchedule",
+            "airflow.timetables.simple.AssetTriggeredTimetable",
+            "airflow.timetables.simple.PartitionedAssetTimetable",
+        }
+
+    def test_a_parameter_named_assets_does_not_make_a_class_take_assets(self):
+        class Takes:
+            def __init__(self, assets: list[str]):
+                pass
+
+        assert not _takes_assets(Takes)
 
 
 class TestBuildErrors:

@@ -101,6 +101,11 @@ def _check_timezone(name: str) -> str:
     return name
 
 
+def _takes_assets(cls: type) -> bool:
+    """Whether *cls* is a timetable that schedules on assets, or waits for them."""
+    return bool(getattr(cls, "asset_triggered", False) or getattr(cls, "asset_gated", False))
+
+
 @attrs.frozen
 class _Builtins:
     """
@@ -152,7 +157,7 @@ class _Builtins:
         varargs = next(
             (p.name for p in inspect.signature(cls).parameters.values() if p.kind is p.VAR_POSITIONAL), ""
         )
-        constructor = import_string(import_path) if "assets" in sent else cls
+        constructor = import_string(import_path) if _takes_assets(cls) else cls
         try:
             return constructor(*sent.pop(varargs, ()), **sent)
         except TypeError as e:
@@ -180,7 +185,7 @@ def _construct_combined_timetable(envelope: Any) -> CoreTimetable:
     """Construct the timetable that another one combines with assets."""
     if not is_stored_form(envelope):
         cls = _TIMETABLES.get_class(envelope)
-        if issubclass(cls, BaseTimetable) and (cls.asset_triggered or cls.asset_gated):
+        if _takes_assets(cls):
             # Refused before its assets are read: only those of the outer timetable went to the Python sidecar.
             raise ValueError("A timetable that takes assets cannot be combined with assets")
     timetable = _TIMETABLES.construct(envelope)
