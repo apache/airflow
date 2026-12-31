@@ -284,6 +284,11 @@ class ConnectionBody(StrictBaseModel):
             )
         return self
 
+    def is_stored_connection(self) -> bool:
+        """Return True when the request only names the stored connection to test, and maybe its team."""
+        sent_fields = self.model_fields_set & set(ConnectionBody.model_fields)
+        return sent_fields <= {"connection_id", "team_name"}
+
 
 ConnectionBodyPartial = make_partial_model(ConnectionBody)
 
@@ -316,10 +321,6 @@ class ConnectionTestBody(ConnectionBody):
     """
 
     conn_type: str | None = None  # type: ignore[assignment]
-
-    def is_stored_connection(self) -> bool:
-        """Return True when the request only names the stored connection to test, and maybe its team."""
-        return self.model_fields_set <= {"connection_id", "team_name"}
 
     @model_validator(mode="after")
     def validate_complete_connection(self) -> ConnectionTestBody:
@@ -364,10 +365,6 @@ class ConnectionTestRequestBody(ConnectionBody):
         default=None,
         description="Worker queue to route the connection test to (executor-dependent).",
     )
-
-    def is_stored_connection(self) -> bool:
-        sent_fields = self.model_fields_set & set(ConnectionBody.model_fields)
-        return sent_fields <= {"connection_id", "team_name"}
 
     @model_validator(mode="after")
     def validate_connection_to_test(self) -> ConnectionTestRequestBody:
