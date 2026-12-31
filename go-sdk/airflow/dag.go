@@ -235,6 +235,8 @@ type TaskRef struct {
 //   - fn comes from TriggerDagRun and opts holds an Inputs
 //   - fn comes from TriggerDagRun and the TaskSpec sets ReturnsDagResult, since such a task returns
 //     no value
+//   - the TaskSpec sets ReturnsDagResult and sets DoXComPush to false, since such a task pushes no
+//     value for the result
 //   - an option is nil or is not one that package airflow defines
 //   - opts holds more than one TaskSpec or more than one Inputs
 //   - the TaskSpec sets TriggerRule to a value that is not a TriggerRule constant

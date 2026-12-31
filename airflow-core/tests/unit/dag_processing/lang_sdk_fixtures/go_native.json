@@ -324,11 +324,21 @@
             ],
             "_needs_expansion": false,
             "_task_module": "airflow.sdk.coordinators.executable",
+            "do_xcom_push": true,
             "is_stub": true,
             "language": "go",
+            "owner": "airflow",
+            "pool": "default_pool",
+            "pool_slots": 1,
+            "priority_weight": 1,
+            "queue": "default",
+            "retries": 0,
+            "retry_delay": 300,
             "task_id": "transform",
             "task_type": "GoOperator",
-            "template_fields": []
+            "template_fields": [],
+            "trigger_rule": "all_success",
+            "weight_rule": "downstream"
           }
         }
       ],
@@ -486,6 +496,7 @@
             ],
             "is_stub": true,
             "language": "go",
+            "returns_dag_result": true,
             "task_id": "total",
             "task_type": "GoOperator",
             "template_fields": []
@@ -505,6 +516,7 @@
             "_task_module": "airflow.sdk.coordinators.executable",
             "is_stub": true,
             "language": "go",
+            "returns_dag_result": true,
             "task_id": "report.summary",
             "task_type": "GoOperator",
             "template_fields": []
@@ -568,6 +580,7 @@
             "is_setup": true,
             "is_stub": true,
             "language": "go",
+            "returns_dag_result": true,
             "task_id": "create_cluster",
             "task_type": "GoOperator",
             "template_fields": []
@@ -615,6 +628,7 @@
             "is_stub": true,
             "is_teardown": true,
             "language": "go",
+            "returns_dag_result": true,
             "task_id": "delete_cluster",
             "task_type": "GoOperator",
             "template_fields": [],

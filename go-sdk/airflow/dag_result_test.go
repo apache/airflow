@@ -97,6 +97,39 @@ func TestReturnsDagResultPanicsOnATaskFromTriggerDagRun(t *testing.T) {
 	}
 }
 
+func TestReturnsDagResultPanicsOnATaskThatPushesNoValue(t *testing.T) {
+	noPush := false
+	spec := TaskSpec{ReturnsDagResult: true, DoXComPush: &noPush}
+	const reason = "airflow.TaskSpec.ReturnsDagResult is true, but airflow.TaskSpec.DoXComPush is " +
+		"false, so the task pushes no value for the result; leave DoXComPush unset"
+	for _, tc := range []struct {
+		name string
+		add  func(*DagRef)
+		want string
+	}{
+		{"Task", func(d *DagRef) { d.Task(ping, spec) }, `airflow.DagRef.Task: task "ping" of Dag "etl": `},
+		{"Setup", func(d *DagRef) { d.Setup(ping, spec) }, `airflow.DagRef.Setup: task "ping" of Dag "etl": `},
+		{"group Teardown", func(d *DagRef) { d.TaskGroup("g").Teardown(ping, spec) }, `task "g.ping" of Dag "etl": `},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Contains(t, panicMessage(t, func() { tc.add(Dag("etl")) }), tc.want+reason)
+		})
+	}
+	push := true
+	assert.NotPanics(t, func() {
+		Dag("etl").Task(ping, TaskSpec{ReturnsDagResult: true, DoXComPush: &push})
+	})
+}
+
+// anyDecider stands for a kind of deciding task that checkDagResultSpec does not name.
+type anyDecider struct{ decider }
+
+func TestCheckDagResultSpecRefusesEveryDecider(t *testing.T) {
+	err := checkDagResultSpec(anyDecider{}, false, TaskSpec{ReturnsDagResult: true})
+	assert.ErrorContains(t, err, "only a task from Task, Setup or Teardown")
+	assert.NoError(t, checkDagResultSpec(nil, false, TaskSpec{ReturnsDagResult: true}))
+}
+
 func TestLoopPanicsOnABodyTaskThatReturnsTheDagResult(t *testing.T) {
 	spec := TaskSpec{ReturnsDagResult: true}
 	for _, tc := range []struct {

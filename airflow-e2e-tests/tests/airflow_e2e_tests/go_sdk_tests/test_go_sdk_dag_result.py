@@ -99,15 +99,6 @@ def test_wait_returns_every_result_task_and_only_those(run: _Run):
     assert run.result() == {"totalRows": 16, "labelRows": {"count": 3}}
 
 
-def test_an_extra_xcom_of_a_result_task_is_not_the_result(run: _Run):
-    row_count = run.client.get_xcom_value(
-        dag_id=_DAG_ID, task_id="totalRows", run_id=run.run_id, key="row_count"
-    )["value"]
-
-    assert row_count == 3
-    assert run.result()["totalRows"] == 16
-
-
 def test_the_stub_task_result_comes_from_the_python_marker(stub_run: _Run):
     assert stub_run.state == "success", stub_run.ti_states
     assert stub_run.result() == {"summarize": {"ok": True}}

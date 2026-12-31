@@ -192,15 +192,16 @@ func checkTeardownSpec(isTeardown bool, spec TaskSpec) error {
 	return nil
 }
 
-// checkDagResultSpec rejects a TaskSpec that sets ReturnsDagResult on a condition, a switch or the
-// gate of a loop. Only a task from Task, Setup or Teardown may return the Dag result, and not one
-// from TriggerDagRun, which returns no value. Loop rejects a result task in a loop's body.
+// checkDagResultSpec rejects a TaskSpec that sets ReturnsDagResult on any task but one that runs a
+// Go function from Task, Setup or Teardown of a DagRef or a TaskGroupRef. Every task that decides
+// something, a condition, a switch, the gate of a loop and any such kind added later, is refused
+// by default. So are a task from TriggerDagRun, which returns no value, and a task that sets
+// DoXComPush to false, which pushes none. Loop rejects a result task in a loop's body.
 func checkDagResultSpec(decider decider, isTrigger bool, spec TaskSpec) error {
 	if !spec.ReturnsDagResult {
 		return nil
 	}
-	switch decider.(type) {
-	case *IfRef, *SwitchRef, *LoopRef:
+	if decider != nil {
 		return errors.New(
 			"airflow.TaskSpec.ReturnsDagResult is true, and only a task from Task, Setup or " +
 				"Teardown of a DagRef or a TaskGroupRef may set it",
@@ -210,6 +211,12 @@ func checkDagResultSpec(decider decider, isTrigger bool, spec TaskSpec) error {
 		return errors.New(
 			"airflow.TaskSpec.ReturnsDagResult is true, but a task from airflow.TriggerDagRun " +
 				"returns no value, so it has no result",
+		)
+	}
+	if spec.DoXComPush != nil && !*spec.DoXComPush {
+		return errors.New(
+			"airflow.TaskSpec.ReturnsDagResult is true, but airflow.TaskSpec.DoXComPush is false, " +
+				"so the task pushes no value for the result; leave DoXComPush unset",
 		)
 	}
 	return nil

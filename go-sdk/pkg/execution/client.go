@@ -316,8 +316,7 @@ func (c *CoordinatorClient) PushXCom(
 		RunID:  ti.RunID,
 	}
 	msg.MapIndex = omittedMapIndex(ti.MapIndex)
-	// Every XCom a result task writes for its own Dag, run and task id carries dag_result,
-	// whatever its map index. /wait reads only the return_value ones.
+	// Every XCom a result task writes for its own Dag, run and task id carries dag_result.
 	if self := c.dagResultOf; self != nil &&
 		ti.DagID == self.DagID && ti.RunID == self.RunID && ti.TaskID == self.TaskID {
 		msg.DagResult = true

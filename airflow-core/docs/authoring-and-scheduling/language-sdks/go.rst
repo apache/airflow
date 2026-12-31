@@ -445,7 +445,7 @@ Returning a result from the Dag
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Set ``ReturnsDagResult`` in a task's ``airflow.TaskSpec`` to make its return value the Dag run's result. The
-``GET /api/v2/dags/{dag_id}/dagRuns/{run_id}/wait?interval=1`` API then returns it under the task id, as it does
+``GET /api/v2/dags/{dag_id}/dagRuns/{run_id}/wait`` API then returns it under the task id, as it does
 for a Python :ref:`Dag result <dag-result>`:
 
 .. code-block:: go
@@ -475,7 +475,7 @@ returns only ``error``, unless it pushes ``return_value`` itself, adds nothing t
 pointer is in the result as ``null``, where Python leaves out a task that returns ``None``.
 
 A result task cannot sit inside a task loop, as in Python: ``Loop`` panics for a group that holds one. It cannot
-set ``DoXComPush`` to ``false`` either, because it would have nothing to return; the Dag then fails to load.
+set ``DoXComPush`` to ``false`` either, because it would have nothing to return; the task's method panics.
 
 For a Python Dag, put ``@result`` above ``@task.stub``. The Go function does not change; it returns the value as
 any task does.

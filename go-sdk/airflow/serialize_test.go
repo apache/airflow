@@ -228,9 +228,10 @@ func TestSerializeWritesTheFieldsOfDagSpec(t *testing.T) {
 func TestSerializeWritesTheFieldsOfTaskSpec(t *testing.T) {
 	dag := Dag("etl")
 	dag.Task(ping, TaskSpec{
-		TaskDisplayName:                  "Ping",
-		DependsOnPast:                    true,
-		DoXComPush:                       ptr(false),
+		TaskDisplayName: "Ping",
+		DependsOnPast:   true,
+		// A result task must push, so DoXComPush is true; the author set it, so it is written.
+		DoXComPush:                       ptr(true),
 		DocMD:                            "pings",
 		EndDate:                          time.Date(2026, 11, 30, 0, 0, 0, 0, time.UTC),
 		ExecutionTimeout:                 ptr(2 * time.Minute),
@@ -262,7 +263,7 @@ func TestSerializeWritesTheFieldsOfTaskSpec(t *testing.T) {
 	assertJSON(t, `{
 		"_task_display_name": "Ping",
 		"depends_on_past": true,
-		"do_xcom_push": false,
+		"do_xcom_push": true,
 		"doc_md": "pings",
 		"end_date": 1795996800,
 		"execution_timeout": 120,

@@ -224,7 +224,7 @@ var taskShape = authoringShape{
 			doc: "OnFailureFailDagrun fails the Dag run when this teardown fails. Only a task from DagRef.Teardown or TaskGroupRef.Teardown may set it.",
 		},
 		"returns_dag_result": {
-			doc: "ReturnsDagResult makes the task's return value part of the Dag run's result, which /dags/{dag_id}/dagRuns/{dag_run_id}/wait returns, as Python's @result does. A task whose function returns only error and does not push return_value itself pushes no return value, so the result has no entry for it. Only a task from Task, Setup or Teardown of a DagRef or a TaskGroupRef that runs a Go function may set it: If, Switch, the Until of a loop and a task from TriggerDagRun, which returns no value, panic, and so does Loop for a group that holds a result task. A result task that sets DoXComPush to false stops the Dag from loading.",
+			doc: "ReturnsDagResult makes the task's return value part of the Dag run's result, which /dags/{dag_id}/dagRuns/{dag_run_id}/wait returns, as Python's @result does. A task whose function returns only error and does not push return_value itself pushes no return value, so the result has no entry for it. See DagRef.Task and the Go SDK guide for the tasks that may set it.",
 		},
 		"task_id": {
 			goType: "string",

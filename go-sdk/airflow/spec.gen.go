@@ -203,12 +203,8 @@ type TaskSpec struct {
 	// ReturnsDagResult makes the task's return value part of the Dag run's result,
 	// which /dags/{dag_id}/dagRuns/{dag_run_id}/wait returns, as Python's @result
 	// does. A task whose function returns only error and does not push return_value
-	// itself pushes no return value, so the result has no entry for it. Only a task
-	// from Task, Setup or Teardown of a DagRef or a TaskGroupRef that runs a Go
-	// function may set it: If, Switch, the Until of a loop and a task from
-	// TriggerDagRun, which returns no value, panic, and so does Loop for a group that
-	// holds a result task. A result task that sets DoXComPush to false stops the Dag
-	// from loading.
+	// itself pushes no return value, so the result has no entry for it. See
+	// DagRef.Task and the Go SDK guide for the tasks that may set it.
 	ReturnsDagResult bool
 
 	// StartDate corresponds to the JSON schema field "start_date".
