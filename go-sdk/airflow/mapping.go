@@ -275,7 +275,10 @@ func (z *ZipRef) FillValue(value any) *ZipRef {
 //
 // An element that is a JSON object fills a struct parameter as encoding/json fills it, matching a
 // key to a field without regard to case. The instance fails when the object leaves out the key of
-// a field that is not tagged omitempty or omitzero, as Python fails a missing argument.
+// a field that is not tagged omitempty or omitzero, as Python fails a missing argument; for an
+// object of a literal, the method that adds the task panics. A field that an embedded pointer
+// promotes is optional, and a type with its own UnmarshalJSON method is not checked. A nil slice
+// or map literal expands as an empty one, as a task pushes it.
 //
 // A task whose result is a mapped task's passes it plainly, without Expand, to a parameter of
 // type [XComSequence], which reads the results of every instance.
@@ -284,9 +287,25 @@ func Expand(in Expandable) *ExpandRef {
 	case *TaskRef:
 		return &ExpandRef{src: &source{kind: sourceRef, ref: in}}
 	case literal:
-		return &ExpandRef{src: &source{kind: sourceLiteral, value: in.value, literal: &in}}
+		return &ExpandRef{src: &source{kind: sourceLiteral, value: expandValue(in), literal: &in}}
 	}
 	return &ExpandRef{src: nil}
+}
+
+// expandValue returns the JSON a literal expands over. A nil slice or map, which encoding/json
+// writes as null, is empty, as a task pushes it, so that a value expands the same way from a task
+// or a literal.
+func expandValue(in literal) any {
+	if in.value != nil || in.typ == nil || implementsMarshaler(in.typ) {
+		return in.value
+	}
+	switch in.typ.Kind() {
+	case reflect.Slice:
+		return []any{}
+	case reflect.Map:
+		return map[string]any{}
+	}
+	return in.value
 }
 
 // sourceKind says what a source reads.

@@ -171,6 +171,29 @@ func TestExpandOfNothingIsRefused(t *testing.T) {
 	)
 }
 
+type copyJob struct {
+	Src  string `json:"src"`
+	Note string `json:"note,omitempty"`
+}
+
+func takeCopyJob(Context, copyJob) (int, error) { return 0, nil }
+
+func TestAnItemThatLeavesOutAKeyIsRefusedWhenTheTaskIsAdded(t *testing.T) {
+	msg := panicMessage(t, func() {
+		Dag("d").MappedTask(
+			takeCopyJob,
+			Inputs(Expand(Literal([]map[string]any{{"src": "a"}, {"note": "n"}}))),
+			TaskSpec{TaskID: "x"},
+		)
+	})
+	assert.Contains(
+		t,
+		msg,
+		`parameter 1: item 1 of the airflow.Literal cannot be decoded into airflow.copyJob: `+
+			`the object has no key "src" for field Src of copyJob`,
+	)
+}
+
 func TestAnItemThatDoesNotDecodeIsNamedByIndex(t *testing.T) {
 	msg := panicMessage(t, func() {
 		Dag(

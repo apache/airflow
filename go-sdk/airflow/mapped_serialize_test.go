@@ -334,3 +334,27 @@ func TestEncodeForExpandWritesAnObjectAsADictAndKeepsTheRest(t *testing.T) {
 		"list": []any{map[string]any{"__type": "dict", "__var": map[string]any{"k": true}}},
 	}}, got)
 }
+
+func TestAnExpandOfANilSliceOrMapIsEmptyAsATaskPushesIt(t *testing.T) {
+	var noFiles []string
+	var noOwners map[string]string
+	tests := []struct {
+		name  string
+		input Expandable
+		want  string
+	}{
+		{"a nil slice", Literal(noFiles), `[]`},
+		{"a nil map", Literal(noOwners), `{"__type": "dict", "__var": {}}`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dag := Dag("mapped")
+			dag.MappedTask(takeAnyArg, Inputs(Expand(tt.input)), TaskSpec{TaskID: "x"})
+
+			task := serializedTask(t, serializedDag(t, dag), "x")
+
+			assertJSON(t, `{"type": "dict-of-lists", "value": {"__type": "dict", "__var": {
+				"arg0": `+tt.want+`}}}`, task["op_kwargs_expand_input"])
+		})
+	}
+}

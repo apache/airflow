@@ -23,8 +23,6 @@ import (
 	"fmt"
 	"log/slog"
 	"reflect"
-	"slices"
-	"strings"
 
 	"github.com/vmihailenco/msgpack/v5"
 
@@ -280,8 +278,8 @@ func applyMapFns(mapped *bundle.MappedTask, args []binding.Arg) ([]binding.Arg, 
 		}
 		if len(fns) == 0 {
 			if t, expanded := mapped.Expanded[resolved.Name]; expanded {
-				if err := checkObjectKeys(resolved.Name, resolved.Value, t); err != nil {
-					return nil, err
+				if err := binding.CheckObjectKeys(resolved.Value, t); err != nil {
+					return nil, fmt.Errorf("Task argument %q: %w", resolved.Name, err)
 				}
 			}
 			continue
@@ -315,91 +313,4 @@ func runMapFns(resolved binding.ResolvedArg, fns []bundle.MapFn) (reflect.Value,
 		value = out[0]
 	}
 	return value, nil
-}
-
-// checkObjectKeys fails an instance whose element is a JSON object that leaves out a key of the
-// struct the parameter takes, as Python fails a missing argument. A field tagged omitempty or
-// omitzero is optional. It applies only when the parameter is a struct or a pointer to one, and
-// the element an object.
-func checkObjectKeys(name string, value any, target reflect.Type) error {
-	object, ok := value.(map[string]any)
-	if !ok {
-		return nil
-	}
-	if target.Kind() == reflect.Pointer {
-		target = target.Elem()
-	}
-	if target.Kind() != reflect.Struct {
-		return nil
-	}
-	for _, field := range jsonFields(target) {
-		if !hasKey(object, field.key) && !field.optional {
-			return fmt.Errorf(
-				"Task argument %q: the object has no key %q for field %s of %s; "+
-					"tag the field omitempty or omitzero if it is optional",
-				name, field.key, field.goName, target.Name(),
-			)
-		}
-	}
-	return nil
-}
-
-// hasKey reports whether the object has the key, or one that differs only in case, as
-// encoding/json binds a key to a field.
-func hasKey(object map[string]any, key string) bool {
-	if _, ok := object[key]; ok {
-		return true
-	}
-	for k := range object {
-		if strings.EqualFold(k, key) {
-			return true
-		}
-	}
-	return false
-}
-
-type jsonField struct {
-	key, goName string
-	optional    bool
-}
-
-// jsonFields lists the fields encoding/json reads from a struct: exported, not tagged "-", with
-// an untagged embedded struct flattened.
-func jsonFields(t reflect.Type) []jsonField {
-	var fields []jsonField
-	for i := range t.NumField() {
-		f := t.Field(i)
-		tag := f.Tag.Get("json")
-		if tag == "-" {
-			continue
-		}
-		name, options, _ := strings.Cut(tag, ",")
-		if f.Anonymous && name == "" {
-			embedded := f.Type
-			if embedded.Kind() == reflect.Pointer {
-				embedded = embedded.Elem()
-			}
-			if embedded.Kind() == reflect.Struct {
-				fields = append(fields, jsonFields(embedded)...)
-				continue
-			}
-		}
-		if !f.IsExported() {
-			continue
-		}
-		if name == "" {
-			name = f.Name
-		}
-		fields = append(fields, jsonField{
-			key: name, goName: f.Name,
-			optional: isOptionalField(options),
-		})
-	}
-	return fields
-}
-
-// isOptionalField reports whether the options of a json tag mark the field optional.
-func isOptionalField(options string) bool {
-	opts := strings.Split(options, ",")
-	return slices.Contains(opts, "omitempty") || slices.Contains(opts, "omitzero")
 }

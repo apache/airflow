@@ -35,6 +35,21 @@ func TestFirstMapCallableMismatchSaysHowToFixIt(t *testing.T) {
 	assert.Contains(t, msg, "declare its parameter as the element type of the source, or as any")
 }
 
+func TestAMapCallableAfterAZipIsToldToTakeASlice(t *testing.T) {
+	msg := panicMessage(t, func() {
+		d := Dag("d")
+		d.MappedTask(
+			takeAnyArg,
+			Inputs(Expand(d.Task(listStrings, TaskSpec{TaskID: "a"})).
+				Zip(Expand(d.Task(listStrings, TaskSpec{TaskID: "b"}))).
+				Map(func(v any) (any, error) { return v, nil })),
+			TaskSpec{TaskID: "x"},
+		)
+	})
+	assert.Contains(t, msg, "declare its parameter as []any, or a slice or array")
+	assert.NotContains(t, msg, "or as any")
+}
+
 func TestFillValueOfAZeroZipPanicsWithAMessage(t *testing.T) {
 	assert.Contains(
 		t,

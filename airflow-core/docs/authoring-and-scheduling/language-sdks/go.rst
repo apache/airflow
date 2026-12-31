@@ -496,8 +496,9 @@ the loop cannot expand over a task of the loop, and the method panics: outside t
 
     An instance that returns ``nil`` is an element like any other, read as ``null``, where Python's returns no value.
     An instance fails when a JSON object leaves out a key that its struct parameter reads, unless the field is
-    tagged ``omitempty`` or ``omitzero``. An ``Expand`` of a literal map reads its keys in sorted order. The GoDoc of
-    ``airflow.Expand`` gives the order of a cross product and how a key matches a field.
+    tagged ``omitempty`` or ``omitzero``; for an object of a literal, the method panics instead. An ``Expand`` of a
+    literal map reads its keys in sorted order, and a nil slice or map expands as an empty one, as a task pushes it.
+    The GoDoc of ``airflow.Expand`` gives the order of a cross product and how a key matches a field.
 
 Triggering another Dag
 ~~~~~~~~~~~~~~~~~~~~~~

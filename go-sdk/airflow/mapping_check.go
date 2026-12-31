@@ -553,11 +553,14 @@ func (d *DagRef) mapInfo(prefix string, param int, src *source) elemInfo {
 		switch {
 		case n == 0:
 			if !accepts(t.In(0), input) {
+				hint := "the element type of the source, or as any"
+				if input.zipped != nil {
+					hint = "[]any, or a slice or array that each part's element can be assigned to"
+				}
 				panic(fmt.Sprintf(
 					"%sparameter %d: the Map callable 1 takes %s, which cannot take the elements "+
-						"of this source; declare its parameter as the element type of the source, "+
-						"or as any",
-					prefix, param, t.In(0),
+						"of this source; declare its parameter as %s",
+					prefix, param, t.In(0), hint,
 				))
 			}
 		case !previous.AssignableTo(t.In(0)):
@@ -759,7 +762,15 @@ func (r decodeResults) prepassSource(param int, paramType reflect.Type, src *sou
 		switch value := src.value.(type) {
 		case []any:
 			for i, item := range value {
-				r.decode(decodeKey{param: param, part: partItem, index: i}, item, paramType)
+				key := decodeKey{param: param, part: partItem, index: i}
+				r.decode(key, item, paramType)
+				// The runtime fails an instance whose object leaves out a key; Python checks a
+				// literal's dicts when it parses the Dag.
+				if r[key] == nil {
+					if err := binding.CheckObjectKeys(item, paramType); err != nil {
+						r[key] = err
+					}
+				}
 			}
 		case map[string]any:
 			for key, item := range value {
