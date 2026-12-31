@@ -627,19 +627,18 @@ configuration file. Read the file relative to the bundle with ``import.meta.url`
     bundle.register(...loadDags());
     await bundle.serve();
 
-Deploy ``dags.yaml`` in the same folder as the bundle. The Dag processor runs the bundle on every parse and the
-worker runs it for every task, and each run reads the file again, so changing only the file changes the Dags
-with no rebuild. A new or changed Dag takes effect at the next parse. A Dag removed from the file can stay in
+Deploy ``dags.yaml`` in the same folder as the bundle. The Dag processor runs the bundle on every parse, and
+the worker runs it for every task. Both read the file each time, so you can change the Dags by editing only the
+file, with no rebuild. A new or changed Dag shows up at the next parse. A Dag removed from the file can stay in
 the Dag list a little longer, until the Dag processor marks it stale (see
-:ref:`[dag_processor] stale_dag_threshold <config:dag_processor__stale_dag_threshold>`).
-A change to a value that only a task reads, with the same tasks, creates no new Dag version, but a task that
-starts after it reads the new value.
+:ref:`[dag_processor] stale_dag_threshold <config:dag_processor__stale_dag_threshold>`). Changing only a value
+a task uses, such as ``greeting``, keeps the same Dag version, but tasks that start after the change use the
+new value.
 
-``airflow-ts-pack`` runs the bundle from the output directory to read the Dags it serves, and refuses a bundle
-that serves none. Without the file there, a bundle that only generates Dags fails to build: put a copy of the
-file in the output directory before you build, or register another Dag in the same bundle. ``js-yaml``, like
-any library the entry module imports, is built into the bundle, so the deployed folder needs no
-``node_modules``.
+``airflow-ts-pack`` also runs the bundle, from the output directory, and fails if it serves no Dags. So if the
+file isn't there at build time, a bundle that only generates Dags won't build: put a copy of the file in the
+output directory first, or register another Dag in the same bundle. ``js-yaml``, like any library the entry
+module imports, is built into the bundle, so the deployed folder needs no ``node_modules``.
 
 ``ts-sdk/example/src/dynamic.ts`` builds one Dag per entry of a ``dags.yaml`` file.
 
