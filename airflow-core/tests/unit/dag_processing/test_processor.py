@@ -563,7 +563,7 @@ class TestDagFileProcessor:
             serialized_dags=[],
             import_errors={
                 "dag_that_kills_itself.py": f"The Dag file parsing process was killed by {signal_name} before it "
-                "reported a parse result; see the Dag processor log of this file."
+                "reported a parse result; see the Dag processor logs for this file."
             },
         )
 

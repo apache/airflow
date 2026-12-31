@@ -1046,7 +1046,7 @@ class DagFileProcessorProcess(BaseDagFileProcessorProcess):
                     import_errors={
                         self.dag_file_rel_path: (
                             f"The Dag file parsing process was killed by {signal_name} before it "
-                            "reported a parse result; see the Dag processor log of this file."
+                            "reported a parse result; see the Dag processor logs for this file."
                         )
                     },
                 )
