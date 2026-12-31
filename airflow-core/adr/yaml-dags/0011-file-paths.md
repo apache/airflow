@@ -89,14 +89,17 @@ tasks:
 7. **Jinja looks up templates in the document's directory, then in the bundle root.**
    - This covers `{% include %}`, `{% import %}` and `{% extends %}` in a `$t` value. `{% include 'include/sql/header.sql' %}` finds the file from the bundle root, unless the document's directory has a file at the same path.
    - The lookup path does not depend on `relative_to`. An include in a file read with `$f` is looked up the same way, not relative to that file.
+   - An include cannot use `..`, although `$f` can. Jinja rejects it and reports that the template was not found, even if the file is in the bundle. Use the path from the bundle root instead: `include/sql/header.sql`, not `../../include/sql/header.sql`. The documentation says so.
    - The bundle root is set when the Dag is built and is not serialized, so its location does not create Dag versions.
    - `template_searchpath` stays an error.
 
 8. **`relative_to` is added in the first unreleased format version.**
    - At the time of writing, that is `2027-02-28`. An unknown option of `$f` was an error before, so this is an addition, and no document needs rewriting. A document of an older version that uses it is rejected.
-   - Decisions 2, 5 and 7 apply to every format version. They concern which files can be found, not what a document may contain. A path that worked before reads the same file, with one exception given under Consequences.
+   - Decisions 2, 5 and 7 apply to every format version. They concern which files can be found, not what a document may contain. A path that worked before reads the same file, with the rare exceptions given under Consequences.
 
-9. **Importers get the wider lookup through a new method on `DagDefinition`.** `DagDefinition.sibling()` keeps its signature and its limit to the document's directory, since a custom definition type may override it. A definition type that does not implement the new method supports only what its `sibling()` does, and reports an error for `bundle` and `archive`.
+9. **Importers get the wider lookup through a new method on `DagDefinition`.** `DagDefinition.sibling()` keeps its signature and its limit to the document's directory, since a custom definition type may override it.
+   - A definition type that does not implement the new method supports only what its `sibling()` does, and reports an error for `bundle` and `archive`.
+   - The same applies to a subclass of a built-in type, such as `FilesystemDagDefinition`, that overrides `sibling()` but not the new method. Using the inherited method would skip the subclass's own lookup or limit without an error.
 
 10. **A later feature that names another file uses the same rules**, such as sharing task templates between documents: relative to the document by default, with the same names for the other starting points, and the same limits.
 
@@ -131,8 +134,10 @@ sql: {$t: {$f: team_a/shared.sql, relative_to: bundle}}
 
 ## Consequences
 
-- **Existing documents keep their meaning, with one rare exception.** Some paths that were errors now read a file. A path that is valid today reads the same file, unless it uses `..` from a symlinked directory, such as `link/../report.sql`. There, `..` started from the target of the link, and now starts from the directory that holds the link.
-- **A template that was not found can now be found in the bundle root.** This changes the result only of an include written to tolerate a missing file, such as `{% include 'x.sql' ignore missing %}`.
+- **Existing documents keep their meaning, with rare exceptions.** Some `$f` paths that were errors now read a file. A `$f` path that is valid today reads the same file, unless it uses `..` from a symlinked directory, such as `link/../report.sql`. There, `..` started from the target of the link, and now starts from the directory that holds the link.
+- **A template that was not found can now be found in the bundle root.** This changes the result only of a template reference written to tolerate a missing file:
+  - `{% include 'x.sql' ignore missing %}` rendered nothing, and can now render a file.
+  - `{% include ['include/header.sql', 'header.sql'] %}` uses the first name that is found. It rendered `header.sql` from the document's directory if that was the only match, and now renders `include/header.sql` if the bundle root has it.
 - **Files outside the bundle stay out of reach, unless the bundle links to them.** The default `dags-folder` bundle has the Dags folder as its root, and a Git bundle with `subdir: dags` has `dags/`. An `include/` directory beside `dags/` is outside both. There are three ways to reach it: move the files into the bundle, configure the bundle with a root that holds both directories, or add a symlink, such as `dags/include` pointing to `../include`. A symlink committed to a Git repository works, as long as a sparse checkout includes its target. Dag discovery follows the symlink too, so the directory may need an entry in `.airflowignore`. The documentation and the DagFactory migration guide say so.
 - **A direct file reference in DagFactory migrates mechanically, if the file is in the bundle.** DagFactory finds a file name in a templated field, such as `sql: report.sql`, in the directory of the Python file that loads the YAML, then in each `template_searchpath` entry. A converter does the same lookup, and writes the file it finds as `{$t: {$f: <path from the bundle root>, relative_to: bundle}}`. `doc_md_file_path` becomes a `$f` the same way.
 - **An include that depends on `template_searchpath` may need to be rewritten.** It needs no change if it finds the same file under Decision 7. Otherwise, it is rewritten with the path from the bundle root. The include can be in a template file that other Dags share, so a converter needs to see the whole bundle to rewrite it safely, and reports it to the author where it cannot tell that every Dag using the file still works. An include whose name is computed when the task runs, such as `{% include params.header %}`, is always reported.
