@@ -27,6 +27,7 @@ from json import JSONDecodeError
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from airflow.configuration import conf
 from airflow.exceptions import (
     AirflowException,
     AirflowFileParseException,
@@ -36,6 +37,7 @@ from airflow.exceptions import (
     VariableNotUnique,
 )
 from airflow.secrets.base_secrets import BaseSecretsBackend
+from airflow.secrets.environment_variables import TEAM_SEP
 from airflow.utils import yaml
 from airflow.utils.file import COMMENT_PATTERN
 from airflow.utils.log.logging_mixin import LoggingMixin
@@ -260,12 +262,15 @@ def load_variables(file_path: str) -> dict[str, Any]:
     return variables
 
 
-def load_connections_dict(file_path: str) -> dict[str, Any]:
+def load_connections_dict(file_path: str, *, team_scoped: bool = False) -> dict[str, Any]:
     """
     Load connection from text file.
 
     ``JSON``, `YAML` and ``.env`` files are supported.
 
+    :param file_path: The location of the file that will be processed.
+    :param team_scoped: Whether to use only the ``<conn_id>`` part of ``<team_name>___<conn_id>`` keys
+        as the connection ID. The returned dictionary keeps the full keys.
     :return: A dictionary where the key contains a connection ID and the value contains the connection.
     """
     log.debug("Loading connection")
@@ -273,14 +278,17 @@ def load_connections_dict(file_path: str) -> dict[str, Any]:
     secrets: dict[str, Any] = _parse_secret_file(file_path)
     connection_by_conn_id = {}
     for key, secret_values in list(secrets.items()):
+        conn_id = key
+        if team_scoped and isinstance(key, str) and key.count(TEAM_SEP) == 1:
+            conn_id = key.split(TEAM_SEP)[1]
         if isinstance(secret_values, list):
             if len(secret_values) > 1:
                 raise ConnectionNotUnique(f"Found multiple values for {key} in {file_path}.")
 
             for secret_value in secret_values:
-                connection_by_conn_id[key] = _create_connection(key, secret_value)
+                connection_by_conn_id[key] = _create_connection(conn_id, secret_value)
         else:
-            connection_by_conn_id[key] = _create_connection(key, secret_values)
+            connection_by_conn_id[key] = _create_connection(conn_id, secret_values)
 
     num_conn = len(connection_by_conn_id)
     log.debug("Loaded %d connections", num_conn)
@@ -345,7 +353,7 @@ class LocalFilesystemBackend(BaseSecretsBackend, LoggingMixin):
             self.log.debug("The file for connection is not specified. Skipping")
             # The user may not specify any file.
             return {}
-        return load_connections_dict(self.connections_file)
+        return load_connections_dict(self.connections_file, team_scoped=self._multi_team)
 
     @property
     def _local_configs(self) -> dict[str, str]:
@@ -355,13 +363,52 @@ class LocalFilesystemBackend(BaseSecretsBackend, LoggingMixin):
             return {}
         return load_configs_dict(self.configs_file)
 
+    @property
+    def _multi_team(self) -> bool:
+        return conf.getboolean("core", "multi_team", fallback=False)
+
+    def _lookup_keys(self, secret_id: str, team_name: str | None) -> list[str]:
+        """Return the file keys that may hold ``secret_id``, in order of precedence; empty if refused."""
+        if not self._multi_team:
+            return [secret_id]
+        if TEAM_SEP in secret_id:
+            self.log.warning(
+                "Refusing to look up %r: IDs containing %r are reserved for team-specific secrets "
+                "in multi-team mode.",
+                secret_id,
+                TEAM_SEP,
+            )
+            return []
+        if team_name is None:
+            return [secret_id]
+        if not team_name.strip() or TEAM_SEP in team_name:
+            self.log.warning("Refusing to look up %r: invalid team name %r.", secret_id, team_name)
+            return []
+        if team_name.endswith("_"):
+            # Otherwise "team_a_" + "x" and "team_a" + "_x" would both resolve "team_a____x".
+            self.log.warning(
+                "Skipping the team-specific lookup of %r for team %r: team name ends with '_', "
+                "which is ambiguous around %r. Only the global entry is used.",
+                secret_id,
+                team_name,
+                TEAM_SEP,
+            )
+            return [secret_id]
+        return [f"{team_name}{TEAM_SEP}{secret_id}", secret_id]
+
     def get_connection(self, conn_id: str, team_name: str | None = None) -> Connection | None:
-        if conn_id in self._local_connections:
-            return self._local_connections[conn_id]
-        return None
+        keys = self._lookup_keys(conn_id, team_name)
+        if not keys:
+            return None
+        connections = self._local_connections
+        return next((connections[key] for key in keys if key in connections), None)
 
     def get_variable(self, key: str, team_name: str | None = None) -> str | None:
-        return self._local_variables.get(key)
+        keys = self._lookup_keys(key, team_name)
+        if not keys:
+            return None
+        variables = self._local_variables
+        return next((variables[k] for k in keys if k in variables), None)
 
     def get_config(self, key: str) -> str | None:
         return self._local_configs.get(key)
