@@ -232,7 +232,7 @@ With ``catchup=False``, enabling the Dag in June skips the February and May noti
     :start-after: [START maintenance_timetable]
     :end-before: [END maintenance_timetable]
 
-With example Dags enabled, trigger **Tailwind turbine maintenance** manually and
+With example Dags enabled, trigger **Maintenance timetable** manually and
 open the **Notify the maintenance crew** task log. The task previews the notice
 without contacting a real crew or changing the next scheduled run.
 

@@ -34,7 +34,7 @@ from airflow.sdk import dag, get_current_context, task
 log = logging.getLogger(__name__)
 
 DAG_DOC_MD = """
-### Tailwind maintenance timetable
+### Maintenance timetable
 
 - **Problem:** Notify the turbine crew only on approved maintenance dates.
 - **Level:** basic
@@ -52,7 +52,7 @@ a notice in the task log. A preview leaves the next scheduled notice in place.
 # [START maintenance_dag]
 @dag(
     dag_id="example_maintenance_timetable",
-    dag_display_name="Tailwind turbine maintenance",
+    dag_display_name="Maintenance timetable",
     start_date=pendulum.datetime(2025, 1, 1, tz="UTC"),
     schedule=MaintenanceTimetable(),
     catchup=False,
