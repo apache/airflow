@@ -109,6 +109,7 @@ params:
 
 - **The remaining Dag- and task-level arguments can be written in YAML**, including `executor_config` and timetable arguments. A key needs a decision of its own only if it should get a dedicated syntax.
 - **A deadline alert, a retry policy, or template macros need no new marker.** Later decisions can still add a form that does not name Python objects.
+- **A deadline's callback must be a function or class at the top level of a module.** It is stored as a dotted path and imported again when the deadline is missed. [ADR-0009](0009-nested-import-paths.md) lets `$import` name a class's method, but one used as a callback passes when the Dag is built, and fails only when it is due to run.
 - **A literal mapping with a `$` key needs `$const` from this version on**, such as a param whose default contains a JSON Schema `$ref`. This affects only a document that is written for, or moved by hand to, the new version. An older document is upgraded when it is read.
 - **A marker can be added later without changing what a document means.** Every unknown `$` key is an error, so no valid document of this version can hold one as a literal.
 - **A misspelled marker is an error everywhere in an argument**, instead of being passed on as data in some places.
