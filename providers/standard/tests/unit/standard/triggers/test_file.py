@@ -69,6 +69,31 @@ class TestFileTrigger:
         await asyncio.wait_for(task, timeout=5.0)
         assert task.done() is True
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("replace_with_directory", [False, True], ids=["removed", "empty-directory"])
+    async def test_file_disappears_before_stat(self, tmp_path, monkeypatch, replace_with_directory):
+        first = anyio.Path(tmp_path) / "first.flag"
+        second = anyio.Path(tmp_path) / "second.flag"
+        await first.touch()
+        original_stat = anyio.Path.stat
+        checked = []
+
+        async def stat(path):
+            checked.append(path)
+            if path == first:
+                await first.unlink()
+                if replace_with_directory:
+                    await first.mkdir()
+                await second.touch()
+            return await original_stat(path)
+
+        monkeypatch.setattr(anyio.Path, "stat", stat)
+        trigger = FileTrigger(filepath=str(tmp_path / "*.flag"), poke_interval=0)
+        event = await asyncio.wait_for(anext(trigger.run()), timeout=5)
+
+        assert event.payload is True
+        assert checked == [first, second]
+
 
 @pytest.mark.skipif(not AIRFLOW_V_3_0_PLUS, reason="Skip on Airflow < 3.0")
 class TestFileDeleteTrigger:

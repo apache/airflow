@@ -240,6 +240,28 @@ class TestFileSensor:
 
         assert isinstance(exc.value.trigger, FileTrigger), "Trigger is not a FileTrigger"
 
+    @pytest.mark.parametrize("replace_with_directory", [False, True], ids=["removed", "empty-directory"])
+    def test_defer_if_file_disappears_before_stat(self, tmp_path, monkeypatch, replace_with_directory):
+        target = tmp_path / "ready.flag"
+        target.touch()
+        sensor = FileSensor(task_id="wait_for_file", filepath=str(target), deferrable=True)
+        original_isfile = os.path.isfile
+
+        def isfile(path):
+            result = original_isfile(path)
+            if path == str(target) and result:
+                target.unlink()
+                if replace_with_directory:
+                    target.mkdir()
+            return result
+
+        monkeypatch.setattr(os.path, "isfile", isfile)
+        with pytest.raises(TaskDeferred) as exc:
+            sensor.execute({})
+
+        assert isinstance(exc.value.trigger, FileTrigger)
+        assert target.exists() is replace_with_directory
+
     def test_start_trigger_args_are_not_shared_between_tasks(self):
         """Each task must carry its own trigger arguments.
 
