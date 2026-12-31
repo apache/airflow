@@ -30,6 +30,7 @@ import {
   type OperatorContext,
   type OperatorOutcome,
 } from "./operator.js";
+import { isSkipError } from "./skip.js";
 
 /** Core finds a loop's gate by this task type, whatever language the gate runs in (ADR-0017 decision 2). */
 const LOOP_GATE_TASK_TYPE = "LoopGateOperator";
@@ -88,6 +89,8 @@ async function executeLoopGate(
     try {
       returned = await op.runInScope(() => until(args as never));
     } catch (err) {
+      // Skips the gate, as Python lets AirflowSkipException out of its loop gate.
+      if (isSkipError(err)) throw err;
       // A handler that destructured an argument under a name nothing folds to gets no error of its
       // own, so say what it was called with.
       return op.fail(errorMessage(err), {

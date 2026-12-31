@@ -391,9 +391,12 @@ function serializeExpandInput(mapping: MappingRecord, label: string): Serialized
 function encodeMappedInput(value: unknown, label: string): SerializedValue {
   const node = getSourceNode(value);
   if (node !== undefined) return { __type: "xcomref", __var: encodeSource(node, label) };
-  // Every reference has a source node but the one that reads every iteration of a loop.
-  if (isTaskRef(value)) {
-    throw new Error(`${label} reads every iteration of a loop, which a mapped task cannot take`);
+  // Every reference has a source node but the one that reads every iteration of a loop. It is
+  // written as a reference to the loop's task, which the sidecar resolves to every iteration, as
+  // Python's partial() does with a loop task read from outside its loop.
+  const every = isTaskRef(value) ? getAllIterationsRead(value) : undefined;
+  if (every !== undefined) {
+    return { __type: "xcomref", __var: { task_id: every.taskId, key: RETURN_VALUE_KEY } };
   }
   return serializeValue(toPlainJson(value, label));
 }

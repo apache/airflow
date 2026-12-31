@@ -329,6 +329,15 @@ function copyFillValue(value: unknown, path: string, ancestors: Set<object>): Fi
     if (ancestors.has(value)) throw new TypeError(`zip() padding refers back to itself${where}`);
     ancestors.add(value);
     try {
+      // `map` keeps an empty slot, which the Dag would record as null.
+      for (let index = 0; index < value.length; index++) {
+        if (!(index in value)) {
+          throw new TypeError(
+            `zip() padding holds an empty slot at ${path}[${index}], which the Dag would record ` +
+              "as null; give every element a value",
+          );
+        }
+      }
       return value.map((item, index) => copyFillValue(item, `${path}[${index}]`, ancestors));
     } finally {
       ancestors.delete(value);

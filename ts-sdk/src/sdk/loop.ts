@@ -35,7 +35,8 @@ export interface LoopDecision {
 
 /**
  * The gate's handler. `TArgs` holds the gate's own inputs, one key per input, like a task handler's.
- * The loop context is not in `TArgs`; read it with {@link getLoop}.
+ * The loop context is not in `TArgs`; read it with {@link getLoop}. Throwing a `SkipError` skips the
+ * gate, as Python's `AirflowSkipException` does.
  */
 export type UntilCallable<TArgs extends object> = (
   args: TArgs,

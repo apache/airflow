@@ -901,7 +901,7 @@ describe("resolveArgBindings", () => {
     return { client: createCoordinatorClient(comm, MAPPED_CTX, FAKE_TI_ID), requests };
   }
 
-  it("sends the serialized Dag and waits longer than the sidecar may take", async () => {
+  it("sends the serialized Dag and waits with no limit of its own, as Go and Java do", async () => {
     const { client, requests } = askingClient({
       body: { type: "ArgBindingsResult", bindings: [] },
     });
@@ -909,7 +909,10 @@ describe("resolveArgBindings", () => {
     await client.resolveArgBindings(DAG);
 
     expect(requests).toEqual([
-      { body: { type: "ResolveArgBindings", dag: DAG }, opts: { timeoutMs: 150_000 } },
+      {
+        body: { type: "ResolveArgBindings", dag: DAG },
+        opts: { timeoutMs: Number.POSITIVE_INFINITY },
+      },
     ]);
   });
 

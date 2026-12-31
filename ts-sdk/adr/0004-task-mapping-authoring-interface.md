@@ -130,14 +130,14 @@ it returns: `undefined` pushes nothing, and `null` is a value it pushes, as `set
     return type without `undefined`: `MappedTaskRef<Exclude<TReturn, undefined>>`. An unmapped
     producer that a later `expand` reads must push a list or a record to map over (ADR-0016,
     decision 3).
-12. **A mapped task in a loop body is a `LoopMappedTaskRef<T>`**: a `MappedTaskRef<T>` that records
-    its loop. Inside the loop it is a `MappedTaskRef<T>` for one iteration. From outside, only `all()`
-    reads it, a `TaskRef<XComSequence<T>>` ordered by iteration, then by map index (ADR-0016,
-    *Reduce*). ADR-0003's `LoopTaskRef<T>` stays the type of an unmapped body task. An `expand` over
-    a body task from outside its loop fails when the Dag is read, ADR-0017's rule (decision 3)
-    checked early. Passed bare as a reduce from outside its loop, it fails when the Dag is read too,
-    as a bare `LoopTaskRef` does (ADR-0003, decision 6), since `tsc` accepts it there as a
-    `MappedTaskRef`.
+12. **A mapped task in a loop body is a plain `MappedTaskRef<T>`**, read for one iteration inside
+    its loop. From outside, the loop's `all(task)` reads it, a `TaskRef<XComSequence<T>>` ordered by
+    iteration, then by map index (ADR-0016, *Reduce*), as it reads an unmapped body task (ADR-0003,
+    decision 6). That reference can also go into `partial`: the Dag writes it as a reference to the
+    body task, which the supervisor resolves to every iteration, as Python's `partial()` does. An
+    `expand` over a body task from outside its loop fails when the Dag is read, ADR-0017's rule
+    (decision 3) checked early. A mapped body task passed bare as a reduce from outside its loop
+    fails when the Dag is read too, as a bare unmapped body task does, since `tsc` accepts it there.
 13. **`triggerRule: "always"` is rejected on a task whose `expand` argument reads an upstream's
     output**, when `expand` is called, as Python's `check_expand_trigger_rule` rejects it: `always`
     runs the task even when that upstream failed and left nothing to expand over. `expandKwargs` over
@@ -261,11 +261,10 @@ interface MappedTaskRef<T = unknown> extends Node {
   concat(...others: readonly Expandable<T>[]): ConcatSource<T>;
 }
 
-/** A mapped task in a loop body. Inside the loop a `MappedTaskRef<T>`; from outside, only `all()`. */
-interface LoopMappedTaskRef<T = unknown> extends MappedTaskRef<T> {
-  readonly loopId: string;
-  /** Every instance of every iteration, ordered by iteration, then map index. */
-  all(): TaskRef<XComSequence<T>>;
+/** Every instance of every iteration of a mapped body task, ordered by iteration, then map index. */
+interface LoopRef {
+  all<T>(task: MappedTaskRef<T>): TaskRef<XComSequence<T>>;
+  all<T>(task: TaskRef<T>): TaskRef<XComSequence<T>>;
 }
 
 /**
@@ -470,7 +469,7 @@ before `"2"`. The payload is written in that order, and that is the expansion or
   Three are left to the Dag read:
   - a `partial` never expanded, as Python raises;
   - an `expand` over a loop body task from outside its loop;
-  - a `LoopMappedTaskRef` passed as a reduce from outside its loop.
+  - a mapped body task passed bare as a reduce from outside its loop, without the loop's `all()`.
 
   One is left to the task's run: a `MappableTask` that is neither expanded nor used downstream is a
   task placed without the inputs its handler needs, since the SDK cannot read a handler's arguments.
@@ -504,7 +503,8 @@ before `"2"`. The payload is written in that order, and that is the expansion or
   Rejected: a loop body's ref has a one-iteration reading inside the loop, which is why the outside
   reading has to be written. A mapped task has no one-instance reading anywhere but `expand`. As a
   `TaskRef` it would also pass `TaskInputs`' loose check for any argument, so passing one as a
-  scalar would compile. The same holds for a mapped body task as a `LoopTaskRef<T>`.
+  scalar would compile. The same holds for a mapped body task typed as an unmapped body task's
+  `TaskRef<T>`.
 - **An array for a reduce**, `{ sizes: number[] }`. Rejected by ADR-0016 decision 8: a reduce is a
   lazy sequence, so its argument is `XComSequence<T>`, as a loop's `all()` already gives.
 - **`zip` and `concat` as free functions**, `zip(files, sizes)`. Rejected by ADR-0016, *Authoring

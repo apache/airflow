@@ -478,6 +478,8 @@ previous iteration's result:
     dag.task("report", report, { history: refinement.all(evaluated) });
     refinement.before(dag.task("cleanup", () => {}));   // after the whole loop
 
+A handler that throws ``SkipError`` skips the gate, as in Python.
+
 Without a handler, ``poll.loop({ maxIterations: 3 })`` runs the group a fixed number of times. A task outside
 the loop reads a body task's output through the loop's ``all()``, which gives every iteration's value as an
 ``XComSequence``. See :ref:`loops-and-mapped-tasks` for when to use a loop. The API reference for
@@ -608,7 +610,8 @@ ordered by iteration and then by map index:
 
 When a mapped task ends the loop body, ``getLoop().getPrevious()`` and the ``until`` handler receive that
 iteration's instances as an ``XComSequence``. A task outside the loop cannot expand over a body task, and it cannot
-take a mapped body task without ``all()``. The Dag fails to load in both cases.
+take a mapped body task without ``all()``. The Dag fails to load in both cases. A mapped task outside the loop can
+take the loop's ``all()`` through ``partial``.
 
 These are not mapped:
 

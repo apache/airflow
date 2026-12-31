@@ -2857,6 +2857,27 @@ describe("coordinator runtime integration", () => {
       });
     });
 
+    it("skips the gate when its until handler throws SkipError, as Python does", async () => {
+      const group = testDag.taskGroup("g");
+      group.task("leaf", async () => 1);
+      group.loop(
+        async () => {
+          throw new SkipError("nothing to decide");
+        },
+        {},
+        { maxIterations: 3 },
+      );
+
+      const result = await driveSupervisor(
+        makeStartupDetails("g.__loop_gate", "test_dag", "r1", {
+          loop: loopContext(1, { node_id: "g", terminal_task_id: "g.leaf" }),
+          should_retry: true,
+        }),
+      );
+
+      expect(result.firstResponse!.body).toMatchObject({ type: "TaskState", state: "skipped" });
+    });
+
     it("logs what a throwing until handler was called with, in the one failure record", async () => {
       const group = testDag.taskGroup("g");
       const leaf = group.task("leaf", async () => 1);

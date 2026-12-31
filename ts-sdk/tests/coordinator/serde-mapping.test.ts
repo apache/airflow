@@ -491,7 +491,7 @@ describe("a mapped task", () => {
     );
   });
 
-  it("rejects an argument that reads every iteration of a loop", () => {
+  it("writes a partial argument that reads every iteration of a loop as the loop task's reference", () => {
     const dag = new Dag("d");
     const group = dag.taskGroup("g");
     const produced = group.task("produce", async () => 1);
@@ -502,9 +502,20 @@ describe("a mapped task", () => {
     );
     measure.partial({ all: loop.all(produced) }).expand({ path: ["a"] });
 
-    expect(() => serialize(dag)).toThrowError(
-      /Input "all" of task "measure" of Dag "d" reads every iteration of a loop/,
+    const tasks = (serialize(dag)["tasks"] as { __var: Record<string, unknown> }[]).map(
+      ({ __var }) => __var,
     );
+    const task = tasks.find((t) => t["task_id"] === "measure")!;
+    expect(task["partial_kwargs"]).toMatchObject({
+      op_kwargs: {
+        __type: "dict",
+        __var: { all: { __type: "xcomref", __var: { task_id: "g.produce", key: "return_value" } } },
+      },
+    });
+    expect(task["_arg_bindings"]).toEqual([
+      { name: "all", kind: "param" },
+      { name: "path", kind: "param" },
+    ]);
   });
 
   it("is placed in a task group under its prefixed id, like any task", () => {

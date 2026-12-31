@@ -216,7 +216,9 @@ export function finishBindings(
     }
 
     if (binding.kwarg != null) {
-      const dict = asDict(value, `The expandKwargs() item for argument "${name}"`);
+      const dict = withoutUndefined(
+        asDict(value, `The expandKwargs() item for argument "${name}"`),
+      );
       kwargsDict = dict;
       kwargNames.add(binding.kwarg);
       if (Object.hasOwn(dict, binding.kwarg)) {
@@ -229,7 +231,7 @@ export function finishBindings(
     }
 
     if (binding.spread === true) {
-      parts.push({ dict: asDict(value, "The expandKwargs() item") });
+      parts.push({ dict: withoutUndefined(asDict(value, "The expandKwargs() item")) });
       continue;
     }
     parts.push({
@@ -301,6 +303,15 @@ function asDict(value: unknown, subject: string): Readonly<Record<string, unknow
     `${subject} must be a plain object, not ${describeType(value)}`,
     "fail",
   );
+}
+
+/**
+ * A dict that `map` built, without its keys set to `undefined`: such a key counts as left out, so
+ * the handler's default applies to it, as for a literal `expandKwargs` object (ts-sdk ADR-0004,
+ * decision 3).
+ */
+function withoutUndefined(dict: Readonly<Record<string, unknown>>): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(dict).filter(([, value]) => value !== undefined));
 }
 
 /**

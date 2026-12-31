@@ -326,6 +326,16 @@ describe("refusals", () => {
     expect(() => files.map(untyped<never>("trim"))).toThrow(/takes a function of one element/);
   });
 
+  it("refuses an empty slot in a padding, which would become null", () => {
+    const { files, other } = declare();
+
+    // eslint-disable-next-line no-sparse-arrays
+    expect(() => files.zip(other, { padding: untyped<never>([1, , 2]) })).toThrow(
+      "zip() padding holds an empty slot at [1], which the Dag would record as null; give every " +
+        "element a value",
+    );
+  });
+
   it("takes no undefined padding, and a zip of at least two sources", () => {
     const { files, other } = declare();
 
@@ -497,6 +507,15 @@ describe("what tsc does not catch", () => {
     measure.partial({ bucket: "raw" }).expand({ path: files });
 
     expect(() => finalizeDag(dag)).not.toThrow();
+  });
+
+  it.each([undefined, null])("refuses expandKwargs(%s), as Python raises TypeError", (source) => {
+    const { measure } = declare();
+
+    expect(() => measure.expandKwargs(untyped<never>(source))).toThrow(
+      `expandKwargs() of task "measure" of Dag "mapping" takes a list of objects, a task's ` +
+        `reference or a map() result, not ${String(source)}`,
+    );
   });
 
   it("says a reference from another copy of the SDK comes from that copy", () => {

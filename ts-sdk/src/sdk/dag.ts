@@ -1828,8 +1828,16 @@ export class Dag {
         this.#wireMapped(taskId, task, partial, {
           expand: this.#checkExpandInputs(taskId, inputs),
         }),
-      expandKwargs: (source: unknown) =>
-        this.#wireMapped(taskId, task, partial, { expandKwargs: source }),
+      expandKwargs: (source: unknown) => {
+        // Python raises TypeError for expand_kwargs(None).
+        if (source === undefined || source === null) {
+          throw new Error(
+            `expandKwargs() of task "${taskId}" of Dag "${this.dagId}" takes a list of objects, a ` +
+              `task's reference or a map() result, not ${String(source)}`,
+          );
+        }
+        return this.#wireMapped(taskId, task, partial, { expandKwargs: source });
+      },
     });
     return Object.freeze({
       ...expanders(),

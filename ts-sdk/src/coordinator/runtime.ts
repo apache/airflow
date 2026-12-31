@@ -501,6 +501,11 @@ async function handleTask(
         );
     }
   } catch (err) {
+    // A loop's `until` throws it to skip the gate, as Python's AirflowSkipException does.
+    if (isSkipError(err)) {
+      logs.info("Skipping this task instance", { task_id: ctx.taskId, reason: err.message });
+      return buildSkippedTask();
+    }
     return failTask(details, logs, err);
   }
 }

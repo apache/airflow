@@ -291,6 +291,37 @@ describe("finishBindings", () => {
       },
     );
 
+    it("uses the fallback when the map()-built dict sets the key to undefined", () => {
+      const record = recordOfKwargs((v) => ({ path: v, bucket: undefined }));
+
+      const finished = finishBindings(
+        [
+          literal("path", "a", { apply_map: true, kwarg: "path" }),
+          literal("bucket", "a", { apply_map: true, kwarg: "bucket", fallback: "raw" }),
+        ],
+        record,
+      );
+
+      expect(finished[1]).toMatchObject({ name: "bucket", value: "raw" });
+    });
+
+    it("keeps a null the map()-built dict holds, and drops only undefined", () => {
+      const record = recordOfKwargs((v) => ({ path: v, bucket: null, extra: undefined }));
+
+      const finished = finishBindings(
+        [
+          literal("path", "a", { apply_map: true, kwarg: "path" }),
+          literal("bucket", "a", { apply_map: true, kwarg: "bucket", fallback: "raw" }),
+        ],
+        record,
+      );
+
+      expect(finished).toEqual([
+        { name: "path", kind: "literal", value: "a" },
+        { name: "bucket", kind: "literal", value: null },
+      ]);
+    });
+
     it("prefers the dict's value over the fallback", () => {
       const record = recordOfKwargs((v) => ({ path: v, bucket: "mine" }));
 
@@ -339,6 +370,25 @@ describe("finishBindings", () => {
       expect(failure.message).toBe(
         "expandKwargs() has unknown parameters at this map index: nope, also",
       );
+    });
+
+    it("leaves out a key the map()-built dict sets to undefined, so the handler's default applies", () => {
+      const record = recordOf((dag, src) => {
+        dag
+          .task("t", async (_args: { path: string; min?: number }) => 1)
+          .partial({ min: 7 })
+          .expandKwargs(src.map((v) => ({ path: v, min: undefined })));
+      });
+
+      const finished = finishBindings(
+        [literal("min", 7), literal("**", "a", { spread: true, apply_map: true })],
+        record,
+      );
+
+      expect(finished).toEqual([
+        { name: "min", kind: "literal", value: 7 },
+        { name: "path", kind: "literal", value: "a" },
+      ]);
     });
 
     it("fails the instance when the item is not a dict", async () => {

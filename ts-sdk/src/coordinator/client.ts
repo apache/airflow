@@ -212,9 +212,9 @@ const TASK_STATE_STORE_ABSENT_POLICY: AbsentRowPolicy = {
   apiServer404: false,
 };
 
-// The supervisor gives its sidecar 60 s to resolve and answers `ArgBindingsFailed` when that passes,
-// so the runtime waits longer to hear it rather than give up first.
-const RESOLVE_ARG_BINDINGS_TIMEOUT_MS = 150_000;
+// No limit of its own, as in the Go and Java runtimes: the supervisor bounds its sidecar's work and
+// answers `ArgBindingsFailed` when that passes, and execution_timeout bounds the task.
+const RESOLVE_ARG_BINDINGS_TIMEOUT_MS = Number.POSITIVE_INFINITY;
 
 // A language SDK runtime cannot read Airflow config, so the coordinator passes
 // `[state_store] default_retention_days` at launch
