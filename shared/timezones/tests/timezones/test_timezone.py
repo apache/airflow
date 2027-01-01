@@ -185,8 +185,10 @@ def test_parse_timezone_offset(tz_offset: int, expected_offset, expected_name):
         pytest.param("UTC", id="utc-literal"),
     ],
 )
-def test_from_timestamp_utc(tz):
+def test_from_timestamp_utc(tz, mocker):
+    convert = mocker.spy(pendulum.DateTime, "in_timezone")
     from_ts = timezone.from_timestamp(0) if tz is None else timezone.from_timestamp(0, tz=tz)
+    convert.assert_not_called()
     assert from_ts == pendulum.DateTime(1970, 1, 1, tzinfo=timezone.utc)
     assert from_ts.tzinfo == timezone.utc
 
