@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 from unittest import mock
+from unittest.mock import ANY
 
 import pytest
 
@@ -28,6 +29,8 @@ from airflow.providers.amazon.aws.sensors.batch import (
 )
 from airflow.providers.amazon.aws.triggers.batch import BatchJobTrigger
 from airflow.providers.common.compat.sdk import AirflowException, TaskDeferred
+
+from unit.amazon.aws.utils.boto_specs import get_client_class
 
 TASK_ID = "batch_job_sensor"
 JOB_ID = "8222a1c2-b246-4e19-b1b8-0039bb4407c0"
@@ -50,37 +53,37 @@ def deferrable_batch_sensor() -> BatchSensor:
 
 
 class TestBatchSensor:
-    @mock.patch.object(BatchClientHook, "get_job_description")
+    @mock.patch.object(BatchClientHook, "get_job_description", autospec=True)
     def test_poke_on_success_state(self, mock_get_job_description, batch_sensor: BatchSensor):
         mock_get_job_description.return_value = {"status": "SUCCEEDED"}
         assert batch_sensor.poke({}) is True
-        mock_get_job_description.assert_called_once_with(JOB_ID)
+        mock_get_job_description.assert_called_once_with(ANY, JOB_ID)
 
-    @mock.patch.object(BatchClientHook, "get_job_description")
+    @mock.patch.object(BatchClientHook, "get_job_description", autospec=True)
     def test_poke_on_failure_state(self, mock_get_job_description, batch_sensor: BatchSensor):
         mock_get_job_description.return_value = {"status": "FAILED"}
         with pytest.raises(AirflowException, match="Batch sensor failed. AWS Batch job status: FAILED"):
             batch_sensor.poke({})
 
-        mock_get_job_description.assert_called_once_with(JOB_ID)
+        mock_get_job_description.assert_called_once_with(ANY, JOB_ID)
 
-    @mock.patch.object(BatchClientHook, "get_job_description")
+    @mock.patch.object(BatchClientHook, "get_job_description", autospec=True)
     def test_poke_on_invalid_state(self, mock_get_job_description, batch_sensor: BatchSensor):
         mock_get_job_description.return_value = {"status": "INVALID"}
         with pytest.raises(AirflowException, match="Batch sensor failed. AWS Batch job status: INVALID"):
             batch_sensor.poke({})
 
-        mock_get_job_description.assert_called_once_with(JOB_ID)
+        mock_get_job_description.assert_called_once_with(ANY, JOB_ID)
 
     @pytest.mark.parametrize("job_status", ["SUBMITTED", "PENDING", "RUNNABLE", "STARTING", "RUNNING"])
-    @mock.patch.object(BatchClientHook, "get_job_description")
+    @mock.patch.object(BatchClientHook, "get_job_description", autospec=True)
     def test_poke_on_intermediate_state(
         self, mock_get_job_description, job_status, batch_sensor: BatchSensor
     ):
         print(job_status)
         mock_get_job_description.return_value = {"status": job_status}
         assert batch_sensor.poke({}) is False
-        mock_get_job_description.assert_called_once_with(JOB_ID)
+        mock_get_job_description.assert_called_once_with(ANY, JOB_ID)
 
     def test_execute_in_deferrable_mode(self, deferrable_batch_sensor: BatchSensor):
         """
@@ -105,7 +108,7 @@ class TestBatchSensor:
             "unknown_state",
         ),
     )
-    @mock.patch.object(BatchClientHook, "get_job_description")
+    @mock.patch.object(BatchClientHook, "get_job_description", autospec=True)
     def test_fail_poke(self, mock_get_job_description, state):
         mock_get_job_description.return_value = {"status": state}
         batch_sensor = BatchSensor(task_id="batch_job_sensor", job_id=JOB_ID)
@@ -122,7 +125,7 @@ def batch_compute_environment_sensor() -> BatchComputeEnvironmentSensor:
 
 
 class TestBatchComputeEnvironmentSensor:
-    @mock.patch.object(BatchClientHook, "client")
+    @mock.patch.object(BatchClientHook, "client", spec=get_client_class("batch"))
     def test_poke_no_environment(
         self, mock_batch_client, batch_compute_environment_sensor: BatchComputeEnvironmentSensor
     ):
@@ -134,7 +137,7 @@ class TestBatchComputeEnvironmentSensor:
         )
         assert "not found" in str(ctx.value)
 
-    @mock.patch.object(BatchClientHook, "client")
+    @mock.patch.object(BatchClientHook, "client", spec=get_client_class("batch"))
     def test_poke_valid(
         self, mock_batch_client, batch_compute_environment_sensor: BatchComputeEnvironmentSensor
     ):
@@ -146,7 +149,7 @@ class TestBatchComputeEnvironmentSensor:
             computeEnvironments=[ENVIRONMENT_NAME],
         )
 
-    @mock.patch.object(BatchClientHook, "client")
+    @mock.patch.object(BatchClientHook, "client", spec=get_client_class("batch"))
     def test_poke_running(
         self, mock_batch_client, batch_compute_environment_sensor: BatchComputeEnvironmentSensor
     ):
@@ -162,7 +165,7 @@ class TestBatchComputeEnvironmentSensor:
             computeEnvironments=[ENVIRONMENT_NAME],
         )
 
-    @mock.patch.object(BatchClientHook, "client")
+    @mock.patch.object(BatchClientHook, "client", spec=get_client_class("batch"))
     def test_poke_invalid(
         self, mock_batch_client, batch_compute_environment_sensor: BatchComputeEnvironmentSensor
     ):
@@ -190,7 +193,7 @@ class TestBatchComputeEnvironmentSensor:
             ([], "AWS Batch compute environment"),
         ),
     )
-    @mock.patch.object(BatchClientHook, "client")
+    @mock.patch.object(BatchClientHook, "client", spec=get_client_class("batch"))
     def test_fail_poke(
         self,
         mock_batch_client,
@@ -212,7 +215,7 @@ def batch_job_queue_sensor() -> BatchJobQueueSensor:
 
 
 class TestBatchJobQueueSensor:
-    @mock.patch.object(BatchClientHook, "client")
+    @mock.patch.object(BatchClientHook, "client", spec=get_client_class("batch"))
     def test_poke_no_queue(self, mock_batch_client, batch_job_queue_sensor: BatchJobQueueSensor):
         mock_batch_client.describe_job_queues.return_value = {"jobQueues": []}
         with pytest.raises(AirflowException) as ctx:
@@ -222,7 +225,7 @@ class TestBatchJobQueueSensor:
         )
         assert "not found" in str(ctx.value)
 
-    @mock.patch.object(BatchClientHook, "client")
+    @mock.patch.object(BatchClientHook, "client", spec=get_client_class("batch"))
     def test_poke_no_queue_with_treat_non_existing_as_deleted(
         self, mock_batch_client, batch_job_queue_sensor: BatchJobQueueSensor
     ):
@@ -233,7 +236,7 @@ class TestBatchJobQueueSensor:
             jobQueues=[JOB_QUEUE],
         )
 
-    @mock.patch.object(BatchClientHook, "client")
+    @mock.patch.object(BatchClientHook, "client", spec=get_client_class("batch"))
     def test_poke_valid(self, mock_batch_client, batch_job_queue_sensor: BatchJobQueueSensor):
         mock_batch_client.describe_job_queues.return_value = {"jobQueues": [{"status": "VALID"}]}
         assert batch_job_queue_sensor.poke({}) is True
@@ -241,7 +244,7 @@ class TestBatchJobQueueSensor:
             jobQueues=[JOB_QUEUE],
         )
 
-    @mock.patch.object(BatchClientHook, "client")
+    @mock.patch.object(BatchClientHook, "client", spec=get_client_class("batch"))
     def test_poke_running(self, mock_batch_client, batch_job_queue_sensor: BatchJobQueueSensor):
         mock_batch_client.describe_job_queues.return_value = {
             "jobQueues": [
@@ -255,7 +258,7 @@ class TestBatchJobQueueSensor:
             jobQueues=[JOB_QUEUE],
         )
 
-    @mock.patch.object(BatchClientHook, "client")
+    @mock.patch.object(BatchClientHook, "client", spec=get_client_class("batch"))
     def test_poke_invalid(self, mock_batch_client, batch_job_queue_sensor: BatchJobQueueSensor):
         mock_batch_client.describe_job_queues.return_value = {
             "jobQueues": [
@@ -272,7 +275,7 @@ class TestBatchJobQueueSensor:
         assert "AWS Batch job queue failed" in str(ctx.value)
 
     @pytest.mark.parametrize("job_queue", ([], [{"status": "UNKNOWN_STATUS"}]))
-    @mock.patch.object(BatchClientHook, "client")
+    @mock.patch.object(BatchClientHook, "client", spec=get_client_class("batch"))
     def test_fail_poke(
         self,
         mock_batch_client,

@@ -30,22 +30,56 @@ Use wording already established in existing `ko` locale files first. If a term h
 "deleteConnection_other": "{{count, number}} 연결들을 삭제"
 ```
 
+## Context and Function
+
+A translation should convey what the string does in the UI, not only what the English words mean. Before translating, find where the key is used under `airflow-core/src/airflow/ui/src/`, and check whether it is a button, a label or a message, what is shown around it, and what its placeholders contain.
+
+**English source:**
+
+```json
+"activeFilter": "Active filter"
+```
+
+**Correct** — a label, shown as `활성 필터: <task>`:
+
+```json
+"activeFilter": "활성 필터"
+```
+
+**Incorrect** — reads as a button that applies a filter:
+
+```json
+"activeFilter": "필터 적용하기"
+```
+
 ## Plural Forms
 
-Korean often uses the same wording for singular and plural. Follow established usage in existing `ko` locale files first. If an existing key pair already distinguishes `_one` and `_other`, keep that distinction. If no established wording exists, use the same translation for both.
+Korean resolves every count to `_other`, including 1, so an `_other` string is also shown for a single item. Use the same wording for `_one` and `_other`.
+
+Avoid excessive use of the plural suffix `들`. Do not add it in `_other` keys or menu labels, or where a count or words such as `다음`, `선택된` and `모든` already show the plural. Keep it only where the sentence would otherwise read as a single item.
 
 **English source:**
 
 ```json
 "taskCount_one": "{{count, number}} Task",
-"taskCount_other": "{{count, number}} Tasks"
+"taskCount_other": "{{count, number}} Tasks",
+"firstConfirmMessage_other": "You are about to delete the following connections:",
+"drainDescription": "… The Dag pauses again once all unfinished runs finish."
 ```
 
-**Correct** — identical for both when no established distinction exists:
+**Correct** — same wording for both, `들` only where it is needed:
 
 ```json
 "taskCount_one": "{{count, number}}개 작업",
-"taskCount_other": "{{count, number}}개 작업"
+"taskCount_other": "{{count, number}}개 작업",
+"firstConfirmMessage_other": "다음 커넥션을 삭제하려고 합니다:",
+"drainDescription": "… 이 실행들이 모두 끝나면 Dag가 다시 일시 중지됩니다."
+```
+
+**Incorrect** — `들` is shown even when only one item is selected:
+
+```json
+"firstConfirmMessage_other": "다음 커넥션들을 삭제하려고 합니다:"
 ```
 
 ## Counters and Spacing
@@ -128,4 +162,4 @@ The established Korean translations are defined in existing locale files. Before
 airflow-core/src/airflow/ui/public/i18n/locales/ko/
 ```
 
-Use the translations found in these files as the authoritative glossary. When translating a term, check how it has been translated elsewhere in the locale to maintain consistency. If a term has not been translated yet, refer to the English source in `en/` and apply the rules in this document.
+Use the translations found in these files as the authoritative glossary. When translating a term, check how it has been translated elsewhere in the locale to maintain consistency. If a term has not been translated yet, refer to the English source in `en/` and apply the rules in this document. If an existing translation does not match the English source or its use in the UI, fix it instead of reusing it.

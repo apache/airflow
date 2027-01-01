@@ -17,35 +17,119 @@
 """
 Materialize the TaskFlow arg-binding spec for lang-SDK stub tasks, at Dag-serialization time.
 
-Any non-mapped operator flagged ``is_stub`` (currently only ``@task.stub``'s ``_StubOperator``)
-gets its ordered positional-argument spec built here, from the live operator's already-bound
-``python_callable``/``op_args``/``op_kwargs`` -- called from
-``OperatorSerialization._serialize_node`` the same way ``is_stub`` itself is derived, so no
-provider needs to duplicate this against the execution API's ``TaskArgBinding`` schema.
+Any operator flagged ``is_stub`` (currently only ``@task.stub``'s ``_StubOperator``) gets its
+ordered positional-argument spec built here, from the live operator's already-bound
+``python_callable``/``op_args``/``op_kwargs`` -- called from ``OperatorSerialization`` the same way
+``is_stub`` itself is derived, so no provider needs to duplicate this against the execution API's
+``TaskArgBinding`` schema.
+
+The arguments are checked with the shared mapped task rules, so a Python Dag and a language SDK's Dag get
+the same errors.
 """
 
 from __future__ import annotations
 
 import copy
 import datetime
-import json
 import types
 import typing
+from collections.abc import Iterable, Mapping
 from functools import cache
 from inspect import Parameter, Signature, signature
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal, NotRequired, cast
 
 from pydantic import PydanticUserError, TypeAdapter
 from pydantic.json_schema import GenerateJsonSchema
+from typing_extensions import TypedDict
 
-from airflow.models.xcom import XCOM_RETURN_KEY
+from airflow._shared.dagnode.mapping.nodes import (
+    REF_TYPES,
+    Concat,
+    ExpandValue,
+    ForeignTask,
+    Map,
+    NestedRefs,
+    Node,
+    Ref,
+    Value,
+    XComRef,
+    Zip,
+)
+from airflow._shared.dagnode.mapping.rules import (
+    build_group_arg_outside_error,
+    check_expand_kwargs_dict,
+    check_foreign_expand,
+    check_foreign_task,
+    check_group_arg_key,
+    check_json_value,
+    check_mapped_parameters,
+    is_ref,
+)
 from airflow.sdk import XComArg
+from airflow.sdk.definitions._internal.expandinput import DictOfListsExpandInput, MappedArgument
+from airflow.sdk.definitions._internal.types import is_arg_set  # noqa: SDK001
 from airflow.sdk.definitions.context import KNOWN_CONTEXT_KEYS
-from airflow.sdk.definitions.mappedoperator import MappedOperator
-from airflow.sdk.definitions.xcom_arg import PlainXComArg
+from airflow.sdk.definitions.xcom_arg import ConcatXComArg, MapXComArg, PlainXComArg, ZipXComArg
 
 if TYPE_CHECKING:
-    from airflow.sdk.bases.decorator import DecoratedOperator
+    from airflow.sdk.bases.decorator import DecoratedMappedOperator, DecoratedOperator
+    from airflow.sdk.definitions._internal.abstractoperator import AbstractOperator
+    from airflow.sdk.definitions._internal.expandinput import OperatorExpandKwargsArgument  # noqa: SDK001
+
+
+class _BindingEntryBase(TypedDict):
+    name: str
+    value_schema: NotRequired[dict[str, Any]]
+
+
+class XComBindingEntry(_BindingEntryBase):
+    """The output of an unmapped upstream task."""
+
+    kind: Literal["xcom"]
+    task_id: str
+
+
+class SequenceBindingEntry(_BindingEntryBase):
+    """The output of every map index of a mapped upstream task, as one list."""
+
+    kind: Literal["sequence"]
+    task_id: str
+
+
+class LiteralBindingEntry(_BindingEntryBase):
+    """An inline JSON value from the Dag file, or the signature's default."""
+
+    kind: Literal["literal"]
+    value: Any
+    from_default: NotRequired[bool]
+
+
+class GroupArgEntry(TypedDict):
+    """The enclosing mapped task group whose expand argument *key* a ``param`` binding reads."""
+
+    group_id: str
+    key: str
+
+
+class ParamBindingEntry(_BindingEntryBase):
+    """A parameter the sidecar resolves per map index, into a ``literal`` or ``sequence`` binding."""
+
+    kind: Literal["param"]
+    default: NotRequired[Any]
+    group_arg: NotRequired[GroupArgEntry]
+
+
+class KwargsBindingEntry(TypedDict):
+    """This map index's ``expand_kwargs()`` dict, which a Dag definition's runtime spreads; it has no name."""
+
+    kind: Literal["kwargs"]
+
+
+NamedArgBindingEntry = XComBindingEntry | SequenceBindingEntry | LiteralBindingEntry | ParamBindingEntry
+"""An ``_arg_bindings`` entry that fills one named stub parameter."""
+
+ArgBindingEntry = NamedArgBindingEntry | KwargsBindingEntry
+"""One serialized ``_arg_bindings`` entry, stored as plain JSON."""
 
 
 class _ValueSchemaGenerator(GenerateJsonSchema):
@@ -137,7 +221,10 @@ def _generate_value_schema(annotation: Any) -> dict[str, Any] | None:
             return None
 
 
-def _validate_stub_signature(sig: Signature, task_id: str) -> None:
+def _get_stub_signature(op: DecoratedOperator | DecoratedMappedOperator) -> Signature:
+    """Return the signature of *op*'s stub function, raising ``ValueError`` for one no runtime can bind."""
+    sig = signature(op.python_callable)
+    task_id = op.task_id
     for param in sig.parameters.values():
         if param.kind in (Parameter.VAR_POSITIONAL, Parameter.VAR_KEYWORD):
             raise ValueError(
@@ -150,6 +237,30 @@ def _validate_stub_signature(sig: Signature, task_id: str) -> None:
                 "stub signatures declare only data parameters -- the lang-SDK runtime injects its "
                 "own task context natively (e.g. the Go SDK's sdk.TIRunContext parameter)"
             )
+    return sig
+
+
+def _check_stub_args(
+    op: AbstractOperator,
+    args: Mapping[str, Node],
+    expand: ExpandValue | None = None,
+    *,
+    strict: bool = True,
+) -> None:
+    check_foreign_task(ForeignTask(_label(op), args, expand, strict=strict, group_ids=_get_group_ids(op)))
+
+
+def _add_value_schemas(
+    op: DecoratedOperator | DecoratedMappedOperator, sig: Signature, spec: list[NamedArgBindingEntry]
+) -> list[NamedArgBindingEntry]:
+    """Set each entry's ``value_schema`` from its parameter's annotation, when the annotation constrains it."""
+    annotations = _resolve_param_annotations(op.python_callable, sig)
+    for entry in spec:
+        if (value_schema := _infer_value_schema(annotations[entry["name"]])) is not None:
+            # Key omission (never ``None``) is the wire contract for "unconstrained":
+            # ti_run responds with ``exclude_unset``, so an absent key stays absent.
+            entry["value_schema"] = value_schema
+    return spec
 
 
 def _resolve_param_annotations(python_callable: Any, sig: Signature) -> dict[str, Any]:
@@ -171,113 +282,246 @@ def _resolve_param_annotations(python_callable: Any, sig: Signature) -> dict[str
     return {name: _resolve(name, param) for name, param in sig.parameters.items()}
 
 
-def _ensure_json_literal(value: Any, task_id: str, name: str) -> None:
-    if next(XComArg.iter_xcom_references(value), None) is not None:
-        raise ValueError(
-            f"@task.stub task {task_id!r} parameter {name!r} received a collection with an "
-            "upstream task output nested inside it; only a direct XComArg argument can cross "
-            "the language boundary -- pass the upstream output as its own argument"
-        )
-    try:
-        json.dumps(value, allow_nan=False)
-    except (TypeError, ValueError):
-        raise ValueError(
-            f"@task.stub task {task_id!r} parameter {name!r} received a literal of type "
-            f"{type(value).__name__} that is not JSON-serializable, so it cannot be passed "
-            "to the foreign runtime; pass it in its JSON form instead"
-        )
+def _build_node(value: Any) -> Node:
+    return _find_refs(value) or Value(value)
 
 
-def _validate_xcom_value(value: Any, task_id: str, name: str) -> bool:
-    """Validate an XComArg argument, returning True when it is a bindable direct upstream output."""
+def _find_refs(value: Any) -> Node | None:
+    match value:
+        case PlainXComArg():
+            producer = value.operator
+            return XComRef(
+                producer.task_id,
+                value.key,
+                needs_expansion=producer.get_needs_expansion(),
+                is_mapped=producer.is_mapped,
+                group_ids=_get_group_ids(producer),
+            )
+        case MapXComArg():
+            return Map(cast("Ref", _find_refs(value.arg)))
+        case ZipXComArg():
+            fillvalue = _build_node(value.fillvalue) if is_arg_set(value.fillvalue) else None
+            return Zip(tuple(cast("Ref", _find_refs(arg)) for arg in value.args), fillvalue)
+        case ConcatXComArg():
+            return Concat(tuple(cast("Ref", _find_refs(arg)) for arg in value.args))
+        case Mapping():
+            items: Iterable[Any] = value.values()
+        case list() | tuple() | set() | frozenset():
+            items = value
+        case _:
+            return None
+    refs = tuple(ref for ref in map(_find_refs, items) if ref is not None)
+    return NestedRefs(refs) if refs else None
+
+
+def _get_group_ids(op: AbstractOperator) -> tuple[str | None, ...]:
+    return tuple(group.group_id for group in op.iter_mapped_task_groups())
+
+
+def _label(op: AbstractOperator) -> str:
+    return f"Task {op.task_id!r}"
+
+
+def _build_xcom_binding(value: PlainXComArg, name: str) -> XComBindingEntry | SequenceBindingEntry:
+    if value.operator.get_needs_expansion():
+        return {"name": name, "kind": "sequence", "task_id": value.operator.task_id}
+    return {"name": name, "kind": "xcom", "task_id": value.operator.task_id}
+
+
+def _build_group_arg_binding(value: MappedArgument, op: DecoratedOperator, name: str) -> ParamBindingEntry:
+    reader = f"{_label(op)} parameter {name!r}"
+    group = next((g for g in op.iter_mapped_task_groups() if g._expand_input is value._input), None)
+    if group is None:
+        raise build_group_arg_outside_error(reader)
+    group_id = cast("str", group.group_id)
+    key = value._key
+    expand_input = value._input
+    expand: ExpandValue
+    if isinstance(expand_input, DictOfListsExpandInput):
+        expand = {item_key: _build_node(item) for item_key, item in expand_input.value.items()}
+    else:
+        expand = _build_expand_kwargs_node(expand_input.value)
+    check_group_arg_key(reader, group_id, key, expand)
+    check_foreign_expand(
+        _select_group_arg(expand, key), f"Mapped task group {group_id!r}", _get_group_ids(op)
+    )
+    return {"name": name, "kind": "param", "group_arg": {"group_id": group_id, "key": key}}
+
+
+def _select_group_arg(expand: ExpandValue, key: str) -> ExpandValue:
+    """Keep only the argument *key* of a mapped task group's expand input, which is all a stub reads."""
+    if isinstance(expand, Mapping):
+        return {key: expand[key]}
+    if isinstance(expand, REF_TYPES):
+        return expand
+    return [{key: item[key]} if isinstance(item, Mapping) else item for item in expand]
+
+
+def _build_call_binding(
+    value: Any, op: DecoratedOperator, name: str, *, from_default: bool
+) -> NamedArgBindingEntry:
+    if isinstance(value, MappedArgument):
+        return _build_group_arg_binding(value, op, name)
     if isinstance(value, PlainXComArg):
-        if value.key != XCOM_RETURN_KEY:
-            raise ValueError(
-                f"@task.stub task {task_id!r} parameter {name!r} references the XCom key "
-                f"{value.key!r}; only an upstream task's return value can cross the language "
-                "boundary -- indexing an output by a custom key is not supported"
-            )
-        # isinstance, not .is_mapped: Airflow 2.11 operators have no is_mapped attribute.
-        if isinstance(value.operator, MappedOperator):
-            raise ValueError(
-                f"@task.stub task {task_id!r} parameter {name!r} references the aggregated "
-                f"output of the mapped task {value.operator.task_id!r}; a foreign runtime "
-                "pulls single XCom rows, so a mapped upstream's combined output is not "
-                "supported"
-            )
-        return True
-    if isinstance(value, XComArg):
-        raise ValueError(
-            f"@task.stub task {task_id!r} parameter {name!r} received a "
-            f"{type(value).__name__}; only direct upstream task outputs can cross the "
-            "language boundary -- .map()/.zip()/.concat() results are not supported"
-        )
-    return False
+        return _build_xcom_binding(value, name)
+    entry: LiteralBindingEntry = {"name": name, "kind": "literal", "value": value}
+    if from_default:
+        entry["from_default"] = True
+    return entry
 
 
-def build_arg_bindings(op: DecoratedOperator) -> list[dict[str, Any]] | None:
+def _check_defaults(op: AbstractOperator, defaults: Mapping[str, Any]) -> None:
+    """Raise ``ValueError`` for a default the spec cannot store, since only a JSON value can cross."""
+    for name, value in defaults.items():
+        label = f"{_label(op)} parameter {name!r} default"
+        node = _build_node(value)
+        if is_ref(node):
+            raise ValueError(
+                f"{label} is an upstream output, which a mapped task cannot take as a default; "
+                "pass it in partial() instead"
+            )
+        check_json_value(node, label)
+
+
+def _build_param_binding(name: str, defaults: Mapping[str, Any]) -> ParamBindingEntry:
+    entry: ParamBindingEntry = {"name": name, "kind": "param"}
+    if name in defaults:
+        entry["default"] = defaults[name]
+    return entry
+
+
+def build_arg_bindings(op: DecoratedOperator) -> list[NamedArgBindingEntry] | None:
     """
     Bind the TaskFlow call arguments to the stub signature and build the ordered arg spec.
 
     The caller owns the precondition: ``OperatorSerialization._serialize_node`` calls this only for
     a non-mapped ``DecoratedOperator`` flagged ``is_stub``, and nothing here re-checks it.
 
-    Each spec entry is a plain dict matching one variant of the execution API's
-    ``TaskArgBinding`` union: an ``XComArgBinding`` (``kind="xcom"``) for upstream TaskFlow
-    outputs, or a ``LiteralArgBinding`` (``kind="literal"``) for everything else. ``name`` is
-    always the stub function's parameter name, so a foreign runtime can bind by name in
-    addition to the existing positional order.
+    Each entry is ``xcom`` for an unmapped upstream's output, ``sequence`` for a mapped upstream's
+    whole output, ``param`` for an expand argument of an enclosing mapped task group, and ``literal``
+    for everything else. ``name`` is always the stub function's parameter name, so a foreign runtime
+    can bind by name in addition to the positional order.
 
     Returns ``None`` for argless calls: the binding contract (including the signature checks
     below) applies only once a TaskFlow call actually passes arguments, so pre-TaskFlow stub
     Dags whose call arguments were always ignored keep serializing.
     """
-    python_callable = op.python_callable
-    op_args = op.op_args
-    op_kwargs = op.op_kwargs
-    task_id = op.task_id
-
-    if not op_args and not op_kwargs:
+    if not op.op_args and not op.op_kwargs:
         return None
 
-    # Direct .expand() on the stub needs no spec here (ti_run derives per-map-index
-    # bindings from the serialized expand input), but a mapped task group creates
-    # per-map-index instances of the tasks inside it with no expand input of their own,
-    # so their arg values are unresolvable both here and server-side.
-    if op.get_closest_mapped_task_group() is not None:
-        raise ValueError(
-            f"@task.stub task {task_id!r} passes TaskFlow call arguments inside a mapped "
-            "task group; the captured spec cannot carry values that resolve per map index at "
-            "runtime, so stub tasks with arguments are not supported under a task group's "
-            ".expand()"
-        )
-
-    op_signature = signature(python_callable)
-    _validate_stub_signature(op_signature, task_id)
-
-    bound = op_signature.bind(*op_args, **op_kwargs)
+    op_signature = _get_stub_signature(op)
+    bound = op_signature.bind(*op.op_args, **op.op_kwargs)
     explicitly_bound = set(bound.arguments)
     bound.apply_defaults()
 
-    annotations = _resolve_param_annotations(python_callable, op_signature)
+    args = {
+        name: _build_node(value)
+        for name, value in bound.arguments.items()
+        if not isinstance(value, MappedArgument)
+    }
+    _check_stub_args(op, args)
 
-    spec: list[dict[str, Any]] = []
-    for name in op_signature.parameters:
-        value = bound.arguments[name]
-        value_schema = _infer_value_schema(annotations[name])
-        if _validate_xcom_value(value, task_id, name):
-            xcom_entry: dict[str, Any] = {"name": name, "kind": "xcom", "task_id": value.operator.task_id}
-            if value_schema is not None:
-                xcom_entry["value_schema"] = value_schema
-            spec.append(xcom_entry)
+    spec = [
+        _build_call_binding(bound.arguments[name], op, name, from_default=name not in explicitly_bound)
+        for name in op_signature.parameters
+    ]
+    return _add_value_schemas(op, op_signature, spec)
+
+
+def _check_expand_kwargs_signature(
+    value: OperatorExpandKwargsArgument,
+    op: AbstractOperator,
+    parameters: Mapping[str, Parameter],
+    partial_kwargs: Mapping[str, Any],
+    *,
+    strict: bool,
+) -> None:
+    if isinstance(value, XComArg):
+        return
+    required = [name for name, param in parameters.items() if param.default is Parameter.empty]
+    for mapping in value:
+        if isinstance(mapping, XComArg):
             continue
-        _ensure_json_literal(value, task_id, name)
-        entry: dict[str, Any] = {"name": name, "kind": "literal", "value": value}
-        if value_schema is not None:
-            # Key omission (never ``None``) is the wire contract for "unconstrained":
-            # ti_run responds with ``exclude_unset``, so an absent key stays absent.
-            entry["value_schema"] = value_schema
-        if name not in explicitly_bound:
-            entry["from_default"] = True
-        spec.append(entry)
-    return spec
+        check_expand_kwargs_dict(
+            _label(op),
+            mapping,
+            parameters=parameters,
+            required=required,
+            partial=partial_kwargs,
+            strict=strict,
+        )
+
+
+def _build_expand_kwargs_node(value: OperatorExpandKwargsArgument) -> ExpandValue:
+    if isinstance(value, XComArg):
+        return cast("Ref", _build_node(value))
+    return [
+        cast("Ref", _build_node(mapping))
+        if isinstance(mapping, XComArg)
+        else {name: _build_node(item) for name, item in mapping.items()}
+        for mapping in value
+    ]
+
+
+def build_mapped_arg_bindings(op: DecoratedMappedOperator) -> list[NamedArgBindingEntry] | None:
+    """
+    Build the ordered ``param`` bindings of a mapped (``.expand()``/``.expand_kwargs()``) stub task.
+
+    The caller owns the precondition: ``OperatorSerialization.serialize_mapped_operator`` calls
+    this only for a decorated mapped operator flagged ``is_stub``, and nothing here re-checks it.
+
+    Per-map-index values only resolve at run time, so unlike ``build_arg_bindings`` this captures
+    what the sidecar cannot recover from the serialized Dag alone: the declaration order the wire
+    contract promises, each parameter's default, and its value schema. Returns ``None`` for
+    parameterless stubs (the legacy fan-out shape whose call args were always ignored keeps
+    serializing).
+    """
+    partial_op_kwargs = op.partial_kwargs.get("op_kwargs") or {}
+    expand_value = op._get_specified_expand_input().value
+
+    op_signature = _get_stub_signature(op)
+    if not op_signature.parameters:
+        return None
+    # The sidecar builds the unmapped stub to resolve its arguments, and the stub rejects a retry_policy.
+    if op.retry_policy is not None:
+        raise ValueError(
+            f"{_label(op)}: @task.stub does not support `retry_policy`: stub tasks run on a Lang SDK "
+            "runtime and never evaluate the policy. Use `retries` instead."
+        )
+
+    strict = True
+    expand: ExpandValue
+    if isinstance(expand_value, Mapping):
+        call_kwargs = {**partial_op_kwargs, **expand_value}
+        expand = {name: _build_node(value) for name, value in expand_value.items()}
+    else:
+        call_kwargs = partial_op_kwargs
+        strict = op._disallow_kwargs_override
+        _check_expand_kwargs_signature(
+            expand_value, op, op_signature.parameters, partial_op_kwargs, strict=strict
+        )
+        expand = _build_expand_kwargs_node(expand_value)
+    try:
+        bound = op_signature.bind_partial(**call_kwargs)
+    except TypeError as e:
+        raise ValueError(f"{_label(op)} TaskFlow mapping does not bind to its signature: {e}")
+    if isinstance(expand_value, Mapping):
+        required = [
+            name for name, param in op_signature.parameters.items() if param.default is Parameter.empty
+        ]
+        check_mapped_parameters(_label(op), required, bound.arguments)
+
+    expanded = expand_value if isinstance(expand_value, Mapping) else {}
+    defaults = {
+        name: param.default
+        for name, param in op_signature.parameters.items()
+        if name not in partial_op_kwargs and name not in expanded and param.default is not Parameter.empty
+    }
+    _check_defaults(op, defaults)
+    args = {name: _build_node(value) for name, value in {**partial_op_kwargs, **defaults}.items()}
+    _check_stub_args(op, args, expand, strict=strict)
+
+    spec: list[NamedArgBindingEntry] = [
+        _build_param_binding(name, defaults) for name in op_signature.parameters
+    ]
+    return _add_value_schemas(op, op_signature, spec)

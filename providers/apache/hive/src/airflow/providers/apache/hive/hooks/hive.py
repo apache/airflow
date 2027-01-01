@@ -25,7 +25,7 @@ import socket
 import subprocess
 import time
 from collections.abc import Iterable, Mapping
-from tempfile import NamedTemporaryFile, TemporaryDirectory
+from tempfile import NamedTemporaryFile, TemporaryDirectory, TemporaryFile
 from typing import TYPE_CHECKING, Any, Literal, overload
 
 from airflow.exceptions import AirflowOptionalProviderFeatureException
@@ -198,6 +198,14 @@ class HiveCliHook(BaseHook):
                         jdbc_url += ";"
                     ssl = conn.extra_dejson.get("ssl", True)
                     zoo_keeper_namespace = conn.extra_dejson.get("zoo_keeper_namespace", "hiveserver2")
+                    if str(ssl).lower() not in ("true", "false"):
+                        raise RuntimeError("The ssl value should be either 'true' or 'false'")
+                    if not isinstance(zoo_keeper_namespace, str) or any(
+                        char in zoo_keeper_namespace for char in ";=?#"
+                    ):
+                        raise RuntimeError(
+                            "The zoo_keeper_namespace should not contain the ';', '=', '?' or '#' characters"
+                        )
                     jdbc_url += (
                         f"serviceDiscoveryMode=zooKeeper;ssl={ssl};zooKeeperNamespace={zoo_keeper_namespace}"
                     )
@@ -210,8 +218,6 @@ class HiveCliHook(BaseHook):
             cmd_extra += ["-u", jdbc_url]
             if conn.login:
                 cmd_extra += ["-n", conn.login]
-            if conn.password:
-                cmd_extra += ["-p", conn.password]
 
         hive_params_list = self.hive_cli_params.split()
 
@@ -319,11 +325,27 @@ class HiveCliHook(BaseHook):
         if schema:
             hql = f"USE {schema};\n{hql}"
 
-        with TemporaryDirectory(prefix="airflow_hiveop_") as tmp_dir, NamedTemporaryFile(dir=tmp_dir) as f:
+        # A password file in hive_cli_params replaces the connection password. Beeline takes it from -w or
+        # -password-file and ignores --password-file.
+        password = None
+        if self.use_beeline and not any(
+            p.startswith(("-w", "-password-file")) for p in self.hive_cli_params.split()
+        ):
+            password = conn.password
+        with (
+            TemporaryDirectory(prefix="airflow_hiveop_") as tmp_dir,
+            NamedTemporaryFile(dir=tmp_dir) as f,
+            # The password file has no name, so none is left behind, even if this process is killed.
+            TemporaryFile(dir=tmp_dir) if password else contextlib.nullcontext() as password_file,
+        ):
             hql += "\n"
             f.write(hql.encode("UTF-8"))
             f.flush()
             hive_cmd = self._prepare_cli_cmd()
+            if password and password_file:
+                password_file.write(password.encode("utf-8"))
+                password_file.seek(0)
+                hive_cmd.extend(["-w", "/dev/stdin"])
             env_context = get_context_from_env_var()
             # Only extend the hive_conf if it is defined.
             if hive_conf:
@@ -353,7 +375,12 @@ class HiveCliHook(BaseHook):
             if verbose:
                 self.log.info("%s", " ".join(hive_cmd))
             sub_process: Any = subprocess.Popen(
-                hive_cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, cwd=tmp_dir, close_fds=True
+                hive_cmd,
+                stdin=password_file,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                cwd=tmp_dir,
+                close_fds=True,
             )
             self.sub_process = sub_process
             stdout = ""
@@ -614,12 +641,13 @@ class HiveMetastoreHook(BaseHook):
         conn_socket = TSocket.TSocket(host, conn.port)
 
         if conf.get("core", "security") == "kerberos" and auth_mechanism == "GSSAPI":
-            from pyhive.hive import get_installed_sasl
             from thrift_sasl import TSaslClientTransport
+
+            from airflow.providers.apache.hive._sasl import get_gssapi_sasl_client
 
             sasl_auth = "GSSAPI"
             transport = TSaslClientTransport(
-                lambda: get_installed_sasl(host=host, sasl_auth=sasl_auth, service=kerberos_service_name),
+                lambda: get_gssapi_sasl_client(host=host, service=kerberos_service_name),
                 sasl_auth,
                 conn_socket,
             )

@@ -383,6 +383,13 @@ class TestPostConnection(TestConnectionEndpoint):
             ]
         }
 
+    @pytest.mark.parametrize("port", [-1, 65536, 99999999])
+    def test_post_should_respond_422_for_invalid_port(self, test_client, port):
+        response = test_client.post(
+            "/connections", json={"connection_id": TEST_CONN_ID, "conn_type": TEST_CONN_TYPE, "port": port}
+        )
+        assert response.status_code == 422
+
     @pytest.mark.parametrize(
         "body",
         [
@@ -1057,6 +1064,43 @@ class TestPatchConnection(TestConnectionEndpoint):
     @mock.patch(
         "airflow.api_fastapi.core_api.datamodels.connections._sensitive_extra_keys",
         autospec=True,
+        return_value=frozenset({"extra_credential", "extra__trino__extra_credential"}),
+    )
+    @pytest.mark.parametrize(
+        "stored_value",
+        [
+            pytest.param([["a.username", "user"], ["a.password", "secret"]], id="list"),
+            pytest.param('[["a.username", "user"], ["a.password", "secret"]]', id="json-string"),
+        ],
+    )
+    def test_patch_keeps_masked_provider_sensitive_extra_of_any_type(
+        self, _, test_client, session, stored_value
+    ):
+        session.add(
+            Connection(
+                conn_id=TEST_CONN_ID,
+                conn_type="trino",
+                extra=json.dumps({"extra_credential": stored_value, "catalog": "hive"}),
+            )
+        )
+        session.commit()
+        masked_extra = test_client.get(f"/connections/{TEST_CONN_ID}").json()["extra"]
+        assert json.loads(masked_extra) == {"extra_credential": "***", "catalog": "hive"}
+
+        response = test_client.patch(
+            f"/connections/{TEST_CONN_ID}",
+            json={"connection_id": TEST_CONN_ID, "conn_type": "trino", "extra": masked_extra},
+        )
+
+        assert response.status_code == 200
+        assert json.loads(response.json()["extra"]) == {"extra_credential": "***", "catalog": "hive"}
+        session.expire_all()
+        db_conn = session.scalar(select(Connection).filter_by(conn_id=TEST_CONN_ID))
+        assert json.loads(db_conn.extra) == {"extra_credential": stored_value, "catalog": "hive"}
+
+    @mock.patch(
+        "airflow.api_fastapi.core_api.datamodels.connections._sensitive_extra_keys",
+        autospec=True,
         return_value=frozenset({"config", "extra__apprise__config"}),
     )
     def test_patch_does_not_carry_provider_sensitive_extra_to_another_type(self, _, test_client, session):
@@ -1609,6 +1653,112 @@ class TestAsyncConnectionTest(TestConnectionEndpoint):
         assert response.status_code == 202
 
     @mock.patch.dict(os.environ, {"AIRFLOW__CORE__TEST_CONNECTION": "Enabled"})
+    def test_post_tests_the_stored_connection_when_only_its_id_is_sent(self, test_client, session):
+        stored = {
+            "conn_type": "postgres",
+            "host": TEST_CONN_HOST,
+            "login": TEST_CONN_LOGIN,
+            "password": "stored-password",
+            "schema": TEST_CONN_SCHEMA,
+            "port": TEST_CONN_PORT,
+            "extra": '{"api_key": "stored-key"}',
+        }
+        session.add(Connection(conn_id=TEST_CONN_ID, **stored))
+        session.commit()
+
+        response = test_client.post(
+            "/connections/enqueue-test", json={"connection_id": TEST_CONN_ID, "queue": "gpu_workers"}
+        )
+
+        assert response.status_code == 202
+        assert response.json().keys() == {"token", "connection_id", "state"}
+        ct = session.scalar(select(ConnectionTestRequest).filter_by(token=response.json()["token"]))
+        assert {name: getattr(ct, name) for name in stored} == stored
+        assert ct.queue == "gpu_workers"
+        assert ct.commit_on_success is False
+
+    @conf_vars({("core", "multi_team"): "True"})
+    @mock.patch.dict(os.environ, {"AIRFLOW__CORE__TEST_CONNECTION": "Enabled"})
+    @pytest.mark.parametrize("send_team", [True, False])
+    def test_post_tests_the_stored_connection_of_a_team(self, test_client, session, testing_team, send_team):
+        self.create_connection(team_name=testing_team.name)
+        body = {"connection_id": TEST_CONN_ID, **({"team_name": testing_team.name} if send_team else {})}
+
+        response = test_client.post("/connections/enqueue-test", json=body)
+
+        assert response.status_code == 202
+        ct = session.scalar(select(ConnectionTestRequest).filter_by(token=response.json()["token"]))
+        assert ct.host == TEST_CONN_HOST
+        assert ct.team_name == testing_team.name
+
+    @mock.patch("airflow.api_fastapi.core_api.routes.public.connections.get_auth_manager", autospec=True)
+    @mock.patch.dict(os.environ, {"AIRFLOW__CORE__TEST_CONNECTION": "Enabled"})
+    def test_post_unreadable_stored_connection_is_indistinguishable_from_missing(
+        self, mock_get_auth_manager, test_client, session
+    ):
+        mock_auth_manager = mock.create_autospec(BaseAuthManager, instance=True)
+        mock_get_auth_manager.return_value = mock_auth_manager
+        mock_auth_manager.is_authorized_connection.side_effect = lambda *, method, details, user: (
+            method == "POST"
+        )
+
+        missing_response = test_client.post("/connections/enqueue-test", json={"connection_id": TEST_CONN_ID})
+        self.create_connection()
+        unreadable_response = test_client.post(
+            "/connections/enqueue-test", json={"connection_id": TEST_CONN_ID}
+        )
+
+        assert missing_response.status_code == unreadable_response.status_code == 404
+        assert missing_response.json() == unreadable_response.json()
+        assert session.scalar(select(ConnectionTestRequest)) is None
+
+    @mock.patch("airflow.api_fastapi.core_api.routes.public.connections.get_auth_manager", autospec=True)
+    @mock.patch.dict(os.environ, {"AIRFLOW__CORE__TEST_CONNECTION": "Enabled"})
+    def test_post_reading_a_stored_connection_does_not_allow_testing_it(
+        self, mock_get_auth_manager, test_client, session
+    ):
+        self.create_connection()
+        mock_auth_manager = mock.create_autospec(BaseAuthManager, instance=True)
+        mock_get_auth_manager.return_value = mock_auth_manager
+        mock_auth_manager.is_authorized_connection.side_effect = lambda *, method, details, user: (
+            method == "GET"
+        )
+
+        response = test_client.post("/connections/enqueue-test", json={"connection_id": TEST_CONN_ID})
+
+        assert response.status_code == 403
+        assert session.scalar(select(ConnectionTestRequest)) is None
+
+    @pytest.mark.parametrize(
+        ("body", "message"),
+        [
+            pytest.param({"commit_on_success": True}, "`commit_on_success` needs", id="commit-stored"),
+            pytest.param({"host": TEST_CONN_HOST}, "`conn_type` is required", id="no-conn-type"),
+            pytest.param({"conn_type": None}, "`conn_type` is required", id="null-conn-type"),
+            pytest.param({"conn_type": "fs", "password": "***"}, "masked values", id="masked-password"),
+            pytest.param(
+                {"conn_type": "fs", "extra": json.dumps({"auth": {"token": "Bearer ***"}})},
+                "masked values",
+                id="masked-extra",
+            ),
+            pytest.param(
+                {"conn_type": "fs", "password": "***", "commit_on_success": True},
+                "masked values",
+                id="masked-password-commit",
+            ),
+        ],
+    )
+    @mock.patch.dict(os.environ, {"AIRFLOW__CORE__TEST_CONNECTION": "Enabled"})
+    def test_post_rejects_an_incomplete_or_masked_connection(self, test_client, session, body, message):
+        self.create_connection()
+
+        response = test_client.post("/connections/enqueue-test", json={"connection_id": TEST_CONN_ID, **body})
+
+        assert response.status_code == 422
+        assert message in response.text
+        assert session.scalar(select(ConnectionTestRequest)) is None
+
+    @mock.patch.dict(os.environ, {"AIRFLOW__CORE__TEST_CONNECTION": "Enabled"})
     def test_get_status_returns_pending(self, test_client, session):
         """GET /connections/enqueue-test/{token} returns current status."""
         post_response = test_client.post("/connections/enqueue-test", json=self.TEST_REQUEST_BODY)
@@ -2114,6 +2264,91 @@ class TestBulkConnections(TestConnectionEndpoint):
             },
         )
         assert response.status_code == 403
+
+    def test_bulk_update_only_changes_fields_in_update_mask(self, test_client, session):
+        self.create_connection()
+        connection = session.scalar(select(Connection).where(Connection.conn_id == TEST_CONN_ID))
+        connection.password = "stored_password"
+        connection.extra = TEST_CONN_EXTRA
+        session.commit()
+
+        response = test_client.patch(
+            "/connections",
+            json={
+                "actions": [
+                    {
+                        "action": "update",
+                        "entities": [
+                            {
+                                "connection_id": TEST_CONN_ID,
+                                "conn_type": "new_type",
+                                "description": "updated",
+                                "host": "new_host",
+                                "password": "new_password",
+                                "extra": '{"new_key": "new_value"}',
+                            }
+                        ],
+                        "update_mask": ["description"],
+                    }
+                ]
+            },
+        )
+
+        assert response.status_code == 200
+        assert response.json()["update"] == {"success": [TEST_CONN_ID], "errors": []}
+        session.expire_all()
+        connection = session.scalar(select(Connection).where(Connection.conn_id == TEST_CONN_ID))
+        assert connection.description == "updated"
+        assert connection.conn_type == TEST_CONN_TYPE
+        assert connection.host == TEST_CONN_HOST
+        assert connection.password == "stored_password"
+        assert connection.extra == TEST_CONN_EXTRA
+
+    @pytest.mark.parametrize(
+        ("masked_fields", "expected_description"),
+        [
+            pytest.param({"description": "updated"}, "updated", id="some-masked-fields"),
+            pytest.param({}, TEST_CONN_DESCRIPTION_2, id="no-masked-fields"),
+        ],
+    )
+    def test_bulk_update_mask_keeps_fields_omitted_by_one_entity(
+        self, test_client, session, masked_fields, expected_description
+    ):
+        self.create_connections()
+        for connection in session.scalars(select(Connection)):
+            connection.extra = TEST_CONN_EXTRA
+        session.commit()
+
+        response = test_client.patch(
+            "/connections",
+            json={
+                "actions": [
+                    {
+                        "action": "update",
+                        "entities": [
+                            {"connection_id": TEST_CONN_ID, "conn_type": TEST_CONN_TYPE, "extra": None},
+                            {
+                                "connection_id": TEST_CONN_ID_2,
+                                "conn_type": TEST_CONN_TYPE_2,
+                                "host": "new_host",
+                                **masked_fields,
+                            },
+                        ],
+                        "update_mask": ["description", "extra"],
+                    }
+                ]
+            },
+        )
+
+        assert response.status_code == 200
+        assert response.json()["update"] == {"success": [TEST_CONN_ID, TEST_CONN_ID_2], "errors": []}
+        session.expire_all()
+        connections = {connection.conn_id: connection for connection in session.scalars(select(Connection))}
+        assert connections[TEST_CONN_ID].extra is None
+        assert connections[TEST_CONN_ID].description == TEST_CONN_DESCRIPTION
+        assert connections[TEST_CONN_ID_2].extra == TEST_CONN_EXTRA
+        assert connections[TEST_CONN_ID_2].description == expected_description
+        assert connections[TEST_CONN_ID_2].host == TEST_CONN_HOST_2
 
     def test_bulk_update_avoids_n_plus_one_queries(self, session):
         self.create_connections()

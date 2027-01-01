@@ -40,8 +40,9 @@ from airflow.callbacks.callback_requests import (
     TaskCallbackRequest,
 )
 from airflow.configuration import conf
-from airflow.dag_processing.bundles.base import BundleVersionLock
+from airflow.dag_processing.bundles.base import BundleParseContext, BundleVersionLock
 from airflow.dag_processing.dagbag import BundleDagBag, DagBag, LangSDKSerializedDAG
+from airflow.sdk._shared.secrets_masker import redact  # noqa: SDK001
 from airflow.sdk.exceptions import TaskNotFound
 from airflow.sdk.execution_time import supervisor, task_runner
 from airflow.sdk.execution_time.comms import (
@@ -81,7 +82,8 @@ from airflow.sdk.execution_time.task_runner import (
     _send_error_email_notification,
     check_xcom_backend_supports_loops,
 )
-from airflow.sdk.importers import DagSourceCode  # noqa: TC001
+from airflow.sdk.importers import DagImporterRegistry, DagSourceCode
+from airflow.serialization.definitions.notset import NOTSET, ArgNotSet
 from airflow.serialization.serialized_objects import DagSerialization, LazyDeserializedDAG
 from airflow.utils.dag_version_inflation_checker import check_dag_file_stability
 from airflow.utils.file import iter_airflow_imports
@@ -119,6 +121,9 @@ class DagFileParseRequest(BaseModel):
 
     bundle_name: str
     """Bundle name for team-specific executor validation."""
+
+    bundle_config: BundleParseContext | None = None
+    """Accepted importer settings and team ownership, when supplied by the processor."""
 
     callback_requests: list[CallbackRequest] = Field(default_factory=list)
     callbacks_require_ack: bool = False
@@ -224,7 +229,7 @@ def _pre_import_airflow_modules(file_path: str, log: FilteringBoundLogger) -> No
             log.warning("Error when trying to pre-import module '%s' found in %s: %s", module, file_path, e)
 
 
-def _parse_file_entrypoint():
+def _parse_file_entrypoint(*, importer_registry: DagImporterRegistry | None = None) -> None:
     # Mark as client-side (runs user DAG code)
     # Prevents inheriting server context from parent DagProcessorManager
     os.environ["_AIRFLOW_PROCESS_CONTEXT"] = "client"
@@ -240,21 +245,25 @@ def _parse_file_entrypoint():
     if not isinstance(msg, DagFileParseRequest):
         raise RuntimeError(f"Required first message to be a DagFileParseRequest, it was {msg}")
 
-    task_runner.SUPERVISOR_COMMS = comms_decoder
+    # Parsing supports a narrower set of SDK messages than task execution.
+    task_runner.SUPERVISOR_COMMS = comms_decoder  # type: ignore[assignment]
     log = structlog.get_logger(logger_name="task")
 
-    result = _parse_file(msg, log)
+    result = _parse_file(msg, log, importer_registry=importer_registry)
 
     if result is not None:
         comms_decoder.send(result)
 
 
-def _parse_file(msg: DagFileParseRequest, log: FilteringBoundLogger) -> DagFileParsingResult | None:
+def _parse_file(
+    msg: DagFileParseRequest,
+    log: FilteringBoundLogger,
+    *,
+    importer_registry: DagImporterRegistry | None = None,
+) -> DagFileParsingResult | None:
     if msg.callback_requests and msg.callbacks_require_ack:
-        _parse_claimed_callbacks(msg, log)
+        _parse_claimed_callbacks(msg, log, importer_registry=importer_registry)
         return None
-
-    # TODO: Set known_pool names on DagBag!
 
     stability_check_result = check_dag_file_stability(os.fspath(msg.file))
 
@@ -271,7 +280,7 @@ def _parse_file(msg: DagFileParseRequest, log: FilteringBoundLogger) -> DagFileP
             import_errors=stability_check_error_dict,
         )
 
-    bag = _load_dag_bag(msg)
+    bag = _load_dag_bag(msg, importer_registry=importer_registry)
     if msg.callback_requests:
         _execute_callbacks(bag, msg.callback_requests, log, team_name=msg.team_name)
         return None
@@ -283,7 +292,8 @@ def _parse_file(msg: DagFileParseRequest, log: FilteringBoundLogger) -> DagFileP
     result = DagFileParsingResult(
         fileloc=msg.file,
         serialized_dags=serialized_dags,
-        import_errors=bag.import_errors,
+        # Redact here: only this process has registered every connection and variable the file read.
+        import_errors={path: str(redact(error)) for path, error in bag.import_errors.items()},
         warnings=[
             *stability_check_result.get_formatted_warnings(bag.dag_ids),
             *(
@@ -298,16 +308,32 @@ def _parse_file(msg: DagFileParseRequest, log: FilteringBoundLogger) -> DagFileP
     return result
 
 
-def _load_dag_bag(msg: DagFileParseRequest) -> BundleDagBag:
+def _load_dag_bag(
+    msg: DagFileParseRequest, *, importer_registry: DagImporterRegistry | None = None
+) -> BundleDagBag:
+    team_name: str | None | ArgNotSet = NOTSET
+    if msg.bundle_config is not None:
+        if importer_registry is None:
+            importer_registry = DagImporterRegistry.from_config(
+                bundle_name=msg.bundle_name, bundle_importers=msg.bundle_config.importers
+            )
+        team_name = msg.bundle_config.team_name
     return BundleDagBag(
         dag_folder=msg.file,
         bundle_path=msg.bundle_path,
         bundle_name=msg.bundle_name,
         load_op_links=False,
+        importer_registry=importer_registry,
+        team_name=team_name,
     )
 
 
-def _parse_claimed_callbacks(msg: DagFileParseRequest, log: FilteringBoundLogger) -> None:
+def _parse_claimed_callbacks(
+    msg: DagFileParseRequest,
+    log: FilteringBoundLogger,
+    *,
+    importer_registry: DagImporterRegistry | None = None,
+) -> None:
     comms = cast("CommsDecoder[ToDagProcessor, ToManager]", task_runner.SUPERVISOR_COMMS)
     started: set[int] = set()
 
@@ -331,7 +357,7 @@ def _parse_claimed_callbacks(msg: DagFileParseRequest, log: FilteringBoundLogger
         ):
             # Cleanup can unlink the tracking file while this child waits for its shared lock.
             sys.exit(os.EX_TEMPFAIL)
-        bag = _load_dag_bag(msg)
+        bag = _load_dag_bag(msg, importer_registry=importer_registry)
         failed = _execute_callbacks(
             bag, msg.callback_requests, log, team_name=msg.team_name, before_execute=confirm_start
         )
@@ -731,16 +757,17 @@ class BaseDagFileProcessorProcess(WatchedSubprocess, LoggingMixin):
     """
     Parse one Dag file in a child process for the Dag processor manager.
 
-    The child's output goes to the file's parse log, and its requests are answered with
+    The child's output goes to the file's parse log, or to stdout when
+    ``[logging] dag_processor_log_target`` is ``stdout``, and its requests are answered with
     :attr:`client`. The parse is done once the child has exited and all its sockets are closed;
     :attr:`parsing_result` then holds what it sent. Subclasses start the child and send it the
     parse request.
     """
 
-    logger_filehandle: BinaryIO = attrs.field(  # type: ignore[assignment]  # mypy picks the text overload
+    logger_filehandle: BinaryIO | None = attrs.field(  # type: ignore[assignment]  # mypy picks the text overload
         factory=functools.partial(open, os.devnull, "wb")
     )
-    """The file's parse log, which the process closes. Without one, the output is discarded."""
+    """The file's parse log, which the process closes, or ``None`` when the logs go to stdout."""
     parsing_result: DagFileParsingResult | None = None
     parse_source: DagParseSource = attrs.field(factory=DagParseSource)
     dispatch_sequence: int = 0
@@ -763,14 +790,6 @@ class BaseDagFileProcessorProcess(WatchedSubprocess, LoggingMixin):
     _api_parse_context: DagParseContext | None = attrs.field(init=False, default=None)
     api_request_error: str | None = attrs.field(init=False, default=None)
     """The Execution API request that failed while parsing; Dag code may then have used a fallback value."""
-
-    def _get_target_loggers(self) -> tuple[FilteringBoundLogger, ...]:
-        base = super()._get_target_loggers()
-        if not self.subprocess_logs_to_stdout:
-            return base
-        return tuple(
-            logger.bind(dag_file=self.dag_file_rel_path, bundle_name=self.bundle_name) for logger in base
-        )
 
     def _create_log_forwarder(
         self,
@@ -922,6 +941,8 @@ class BaseDagFileProcessorProcess(WatchedSubprocess, LoggingMixin):
 
     def close(self):
         self.cleanup_sockets_after_kill()
+        if self.logger_filehandle is None:
+            return
         try:
             self.logger_filehandle.close()
         except OSError:
@@ -962,6 +983,8 @@ class DagFileProcessorProcess(BaseDagFileProcessorProcess):
         callbacks: list[CallbackRequest],
         callbacks_require_ack: bool = False,
         team_name: str | None = None,
+        bundle_config: BundleParseContext | None = None,
+        importer_registry: DagImporterRegistry | None = None,
         target: Callable[[], None] = _parse_file_entrypoint,
         client: Client,
         **kwargs,
@@ -979,6 +1002,8 @@ class DagFileProcessorProcess(BaseDagFileProcessorProcess):
         # to avoid leaking user modules into the long-lived processor manager.
         if not use_exec:
             _pre_import_airflow_modules(os.fspath(path), logger)
+            if importer_registry is not None and target is _parse_file_entrypoint:
+                target = functools.partial(_parse_file_entrypoint, importer_registry=importer_registry)
 
         proc: Self = super().start(
             target=target,
@@ -993,6 +1018,7 @@ class DagFileProcessorProcess(BaseDagFileProcessorProcess):
             file=os.fspath(path),
             bundle_path=bundle_path,
             bundle_name=bundle_name,
+            bundle_config=bundle_config,
             callback_requests=callbacks,
             callbacks_require_ack=callbacks_require_ack,
             team_name=team_name,

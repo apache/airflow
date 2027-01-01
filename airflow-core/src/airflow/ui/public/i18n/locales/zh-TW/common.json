@@ -496,7 +496,7 @@
     "pool": "資源池",
     "poolSlots": "資源池配額",
     "priorityWeight": "優先權權重",
-    "queue": "排隊",
+    "queue": "佇列",
     "queuedWhen": "開始排隊時間",
     "renderedMapIndex": "渲染後的映射索引",
     "retryAt": "重試時間",

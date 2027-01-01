@@ -30,7 +30,7 @@ TEST_DATABASE = "/my_db"
 MAGIC_CONST = 42
 
 
-@patch("ydb.StaticCredentials")
+@patch("ydb.StaticCredentials", autospec=True)
 def test_static_creds(mock):
     mock.return_value = MAGIC_CONST
     c = Connection(conn_type="ydb", host="localhost", login="my_login", password="my_pwd")
@@ -44,7 +44,7 @@ def test_static_creds(mock):
     assert mock.call_args.kwargs == {"user": "my_login", "password": "my_pwd"}
 
 
-@patch("ydb.AccessTokenCredentials")
+@patch("ydb.AccessTokenCredentials", autospec=True)
 def test_token_creds(mock):
     mock.return_value = MAGIC_CONST
     c = Connection(conn_type="ydb", host="localhost")
@@ -54,7 +54,7 @@ def test_token_creds(mock):
     mock.assert_called_with("my_token")
 
 
-@patch("ydb.AnonymousCredentials")
+@patch("ydb.AnonymousCredentials", autospec=True)
 def test_anonymous_creds(mock):
     mock.return_value = MAGIC_CONST
     c = Connection(conn_type="ydb", host="localhost")
@@ -63,7 +63,7 @@ def test_anonymous_creds(mock):
     mock.assert_called_once()
 
 
-@patch("ydb.iam.auth.MetadataUrlCredentials")
+@patch("ydb.iam.auth.MetadataUrlCredentials", autospec=True)
 def test_vm_metadata_creds(mock):
     mock.return_value = MAGIC_CONST
     c = Connection(conn_type="ydb", host="localhost")
@@ -72,7 +72,7 @@ def test_vm_metadata_creds(mock):
     mock.assert_called_once()
 
 
-@patch("ydb.iam.auth.BaseJWTCredentials.from_content")
+@patch("ydb.iam.auth.BaseJWTCredentials.from_content", autospec=True)
 def test_service_account_json_creds(mock):
     mock.return_value = MAGIC_CONST
     c = Connection(conn_type="ydb", host="localhost")
@@ -86,7 +86,7 @@ def test_service_account_json_creds(mock):
     assert mock.call_args.args == ("my_json",)
 
 
-@patch("ydb.iam.auth.BaseJWTCredentials.from_file")
+@patch("ydb.iam.auth.BaseJWTCredentials.from_file", autospec=True)
 def test_service_account_json_path_creds(mock):
     mock.return_value = MAGIC_CONST
     c = Connection(conn_type="ydb", host="localhost")
@@ -102,7 +102,7 @@ def test_service_account_json_path_creds(mock):
 
 def test_creds_priority():
     # 1. static creds
-    with patch("ydb.StaticCredentials") as mock:
+    with patch("ydb.StaticCredentials", autospec=True) as mock:
         c = Connection(conn_type="ydb", host="localhost", login="my_login", password="my_pwd")
         mock.return_value = MAGIC_CONST
         credentials = get_credentials_from_connection(
@@ -120,7 +120,7 @@ def test_creds_priority():
         mock.assert_called_once()
 
     # 2. token
-    with patch("ydb.AccessTokenCredentials") as mock:
+    with patch("ydb.AccessTokenCredentials", autospec=True) as mock:
         c = Connection(conn_type="ydb", host="localhost", password="my_pwd")
         mock.return_value = MAGIC_CONST
         credentials = get_credentials_from_connection(
@@ -138,7 +138,7 @@ def test_creds_priority():
         mock.assert_called_once()
 
     # 3. service account json path
-    with patch("ydb.iam.auth.BaseJWTCredentials.from_file") as mock:
+    with patch("ydb.iam.auth.BaseJWTCredentials.from_file", autospec=True) as mock:
         c = Connection(conn_type="ydb", host="localhost")
         mock.return_value = MAGIC_CONST
         credentials = get_credentials_from_connection(
@@ -155,7 +155,7 @@ def test_creds_priority():
         mock.assert_called_once()
 
     # 4. service account json
-    with patch("ydb.iam.auth.BaseJWTCredentials.from_content") as mock:
+    with patch("ydb.iam.auth.BaseJWTCredentials.from_content", autospec=True) as mock:
         c = Connection(conn_type="ydb", host="localhost")
         mock.return_value = MAGIC_CONST
         credentials = get_credentials_from_connection(
@@ -171,7 +171,7 @@ def test_creds_priority():
         mock.assert_called_once()
 
     # 5. vm metadata
-    with patch("ydb.iam.auth.MetadataUrlCredentials") as mock:
+    with patch("ydb.iam.auth.MetadataUrlCredentials", autospec=True) as mock:
         c = Connection(conn_type="ydb", host="localhost")
         mock.return_value = MAGIC_CONST
         credentials = get_credentials_from_connection(
@@ -186,7 +186,7 @@ def test_creds_priority():
         mock.assert_called_once()
 
     # 6. anonymous
-    with patch("ydb.AnonymousCredentials") as mock:
+    with patch("ydb.AnonymousCredentials", autospec=True) as mock:
         c = Connection(conn_type="ydb", host="localhost")
         mock.return_value = MAGIC_CONST
         credentials = get_credentials_from_connection(TEST_ENDPOINT, TEST_DATABASE, c, {})

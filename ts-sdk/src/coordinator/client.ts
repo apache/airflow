@@ -24,6 +24,7 @@ import type { TaskClient, TaskStateStore } from "../sdk/client.js";
 import type {
   ConnectionResult,
   GetXComOpts,
+  JsonCompatible,
   JsonValue,
   SetXComOpts,
   TaskStateStoreSetOpts,
@@ -88,7 +89,16 @@ function resolveXComTarget(opts: XComTargetOpts, ctx: TaskContext) {
   };
 }
 
-function fromWireConnection(body: WireConnectionResult): ConnectionResult {
+function isWireConnection(
+  body: Record<string, unknown> | null,
+): body is Record<string, unknown> & WireConnectionResult {
+  return body !== null && typeof body.conn_id === "string" && typeof body.conn_type === "string";
+}
+
+function fromWireConnection(body: Record<string, unknown> | null): ConnectionResult {
+  if (!isWireConnection(body)) {
+    throw new Error("GetConnection: the supervisor answered without a conn_id and conn_type");
+  }
   return {
     id: body.conn_id,
     type: body.conn_type,
@@ -262,11 +272,21 @@ function resolveDefaultExpiresAt(): string | null {
   return days === 0 ? null : toExpiresAt(days * SECONDS_PER_DAY);
 }
 
+/** What Airflow told the runtime about the task a client acts for. */
+export interface CoordinatorClientOptions {
+  /**
+   * Marks the XComs the task writes for itself as the Dag run's result. It comes from what Airflow
+   * sent when it started the task, so it holds for a stub TaskHandler, which has no Dag of its own.
+   */
+  readonly returnsDagResult?: boolean;
+}
+
 export function createCoordinatorClient(
   comm: CommChannel,
   ctx: TaskContext,
   tiId: string,
   logs: LogChannel | null = null,
+  { returnsDagResult = false }: CoordinatorClientOptions = {},
 ): CoordinatorClient {
   async function rpc<T>(
     op: string,
@@ -289,7 +309,8 @@ export function createCoordinatorClient(
         return null;
       }
       logs?.warning(`${op} failed`, { error: err.code });
-      throw new Error(`${op} failed: ${err.code}`);
+      const detail = err.detail == null ? "" : ` ${JSON.stringify(err.detail)}`;
+      throw new Error(`${op} failed: ${err.code}${detail}`);
     }
     const body = frame.body as Record<string, unknown> | null;
     if (expectedType !== null && body?.type !== expectedType) {
@@ -316,9 +337,9 @@ export function createCoordinatorClient(
       );
     },
 
-    async set(
+    async set<T>(
       key: string,
-      value: NonNullable<JsonValue>,
+      value: NonNullable<JsonValue | JsonCompatible<T>>,
       opts: TaskStateStoreSetOpts = {},
     ): Promise<void> {
       assertKey(key, "task state store key");
@@ -333,7 +354,7 @@ export function createCoordinatorClient(
         type: "SetTaskStateStore",
         ti_id: tiId,
         key,
-        value,
+        value: value as JsonValue,
         expires_at: resolveExpiresAt(opts.retention),
       };
       await rpc("SetTaskStateStore", "OKResponse", msg, () => undefined, "throw");
@@ -488,10 +509,10 @@ export function createCoordinatorClient(
 
     async getXCom<T = unknown>(opts: GetXComOpts): Promise<T | null> {
       const { value } = await client.getXComEntry(opts);
-      return (value as unknown as T) ?? null;
+      return (value as T) ?? null;
     },
 
-    async setXCom(opts: SetXComOpts): Promise<void> {
+    async setXCom<T>(opts: SetXComOpts<T>): Promise<void> {
       const target = resolveXComTarget(opts, ctx);
       // A map index only names a row of the task that owns it, so another task or
       // run does not inherit it. `mapIndex` is nullable: an explicit null stays null.
@@ -504,8 +525,9 @@ export function createCoordinatorClient(
         ...target,
         value: holdsXComSequence(opts.value)
           ? ((await materializeXComSequences(opts.value)) as JsonValue)
-          : opts.value,
+          : (opts.value as JsonValue),
         map_index: mapIndex === null || mapIndex < 0 ? null : mapIndex,
+        ...(returnsDagResult && targetsSelf && { dag_result: true }),
       };
       await rpc("SetXCom", null, msg, () => undefined, "throw");
     },
@@ -581,7 +603,7 @@ export function createCoordinatorClient(
         "GetConnection",
         "ConnectionResult",
         msg,
-        (body) => fromWireConnection(body as unknown as WireConnectionResult),
+        (body) => fromWireConnection(body),
         CONNECTION_ABSENT_POLICY,
       );
     },
@@ -604,11 +626,12 @@ export function createCoordinatorClient(
 interface FrameError {
   code: string;
   statusCode?: number;
+  detail?: unknown;
 }
 
-/** Extract the error code and optional HTTP status from a response frame.
+/** Extract the error code, optional HTTP status, and detail from a response frame.
  *  Returns `null` for non-error frames. */
-function parseFrameError(frame: { body: unknown; error?: unknown }): FrameError | null {
+export function parseFrameError(frame: { body: unknown; error?: unknown }): FrameError | null {
   // Case 1: error field on the frame itself
   if (frame.error != null) {
     if (typeof frame.error === "string") return { code: frame.error };
@@ -616,7 +639,7 @@ function parseFrameError(frame: { body: unknown; error?: unknown }): FrameError 
       const e = frame.error as Record<string, unknown>;
       if (typeof e.error === "string") {
         const detail = e.detail as { status_code?: number } | undefined;
-        return { code: e.error, statusCode: detail?.status_code };
+        return { code: e.error, statusCode: detail?.status_code, detail };
       }
     }
   }
@@ -624,7 +647,7 @@ function parseFrameError(frame: { body: unknown; error?: unknown }): FrameError 
   const body = frame.body as Record<string, unknown> | null;
   if (body?.type === "ErrorResponse" && typeof body.error === "string") {
     const detail = body.detail as { status_code?: number } | undefined;
-    return { code: body.error, statusCode: detail?.status_code };
+    return { code: body.error, statusCode: detail?.status_code, detail };
   }
   return null;
 }

@@ -45,7 +45,7 @@ repos:
         entry: ../scripts/ci/prek/update_chart_dependencies.py
         stages: ['manual']
         language: python
-        files: ^\.pre-commit-config\.yaml$|^../scripts/ci/prek/update_build_dependencies\.py$
+        files: ^\.pre-commit-config\.yaml$
         pass_filenames: false
         require_serial: true
       - id: mypy-helm-tests
@@ -127,7 +127,7 @@ repos:
         entry: ../scripts/ci/prek/update_helm_schema_schema_type_fields_match.py
         language: python
         pass_filenames: false
-        files: ^values\.schema\.json$|^values\.schema\.schema\.json$
+        files: ^values\.schema\.json$|^values_schema\.schema\.json$
         require_serial: true
       - id: lint-json-schema
         name: Lint chart/values.schema.json

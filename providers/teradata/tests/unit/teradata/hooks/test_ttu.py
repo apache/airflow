@@ -21,20 +21,21 @@ from unittest import mock
 
 import pytest
 
-from airflow.providers.common.compat.sdk import AirflowException
+from airflow.providers.common.compat.sdk import AirflowException, Connection
 from airflow.providers.teradata.hooks.ttu import TtuHook
 
 
 class TestTtuHook:
-    @mock.patch("airflow.providers.teradata.hooks.ttu.TtuHook.get_connection")
+    @mock.patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
     def test_get_conn_with_valid_params(self, mock_get_connection):
         # Setup
-        mock_conn = mock.MagicMock()
-        mock_conn.login = "test_user"
-        mock_conn.password = "test_pass"
-        mock_conn.host = "test_host"
-        mock_conn.extra_dejson = {}
-        mock_get_connection.return_value = mock_conn
+        mock_get_connection.return_value = Connection(
+            conn_id="teradata_default",
+            conn_type="teradata",
+            login="test_user",
+            password="test_pass",
+            host="test_host",
+        )
 
         # Execute
         hook = TtuHook()
@@ -45,35 +46,36 @@ class TestTtuHook:
         assert conn["password"] == "test_pass"
         assert conn["host"] == "test_host"
 
-    @mock.patch("airflow.providers.teradata.hooks.ttu.TtuHook.get_connection")
+    @mock.patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
     def test_get_conn_missing_params(self, mock_get_connection):
         # Setup
-        mock_conn = mock.MagicMock()
-        mock_conn.login = None
-        mock_conn.password = "test_pass"
-        mock_conn.host = "test_host"
-        mock_conn.extra_dejson = {}
-        mock_get_connection.return_value = mock_conn
+        mock_get_connection.return_value = Connection(
+            conn_id="teradata_default",
+            conn_type="teradata",
+            login=None,
+            password="test_pass",
+            host="test_host",
+        )
 
         # Execute and Assert
         hook = TtuHook()
         with pytest.raises(AirflowException, match="Missing required connection parameters"):
             hook.get_conn()
 
-    @mock.patch("subprocess.Popen")
-    @mock.patch("airflow.providers.teradata.hooks.ttu.TtuHook.get_connection")
+    @mock.patch("subprocess.Popen", autospec=True)
+    @mock.patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
     def test_close_conn_subprocess_running(self, mock_get_connection, mock_popen):
         # Setup
-        mock_conn = mock.MagicMock()
-        mock_conn.login = "test_user"
-        mock_conn.password = "test_pass"
-        mock_conn.host = "test_host"
-        mock_conn.extra_dejson = {}
-        mock_get_connection.return_value = mock_conn
+        mock_get_connection.return_value = Connection(
+            conn_id="teradata_default",
+            conn_type="teradata",
+            login="test_user",
+            password="test_pass",
+            host="test_host",
+        )
 
-        mock_process = mock.MagicMock()
+        mock_process = mock_popen.return_value
         mock_process.poll.return_value = None
-        mock_popen.return_value = mock_process
 
         # Execute
         hook = TtuHook()
@@ -86,21 +88,21 @@ class TestTtuHook:
         mock_process.wait.assert_called_once_with(timeout=5)
         assert hook.conn is None
 
-    @mock.patch("subprocess.Popen")
-    @mock.patch("airflow.providers.teradata.hooks.ttu.TtuHook.get_connection")
+    @mock.patch("subprocess.Popen", autospec=True)
+    @mock.patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
     def test_close_conn_subprocess_timeout(self, mock_get_connection, mock_popen):
         # Setup
-        mock_conn = mock.MagicMock()
-        mock_conn.login = "test_user"
-        mock_conn.password = "test_pass"
-        mock_conn.host = "test_host"
-        mock_conn.extra_dejson = {}
-        mock_get_connection.return_value = mock_conn
+        mock_get_connection.return_value = Connection(
+            conn_id="teradata_default",
+            conn_type="teradata",
+            login="test_user",
+            password="test_pass",
+            host="test_host",
+        )
 
-        mock_process = mock.MagicMock()
+        mock_process = mock_popen.return_value
         mock_process.poll.return_value = None
         mock_process.wait.side_effect = subprocess.TimeoutExpired(cmd="test", timeout=5)
-        mock_popen.return_value = mock_process
 
         # Execute
         hook = TtuHook()
@@ -114,8 +116,8 @@ class TestTtuHook:
         mock_process.kill.assert_called_once()
         assert hook.conn is None
 
-    @mock.patch("airflow.providers.teradata.hooks.ttu.TtuHook.__exit__")
-    @mock.patch("airflow.providers.teradata.hooks.ttu.TtuHook.__enter__")
+    @mock.patch("airflow.providers.teradata.hooks.ttu.TtuHook.__exit__", autospec=True)
+    @mock.patch("airflow.providers.teradata.hooks.ttu.TtuHook.__enter__", autospec=True)
     def test_hook_context_manager(self, mock_enter, mock_exit):
         # Setup
         hook = TtuHook()
@@ -129,8 +131,4 @@ class TestTtuHook:
         mock_exit.assert_called_once()
         # Ensure the exit method was called with the correct parameters
         # Context manager's __exit__ is called with (exc_type, exc_val, exc_tb)
-        args = mock_exit.call_args[0]
-        assert len(args) == 3  # Verify we have the correct number of arguments
-        assert args[0] is None  # type should be None
-        assert args[1] is None  # value should be None
-        assert args[2] is None  # traceback should be None
+        assert mock_exit.call_args.args == (hook, None, None, None)

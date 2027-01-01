@@ -17,13 +17,19 @@
 # under the License.
 from __future__ import annotations
 
-from logging import DEBUG, ERROR, INFO, WARNING
-from unittest.mock import MagicMock, Mock, call, patch
+from logging import DEBUG, ERROR, INFO, WARNING, Logger
+from unittest.mock import MagicMock, Mock, call, create_autospec, patch
 
 import pytest
 from pypsrp.host import PSHost
-from pypsrp.messages import MessageType
-from pypsrp.powershell import PSInvocationState
+from pypsrp.messages import (
+    ErrorRecordMessage,
+    InformationalRecord,
+    InformationRecord,
+    MessageType,
+    ProgressRecord,
+)
+from pypsrp.powershell import PowerShell, PSInvocationState
 
 from airflow.models import Connection
 from airflow.providers.common.compat.sdk import AirflowException
@@ -49,7 +55,7 @@ class MockPowerShell(MagicMock):
 
         def informational(message_type, message, **kwargs):
             kwargs.setdefault("command_name", "command")
-            return Mock(MESSAGE_TYPE=message_type, message=message, **kwargs)
+            return Mock(spec=InformationalRecord, MESSAGE_TYPE=message_type, message=message, **kwargs)
 
         self.streams.debug.append(informational(MessageType.DEBUG_RECORD, "debug1"))
         self.streams.debug.append(informational(MessageType.DEBUG_RECORD, "debug2\r\n", command_name=None))
@@ -57,6 +63,7 @@ class MockPowerShell(MagicMock):
         self.streams.warning.append(informational(MessageType.WARNING_RECORD, "warning"))
         self.streams.information.append(
             Mock(
+                spec=InformationRecord,
                 MESSAGE_TYPE=MessageType.INFORMATION_RECORD,
                 computer="computer",
                 user="user",
@@ -64,12 +71,18 @@ class MockPowerShell(MagicMock):
             )
         )
         self.streams.progress.append(
-            Mock(MESSAGE_TYPE=MessageType.PROGRESS_RECORD, activity="activity", description="description")
+            Mock(
+                spec=ProgressRecord,
+                MESSAGE_TYPE=MessageType.PROGRESS_RECORD,
+                activity="activity",
+                description="description",
+            )
         )
 
         if self.had_errors:
             self.streams.error.append(
                 Mock(
+                    spec=ErrorRecordMessage,
                     MESSAGE_TYPE=MessageType.ERROR_RECORD,
                     command_name="command",
                     message="error",
@@ -94,7 +107,7 @@ class MockPowerShell(MagicMock):
 
 
 def mock_powershell_factory():
-    return MagicMock(return_value=MockPowerShell())
+    return create_autospec(PowerShell, return_value=MockPowerShell())
 
 
 @patch(
@@ -106,9 +119,9 @@ def mock_powershell_factory():
         host="remote_host",
     ),
 )
-@patch(f"{PsrpHook.__module__}.WSMan")
+@patch(f"{PsrpHook.__module__}.WSMan", autospec=True)
 @patch(f"{PsrpHook.__module__}.PowerShell", new_callable=mock_powershell_factory)
-@patch(f"{PsrpHook.__module__}.RunspacePool")
+@patch(f"{PsrpHook.__module__}.RunspacePool", autospec=True)
 class TestPsrpHook:
     def test_get_conn(self, runspace_pool, powershell, ws_man):
         hook = PsrpHook(CONNECTION_ID)
@@ -130,24 +143,24 @@ class TestPsrpHook:
         "logging_level", [pytest.param(None, id="none"), pytest.param(ERROR, id="ERROR")]
     )
     def test_invoke(self, runspace_pool, powershell, ws_man, logging_level):
-        runspace_options = {"connection_name": "foo"}
+        runspace_options = {"configuration_name": "foo"}
         wsman_options = {"encryption": "auto"}
 
         options = {}
         if logging_level is not None:
             options["logging_level"] = logging_level
 
-        on_output_callback = Mock()
+        received_output = []
 
         with (
             PsrpHook(
                 CONNECTION_ID,
                 runspace_options=runspace_options,
                 wsman_options=wsman_options,
-                on_output_callback=on_output_callback,
+                on_output_callback=received_output.append,
                 **options,
             ) as hook,
-            patch.object(type(hook), "log") as logger,
+            patch.object(type(hook), "log", spec=Logger) as logger,
         ):
             error_match = "Process had one or more errors"
             with pytest.raises(AirflowException, match=error_match):  # noqa: PT012 error happen on context exit
@@ -160,9 +173,9 @@ class TestPsrpHook:
                     ps.had_errors = True
             assert ps.state == PSInvocationState.COMPLETED
 
-        assert on_output_callback.mock_calls == [call("output")]
+        assert received_output == ["output"]
         assert runspace_pool.return_value.__exit__.mock_calls == [call(None, None, None)]
-        assert ws_man().__exit__.mock_calls == [call(None, None, None)]
+        assert ws_man.return_value.__exit__.mock_calls == [call(None, None, None)]
         assert ws_man.call_args_list[0][1]["encryption"] == "auto"
         assert logger.method_calls[0] == call.setLevel(logging_level or DEBUG)
 
@@ -183,7 +196,7 @@ class TestPsrpHook:
         assert call("Invocation state: %s", "Completed") in logger.info.mock_calls
         args, kwargs = runspace_pool.call_args
         assert args == (ws_man.return_value,)
-        assert kwargs["connection_name"] == "foo"
+        assert kwargs["configuration_name"] == "foo"
         assert isinstance(kwargs["host"], PSHost)
 
     def test_invoke_cmdlet(self, *mocks):
