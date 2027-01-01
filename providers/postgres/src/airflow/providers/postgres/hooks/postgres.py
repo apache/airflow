@@ -99,37 +99,49 @@ _TABLE_WITH_COLUMNS_RE = re.compile(
     rf"(?P<table>(?:{_NAME_PART})(?:\.(?:{_NAME_PART}))*?)\s*"
     rf"\((?P<columns>\s*(?:{_COLUMN})\s*(?:,\s*(?:{_COLUMN})\s*)*)\)\s*"
 )
-# Characters that could end a parenthesized query early or hide text from the scan in
-# ``_is_parenthesized_query``: statement separators, comments, dollar quoting and
-# backslash escapes (``E'...'``, ``U&'...'``).
-_QUERY_FORBIDDEN = (";", "--", "/*", "$", "\\")
+# Tokens that could end a parenthesized query early or hide text from the scan in
+# ``_is_parenthesized_query`` when they appear outside a quoted literal or identifier:
+# statement separators, block comments and dollar quoting. ``--`` comments are skipped
+# up to the end of the line, as PostgreSQL does.
+_QUERY_FORBIDDEN = (";", "/*", "$")
 
 
 def _is_parenthesized_query(value: str) -> bool:
     """
     Tell whether ``value`` is one parenthesized query, such as ``(SELECT a FROM t)``, and nothing else.
 
-    The outer parentheses must enclose the whole value: the scan skips single-quoted literals and
-    double-quoted identifiers, and values that use comments, separators, dollar quoting or
-    backslash escapes are refused, so nothing can follow the query in the ``COPY`` statement.
+    The outer parentheses must enclose the whole value: the scan skips single-quoted literals,
+    double-quoted identifiers and ``--`` comments, and values that use separators, block comments
+    or dollar quoting outside a literal, or backslashes anywhere (``E'...'`` escapes), are refused,
+    so nothing can follow the query in the ``COPY`` statement.
     """
     value = value.strip()
-    if not (value.startswith("(") and value.endswith(")")) or any(s in value for s in _QUERY_FORBIDDEN):
+    if not (value.startswith("(") and value.endswith(")")) or "\\" in value:
         return False
     depth = 0
     quote: str | None = None
-    for position, char in enumerate(value):
+    position = 0
+    while position < len(value):
+        char = value[position]
         if quote:
             if char == quote:
                 quote = None
         elif char in ("'", '"'):
             quote = char
+        elif value.startswith("--", position):
+            # A comment runs to the end of the line; PostgreSQL ends it at "\n" or "\r".
+            while position < len(value) and value[position] not in "\n\r":
+                position += 1
+            continue
+        elif value.startswith(_QUERY_FORBIDDEN, position):
+            return False
         elif char == "(":
             depth += 1
         elif char == ")":
             depth -= 1
             if depth == 0 and position != len(value) - 1:
                 return False
+        position += 1
     return depth == 0 and quote is None
 
 
