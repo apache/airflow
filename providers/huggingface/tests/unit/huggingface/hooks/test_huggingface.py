@@ -25,8 +25,9 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import pytest
-from huggingface_hub import GitCommitInfo
+from huggingface_hub import GitCommitInfo, __version__ as huggingface_hub_version
 from huggingface_hub.utils import HFValidationError, RevisionNotFoundError
+from packaging.version import Version
 
 try:
     from huggingface_hub.utils import get_async_session
@@ -35,10 +36,15 @@ except ImportError:
 
 from airflow.exceptions import AirflowNotFoundException, AirflowOptionalProviderFeatureException
 from airflow.providers.common.compat.sdk import BaseHook
+from airflow.providers.huggingface.hooks import huggingface
 from airflow.providers.huggingface.hooks.huggingface import HuggingFaceHook
 
 requires_async_session = pytest.mark.skipif(
     get_async_session is None, reason="requires huggingface-hub>=1.0.0"
+)
+requires_bucket_sync = pytest.mark.skipif(
+    huggingface.sync_bucket is None or Version(huggingface_hub_version) < Version("1.16.0"),
+    reason="requires huggingface-hub>=1.16.0",
 )
 
 
@@ -193,6 +199,8 @@ def test_no_connection_defers_to_huggingface_hub_fallback(monkeypatch):
 
 def test_default_missing_connection_allows_sdk_fallback(monkeypatch):
     monkeypatch.delenv("AIRFLOW_CONN_HUGGINGFACE_DEFAULT", raising=False)
+    monkeypatch.delenv("HF_TOKEN", raising=False)
+    monkeypatch.delenv("HF_HUB_TOKEN", raising=False)
     with patch.object(
         BaseHook, "get_connection", autospec=True, side_effect=AirflowNotFoundException("missing")
     ):
@@ -217,12 +225,47 @@ def test_load_dataset_passes_token_and_propagates_library_exception(connection_e
     load.assert_called_once_with("org/private-data", token="test-secret")
 
 
+@requires_bucket_sync
+def test_sync_bucket_passes_connection_token(connection_env):
+    with patch("airflow.providers.huggingface.hooks.huggingface.sync_bucket", autospec=True) as sync:
+        hook = HuggingFaceHook("huggingface_test")
+        hook.sync_bucket("./local", "hf://buckets/org/checkpoints")
+
+    sync.assert_called_once_with("./local", "hf://buckets/org/checkpoints", token="test-secret")
+
+
+def test_sync_bucket_rejects_unsupported_hub_version(mocker):
+    mocker.patch("airflow.providers.huggingface.hooks.huggingface.huggingface_hub_version", "1.15.0")
+
+    with pytest.raises(AirflowOptionalProviderFeatureException, match="huggingface-hub 1.16.0 or newer"):
+        HuggingFaceHook(None).sync_bucket("./local", "hf://buckets/org/checkpoints")
+
+
 def test_connection_extra_token_is_ignored(monkeypatch):
+    monkeypatch.delenv("HF_TOKEN", raising=False)
+    monkeypatch.delenv("HF_HUB_TOKEN", raising=False)
     monkeypatch.setenv(
         "AIRFLOW_CONN_HUGGINGFACE_EXTRA_TEST",
         '{"conn_type":"huggingface","extra":{"token":"ignored"}}',
     )
     assert HuggingFaceHook("huggingface_extra_test").get_token() is False
+
+
+@pytest.mark.parametrize("token_name", ["HF_TOKEN", "HF_HUB_TOKEN"])
+def test_default_missing_connection_defers_to_huggingface_hub_fallback(monkeypatch, token_name):
+    monkeypatch.delenv("AIRFLOW_CONN_HUGGINGFACE_DEFAULT", raising=False)
+    monkeypatch.delenv("HF_TOKEN", raising=False)
+    monkeypatch.delenv("HF_HUB_TOKEN", raising=False)
+    monkeypatch.setenv(token_name, "environment-token")
+    with patch.object(
+        BaseHook, "get_connection", autospec=True, side_effect=AirflowNotFoundException("missing")
+    ):
+        assert HuggingFaceHook().get_token() is None
+
+
+def test_connection_password_precedes_environment_token(connection_env, monkeypatch):
+    monkeypatch.setenv("HF_TOKEN", "environment-token")
+    assert HuggingFaceHook("huggingface_test").get_token() == "test-secret"
 
 
 def test_find_commit_by_marker_matches_unsuffixed_final_commit_and_rejects_parts():

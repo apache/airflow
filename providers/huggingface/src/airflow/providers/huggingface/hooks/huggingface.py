@@ -22,7 +22,7 @@ import re
 from typing import Any
 from urllib.parse import quote
 
-from huggingface_hub import HfApi, constants
+from huggingface_hub import HfApi, __version__ as huggingface_hub_version, constants
 from huggingface_hub.hf_api import DatasetInfo, GitCommitInfo
 from huggingface_hub.utils import (
     RepositoryNotFoundError,
@@ -32,6 +32,12 @@ from huggingface_hub.utils import (
     parse_datetime,
     validate_repo_id,
 )
+from packaging.version import Version
+
+try:
+    from huggingface_hub import sync_bucket
+except ImportError:
+    sync_bucket = None  # type: ignore[assignment]
 
 try:
     from huggingface_hub.utils import get_async_session
@@ -95,15 +101,17 @@ class HuggingFaceHook(BaseHook):
         try:
             connection = self.get_connection(self.huggingface_conn_id)
         except AirflowNotFoundException:
-            if self._allow_ambient_fallback:
-                return None
-            raise
+            if not self._allow_ambient_fallback:
+                raise
+            return None
         return connection.password or False
 
     def get_conn(self) -> HfApi:
         """Return the lazily initialized Hugging Face Hub API client."""
         if self._client is None:
-            self._client = HfApi(token=self.get_token())
+            token = self.get_token()
+            self.log.info("Hugging Face client token present: %s.", bool(token))
+            self._client = HfApi(token=token)
         return self._client
 
     def test_connection(self) -> tuple[bool, str]:
@@ -136,7 +144,8 @@ class HuggingFaceHook(BaseHook):
         except AirflowNotFoundException:
             if self._allow_ambient_fallback:
                 return None
-            raise
+            else:
+                raise
         return connection.password or False
 
     @staticmethod
@@ -288,3 +297,15 @@ class HuggingFaceHook(BaseHook):
         if token is not None and "token" not in kwargs:
             kwargs["token"] = token
         return dataset.push_to_hub(repo_id, **kwargs)
+
+    def sync_bucket(self, source: str, destination: str, **kwargs: Any) -> Any:
+        """Synchronize a local directory with a Hugging Face Bucket."""
+        if sync_bucket is None or Version(huggingface_hub_version) < Version("1.16.0"):
+            raise AirflowOptionalProviderFeatureException(
+                "Hugging Face Bucket synchronization requires huggingface-hub 1.16.0 or newer. "
+                "Upgrade huggingface-hub to use this feature."
+            )
+        token = self.get_token()
+        if token is not None and "token" not in kwargs:
+            kwargs["token"] = token
+        return sync_bucket(source, destination, **kwargs)

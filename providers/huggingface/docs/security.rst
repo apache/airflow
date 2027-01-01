@@ -25,10 +25,12 @@ Store a Hugging Face access token in the password field of the ``huggingface``
 Airflow connection. Airflow connection secret masking applies to the password;
 the provider does not log token values or copy tokens into artifact manifests,
 XCom results, asset event metadata, or commit markers. Keep tokens out of DAG
-source, task arguments, and transform code. When the default connection is
-absent, ``huggingface_hub`` may use ``HF_TOKEN`` or a cached login on the worker.
-An existing connection with an empty password disables that fallback. An
-explicitly named but missing connection is an error.
+source, task arguments, and transform code. The hook uses the connection
+password when set. An existing connection with an empty password disables
+ambient SDK authentication by passing ``token=False``. When no connection ID
+is configured or the default connection is missing, the hook passes no token
+explicitly, allowing the Hub SDK to use ``HF_TOKEN`` or a cached worker login.
+An explicitly named but missing connection is an error.
 
 Use separate read and write tokens where possible. Grant read access for load
 only workflows and write access only to the repositories that publication
