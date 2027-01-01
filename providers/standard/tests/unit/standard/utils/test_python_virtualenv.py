@@ -250,6 +250,52 @@ class TestPrepareVirtualenv:
         assert pip_kwargs["env"]["UV_DEFAULT_INDEX"] == "https://private.package.index"
 
     @pytest.mark.parametrize(
+        ("requirements", "requirements_file_path", "pip_install_options", "expected_args"),
+        [
+            (
+                ["somepackage"],
+                None,
+                ["--find-links", "/archives"],
+                ["--find-links", "/archives", "--no-index", "somepackage"],
+            ),
+            (
+                None,
+                "/VENV/requirements.txt",
+                ["--find-links", "/archives"],
+                ["--find-links", "/archives", "--no-index", "-r", "/VENV/requirements.txt"],
+            ),
+            (["somepackage"], None, ["--no-index"], ["--no-index", "somepackage"]),
+        ],
+        ids=["requirements", "requirements_file", "no_index_already_in_options"],
+    )
+    @mock.patch("airflow.providers.standard.utils.python_virtualenv._generate_pip_conf", autospec=True)
+    @mock.patch("airflow.providers.standard.utils.python_virtualenv._execute_in_subprocess", autospec=True)
+    @conf_vars({("standard", "venv_install_method"): "uv"})
+    def test_uv_install_with_empty_index_urls_uses_no_index(
+        self,
+        mock_execute_in_subprocess,
+        mock_generate_pip_conf,
+        requirements,
+        requirements_file_path,
+        pip_install_options,
+        expected_args,
+    ):
+        prepare_virtualenv(
+            venv_directory="/VENV",
+            python_bin="pythonVER",
+            system_site_packages=False,
+            requirements=requirements,
+            requirements_file_path=requirements_file_path,
+            pip_install_options=pip_install_options,
+            index_urls=[],
+        )
+
+        mock_execute_in_subprocess.assert_called_with(
+            ["uv", "pip", "install", "--python", "/VENV/bin/python", *expected_args],
+            env=mock.ANY,
+        )
+
+    @pytest.mark.parametrize(
         ("decorators", "expected_decorators"),
         [
             (["@task.virtualenv"], []),
