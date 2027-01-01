@@ -26,7 +26,10 @@ changing anything:
 * a ``SKILL.md`` whose header has no ``description`` or a ``name`` other than its folder's,
 * a skill without both symlinks, or with a symlink that is not one or points somewhere else,
 * a symlink into ``.agents/skills`` left behind after its skill was removed or renamed,
-* a symlink that ``.gitignore`` ignores, which ``git add`` would skip silently.
+* a symlink that ``.gitignore`` ignores, which ``git add`` would skip silently,
+* a repository path in an inline code span of a skill's Markdown, such as
+  ``providers/fab/README.rst``, that git does not track. Paths a skill names on purpose are
+  listed in ``UNTRACKED_PATHS_NAMED_ON_PURPOSE``.
 
 It reads what is staged in git rather than the files on disk, so the result is the same on every
 machine and in CI. Contributors' own skills in ``.claude/skills`` and skill folders they have not
@@ -37,6 +40,7 @@ plain file.
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -51,6 +55,17 @@ SKILLS_DIR = ".agents/skills"
 RELAY_DIRS = (".claude/skills", ".github/skills")
 RELAY_TARGET_PREFIX = "../../.agents/skills/"
 SYMLINK_MODE = "120000"
+# A path followed by one of these is a pattern or a placeholder, not a file.
+PLACEHOLDER_CHARS = "*<{$"
+# Paths that skills name although git does not track them, and why. A path below one of these
+# is allowed too.
+UNTRACKED_PATHS_NAMED_ON_PURPOSE = {
+    "dev/.perf-base": "the worktree that airflow-performance-harness creates",
+    "docs/.latest-doc-only-change.txt": "relative to a provider folder",
+    "docs/index.rst": "relative to a provider folder",
+    "providers/fab/www-hash.txt": "named by upgrade-fab-provider to say it is git-ignored",
+    "airflow-core/src/airflow/ui/public/i18n/locales/de/README.md": "the guide the German skill replaced",
+}
 DOCS_LINK = "contributing-docs/33_agent_assisted_contribution.md#adding-a-skill-to-this-repository"
 
 
@@ -266,6 +281,73 @@ def check_relays(
     return problems
 
 
+def read_tracked_paths(root: Path) -> set[str]:
+    """Return every path staged in git, and every folder above one, across the whole repository."""
+    result = subprocess.run(["git", "ls-files", "-z"], cwd=root, capture_output=True, check=True)
+    paths = set()
+    for path in result.stdout.decode().split("\0"):
+        parts = path.split("/")
+        paths.update("/".join(parts[:i]) for i in range(1, len(parts) + 1) if path)
+    return paths
+
+
+def repo_path_pattern(tracked: set[str]) -> re.Pattern[str]:
+    """Match a path that starts with a top-level folder, unless a pattern character follows it."""
+    top_dirs = sorted({path.split("/", 1)[0] for path in tracked if "/" in path}, key=len, reverse=True)
+    return re.compile(
+        rf"(?<![\w./-])((?:{'|'.join(map(re.escape, top_dirs))})/[\w./-]*[\w-])"
+        rf"(?![\w./-]*[{re.escape(PLACEHOLDER_CHARS)}])"
+    )
+
+
+def inline_code(content: str):
+    """
+    Yield ``(line number, code)`` for each inline code span outside code blocks.
+
+    Code blocks are skipped: besides commands they hold prompt templates, whose prose has words
+    like ``docs/metadata`` that are not paths.
+    """
+    fence = ""
+    for number, line in enumerate(content.splitlines(), start=1):
+        marker = re.match(r" {0,3}(`{3,}|~{3,})(.*)", line)
+        if fence:
+            # A fence closes on a line of only the same character, at least as many of them.
+            if marker and marker[1][0] == fence[0] and len(marker[1]) >= len(fence) and not marker[2].strip():
+                fence = ""
+            continue
+        # A backtick fence has no backtick after it, so a line like ``` `x` ``` is inline code.
+        if marker and not (marker[1][0] == "`" and "`" in marker[2]):
+            fence = marker[1]
+            continue
+        for span in re.findall(r"(`+)(.+?)(?<!`)\1(?!`)", line):
+            yield number, span[1].strip()
+
+
+def is_named_on_purpose(name: str) -> bool:
+    return any(name == path or name.startswith(f"{path}/") for path in UNTRACKED_PATHS_NAMED_ON_PURPOSE)
+
+
+def check_repo_paths(path: str, content: str, tracked: set[str], pattern: re.Pattern[str]) -> list[Problem]:
+    """
+    Report each repository path in a skill's inline code that git does not track.
+
+    Placeholders like ``java-sdk/.../Client.kt`` are left alone.
+    """
+    problems = []
+    for number, code in inline_code(content):
+        for name in dict.fromkeys(match.group(1) for match in pattern.finditer(code)):
+            if "..." in name or name in tracked or is_named_on_purpose(name):
+                continue
+            problem = Problem(
+                f"{path}:{number}",
+                f"names {name}, which git does not track (it is missing, renamed or ignored)",
+                "correct the path, or add it to UNTRACKED_PATHS_NAMED_ON_PURPOSE if the skill names it on purpose",
+            )
+            if problem not in problems:
+                problems.append(problem)
+    return problems
+
+
 def check_agent_skills(root: Path) -> list[Problem]:
     index = read_index(root)
     skill_mds = sorted(
@@ -274,9 +356,12 @@ def check_agent_skills(root: Path) -> list[Problem]:
         if path.startswith(f"{SKILLS_DIR}/") and path.endswith("/SKILL.md") and path.count("/") == 3
     )
     skill_names = [Path(path).parent.name for path in skill_mds]
+    skill_docs = sorted(
+        path for path, entry in index.items() if path.startswith(f"{SKILLS_DIR}/") and path.endswith(".md")
+    )
     blobs = read_blobs(
         root,
-        {index[path].object_id for path in skill_mds}
+        {index[path].object_id for path in skill_mds + skill_docs}
         | {entry.object_id for entry in index.values() if entry.mode == SYMLINK_MODE},
     )
 
@@ -297,6 +382,11 @@ def check_agent_skills(root: Path) -> list[Problem]:
             )
         )
     problems += check_relays(index, blobs, skill_names)
+    tracked = read_tracked_paths(root)
+    pattern = repo_path_pattern(tracked)
+    for path in skill_docs:
+        content = blobs[index[path].object_id].decode(errors="replace")
+        problems += check_repo_paths(path, content, tracked, pattern)
     return problems
 
 
