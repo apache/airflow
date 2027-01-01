@@ -284,6 +284,11 @@ class ConnectionBody(StrictBaseModel):
             )
         return self
 
+    def is_stored_connection(self) -> bool:
+        """Return True when the request only names the stored connection to test, and maybe its team."""
+        sent_fields = self.model_fields_set & set(ConnectionBody.model_fields)
+        return sent_fields <= {"connection_id", "team_name"}
+
 
 ConnectionBodyPartial = make_partial_model(ConnectionBody)
 
@@ -296,6 +301,16 @@ def _contains_mask(value: Any) -> bool:
     return isinstance(value, str) and _MASK in value
 
 
+def _reject_masked_values(connection: ConnectionBody) -> None:
+    if _contains_mask(connection.password) or (
+        connection.extra and _contains_mask(json.loads(connection.extra))
+    ):
+        raise ValueError(
+            f"The connection to test contains masked values (`{_MASK}`). Send only `connection_id` "
+            "to test the stored connection, or include the credentials to test."
+        )
+
+
 class ConnectionTestBody(ConnectionBody):
     """
     Connection to test.
@@ -306,10 +321,6 @@ class ConnectionTestBody(ConnectionBody):
     """
 
     conn_type: str | None = None  # type: ignore[assignment]
-
-    def is_stored_connection(self) -> bool:
-        """Return True when the request only names the stored connection to test, and maybe its team."""
-        return self.model_fields_set <= {"connection_id", "team_name"}
 
     @model_validator(mode="after")
     def validate_complete_connection(self) -> ConnectionTestBody:
@@ -328,11 +339,7 @@ class ConnectionTestBody(ConnectionBody):
             )
         if self.conn_type is None:
             raise ValueError("`conn_type` is required to test the connection in the request.")
-        if _contains_mask(self.password) or (self.extra and _contains_mask(json.loads(self.extra))):
-            raise ValueError(
-                f"The connection to test contains masked values (`{_MASK}`). Send only `connection_id` "
-                "to test the stored connection, or include the credentials to test."
-            )
+        _reject_masked_values(self)
         return self
 
 
@@ -345,6 +352,7 @@ class ConnectionTestRequestBody(ConnectionBody):
     the same input contract as persisted ones.
     """
 
+    conn_type: str | None = None  # type: ignore[assignment]
     commit_on_success: bool = Field(
         default=False,
         description="If True, save or update the connection in the connection table when the test succeeds.",
@@ -357,3 +365,20 @@ class ConnectionTestRequestBody(ConnectionBody):
         default=None,
         description="Worker queue to route the connection test to (executor-dependent).",
     )
+
+    @model_validator(mode="after")
+    def validate_connection_to_test(self) -> ConnectionTestRequestBody:
+        if self.is_stored_connection():
+            if self.commit_on_success:
+                raise ValueError(
+                    "`commit_on_success` needs the connection to save. Send the connection fields, or leave "
+                    "`commit_on_success` out to test the stored connection."
+                )
+            return self
+        if self.conn_type is None:
+            raise ValueError(
+                "`conn_type` is required to test the connection in the request. Send only `connection_id` "
+                "to test the stored connection."
+            )
+        _reject_masked_values(self)
+        return self

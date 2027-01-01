@@ -490,7 +490,7 @@ class ConnectionTestRequestBody(BaseModel):
         extra="forbid",
     )
     connection_id: Annotated[str, Field(max_length=200, pattern="^[\\w.-]+$", title="Connection Id")]
-    conn_type: Annotated[str, Field(title="Conn Type")]
+    conn_type: Annotated[str | None, Field(title="Conn Type")] = None
     description: Annotated[str | None, Field(title="Description")] = None
     host: Annotated[str | None, Field(title="Host")] = None
     login: Annotated[str | None, Field(title="Login")] = None

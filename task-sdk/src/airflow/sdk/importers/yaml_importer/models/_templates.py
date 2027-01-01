@@ -34,6 +34,7 @@ from airflow.sdk.importers.yaml_importer.models._values import (
     KEYWORD_KEY,
     XCOM_KEYS,
     _get_marker_key,
+    _resolve_document_string,
 )
 
 if TYPE_CHECKING:
@@ -62,12 +63,16 @@ def validate_extends(value: Any, *, where: str) -> list[str]:
     """
     Return *value* as the list of template names it must be, or raise a clear ``ValueError``.
 
-    A bare string is accepted as shorthand for a single-element list.
+    A bare string is accepted as shorthand for a single-element list. A name
+    may be given with ``$envsub`` or ``$const``.
     """
+    value = _resolve_document_string(value)
     if value is None:
         return []
     if isinstance(value, str):
         return [value]
+    if isinstance(value, list):
+        value = [_resolve_document_string(name) for name in value]
     if not isinstance(value, list) or not all(isinstance(name, str) for name in value):
         raise ValueError(f"{where}: 'extends' must be a list of template names, got {value!r}")
     return value
@@ -75,7 +80,7 @@ def validate_extends(value: Any, *, where: str) -> list[str]:
 
 def get_placeholder_names(args: dict[str, Any]) -> set[str]:
     """
-    Get the arguments of a raw ``run:`` that are $expand placeholders.
+    Get which arguments of a raw ``run:`` or ``with:`` are ``{$: expand}``.
 
     This does not check for ``{$: expand}`` exactly, but looks up the key-value
     pair ("$", "expand"), since the placeholder may contain additional options.
@@ -85,6 +90,15 @@ def get_placeholder_names(args: dict[str, Any]) -> set[str]:
     }
 
 
+def _read_raw_string(value: Any) -> str | None:
+    """Return the string raw *value* gives, or None for one that validation will report."""
+    try:
+        value = _resolve_document_string(value)
+    except ValueError:
+        return None
+    return value if isinstance(value, str) else None
+
+
 def _iter_raw_xcom_targets(value: Any) -> Iterator[str]:
     """Yield the target of each ``$x`` in a raw value; a ``$const`` operand is literal."""
     if isinstance(value, list):
@@ -92,8 +106,8 @@ def _iter_raw_xcom_targets(value: Any) -> Iterator[str]:
             yield from _iter_raw_xcom_targets(item)
     elif isinstance(value, dict) and CONST_KEY not in value:
         for key, item in value.items():
-            if key in XCOM_KEYS and isinstance(item, str):
-                yield item
+            if key in XCOM_KEYS and (target := _read_raw_string(item)) is not None:
+                yield target
             else:
                 yield from _iter_raw_xcom_targets(item)
 
@@ -101,7 +115,7 @@ def _iter_raw_xcom_targets(value: Any) -> Iterator[str]:
 def _iter_raw_references(item: dict[str, Any]) -> Iterator[str]:
     """Yield what a raw task or group refers to, in ``needs:`` and as ``$x``."""
     if isinstance(needs := item.get("needs"), list):
-        yield from (ref for ref in needs if isinstance(ref, str))
+        yield from (ref for need in needs if (ref := _read_raw_string(need)) is not None)
     for key in ("with", "run"):
         yield from _iter_raw_xcom_targets(item.get(key))
 
@@ -114,7 +128,7 @@ def _iter_raw_ids(items: Any) -> Iterator[str]:
         if not isinstance(item, dict):
             continue
         for key in ("id", "group"):
-            if isinstance(value := item.get(key), str):
+            if (value := _read_raw_string(item.get(key))) is not None:
                 yield value
         yield from _iter_raw_ids(item.get("tasks"))
 
@@ -177,7 +191,7 @@ class TemplateResolver:
                 if not isinstance(args := spec.get(key), dict):
                     continue
                 if EXPAND_KEY in args or any(_get_marker_key(v) == EXPAND_KEY for v in args.values()):
-                    raise ValueError(f"only a task can use $expand, not template {name!r}")
+                    raise ValueError(f"only a task or group can use $expand, not template {name!r}")
 
     def expand(self, name: str, seen: tuple[str, ...] = ()) -> dict:
         """Return template *name* with the templates it extends merged in."""
@@ -238,8 +252,8 @@ class TemplateResolver:
         for scope in scopes:
             for ref in _iter_raw_references(merged):
                 scope.check_reference(ref, where=where)
+        self._check_inherited_placeholders(merged, extends, key="with" if is_group else "run", where=where)
         if not is_group:
-            self._check_inherited_placeholders(merged, extends, where=where)
             return merged
 
         if isinstance(tasks := merged.get("tasks"), list):
@@ -275,20 +289,25 @@ class TemplateResolver:
                 )
 
     def _check_inherited_placeholders(
-        self, merged: dict[str, Any], extends: list[str], *, where: str
+        self, merged: dict[str, Any], extends: list[str], *, key: str, where: str
     ) -> None:
-        """Reject a ``{$: expand}`` a task inherits without the ``$expand`` key it needs."""
-        if not extends or not isinstance(run := merged.get("run"), dict) or EXPAND_KEY in run:
+        """
+        Reject an inherited ``{$: expand}`` that has no ``$expand`` key.
+
+        *key* holds the arguments: a task's ``run:``, or a group's ``with:``.
+        """
+        if not extends or not isinstance(args := merged.get(key), dict) or EXPAND_KEY in args:
             return
-        if not (placeholders := get_placeholder_names(run)):
+        if not (placeholders := get_placeholder_names(args)):
             return
         sources = [
             name
             for name in extends
-            if isinstance(value := self.expand(name).get("run"), dict)
+            if isinstance(value := self.expand(name).get(key), dict)
             and placeholders & get_placeholder_names(value)
         ]
         if sources:
             raise ValueError(
-                f"{where} inherits {{$: expand}} from template(s) {sources}, but its 'run:' has no $expand key"
+                f"{where} inherits {{$: expand}} from template(s) {sources}, "
+                f"but its '{key}:' has no $expand key"
             )

@@ -3172,7 +3172,14 @@ export const $ConnectionTestRequestBody = {
             title: 'Connection Id'
         },
         conn_type: {
-            type: 'string',
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
             title: 'Conn Type'
         },
         description: {
@@ -3299,7 +3306,7 @@ export const $ConnectionTestRequestBody = {
     },
     additionalProperties: false,
     type: 'object',
-    required: ['connection_id', 'conn_type'],
+    required: ['connection_id'],
     title: 'ConnectionTestRequestBody',
     description: `Request body for enqueueing a connection test on a worker.
 

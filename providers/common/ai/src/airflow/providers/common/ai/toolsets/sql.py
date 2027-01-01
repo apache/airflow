@@ -30,6 +30,8 @@ try:
 
     from airflow.providers.common.ai.utils.sql_validation import (
         SQLSafetyError,
+        _build_cte_case_hint,
+        _escape_unprintable,
         _reject_comments_and_unicode_escapes,
         build_table_key,
         canonical_allowed_functions,
@@ -70,7 +72,7 @@ from airflow.providers.common.ai.utils.toolset_base import AirflowToolset, valid
 from airflow.providers.common.compat.sdk import BaseHook
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Collection, Mapping, Sequence
+    from collections.abc import Callable, Sequence
 
     from pydantic_ai._run_context import RunContext
     from sqlalchemy.engine.reflection import Inspector
@@ -151,24 +153,6 @@ class _NarrowedQueryError(Exception):
 
 def _build_connection_error(conn_id: str, error: Exception) -> SQLToolsetConnectionError:
     return SQLToolsetConnectionError(f"Could not reach the database of connection {conn_id!r}: {error}")
-
-
-def _build_cte_case_hint(near_miss_ctes: Mapping[str, tuple[str, ...]], disallowed: Collection[str]) -> str:
-    """
-    Return a note for each refused table name that matches, up to case, a CTE in scope.
-
-    Names are written without quotes: both are unquoted, and a quoted name is refused while
-    ``allowed_tables`` is set. Empty when no refused table has such a CTE.
-    """
-    notes = []
-    for name in sorted(set(disallowed)):
-        if name in near_miss_ctes:
-            spellings = " or ".join(near_miss_ctes[name])
-            notes.append(
-                f"Note: {name} was read as a table, not as the CTE {spellings} that is in scope, "
-                f"because a CTE is matched by its exact spelling. To read the CTE, write {spellings}."
-            )
-    return " ".join(notes)
 
 
 def _raise_connection_failures(get_conn: Callable[[], Any], conn_id: str) -> Callable[[], Any]:
@@ -333,7 +317,9 @@ class SQLToolset(ToolPrefixMixin, AirflowToolset):
         not recognize (``json_build_object``, a bespoke UDF) is rejected unless named in
         ``allowed_functions``. Naming it there only permits calling it on values: a
         table-valued function, in ``FROM`` or under ``LATERAL``, is refused even when
-        listed.
+        listed. Under ``LATERAL``, ``split_to_table`` and ``strtok_split_to_table`` count
+        as column generators on Snowflake, and ``stack`` on Hive, Spark and Databricks;
+        a sqlglot release that does not recognize one of them also needs it listed.
 
         .. note::
             This is an application-level guardrail, enforced by parsing the SQL with
@@ -343,13 +329,17 @@ class SQLToolset(ToolPrefixMixin, AirflowToolset):
             ``SELECT`` grants are limited to the same tables -- the database role is the
             boundary that holds even when the parser cannot see through a function.
 
-    :param allowed_functions: Names of functions that sqlglot does not recognize as
-        builtins but that are safe to run while ``allowed_tables`` is active -- e.g.
-        ``["json_build_object"]`` or a project UDF. Matching is case-insensitive. Only
-        consulted when ``allowed_tables`` is set; ``None`` (default) rejects every
-        unrecognized function. A listed function is still refused when it is used as a
-        table source, in ``FROM`` or under ``LATERAL``, since the tables it reads cannot
-        be checked.
+    :param allowed_functions: Names of functions that are safe to run -- e.g.
+        ``["json_build_object"]``, a project UDF, or ``["read_parquet"]`` on DuckDB.
+        Matching is case-insensitive. In read-only mode a function listed here is let
+        through the per-engine list of functions that read files or other servers,
+        change state, take locks or wait (``dbms_lock.sleep`` names an Oracle package
+        member). With ``allowed_tables`` set, it is also let through the check that
+        rejects functions sqlglot does not recognize, but it is still refused when it is
+        used as a table source, in ``FROM`` or under ``LATERAL``, since the tables it reads
+        cannot be checked. The only exceptions are the generators named under
+        ``allowed_tables``, and only under ``LATERAL``. ``None`` (default) lets nothing through either check. Every
+        other check still applies.
     :param allowed_columns: Narrow the columns the agent may read on some of the
         ``allowed_tables``, e.g. ``{"customers": ["id", "name"]}`` to keep ``customers.email``
         out of reach. Keys use the same format as ``allowed_tables`` and must be on that list,
@@ -998,7 +988,12 @@ class SQLToolset(ToolPrefixMixin, AirflowToolset):
             # allow_read_only_metadata lets agents inspect schemas with DESCRIBE/SHOW
             # (a common first move) instead of hard-failing; the deep scan still
             # rejects any data-modifying statement, including EXPLAIN <write>.
-            statements = _validate_sql(sql, dialect=dialect, allow_read_only_metadata=True)
+            statements = _validate_sql(
+                sql,
+                dialect=dialect,
+                allow_read_only_metadata=True,
+                allowed_functions=self._allowed_functions,
+            )
         elif require_parse or self._allowed_canonical is not None:
             # Writes are allowed, so only parse: the allow-list, when set, still
             # governs which tables a write may touch. Without one, ``query`` sends the
@@ -1011,7 +1006,7 @@ class SQLToolset(ToolPrefixMixin, AirflowToolset):
                 _reject_comments_and_unicode_escapes(sql, dialect=dialect)
         if statements is None:
             return sql
-        self._enforce_allowed_tables(statements)
+        self._enforce_allowed_tables(statements, dialect=dialect)
         return self._narrow_allowed_columns(statements, dialect=dialect, sql=sql)
 
     def _check_query(self, sql: str) -> str:
@@ -1026,14 +1021,15 @@ class SQLToolset(ToolPrefixMixin, AirflowToolset):
         except Exception as e:
             return dumps_masked({"valid": False, "error": str(e)})
 
-    def _enforce_allowed_tables(self, statements: list[Any]) -> None:
+    def _enforce_allowed_tables(self, statements: list[Any], *, dialect: str | None) -> None:
         """
         Reject a parsed query that reaches any table outside ``allowed_tables``.
 
         No-op when ``allowed_tables`` is unset (allow-all). Otherwise every table the
         query references (resolved scope-correctly, including catalog) must be on the
         list, and any construct the list cannot describe -- a table-valued function
-        (including one under ``LATERAL``, even if it is in ``allowed_functions``), an
+        (including one under ``LATERAL``, even if it is in ``allowed_functions``, unless
+        it is a column generator that ``dialect`` has), an
         ``x IN <name>`` source, ``SHOW``, dynamic SQL, an inline comment, the
         ``TABLE <name>`` shorthand,
         ``COPY``, or any function the parser cannot verify (``pg_read_file``,
@@ -1050,6 +1046,7 @@ class SQLToolset(ToolPrefixMixin, AirflowToolset):
             self._allowed_canonical,
             default_schema=self._schema,
             allowed_functions=self._allowed_functions,
+            dialect=dialect,
         )
         if violations.unverifiable_sources:
             raise SQLSafetyError(
@@ -1060,7 +1057,7 @@ class SQLToolset(ToolPrefixMixin, AirflowToolset):
         if violations.disallowed_tables:
             message = (
                 f"Query references tables that are not in the allowed tables list: "
-                f"{', '.join(violations.disallowed_tables)}. "
+                f"{_escape_unprintable(', '.join(violations.disallowed_tables))}. "
                 f"Use {self._build_tool_name('list_tables')} to see the allowed tables."
             )
             hint = _build_cte_case_hint(violations.near_miss_ctes, violations.disallowed_tables)

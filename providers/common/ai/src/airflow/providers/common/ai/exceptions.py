@@ -180,6 +180,8 @@ class LowConfidenceError(ValueError):
     """
     Raised by an LLM operator whose ``DecisionPolicy`` says ``on_uncertain="fail"``.
 
+    Also raised when ``on_uncertain="fallback"`` ran out of connections to ask.
+
     The model's confidence in its answer was under the policy's bar, or the model reported no
     confidence at all. Airflow's default retry behaviour retries it like any other exception;
     match it in a retry rule to fail fast instead.

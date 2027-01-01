@@ -25,11 +25,16 @@ from uuid import uuid4
 import pytest
 from pydantic import TypeAdapter, ValidationError
 from pydantic_ai import Agent
-from pydantic_ai.exceptions import UsageLimitExceeded
+from pydantic_ai.exceptions import ModelAPIError, ModelHTTPError, UsageLimitExceeded
 from pydantic_ai.messages import BinaryContent, ModelResponse, ToolCallPart
+from pydantic_ai.models.fallback import FallbackModel
 from pydantic_ai.models.function import FunctionModel
 from pydantic_ai.usage import UsageLimits
 
+from airflow.providers.common.ai.durable.member_stamp import MemberStampingModel
+from airflow.providers.common.ai.exceptions import LowConfidenceError
+from airflow.providers.common.ai.fallback_exceptions import FallbackChainExhaustedError
+from airflow.providers.common.ai.hooks.pydantic_ai import PydanticAIHook
 from airflow.providers.common.ai.mixins.approval import LLMApprovalMixin
 from airflow.providers.common.ai.operators.llm import LLMOperator
 from airflow.providers.common.ai.operators.llm_branch import BranchOption, DecisionPolicy, LLMBranchOperator
@@ -1128,6 +1133,176 @@ class TestLLMBranchOperatorConfidenceGate:
 
         mock_do_branch.assert_called_once_with(ANY, context, "rerun")
         ti.xcom_push.assert_not_called()
+
+
+def _branch_member(picked, confidence):
+    """A chain member that picks ``picked``, a task ID or a list of them, at ``confidence``."""
+
+    def respond(messages, info):
+        respond.calls.append(messages)
+        details = None
+        if confidence is not None:
+            details = {"confidence": {"response": confidence}, "probabilities": {"response": {}}}
+        return ModelResponse(
+            parts=[ToolCallPart(tool_name=info.output_tools[0].name, args={"response": picked})],
+            provider_details=details,
+        )
+
+    respond.calls = []
+    return respond
+
+
+@patch.object(LLMBranchOperator, "do_branch", autospec=True)
+@patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
+class TestLLMBranchOperatorConfidenceFallback:
+    def _op(self, **kwargs):
+        kwargs.setdefault("decision_policy", DecisionPolicy(min_confidence=0.7, on_uncertain="fallback"))
+        op = LLMBranchOperator(task_id="triage", prompt="traceback", llm_conn_id="first", **kwargs)
+        op.downstream_task_ids = {"rerun", "page_oncall", "ignore"}
+        return op
+
+    @staticmethod
+    def _use_chain(mock_hook_cls, first, second):
+        chain = FallbackModel(
+            MemberStampingModel(FunctionModel(first, model_name="first-model"), conn_id="first"),
+            MemberStampingModel(FunctionModel(second, model_name="second-model"), conn_id="second"),
+            fallback_on=(ModelAPIError,),
+        )
+        real_hook = MagicMock(spec=PydanticAIHook)
+        real_hook.get_conn.return_value = chain
+        hook = mock_hook_cls.get_hook.return_value
+        hook.get_fallback_model.side_effect = lambda after: PydanticAIHook.get_fallback_model(
+            real_hook, after
+        )
+        hook.create_agent.side_effect = lambda **kwargs: Agent(
+            chain, **{key: value for key, value in kwargs.items() if value is not None}
+        )
+
+    @pytest.mark.parametrize(
+        ("branches", "expected"),
+        [
+            pytest.param({}, "rerun", id="policy-bar"),
+            pytest.param({"rerun": BranchOption(min_confidence=0.9)}, "ignore", id="branch-bar"),
+        ],
+    )
+    def test_branch_bar_decides_whether_to_fall_back(self, mock_hook_cls, mock_do_branch, branches, expected):
+        self._use_chain(mock_hook_cls, _branch_member("rerun", 0.8), _branch_member("ignore", None))
+
+        self._op(branches=branches).execute(_make_context())
+
+        assert mock_do_branch.call_args.args[2] == expected
+
+    def test_bar_follows_the_new_pick(self, mock_hook_cls, mock_do_branch):
+        self._use_chain(mock_hook_cls, _branch_member("rerun", 0.5), _branch_member("page_oncall", 0.8))
+        context = _make_context()
+
+        with pytest.raises(LowConfidenceError, match="below min_confidence=0.90"):
+            self._op(branches={"page_oncall": BranchOption(min_confidence=0.9)}).execute(context)
+
+        (record,) = _decision_pushes(context)
+        assert record["min_confidence"] == 0.9
+        assert record["connection"] == "second"
+        assert record["rejected"] == [
+            {
+                "connection": "first",
+                "model": "first-model",
+                "proposed": "rerun",
+                "reason": "below_threshold",
+                "confidence": {"response": 0.5},
+                "probabilities": {"response": {}},
+                "min_confidence": 0.7,
+            }
+        ]
+        mock_do_branch.assert_not_called()
+
+    def test_several_picks_use_the_strictest_bar(self, mock_hook_cls, mock_do_branch):
+        self._use_chain(
+            mock_hook_cls,
+            _branch_member(["rerun", "page_oncall"], 0.8),
+            _branch_member(["ignore"], None),
+        )
+        context = _make_context()
+
+        self._op(
+            allow_multiple_branches=True, branches={"page_oncall": BranchOption(min_confidence=0.9)}
+        ).execute(context)
+
+        (record,) = _decision_pushes(context)
+        assert record["rejected"][0]["proposed"] == ["rerun", "page_oncall"]
+        assert record["rejected"][0]["min_confidence"] == 0.9
+        assert mock_do_branch.call_args.args[2] == ["ignore"]
+
+    def test_unsure_empty_pick_falls_back(self, mock_hook_cls, mock_do_branch):
+        self._use_chain(mock_hook_cls, _branch_member([], 0.2), _branch_member(["ignore"], None))
+
+        self._op(allow_multiple_branches=True).execute(_make_context())
+
+        assert mock_do_branch.call_args.args[2] == ["ignore"]
+
+    def test_accepted_empty_pick_fails(self, mock_hook_cls, mock_do_branch):
+        second = _branch_member(["ignore"], None)
+        self._use_chain(mock_hook_cls, _branch_member([], 0.9), second)
+
+        with pytest.raises(ValueError, match="selected no branches"):
+            self._op(allow_multiple_branches=True).execute(_make_context())
+
+        assert second.calls == []
+        mock_do_branch.assert_not_called()
+
+    def test_failed_fallback_call_records_the_rejection(self, mock_hook_cls, mock_do_branch):
+        def unavailable(messages, info):
+            raise ModelHTTPError(503, "second-model")
+
+        self._use_chain(mock_hook_cls, _branch_member("rerun", 0.2), unavailable)
+        context = _make_context()
+        op = self._op(branches={"rerun": BranchOption(description="Run it again", min_confidence=0.9)})
+
+        with pytest.raises(FallbackChainExhaustedError):
+            op.execute(context)
+
+        (record,) = _decision_pushes(context)
+        assert record["decided_by"] == "error"
+        assert record["descriptions"] == {"rerun": "Run it again"}
+        assert record["policy"]["branches"] == {"rerun": 0.9}
+        assert record["rejected"][0]["proposed"] == "rerun"
+        mock_do_branch.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "second_confidence", [pytest.param(None, id="accepted"), pytest.param(0.2, id="exhausted")]
+    )
+    def test_empty_pick_after_a_fallback_is_recorded(self, mock_hook_cls, mock_do_branch, second_confidence):
+        self._use_chain(mock_hook_cls, _branch_member(["rerun"], 0.2), _branch_member([], second_confidence))
+        context = _make_context()
+
+        with pytest.raises(ValueError, match="selected no branches"):
+            self._op(allow_multiple_branches=True).execute(context)
+
+        (record,) = _decision_pushes(context)
+        assert record["action"] is None
+        assert record["decided_by"] == "error"
+        assert record["connection"] == "second"
+        assert record["proposed"] == []
+        mock_do_branch.assert_not_called()
+
+    def test_empty_pick_without_fallback_records_no_decision(self, mock_hook_cls, mock_do_branch):
+        self._use_chain(mock_hook_cls, _branch_member([], 0.9), _branch_member(["ignore"], None))
+        context = _make_context()
+        policy = DecisionPolicy(min_confidence=0.7, on_uncertain="fail")
+
+        with pytest.raises(ValueError, match="selected no branches"):
+            self._op(allow_multiple_branches=True, decision_policy=policy).execute(context)
+
+        assert _decision_pushes(context) == []
+        mock_do_branch.assert_not_called()
+
+    def test_no_chain_fails_before_a_model_call(self, mock_hook_cls, mock_do_branch):
+        hook = mock_hook_cls.get_hook.return_value
+        hook.get_fallback_model.return_value = None
+
+        with pytest.raises(ValueError, match="has no other connection to fall back to"):
+            self._op().execute(_make_context())
+
+        hook.create_agent.assert_not_called()
 
 
 @pytest.mark.skipif(
