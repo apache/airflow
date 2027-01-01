@@ -1252,8 +1252,8 @@ XComs are stored as JSON, so a value read with ``getXCom(taskId)`` arrives as th
 ``setXCom`` and the task-state store encode other objects with Jackson and any Jackson module in the bundle. An object with no properties to encode fails with ``IllegalArgumentException``. For details, see ``Client.setXCom`` in the `Java SDK API reference <https://airflow.apache.org/docs/java-sdk/stable/>`__.
 
 A typed parameter receives the type it declares, so a ``double`` parameter accepts an integer and
-``List<Double>`` holds ``Double`` elements. ``getXCom(type, taskId)`` likewise converts the XCom value to ``type``.
-Use ``String`` rather than ``char``: a ``char`` parameter fails on a string longer than one character.
+``List<Double>`` holds ``Double`` elements. Use ``String`` rather than ``char``: a ``char`` parameter fails on a string
+longer than one character.
 
 A value declared as ``Object``, such as the values of a ``Map<String, Object>`` parameter or ``getConf`` field, reads
 as a ``java.util.Map`` for a JSON object and a ``java.util.List`` for an array.

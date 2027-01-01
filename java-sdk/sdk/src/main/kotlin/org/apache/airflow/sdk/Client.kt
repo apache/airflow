@@ -227,22 +227,25 @@ class Client internal constructor(
   ): T? = getXCom(key, dagId, taskId, runId, mapIndex, includePriorDates)?.let { bindXCom(it, type) }
 
   /**
-   * Every value that task [taskId] stored under [key] in a Dag run, each decoded
-   * into [elementType] when it is read: every iteration of a task in a loop's
-   * body, read from outside the loop. Nothing is fetched until the sequence is
-   * read.
+   * Every value that task [taskId] stored under [key] in a Dag run, each
+   * converted into [elementType] when it is read: every iteration of a task in a
+   * loop's body, read from outside the loop. Nothing is fetched until the
+   * sequence is read.
+   *
+   * Keys match fields as they do for [DagRun.getConf], and a key that matches
+   * no field is ignored.
    *
    * It takes [getXCom]'s parameters but `mapIndex` and `includePriorDates`: a
    * sequence holds every value of one run, so it has neither one instance nor
    * earlier runs to pick.
    *
-   * @param elementType The class to decode each value into.
+   * @param elementType Class to read each value into.
    * @param key XCom key to read; defaults to [XCOM_RETURN_KEY].
    * @param dagId Dag that owns the values; defaults to the current Dag.
    * @param taskId Task that pushed the values.
    * @param runId Run that produced the values; defaults to the current run.
    */
-  @JvmOverloads fun <E> getXComSequence(
+  @JvmOverloads fun <E : Any> getXComSequence(
     elementType: Class<E>,
     key: String = XCOM_RETURN_KEY,
     dagId: String = details.ti.dagId,
@@ -257,7 +260,7 @@ class Client internal constructor(
       key,
       previousIteration = false,
       elementType = elementType,
-    )
+    ) { value -> value?.let { bindXCom(it, elementType) } }
 
   /**
    * Pushes an XCom value for downstream tasks to read.

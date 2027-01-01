@@ -156,6 +156,8 @@ data class DagRun(
    * * The class has two fields whose names differ only in case or underscores,
    *   such as `targetTable` and `target_table`. This method checks the class
    *   even when the conf is empty, so it throws in a scheduled run too.
+   * * The conf converts to null, for example because a `@JsonCreator` method
+   *   of the class returns null.
    *
    * @param type Class to read the conf into.
    * @throws IllegalArgumentException in the cases listed above.

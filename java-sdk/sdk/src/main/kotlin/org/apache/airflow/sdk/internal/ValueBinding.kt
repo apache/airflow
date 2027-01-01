@@ -37,7 +37,7 @@ import java.util.concurrent.ConcurrentHashMap
 // no key, because Jackson handles the missing value as null. matchFields still
 // checks a key that holds null, because its message names the key and the
 // matching field.
-private val confMapper: ObjectMapper by lazy {
+private val bindingMapper: ObjectMapper by lazy {
   JsonMapper
     .builder()
     .disable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
@@ -72,16 +72,19 @@ private fun <T : Any> bindValue(
   type: Class<T>,
   source: String,
 ): T {
-  val javaType = confMapper.constructType(type)
+  val javaType = bindingMapper.constructType(type)
   val matched = matchKeys(value, javaType, source)
   val failure = "Cannot convert the $source to ${type.typeName}"
   val converted: T? =
     try {
-      confMapper.convertValue(matched, javaType)
+      bindingMapper.convertValue(matched, javaType)
     } catch (e: IllegalArgumentException) {
       throw IllegalArgumentException("$failure: ${e.message}", e)
     }
-  return requireNotNull(converted) { "$failure: the value converts to null, for example because it is an empty string." }
+  return requireNotNull(converted) {
+    val example = if (value is String) ", for example because it is an empty string" else ""
+    "$failure: the value converts to null$example."
+  }
 }
 
 /**
@@ -148,7 +151,7 @@ private fun matchFields(
   return matched
 }
 
-private class ConfFields(
+private class BindingFields(
   val byName: Map<String, BeanPropertyDefinition>,
   val byFold: Map<String, BeanPropertyDefinition>,
 )
@@ -164,13 +167,13 @@ private class ConfFields(
  *
  * @throws IllegalArgumentException if two fields fold to the same token.
  */
-private fun findFields(type: JavaType): ConfFields = confFieldsByType.computeIfAbsent(type) { indexFields(it) }
+private fun findFields(type: JavaType): BindingFields = bindingFieldsByType.computeIfAbsent(type) { indexFields(it) }
 
-private val confFieldsByType = ConcurrentHashMap<JavaType, ConfFields>()
+private val bindingFieldsByType = ConcurrentHashMap<JavaType, BindingFields>()
 
-private fun indexFields(type: JavaType): ConfFields {
+private fun indexFields(type: JavaType): BindingFields {
   val fields =
-    confMapper.deserializationConfig
+    bindingMapper.deserializationConfig
       .introspect(type)
       .findProperties()
       .filter { it.isWritable() }
@@ -183,7 +186,7 @@ private fun indexFields(type: JavaType): ConfFields {
         "so the SDK cannot tell which one a key should go to. Rename one of them."
     }
   }
-  return ConfFields(fields.associateBy { it.name }, byFold)
+  return BindingFields(fields.associateBy { it.name }, byFold)
 }
 
 /**
