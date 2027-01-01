@@ -371,7 +371,10 @@ class MySqlHook(DbApiHook):
                 "ordinal_position",
                 "column_type",
             ],
-            normalize_name_method=lambda name: name.upper(),
+            # With lower_case_table_names=0, the default on Linux, MySQL compares the names in
+            # information_schema case-sensitively, so they are passed on as written in the SQL.
+            # Without this argument DatabaseInfo would lower-case them.
+            normalize_name_method=lambda name: name,
         )
 
     def get_openlineage_database_dialect(self, _):

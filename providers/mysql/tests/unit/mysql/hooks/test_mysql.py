@@ -31,6 +31,7 @@ from airflow.providers.mysql.hooks.mysql import MySqlHook
 
 from tests_common.test_utils.asserts import assert_equal_ignore_multiple_spaces
 from tests_common.test_utils.compat import timezone
+from tests_common.test_utils.markers import skip_if_not_installed
 
 try:
     import MySQLdb.cursors
@@ -317,6 +318,13 @@ class TestMySqlHookConn:
         args, kwargs = mock_connect.call_args
         assert args == ()
         assert kwargs["init_command"] == "SET time_zone = '+00:00';"
+
+
+@skip_if_not_installed("airflow.providers.openlineage")
+def test_get_openlineage_database_info_keeps_name_case():
+    connection = Connection(conn_id="test_conn_id", conn_type="mysql", host="host")
+    db_info = MySqlHook().get_openlineage_database_info(connection)
+    assert db_info.normalize_name_method("Sales_DB") == "Sales_DB"
 
 
 class MockMySQLConnectorConnection:
