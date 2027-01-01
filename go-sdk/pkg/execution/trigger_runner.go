@@ -99,6 +99,12 @@ var defaultTriggerEnv = triggerEnv{
 // task's retry policy about err once, after it knows whether the execution_timeout ended the task.
 type triggerFailure struct{ err error }
 
+// triggerTiming stops and resumes the timing of a trigger task's execution_timeout.
+type triggerTiming interface {
+	StopTiming() bool
+	ResumeTiming()
+}
+
 // runTriggerDagRun runs a trigger task and returns the terminal body for the supervisor, or a
 // triggerFailure. It returns a genmodels.DeferTask for a task that waits and is deferrable.
 //
@@ -111,7 +117,7 @@ func runTriggerDagRun(
 	client *CoordinatorClient,
 	logger *slog.Logger,
 	env triggerEnv,
-	expired func() bool,
+	timing triggerTiming,
 ) (result any, timed bool) {
 	timed = true
 	fail := func(err error) any {
@@ -192,8 +198,8 @@ func runTriggerDagRun(
 	}
 	// Python sends the trigger after the task's timer has stopped. So a task past its timeout does
 	// not send one, and once it is sent, the timeout cuts short neither the call nor the push of the
-	// run id. The timeout is asked itself, since after a stop the context keeps the stop's cause.
-	if expired() {
+	// run id: timing stops here, and resumes against the same deadline only for a wait that polls.
+	if !timing.StopTiming() {
 		return fail(fmt.Errorf("%w before the trigger was sent", sdk.TaskTimeout)), timed
 	}
 	timed = false
@@ -276,6 +282,7 @@ func runTriggerDagRun(
 	}
 
 	timed = true
+	timing.ResumeTiming()
 	for {
 		logger.InfoContext(ctx, "Waiting for dag run to complete execution in allowed state.",
 			"dag_id", spec.DagID, "run_id", runID, "allowed_state", allowed,

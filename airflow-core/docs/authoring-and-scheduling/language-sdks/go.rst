@@ -704,9 +704,10 @@ has :ref:`core.killed_task_cleanup_time <config:core__killed_task_cleanup_time>`
 fails with the timeout whatever it returns, and its :ref:`retry policy <go-sdk/retry-policy>` or its retries decide
 what happens next. An ``airflow.FailTask`` error, returned or panicked with, still fails it without either, as
 ``AirflowFailException`` does in Python. A task that Airflow stops before its timeout still times out if it returns
-after it. A value it returns after the timeout is not pushed as an XCom. A task that has not returned by then is
-reported as timed out and its process is stopped. As in Python, only the task function counts against the timeout:
-reading its arguments from upstream XComs, pushing its return value and skipping downstream tasks do not.
+after it, and one still running then is reported as timed out once 25 seconds have passed since the stop. A value
+it returns after the timeout is not pushed as an XCom. A task that has not returned by then is reported as timed
+out and its process is stopped. As in Python, only the task function counts against the timeout: reading its
+arguments from upstream XComs, pushing its return value and skipping downstream tasks do not.
 
 ``Conf`` is a ``map[string]any`` whose values follow the :ref:`XCom type mapping <go-sdk/types>`. Use a map lookup
 or ``len`` to check for configuration entries, or :ref:`read the conf into a struct <go-sdk/dag-run-conf>` with

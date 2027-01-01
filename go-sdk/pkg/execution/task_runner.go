@@ -160,13 +160,14 @@ func runTask(
 	// The runtime runs a TriggerDagRun task itself. It has no Go function to bind arguments to.
 	if trigger, ok := task.(*bundle.TriggerTask); ok {
 		var result any
-		err := timeout.Run(func() bool {
+		err := timeout.Run(func() (bool, error) {
 			var timed bool
 			result, timed = runTriggerDagRun(
 				ctx, details, trigger.Spec, handler.client, logger, defaultTriggerEnv,
-				timeout.Expired,
+				timeout,
 			)
-			return !timed
+			// runTriggerDagRun logs the error it fails with itself.
+			return !timed, nil
 		})
 		// The policy is asked once: about the timeout when it ended the task, and otherwise about the
 		// error the task failed with.

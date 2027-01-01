@@ -49,9 +49,14 @@ type triggerSupervisor struct {
 	states []string
 	// triggerRelease, when set, holds the answer to TriggerDagRun back until it is closed.
 	triggerRelease <-chan struct{}
+	// onRequest, when set, sees each request before it is answered.
+	onRequest func(req map[string]any)
 }
 
 func (s *triggerSupervisor) answer(req map[string]any) (body, errBody map[string]any) {
+	if s.onRequest != nil {
+		s.onRequest(req)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.requests = append(s.requests, req)

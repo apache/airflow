@@ -163,10 +163,10 @@ func (g *LoopGate) runUntil(
 	}
 	var results []reflect.Value
 	// A FailTask error stands over the timeout, as for a task.
-	err = timeout.Run(func() bool {
+	err = timeout.Run(func() (bool, error) {
 		results = g.until.fn.Call(reflectArgs)
 		returned, _ := results[1].Interface().(error)
-		return retry.IsFailTask(returned)
+		return retry.IsFailTask(returned), returned
 	})
 	if err != nil {
 		return LoopDecision{}, err

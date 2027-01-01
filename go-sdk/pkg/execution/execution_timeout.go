@@ -24,7 +24,7 @@ import (
 	"log/slog"
 	"math"
 	"runtime/debug"
-	"sync/atomic"
+	"sync"
 	"time"
 
 	"github.com/apache/airflow/go-sdk/internal/bundle"
@@ -62,7 +62,7 @@ func resolveExecutionTimeout(
 		)
 	}
 	return enabledExecutionTimeout{
-		expired:  &atomic.Bool{},
+		clock:    &timeoutClock{expiredC: make(chan struct{})},
 		seconds:  seconds,
 		logger:   logger,
 		client:   client,
@@ -73,9 +73,7 @@ func resolveExecutionTimeout(
 }
 
 type enabledExecutionTimeout struct {
-	// expired is set when the timer fires. The task's context keeps the cause of its first
-	// cancellation, so after a stop it cannot tell that the timeout passed.
-	expired  *atomic.Bool
+	clock    *timeoutClock
 	seconds  float64
 	logger   *slog.Logger
 	client   *CoordinatorClient
@@ -84,11 +82,16 @@ type enabledExecutionTimeout struct {
 	cancel   context.CancelCauseFunc
 }
 
+// stoppedCleanup is how long after Airflow stopped a task before its timeout the runtime waits, once
+// the timeout has passed, for the task's function to return. Then it reports the timeout even if
+// the function ignores its context, as the TypeScript runtime does after STOPPED_CLEANUP_MS.
+var stoppedCleanup = 25 * time.Second
+
 // Run arms the supervisor, which sends SIGTERM killed_task_cleanup_time after the timeout, and
 // does not call fn if the supervisor rejects that. At the timeout it cancels the task's ctx
 // with sdk.TaskTimeout, then waits until fn returns or the supervisor's SIGTERM cancels shutdown.
 // A panic in fn is raised again in the caller's goroutine.
-func (t enabledExecutionTimeout) Run(fn func() bool) error {
+func (t enabledExecutionTimeout) Run(fn func() (bool, error)) error {
 	_, err := t.client.comm.Communicate(
 		t.shutdown,
 		genmodels.SetExecutionTimeout{TimeoutSeconds: t.seconds},
@@ -98,31 +101,26 @@ func (t enabledExecutionTimeout) Run(fn func() bool) error {
 	}
 
 	timeoutErr := fmt.Errorf("%w after %g seconds", sdk.TaskTimeout, t.seconds)
-	timer := time.AfterFunc(secondsToDuration(t.seconds), func() {
-		t.expired.Store(true)
-		t.cancel(timeoutErr)
-	})
+	t.clock.start(secondsToDuration(t.seconds), func() { t.cancel(timeoutErr) })
 	done := make(chan fnOutcome, 1)
 	go func() {
-		var stands bool
+		var o fnOutcome
 		defer func() {
 			if r := recover(); r != nil {
 				done <- fnOutcome{panic: &taskPanic{value: r, stack: debug.Stack()}}
 				return
 			}
-			done <- fnOutcome{stands: stands}
+			done <- o
 		}()
-		stands = fn()
+		o.stands, o.err = fn()
 	}()
 
 	select {
 	case o := <-done:
-		return t.settle(o, timer, timeoutErr)
+		return t.settle(o, timeoutErr)
 	case <-t.ctx.Done():
 		if !errors.Is(context.Cause(t.ctx), sdk.TaskTimeout) {
-			// A SIGTERM before the timeout leaves the timeout running, as in Python, whose SIGTERM
-			// handler only calls on_kill.
-			return t.settle(<-done, timer, timeoutErr)
+			return t.afterStop(done, timeoutErr)
 		}
 		t.logger.Warn("Task reached its execution_timeout; waiting for it to stop",
 			"timeout_seconds", t.seconds,
@@ -131,34 +129,64 @@ func (t enabledExecutionTimeout) Run(fn func() bool) error {
 		case o := <-done:
 			return t.afterTimeout(o, timeoutErr)
 		case <-t.shutdown.Done():
-			// A select picks at random between ready cases, so an fn that has returned, maybe with
-			// a FailTask error, is taken first.
-			select {
-			case o := <-done:
-				return t.afterTimeout(o, timeoutErr)
-			default:
-			}
-			// fn is still running after Run returns, until the process exits.
-			go func() { t.logPanicAfterTimeout((<-done).panic) }()
-			return timeoutErr
+			return t.giveUp(done, timeoutErr)
 		}
 	}
 }
 
-// Expired reports whether the timer has fired.
-func (t enabledExecutionTimeout) Expired() bool { return t.expired.Load() }
+// afterStop waits for fn after Airflow stopped the task before its timeout. The timeout keeps
+// running, as in Python, whose SIGTERM handler only calls on_kill. Once it has passed, fn has until
+// stoppedCleanup after the stop to return.
+func (t enabledExecutionTimeout) afterStop(done <-chan fnOutcome, timeoutErr error) error {
+	stoppedAt := time.Now()
+	select {
+	case o := <-done:
+		return t.settle(o, timeoutErr)
+	case <-t.clock.expiredC:
+	}
+	cleanup := time.NewTimer(max(time.Until(stoppedAt.Add(stoppedCleanup)), 0))
+	defer cleanup.Stop()
+	select {
+	case o := <-done:
+		return t.afterTimeout(o, timeoutErr)
+	case <-cleanup.C:
+		return t.giveUp(done, timeoutErr)
+	}
+}
 
-// fnOutcome is how the function Run calls ended: whether its own outcome stands over a timeout,
-// or the panic it raised.
+// giveUp returns the timeout of a task whose function has not returned by the time Run stops
+// waiting for it, or the outcome of one that has. fn goes on running until the process exits.
+func (t enabledExecutionTimeout) giveUp(done <-chan fnOutcome, timeoutErr error) error {
+	// A select picks at random between ready cases, so an fn that has returned, maybe with a
+	// FailTask error, is taken first.
+	select {
+	case o := <-done:
+		return t.afterTimeout(o, timeoutErr)
+	default:
+	}
+	go func() { t.logPanicAfterTimeout((<-done).panic) }()
+	return timeoutErr
+}
+
+// StopTiming stops the timer. It reports false when the timeout has already passed.
+func (t enabledExecutionTimeout) StopTiming() bool { return t.clock.stop() }
+
+// ResumeTiming times the task again against the deadline it started with.
+func (t enabledExecutionTimeout) ResumeTiming() { t.clock.resume() }
+
+// fnOutcome is how the function Run calls ended: whether its own outcome stands over a timeout and
+// the error it returned, or the panic it raised.
 type fnOutcome struct {
 	stands bool
+	err    error
 	panic  *taskPanic
 }
 
 // settle returns the outcome of fn, which has returned: its own, unless the timeout passed first.
-func (t enabledExecutionTimeout) settle(o fnOutcome, timer *time.Timer, timeoutErr error) error {
-	// Stop fails only when the timer has fired, so the task cannot time out after this.
-	if timer.Stop() {
+func (t enabledExecutionTimeout) settle(o fnOutcome, timeoutErr error) error {
+	// The clock fails to stop only when the timeout has passed, so the task cannot time out after
+	// this.
+	if t.clock.stop() {
 		o.panic.raise()
 		return nil
 	}
@@ -179,6 +207,9 @@ func (t enabledExecutionTimeout) afterTimeout(o fnOutcome, timeoutErr error) err
 	if o.stands {
 		return nil
 	}
+	if o.err != nil {
+		t.logger.Error("Task failed after its execution_timeout", "error", fmt.Sprint(o.err))
+	}
 	return timeoutErr
 }
 
@@ -190,6 +221,78 @@ func (t enabledExecutionTimeout) logPanicAfterTimeout(p *taskPanic) {
 			"error", fmt.Sprint(p.value),
 			"stack", string(p.stack),
 		)
+	}
+}
+
+// timeoutClock times a task against its execution_timeout. It can stop timing, and time again
+// against the same deadline.
+type timeoutClock struct {
+	mu       sync.Mutex
+	deadline time.Time
+	onExpire func()
+	timer    *time.Timer
+	// gen counts the timers armed, so that one stopped too late to stop its func does nothing.
+	gen      int
+	started  bool
+	untimed  bool
+	expired  bool
+	expiredC chan struct{}
+}
+
+// start times d from now, unless timing has been stopped already, and calls onExpire at the
+// timeout.
+func (c *timeoutClock) start(d time.Duration, onExpire func()) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.started, c.deadline, c.onExpire = true, time.Now().Add(d), onExpire
+	if !c.untimed {
+		c.armLocked(d)
+	}
+}
+
+func (c *timeoutClock) armLocked(d time.Duration) {
+	c.gen++
+	gen := c.gen
+	c.timer = time.AfterFunc(d, func() { c.fire(gen) })
+}
+
+func (c *timeoutClock) fire(gen int) {
+	c.mu.Lock()
+	if gen != c.gen || c.untimed || c.expired {
+		c.mu.Unlock()
+		return
+	}
+	c.expired = true
+	close(c.expiredC)
+	onExpire := c.onExpire
+	c.mu.Unlock()
+	onExpire()
+}
+
+// stop stops timing. It reports false when the timeout has already passed.
+func (c *timeoutClock) stop() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.expired {
+		return false
+	}
+	c.untimed = true
+	if c.timer != nil {
+		c.timer.Stop()
+	}
+	return true
+}
+
+// resume times again against the deadline that start set.
+func (c *timeoutClock) resume() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.expired || !c.untimed {
+		return
+	}
+	c.untimed = false
+	if c.started {
+		c.armLocked(max(time.Until(c.deadline), 0))
 	}
 }
 

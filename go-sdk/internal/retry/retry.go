@@ -331,14 +331,56 @@ func (e *FailTaskError) Unwrap() error { return e.Err }
 // FailTask wraps err in a *FailTaskError.
 func FailTask(err error) error { return &FailTaskError{Err: err} }
 
-// IsFailTask reports whether err wraps a *FailTaskError. It is false when walking err panics, as
-// the Unwrap of a typed-nil error such as a nil *url.Error does.
-func IsFailTask(err error) (found bool) {
+// IsFailTask reports whether err wraps a *FailTaskError. It walks err as errors.As does, one error
+// at a time, so an error whose Unwrap panics, as a typed-nil *url.Error's does, ends only its own
+// branch: a FailTask beside it in errors.Join is still found.
+func IsFailTask(err error) bool {
+	if err == nil {
+		return false
+	}
+	if isFailTaskItself(err) {
+		return true
+	}
+	for _, next := range unwrapSafely(err) {
+		if IsFailTask(next) {
+			return true
+		}
+	}
+	return false
+}
+
+// isFailTaskItself reports whether err, without unwrapping it, is a *FailTaskError or says it is
+// one through an As method. A method that panics says no.
+func isFailTaskItself(err error) (found bool) {
 	defer func() {
 		if recover() != nil {
 			found = false
 		}
 	}()
-	var failErr *FailTaskError
-	return errors.As(err, &failErr)
+	if _, ok := err.(*FailTaskError); ok {
+		return true
+	}
+	if as, ok := err.(interface{ As(any) bool }); ok {
+		var failErr *FailTaskError
+		return as.As(&failErr)
+	}
+	return false
+}
+
+// unwrapSafely returns the errors err wraps, or none when its Unwrap panics.
+func unwrapSafely(err error) (wrapped []error) {
+	defer func() {
+		if recover() != nil {
+			wrapped = nil
+		}
+	}()
+	switch err := err.(type) {
+	case interface{ Unwrap() []error }:
+		return err.Unwrap()
+	case interface{ Unwrap() error }:
+		if next := err.Unwrap(); next != nil {
+			return []error{next}
+		}
+	}
+	return nil
 }

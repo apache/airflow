@@ -377,3 +377,15 @@ func TestAChainAsksTheNextPolicyAfterOneThatPanicsWithATypedNil(t *testing.T) {
 		d.Reason,
 	)
 }
+
+func TestIsFailTaskFindsAFailTaskBesideATypedNil(t *testing.T) {
+	var nilURLError *url.Error
+	gaveUp := FailTask(errors.New("giving up"))
+
+	assert.True(t, IsFailTask(errors.Join(nilURLError, gaveUp)),
+		"a typed nil that panics in Unwrap ends only its own branch")
+	assert.True(t, IsFailTask(fmt.Errorf("wrapped: %w", errors.Join(nilURLError, gaveUp))))
+	assert.False(t, IsFailTask(errors.Join(nilURLError, errors.New("other"))))
+	assert.False(t, IsFailTask(fmt.Errorf("wrapped: %w", nilURLError)))
+	assert.False(t, IsFailTask(nil))
+}
