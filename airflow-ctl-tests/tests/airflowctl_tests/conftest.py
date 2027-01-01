@@ -26,6 +26,7 @@ from subprocess import PIPE, STDOUT, Popen
 
 import pytest
 import requests
+from packaging.version import Version
 from python_on_whales import DockerClient, docker
 
 from airflowctl_tests import console
@@ -173,6 +174,13 @@ def api_token():
     return _get_access_token()
 
 
+@pytest.fixture(scope="session")
+def airflow_version() -> Version:
+    """Fixture that provides the Airflow version of the API server under test."""
+    # A pre-release such as 3.4.0b2 already serves the 3.4.0 API, so compare release numbers only.
+    return Version(Version(_request_api("version")["version"]).base_version)
+
+
 @pytest.fixture
 def run_command(wait_for_dag_run):
     """Fixture that provides a helper to run airflowctl commands."""
@@ -300,7 +308,7 @@ def print_diagnostics(compose, compose_version, docker_version):
     console.print(f"Docker Compose version: {compose_version}")
     console.print("\n[yellow]Container Status:[/]")
     try:
-        containers = compose.compose.ps()
+        containers = compose.ps(all=True)
         for container in containers:
             console.print(f"  {container.name}: {container.state}")
     except Exception as e:
@@ -308,7 +316,7 @@ def print_diagnostics(compose, compose_version, docker_version):
 
     console.print("\n[yellow]Container Logs:[/]")
     try:
-        logs = compose.compose.logs()
+        logs = compose.logs()
         console.print(logs)
     except Exception as e:
         console.print(f"  Error getting logs: {e}")
@@ -354,16 +362,24 @@ def debug_environment():
     console.print("[yellow]================================")
 
 
+def _adapt_compose_to_image(compose: str, image: str) -> str:
+    """Return the compose file content adjusted to the Airflow release in ``image``."""
+    released = re.fullmatch(r"apache/airflow:(\d+\.\d+\.\d+)(-.*)?", image)
+    if released and Version(released[1]) < Version("3.3.0"):
+        # Images older than 3.3 do not bundle psycopg (v3), which the compose file connects with.
+        return compose.replace("+psycopg://", "+psycopg2://")
+    return compose
+
+
 def docker_compose_up(tmp_path_factory):
     """Fixture to spin up Docker Compose environment for the test session."""
-    from shutil import copyfile
-
     tmp_dir = tmp_path_factory.mktemp("airflow-ctl-test")
     console.print(f"[yellow]Tests are run in {tmp_dir}")
 
-    # Copy docker-compose.yaml to temp directory
     tmp_docker_compose_file = tmp_dir / "docker-compose.yaml"
-    copyfile(DOCKER_COMPOSE_FILE_PATH, tmp_docker_compose_file)
+    tmp_docker_compose_file.write_text(
+        _adapt_compose_to_image(DOCKER_COMPOSE_FILE_PATH.read_text(), DOCKER_IMAGE)
+    )
 
     dot_env_file = tmp_dir / ".env"
     dot_env_file.write_text(

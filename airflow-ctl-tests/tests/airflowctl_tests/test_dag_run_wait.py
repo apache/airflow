@@ -16,10 +16,13 @@
 # under the License.
 from __future__ import annotations
 
+import re
 from itertools import islice
+from unittest import mock
 
 import pytest
 import requests
+from python_on_whales.components.compose.cli_wrapper import ComposeCLI
 
 from airflowctl_tests import conftest
 
@@ -39,6 +42,31 @@ def http_error(status_code: int) -> requests.exceptions.HTTPError:
     response = requests.Response()
     response.status_code = status_code
     return requests.exceptions.HTTPError(str(status_code), response=response)
+
+
+@pytest.mark.parametrize(
+    ("image", "driver"),
+    [
+        ("apache/airflow:3.2.2-python3.11", "psycopg2"),
+        ("apache/airflow:3.3.2-python3.11", "psycopg"),
+        ("ghcr.io/apache/airflow/main/prod/python3.11:latest", "psycopg"),
+    ],
+)
+def test_compose_uses_the_driver_bundled_in_the_image(image, driver):
+    compose = conftest._adapt_compose_to_image(conftest.DOCKER_COMPOSE_FILE_PATH.read_text(), image)
+
+    assert set(re.findall(r"postgresql\+(\w+)://", compose)) == {driver}
+
+
+@mock.patch.object(conftest, "console", autospec=True)
+def test_diagnostics_include_container_logs(mock_console):
+    compose = mock.create_autospec(ComposeCLI, instance=True)
+    compose.ps.return_value = []
+    compose.logs.return_value = "apiserver-1 | boom"
+
+    conftest.print_diagnostics(compose, "v2", "v28")
+
+    mock_console.print.assert_any_call("apiserver-1 | boom")
 
 
 def test_poll_delays_grow_and_cap():
