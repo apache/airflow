@@ -161,7 +161,7 @@ class RemoteKernelEngine(NBClientEngine):
             safe_kwargs,
             timeout=execution_timeout if execution_timeout else kwargs.get("timeout"),
             startup_timeout=start_timeout,
-            log_output=False,
+            log_output=log_output,
             stdout_file=stdout_file,
             stderr_file=stderr_file,
         )

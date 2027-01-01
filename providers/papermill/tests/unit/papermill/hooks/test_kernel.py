@@ -18,6 +18,8 @@ from __future__ import annotations
 
 from unittest.mock import patch
 
+import pytest
+
 from airflow.models import Connection
 from airflow.providers.papermill.get_provider_info import get_provider_info
 
@@ -61,3 +63,26 @@ def test_session_key_conn_field_is_password():
         if info["connection-type"] == "jupyter_kernel"
     )
     assert conn_type_info["conn-fields"]["session_key"]["schema"]["format"] == "password"
+
+
+class TestRemoteKernelEngine:
+    @pytest.mark.parametrize("log_output", [True, False])
+    def test_execute_managed_notebook_passes_log_output(self, log_output):
+        """``log_output`` from ``PapermillOperator`` reaches the notebook client for remote kernels."""
+        from airflow.providers.papermill.hooks.kernel import RemoteKernelEngine
+
+        remote_kernel_kwargs = {
+            "kernel_ip": "test_host",
+            "kernel_shell_port": 60316,
+            "kernel_iopub_port": 60317,
+            "kernel_stdin_port": 60318,
+            "kernel_control_port": 60319,
+            "kernel_hb_port": 60320,
+            "kernel_session_key": "key",
+        }
+        with patch(f"{KERNEL_MODULE}.PapermillNotebookClient", autospec=True) as mock_client:
+            RemoteKernelEngine.execute_managed_notebook(
+                nb_man=None, kernel_name=None, log_output=log_output, **remote_kernel_kwargs
+            )
+
+        assert mock_client.call_args.kwargs["log_output"] is log_output
