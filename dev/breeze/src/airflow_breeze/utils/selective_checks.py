@@ -186,6 +186,7 @@ class FileGroupForCi(Enum):
     ALL_AIRFLOW_CTL_PYTHON_FILES = auto()
     ALL_PROVIDERS_PYTHON_FILES = auto()
     ALL_PROVIDERS_DISTRIBUTION_CONFIG_FILES = auto()
+    PROVIDER_PLUGIN_FILES = auto()
     ALL_DEV_PYTHON_FILES = auto()
     ALL_DEVEL_COMMON_PYTHON_FILES = auto()
     ALL_SCRIPTS_PYTHON_FILES = auto()
@@ -518,6 +519,9 @@ CI_FILE_GROUP_MATCHES: HashableDict[FileGroupForCi] = HashableDict(
             r"^providers/.*/pyproject\.toml$",
             r"^providers/.*/provider\.yaml$",
             r"^providers/\.pre-commit-config\.yaml$",
+        ],
+        FileGroupForCi.PROVIDER_PLUGIN_FILES: [
+            r"^providers/.*/src/airflow/providers/.*/plugins/.*\.py$",
         ],
         FileGroupForCi.ALL_DEV_PYTHON_FILES: [
             r"^dev/.*\.py$",
@@ -1976,6 +1980,11 @@ class SelectiveChecks:
                 candidate_test_types.add("Serialization")
                 candidate_test_types.add("Core")
                 break
+        if self._matching_files(FileGroupForCi.PROVIDER_PLUGIN_FILES, CI_FILE_GROUP_MATCHES):
+            # test_plugins.py (API) and test_plugins_manager.py (Other) expect the exact set of
+            # plugins that all providers register.
+            candidate_test_types.add(SelectiveCoreTestType.API.value)
+            candidate_test_types.add(SelectiveCoreTestType.OTHER.value)
         if count_remaining_files > 0:
             console_print(
                 f"[warning]We should run all core tests except providers."
