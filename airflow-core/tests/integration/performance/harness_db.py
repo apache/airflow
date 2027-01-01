@@ -24,8 +24,8 @@ commit has too.
 Commands:
 
 - ``create-runs``: serialize the Dags of ``--dag-folder`` and create the runs of ``--specs``, a JSON list of
-  ``{"dag_id", "run_id_prefix", "dag_run_count", "run_conf", "unpause"}``. Writes the ``(dag_id, run_id)``
-  pairs to ``--out``.
+  ``{"dag_id", "run_id_prefix", "dag_run_count", "run_conf", "unpause", "logical_date_base"}``, the last
+  an ISO 8601 date (see ``create_queued_dag_runs``). Writes the ``(dag_id, run_id)`` pairs to ``--out``.
 
 A scenario that needs more keeps it in its own script next to this one, run with ``run_with_code``.
 """
@@ -33,6 +33,7 @@ A scenario that needs more keeps it in its own script next to this one, run with
 from __future__ import annotations
 
 import argparse
+import datetime
 import json
 
 from tests_common.test_utils.integration_setup import create_queued_dag_runs, serialize_and_get_dags
@@ -51,6 +52,11 @@ def create_runs(args: argparse.Namespace) -> list[tuple[str, str]]:
             dag_run_count=spec["dag_run_count"],
             run_conf=spec.get("run_conf", {}),
             unpause=spec.get("unpause", True),
+            logical_date_base=(
+                datetime.datetime.fromisoformat(spec["logical_date_base"])
+                if "logical_date_base" in spec
+                else None
+            ),
         )
     return runs
 
