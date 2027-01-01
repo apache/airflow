@@ -1645,6 +1645,34 @@ class TestBulkVariables(TestVariableEndpoint):
         assert response.json()["update"] == {"success": [TEST_VARIABLE_KEY5], "errors": []}
         assert Variable.get(TEST_VARIABLE_KEY5, deserialize_json=True) == json.loads(TEST_VARIABLE_VALUE5)
 
+    @pytest.mark.backend("mysql")
+    @pytest.mark.parametrize("key", ["MY_VARIABLE", "my_variable "])
+    def test_bulk_create_skip_does_not_overwrite_a_key_the_database_treats_as_equal(
+        self, test_client, session, key
+    ):
+        Variable.set(key="my_variable", value="original", session=session)
+        session.commit()
+        if session.scalar(select(Variable.key).where(Variable.key == key)) is None:
+            pytest.skip("requires the case and trailing space insensitive collation of MySQL")
+
+        response = test_client.patch(
+            "/variables",
+            json={
+                "actions": [
+                    {
+                        "action": "create",
+                        "action_on_existence": "skip",
+                        "entities": [{"key": key, "value": "new"}],
+                    }
+                ]
+            },
+        )
+
+        assert response.status_code == 409
+        session.expire_all()
+        assert session.scalars(select(Variable.key)).all() == ["my_variable"]
+        assert Variable.get("my_variable", session=session) == "original"
+
     def test_bulk_variables_should_respond_401(self, unauthenticated_test_client):
         response = unauthenticated_test_client.patch("/variables", json={})
         assert response.status_code == 401
