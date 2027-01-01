@@ -44,7 +44,7 @@ from airflow.models import DagModel, DagRun, Log, TaskInstance
 from airflow.models.dag_version import DagVersion
 from airflow.models.dagbundle import DagBundleModel
 from airflow.models.dagrun import lock_dag_runs
-from airflow.models.dynamic_region import LOOP_DECISION_REASON_KEY, DynamicRegion
+from airflow.models.dynamic_region import LOOP_DECISION_REASON_KEY, SENTINEL_REGION_ID, DynamicRegion
 from airflow.models.renderedtifields import RenderedTaskInstanceFields as RTIF
 from airflow.models.task_state_store import TaskStateStoreModel
 from airflow.models.taskinstance import clear_loop_task_instances, clear_task_instances, uuid7
@@ -4733,6 +4733,16 @@ class TestPostClearTaskInstances(TestTaskInstanceEndpoint):
         assert response.status_code == 422
         assert "ignore_upstream_deps cannot be combined with" in response.text
 
+    @pytest.mark.parametrize("selection", [{"task_group_id": "group"}, {}], ids=["task-group", "none"])
+    def test_clear_taskinstance_ignore_upstream_deps_requires_tasks(self, test_client, session, selection):
+        self.create_task_instances(session)
+        response = test_client.post(
+            "/dags/example_python_operator/clearTaskInstances",
+            json={"ignore_upstream_deps": True, "only_failed": False, **selection},
+        )
+        assert response.status_code == 422
+        assert "ignore_upstream_deps requires task_ids or task_instance_ids" in response.text
+
     def test_clear_taskinstance_ignore_upstream_deps_end_to_end(self, test_client, session):
         self.create_task_instances(session)
         dag_id = "example_python_operator"
@@ -4857,6 +4867,42 @@ class TestPostClearTaskInstances(TestTaskInstanceEndpoint):
         (replacement,) = session.scalars(select(TaskInstance).where(TaskInstance.dag_id == dr.dag_id)).all()
         assert replacement.id not in {ti.id for ti in tis}
         assert replacement.ignore_upstream_deps is True
+
+    def test_clear_taskinstance_ignore_upstream_deps_covers_whole_regional_expansion(
+        self, test_client, dag_maker, session
+    ):
+        with dag_maker(dag_id="force_run_regional", serialized=True):
+            MockOperator.partial(task_id="mapped").expand(arg2=[1, 2])
+        dr = dag_maker.create_dagrun()
+        dr.task_instance_scheduling_decisions(session=session)
+        tis = {ti.map_index: ti for ti in dr.get_task_instances(session=session)}
+        assert set(tis) == {0, 1}
+        assert all(ti.region_id != SENTINEL_REGION_ID for ti in tis.values())
+        for ti in tis.values():
+            ti.state = State.FAILED
+        session.commit()
+        selected_id = str(tis[0].id)
+
+        response = test_client.post(
+            f"/dags/{dr.dag_id}/clearTaskInstances",
+            json={
+                "dry_run": False,
+                "only_failed": False,
+                "dag_run_id": dr.run_id,
+                "task_instance_ids": [selected_id],
+                "whole_expansion_ids": [selected_id],
+                "ignore_upstream_deps": True,
+            },
+        )
+
+        assert response.status_code == 200, response.text
+        session.expire_all()
+        flags = session.execute(
+            select(TaskInstance.region_index, TaskInstance.ignore_upstream_deps).where(
+                TaskInstance.dag_id == dr.dag_id
+            )
+        ).all()
+        assert sorted(flags) == [(0, True), (1, True)]
 
     def test_clear_taskinstance_is_called_with_invalid_task_ids(self, test_client, session):
         """Test that dagrun is running when invalid task_ids are passed to clearTaskInstances API."""

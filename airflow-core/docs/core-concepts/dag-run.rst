@@ -281,10 +281,15 @@ Force run only bypasses the dependencies on *other task instances*. Before using
   forced task fails immediately, unless the upstream has ``multiple_outputs``, where it resolves
   to ``None`` too.
 * Only the selected task instance is forced. Setup and teardown tasks that the clear also selects
-  keep their dependencies, so a teardown still waits for the forced task. Downstream tasks that
-  are already ``skipped`` or ``upstream_failed`` stay that way unless you clear them too, and
-  clearing them re-applies their own trigger rules. Force run cannot be combined with the
-  *Upstream* / *Downstream* options.
+  keep their dependencies, so a teardown still waits for the forced task. Setups and teardowns keep
+  their order around the work even when forced: a forced task still waits for its own setups to
+  finish but runs whatever their result, and a forced teardown waits for its setups and the work
+  between them to finish. The exception is a task with ``trigger_rule="always"``, which never waits
+  for its setups, forced or not. If a setup is itself blocked, force it as well. Downstream tasks
+  that are already ``skipped`` or ``upstream_failed`` stay that way unless you clear them too, and
+  clearing them re-applies their own trigger rules. Force run needs the tasks to be named with
+  ``task_ids`` or ``task_instance_ids``, and cannot be combined with the *Upstream* / *Downstream*
+  options.
 * Bypassing ``depends_on_past`` removes the ordering guarantee it exists for; incremental or
   non-idempotent tasks may double-count or leave gaps.
 * A mapped task can be forced before it is expanded, but only if the values it expands over already

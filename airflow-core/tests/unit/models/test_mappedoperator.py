@@ -2694,3 +2694,98 @@ def test_expansion_keeps_the_archived_attempts_of_a_sibling_region_placeholder(
         .execution_options(include_all_attempts=True)
     ).all()
     assert archived_ids == [first.id]
+
+
+@pytest.mark.parametrize("setup_in_group", [True, False], ids=["setup-in-group", "setup-outside-group"])
+@pytest.mark.parametrize("setup_state", [TaskInstanceState.SUCCESS, TaskInstanceState.FAILED])
+def test_force_run_placeholder_in_mapped_group_waits_for_setup(
+    dag_maker, session, setup_in_group, setup_state
+):
+    with dag_maker(session=session, serialized=True):
+        outer_setup = None if setup_in_group else BaseOperator(task_id="setup").as_setup()
+
+        @task_group
+        def tg(x):
+            setup = BaseOperator(task_id="setup").as_setup() if setup_in_group else outer_setup
+            setup >> BaseOperator(task_id="work")
+
+        tg.expand(x=[1, 2])
+
+    dr = dag_maker.create_dagrun()
+    work_id = "tg.work"
+    setup_id = "tg.setup" if setup_in_group else "setup"
+    for ti in dr.task_instances:
+        if ti.task_id == work_id:
+            ti.ignore_upstream_deps = True
+    session.flush()
+
+    def schedule():
+        return dr.task_instance_scheduling_decisions(session=session).schedulable_tis
+
+    assert {ti.task_id for ti in schedule()} == {setup_id}
+
+    for ti in dr.get_task_instances(session=session):
+        if ti.task_id == setup_id:
+            ti.state = setup_state
+    session.flush()
+
+    assert sorted(ti.map_index for ti in schedule() if ti.task_id == work_id) == [0, 1]
+
+
+@pytest.mark.parametrize("setup_state", [TaskInstanceState.SUCCESS, TaskInstanceState.FAILED])
+def test_force_run_mapped_over_setup_output_waits_for_setup(dag_maker, session, setup_state):
+    with dag_maker(session=session, serialized=True):
+        setup = BaseOperator(task_id="setup").as_setup()
+        MockOperator.partial(task_id="mapped").expand(arg2=setup.output)
+
+    dr = dag_maker.create_dagrun()
+    tis = {ti.task_id: ti for ti in dr.task_instances}
+    tis["mapped"].ignore_upstream_deps = True
+    session.flush()
+
+    def schedule():
+        return dr.task_instance_scheduling_decisions(session=session).schedulable_tis
+
+    assert {ti.task_id for ti in schedule()} == {"setup"}
+    assert tis["mapped"].state is None
+
+    push_mapped_length(tis["setup"], [1, 2], session=session)
+    tis["setup"].state = setup_state
+    session.flush()
+
+    assert sorted(ti.map_index for ti in schedule() if ti.task_id == "mapped") == [0, 1]
+
+
+@pytest.mark.parametrize("work_state", [TaskInstanceState.SUCCESS, TaskInstanceState.FAILED])
+def test_force_run_teardown_placeholder_in_mapped_group_waits_for_work(dag_maker, session, work_state):
+    with dag_maker(session=session, serialized=True):
+
+        @task_group
+        def tg(x):
+            setup = BaseOperator(task_id="setup").as_setup()
+            teardown = BaseOperator(task_id="teardown").as_teardown(setups=setup)
+            setup >> BaseOperator(task_id="work") >> teardown
+
+        tg.expand(x=[1, 2])
+
+    dr = dag_maker.create_dagrun()
+    for ti in dr.task_instances:
+        if ti.task_id == "tg.teardown":
+            ti.ignore_upstream_deps = True
+    session.flush()
+
+    def schedule():
+        return dr.task_instance_scheduling_decisions(session=session).schedulable_tis
+
+    def finish(task_id, state):
+        for ti in dr.get_task_instances(session=session):
+            if ti.task_id == task_id:
+                ti.state = state
+        session.flush()
+
+    assert {ti.task_id for ti in schedule()} == {"tg.setup"}
+    finish("tg.setup", TaskInstanceState.SUCCESS)
+    assert {ti.task_id for ti in schedule()} == {"tg.work"}
+    finish("tg.work", work_state)
+
+    assert sorted(ti.map_index for ti in schedule() if ti.task_id == "tg.teardown") == [0, 1]

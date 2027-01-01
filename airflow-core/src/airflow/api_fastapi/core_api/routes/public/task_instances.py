@@ -1256,7 +1256,7 @@ def post_clear_task_instances(
         if {ti.id for ti in task_instances} != set(body.task_instance_ids):
             raise HTTPException(status.HTTP_409_CONFLICT, "Selected task execution changed before clearing")
     # Only the requested executions are forced. The setups and teardowns a clear pulls in keep
-    # their dependencies, or a teardown would run before the work it tears down.
+    # their dependencies.
     forced_ti_ids: set[UUID] | None = None
     if body.ignore_upstream_deps and body.task_instance_ids is not None:
         forced_ti_ids = set(body.task_instance_ids)

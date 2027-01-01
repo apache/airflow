@@ -300,12 +300,17 @@ class ClearTaskInstancesBody(StrictBaseModel):
         description=(
             "Force run: re-run the cleared task instances even if their dependencies on other task "
             "instances are not met (trigger rule, branch/ShortCircuit skips, depends_on_past, "
-            "wait_for_downstream, mapped upstream). Retry delay, sensor reschedule interval, pools, "
+            "wait_for_downstream, mapped upstream). A forced task still waits for its setups to finish, "
+            "whatever their result, and a forced teardown for its setups and work; a task with "
+            'trigger_rule="always" never waits. '
+            "Requires task_ids or task_instance_ids. "
+            "Retry delay, sensor reschedule interval, pools, "
             "concurrency limits, paused Dags and Dag-run state still apply. Cannot be combined with "
             "include_upstream or include_downstream. Usually combine with only_failed=false, because "
             "an instance blocked on its dependencies is not in the failed state. The flag stays on "
             "the task instances until they are cleared again. Each listed task instance is forced "
-            "independently, so the caller owns the ordering between them; include_past and "
+            "independently, so apart from setups and teardowns the caller owns the ordering between them; "
+            "include_past and "
             "include_future apply the flag in every selected run."
         ),
     )
@@ -347,11 +352,13 @@ class ClearTaskInstancesBody(StrictBaseModel):
 
     @model_validator(mode="after")
     def validate_ignore_upstream_deps(self) -> ClearTaskInstancesBody:
-        """Force run cannot be combined with expanding the clear to relatives."""
+        """Force run needs an explicit selection of tasks and cannot be expanded to relatives."""
         if self.ignore_upstream_deps and (self.include_upstream or self.include_downstream):
             raise ValueError(
                 "ignore_upstream_deps cannot be combined with include_upstream or include_downstream"
             )
+        if self.ignore_upstream_deps and self.task_ids is None and self.task_instance_ids is None:
+            raise ValueError("ignore_upstream_deps requires task_ids or task_instance_ids")
         return self
 
 

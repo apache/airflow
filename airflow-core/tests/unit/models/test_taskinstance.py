@@ -2012,7 +2012,6 @@ class TestTaskInstance:
             MappedTaskUpstreamDep,
             NotPreviouslySkippedDep,
             PrevDagrunDep,
-            TriggerRuleDep,
         }
         assert NotInRetryPeriodDep not in get_upstream_state_deps()
         assert ReadyToRescheduleDep not in get_upstream_state_deps()

@@ -718,6 +718,32 @@ class TestDagRun:
         assert downstream_ti.state is None
         assert downstream_ti.id in {ti.id for ti in decision.schedulable_tis}
 
+    @pytest.mark.parametrize("forced", [{"setup", "work", "teardown"}, {"work"}], ids=["all", "work-only"])
+    def test_force_run_keeps_setup_work_teardown_order(self, dag_maker, session, forced):
+        with dag_maker("test_force_run_keeps_setup_work_teardown_order", serialized=True):
+            setup = EmptyOperator(task_id="setup").as_setup()
+            teardown = EmptyOperator(task_id="teardown").as_teardown(setups=setup)
+            setup >> EmptyOperator(task_id="work") >> teardown
+
+        dr = dag_maker.create_dagrun()
+        tis = {ti.task_id: ti for ti in dr.task_instances}
+        for ti in tis.values():
+            ti.state = TaskInstanceState.SUCCESS
+        session.flush()
+        cleared = clear_task_instances(
+            list(tis.values()),
+            session,
+            ignore_upstream_deps=True,
+            forced_ti_ids={tis[task_id].id for task_id in forced},
+        )
+        tis = {ti.task_id: ti for ti in cleared}
+
+        for task_id in ("setup", "work", "teardown"):
+            decision = dr.task_instance_scheduling_decisions(session=session)
+            assert {ti.task_id for ti in decision.schedulable_tis} == {task_id}
+            tis[task_id].state = TaskInstanceState.SUCCESS
+            session.flush()
+
     def test_dagrun_not_stuck_in_running_when_all_tasks_instances_are_removed(self, dag_maker, session):
         """
         Tests that a DAG run succeeds when all tasks are removed
