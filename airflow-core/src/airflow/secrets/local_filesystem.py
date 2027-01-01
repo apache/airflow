@@ -198,7 +198,16 @@ def _create_connection(conn_id: str, value: Any):
     from airflow.models.connection import Connection
 
     if isinstance(value, str):
-        return Connection(conn_id=conn_id, uri=value)
+        # .env values can be JSON, as written by `connections export`.
+        if value.lstrip().startswith("{"):
+            try:
+                value = json.loads(value)
+            except JSONDecodeError as e:
+                raise ValueError(
+                    f"Connection {conn_id!r} looks like a JSON object but could not be parsed: {e}"
+                ) from e
+        else:
+            return Connection(conn_id=conn_id, uri=value)
     if isinstance(value, dict):
         connection_parameter_names = get_connection_parameter_names() | {"extra_dejson"}
         current_keys = set(value.keys())

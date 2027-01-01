@@ -867,6 +867,61 @@ class TestCliImportConnections:
         with pytest.raises(SystemExit, match=r"Missing connections file."):
             connection_command.connections_import(self.parser.parse_args(["connections", "import", filepath]))
 
+    def test_cli_connections_export_env_json_then_import_round_trip(self, tmp_path):
+        comparable_attrs = (
+            "conn_id",
+            "conn_type",
+            "description",
+            "host",
+            "login",
+            "password",
+            "port",
+            "schema",
+            "extra",
+        )
+        expected = Connection(
+            conn_id="json_conn",
+            conn_type="postgres",
+            description="round trip description",
+            host="db.example.com",
+            login="user=name",
+            password="pass=word",
+            schema="analytics",
+            port=5432,
+            extra={"key": "value"},
+        )
+        with create_session() as session:
+            session.add(expected)
+            session.commit()
+            expected_values = {attr: getattr(expected, attr) for attr in comparable_attrs}
+
+        output_file = tmp_path / "connections.env"
+        connection_command.connections_export(
+            self.parser.parse_args(
+                [
+                    "connections",
+                    "export",
+                    output_file.as_posix(),
+                    "--file-format",
+                    "env",
+                    "--serialization-format",
+                    "json",
+                ]
+            )
+        )
+
+        clear_db_connections(add_default_connections_back=False)
+
+        connection_command.connections_import(
+            self.parser.parse_args(["connections", "import", output_file.as_posix()])
+        )
+
+        with create_session() as session:
+            imported = session.scalar(select(Connection).where(Connection.conn_id == "json_conn"))
+            imported_values = {attr: getattr(imported, attr) for attr in comparable_attrs}
+
+        assert imported_values == expected_values
+
     @pytest.mark.parametrize("filepath", ["sample.jso", "sample.environ"])
     def test_cli_connections_import_should_return_error_if_file_format_is_invalid(self, filepath, mocker):
         mocker.patch("os.path.exists", return_value=True)
