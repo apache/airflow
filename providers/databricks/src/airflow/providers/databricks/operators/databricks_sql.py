@@ -519,7 +519,11 @@ class DatabricksCopyIntoOperator(BaseOperator):
         if self._pattern is not None:
             files_or_pattern = f"PATTERN = {escaper.escape_item(self._pattern)}\n"
         elif self.files is not None:
-            files_or_pattern = f"FILES = {escaper.escape_item(self.files)}\n"
+            # Escaping the list as a whole gives ``ARRAY(...)``; COPY INTO takes ``FILES = (...)``.
+            # A templated ``files`` can render to a single name, which must not be split into characters.
+            names = [self.files] if isinstance(self.files, str) else self.files
+            files = ", ".join(str(escaper.escape_item(name)) for name in names)
+            files_or_pattern = f"FILES = ({files})\n"
         format_options = self._generate_options("FORMAT_OPTIONS", escaper, self._format_options) + "\n"
         copy_options = self._generate_options("COPY_OPTIONS", escaper, self._copy_options) + "\n"
         storage_cred = ""

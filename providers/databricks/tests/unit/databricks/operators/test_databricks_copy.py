@@ -56,11 +56,32 @@ def test_copy_with_files():
     expected_pattern = (
         rf"COPY INTO test\s+FROM '{COPY_FILE_LOCATION}'\s+"
         r"FILEFORMAT = JSON\s+"
-        r"(FILES = (ARRAY\(|\())'file1','file2','file3'\)?\s+"
+        r"FILES = \('file1', 'file2', 'file3'\)\s+"
         r"FORMAT_OPTIONS \('dateFormat' = 'yyyy-MM-dd'\)"
     )
 
     assert re.fullmatch(expected_pattern, sql.strip(), flags=re.MULTILINE)
+
+
+@pytest.mark.parametrize(
+    ("files", "expected"),
+    [
+        pytest.param(["file1"], "('file1')", id="single-file"),
+        pytest.param("file1", "('file1')", id="single-name-string"),
+        pytest.param(("file1", "file2"), "('file1', 'file2')", id="tuple"),
+        pytest.param(["O'Brien.csv"], "('O\\'Brien.csv')", id="quote-is-escaped"),
+    ],
+)
+def test_copy_files_uses_parenthesized_list(files, expected):
+    op = DatabricksCopyIntoOperator(
+        file_location=COPY_FILE_LOCATION,
+        file_format="CSV",
+        table_name="test",
+        files=files,
+        task_id=TASK_ID,
+    )
+
+    assert op._create_sql_query().endswith(f"FILES = {expected}")
 
 
 def test_copy_with_expression():
