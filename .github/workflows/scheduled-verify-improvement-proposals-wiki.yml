@@ -62,6 +62,8 @@ jobs:
           token: ${{ secrets.SLACK_BOT_TOKEN }}
           payload: |
             channel: "internal-airflow-ci-cd"
+            unfurl_links: false
+            unfurl_media: false
             text: >-
               :warning: The AIP/ADIP wiki consistency check could not run.
               See: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
