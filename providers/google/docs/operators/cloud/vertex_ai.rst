@@ -624,6 +624,39 @@ To delete specific version of model you can use
     :start-after: [START how_to_cloud_vertex_ai_delete_version_operator]
     :end-before: [END how_to_cloud_vertex_ai_delete_version_operator]
 
+Running a Colab Enterprise notebook
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Use :class:`~airflow.providers.google.cloud.operators.vertex_ai.notebook_service.CreateNotebookExecutionJobOperator`
+to run a notebook and wait for it to finish. Pass the fields of the Vertex AI Python SDK's
+``NotebookExecutionJob`` as a dictionary. The operator returns the full job resource name
+through XCom only when the job reaches ``JOB_STATE_SUCCEEDED``. Colab Enterprise writes the
+executed notebook to Cloud Storage.
+
+Upload an ``.ipynb`` file to ``notebook_uri`` and choose a Cloud Storage folder for ``output_uri``.
+Set ``PROJECT_ID`` and ``REGION``, then choose a ``display_name`` and ``service_account``. The Airflow identity
+needs permission to create and get notebook execution jobs and to act as the service account.
+The service account needs to read the notebook and write the output. See Google's
+`Colab Enterprise prerequisites <https://docs.cloud.google.com/colab/docs/schedule-notebook-run>`__
+for the required APIs and permissions.
+
+This example enables internet access on the execution VM. For a private environment, configure
+a network with access to the Google APIs and any services the notebook uses.
+
+.. exampleinclude:: /../../google/tests/system/google/cloud/vertex_ai/example_vertex_ai_notebook_execution_job.py
+    :language: python
+    :dedent: 4
+    :start-after: [START how_to_cloud_vertex_ai_create_notebook_execution_job]
+    :end-before: [END how_to_cloud_vertex_ai_create_notebook_execution_job]
+
+Set ``deferrable=True`` to let the triggerer monitor the job while the worker slot is free.
+The example allows 600 seconds for the notebook run and 20 minutes for the entire Airflow task,
+including time in the queue at Vertex AI. By default, Vertex AI limits notebook execution to
+24 hours. Airflow imposes no task timeout unless you set the task's ``execution_timeout`` or
+configure ``[core] default_task_execution_timeout``.
+
+Stopping the task does not cancel the remote job, and each task retry submits a new execution.
+
 Running a Pipeline Jobs
 ^^^^^^^^^^^^^^^^^^^^^^^
 
