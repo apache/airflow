@@ -20,6 +20,13 @@
 Changelog
 ---------
 
+.. warning::
+
+   Qdrant connections now use HTTPS by default even without an API key.
+   If your server only supports HTTP, set ``{"https": false}`` in the connection
+   extras or specify an explicit ``http://`` URL before upgrading.
+   Existing URL schemes and explicit HTTPS settings are preserved.
+
 1.6.1
 .....
 
