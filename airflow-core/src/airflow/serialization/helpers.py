@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import contextlib
 import inspect
+from enum import Enum
 from typing import TYPE_CHECKING, Any
 
 from airflow._shared.module_loading import qualname
@@ -32,6 +33,17 @@ if TYPE_CHECKING:
     from airflow.partition_mappers.base import PartitionMapper
     from airflow.partition_mappers.window import Window
     from airflow.timetables.base import Timetable as CoreTimetable
+
+
+def _unwrap_primitive_enum_values(value: Any) -> Any:
+    """Replace primitive enum members in normalized metadata with their values."""
+    if isinstance(value, Enum):
+        return value.value
+    if isinstance(value, dict):
+        return {key: _unwrap_primitive_enum_values(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_unwrap_primitive_enum_values(item) for item in value]
+    return value
 
 
 def serialize_template_field(template_field: Any, name: str) -> str | dict | list | int | float | bool | None:
@@ -49,6 +61,7 @@ def serialize_template_field(template_field: Any, name: str) -> str | dict | lis
        repr), dicts are key-sorted, and (frozen)sets are sorted by element so
        the same input always produces the same string.
     """
+    contains_primitive_enum = False
 
     def normalize_dict_key(key) -> str:
         """Normalize a dict key to a serialized string type."""
@@ -58,7 +71,11 @@ def serialize_template_field(template_field: Any, name: str) -> str | dict | lis
 
     def serialize_object(obj):
         """Recursively rewrite ``obj`` into a JSON-encodable, hash-stable structure."""
-        if obj is None or isinstance(obj, (str, int, float, bool)):
+        nonlocal contains_primitive_enum
+        if obj is None or type(obj) in (str, int, float, bool):
+            return obj
+        if isinstance(obj, (str, int, float, bool)):
+            contains_primitive_enum = contains_primitive_enum or isinstance(obj, Enum)
             return obj
 
         if isinstance(obj, dict):
@@ -113,6 +130,9 @@ def serialize_template_field(template_field: Any, name: str) -> str | dict | lis
         rendered = redact(serialized, name)
         return truncate_rendered_value(str(rendered), max_length)
 
+    # Unwrap enums after sorting and truncation to preserve existing Dag metadata.
+    if contains_primitive_enum:
+        return _unwrap_primitive_enum_values(serialized)
     return serialized
 
 

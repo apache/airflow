@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import json
+from enum import Enum, EnumMeta, IntEnum
 
 import pytest
 
@@ -157,6 +158,57 @@ def test_serialize_template_field_primitives_pass_through(value):
     result = serialize_template_field(value, "field")
     assert result == value
     assert type(result) is type(value)
+
+
+class ProviderEnumMeta(EnumMeta):
+    pass
+
+
+class ProviderIntEnum(IntEnum, metaclass=ProviderEnumMeta):
+    FIRST = 1
+
+
+class ProviderStringEnum(str, Enum, metaclass=ProviderEnumMeta):
+    FIRST = "first"
+
+
+class ProviderFloatEnum(float, Enum, metaclass=ProviderEnumMeta):
+    FIRST = 1.5
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        ProviderIntEnum.FIRST,
+        ProviderStringEnum.FIRST,
+        ProviderFloatEnum.FIRST,
+    ],
+)
+@pytest.mark.parametrize("nested", [False, True], ids=["scalar", "nested"])
+def test_serialize_template_field_primitive_enum_values(value, nested):
+    field = {"items": [value]} if nested else value
+    result = serialize_template_field(field, "field")
+    normalized = result["items"][0] if nested else result
+
+    assert type(normalized) is type(value.value)
+    assert normalized == value.value
+
+
+def test_serialize_template_field_primitive_enum_preserves_metadata_order():
+    payload = {
+        "mapping": {ProviderStringEnum.FIRST: ProviderIntEnum.FIRST},
+        "set": {ProviderStringEnum.FIRST, "aaa"},
+    }
+
+    result = serialize_template_field(payload, "field")
+    key = str(ProviderStringEnum.FIRST)
+
+    assert result == {
+        "mapping": {key: 1},
+        "set": ["first", "aaa"],
+    }
+    assert type(result["mapping"][key]) is int
+    assert type(result["set"][0]) is str
 
 
 def test_serialize_template_field_tuple_becomes_list():
