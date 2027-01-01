@@ -230,7 +230,14 @@ def render_dag(dag: SerializedDAG, tis: list[TaskInstance] | None = None) -> gra
     )
     states_by_task_id = None
     if tis is not None:
-        states_by_task_id = {ti.task_id: ti.state for ti in tis}
+        states_by_task_id = {}
+        for ti in tis:
+            if ti.task_id not in states_by_task_id:
+                states_by_task_id[ti.task_id] = ti.state
+            elif ti.state == State.FAILED or (
+                ti.state in State.failed_states and states_by_task_id[ti.task_id] not in State.failed_states
+            ):
+                states_by_task_id[ti.task_id] = ti.state
 
     _draw_nodes(dag.task_group, dot, states_by_task_id)
 
