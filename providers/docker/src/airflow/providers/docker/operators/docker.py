@@ -20,6 +20,7 @@
 from __future__ import annotations
 
 import ast
+import codecs
 import os
 import pickle
 import tarfile
@@ -60,9 +61,11 @@ def stringify(line: str | bytes):
 def fetch_logs(log_stream, log: Logger):
     log_lines: list[str] = []
     buffer = ""
+    # A chunk can end in the middle of a multi-byte character.
+    decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
 
     for log_chunk_raw in log_stream:
-        buffer += stringify(log_chunk_raw)
+        buffer += log_chunk_raw if isinstance(log_chunk_raw, str) else decoder.decode(log_chunk_raw)
         lines = buffer.split("\n")
         buffer = lines.pop()  # Keep incomplete line for next iteration
 
@@ -71,6 +74,7 @@ def fetch_logs(log_stream, log: Logger):
             log.info("%s", stripped_line)
             log_lines.append(stripped_line)
 
+    buffer += decoder.decode(b"", final=True)
     if buffer:
         buffer = buffer.rstrip()
         log.info("%s", buffer)
