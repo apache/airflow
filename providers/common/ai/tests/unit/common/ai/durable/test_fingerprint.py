@@ -57,6 +57,7 @@ from pydantic_ai.models.function import FunctionModel
 from pydantic_ai.settings import ToolOrOutput
 from pydantic_ai.tools import DeferredToolRequests, ToolDefinition
 from pydantic_core import to_jsonable_python
+from structlog.typing import FilteringBoundLogger
 
 from airflow.providers.common.ai.durable import fingerprint as fingerprint_module
 from airflow.providers.common.ai.durable.fingerprint import (
@@ -858,7 +859,9 @@ class TestUnwalkablePayloadsDegradeRatherThanRaise:
     def test_warning_names_the_type_of_the_error(self):
         # Patched rather than captured: on Airflow 2 the task logger wraps the stdlib logger,
         # which structlog's test capture does not see.
-        with patch("airflow.providers.common.ai.durable.fingerprint.log") as fingerprint_log:
+        with patch(
+            "airflow.providers.common.ai.durable.fingerprint.log", spec=FilteringBoundLogger
+        ) as fingerprint_log:
             fingerprint_tool_call("t", {"v": _RowsWithFirst(rows=[])}, "id1")
 
         fingerprint_log.warning.assert_called_once()

@@ -336,6 +336,10 @@
         "helper": "개별적으로 설정하지 않은 Dag 및 에셋 그래프의 레이아웃 방향입니다.",
         "label": "기본 그래프 방향"
       },
+      "showAllDependencies": {
+        "helper": "의존성 표시를 직접 켜거나 끄지 않은 Dag 그래프에서 태스크 주변의 에셋과 Dag를 표시합니다.",
+        "label": "기본으로 전체 Dag 의존성 표시"
+      },
       "taskGroupsExpanded": {
         "helper": "그룹 선택을 저장하지 않은 Dag에서 태스크 그룹을 펼칩니다. 기존 선택은 유지됩니다.",
         "label": "기본으로 태스크 그룹 펼치기"
@@ -429,7 +433,7 @@
     "failed": "실패",
     "no_status": "상태 없음",
     "none": "상태 없음",
-    "open": "열림",
+    "open": "사용 가능",
     "pending": "보류 중",
     "planned": "계획됨",
     "queued": "대기 중",
@@ -504,7 +508,7 @@
     "queuedWhen": "대기열에 추가된 시간",
     "renderedMapIndex": "렌더링된 맵 인덱스",
     "retryAt": "재시도 예정 시간",
-    "scheduledWhen": "예정된 시간",
+    "scheduledWhen": "예약된 시간",
     "stateReason": "상태 이유",
     "stateReasonSummary": {
       "failed": "{{totalTries}}회 중 {{tryNumber}}번째 시도에서 중단됨",
@@ -548,7 +552,7 @@
   },
   "timezone": "시간대",
   "timezoneModal": {
-    "current-timezone": "현재 시간:",
+    "current-timezone": "현재 시간대",
     "placeholder": "시간대 선택",
     "title": "시간대 선택",
     "utc": "UTC (협정 세계시)"

@@ -17,10 +17,11 @@
 from __future__ import annotations
 
 import dataclasses
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, create_autospec, patch, sentinel
 
 import pytest
-from llama_index.core import MockEmbedding
+from llama_index.core import MockEmbedding, StorageContext, VectorStoreIndex, load_index_from_storage
+from llama_index.core.base.base_retriever import BaseRetriever
 from llama_index.core.indices.vector_store import VectorIndexRetriever
 from llama_index.core.schema import NodeWithScore, QueryBundle, TextNode
 from llama_index.core.vector_stores.types import (
@@ -36,7 +37,7 @@ from airflow.providers.common.ai.operators.llamaindex_retrieval import (
     _filter_mismatch,
     _fuse_by_rank,
 )
-from airflow.providers.common.compat.sdk import AirflowFailException
+from airflow.providers.common.compat.sdk import AirflowFailException, ObjectStoragePath
 
 from unit.common.ai.utils.memory_vector_store import MemoryVectorStore
 
@@ -44,25 +45,20 @@ from unit.common.ai.utils.memory_vector_store import MemoryVectorStore
 @pytest.fixture
 def _li(monkeypatch):
     """Patch the two LlamaIndex symbols the retrieval operator uses inside execute()."""
-    StorageContext = MagicMock(name="StorageContext")
-    load_index_from_storage = MagicMock(name="load_index_from_storage")
-    monkeypatch.setattr("llama_index.core.StorageContext", StorageContext)
-    monkeypatch.setattr("llama_index.core.load_index_from_storage", load_index_from_storage)
+    index = MagicMock(spec=VectorStoreIndex)
+    index.as_retriever.return_value = MagicMock(spec=BaseRetriever)
+    storage_context_cls = create_autospec(StorageContext)
+    load_index = create_autospec(load_index_from_storage, return_value=index)
+    monkeypatch.setattr("llama_index.core.StorageContext", storage_context_cls)
+    monkeypatch.setattr("llama_index.core.load_index_from_storage", load_index)
     return {
-        "StorageContext": StorageContext,
-        "load_index_from_storage": load_index_from_storage,
+        "StorageContext": storage_context_cls,
+        "load_index_from_storage": load_index,
     }
 
 
 def _scored_node(text: str, score: float, metadata: dict | None = None, node_id: str = "n"):
-    node = MagicMock()
-    node.get_content.return_value = text
-    node.metadata = metadata or {}
-    node.node_id = node_id
-    wrapped = MagicMock()
-    wrapped.node = node
-    wrapped.score = score
-    return wrapped
+    return NodeWithScore(node=TextNode(id_=node_id, text=text, metadata=metadata or {}), score=score)
 
 
 def _byo_embedding():
@@ -71,7 +67,7 @@ def _byo_embedding():
 
 
 class TestRetrievalOperatorOutput:
-    @patch("airflow.providers.common.ai.hooks.llamaindex.LlamaIndexHook.get_embedding_model")
+    @patch("airflow.providers.common.ai.hooks.llamaindex.LlamaIndexHook.get_embedding_model", autospec=True)
     def test_chunk_shape(self, mock_get_embed, _li, tmp_path):
         # Make the persist_dir existence check pass.
         (tmp_path / "idx").mkdir()
@@ -89,7 +85,7 @@ class TestRetrievalOperatorOutput:
             index_persist_dir=str(tmp_path / "idx"),
             embed_model="text-embedding-3-small",
         )
-        result = op.execute(context=MagicMock())
+        result = op.execute(context={})
 
         assert result == {
             "query": "what is airflow",
@@ -104,7 +100,7 @@ class TestRetrievalOperatorOutput:
         assert "embed_model" in kwargs
         index.as_retriever.assert_called_once_with(similarity_top_k=5)
 
-    @patch("airflow.providers.common.ai.hooks.llamaindex.LlamaIndexHook.get_embedding_model")
+    @patch("airflow.providers.common.ai.hooks.llamaindex.LlamaIndexHook.get_embedding_model", autospec=True)
     def test_top_k_forwarded(self, mock_get_embed, _li, tmp_path):
         (tmp_path / "idx").mkdir()
         index = _li["load_index_from_storage"].return_value
@@ -117,11 +113,11 @@ class TestRetrievalOperatorOutput:
             embed_model="text-embedding-3-small",
             top_k=12,
         )
-        op.execute(context=MagicMock())
+        op.execute(context={})
 
         index.as_retriever.assert_called_once_with(similarity_top_k=12)
 
-    @patch("airflow.providers.common.ai.hooks.llamaindex.LlamaIndexHook")
+    @patch("airflow.providers.common.ai.hooks.llamaindex.LlamaIndexHook", autospec=True)
     def test_string_embed_model_forwards_embed_conn_id(self, mock_hook_cls, _li, tmp_path):
         # ``embed_conn_id`` overrides ``llm_conn_id`` for the embedding API.
         (tmp_path / "idx").mkdir()
@@ -137,7 +133,7 @@ class TestRetrievalOperatorOutput:
             embed_conn_id="my_embed_conn",
             embedding_kwargs={"dimensions": 128},
         )
-        op.execute(context=MagicMock())
+        op.execute(context={})
 
         mock_hook_cls.assert_called_once_with(
             llm_conn_id="my_llm_conn",
@@ -166,7 +162,7 @@ class TestRetrievalOperatorOutput:
             embed_model=byo,
             embedding_kwargs=embedding_kwargs,
         )
-        op.execute(context=MagicMock())
+        op.execute(context={})
 
         kwargs = _li["load_index_from_storage"].call_args.kwargs
         assert kwargs["embed_model"] is byo
@@ -185,11 +181,11 @@ class TestRetrievalOperatorOutput:
             embed_model=12345,
         )
         with pytest.raises(TypeError, match="embed_model must be"):
-            op.execute(context=MagicMock())
+            op.execute(context={})
 
 
 class TestRetrievalOperatorMissingIndex:
-    @patch("airflow.providers.common.ai.hooks.llamaindex.LlamaIndexHook.get_embedding_model")
+    @patch("airflow.providers.common.ai.hooks.llamaindex.LlamaIndexHook.get_embedding_model", autospec=True)
     def test_local_missing_dir_raises_with_hint(self, mock_get_embed, _li, tmp_path):
         op = LlamaIndexRetrievalOperator(
             task_id="test",
@@ -198,12 +194,12 @@ class TestRetrievalOperatorMissingIndex:
             embed_model="text-embedding-3-small",
         )
         with pytest.raises(FileNotFoundError, match="LlamaIndexEmbeddingOperator"):
-            op.execute(context=MagicMock())
+            op.execute(context={})
 
-    @patch("airflow.providers.common.compat.sdk.ObjectStoragePath")
-    @patch("airflow.providers.common.ai.hooks.llamaindex.LlamaIndexHook.get_embedding_model")
+    @patch("airflow.providers.common.compat.sdk.ObjectStoragePath", autospec=True)
+    @patch("airflow.providers.common.ai.hooks.llamaindex.LlamaIndexHook.get_embedding_model", autospec=True)
     def test_cloud_missing_uri_raises_with_hint(self, mock_get_embed, mock_osp_cls, _li):
-        missing = MagicMock()
+        missing = MagicMock(spec=ObjectStoragePath)
         missing.is_dir.return_value = False
         mock_osp_cls.return_value = missing
 
@@ -214,21 +210,21 @@ class TestRetrievalOperatorMissingIndex:
             embed_model="text-embedding-3-small",
         )
         with pytest.raises(FileNotFoundError, match="LlamaIndexEmbeddingOperator"):
-            op.execute(context=MagicMock())
+            op.execute(context={})
 
 
 class TestRetrievalOperatorCloudURI:
-    @patch("airflow.providers.common.compat.sdk.ObjectStoragePath")
-    @patch("airflow.providers.common.ai.hooks.llamaindex.LlamaIndexHook.get_embedding_model")
+    @patch("airflow.providers.common.compat.sdk.ObjectStoragePath", autospec=True)
+    @patch("airflow.providers.common.ai.hooks.llamaindex.LlamaIndexHook.get_embedding_model", autospec=True)
     def test_cloud_uri_opens_storage_with_fs(self, mock_get_embed, mock_osp_cls, _li):
         # ``ObjectStoragePath.__str__`` returns ``<scheme>://<conn_id>@<bucket>/...``
         # when ``conn_id`` is set, which fsspec misinterprets. The operator must
         # pass the **raw** user URI to ``persist_dir=`` and supply
         # ``fs=target.fs`` for credentials. Asserting against the raw URI here
         # catches a regression where ``str(target)`` is used instead.
-        target = MagicMock()
+        target = MagicMock(spec=ObjectStoragePath)
         target.is_dir.return_value = True
-        target.fs = MagicMock(name="s3fs")
+        target.fs = sentinel.s3fs
         mock_osp_cls.return_value = target
 
         index = _li["load_index_from_storage"].return_value
@@ -241,7 +237,7 @@ class TestRetrievalOperatorCloudURI:
             persist_conn_id="aws_default",
             embed_model="text-embedding-3-small",
         )
-        op.execute(context=MagicMock())
+        op.execute(context={})
 
         mock_osp_cls.assert_called_once_with("s3://bucket/idx/", conn_id="aws_default")
         _li["StorageContext"].from_defaults.assert_called_once_with(

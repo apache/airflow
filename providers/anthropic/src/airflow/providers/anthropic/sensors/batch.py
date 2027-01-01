@@ -43,7 +43,8 @@ class AnthropicBatchSensor(BaseSensorOperator):
     Pairs with ``AnthropicBatchOperator(wait_for_completion=False)`` (or any out-of-band
     submission) for a fire-and-forget submit + re-entrant await. Because the sensor only
     polls an existing ``batch_id``, it is naturally idempotent across retries — unlike a
-    submit step, retrying it never creates a new batch.
+    submit step, retrying it never creates a new batch. Killing the sensor does not cancel
+    the batch, because the sensor does not own it.
 
     On a terminal batch it applies the same policy as the operator: a fully-cancelled
     batch skips the task, and ``fail_on_partial_error`` controls whether errored/expired
@@ -109,6 +110,7 @@ class AnthropicBatchSensor(BaseSensorOperator):
                     batch_id=self.batch_id,
                     poll_interval=self.poke_interval,
                     end_time=time.time() + self.timeout,
+                    cancel_on_kill=False,
                 ),
                 method_name="execute_complete",
             )

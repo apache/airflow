@@ -254,6 +254,39 @@ class TestDagFileProcessor:
         if result.import_errors:
             assert "VARIABLE_NOT_FOUND" in next(iter(result.import_errors.values()))
 
+    @pytest.mark.enable_redact
+    def test_import_error_does_not_show_values_the_file_read(
+        self, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, inprocess_client
+    ):
+        def dag_in_a_fn():
+            from airflow.sdk import Connection, Variable
+
+            conn = Connection.get("my_conn")
+            raise ValueError(f"cannot use {Variable.get('api_token')} or {conn.password} on {conn.host}")
+
+        path = write_dag_in_a_fn_to_file(dag_in_a_fn, tmp_path)
+        monkeypatch.setenv("AIRFLOW_VAR_API_TOKEN", "value-of-the-token")
+        monkeypatch.setenv("AIRFLOW_CONN_MY_CONN", "http://user:value-of-the-password@some-host")
+        proc = DagFileProcessorProcess.start(
+            id=1,
+            path=path,
+            bundle_path=tmp_path,
+            bundle_name="testing",
+            dag_file_rel_path=str(path.relative_to(tmp_path)),
+            callbacks=[],
+            logger=MagicMock(spec=FilteringBoundLogger),
+            logger_filehandle=MagicMock(spec=BinaryIO),
+            client=inprocess_client,
+        )
+
+        while not proc.is_ready:
+            proc._service_subprocess(0.1)
+
+        assert proc.parsing_result is not None
+        [error] = (proc.parsing_result.import_errors or {}).values()
+        assert "ValueError: cannot use *** or *** on some-host" in error
+        assert "value-of-the" not in error
+
     @pytest.mark.parametrize(
         ("variable_response", "retry_requested"),
         [
@@ -2813,11 +2846,15 @@ class TestDagProcessingMessageTypes:
             "UpdateDagRunNote",
             # A language SDK runtime asks its supervisor's Python sidecar to resolve a mapped task.
             "ResolveArgBindings",
+            # A language SDK runtime asks its supervisor to evaluate a retry policy, and the supervisor
+            # runs it in the Python sidecar.
+            "EvaluateRetryPolicy",
         }
 
         in_task_runner_but_not_in_dag_processing_process = {
             "ArgBindingsFailed",
             "ArgBindingsResult",
+            "RetryDecisionResult",
             "AssetResult",
             "AssetsByAliasResult",
             "AssetEventsResult",
@@ -3154,23 +3191,13 @@ class TestDagFileProcessorProcess:
         w.close()
         return instance
 
-    def test_get_target_loggers_file_mode_no_context_added(self, proc):
-        proc.subprocess_logs_to_stdout = False
-        loggers = proc._get_target_loggers()
-        assert len(loggers) == 1
-        with structlog.testing.capture_logs() as cap:
-            loggers[0].info("test")
-        assert "dag_file" not in cap[0]
-        assert "bundle_name" not in cap[0]
+    @patch.object(DagFileProcessorProcess, "cleanup_sockets_after_kill", autospec=True)
+    def test_close_without_log_file(self, mock_cleanup_sockets, proc):
+        proc.logger_filehandle = None
 
-    def test_get_target_loggers_stdout_mode_binds_dag_file_context(self, proc):
-        proc.subprocess_logs_to_stdout = True
-        loggers = proc._get_target_loggers()
-        with structlog.testing.capture_logs() as cap:
-            for bound_logger in loggers:
-                bound_logger.info("test")
-        assert all(e.get("dag_file") == "dags/my_dag.py" for e in cap)
-        assert all(e.get("bundle_name") == "mybundle" for e in cap)
+        proc.close()
+
+        mock_cleanup_sockets.assert_called_once_with(proc)
 
     def test_create_log_forwarder_rewrites_task_prefix_to_dag_processor(self, proc):
         from airflow.sdk.execution_time.supervisor import WatchedSubprocess

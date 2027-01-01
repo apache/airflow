@@ -507,7 +507,8 @@ throws, as it does for Python's ``@teardown`` decorator, and so does ``onFailure
 that is not a teardown, as Python's ``on_failure_fail_dagrun`` setter does. As in Python, a task after a setup
 must keep the ``all_success`` trigger rule unless it is a teardown; serializing the Dag throws otherwise. A loop
 body cannot hold a setup or a teardown, as ADR-0023 decides; finishing the Dag's definition throws otherwise,
-before it is serialized. The Dag processor does not check these rules.
+before it is serialized. The Dag processor also checks the ``all_success``, ``onFailureFailDagrun`` and loop
+body rules.
 
 In a task group, an edge out of the group leaves from its last tasks that are not teardowns, so a group's teardown
 runs beside what follows the group. A group has none when each of its last tasks is a teardown that follows only
@@ -519,6 +520,52 @@ otherwise draws edges from unrelated tasks, so the tasks after the group do not 
 operator such as ``triggerDagRun(...)`` can be a setup or a teardown, as in Python; a condition from ``if`` or a
 switch from ``switch`` cannot. Mapped setup and teardown tasks are not supported.
 ``ts-sdk/example/src/setup-teardown.ts`` has a Dag of each shape.
+
+.. _typescript-sdk/dag-result:
+
+Returning a result from the Dag
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Set ``returnsDagResult`` on a task to make its return value the Dag run's result. The
+``GET /api/v2/dags/{dag_id}/dagRuns/{run_id}/wait?interval=1`` API then returns it under the task id, as it does
+for a Python :ref:`Dag result <dag-result>`:
+
+.. code-block:: typescript
+
+    const extract = dag.task("extract", async (): Promise<number[]> => [3, 5, 8]);
+
+    dag.task(
+      "total",
+      async ({ rows }: { rows: number[] }) => rows.reduce((a, b) => a + b, 0),
+      { rows: extract },
+      { returnsDagResult: true },
+    );
+
+.. code-block:: json
+
+    {"state": "success", "results": {"total": 16}}
+
+Any number of tasks can be a result. A task, a setup or a teardown can set ``returnsDagResult``; a condition from
+``if``, a switch from ``switch`` and the gate of a ``loop`` cannot, and declaring one with it set to ``true``
+throws. Only the return value is part of the result, so a value a task writes with ``getClient().setXCom`` under
+another key is not returned. A handler that returns ``undefined``, unless it writes ``return_value`` itself, and a
+task from ``triggerDagRun`` add nothing to it. A handler that returns ``null`` is in the result as ``null``, where
+Python leaves out a task that returns ``None``.
+
+A result task cannot sit inside a task loop, and it cannot set ``doXcomPush`` to ``false``, because it would
+have nothing to return. The Dag fails to load in both cases.
+
+For a Python Dag, put ``@result`` above ``@task.stub``. The handler does not change; it returns the value as
+any task does.
+
+.. code-block:: python
+
+    from airflow.sdk import result, task
+
+
+    @result
+    @task.stub(queue="typescript")
+    def summarize(): ...
 
 Triggering another Dag
 ~~~~~~~~~~~~~~~~~~~~~~

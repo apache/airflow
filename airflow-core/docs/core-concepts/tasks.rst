@@ -324,8 +324,8 @@ is periodically executed and rescheduled until it succeeds.
   does not appear on the SFTP server within 3600 seconds, the sensor will raise ``AirflowSensorTimeout``.
   It will not retry when this error is raised.
 - If the sensor fails due to other reasons such as network outages during the 3600 seconds interval,
-  it can retry up to 2 times as defined by ``retries``. Retrying does not reset the ``timeout``. It will
-  still have up to 3600 seconds in total for it to succeed.
+  it can retry up to 2 times as defined by ``retries``. Each retry starts the ``timeout`` again, so the
+  new try has another 3600 seconds to succeed.
 
 .. code-block:: python
 
@@ -675,7 +675,7 @@ If you'd like to reproduce task instance heartbeat timeouts for development/test
 
 .. code-block:: bash
 
-    export AIRFLOW__SCHEDULER__TASK_INSTANCE_HEARTBEAT_SEC=600
+    export AIRFLOW__WORKERS__MIN_HEARTBEAT_INTERVAL=600
     export AIRFLOW__SCHEDULER__TASK_INSTANCE_HEARTBEAT_TIMEOUT=2
     export AIRFLOW__SCHEDULER__TASK_INSTANCE_HEARTBEAT_TIMEOUT_DETECTION_INTERVAL=5
 

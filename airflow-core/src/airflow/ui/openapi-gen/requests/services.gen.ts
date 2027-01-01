@@ -952,6 +952,9 @@ export class ConnectionService {
     /**
      * Enqueue Connection Test
      * Enqueue a connection test for deferred execution on a worker; returns a polling token.
+     *
+     * Send ``connection_id`` without any other connection field to test the connection stored in the
+     * metadata database as it is, or the connection's fields to test it exactly as given.
      * @param data The data for the request.
      * @param data.requestBody
      * @returns ConnectionTestQueuedResponse Successful Response
@@ -966,6 +969,7 @@ export class ConnectionService {
             errors: {
                 401: 'Unauthorized',
                 403: 'Forbidden',
+                404: 'Not Found',
                 409: 'Conflict',
                 422: 'Unprocessable Entity'
             }

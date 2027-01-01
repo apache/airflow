@@ -543,8 +543,8 @@ in its own language they are *not applicable* (``n/a``) rather than unsupported.
     task that triggers a Dag run can be a setup or a teardown, as Python's ``as_setup`` and
     ``as_teardown`` allow.
 
-    ADR-0023 assigns these checks to the Dag processor, but the Dag processor does not make them, so
-    an SDK must reject these when the Dag is defined:
+    An SDK must reject these when the Dag is defined. As ADR-0023 decides, the Dag processor also
+    rejects the second, third and last as import errors:
 
     - a trigger rule set on a teardown, which Python's ``@teardown`` decorator rejects;
     - ``on_failure_fail_dagrun`` set to true on a task that is not a teardown, which Python's setter
@@ -633,7 +633,15 @@ the other, so each one is declared once per mode. In a Dag definition the tier a
     the callback is declared in the Python Dag and the SDK's execution path has to get it run.
 
 ``dag-result`` (MAY)
-    A task can be the Dag run's result, so the ``/wait`` API of the Dag run returns its value. Core sends ``TIRunContext.returns_dag_result`` only for a stub task marked as a Dag result, and only to clients on Execution API / supervisor schema 2027-02-28 or later. A runtime treats an absent flag as false, and sets ``SetXCom.dag_result`` on the XComs it pushes for a task that returns the Dag result. In a Dag definition the SDK also emits ``returns_dag_result`` on the task, which must not be a loop member and must push an XCom. The Dag processor rejects a result task that has ``do_xcom_push`` off or is inside a loop.
+    A task can be the Dag run's result, so the ``/wait`` API of the Dag run returns its
+    value. Core sends ``TIRunContext.returns_dag_result`` only for a stub task marked as a
+    Dag result, and only to clients on Execution API / supervisor schema 2027-02-28 or
+    later. A runtime treats an absent flag as false, and sets ``SetXCom.dag_result`` on the
+    XComs it pushes for a task that returns the Dag result. In a Dag definition the SDK also
+    emits ``returns_dag_result`` on the task, which must not be a loop member and must push
+    an XCom. The Dag processor rejects a result task that has ``do_xcom_push`` off or is
+    inside a loop. It does not refuse a condition or a switch, so an SDK should refuse one as
+    a result task when the Dag is declared; ADR-0024 decision 6 says why.
 
 Compatibility matrix
 ~~~~~~~~~~~~~~~~~~~~

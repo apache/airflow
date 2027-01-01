@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING, Any, Self
 
 from airflow.providers.common.ai.exceptions import MCPToolsetNotSupportedError
 from airflow.providers.common.ai.tools import _MCP_TOOLSET_NOT_SUPPORTED
-from airflow.providers.common.ai.utils.toolset_base import AirflowToolset
+from airflow.providers.common.ai.utils.toolset_base import AirflowToolset, validate_max_retries
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -76,6 +76,9 @@ class MCPToolset(AirflowToolset):
         ``dict[str, str]`` merged over the connection's ``Extra.env`` (winning on
         key conflicts) for the ``stdio`` subprocess environment. Called once, the
         first time this toolset establishes a connection.
+    :param max_retries: How many times the model may correct a failed call to one of these
+        tools before the run fails. ``None`` (the default) uses the agent's tool retry
+        budget, its ``retries``.
     """
 
     # Rendered, on a copy, by AgentOperator. Deliberately not ``template_fields``, which
@@ -89,7 +92,9 @@ class MCPToolset(AirflowToolset):
         tool_prefix: str = "",
         token_provider: Callable[[], str] | None = None,
         env_provider: Callable[[], dict[str, str]] | None = None,
+        max_retries: int | None = None,
     ) -> None:
+        self._max_retries = validate_max_retries(max_retries)
         self._mcp_conn_id = mcp_conn_id
         self._tool_prefix = tool_prefix
         self._token_provider = token_provider
@@ -109,6 +114,7 @@ class MCPToolset(AirflowToolset):
                 tool_prefix=self._tool_prefix,
                 token_provider=self._token_provider,
                 env_provider=self._env_provider,
+                max_retries=self._max_retries,
             )
             self._server = hook.get_conn()
         return self._server
