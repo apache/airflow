@@ -1127,6 +1127,21 @@ class TestHttpAsyncHook:
                 assert resp.status == 200
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("data", "expected_data", "expected_json"),
+        [({}, None, {"query": "a"}), ({"page": 2}, {"page": 2}, None)],
+    )
+    @mock.patch("aiohttp.ClientSession.post", new_callable=mock.AsyncMock, spec=aiohttp.ClientSession.post)
+    async def test_async_post_with_data_and_json(self, mocked_post, data, expected_data, expected_json):
+        mocked_post.return_value = MockAiohttpClientResponse(
+            status=200, method="POST", url="http://test:8080/v1/test"
+        )
+        await HttpAsyncHook().run(endpoint="v1/test", data=data, json={"query": "a"})
+
+        assert mocked_post.call_args.kwargs["data"] == expected_data
+        assert mocked_post.call_args.kwargs["json"] == expected_json
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize("data", [{"item_id": "42"}, "item_id=42"])
     @pytest.mark.parametrize("use_external_session", [True, False])
     @mock.patch(

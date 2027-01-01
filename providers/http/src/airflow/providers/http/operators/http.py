@@ -92,6 +92,8 @@ class HttpOperator(BaseOperator):
         object instead of a single response object.
     :param extra_options: Extra options for the 'requests' library, see the
         'requests' documentation (options to modify timeout, ssl, etc.)
+    :param request_kwargs: Additional arguments for each request. In deferrable mode only
+        ``json`` is supported. Other keys raise ``ValueError`` before the task defers.
     :param log_response: Log the response (default: False)
     :param auth_type: The auth type for the service
     :param tcp_keep_alive: Enable TCP Keep Alive for the connection.
@@ -249,17 +251,30 @@ class HttpOperator(BaseOperator):
         return all_responses
 
     def execute_async(self, context: Context) -> None:
-        self.defer(
-            trigger=HttpTrigger(
-                http_conn_id=self.http_conn_id,
-                auth_type=serialize_auth_type(self._resolve_auth_type()),
-                method=self.method,
+        self.defer(trigger=self._create_trigger(), method_name="execute_complete")
+
+    def _create_trigger(self, next_page_params: dict | None = None) -> HttpTrigger:
+        unsupported = self.request_kwargs.keys() - {"json"}
+        if unsupported:
+            raise ValueError(
+                "Deferrable HttpOperator only supports 'json' in request_kwargs. "
+                f"Unsupported keys: {', '.join(sorted(unsupported))}"
+            )
+        if next_page_params:
+            params = self._merge_next_page_parameters(next_page_params)
+        else:
+            params = dict(
                 endpoint=self.endpoint,
                 headers=self.headers,
                 data=self.data,
                 extra_options=self.extra_options,
-            ),
-            method_name="execute_complete",
+                **self.request_kwargs,
+            )
+        return HttpTrigger(
+            http_conn_id=self.http_conn_id,
+            auth_type=serialize_auth_type(self._resolve_auth_type()),
+            method=self.method,
+            **params,
         )
 
     def _resolve_auth_type(self) -> type[AuthBase] | type[BasicAuth] | None:
@@ -347,12 +362,7 @@ class HttpOperator(BaseOperator):
         if not next_page_params:
             return self.process_response(context=context, response=all_responses)
         self.defer(
-            trigger=HttpTrigger(
-                http_conn_id=self.http_conn_id,
-                auth_type=serialize_auth_type(self._resolve_auth_type()),
-                method=self.method,
-                **self._merge_next_page_parameters(next_page_params),
-            ),
+            trigger=self._create_trigger(next_page_params),
             method_name="execute_complete",
             kwargs={"paginated_responses": all_responses},
         )
