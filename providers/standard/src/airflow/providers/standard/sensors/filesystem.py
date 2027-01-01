@@ -20,6 +20,7 @@ from __future__ import annotations
 import dataclasses
 import datetime
 import os
+import stat
 from collections.abc import Sequence
 from functools import cached_property
 from glob import glob
@@ -118,7 +119,13 @@ class FileSensor(BaseSensorOperator):
         self.log.info("Poking for file %s", self.path)
         for path in glob(self.path, recursive=self.recursive):
             if os.path.isfile(path):
-                mod_time = datetime.datetime.fromtimestamp(os.path.getmtime(path)).strftime("%Y%m%d%H%M%S")
+                try:
+                    file_stat = os.stat(path)
+                except FileNotFoundError:
+                    continue
+                if not stat.S_ISREG(file_stat.st_mode):
+                    continue
+                mod_time = datetime.datetime.fromtimestamp(file_stat.st_mtime).strftime("%Y%m%d%H%M%S")
                 self.log.info("Found File %s last modified: %s", path, mod_time)
                 return True
 

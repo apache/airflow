@@ -22,6 +22,7 @@ import io
 import json
 import logging
 import os
+import stat
 from argparse import ArgumentParser
 from contextlib import redirect_stdout
 from pathlib import Path
@@ -555,6 +556,7 @@ class TestCliTasks:
     @mock.patch("airflow.providers.standard.sensors.filesystem.FileSensor.poke", return_value=False)
     def test_cli_test_with_deferrable_operator(self, mock_poke, mock_glob, caplog):
         mock_stat = mock.MagicMock()
+        mock_stat.st_mode = stat.S_IFREG
         mock_stat.st_mtime = 0
         mock_path_instance = mock.MagicMock()
         mock_path_instance.is_file = mock.AsyncMock(return_value=True)

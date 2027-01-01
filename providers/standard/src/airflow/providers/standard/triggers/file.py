@@ -20,6 +20,7 @@ import asyncio
 import datetime
 import logging
 import os
+import stat
 from collections.abc import AsyncIterator, Hashable
 from glob import glob
 from typing import Any
@@ -78,9 +79,15 @@ class FileTrigger(BaseTrigger):
         """Loop until the relevant files are found."""
         while True:
             for path in glob(self.filepath, recursive=self.recursive):
-                if await anyio.Path(path).is_file():
-                    mod_time_f = (await anyio.Path(path).stat()).st_mtime
-                    mod_time = datetime.datetime.fromtimestamp(mod_time_f).strftime("%Y%m%d%H%M%S")
+                filepath = anyio.Path(path)
+                if await filepath.is_file():
+                    try:
+                        file_stat = await filepath.stat()
+                    except FileNotFoundError:
+                        continue
+                    if not stat.S_ISREG(file_stat.st_mode):
+                        continue
+                    mod_time = datetime.datetime.fromtimestamp(file_stat.st_mtime).strftime("%Y%m%d%H%M%S")
                     self.log.info("Found File %s last modified: %s", path, mod_time)
                     yield TriggerEvent(True)
                     return
