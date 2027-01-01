@@ -192,7 +192,7 @@ class TestCliConfigCommands:
         calls = [call[0][0] for call in mock_rich_print.call_args_list]
         assert "[red]Found issues in your airflow.cfg:[/red]" in calls[0]
         assert (
-            "- [yellow]Removed deprecated `test_option` configuration parameter from `test_section` section.[/yellow]"
+            "- [yellow]Removed deprecated `test_option` configuration parameter from `test_section` section. [/yellow]"
             in calls[1]
         )
 
@@ -253,7 +253,7 @@ class TestCliConfigCommands:
         if expected_has_issue:
             assert "[red]Found issues in your airflow.cfg:[/red]" in calls[0]
             assert (
-                "- [yellow]Removed deprecated `test_option` configuration parameter from `test_section` section.[/yellow]"
+                "- [yellow]Removed deprecated `test_option` configuration parameter from `test_section` section. [/yellow]"
                 in calls[1]
             )
         else:
@@ -457,14 +457,13 @@ class TestCliConfigCommands:
 
         assert any(expected_message in call for call in calls) is expect_issue
 
-    @pytest.mark.parametrize("option", ["local_task_job_heartbeat_sec", "task_instance_heartbeat_sec"])
-    @patch("rich.print")
-    def test_lint_detects_removed_task_heartbeat_options(self, mock_rich_print, option, api_client_maker):
+    @patch("rich.print", autospec=True)
+    def test_lint_detects_removed_local_task_job_heartbeat_sec(self, mock_rich_print, api_client_maker):
         response_config = Config(
             sections=[
                 ConfigSection(
                     name="scheduler",
-                    options=[ConfigOption(key=option, value="10")],
+                    options=[ConfigOption(key="local_task_job_heartbeat_sec", value="10")],
                 )
             ]
         )
@@ -482,9 +481,39 @@ class TestCliConfigCommands:
         )
 
         calls = [call[0][0] for call in mock_rich_print.call_args_list]
-        expected_message = f"Removed `{option}` configuration parameter from `scheduler` section."
+        expected_message = (
+            "Removed `local_task_job_heartbeat_sec` configuration parameter from `scheduler` section. "
+            "Set the task heartbeat interval with `min_heartbeat_interval` in the `workers` section."
+        )
 
         assert any(expected_message in call for call in calls)
+
+    @patch("rich.print", autospec=True)
+    def test_lint_ignores_default_task_instance_heartbeat_sec(self, mock_rich_print, api_client_maker):
+        response_config = Config(
+            sections=[
+                ConfigSection(
+                    name="scheduler",
+                    options=[ConfigOption(key="task_instance_heartbeat_sec", value="0")],
+                )
+            ]
+        )
+
+        api_client = api_client_maker(
+            path="/api/v2/config",
+            response_json=response_config.model_dump(),
+            expected_http_status_code=200,
+            kind=ClientKind.CLI,
+        )
+
+        config_command.lint(
+            self.parser.parse_args(["config", "lint"]),
+            api_client=api_client,
+        )
+
+        calls = [call[0][0] for call in mock_rich_print.call_args_list]
+
+        assert not any("task_instance_heartbeat_sec" in call for call in calls)
 
     @patch("airflowctl.api.client.Credentials.load")
     @patch.dict(os.environ, {"AIRFLOW_CLI_TOKEN": "TEST_TOKEN"})
