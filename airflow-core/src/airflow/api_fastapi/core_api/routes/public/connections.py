@@ -77,6 +77,8 @@ from airflow.utils.strings import get_random_string
 if TYPE_CHECKING:
     from airflow.api_fastapi.auth.managers.base_auth_manager import ResourceMethod
 
+_TESTED_CONNECTION_FIELDS = ("conn_type", "host", "login", "password", "schema", "port", "extra")
+
 connections_router = AirflowRouter(tags=["Connection"], prefix="/connections")
 
 
@@ -381,6 +383,7 @@ def test_connection(
     responses=create_openapi_http_exception_doc(
         [
             status.HTTP_403_FORBIDDEN,
+            status.HTTP_404_NOT_FOUND,
             status.HTTP_409_CONFLICT,
             HTTP_422_UNPROCESSABLE_CONTENT,
         ]
@@ -392,11 +395,31 @@ def enqueue_connection_test(
     session: SessionDep,
     user: GetUserDep,
 ) -> ConnectionTestQueuedResponse:
-    """Enqueue a connection test for deferred execution on a worker; returns a polling token."""
+    """
+    Enqueue a connection test for deferred execution on a worker; returns a polling token.
+
+    Send ``connection_id`` without any other connection field to test the connection stored in the
+    metadata database as it is, or the connection's fields to test it exactly as given.
+    """
     _ensure_test_connection_enabled()
     _ensure_executor_is_configured(test_body.executor)
 
     existing = session.scalar(select(Connection).filter_by(conn_id=test_body.connection_id))
+    if test_body.is_stored_connection():
+        if existing is None or not get_auth_manager().is_authorized_connection(
+            method="GET",
+            details=ConnectionDetails(conn_id=existing.conn_id, team_name=existing.team_name),
+            user=user,
+        ):
+            raise HTTPException(
+                status.HTTP_404_NOT_FOUND,
+                f"The Connection with connection_id: `{test_body.connection_id}` was not found",
+            )
+        connection_fields = {name: getattr(existing, name) for name in _TESTED_CONNECTION_FIELDS}
+    else:
+        sent_fields = test_body.model_dump(by_alias=True)
+        connection_fields = {name: sent_fields[name] for name in _TESTED_CONNECTION_FIELDS}
+
     if existing is not None:
         effective_team = existing.team_name
         if test_body.team_name is not None and test_body.team_name != effective_team:
@@ -422,13 +445,7 @@ def enqueue_connection_test(
 
     connection_test = ConnectionTestRequest(
         connection_id=test_body.connection_id,
-        conn_type=test_body.conn_type,
-        host=test_body.host,
-        login=test_body.login,
-        password=test_body.password,
-        schema=test_body.schema_,
-        port=test_body.port,
-        extra=test_body.extra,
+        **connection_fields,
         commit_on_success=test_body.commit_on_success,
         commit_allows_update=commit_allows_update,
         executor=test_body.executor,

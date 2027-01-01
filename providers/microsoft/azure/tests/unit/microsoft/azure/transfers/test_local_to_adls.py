@@ -295,7 +295,7 @@ class TestLocalFilesystemToADLSOperator:
         assert set(contents(file_system)) == {"remote/a.csv", "remote/b.txt", "remote/sub/c.csv"}
         file_system.create_directory.assert_called_once_with("remote/empty")
 
-    @mock.patch(f"{MODULE}.ThreadPoolExecutor", wraps=ThreadPoolExecutor)
+    @mock.patch(f"{MODULE}.ThreadPoolExecutor", autospec=True, side_effect=ThreadPoolExecutor)
     def test_uploads_nthreads_files_at_once(self, mock_executor, file_system, tmp_path):
         make_tree(tmp_path / "data")
 

@@ -73,7 +73,7 @@ class TestAzureVirtualMachineStateSensor:
             ("deallocated", False),
         ],
     )
-    @patch("airflow.providers.microsoft.azure.sensors.compute.AzureComputeHook")
+    @patch("airflow.providers.microsoft.azure.sensors.compute.AzureComputeHook", autospec=True)
     def test_poke(self, mock_hook_cls, return_value, expected):
         mock_hook_cls.return_value.get_power_state.return_value = return_value
 
@@ -85,7 +85,7 @@ class TestAzureVirtualMachineStateSensor:
         )
         assert sensor.poke(context=None) is expected
 
-    @patch("airflow.providers.microsoft.azure.sensors.compute.AzureComputeHook")
+    @patch("airflow.providers.microsoft.azure.sensors.compute.AzureComputeHook", autospec=True)
     def test_deferrable_mode(self, mock_hook_cls):
         mock_hook_cls.return_value.get_power_state.return_value = "deallocated"
 

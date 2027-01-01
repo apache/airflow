@@ -28,7 +28,7 @@ import org.apache.airflow.sdk.execution.Client as Transport
  * Every value a task stored under one key, fetched as it is read: each iteration
  * of a loop body task, read from outside the loop, in iteration order. Nothing is
  * fetched until a method is called, as Python's `LazyXComSequence` does, so a task
- * that needs only the last value reads one.
+ * that needs only the last value reads one. [toList] reads every value in one call.
  *
  * An iteration that stored nothing adds no value, so offset `i` need not be
  * iteration `i + 1`.
@@ -50,6 +50,9 @@ interface XComSequence<E> {
    * @throws IndexOutOfBoundsException if there is no value at [offset].
    */
   fun get(offset: Int): E?
+
+  /** Every value, in order, fetched in one call rather than one call per value. */
+  fun toList(): List<E?>
 }
 
 /**
@@ -78,6 +81,13 @@ internal class LazyXComSequence<E>(
         ?: throw IndexOutOfBoundsException("Task '$taskId' has no '$key' value at offset $offset")
     @Suppress("UNCHECKED_CAST")
     return ArgValues.decode(item.root, elementType) as E?
+  }
+
+  override fun toList(): List<E?> {
+    val values = values()
+    length = values.size
+    @Suppress("UNCHECKED_CAST")
+    return values.map { ArgValues.decode(it, elementType) as E? }
   }
 
   /** The same values, each decoded into [type] as it is read. */

@@ -22,8 +22,10 @@ from typing import Any
 from unittest import mock
 
 import pytest
+from confluent_kafka import Consumer
 
 from airflow.models import Connection
+from airflow.providers.apache.kafka.hooks.consume import KafkaConsumerHook
 
 # Import Operator
 from airflow.providers.apache.kafka.operators.consume import VALID_COMMIT_CADENCE, ConsumeFromTopicOperator
@@ -77,12 +79,13 @@ def create_mock_kafka_consumer(
         return returned_messages
 
     # Create mock objects
-    mock_consumer = mock.MagicMock()
+    mock_consumer = mock.MagicMock(spec=Consumer)
     mock_consumer.consume = mock_consume
 
     mock_get_consumer = mock.patch(
         "airflow.providers.apache.kafka.hooks.consume.KafkaConsumerHook.get_consumer",
         return_value=mock_consumer,
+        autospec=True,
     )
 
     #
@@ -105,12 +108,13 @@ def create_mock_kafka_consumer_from_messages(
 
         return returned_messages
 
-    mock_consumer = mock.MagicMock()
+    mock_consumer = mock.MagicMock(spec=Consumer)
     mock_consumer.consume = mock_consume
 
     mock_get_consumer = mock.patch(
         "airflow.providers.apache.kafka.hooks.consume.KafkaConsumerHook.get_consumer",
         return_value=mock_consumer,
+        autospec=True,
     )
 
     return mock_consumer, mock_get_consumer
@@ -238,22 +242,19 @@ class TestConsumeFromTopic:
     def test__validate_commit_cadence_before_execute(
         self, commit_cadence, enable_auto_commit, expected_warning
     ):
-        # mock connection and hook
-        mocked_hook = mock.MagicMock()
-        mocked_hook.get_connection.return_value.extra_dejson = (
-            {} if enable_auto_commit is None else {"enable.auto.commit": enable_auto_commit}
-        )
-
         with (
             mock.patch(
                 "airflow.providers.apache.kafka.operators.consume.ConsumeFromTopicOperator.hook",
-                new_callable=mock.PropertyMock,
-                return_value=mocked_hook,
-            ),
+                spec=KafkaConsumerHook,
+            ) as mocked_hook,
             mock.patch(
-                "airflow.providers.apache.kafka.operators.consume.ConsumeFromTopicOperator.log"
+                "airflow.providers.apache.kafka.operators.consume.ConsumeFromTopicOperator.log",
+                spec=logging.Logger,
             ) as mock_log,
         ):
+            mocked_hook.get_connection.return_value.extra_dejson = (
+                {} if enable_auto_commit is None else {"enable.auto.commit": enable_auto_commit}
+            )
             operator = ConsumeFromTopicOperator(
                 kafka_config_id="kafka_d",
                 topics=["test"],

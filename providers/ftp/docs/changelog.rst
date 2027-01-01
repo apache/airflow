@@ -35,6 +35,11 @@ Features
 
 * ``Add FTP support for ObjectStoragePath (#77716)``
 
+Bug Fixes
+~~~~~~~~~
+
+* ``Keep the existing content when appending to a file over FTP (#79723)``
+
 Doc-only
 ~~~~~~~~
 
@@ -42,6 +47,7 @@ Doc-only
 
 .. Below changes are excluded from the changelog. Move them to
    appropriate section above if needed. Do not delete the lines(!):
+   * ``Prepare providers release 2026-12-18 (#79320)``
    * ``Prepare providers release 2026-12-01 (#77912)``
 
 3.16.3

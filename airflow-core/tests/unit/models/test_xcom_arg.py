@@ -17,12 +17,12 @@
 from __future__ import annotations
 
 import pytest
-from sqlalchemy import delete
+from sqlalchemy import delete, func, select
 
 from airflow.models.dynamic_region import DynamicRegion, ProducerContext
 from airflow.models.expandinput import NotFullyPopulated
 from airflow.models.taskinstance import TaskInstance
-from airflow.models.xcom import XCOM_RETURN_KEY, XComModel
+from airflow.models.xcom import XCOM_RETURN_KEY, XComModel, XComModelV2
 from airflow.models.xcom_arg import XComArg
 from airflow.providers.standard.operators.bash import BashOperator
 from airflow.providers.standard.operators.python import PythonOperator
@@ -482,6 +482,44 @@ def test_mapped_producer_without_live_instances_has_zero_length(dag_maker, sessi
     argument = SchedulerPlainXComArg(dag_maker.serialized_dag.get_task("source"), XCOM_RETURN_KEY)
 
     assert get_task_map_length(argument, dr.run_id, session=session) == 0
+
+
+def test_mapped_producer_length_counts_a_stored_null(dag_maker, session):
+    """A null a mapped producer instance stores is a row of its own, and an instance that stores none is not."""
+    with dag_maker(session=session, serialized=True) as dag:
+
+        @dag.task
+        def source(value):
+            return value
+
+        @dag.task
+        def consume(value): ...
+
+        consume.expand(value=source.expand(value=[1, 2, 3, 4]))
+
+    dr = dag_maker.create_dagrun()
+    stored = {0: "a", 1: None, 3: "d"}
+    for ti in dr.get_task_instances(session=session):
+        if ti.task_id != "source":
+            continue
+        ti.state = TaskInstanceState.SUCCESS
+        if ti.map_index in stored:
+            XComModel.set_for_attempt(
+                task_instance_id=ti.id,
+                key=XCOM_RETURN_KEY,
+                value=stored[ti.map_index],
+                serialize=False,
+                session=session,
+            )
+    session.flush()
+    argument = SchedulerPlainXComArg(dag_maker.serialized_dag.get_task("source"), XCOM_RETURN_KEY)
+    consumer = dag_maker.serialized_dag.get_task("consume")
+
+    assert (
+        session.scalar(select(func.count()).select_from(XComModelV2).where(XComModelV2.value.is_(None))) == 0
+    )
+    assert get_task_map_length(argument, dr.run_id, session=session) == 3
+    assert get_mapped_ti_count(consumer, dr.run_id, session=session) == 3
 
 
 @pytest.mark.parametrize("mapped_count", [3, 60])

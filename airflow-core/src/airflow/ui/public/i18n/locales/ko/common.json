@@ -1,11 +1,11 @@
 {
   "admin": {
     "Config": "설정",
-    "Connections": "커넥션들",
-    "Plugins": "플러그인들",
-    "Pools": "풀들",
+    "Connections": "커넥션",
+    "Plugins": "플러그인",
+    "Pools": "풀",
     "Providers": "제공자들",
-    "Variables": "변수들"
+    "Variables": "변수"
   },
   "allOperators": "모든 오퍼레이터",
   "allTeams": "모든 팀",
@@ -16,14 +16,14 @@
     "systemMode": "시스템 설정 따르기"
   },
   "asset_one": "에셋",
-  "asset_other": "에셋들",
+  "asset_other": "에셋",
   "assetEvent_one": "에셋 이벤트",
-  "assetEvent_other": "에셋 이벤트들",
+  "assetEvent_other": "에셋 이벤트",
   "assetInactive": {
     "tooltip": "업스트림 에셋이 비활성화되어 있습니다. 다시 활성화될 때까지 스케줄러가 파티션 평가를 보류합니다."
   },
   "backfill_one": "백필",
-  "backfill_other": "백필들",
+  "backfill_other": "백필",
   "breadcrumb": "탐색 경로",
   "browse": {
     "auditLog": "감사 로그",
@@ -38,7 +38,7 @@
   "collapseDetailsPanel": "세부 정보 패널 접기",
   "consumingAsset": "소비 에셋",
   "createdAssetEvent_one": "생성된 에셋 이벤트",
-  "createdAssetEvent_other": "생성된 에셋 이벤트들",
+  "createdAssetEvent_other": "생성된 에셋 이벤트",
   "dag_one": "Dag",
   "dag_other": "Dags",
   "dagBundle_one": "Dag 번들",
@@ -91,7 +91,7 @@
     "triggeringUser": "트리거한 사용자 이름"
   },
   "dagRun_one": "Dag 실행",
-  "dagRun_other": "Dag 실행들",
+  "dagRun_other": "Dag 실행",
   "dagRunId": "Dag 실행 ID",
   "dagRunState": "Dag 실행 상태",
   "delete": "삭제",
@@ -148,6 +148,7 @@
   "filters": {
     "addFilter": "필터 추가",
     "allIterations": "전체",
+    "clearInput": "{{label}} 지우기",
     "completedAt": "완료 시간",
     "date": "날짜",
     "durationFrom": "기간 (시작)",
@@ -163,6 +164,7 @@
     "maxActiveRunsFrom": "최대 활성 실행 수 (시작)",
     "maxActiveRunsTo": "최대 활성 실행 수 (종료)",
     "removeFilter": "필터 제거",
+    "removeNamedFilter": "{{label}} 필터 제거",
     "runAfterFrom": "실행 이후 (시작)",
     "runAfterTo": "실행 이후 (종료)",
     "searchAsset": "에셋 검색",
@@ -213,6 +215,7 @@
   },
   "no": "아니요",
   "noItemsFound": "{{modelName}}을(를) 찾을 수 없음",
+  "none": "없음",
   "note": {
     "add": "메모 추가",
     "dagRun": "Dag 실행 메모",
@@ -333,6 +336,10 @@
         "helper": "개별적으로 설정하지 않은 Dag 및 에셋 그래프의 레이아웃 방향입니다.",
         "label": "기본 그래프 방향"
       },
+      "showAllDependencies": {
+        "helper": "의존성 표시를 직접 켜거나 끄지 않은 Dag 그래프에서 태스크 주변의 에셋과 Dag를 표시합니다.",
+        "label": "기본으로 전체 Dag 의존성 표시"
+      },
       "taskGroupsExpanded": {
         "helper": "그룹 선택을 저장하지 않은 Dag에서 태스크 그룹을 펼칩니다. 기존 선택은 유지됩니다.",
         "label": "기본으로 태스크 그룹 펼치기"
@@ -426,7 +433,7 @@
     "failed": "실패",
     "no_status": "상태 없음",
     "none": "상태 없음",
-    "open": "열림",
+    "open": "사용 가능",
     "pending": "보류 중",
     "planned": "계획됨",
     "queued": "대기 중",
@@ -501,7 +508,7 @@
     "queuedWhen": "대기열에 추가된 시간",
     "renderedMapIndex": "렌더링된 맵 인덱스",
     "retryAt": "재시도 예정 시간",
-    "scheduledWhen": "예정된 시간",
+    "scheduledWhen": "예약된 시간",
     "stateReason": "상태 이유",
     "stateReasonSummary": {
       "failed": "{{totalTries}}회 중 {{tryNumber}}번째 시도에서 중단됨",
@@ -545,7 +552,7 @@
   },
   "timezone": "시간대",
   "timezoneModal": {
-    "current-timezone": "현재 시간:",
+    "current-timezone": "현재 시간대",
     "placeholder": "시간대 선택",
     "title": "시간대 선택",
     "utc": "UTC (협정 세계시)"

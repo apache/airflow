@@ -206,6 +206,10 @@ For example, if a user is trying to view Dag information for the ``example_dag_i
 Stable API Permissions
 ----------------------
 
+.. note::
+  Changing a password with ``PATCH /fab/v1/users/{username}`` requires ``Passwords.can_edit`` in addition to
+  the ``Users.can_edit`` permission listed below.
+
 .. BEGIN GENERATED PERMISSIONS TABLE
 
 .. THE TABLE BELOW IS AUTO-GENERATED. DO NOT EDIT IT MANUALLY.

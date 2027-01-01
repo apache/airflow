@@ -58,6 +58,25 @@ def _write_block_at(local_file: IO[bytes], offset: int, data: bytes) -> None:
     local_file.write(data)
 
 
+async def _iterate_remote_blocks(
+    remote_file: asyncssh.SFTPClientFile, chunk_size: int
+) -> AsyncGenerator[tuple[int, bytes], None]:
+    """Yield the ``(offset, data)`` blocks of an open remote file; they may come out of order."""
+    size = (await remote_file.stat()).size
+    if size:
+        # read_parallel keeps as many read requests in flight as ``sftp.get()`` does and yields
+        # each block as soon as it arrives.
+        async for block in await remote_file.read_parallel(size):
+            yield block
+        return
+    # The size is optional in the reply for an open file, and asyncssh takes a missing one as 0 and
+    # reads nothing. Read until the server reports the end of the file instead.
+    offset = 0
+    while data := cast("bytes", await remote_file.read(chunk_size)):
+        yield offset, data
+        offset += len(data)
+
+
 class SFTPOperation(str, Enum):
     """SFTP operation constants."""
 
@@ -265,7 +284,7 @@ class SFTPHook(SSHHook):
         return {
             f.filename: {
                 "size": f.st_size,
-                "type": "dir" if stat.S_ISDIR(f.st_mode) else "file",  # type: ignore[union-attr]
+                "type": "dir" if stat.S_ISDIR(f.st_mode) else "file",  # type: ignore[arg-type]
                 "modify": datetime.datetime.fromtimestamp(f.st_mtime or 0).strftime("%Y%m%d%H%M%S"),
             }
             for f in sorted(self.conn.listdir_attr(path), key=lambda f: f.filename)  # type: ignore[union-attr]
@@ -1102,9 +1121,7 @@ class SFTPHookAsync(BaseHook):
             if not prefetch:
                 open_kwargs["max_requests"] = 1
             async with sftp.open(remote_full_path, "rb", **open_kwargs) as remote_file:
-                # read_parallel keeps as many read requests in flight as ``sftp.get()`` does and yields
-                # each block as soon as it arrives, so blocks may come out of order.
-                blocks = aiter(await remote_file.read_parallel())
+                blocks = _iterate_remote_blocks(remote_file, chunk_size)
                 # Wait for the first block before opening the local file, so a failing remote read leaves
                 # an existing local file untouched.
                 first_block = await anext(blocks, None)
@@ -1361,7 +1378,9 @@ class SFTPHookAsync(BaseHook):
     def _mod_time_to_utc(mod_time: int | float | str) -> datetime.datetime:
         """Convert a modification time, either an epoch timestamp or ``%Y%m%d%H%M%S`` string, to UTC."""
         if not isinstance(mod_time, str):
-            mod_time = datetime.datetime.fromtimestamp(float(mod_time)).strftime("%Y%m%d%H%M%S")
+            return datetime.datetime.fromtimestamp(float(mod_time), tz=timezone.utc).replace(microsecond=0)
+        # Legacy strings still need a timezone-safe hook interface:
+        # https://github.com/apache/airflow/issues/73382
         return timezone.convert_to_utc(datetime.datetime.strptime(mod_time, "%Y%m%d%H%M%S"))
 
     @handle_connection_management

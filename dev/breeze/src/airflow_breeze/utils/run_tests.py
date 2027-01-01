@@ -511,7 +511,7 @@ def convert_test_type_to_pytest_args(
         if not test_type.startswith(PROVIDERS_PREFIX):
             console_print(f"[error]Unknown test type for {GroupOfTests.PROVIDERS}: {test_type}[/]")
             sys.exit(1)
-        return TEST_GROUP_TO_TEST_FOLDERS[test_group]
+        return TEST_GROUP_TO_TEST_FOLDERS[test_group].copy()
     if test_group == GroupOfTests.PYTHON_API_CLIENT:
         return TEST_GROUP_TO_TEST_FOLDERS[test_group]
     if test_group != GroupOfTests.CORE:
