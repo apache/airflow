@@ -544,14 +544,15 @@ class TaskTest {
   }
 
   @Test
-  @DisplayName("Should ask the policy about a trigger request that fails after the execution_timeout, for a task that does not poll")
+  @DisplayName("Should ask the policy about a trigger request that fails after the execution_timeout, about the request's own error")
   @Timeout(value = 60, unit = TimeUnit.SECONDS)
   fun shouldAskAboutAFailedRequestPastTheTimeout() {
-    for (deferrable in listOf(false, true)) {
+    // Not waiting, deferring the wait, and polling: Python's timer has stopped before the request in each.
+    for ((wait, deferrable) in listOf(false to false, true to true, true to false)) {
       val seen = mutableListOf<Throwable>()
       val dag = DagDef("test_dag")
       dag
-        .task("trigger", TriggerDagRun("downstream").config("wait_for_completion", deferrable).config("deferrable", deferrable))
+        .task("trigger", TriggerDagRun("downstream").config("wait_for_completion", wait).config("deferrable", deferrable))
         .retryPolicy { e, _ ->
           seen += e
           RetryDecision.fail("asked")
@@ -565,8 +566,27 @@ class TaskTest {
 
       runTask(Bundle(listOf(dag)), request, Client(request, transport))
 
-      Assertions.assertEquals("api down", seen.single().message, "deferrable=$deferrable")
+      Assertions.assertEquals("api down", seen.single().message, "wait_for_completion=$wait, deferrable=$deferrable")
     }
+  }
+
+  @Test
+  @DisplayName("Should time out a task that polls, without reading the run's state, when its request returns after the deadline")
+  @Timeout(value = 60, unit = TimeUnit.SECONDS)
+  fun shouldPollAgainstTheOriginalDeadline() {
+    val dag = DagDef("test_dag")
+    dag.task("trigger", TriggerDagRun("downstream").config("wait_for_completion", true).config("poke_interval", Duration.ofSeconds(1)))
+    val transport =
+      RecordingTransport().also {
+        it.triggerDelay = Duration.ofMillis(500)
+        it.dagRunStates += "success"
+      }
+    val request = startupDetails("trigger").also { it.tiContext.executionTimeout = 0.1 }
+
+    val result = runTask(Bundle(listOf(dag)), request, Client(request, transport))
+
+    Assertions.assertEquals(TaskState.State.FAILED, (result as TaskState).state)
+    Assertions.assertEquals(listOf("success"), transport.dagRunStates, "the untimed request does not extend the deadline")
   }
 
   @Test

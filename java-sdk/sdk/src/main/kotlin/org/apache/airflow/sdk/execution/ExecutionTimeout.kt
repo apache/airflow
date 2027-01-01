@@ -40,6 +40,9 @@ internal class ExecutionTimeout private constructor(
   @Volatile
   private var deadline: Long? = null
 
+  @Volatile
+  private var stoppedDeadline: Long? = null
+
   /**
    * Tells the supervisor the timeout through [arm], then starts the clock, so that the time the
    * supervisor takes to answer does not count. Throws [TaskTimeoutException] for a timeout that has
@@ -77,7 +80,16 @@ internal class ExecutionTimeout private constructor(
    */
   fun stop() {
     check()
+    stoppedDeadline = deadline
     deadline = null
+  }
+
+  /**
+   * Starts the clock again after [stop], against the deadline it had, for a `TriggerDagRun` task
+   * that polls for its run once its untimed trigger request has returned.
+   */
+  fun resume() {
+    deadline = stoppedDeadline
   }
 
   /** [error], or a [TaskTimeoutException] caused by it when the timeout passed at [at] or before. */

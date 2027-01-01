@@ -38,7 +38,10 @@ import org.apache.airflow.sdk.execution.comm.TaskInstance
 import org.apache.airflow.sdk.execution.comm.TaskState
 import org.junit.jupiter.api.Assertions
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.Timeout
+import java.time.Duration
 import java.util.UUID
+import java.util.concurrent.TimeUnit
 
 class StopWithReason : UntilTask {
   override fun check(
@@ -93,6 +96,21 @@ class NullDecision : UntilTask {
   private fun <T> nothing(): T = null as T
 }
 
+/** Decides to continue, after [delay]. */
+class SlowContinue : UntilTask {
+  override fun check(
+    context: Context,
+    client: Client,
+  ): LoopDecision {
+    Thread.sleep(delay.toMillis())
+    return LoopDecision(false)
+  }
+
+  companion object {
+    var delay: Duration = Duration.ofMillis(500)
+  }
+}
+
 class LoopGateTest {
   /** A loop whose gate is [gate], or a counting one when [gate] is null, and the gate's task ID. */
   private fun bundle(gate: Class<out UntilTask>?): Pair<Bundle, String> {
@@ -107,6 +125,7 @@ class LoopGateTest {
     gate: Class<out UntilTask>?,
     index: Int?,
     shouldRetry: Boolean = false,
+    executionTimeout: Double? = null,
   ): Any {
     val (bundle, gateId) = bundle(gate)
     val details =
@@ -127,6 +146,7 @@ class LoopGateTest {
                 run.runId = "run1"
               }
             context.shouldRetry = shouldRetry
+            context.executionTimeout = executionTimeout
             context.loop =
               index?.let { i ->
                 LoopContext().also { loop ->
@@ -187,6 +207,15 @@ class LoopGateTest {
       Assertions.assertEquals(TaskState.State.FAILED, (result as TaskState).state)
       Assertions.assertEquals(sent, result.loopDecision, "${gate.simpleName} at $index")
     }
+  }
+
+  @Test
+  @Timeout(value = 60, unit = TimeUnit.SECONDS)
+  fun `a gate that decides after its execution_timeout fails and starts no iteration`() {
+    val result = run(SlowContinue::class.java, 1, executionTimeout = 0.1)
+
+    Assertions.assertEquals(TaskState.State.FAILED, (result as TaskState).state)
+    Assertions.assertNull(result.loopDecision, "the decision to continue never reaches Airflow")
   }
 
   @Test

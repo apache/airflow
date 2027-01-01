@@ -57,10 +57,11 @@ internal object TriggerRunner {
    *
    * A task resumed by the triggerer reads its outcome from the event the
    * trigger fired with, rather than triggering a second run. Once [timeout] has passed, a
-   * task triggers no run, and one that polls for its run here times out, sleeping no
-   * longer than the timeout has left so that it stops before the supervisor's SIGTERM.
-   * A task that does not poll is not timed once it sends its trigger request, as in
-   * Python, so the outcome of the request and of the run stands.
+   * task triggers no run. The trigger request is not timed, as in Python, so a request
+   * that fails reaches the policy with its own error, and a task that does not poll for
+   * its run keeps the outcome of its request. One that polls times out at the original
+   * deadline, sleeping no longer than the timeout has left so that it stops before the
+   * supervisor's SIGTERM.
    */
   fun run(
     trigger: TriggerDagRun,
@@ -102,9 +103,9 @@ internal object TriggerRunner {
 
     logger.info("Triggering Dag Run.", mapOf("trigger_dag_id" to trigger.dagId))
     client.setXCom(LINK_XCOM_KEY, dagRunUrl(env, trigger.dagId, runId))
-    // As in Python, whose timer ends before the trigger request, a task that does not poll for its
-    // run is not timed once it sends the request, even when the request fails.
-    if (polls(trigger, env)) timeout?.check() else timeout?.stop()
+    // As in Python, whose timer ends before the trigger request, the request is not timed, so a
+    // request that fails reaches the policy with its own error. A task that polls resumes the clock.
+    timeout?.stop()
     val alreadyExists =
       client.impl.triggerDagRun(
         dagId = trigger.dagId,
@@ -146,6 +147,7 @@ internal object TriggerRunner {
       return defer(trigger, request, runId, pokeInterval, env)
     }
 
+    timeout?.resume()
     while (true) {
       logger.info(
         "Waiting for dag run to complete execution in allowed state.",
@@ -264,12 +266,6 @@ internal object TriggerRunner {
 
   // An empty failed_states that was set means no state fails the task, so it is kept as written.
   private fun failedStates(trigger: TriggerDagRun): List<String> = trigger.setting<List<String>>("failed_states") ?: listOf("failed")
-
-  /** Whether the task waits for its run here, polling its state, rather than not waiting or deferring. */
-  private fun polls(
-    trigger: TriggerDagRun,
-    env: (String) -> String?,
-  ): Boolean = trigger.flag("wait_for_completion") && !deferrable(trigger, env)
 
   private fun deferrable(
     trigger: TriggerDagRun,
