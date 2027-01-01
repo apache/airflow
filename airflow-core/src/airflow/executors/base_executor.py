@@ -86,6 +86,7 @@ if TYPE_CHECKING:
     from airflow.executors.executor_utils import ExecutorName
     from airflow.executors.workloads import ExecutorWorkload
     from airflow.executors.workloads.types import SchedulerWorkload, WorkloadKey, WorkloadState
+    from airflow.models.callback import CallbackKey
     from airflow.models.connection_test import ConnectionTestKey
 
     # Event_buffer dict value type
@@ -209,6 +210,9 @@ class BaseExecutor(LoggingMixin):
     supports_ad_hoc_ti_run: bool = False
     supported_workload_types: frozenset[WorkloadType] = frozenset({WorkloadType.EXECUTE_TASK})
     supports_callbacks = _LegacyWorkloadFlag(WorkloadType.EXECUTE_CALLBACK)
+    # EXECUTE_CALLBACK covers import-path deadline alerts. Routed Dag processor callbacks also need
+    # duplicate deliveries dropped, ``revoke_callback`` and ``release_callback``.
+    supports_routed_callbacks: bool = False
     supports_connection_test = _LegacyWorkloadFlag(WorkloadType.TEST_CONNECTION)
     supports_multi_team: bool = False
     # Opt in only when submission, adoption, result decoding and cleanup all carry UUIDs.
@@ -231,6 +235,20 @@ class BaseExecutor(LoggingMixin):
     job_id: None | int | str = None
     name: None | ExecutorName = None
     callback_sink: BaseCallbackSink | None = None
+
+    @property
+    def can_route_callbacks(self) -> bool:
+        """
+        Whether the scheduler can route Dag processor callbacks to this executor.
+
+        It must also revoke callbacks, or a routed callback it never starts would stay queued for
+        good instead of being routed again.
+        """
+        return (
+            self.supports_routed_callbacks
+            and WorkloadType.EXECUTE_CALLBACK in self.supported_workload_types
+            and type(self).revoke_callback is not BaseExecutor.revoke_callback
+        )
 
     @cached_property
     def jwt_generator(self) -> JWTGenerator:
@@ -644,6 +662,17 @@ class BaseExecutor(LoggingMixin):
     def fail_connection_test(self, key: ConnectionTestKey) -> None:
         """Drop a connection-test workload from in-memory queues (called by the reaper)."""
         self.executor_queues[WorkloadType.TEST_CONNECTION].pop(key, None)
+        self.running.discard(key)
+
+    def release_callback(self, key: CallbackKey) -> None:
+        """
+        Stop tracking a callback the scheduler settled without an executor event.
+
+        Unlike ``revoke_callback`` this does not stop a worker: the callback already has its final
+        state, and its worker may still be finishing, such as uploading its logs. Overrides should
+        also drop any executor-specific tracking of the callback, and should not raise any error.
+        """
+        self.executor_queues[WorkloadType.EXECUTE_CALLBACK].pop(key, None)
         self.running.discard(key)
 
     def _get_metric_name(self, metric_base_name: str) -> str:
@@ -1067,13 +1096,15 @@ class BaseExecutor(LoggingMixin):
             from airflow.executors.workloads.callback import (
                 CALLBACK_KWARGS_ENCODING_KEY,
                 DEADLINE_CONTEXT_KEY,
+                EXECUTION_TIMEOUT_KEY,
+                CallbackFetchMethod,
             )
             from airflow.sdk.execution_time.callback_supervisor import supervise_callback
 
-            # Only passed when set, so callbacks stored without it run on any Task SDK, while
-            # encoded kwargs fail on a Task SDK that cannot decode them instead of reaching
-            # the callback encoded.
-            optional_kwargs = {}
+            # Only passed when set, so callbacks stored without them run on any Task SDK, while
+            # encoded kwargs and Dag-attribute callbacks fail on a Task SDK that cannot run them
+            # instead of reaching the callback encoded or running nothing.
+            optional_kwargs: dict[str, Any] = {}
             if kwargs_encoding := workload.callback.data.get(CALLBACK_KWARGS_ENCODING_KEY):
                 optional_kwargs["callback_kwargs_encoding"] = kwargs_encoding
             # Callbacks queued without it use the context stored in their kwargs.
@@ -1082,6 +1113,10 @@ class BaseExecutor(LoggingMixin):
                 for key in ("run_id", "deadline_id", "deadline_time"):
                     optional_kwargs[key] = deadline_context.get(key)
                 optional_kwargs["multi_team"] = bool(deadline_context.get("multi_team"))
+            if workload.callback.fetch_method == CallbackFetchMethod.DAG_ATTRIBUTE:
+                optional_kwargs["fetch_method"] = workload.callback.fetch_method.value
+            if (execution_timeout := workload.callback.data.get(EXECUTION_TIMEOUT_KEY)) is not None:
+                optional_kwargs["execution_timeout"] = execution_timeout
             return supervise_callback(
                 id=workload.callback.id,
                 callback_path=workload.callback.data.get("path", ""),

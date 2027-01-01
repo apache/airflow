@@ -1722,3 +1722,83 @@ class TestRevokeWorkload:
     def test_revoke_callback_is_opt_in(self):
         with pytest.raises(NotImplementedError):
             BaseExecutor().revoke_callback(callback=ExecutorCallback.__new__(ExecutorCallback))
+
+
+class _RevokingExecutor(BaseExecutor):
+    def revoke_callback(self, *, callback):
+        pass
+
+
+@pytest.mark.parametrize(
+    ("executor_class", "supports_routed_callbacks", "workload_types", "expected"),
+    [
+        pytest.param(_RevokingExecutor, True, {WorkloadType.EXECUTE_CALLBACK}, True, id="routes"),
+        pytest.param(_RevokingExecutor, False, {WorkloadType.EXECUTE_CALLBACK}, False, id="not-declared"),
+        pytest.param(_RevokingExecutor, True, set(), False, id="runs-no-callbacks"),
+        pytest.param(BaseExecutor, True, {WorkloadType.EXECUTE_CALLBACK}, False, id="cannot-revoke"),
+    ],
+)
+def test_can_route_callbacks_needs_routing_support_callbacks_and_revoke(
+    executor_class, supports_routed_callbacks, workload_types, expected
+):
+    executor = executor_class()
+    executor.supports_routed_callbacks = supports_routed_callbacks
+    executor.supported_workload_types = frozenset({WorkloadType.EXECUTE_TASK, *workload_types})
+
+    assert executor.can_route_callbacks is expected
+
+
+def test_release_callback_drops_it_from_queues_and_running():
+    """The reaper frees the slot of a callback that will get no executor event."""
+    executor = BaseExecutor()
+    queued, sent, other = CallbackKey(id="queued"), CallbackKey(id="sent"), CallbackKey(id="other")
+    executor.executor_queues[WorkloadType.EXECUTE_CALLBACK][queued] = mock.Mock(
+        spec=workloads.ExecuteCallback
+    )
+    executor.running.update({sent, other})
+
+    executor.release_callback(queued)
+    executor.release_callback(sent)
+
+    assert not executor.executor_queues[WorkloadType.EXECUTE_CALLBACK]
+    assert executor.running == {other}
+
+
+@mock.patch("airflow.sdk.execution_time.callback_supervisor.supervise_callback", autospec=True)
+@pytest.mark.parametrize(
+    ("fetch_method", "data", "expected_kwargs"),
+    [
+        pytest.param(CallbackFetchMethod.IMPORT_PATH, {"path": "my.callback"}, {}, id="import-path"),
+        pytest.param(
+            CallbackFetchMethod.DAG_ATTRIBUTE,
+            {"req_class": "DagCallbackRequest", "execution_timeout": 300},
+            {"fetch_method": "dag_attribute", "execution_timeout": 300},
+            id="dag-attribute",
+        ),
+        pytest.param(
+            CallbackFetchMethod.DAG_ATTRIBUTE,
+            {"req_class": "DagCallbackRequest"},
+            {"fetch_method": "dag_attribute"},
+            id="dag-attribute-without-timeout",
+        ),
+    ],
+)
+def test_run_workload_passes_dag_attribute_callback_options_only_when_set(
+    mock_supervise, fetch_method, data, expected_kwargs
+):
+    """A Task SDK without Dag-attribute callback support still runs callbacks stored without these options."""
+    mock_supervise.return_value = 0
+    wl = workloads.ExecuteCallback(
+        callback=CallbackDTO(id=str(uuid4()), fetch_method=fetch_method, data=data),
+        dag_rel_path="test_dag.py",
+        bundle_info=BundleInfo(name="test-bundle", version=None),
+        token="test-token",
+        log_path="test.log",
+    )
+
+    BaseExecutor.run_workload(wl, server="http://localhost:8080/execution/")
+
+    passed = mock_supervise.call_args.kwargs
+    assert {
+        key: passed[key] for key in ("fetch_method", "execution_timeout") if key in passed
+    } == expected_kwargs
