@@ -274,6 +274,7 @@ object Refs {
   /** Marks [def] as a Dag result task, for a task method carrying `@Airflow.Result`, and returns [def]. */
   @JvmStatic
   fun returnsDagResult(def: TaskDef): TaskDef {
+    check(def.configValues["do_xcom_push"] != false) { def.pushesNothingMessage() }
     def.returnsDagResult = true
     return def
   }

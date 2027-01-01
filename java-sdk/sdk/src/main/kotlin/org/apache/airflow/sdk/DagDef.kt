@@ -809,10 +809,18 @@ class TaskDef(
         require(!isTeardown) { "Cannot set trigger_rule on teardown task '$id'; a teardown always gets $TEARDOWN_TRIGGER_RULE" }
         configValues[key] = checkConfigValue("task", SchemaFields.TASK, key, value)
       }
-      else -> configValues[key] = checkConfigValue("task", SchemaFields.TASK, key, value)
+      else -> {
+        val checked = checkConfigValue("task", SchemaFields.TASK, key, value)
+        require(!(key == DO_XCOM_PUSH && checked == false && returnsDagResult)) { pushesNothingMessage() }
+        configValues[key] = checked
+      }
     }
     return this
   }
+
+  internal fun pushesNothingMessage(): String =
+    "Task '$id' is a Dag result and sets do_xcom_push to false, so it would push no value for the " +
+      "result; drop one of the two"
 
   /**
    * Declares a param of this task, which overrides the Dag's param of the same name for this task.
@@ -838,19 +846,13 @@ class TaskDef(
   }
 
   /**
-   * Makes this task's return value part of the Dag run's result, as Python's `@result` does.
-   * `GET /api/v2/dags/{dag_id}/dagRuns/{run_id}/wait?interval=1` then returns it under the task's
-   * ID.
-   *
-   * This is the spelling of a Dag built with [DagDef]. An `@Airflow.Deps` wiring class marks the
-   * task method with [Airflow.Result] instead, so calling this while one runs throws. A condition,
-   * a switch, a loop's gate or a task that triggers another Dag cannot be a result. Nor can a task
-   * in a loop's body: [Bundle.register] then throws. A task that sets `do_xcom_push` to `false`
-   * cannot be one either: the Dag then fails to load.
+   * Makes this task's return value part of the Dag run's result, as Python's `@result` does. Only a
+   * task, a setup or a teardown can be one; the Java guide lists the rules. An `@Airflow.Deps`
+   * wiring class marks the task method with [Airflow.Result] instead.
    *
    * @return This task definition, for chaining.
-   * @throws IllegalStateException if this task is a condition, a switch, a loop's gate or a task
-   *    that triggers another Dag, or if an `@Airflow.Deps` wiring class is running.
+   * @throws IllegalStateException if this task cannot be a Dag result, or if an `@Airflow.Deps`
+   *    wiring class is running.
    */
   fun result(): TaskDef {
     check(trigger == null) {
@@ -862,10 +864,12 @@ class TaskDef(
         when {
           loopGate != null -> "gate '$id' of loop '${loopGate?.id}'"
           decider is ConditionDef -> "condition '$id'"
-          else -> "switch '$id'"
+          decider is SwitchDef -> "switch '$id'"
+          else -> "decider '$id'"
         }
       "Cannot call result() on $what; only a task, a setup or a teardown can be a Dag result"
     }
+    check(configValues[DO_XCOM_PUSH] != false) { pushesNothingMessage() }
     check(!Refs.isRecording()) {
       "Cannot call result() on task '$id' in an @Airflow.Deps wiring class; " +
         "put @Airflow.Result on the task method instead"
@@ -956,3 +960,5 @@ interface Task {
     client: Client,
   )
 }
+
+private const val DO_XCOM_PUSH = "do_xcom_push"

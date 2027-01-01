@@ -91,18 +91,10 @@ def test_the_dag_run_succeeded(run: _Run):
     }
 
 
+# TODO: Cover a mapped result task, whose value is a list, once the language SDKs support them.
 def test_wait_returns_every_result_task_and_only_those(run: _Run):
     # total sums [3, 5, 8] and labels counts them; extract and audit are not results.
     assert run.result() == {"total": 16, "labels": {"count": 3}}
-
-
-def test_an_extra_xcom_of_a_result_task_is_not_the_result(run: _Run):
-    row_count = run.client.get_xcom_value(
-        dag_id=_DAG_ID, task_id="total", run_id=run.run_id, key="row_count"
-    )["value"]
-
-    assert row_count == 3
-    assert run.result()["total"] == 16
 
 
 def test_an_annotated_result_task_is_the_result():

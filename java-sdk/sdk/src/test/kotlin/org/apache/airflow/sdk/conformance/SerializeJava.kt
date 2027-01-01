@@ -269,6 +269,7 @@ private fun buildDag(case: JsonNode): DagDef {
         groupId.isEmpty() -> dag.task<Any?>(localId, definition)
         else -> groups.getValue(groupId).task<Any?>(localId, definition)
       }
+    if (flag("dag_result")) ref.result()
     if (!branch.isMissingNode) {
       deciders += (if (branch.has("cases")) SwitchRef.of(ref) else asCondition(ref)) to branch
     }

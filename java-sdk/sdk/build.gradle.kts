@@ -643,8 +643,8 @@ abstract class GenerateDagDslTask : DefaultTask() {
             |  /**
             |   * Marks a task method whose return value is part of the Dag run's result, as Python's
             |   * `@result` does. It goes on a method that [Task], [Setup] or [Teardown] declares, and
-            |   * `GET /api/v2/dags/{dag_id}/dagRuns/{run_id}/wait?interval=1` then returns the value
-            |   * under the task's ID:
+            |   * `GET /api/v2/dags/{dag_id}/dagRuns/{run_id}/wait` then returns the value under the
+            |   * task's ID:
             |   *
             |   * ```java
             |   * @Airflow.Result
@@ -652,10 +652,8 @@ abstract class GenerateDagDslTask : DefaultTask() {
             |   * public long total(long rows) { return rows * 2; }
             |   * ```
             |   *
-            |   * A Dag built with [DagDef] calls `result()` on the task's handle instead. Beside [If],
-            |   * [Switch] or [Until], on a method that returns a `TriggerDagRun` or on one inside a
-            |   * [Loop] class, it fails the build. A task that sets `do_xcom_push` to `false` cannot be a
-            |   * result either: the Dag then fails to load.
+            |   * A Dag built with [DagDef] calls `result()` on the task's handle instead. Where the task
+            |   * cannot be a result, it fails the build; the Java guide lists the rules.
             |   */
             |  @Target(AnnotationTarget.FUNCTION)
             |  @MustBeDocumented
