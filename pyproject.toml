@@ -1171,6 +1171,8 @@ mypy_path = [
     "$MYPY_CONFIG_FILE_DIR/providers/apache/iceberg/tests",
     "$MYPY_CONFIG_FILE_DIR/providers/apache/impala/src",
     "$MYPY_CONFIG_FILE_DIR/providers/apache/impala/tests",
+    "$MYPY_CONFIG_FILE_DIR/providers/apache/iotdb/src",
+    "$MYPY_CONFIG_FILE_DIR/providers/apache/iotdb/tests",
     "$MYPY_CONFIG_FILE_DIR/providers/apache/kafka/src",
     "$MYPY_CONFIG_FILE_DIR/providers/apache/kafka/tests",
     "$MYPY_CONFIG_FILE_DIR/providers/apache/kylin/src",
@@ -1517,6 +1519,7 @@ apache-airflow-providers-apache-hdfs = false
 apache-airflow-providers-apache-hive = false
 apache-airflow-providers-apache-iceberg = false
 apache-airflow-providers-apache-impala = false
+apache-airflow-providers-apache-iotdb = false
 apache-airflow-providers-apache-kafka = false
 apache-airflow-providers-apache-kylin = false
 apache-airflow-providers-apache-livy = false
@@ -1712,6 +1715,7 @@ apache-airflow-providers-apache-hdfs = false
 apache-airflow-providers-apache-hive = false
 apache-airflow-providers-apache-iceberg = false
 apache-airflow-providers-apache-impala = false
+apache-airflow-providers-apache-iotdb = false
 apache-airflow-providers-apache-kafka = false
 apache-airflow-providers-apache-kylin = false
 apache-airflow-providers-apache-livy = false
@@ -1888,6 +1892,7 @@ apache-airflow-providers-apache-hdfs = { workspace = true }
 apache-airflow-providers-apache-hive = { workspace = true }
 apache-airflow-providers-apache-iceberg = { workspace = true }
 apache-airflow-providers-apache-impala = { workspace = true }
+apache-airflow-providers-apache-iotdb = { workspace = true }
 apache-airflow-providers-apache-kafka = { workspace = true }
 apache-airflow-providers-apache-kylin = { workspace = true }
 apache-airflow-providers-apache-livy = { workspace = true }
@@ -2038,6 +2043,7 @@ members = [
     "providers/apache/hive",
     "providers/apache/iceberg",
     "providers/apache/impala",
+    "providers/apache/iotdb",
     "providers/apache/kafka",
     "providers/apache/kylin",
     "providers/apache/livy",
