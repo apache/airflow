@@ -24,12 +24,15 @@ from typing import TYPE_CHECKING, Any, ClassVar
 
 try:
     from airflow.providers.common.ai.utils.sql_validation import (
+        _QUOTED_IDENTIFIER_SOURCE,
         DATAFUSION_DIALECT_READINGS,
         DEFAULT_ALLOWED_TYPES,
         SQLSafetyError,
+        _escape_unprintable,
         canonical_allowed_functions,
         canonical_allowed_tables,
         find_allowed_tables_violations,
+        parse_sql as _parse_sql,
         resolve_sqlglot_dialect,
         validate_sql as _validate_sql,
     )
@@ -49,6 +52,7 @@ if TYPE_CHECKING:
     from pydantic_ai import Agent
     from sqlglot import exp
 
+    from airflow.providers.common.ai.utils.sql_validation import AllowedTablesViolations
     from airflow.providers.common.sql.config import DataSourceConfig
     from airflow.providers.common.sql.hooks.sql import DbApiHook
     from airflow.sdk import Context
@@ -67,6 +71,12 @@ def _last_sql_refusal(error: BaseException) -> SQLSafetyError | None:
             return cause
         cause = cause.__cause__
     return None
+
+
+_TABLE_WARNINGS_URL = (
+    "https://airflow.apache.org/docs/apache-airflow-providers-common-ai/stable/operators/llm_sql.html"
+    "#howto-operator-llm-sql-table-warnings"
+)
 
 
 class LLMSQLQueryOperator(LLMOperator):
@@ -105,10 +115,16 @@ class LLMSQLQueryOperator(LLMOperator):
         The connection must resolve to a ``DbApiHook``.
     :param table_names: Tables to include in the LLM's schema context.
         Requires ``db_conn_id`` for automatic introspection unless ``schema_context`` is provided.
-        This does not restrict the tables the generated SQL may reference; use
-        ``allowed_tables`` for that.
-    :param schema_context: Manual schema context string. When provided,
-        this is used instead of ``db_conn_id`` introspection.
+        With validation enabled and no ``allowed_tables``, SQL that references a table other than
+        these and ``datasource_config.table_name`` is still returned, and the task logs a warning.
+        Entries are ``table`` or ``schema.table``. For most databases, introspection cannot read a
+        ``schema.table`` entry, so describe it with ``schema_context``. A value the check
+        cannot use, including one that is empty once rendered, is logged as a warning too; the check
+        itself does not fail the task.
+        With ``datasource_config`` set, its table is still compared when ``table_names`` is empty.
+    :param schema_context: Manual schema context string. When provided, it replaces schema
+        introspection for every table, including ``datasource_config``'s, so it must cover
+        every table the query needs.
     :param validate_sql: Whether to validate generated SQL via AST parsing.
         Default ``True`` (safe by default).
     :param allowed_sql_types: SQL statement types to allow.
@@ -119,21 +135,23 @@ class LLMSQLQueryOperator(LLMOperator):
         ``SQLSafetyError``: this includes SQL comments, quoted identifiers, table-valued
         functions and functions sqlglot does not recognize. The model is told the allowed
         tables, and a refused answer is sent back to it as long as ``output_retries``
-        allows. Matching ignores ASCII case; with no default schema, an unqualified entry
+        allows. Matching ignores ASCII case; without ``default_schema``, an unqualified entry
         matches only unqualified references (``orders`` does not match ``sales.orders``)
         and catalog-qualified references never match. Not a template field, so the
         allow-list is fixed when the Dag is parsed rather than at run time. Requires
         ``validate_sql=True`` and a SQL dialect (``dialect``, or ``db_conn_id`` to detect it),
-        and must name at least one table. Omit it for no restriction; an explicit ``None``
-        is rejected like an empty list.
-    :param allowed_functions: Names of functions that are safe to run. A listed function
-        is let through the per-engine list of functions that read files or other servers,
-        change state, take locks or wait, e.g. ``["read_parquet"]`` on DuckDB; a package
-        member is named with its package (``dbms_lock.sleep``). With ``allowed_tables`` set,
-        it is also let through the check that rejects functions sqlglot does not recognize,
-        e.g. ``["json_build_object"]`` or a project UDF, but not as a table source, in
-        ``FROM`` or under ``LATERAL``. Matching ignores ASCII case. ``None`` (default) lets
-        nothing through either check. Every other check still applies.
+        and must name at least one table. Replaces ``table_names`` and ``datasource_config`` in
+        the table check; an explicit ``None`` is rejected like an empty list.
+    :param allowed_functions: Trusted functions that may run even if the SQL dialect
+        normally blocks them, e.g. ``["read_parquet"]`` on DuckDB. Use the package name
+        for package members (``dbms_lock.sleep``). Matching ignores ASCII case. The table
+        check also permits listed scalar functions that sqlglot does not recognize.
+        By default, unrecognized functions trigger a refusal with ``allowed_tables``
+        or a warning with ``table_names`` or ``datasource_config``. Listing a function
+        does not permit its use as a table source.
+    :param default_schema: Schema that unqualified names resolve to in the table check, so that
+        ``orders`` and ``<default_schema>.orders`` are the same table. Does not change schema
+        introspection. Without it, ``orders`` does not match ``public.orders``.
     :param dialect: SQL dialect for parsing (``postgres``, ``mysql``, etc.).
         Auto-detected from the database hook if not set.
     :param datasource_config: A
@@ -177,6 +195,7 @@ class LLMSQLQueryOperator(LLMOperator):
         allowed_functions: list[str] | None = None,
         dialect: str | None = None,
         datasource_config: DataSourceConfig | None = None,
+        default_schema: str | None = None,
         **kwargs: Any,
     ) -> None:
         if "output_type" in kwargs:
@@ -202,10 +221,19 @@ class LLMSQLQueryOperator(LLMOperator):
             # Called for validation only, so a malformed list fails when the Dag is parsed;
             # _check_sql recomputes both from the attributes it enforces.
             canonical_allowed_tables(allowed_tables)
+        # A generator can be read only once, and the check reads the names on every call. A string
+        # is left as is so the check refuses it instead of reading its characters as names.
+        if allowed_functions is not None and not isinstance(allowed_functions, str):
+            allowed_functions = list(allowed_functions)
         canonical_allowed_functions(allowed_functions)
+        if default_schema is not None and (not default_schema.strip() or "." in default_schema):
+            raise ValueError(f"default_schema must be a single schema name, got {default_schema!r}.")
         super().__init__(**kwargs)
+        self.default_schema = default_schema.strip() if default_schema is not None else None
         self.db_conn_id = db_conn_id
         self.table_names = table_names
+        # Tells a template that rendered to None apart from an omitted argument.
+        self._has_table_names = table_names is not None
         self.schema_context = schema_context
         self.validate_sql = validate_sql
         self.allowed_sql_types = allowed_sql_types
@@ -299,24 +327,40 @@ class LLMSQLQueryOperator(LLMOperator):
         return output
 
     def _check_sql(self, sql: str) -> None:
-        """Validate the statement types of ``sql`` and, when set, the tables it may reference."""
-        allowed_functions = canonical_allowed_functions(self.allowed_functions)
+        """
+        Validate the statement types of ``sql`` and the tables it references.
+
+        A table outside ``allowed_tables`` is refused. Without ``allowed_tables``, one outside
+        ``table_names`` and ``datasource_config`` is only logged.
+        """
         statements = _validate_sql(
             sql,
             allowed_types=self.allowed_sql_types,
             dialect=self._resolved_dialect,
             dialect_readings=self._dialect_readings,
-            allowed_functions=allowed_functions,
+            allowed_functions=canonical_allowed_functions(self.allowed_functions),
         )
-        if self.allowed_tables is None:
+        if self.allowed_tables is not None:
+            self._enforce_allowed_tables(statements)
             return
+        try:
+            self._warn_outside_table_scope(sql, statements)
+        except Exception:
+            # Dags setting only table_names or datasource_config ran without this check, so a
+            # failure inside it must not fail them.
+            self.log.warning(
+                "Could not check the generated SQL against table_names and datasource_config. "
+                "The SQL is returned unchanged.",
+                exc_info=True,
+            )
+
+    def _enforce_allowed_tables(self, statements: list[exp.Expr]) -> None:
+        """Refuse SQL that reaches past ``allowed_tables``."""
         # Also reached when Human-in-the-Loop review resumes, possibly on another worker.
         self._require_dialect()
-        violations = find_allowed_tables_violations(
-            statements,
-            canonical_allowed_tables(self.allowed_tables),
-            allowed_functions=allowed_functions,
-        )
+        if not self.allowed_tables:
+            raise ValueError("allowed_tables must name at least one table.")
+        violations = self._find_table_violations(statements, self.allowed_tables)
         if violations.unverifiable_sources:
             raise SQLSafetyError(
                 "SQL uses a data source that cannot be checked against allowed_tables: "
@@ -325,8 +369,118 @@ class LLMSQLQueryOperator(LLMOperator):
         if violations.disallowed_tables:
             raise SQLSafetyError(
                 "SQL references tables that are not in allowed_tables: "
-                f"{', '.join(violations.disallowed_tables)}. Allowed tables: {', '.join(self.allowed_tables)}."
+                f"{_escape_unprintable(', '.join(violations.disallowed_tables))}. "
+                f"Allowed tables: {', '.join(self.allowed_tables)}."
             )
+
+    def _warn_outside_table_scope(self, sql: str, statements: list[exp.Expr]) -> None:
+        """Log what ``sql`` reaches past ``table_names`` and ``datasource_config``."""
+        scope = self._get_table_scope()
+        if not scope:
+            return
+        if self._resolved_dialect is None:
+            # A datasource_config alone, so DataFusion SQL. The postgres reading recognizes
+            # functions such as now() and to_date() that the default one does not.
+            statements = _parse_sql(sql, dialect="postgres")
+        violations = self._find_table_violations(statements, scope)
+        if violations.unverifiable_sources:
+            quoted = any(
+                source.startswith(_QUOTED_IDENTIFIER_SOURCE) for source in violations.unverifiable_sources
+            )
+            self.log.warning(
+                "Parts of the generated SQL cannot be checked against table_names and datasource_config: "
+                "%s. The SQL is returned unchanged. Set allowed_tables to reject such SQL.%s",
+                "; ".join(violations.unverifiable_sources),
+                " If a table name does not need quotes, ask for unquoted table names in system_prompt."
+                if quoted
+                else "",
+            )
+        if violations.disallowed_tables:
+            # Adding a catalog-qualified name to table_names turns the check off, and adding a
+            # misspelled CTE declares a table that does not exist, so both come before adding.
+            misspelled = [name for name in violations.disallowed_tables if name in violations.near_miss_ctes]
+            if any(name.count(".") > 1 for name in violations.disallowed_tables):
+                fix = "A name with a catalog never matches, so ask for names without one in system_prompt."
+            elif misspelled:
+                spellings = ", ".join(" or ".join(violations.near_miss_ctes[name]) for name in misspelled)
+                fix = f"To read the CTE, write {_escape_unprintable(spellings)}."
+            else:
+                fix = "If the query should read them, add them to table_names"
+                # Without these, the added entry can fail the task during schema introspection.
+                if not self.db_conn_id or any("." in name for name in violations.disallowed_tables):
+                    fix += " and describe the tables in schema_context"
+                fix += "."
+            self.log.warning(
+                "The generated SQL references tables that are not in table_names or datasource_config: %s. "
+                "%s See %s",
+                _escape_unprintable(", ".join(violations.disallowed_tables)),
+                fix,
+                _TABLE_WARNINGS_URL,
+            )
+
+    def _find_table_violations(
+        self, statements: list[exp.Expr], tables: list[str]
+    ) -> AllowedTablesViolations:
+        """Compare what ``statements`` reference with ``tables``."""
+        return find_allowed_tables_violations(
+            statements,
+            canonical_allowed_tables(tables, self.default_schema),
+            default_schema=self.default_schema,
+            allowed_functions=canonical_allowed_functions(self.allowed_functions),
+            dialect=self._resolved_dialect,
+        )
+
+    def _get_table_scope(self) -> list[str]:
+        """
+        Return the tables ``table_names`` and ``datasource_config`` declare for the SQL to reference.
+
+        Empty means there is nothing to check against; a value that cannot be used is logged.
+        Read from the current attributes on each call, because ``table_names`` is rendered after
+        construction and a resumed review may run on another worker.
+        """
+        if isinstance(self.table_names, str) and self.table_names.strip():
+            self.log.warning(
+                "table_names must be a list of table names, got the string %r. "
+                "The generated SQL is not checked against table_names and datasource_config.",
+                self.table_names,
+            )
+            return []
+        names = [] if isinstance(self.table_names, str) else list(self.table_names or [])
+        if not names and self._has_table_names:
+            self.log.warning(
+                "table_names is empty (%r), so the generated SQL is not checked against it. "
+                "Fix the value it renders from, or omit table_names.",
+                self.table_names,
+            )
+        if self.datasource_config:
+            names.append(self.datasource_config.table_name)
+        if not names:
+            return []
+        if self._resolved_dialect is None and not self._dialect_readings:
+            self.log.warning(
+                "No SQL dialect could be resolved from dialect=%r or db_conn_id=%r, so the generated SQL "
+                "is not checked against table_names and datasource_config. Set dialect to check it.",
+                self.dialect,
+                self.db_conn_id,
+            )
+            return []
+        for name in names:
+            if not isinstance(name, str):
+                self.log.warning(
+                    "table_names entries must be strings, got %r. The generated SQL is not checked "
+                    "against table_names and datasource_config.",
+                    name,
+                )
+                return []
+            schema, _, table = name.rpartition(".")
+            if not table or "." in schema or name.startswith("."):
+                self.log.warning(
+                    "Only 'table' or 'schema.table' names can be compared, got %r. The generated SQL "
+                    "is not checked against table_names and datasource_config.",
+                    name,
+                )
+                return []
+        return names
 
     def _require_dialect(self) -> None:
         """Refuse to enforce ``allowed_tables`` without a dialect, which could misread the SQL."""
@@ -375,6 +529,12 @@ class LLMSQLQueryOperator(LLMOperator):
     def _introspect_schemas(self) -> str:
         """Build schema context by introspecting tables via the database hook."""
         parts: list[str] = []
+        if isinstance(self.table_names, str) and self.table_names:
+            self.log.warning(
+                "table_names is the string %r, not a list, so each of its characters is looked up as a "
+                "table name. Pass a list of table names.",
+                self.table_names,
+            )
         for table in self.table_names or []:
             columns = self.db_hook.get_table_schema(table)  # type: ignore[union-attr]
             if not columns:

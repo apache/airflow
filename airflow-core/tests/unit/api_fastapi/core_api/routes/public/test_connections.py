@@ -1653,6 +1653,112 @@ class TestAsyncConnectionTest(TestConnectionEndpoint):
         assert response.status_code == 202
 
     @mock.patch.dict(os.environ, {"AIRFLOW__CORE__TEST_CONNECTION": "Enabled"})
+    def test_post_tests_the_stored_connection_when_only_its_id_is_sent(self, test_client, session):
+        stored = {
+            "conn_type": "postgres",
+            "host": TEST_CONN_HOST,
+            "login": TEST_CONN_LOGIN,
+            "password": "stored-password",
+            "schema": TEST_CONN_SCHEMA,
+            "port": TEST_CONN_PORT,
+            "extra": '{"api_key": "stored-key"}',
+        }
+        session.add(Connection(conn_id=TEST_CONN_ID, **stored))
+        session.commit()
+
+        response = test_client.post(
+            "/connections/enqueue-test", json={"connection_id": TEST_CONN_ID, "queue": "gpu_workers"}
+        )
+
+        assert response.status_code == 202
+        assert response.json().keys() == {"token", "connection_id", "state"}
+        ct = session.scalar(select(ConnectionTestRequest).filter_by(token=response.json()["token"]))
+        assert {name: getattr(ct, name) for name in stored} == stored
+        assert ct.queue == "gpu_workers"
+        assert ct.commit_on_success is False
+
+    @conf_vars({("core", "multi_team"): "True"})
+    @mock.patch.dict(os.environ, {"AIRFLOW__CORE__TEST_CONNECTION": "Enabled"})
+    @pytest.mark.parametrize("send_team", [True, False])
+    def test_post_tests_the_stored_connection_of_a_team(self, test_client, session, testing_team, send_team):
+        self.create_connection(team_name=testing_team.name)
+        body = {"connection_id": TEST_CONN_ID, **({"team_name": testing_team.name} if send_team else {})}
+
+        response = test_client.post("/connections/enqueue-test", json=body)
+
+        assert response.status_code == 202
+        ct = session.scalar(select(ConnectionTestRequest).filter_by(token=response.json()["token"]))
+        assert ct.host == TEST_CONN_HOST
+        assert ct.team_name == testing_team.name
+
+    @mock.patch("airflow.api_fastapi.core_api.routes.public.connections.get_auth_manager", autospec=True)
+    @mock.patch.dict(os.environ, {"AIRFLOW__CORE__TEST_CONNECTION": "Enabled"})
+    def test_post_unreadable_stored_connection_is_indistinguishable_from_missing(
+        self, mock_get_auth_manager, test_client, session
+    ):
+        mock_auth_manager = mock.create_autospec(BaseAuthManager, instance=True)
+        mock_get_auth_manager.return_value = mock_auth_manager
+        mock_auth_manager.is_authorized_connection.side_effect = lambda *, method, details, user: (
+            method == "POST"
+        )
+
+        missing_response = test_client.post("/connections/enqueue-test", json={"connection_id": TEST_CONN_ID})
+        self.create_connection()
+        unreadable_response = test_client.post(
+            "/connections/enqueue-test", json={"connection_id": TEST_CONN_ID}
+        )
+
+        assert missing_response.status_code == unreadable_response.status_code == 404
+        assert missing_response.json() == unreadable_response.json()
+        assert session.scalar(select(ConnectionTestRequest)) is None
+
+    @mock.patch("airflow.api_fastapi.core_api.routes.public.connections.get_auth_manager", autospec=True)
+    @mock.patch.dict(os.environ, {"AIRFLOW__CORE__TEST_CONNECTION": "Enabled"})
+    def test_post_reading_a_stored_connection_does_not_allow_testing_it(
+        self, mock_get_auth_manager, test_client, session
+    ):
+        self.create_connection()
+        mock_auth_manager = mock.create_autospec(BaseAuthManager, instance=True)
+        mock_get_auth_manager.return_value = mock_auth_manager
+        mock_auth_manager.is_authorized_connection.side_effect = lambda *, method, details, user: (
+            method == "GET"
+        )
+
+        response = test_client.post("/connections/enqueue-test", json={"connection_id": TEST_CONN_ID})
+
+        assert response.status_code == 403
+        assert session.scalar(select(ConnectionTestRequest)) is None
+
+    @pytest.mark.parametrize(
+        ("body", "message"),
+        [
+            pytest.param({"commit_on_success": True}, "`commit_on_success` needs", id="commit-stored"),
+            pytest.param({"host": TEST_CONN_HOST}, "`conn_type` is required", id="no-conn-type"),
+            pytest.param({"conn_type": None}, "`conn_type` is required", id="null-conn-type"),
+            pytest.param({"conn_type": "fs", "password": "***"}, "masked values", id="masked-password"),
+            pytest.param(
+                {"conn_type": "fs", "extra": json.dumps({"auth": {"token": "Bearer ***"}})},
+                "masked values",
+                id="masked-extra",
+            ),
+            pytest.param(
+                {"conn_type": "fs", "password": "***", "commit_on_success": True},
+                "masked values",
+                id="masked-password-commit",
+            ),
+        ],
+    )
+    @mock.patch.dict(os.environ, {"AIRFLOW__CORE__TEST_CONNECTION": "Enabled"})
+    def test_post_rejects_an_incomplete_or_masked_connection(self, test_client, session, body, message):
+        self.create_connection()
+
+        response = test_client.post("/connections/enqueue-test", json={"connection_id": TEST_CONN_ID, **body})
+
+        assert response.status_code == 422
+        assert message in response.text
+        assert session.scalar(select(ConnectionTestRequest)) is None
+
+    @mock.patch.dict(os.environ, {"AIRFLOW__CORE__TEST_CONNECTION": "Enabled"})
     def test_get_status_returns_pending(self, test_client, session):
         """GET /connections/enqueue-test/{token} returns current status."""
         post_response = test_client.post("/connections/enqueue-test", json=self.TEST_REQUEST_BODY)

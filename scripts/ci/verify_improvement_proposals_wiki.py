@@ -451,6 +451,8 @@ def build_slack_payload(problems: list[str], run_url: str | None) -> dict:
             sections.append(line)
     return {
         "channel": SLACK_CHANNEL,
+        "unfurl_links": False,
+        "unfurl_media": False,
         "text": f":warning: AIP/ADIP wiki consistency check found {len(problems)} problem(s)",
         "blocks": [{"type": "section", "text": {"type": "mrkdwn", "text": text}} for text in sections],
     }

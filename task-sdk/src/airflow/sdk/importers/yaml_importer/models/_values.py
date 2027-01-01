@@ -23,6 +23,7 @@ import copy
 import datetime
 from typing import TYPE_CHECKING, Annotated, Any, ClassVar, NamedTuple
 
+import attrs
 from pydantic import (
     AliasChoices,
     BaseModel,
@@ -708,7 +709,8 @@ class ArgRef(_BuildsOwnFieldValue, _MarkerRef):
     An argument of an enclosing group, as its ``with:`` binds it.
 
     This is replaced by the bound value once the document's structure is
-    resolved, so it is never built.
+    resolved, or by a reference to the argument if its group maps it, so it is
+    never built.
     """
 
     _marker_keys = (ARG_KEY,)
@@ -756,6 +758,53 @@ class ArgRef(_BuildsOwnFieldValue, _MarkerRef):
 
     def as_operator_argument(self, ctx: ArgumentContext, *, rendered: bool) -> Never:
         raise TypeError(f"$arg {self.name!r} was not replaced by its bound value")
+
+
+@attrs.frozen
+class MappedArgRef:
+    """
+    An argument of a mapped group, read by a task inside it.
+
+    Each instance of the group has its own value, known only when a task
+    reads it. A ``$arg`` to a mapped argument is replaced by this, which has
+    no spelling of its own in a document.
+    """
+
+    group_id: str
+    """The mapped group's id in the Dag."""
+    name: str
+    """The argument's name in the group's ``with:``."""
+    source_refs: list[XComRef]
+    """What the group expands over, which a task reading this depends on."""
+    missing_from: list[int] = attrs.field(factory=list)
+    """
+    Indexes of the elements of the group's literal ``$expand`` list that
+    lack this argument.
+    """
+
+    def build_marker_flags(self) -> _MarkerFlags:
+        return _MarkerFlags(needs_render=True, has_marker=True)  # Resolved as a field renders, as $x is.
+
+    def iter_dependency_task_ids(self) -> Iterator[str]:
+        return (ref.target for ref in self.source_refs)
+
+    def iter_xcom_refs(self) -> Iterator[XComRef]:
+        return iter(self.source_refs)
+
+    def get_run_binding_error(self, *, top_level: bool = True) -> str | None:
+        # A stub's bindings are checked against every literal element when the Dag is serialized.
+        if self.missing_from:
+            return (
+                f"$arg {self.name!r} of mapped group {self.group_id!r} is missing from literal $expand "
+                f"element(s) {self.missing_from}; a 'run:' task needs every element to have it"
+            )
+        return None
+
+    def as_operator_argument(self, ctx: ArgumentContext, *, rendered: bool) -> Any:
+        return ctx.build_mapped_argument(self)
+
+    def as_field_argument(self, ctx: ArgumentContext, coerce: Callable[[Any], Any], *, rendered: bool) -> Any:
+        return ctx.build_mapped_argument(self)
 
 
 def _is_reserved_key(key: Any) -> bool:
