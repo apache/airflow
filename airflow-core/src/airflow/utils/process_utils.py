@@ -270,11 +270,15 @@ def execute_interactive(cmd: list[str], **kwargs) -> None:
                     output_data = os.read(primary_fd, 10240)
                     if output_data:
                         os.write(pty.STDOUT_FILENO, output_data)
+            exit_code = proc.wait()
     finally:
         # restore tty settings back
         signal.signal(signal.SIGINT, old_sigint_handler)
         signal.signal(signal.SIGWINCH, old_winch_handler)
         termios.tcsetattr(sys.stdin, termios.TCSADRAIN, old_tty)
+
+    if exit_code != 0:
+        raise subprocess.CalledProcessError(exit_code, cmd)
 
 
 def kill_child_processes_by_pids(pids_to_kill: list[int], timeout: int = 5) -> None:
