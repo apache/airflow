@@ -3809,6 +3809,9 @@ class TestKubernetesJobWatcher:
             "InvalidImageName",
         ]
         self.kube_client = mock.MagicMock(spec=[*CORE_V1_API_SPEC, "kube_client_request_args"])
+        self.kube_client.list_namespaced_pod.return_value = k8s.V1PodList(
+            metadata=k8s.V1ListMeta(resource_version="400"), items=[]
+        )
         self.core_annotations = {
             "dag_id": "dag",
             "task_id": "task",
@@ -3853,7 +3856,7 @@ class TestKubernetesJobWatcher:
                 "kube_client": self.kube_client,
                 "query_kwargs": {
                     "label_selector": "airflow-worker=123,airflow_executor_done!=True",
-                    "resource_version": "0",
+                    "resource_version": "400",
                     "_request_timeout": 30,
                     "timeout_seconds": 3600,
                 },
@@ -4223,14 +4226,14 @@ class TestKubernetesJobWatcher:
         self, mock_get_kube_client: mock.MagicMock, mock_sleep: mock.MagicMock
     ) -> None:
         self.pod.status.phase = "Running"
+        mock_get_kube_client.return_value = self.kube_client
 
         def timed_out_watch() -> Iterator[dict[str, Any]]:
-            # A watch from "0" opens with ADDED events that carry each pod's own, older version.
-            for event_type, resource_version in (("ADDED", "300"), ("MODIFIED", "500"), ("ADDED", "600")):
+            for event_type, resource_version in (("MODIFIED", "500"), ("ADDED", "600")):
                 pod = copy.deepcopy(self.pod)
                 pod.metadata.resource_version = resource_version
                 yield {"type": event_type, "object": pod}
-            raise ReadTimeoutError(pool=None, url=None, message="Read timed out.")
+            raise ReadTimeoutError(HTTPConnectionPool("localhost"), None, "Read timed out.")
 
         with mock.patch.object(
             KubernetesJobWatcher,
@@ -4241,7 +4244,54 @@ class TestKubernetesJobWatcher:
             with pytest.raises(SystemError, match="sentinel"):
                 self.watcher.run()
 
-        assert mock_pod_events.call_args_list[1].kwargs["query_kwargs"]["resource_version"] == "500"
+        watch_calls = mock_pod_events.call_args_list
+        assert [call.kwargs["query_kwargs"]["resource_version"] for call in watch_calls] == ["400", "600"]
+
+    @mock.patch(
+        "airflow.providers.cncf.kubernetes.executors.kubernetes_executor_utils.time.sleep", autospec=True
+    )
+    @mock.patch(
+        "airflow.providers.cncf.kubernetes.executors.kubernetes_executor_utils._get_executor_kube_client",
+        autospec=True,
+    )
+    def test_read_timeout_before_any_change_resumes_from_list_version(
+        self, mock_get_kube_client: mock.MagicMock, mock_sleep: mock.MagicMock
+    ) -> None:
+        # A listed pod gets the same handling as an ADDED event, container statuses included.
+        self.pod.status.container_statuses = [
+            k8s.V1ContainerStatus(
+                name="base",
+                image="airflow",
+                image_id="",
+                ready=False,
+                restart_count=0,
+                state=k8s.V1ContainerState(
+                    waiting=k8s.V1ContainerStateWaiting(reason="CreateContainerConfigError")
+                ),
+            )
+        ]
+        self.kube_client.api_client = ApiClient()
+        self.kube_client.list_namespaced_pod.return_value = k8s.V1PodList(
+            metadata=k8s.V1ListMeta(resource_version="400"), items=[self.pod]
+        )
+        mock_get_kube_client.return_value = self.kube_client
+
+        def quiet_watch() -> Iterator[dict[str, Any]]:
+            yield from ()
+            raise ReadTimeoutError(HTTPConnectionPool("localhost"), None, "Read timed out.")
+
+        with mock.patch.object(
+            KubernetesJobWatcher,
+            "_pod_events",
+            autospec=True,
+            side_effect=[quiet_watch(), SystemError("sentinel")],
+        ) as mock_pod_events:
+            with pytest.raises(SystemError, match="sentinel"):
+                self.watcher.run()
+
+        watch_calls = mock_pod_events.call_args_list
+        assert [call.kwargs["query_kwargs"]["resource_version"] for call in watch_calls] == ["400", "400"]
+        self.assert_watcher_queue_called_once_with_state(State.FAILED)
 
     @mock.patch(
         "airflow.providers.cncf.kubernetes.executors.kubernetes_executor_utils._get_executor_kube_client",
@@ -4251,15 +4301,32 @@ class TestKubernetesJobWatcher:
         self, mock_get_kube_client: mock.MagicMock
     ) -> None:
         self.watcher.resource_version = "500"
-        expired = ApiException(status=410, reason="Expired: too old resource version: 500 (900)")
+        self.kube_client.list_namespaced_pod.return_value = k8s.V1PodList(
+            metadata=k8s.V1ListMeta(resource_version="900"), items=[]
+        )
+        mock_get_kube_client.return_value = self.kube_client
 
-        with mock.patch.object(
-            KubernetesJobWatcher, "_pod_events", autospec=True, side_effect=[expired, SystemError("sentinel")]
-        ) as mock_pod_events:
+        def expired_watch() -> Iterator[dict[str, Any]]:
+            # The client raises the 410 while the stream is read, not when it is created.
+            yield from ()
+            raise ApiException(status=410, reason="Expired: too old resource version: 500 (900)")
+
+        with mock.patch(
+            "airflow.providers.cncf.kubernetes.executors.kubernetes_executor_utils.watch", autospec=True
+        ) as mock_watch:
+            mock_stream = mock_watch.Watch.return_value.stream
+            mock_stream.side_effect = [expired_watch(), SystemError("sentinel")]
             with pytest.raises(SystemError, match="sentinel"):
                 self.watcher.run()
 
-        assert mock_pod_events.call_args_list[1].kwargs["query_kwargs"]["resource_version"] == "0"
+        assert [call.kwargs["resource_version"] for call in mock_stream.call_args_list] == ["500", "900"]
+        self.kube_client.list_namespaced_pod.assert_called_once_with(
+            "airflow",
+            label_selector="airflow-worker=123,airflow_executor_done!=True",
+            resource_version="0",
+            _request_timeout=30,
+            timeout_seconds=3600,
+        )
 
     @pytest.mark.parametrize(
         ("state_reasons", "expected_result"),
