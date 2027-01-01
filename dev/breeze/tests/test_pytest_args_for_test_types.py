@@ -170,6 +170,7 @@ def _find_all_integration_folders() -> list[str]:
                 "airflow-core/tests/unit/hooks",
                 "airflow-core/tests/unit/io",
                 "airflow-core/tests/unit/listeners",
+                "airflow-core/tests/unit/local_run",
                 "airflow-core/tests/unit/logging",
                 "airflow-core/tests/unit/macros",
                 "airflow-core/tests/unit/migrations",
