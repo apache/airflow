@@ -507,7 +507,8 @@ throws, as it does for Python's ``@teardown`` decorator, and so does ``onFailure
 that is not a teardown, as Python's ``on_failure_fail_dagrun`` setter does. As in Python, a task after a setup
 must keep the ``all_success`` trigger rule unless it is a teardown; serializing the Dag throws otherwise. A loop
 body cannot hold a setup or a teardown, as ADR-0023 decides; finishing the Dag's definition throws otherwise,
-before it is serialized. The Dag processor does not check these rules.
+before it is serialized. The Dag processor also checks the ``all_success``, ``onFailureFailDagrun`` and loop
+body rules.
 
 In a task group, an edge out of the group leaves from its last tasks that are not teardowns, so a group's teardown
 runs beside what follows the group. A group has none when each of its last tasks is a teardown that follows only

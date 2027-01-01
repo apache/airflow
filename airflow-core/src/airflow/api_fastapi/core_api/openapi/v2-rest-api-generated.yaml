@@ -2114,8 +2114,15 @@ paths:
       tags:
       - Connection
       summary: Enqueue Connection Test
-      description: Enqueue a connection test for deferred execution on a worker; returns
-        a polling token.
+      description: 'Enqueue a connection test for deferred execution on a worker;
+        returns a polling token.
+
+
+        Send ``connection_id`` without any other connection field to test the connection
+        stored in the
+
+        metadata database as it is, or the connection''s fields to test it exactly
+        as given.'
       operationId: enqueue_connection_test
       security:
       - OAuth2PasswordBearer: []
@@ -2145,6 +2152,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/HTTPExceptionResponse'
           description: Forbidden
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPExceptionResponse'
+          description: Not Found
         '409':
           content:
             application/json:
@@ -15468,7 +15481,9 @@ components:
           pattern: ^[\w.-]+$
           title: Connection Id
         conn_type:
-          type: string
+          anyOf:
+          - type: string
+          - type: 'null'
           title: Conn Type
         description:
           anyOf:
@@ -15535,7 +15550,6 @@ components:
       type: object
       required:
       - connection_id
-      - conn_type
       title: ConnectionTestRequestBody
       description: 'Request body for enqueueing a connection test on a worker.
 
