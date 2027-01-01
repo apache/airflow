@@ -4165,6 +4165,8 @@ def build_slack_payload(
         texts = [*texts[: SLACK_MAX_BLOCKS - 1], f"_{hidden} more sections are in the <{run_url}|run log>._"]
     return {
         "channel": channel,
+        "unfurl_links": False,
+        "unfurl_media": False,
         "text": "Fork CI monitor needs attention",
         "blocks": [{"type": "section", "text": {"type": "mrkdwn", "text": text}} for text in texts],
     }

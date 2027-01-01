@@ -125,6 +125,7 @@ from airflow.sdk.execution_time.task_runner import (
     RuntimeTaskInstance,
     _run_execute_callable,
 )
+from airflow.sdk.execution_time.timeout import TimeoutPosix
 from airflow.sdk.execution_time.xcom import XCom
 from airflow.triggers.base import BaseTrigger
 
@@ -482,10 +483,7 @@ FIRED_CALLBACKS: list = []
 
 class MockCallbackTimeoutOperator(BaseAsyncOperator):
     """
-    Async operator in which the parent's execution timeout strikes; records which callback fired.
-
-    Async, because the parent's limit lands on the main thread, where async operators run; a sync
-    operator raising ``AirflowTaskTimeout`` in its worker thread raised its own.
+    Async operator that raises ``AirflowTaskTimeout`` for callback tests under a simulated parent timeout.
     """
 
     template_fields = ()
@@ -642,7 +640,7 @@ class TestIterableOperator:
             expand_input = ListOfDictsExpandInput(actual)
             iterable_op = create_iterable_operator(dag, expand_input)
 
-            assert _items(iterable_op.expand_input) == expected
+            assert [item.kwargs for item in _items(iterable_op.expand_input)] == expected
 
     @pytest.mark.parametrize(
         ("actual", "expected"),
@@ -669,7 +667,7 @@ class TestIterableOperator:
             expand_input = DictOfListsExpandInput(actual)
             iterable_op = create_iterable_operator(dag, expand_input)
 
-            assert _items(iterable_op.expand_input) == expected
+            assert [item.kwargs for item in _items(iterable_op.expand_input)] == expected
 
     def test_task_type(self):
         """
@@ -1087,7 +1085,10 @@ class TestIterableOperator:
                 context["ti"].try_number = 2
                 context["ti"].max_tries = 1
                 monkeypatch.setattr(MockAttemptOperator, "times_out_on", {2})
-                with pytest.raises(AirflowTaskTimeout):
+                with (
+                    patch.object(TimeoutPosix, "has_timed_out", autospec=True, return_value=True),
+                    pytest.raises(AirflowTaskTimeout),
+                ):
                     iterable_op.execute(context=context)
 
                 context["ti"].try_number = 3
@@ -1734,7 +1735,7 @@ class TestIterableOperator:
             with mock_context(task=iterable_op) as context:
                 context["task_state_store"].set("offset", "parents")
                 context["task_state_store"].set("offset_1", 7)
-                task = run_of(iterable_op, context).unmapper.unmap(1, {"offset": template})
+                task = run_of(iterable_op, context).unmapper.unmap(1, {"offset": template}, ())
 
         assert task.task.offset == "7"
 
@@ -2205,7 +2206,7 @@ class TestIterableOperator:
                 ),
             ):
                 run = run_of(iterable_op, context, trust_checkpoints=True)
-                task = run.unmapper.unmap(0, {"arg1": 1})
+                task = run.unmapper.unmap(0, {"arg1": 1}, ())
                 leave_checkpoint(
                     run,
                     task,
@@ -2296,39 +2297,68 @@ class TestIterableOperator:
             with mock_context(task=iterable_op) as context:
                 context["ti"].try_number = 1
                 context["ti"].max_tries = 3
-                with pytest.raises(AirflowTaskTimeout):
+                with (
+                    patch.object(TimeoutPosix, "has_timed_out", autospec=True, return_value=True),
+                    pytest.raises(AirflowTaskTimeout),
+                ):
                     iterable_op.execute(context=context)
 
         assert FIRED_CALLBACKS == ["retry"]
 
-    def test_a_sync_indexed_tasks_own_timeout_is_its_failure(self):
+    @pytest.mark.parametrize("is_async", [False, True], ids=["sync", "async"])
+    def test_an_indexed_tasks_own_timeout_is_its_failure(self, is_async, mock_supervisor_comms):
         """
-        A sync operator may raise ``AirflowTaskTimeout`` itself, as a hook that gave up waiting does.
-        In its worker thread the parent's limit never strikes, so that is the indexed task's own failure, as
-        it is the mapped task instance's under ``.expand()``: the sibling runs, nothing is killed, and
-        the task fails with it as with any failed indexed task.
+        An operator, sync or async, may raise ``AirflowTaskTimeout`` itself, as a hook that gave up
+        waiting does. When the parent's timeout handler has not fired, that is the indexed task's
+        own failure, as it is the mapped task instance's under ``.expand()``: the sibling runs,
+        nothing is killed, and the task fails with it as with any failed indexed task.
         """
         killed: list = []
 
-        class GivingUpOperator(MockOperator):
+        class GivingUpSyncOperator(MockOperator):
             def on_kill(self):
                 killed.append(self.arg1)
 
+        class GivingUpAsyncOperator(BaseAsyncOperator):
+            template_fields = ("arg1",)
+
+            def __init__(self, arg1=None, **kwargs):
+                super().__init__(**kwargs)
+                self.arg1 = arg1
+
+            async def aexecute(self, context):
+                if self.arg1 == 1:
+                    raise AirflowTaskTimeout("gave up waiting")
+                return self.arg1
+
+            def on_kill(self):
+                killed.append(self.arg1)
+
+        operator_class: type[BaseOperator]
+        if is_async:
+            operator_class = GivingUpAsyncOperator
+            expand_input = ListOfDictsExpandInput([{"arg1": 1}, {"arg1": 2}])
+        else:
+            operator_class = GivingUpSyncOperator
+            expand_input = ListOfDictsExpandInput(
+                [{"arg1": 1, "raise_exception": AirflowTaskTimeout("gave up waiting")}, {"arg1": 2}]
+            )
+
         with DAG("test_dag") as dag:
-            iterable_op = create_iterable_operator(
+            mapped_op = create_mapped_operator(
                 dag,
-                ListOfDictsExpandInput(
-                    [{"arg1": 1, "raise_exception": AirflowTaskTimeout("gave up waiting")}, {"arg1": 2}]
-                ),
+                expand_input,
                 task_id="own_timeout",
                 iteration_concurrency=1,
-                operator_class=GivingUpOperator,
+                execution_timeout=timedelta(seconds=60),
+                operator_class=operator_class,
             )
+            iterable_op = IterableOperator(operator=mapped_op, expand_input=expand_input, dag=dag)
 
             with mock_context(task=iterable_op) as context:
                 store = context["task_state_store"]
                 with pytest.raises(AirflowTaskTimeout, match="gave up waiting"):
-                    iterable_op.execute(context=context)
+                    _run_execute_callable(context, iterable_op.execute, iterable_op)
 
                 assert store.checkpoint(0)["status"] == "up_for_retry"
                 assert store.checkpoint(1)["status"] == "success"
@@ -2931,7 +2961,7 @@ class TestIterableOperator:
 
             with mock_context(task=iterable_op) as context:
                 run = run_of(iterable_op, context, trust_checkpoints=True)
-                task = run.unmapper.unmap(0, {"arg1": 1, "arg2": 10})
+                task = run.unmapper.unmap(0, {"arg1": 1, "arg2": 10}, ())
                 task.try_number = 2  # checkpoint is only consulted from the second attempt onwards
                 leave_checkpoint(
                     run,
@@ -2963,7 +2993,7 @@ class TestIterableOperator:
 
             with mock_context(task=iterable_op) as context:
                 run = run_of(iterable_op, context, trust_checkpoints=True)
-                task = run.unmapper.unmap(0, {"arg1": 1, "arg2": 10})
+                task = run.unmapper.unmap(0, {"arg1": 1, "arg2": 10}, ())
                 task.try_number = 2  # checkpoint is only consulted from the second attempt onwards
                 leave_checkpoint(
                     run, task, IndexedTaskState(status=TaskInstanceState.UP_FOR_RETRY).serialize()
@@ -3005,7 +3035,7 @@ class TestIterableOperator:
 
             with mock_context(task=iterable_op) as context:
                 run = run_of(iterable_op, context, trust_checkpoints=True)
-                task = run.unmapper.unmap(0, {})
+                task = run.unmapper.unmap(0, {}, ())
 
                 with AsyncAwareExecutor(loop=asyncio.get_running_loop(), max_workers=1) as executor:
                     outcome = await IndexedTaskLifecycle(run, task, executor).run()
@@ -3040,7 +3070,7 @@ class TestIterableOperator:
 
             with mock_context(task=iterable_op) as context:
                 run = run_of(iterable_op, context, trust_checkpoints=True)
-                task = run.unmapper.unmap(0, {})
+                task = run.unmapper.unmap(0, {}, ())
                 task.try_number = 2  # checkpoint is only consulted from the second attempt onwards
                 leave_checkpoint(
                     run,
@@ -3532,7 +3562,7 @@ class TestIterableOperator:
 
             with mock_context(task=iterable_op) as context:
                 run = run_of(iterable_op, context, trust_checkpoints=False)
-                task = run.unmapper.unmap(0, {})
+                task = run.unmapper.unmap(0, {}, ())
 
                 seen_active_during_run = []
 
@@ -3717,10 +3747,57 @@ class TestIterableOperator:
             )
 
             with mock_context(task=iterable_op) as context:
-                with pytest.raises(AirflowTaskTimeout):
+                with (
+                    patch.object(TimeoutPosix, "has_timed_out", autospec=True, return_value=True),
+                    pytest.raises(AirflowTaskTimeout),
+                ):
                     iterable_op.execute(context=context)
 
                 assert context["task_state_store"].checkpoint(0) is None
+
+    def test_the_parents_timeout_striking_inside_an_async_indexed_task_stays_the_parents(
+        self, mock_supervisor_comms
+    ):
+        """
+        Exercise the real ``TimeoutPosix`` signal handler and ``in_flight()`` together when the
+        parent's ``execution_timeout`` fires inside an async indexed task's coroutine.
+        """
+        killed: list = []
+
+        class StruckInsideItsCoroutine(BaseAsyncOperator):
+            template_fields = ("arg1",)
+
+            def __init__(self, arg1=None, **kwargs):
+                super().__init__(**kwargs)
+                self.arg1 = arg1
+
+            async def aexecute(self, context):
+                if self.arg1 == 1:
+                    await asyncio.sleep(0.05)
+                    signal.raise_signal(signal.SIGALRM)
+                await asyncio.sleep(30)
+
+            def on_kill(self):
+                killed.append(self.arg1)
+
+        with DAG("test_dag") as dag:
+            expand_input = ListOfDictsExpandInput([{"arg1": 1}, {"arg1": 2}])
+            mapped_op = create_mapped_operator(
+                dag,
+                expand_input,
+                task_id="struck_async",
+                iteration_concurrency=2,
+                execution_timeout=timedelta(seconds=60),
+                operator_class=StruckInsideItsCoroutine,
+            )
+            iterable_op = IterableOperator(operator=mapped_op, expand_input=expand_input, dag=dag)
+
+            with mock_context(task=iterable_op) as context:
+                with pytest.raises(AirflowTaskTimeout, match="Timeout"):
+                    _run_execute_callable(context, iterable_op.execute, iterable_op)
+
+                assert context["task_state_store"].checkpoint(0) is None
+        assert sorted(killed) == [1, 2]
 
     @pytest.mark.asyncio
     async def test_run_indexed_task_lets_a_cancellation_through(self):
@@ -3740,7 +3817,7 @@ class TestIterableOperator:
                 patch.object(MockOperator, "execute", run_until_released),
             ):
                 run = run_of(iterable_op, context)
-                task = run.unmapper.unmap(0, {"arg1": 1})
+                task = run.unmapper.unmap(0, {"arg1": 1}, ())
 
                 with AsyncAwareExecutor(loop=asyncio.get_running_loop(), max_workers=1) as executor:
                     running = asyncio.ensure_future(IndexedTaskLifecycle(run, task, executor).run())
@@ -4157,7 +4234,7 @@ class TestIndexedTaskUnmapper:
             with mock_context(task=iterable_op) as context:
                 run = run_of(iterable_op, context)
                 assert run.unmapper.do_xcom_push is True
-                run.unmapper.unmap(0, {"arg1": 1})
+                run.unmapper.unmap(0, {"arg1": 1}, ())
         assert run.unmapper.do_xcom_push is False
 
     @pytest.mark.parametrize(
@@ -4169,6 +4246,12 @@ class TestIndexedTaskUnmapper:
                 id="from-upstream",
             ),
             pytest.param(DictOfListsExpandInput({"arg1": ["{{ 7*7 }}"]}), "49", id="literal"),
+            pytest.param(
+                ListOfDictsExpandInput(make_xcom_arg([{"arg1": "{{ 7*7 }}"}])),
+                "{{ 7*7 }}",
+                id="kwargs-from-upstream",
+            ),
+            pytest.param(ListOfDictsExpandInput([{"arg1": "{{ 7*7 }}"}]), "49", id="kwargs-literal"),
         ],
     )
     def test_a_value_an_upstream_returned_is_not_rendered(self, expand_input, expected):
@@ -4176,7 +4259,7 @@ class TestIndexedTaskUnmapper:
         with DAG("test_dag") as dag:
             iterable_op = create_iterable_operator(dag, expand_input)
             with mock_context(task=iterable_op) as context:
-                task = run_of(iterable_op, context).unmapper.unmap(0, {"arg1": "{{ 7*7 }}"})
+                task = run_of(iterable_op, context).unmapper.unmap(0, *_items(expand_input)[0])
         assert task.task.arg1 == expected
 
     class _StrArgOperator(MockOperator):
@@ -4196,15 +4279,44 @@ class TestIndexedTaskUnmapper:
         with DAG("test_dag") as dag:
             iterable_op = create_iterable_operator(dag, expand_input, operator_class=self._StrArgOperator)
             with mock_context(task=iterable_op) as context:
-                task = run_of(iterable_op, context).unmapper.unmap(0, _items(expand_input)[0])
+                task = run_of(iterable_op, context).unmapper.unmap(0, *_items(expand_input)[0])
         assert task.task.arg1 == "{{ 7*7 }}"
+
+    @pytest.mark.parametrize(
+        ("index", "expected"),
+        [
+            pytest.param(0, "49", id="literal-dict"),
+            pytest.param(1, "{{ 7*7 }}", id="upstream-dict"),
+        ],
+    )
+    def test_iterate_kwargs_renders_only_literal_dicts(self, index, expected):
+        with DAG("test_dag") as dag:
+            expand_input = ListOfDictsExpandInput(
+                [{"arg1": "{{ 7*7 }}"}, make_xcom_arg({"arg1": "{{ 7*7 }}"})]
+            )
+            iterable_op = create_iterable_operator(dag, expand_input)
+            with mock_context(task=iterable_op) as context:
+                task = run_of(iterable_op, context).unmapper.unmap(index, *_items(expand_input)[index])
+        assert task.task.arg1 == expected
+
+    def test_a_decorated_iterate_kwargs_upstream_dict_is_not_rendered(self):
+        with DAG("test_dag"):
+
+            @task_decorator
+            def work(x):
+                pass
+
+            iterable_op = work.iterate_kwargs(make_xcom_arg([{"x": "{{ 7*7 }}"}])).operator
+            with mock_context(task=iterable_op) as context:
+                task = run_of(iterable_op, context).unmapper.unmap(0, *_items(iterable_op.expand_input)[0])
+        assert task.task.op_kwargs == {"x": "{{ 7*7 }}"}
 
     def test_an_upstream_output_in_a_literal_iterate_kwargs_row_is_resolved(self):
         with DAG("test_dag") as dag:
             expand_input = ListOfDictsExpandInput([{"arg1": make_xcom_arg("{{ 7*7 }}")}])
             iterable_op = create_iterable_operator(dag, expand_input)
             with mock_context(task=iterable_op) as context:
-                task = run_of(iterable_op, context).unmapper.unmap(0, _items(expand_input)[0])
+                task = run_of(iterable_op, context).unmapper.unmap(0, *_items(expand_input)[0])
         assert task.task.arg1 == "{{ 7*7 }}"  # Resolved when the field renders, as when passed directly.
 
     class _RenamingOperator(BaseOperator):
@@ -4225,7 +4337,7 @@ class TestIndexedTaskUnmapper:
         with DAG("test_dag") as dag:
             iterable_op = create_iterable_operator(dag, expand_input, operator_class=self._RenamingOperator)
             with mock_context(task=iterable_op) as context:
-                task = run_of(iterable_op, context).unmapper.unmap(0, _items(expand_input)[0])
+                task = run_of(iterable_op, context).unmapper.unmap(0, *_items(expand_input)[0])
         assert task.task.source == "{{ 7*7 }}"
 
     def test_a_partial_value_holding_the_object_an_upstream_returned_is_rendered(self):
@@ -4236,7 +4348,7 @@ class TestIndexedTaskUnmapper:
             )
             iterable_op._operator.partial_kwargs["arg2"] = template
             with mock_context(task=iterable_op) as context:
-                task = run_of(iterable_op, context).unmapper.unmap(0, {"arg1": template})
+                task = run_of(iterable_op, context).unmapper.unmap(0, {"arg1": template}, ("arg1",))
         assert task.task.arg1 == "{{ 7*7 }}"
         assert task.task.arg2 == "49"
 
@@ -4250,7 +4362,7 @@ class TestIndexedTaskUnmapper:
 
             iterable_op = work.partial(y=template).iterate(x=make_xcom_arg([template])).operator
             with mock_context(task=iterable_op) as context:
-                task = run_of(iterable_op, context).unmapper.unmap(0, {"op_kwargs": {"x": template}})
+                task = run_of(iterable_op, context).unmapper.unmap(0, {"op_kwargs": {"x": template}}, ("x",))
         assert task.task.op_kwargs == {"x": "{{ 7*7 }}", "y": "49"}
 
     def test_an_object_rendered_in_place_from_the_partial_kwargs_is_each_indexs_own(self):
@@ -4268,7 +4380,7 @@ class TestIndexedTaskUnmapper:
             iterable_op._operator.partial_kwargs["arg2"] = [shared]
             with mock_context(task=iterable_op) as context:
                 unmapper = run_of(iterable_op, context).unmapper
-                tasks = [unmapper.unmap(index, {"arg1": arg1}) for index, arg1 in enumerate(["eu", "us"])]
+                tasks = [unmapper.unmap(index, {"arg1": arg1}, ()) for index, arg1 in enumerate(["eu", "us"])]
 
         assert [task.task.arg2[0].value for task in tasks] == ["eu", "us"]
         assert shared.value == "{{ task.arg1 }}"
@@ -4299,7 +4411,7 @@ class TestIndexedTaskUnmapper:
             iterable_op._operator.partial_kwargs["arg2"] = [shared]
             with mock_context(task=iterable_op) as context:
                 unmapper = run_of(iterable_op, context).unmapper
-                tasks = [unmapper.unmap(index, {"arg1": arg1}) for index, arg1 in enumerate(["eu", "us"])]
+                tasks = [unmapper.unmap(index, {"arg1": arg1}, ()) for index, arg1 in enumerate(["eu", "us"])]
 
         assert [task.task.arg2[0].value for task in tasks] == ["eu", "us"]
         assert shared.value == "{{ task.arg1 }}"
@@ -4323,7 +4435,7 @@ class TestIndexedTaskUnmapper:
             iterable_op._operator.partial_kwargs["arg3"] = lock
             with mock_context(task=iterable_op) as context:
                 unmapper = run_of(iterable_op, context).unmapper
-                tasks = [unmapper.unmap(index, {"arg1": arg1}) for index, arg1 in enumerate(["eu", "us"])]
+                tasks = [unmapper.unmap(index, {"arg1": arg1}, ()) for index, arg1 in enumerate(["eu", "us"])]
 
         assert all(task.task.arg2[0] is holder for task in tasks)
         assert all(task.task.arg3 is lock for task in tasks)
@@ -4343,7 +4455,7 @@ class TestIndexedTaskUnmapper:
             iterable_op._operator.partial_kwargs["arg2"] = lock
             with mock_context(task=iterable_op) as context:
                 unmapper = run_of(iterable_op, context).unmapper
-                tasks = [unmapper.unmap(index, {"arg1": arg1}) for index, arg1 in enumerate(["eu", "us"])]
+                tasks = [unmapper.unmap(index, {"arg1": arg1}, ()) for index, arg1 in enumerate(["eu", "us"])]
 
         assert all(task.task.arg2 is lock for task in tasks)
 
@@ -4363,7 +4475,7 @@ class TestIndexedTaskUnmapper:
             iterable_op._operator.partial_kwargs["arg2"] = [shared]
             with mock_context(task=iterable_op) as context:
                 unmapper = run_of(iterable_op, context).unmapper
-                tasks = [unmapper.unmap(index, {"arg1": arg1}) for index, arg1 in enumerate(["eu", "us"])]
+                tasks = [unmapper.unmap(index, {"arg1": arg1}, ()) for index, arg1 in enumerate(["eu", "us"])]
 
         assert [task.task.arg2[0].value for task in tasks] == ["eu", "us"]
         assert all(task.task.arg2[0].lock is lock for task in tasks)
@@ -4378,7 +4490,7 @@ class TestIndexedTaskUnmapper:
             iterable_op._operator.partial_kwargs["arg2"] = [shared, lock]
             with mock_context(task=iterable_op) as context:
                 unmapper = run_of(iterable_op, context).unmapper
-                tasks = [unmapper.unmap(index, {"arg1": arg1}) for index, arg1 in enumerate(["eu", "us"])]
+                tasks = [unmapper.unmap(index, {"arg1": arg1}, ()) for index, arg1 in enumerate(["eu", "us"])]
 
         assert [task.task.arg2[0].value for task in tasks] == ["eu", "us"]
         assert all(task.task.arg2[1] is lock for task in tasks)
@@ -4399,7 +4511,7 @@ class TestIndexedTaskUnmapper:
             with mock_context(task=iterable_op) as context:
                 unmapper = run_of(iterable_op, context).unmapper
                 tasks = [
-                    unmapper.unmap(index, {"op_kwargs": {"x": x}}) for index, x in enumerate(["eu", "us"])
+                    unmapper.unmap(index, {"op_kwargs": {"x": x}}, ()) for index, x in enumerate(["eu", "us"])
                 ]
 
         assert [task.task.op_kwargs["env"].value for task in tasks] == ["eu", "us"]
@@ -4758,7 +4870,7 @@ class TestAKillSticks:
                     if task.index == 0:
                         item_0_done.set()
 
-                def unmap_and_kill(unmapper, index, mapped_kwargs):
+                def unmap_and_kill(unmapper, index, mapped_kwargs, resolved_keys):
                     # Indexed tasks reach this read in the order their worker threads run it, so the test
                     # sets the order: indexed task 0 runs to its outcome, indexed task 1's read is where
                     # the kill lands, and indexed task 2's read comes after it.
@@ -4768,7 +4880,7 @@ class TestAKillSticks:
                         killed.set()
                     elif index == 2:
                         assert killed.wait(timeout=5)
-                    return unmap(unmapper, index, mapped_kwargs)
+                    return unmap(unmapper, index, mapped_kwargs, resolved_keys)
 
                 with (
                     patch.object(IndexedTaskUnmapper, "unmap", unmap_and_kill),
@@ -5058,7 +5170,7 @@ class TestExecutionTimeoutKillsInFlightIndexedTasks:
         into a failure without a retry and the job would go on. The struck indexed task stays registered and
         the parent
         kills it off the loop with the others. The strike is simulated by the indexed task raising the
-        timeout itself, as the signal handler would inside its coroutine.
+        timeout while ``TimeoutPosix`` reports it as timed out.
         """
 
         class SyncHookOnKill(MockSlowAsyncKillableOperator):
@@ -5082,7 +5194,10 @@ class TestExecutionTimeoutKillsInFlightIndexedTasks:
                 operator_class=SyncHookOnKill,
             )
             with mock_context(task=iterable_op) as context:
-                with pytest.raises(AirflowTaskTimeout):
+                with (
+                    patch.object(TimeoutPosix, "has_timed_out", autospec=True, return_value=True),
+                    pytest.raises(AirflowTaskTimeout),
+                ):
                     iterable_op.execute(context=context)
 
         assert sorted(KILLED_ON_TIMEOUT) == [("async", 1), ("async", 2)]
@@ -7288,7 +7403,7 @@ class TestIterateOverALoopTask:
         passes = [create_runtime_ti(task=iterated) for _ in range(2)]
         for ti in passes:
             run = run_of(iterated, ti.get_template_context())
-            indexed = run.unmapper.unmap(0, {"op_kwargs": {"value": 1}})
+            indexed = run.unmapper.unmap(0, {"op_kwargs": {"value": 1}}, ("value",))
             asyncio.run(run.checkpoints.record(indexed, IndexedTaskState(status=TaskInstanceState.SUCCESS)))
             # The round is not full: what is left is written once the run's loop closed.
             run.checkpoints.batches.flush()

@@ -102,8 +102,9 @@ quotes also reads the file and looks like an ordinary table to the parser; set
 read tables. Setting ``allowed_tables`` adds a second function check: every function
 sqlglot cannot type is rejected unless it is listed in ``allowed_functions``, and a
 listed function is still rejected when it is used as a table source, in ``FROM`` or
-under ``LATERAL``, so ``read_parquet`` cannot be combined with ``allowed_tables``. That
-check rejects only functions sqlglot cannot type; typed syntax such as T-SQL
+under ``LATERAL``, so ``read_parquet`` cannot be combined with ``allowed_tables``. The only
+exception under ``LATERAL`` is the :ref:`dialect-specific generators <allowed-tables-enforcement>`.
+That check rejects only functions sqlglot cannot type; typed syntax such as T-SQL
 ``NEXT VALUE FOR seq`` or Snowflake ``seq.nextval`` still passes, so neither check is
 a guarantee against side-effecting functions. Either way,
 point the connection at a least-privilege role and, where the database supports it,
@@ -600,8 +601,8 @@ Parameters
   the per-engine list of functions that read files, change state, take locks or wait;
   with ``allowed_tables`` set it is also let through the check that rejects functions
   sqlglot does not recognize, but it is still rejected when it is used as a table
-  source, in ``FROM`` or under ``LATERAL``. ``None`` (default) lets nothing through
-  either check.
+  source, except for :ref:`dialect-specific generators <allowed-tables-enforcement>`
+  under ``LATERAL``. ``None`` (default) lets nothing through either check.
 - ``schema``: Default schema/namespace for unqualified table listing and
   introspection. Schema-qualified ``allowed_tables`` entries override it per table.
 - ``allow_writes``: Allow data-modifying SQL (INSERT, UPDATE, DELETE, etc.).
