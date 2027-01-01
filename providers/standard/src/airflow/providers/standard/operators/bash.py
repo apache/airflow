@@ -256,10 +256,9 @@ class BashOperator(BaseOperator):
                     cwd=cwd,
                 )
 
-    @classmethod
-    def _is_inline_command(cls, bash_command: str) -> bool:
+    def _is_inline_command(self, bash_command: str) -> bool:
         """Return True if the bash command is an inline string. False if it's a bash script file."""
-        return not bash_command.endswith(tuple(cls.template_ext))
+        return not bash_command.endswith(tuple(self.template_ext))
 
     def on_kill(self) -> None:
         self.subprocess_hook.send_sigterm()
