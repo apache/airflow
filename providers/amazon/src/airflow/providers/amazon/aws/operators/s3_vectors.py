@@ -302,7 +302,13 @@ class S3VectorsPutVectorsOperator(AwsBaseOperator[AwsBaseHook]):
 
 class S3VectorsQueryVectorsOperator(AwsBaseOperator[AwsBaseHook]):
     """
-    Query vectors by similarity in an Amazon S3 Vectors index.
+    Query vectors in an Amazon S3 Vectors index.
+
+    Specify ``query_vector`` for a vector similarity search, ``query_texts`` for a full-text (BM25)
+    search, or both for a hybrid search whose rankings are fused with Reciprocal Rank Fusion (RRF).
+    Full-text and hybrid searches require an index in ``ENHANCED`` mode with full-text search enabled
+    on the queried metadata keys (see ``textSearchConfigurations`` in ``metadata_configuration`` of
+    :class:`~airflow.providers.amazon.aws.operators.s3_vectors.S3VectorsCreateIndexOperator`).
 
     .. seealso::
         For more information on how to use this operator, take a look at the guide:
@@ -311,10 +317,18 @@ class S3VectorsQueryVectorsOperator(AwsBaseOperator[AwsBaseHook]):
     :param vector_bucket_name: The name of the vector bucket. (templated)
     :param index_name: The name of the index. (templated)
     :param top_k: The number of results to return.
-    :param query_vector: The query vector dict (e.g. ``{"float32": [0.1, 0.2, ...]}``)
+    :param query_vector: The query vector dict (e.g. ``{"float32": [0.1, 0.2, ...]}``).
+        At least one of ``query_vector`` or ``query_texts`` must be provided.
+    :param query_texts: Full-text queries for searchable metadata keys,
+        e.g. ``[{"text": "airflow", "metadataKey": "content"}]``. Each entry must target
+        a distinct metadata key. (templated)
     :param filter: Optional filter expression dict.
+    :param query_mode: The query mode (``CLASSIC`` or ``ENHANCED``). If not set, the mode
+        configured for the index is used.
     :param return_metadata: Whether to return metadata with results.
     :param return_distance: Whether to return distance scores.
+    :param return_scores: Whether to return relevance scores (BM25 and RRF) for full-text
+        and hybrid results. If not set, the service default (``False``) is used.
     """
 
     aws_hook_class = AwsBaseHook
@@ -323,7 +337,9 @@ class S3VectorsQueryVectorsOperator(AwsBaseOperator[AwsBaseHook]):
         "vector_bucket_name",
         "index_name",
         "top_k",
+        "query_texts",
     )
+    template_fields_renderers = {"query_texts": "json"}
 
     def __init__(
         self,
@@ -331,10 +347,13 @@ class S3VectorsQueryVectorsOperator(AwsBaseOperator[AwsBaseHook]):
         vector_bucket_name: str,
         index_name: str,
         top_k: int,
-        query_vector: dict[str, Any],
+        query_vector: dict[str, Any] | None = None,
+        query_texts: list[dict[str, str]] | None = None,
         filter: dict[str, Any] | None = None,
+        query_mode: str | None = None,
         return_metadata: bool = True,
         return_distance: bool = True,
+        return_scores: bool | None = None,
         **kwargs,
     ) -> None:
         super().__init__(**kwargs)
@@ -342,15 +361,20 @@ class S3VectorsQueryVectorsOperator(AwsBaseOperator[AwsBaseHook]):
         self.index_name = index_name
         self.top_k = top_k
         self.query_vector = query_vector
+        self.query_texts = query_texts
         self.filter = filter
+        self.query_mode = query_mode
         self.return_metadata = return_metadata
         self.return_distance = return_distance
+        self.return_scores = return_scores
 
     @property
     def _hook_parameters(self) -> dict[str, Any]:
         return {**super()._hook_parameters, "client_type": "s3vectors"}
 
     def execute(self, context: Context) -> list[dict[str, Any]]:
+        if not self.query_vector and not self.query_texts:
+            raise ValueError("At least one of `query_vector` or `query_texts` must be provided.")
         self.log.info("Querying top %d vectors from index %s", self.top_k, self.index_name)
         kwargs: dict[str, Any] = prune_dict(
             {
@@ -358,9 +382,12 @@ class S3VectorsQueryVectorsOperator(AwsBaseOperator[AwsBaseHook]):
                 "indexName": self.index_name,
                 "topK": self.top_k,
                 "queryVector": self.query_vector,
+                "queryTexts": self.query_texts,
                 "filter": self.filter,
+                "queryMode": self.query_mode,
                 "returnMetadata": self.return_metadata,
                 "returnDistance": self.return_distance,
+                "returnScores": self.return_scores,
             }
         )
         response = self.hook.conn.query_vectors(**kwargs)
