@@ -1,6 +1,6 @@
 
 #
-# This constraints file was automatically generated on 2026-12-31T15:20:40.876552
+# This constraints file was automatically generated on 2027-01-01T21:05:42.846651
 # via `uv pip install --resolution highest` for the "main" branch of Airflow.
 # This variant of constraints install uses the HEAD of the branch version for 'apache-airflow' but installs
 # the providers from PIP-released packages at the moment of the constraint generation.
@@ -47,7 +47,7 @@ Jinja2==3.1.6
 Mako==1.4.3
 Markdown==3.11.5
 MarkupSafe==3.0.4
-PyAthena==4.4.1
+PyAthena==5.0.0
 PyGithub==2.11.0
 PyHive==0.7.0
 PyJWT==2.15.1
@@ -66,7 +66,7 @@ adal==1.2.7
 adbc-driver-manager==1.13.0
 adlfs==2026.8.0
 aenum==3.1.18
-aiobotocore==3.10.0
+aiobotocore==3.11.0
 aiofiles==24.1.0
 aiohappyeyeballs==2.7.1
 aiohttp-cors==0.8.1
@@ -93,7 +93,7 @@ alibabacloud_tea_openapi==0.3.16
 alibabacloud_tea_xml==0.0.3
 amqp==5.4.2
 annotated-doc==0.0.7
-annotated-types==0.8.0
+annotated-types==0.9.0
 ansicolors==1.1.8
 anthropic==2.25.0
 anyio==4.16.0
@@ -255,8 +255,8 @@ billiard==4.3.2
 bitarray==3.13.0
 black==26.12.0
 blinker==1.9.0
-boto3==1.43.117
-botocore==1.43.117
+boto3==1.44.23
+botocore==1.44.23
 cachelib==0.17.2
 cachetools==8.0.5
 cadwyn-core==9.2.2
@@ -284,7 +284,7 @@ colorlog==6.12.0
 comm==0.2.3
 confluent-kafka==2.16.2
 crcmod-plus==2.3.7
-cron_descriptor==2.3.26
+cron_descriptor==2.3.27
 croniter==8.0.1
 cryptography==51.0.1
 curlify==3.0.0
@@ -315,9 +315,9 @@ exasol-telemetry-client==0.2.1
 executing==2.3.0
 facebook_business==27.0.2
 fastapi-cli==0.0.35
-fastapi==0.169.0
+fastapi==0.170.1
 fastavro==1.14.0
-fastcore==2.3.44
+fastcore==2.3.46
 fasteners==0.20
 fastjsonschema==2.22.3
 filelock==4.7.0
@@ -331,7 +331,7 @@ gcloud-aio-auth==5.6.1
 gcloud-aio-bigquery==7.3.1
 gcloud-aio-storage==9.6.6
 gcsfs==2026.12.0
-genai-prices==0.4.1
+genai-prices==0.4.2
 geomet==1.1.0
 gevent==26.9.0
 gitdb==4.0.12
@@ -408,12 +408,12 @@ hdfs==2.7.3
 hf-xet==1.8.2
 hmsclient==0.1.1
 hpack==4.2.0
-httpcore2==2.18.2
+httpcore2==2.18.4
 httpcore==1.0.9
 httplib2==0.32.1
 httpr==0.7.8
 httptools==0.9.0
-httpx2==2.18.2
+httpx2==2.18.4
 httpx==0.28.1
 huggingface_hub==2.8.0
 humanize==4.17.0
@@ -584,9 +584,9 @@ pybreaker==1.4.1
 pycountry==26.2.16
 pycparser==3.12
 pycryptodome==4.8.1
-pydantic-ai-slim==2.84.0
+pydantic-ai-slim==2.85.0
 pydantic-extra-types==2.11.1
-pydantic-graph==2.84.0
+pydantic-graph==2.85.0
 pydantic-settings==2.16.4
 pydantic==2.14.4
 pydantic_core==2.50.5
@@ -605,7 +605,7 @@ pypsrp==0.10.0
 pyroaring==1.2.0
 pyspark-client==4.3.0
 pyspnego==0.13.0
-python-arango==8.3.8
+python-arango==8.4.0
 python-daemon==3.1.2
 python-dateutil==2.9.0.post0
 python-discovery==1.9.16
@@ -624,7 +624,7 @@ pywinrm==0.5.0
 pyzmq==27.3.0
 qdrant-client==1.21.0
 ray==2.61.0
-reactivex==6.1.2
+reactivex==6.2.0
 redis==6.4.0
 redshift_connector==2.2.1
 referencing==0.37.0
@@ -699,7 +699,7 @@ traitlets==5.16.1
 trino==0.341.0
 truststore==0.10.5
 turbohtml==1.18.2
-typer==0.30.1
+typer==0.30.3
 types-certifi==2021.10.8.3
 types-requests==2.33.0.20261030
 types-toml==0.10.8.20261226
@@ -735,7 +735,7 @@ yandexcloud==0.421.0
 yarl==1.25.1
 ydb-dbapi==0.1.24
 ydb==3.40.1
-zeep==5.0.0
+zeep==5.0.1
 zenpy==2.0.57
 zipp==4.1.2
 zope.event==6.2

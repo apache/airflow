@@ -1,6 +1,6 @@
 
 #
-# This constraints file was automatically generated on 2026-12-31T15:16:51.379914
+# This constraints file was automatically generated on 2027-01-01T21:01:26.188255
 # via `uv sync --resolution highest for the "main" branch of Airflow.
 # This variant of constraints install uses the HEAD of the branch version of both
 # 'apache-airflow' package and all available community provider distributions.
@@ -27,7 +27,7 @@ Jinja2==3.1.6
 Mako==1.4.3
 Markdown==3.11.5
 MarkupSafe==3.0.4
-PyAthena==4.4.1
+PyAthena==5.0.0
 PyGithub==2.11.0
 PyHive==0.7.0
 PyJWT==2.15.1
@@ -48,7 +48,7 @@ adbc-driver-postgresql==1.13.0
 adbc-driver-sqlite==1.13.0
 adlfs==2026.8.0
 aenum==3.1.18
-aiobotocore==3.10.0
+aiobotocore==3.11.0
 aiofile==3.14.0
 aiofiles==24.1.0
 aiohappyeyeballs==2.7.1
@@ -77,12 +77,12 @@ alibabacloud_tea_openapi==0.3.16
 alibabacloud_tea_xml==0.0.3
 amqp==5.4.2
 annotated-doc==0.0.7
-annotated-types==0.8.0
+annotated-types==0.9.0
 ansicolors==1.1.8
 anthropic==1.17.0
 anyio==4.16.0
 apache-beam==2.79.0
-apache-polaris==1.9.1
+apache-polaris==1.10.0
 apispec==6.10.1
 apprise==2.4.0
 argcomplete==3.9.3
@@ -129,7 +129,7 @@ azure-synapse-spark==0.7.0
 babel==2.19.0
 backports.tarfile==1.2.0
 backports.zstd==1.9.0
-banks==2.5.1
+banks==2.5.2
 bcrypt==5.1.0
 beartype==0.23.1
 beautifulsoup4==4.15.0
@@ -138,14 +138,14 @@ bitarray==3.13.0
 black==26.12.0
 blinker==1.9.0
 boat_sdk==1.17.0
-boto3==1.43.117
-botocore==1.43.117
+boto3==1.44.23
+botocore==1.44.23
 build==1.6.1
 cachelib==0.17.2
 cachetools==6.2.6
-cadwyn-core==9.2.1
-cadwyn==9.2.1
-caio==1.0.0
+cadwyn-core==9.2.2
+cadwyn==9.2.2
+caio==1.0.1
 capi_param_builder_python==1.3.2
 cassandra-driver==3.30.1
 cattrs==26.2.1
@@ -153,7 +153,6 @@ cbor2==6.3.0
 celery==5.7.0
 certifi==2026.11.20
 cffi==2.1.1
-cfgv==3.5.0
 cfn-lint==1.64.0
 chardet==7.8.0
 charset-normalizer==3.5.3
@@ -171,9 +170,9 @@ colorful==0.5.8
 colorlog==6.12.0
 comm==0.2.3
 confluent-kafka==2.16.2
-coverage==7.18.0
+coverage==7.18.1
 crcmod-plus==2.3.7
-cron_descriptor==2.3.23
+cron_descriptor==2.3.27
 croniter==8.0.1
 cryptography==51.0.1
 curlify==3.0.0
@@ -190,7 +189,7 @@ decorator==5.3.2
 defusedxml==0.7.1
 deltalake==1.7.0
 deprecation==2.1.0
-diagrams==0.25.1
+diagrams==0.26.0
 dill==0.4.1
 dirtyjson==1.0.8
 distlib==0.4.5
@@ -215,9 +214,9 @@ execnet==2.1.2
 executing==2.3.0
 facebook_business==27.0.2
 fastapi-cli==0.0.35
-fastapi==0.168.4
+fastapi==0.170.0
 fastavro==1.14.0
-fastcore==2.3.40
+fastcore==2.3.46
 fasteners==0.20
 fastjsonschema==2.22.3
 fastmcp-slim==4.2.11
@@ -294,7 +293,7 @@ google-genai==2.34.0
 google-resumable-media==2.11.1
 googleapis-common-protos==1.76.0
 graphql-core==3.3.2
-graphviz==0.20.3
+graphviz==0.21
 greenback==1.3.0
 greenlet==3.5.6
 gremlinpython==3.8.3
@@ -317,13 +316,13 @@ hdfs==2.7.3
 hf-xet==1.8.2
 hmsclient==0.1.1
 hpack==4.2.0
-httpcore2==2.18.2
+httpcore2==2.18.3
 httpcore==1.0.9
 httplib2==0.32.1
 httpr==0.7.8
 httptools==0.9.0
 httpx-sse==0.4.3
-httpx2==2.18.2
+httpx2==2.18.3
 httpx==0.28.1
 huggingface_hub==2.8.0
 humanize==4.17.0
@@ -337,10 +336,9 @@ ibmcloudant==0.11.12
 icalendar==7.3.3
 icdiff==2.0.10
 id==1.6.1
-identify==2.6.20
 idna==3.22
 ijson==3.6.0
-imagesize==2.0.1
+imagesize==2.0.2
 immutabledict==4.3.1
 importlib_metadata==10.2.0
 impyla==0.24.0
@@ -389,7 +387,7 @@ krb5==0.10.0
 kubernetes==37.0.3
 kubernetes_asyncio==36.1.0
 kylinpy==2.8.4
-langchain-core==1.9.6
+langchain-core==1.9.7
 langchain-protocol==0.0.22
 langchain==1.7.1
 langgraph-checkpoint==4.4.2
@@ -472,7 +470,6 @@ nest-asyncio==1.6.0
 networkx==3.6.1
 nh3==0.3.8
 nltk==3.10.4
-nodeenv==1.12.0
 numpy==2.4.6
 oauthlib==4.0.1
 objsize==0.7.1
@@ -537,7 +534,6 @@ polars-runtime-32==2.2.0
 polars==2.2.0
 portalocker==4.5.0
 pprintpp==0.4.0
-pre_commit==4.7.0
 prek==0.6.2
 presto-python-client==0.8.4
 prettytable==3.19.0
@@ -565,12 +561,12 @@ pyasn1_modules==0.4.2
 pybreaker==1.4.1
 pycountry==26.2.16
 pycparser==3.12
-pycryptodome==4.8.0
-pydantic-ai-harness==1.0.0
+pycryptodome==4.8.1
+pydantic-ai-harness==1.1.0
 pydantic-ai-skills==1.4.0
-pydantic-ai-slim==2.84.0
+pydantic-ai-slim==2.85.0
 pydantic-extra-types==2.11.1
-pydantic-graph==2.84.0
+pydantic-graph==2.85.0
 pydantic-monty-client==1.7.0
 pydantic-monty-runtime==1.7.0
 pydantic-monty==1.7.0
@@ -586,7 +582,7 @@ pyiceberg-core==0.11.0
 pyiceberg==0.12.0
 pykerberos==1.2.4
 pymongo==4.20.3
-pymssql==2.4.8
+pymssql==2.5.0
 pyodbc==5.5.0
 pyodps==0.13.3.1
 pyparsing==3.3.4
@@ -608,19 +604,19 @@ pytest-timeouts==1.2.1
 pytest-unordered==0.8.0
 pytest-xdist==3.9.0
 pytest==9.2.0
-python-arango==8.3.8
+python-arango==8.4.0
 python-daemon==3.1.2
 python-dateutil==2.9.0.post0
 python-discovery==1.9.16
 python-docx==1.2.0
-python-dotenv==1.2.4
+python-dotenv==1.2.5
 python-http-client==3.3.7
 python-jenkins==1.8.3
 python-keycloak==7.1.1
 python-ldap==3.4.8
 python-multipart==0.0.37
 python-on-whales==0.81.0
-python-slugify==9.2.1
+python-slugify==10.0.1
 python-telegram-bot==22.8
 python3-saml==1.16.0
 pytokens==0.4.1
@@ -635,7 +631,7 @@ readme_renderer==46.0
 redis==8.2.1
 redshift_connector==2.2.1
 referencing==0.37.0
-regex==2026.12.23
+regex==2026.12.31
 requests-file==3.0.1
 requests-kerberos==0.15.0
 requests-mock==1.12.1
@@ -672,7 +668,7 @@ shellingham==1.5.4
 simple-salesforce==1.12.11
 six==1.17.0
 slack_sdk==3.53.0
-smart_open==10.0.6
+smart_open==10.1.0
 smbprotocol==1.18.0
 smmap==5.0.3
 sniffio==1.3.1
@@ -707,7 +703,7 @@ sqlalchemy-spanner==1.21.1
 sqlalchemy_drill==1.1.10
 sqlglot==30.41.0
 sqlparse==0.6.1
-sse-starlette==4.0.1
+sse-starlette==5.0.0
 stack-data==0.6.3
 starlette==1.11.2
 statsd==4.0.1
@@ -744,21 +740,21 @@ traitlets==5.16.1
 trino==0.341.0
 trove-classifiers==2026.9.21.13
 truststore==0.10.5
-turbohtml==1.18.1
+turbohtml==1.18.2
 twine==7.0.0
-typer==0.29.5
+typer==0.30.2
 types-Deprecated==1.3.1.20260928
 types-Markdown==3.11.4.20261223
-types-PyMySQL==1.2.4.20261216
-types-PyYAML==6.0.12.20261223
+types-PyMySQL==1.2.4.20261226
+types-PyYAML==6.0.12.20261226
 types-aiofiles==25.1.0.20261220
 types-cachetools==7.0.0.20260713
 types-certifi==2021.10.8.3
 types-cffi==2.1.0.20261220
 types-croniter==8.0.1.20261223
 types-docutils==0.23.2.20261219
-types-paramiko==5.1.0.20261125
-types-protobuf==7.37.0.20261223
+types-paramiko==5.1.0.20261226
+types-protobuf==7.37.0.20261227
 types-pyOpenSSL==24.1.0.20240722
 types-python-dateutil==2.9.0.20261223
 types-python-slugify==8.0.2.20240310
@@ -767,7 +763,7 @@ types-redis==4.6.0.20241004
 types-requests==2.33.0.20261030
 types-setuptools==84.2.0.20261204
 types-tabulate==0.10.0.20261223
-types-toml==0.10.8.20260518
+types-toml==0.10.8.20261226
 typing-inspect==0.9.0
 typing-inspection==0.4.5
 typing_extensions==4.16.0
@@ -804,7 +800,7 @@ yandexcloud==0.421.0
 yarl==1.25.1
 ydb-dbapi==0.1.24
 ydb==3.40.1
-zeep==5.0.0
+zeep==5.0.1
 zenpy==2.0.57
 zipp==4.1.2
 zope.event==6.2
