@@ -102,7 +102,7 @@ FILES_TO_UPDATE: list[tuple[Path, bool]] = [
     (AIRFLOW_ROOT_PATH / "dev" / "provider_db_inventory.py", False),
     (AIRFLOW_ROOT_PATH / "dev" / "pyproject.toml", False),
     (AIRFLOW_ROOT_PATH / "go-sdk" / ".pre-commit-config.yaml", False),
-    (AIRFLOW_ROOT_PATH / ".github" / "workflows" / "release_single_dockerhub_image.yml", False),
+    (AIRFLOW_ROOT_PATH / ".github" / "actions" / "install-regctl" / "action.yml", False),
     # Files that pin Docker Hub `alpine:` / `busybox:` tags and should be
     # auto-bumped alongside the rest of the "important versions". Adding new
     # call sites? Add them here too — the regex in SIMPLE_VERSION_PATTERNS
@@ -804,7 +804,7 @@ def get_latest_regctl_release() -> tuple[str, str]:
     """
     Return the tag and the ``regctl-linux-amd64`` SHA-256 of the newest regctl release past the cooldown.
 
-    The release workflow checks the downloaded binary against the pinned SHA-256, so the version
+    The install-regctl action checks the downloaded binary against the pinned SHA-256, so the version
     must never move without its checksum: a release with no GitHub-recorded asset digest is skipped.
     Returns empty strings when no release qualifies.
     """
