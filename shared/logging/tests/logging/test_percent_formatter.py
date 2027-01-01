@@ -17,6 +17,7 @@
 # under the License.
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from unittest import mock
 
 import pytest
@@ -58,3 +59,39 @@ class TestPercentFormatRender:
         formatted = fmter(mock.Mock(name="Logger"), "info", event)
 
         assert formatted == "0:0 our msg"
+
+    @pytest.mark.parametrize(
+        ("level", "expected"),
+        [
+            pytest.param("debug", "10", id="debug"),
+            pytest.param("warning", "30", id="warning"),
+            pytest.param("critical", "50", id="critical"),
+            pytest.param("not-a-level", "0", id="unknown"),
+        ],
+    )
+    def test_levelno(self, level, expected):
+        fmter = PercentFormatRender("%(levelno)d %(message)s")
+
+        formatted = fmter(mock.Mock(name="Logger"), level, {"event": "our msg", "level": level})
+
+        assert formatted == f"{expected} our msg"
+
+    @pytest.mark.parametrize(
+        ("timestamp", "expected"),
+        [
+            # A supervisor re-emits a subprocess's lines later, with the subprocess's timestamp.
+            pytest.param("2026-11-28T01:02:03.123456Z", "123", id="iso-string"),
+            pytest.param("2026-11-28 01:02:03,5", "500", id="short-fraction"),
+            pytest.param(datetime(2026, 11, 28, 1, 2, 3, 987_654, tzinfo=UTC), "987", id="datetime"),
+            # log_timestamp_format="%Y-%m-%d %H:%M:%S" drops them: use the time of the log call.
+            pytest.param("2026-11-28 01:02:03", "045", id="no-fraction"),
+            pytest.param(None, "045", id="none"),
+        ],
+    )
+    def test_msecs(self, time_machine, timestamp, expected):
+        time_machine.move_to(datetime(2026, 11, 28, 1, 2, 3, 45_678, tzinfo=UTC), tick=False)
+        fmter = PercentFormatRender("%(msecs)03d %(message)s")
+
+        formatted = fmter(mock.Mock(name="Logger"), "info", {"event": "our msg", "timestamp": timestamp})
+
+        assert formatted == f"{expected} our msg"
