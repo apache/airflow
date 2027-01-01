@@ -146,16 +146,18 @@ class EdgeExecutor(BaseExecutor):
         with create_global_lock(session=session, lock=DBLocks.MIGRATIONS):
             edge_db_manager.initdb()
 
-    def _process_tasks(self, task_tuples: list[TaskTuple]) -> None:
+    def _process_tasks(self, _: list[TaskTuple]) -> None:
         """
         Temporary overwrite of _process_tasks function.
 
         Idea is to not change the interface of the execute_async function in BaseExecutor as it will be changed in Airflow 3.
         Edge worker needs task_instance in execute_async but BaseExecutor deletes this out of the self.queued_tasks.
         Store queued_tasks in own var to be able to access this in execute_async function.
+
+        Note: Base class implementation has removed this function in Airflow 3.1.0, this overwrite can be removed if
+        supported Airflow version is >= 3.1.0.
         """
         self.edge_queued_tasks = deepcopy(self.queued_tasks)
-        super()._process_tasks(task_tuples)  # type: ignore[misc]
 
     def queue_workload(
         self,
@@ -257,7 +259,7 @@ class EdgeExecutor(BaseExecutor):
         # Added before the caller commits. On rollback, the reconciliation in _purge_jobs() drops the key.
         self.running.add(key)
 
-    def _process_workloads(self, workloads: Sequence[workloads.All]) -> None:
+    def _process_workloads(self, workload_items: Sequence[workloads.All]) -> None:
         """
         No-op: EdgeExecutor does not use the BaseExecutor workload pipeline.
 
