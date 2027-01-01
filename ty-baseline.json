@@ -1,0 +1,29 @@
+{
+  "version": 0,
+  "files": {
+    "providers/edge3/src/airflow/providers/edge3/cli/api_client.py": [
+      {
+        "rule": "import-not-found",
+        "startColumn": 5,
+        "endColumn": 14,
+        "lineCount": 1
+      }
+    ],
+    "providers/edge3/src/airflow/providers/edge3/example_dags/integration_test.py": [
+      {
+        "rule": "import-not-found",
+        "startColumn": 15,
+        "endColumn": 20,
+        "lineCount": 1
+      }
+    ],
+    "providers/edge3/src/airflow/providers/edge3/example_dags/win_test.py": [
+      {
+        "rule": "import-not-found",
+        "startColumn": 19,
+        "endColumn": 24,
+        "lineCount": 1
+      }
+    ]
+  }
+}

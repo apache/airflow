@@ -101,7 +101,7 @@ def run_migrations_online():
     with contextlib.ExitStack() as stack:
         connection = config.attributes.get("connection", None)
 
-        if not connection:
+        if not connection and settings.engine:
             connection = stack.push(settings.engine.connect())
 
         context.configure(
