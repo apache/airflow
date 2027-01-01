@@ -252,6 +252,11 @@ def test_args_delete():
             [{"dag_id": "d", "params": {"a": 1, "b": {"c": 2}}}],
             id="nested-multi-key-dict",
         ),
+        pytest.param(
+            {"dag_id": "d", "conf": {"total_entries": 3, "ids": ["a"]}},
+            [{"dag_id": "d", "conf": {"total_entries": 3, "ids": ["a"]}}],
+            id="nested-excluded-key",
+        ),
     ],
 )
 def test_build_output_records_keeps_single_record_shape(response, expected):
