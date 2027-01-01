@@ -630,6 +630,7 @@ need to be updated:
 
 See :ref:`Template variables<templates:variables>` for the full list of available variables.
 
+
 Task execution interactions
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
