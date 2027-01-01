@@ -659,14 +659,19 @@ The workflow stops without deleting anything when a branch or Python version to 
 package, because a misspelled or comma-separated value would not protect the images it was meant to
 keep. Leave out a new branch that has no images yet.
 
-Always start with a dry run and check the list, then delete one package before the rest:
+A run whose `only` patterns match no retired package fails, also as a dry run, so a misspelled or
+already deleted package does not look like a successful deletion.
+
+Always start with a dry run and check the list, then delete one package before the rest. Pass the same
+values to keep to every run: a run without them uses the defaults, and can delete images that the dry
+run kept.
 
 ```bash
-gh workflow run delete-retired-image-packages.yml -R apache/airflow \
-  -f keep-branches="main v3-4-test" -f keep-python="3.11 3.12 3.13 3.14"
-gh workflow run delete-retired-image-packages.yml -R apache/airflow \
+keep=(-f keep-branches="main v3-4-test" -f keep-python="3.11 3.12 3.13 3.14")
+gh workflow run delete-retired-image-packages.yml -R apache/airflow "${keep[@]}"
+gh workflow run delete-retired-image-packages.yml -R apache/airflow "${keep[@]}" \
   -f only="airflow/v2-11-test/ci/python3.12" -f dry-run=false
-gh workflow run delete-retired-image-packages.yml -R apache/airflow -f dry-run=false
+gh workflow run delete-retired-image-packages.yml -R apache/airflow "${keep[@]}" -f dry-run=false
 ```
 
 GitHub [does not delete a public package](https://docs.github.com/en/packages/learn-github-packages/deleting-and-restoring-a-package)

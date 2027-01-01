@@ -119,6 +119,25 @@ def test_deletes_retired_packages_and_reports_failures(script, monkeypatch, caps
 
 @pytest.mark.parametrize("dry_run", [[], ["--dry-run"]])
 @pytest.mark.parametrize(
+    "only",
+    [
+        pytest.param("airflow/v2-2-tests/*", id="typo"),
+        pytest.param("airflow/main/ci/python3.11", id="kept-package"),
+    ],
+)
+def test_fails_when_only_matches_no_retired_package(script, monkeypatch, capsys, only, dry_run):
+    monkeypatch.setenv("GITHUB_REPOSITORY", "apache/airflow")
+    monkeypatch.setattr(sys, "argv", ["script", *KEEP, "--only", only, *dry_run])
+    listing = KEPT_LISTING + "airflow/v2-2-test/ci/python3.7\n"
+    with mock.patch.object(script, "_gh_api", autospec=True, return_value=_completed(stdout=listing)) as gh:
+        assert script.main() == 1
+
+    assert gh.call_count == 1
+    assert f"No retired image package matches: {only}\n" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("dry_run", [[], ["--dry-run"]])
+@pytest.mark.parametrize(
     ("branches", "python", "unknown"),
     [
         pytest.param("main,v3-4-test", "3.11 3.12", "main,v3-4-test", id="commas-in-branches"),

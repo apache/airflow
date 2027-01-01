@@ -21,10 +21,10 @@ Delete the CI and PROD image packages of branches and Python versions that are n
 Every branch and Python version keeps its ``<repo>/<branch>/(ci|prod)/python<version>`` package in
 ghcr.io after it is retired, with all its versions. A package is deleted unless its branch is in
 ``--keep-branches`` and its Python version in ``--keep-python``; ``--only`` narrows the run to the
-packages matching one of its glob patterns, for example to delete a single package first. Nothing is
-deleted when a value to keep matches no package, as a misspelled one would not protect any. Deleting a
-package removes all of its versions in one call; GitHub can restore it within 30 days unless the
-name is pushed to again.
+packages matching one of its glob patterns, for example to delete a single package first, and the run
+fails when they match none. Nothing is deleted when a value to keep matches no package, as a misspelled
+one would not protect any. Deleting a package removes all of its versions in one call; GitHub can
+restore it within 30 days unless the name is pushed to again.
 
 Usage: delete_retired_image_packages.py --keep-branches "main v3-4-test"
            --keep-python "3.11 3.12 3.13 3.14" [--only "airflow/v2-*"] [--dry-run]
@@ -116,7 +116,11 @@ def main() -> int:
         print(f"Refusing to run, no image package matches: {' '.join(unknown)}")
         print("Check the spelling, and separate the values to keep with spaces.")
         return 1
-    retired = find_retired_packages(names, repo, keep_branches, keep_python, args.only.split())
+    only = args.only.split()
+    retired = find_retired_packages(names, repo, keep_branches, keep_python, only)
+    if only and not retired:
+        print(f"No retired image package matches: {' '.join(only)}")
+        return 1
     print(f"{len(retired)} retired image package(s), keeping {sorted(keep_branches)} x {sorted(keep_python)}")
     if args.dry_run:
         for name in retired:
