@@ -22,6 +22,7 @@
     },
     "favoriteState": "Favoriete status",
     "favoriteStatePlaceholder": "Selecteer favoriete status…",
+    "hasAssetSchedule": "Heeft een op Assets gebaseerde planning",
     "hasImportErrors": "Heeft importfouten",
     "noTimetableTypesFound": "Geen timetable types gevonden",
     "paused": {
@@ -97,6 +98,7 @@
       "downstream": "Downstream",
       "existingTasks": "Wis bestaande taken",
       "future": "Toekomst",
+      "includeDependentDags": "Wis taken in afhankelijke Dags",
       "keepTaskState": "Behoud taakstatus en hervat",
       "laterIterations": "Latere iteraties",
       "onlyFailed": "Wis enkel mislukte taken",

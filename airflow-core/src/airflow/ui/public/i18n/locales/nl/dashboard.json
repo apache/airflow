@@ -1,5 +1,8 @@
 {
   "alerts": {
+    "collapseAlerts": "Minder meldingen weergeven",
+    "expandAlerts_one": "Nog {{count, number}} melding weergeven",
+    "expandAlerts_other": "Nog {{count, number}} meldingen weergeven",
     "seeLessContext": "Bekijk minder",
     "seeMoreContext": "Bekijk meer",
     "showMoreAlerts_one": "+{{count, number}} andere waarschuwing",
@@ -55,6 +58,7 @@
   "history": "Geschiedenis",
   "importErrors": {
     "bundle": "Bundel",
+    "copyStackTrace": "Kopieer stacktrace",
     "dagImportError_one": "Dag leesfout",
     "dagImportError_other": "Dag leesfouten",
     "searchByFile": "Zoek op bestand",
@@ -72,6 +76,7 @@
   "stats": {
     "activeDags": "Actieve Dags",
     "failedDags": "Mislukte Dags",
+    "failingTriggers": "Falende Triggers",
     "queuedDags": "Dags in de wachtrij",
     "requiredActions": "Vereiste acties",
     "runningDags": "Lopende Dags",
