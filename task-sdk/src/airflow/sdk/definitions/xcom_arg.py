@@ -448,6 +448,11 @@ class _MapResult(Sequence):
         else:
             value = self.value[index]
 
+        if isinstance(index, slice):
+            return [self._apply_transforms(item) for item in value]
+        return self._apply_transforms(value)
+
+    def _apply_transforms(self, value: Any) -> Any:
         for f in self.callables:
             value = f(value)
         return value
