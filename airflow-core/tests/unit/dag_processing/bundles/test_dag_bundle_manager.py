@@ -21,6 +21,7 @@ import contextlib
 import json
 import os
 from contextlib import nullcontext
+from copy import copy
 from pathlib import Path
 from traceback import format_exception
 from unittest import mock
@@ -2355,42 +2356,87 @@ def test_invalid_classpath_reload_keeps_last_snapshot(dynamic_bundle_config, cha
     assert set(DagBundlesManager().get_all_bundle_names()) == {"my-test-bundle"}
 
 
+@pytest.mark.parametrize(
+    ("field", "change_override", "multi_team"),
+    [
+        pytest.param(
+            "classpath",
+            {"classpath": "airflow.dag_processing.bundles.local.LocalDagBundle", "kwargs": {"path": "/tmp"}},
+            False,
+            id="classpath",
+        ),
+        pytest.param(
+            "importers",
+            {"importers": [{"classpath": "airflow.sdk.importers.PythonDagImporter"}]},
+            False,
+            id="importers",
+        ),
+        pytest.param("team_name", {"team_name": "team-a"}, True, id="team_name"),
+    ],
+)
 @pytest.mark.parametrize("restart", [False, True], ids=["corrected-list", "restart"])
 def test_changed_bundle_rejects_whole_list_until_corrected_or_restarted(
-    dynamic_bundle_config, caplog, restart
+    dynamic_bundle_config, caplog, restart, field, change_override, multi_team
 ):
-    dynamic_bundle_config.write_text(json.dumps(BASIC_BUNDLE_CONFIG + SECOND_BUNDLE_CONFIG))
-    manager = DagBundlesManager()
-    assert manager.get_all_bundle_names() == ["my-test-bundle", "second-bundle"]
-
-    changed_bundle = {**BASIC_BUNDLE_CONFIG[0], "kwargs": {"refresh_interval": 2}}
-    dynamic_bundle_config.write_text(json.dumps([*OTHER_BUNDLE_CONFIG, changed_bundle]))
-    for _ in range(2):
-        _expire_bundle_config_snapshot()
-        manager.refresh()
-        assert manager.get_all_bundle_names() == ["my-test-bundle", "second-bundle"]
-        assert manager.get_bundle("my-test-bundle").refresh_interval == 1
-
-    error = next(
-        event["exc_info"][1]
-        for event in caplog
-        if event["event"] == "Could not reload Dag bundle configuration; keeping the last accepted list"
-    )
-    assert (
-        "Configuration for bundle 'my-test-bundle' has changed. Rejecting the entire configuration list"
-        in str(error)
-    )
-
-    if restart:
-        _get_bundle_config_source.cache_clear()
+    changed_bundle = {**BASIC_BUNDLE_CONFIG[0], **change_override}
+    with conf_vars({("core", "multi_team"): str(multi_team)}):
+        dynamic_bundle_config.write_text(json.dumps(BASIC_BUNDLE_CONFIG + SECOND_BUNDLE_CONFIG))
         manager = DagBundlesManager()
-    else:
-        dynamic_bundle_config.write_text(json.dumps(BASIC_BUNDLE_CONFIG + OTHER_BUNDLE_CONFIG))
-        _expire_bundle_config_snapshot()
-        manager.refresh()
+        assert manager.get_all_bundle_names() == ["my-test-bundle", "second-bundle"]
 
-    assert manager.get_all_bundle_names() == ["my-test-bundle", "other-test-bundle"]
-    assert manager.get_bundle("my-test-bundle").refresh_interval == (2 if restart else 1)
+        dynamic_bundle_config.write_text(json.dumps([*OTHER_BUNDLE_CONFIG, changed_bundle]))
+        for _ in range(2):
+            _expire_bundle_config_snapshot()
+            manager.refresh()
+            assert manager.get_all_bundle_names() == ["my-test-bundle", "second-bundle"]
+            assert manager.get_bundle("my-test-bundle").refresh_interval == 1
+
+        error = next(
+            event["exc_info"][1]
+            for event in caplog
+            if event["event"] == "Could not reload Dag bundle configuration; keeping the last accepted list"
+        )
+        assert (
+            "Configuration for bundle 'my-test-bundle' has changed (only kwargs updates are supported during reload). "
+            "Rejecting the entire configuration list" in str(error)
+        )
+
+        if restart:
+            _get_bundle_config_source.cache_clear()
+            manager = DagBundlesManager()
+            expected = changed_bundle[field]
+        else:
+            dynamic_bundle_config.write_text(json.dumps(BASIC_BUNDLE_CONFIG + OTHER_BUNDLE_CONFIG))
+            _expire_bundle_config_snapshot()
+            manager.refresh()
+            expected = BASIC_BUNDLE_CONFIG[0].get(field)
+
+        assert manager.get_all_bundle_names() == ["my-test-bundle", "other-test-bundle"]
+        assert getattr(manager._snapshot.configs["my-test-bundle"], field) == expected
+
+
+def test_kwargs_update_reloads_and_reports_updated_bundle_names(dynamic_bundle_config):
+    dynamic_bundle_config.write_text(json.dumps(BASIC_BUNDLE_CONFIG + SECOND_BUNDLE_CONFIG))
+    previous = DagBundlesManager()
+    assert previous.get_bundle("my-test-bundle").refresh_interval == 1
+
+    updated_bundle = {**BASIC_BUNDLE_CONFIG[0], "kwargs": {"refresh_interval": 42}}
+    dynamic_bundle_config.write_text(json.dumps([updated_bundle, *SECOND_BUNDLE_CONFIG]))
+    _expire_bundle_config_snapshot()
+
+    refreshed = copy(previous)
+    refreshed.refresh()
+
+    assert refreshed.get_all_bundle_names() == ["my-test-bundle", "second-bundle"]
+    assert refreshed.get_updated_bundle_names(previous) == frozenset({"my-test-bundle"})
+    assert refreshed.get_bundle("my-test-bundle").refresh_interval == 42
+    assert refreshed.get_bundle("second-bundle").refresh_interval == 1
+
+    # A subsequent refresh with no further changes reports no updated bundles.
+    _expire_bundle_config_snapshot()
+    next_refreshed = copy(refreshed)
+    next_refreshed.refresh()
+    assert next_refreshed.get_updated_bundle_names(refreshed) == frozenset()
 
 
 @mock.patch("airflow.dag_processing.bundles.manager.time.monotonic", autospec=True)
@@ -2786,17 +2832,21 @@ def test_refresh_rejects_cached_candidate_that_changes_adopted_bundle(dynamic_bu
     observer = DagBundlesManager()
     assert list(observer.get_all_bundle_names()) == []
 
-    changed = {**BASIC_BUNDLE_CONFIG[0], "kwargs": {"refresh_interval": 2}}
+    changed = {
+        **BASIC_BUNDLE_CONFIG[0],
+        "classpath": "airflow.dag_processing.bundles.local.LocalDagBundle",
+        "kwargs": {"path": "/tmp"},
+    }
     dynamic_bundle_config.write_text(json.dumps([changed, *SECOND_BUNDLE_CONFIG]))
     _expire_bundle_config_snapshot()
     observer.refresh()
-    assert observer.get_bundle(changed["name"]).refresh_interval == 2
+    assert type(observer.get_bundle(changed["name"])).__name__ == "LocalDagBundle"
     if poll_due:
         _expire_bundle_config_snapshot()
     adopted.refresh()
 
     assert list(adopted.get_all_bundle_names()) == [changed["name"]]
-    assert adopted.get_bundle(changed["name"]).refresh_interval == 1
+    assert type(adopted.get_bundle(changed["name"])).__name__ == "BasicBundle"
 
 
 @pytest.mark.parametrize("multi_team", [False, True])

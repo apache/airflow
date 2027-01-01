@@ -68,26 +68,54 @@ invalid, or blank reads retain the last accepted configuration. A successful rea
 cannot recover one from another process; an invalid or unavailable source prevents startup,
 while ``[]`` starts with no bundles.
 
-Only additions and removals are supported during reload. Changing an existing bundle's
-configuration rejects the entire list, including unrelated additions and removals. Each rejected
-read is logged and retried on the next check. Revert the changed entry or publish it under a new
-bundle name to allow the list to be accepted.
+Additions, removals, and ``kwargs`` updates on existing bundles (for example, advancing
+``tracking_ref`` on a ``GitDagBundle``) are supported during reload. Changing an existing bundle's
+``classpath``, ``team_name``, or ``importers`` rejects the entire list, including unrelated
+additions, removals, and ``kwargs`` updates. Each rejected read is logged and retried on the next
+check. Revert the changed entry or publish it under a new bundle name to allow the list to be
+accepted.
+
+When a bundle's ``kwargs`` change, the Dag processor constructs a new bundle instance, updates its
+stored URL template metadata, and forces a refresh on the next cycle. If construction of the
+updated bundle fails, the previous bundle instance remains active and construction is retried on the
+next check. Because an updated bundle keeps the same name, it continues to share its local storage
+directory; avoid pointing ``kwargs`` such as ``repo_url`` at an unrelated repository without
+clearing storage or using a new bundle name.
+
+Dag processors see a ``kwargs`` update at different times, as they do during a rolling restart that
+changes a bundle definition. Until every processor has accepted the update, processors still using
+the previous ``kwargs`` keep parsing the bundle from the previous source (for example, the previous
+``tracking_ref``). Dags they parse can be stored with the previous bundle version, so Dag runs
+created in that window can run the previous code, and Dags whose structure differs between the two
+sources can gain additional Dag versions. The window usually lasts no longer than
+:ref:`config:dag_processor__bundle_refresh_check_interval` plus the time the source takes to
+publish the change to every host, but a processor whose reads keep failing keeps the previous
+``kwargs`` until a read succeeds or it restarts. To avoid the overlap, stop the affected Dag
+processors before publishing the change and start them again afterwards.
+
+Workers and callbacks build a bundle from the ``kwargs`` in the list they read, including for Dag
+versions parsed before an update. For bundles that support versioning, the stored bundle version
+pins the source revision, so changing a ref such as ``tracking_ref`` does not affect them. Changing
+``kwargs`` that move the Dag files relative to the bundle root, such as ``subdir``, can leave the
+stored file paths of earlier Dag versions pointing at files that no longer exist, and tasks or
+callbacks of those versions, including running Dag runs and cleared tasks, can fail. Let those runs
+finish before such a change, or publish it under a new bundle name.
 
 The last accepted list is held only in memory. A restarted process accepts the current valid
-source as its initial configuration, including definitions rejected before restart. To change an
-existing definition without renaming the bundle, stop the affected components before publishing
-the change and restart them together. During a rolling restart, old and new Dag processors can
-use different definitions. If the list also adds or removes bundles, those processors can
-repeatedly overwrite each other's bundle active state.
+source as its initial configuration, including definitions rejected before restart. To change a
+bundle's ``classpath``, ``team_name``, or ``importers`` without renaming the bundle, stop the
+affected components before publishing the change and restart them together. During a rolling
+restart, old and new Dag processors can use different definitions. If the list also adds or removes
+bundles, those processors can repeatedly overwrite each other's bundle active state.
 
 Publish complete lists atomically; a valid list that accidentally omits a bundle is treated as
 an intentional removal. Commands must report failures with a nonzero exit status, rather than
 returning ``[]``. Unchanged bundle instances are reused. Failed bundle construction is retried with
-the same definition, without treating that bundle as removed. Correcting the definition is a
-configuration change, so publish the corrected bundle under a new name. Database synchronization is
-retried before applying changes to the runtime list. In multi-team mode, a bundle's team must
-already exist. Pre-create the team or run ``airflow teams sync`` against the published list;
-the next check retries the entire list.
+the same definition, without treating that bundle as removed; a broken ``kwargs`` value can be
+corrected in place, while correcting ``classpath``, ``team_name``, or ``importers`` requires
+publishing the bundle under a new name. Database synchronization is retried before applying changes
+to the runtime list. In multi-team mode, a bundle's team must already exist. Pre-create the team or
+run ``airflow teams sync`` against the published list; the next check retries the entire list.
 
 Unfiltered Dag processors reconcile bundle active state in the database on every check. Removed
 bundles are marked inactive, and the existing stale-Dag scan marks their Dags stale. For supported

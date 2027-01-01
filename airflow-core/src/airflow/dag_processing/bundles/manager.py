@@ -136,6 +136,14 @@ class _BundleConfigSnapshot(NamedTuple):
     team_names: dict[str, str | None]
 
 
+def _has_incompatible_bundle_change(adopted: _ExternalBundleConfig, candidate: _ExternalBundleConfig) -> bool:
+    return (adopted.classpath, adopted.team_name, adopted.importers) != (
+        candidate.classpath,
+        candidate.team_name,
+        candidate.importers,
+    )
+
+
 def _find_changed_bundle(adopted: _BundleConfigSnapshot, candidate: _BundleConfigSnapshot) -> str | None:
     if candidate is adopted:
         return None
@@ -143,16 +151,29 @@ def _find_changed_bundle(adopted: _BundleConfigSnapshot, candidate: _BundleConfi
         (
             name
             for name in adopted.configs.keys() & candidate.configs.keys()
-            if adopted.configs[name] != candidate.configs[name]
+            if _has_incompatible_bundle_change(adopted.configs[name], candidate.configs[name])
         ),
         None,
     )
 
 
+def _find_updated_bundle_names(
+    adopted: _BundleConfigSnapshot, candidate: _BundleConfigSnapshot
+) -> frozenset[str]:
+    if candidate is adopted:
+        return frozenset()
+    return frozenset(
+        name
+        for name in adopted.configs.keys() & candidate.configs.keys()
+        if not _has_incompatible_bundle_change(adopted.configs[name], candidate.configs[name])
+        and adopted.configs[name].kwargs != candidate.configs[name].kwargs
+    )
+
+
 def _bundle_definition_changed(name: str) -> AirflowConfigException:
     return _bundle_item_exc(
-        f"Configuration for bundle '{name}' has changed. Rejecting the entire "
-        "configuration list and keeping the last accepted list. "
+        f"Configuration for bundle '{name}' has changed (only kwargs updates are supported during reload). "
+        "Rejecting the entire configuration list and keeping the last accepted list. "
         "Revert this entry or use a new bundle name."
     )
 
@@ -712,6 +733,7 @@ class DagBundlesManager(LoggingMixin):
         self._bundle_context = bundle_context or (lambda _: nullcontext())
         self._bundle_config: dict[str, _InternalBundleConfig] = {}
         self._pending_template_updates: dict[str, BaseDagBundle | None] = {}
+        self._snapshot = _BundleConfigSnapshot(configs={}, names=frozenset(), team_names={})
         self.parse_config()
 
     def parse_config(self) -> None:
@@ -725,13 +747,18 @@ class DagBundlesManager(LoggingMixin):
         self._set_config(_get_bundle_config_source().loadable())
 
     def _set_config(self, snapshot: _BundleConfigSnapshot) -> None:
-        selected = [
-            config
+        selected = {
+            config.name: config
             for name, config in snapshot.configs.items()
             if self._bundle_names is None or name in self._bundle_names
-        ]
-        if self._bundle_config.keys() != {config.name for config in selected}:
-            self._bundle_config = {config.name: _build_internal_bundle_config(config) for config in selected}
+        }
+        previous = self._snapshot.configs
+        if self._bundle_config.keys() != selected.keys() or any(
+            previous.get(name) != config for name, config in selected.items()
+        ):
+            self._bundle_config = {
+                name: _build_internal_bundle_config(config) for name, config in selected.items()
+            }
             self.log.info("DAG bundles loaded: %s", ", ".join(self._bundle_config))
         self._snapshot = snapshot
 
@@ -1202,6 +1229,10 @@ class DagBundlesManager(LoggingMixin):
             self.log.warning("%s", _bundle_definition_changed(changed))
             return
         self._set_config(snapshot)
+
+    def get_updated_bundle_names(self, previous: DagBundlesManager) -> frozenset[str]:
+        """Return bundle names present in both managers whose kwargs changed."""
+        return _find_updated_bundle_names(previous._snapshot, self._snapshot)
 
     def get_all_bundle_names(self) -> Iterable[str]:
         """
