@@ -67,6 +67,43 @@ def restricted_timetable():
     return EventsTimetable(event_dates=EVENT_DATES, restrict_to_events=True)
 
 
+@pytest.fixture
+def indexed_timetable():
+    class IndexedDates(list):
+        def __iter__(self):
+            pytest.fail("Scanned the event list")
+
+        def __getitem__(self, index):
+            if isinstance(index, slice):
+                pytest.fail("Copied the event list")
+            return super().__getitem__(index)
+
+    timetable = EventsTimetable(EVENT_DATES, restrict_to_events=True)
+    timetable.event_dates = IndexedDates(timetable.event_dates)
+    return timetable
+
+
+@pytest.mark.parametrize(
+    ("earliest", "previous", "expected"),
+    [
+        (None, None, EVENT_DATES[0]),
+        (MOST_RECENT_EVENT, None, MOST_RECENT_EVENT),
+        (START_DATE, DataInterval.exact(EVENT_DATES[2]), MOST_RECENT_EVENT),
+    ],
+)
+def test_next_event_without_scanning_dates(indexed_timetable, earliest, previous, expected):
+    assert indexed_timetable.next_dagrun_info(
+        last_automated_data_interval=previous,
+        restriction=TimeRestriction(earliest=earliest, latest=None, catchup=True),
+    ) == DagRunInfo.exact(expected)
+
+
+def test_manual_event_without_copying_dates(indexed_timetable):
+    assert indexed_timetable.infer_manual_data_interval(run_after=MOST_RECENT_EVENT) == DataInterval.exact(
+        MOST_RECENT_EVENT
+    )
+
+
 @pytest.mark.parametrize(
     ("start", "end"),
     list(zip(EVENT_DATES, EVENT_DATES)),
@@ -200,31 +237,49 @@ def test_serialize(unrestricted_timetable: Timetable):
     }
 
 
+def test_deserialized_events_are_scheduled_in_chronological_order():
+    timetable = EventsTimetable.deserialize(
+        {
+            "event_dates": ["2025-11-02T01:15:00-05:00", "2025-11-02T01:45:00-04:00"],
+            "restrict_to_events": False,
+            "description": None,
+        }
+    )
+    restriction = TimeRestriction(earliest=None, latest=None, catchup=True)
+    first = timetable.next_dagrun_info(last_automated_data_interval=None, restriction=restriction)
+    assert first == DagRunInfo.exact(pendulum.datetime(2025, 11, 2, 5, 45))
+    assert timetable.next_dagrun_info(
+        last_automated_data_interval=first.data_interval, restriction=restriction
+    ) == DagRunInfo.exact(pendulum.datetime(2025, 11, 2, 6, 15))
+
+
 def test_timetable_after_serialization_is_the_same():
     description = "Example description"
+    dates = sorted(EVENT_DATES)
     timetable = EventsTimetable(
-        event_dates=EVENT_DATES, restrict_to_events=True, description=description, presorted=True
+        event_dates=dates, restrict_to_events=True, description=description, presorted=True
     )
     assert timetable.summary == description
     assert timetable.description == description
-    assert timetable.event_dates == EVENT_DATES
+    assert timetable.event_dates == dates
 
     deserialized: EventsTimetable = timetable.deserialize(timetable.serialize())
     assert deserialized.summary == description
     assert deserialized.description == description
-    assert deserialized.event_dates == EVENT_DATES
+    assert deserialized.event_dates == dates
 
 
 def test_timetable_without_description_after_serialization_is_the_same():
-    timetable = EventsTimetable(event_dates=EVENT_DATES, presorted=True)
+    dates = sorted(EVENT_DATES)
+    timetable = EventsTimetable(event_dates=dates, presorted=True)
     summary = timetable.summary
     description = timetable.description
-    assert timetable.event_dates == EVENT_DATES
+    assert timetable.event_dates == dates
 
     deserialized: EventsTimetable = timetable.deserialize(timetable.serialize())
     assert deserialized.summary == summary
     assert deserialized.description == description
-    assert deserialized.event_dates == EVENT_DATES
+    assert deserialized.event_dates == dates
 
 
 @pytest.mark.parametrize(
