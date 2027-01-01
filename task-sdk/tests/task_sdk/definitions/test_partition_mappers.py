@@ -18,7 +18,9 @@ from __future__ import annotations
 
 from datetime import datetime
 from typing import ClassVar
+from zoneinfo import ZoneInfo
 
+import pendulum
 import pytest
 
 from airflow.sdk.definitions.partition_mappers.base import PartitionMapper, RollupMapper
@@ -236,3 +238,10 @@ class TestSdkCategoricalRollupGuard:
         else:
             with pytest.raises(TypeError, match=match):
                 RollupMapper(upstream_mapper=upstream_mapper_factory(), window=window_factory())
+
+
+class TestSdkTemporalMapperTimezone:
+    def test_zoneinfo_timezone_becomes_pendulum_timezone(self):
+        mapper = StartOfDayMapper(timezone=ZoneInfo("Asia/Taipei"))
+        assert isinstance(mapper._timezone, pendulum.Timezone)
+        assert mapper._timezone == pendulum.timezone("Asia/Taipei")
