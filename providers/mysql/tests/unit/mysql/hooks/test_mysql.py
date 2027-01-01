@@ -461,10 +461,14 @@ class TestMySqlHook:
         assert call_kw["sql"] == sql
         assert call_kw["sql_parameters"] == parameters
 
-    def test_bulk_load(self):
-        self.db_hook.bulk_load("table", "/tmp/file")
+    @pytest.mark.parametrize(
+        ("table", "quoted_table"),
+        [("table", "`table`"), ("database.table", "`database`.`table`")],
+    )
+    def test_bulk_load(self, table, quoted_table):
+        self.db_hook.bulk_load(table, "/tmp/file")
         self.cur.execute.assert_called_once_with(
-            "LOAD DATA LOCAL INFILE %s INTO TABLE `table`", ("/tmp/file",)
+            f"LOAD DATA LOCAL INFILE %s INTO TABLE {quoted_table}", ("/tmp/file",)
         )
 
     @mock.patch("airflow.providers.mysql.hooks.mysql.send_sql_hook_lineage")
@@ -478,9 +482,15 @@ class TestMySqlHook:
         assert call_kw["sql_parameters"] == ("/tmp/file",)
         assert call_kw["cur"] is self.cur
 
-    def test_bulk_dump(self):
-        self.db_hook.bulk_dump("table", "/tmp/file")
-        self.cur.execute.assert_called_once_with("SELECT * INTO OUTFILE %s FROM `table`", ("/tmp/file",))
+    @pytest.mark.parametrize(
+        ("table", "quoted_table"),
+        [("table", "`table`"), ("database.table", "`database`.`table`")],
+    )
+    def test_bulk_dump(self, table, quoted_table):
+        self.db_hook.bulk_dump(table, "/tmp/file")
+        self.cur.execute.assert_called_once_with(
+            f"SELECT * INTO OUTFILE %s FROM {quoted_table}", ("/tmp/file",)
+        )
 
     @mock.patch("airflow.providers.mysql.hooks.mysql.send_sql_hook_lineage")
     def test_bulk_dump_hook_lineage(self, mock_send_lineage):
@@ -495,8 +505,16 @@ class TestMySqlHook:
     def test_serialize_cell(self):
         assert self.db_hook._serialize_cell("foo", None) == "foo"
 
-    @pytest.mark.parametrize("table", ["table", "where"])
-    def test_bulk_load_custom(self, table):
+    @pytest.mark.parametrize(
+        ("table", "quoted_table"),
+        [
+            ("table", "`table`"),
+            ("where", "`where`"),
+            ("database.table", "`database`.`table`"),
+            ("database`.`table", "`database`.`table`"),
+        ],
+    )
+    def test_bulk_load_custom(self, table, quoted_table):
         self.db_hook.bulk_load_custom(
             table,
             "/tmp/file",
@@ -506,7 +524,7 @@ class TestMySqlHook:
             IGNORE 1 LINES""",
         )
         self.cur.execute.assert_called_once_with(
-            f"LOAD DATA LOCAL INFILE %s IGNORE INTO TABLE `{table}` "
+            f"LOAD DATA LOCAL INFILE %s IGNORE INTO TABLE {quoted_table} "
             "FIELDS TERMINATED BY ';'\n"
             "            OPTIONALLY ENCLOSED BY '\"'\n"
             "            IGNORE 1 LINES",
@@ -663,14 +681,21 @@ class TestMySql:
                     cursor.execute(f"DROP TABLE IF EXISTS {table}")
 
     @pytest.mark.parametrize("client", ["mysqlclient", "mysql-connector-python"])
-    @pytest.mark.parametrize("table", ["test_airflow", "where"])
+    @pytest.mark.parametrize(
+        ("table", "quoted_table"),
+        [
+            ("test_airflow", "`test_airflow`"),
+            ("where", "`where`"),
+            ("airflow.test_airflow", "`airflow`.`test_airflow`"),
+        ],
+    )
     @mock.patch.dict(
         "os.environ",
         {
             "AIRFLOW_CONN_AIRFLOW_DB": "mysql://root@mysql/airflow?charset=utf8mb4",
         },
     )
-    def test_mysql_hook_test_bulk_load(self, client, table, tmp_path):
+    def test_mysql_hook_test_bulk_load(self, client, table, quoted_table, tmp_path):
         with MySqlContext(client):
             records = ("foo", "bar", "baz")
             path = tmp_path / "testfile"
@@ -680,14 +705,14 @@ class TestMySql:
             with closing(hook.get_conn()) as conn, closing(conn.cursor()) as cursor:
                 cursor.execute(
                     f"""
-                    CREATE TABLE IF NOT EXISTS `{table}`(
+                    CREATE TABLE IF NOT EXISTS {quoted_table}(
                         dummy VARCHAR(50)
                     )
                 """
                 )
-                cursor.execute(f"TRUNCATE TABLE `{table}`")
+                cursor.execute(f"TRUNCATE TABLE {quoted_table}")
                 hook.bulk_load(table, os.fspath(path))
-                cursor.execute(f"SELECT dummy FROM `{table}`")
+                cursor.execute(f"SELECT dummy FROM {quoted_table}")
                 results = tuple(result[0] for result in cursor.fetchall())
                 assert sorted(results) == sorted(records)
 
@@ -704,5 +729,5 @@ class TestMySql:
             hook.bulk_dump(table, tmp_file)
 
             assert mock_execute.call_count == 1
-            query = f"SELECT * INTO OUTFILE %s FROM `{table}`"
+            query = "SELECT * INTO OUTFILE %s FROM `INFORMATION_SCHEMA`.`TABLES`"
             assert_equal_ignore_multiple_spaces(mock_execute.call_args.args[0], query)

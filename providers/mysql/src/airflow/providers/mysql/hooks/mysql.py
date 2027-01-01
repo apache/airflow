@@ -51,6 +51,19 @@ if TYPE_CHECKING:
 MySQLConnectionTypes = Union["MySQLdbConnection", "MySQLConnectionAbstract"]
 
 
+def _quote_table_name(table: str) -> str:
+    """
+    Return ``table`` with each part of a (possibly database-qualified) name wrapped in backticks.
+
+    Backticks around the whole name would make MySQL read ``db.table`` as one table name in the
+    current database, not as ``table`` in the database ``db``. A name that carries its own
+    backticks is wrapped as a whole, which is what callers that quoted the parts themselves rely on.
+    """
+    if "`" in table:
+        return f"`{table}`"
+    return ".".join(f"`{part}`" for part in table.split("."))
+
+
 class MySqlHook(DbApiHook):
     """
     Interact with MySQL.
@@ -250,7 +263,7 @@ class MySqlHook(DbApiHook):
         if not re.fullmatch(r"^[a-zA-Z0-9_.]+$", table):
             raise ValueError(f"Invalid table name: {table}")
 
-        sql_statement = f"LOAD DATA LOCAL INFILE %s INTO TABLE `{table}`"
+        sql_statement = f"LOAD DATA LOCAL INFILE %s INTO TABLE {_quote_table_name(table)}"
         parameters = (tmp_file,)
         cur.execute(
             sql_statement,
@@ -275,7 +288,7 @@ class MySqlHook(DbApiHook):
         if not re.fullmatch(r"^[a-zA-Z0-9_.]+$", table):
             raise ValueError(f"Invalid table name: {table}")
 
-        sql_statement = f"SELECT * INTO OUTFILE %s FROM `{table}`"
+        sql_statement = f"SELECT * INTO OUTFILE %s FROM {_quote_table_name(table)}"
         parameters = (tmp_file,)
         cur.execute(
             sql_statement,
@@ -344,7 +357,8 @@ class MySqlHook(DbApiHook):
         cursor = conn.cursor()
 
         sql_statement = (
-            f"LOAD DATA LOCAL INFILE %s {duplicate_key_handling} INTO TABLE `{table}` {extra_options}"
+            f"LOAD DATA LOCAL INFILE %s {duplicate_key_handling} "
+            f"INTO TABLE {_quote_table_name(table)} {extra_options}"
         )
         parameters = (tmp_file,)
         cursor.execute(
