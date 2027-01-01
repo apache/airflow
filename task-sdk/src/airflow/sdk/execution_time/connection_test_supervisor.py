@@ -21,20 +21,33 @@ from __future__ import annotations
 import os
 import time
 import uuid
+from http import HTTPStatus
 
 import structlog
 from structlog.contextvars import bind_contextvars, clear_contextvars
 
 from airflow.sdk._shared.observability.metrics import stats
-from airflow.sdk.api.client import Client
+from airflow.sdk.api.client import Client, ServerResponseError
 from airflow.sdk.api.datamodels._generated import ConnectionTestState
 from airflow.sdk.definitions.connection import Connection as SDKConnection
-from airflow.sdk.exceptions import AirflowTaskTimeout
+from airflow.sdk.exceptions import AirflowTaskTimeout, ConnectionTestAlreadyStartedError
 from airflow.sdk.execution_time.timeout import TimeoutPosix
 
 __all__ = ["supervise_connection_test"]
 
 log = structlog.get_logger(logger_name="connection_test_supervisor")
+
+
+def _report_state(
+    client: Client, connection_test_id: uuid.UUID, state: ConnectionTestState, message: str | None
+) -> None:
+    """Report the outcome of the test, unless the server has already closed it."""
+    try:
+        client.connection_tests.update_state(connection_test_id, state, message)
+    except ServerResponseError as e:
+        if e.response.status_code != HTTPStatus.CONFLICT:
+            raise
+        log.warning("Connection test is already closed on the server, dropping the result", state=state.value)
 
 
 def supervise_connection_test(
@@ -55,7 +68,11 @@ def supervise_connection_test(
     tags = {"team_name": team_name} if team_name else {}
 
     try:
-        r = client.connection_tests.get_connection(connection_test_id)
+        try:
+            r = client.connection_tests.get_connection(connection_test_id)
+        except ConnectionTestAlreadyStartedError:
+            log.warning("Connection test was already started or finished elsewhere, skipping it")
+            return 0
 
         conn = SDKConnection(
             conn_id=r.conn_id,
@@ -96,7 +113,7 @@ def supervise_connection_test(
                 os.environ["_AIRFLOW_PROCESS_CONTEXT"] = old_context
 
         state = ConnectionTestState.SUCCESS if success else ConnectionTestState.FAILED
-        client.connection_tests.update_state(connection_test_id, state, message)
+        _report_state(client, connection_test_id, state, message)
         stats.incr(
             "connection_test.success" if success else "connection_test.failed",
             tags=tags,
@@ -113,7 +130,8 @@ def supervise_connection_test(
             duration=round(time.monotonic() - start, 3),
         )
         stats.incr("connection_test.failed", tags=tags)
-        client.connection_tests.update_state(
+        _report_state(
+            client,
             connection_test_id,
             ConnectionTestState.FAILED,
             f"Connection test timed out after {timeout}s",
@@ -124,7 +142,8 @@ def supervise_connection_test(
             duration=round(time.monotonic() - start, 3),
         )
         stats.incr("connection_test.failed", tags=tags)
-        client.connection_tests.update_state(
+        _report_state(
+            client,
             connection_test_id,
             ConnectionTestState.FAILED,
             f"Connection test failed unexpectedly: {type(e).__name__}",

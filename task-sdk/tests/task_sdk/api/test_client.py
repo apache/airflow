@@ -63,7 +63,7 @@ from airflow.sdk.api.datamodels._generated import (
     XComResponse,
     XComSequenceSliceResponse,
 )
-from airflow.sdk.exceptions import ErrorType, TaskAlreadyRunningError
+from airflow.sdk.exceptions import ConnectionTestAlreadyStartedError, ErrorType, TaskAlreadyRunningError
 from airflow.sdk.execution_time.comms import (
     AssetsByAliasResult,
     DeferTask,
@@ -2876,6 +2876,80 @@ class TestAssetStateOperations:
         client = make_client(transport=httpx2.MockTransport(handle_request))
         result = client.asset_state_store.clear(uri="s3://bucket/key")
         assert result == OKResponse(ok=True)
+
+
+class TestConnectionTestOperations:
+    CONNECTION = {"conn_id": "test_conn", "conn_type": "http"}
+
+    def test_get_connection_returns_the_connection(self):
+        test_id = uuid7()
+
+        def handle_request(request: httpx2.Request) -> httpx2.Response:
+            assert request.method == "GET"
+            assert request.url.path == f"/connection-tests/{test_id}/connection"
+            return httpx2.Response(status_code=200, json=self.CONNECTION)
+
+        client = make_client(transport=httpx2.MockTransport(handle_request))
+
+        assert client.connection_tests.get_connection(test_id).conn_id == "test_conn"
+
+    @pytest.mark.parametrize(
+        "earlier_failure",
+        [
+            pytest.param(None, id="first-attempt"),
+            pytest.param(httpx2.ConnectError("Connection refused"), id="after-connect-error"),
+        ],
+    )
+    @mock.patch("tenacity.nap.time.sleep", autospec=True)
+    def test_get_connection_raises_already_started_when_handed_out_elsewhere(self, _sleep, earlier_failure):
+        failures = [earlier_failure] if earlier_failure else []
+
+        def handle_request(request: httpx2.Request) -> httpx2.Response:
+            if failures:
+                raise failures.pop()
+            return httpx2.Response(status_code=409, json={"detail": {"reason": "conflict"}})
+
+        client = make_client(transport=httpx2.MockTransport(handle_request))
+
+        with pytest.raises(ConnectionTestAlreadyStartedError):
+            client.connection_tests.get_connection(uuid7())
+
+    @pytest.mark.parametrize(
+        "earlier_failure",
+        [
+            pytest.param(httpx2.ReadTimeout("timed out"), id="read-timeout"),
+            pytest.param(httpx2.Response(status_code=504), id="504"),
+        ],
+    )
+    @mock.patch("tenacity.nap.time.sleep", autospec=True)
+    def test_get_connection_raises_a_conflict_after_an_attempt_that_reached_the_server(
+        self, _sleep, earlier_failure
+    ):
+        failures = [earlier_failure]
+
+        def handle_request(request: httpx2.Request) -> httpx2.Response:
+            if failures:
+                failure = failures.pop()
+                if isinstance(failure, Exception):
+                    raise failure
+                return failure
+            return httpx2.Response(status_code=409, json={"detail": {"reason": "conflict"}})
+
+        client = make_client(transport=httpx2.MockTransport(handle_request))
+
+        with pytest.raises(ServerResponseError) as err:
+            client.connection_tests.get_connection(uuid7())
+        assert err.value.response.status_code == 409
+
+    def test_get_connection_raises_other_errors(self):
+        def handle_request(request: httpx2.Request) -> httpx2.Response:
+            return httpx2.Response(status_code=404, json={"detail": {"reason": "not_found"}})
+
+        client = make_client(transport=httpx2.MockTransport(handle_request))
+
+        with pytest.raises(ServerResponseError) as err:
+            client.connection_tests.get_connection(uuid7())
+        assert err.value.response.status_code == 404
 
 
 class TestCallbackOperations:

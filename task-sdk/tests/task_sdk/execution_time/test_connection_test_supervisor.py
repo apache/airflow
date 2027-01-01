@@ -21,14 +21,23 @@ from __future__ import annotations
 import os
 from unittest import mock
 
+import httpx2
 import pytest
 from uuid6 import uuid7
 
+from airflow.sdk.api.client import ServerResponseError
 from airflow.sdk.api.datamodels._generated import ConnectionTestConnectionResponse, ConnectionTestState
-from airflow.sdk.exceptions import AirflowTaskTimeout
+from airflow.sdk.exceptions import AirflowTaskTimeout, ConnectionTestAlreadyStartedError
 from airflow.sdk.execution_time.connection_test_supervisor import supervise_connection_test
 
 SERVER = "http://localhost:8080/execution/"
+
+
+def _make_response_error(status_code: int) -> ServerResponseError:
+    request = httpx2.Request("PATCH", f"{SERVER}connection-tests/x")
+    return ServerResponseError(
+        "error", request=request, response=httpx2.Response(status_code, request=request)
+    )
 
 
 def _call(**overrides):
@@ -109,6 +118,55 @@ class TestSuperviseConnectionTest:
         last = mock_client.connection_tests.update_state.call_args_list[-1]
         assert last.args[1] == ConnectionTestState.FAILED
         assert "Connection test failed unexpectedly" in last.args[2]
+
+    @mock.patch("airflow.sdk.execution_time.connection_test_supervisor.stats.incr", autospec=True)
+    def test_reports_nothing_when_connection_was_handed_out_elsewhere(self, mock_incr, MockClient):
+        mock_client = MockClient.return_value
+        mock_client.connection_tests.get_connection.side_effect = ConnectionTestAlreadyStartedError
+
+        assert _call() == 0
+
+        mock_client.connection_tests.update_state.assert_not_called()
+        mock_incr.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "hook",
+        [
+            pytest.param({"return_value": (True, "Connection OK")}, id="result"),
+            pytest.param({"side_effect": AirflowTaskTimeout("timed out")}, id="timeout"),
+            pytest.param({"side_effect": RuntimeError("Something broke")}, id="exception"),
+        ],
+    )
+    def test_drops_the_result_of_a_test_the_server_already_closed(self, MockClient, hook):
+        mock_client = MockClient.return_value
+        mock_client.connection_tests.get_connection.return_value = ConnectionTestConnectionResponse(
+            conn_id="test_conn", conn_type="http"
+        )
+        mock_client.connection_tests.update_state.side_effect = _make_response_error(409)
+
+        with mock.patch(
+            "airflow.sdk.definitions.connection.Connection.test_connection", autospec=True, **hook
+        ):
+            assert _call() == 0
+
+        mock_client.connection_tests.update_state.assert_called_once()
+
+    def test_raises_when_reporting_fails_for_another_reason(self, MockClient):
+        mock_client = MockClient.return_value
+        mock_client.connection_tests.get_connection.return_value = ConnectionTestConnectionResponse(
+            conn_id="test_conn", conn_type="http"
+        )
+        mock_client.connection_tests.update_state.side_effect = _make_response_error(403)
+
+        with (
+            mock.patch(
+                "airflow.sdk.definitions.connection.Connection.test_connection",
+                autospec=True,
+                return_value=(True, "Connection OK"),
+            ),
+            pytest.raises(ServerResponseError),
+        ):
+            _call()
 
     def test_connection_fields_passed_correctly(self, MockClient):
         mock_client = MockClient.return_value
