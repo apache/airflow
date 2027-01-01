@@ -46,7 +46,6 @@ from airflow.models import DagModel, DagRun, TaskInstance
 from airflow.models.errors import ParseImportError
 from airflow.models.serialized_dag import SerializedDagModel
 from airflow.models.taskinstance import clear_task_instances_for_runs
-from airflow.timetables.base import TimeRestriction
 from airflow.utils import cli as cli_utils
 from airflow.utils.cli import (
     get_bagged_dag,
@@ -494,12 +493,14 @@ def dag_next_execution(args) -> None:
 
     def iter_next_dagrun_info() -> Iterator[DagRunInfo | None]:
         yield (dagrun_info := dag.timetable.next_run_info_from_dag_model(dag_model=last_parsed_dag))
-        if dagrun_info is None:
+        if dagrun_info is None or args.num_executions == 1:
             return
+        # Walk consecutive ticks from the stored next run without skipping to the current time.
+        restriction = dag._time_restriction._replace(catchup=True)
         for _ in range(1, args.num_executions):
             dagrun_info = dag.timetable.next_dagrun_info_v2(
                 last_dagrun_info=dagrun_info,
-                restriction=TimeRestriction(earliest=None, latest=None, catchup=True),
+                restriction=restriction,
             )
             yield dagrun_info
             if dagrun_info is None:
@@ -538,6 +539,8 @@ def dag_next_execution(args) -> None:
                 "This DAG may have schedule interval '@once' or `None`.",
                 file=sys.stderr,
             )
+            print(None)
+        elif info.data_interval is None and args.field in ("data_interval.start", "data_interval.end"):
             print(None)
         else:
             value = getter(info)
