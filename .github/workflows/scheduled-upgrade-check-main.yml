@@ -19,8 +19,9 @@
 name: "[main] Scheduled CI upgrade check"
 on:  # yamllint disable-line rule:truthy
   schedule:
-    # Mon, Wed, Fri at 06:00 UTC
-    - cron: '0 6 * * 1,3,5'
+    # Mon and Fri at 06:00 UTC - twice a week, and not on the release branches' Tue and Thu, so they never
+    # overlap. A release runs it on demand as well, before the artifacts are built.
+    - cron: '0 6 * * 1,5'
   workflow_dispatch:
 permissions:
   contents: write
