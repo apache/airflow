@@ -56,6 +56,7 @@ class TestSnowflakeSqlApiTrigger:
             "token_life_time": LIFETIME,
             "token_renewal_delta": RENEWAL_DELTA,
             "cancel_on_kill": True,
+            "hook_params": {},
         }
 
     def test_snowflake_sql_trigger_serialization_cancel_on_kill_false(self):
@@ -70,6 +71,49 @@ class TestSnowflakeSqlApiTrigger:
         )
         _, kwargs = trigger.serialize()
         assert kwargs["cancel_on_kill"] is False
+
+    @pytest.mark.asyncio
+    @mock.patch(f"{MODULE}.triggers.snowflake_trigger.SnowflakeSqlApiHook", autospec=True)
+    async def test_snowflake_sql_trigger_passes_hook_params_to_hook(self, mock_hook):
+        """hook_params round-trip through serialization and reach the hook the triggerer builds."""
+        hook_params = {"authenticator": "programmatic_access_token", "role": "MY_ROLE"}
+        trigger = SnowflakeSqlApiTrigger(
+            poll_interval=POLL_INTERVAL,
+            query_ids=QUERY_IDS,
+            snowflake_conn_id="test_conn",
+            token_life_time=LIFETIME,
+            token_renewal_delta=RENEWAL_DELTA,
+            hook_params=hook_params,
+        )
+        _, kwargs = trigger.serialize()
+        assert kwargs["hook_params"] == hook_params
+        mock_hook.return_value.get_sql_api_query_status_async.return_value = {"status": "success"}
+
+        await SnowflakeSqlApiTrigger(**kwargs).get_query_status("uuid")
+
+        mock_hook.assert_called_once_with(
+            "test_conn", LIFETIME, RENEWAL_DELTA, authenticator="programmatic_access_token", role="MY_ROLE"
+        )
+
+    @pytest.mark.asyncio
+    @mock.patch(f"{MODULE}.triggers.snowflake_trigger.SnowflakeSqlApiHook", autospec=True)
+    async def test_on_kill_passes_hook_params_to_hook(self, mock_hook):
+        """The hook on_kill() builds to cancel the queries gets the same hook_params."""
+        trigger = SnowflakeSqlApiTrigger(
+            poll_interval=POLL_INTERVAL,
+            query_ids=QUERY_IDS,
+            snowflake_conn_id="test_conn",
+            token_life_time=LIFETIME,
+            token_renewal_delta=RENEWAL_DELTA,
+            hook_params={"authenticator": "programmatic_access_token", "role": "MY_ROLE"},
+        )
+
+        await trigger.on_kill()
+
+        mock_hook.assert_called_once_with(
+            "test_conn", LIFETIME, RENEWAL_DELTA, authenticator="programmatic_access_token", role="MY_ROLE"
+        )
+        mock_hook.return_value.cancel_queries.assert_called_once_with(QUERY_IDS)
 
     @pytest.mark.asyncio
     @mock.patch(f"{MODULE}.triggers.snowflake_trigger.SnowflakeSqlApiHook", autospec=True)

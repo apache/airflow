@@ -1309,6 +1309,28 @@ class TestSnowflakeNotebookOperator:
 
         assert isinstance(exc.value.trigger, SnowflakeSqlApiTrigger)
 
+    def test_execute_deferred_passes_hook_params_to_trigger(
+        self, mock_execute_query, mock_get_sql_api_query_status
+    ):
+        """The trigger connects with the same hook_params (e.g. authenticator, role) as the operator."""
+        operator = SnowflakeSqlApiOperator(
+            task_id=TASK_ID,
+            snowflake_conn_id=CONN_ID,
+            sql="SELECT 1",
+            deferrable=True,
+            authenticator="programmatic_access_token",
+            role="MY_ROLE",
+        )
+        mock_execute_query.return_value = ["uuid1"]
+        mock_get_sql_api_query_status.side_effect = [{"status": "running"}]
+
+        with pytest.raises(TaskDeferred) as exc:
+            operator.execute(create_context(operator))
+
+        assert exc.value.trigger.hook_params == operator.hook_params
+        assert exc.value.trigger.hook_params["authenticator"] == "programmatic_access_token"
+        assert exc.value.trigger.hook_params["role"] == "MY_ROLE"
+
     def test_execute_deferrable_rejects_empty_query_ids(self, mock_execute_query):
         operator = SnowflakeSqlApiOperator(
             task_id="test_snowflake_sql_api",
