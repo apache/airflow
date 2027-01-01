@@ -117,7 +117,7 @@ def insert_bundle_manifest(
     return manifest, True
 
 
-def get_bundle_manifest_ref(bundle_name: str, *, session: Session) -> Row[tuple[dict[str, Any], int]] | None:
+def get_bundle_manifest_ref(bundle_name: str, *, session: Session) -> Row | None:
     """Return the ``(payload, revision)`` of a bundle's release reference, or ``None`` if it has none."""
     return session.execute(
         select(DagBundleManifestRef.payload, DagBundleManifestRef.revision).where(
