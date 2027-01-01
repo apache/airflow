@@ -22,7 +22,7 @@ from typing import Any
 import jmespath
 import pytest
 import yaml
-from chart_utils.helm_template_generator import prepare_k8s_lookup_dict, render_chart
+from chart_utils.helm_template_generator import HelmFailedError, prepare_k8s_lookup_dict, render_chart
 
 RELEASE_NAME = "test-extra-env-env-from"
 
@@ -140,3 +140,110 @@ class TestExtraEnvEnvFrom:
         for path in env_from_paths:
             env_from = jmespath.search(f"{path}.envFrom", k8s_object)
             assert expected_env_from_as_str in yaml.dump(env_from)
+
+
+class TestComponentEnv:
+    COMPONENT_PARAMS = [
+        ("apiServer", "api-server/api-server-deployment.yaml", "CeleryExecutor", "spec.template"),
+        ("scheduler", "scheduler/scheduler-deployment.yaml", "CeleryExecutor", "spec.template"),
+        ("triggerer", "triggerer/triggerer-deployment.yaml", "CeleryExecutor", "spec.template"),
+        ("dagProcessor", "dag-processor/dag-processor-deployment.yaml", "CeleryExecutor", "spec.template"),
+        ("flower", "flower/flower-deployment.yaml", "CeleryExecutor", "spec.template"),
+        ("createUserJob", "jobs/create-user-job.yaml", "CeleryExecutor", "spec.template"),
+        ("cleanup", "cleanup/cleanup-cronjob.yaml", "KubernetesExecutor", "spec.jobTemplate.spec.template"),
+        (
+            "databaseCleanup",
+            "database-cleanup/database-cleanup-cronjob.yaml",
+            "CeleryExecutor",
+            "spec.jobTemplate.spec.template",
+        ),
+    ]
+
+    @pytest.mark.parametrize(("component", "template", "executor", "pod_path"), COMPONENT_PARAMS)
+    def test_component_env_pod_field_refs(self, component, template, executor, pod_path):
+        env = [
+            {"name": "POD_NAME", "valueFrom": {"fieldRef": {"fieldPath": "metadata.name"}}},
+            {"name": "POD_NAMESPACE", "valueFrom": {"fieldRef": {"fieldPath": "metadata.namespace"}}},
+        ]
+
+        docs = render_chart(
+            values={
+                "executor": executor,
+                component: {"enabled": True, "env": env},
+            },
+            show_only=[f"templates/{template}"],
+        )
+
+        assert (
+            jmespath.search(
+                f"{pod_path}.spec.containers[0].env[?name == 'POD_NAME' || name == 'POD_NAMESPACE']", docs[0]
+            )
+            == env
+        )
+
+    @pytest.mark.parametrize(("component", "template", "executor", "pod_path"), COMPONENT_PARAMS)
+    def test_component_env_pod_field_refs_with_api_version(self, component, template, executor, pod_path):
+        env = [
+            {
+                "name": "POD_NAME",
+                "valueFrom": {"fieldRef": {"apiVersion": "v1", "fieldPath": "metadata.name"}},
+            },
+            {
+                "name": "POD_NAMESPACE",
+                "valueFrom": {"fieldRef": {"apiVersion": "v1", "fieldPath": "metadata.namespace"}},
+            },
+        ]
+        docs = render_chart(
+            values={
+                "executor": executor,
+                component: {"enabled": True, "env": env},
+            },
+            show_only=[f"templates/{template}"],
+        )
+
+        assert (
+            jmespath.search(
+                f"{pod_path}.spec.containers[0].env[?name == 'POD_NAME' || name == 'POD_NAMESPACE']", docs[0]
+            )
+            == env
+        )
+
+    @pytest.mark.parametrize(
+        "component",
+        [
+            "apiServer",
+            "scheduler",
+            "triggerer",
+            "dagProcessor",
+            "flower",
+            "createUserJob",
+            "cleanup",
+            "databaseCleanup",
+        ],
+    )
+    @pytest.mark.parametrize(
+        "value_from",
+        [
+            pytest.param({"resourceFieldRef": {"resource": "limits.cpu"}}, id="unsupported-resource-field"),
+            pytest.param({"fieldRef": {"apiVersion": "v1"}}, id="missing-field-path"),
+        ],
+    )
+    def test_component_env_rejects_invalid_selectors(self, component, value_from):
+        values: dict[str, Any] = {component: {"env": [{"name": "INVALID_SELECTOR", "valueFrom": value_from}]}}
+
+        with pytest.raises(HelmFailedError):
+            render_chart(values=values, show_only=["templates/api-server/api-server-deployment.yaml"])
+
+    @pytest.mark.parametrize("worker", ["celery", "kubernetes"])
+    @pytest.mark.parametrize(
+        "value_from",
+        [
+            pytest.param({"resourceFieldRef": {"resource": "limits.cpu"}}, id="unsupported-resource-field"),
+            pytest.param({"fieldRef": {"apiVersion": "v1"}}, id="missing-field-path"),
+        ],
+    )
+    def test_worker_env_rejects_invalid_selectors(self, worker, value_from):
+        values = {"workers": {worker: {"env": [{"name": "INVALID_SELECTOR", "valueFrom": value_from}]}}}
+
+        with pytest.raises(HelmFailedError):
+            render_chart(values=values, show_only=["templates/api-server/api-server-deployment.yaml"])
