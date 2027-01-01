@@ -22,6 +22,7 @@ from airflow import DAG
 from airflow.providers.apache.iceberg.hooks.iceberg import IcebergHook
 from airflow.providers.standard.operators.bash import BashOperator
 
+# [START howto_hook_iceberg_token_macro]
 iceberg_hook = IcebergHook()
 
 bash_command = f"""
@@ -29,6 +30,7 @@ echo "Our token: {iceberg_hook.get_token_macro()}"
 echo "Also as an environment variable:"
 env | grep TOKEN
 """
+# [END howto_hook_iceberg_token_macro]
 
 with DAG(
     "iceberg_example",
@@ -40,12 +42,14 @@ with DAG(
     schedule=timedelta(1),
     catchup=False,
 ) as dag:
+    # [START howto_hook_iceberg_token_env]
     # This also works for the SparkSubmit operator
     BashOperator(
         task_id="with_iceberg_environment_variable",
         bash_command=bash_command,
         env={"TOKEN": iceberg_hook.get_token_macro()},
     )
+    # [END howto_hook_iceberg_token_env]
 
 
 from tests_common.test_utils.system_tests import get_test_run  # noqa: E402
