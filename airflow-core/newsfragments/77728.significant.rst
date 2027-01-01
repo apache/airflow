@@ -1,0 +1,8 @@
+Accessing ``outlet_events`` for an asset that isn't a task outlet raises ``KeyError``
+
+Setting ``outlet_events[asset]`` in a task, or yielding ``Metadata`` for it, used to be silently ignored when the asset
+or asset alias wasn't one of the task's outlets: the event was sent, but the API server only registers events for the
+task's outlets, so it was dropped. It now raises a ``KeyError`` that names the asset.
+
+A task that relied on this now fails. To fix it, add the asset or alias to the task's ``outlets``. This includes TaskFlow
+tasks that set ``outlet_events[asset]`` and then return the asset without declaring it in ``outlets=``.
