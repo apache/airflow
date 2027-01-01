@@ -83,6 +83,14 @@ class TestJenkinsHook:
         assert hook.jenkins_server is not None
         assert hook.jenkins_server.server == complete_url
 
+    @pytest.mark.parametrize("value", ["false", "False", "0"])
+    def test_use_https_disabled_in_uri(self, monkeypatch, value):
+        monkeypatch.setenv(
+            "AIRFLOW_CONN_JENKINS_DEFAULT", f"jenkins://test:test@test.com:8080/?use_https={value}"
+        )
+
+        assert JenkinsHook().jenkins_server.server == "http://test.com:8080/"
+
     @pytest.mark.parametrize("param_building", [True, False])
     @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection", autospec=True)
     @mock.patch("jenkins.Jenkins.get_job_info", autospec=True)

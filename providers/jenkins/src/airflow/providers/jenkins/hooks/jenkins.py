@@ -65,7 +65,11 @@ class JenkinsHook(BaseHook):
         self.connection = connection
         connection_prefix = "http"
         # connection.extra contains info about using https (true) or http (false)
-        if connection.extra_dejson.get("use_https"):
+        use_https = connection.extra_dejson.get("use_https", False)
+        if isinstance(use_https, str):
+            # Extras from a connection URI can be strings, and bool("false") is True.
+            use_https = use_https.strip().lower() not in ("", "false", "0", "no", "off")
+        if use_https:
             connection_prefix = "https"
         url = f"{connection_prefix}://{connection.host}:{connection.port}"
         if connection.schema:
