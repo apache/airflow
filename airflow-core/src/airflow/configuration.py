@@ -331,9 +331,8 @@ class AirflowConfigParser(_SharedAirflowConfigParser):
 
                 value = orig_value
                 if key in modifications.default_updates:
-                    mod_comment += (
-                        f"# Default updated from {orig_value} to {modifications.default_updates[key]}\n"
-                    )
+                    update_note = f"Default updated from {orig_value} to {modifications.default_updates[key]}"
+                    mod_comment += "# " + update_note.replace("\n", "\n# ") + "\n"
                     value = modifications.default_updates[key]
 
                 default_value = self.get_default_value(effective_section, effective_option, fallback="")
@@ -360,15 +359,19 @@ class AirflowConfigParser(_SharedAirflowConfigParser):
                     section_buffer.write("\n")
             for option, value_str, is_default, mod_comment in options:
                 key = (section.lower(), option.lower())
+                # configparser reads a line as part of a multi-line value only when it is indented,
+                # and every line of a commented-out multi-line value needs its own "#".
+                commented_value = value_str.replace("\n", "\n# ")
                 if key in modifications.default_updates and comment_out_defaults:
-                    section_buffer.write(f"# {option} = {value_str}\n")
+                    section_buffer.write(f"# {option} = {commented_value}\n")
                 else:
                     if mod_comment:
                         section_buffer.write(mod_comment)
                     if is_default and comment_out_defaults:
-                        section_buffer.write(f"# {option} = {value_str}\n")
+                        section_buffer.write(f"# {option} = {commented_value}\n")
                     else:
-                        section_buffer.write(f"{option} = {value_str}\n")
+                        indented_value = value_str.replace("\n", "\n    ")
+                        section_buffer.write(f"{option} = {indented_value}\n")
                 if extra_spacing:
                     section_buffer.write("\n")
             content = section_buffer.getvalue().strip()
