@@ -536,6 +536,24 @@ class TestDBDagBagCache:
         # Cache should be empty -- iter doesn't cache to prevent thrashing
         assert len(dag_bag._dags) == 0
 
+    def test_iter_all_latest_version_dags_returns_highest_version_per_dag(self, dag_maker, session):
+        """Older versions are skipped, also for a Dag whose latest version is lower than another Dag's."""
+        with dag_maker("one_version", session=session):
+            EmptyOperator(task_id="v1")
+        with dag_maker("two_versions", session=session):
+            EmptyOperator(task_id="v1")
+        # Give version 1 a task instance so the next change creates version 2.
+        dag_maker.create_dagrun()
+        with dag_maker("two_versions", session=session):
+            EmptyOperator(task_id="v2")
+
+        dags = DBDagBag().iter_all_latest_version_dags(session=session)
+
+        assert sorted((dag.dag_id, sorted(dag.task_ids)) for dag in dags) == [
+            ("one_version", ["v1"]),
+            ("two_versions", ["v2"]),
+        ]
+
     @patch("airflow.models.dagbag.stats")
     def test_cache_hit_metric_emitted(self, mock_stats):
         """Test that cache hit metric is emitted when caching is enabled."""
