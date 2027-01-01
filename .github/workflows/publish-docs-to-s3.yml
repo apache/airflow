@@ -456,7 +456,7 @@ jobs:
             secrets.CONSTRAINTS_GITHUB_REPOSITORY || 'apache/airflow' }}
       - name: "Restore docs inventory cache"
         # yamllint disable-line rule:line-length
-        uses: apache/infrastructure-actions/stash/restore@e84a35faf2ba9e428ce1d22761e4edd5f381ad21  # restore/v1.0.2
+        uses: apache/infrastructure-actions/stash/restore@fd5ebe7897f250d1902d165f619d31673e8dbf4e  # restore/v1.0.4
         with:
           path: ./generated/_inventory_cache/
           key: cache-docs-inventory-v1
