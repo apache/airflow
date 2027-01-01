@@ -17,10 +17,14 @@
 # under the License.
 from __future__ import annotations
 
+import pytest
 import requests
 
 from airflow.models.dag import DAG
 from airflow.providers.apache.druid.transfers.hive_to_druid import HiveToDruidOperator
+
+from tests_common.test_utils.compat import timezone
+from tests_common.test_utils.taskinstance import get_template_context
 
 
 class TestDruidHook:
@@ -113,3 +117,23 @@ class TestDruidHook:
 
         # Make sure it is like we expect it
         assert provided_index_spec == expected_index_spec
+
+
+@pytest.mark.need_serialized_dag
+@pytest.mark.db_test
+def test_default_intervals_render_to_one_day(dag_maker):
+    """The default interval covers the logical date, so it has to render without a Dag author's help."""
+    config = {key: value for key, value in TestDruidHook.hook_config.items() if key != "intervals"}
+
+    with dag_maker(
+        "test_hive_to_druid_default_intervals",
+        schedule="@daily",
+        default_args={"start_date": timezone.datetime(2026, 12, 31)},
+        catchup=True,
+    ):
+        operator = HiveToDruidOperator(task_id="hive_to_druid", **config)
+
+    ti = dag_maker.create_ti(operator.task_id)
+    operator.render_template_fields(get_template_context(ti, operator))
+
+    assert operator.intervals == ["2026-12-31/2027-01-01"]
