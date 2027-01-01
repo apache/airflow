@@ -19,6 +19,10 @@
 
 from __future__ import annotations
 
+import base64
+import urllib.error
+import urllib.request
+
 import pytest
 
 from airflow.models.connection import Connection
@@ -91,28 +95,88 @@ def test_get_connection_url(mock_get_connection: str | None):
             hook_instance.get_connection_url()
 
 
-@pytest.mark.parametrize("success", [0, 1])
-def test_test_connection(monkeypatch: pytest.MonkeyPatch, mock_get_connection: str | None, success: int):
-    """Test if connection test responds correctly to return code."""
+class MockResponse:
+    """Mock for the response returned by ``urllib.request.urlopen``."""
 
-    def mock_run(*_, **__):
-        class MockProc:
-            """Mock class."""
+    def __enter__(self):
+        return self
 
-            returncode = success
-            stderr = "some error text"
+    def __exit__(self, *_):
+        return False
 
-        return MockProc()
 
-    monkeypatch.setattr("airflow.providers.standard.hooks.package_index.subprocess.run", mock_run)
+@pytest.mark.parametrize("success", [True, False])
+def test_test_connection(monkeypatch: pytest.MonkeyPatch, mock_get_connection: str | None, success: bool):
+    """Test if connection test responds correctly to the index response."""
+    requests: list[urllib.request.Request] = []
+
+    def mock_urlopen(request, **_):
+        requests.append(request)
+        if not success:
+            raise urllib.error.HTTPError(request.full_url, 404, "Not Found", {}, None)  # type: ignore[arg-type]
+        return MockResponse()
+
+    monkeypatch.setattr("airflow.providers.standard.hooks.package_index.urllib.request.urlopen", mock_urlopen)
 
     hook_instance = PackageIndexHook()
     if mock_get_connection:
         result = hook_instance.test_connection()
-        assert result[0] == (success == 0)
+        assert result[0] == success
+        # The credentials go in a header, never in the requested URL or the message.
+        assert "@" not in requests[0].full_url
+        assert "secret" not in result[1]
     else:
         with pytest.raises(ValueError, match="Please provide an index URL"):
             hook_instance.test_connection()
+
+
+@pytest.mark.parametrize(
+    ("login", "password", "expected_header"),
+    [
+        (None, None, None),
+        ("any_user", None, "Basic " + base64.b64encode(b"any_user:").decode()),
+        ("any_user", "secret@_%1234!", "Basic " + base64.b64encode(b"any_user:secret@_%1234!").decode()),
+    ],
+)
+def test_test_connection_sends_credentials_as_basic_auth(
+    monkeypatch: pytest.MonkeyPatch, login: str | None, password: str | None, expected_header: str | None
+):
+    """Test that the login and password reach the index as a basic auth header."""
+    requests: list[urllib.request.Request] = []
+
+    def mock_urlopen(request, **_):
+        requests.append(request)
+        return MockResponse()
+
+    monkeypatch.setattr(
+        "airflow.providers.standard.hooks.package_index.PackageIndexHook.get_connection",
+        lambda *_: MockConnection("https://site/simple/", login, password),
+    )
+    monkeypatch.setattr("airflow.providers.standard.hooks.package_index.urllib.request.urlopen", mock_urlopen)
+
+    assert PackageIndexHook().test_connection() == (
+        True,
+        "Connection to https://site/simple/ tested successfully!",
+    )
+    assert requests[0].full_url == "https://site/simple/"
+    assert requests[0].get_header("Authorization") == expected_header
+
+
+def test_test_connection_unreachable_index(monkeypatch: pytest.MonkeyPatch):
+    """Test that a network error is reported as a failed connection test."""
+
+    def mock_urlopen(request, **_):
+        raise urllib.error.URLError("Name or service not known")
+
+    monkeypatch.setattr(
+        "airflow.providers.standard.hooks.package_index.PackageIndexHook.get_connection",
+        lambda *_: MockConnection("https://site/simple/", None, None),
+    )
+    monkeypatch.setattr("airflow.providers.standard.hooks.package_index.urllib.request.urlopen", mock_urlopen)
+
+    success, message = PackageIndexHook().test_connection()
+    assert not success
+    assert "Name or service not known" in message
 
 
 def test_get_ui_field_behaviour():
