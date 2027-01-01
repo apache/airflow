@@ -444,7 +444,7 @@ class TaskInstanceOperations:
         # Remove None values from params
         params = {k: v for k, v in params.items() if v is not None}
 
-        if map_index is not None and map_index >= 0:
+        if map_index is not None and map_index >= -1:
             params.update({"map_index": map_index})
 
         resp = self.client.get("task-instances/count", params=params)
@@ -498,7 +498,7 @@ class TaskInstanceOperations:
         # Remove None values from params
         params = {k: v for k, v in params.items() if v is not None}
 
-        if map_index is not None and map_index >= 0:
+        if map_index is not None and map_index >= -1:
             params.update({"map_index": map_index})
 
         resp = self.client.get("task-instances/states", params=params)
