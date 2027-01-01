@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta
+from unittest.mock import call
 
 import pytest
 
@@ -339,6 +340,15 @@ def compare_dag_edges(current, expected):
 
     for i in current:
         assert current.count(i) == expected.count(i), f"The unexpected DAG edge: {i}"
+
+
+def test_dag_edges_visits_join_successor_once(test_dag, mocker):
+    dag, (left, right, join, end) = test_dag
+    [left, right] >> join >> end
+    get_task = mocker.spy(dag, "get_task")
+
+    assert len(dag_edges(dag)) == 3
+    assert get_task.call_args_list.count(call(end.task_id)) == 1
 
 
 class TestEdgeModifierBuilding:
