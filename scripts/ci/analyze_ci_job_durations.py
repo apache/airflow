@@ -770,6 +770,8 @@ def format_slack_message(
 
     return {
         "channel": channel,
+        "unfurl_links": False,
+        "unfurl_media": False,
         "text": fallback,
         "blocks": blocks,
     }
