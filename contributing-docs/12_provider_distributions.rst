@@ -49,7 +49,7 @@ for the amazon provider:
 This will synchronize all extras that you need for development and testing of Airflow and the Amazon provider
 dependencies including runtime dependencies and all providers it depends on and its dependencies.
 
-See `local virtualenv <../07_local_virtualenv.rst>`_ or the uv project for more information.
+See `local virtualenv <07_local_virtualenv.rst>`_ or the uv project for more information.
 
 Each provider is a separate python project, with its own ``pyproject.toml`` file and similar structure:
 
@@ -76,6 +76,23 @@ Each provider is a separate python project, with its own ``pyproject.toml`` file
 PROVIDER is the name of the provider distribution. It might be single directory (google, amazon, smtp) or in some
 cases we have a nested structure one level down (``apache/cassandra``, ``apache/druid``, ``microsoft/winrm``,
 ``common.io`` for example).
+
+Deprecated providers
+--------------------
+
+When a provider is replaced by another one, its last versions can stay as a package that only redirects the
+old import paths. Such a provider is in the top-level ``deprecated-providers`` folder, for example
+``deprecated-providers/oracle``, which redirects to ``oracle.oracledb``. It has the same structure as the other
+providers, but it is not in the uv workspace, so ``uv sync`` does not install it. In CI, the
+``Deprecated providers tests`` job runs its tests when it or the provider it redirects to changes. To run them
+locally, use this command from the root of the repository:
+
+.. code:: bash
+
+    uv run --project deprecated-providers/oracle pytest deprecated-providers/oracle/tests
+
+``breeze`` commands that work on all providers leave it out. Name it to build its docs or its distributions,
+for example ``breeze build-docs oracle``.
 
 What are the pyproject.toml and provider.yaml files
 ---------------------------------------------------
@@ -163,7 +180,7 @@ Redistributable Client headers and ``MQ_FILE_PATH`` set at build time). First ch
 raising the lower bound to a release that ships wheels avoids the build — a download at test
 time makes the job depend on the upstream host being reachable. Bundling such SDKs in the base image has licence,
 maintenance, and image-size costs that the project does not want to pay on every CI run.
-The lowest-direct-dependency provider tests still ``uv sync`` every extra of the provider inside the
+The lowest-direct-dependency provider tests still call ``uv sync --all-extras`` inside the
 provider directory, so simply mocking the package in tests is not enough — the sync itself
 must succeed first. Use the per-provider pre-extras-install manifest:
 
@@ -173,7 +190,7 @@ must succeed first. Use the per-provider pre-extras-install manifest:
 
 2. **Register the provider** in ``PROVIDERS_NEEDING_PRE_EXTRAS_INSTALL`` in
    ``scripts/docker/entrypoint_ci.sh``. The hook runs immediately before
-   ``check_force_lowest_dependencies`` calls ``uv sync`` with every extra of that provider. The
+   ``check_force_lowest_dependencies`` calls ``uv sync --all-extras`` for that provider. The
    list is explicit on purpose so maintainers see when a new provider takes on this shape of
    cost, and so the surface for "drive-by privileged code" stays small.
 
@@ -221,7 +238,7 @@ must succeed first. Use the per-provider pre-extras-install manifest:
      observed to fail DNS resolution for that host.
    - ``env`` (optional mapping): each name must match ``^[A-Z][A-Z0-9_]*$``, each value must
      be a string. The interpreter writes ``export NAME='value'`` lines that the entrypoint
-     hook sources into the shell that subsequently runs ``uv sync``.
+     hook sources into the shell that subsequently runs ``uv sync --all-extras``.
 
    Any unknown top-level or per-entry key is a hard error.
 
@@ -407,7 +424,7 @@ Well documented provider contains those:
 
 You can see for example ``google`` provider which has very comprehensive documentation:
 
-* `Documentation <../../providers/google/docs>`_
+* `Documentation <../providers/google/docs/>`_
 * `System tests/Example Dags <../providers/google/tests/system/google/>`_
 
 Part of the documentation are example dags (placed in the ``providers/<provider>/tests/system`` folder). The reason why

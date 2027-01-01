@@ -1437,6 +1437,40 @@ class TestDatabricksSubmitRunOperator:
         db_mock.get_run_page_url.assert_called_once_with(RUN_ID)
         db_mock.get_run.assert_not_called()
 
+    def test_outlets_warn_when_not_waiting(self, caplog):
+        DatabricksSubmitRunOperator(
+            task_id=TASK_ID,
+            json={"run_name": "test"},
+            outlets=["test-outlet"],
+            wait_for_termination=False,
+        )
+
+        assert (
+            "`outlets` are set with `wait_for_termination=False`. This means that an Asset event "
+            "will be emitted when the Databricks run is submitted, not when the table is refreshed."
+        ) in caplog.text
+
+    def test_empty_outlets_do_not_warn(self, caplog):
+        op = DatabricksSubmitRunOperator(
+            task_id=TASK_ID,
+            json={"run_name": "test"},
+            outlets=[],
+            wait_for_termination=False,
+        )
+
+        assert op.outlets == []
+        assert "`outlets` are set with `wait_for_termination=False`" not in caplog.text
+
+    def test_outlets_do_not_warn_when_waiting(self, caplog):
+        DatabricksSubmitRunOperator(
+            task_id=TASK_ID,
+            json={"run_name": "test"},
+            outlets=["test-outlet"],
+            wait_for_termination=True,
+        )
+
+        assert "`outlets` are set with `wait_for_termination=False`" not in caplog.text
+
     @mock.patch("airflow.providers.databricks.operators.databricks.DatabricksHook")
     def test_execute_task_deferred(self, db_mock_class):
         """
@@ -2910,6 +2944,40 @@ class TestDatabricksRunNowOperator:
         db_mock.get_run_page_url.assert_called_once_with(RUN_ID)
         db_mock.get_run.assert_not_called()
 
+    def test_outlets_warn_when_not_waiting(self, caplog):
+        DatabricksRunNowOperator(
+            task_id=TASK_ID,
+            job_id=JOB_ID,
+            outlets=["test-outlet"],
+            wait_for_termination=False,
+        )
+
+        assert (
+            "`outlets` are set with `wait_for_termination=False`. This means that an Asset event "
+            "will be emitted when the Databricks run is submitted, not when the table is refreshed."
+        ) in caplog.text
+
+    def test_empty_outlets_do_not_warn(self, caplog):
+        op = DatabricksRunNowOperator(
+            task_id=TASK_ID,
+            job_id=JOB_ID,
+            outlets=[],
+            wait_for_termination=False,
+        )
+
+        assert op.outlets == []
+        assert "`outlets` are set with `wait_for_termination=False`" not in caplog.text
+
+    def test_outlets_do_not_warn_when_waiting(self, caplog):
+        DatabricksRunNowOperator(
+            task_id=TASK_ID,
+            job_id=JOB_ID,
+            outlets=["test-outlet"],
+            wait_for_termination=True,
+        )
+
+        assert "`outlets` are set with `wait_for_termination=False`" not in caplog.text
+
     @mock.patch("airflow.providers.databricks.operators.databricks.DatabricksHook")
     def test_init_exception_with_job_name_and_job_id(self, db_mock_class):
         exception_message = "Argument 'job_name' is not allowed with argument 'job_id'"
@@ -4046,6 +4114,43 @@ class TestDatabricksSQLStatementsOperator:
 
         assert op.wait_for_termination
 
+    def test_outlets_warn_when_not_waiting(self, caplog):
+        DatabricksSQLStatementsOperator(
+            task_id=TASK_ID,
+            statement="select * from test.test;",
+            warehouse_id=WAREHOUSE_ID,
+            outlets=["test-outlet"],
+            wait_for_termination=False,
+        )
+
+        assert (
+            "`outlets` are set with `wait_for_termination=False`. This means that an Asset event "
+            "will be emitted when the SQL statement is submitted, not when the table is refreshed."
+        ) in caplog.text
+
+    def test_empty_outlets_do_not_warn(self, caplog):
+        op = DatabricksSQLStatementsOperator(
+            task_id=TASK_ID,
+            statement="select * from test.test;",
+            warehouse_id=WAREHOUSE_ID,
+            outlets=[],
+            wait_for_termination=False,
+        )
+
+        assert op.outlets == []
+        assert "`outlets` are set with `wait_for_termination=False`" not in caplog.text
+
+    def test_outlets_do_not_warn_when_waiting(self, caplog):
+        DatabricksSQLStatementsOperator(
+            task_id=TASK_ID,
+            statement="select * from test.test;",
+            warehouse_id=WAREHOUSE_ID,
+            outlets=["test-outlet"],
+            wait_for_termination=True,
+        )
+
+        assert "`outlets` are set with `wait_for_termination=False`" not in caplog.text
+
     @mock.patch("airflow.providers.databricks.operators.databricks.DatabricksHook")
     def test_no_wait_for_termination(self, db_mock_class):
         op = DatabricksSQLStatementsOperator(
@@ -4380,6 +4485,7 @@ class TestDatabricksNotebookOperator:
                 "r": "{% raw %}{{ job.parameters.raw_param }}{% endraw %}",
                 "d": "{{ ds }}",
                 "airflow_run": "{{ run_id }}",
+                "airflow_run_compact": "{{run_id}}",
             },
         )
         operator.render_template_fields(context={"ds": "2025-06-15", "run_id": "manual__2025-06-15"})
@@ -4390,6 +4496,7 @@ class TestDatabricksNotebookOperator:
             "r": "{{ job.parameters.raw_param }}",
             "d": "2025-06-15",
             "airflow_run": "manual__2025-06-15",
+            "airflow_run_compact": "manual__2025-06-15",
         }
 
     def test_is_instance_of_databricks_task_base_operator(self):
@@ -5360,6 +5467,7 @@ class TestDatabricksTaskOperator:
                         "{{ ds }}",
                         "{{ task.task_id }}",
                         "{{ run_id }}",
+                        "{{run_id}}",
                     ],
                 }
             },
@@ -5375,6 +5483,7 @@ class TestDatabricksTaskOperator:
             "{{ job.parameters.raw_param }}",
             "2025-06-15",
             "test_task",
+            "manual__2025-06-15",
             "manual__2025-06-15",
         ]
 

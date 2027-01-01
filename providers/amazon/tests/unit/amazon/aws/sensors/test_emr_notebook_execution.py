@@ -25,6 +25,8 @@ import pytest
 from airflow.providers.amazon.aws.sensors.emr import EmrNotebookExecutionSensor
 from airflow.providers.common.compat.sdk import AirflowException
 
+from unit.amazon.aws.utils.boto_specs import get_client_class
+
 
 class TestEmrNotebookExecutionSensor:
     def _generate_response(self, status: str, reason: str | None = None) -> dict[str, Any]:
@@ -38,7 +40,7 @@ class TestEmrNotebookExecutionSensor:
             },
         }
 
-    @mock.patch("airflow.providers.amazon.aws.hooks.emr.EmrHook.conn")
+    @mock.patch("airflow.providers.amazon.aws.hooks.emr.EmrHook.conn", spec=get_client_class("emr"))
     def test_emr_notebook_execution_sensor_success_state(self, mock_conn):
         mock_conn.describe_notebook_execution.return_value = self._generate_response("FINISHED")
         sensor = EmrNotebookExecutionSensor(
@@ -49,7 +51,7 @@ class TestEmrNotebookExecutionSensor:
         sensor.poke(None)
         mock_conn.describe_notebook_execution.assert_called_once_with(NotebookExecutionId="test-execution-id")
 
-    @mock.patch("airflow.providers.amazon.aws.hooks.emr.EmrHook.conn")
+    @mock.patch("airflow.providers.amazon.aws.hooks.emr.EmrHook.conn", spec=get_client_class("emr"))
     def test_emr_notebook_execution_sensor_failed_state(self, mock_conn):
         error_reason = "Test error"
         mock_conn.describe_notebook_execution.return_value = self._generate_response("FAILED", error_reason)
@@ -62,7 +64,7 @@ class TestEmrNotebookExecutionSensor:
             sensor.poke(None)
         mock_conn.describe_notebook_execution.assert_called_once_with(NotebookExecutionId="test-execution-id")
 
-    @mock.patch("airflow.providers.amazon.aws.hooks.emr.EmrHook.conn")
+    @mock.patch("airflow.providers.amazon.aws.hooks.emr.EmrHook.conn", spec=get_client_class("emr"))
     def test_emr_notebook_execution_sensor_success_state_multiple(self, mock_conn):
         return_values = [self._generate_response("PENDING") for i in range(2)]
         return_values.append(self._generate_response("FINISHED"))

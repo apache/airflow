@@ -127,7 +127,7 @@ class TestConfigurable:
     def test_configured_in_sdk_coordinators_carries_bundle_name(self, monkeypatch):
         from airflow.dag_processing.bundles import manager as mgr
 
-        monkeypatch.setattr(mgr.DagBundlesManager, "is_bundle_configured", lambda name: True)
+        monkeypatch.setattr(mgr._StaticBundleConfigSource, "is_handler_bundle_valid", lambda self, name: True)
         monkeypatch.setenv(
             "AIRFLOW__SDK__COORDINATORS",
             json.dumps(

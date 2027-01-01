@@ -30,6 +30,7 @@ pytest.importorskip("flask_session")
 from airflow import DAG
 from airflow.models.baseoperator import BaseOperator
 from airflow.providers.common.compat.sdk import AirflowException, XComArg, timezone
+from airflow.providers.databricks.exceptions import DatabricksOperatorPayloadError
 from airflow.providers.databricks.hooks.databricks import RunLifeCycleState
 from airflow.providers.databricks.operators.databricks import (
     DatabricksNotebookOperator,
@@ -206,6 +207,7 @@ def test_execute(mock_databricks_hook, context, mock_task_group):
     )
 
     task = MagicMock(spec=BaseOperator, task_id="task_1")
+    task.databricks_task_key = "explicit_key_1"
     task._convert_to_databricks_workflow_task = MagicMock(return_value={})
     operator.add_task(task.task_id, task)
 
@@ -215,6 +217,7 @@ def test_execute(mock_databricks_hook, context, mock_task_group):
         "conn_id": "databricks_default",
         "job_id": 123,
         "run_id": 789,
+        "task_key_map": {"task_1": "explicit_key_1"},
     }
     mock_hook_instance.run_now.assert_called_once()
 
@@ -801,6 +804,7 @@ class TestWorkflowTemplateFields:
                                 "{{ job.parameters.my_param }}",
                                 "{{ tasks.prev.values.out }}",
                                 "{{ task.name }}",
+                                "{{ task.run_id }}",
                                 "{{ job.run_id }}",
                                 "{{ workspace.id }}",
                                 "{{ (job.start_time - 1.day).iso_date }}",
@@ -838,6 +842,7 @@ class TestWorkflowTemplateFields:
             "{{ job.parameters.my_param }}",
             "{{ tasks.prev.values.out }}",
             "{{ task.name }}",
+            "{{ task.run_id }}",
             "{{ job.run_id }}",
             "{{ workspace.id }}",
             "{{ (job.start_time - 1.day).iso_date }}",
@@ -852,7 +857,7 @@ class TestWorkflowTemplateFields:
         }
 
     def test_create_workflow_json_escapes_legacy_run_id_with_warning(self, caplog):
-        """Legacy ``{{ run_id }}`` in a workflow member escapes to Databricks and logs a warning."""
+        """Legacy ``{{run_id}}`` without spaces escapes to Databricks; spaced ``{{ run_id }}`` renders as Airflow."""
         with DAG(dag_id="test_dag_legacy_run_id", start_date=DEFAULT_DATE, schedule=None) as dag:
             with DatabricksWorkflowTaskGroup(
                 group_id="test_tg",
@@ -872,8 +877,10 @@ class TestWorkflowTemplateFields:
                     notebook_path="/notebooks/etl",
                     source="WORKSPACE",
                     notebook_params={
-                        "r": "{{ run_id }}",
-                        "explicit_raw": "{% raw %}{{ run_id }}{% endraw %}",
+                        "r": "{{run_id}}",
+                        "r_spaced": "{{ run_id }}",
+                        "explicit_raw": "{% raw %}{{run_id}}{% endraw %}",
+                        "explicit_raw_spaced": "{% raw %}{{ run_id }}{% endraw %}",
                     },
                 )
 
@@ -889,15 +896,18 @@ class TestWorkflowTemplateFields:
         nb_key = dag.get_task("test_tg.notebook_task").databricks_task_key
 
         assert tasks[spark_key]["spark_python_task"]["parameters"] == [
-            "{{ run_id }}",
+            "manual__2025-06-15",
             "{{run_id}}",
             "manual__2025-06-15",
         ]
         assert tasks[nb_key]["notebook_task"]["base_parameters"] == {
-            "r": "{{ run_id }}",
-            "explicit_raw": "{{ run_id }}",
+            "r": "{{run_id}}",
+            "r_spaced": "manual__2025-06-15",
+            "explicit_raw": "{{run_id}}",
+            "explicit_raw_spaced": "{{ run_id }}",
         }
-        assert "{{ job.run_id }}" in caplog.text
+        assert "{{run_id}}" in caplog.text
+        assert "{{ task.run_id }}" in caplog.text
         assert "{{ dag_run.run_id }}" in caplog.text
 
     def test_create_workflow_json_without_context_preserves_unrendered_templates(self):
@@ -1048,7 +1058,9 @@ class TestWorkflowTemplateFields:
         mock_ti.xcom_pull.return_value = "from_producer"
         mock_ti.task = launch_op
 
-        workflow_json = launch_op.create_workflow_json(context={"ti": mock_ti, "task": launch_op})
+        workflow_json = launch_op.create_workflow_json(
+            context={"ti": mock_ti, "task": launch_op, "expanded_ti_count": None}
+        )
         assert workflow_json["tasks"][0]["notebook_task"]["base_parameters"] == {"x": "from_producer"}
         assert isinstance(nb_task.notebook_params["x"], XComArg)
 
@@ -1073,7 +1085,9 @@ class TestWorkflowTemplateFields:
                         notebook_params={"x": t1.output},
                     )
 
-        with pytest.raises(AirflowException, match="cannot reference XComArg from workflow task"):
+        with pytest.raises(
+            DatabricksOperatorPayloadError, match="cannot reference XComArg from workflow task"
+        ):
             _build_dag()
 
     def test_workflow_unwired_xcom_arg_rejected_at_render_time(self):
@@ -1094,5 +1108,5 @@ class TestWorkflowTemplateFields:
         launch_op = dag.get_task("test_tg.launch")
         assert "producer" not in launch_op.upstream_task_ids
 
-        with pytest.raises(AirflowException, match="is not downstream of"):
+        with pytest.raises(DatabricksOperatorPayloadError, match="is not downstream of"):
             launch_op.create_workflow_json(context={"ti": MagicMock(), "task": launch_op})

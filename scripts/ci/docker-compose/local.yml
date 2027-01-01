@@ -79,6 +79,9 @@ services:
         source: ../../../dev
         target: /opt/airflow/dev
       - type: bind
+        source: ../../../deprecated-providers
+        target: /opt/airflow/deprecated-providers
+      - type: bind
         source: ../../../devel-common
         target: /opt/airflow/devel-common
       - type: bind

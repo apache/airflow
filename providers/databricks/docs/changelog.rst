@@ -34,11 +34,43 @@ Changelog
       ``{{ task.name }}``, ``{{ job.run_id }}``) in ``DatabricksTaskOperator.task_config`` and
       ``DatabricksNotebookOperator.notebook_params`` work as-is without manual escaping.
     - Explicit ``{% raw %}...{% endraw %}`` blocks continue to work as before.
-    - Legacy ``{{ run_id }}`` means the Databricks run ID inside a ``DatabricksWorkflowTaskGroup``
-      (auto-escaped with a deprecation warning pointing to ``{{ job.run_id }}`` or ``{{ dag_run.run_id }}``)
-      and the Airflow Dag run ID on standalone tasks.
+    - Legacy ``{{run_id}}`` (without spaces) means the Databricks task run ID inside a
+      ``DatabricksWorkflowTaskGroup`` (auto-escaped with a deprecation warning pointing to
+      ``{{ task.run_id }}`` or ``{{ dag_run.run_id }}``), while ``{{ run_id }}`` with spaces
+      renders as the Airflow Dag run ID (Databricks only resolves ``{{run_id}}`` without spaces).
+      On standalone tasks, both forms render as the Airflow Dag run ID.
     - Member ``template_fields`` in a ``DatabricksWorkflowTaskGroup`` are rendered against the launch
       task's execution context (``ti``, ``task``, and task-level ``params`` belong to ``<group_id>.launch``).
+
+.. note::
+
+    ``DatabricksSqlHook.run`` now cancels a statement that exceeds ``execution_timeout`` and raises
+    ``DatabricksSqlExecutionTimeout``. Previously the statement ran to completion. The timeout now
+    also counts the time spent opening the connection, so a short ``execution_timeout`` can start
+    failing when the connection is slow to open. The ``create_timeout_thread`` helper, which never
+    cancelled the statement, was removed.
+
+7.27.0
+......
+
+Features
+~~~~~~~~
+
+* ``Add a Databricks data quality refresh operator (#77477)``
+* ``Enable repair of failed Databricks Workflow tasks from Airflow 3 UI (#69998)``
+
+Misc
+~~~~
+
+* ``Use Python 3.11 standard library features internally (#77721)``
+* ``Add explicit Databricks asset examples and validation warnings (#74330)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Drop the llamaindex/openai extras conflict and require openai 3 (#78550)``
+
+7.26.0
+......
 
 .. note::
 
@@ -48,6 +80,26 @@ Changelog
     run. It also starts a new run with ``cancel_previous_runs=True``, or when
     ``databricks_repair_reason_new_settings`` is set and the failure matches none of its reasons.
     ``repair_run`` is unchanged: it still repairs once within a try.
+
+Features
+~~~~~~~~
+
+* ``Make durable execution end to end by resuming failed external jobs (#77015)``
+* ``Add Databricks Model Serving as a common.ai model provider (#76797)``
+* ``Add a resumable deferrable Databricks Genie operator (#76157)``
+* ``Add operator to edit Databricks SQL warehouses (#76504)``
+* ``Template SQL statements and parameters in Databricks operator (#76709)``
+
+Doc-only
+~~~~~~~~
+
+* ``Normalize the license header format in the provider documentation files (#75838)``
+* ``Document that clearing a task from the UI or REST API deletes the stored run ID by default and how to keep it (#76968)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Fix Databricks Genie tests broken by the durable execution record (#77558)``
+   * ``Show some more details about durable execution benefits on the task logs page (#76833)``
 
 7.25.0
 ......

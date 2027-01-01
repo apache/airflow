@@ -253,13 +253,13 @@ def _escape_databricks_references(
                 return match.group(0)
             expr = match.group("expr")
             inner = match.group("inner")
-            if inner == "run_id":
+            if expr == "{{run_id}}":
                 if escape_run_id:
                     if not warned_run_id[0]:
                         logger.warning(
-                            "Found legacy `{{ run_id }}` template in DatabricksWorkflowTaskGroup task '%s'; "
-                            "escaping it as a Databricks reference. Use `{{ job.run_id }}` for the "
-                            "Databricks job run ID or `{{ dag_run.run_id }}` for the Airflow Dag run ID.",
+                            "Found legacy `{{run_id}}` template in DatabricksWorkflowTaskGroup task '%s'; "
+                            "escaping it as a Databricks reference. Use `{{ task.run_id }}` for the "
+                            "Databricks task run ID or `{{ dag_run.run_id }}` for the Airflow Dag run ID.",
                             task_id,
                         )
                         warned_run_id[0] = True
@@ -352,7 +352,7 @@ def _validate_workflow_xcom_args(
     for field in fields_to_render:
         for producer, _ in XComArg.iter_xcom_references(getattr(operator, field, None)):
             if producer.task_id in task_dict:
-                raise AirflowException(
+                raise DatabricksOperatorPayloadError(
                     f"Task {operator.task_id!r} cannot resolve XComArg from workflow task "
                     f"{producer.task_id!r} in template field {field!r}; workflow tasks run "
                     "after the launch task creates the Databricks job."
@@ -362,7 +362,7 @@ def _validate_workflow_xcom_args(
                 and upstream_ids is not None
                 and producer.task_id not in upstream_ids
             ):
-                raise AirflowException(
+                raise DatabricksOperatorPayloadError(
                     f"Task {operator.task_id!r} cannot resolve XComArg from task "
                     f"{producer.task_id!r} in template field {field!r} because launch task "
                     f"{launch_task.task_id!r} is not downstream of {producer.task_id!r}."
@@ -1140,6 +1140,12 @@ class DatabricksSubmitRunOperator(ResumableJobMixin, BaseOperator):
         self.databricks_retry_delay = databricks_retry_delay
         self.databricks_retry_args = databricks_retry_args
         self.wait_for_termination = wait_for_termination
+        if self.outlets and not self.wait_for_termination:
+            self.log.warning(
+                "`outlets` are set with `wait_for_termination=False`. This means that an Asset event "
+                "will be emitted when the Databricks run is submitted, not when the table is refreshed."
+            )
+
         self.deferrable = deferrable
         self.openlineage_inject_parent_job_info = openlineage_inject_parent_job_info
         self.openlineage_inject_transport_info = openlineage_inject_transport_info
@@ -1644,6 +1650,11 @@ class DatabricksRunNowOperator(ResumableJobMixin, BaseOperator):
         self.databricks_retry_delay = databricks_retry_delay
         self.databricks_retry_args = databricks_retry_args
         self.wait_for_termination = wait_for_termination
+        if self.outlets and not self.wait_for_termination:
+            self.log.warning(
+                "`outlets` are set with `wait_for_termination=False`. This means that an Asset event "
+                "will be emitted when the Databricks run is submitted, not when the table is refreshed."
+            )
         self.deferrable = deferrable
         self.openlineage_inject_parent_job_info = openlineage_inject_parent_job_info
         self.repair_run = repair_run
@@ -1958,6 +1969,11 @@ class DatabricksSQLStatementsOperator(DatabricksSQLStatementsMixin, BaseOperator
         self.databricks_retry_delay = databricks_retry_delay
         self.databricks_retry_args = databricks_retry_args
         self.wait_for_termination = wait_for_termination
+        if self.outlets and not self.wait_for_termination:
+            self.log.warning(
+                "`outlets` are set with `wait_for_termination=False`. This means that an Asset event "
+                "will be emitted when the SQL statement is submitted, not when the table is refreshed."
+            )
         self.deferrable = deferrable
         self.query_tags = query_tags or {}
         self.include_airflow_query_tags = include_airflow_query_tags
@@ -2147,16 +2163,10 @@ class DatabricksTaskBaseOperator(ResumableJobMixin, BaseOperator, ABC):
         super().__init__(**kwargs)
 
         if self._databricks_workflow_task_group is not None:
-            # Conditionally set operator_extra_links based on Airflow version. In Airflow 3, only show the job run link.
-            # In Airflow 2, show the job run link and the repair link.
-            # TODO: Once we expand the plugin functionality in Airflow 3.1, this can be re-evaluated on how to handle the repair link.
-            if AIRFLOW_V_3_0_PLUS:
-                self.operator_extra_links = (WorkflowJobRunLink(),)
-            else:
-                self.operator_extra_links = (
-                    WorkflowJobRunLink(),
-                    WorkflowJobRepairSingleTaskLink(),
-                )
+            self.operator_extra_links = (
+                WorkflowJobRunLink(),
+                WorkflowJobRepairSingleTaskLink(),
+            )
         else:
             # Databricks does not support repair for non-workflow tasks, hence do not show the repair link.
             self.operator_extra_links = (DatabricksJobRunLink(),)

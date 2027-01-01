@@ -23,6 +23,7 @@ from unittest import mock
 import pytest
 
 from airflow.providers.apache.hive.sensors.metastore_partition import MetastorePartitionSensor
+from airflow.providers.common.sql.hooks.sql import DbApiHook
 
 from unit.apache.hive import DEFAULT_DATE, DEFAULT_DATE_DS, MockDBConnection, TestHiveEnvironment
 
@@ -60,9 +61,9 @@ def test_metastore_partition_sensor_uses_documented_constructor_and_parameters(
         schema=schema,
         partition_name=f"ds={DEFAULT_DATE_DS}",
     )
-    hook = mock.MagicMock()
+    hook = mock.create_autospec(DbApiHook, instance=True)
     hook.get_records.return_value = [["test_record"]]
-    op._get_hook = mock.MagicMock(return_value=hook)
+    op._get_hook = mock.create_autospec(op._get_hook, return_value=hook)
 
     assert op.conn_id == "test_connection_id"
     assert op.poke({}) is True
@@ -87,5 +88,5 @@ class TestHivePartitionSensor(TestHiveEnvironment):
             partition_name=f"ds={DEFAULT_DATE_DS}",
             dag=self.dag,
         )
-        op._get_hook = mock.MagicMock(return_value=MockDBConnection({}))
+        op._get_hook = mock.create_autospec(op._get_hook, return_value=MockDBConnection({}))
         op.run(start_date=DEFAULT_DATE, end_date=DEFAULT_DATE, ignore_ti_state=True)

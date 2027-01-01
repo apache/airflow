@@ -123,6 +123,11 @@ Extra (optional)
     Following parameters are necessary if using authentication with OAuth token for Databricks-managed Service Principal:
 
     * ``service_principal_oauth``: required boolean flag. If specified as ``true``, use the Client ID and Client Secret as the Username and Password. See `Authentication using OAuth for service principals <https://docs.databricks.com/en/dev-tools/authentication-oauth.html>`_.
+    * ``service_principal_oauth_scope``: optional OAuth scope requested for the service principal access token.
+      Defaults to ``all-apis``. Set it to a narrower scope, such as ``jobs``, when the OAuth client is only
+      allowed to request that scope; separate multiple scopes with spaces. It applies to both synchronous and
+      deferrable operators. If Databricks rejects the configured scope, the token request fails with the
+      Databricks error; the hook does not fall back to ``all-apis``.
 
     Following parameters are necessary if using authentication with AAD token:
 

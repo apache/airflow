@@ -63,7 +63,6 @@ from sqlalchemy.orm import (
     Mapped,
     declared_attr,
     joinedload,
-    lazyload,
     mapped_column,
     object_session,
     relationship,
@@ -813,6 +812,12 @@ class DagRun(Base, LoggingMixin):
         self.id = dr.id
         self.state = dr.state
 
+    def requeue(self, *, session: Session) -> None:
+        """Requeue the run, removing pending execution-start deadlines."""
+        if self.state != DagRunState.QUEUED:
+            Deadline.remove_pending_execution_started_deadlines(self.id, session=session)
+        self.state = DagRunState.QUEUED
+
     @classmethod
     @provide_session
     def active_runs_of_dags(
@@ -1410,12 +1415,6 @@ class DagRun(Base, LoggingMixin):
                     bool(self.tis)
                     and all(not getattr(t.task, "depends_on_past", False) for t in self.tis if t.task)
                     and all(
-                        getattr(t.task, "max_active_tis_per_dag", None) is None for t in self.tis if t.task
-                    )
-                    and all(
-                        getattr(t.task, "max_active_tis_per_dagrun", None) is None for t in self.tis if t.task
-                    )
-                    and all(
                         t.state not in (TaskInstanceState.DEFERRED, TaskInstanceState.AWAITING_INPUT)
                         for t in self.tis
                     )
@@ -1884,7 +1883,7 @@ class DagRun(Base, LoggingMixin):
         finished_tis: list[SchedulingTI],
         session: Session,
     ) -> tuple[list[TI], bool, bool]:
-        old_states: dict[UUID, Any] = {}
+        not_ready: list[tuple[TI, str | None]] = []
         ready_tis: list[TI] = []
         changed_tis = False
 
@@ -1949,7 +1948,7 @@ class DagRun(Base, LoggingMixin):
                 if schedulable.retry_at >= now:
                     continue
             if not schedulable.are_dependencies_met(session=session, dep_context=dep_context):
-                old_states[schedulable.id] = old_state
+                not_ready.append((schedulable, old_state))
                 continue
             # If schedulable is not yet expanded, try doing it now. This is
             # called in two places: First and ideally in the mini scheduler at
@@ -2000,13 +1999,9 @@ class DagRun(Base, LoggingMixin):
                 if schedulable.state in SCHEDULEABLE_STATES:
                     ready_tis.append(schedulable)
 
-        # Check if any ti changed state
-        if old_states:
-            # Joining the run here would decode its conf once per row; only the states are needed.
-            fresh_tis = session.scalars(
-                select(TI).options(lazyload(TI.dag_run)).where(TI.id.in_(old_states))
-            ).all()
-            changed_tis = any(ti.state != old_states[ti.id] for ti in fresh_tis)
+        # The dependency checks change states through these objects (set_state merges and flushes), so a check
+        # that changes states with a bulk UPDATE must also update these objects.
+        changed_tis = any(ti.state != old_state for ti, old_state in not_ready)
 
         return ready_tis, changed_tis, expansion_happened
 

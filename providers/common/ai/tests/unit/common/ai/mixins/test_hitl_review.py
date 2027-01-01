@@ -30,9 +30,10 @@ if not AIRFLOW_V_3_1_PLUS:
 import hashlib
 import json
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from unittest.mock import MagicMock, patch
 
+from jinja2 import TemplateError
 from pydantic_ai.messages import BinaryContent, UserContent
 
 from airflow.providers.common.ai.exceptions import HITLMaxIterationsError
@@ -57,10 +58,17 @@ from airflow.providers.standard.exceptions import (
 )
 from airflow.sdk.execution_time.comms import GetXCom, XComResult
 
+from unit.common.ai.notifiers import CallbackNotifier, RecordingNotifier
+
 if AIRFLOW_V_3_3_PLUS:
     from airflow.sdk.execution_time.comms import CreateHITLDetailPayload
 
+if TYPE_CHECKING:
+    from airflow.providers.common.compat.notifier import BaseNotifier
+
 MIXIN = "airflow.providers.common.ai.mixins.hitl_review"
+REVIEW_SUBJECT = "Review the output of task `test_task`"
+_TI_ATTRIBUTES = ["xcom_push", "xcom_pull", "dag_id", "run_id", "task_id", "map_index"]
 
 
 class FakeAgenticOperator(HITLReviewMixin):
@@ -73,6 +81,7 @@ class FakeAgenticOperator(HITLReviewMixin):
         task_id: str = "test_task",
         hitl_timeout: timedelta | None = None,
         hitl_poll_interval: float = 0.1,
+        hitl_notifiers: Sequence[BaseNotifier] = (),
     ):
         self.prompt = prompt
         self.task_id = task_id
@@ -80,6 +89,7 @@ class FakeAgenticOperator(HITLReviewMixin):
         self.max_hitl_iterations = 5
         self.hitl_timeout = hitl_timeout or timedelta(seconds=30)
         self.hitl_poll_interval = hitl_poll_interval
+        self.hitl_notifiers = hitl_notifiers
         self.log = MagicMock(spec=["info", "warning", "error"])
 
     def regenerate_with_feedback(self, *, feedback: str, message_history):
@@ -93,12 +103,11 @@ def fake_op():
 
 def _make_mock_ti_with_xcom_from_supervisor(mock_supervisor_comms, map_index: int = -1):
     """Create a mock TI whose xcom_pull delegates to mock_supervisor_comms."""
-    ti = MagicMock(spec=["xcom_push", "xcom_pull", "dag_id", "run_id", "task_id", "map_index"])
+    ti = MagicMock(spec=_TI_ATTRIBUTES)
     ti.dag_id = "test_dag"
     ti.run_id = "run_1"
     ti.task_id = "test_task"
     ti.map_index = map_index
-    ti.xcom_push = MagicMock()
 
     def xcom_pull(key=XCOM_HUMAN_ACTION, task_ids=None, map_indexes=-1, **kwargs):
         if mock_supervisor_comms is None:
@@ -116,7 +125,7 @@ def _make_mock_ti_with_xcom_from_supervisor(mock_supervisor_comms, map_index: in
             return result.value
         return None
 
-    ti.xcom_pull = MagicMock(side_effect=xcom_pull)
+    ti.xcom_pull.side_effect = xcom_pull
     return ti
 
 
@@ -253,7 +262,7 @@ class TestHITLReviewMixin:
         with pytest.raises(HITLRejectException, match="Output rejected"):
             fake_op.run_hitl_review(context, "Rejected output")
 
-    @patch.object(FakeAgenticOperator, "regenerate_with_feedback")
+    @patch.object(FakeAgenticOperator, "regenerate_with_feedback", autospec=True)
     @patch("airflow.providers.common.ai.mixins.hitl_review.time.sleep", autospec=True)
     def test_changes_requested_calls_regenerate_and_pushes_new_output(
         self, mock_sleep, mock_regenerate, fake_op, mock_ti, context, mock_supervisor_comms
@@ -280,6 +289,7 @@ class TestHITLReviewMixin:
 
         assert result == "Revised: Add more detail"
         mock_regenerate.assert_called_once_with(
+            fake_op,
             feedback="Add more detail",
             message_history=None,
         )
@@ -294,7 +304,77 @@ class TestHITLReviewMixin:
             ),
         }
 
-    @patch.object(FakeAgenticOperator, "regenerate_with_feedback")
+    @patch("airflow.providers.common.ai.mixins.hitl_review.time.sleep", autospec=True)
+    def test_each_round_notifies_with_a_freshly_rendered_template(
+        self, mock_sleep, mock_ti, context, mock_supervisor_comms
+    ):
+        """Every round runs in this one process, and a notifier renders its template fields in place."""
+        notifier = RecordingNotifier(message="{{ task.subject }} (round {{ task.rounds_seen }})")
+        outputs_pushed_when_notified = []
+
+        def record_outputs_pushed(ctx):
+            pushed = [call.kwargs["key"] for call in mock_ti.xcom_push.call_args_list]
+            outputs_pushed_when_notified.append(
+                [key for key in pushed if key.startswith(XCOM_AGENT_OUTPUT_PREFIX)]
+            )
+
+        op = FakeAgenticOperator(hitl_notifiers=[notifier, CallbackNotifier(record_outputs_pushed)])
+        op.rounds_seen = 1
+        # Not the operator that runs: Airflow 3.1.0 to 3.1.2, which poll, leave the original here.
+        context["task"] = FakeAgenticOperator()
+
+        def regenerate(*, feedback, message_history):
+            op.rounds_seen += 1
+            return f"Revised: {feedback}", message_history
+
+        op.regenerate_with_feedback = regenerate
+        mock_supervisor_comms.send.side_effect = [
+            XComResult(
+                key=XCOM_HUMAN_ACTION,
+                value=HumanActionData(action="changes_requested", feedback="Shorter", iteration=1).model_dump(
+                    mode="json"
+                ),
+            ),
+            XComResult(
+                key=XCOM_HUMAN_ACTION,
+                value=HumanActionData(action="approve", iteration=2).model_dump(mode="json"),
+            ),
+        ]
+
+        assert op.run_hitl_review(context, "Initial") == "Revised: Shorter"
+
+        assert notifier.sent == [f"{REVIEW_SUBJECT} (round 1)", f"{REVIEW_SUBJECT} (round 2)"]
+        # Each round's output is pushed before its notification, so the reviewer finds it there.
+        assert outputs_pushed_when_notified == [
+            [f"{XCOM_AGENT_OUTPUT_PREFIX}1"],
+            [f"{XCOM_AGENT_OUTPUT_PREFIX}1", f"{XCOM_AGENT_OUTPUT_PREFIX}2"],
+        ]
+
+    def test_a_notifier_template_error_fails_the_task_before_the_output_is_shown(self, mock_ti, context):
+        op = FakeAgenticOperator(hitl_notifiers=[RecordingNotifier(message="{{ 'x' | no_such_filter }}")])
+
+        with pytest.raises(TemplateError):
+            op.run_hitl_review({**context, "task": op}, "Initial")
+
+        mock_ti.xcom_push.assert_not_called()
+
+    @patch("airflow.providers.common.ai.mixins.hitl_review.time.sleep", autospec=True)
+    def test_an_operator_without_hitl_notifiers_reviews_as_before(
+        self, mock_sleep, mock_ti, context, mock_supervisor_comms
+    ):
+        """An operator written before ``hitl_notifiers`` existed never sets the attribute."""
+        op = FakeAgenticOperator()
+        del op.hitl_notifiers
+        mock_supervisor_comms.send.side_effect = [
+            XComResult(
+                key=XCOM_HUMAN_ACTION,
+                value=HumanActionData(action="approve", iteration=1).model_dump(mode="json"),
+            ),
+        ]
+
+        assert op.run_hitl_review(context, "Initial") == "Initial"
+
+    @patch.object(FakeAgenticOperator, "regenerate_with_feedback", autospec=True)
     @patch("airflow.providers.common.ai.mixins.hitl_review.time.sleep", autospec=True)
     def test_session_renders_a_sequence_prompt(
         self, mock_sleep, mock_regenerate, mock_ti, context, mock_supervisor_comms
@@ -370,7 +450,7 @@ class TestHITLReviewMixin:
 
         assert fake_op.run_hitl_review(context, "Output") == "Output"
 
-    @patch.object(FakeAgenticOperator, "regenerate_with_feedback")
+    @patch.object(FakeAgenticOperator, "regenerate_with_feedback", autospec=True)
     @patch("airflow.providers.common.ai.mixins.hitl_review.time.sleep", autospec=True)
     def test_empty_feedback_with_changes_requested_treats_as_approve(
         self, mock_sleep, mock_regenerate, fake_op, mock_ti, context, mock_supervisor_comms
@@ -415,7 +495,7 @@ class TestHITLReviewMixin:
         fake_op.log.warning.assert_called_with("Malformed human action XCom: %r", "not valid json")
         assert mock_supervisor_comms.send.call_count >= 4
 
-    @patch.object(FakeAgenticOperator, "regenerate_with_feedback")
+    @patch.object(FakeAgenticOperator, "regenerate_with_feedback", autospec=True)
     @patch("airflow.providers.common.ai.mixins.hitl_review.time.sleep", autospec=True)
     def test_older_iteration_ignored(
         self, mock_sleep, mock_regenerate, fake_op, mock_ti, context, mock_supervisor_comms
@@ -446,11 +526,7 @@ class TestHITLReviewMixin:
         op = FakeAgenticOperator()
         op.max_hitl_iterations = 1
 
-        ti = MagicMock()
-        ti.dag_id = "d"
-        ti.run_id = "r"
-        ti.task_id = "t"
-        ti.map_index = -1
+        ti = MagicMock(spec=_TI_ATTRIBUTES, dag_id="d", run_id="r", task_id="t", map_index=-1)
 
         session = AgentSessionData(
             status=SessionStatus.PENDING_REVIEW,
@@ -482,11 +558,7 @@ class TestHITLReviewMixin:
         op = FakeAgenticOperator()
         op.max_hitl_iterations = 5
 
-        ti = MagicMock()
-        ti.dag_id = "d"
-        ti.run_id = "r"
-        ti.task_id = "t"
-        ti.map_index = -1
+        ti = MagicMock(spec=_TI_ATTRIBUTES, dag_id="d", run_id="r", task_id="t", map_index=-1)
 
         session = AgentSessionData(
             status=SessionStatus.PENDING_REVIEW,
@@ -516,11 +588,7 @@ class TestHITLReviewMixin:
         time_machine.move_to("2025-01-01 12:00:00Z")
         op = FakeAgenticOperator()
 
-        ti = MagicMock()
-        ti.dag_id = "d"
-        ti.run_id = "r"
-        ti.task_id = "t"
-        ti.map_index = -1
+        ti = MagicMock(spec=_TI_ATTRIBUTES, dag_id="d", run_id="r", task_id="t", map_index=-1)
 
         session = AgentSessionData(
             status=SessionStatus.PENDING_REVIEW,
@@ -566,6 +634,18 @@ class ParkingOperator(FakeAgenticOperator):
 
     def complete_hitl_review(self, context, approved_output: str, *, state: str | None):
         return {"approved": approved_output, "state": state}
+
+
+class _SessionRecordingNotifier(RecordingNotifier):
+    """Also keeps the review session as it was pushed when the notifier ran."""
+
+    def __init__(self):
+        super().__init__()
+        self.sessions: list[dict[str, Any]] = []
+
+    def notify(self, context):
+        self.sessions.append(dict(context["task_instance"].xcoms[XCOM_AGENT_SESSION]))
+        super().notify(context)
 
 
 def _answer(option: str, feedback: Any = None) -> dict[str, Any]:
@@ -621,6 +701,7 @@ class TestParkedReview:
         assert request.ti_id == ti.id
         assert request.options == ["Approve", "Request changes", "Reject"]
         assert request.defaults is None
+        assert request.assigned_users == []
         assert request.params["feedback"]["schema"] == {"type": ["string", "null"]}
 
     def test_request_changes_regenerates_and_parks_the_next_round(
@@ -654,6 +735,74 @@ class TestParkedReview:
         # Each round asks again: on Airflow 3.3 the new request is what clears the earlier answer.
         first_request, second_request = self._review_requests(mock_supervisor_comms)
         assert first_request == second_request
+
+    def test_each_parked_round_notifies_once_its_output_can_be_reviewed(
+        self, park, ti, ctx, mock_supervisor_comms
+    ):
+        def build_notified_op():
+            notifier = _SessionRecordingNotifier()
+            return ParkingOperator(hitl_timeout=timedelta(hours=2), hitl_notifiers=[notifier]), notifier
+
+        op, first_notifier = build_notified_op()
+        first = park(lambda: op.run_hitl_review({**ctx, "task": op}, "Initial", message_history=["prompt"]))
+        # A resume is a fresh process, which loads the Dag's notifier again.
+        resumed, second_notifier = build_notified_op()
+        second = park(
+            lambda: resumed.resume_hitl_review(
+                {**ctx, "task": resumed}, **first.kwargs, event=_answer("Request changes", "Shorter")
+            )
+        )
+        approved, last_notifier = build_notified_op()
+        approved.resume_hitl_review({**ctx, "task": approved}, **second.kwargs, event=_answer("Approve"))
+
+        (request, _) = self._review_requests(mock_supervisor_comms)
+        assert first_notifier.sent == [f"{request.subject}: {request.body}"]
+        assert second_notifier.sent == first_notifier.sent
+        assert last_notifier.sent == []
+        # The plugin answers a round only while its session is pending, so that is pushed first.
+        sessions = [*first_notifier.sessions, *second_notifier.sessions]
+        assert [(session["iteration"], session["status"]) for session in sessions] == [
+            (1, SessionStatus.PENDING_REVIEW),
+            (2, SessionStatus.PENDING_REVIEW),
+        ]
+
+    def test_request_changes_without_feedback_notifies_again_for_the_same_round(self, park, ctx):
+        notifier = _SessionRecordingNotifier()
+        op = ParkingOperator(hitl_notifiers=[notifier])
+        paused = park(lambda: op.run_hitl_review({**ctx, "task": op}, "Initial", message_history=[]))
+
+        park(
+            lambda: op.resume_hitl_review(
+                {**ctx, "task": op}, **paused.kwargs, event=_answer("Request changes", "")
+            )
+        )
+
+        assert [session["iteration"] for session in notifier.sessions] == [1, 1]
+        assert len(notifier.sent) == 2
+
+    def test_a_notifier_that_fails_does_not_stop_the_others_or_the_review(self, park, ctx):
+        def fail(context):
+            raise RuntimeError("smtp is down")
+
+        healthy = RecordingNotifier()
+        op = ParkingOperator(hitl_notifiers=[CallbackNotifier(fail), healthy])
+
+        paused = park(lambda: op.run_hitl_review({**ctx, "task": op}, "Initial", message_history=[]))
+
+        assert len(healthy.sent) == 1
+        assert paused.method_name == "resume_hitl_review"
+
+    def test_a_notifier_template_error_fails_the_task_before_the_output_is_shown(
+        self, ti, ctx, mock_supervisor_comms
+    ):
+        op = ParkingOperator(hitl_notifiers=[RecordingNotifier(message="{{ 'x' | no_such_filter }}")])
+
+        with pytest.raises(TemplateError):
+            op.run_hitl_review({**ctx, "task": op}, "Initial", message_history=[])
+
+        assert self._review_requests(mock_supervisor_comms) == []
+        assert ti.xcoms == {}
+        assert ctx["task_state_store"].get("common_ai_hitl_review_state") is None
 
     def test_approve_completes_with_the_saved_state(self, park, op, ti, ctx):
         paused = park(lambda: op.run_hitl_review(ctx, "Initial", message_history=["prompt"]))

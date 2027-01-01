@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 from unittest import mock
+from uuid import uuid4
 
 import pytest
 
@@ -30,7 +31,7 @@ yandexcloud = pytest.importorskip("yandexcloud")
 
 
 def test_persist():
-    mock_ti = mock.MagicMock()
+    mock_ti = mock.MagicMock(spec=["xcom_push"])
     YQLink.persist(context={"ti": mock_ti, "task_instance": mock_ti}, web_link="g.com")
     mock_ti.xcom_push.assert_called_once_with(key="web_link", value="g.com")
 
@@ -38,14 +39,14 @@ def test_persist():
 def test_default_link():
     link = YQLink()
     op = MockOperator(task_id="test_task_id")
-    ti = create_task_instance(task=op, run_id="run_id1", dag_version_id=mock.MagicMock())
-    with mock.patch.object(XCom, "get_value", return_value=None):
+    ti = create_task_instance(task=op, run_id="run_id1", dag_version_id=uuid4())
+    with mock.patch.object(XCom, "get_value", return_value=None, autospec=True):
         assert link.get_link(op, ti_key=ti.key) == "https://yq.cloud.yandex.ru"
 
 
 def test_link():
     link = YQLink()
     op = MockOperator(task_id="test_task_id")
-    ti = create_task_instance(task=op, run_id="run_id1", dag_version_id=mock.MagicMock())
-    with mock.patch.object(XCom, "get_value", return_value="https://g.com"):
+    ti = create_task_instance(task=op, run_id="run_id1", dag_version_id=uuid4())
+    with mock.patch.object(XCom, "get_value", return_value="https://g.com", autospec=True):
         assert link.get_link(op, ti_key=ti.key) == "https://g.com"

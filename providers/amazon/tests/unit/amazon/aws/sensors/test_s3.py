@@ -19,6 +19,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from unittest import mock
+from unittest.mock import ANY
 
 import pytest
 import time_machine
@@ -51,7 +52,7 @@ class TestS3KeySensor:
         with pytest.raises(AirflowException):
             op.poke(None)
 
-    @mock.patch("airflow.providers.amazon.aws.sensors.s3.S3Hook.head_object")
+    @mock.patch("airflow.providers.amazon.aws.sensors.s3.S3Hook.head_object", autospec=True)
     def test_bucket_name_none_and_bucket_key_is_list_and_contain_relative_path(self, mock_head_object):
         """
         Test if exception is raised when bucket_name is None
@@ -75,7 +76,7 @@ class TestS3KeySensor:
         with pytest.raises(TypeError):
             op.poke(None)
 
-    @mock.patch("airflow.providers.amazon.aws.sensors.s3.S3Hook.head_object")
+    @mock.patch("airflow.providers.amazon.aws.sensors.s3.S3Hook.head_object", autospec=True)
     def test_bucket_name_provided_and_bucket_key_is_list_and_contains_s3_url(self, mock_head_object):
         """
         Test if exception is raised when bucket_name is provided
@@ -98,7 +99,7 @@ class TestS3KeySensor:
             pytest.param("key", "bucket", "key", "bucket", id="separate bucket and key"),
         ],
     )
-    @mock.patch("airflow.providers.amazon.aws.sensors.s3.S3Hook.head_object")
+    @mock.patch("airflow.providers.amazon.aws.sensors.s3.S3Hook.head_object", autospec=True)
     def test_parse_bucket_key(self, mock_head_object, key, bucket, parsed_key, parsed_bucket):
         print(key, bucket, parsed_key, parsed_bucket)
         mock_head_object.return_value = None
@@ -111,10 +112,10 @@ class TestS3KeySensor:
 
         op.poke(None)
 
-        mock_head_object.assert_called_once_with(parsed_key, parsed_bucket)
+        mock_head_object.assert_called_once_with(ANY, parsed_key, parsed_bucket)
 
     @pytest.mark.db_test
-    @mock.patch("airflow.providers.amazon.aws.sensors.s3.S3Hook.head_object")
+    @mock.patch("airflow.providers.amazon.aws.sensors.s3.S3Hook.head_object", autospec=True)
     def test_parse_bucket_key_from_jinja(
         self, mock_head_object, session, clean_dags_dagruns_and_dagbundles, testing_dag_bundle
     ):
@@ -159,10 +160,10 @@ class TestS3KeySensor:
         rendered = render_template_fields(ti, op)
         rendered.poke(None)
 
-        mock_head_object.assert_called_once_with("key", "bucket")
+        mock_head_object.assert_called_once_with(ANY, "key", "bucket")
 
     @pytest.mark.db_test
-    @mock.patch("airflow.providers.amazon.aws.sensors.s3.S3Hook.head_object")
+    @mock.patch("airflow.providers.amazon.aws.sensors.s3.S3Hook.head_object", autospec=True)
     def test_parse_list_of_bucket_keys_from_jinja(
         self, mock_head_object, session, clean_dags_dagruns_and_dagbundles, testing_dag_bundle
     ):
@@ -207,21 +208,21 @@ class TestS3KeySensor:
         rendered = render_template_fields(ti, op)
         rendered.poke(None)
 
-        mock_head_object.assert_any_call("file1", "bucket")
-        mock_head_object.assert_any_call("file2", "bucket")
+        mock_head_object.assert_any_call(ANY, "file1", "bucket")
+        mock_head_object.assert_any_call(ANY, "file2", "bucket")
 
-    @mock.patch("airflow.providers.amazon.aws.sensors.s3.S3Hook.head_object")
+    @mock.patch("airflow.providers.amazon.aws.sensors.s3.S3Hook.head_object", autospec=True)
     def test_poke(self, mock_head_object):
         op = S3KeySensor(task_id="s3_key_sensor", bucket_key="s3://test_bucket/file")
 
         mock_head_object.return_value = None
         assert op.poke(None) is False
-        mock_head_object.assert_called_once_with("file", "test_bucket")
+        mock_head_object.assert_called_once_with(ANY, "file", "test_bucket")
 
         mock_head_object.return_value = {"ContentLength": 0}
         assert op.poke(None) is True
 
-    @mock.patch("airflow.providers.amazon.aws.sensors.s3.S3Hook.head_object")
+    @mock.patch("airflow.providers.amazon.aws.sensors.s3.S3Hook.head_object", autospec=True)
     def test_poke_multiple_files(self, mock_head_object):
         op = S3KeySensor(
             task_id="s3_key_sensor", bucket_key=["s3://test_bucket/file1", "s3://test_bucket/file2"]
@@ -233,16 +234,16 @@ class TestS3KeySensor:
         mock_head_object.side_effect = [{"ContentLength": 0}, {"ContentLength": 0}]
         assert op.poke(None) is True
 
-        mock_head_object.assert_any_call("file1", "test_bucket")
-        mock_head_object.assert_any_call("file2", "test_bucket")
+        mock_head_object.assert_any_call(ANY, "file1", "test_bucket")
+        mock_head_object.assert_any_call(ANY, "file2", "test_bucket")
 
-    @mock.patch("airflow.providers.amazon.aws.sensors.s3.S3Hook.iter_file_metadata")
+    @mock.patch("airflow.providers.amazon.aws.sensors.s3.S3Hook.iter_file_metadata", autospec=True)
     def test_poke_wildcard(self, mock_iter_file_metadata):
         op = S3KeySensor(task_id="s3_key_sensor", bucket_key="s3://test_bucket/file*", wildcard_match=True)
 
         mock_iter_file_metadata.return_value = []
         assert op.poke(None) is False
-        mock_iter_file_metadata.assert_called_once_with("file", "test_bucket")
+        mock_iter_file_metadata.assert_called_once_with(ANY, "file", "test_bucket")
 
         mock_iter_file_metadata.return_value = [{"Key": "dummyFile", "Size": 0}]
         assert op.poke(None) is False
@@ -250,7 +251,7 @@ class TestS3KeySensor:
         mock_iter_file_metadata.return_value = [{"Key": "file1", "Size": 0}]
         assert op.poke(None) is True
 
-    @mock.patch("airflow.providers.amazon.aws.sensors.s3.S3Hook.iter_file_metadata")
+    @mock.patch("airflow.providers.amazon.aws.sensors.s3.S3Hook.iter_file_metadata", autospec=True)
     def test_poke_wildcard_multiple_files(self, mock_iter_file_metadata):
         op = S3KeySensor(
             task_id="s3_key_sensor",
@@ -270,10 +271,10 @@ class TestS3KeySensor:
         ]
         assert op.poke(None) is True
 
-        mock_iter_file_metadata.assert_any_call("file", "test_bucket")
-        mock_iter_file_metadata.assert_any_call("", "test_bucket")
+        mock_iter_file_metadata.assert_any_call(ANY, "file", "test_bucket")
+        mock_iter_file_metadata.assert_any_call(ANY, "", "test_bucket")
 
-    @mock.patch("airflow.providers.amazon.aws.sensors.s3.S3Hook.head_object")
+    @mock.patch("airflow.providers.amazon.aws.sensors.s3.S3Hook.head_object", autospec=True)
     def test_poke_with_check_function(self, mock_head_object):
         def check_fn(files: list) -> bool:
             return all(f.get("Size", 0) > 0 for f in files)
@@ -294,7 +295,7 @@ class TestS3KeySensor:
             ("test/test.csv", r"test/[a-z]+\.csv", True),
         ],
     )
-    @mock.patch("airflow.providers.amazon.aws.sensors.s3.S3Hook.iter_file_metadata")
+    @mock.patch("airflow.providers.amazon.aws.sensors.s3.S3Hook.iter_file_metadata", autospec=True)
     def test_poke_with_use_regex(self, mock_iter_file_metadata, key, pattern, expected):
         op = S3KeySensor(
             task_id="s3_key_sensor_async",
@@ -305,7 +306,7 @@ class TestS3KeySensor:
         mock_iter_file_metadata.return_value = [{"Key": key, "Size": 0}]
         assert op.poke(None) is expected
 
-    @mock.patch("airflow.providers.amazon.aws.sensors.s3.S3KeySensor.poke", return_value=False)
+    @mock.patch("airflow.providers.amazon.aws.sensors.s3.S3KeySensor.poke", return_value=False, autospec=True)
     def test_s3_key_sensor_execute_complete_success_with_keys(self, mock_poke):
         """
         Asserts that a task is completed with success status and check function
@@ -321,9 +322,31 @@ class TestS3KeySensor:
             check_fn=check_fn,
             deferrable=True,
         )
+        # check_fn only takes the files, so it must not be passed the context
+        context = {"ti": mock.sentinel.ti, "ds": "2026-01-01"}
         assert (
-            sensor.execute_complete(context={}, event={"status": "running", "files": [{"Size": 10}]}) is None
+            sensor.execute_complete(context=context, event={"status": "running", "files": [{"Size": 10}]})
+            is None
         )
+
+    def test_s3_key_sensor_execute_complete_check_fn_with_kwargs(self):
+        """A check_fn that takes **kwargs is passed the context."""
+        seen = {}
+
+        def check_fn(files: list, **kwargs) -> bool:
+            seen.update(kwargs)
+            return True
+
+        sensor = S3KeySensor(
+            task_id="s3_key_sensor_async",
+            bucket_key="key",
+            bucket_name="bucket",
+            check_fn=check_fn,
+            deferrable=True,
+        )
+        context = {"ds": "2026-01-01"}
+        sensor.execute_complete(context=context, event={"status": "running", "files": [{"Size": 10}]})
+        assert seen == context
 
     def test_fail_execute_complete(self):
         op = S3KeySensor(
@@ -418,8 +441,8 @@ class TestS3KeySensor:
         )
         assert op.poke(None) is True
 
-    @mock.patch("airflow.providers.amazon.aws.sensors.s3.S3Hook.head_object")
-    @mock.patch("airflow.providers.amazon.aws.sensors.s3.S3Hook.iter_file_metadata")
+    @mock.patch("airflow.providers.amazon.aws.sensors.s3.S3Hook.head_object", autospec=True)
+    @mock.patch("airflow.providers.amazon.aws.sensors.s3.S3Hook.iter_file_metadata", autospec=True)
     def test_custom_metadata_wildcard(self, mock_file_metadata, mock_head_object):
         def check_fn(files: list) -> bool:
             for f in files:
@@ -440,8 +463,8 @@ class TestS3KeySensor:
         assert op.poke(None) is True
         mock_head_object.assert_called_once()
 
-    @mock.patch("airflow.providers.amazon.aws.sensors.s3.S3Hook.head_object")
-    @mock.patch("airflow.providers.amazon.aws.sensors.s3.S3Hook.iter_file_metadata")
+    @mock.patch("airflow.providers.amazon.aws.sensors.s3.S3Hook.head_object", autospec=True)
+    @mock.patch("airflow.providers.amazon.aws.sensors.s3.S3Hook.iter_file_metadata", autospec=True)
     def test_custom_metadata_wildcard_all_attributes(self, mock_file_metadata, mock_head_object):
         def check_fn(files: list) -> bool:
             for f in files:
@@ -546,7 +569,7 @@ class TestS3KeysUnchangedSensor:
 
     def test_poke_succeeds_on_upload_complete(self, time_machine):
         time_machine.move_to(DEFAULT_DATE)
-        self.sensor.hook = mock.MagicMock()
+        self.sensor.hook = mock.MagicMock(spec=S3Hook)
         self.sensor.hook.list_keys.return_value = {"a"}
         assert not self.sensor.poke(dict())
         time_machine.shift(10)

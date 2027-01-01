@@ -374,6 +374,9 @@ def _fab_permission_options(entry: PermissionEntry) -> tuple[str, str]:
     A resource label ``A or B`` (``requires_access_trigger``) is met by the permissions of either one.
     """
     options = [fab_permissions_for(replace(entry, resource=r)) for r in entry.resource.split(" or ")]
+    if entry.also_requires:
+        extra = fab_permissions_for(replace(entry, resource=entry.also_requires[0]))
+        options = [perms + [p for p in extra if p not in perms] for perms in options]
     role = min((minimum_role(perms) for perms in options), key=_ROLE_ORDER.index)
     if len(options) == 1:
         return ", ".join(options[0]) if options[0] else "None", role

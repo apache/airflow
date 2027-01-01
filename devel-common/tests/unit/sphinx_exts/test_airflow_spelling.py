@@ -132,6 +132,20 @@ def test_undoing_smartquotes_gives_back_the_text_as_typed(typed):
     assert smartyPants(typed, "qDe", "en").translate(airflow_spelling._UNSMARTEN) == typed
 
 
+def test_start_skips_markdown_builder(tmp_path, dictionary_factory):
+    """Do not start spell checking during the Markdown build."""
+    app = SimpleNamespace(
+        builder=SimpleNamespace(name="llms-markdown"),
+        config=_config(airflow_spelling_output=str(tmp_path / "spelling.json")),
+        srcdir=tmp_path,
+    )
+
+    airflow_spelling._start(app)
+
+    assert not hasattr(app, airflow_spelling._RUN_ATTRIBUTE)
+    dictionary_factory.assert_not_called()
+
+
 def _env(docname_path: str = "index.rst", good_words=None):
     env = mock.create_autospec(BuildEnvironment, instance=True)
     env.doc2path.return_value = Path(docname_path)

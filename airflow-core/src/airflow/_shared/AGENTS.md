@@ -6,7 +6,7 @@
 
 Each shared library is a symbolic link to the library package sources from the shared library
 located in the [shared folder](../../../../shared). In the shared folder each library is a separate
-distribution that has it's own tests and dependencies. Those dependencies and links to those
+distribution that has its own tests and dependencies. Those dependencies and links to those
 libraries are maintained by `prek` hook automatically.
 
 When you modify any of the files in place here - because those are symbolic links - they are

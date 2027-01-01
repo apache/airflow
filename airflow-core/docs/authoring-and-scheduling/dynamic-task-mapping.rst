@@ -617,7 +617,15 @@ How do templated fields and mapped arguments interact?
 
 All arguments to an operator can be mapped, even those that do not accept templated parameters.
 
-If a field is marked as being templated and is mapped, it **will not be templated**.
+Whether a mapped value is templated depends on where it comes from:
+
+* A value written in your Dag file, such as ``expand(val=["{{ ds }}"])`` or
+  ``expand_kwargs([{"val": "{{ ds }}"}])``, is rendered like any other templated argument.
+* A value returned by an upstream task, including a value built from it with ``.map()``, is passed
+  to the task as it is, and Jinja in it is not rendered. ``expand`` and ``expand_kwargs`` follow
+  the same rule.
+* A value mapped over a task group, such as ``my_group.expand(x=["{{ ds }}"])``, is passed to the
+  tasks in the group as it is, wherever it comes from.
 
 For example, this will print ``{{ ds }}`` and not a date stamp:
 

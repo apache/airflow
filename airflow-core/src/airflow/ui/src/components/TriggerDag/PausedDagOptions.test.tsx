@@ -24,7 +24,7 @@ import "@testing-library/jest-dom/vitest";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { UseBackfillServiceListBackfillsUiKeyFn, UseDagRunServiceGetDagRunsKeyFn } from "openapi/queries";
+import { UseBackfillServiceListBackfillsKeyFn, UseDagRunServiceGetDagRunsKeyFn } from "openapi/queries";
 import { CancelablePromise } from "openapi/requests/core/CancelablePromise";
 import { BackfillService, DagRunService } from "openapi/requests/services.gen";
 import type {
@@ -37,7 +37,6 @@ import PausedDagOptions from "./PausedDagOptions";
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
-    // eslint-disable-next-line id-length
     t: (key: string, opts?: { count?: number }) =>
       opts?.count === undefined ? key : `${key}:${String(opts.count)}`,
   }),
@@ -50,7 +49,7 @@ const serveUnfinishedRuns = (totalEntries: number) =>
   vi.spyOn(DagRunService, "getDagRuns").mockResolvedValue({ dag_runs: [], total_entries: totalEntries });
 
 const serveActiveBackfills = (backfills: Array<Partial<BackfillResponse>>) =>
-  vi.spyOn(BackfillService, "listBackfillsUi").mockResolvedValue({
+  vi.spyOn(BackfillService, "listBackfills").mockResolvedValue({
     backfills: backfills as Array<BackfillResponse>,
     total_entries: backfills.length,
   });
@@ -197,7 +196,7 @@ describe("PausedDagOptions", () => {
     async (cached) => {
       let resolveBackfills: ((value: BackfillCollectionResponse) => void) | undefined;
 
-      vi.mocked(BackfillService.listBackfillsUi).mockReturnValue(
+      vi.mocked(BackfillService.listBackfills).mockReturnValue(
         new CancelablePromise((resolve) => {
           resolveBackfills = resolve;
         }),
@@ -206,7 +205,7 @@ describe("PausedDagOptions", () => {
       const queryClient = createQueryClient();
 
       if (cached) {
-        queryClient.setQueryData(UseBackfillServiceListBackfillsUiKeyFn({ active: true, dagId: DAG_ID }), {
+        queryClient.setQueryData(UseBackfillServiceListBackfillsKeyFn({ active: true, dagId: DAG_ID }), {
           backfills: [{ dag_id: DAG_ID, id: 1, is_paused: false }],
           total_entries: 1,
         });
@@ -214,7 +213,7 @@ describe("PausedDagOptions", () => {
       render(<PausedDagOptions dagId={DAG_ID} onChange={vi.fn()} value="drain" />, {
         wrapper: createWrapper(queryClient),
       });
-      await waitFor(() => expect(BackfillService.listBackfillsUi).toHaveBeenCalled());
+      await waitFor(() => expect(BackfillService.listBackfills).toHaveBeenCalled());
       expect(getDagRuns).not.toHaveBeenCalled();
       expect(screen.queryByText(COUNT_TEXT)).not.toBeInTheDocument();
       act(() => {
@@ -234,10 +233,10 @@ describe("PausedDagOptions", () => {
   );
 
   it("does not count runs when the backfill refresh fails", async () => {
-    vi.mocked(BackfillService.listBackfillsUi).mockRejectedValue(new Error("Unavailable"));
+    vi.mocked(BackfillService.listBackfills).mockRejectedValue(new Error("Unavailable"));
     const getDagRuns = serveUnfinishedRuns(2);
     const queryClient = createQueryClient();
-    const queryKey = UseBackfillServiceListBackfillsUiKeyFn({ active: true, dagId: DAG_ID });
+    const queryKey = UseBackfillServiceListBackfillsKeyFn({ active: true, dagId: DAG_ID });
 
     queryClient.setQueryData(queryKey, { backfills: [], total_entries: 0 });
     render(<PausedDagOptions dagId={DAG_ID} onChange={vi.fn()} value="drain" />, {

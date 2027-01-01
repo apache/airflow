@@ -19,13 +19,14 @@ from __future__ import annotations
 
 import json
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import cached_property
 from typing import TYPE_CHECKING, Any
 
 from mergedeep import merge
 
 from airflow.providers.common.compat.sdk import AirflowException, BaseOperator, TaskGroup, XComArg
+from airflow.providers.databricks.exceptions import DatabricksOperatorPayloadError
 from airflow.providers.databricks.hooks.databricks import DatabricksHook, RunLifeCycleState
 from airflow.providers.databricks.plugins.databricks_workflow import (
     WorkflowJobRepairAllFailedLink,
@@ -49,11 +50,15 @@ class WorkflowRunMetadata:
     :param run_id: The ID of the Databricks workflow run.
     :param job_id: The ID of the Databricks workflow job.
     :param conn_id: The connection ID used to connect to Databricks.
+    :param task_key_map: Airflow ``task_id`` → Databricks ``task_key`` for the workflow's tasks.
+        Optional and defaulted for backward compatibility with runs launched before it was added
+        (those XComs carry only conn_id/job_id/run_id).
     """
 
     conn_id: str
     job_id: int
     run_id: int
+    task_key_map: dict[str, str] = field(default_factory=dict)
 
 
 def _flatten_node(
@@ -120,16 +125,10 @@ class _CreateDatabricksWorkflowOperator(BaseOperator):
         "spark_submit_params",
     )
     caller = "_CreateDatabricksWorkflowOperator"
-    # Conditionally set operator_extra_links based on Airflow version
-    if AIRFLOW_V_3_0_PLUS:
-        # In Airflow 3, disable "Repair All Failed Tasks" since we can't pre-determine failed tasks
-        operator_extra_links = (WorkflowJobRunLink(),)
-    else:
-        # In Airflow 2.x, keep both links
-        operator_extra_links = (  # type: ignore[assignment]
-            WorkflowJobRunLink(),
-            WorkflowJobRepairAllFailedLink(),
-        )
+    operator_extra_links = (
+        WorkflowJobRunLink(),
+        WorkflowJobRepairAllFailedLink(),
+    )
 
     def __init__(
         self,
@@ -279,6 +278,14 @@ class _CreateDatabricksWorkflowOperator(BaseOperator):
             "conn_id": self.databricks_conn_id,
             "job_id": job_id,
             "run_id": run_id,
+            # Map each workflow task's Airflow task_id to the task_key registered with Databricks,
+            # captured here from the live operators. The repair endpoint needs it because an
+            # explicit ``databricks_task_key`` does not survive Dag serialization, so the API server
+            # cannot otherwise recover the true key from the serialized Dag.
+            "task_key_map": {
+                task.task_id: task.databricks_task_key  # type: ignore[attr-defined]
+                for task in self.tasks_to_convert.values()
+            },
         }
 
     def on_kill(self) -> None:
@@ -321,8 +328,10 @@ class DatabricksWorkflowTaskGroup(TaskGroup):
         finished before launch, and ``params`` defined only on a member task raise ``UndefinedError``.
         Databricks dynamic value references in ``DatabricksTaskOperator.task_config`` and
         ``DatabricksNotebookOperator.notebook_params`` are auto-escaped, and ``{% raw %}`` blocks
-        continue to work. Legacy ``{{ run_id }}`` in a workflow member is escaped as a Databricks
-        reference with a deprecation warning (prefer ``{{ job.run_id }}`` or ``{{ dag_run.run_id }}``).
+        continue to work. Legacy ``{{run_id}}`` (without spaces) in a workflow member is escaped as a
+        Databricks reference with a deprecation warning (prefer ``{{ task.run_id }}`` for the
+        Databricks task run ID or ``{{ dag_run.run_id }}`` for the Airflow Dag run ID), while
+        ``{{ run_id }}`` with spaces renders as the Airflow Dag run ID.
 
     :param databricks_conn_id: The name of the databricks connection to use.
     :param existing_clusters: A list of existing clusters to use for this workflow.
@@ -423,7 +432,7 @@ class DatabricksWorkflowTaskGroup(TaskGroup):
                         continue
                     for producer, _ in XComArg.iter_xcom_references(getattr(task, field, None)):
                         if producer in task_set or producer is create_databricks_workflow_task:
-                            raise AirflowException(
+                            raise DatabricksOperatorPayloadError(
                                 f"Task {task.task_id!r} cannot reference XComArg from workflow task "
                                 f"{producer.task_id!r} in template field {field!r}; workflow tasks run "
                                 "after the launch task creates the Databricks job."

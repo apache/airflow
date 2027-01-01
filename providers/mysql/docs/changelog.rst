@@ -26,6 +26,39 @@
 Changelog
 ---------
 
+6.8.2
+.....
+
+.. note::
+
+   If you pinned ``mysqlclient==2.3.1``, update the pin before upgrading. That version
+   can store the name of a string enum member in place of its value. Version 2.3.2
+   fixes the issue. If you used 2.3.1 to write enum values, check the affected rows.
+
+Misc
+~~~~
+
+* ``Exclude mysqlclient 2.3.1 because it writes enum names instead of values (#80095)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+
+6.8.1
+.....
+
+Misc
+~~~~
+
+* ``Require pymysql 1.2.2 or later and remove the '<1.2' cap (#78010)``
+
+Doc-only
+~~~~~~~~
+
+* ``Normalize the license header format in the provider documentation files (#75838)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+
 6.8.0
 .....
 

@@ -206,6 +206,10 @@ For example, if a user is trying to view Dag information for the ``example_dag_i
 Stable API Permissions
 ----------------------
 
+.. note::
+  Changing a password with ``PATCH /fab/v1/users/{username}`` requires ``Passwords.can_edit`` in addition to
+  the ``Users.can_edit`` permission listed below.
+
 .. BEGIN GENERATED PERMISSIONS TABLE
 
 .. THE TABLE BELOW IS AUTO-GENERATED. DO NOT EDIT IT MANUALLY.
@@ -282,6 +286,10 @@ Stable API Permissions
      - Viewer
    * - ``/api/v2/assets/{asset_id}/state-store/{key}``
      - PUT
+     - Assets.can_edit
+     - Op
+   * - ``/api/v2/assets/{asset_id}/watchers/{trigger_id}``
+     - PATCH
      - Assets.can_edit
      - Op
    * - ``/api/v2/auth/cli/metadata``
@@ -783,6 +791,10 @@ Stable API Permissions
    * - ``/api/v2/triggers/{trigger_id}``
      - GET
      - DAGs.can_read and DAG Runs.can_read and Task Instances.can_read, or DAGs.can_read and DAG Runs.can_read, or Assets.can_read
+     - Viewer
+   * - ``/api/v2/triggers/{trigger_id}/logs``
+     - GET
+     - DAGs.can_read and DAG Runs.can_read and Task Instances.can_read and Task Logs.can_read, or DAGs.can_read and DAG Runs.can_read and Task Logs.can_read, or Assets.can_read and DAGs.can_read and Task Logs.can_read
      - Viewer
    * - ``/api/v2/variables``
      - GET

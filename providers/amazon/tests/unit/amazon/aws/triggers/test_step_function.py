@@ -17,7 +17,7 @@
 from __future__ import annotations
 
 from unittest import mock
-from unittest.mock import AsyncMock
+from unittest.mock import ANY, AsyncMock
 
 import pytest
 
@@ -72,22 +72,22 @@ class TestStepFunctionsExecutionCompleteTrigger:
         assert hook._config.read_timeout == 100
 
     @pytest.mark.asyncio
-    @mock.patch.object(StepFunctionHook, "get_waiter")
-    @mock.patch.object(StepFunctionHook, "get_async_conn")
+    @mock.patch.object(StepFunctionHook, "get_waiter", autospec=True)
+    @mock.patch.object(StepFunctionHook, "get_async_conn", autospec=True)
     async def test_run_success(self, mock_async_conn, mock_get_waiter):
-        mock_async_conn.return_value.__aenter__.return_value = mock.MagicMock()
-        mock_get_waiter().wait = AsyncMock()
+        mock_async_conn.return_value.__aenter__.return_value = mock.sentinel.client
+        mock_get_waiter.return_value.wait = AsyncMock(spec=["__call__"])
         trigger = StepFunctionsExecutionCompleteTrigger(execution_arn=self.EXECUTION_ARN)
 
         generator = trigger.run()
         response = await generator.asend(None)
 
         assert response == TriggerEvent({"status": "success", "execution_arn": self.EXECUTION_ARN})
-        assert mock_get_waiter().wait.call_count == 1
+        assert mock_get_waiter.return_value.wait.call_count == 1
         mock_get_waiter.assert_any_call(
-            self.EXPECTED_WAITER_NAME, deferrable=True, client=mock.ANY, config_overrides=None
+            ANY, self.EXPECTED_WAITER_NAME, deferrable=True, client=mock.ANY, config_overrides=None
         )
-        assert mock_get_waiter().wait.call_args.kwargs["executionArn"] == self.EXECUTION_ARN
+        assert mock_get_waiter.return_value.wait.call_args.kwargs["executionArn"] == self.EXECUTION_ARN
 
     def test_serialization_with_verify_and_botocore_config(self):
         trigger = StepFunctionsExecutionCompleteTrigger(
@@ -114,11 +114,11 @@ class TestStepFunctionsExecutionCompleteTrigger:
         assert "botocore_config" not in kwargs
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.amazon.aws.triggers.base.async_wait")
-    @mock.patch.object(StepFunctionHook, "get_waiter")
-    @mock.patch.object(StepFunctionHook, "get_async_conn")
+    @mock.patch("airflow.providers.amazon.aws.triggers.base.async_wait", autospec=True)
+    @mock.patch.object(StepFunctionHook, "get_waiter", autospec=True)
+    @mock.patch.object(StepFunctionHook, "get_async_conn", autospec=True)
     async def test_run_failure(self, mock_async_conn, mock_get_waiter, mock_async_wait):
-        mock_async_conn.return_value.__aenter__.return_value = mock.MagicMock()
+        mock_async_conn.return_value.__aenter__.return_value = mock.sentinel.client
         mock_async_wait.side_effect = AirflowException("Step function failed")
         trigger = StepFunctionsExecutionCompleteTrigger(execution_arn=self.EXECUTION_ARN)
 
