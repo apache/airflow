@@ -1,0 +1,36 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+#
+---
+name: 'Install regctl'
+description: 'Installs the pinned linux-amd64 build of regctl in /usr/local/bin'
+runs:
+  using: "composite"
+  steps:
+    - name: "Install regctl"
+      shell: bash
+      # `breeze ci upgrade` moves this pin. It is kept here and not in the release workflows because
+      # GitHub rejects the push of the upgrade job when it changes a file in .github/workflows.
+      env:
+        REGCTL_VERSION: "v0.12.0"
+        # GitHub-computed digest of the regctl-linux-amd64 asset of that release.
+        REGCTL_SHA256: "5d29de7d03b04b50e03d7504bf57430d0d0cb434ffa126989b09960f1b0180e4"
+      run: |
+        curl -fsSL -o "${RUNNER_TEMP}/regctl" \
+          "https://github.com/regclient/regclient/releases/download/${REGCTL_VERSION}/regctl-linux-amd64"
+        echo "${REGCTL_SHA256}  ${RUNNER_TEMP}/regctl" | sha256sum --check --strict
+        sudo install -m 0755 "${RUNNER_TEMP}/regctl" /usr/local/bin/regctl
