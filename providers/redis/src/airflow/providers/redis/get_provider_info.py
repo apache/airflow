@@ -30,6 +30,10 @@ def get_provider_info():
             {
                 "integration-name": "Redis",
                 "external-doc-url": "https://redis.io/",
+                "how-to-guide": [
+                    "/docs/apache-airflow-providers-redis/operators.rst",
+                    "/docs/apache-airflow-providers-redis/sensors.rst",
+                ],
                 "logo": "/docs/integration-logos/Redis.png",
                 "tags": ["software"],
             }
