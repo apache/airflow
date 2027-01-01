@@ -38,6 +38,10 @@ Login (optional)
 Password (optional)
     Specify the password to connect to.
 
+    .. note::
+        Prefer the login and password fields where possible: credentials in the JDBC URL may be visible in the
+        Airflow UI.
+
 Port (optional)
     Port of host to connect to. Not user in ``JdbcOperator``.
 
