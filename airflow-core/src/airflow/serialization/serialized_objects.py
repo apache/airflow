@@ -899,7 +899,9 @@ class _DependencyDetector:
         from airflow.providers.standard.sensors.external_task import ExternalTaskSensor
 
         deps = []
-        if isinstance(task, TriggerDagRunOperator):
+        # A Dag ID from a mapped task group, an XCom or a Dag param is not a string until runtime,
+        # so there is no dependency to record yet.
+        if isinstance(task, TriggerDagRunOperator) and isinstance(getattr(task, "trigger_dag_id"), str):
             deps.append(
                 DagDependency(
                     source=task.dag_id,
@@ -912,7 +914,7 @@ class _DependencyDetector:
         elif (
             isinstance(task, MappedOperator)
             and issubclass(task.operator_class, TriggerDagRunOperator)
-            and "trigger_dag_id" in task.partial_kwargs
+            and isinstance(task.partial_kwargs.get("trigger_dag_id"), str)
         ):
             deps.append(
                 DagDependency(
@@ -923,7 +925,7 @@ class _DependencyDetector:
                     dependency_id=task.task_id,
                 )
             )
-        elif isinstance(task, ExternalTaskSensor):
+        elif isinstance(task, ExternalTaskSensor) and isinstance(getattr(task, "external_dag_id"), str):
             deps.append(
                 DagDependency(
                     source=getattr(task, "external_dag_id"),
@@ -936,7 +938,7 @@ class _DependencyDetector:
         elif (
             isinstance(task, MappedOperator)
             and issubclass(task.operator_class, ExternalTaskSensor)
-            and "external_dag_id" in task.partial_kwargs
+            and isinstance(task.partial_kwargs.get("external_dag_id"), str)
         ):
             deps.append(
                 DagDependency(
