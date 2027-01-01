@@ -31,6 +31,7 @@ from weaviate.collections.batch.collection import (  # noqa: E402
     _BatchCollection,
     _BatchCollectionWrapper,
 )
+from weaviate.collections.classes.batch import ErrorObject  # noqa: E402
 from weaviate.collections.collections import _Collections  # noqa: E402
 from weaviate.collections.data import _DataCollection  # noqa: E402
 from weaviate.collections.query import _QueryCollection  # noqa: E402
@@ -59,6 +60,7 @@ def create_mock_collection():
     collection.data = create_autospec(_DataCollection, instance=True)
     collection.query = create_autospec(_QueryCollection, instance=True)
     collection.batch = create_autospec(_BatchCollectionWrapper, instance=True)
+    collection.batch.failed_objects = []
     collection.batch.dynamic.return_value.__enter__.return_value = create_autospec(
         _BatchCollection, instance=True
     )
@@ -663,6 +665,33 @@ def test_batch_data_uses_tenant_collection(weaviate_hook):
         uuid=None,
         vector=None,
     )
+
+
+@pytest.mark.parametrize("tenant", [None, "tenant-a"])
+@pytest.mark.parametrize(
+    ("data", "rejected"),
+    [
+        pytest.param([{"name": "John"}, {"name": "Jane"}], 2, id="all rejected"),
+        pytest.param(pd.DataFrame({"name": ["John", "Jane"]}), 1, id="some rejected, dataframe"),
+    ],
+)
+@mock.patch.object(WeaviateHook, "get_collection", autospec=True)
+def test_batch_data_raises_if_objects_are_rejected(
+    mock_get_collection, data, rejected, tenant, weaviate_hook, caplog
+):
+    mock_collection = create_mock_collection()
+    mock_tenant_collection = create_mock_collection()
+    mock_collection.with_tenant.return_value = mock_tenant_collection
+    mock_get_collection.return_value = mock_collection
+    used_collection = mock_tenant_collection if tenant else mock_collection
+    used_collection.batch.failed_objects = [
+        ErrorObject(message="invalid date", object_=mock.sentinel.rejected_object) for _ in range(rejected)
+    ]
+
+    with pytest.raises(RuntimeError, match=f"rejected {rejected} of 2 objects for collection TestCollection"):
+        weaviate_hook.batch_data("TestCollection", data, tenant=tenant)
+
+    assert f"Weaviate rejected {rejected} of 2 objects. First reasons: ['invalid date']" in caplog.messages
 
 
 def test_batch_data_retry(weaviate_hook):
