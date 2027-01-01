@@ -1021,3 +1021,15 @@ run the workloads of the Dag.
 
 Using the call within a pytest test suite, you may benefit of the Airflow pytest plugin's ``conf_vars`` fixture, that
 allows easy alternation of pre-defined configuration values.
+
+
+Dag Versioning
+--------------
+
+Airflow tracks structural changes to a Dag (such as adding or removing tasks or changing dependencies) as distinct
+Dag versions. Each Dag run is associated with the Dag version that was active when it was created.
+
+Because historical Dag runs retain their original Dag version, tasks added in a newer version do not have
+``TaskInstance`` records in older Dag runs. In the UI Grid view, cells for newly added tasks appear empty and
+non-clickable for those historical runs. To run a newly added task for past logical dates, trigger a new Dag run
+or backfill using the updated Dag version rather than clearing individual tasks on older runs.
