@@ -199,7 +199,7 @@ class TestDatabricksSQLStatementsSensor:
         assert op.statement_id == STATEMENT_ID
 
     @pytest.mark.parametrize("final_state", ["FAILED", "CANCELED"])
-    @mock.patch("airflow.providers.databricks.sensors.databricks.DatabricksHook")
+    @mock.patch("airflow.providers.databricks.sensors.databricks.DatabricksHook", autospec=True)
     def test_exec_waits_for_statement_and_fails_with_it(self, db_mock_class, final_state):
         op = DatabricksSQLStatementsSensor(
             task_id=TASK_ID, statement=STATEMENT, warehouse_id=WAREHOUSE_ID, poke_interval=0
@@ -217,7 +217,7 @@ class TestDatabricksSQLStatementsSensor:
 
         assert db_mock.get_sql_statement_state.call_args_list == [mock.call(STATEMENT_ID)] * 3
 
-    @mock.patch("airflow.providers.databricks.sensors.databricks.DatabricksHook")
+    @mock.patch("airflow.providers.databricks.sensors.databricks.DatabricksHook", autospec=True)
     def test_exec_waits_for_running_statement_to_succeed(self, db_mock_class):
         op = DatabricksSQLStatementsSensor(
             task_id=TASK_ID, statement=STATEMENT, warehouse_id=WAREHOUSE_ID, poke_interval=0
@@ -236,7 +236,7 @@ class TestDatabricksSQLStatementsSensor:
     @pytest.mark.parametrize(
         ("soft_fail", "expected"), [(False, AirflowSensorTimeout), (True, AirflowSkipException)]
     )
-    @mock.patch("airflow.providers.databricks.sensors.databricks.DatabricksHook")
+    @mock.patch("airflow.providers.databricks.sensors.databricks.DatabricksHook", autospec=True)
     def test_exec_timeout_cancels_running_statement(self, db_mock_class, soft_fail, expected):
         op = DatabricksSQLStatementsSensor(
             task_id=TASK_ID,
@@ -256,7 +256,7 @@ class TestDatabricksSQLStatementsSensor:
         db_mock.cancel_sql_statement.assert_called_once_with(STATEMENT_ID)
 
     @mock.patch.object(BaseSensorOperator, "execute", autospec=True, side_effect=AirflowSkipException)
-    @mock.patch("airflow.providers.databricks.sensors.databricks.DatabricksHook")
+    @mock.patch("airflow.providers.databricks.sensors.databricks.DatabricksHook", autospec=True)
     def test_exec_skip_does_not_cancel_finished_statement(self, db_mock_class, base_execute):
         op = DatabricksSQLStatementsSensor(task_id=TASK_ID, statement=STATEMENT, warehouse_id=WAREHOUSE_ID)
         db_mock = db_mock_class.return_value
@@ -268,7 +268,7 @@ class TestDatabricksSQLStatementsSensor:
 
         db_mock.cancel_sql_statement.assert_not_called()
 
-    @mock.patch("airflow.providers.databricks.sensors.databricks.DatabricksHook")
+    @mock.patch("airflow.providers.databricks.sensors.databricks.DatabricksHook", autospec=True)
     def test_reschedule_mode_with_statement_is_rejected(self, db_mock_class):
         op = DatabricksSQLStatementsSensor(
             task_id=TASK_ID, statement=STATEMENT, warehouse_id=WAREHOUSE_ID, mode="reschedule"
@@ -284,7 +284,7 @@ class TestDatabricksSQLStatementsSensor:
         [(True, True, TaskDeferred), (False, False, None)],
         ids=["deferrable", "no-wait"],
     )
-    @mock.patch("airflow.providers.databricks.sensors.databricks.DatabricksHook")
+    @mock.patch("airflow.providers.databricks.sensors.databricks.DatabricksHook", autospec=True)
     def test_reschedule_mode_with_statement_is_allowed_when_not_polling(
         self, db_mock_class, deferrable, wait_for_termination, expected
     ):
@@ -307,7 +307,7 @@ class TestDatabricksSQLStatementsSensor:
         db_mock_class.return_value.post_sql_statement.assert_called_once()
 
     @mock.patch.object(BaseSensorOperator, "execute", autospec=True)
-    @mock.patch("airflow.providers.databricks.sensors.databricks.DatabricksHook")
+    @mock.patch("airflow.providers.databricks.sensors.databricks.DatabricksHook", autospec=True)
     def test_reschedule_mode_with_statement_id_polls(self, db_mock_class, base_execute):
         op = DatabricksSQLStatementsSensor(
             task_id=TASK_ID, statement_id=STATEMENT_ID, warehouse_id=WAREHOUSE_ID, mode="reschedule"
