@@ -976,10 +976,16 @@ class SerializedDAG:
             # Exclude the task itself from being cleared.
             "exclude_task_ids": frozenset((task_id,)),
         }
-        if not future and not past:  # Simple case 1: we're only dealing with exactly one run.
+        # Simple case 1: we're only dealing with exactly one run.
+        # A run without a logical date has no past or future.
+        if (not future and not past) or logical_date is None:
             clear_kwargs["run_id"] = run_id
             subset.clear(**clear_kwargs)
-        elif future and past:  # Simple case 2: we're clearing ALL runs.
+        elif future and past:  # Simple case 2: we're clearing ALL runs with a logical date.
+            # Bounding by the first logical date leaves out runs without one.
+            clear_kwargs["start_date"] = session.scalar(
+                select(func.min(DagRun.logical_date)).where(DagRun.dag_id == self.dag_id)
+            )
             subset.clear(**clear_kwargs)
         else:  # Complex cases: we may have more than one run, based on a date range.
             # Make 'future' and 'past' make some sense when multiple runs exist
@@ -1085,6 +1091,9 @@ class SerializedDAG:
                 clear_kwargs["run_id"] = run_id
                 subset.clear(**clear_kwargs)
             elif future and past:
+                clear_kwargs["start_date"] = session.scalar(
+                    select(func.min(DagRun.logical_date)).where(DagRun.dag_id == self.dag_id)
+                )
                 subset.clear(**clear_kwargs)
             else:
                 exclude_run_id_stmt = select(DagRun.run_id).where(DagRun.logical_date == logical_date)

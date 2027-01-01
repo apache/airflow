@@ -4257,6 +4257,110 @@ def test_set_task_instance_state_mapped(dag_maker, session):
     ]
 
 
+@pytest.mark.need_serialized_dag
+@pytest.mark.parametrize(
+    ("setter", "target"),
+    [
+        pytest.param("set_task_instance_state", {"task_id": "group.task"}, id="task"),
+        pytest.param("set_task_group_state", {"group_id": "group"}, id="task-group"),
+    ],
+)
+def test_set_state_past_and_future_ignores_runs_without_logical_date(setter, target, dag_maker, session):
+    """Test that past and future together only clear the runs that have a logical date"""
+    with dag_maker(session=session, catchup=True) as dag:
+        with TaskGroup("group") as group:
+            EmptyOperator(task_id="task")
+        group >> EmptyOperator(task_id="downstream")
+
+    logical_dates = {
+        "past": DEFAULT_DATE,
+        "selected": DEFAULT_DATE + datetime.timedelta(days=1),
+        "future": DEFAULT_DATE + datetime.timedelta(days=2),
+        "dateless": None,
+    }
+    for run_id, logical_date in logical_dates.items():
+        dag_maker.create_dagrun(run_id=run_id, logical_date=logical_date, state=DagRunState.FAILED)
+    session.execute(update(TI).where(TI.dag_id == dag.dag_id).values(state=TaskInstanceState.FAILED))
+
+    getattr(dag, setter)(
+        **target,
+        run_id="selected",
+        state=TaskInstanceState.SUCCESS,
+        past=True,
+        future=True,
+        session=session,
+    )
+
+    run_states = session.execute(select(DagRun.run_id, DagRun.state).where(DagRun.dag_id == dag.dag_id))
+    assert dict(run_states.all()) == {
+        "past": DagRunState.QUEUED,
+        "selected": DagRunState.QUEUED,
+        "future": DagRunState.QUEUED,
+        "dateless": DagRunState.FAILED,
+    }
+    ti_states = session.execute(select(TI.run_id, TI.task_id, TI.state).where(TI.dag_id == dag.dag_id))
+    assert {(run_id, task_id): state for run_id, task_id, state in ti_states} == {
+        ("past", "group.task"): TaskInstanceState.SUCCESS,
+        ("past", "downstream"): None,
+        ("selected", "group.task"): TaskInstanceState.SUCCESS,
+        ("selected", "downstream"): None,
+        ("future", "group.task"): TaskInstanceState.SUCCESS,
+        ("future", "downstream"): None,
+        ("dateless", "group.task"): TaskInstanceState.FAILED,
+        ("dateless", "downstream"): TaskInstanceState.FAILED,
+    }
+
+
+@pytest.mark.need_serialized_dag
+@pytest.mark.parametrize(
+    ("past", "future"),
+    [
+        pytest.param(True, True, id="past-and-future"),
+        pytest.param(True, False, id="past"),
+        pytest.param(False, True, id="future"),
+    ],
+)
+def test_set_task_instance_state_without_logical_date_only_clears_selected_run(
+    past, future, dag_maker, session
+):
+    """Test that past and future do not reach other runs if the selected run has no logical date"""
+    with dag_maker(session=session) as dag:
+        EmptyOperator(task_id="task") >> EmptyOperator(task_id="downstream")
+
+    logical_dates = {"dated": DEFAULT_DATE, "earlier": None, "selected": None, "later": None}
+    for run_id, logical_date in logical_dates.items():
+        dag_maker.create_dagrun(run_id=run_id, logical_date=logical_date, state=DagRunState.FAILED)
+    session.execute(update(TI).where(TI.dag_id == dag.dag_id).values(state=TaskInstanceState.FAILED))
+
+    dag.set_task_instance_state(
+        task_id="task",
+        run_id="selected",
+        state=TaskInstanceState.SUCCESS,
+        past=past,
+        future=future,
+        session=session,
+    )
+
+    run_states = session.execute(select(DagRun.run_id, DagRun.state).where(DagRun.dag_id == dag.dag_id))
+    assert dict(run_states.all()) == {
+        "dated": DagRunState.FAILED,
+        "earlier": DagRunState.FAILED,
+        "selected": DagRunState.QUEUED,
+        "later": DagRunState.FAILED,
+    }
+    ti_states = session.execute(select(TI.run_id, TI.task_id, TI.state).where(TI.dag_id == dag.dag_id))
+    assert {(run_id, task_id): state for run_id, task_id, state in ti_states} == {
+        ("dated", "task"): TaskInstanceState.FAILED,
+        ("dated", "downstream"): TaskInstanceState.FAILED,
+        ("earlier", "task"): TaskInstanceState.FAILED,
+        ("earlier", "downstream"): TaskInstanceState.FAILED,
+        ("selected", "task"): TaskInstanceState.SUCCESS,
+        ("selected", "downstream"): None,
+        ("later", "task"): TaskInstanceState.FAILED,
+        ("later", "downstream"): TaskInstanceState.FAILED,
+    }
+
+
 def test_dag_teardowns_property_lists_all_teardown_tasks():
     @setup
     def setup_task():
