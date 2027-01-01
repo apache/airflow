@@ -1,0 +1,95 @@
+{
+  "version": 0,
+  "files": {
+    "providers/edge3/hatch_build.py": [
+      {
+        "rule": "import-not-found",
+        "startColumn": 5,
+        "endColumn": 30,
+        "lineCount": 1
+      },
+      {
+        "rule": "import-not-found",
+        "startColumn": 5,
+        "endColumn": 40,
+        "lineCount": 1
+      },
+      {
+        "rule": "import-not-found",
+        "startColumn": 5,
+        "endColumn": 29,
+        "lineCount": 1
+      }
+    ],
+    "providers/edge3/src/airflow/providers/edge3/__init__.py": [
+      {
+        "rule": "missing-module-member",
+        "startColumn": 20,
+        "endColumn": 50,
+        "lineCount": 1
+      }
+    ],
+    "providers/edge3/src/airflow/providers/edge3/cli/api_client.py": [
+      {
+        "rule": "import-not-found",
+        "startColumn": 5,
+        "endColumn": 14,
+        "lineCount": 1
+      }
+    ],
+    "providers/edge3/src/airflow/providers/edge3/cli/worker.py": [
+      {
+        "rule": "missing-module-member",
+        "startColumn": 20,
+        "endColumn": 50,
+        "lineCount": 1
+      }
+    ],
+    "providers/edge3/src/airflow/providers/edge3/example_dags/integration_test.py": [
+      {
+        "rule": "import-not-found",
+        "startColumn": 15,
+        "endColumn": 20,
+        "lineCount": 1
+      }
+    ],
+    "providers/edge3/src/airflow/providers/edge3/example_dags/win_test.py": [
+      {
+        "rule": "import-not-found",
+        "startColumn": 19,
+        "endColumn": 24,
+        "lineCount": 1
+      }
+    ],
+    "providers/edge3/src/airflow/providers/edge3/version_compat.py": [
+      {
+        "rule": "missing-module-member",
+        "startColumn": 24,
+        "endColumn": 35,
+        "lineCount": 1
+      }
+    ],
+    "providers/edge3/src/airflow/providers/edge3/worker_api/routes/worker.py": [
+      {
+        "rule": "missing-module-member",
+        "startColumn": 20,
+        "endColumn": 50,
+        "lineCount": 1
+      }
+    ],
+    "providers/edge3/tests/unit/edge3/worker_api/routes/test_worker.py": [
+      {
+        "rule": "missing-module-member",
+        "startColumn": 20,
+        "endColumn": 50,
+        "lineCount": 1
+      },
+      {
+        "rule": "missing-module-member",
+        "startColumn": 28,
+        "endColumn": 58,
+        "lineCount": 1
+      }
+    ]
+  }
+}
