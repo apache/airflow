@@ -2811,6 +2811,85 @@ describe("coordinator runtime integration", () => {
       };
     }
 
+    it("does not time out a task that ended in time while it pushes its result", async () => {
+      let signal: AbortSignal | undefined;
+      testDag.task("quick", async () => {
+        signal = getContext().signal;
+        return "fast";
+      });
+
+      const result = await driveSupervisor(
+        makeStartupDetails("quick", "test_dag", "r1", { execution_timeout: 0.2 }),
+        (msgType) => (msgType === "SetXCom" ? { body: null, delayMs: 400 } : null),
+      );
+
+      expect(result.firstResponse!.body).toMatchObject({ type: "SucceedTask" });
+      expect(signal!.aborted).toBe(false);
+      expect(
+        result.logRecords.some(
+          (r) => r["event"] === "[ts-sdk.runtime] Exiting after the task timed out",
+        ),
+      ).toBe(false);
+      expect(result.exitCodes).toEqual([]);
+    });
+
+    it("does not time out a task that failed in time while its policy decides", async () => {
+      testDag.task(
+        "quick",
+        async () => {
+          throw new Error("failed fast");
+        },
+        undefined,
+        {
+          retryPolicy: async () => {
+            await new Promise((resolve) => setTimeout(resolve, 400));
+            return RetryDecision.retry({ reason: "slow policy" });
+          },
+        },
+      );
+
+      const result = await driveSupervisor(
+        makeStartupDetails("quick", "test_dag", "r1", {
+          execution_timeout: 0.2,
+          should_retry: true,
+        }),
+      );
+
+      expect(result.firstResponse!.body).toMatchObject({
+        type: "RetryTask",
+        retry_reason: "slow policy",
+      });
+      expect(
+        result.logRecords.some(
+          (r) => r["event"] === "[ts-sdk.runtime] Exiting after the task timed out",
+        ),
+      ).toBe(false);
+      expect(result.exitCodes).toEqual([]);
+    });
+
+    it("does not log a stopped task's rethrown signal reason as a failure after its timeout", async () => {
+      testDag.task(
+        "stopped",
+        stoppedThen(() => {
+          throw getContext().signal.reason as Error;
+        }),
+      );
+
+      const result = await driveSupervisor(
+        makeStartupDetails("stopped", "test_dag", "r1", {
+          execution_timeout: 0.1,
+          should_retry: true,
+        }),
+      );
+
+      expectFailureLogged(result, "RetryTask", "Task timed out after 0.1 seconds");
+      expect(
+        result.logRecords.some(
+          (r) => r["event"] === "[ts-sdk.runtime] Task failed after its execution timeout",
+        ),
+      ).toBe(false);
+    });
+
     it("fails a task stopped before its timeout that then throws FailTaskError, without asking its policy", async () => {
       const policy = vi.fn(() => RetryDecision.retry({ reason: "must not run" }));
       testDag.task(

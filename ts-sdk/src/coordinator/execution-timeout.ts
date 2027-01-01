@@ -138,16 +138,20 @@ class EnforcedTimeout implements ExecutionTimeout {
     this.deadline = performance.now() + this.seconds * 1000;
     const running = start();
 
+    // Work that ended in time stops the timing, so nothing after it, such as its pushes or its
+    // retry policy, can still expire the timeout. Work that blocked the event loop past the deadline
+    // ended after it, even when no timer could fire.
     let first: T | typeof TIMED_OUT;
     try {
       first = await this.raceTimer(running);
     } catch (err) {
-      // The work threw, but after the deadline if it blocked the event loop past it.
       if (this.timedOut) throw this.controller.signal.reason as TaskTimeoutError;
+      this.untimed = true;
       throw err;
     }
     if (first !== TIMED_OUT) {
       if (this.timedOut) throw this.controller.signal.reason as TaskTimeoutError;
+      this.untimed = true;
       return first;
     }
 

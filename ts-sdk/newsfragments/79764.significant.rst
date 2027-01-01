@@ -1,9 +1,15 @@
-A TypeScript SDK task no longer copies its error into ``retry_reason``
+TypeScript SDK tasks set ``retry_reason`` and time out as Python tasks do
 
 A task that failed and was retried used to send its error message, cut to 500 characters, as its
 ``retry_reason``. Now only a retry policy's decision, or a reschedule bound that a decision reached,
 sets ``retry_reason``, as in Python. The error stays in the task log.
 
+A handler that blocked the event loop past its ``executionTimeout``, such as one doing long
+synchronous work, and then returned used to succeed, because no timer could fire while it ran. It now
+fails with a ``TaskTimeoutError``, which its retry policy sees, as a Python task fails with
+``AirflowTaskTimeout``.
+
 **Migration:**
 
 - Read why a try failed from its task log, rather than from its ``retry_reason``.
+- Raise ``executionTimeout`` for a task that is expected to run past it.
