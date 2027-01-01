@@ -27,6 +27,12 @@
 Changelog
 ---------
 
+.. note::
+    When a Hugging Face connection has no password, the hook now checks
+    ``HF_TOKEN`` and ``HF_HUB_TOKEN`` before falling back to the Hub SDK. To
+    make requests anonymously, ensure the task environment and worker login do
+    not provide a token.
+
 0.2.0
 .....
 
