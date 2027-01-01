@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING
 import attrs
 from croniter import CroniterBadCronError, CroniterBadDateError, croniter
 
+from airflow.sdk._shared.timezones.timezone import parse_timezone
 from airflow.sdk.exceptions import AirflowTimetableInvalid
 
 if TYPE_CHECKING:
@@ -57,3 +58,8 @@ class CronMixin:
             croniter(self.expression)
         except (CroniterBadCronError, CroniterBadDateError) as e:
             raise AirflowTimetableInvalid(str(e))
+        if isinstance(self.timezone, str):
+            try:
+                parse_timezone(self.timezone)
+            except (OSError, ValueError) as e:  # OSError: a tzdata directory, e.g. "America".
+                raise AirflowTimetableInvalid(f"invalid timezone: {self.timezone!r}") from e
