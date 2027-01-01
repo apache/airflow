@@ -78,8 +78,12 @@ class FileTrigger(BaseTrigger):
         """Loop until the relevant files are found."""
         while True:
             for path in glob(self.filepath, recursive=self.recursive):
-                if await anyio.Path(path).is_file():
-                    mod_time_f = (await anyio.Path(path).stat()).st_mtime
+                anyio_path = anyio.Path(path)
+                if await anyio_path.is_file():
+                    try:
+                        mod_time_f = (await anyio_path.stat()).st_mtime
+                    except FileNotFoundError:
+                        continue
                     mod_time = datetime.datetime.fromtimestamp(mod_time_f).strftime("%Y%m%d%H%M%S")
                     self.log.info("Found File %s last modified: %s", path, mod_time)
                     yield TriggerEvent(True)
