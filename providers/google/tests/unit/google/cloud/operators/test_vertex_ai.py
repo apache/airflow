@@ -39,6 +39,7 @@ from airflow.providers.google.cloud.operators.vertex_ai.auto_ml import (
     ListAutoMLTrainingJobOperator,
 )
 from airflow.providers.google.cloud.operators.vertex_ai.batch_prediction_job import (
+    BatchPredictionJobAllRowsFailedError,
     CreateBatchPredictionJobOperator,
     DeleteBatchPredictionJobOperator,
     ListBatchPredictionJobsOperator,
@@ -197,6 +198,7 @@ TEST_DEPLOYED_MODEL = {
 }
 TEST_DEPLOYED_MODEL_ID = "test_deployed_model_id"
 TEST_HYPERPARAMETER_TUNING_JOB_ID = "test_hyperparameter_tuning_job_id"
+TEST_CUSTOM_JOB_ID = "test_custom_job_id"
 
 TEST_OUTPUT_CONFIG = {
     "artifact_destination": {"output_uri_prefix": "gcs_destination_output_uri_prefix"},
@@ -2133,6 +2135,104 @@ class TestVertexAICreateBatchPredictionJobOperator:
         )
         assert execute_complete_result == mock_job
 
+    @pytest.mark.parametrize(
+        ("successful_count", "failed_count", "fail_on_empty_predictions", "should_fail"),
+        [
+            pytest.param(0, 5, True, True, id="all-rows-failed"),
+            pytest.param(0, 5, False, False, id="all-rows-failed-check-disabled"),
+            pytest.param(3, 2, True, False, id="partial-failure"),
+            pytest.param(0, 0, True, False, id="no-rows"),
+        ],
+    )
+    @mock.patch(VERTEX_AI_LINKS_PATH.format("VertexAIBatchPredictionJobLink.persist"), autospec=True)
+    @mock.patch(VERTEX_AI_PATH.format("batch_prediction_job.BatchPredictionJobHook"), autospec=True)
+    def test_execute_checks_completion_stats(
+        self,
+        mock_hook,
+        mock_link_persist,
+        successful_count,
+        failed_count,
+        fail_on_empty_predictions,
+        should_fail,
+    ):
+        mock_job = mock_hook.return_value.submit_batch_prediction_job.return_value
+        mock_job.name = TEST_BATCH_PREDICTION_JOB_ID
+        mock_job.completion_stats.successful_count = successful_count
+        mock_job.completion_stats.failed_count = failed_count
+        op = CreateBatchPredictionJobOperator(
+            task_id=TASK_ID,
+            region=GCP_LOCATION,
+            project_id=GCP_PROJECT,
+            job_display_name=TEST_JOB_DISPLAY_NAME,
+            model_name=TEST_MODEL_NAME,
+            fail_on_empty_predictions=fail_on_empty_predictions,
+        )
+        context = {"ti": mock.MagicMock(spec=["xcom_push"]), "task": mock.MagicMock(spec=[])}
+
+        if should_fail:
+            with pytest.raises(BatchPredictionJobAllRowsFailedError, match="all 5 rows failed"):
+                op.execute(context=context)
+            mock_job.to_dict.assert_not_called()
+        else:
+            assert op.execute(context=context) == mock_job.to_dict.return_value
+
+    @mock.patch(VERTEX_AI_LINKS_PATH.format("VertexAIBatchPredictionJobLink.persist"), autospec=True)
+    @mock.patch(VERTEX_AI_PATH.format("batch_prediction_job.BatchPredictionJobHook"), autospec=True)
+    def test_execute_without_completion_stats(self, mock_hook, mock_link_persist):
+        mock_job = mock_hook.return_value.submit_batch_prediction_job.return_value
+        mock_job.name = TEST_BATCH_PREDICTION_JOB_ID
+        mock_job.completion_stats = None
+        op = CreateBatchPredictionJobOperator(
+            task_id=TASK_ID,
+            region=GCP_LOCATION,
+            project_id=GCP_PROJECT,
+            job_display_name=TEST_JOB_DISPLAY_NAME,
+            model_name=TEST_MODEL_NAME,
+        )
+
+        result = op.execute(
+            context={"ti": mock.MagicMock(spec=["xcom_push"]), "task": mock.MagicMock(spec=[])}
+        )
+
+        assert result == mock_job.to_dict.return_value
+
+    @pytest.mark.parametrize(
+        ("completion_stats", "fail_on_empty_predictions", "should_fail"),
+        [
+            pytest.param({"successful_count": "0", "failed_count": "5"}, True, True, id="all-rows-failed"),
+            pytest.param(
+                {"successful_count": "0", "failed_count": "5"},
+                False,
+                False,
+                id="all-rows-failed-check-disabled",
+            ),
+            pytest.param({"successful_count": "3", "failed_count": "2"}, True, False, id="partial-failure"),
+            pytest.param(None, True, False, id="no-completion-stats"),
+        ],
+    )
+    @mock.patch(VERTEX_AI_PATH.format("batch_prediction_job.BatchPredictionJobHook"), autospec=True)
+    def test_execute_complete_checks_completion_stats(
+        self, mock_hook, completion_stats, fail_on_empty_predictions, should_fail
+    ):
+        job = {"name": TEST_JOB_DISPLAY_NAME, "completion_stats": completion_stats}
+        event = {"status": "success", "job": job}
+        op = CreateBatchPredictionJobOperator(
+            task_id=TASK_ID,
+            region=GCP_LOCATION,
+            project_id=GCP_PROJECT,
+            job_display_name=TEST_JOB_DISPLAY_NAME,
+            model_name=TEST_MODEL_NAME,
+            fail_on_empty_predictions=fail_on_empty_predictions,
+        )
+        mock_ti = mock.MagicMock(spec=["xcom_push"])
+
+        if should_fail:
+            with pytest.raises(BatchPredictionJobAllRowsFailedError, match="all 5 rows failed"):
+                op.execute_complete(context={"ti": mock_ti}, event=event)
+            mock_ti.xcom_push.assert_not_called()
+        else:
+            assert op.execute_complete(context={"ti": mock_ti}, event=event) == job
+
 
 class TestVertexAIDeleteBatchPredictionJobOperator:
     @mock.patch(VERTEX_AI_PATH.format("batch_prediction_job.BatchPredictionJobHook"))
@@ -3200,6 +3300,62 @@ class TestVertexAIDeleteRayClusterOperator:
 
 
 class TestVertexAICreateCustomJobOperator:
+    @mock.patch(VERTEX_AI_PATH.format("custom_job.CustomJobHook"), autospec=True)
+    def test_deferrable_threads_cancel_on_kill_false_into_trigger(self, mock_hook):
+        """cancel_on_kill=False reaches the trigger, so a deferred kill leaves the job running."""
+        op = CreateCustomJobOperator(
+            task_id=TASK_ID,
+            region=GCP_LOCATION,
+            project_id=GCP_PROJECT,
+            custom_job=TEST_CUSTOM_JOB,
+            deferrable=True,
+            cancel_on_kill=False,
+        )
+
+        with pytest.raises(TaskDeferred) as exc:
+            op.execute(context=mock.MagicMock(spec=dict))
+
+        assert exc.value.trigger.cancel_on_kill is False
+
+    @mock.patch(VERTEX_AI_PATH.format("custom_job.CustomJobHook"), autospec=True)
+    def test_on_kill_cancels_the_job(self, mock_hook):
+        op = CreateCustomJobOperator(
+            task_id=TASK_ID,
+            region=GCP_LOCATION,
+            project_id=GCP_PROJECT,
+            custom_job=TEST_CUSTOM_JOB,
+            retry=RETRY,
+            timeout=TIMEOUT,
+            metadata=METADATA,
+        )
+        op.custom_job_id = TEST_CUSTOM_JOB_ID
+
+        op.on_kill()
+
+        mock_hook.return_value.cancel_custom_job.assert_called_once_with(
+            project_id=GCP_PROJECT,
+            region=GCP_LOCATION,
+            custom_job=TEST_CUSTOM_JOB_ID,
+            retry=RETRY,
+            timeout=TIMEOUT,
+            metadata=METADATA,
+        )
+
+    @mock.patch(VERTEX_AI_PATH.format("custom_job.CustomJobHook"), autospec=True)
+    def test_on_kill_respects_cancel_on_kill_false(self, mock_hook):
+        op = CreateCustomJobOperator(
+            task_id=TASK_ID,
+            region=GCP_LOCATION,
+            project_id=GCP_PROJECT,
+            custom_job=TEST_CUSTOM_JOB,
+            cancel_on_kill=False,
+        )
+        op.custom_job_id = TEST_CUSTOM_JOB_ID
+
+        op.on_kill()
+
+        mock_hook.return_value.cancel_custom_job.assert_not_called()
+
     @mock.patch(VERTEX_AI_PATH.format("custom_job.CustomJob.to_dict"))
     @mock.patch(VERTEX_AI_PATH.format("custom_job.CustomJobHook"))
     def test_execute(self, mock_hook, to_dict_mock):

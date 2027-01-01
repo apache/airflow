@@ -87,7 +87,7 @@ class TestFindDisallowedOverlayImages:
 
 
 @mock.patch.object(overlay_commands, "get_kind_cluster_name", autospec=True, return_value="test-cluster")
-@mock.patch.object(overlay_commands, "_docker_pull_with_429_retry", autospec=True, return_value=0)
+@mock.patch.object(overlay_commands, "_docker_pull_with_retry", autospec=True, return_value=0)
 @mock.patch.object(overlay_commands, "run_command", autospec=True)
 @mock.patch.object(overlay_commands, "run_command_with_k8s_env", autospec=True)
 def test_preload_overlay_images_saves_only_host_platform(
@@ -100,13 +100,13 @@ def test_preload_overlay_images_saves_only_host_platform(
         overlay_commands._preload_overlay_images(
             "kind: Pod\nspec:\n  containers:\n    - image: alpine/k8s:1.31.0\n",
             python="3.11",
-            kubernetes_version="v1.31.12",
+            kubernetes_version="v1.32.11",
         )
         == 0
     )
 
     pull_image.assert_called_once_with("alpine/k8s:1.31.0", output=None)
-    get_cluster_name.assert_called_once_with(python="3.11", kubernetes_version="v1.31.12")
+    get_cluster_name.assert_called_once_with(python="3.11", kubernetes_version="v1.32.11")
     docker_save_command = run_docker_command.call_args.args[0]
     assert docker_save_command[:4] == [
         "docker",
@@ -119,13 +119,13 @@ def test_preload_overlay_images_saves_only_host_platform(
     run_kind_command.assert_called_once_with(
         ["kind", "load", "image-archive", "--name", "test-cluster", image_archive],
         python="3.11",
-        kubernetes_version="v1.31.12",
+        kubernetes_version="v1.32.11",
         check=False,
     )
 
 
 @mock.patch.object(overlay_commands, "get_kind_cluster_name", autospec=True, return_value="test-cluster")
-@mock.patch.object(overlay_commands, "_docker_pull_with_429_retry", autospec=True, return_value=0)
+@mock.patch.object(overlay_commands, "_docker_pull_with_retry", autospec=True, return_value=0)
 @mock.patch.object(overlay_commands, "run_command", autospec=True)
 @mock.patch.object(overlay_commands, "run_command_with_k8s_env", autospec=True)
 @mock.patch.object(overlay_commands, "console_print", autospec=True)
@@ -139,7 +139,7 @@ def test_preload_overlay_images_stops_when_platform_archive_save_fails(
         overlay_commands._preload_overlay_images(
             "kind: Pod\nspec:\n  containers:\n    - image: alpine/k8s:1.31.0\n",
             python="3.11",
-            kubernetes_version="v1.31.12",
+            kubernetes_version="v1.32.11",
         )
         == 17
     )
@@ -159,7 +159,7 @@ def test_run_overlay_pytest_does_not_relock(mock_get_k8s_env, mock_run_command):
         namespace="airflow",
         release_name="airflow",
         python="3.11",
-        kubernetes_version="v1.31.12",
+        kubernetes_version="v1.32.11",
         executor="LocalExecutor",
     )
 

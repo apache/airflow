@@ -799,6 +799,19 @@ export const $AssetStateStoreWriterKind = {
 \`\`API\`\` — written directly through the Core API (e.g. manual admin write).`
 } as const;
 
+export const $AssetWatcherPatchBody = {
+    properties: {
+        is_paused: {
+            type: 'boolean',
+            title: 'Is Paused'
+        }
+    },
+    type: 'object',
+    required: ['is_paused'],
+    title: 'AssetWatcherPatchBody',
+    description: 'Payload for pausing or resuming an asset watcher.'
+} as const;
+
 export const $AssetWatcherResponse = {
     properties: {
         name: {
@@ -818,10 +831,14 @@ export const $AssetWatcherResponse = {
         status: {
             '$ref': '#/components/schemas/TriggerStatus',
             description: "Status of the watcher's trigger, as in `GET /triggers`."
+        },
+        is_paused: {
+            type: 'boolean',
+            title: 'Is Paused'
         }
     },
     type: 'object',
-    required: ['name', 'trigger_id', 'created_date', 'status'],
+    required: ['name', 'trigger_id', 'created_date', 'status', 'is_paused'],
     title: 'AssetWatcherResponse',
     description: 'Asset watcher serializer for responses.'
 } as const;
@@ -2826,7 +2843,9 @@ export const $ConnectionBody = {
         port: {
             anyOf: [
                 {
-                    type: 'integer'
+                    type: 'integer',
+                    maximum: 65535,
+                    minimum: 0
                 },
                 {
                     type: 'null'
@@ -3067,7 +3086,9 @@ export const $ConnectionTestBody = {
         port: {
             anyOf: [
                 {
-                    type: 'integer'
+                    type: 'integer',
+                    maximum: 65535,
+                    minimum: 0
                 },
                 {
                     type: 'null'
@@ -3151,7 +3172,14 @@ export const $ConnectionTestRequestBody = {
             title: 'Connection Id'
         },
         conn_type: {
-            type: 'string',
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
             title: 'Conn Type'
         },
         description: {
@@ -3201,7 +3229,9 @@ export const $ConnectionTestRequestBody = {
         port: {
             anyOf: [
                 {
-                    type: 'integer'
+                    type: 'integer',
+                    maximum: 65535,
+                    minimum: 0
                 },
                 {
                     type: 'null'
@@ -3276,7 +3306,7 @@ export const $ConnectionTestRequestBody = {
     },
     additionalProperties: false,
     type: 'object',
-    required: ['connection_id', 'conn_type'],
+    required: ['connection_id'],
     title: 'ConnectionTestRequestBody',
     description: `Request body for enqueueing a connection test on a worker.
 
@@ -10929,6 +10959,10 @@ export const $TriggerAssetWatcherReferenceResponse = {
             type: 'string',
             title: 'Watcher Name'
         },
+        is_paused: {
+            type: 'boolean',
+            title: 'Is Paused'
+        },
         scheduled_dag_ids: {
             items: {
                 type: 'string'
@@ -10939,7 +10973,7 @@ export const $TriggerAssetWatcherReferenceResponse = {
         }
     },
     type: 'object',
-    required: ['asset_id', 'asset_name', 'asset_uri', 'watcher_name', 'scheduled_dag_ids'],
+    required: ['asset_id', 'asset_name', 'asset_uri', 'watcher_name', 'is_paused', 'scheduled_dag_ids'],
     title: 'TriggerAssetWatcherReferenceResponse',
     description: 'An asset watcher a trigger serves.'
 } as const;
@@ -11308,6 +11342,48 @@ export const $TriggerKind = {
     description: 'What a trigger runs for, worked out from what it is used by rather than stored.'
 } as const;
 
+export const $TriggerLogsResponse = {
+    properties: {
+        content: {
+            anyOf: [
+                {
+                    items: {
+                        '$ref': '#/components/schemas/StructuredLogMessage'
+                    },
+                    type: 'array'
+                },
+                {
+                    items: {
+                        type: 'string'
+                    },
+                    type: 'array'
+                }
+            ],
+            title: 'Content'
+        },
+        continuation_token: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Continuation Token'
+        },
+        has_more: {
+            type: 'boolean',
+            title: 'Has More',
+            default: false
+        }
+    },
+    type: 'object',
+    required: ['content', 'continuation_token'],
+    title: 'TriggerLogsResponse',
+    description: "A trigger's log lines, and whether its continuation token has more to read at once."
+} as const;
+
 export const $TriggerResponse = {
     properties: {
         id: {
@@ -11361,7 +11437,7 @@ export const $TriggerResponse = {
 
 export const $TriggerStatus = {
     type: 'string',
-    enum: ['pending', 'running', 'failing', 'orphaned', 'finished'],
+    enum: ['pending', 'running', 'failing', 'orphaned', 'finished', 'paused'],
     title: 'TriggerStatus',
     description: "How a trigger is doing, worked out the same way for every kind from its row and its triggerer's heartbeat."
 } as const;

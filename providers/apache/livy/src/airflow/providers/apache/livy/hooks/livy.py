@@ -507,7 +507,7 @@ class LivyAsyncHook(HttpAsyncHook):
         Wrap HttpAsyncHook; allows to change method on the same HttpAsyncHook.
 
         :param method: http method
-        :param endpoint: endpoint
+        :param endpoint: endpoint, without the endpoint prefix, which is added here
         :param data: request payload
         :param headers: headers
         :return: http response
@@ -517,7 +517,7 @@ class LivyAsyncHook(HttpAsyncHook):
             return {"status": "error", "response": f"Invalid http method {method}"}
 
         endpoint = (
-            f"{self.endpoint_prefix}/{endpoint}"
+            f"{self.endpoint_prefix}/{endpoint.lstrip('/')}"
             if self.endpoint_prefix and endpoint
             else endpoint or self.endpoint_prefix
         )
@@ -546,7 +546,7 @@ class LivyAsyncHook(HttpAsyncHook):
         self._validate_session_id(session_id)
         self.log.info("Fetching info for batch session %s", session_id)
         result = await self.run_method(
-            endpoint=f"{self.endpoint_prefix}/batches/{session_id}/state",
+            endpoint=f"/batches/{session_id}/state",
             method="GET",
             headers=self.extra_headers,
         )
@@ -585,7 +585,7 @@ class LivyAsyncHook(HttpAsyncHook):
         self._validate_session_id(session_id)
         log_params = {"from": log_start_position, "size": log_batch_size}
         result = await self.run_method(
-            endpoint=f"{self.endpoint_prefix}/batches/{session_id}/log",
+            endpoint=f"/batches/{session_id}/log",
             data=log_params,
             method="GET",
             headers=self.extra_headers,

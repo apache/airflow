@@ -112,6 +112,7 @@ VOLUMES_FOR_SELECTED_MOUNTS = [
     ("constraints", "/opt/airflow/constraints"),
     ("dags", "/opt/airflow/dags"),
     ("dev", "/opt/airflow/dev"),
+    ("deprecated-providers", "/opt/airflow/deprecated-providers"),
     ("devel-common", "/opt/airflow/devel-common"),
     ("docker-stack-docs", "/opt/airflow/docker-stack-docs"),
     ("docker-tests", "/opt/airflow/docker-tests"),

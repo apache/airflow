@@ -56,12 +56,12 @@ class TestProducerHook:
         )
         self.hook = KafkaProducerHook(kafka_config_id="kafka_d")
 
-    @patch("airflow.providers.apache.kafka.hooks.produce.Producer")
+    @patch("airflow.providers.apache.kafka.hooks.produce.Producer", autospec=True)
     def test_get_producer(self, mock_producer):
         assert self.hook.get_producer() == self.hook.get_conn
 
     @conf_vars({("apache_kafka", "callback_allowlist"): "json.dumps"})
-    @patch("airflow.providers.apache.kafka.hooks.produce.Producer")
+    @patch("airflow.providers.apache.kafka.hooks.produce.Producer", autospec=True)
     def test_connection_callback_resolved_from_dotted_path(self, mock_producer, create_connection_without_db):
         # A dotted-path ``oauth_cb`` on the connection extras is resolved to the callable
         # before the producer is built.

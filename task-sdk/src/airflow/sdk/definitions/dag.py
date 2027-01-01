@@ -544,7 +544,7 @@ class DAG:
     on_success_callback: None | DagStateChangeCallback | list[DagStateChangeCallback] = None
     on_failure_callback: None | DagStateChangeCallback | list[DagStateChangeCallback] = None
     doc_md: str | None = attrs.field(default=None, converter=_convert_doc_md)
-    params: ParamsDict = attrs.field(
+    params: ParamsDict | dict[str, Any] = attrs.field(
         # mypy doesn't really like passing the Converter object
         default=None,
         converter=attrs.Converter(_convert_params, takes_self=True),  # type: ignore[misc, call-overload]
@@ -1607,6 +1607,7 @@ def _run_task(
                 region_id=ti.region_id,
                 region_index=ti.region_index,
                 dag_version_id=UUID(str(ti.dag_version_id)),
+                queue=ti.queue,
             )
 
             taskrun_result = run_task_in_process(ti=task_sdk_ti, task=task)

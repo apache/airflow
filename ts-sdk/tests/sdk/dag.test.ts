@@ -31,6 +31,7 @@ import {
   Label,
   TRIGGER_RULES,
   WEIGHT_RULES,
+  type TaskOptions,
   type TaskRef,
   type TriggerRule,
   type WeightRule,
@@ -553,6 +554,21 @@ describe("Dag", () => {
       expect(dag.taskIds).toEqual([]);
     });
 
+    it.each([
+      ["dag.if", (dag: Dag) => dag.if(async () => true)],
+      ["dag.switch", (dag: Dag) => dag.switch(async () => dag.task("a", async () => 1))],
+      ['taskGroup("g").task', (dag: Dag) => dag.taskGroup("g").task(async () => 1)],
+      ['taskGroup("g").if', (dag: Dag) => dag.taskGroup("g").if(async () => true)],
+      ["dag.setup", (dag: Dag) => dag.setup(async () => 1)],
+      ["dag.teardown", (dag: Dag) => dag.teardown(async () => 1)],
+      ['taskGroup("g").setup', (dag: Dag) => dag.taskGroup("g").setup(async () => 1)],
+      ['taskGroup("g").teardown', (dag: Dag) => dag.taskGroup("g").teardown(async () => 1)],
+    ])("names %s in the hint for an anonymous handler", (method, declare) => {
+      const dag = new Dag("anonymous_dag");
+
+      expect(() => declare(dag)).toThrowError(`Pass an id — ${method}("my_task", handler)`);
+    });
+
     it("points at the bundler when a handler's name was minified away", () => {
       const dag = new Dag("minified_dag");
       // What a bundle built by something other than airflow-ts-pack can hold:
@@ -840,9 +856,23 @@ describe("Dag", () => {
       expect(() =>
         dag.if(
           async (_: { rows: unknown }) => true,
-          // @ts-expect-error exercising the runtime guard against an untyped caller.
-          { rows: Label.of("rows").on(extracted) },
+          // untyped() rather than @ts-expect-error, so the rest of the call stays type checked.
+          { rows: untyped<TaskRef>(Label.of("rows").on(extracted)) },
           { taskId: "has_rows" },
+        ),
+      ).toThrowError('Input "rows" of task "has_rows" was given Label.of(...).on(...)');
+    });
+
+    it("rejects a label given as a decider input after a positional id", () => {
+      const dag = new Dag("d");
+      const extracted = dag.task("extract", async () => undefined);
+
+      expect(() =>
+        dag.if(
+          "has_rows",
+          async (_: { rows: unknown }) => true,
+          // untyped() rather than @ts-expect-error, so the rest of the call stays type checked.
+          { rows: untyped<TaskRef>(Label.of("rows").on(extracted)) },
         ),
       ).toThrowError('Input "rows" of task "has_rows" was given Label.of(...).on(...)');
     });
@@ -1495,4 +1525,49 @@ describe("an operator that does not enforce executionTimeout", () => {
 
     expect(() => dag.task("wait", waiter(), undefined, { executionTimeout: 60 })).not.toThrow();
   });
+});
+
+describe.each([true, "yes"])("returnsDagResult %j on a deciding task", (value) => {
+  const spec = untyped<TaskOptions>({ returnsDagResult: value });
+
+  it.each([
+    [
+      "dag.if",
+      "Condition",
+      "pick",
+      (dag: Dag) => dag.if("pick", async () => true, undefined, spec),
+    ],
+    [
+      'taskGroup("g").if',
+      "Condition",
+      "g.pick",
+      (dag: Dag) => dag.taskGroup("g").if("pick", async () => true, undefined, spec),
+    ],
+    [
+      "dag.switch",
+      "Switch",
+      "pick",
+      (dag: Dag) => dag.switch("pick", async () => dag.task("a", async () => 1), undefined, spec),
+    ],
+    [
+      'taskGroup("g").switch',
+      "Switch",
+      "g.pick",
+      (dag: Dag) =>
+        dag
+          .taskGroup("g")
+          .switch("pick", async () => dag.task("a", async () => 1), undefined, spec),
+    ],
+  ])(
+    "is rejected by %s, as only a task, a setup or a teardown returns the Dag result",
+    (method, kind, taskId, declare) => {
+      const dag = new Dag("d");
+
+      expect(() => declare(dag)).toThrowError(
+        `${kind} "${taskId}" of Dag "d" sets returnsDagResult, which ${method} does not take: ` +
+          "only a task, a setup or a teardown can return the Dag result",
+      );
+      expect(dag.taskIds).toEqual([]);
+    },
+  );
 });

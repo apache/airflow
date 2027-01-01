@@ -17,7 +17,7 @@
 # under the License.
 from __future__ import annotations
 
-from unittest.mock import Mock, PropertyMock, patch
+from unittest.mock import patch
 
 import pymssql
 
@@ -48,13 +48,13 @@ class TestMsSqlToHiveTransfer:
 
         assert mapped_type == "STRING"
 
-    @patch("airflow.providers.apache.hive.transfers.mssql_to_hive.csv")
-    @patch("airflow.providers.apache.hive.transfers.mssql_to_hive.NamedTemporaryFile")
-    @patch("airflow.providers.apache.hive.transfers.mssql_to_hive.MsSqlHook")
-    @patch("airflow.providers.apache.hive.transfers.mssql_to_hive.HiveCliHook")
+    @patch("airflow.providers.apache.hive.transfers.mssql_to_hive.csv", autospec=True)
+    @patch("airflow.providers.apache.hive.transfers.mssql_to_hive.NamedTemporaryFile", autospec=True)
+    @patch("airflow.providers.apache.hive.transfers.mssql_to_hive.MsSqlHook", autospec=True)
+    @patch("airflow.providers.apache.hive.transfers.mssql_to_hive.HiveCliHook", autospec=True)
     def test_execute(self, mock_hive_hook, mock_mssql_hook, mock_tmp_file, mock_csv):
-        type(mock_tmp_file).name = PropertyMock(return_value="tmp_file")
-        mock_tmp_file.return_value.__enter__ = Mock(return_value=mock_tmp_file)
+        tmp_file = mock_tmp_file.return_value.__enter__.return_value
+        tmp_file.name = "tmp_file"
         mock_mssql_hook_get_conn = mock_mssql_hook.return_value.get_conn.return_value.__enter__
         mock_mssql_hook_cursor = mock_mssql_hook_get_conn.return_value.cursor.return_value.__enter__
         mock_mssql_hook_cursor.return_value.description = [("anything", "some-other-thing")]
@@ -64,13 +64,13 @@ class TestMsSqlToHiveTransfer:
 
         mock_mssql_hook_cursor.return_value.execute.assert_called_once_with(mssql_to_hive_transfer.sql)
         mock_tmp_file.assert_called_with(mode="w", encoding="utf-8")
-        mock_csv.writer.assert_called_once_with(mock_tmp_file, delimiter=mssql_to_hive_transfer.delimiter)
+        mock_csv.writer.assert_called_once_with(tmp_file, delimiter=mssql_to_hive_transfer.delimiter)
         field_dict = {}
         for field in mock_mssql_hook_cursor.return_value.description:
             field_dict[field[0]] = mssql_to_hive_transfer.type_map(field[1])
         mock_csv.writer.return_value.writerows.assert_called_once_with(mock_mssql_hook_cursor.return_value)
         mock_hive_hook.return_value.load_file.assert_called_once_with(
-            mock_tmp_file.name,
+            tmp_file.name,
             mssql_to_hive_transfer.hive_table,
             field_dict=field_dict,
             create=mssql_to_hive_transfer.create,
@@ -80,13 +80,13 @@ class TestMsSqlToHiveTransfer:
             tblproperties=mssql_to_hive_transfer.tblproperties,
         )
 
-    @patch("airflow.providers.apache.hive.transfers.mssql_to_hive.csv")
-    @patch("airflow.providers.apache.hive.transfers.mssql_to_hive.NamedTemporaryFile")
-    @patch("airflow.providers.apache.hive.transfers.mssql_to_hive.MsSqlHook")
-    @patch("airflow.providers.apache.hive.transfers.mssql_to_hive.HiveCliHook")
+    @patch("airflow.providers.apache.hive.transfers.mssql_to_hive.csv", autospec=True)
+    @patch("airflow.providers.apache.hive.transfers.mssql_to_hive.NamedTemporaryFile", autospec=True)
+    @patch("airflow.providers.apache.hive.transfers.mssql_to_hive.MsSqlHook", autospec=True)
+    @patch("airflow.providers.apache.hive.transfers.mssql_to_hive.HiveCliHook", autospec=True)
     def test_execute_empty_description_field(self, mock_hive_hook, mock_mssql_hook, mock_tmp_file, mock_csv):
-        type(mock_tmp_file).name = PropertyMock(return_value="tmp_file")
-        mock_tmp_file.return_value.__enter__ = Mock(return_value=mock_tmp_file)
+        tmp_file = mock_tmp_file.return_value.__enter__.return_value
+        tmp_file.name = "tmp_file"
         mock_mssql_hook_get_conn = mock_mssql_hook.return_value.get_conn.return_value.__enter__
         mock_mssql_hook_cursor = mock_mssql_hook_get_conn.return_value.cursor.return_value.__enter__
         mock_mssql_hook_cursor.return_value.description = [("", "")]
@@ -99,7 +99,7 @@ class TestMsSqlToHiveTransfer:
             col_position = f"Column{col_count}"
             field_dict[col_position] = mssql_to_hive_transfer.type_map(field[1])
         mock_hive_hook.return_value.load_file.assert_called_once_with(
-            mock_tmp_file.name,
+            tmp_file.name,
             mssql_to_hive_transfer.hive_table,
             field_dict=field_dict,
             create=mssql_to_hive_transfer.create,
