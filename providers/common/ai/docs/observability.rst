@@ -99,10 +99,10 @@ How it works
   push it; like ``run_id`` and ``usage``, with ``enable_hitl_review`` it is the initial
   run's model, not a human-feedback regeneration's, since ``regenerate_with_feedback``
   doesn't re-push it.
-* **Skills.** An ``AgentSkillsToolset`` publishes the skills it offered the agent, where
-  each came from (a local path, or a repository, path and commit) and the skill tools the
-  agent called for each, under the namespaced key ``__AIRFLOW__COMMON_AI_SKILLS__``. See
-  :ref:`agent-skills-observability`.
+* **Skills.** ``AgentSkills``, and the deprecated ``AgentSkillsToolset``, publish the skills they
+  offered the agent, where each came from (a local path, or a repository, path and commit) and the
+  skill tools the agent called for each, under the namespaced key ``__AIRFLOW__COMMON_AI_SKILLS__``.
+  See :ref:`agent-skills-observability`.
 * **Scope.** The ``run_id`` / ``usage`` XComs and the model name come from
   ``AgentOperator`` and ``LLMOperator`` and its subclasses (and their decorator forms).
   Those operators also stamp the ``airflow.*`` identity attributes on their spans, and so
@@ -234,7 +234,8 @@ holds.
 The identity attributes go on spans of the tracer provider that is installed when the block
 starts, so set up the framework's own telemetry, such as ``StrandsTelemetry``, before
 entering it. They follow the task through ``asyncio``; ADK's synchronous ``Runner.run``
-runs the agent on a thread of its own that they do not reach, so use ``run_async``.
+runs the agent on a thread of its own, which they do not reach on ADK 2.9.1, so use
+``run_async``.
 
 The OpenAI Agents SDK traces runs with a system of its own, not OpenTelemetry. Register
 :class:`~airflow.providers.common.ai.tools.openai_agents.AirflowTraceProcessor` with it,

@@ -88,9 +88,9 @@ class TestS3ToAzureBlobStorageOperator:
         assert operator.s3_extra_args == {}
         assert operator.wasb_extra_args == {}
 
-    @mock.patch("airflow.providers.microsoft.azure.transfers.s3_to_wasb.S3Hook")
-    @mock.patch("airflow.providers.microsoft.azure.transfers.s3_to_wasb.WasbHook")
-    @mock.patch("tempfile.NamedTemporaryFile")
+    @mock.patch("airflow.providers.microsoft.azure.transfers.s3_to_wasb.S3Hook", autospec=True)
+    @mock.patch("airflow.providers.microsoft.azure.transfers.s3_to_wasb.WasbHook", autospec=True)
+    @mock.patch("tempfile.NamedTemporaryFile", autospec=True)
     def test__execute__prefix_without_replace_empty_destination(
         self, tempfile_mock, wasb_mock_hook, s3_mock_hook
     ):
@@ -121,8 +121,8 @@ class TestS3ToAzureBlobStorageOperator:
     # There are a number of very similar tests that use the same mocking, and for the most part, the same
     # logic. These tests are used to validate the records being returned by the get_files_to_move() method,
     # which heavily drives the successful execution of the operator
-    @mock.patch("airflow.providers.microsoft.azure.transfers.s3_to_wasb.S3Hook")
-    @mock.patch("airflow.providers.microsoft.azure.transfers.s3_to_wasb.WasbHook")
+    @mock.patch("airflow.providers.microsoft.azure.transfers.s3_to_wasb.S3Hook", autospec=True)
+    @mock.patch("airflow.providers.microsoft.azure.transfers.s3_to_wasb.WasbHook", autospec=True)
     @pytest.mark.parametrize(  # Please see line 37 above for args used for parametrization
         ("s3_existing_files", "wasb_existing_files", "returned_files", "s3_prefix", "blob_prefix", "replace"),
         [
@@ -159,7 +159,7 @@ class TestS3ToAzureBlobStorageOperator:
         uploaded_files = operator.get_files_to_move()
         assert sorted(uploaded_files) == sorted(returned_files)
 
-    @mock.patch("airflow.providers.microsoft.azure.transfers.s3_to_wasb.WasbHook")
+    @mock.patch("airflow.providers.microsoft.azure.transfers.s3_to_wasb.WasbHook", autospec=True)
     @pytest.mark.parametrize(
         ("azure_file_exists", "returned_files", "replace"),
         [
@@ -187,7 +187,7 @@ class TestS3ToAzureBlobStorageOperator:
         # Only the file name should be returned, rather than the entire blob name
         assert sorted(uploaded_files) == sorted(returned_files)
 
-    @mock.patch("airflow.providers.microsoft.azure.transfers.s3_to_wasb.WasbHook")
+    @mock.patch("airflow.providers.microsoft.azure.transfers.s3_to_wasb.WasbHook", autospec=True)
     @pytest.mark.parametrize(
         ("wasb_existing_files", "returned_files"),
         [
@@ -210,8 +210,8 @@ class TestS3ToAzureBlobStorageOperator:
         uploaded_files = operator.get_files_to_move()
         assert sorted(uploaded_files) == sorted(returned_files)
 
-    @mock.patch("airflow.providers.microsoft.azure.transfers.s3_to_wasb.S3Hook")
-    @mock.patch("airflow.providers.microsoft.azure.transfers.s3_to_wasb.WasbHook")
+    @mock.patch("airflow.providers.microsoft.azure.transfers.s3_to_wasb.S3Hook", autospec=True)
+    @mock.patch("airflow.providers.microsoft.azure.transfers.s3_to_wasb.WasbHook", autospec=True)
     def test__get_files_to_move__s3_prefix_blob_name_without_replace_empty_destination(
         self, wasb_mock_hook, s3_mock_hook
     ):
@@ -255,8 +255,8 @@ class TestS3ToAzureBlobStorageOperator:
         assert kept == expected_kept
         assert dropped == expected_dropped
 
-    @mock.patch("airflow.providers.microsoft.azure.transfers.s3_to_wasb.S3Hook")
-    @mock.patch("airflow.providers.microsoft.azure.transfers.s3_to_wasb.WasbHook")
+    @mock.patch("airflow.providers.microsoft.azure.transfers.s3_to_wasb.S3Hook", autospec=True)
+    @mock.patch("airflow.providers.microsoft.azure.transfers.s3_to_wasb.WasbHook", autospec=True)
     @pytest.mark.parametrize(
         ("s3_keys", "blob_name", "returned_files"),
         [
@@ -291,8 +291,8 @@ class TestS3ToAzureBlobStorageOperator:
         )
         assert operator.get_files_to_move() == returned_files
 
-    @mock.patch("airflow.providers.microsoft.azure.transfers.s3_to_wasb.S3Hook")
-    @mock.patch("airflow.providers.microsoft.azure.transfers.s3_to_wasb.WasbHook")
+    @mock.patch("airflow.providers.microsoft.azure.transfers.s3_to_wasb.S3Hook", autospec=True)
+    @mock.patch("airflow.providers.microsoft.azure.transfers.s3_to_wasb.WasbHook", autospec=True)
     def test__move_file(self, wasb_mock_hook, s3_mock_hook):
         # Only a single S3 key is provided, and there are no blobs in the container. This means that this file
         # should be moved, and the move_file method will be executed
@@ -319,6 +319,50 @@ class TestS3ToAzureBlobStorageOperator:
             blob_name=f"{PREFIX}/TEST1.csv",
             create_container=False,
         )
+
+    @pytest.mark.parametrize(
+        "key",
+        [f"{PREFIX}/../../other-container/TEST1.csv", f"{PREFIX}/..\\..\\other-container\\TEST1.csv"],
+    )
+    @mock.patch("airflow.providers.microsoft.azure.transfers.s3_to_wasb.S3Hook", autospec=True)
+    @mock.patch("airflow.providers.microsoft.azure.transfers.s3_to_wasb.WasbHook", autospec=True)
+    def test__execute__rejects_key_outside_blob_prefix(self, wasb_mock_hook, s3_mock_hook, key):
+        s3_mock_hook.return_value.list_keys.return_value = [key]
+
+        operator = S3ToAzureBlobStorageOperator(
+            task_id=TASK_ID,
+            s3_bucket=S3_BUCKET,
+            s3_prefix=PREFIX,
+            container_name=CONTAINER_NAME,
+            blob_prefix=PREFIX,
+            replace=True,
+        )
+
+        with pytest.raises(ValueError, match="outside the configured blob_prefix"):
+            operator.execute(None)
+
+        operator.s3_hook.get_conn.assert_not_called()
+        operator.wasb_hook.load_file.assert_not_called()
+
+    @mock.patch("airflow.providers.microsoft.azure.transfers.s3_to_wasb.S3Hook", autospec=True)
+    @mock.patch("airflow.providers.microsoft.azure.transfers.s3_to_wasb.WasbHook", autospec=True)
+    def test__execute__checks_all_names_before_first_upload(self, wasb_mock_hook, s3_mock_hook):
+        s3_mock_hook.return_value.list_keys.return_value = [f"{PREFIX}/a.txt", f"{PREFIX}/z/../b.txt"]
+
+        operator = S3ToAzureBlobStorageOperator(
+            task_id=TASK_ID,
+            s3_bucket=S3_BUCKET,
+            s3_prefix=PREFIX,
+            container_name=CONTAINER_NAME,
+            blob_prefix=PREFIX,
+            replace=True,
+        )
+
+        with pytest.raises(ValueError, match="outside the configured blob_prefix"):
+            operator.execute(None)
+
+        operator.s3_hook.get_conn.assert_not_called()
+        operator.wasb_hook.load_file.assert_not_called()
 
     def test__create_key(self):
         # There are three tests that will be run:

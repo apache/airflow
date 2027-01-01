@@ -27,6 +27,8 @@ from moto import mock_aws
 
 from airflow.providers.amazon.aws.hooks.ses import SesHook, _build_mime_message
 
+from unit.amazon.aws.utils.boto_specs import get_client_class
+
 boto3.setup_default_session()
 
 
@@ -99,11 +101,13 @@ class TestAsyncSesHook:
 
     @pytest.fixture
     def mock_async_client(self):
-        return mock.AsyncMock()
+        mock_client = mock.MagicMock(spec=get_client_class("ses"))
+        mock_client.send_raw_email = mock.AsyncMock(spec=["__call__"])
+        return mock_client
 
     @pytest.fixture
     def mock_get_async_conn(self, mock_async_client):
-        with mock.patch.object(SesHook, "get_async_conn") as mocked_conn:
+        with mock.patch.object(SesHook, "get_async_conn", autospec=True) as mocked_conn:
             mocked_conn.return_value.__aenter__.return_value = mock_async_client
             yield mocked_conn
 

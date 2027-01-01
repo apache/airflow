@@ -20,6 +20,7 @@ import logging
 import os
 from datetime import datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 from unittest.mock import MagicMock, patch
 from uuid import UUID, uuid4
@@ -27,17 +28,20 @@ from uuid import UUID, uuid4
 import pytest
 import time_machine
 from sqlalchemy import delete, event, select
+from sqlalchemy.exc import OperationalError
+from sqlalchemy.orm import Session
+from sqlalchemy.sql.dml import Delete
 
 from airflow.executors.workloads import BundleInfo, ExecuteTask
 from airflow.jobs.job import Job
 from airflow.jobs.scheduler_job_runner import SchedulerJobRunner
 from airflow.models.taskinstance import TaskInstance
 from airflow.providers.common.compat.sdk import Stats, TaskInstanceKey, conf, timezone
-from airflow.providers.edge3.executors.edge_executor import EdgeExecutor
+from airflow.providers.edge3.executors.edge_executor import _LOGS_RECHECK_KEY, EdgeExecutor
 from airflow.providers.edge3.models.edge_job import EdgeJobModel
 from airflow.providers.edge3.models.edge_logs import EdgeLogsModel
 from airflow.providers.edge3.models.edge_worker import EdgeWorkerModel, EdgeWorkerState
-from airflow.providers.edge3.models.types import EXECUTE_CALLBACK_TAG
+from airflow.providers.edge3.models.types import EXECUTE_CALLBACK_TAG, TEST_CONNECTION_TAG
 from airflow.providers.edge3.worker_api.routes.jobs import state as set_job_state
 from airflow.utils.session import create_session
 from airflow.utils.state import TaskInstanceState
@@ -45,11 +49,17 @@ from airflow.utils.state import TaskInstanceState
 from tests_common.test_utils.asserts import assert_queries_count
 from tests_common.test_utils.compat import EmptyOperator
 from tests_common.test_utils.config import conf_vars
-from tests_common.test_utils.version_compat import AIRFLOW_V_3_2_PLUS, AIRFLOW_V_3_3_PLUS
+from tests_common.test_utils.version_compat import AIRFLOW_V_3_2_PLUS, AIRFLOW_V_3_3_PLUS, AIRFLOW_V_3_4_PLUS
 
 if AIRFLOW_V_3_3_PLUS:
-    from airflow.executors.workloads import CallbackFetchMethod, ExecuteCallback, TaskInstanceDTO
+    from airflow.executors.workloads import (
+        CallbackFetchMethod,
+        ExecuteCallback,
+        TaskInstanceDTO,
+        TestConnection as ConnectionTestWorkload,
+    )
     from airflow.executors.workloads.callback import CallbackDTO
+    from airflow.models.connection_test import ConnectionTestState
     from airflow.utils.state import CallbackState
 
 pytestmark = pytest.mark.db_test
@@ -170,11 +180,10 @@ class TestEdgeExecutor:
         key = TaskInstanceKey(
             dag_id="test_dag", run_id="test_run", task_id="test_task", map_index=-1, try_number=1
         )
-        ti = MagicMock()
-        ti.pool_slots = pool_slots
-        ti.dag_run.dag_id = key.dag_id
-        ti.dag_run.run_id = key.run_id
-        ti.dag_run.start_date = datetime(2021, 1, 1)
+        ti = SimpleNamespace(
+            pool_slots=pool_slots,
+            dag_run=SimpleNamespace(dag_id=key.dag_id, run_id=key.run_id, start_date=datetime(2021, 1, 1)),
+        )
         executor = EdgeExecutor()
         executor.queued_tasks[key] = [None, None, None, ti]
 
@@ -194,7 +203,7 @@ class TestEdgeExecutor:
             ),
         ],
     )
-    @patch(f"{Stats.__module__}.Stats.incr")
+    @patch(f"{Stats.__module__}.Stats.incr", autospec=True)
     def test_sync_orphaned_tasks(self, mock_stats_incr, executor_kwargs, job_team_name, expected_tags):
         executor = EdgeExecutor(**executor_kwargs)
 
@@ -258,29 +267,56 @@ class TestEdgeExecutor:
             (None, {}),
         ],
     )
-    @patch(f"{Stats.__module__}.Stats.timer")
+    @patch(f"{Stats.__module__}.Stats.timer", autospec=True)
     def test_sync_duration_metric_tags_team_name(self, mock_stats_timer, team_name, expected_tags):
         executor = EdgeExecutor(team_name=team_name)
 
         with (
-            mock.patch.object(executor, "_update_orphaned_jobs", return_value=False),
-            mock.patch.object(executor, "_purge_jobs", return_value=False),
-            mock.patch.object(executor, "_check_worker_liveness", return_value=False),
+            mock.patch.object(executor, "_update_orphaned_jobs", return_value=False, autospec=True),
+            mock.patch.object(executor, "_purge_jobs", return_value=False, autospec=True),
+            mock.patch.object(executor, "_check_worker_liveness", return_value=False, autospec=True),
         ):
-            executor.sync(session=MagicMock())
+            executor.sync(session=MagicMock(spec=Session))
 
         mock_stats_timer.assert_called_once_with(
             "edge_executor.sync.duration",
             tags=expected_tags,
         )
 
-    @patch("airflow.providers.edge3.executors.edge_executor.EdgeExecutor.running_state")
-    @patch("airflow.providers.edge3.executors.edge_executor.EdgeExecutor.success")
-    @patch("airflow.providers.edge3.executors.edge_executor.EdgeExecutor.fail")
+    @pytest.mark.parametrize(
+        ("orig_args", "orig_attrs", "survives"),
+        [
+            pytest.param((1213, "Deadlock found when trying to get lock"), {}, True, id="mysql"),
+            pytest.param(("deadlock detected",), {"pgcode": "40P01"}, True, id="postgres"),
+            pytest.param((2013, "Lost connection to MySQL server"), {}, False, id="other-error"),
+        ],
+    )
+    @patch.object(EdgeExecutor, "_purge_jobs", autospec=True)
+    def test_sync_survives_only_deadlocks(self, mock_purge_jobs, orig_args, orig_attrs, survives):
+        """A deadlock while purging is rolled back and left for the next heartbeat; other errors raise."""
+        executor = EdgeExecutor()
+        orig = Exception(*orig_args)
+        for name, value in orig_attrs.items():
+            setattr(orig, name, value)
+        mock_purge_jobs.side_effect = OperationalError("DELETE FROM edge_logs", {}, orig)
+        session = MagicMock(spec=Session)
+
+        if survives:
+            executor.sync(session=session)
+            session.rollback.assert_called_once()
+        else:
+            with pytest.raises(OperationalError):
+                executor.sync(session=session)
+            session.rollback.assert_not_called()
+        session.commit.assert_not_called()
+
+    @patch("airflow.providers.edge3.executors.edge_executor.EdgeExecutor.running_state", autospec=True)
+    @patch("airflow.providers.edge3.executors.edge_executor.EdgeExecutor.success", autospec=True)
+    @patch("airflow.providers.edge3.executors.edge_executor.EdgeExecutor.fail", autospec=True)
     def test_sync(self, mock_fail, mock_success, mock_running_state):
         executor = EdgeExecutor()
 
-        def remove_from_running(key: TaskInstanceKey):
+        def remove_from_running(_, key: TaskInstanceKey):
             executor.running.remove(key)
 
         mock_success.side_effect = remove_from_running
@@ -443,13 +479,14 @@ class TestEdgeExecutor:
         )
 
         # Create a mock task instance
-        ti = MagicMock()
-        ti.key = key
-        ti.dag_id = "test_dag"
-        ti.task_id = "test_task"
-        ti.run_id = "test_run"
-        ti.map_index = -1
-        ti.try_number = 1
+        ti = SimpleNamespace(
+            key=key,
+            dag_id="test_dag",
+            task_id="test_task",
+            run_id="test_run",
+            map_index=-1,
+            try_number=1,
+        )
 
         # Add task to executor's internal state
         executor.running.add(key)
@@ -503,13 +540,14 @@ class TestEdgeExecutor:
         )
 
         # Create a mock task instance
-        ti = MagicMock()
-        ti.key = key
-        ti.dag_id = "nonexistent_dag"
-        ti.task_id = "nonexistent_task"
-        ti.run_id = "nonexistent_run"
-        ti.map_index = -1
-        ti.try_number = 1
+        ti = SimpleNamespace(
+            key=key,
+            dag_id="nonexistent_dag",
+            task_id="nonexistent_task",
+            run_id="nonexistent_run",
+            map_index=-1,
+            try_number=1,
+        )
 
         # Revoke a task that doesn't exist (should not raise error)
         executor.revoke_task(ti=ti)
@@ -751,7 +789,7 @@ class TestEdgeExecutorMultiTeam:
                 with (
                     create_session() as session,
                     patch(
-                        "airflow.providers.edge3.executors.edge_executor.reset_metrics"
+                        "airflow.providers.edge3.executors.edge_executor.reset_metrics", autospec=True
                     ) as mock_reset_metrics,
                 ):
                     executor_a._check_worker_liveness(session)
@@ -835,6 +873,156 @@ class TestEdgeExecutorMultiTeam:
             assert session.scalars(select(EdgeJobModel)).all() == []
             assert session.scalars(select(EdgeLogsModel)).all() == []
 
+    def test_deleting_job_keeps_edge_job_out_of_the_logs_delete(self):
+        """The edge_logs DELETE has no edge_job subquery: its shared locks deadlock concurrent purges."""
+        with create_session() as session:
+            session.execute(delete(EdgeLogsModel))
+            job = EdgeJobModel(
+                dag_id="dag",
+                task_id="task",
+                run_id="run",
+                map_index=-1,
+                try_number=1,
+                task_instance_id=str(UUID(int=1)),
+                state=TaskInstanceState.SUCCESS,
+                queue="default",
+                concurrency_slots=1,
+                command="mock",
+                last_update=timezone.utcnow() - timedelta(days=1),
+            )
+            session.add(job)
+            session.add(
+                EdgeLogsModel(
+                    dag_id="dag",
+                    task_id="task",
+                    run_id="run",
+                    map_index=-1,
+                    try_number=1,
+                    log_chunk_time=timezone.utcnow(),
+                    log_chunk_data="remove",
+                )
+            )
+            session.flush()
+            statements = []
+
+            def capture(execution):
+                statements.append(execution.statement)
+
+            event.listen(session, "do_orm_execute", capture)
+            try:
+                EdgeExecutor._delete_job(job, session)
+            finally:
+                event.remove(session, "do_orm_execute", capture)
+
+            logs_deletes = [
+                statement
+                for statement in statements
+                if isinstance(statement, Delete) and statement.table.name == EdgeLogsModel.__tablename__
+            ]
+            assert len(logs_deletes) == 1
+            assert EdgeJobModel.__tablename__ not in str(logs_deletes[0])
+            assert session.scalars(select(EdgeLogsModel)).all() == []
+            session.rollback()
+
+    def test_logs_of_job_with_sibling_are_deleted_after_the_sibling_is_gone(self):
+        """A sibling still visible when the job is purged defers the logs delete to a recheck."""
+        with create_session() as session:
+            session.execute(delete(EdgeLogsModel))
+            jobs = []
+            for identity in (UUID(int=1), UUID(int=2)):
+                job = EdgeJobModel(
+                    dag_id="dag",
+                    task_id="task",
+                    run_id="run",
+                    map_index=-1,
+                    try_number=1,
+                    task_instance_id=str(identity),
+                    state=TaskInstanceState.SUCCESS,
+                    queue="default",
+                    concurrency_slots=1,
+                    command="mock",
+                    last_update=timezone.utcnow() - timedelta(days=1),
+                )
+                session.add(job)
+                jobs.append(job)
+            session.add(
+                EdgeLogsModel(
+                    dag_id="dag",
+                    task_id="task",
+                    run_id="run",
+                    map_index=-1,
+                    try_number=1,
+                    log_chunk_time=timezone.utcnow(),
+                    log_chunk_data="remove",
+                )
+            )
+            session.flush()
+
+            EdgeExecutor._delete_job(jobs[0], session)
+            assert len(session.scalars(select(EdgeLogsModel)).all()) == 1
+
+            session.delete(jobs[1])
+            session.flush()
+            EdgeExecutor._delete_unreferenced_logs(session)
+            assert session.scalars(select(EdgeLogsModel)).all() == []
+
+    def test_sync_rechecks_deferred_logs_after_its_commit(self):
+        """sync() runs the recheck a purge deferred, and keeps the logs while a sibling remains."""
+        executor = EdgeExecutor()
+        with create_session() as session:
+            session.execute(delete(EdgeLogsModel))
+            for identity, state, last_update in (
+                (UUID(int=1), TaskInstanceState.SUCCESS, timezone.utcnow() - timedelta(days=1)),
+                (UUID(int=2), TaskInstanceState.QUEUED, timezone.utcnow()),
+            ):
+                session.add(
+                    EdgeJobModel(
+                        dag_id="dag",
+                        task_id="task",
+                        run_id="run",
+                        map_index=-1,
+                        try_number=1,
+                        task_instance_id=str(identity),
+                        state=state,
+                        queue="default",
+                        concurrency_slots=1,
+                        command="mock",
+                        last_update=last_update,
+                    )
+                )
+            session.add(
+                EdgeLogsModel(
+                    dag_id="dag",
+                    task_id="task",
+                    run_id="run",
+                    map_index=-1,
+                    try_number=1,
+                    log_chunk_time=timezone.utcnow(),
+                    log_chunk_data="keep",
+                )
+            )
+            session.commit()
+
+            executor.sync(session=session)
+
+            assert session.scalars(select(EdgeJobModel.task_instance_id)).all() == [str(UUID(int=2))]
+            assert session.scalars(select(EdgeLogsModel.log_chunk_data)).all() == ["keep"]
+            assert _LOGS_RECHECK_KEY not in session.info
+            session.execute(delete(EdgeLogsModel))
+
+    @patch.object(EdgeExecutor, "_delete_logs", autospec=True)
+    def test_logs_recheck_keeps_its_coordinates_until_committed(self, mock_delete_logs):
+        """A recheck that fails before its commit leaves the coordinates for the next sync to recheck."""
+        coordinates = ("dag", "run", "task", -1, 1)
+        mock_delete_logs.side_effect = OperationalError(
+            "DELETE FROM edge_logs", {}, Exception(1213, "Deadlock found when trying to get lock")
+        )
+        with create_session() as session:
+            session.info[_LOGS_RECHECK_KEY] = {coordinates}
+            with pytest.raises(OperationalError):
+                EdgeExecutor._delete_unreferenced_logs(session)
+            assert session.info.pop(_LOGS_RECHECK_KEY, None) == {coordinates}
+
 
 @pytest.mark.skipif(not AIRFLOW_V_3_3_PLUS, reason="ExecuteTypeBody union requires Airflow 3.3+")
 class _WorkloadFactory:
@@ -881,6 +1069,15 @@ class _WorkloadFactory:
             log_path="test.log",
         )
 
+    def _make_test_connection(self, queue: str | None = None) -> ConnectionTestWorkload:
+        return ConnectionTestWorkload(
+            connection_test_id=uuid4(),
+            connection_id="test_conn",
+            timeout=60,
+            queue=queue,
+            token="test_token",
+        )
+
 
 class TestQueueWorkload(_WorkloadFactory):
     @pytest.fixture(autouse=True)
@@ -921,7 +1118,19 @@ class TestQueueWorkload(_WorkloadFactory):
         assert workload.key in executor.running
         assert executor.slots_available == executor.parallelism - 1
 
-    @pytest.mark.parametrize("make_workload", ["_make_execute_task", "_make_execute_callback"])
+    @pytest.mark.parametrize(
+        "make_workload",
+        [
+            "_make_execute_task",
+            "_make_execute_callback",
+            pytest.param(
+                "_make_test_connection",
+                marks=pytest.mark.skipif(
+                    not AIRFLOW_V_3_3_PLUS, reason="TestConnection workload requires Airflow 3.3+"
+                ),
+            ),
+        ],
+    )
     @pytest.mark.parametrize(
         ("job_state", "reported_state"),
         [
@@ -946,7 +1155,12 @@ class TestQueueWorkload(_WorkloadFactory):
 
         executor.sync()
 
-        reported_states = TaskInstanceState if isinstance(workload, ExecuteTask) else CallbackState
+        if isinstance(workload, ExecuteTask):
+            reported_states = TaskInstanceState
+        elif isinstance(workload, ExecuteCallback):
+            reported_states = CallbackState
+        else:
+            reported_states = ConnectionTestState
         assert executor.get_event_buffer() == {workload.key: (reported_states(reported_state), None)}
 
     def test_sync_keeps_slot_while_worker_claims_job(self):
@@ -1131,6 +1345,52 @@ class TestQueueWorkload(_WorkloadFactory):
             jobs = session.scalars(select(EdgeJobModel)).all()
             assert len(jobs) == 1
             assert jobs[0].state == TaskInstanceState.QUEUED
+
+    @pytest.mark.skipif(not AIRFLOW_V_3_3_PLUS, reason="TestConnection workload requires Airflow 3.3+")
+    @pytest.mark.parametrize(("queue", "expected_queue"), [(None, "default"), ("edge_queue", "edge_queue")])
+    def test_queue_workload_test_connection(self, queue, expected_queue):
+        executor = EdgeExecutor()
+        workload = self._make_test_connection(queue=queue)
+
+        with create_session() as session:
+            executor.queue_workload(workload, session=session)
+
+        with create_session() as session:
+            job = session.scalar(select(EdgeJobModel))
+            assert job is not None
+            assert job.dag_id == TEST_CONNECTION_TAG
+            assert job.task_id == str(workload.connection_test_id)
+            assert job.run_id == f"{TEST_CONNECTION_TAG}-{workload.connection_test_id}"
+            assert job.map_index == -1
+            assert job.try_number == 0
+            assert job.queue == expected_queue
+            assert job.state == TaskInstanceState.QUEUED
+            assert job.key == workload.key
+            assert '"type":"TestConnection"' in job.command or '"type": "TestConnection"' in job.command
+        assert workload.key in executor.running
+
+    @pytest.mark.skipif(not AIRFLOW_V_3_3_PLUS, reason="TestConnection workload requires Airflow 3.3+")
+    def test_fail_connection_test_deletes_job(self):
+        executor = EdgeExecutor()
+        workload = self._make_test_connection()
+
+        with create_session() as session:
+            executor.queue_workload(workload, session=session)
+
+        executor.fail_connection_test(workload.key)
+
+        assert workload.key not in executor.running
+        with create_session() as session:
+            assert session.scalar(select(EdgeJobModel)) is None
+
+    @pytest.mark.skipif(not AIRFLOW_V_3_3_PLUS, reason="TestConnection workload requires Airflow 3.3+")
+    def test_declares_connection_test_support(self):
+        if AIRFLOW_V_3_4_PLUS:
+            from airflow.executors.workloads.base import WorkloadType
+
+            assert WorkloadType.TEST_CONNECTION in EdgeExecutor.supported_workload_types
+        else:
+            assert EdgeExecutor.supports_connection_test is True
 
     def test_queue_workload_unknown_type_raises(self):
         executor = EdgeExecutor()

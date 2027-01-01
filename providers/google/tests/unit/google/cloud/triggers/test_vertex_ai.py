@@ -41,6 +41,7 @@ from airflow.providers.google.cloud.triggers.vertex_ai import (
     BaseVertexAIJobTrigger,
     CreateBatchPredictionJobTrigger,
     CreateHyperparameterTuningJobTrigger,
+    CreateNotebookExecutionJobTrigger,
     CustomContainerTrainingJobTrigger,
     CustomJobTrigger,
     CustomPythonPackageTrainingJobTrigger,
@@ -1025,6 +1026,84 @@ class TestCustomJobTrigger:
                 "gcp_conn_id": TEST_CONN_ID,
                 "impersonation_chain": TEST_IMPERSONATION_CHAIN,
                 "poll_interval": TEST_POLL_INTERVAL,
+                "cancel_on_kill": True,
             },
         )
         assert actual_data == expected_data
+
+    @pytest.mark.asyncio
+    @mock.patch(VERTEX_AI_TRIGGER_PATH.format("CustomJobAsyncHook.cancel_custom_job"), autospec=True)
+    async def test_on_kill_cancels_the_job(self, mock_cancel_custom_job, custom_job_trigger):
+        await custom_job_trigger.on_kill()
+
+        mock_cancel_custom_job.assert_awaited_once_with(
+            custom_job_trigger.async_hook,
+            project_id=TEST_PROJECT_ID,
+            location=TEST_LOCATION,
+            job_id=TEST_HPT_JOB_ID,
+        )
+
+    @pytest.mark.parametrize(
+        ("cancel_on_kill", "custom_job_id"),
+        [
+            pytest.param(False, TEST_HPT_JOB_ID, id="cancel-on-kill-disabled"),
+            pytest.param(True, "", id="no-job-id"),
+        ],
+    )
+    @pytest.mark.asyncio
+    @mock.patch(VERTEX_AI_TRIGGER_PATH.format("CustomJobAsyncHook.cancel_custom_job"), autospec=True)
+    async def test_on_kill_does_not_cancel_the_job(
+        self, mock_cancel_custom_job, cancel_on_kill, custom_job_id
+    ):
+        trigger = CustomJobTrigger(
+            project_id=TEST_PROJECT_ID,
+            location=TEST_LOCATION,
+            custom_job_id=custom_job_id,
+            gcp_conn_id=TEST_CONN_ID,
+            cancel_on_kill=cancel_on_kill,
+        )
+
+        await trigger.on_kill()
+
+        mock_cancel_custom_job.assert_not_called()
+
+    @pytest.mark.asyncio
+    @mock.patch(VERTEX_AI_TRIGGER_PATH.format("CustomJobAsyncHook.cancel_custom_job"), autospec=True)
+    async def test_on_kill_swallows_cancel_errors(self, mock_cancel_custom_job, custom_job_trigger):
+        mock_cancel_custom_job.side_effect = RuntimeError("api down")
+
+        await custom_job_trigger.on_kill()
+
+        mock_cancel_custom_job.assert_awaited_once()
+
+
+NOTEBOOK_JOB_NAME = "projects/project/locations/us-central1/notebookExecutionJobs/test"
+NOTEBOOK_FAILURE = f"Notebook execution {NOTEBOOK_JOB_NAME} ended in JOB_STATE_FAILED: execution error"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("error", "status", "message"),
+    [
+        (None, "success", None),
+        (
+            RuntimeError("Job deadline exceeded"),
+            "error",
+            f"Failed to monitor notebook execution {NOTEBOOK_JOB_NAME}: Job deadline exceeded",
+        ),
+        (RuntimeError(NOTEBOOK_FAILURE), "error", NOTEBOOK_FAILURE),
+    ],
+    ids=["success", "polling_error", "failed_job"],
+)
+@mock.patch("airflow.providers.google.cloud.triggers.vertex_ai.NotebookServiceAsyncHook", autospec=True)
+async def test_notebook_execution_job_trigger(hook, error, status, message):
+    name = NOTEBOOK_JOB_NAME
+    trigger = CreateNotebookExecutionJobTrigger(
+        name=name, region="us-central1", gcp_conn_id="other", impersonation_chain=["account"], poll_interval=5
+    )
+    wait = hook.return_value.wait_for_notebook_execution_job
+    wait.side_effect = error
+    expected = {"status": status, "name": name, "message": message}
+    assert [event.payload async for event in trigger.run()] == [expected]
+    hook.assert_called_once_with(gcp_conn_id="other", impersonation_chain=["account"])
+    wait.assert_awaited_once_with(name=name, region="us-central1", poll_interval=5)

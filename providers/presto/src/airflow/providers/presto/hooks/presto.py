@@ -237,7 +237,7 @@ class PrestoHook(DbApiHook):
         column_descriptions = cursor.description
         if data:
             df = pd.DataFrame(data, **kwargs)
-            df.rename(columns={n: c[0] for n, c in zip(df.columns, column_descriptions)}, inplace=True)
+            df = df.rename(columns={n: c[0] for n, c in zip(df.columns, column_descriptions)})
         else:
             df = pd.DataFrame(**kwargs)
         return df

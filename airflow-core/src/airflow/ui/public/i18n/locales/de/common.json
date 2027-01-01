@@ -148,6 +148,7 @@
   "filters": {
     "addFilter": "Filter hinzufügen",
     "allIterations": "Alle",
+    "clearInput": "{{label}} zurücksetzen",
     "completedAt": "Fertiggestellt um",
     "date": "Datum",
     "durationFrom": "Laufzeit Von",
@@ -163,6 +164,7 @@
     "maxActiveRunsFrom": "Maximale aktive Läufe von",
     "maxActiveRunsTo": "Maximale aktive Läufe bis",
     "removeFilter": "Filter entfernen",
+    "removeNamedFilter": "Filter {{label}} entfernen",
     "runAfterFrom": "Gelaufen-nach von filtern",
     "runAfterTo": "Gelaufen-nach bis filtern",
     "searchAsset": "Datenset (Asset) suchen",
@@ -213,6 +215,7 @@
   },
   "no": "Nein",
   "noItemsFound": "Kein Element vom Typ {{modelName}} gefunden",
+  "none": "Keiner",
   "note": {
     "add": "Eine Notiz hinzufügen",
     "dagRun": "Notizen zum Dag Lauf",
@@ -275,6 +278,7 @@
   "search": {
     "advanced": {
       "description": "Übereinstimmung an beliebiger Stelle im Wert (Teilstring-Suche). Bei großen Installationen langsamer, da der standardmäßige Datenbank-Index nicht genutzt werden kann. Details hierzu finden Sie im Dokumentationsabschnitt zu benutzerdefinierten Metadaten-Indizes (Performance tuning (API and UI)).",
+      "noResultsHint": "Sucht standardmäßig nur nach Übereinstimmungen am Anfang eines Wertes. Erwarten Sie Ergebnisse, aktivieren Sie Übereinstimmung an beliebiger Stelle für die Suche. Dies kann langsam bei großen Datensätzen (z.B. viele Dags) sein, weil diese Suche keinen Datenbank-Index nutzt.",
       "title": "Übereinstimmung an beliebiger Stelle",
       "toggleLabel": "Umschalten beliebige Suche"
     }

@@ -251,7 +251,7 @@ The typical session for tests with Kubernetes looks like follows:
        The ``kind`` tool is not downloaded yet. Downloading 0.14.0 version.
        Downloading from: https://github.com/kubernetes-sigs/kind/releases/download/v0.14.0/kind-darwin-arm64
        The ``kubectl`` tool is not downloaded yet. Downloading 1.24.3 version.
-       Downloading from: https://storage.googleapis.com/kubernetes-release/release/v1.24.3/bin/darwin/arm64/kubectl
+       Downloading from: https://dl.k8s.io/release/v1.24.3/bin/darwin/arm64/kubectl
        The ``helm`` tool is not downloaded yet. Downloading 3.9.2 version.
        Downloading from: https://get.helm.sh/helm-v3.9.2-darwin-arm64.tar.gz
        Extracting the darwin-arm64/helm to /Users/jarek/IdeaProjects/airflow/kubernetes-tests/.venv/bin

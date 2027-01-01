@@ -23,7 +23,7 @@
 
 Package ``apache-airflow-providers-modal``
 
-Release: ``0.2.0``
+Release: ``0.3.0``
 
 
 `Modal <https://modal.com/>`__ provider for Apache Airflow.
@@ -39,7 +39,7 @@ This is a provider package for ``modal`` provider. All classes for this provider
 are in ``airflow.providers.modal`` python package.
 
 You can find package information and changelog for the provider
-in the `documentation <https://airflow.apache.org/docs/apache-airflow-providers-modal/0.2.0/>`_.
+in the `documentation <https://airflow.apache.org/docs/apache-airflow-providers-modal/0.3.0/>`_.
 
 Installation
 ------------
@@ -57,9 +57,9 @@ Requirements
 PIP package                                 Version required
 ==========================================  ==================
 ``apache-airflow``                          ``>=3.0.0``
-``apache-airflow-providers-common-compat``  ``>=1.12.0``
-``modal``                                   ``>=1.5.0``
+``apache-airflow-providers-common-compat``  ``>=1.23.0``
+``modal``                                   ``>=1.5.5``
 ==========================================  ==================
 
 The changelog for the provider package can be found in the
-`changelog <https://airflow.apache.org/docs/apache-airflow-providers-modal/0.2.0/changelog.html>`_.
+`changelog <https://airflow.apache.org/docs/apache-airflow-providers-modal/0.3.0/changelog.html>`_.

@@ -54,11 +54,11 @@ Use Airflow to author workflows (Dags) that orchestrate tasks. The Airflow sched
 
 Apache Airflow is tested with:
 
-|            | Main version (dev)                       | Stable version (3.4.0)                   |
+|            | Main version (dev)                       | Stable version (3.4.1)                   |
 |------------|------------------------------------------|------------------------------------------|
 | Python     | 3.11, 3.12, 3.13, 3.14                   | 3.11, 3.12, 3.13, 3.14                   |
 | Platform   | AMD64/ARM64                              | AMD64/ARM64                              |
-| Kubernetes | 1.31, 1.32, 1.33, 1.34, 1.35, 1.36, 1.37 | 1.31, 1.32, 1.33, 1.34, 1.35, 1.36, 1.37 |
+| Kubernetes | 1.32, 1.33, 1.34, 1.35, 1.36, 1.37       | 1.31, 1.32, 1.33, 1.34, 1.35, 1.36, 1.37 |
 | PostgreSQL | 15, 16, 17, 18, 19                       | 14, 15, 16, 17, 18                       |
 | MySQL      | 8.0, 8.4, Innovation                     | 8.0, 8.4, Innovation                     |
 | SQLite     | 3.15.0+                                  | 3.15.0+                                  |
@@ -87,7 +87,7 @@ through a more complete [tutorial](https://airflow.apache.org/docs/apache-airflo
 > Note: If you're looking for documentation for the main branch (latest development branch): you can find it on [s.apache.org/airflow-docs](https://s.apache.org/airflow-docs/).
 
 For more information on Airflow Improvement Proposals (AIPs), visit
-the [Airflow Wiki](https://cwiki.apache.org/confluence/display/AIRFLOW/Airflow+Improvement+Proposals).
+the [Airflow Wiki](https://cwiki.apache.org/confluence/spaces/AIRFLOW/pages/89066602/AIP+-+Airflow+Improvement+Proposals).
 
 Documentation for dependent projects like provider distributions, Docker image, Helm Chart, you'll find it in [the documentation index](https://airflow.apache.org/docs/).
 
@@ -121,15 +121,15 @@ them to the appropriate format and workflow that your tool requires.
 
 
 ```bash
-pip install 'apache-airflow==3.4.0' \
- --constraint "https://raw.githubusercontent.com/apache/airflow/constraints-3.4.0/constraints-3.10.txt"
+pip install 'apache-airflow==3.4.1' \
+ --constraint "https://raw.githubusercontent.com/apache/airflow/constraints-3.4.1/constraints-3.10.txt"
 ```
 
 2. Installing with extras (i.e., postgres, google)
 
 ```bash
-pip install 'apache-airflow[postgres,google]==3.4.0' \
- --constraint "https://raw.githubusercontent.com/apache/airflow/constraints-3.4.0/constraints-3.10.txt"
+pip install 'apache-airflow[postgres,google]==3.4.1' \
+ --constraint "https://raw.githubusercontent.com/apache/airflow/constraints-3.4.1/constraints-3.10.txt"
 ```
 
 For information on installing provider distributions, check

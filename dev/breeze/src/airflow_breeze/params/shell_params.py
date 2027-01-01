@@ -56,6 +56,11 @@ from airflow_breeze.global_constants import (
     FAB_AUTH_MANAGER,
     FLOWER_HOST_PORT,
     GREMLIN_HOST_PORT,
+    KEYCLOAK_AIRFLOW_CLIENT_ID,
+    KEYCLOAK_AIRFLOW_CLIENT_SECRET,
+    KEYCLOAK_AIRFLOW_REALM,
+    KEYCLOAK_AUTH_MANAGER,
+    KEYCLOAK_HOST_PORT,
     KEYCLOAK_INTEGRATION,
     MOUNT_ALL,
     MOUNT_PROVIDERS_AND_TESTS,
@@ -81,7 +86,7 @@ from airflow_breeze.global_constants import (
     get_airflow_version,
 )
 from airflow_breeze.utils.console import console_print
-from airflow_breeze.utils.docker_command_utils import is_docker_rootless
+from airflow_breeze.utils.docker_command_utils import is_docker_restricted, is_docker_rootless
 from airflow_breeze.utils.host_info_utils import get_host_group_id, get_host_os, get_host_user_id
 from airflow_breeze.utils.path_utils import (
     AIRFLOW_ROOT_PATH,
@@ -89,6 +94,7 @@ from airflow_breeze.utils.path_utils import (
     GENERATED_DOCKER_COMPOSE_ENV_PATH,
     GENERATED_DOCKER_ENV_PATH,
     GENERATED_DOCKER_LOCK_PATH,
+    SCRIPTS_CI_DOCKER_COMPOSE_AUTH_MANAGER_KEYCLOAK_PATH,
     SCRIPTS_CI_DOCKER_COMPOSE_BASE_PATH,
     SCRIPTS_CI_DOCKER_COMPOSE_BASE_PORTS_PATH,
     SCRIPTS_CI_DOCKER_COMPOSE_CI_TESTS_PATH,
@@ -97,8 +103,10 @@ from airflow_breeze.utils.path_utils import (
     SCRIPTS_CI_DOCKER_COMPOSE_ENABLE_TTY_PATH,
     SCRIPTS_CI_DOCKER_COMPOSE_FILES_PATH,
     SCRIPTS_CI_DOCKER_COMPOSE_FORWARD_CREDENTIALS_PATH,
+    SCRIPTS_CI_DOCKER_COMPOSE_HOST_ACCESS_PATH,
     SCRIPTS_CI_DOCKER_COMPOSE_INTEGRATION_CELERY_PATH,
     SCRIPTS_CI_DOCKER_COMPOSE_INTEGRATION_KERBEROS_PATH,
+    SCRIPTS_CI_DOCKER_COMPOSE_INTEGRATION_KEYCLOAK_PATH,
     SCRIPTS_CI_DOCKER_COMPOSE_LOCAL_ALL_SOURCES_PATH,
     SCRIPTS_CI_DOCKER_COMPOSE_LOCAL_YAML_PATH,
     SCRIPTS_CI_DOCKER_COMPOSE_MOUNT_SPHINX_AIRFLOW_THEME_PATH,
@@ -109,6 +117,7 @@ from airflow_breeze.utils.path_utils import (
     SCRIPTS_CI_DOCKER_COMPOSE_PROVIDERS_AND_TESTS_SOURCES_PATH,
     SCRIPTS_CI_DOCKER_COMPOSE_PYCACHE_PATH,
     SCRIPTS_CI_DOCKER_COMPOSE_REMOVE_SOURCES_PATH,
+    SCRIPTS_CI_DOCKER_COMPOSE_RESTRICTED_DOCKER_PATH,
     SCRIPTS_CI_DOCKER_COMPOSE_TESTS_SOURCES_PATH,
     get_default_project_name,
     get_host_id,
@@ -220,6 +229,7 @@ class ShellParams:
     load_example_dags: bool = False
     mount_sources: str = MOUNT_SELECTED
     mount_ui_dist: bool = False
+    mount_uv_lock: bool = True
     mysql_version: str = ALLOWED_MYSQL_VERSIONS[0]
     no_db_cleanup: bool = False
     num_runs: str = ""
@@ -257,6 +267,7 @@ class ShellParams:
     upgrade_boto: bool = False
     upgrade_sqlalchemy: bool = False
     use_airflow_version: str | None = None
+    use_pinned_os_deps_images: bool = True
     use_distributions_from_dist: bool = False
     terminal_multiplexer: str = ALLOWED_TERMINAL_MULTIPLEXERS[0]
     use_uv: bool = False
@@ -321,6 +332,9 @@ class ShellParams:
         auth_manager_paths = {
             SIMPLE_AUTH_MANAGER: "airflow.api_fastapi.auth.managers.simple.simple_auth_manager.SimpleAuthManager",
             FAB_AUTH_MANAGER: "airflow.providers.fab.auth_manager.fab_auth_manager.FabAuthManager",
+            KEYCLOAK_AUTH_MANAGER: (
+                "airflow.providers.keycloak.auth_manager.keycloak_auth_manager.KeycloakAuthManager"
+            ),
         }
         return auth_manager_paths[self.auth_manager]
 
@@ -392,20 +406,32 @@ class ShellParams:
                     self.airflow_extras = (
                         ",".join(current_extras.split(",") + ["celery"]) if current_extras else "celery"
                     )
-        if self.auth_manager == FAB_AUTH_MANAGER:
-            if self.use_airflow_version:
-                current_extras = self.airflow_extras
-                if "fab" not in current_extras.split(","):
-                    console_print(
-                        "[warning]Adding `fab` extras as it is implicitly needed by FAB auth manager"
-                    )
-                    self.airflow_extras = (
-                        ",".join(current_extras.split(",") + ["fab"]) if current_extras else "fab"
-                    )
+        auth_manager_extra = {FAB_AUTH_MANAGER: "fab", KEYCLOAK_AUTH_MANAGER: "keycloak"}.get(
+            self.auth_manager
+        )
+        if auth_manager_extra and self.use_airflow_version:
+            current_extras = self.airflow_extras
+            if auth_manager_extra not in current_extras.split(","):
+                console_print(
+                    f"[warning]Adding `{auth_manager_extra}` extras as it is implicitly needed by "
+                    f"{self.auth_manager}"
+                )
+                self.airflow_extras = (
+                    ",".join(current_extras.split(",") + [auth_manager_extra])
+                    if current_extras
+                    else auth_manager_extra
+                )
 
         compose_file_list.append(SCRIPTS_CI_DOCKER_COMPOSE_BASE_PATH)
-        self.add_docker_in_docker(compose_file_list)
-        self.add_git_worktree_mount(compose_file_list)
+        if self.restricted_docker:
+            console_print(
+                "[info]Restricted Docker daemon detected. Leaving out the Docker socket, the main git "
+                "directory of a worktree, added capabilities and the shared cache volumes.[/]"
+            )
+        else:
+            compose_file_list.append(SCRIPTS_CI_DOCKER_COMPOSE_HOST_ACCESS_PATH)
+            self.add_docker_in_docker(compose_file_list)
+            self.add_git_worktree_mount(compose_file_list)
         compose_file_list.extend(backend_files)
         compose_file_list.append(SCRIPTS_CI_DOCKER_COMPOSE_FILES_PATH)
         if os.environ.get("CI", "false") == "true":
@@ -431,7 +457,9 @@ class ShellParams:
             compose_file_list.append(SCRIPTS_CI_DOCKER_COMPOSE_DEBUG_PORTS_PATH)
         if self.mount_sources == MOUNT_SELECTED:
             compose_file_list.append(SCRIPTS_CI_DOCKER_COMPOSE_LOCAL_YAML_PATH)
-            if not self.force_lowest_dependencies:
+            if self.restricted_docker:
+                compose_file_list.append(SCRIPTS_CI_DOCKER_COMPOSE_RESTRICTED_DOCKER_PATH)
+            if self.mount_uv_lock and not self.force_lowest_dependencies:
                 compose_file_list.append(SCRIPTS_CI_DOCKER_COMPOSE_MOUNT_UV_LOCK_PATH)
         elif self.mount_sources == MOUNT_ALL:
             compose_file_list.append(SCRIPTS_CI_DOCKER_COMPOSE_LOCAL_ALL_SOURCES_PATH)
@@ -461,29 +489,18 @@ class ShellParams:
             compose_file_list.append(SCRIPTS_CI_DOCKER_COMPOSE_PYCACHE_PATH)
         if self.tty == "enabled":
             compose_file_list.append(SCRIPTS_CI_DOCKER_COMPOSE_ENABLE_TTY_PATH)
-        if "all-testable" in self.integration:
-            if self.test_group == GroupOfTests.INTEGRATION_CORE:
-                integrations = TESTABLE_CORE_INTEGRATIONS
-            elif self.test_group == GroupOfTests.INTEGRATION_PROVIDERS:
-                integrations = TESTABLE_PROVIDERS_INTEGRATIONS
-            else:
+        integrations = self._get_selected_integrations()
+        if integrations is None:
+            if "all-testable" in self.integration:
                 console_print(
                     "[error]You can only use `integration-core` or `integration-providers` test "
                     "group with `all-testable` integration."
                 )
-                sys.exit(1)
-        elif "all" in self.integration:
-            if self.test_group == GroupOfTests.CORE:
-                integrations = ALL_CORE_INTEGRATIONS
-            elif self.test_group == GroupOfTests.PROVIDERS:
-                integrations = ALL_PROVIDERS_INTEGRATIONS
             else:
                 console_print(
                     "[error]You can only use `core` or `providers` test group with `all` integration."
                 )
-                sys.exit(1)
-        else:
-            integrations = self.integration
+            sys.exit(1)
         for integration in integrations:
             console_print(f"[info]Adding integration compose file for {integration}[/]")
             compose_file_list.append(SCRIPTS_CI_DOCKER_COMPOSE_PATH / f"integration-{integration}.yml")
@@ -492,6 +509,13 @@ class ShellParams:
                 "[warning]Adding `kerberos` integration as it is implicitly needed by trino",
             )
             compose_file_list.append(SCRIPTS_CI_DOCKER_COMPOSE_INTEGRATION_KERBEROS_PATH)
+        if self.auth_manager == KEYCLOAK_AUTH_MANAGER:
+            if KEYCLOAK_INTEGRATION not in integrations:
+                console_print(
+                    "[warning]Adding `keycloak` integration as it is implicitly needed by KeycloakAuthManager",
+                )
+                compose_file_list.append(SCRIPTS_CI_DOCKER_COMPOSE_INTEGRATION_KEYCLOAK_PATH)
+            compose_file_list.append(SCRIPTS_CI_DOCKER_COMPOSE_AUTH_MANAGER_KEYCLOAK_PATH)
         return os.pathsep.join([os.fspath(f) for f in compose_file_list])
 
     @cached_property
@@ -590,6 +614,10 @@ services:
     @cached_property
     def rootless_docker(self) -> bool:
         return is_docker_rootless()
+
+    @cached_property
+    def restricted_docker(self) -> bool:
+        return is_docker_restricted()
 
     @property
     def postgres_driver(self) -> str:
@@ -730,6 +758,10 @@ services:
         _set_var(_env, "INSTALL_AIRFLOW_VERSION", self.install_airflow_version)
         _set_var(_env, "INSTALL_SELECTED_PROVIDERS", self.install_selected_providers)
         _set_var(_env, "ISSUE_ID", self.issue_id)
+        _set_var(_env, "KEYCLOAK_AIRFLOW_CLIENT_ID", None, KEYCLOAK_AIRFLOW_CLIENT_ID)
+        _set_var(_env, "KEYCLOAK_AIRFLOW_CLIENT_SECRET", None, KEYCLOAK_AIRFLOW_CLIENT_SECRET)
+        _set_var(_env, "KEYCLOAK_AIRFLOW_REALM", None, KEYCLOAK_AIRFLOW_REALM)
+        _set_var(_env, "KEYCLOAK_HOST_PORT", None, KEYCLOAK_HOST_PORT)
         _set_var(_env, "LOAD_DEFAULT_CONNECTIONS", self.load_default_connections)
         _set_var(_env, "LOAD_EXAMPLES", self.load_example_dags)
         _set_var(_env, "MSSQL_HOST_PORT", None, MSSQL_HOST_PORT)
@@ -905,19 +937,43 @@ services:
                 "\n".join([f"{k}=${{{k}}}" for k in sorted(env.keys())])
             )
 
+    def _get_selected_integrations(self) -> list[str] | None:
+        """
+        Expand ``all`` and ``all-testable`` into the integrations of the test group.
+
+        Returns ``None`` when the test group has no integrations for them.
+        """
+        if "all-testable" in self.integration:
+            return {
+                GroupOfTests.INTEGRATION_CORE: TESTABLE_CORE_INTEGRATIONS,
+                GroupOfTests.INTEGRATION_PROVIDERS: TESTABLE_PROVIDERS_INTEGRATIONS,
+            }.get(self.test_group)
+        if "all" in self.integration:
+            return {
+                GroupOfTests.CORE: ALL_CORE_INTEGRATIONS,
+                GroupOfTests.PROVIDERS: ALL_PROVIDERS_INTEGRATIONS,
+            }.get(self.test_group)
+        return list(self.integration)
+
     def __post_init__(self):
         if self.airflow_constraints_reference == "default":
             self.airflow_constraints_reference = self.default_constraints_branch
         if self.providers_constraints_reference == "default":
             self.providers_constraints_reference = self.default_constraints_branch
 
-        if (
-            self.backend
-            and self.integration
-            and KEYCLOAK_INTEGRATION in self.integration
-            and not self.backend == POSTGRES_BACKEND
-        ):
-            console_print("[error]When using the Keycloak integration the backend must be Postgres![/]\n")
+        if self.restricted_docker:
+            # The cache volumes have one name for all checkouts, and a restricted daemon
+            # only mounts a volume that the same checkout created.
+            self.include_mypy_volume = False
+            self.include_pycache_volume = False
+
+        uses_keycloak = self.auth_manager == KEYCLOAK_AUTH_MANAGER or KEYCLOAK_INTEGRATION in (
+            self._get_selected_integrations() or []
+        )
+        if self.backend and uses_keycloak and not self.backend == POSTGRES_BACKEND:
+            console_print(
+                "[error]When using the Keycloak integration or KeycloakAuthManager the backend must be Postgres![/]\n"
+            )
             sys.exit(2)
 
     def __eq__(self, other) -> bool:

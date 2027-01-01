@@ -29,6 +29,7 @@ from sqlalchemy import select
 from airflow._shared.timezones import timezone
 from airflow.models.deadline import (
     DAGRUN_CREATED_TIMING,
+    DAGRUN_EXECUTION_STARTED_TIMING,
     DAGRUN_QUEUED_TIMING,
     _get_evaluation_kwargs,
     classproperty,
@@ -134,13 +135,13 @@ class SerializedReferenceModels:
 
         def __eq__(self, other) -> bool:
             if not isinstance(other, SerializedReferenceModels.SerializedBaseDeadlineReference):
-                return NotImplemented("Comparison not implemented for other types.")
+                return NotImplemented
             return self.serialize_reference() == other.serialize_reference()
 
         def __hash__(self) -> int:
             return hash(frozenset(self.serialize_reference().items()))
 
-    @dataclass
+    @dataclass(eq=False)
     class FixedDatetimeDeadline(SerializedBaseDeadlineReference):
         """A deadline that always returns a fixed datetime."""
 
@@ -173,7 +174,15 @@ class SerializedReferenceModels:
         def _evaluate_with(self, *, session: Session, dagrun: DeadlineDagRunProtocol) -> datetime | None:
             return dagrun.queued_at
 
-    @dataclass
+    class DagRunExecutionStartedDeadline(SerializedBaseDeadlineReference):
+        """A deadline reference based on when the DagRun enters the running state."""
+
+        evaluation_timing: str = DAGRUN_EXECUTION_STARTED_TIMING
+
+        def _evaluate_with(self, *, session: Session, dagrun: DeadlineDagRunProtocol) -> datetime | None:
+            return dagrun.start_date
+
+    @dataclass(eq=False)
     class AverageRuntimeDeadline(SerializedBaseDeadlineReference):
         """A deadline that calculates the average runtime from past DAG runs."""
 
@@ -321,6 +330,9 @@ class SerializedReferenceModels:
         # Deadlines that should be created when the DagRun is queued.
         DAGRUN_QUEUED: tuple = ()
 
+        # Deadlines that should be created when the DagRun starts running.
+        DAGRUN_EXECUTION_STARTED: tuple = ()
+
         # All DagRun-related deadline types.
         DAGRUN: tuple = ()
 
@@ -331,9 +343,13 @@ SerializedReferenceModels.TYPES.DAGRUN_CREATED = (
     SerializedReferenceModels.AverageRuntimeDeadline,
 )
 SerializedReferenceModels.TYPES.DAGRUN_QUEUED = (SerializedReferenceModels.DagRunQueuedAtDeadline,)
+SerializedReferenceModels.TYPES.DAGRUN_EXECUTION_STARTED = (
+    SerializedReferenceModels.DagRunExecutionStartedDeadline,
+)
 SerializedReferenceModels.TYPES.DAGRUN = (
     *SerializedReferenceModels.TYPES.DAGRUN_CREATED,
     *SerializedReferenceModels.TYPES.DAGRUN_QUEUED,
+    *SerializedReferenceModels.TYPES.DAGRUN_EXECUTION_STARTED,
     SerializedReferenceModels.SerializedCustomReference,
 )
 

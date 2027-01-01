@@ -16,8 +16,9 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { Box, Flex, Grid, GridItem, HStack, Text } from "@chakra-ui/react";
+import { Badge, Box, Flex, Grid, GridItem, HStack, Text } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
+import { FiBox } from "react-icons/fi";
 
 import type { DAGWithLatestDagRunsResponse } from "openapi/requests/types.gen";
 
@@ -69,7 +70,7 @@ export const DagCard = ({
   return (
     <Box
       borderColor="border.emphasized"
-      borderRadius={8}
+      borderRadius="lg"
       borderWidth={1}
       data-testid="dag-card"
       minHeight="140px"
@@ -79,11 +80,17 @@ export const DagCard = ({
     >
       <Flex alignItems="center" bg="bg.muted" justifyContent="space-between" px={3} py={1}>
         <HStack>
-          <Tooltip content={dag.description} disabled={!Boolean(dag.description)}>
+          <Tooltip content={dag.description} disabled={!dag.description}>
             <RouterLink color="fg.info" data-testid="dag-id" fontWeight="bold" to={`/dags/${dag.dag_id}`}>
               {dag.dag_display_name}
             </RouterLink>
           </Tooltip>
+          {dag.bundle_name ? (
+            <Badge colorPalette="gray" data-testid="dag-bundle" size="sm" variant="subtle">
+              <FiBox />
+              {dag.bundle_name}
+            </Badge>
+          ) : undefined}
           <DagTags tags={dag.tags} />
         </HStack>
         <HStack data-testid="dag-card-actions" gap={1} minHeight="32px">
@@ -131,11 +138,8 @@ export const DagCard = ({
           <Stat data-testid="next-run" label={translate("dagDetails.nextRun")}>
             {dag.is_paused ? undefined : dag.scheduling_state === "draining" ? (
               <DrainingBadge dagId={dag.dag_id} />
-            ) : Boolean(dag.next_dagrun_run_after) ? (
-              <DagRunInfo
-                logicalDate={dag.next_dagrun_logical_date}
-                runAfter={dag.next_dagrun_run_after as string}
-              />
+            ) : dag.next_dagrun_run_after ? (
+              <DagRunInfo logicalDate={dag.next_dagrun_logical_date} runAfter={dag.next_dagrun_run_after} />
             ) : undefined}
           </Stat>
         </GridItem>

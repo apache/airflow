@@ -100,6 +100,7 @@ _CLIENT_ERROR_PREFIXES = (
     "SSE stream ",
     "server answered a request with 202 Accepted",
     "Redirect to ",
+    "HTTP request failed: ",
 )
 
 
@@ -146,9 +147,8 @@ def _walk_exceptions(exc: BaseException) -> Iterator[BaseException]:
             continue
         seen.add(id(current))
         yield current
-        # Duck-typed: the ExceptionGroup builtin is Python 3.11+, and anyio uses the backport on 3.10.
-        if isinstance(grouped := getattr(current, "exceptions", None), (list, tuple)):
-            pending.extend(e for e in grouped if isinstance(e, BaseException))
+        if isinstance(current, BaseExceptionGroup):
+            pending.extend(current.exceptions)
         pending.extend(e for e in (current.__cause__, current.__context__) if e is not None)
 
 

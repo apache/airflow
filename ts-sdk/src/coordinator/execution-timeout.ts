@@ -1,0 +1,149 @@
+/*!
+ * Licensed to the Apache Software Foundation (ASF) under one
+ * or more contributor license agreements.  See the NOTICE file
+ * distributed with this work for additional information
+ * regarding copyright ownership.  The ASF licenses this file
+ * to you under the Apache License, Version 2.0 (the
+ * "License"); you may not use this file except in compliance
+ * with the License.  You may obtain a copy of the License at
+ *
+ *   http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
+ */
+
+// A task's `execution_timeout`, enforced inside the runtime so the task can stop
+// at the timeout and fail with it. The supervisor keeps its own deadline for a
+// process that cannot stop itself, such as one stuck in a synchronous loop.
+
+import { TaskTimeoutError } from "../sdk/task.js";
+
+// setTimeout fires at once for a delay past this (about 24.8 days), so a longer
+// timeout re-arms the timer in steps of at most this.
+const MAX_TIMER_MS = 2 ** 31 - 1;
+
+const TIMED_OUT = Symbol("timed out");
+
+// How long a timed-out task gets to clean up when the supervisor has no deadline to send SIGTERM.
+const UNARMED_CLEANUP_MS = 30_000;
+
+/** Runs one task's work under its `execution_timeout`, or under none. */
+export interface ExecutionTimeout {
+  /** What the task's signal is: aborted when Airflow stops the task or its timeout passes. */
+  readonly signal: AbortSignal;
+  /** Whether the timeout passed while the task was running. */
+  readonly timedOut: boolean;
+  /**
+   * Start the task's work and wait for it; the timeout counts from here.
+   *
+   * At the timeout {@link signal} is aborted with a {@link TaskTimeoutError}, so a
+   * task passing it to its work stops there. The task then has until the
+   * supervisor's SIGTERM, which comes `killed_task_cleanup_time` after the timeout,
+   * to finish; what it returns or throws by then is ignored, so a task that times
+   * out never succeeds. At the SIGTERM the timeout is reported, and the runtime
+   * then ends the process.
+   */
+  run<T>(start: () => Promise<T>): Promise<T>;
+}
+
+/**
+ * The timeout of the task with this run context. Unset and `0` both mean none.
+ *
+ * `stop` is the runtime's signal, which the supervisor's SIGTERM aborts.
+ * `tellSupervisor` starts the supervisor's deadline together with this one, so
+ * its SIGTERM comes exactly `killed_task_cleanup_time` after the timeout, the
+ * cleanup time a Python task gets. It resolves `false` when the supervisor did
+ * not take the timeout.
+ */
+export function createExecutionTimeout(
+  tiContext: { execution_timeout?: number | null },
+  stop: AbortSignal,
+  tellSupervisor: (seconds: number) => Promise<boolean>,
+): ExecutionTimeout {
+  const seconds = tiContext.execution_timeout;
+  return seconds ? new EnforcedTimeout(seconds, stop, tellSupervisor) : new NoTimeout(stop);
+}
+
+class NoTimeout implements ExecutionTimeout {
+  readonly timedOut = false;
+
+  constructor(readonly signal: AbortSignal) {}
+
+  run<T>(start: () => Promise<T>): Promise<T> {
+    return start();
+  }
+}
+
+class EnforcedTimeout implements ExecutionTimeout {
+  readonly signal: AbortSignal;
+  private readonly controller = new AbortController();
+
+  constructor(
+    private readonly seconds: number,
+    private readonly stop: AbortSignal,
+    private readonly tellSupervisor: (seconds: number) => Promise<boolean>,
+  ) {
+    this.signal = AbortSignal.any([stop, this.controller.signal]);
+  }
+
+  get timedOut(): boolean {
+    return this.controller.signal.aborted;
+  }
+
+  async run<T>(start: () => Promise<T>): Promise<T> {
+    if (this.seconds < 0) throw new TaskTimeoutError(this.seconds);
+    // Last thing before the work starts, so both deadlines count from the same moment.
+    const supervisorArmed = await this.tellSupervisor(this.seconds);
+    const running = start();
+
+    const first = await this.raceTimer(running);
+    if (first !== TIMED_OUT) return first;
+
+    const error = new TaskTimeoutError(this.seconds);
+    this.controller.abort(error);
+    await this.finishedOrStopped(running, supervisorArmed ? null : UNARMED_CLEANUP_MS);
+    throw error;
+  }
+
+  private async raceTimer<T>(running: Promise<T>): Promise<T | typeof TIMED_OUT> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeUp = new Promise<typeof TIMED_OUT>((resolve) => {
+      const arm = (leftMs: number) => {
+        timer =
+          leftMs > MAX_TIMER_MS
+            ? setTimeout(() => arm(leftMs - MAX_TIMER_MS), MAX_TIMER_MS)
+            : setTimeout(() => resolve(TIMED_OUT), leftMs);
+      };
+      arm(this.seconds * 1000);
+    });
+    try {
+      return await Promise.race([running, timeUp]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /**
+   * Wait until the task finishes or the supervisor's SIGTERM arrives, or for at
+   * most `capMs` when the supervisor has no deadline.
+   */
+  private finishedOrStopped(running: Promise<unknown>, capMs: number | null): Promise<void> {
+    return new Promise((resolve) => {
+      let cap: ReturnType<typeof setTimeout> | undefined;
+      const done = () => {
+        clearTimeout(cap);
+        this.stop.removeEventListener("abort", done);
+        resolve();
+      };
+      if (capMs !== null) cap = setTimeout(done, capMs);
+      this.stop.addEventListener("abort", done);
+      if (this.stop.aborted) done();
+      running.then(done, done);
+    });
+  }
+}
