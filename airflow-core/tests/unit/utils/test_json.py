@@ -63,6 +63,17 @@ class TestXComEncoder:
                 cls=utils_json.XComEncoder,
             )
 
+    @pytest.mark.parametrize(
+        "data",
+        [
+            {"nested": {"__classname__": "reserved"}},
+            {"nested": [{"__id__": 1}]},
+        ],
+    )
+    def test_encode_rejects_nested_reserved_keys(self, data):
+        with pytest.raises(AttributeError, match="reserved key"):
+            json.dumps(data, cls=utils_json.XComEncoder)
+
     def test_encode_xcom_asset(self):
         asset = Asset(uri="mytest://asset", name="mytest")
         s = json.dumps(asset, cls=utils_json.XComEncoder)
