@@ -25,7 +25,7 @@ from typing import TYPE_CHECKING, Any
 import methodtools
 
 from airflow.serialization.definitions.node import DAGNode
-from airflow.serialization.definitions.operatorlink import XComOperatorLink
+from airflow.serialization.definitions.operatorlink import SerializedXComOperatorLink
 from airflow.serialization.definitions.param import SerializedParamsDict
 from airflow.serialization.enums import DagAttributeTypes
 from airflow.task.priority_strategy import PriorityWeightStrategy, validate_and_load_priority_weight_strategy
@@ -42,6 +42,7 @@ if TYPE_CHECKING:
     from airflow.sdk import Context
     from airflow.serialization.definitions.dag import SerializedDAG
     from airflow.serialization.definitions.mappedoperator import SerializedMappedOperator
+    from airflow.serialization.definitions.operatorlink import SerializedOperatorLink
     from airflow.serialization.definitions.taskgroup import SerializedMappedTaskGroup, SerializedTaskGroup
     from airflow.task.trigger_rule import TriggerRule
     from airflow.ti_deps.deps.base_ti_dep import BaseTIDep
@@ -114,7 +115,7 @@ class SerializedBaseOperator(DAGNode):
     has_on_success_callback: bool = False
     has_on_skipped_callback: bool = False
 
-    operator_extra_links: Collection[XComOperatorLink] = []
+    operator_extra_links: Collection[SerializedOperatorLink] = []
     on_failure_fail_dagrun: bool = False
 
     outlets: Sequence = []
@@ -260,7 +261,7 @@ class SerializedBaseOperator(DAGNode):
         return [self]
 
     @functools.cached_property
-    def operator_extra_link_dict(self) -> dict[str, XComOperatorLink]:
+    def operator_extra_link_dict(self) -> dict[str, SerializedOperatorLink]:
         """All extra links for the operator."""
         return {link.name: link for link in self.operator_extra_links}
 
@@ -290,7 +291,7 @@ class SerializedBaseOperator(DAGNode):
         link = self.operator_extra_link_dict.get(name) or self.global_operator_extra_link_dict.get(name)
         if not link:
             return None
-        if isinstance(link, XComOperatorLink):
+        if isinstance(link, SerializedXComOperatorLink):
             return link.get_link(self, ti_key=ti.key, region_id=ti.region_id)
         return link.get_link(self, ti_key=ti.key)
 

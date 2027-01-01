@@ -30,7 +30,7 @@ from airflow.models.taskinstance import TaskInstance
 from airflow.models.team import Team
 from airflow.models.xcom import XComModel as XCom
 from airflow.plugins_manager import AirflowPlugin
-from airflow.sdk import task_group
+from airflow.sdk import BaseOperator, StaticOperatorLink, task_group
 from airflow.sdk.definitions._internal.loop import create_loop
 from airflow.utils.state import DagRunState
 from airflow.utils.types import DagRunTriggeredByType, DagRunType
@@ -44,7 +44,7 @@ from tests_common.test_utils.db import (
     clear_db_teams,
     clear_db_xcom,
 )
-from tests_common.test_utils.mock_operators import CustomOperator
+from tests_common.test_utils.mock_operators import AirflowLink, CustomOperator
 
 pytestmark = pytest.mark.db_test
 
@@ -182,6 +182,31 @@ def test_serialized_links_read_xcom_from_selected_region(test_client, dag_maker,
     )
     assert response.status_code == 200, response.text
     assert response.json()["extra_links"]["Google Custom"] == "https://example.com/selected-execution"
+
+
+class DocsLink(StaticOperatorLink):
+    name = "Docs"
+    static_url = "https://docs.example.com/operator"
+
+
+class OperatorWithStaticLink(BaseOperator):
+    operator_extra_links = (DocsLink(), AirflowLink())
+
+    def execute(self, context):
+        pass
+
+
+@pytest.mark.mock_plugin_manager(plugins=[])
+def test_static_link_is_rendered_without_xcom(test_client, dag_maker):
+    with dag_maker(serialized=True):
+        OperatorWithStaticLink(task_id="work")
+
+    run = dag_maker.create_dagrun()
+
+    # The task has not run, so no link was pushed to XCom: only the static link has a URL.
+    response = test_client.get(f"/dags/{run.dag_id}/dagRuns/{run.run_id}/taskInstances/work/links")
+    assert response.status_code == 200, response.text
+    assert response.json()["extra_links"] == {"Docs": "https://docs.example.com/operator", "airflow": None}
 
 
 class TeamALink(BaseOperatorLink):

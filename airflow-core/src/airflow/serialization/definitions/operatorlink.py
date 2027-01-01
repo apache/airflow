@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 import json
+from abc import ABCMeta, abstractmethod
 from typing import TYPE_CHECKING
 from uuid import UUID
 
@@ -26,6 +27,7 @@ import attrs
 
 from airflow.models.dynamic_region import SENTINEL_REGION_ID
 from airflow.models.xcom import XComModel, xcom_entity
+from airflow.sdk import BaseOperatorLink, StaticOperatorLink
 from airflow.serialization.stringify import stringify as stringify_xcom
 from airflow.utils.log.logging_mixin import LoggingMixin
 from airflow.utils.session import create_session
@@ -34,16 +36,32 @@ if TYPE_CHECKING:
     from airflow.models.taskinstancekey import TaskInstanceKey
     from airflow.serialization.definitions.mappedoperator import Operator
 
+STATIC_LINK_PREFIX = "static:"
+"""Marks a serialized operator extra link entry as a static URL instead of an XCom key.
+
+An ``xcom_key`` that starts with this prefix is therefore never looked up in XCom.
+"""
+
 
 @attrs.define()
-class XComOperatorLink(LoggingMixin):
+class SerializedOperatorLink(metaclass=ABCMeta):
+    """An operator link as the server rebuilds it from a serialized Dag."""
+
+    name: str
+
+    @abstractmethod
+    def get_link(self, operator: Operator, *, ti_key: TaskInstanceKey) -> str:
+        """Return the URL of the link for the given task instance."""
+
+
+@attrs.define()
+class SerializedXComOperatorLink(SerializedOperatorLink, LoggingMixin):
     """
     Generic operator link class that can retrieve link only using XCOMs.
 
     Used while deserializing operators.
     """
 
-    name: str
     xcom_key: str
 
     def get_link(
@@ -87,3 +105,53 @@ class XComOperatorLink(LoggingMixin):
             parsed_value = result.value
 
         return str(stringify_xcom(parsed_value))
+
+
+@attrs.define()
+class SerializedStaticOperatorLink(SerializedOperatorLink):
+    """
+    Generic operator link class that returns a URL which does not depend on the task instance.
+
+    Used while deserializing operators that define a ``StaticOperatorLink``.
+    """
+
+    url: str
+
+    def get_link(self, operator: Operator, *, ti_key: TaskInstanceKey) -> str:
+        """
+        Return the link stored in the serialized Dag.
+
+        :param operator: The Airflow operator object this link is associated to.
+        :param ti_key: TaskInstance ID to return link for.
+        :return: link to external system
+        """
+        return self.url
+
+
+def serialize_operator_extra_link(link: BaseOperatorLink) -> str:
+    """Store one link as the string the serialized Dag keeps next to its name."""
+    if isinstance(link, StaticOperatorLink):
+        # A plain string keeps the entry readable by cores that do not know static links: they treat
+        # it as an XCom key without a value, so the link renders empty instead of the Dag failing.
+        return f"{STATIC_LINK_PREFIX}{link.static_url}"
+    return link.xcom_key
+
+
+def deserialize_operator_extra_link(name: str, locator: str) -> SerializedOperatorLink:
+    """Rebuild one link from its name and the string stored next to it."""
+    # An entry maps the name of the link to the XCom key that holds it, or for a static link to
+    # its URL prefixed with STATIC_LINK_PREFIX.
+    #
+    # Example:
+    # enc_operator['_operator_extra_links'] =
+    # {
+    #     'airflow': 'airflow_link_key',
+    #     'foo-bar': 'link-key',
+    #     'no_response': 'key',
+    #     'raise_error': 'key',
+    #     'docs': 'static:https://docs.example.com/operator'
+    # }
+
+    if locator.startswith(STATIC_LINK_PREFIX):
+        return SerializedStaticOperatorLink(name=name, url=locator.removeprefix(STATIC_LINK_PREFIX))
+    return SerializedXComOperatorLink(name=name, xcom_key=locator)

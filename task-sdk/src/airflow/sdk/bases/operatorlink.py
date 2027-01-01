@@ -64,3 +64,21 @@ class BaseOperatorLink(metaclass=ABCMeta):
         :param ti_key: TaskInstance ID to return link for.
         :return: link to external system
         """
+
+
+@attrs.define()
+class StaticOperatorLink(BaseOperatorLink):
+    """
+    An operator link whose URL is the same for every task instance.
+
+    Subclasses define ``name`` and ``static_url`` instead of ``get_link``. The URL is stored in the
+    serialized Dag, so the link is rendered in any task state and no XCom is written when the task finishes.
+    """
+
+    @property
+    @abstractmethod
+    def static_url(self) -> str:
+        """URL of the link."""
+
+    def get_link(self, operator: BaseOperator, *, ti_key: TaskInstanceKey) -> str:
+        return self.static_url
