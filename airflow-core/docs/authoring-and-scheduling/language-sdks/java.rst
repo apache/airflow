@@ -745,14 +745,14 @@ expanded varies fastest, as the last keyword of Python's ``expand()`` does. Java
 the method declares its parameters, as Python writes the keywords of ``expand()`` in the order the call gives them.
 
 ``map`` applies a function to each element in the runtime, as Python's ``XComArg.map()`` does, and chained calls are
-one ``map``. The function's element is decoded into its parameter's erased class, so type arguments are not applied:
-over a ``Map<String, Integer>``, ``expandEntries(counts).map(e -> e.getValue() + 1)`` gets a whole number as a ``Long``
-and fails with a ``ClassCastException``. A function that needs a parameterized type takes its element through a typed
-task parameter instead. ``zip`` takes sources together by index, so an instance receives a ``List<Object>``. It is as
-short as the shortest source unless ``fillValue(value)`` pads it, with ``null`` allowed. ``concat`` puts sources one
-after the other. The result of ``map`` is not zipped or concatenated, so ``map`` goes last, and ``zip`` takes only
-``expand`` or ``concat`` results. A fill value cannot be or hold a map, because Airflow's check of a zip cannot read
-one.
+one ``map``. A lambda or method reference gets its element decoded into its parameter's erased class, so type arguments
+are not applied: over a ``Map<String, Integer>``, ``expandEntries(counts).map(e -> e.getValue() + 1)`` gets a whole
+number as a ``Long`` and fails with a ``ClassCastException``. A named class that implements ``MapFn`` keeps the type
+arguments it gives, so it, or a typed task parameter, takes an element of a parameterized type. ``zip`` takes sources
+together by index, so an instance receives a ``List<Object>``. It is as short as the shortest source unless
+``fillValue(value)`` pads it, with ``null`` allowed. ``concat`` puts sources one after the other. The result of ``map``
+is not zipped or concatenated, so ``map`` goes last, and ``zip`` takes only ``expand`` or ``concat`` results. A fill
+value cannot be or hold a map, because Airflow's check of a zip cannot read one.
 
 .. code-block:: java
 

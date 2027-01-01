@@ -168,9 +168,10 @@ it varies, as passing it to Python's `.expand(...)` does.
    `AirflowSkipException`, a new unchecked exception named as core names it. Any other exception fails
    the instance. `apply` declares `throws Exception`, so a callable that does checked I/O needs no
    wrapping. `MapFn` is `Serializable`, so the SDK can name the method it runs in the Dag it writes.
-   How it is named and how its element is decoded are in ADR-0017. The element is decoded into the
-   callable parameter's erased class, so a callable that needs a parameterized type, such as
-   `List<Row>`, takes its element through a typed task parameter instead.
+   How it is named and how its element is decoded are in ADR-0017. A lambda or method reference gets
+   its element decoded into its parameter's erased class, so one that needs a parameterized type, such
+   as `List<Row>`, takes its element through a typed task parameter instead. A named class that
+   implements `MapFn` keeps the type arguments it gives.
 7. **A `zip` element is a `List<Object>`** of the parts in zip order, so the parameter that takes it
    declares `List<Object>`. Java has no tuple type, and Jackson decodes an array into a record only
    with a shape annotation on the record. `fillValue(v)` makes the zip as long as its longest part, with

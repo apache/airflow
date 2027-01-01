@@ -41,12 +41,17 @@ sealed class Arg<T> : MapInput<T>() {
      */
     @JvmStatic
     @Suppress("UNCHECKED_CAST")
-    fun <T> lit(value: T?): Arg<T> = LiteralArg(snapshot(value, "The value of lit(...)") as T?)
+    fun <T> lit(value: T?): Arg<T> = LiteralArg(value, snapshot(value, "The value of lit(...)"))
   }
 }
 
+/**
+ * A constant argument. An unmapped task receives [value] itself, the object the author gave. The Dag is written from
+ * [written], a copy taken when the argument was made, so a later change to [value] does not change the Dag.
+ */
 internal class LiteralArg<T>(
   internal val value: T?,
+  internal val written: Any? = snapshot(value),
 ) : Arg<T>()
 
 /**

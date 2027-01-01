@@ -275,7 +275,7 @@ object Refs {
         val input = requireNotNull(arg) { "Argument ${i + 1} of task '${def.id}' is null; wrap a null constant as lit(null)" }
         when (input) {
           is Source<*> -> MappedInput.Expand(input.node)
-          is LiteralArg<*> -> MappedInput.Value(input.value)
+          is LiteralArg<*> -> MappedInput.Value(input.written)
           is TaskRef<*> -> MappedInput.Task(input.def)
           is MappedTaskRef<*> -> MappedInput.Task(input.def)
         }

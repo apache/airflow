@@ -12,11 +12,8 @@ These changes come with mapped tasks and affect Dags written for 1.0.0:
   or not. For example, ``5000000000`` read into an ``int`` fails where 1.0.0 wrapped it, ``1e19``, NaN or infinity
   read into a ``long`` fails where 1.0.0 saturated it or read zero, ``128`` read into a ``byte`` field fails where it
   became ``-128``, and ``1e100`` read into a ``float`` fails where it became infinity.
-- ``lit`` copies the collection or map it is given, so a later change to it does not change the Dag. The copy keeps
-  the class of an array, and of a JDK collection or map such as an ``ArrayList`` or a ``LinkedBlockingQueue``. Your
-  own class, one with no public no-argument constructor, such as ``List.of(...)``, and one that orders by a comparator
-  now reach the task as an ``ArrayList``, a ``LinkedHashSet`` or a ``LinkedHashMap``, so declare the parameter as the
-  interface.
+- The Dag is written from what a ``lit`` value held when ``lit`` was called, so a later change to the list or the map
+  no longer changes the Dag. The task still receives the object itself, as in 1.0.0.
 - ``wait_for_downstream`` now also sets ``depends_on_past``, as in Python. In 1.0.0 it did nothing on its own, so a
   Dag that sets it now waits on the previous run's task and its downstream tasks, and can be held back by them. A loop
   gate cannot set it.

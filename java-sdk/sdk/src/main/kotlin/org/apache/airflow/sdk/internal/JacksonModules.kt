@@ -24,6 +24,7 @@ import com.fasterxml.jackson.core.JsonToken
 import com.fasterxml.jackson.databind.BeanDescription
 import com.fasterxml.jackson.databind.DeserializationConfig
 import com.fasterxml.jackson.databind.DeserializationContext
+import com.fasterxml.jackson.databind.DeserializationFeature
 import com.fasterxml.jackson.databind.JavaType
 import com.fasterxml.jackson.databind.JsonDeserializer
 import com.fasterxml.jackson.databind.JsonNode
@@ -180,11 +181,26 @@ internal class NumberRangeValues : SimpleModule(NumberRangeValues::class.java.na
       @Suppress("UNCHECKED_CAST")
       addDeserializer(type as Class<Long>, LongInRange(NumberDeserializers.find(type, type.name) as JsonDeserializer<Long>))
     }
+    // Jackson reads an atomic number itself, so it is read as the number it holds, through the checks above.
+    addDeserializer(
+      java.util.concurrent.atomic.AtomicLong::class.java,
+      Atomic(java.lang.Long::class.java) {
+        java.util.concurrent.atomic
+          .AtomicLong(it as Long)
+      },
+    )
+    addDeserializer(
+      java.util.concurrent.atomic.AtomicInteger::class.java,
+      Atomic(java.lang.Integer::class.java) {
+        java.util.concurrent.atomic
+          .AtomicInteger(it as Int)
+      },
+    )
     // Jackson reads the elements of a primitive array itself, so they go through the checks above one by one. A
     // boxed array, such as Byte[], already reads each element with them.
     addDeserializer(
       ByteArray::class.java,
-      ElementsInRange(ByteArray::class.java, java.lang.Byte::class.java) {
+      ElementsInRange(ByteArray::class.java, java.lang.Byte::class.java, 0.toByte()) {
         it
           .map { e ->
             e as Byte
@@ -193,7 +209,7 @@ internal class NumberRangeValues : SimpleModule(NumberRangeValues::class.java.na
     )
     addDeserializer(
       FloatArray::class.java,
-      ElementsInRange(FloatArray::class.java, java.lang.Float::class.java) {
+      ElementsInRange(FloatArray::class.java, java.lang.Float::class.java, 0f) {
         it
           .map { e ->
             e as Float
@@ -202,7 +218,7 @@ internal class NumberRangeValues : SimpleModule(NumberRangeValues::class.java.na
     )
     addDeserializer(
       LongArray::class.java,
-      ElementsInRange(LongArray::class.java, java.lang.Long::class.java) {
+      ElementsInRange(LongArray::class.java, java.lang.Long::class.java, 0L) {
         it
           .map { e ->
             e as Long
@@ -231,13 +247,29 @@ private class LongInRange(
   override fun getNullValue(ctxt: DeserializationContext): Long? = standard.getNullValue(ctxt)
 }
 
+/** An atomic number, read as the [number] it holds and wrapped by [wrap]. */
+private class Atomic<A : Any>(
+  private val number: Class<*>,
+  private val wrap: (Any) -> A,
+) : StdDeserializer<A>(Any::class.java) {
+  override fun deserialize(
+    p: JsonParser,
+    ctxt: DeserializationContext,
+  ): A? = (ctxt.readValue(p, number) as Any?)?.let(wrap)
+}
+
 /** -2^63 is a long and 2^63 is not; both are exact doubles, so the bounds compare without rounding. */
 private const val TWO_TO_63 = 9.223372036854775808E18
 
-/** A primitive array read element by element through the deserializer of [boxed], which checks each one's range. */
+/**
+ * A primitive array read element by element through the deserializer of [boxed], which checks each one's range. A
+ * null element is [zero], as Jackson reads one into an `int[]`, unless nulls for primitives fail, as they do for a
+ * mapped instance.
+ */
 private class ElementsInRange<A : Any>(
   arrayType: Class<A>,
   private val boxed: Class<*>,
+  private val zero: Any,
   private val build: (List<Any>) -> A,
 ) : StdDeserializer<A>(arrayType) {
   private val standard = PrimitiveArrayDeserializers.forType(arrayType.componentType)
@@ -251,8 +283,13 @@ private class ElementsInRange<A : Any>(
     if (!p.isExpectedStartArrayToken) return standard.deserialize(p, ctxt) as A
     val elements = mutableListOf<Any>()
     while (p.nextToken() != JsonToken.END_ARRAY) {
-      elements += ctxt.readValue(p, boxed)
-        ?: return ctxt.reportInputMismatch(this, "A null cannot be read into ${handledType().simpleName}")
+      val element: Any? = if (p.currentToken == JsonToken.VALUE_NULL) null else ctxt.readValue(p, boxed)
+      elements +=
+        element ?: if (ctxt.isEnabled(DeserializationFeature.FAIL_ON_NULL_FOR_PRIMITIVES)) {
+          return ctxt.reportInputMismatch(this, "A null cannot be read into ${handledType().simpleName}")
+        } else {
+          zero
+        }
     }
     return build(elements)
   }

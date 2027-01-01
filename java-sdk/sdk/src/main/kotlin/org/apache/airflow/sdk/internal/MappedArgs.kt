@@ -123,8 +123,8 @@ internal object MappedArgs {
   }
 
   /**
-   * The class a callable takes: what its lambda or method reference was compiled for, else the `T` of the
-   * `MapFn<T, U>` a named class implements, else any. It is erased either way, so a `List<Row>` decodes untyped.
+   * The type a callable takes: the erased class a lambda or method reference was compiled for, so its `List<Row>`
+   * decodes untyped, else the `T`, with its type arguments, of the `MapFn<T, U>` a named class implements, else any.
    */
   private fun elementTypeOf(function: MapFn<*, *>): Type = fromLambda(function) ?: fromInterface(function.javaClass) ?: Any::class.java
 

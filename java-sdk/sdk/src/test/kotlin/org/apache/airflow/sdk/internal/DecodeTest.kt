@@ -303,19 +303,34 @@ internal class DecodeTest {
   @Test
   @DisplayName("Should refuse an array element or a long that does not fit, rather than wrap or saturate it")
   fun shouldRefuseArrayElementsAndLongsOutOfRange() {
+    // A complete object, so the strict decode of an instance refuses only the value that does not fit.
+    val valid =
+      mapOf(
+        "bytes" to listOf(1L),
+        "floats" to listOf(1.0),
+        "boxedBytes" to listOf(1L),
+        "boxedFloats" to listOf(1.0),
+        "longs" to listOf(1L),
+        "count" to 1L,
+      )
+    ArgValues.decodeObject(valid, Many::class.java)
     val bad =
       listOf(
-        mapOf("bytes" to listOf(1L, 128L)),
-        mapOf("floats" to listOf(1.0, 1e100)),
-        mapOf("boxedBytes" to listOf(128L)),
-        mapOf("boxedFloats" to listOf(1e100)),
-        mapOf("longs" to listOf(9.223372036854775808E18)),
-        mapOf("count" to 9.223372036854775808E18),
+        "bytes" to listOf(1L, 128L),
+        "floats" to listOf(1.0, 1e100),
+        "boxedBytes" to listOf(128L),
+        "boxedFloats" to listOf(1e100),
+        "longs" to listOf(9.223372036854775808E18),
+        "count" to 9.223372036854775808E18,
       )
-    for (value in bad) {
+    for ((key, value) in bad) {
+      val one = valid + (key to value)
       // The lenient decode of an unmapped task's argument, and the strict one of a mapped instance's element.
-      assertThrows(IllegalArgumentException::class.java, { ArgValues.decode(value, Many::class.java) }, "$value")
-      assertThrows(IllegalArgumentException::class.java, { ArgValues.decodeObject(value, Many::class.java) }, "$value")
+      assertThrows(IllegalArgumentException::class.java, { ArgValues.decode(one, Many::class.java) }, key)
+      val error = assertThrows(IllegalArgumentException::class.java, { ArgValues.decodeObject(one, Many::class.java) }, key)
+      // The range check refuses a value; a float into a long the strict decode refuses before it.
+      val refused = listOf("does not fit", "Cannot coerce Floating-point").any { error.message!!.contains(it) }
+      assertTrue(refused, "$key: ${error.message}")
     }
     val good =
       ArgValues.decode(
@@ -328,5 +343,39 @@ internal class DecodeTest {
     assertEquals(7L, good.count)
     // A byte[] still reads from base64, as Jackson writes one.
     assertEquals(listOf<Byte>(1, 2), (ArgValues.decode(mapOf("bytes" to "AQI="), Many::class.java) as Many).bytes!!.toList())
+  }
+
+  @Test
+  @DisplayName("Should read a null array element as zero for an unmapped task, as 1.0.0 did, and refuse it for an instance")
+  fun shouldTreatNullArrayElementsAlike() {
+    val types = listOf(IntArray::class.java, LongArray::class.java, ByteArray::class.java, FloatArray::class.java)
+    for (type in types) {
+      val read = ArgValues.decode(listOf(1L, null), type)
+      assertEquals(
+        listOf("1", "0"),
+        java.lang.reflect.Array.getLength(read).let { n ->
+          (0 until n).map { i ->
+            java.lang.reflect.Array
+              .get(read, i)
+              .toString()
+              .removeSuffix(".0")
+          }
+        },
+        type.simpleName,
+      )
+      assertThrows(IllegalArgumentException::class.java, { ArgValues.decodeObject(listOf(1L, null), type) }, type.simpleName)
+    }
+  }
+
+  @Test
+  @DisplayName("Should refuse an atomic number that does not fit, rather than saturate it")
+  fun shouldRefuseAtomicNumbersOutOfRange() {
+    val atomicLong = java.util.concurrent.atomic.AtomicLong::class.java
+    val atomicInt = java.util.concurrent.atomic.AtomicInteger::class.java
+    assertThrows(IllegalArgumentException::class.java) { ArgValues.decode(9.223372036854775808E18, atomicLong) }
+    assertThrows(IllegalArgumentException::class.java) { ArgValues.decode(2147483648L, atomicInt) }
+    assertThrows(IllegalArgumentException::class.java) { ArgValues.decode(5000000000L, atomicInt) }
+    assertEquals(7L, (ArgValues.decode(7L, atomicLong) as java.util.concurrent.atomic.AtomicLong).get())
+    assertEquals(-3, (ArgValues.decode(-3L, atomicInt) as java.util.concurrent.atomic.AtomicInteger).get())
   }
 }

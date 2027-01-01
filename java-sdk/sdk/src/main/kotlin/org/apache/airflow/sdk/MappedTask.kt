@@ -124,11 +124,9 @@ internal fun callableName(function: MapFn<*, *>): String =
 /**
  * A copy of a literal an author gave, taken when it is given, so that an author who changes the list or the map later
  * does not change the Dag. Collections and maps are copied however deep; anything else is kept as it is, since a
- * value that is not JSON is refused when the Dag is written. A copy keeps the class it was given where it can be built
- * again, so an unmapped task receives the type it was given: an array keeps its component type, and a collection or
- * map keeps its class when that is a JDK class of `java.util` or `java.util.concurrent` with a public no-argument
- * constructor and no comparator. Any other, an author's subclass included, becomes an `ArrayList`, a `LinkedHashSet`
- * or a `LinkedHashMap`.
+ * value that is not JSON is refused when the Dag is written. The copy is what the Dag is written from, so it keeps
+ * only what JSON does: lists, sets and maps of the plain kinds. A task never receives it; an unmapped task receives
+ * the value [org.apache.airflow.sdk.Arg.lit] was given, as it always has.
  *
  * @param label What the value is, for the message of a refusal, as the one of [org.apache.airflow.sdk.internal.copyJson].
  * @throws IllegalArgumentException if a collection or a map holds itself, which has no copy.
@@ -151,16 +149,11 @@ private fun snapshot(
     return copy().also { open.remove(collection) }
   }
   return when (value) {
-    is Map<*, *> ->
-      inside(value) {
-        value.entries.associateTo(sameClass<MutableMap<Any?, Any?>>(value) ?: LinkedHashMap()) { it.key to snapshot(label, it.value, open) }
-      }
-    is Set<*> -> inside(value) { value.mapTo(sameClass<MutableCollection<Any?>>(value) ?: LinkedHashSet()) { snapshot(label, it, open) } }
-    is Collection<*> ->
-      inside(
-        value,
-      ) { value.mapTo(sameClass<MutableCollection<Any?>>(value) ?: ArrayList()) { snapshot(label, it, open) } }
-    is Array<*> -> inside(value) { sameArray(value.map { snapshot(label, it, open) }, value.javaClass.componentType) }
+    is Map<*, *> -> inside(value) { value.entries.associateTo(LinkedHashMap()) { it.key to snapshot(label, it.value, open) } }
+    is List<*> -> inside(value) { value.mapTo(ArrayList()) { snapshot(label, it, open) } }
+    is Set<*> -> inside(value) { value.mapTo(LinkedHashSet()) { snapshot(label, it, open) } }
+    is Collection<*> -> inside(value) { value.mapTo(ArrayList()) { snapshot(label, it, open) } }
+    is Array<*> -> inside(value) { value.mapTo(ArrayList()) { snapshot(label, it, open) } }
     is IntArray -> value.clone()
     is LongArray -> value.clone()
     is ShortArray -> value.clone()
@@ -171,49 +164,3 @@ private fun snapshot(
     else -> value
   }
 }
-
-/**
- * A new, empty instance of [value]'s class, or null when that is not a JDK collection or map class, has no public
- * no-argument constructor, as an immutable `List.of` does not, orders by a comparator, which a new instance would not
- * have, or does not start empty.
- */
-@Suppress("UNCHECKED_CAST")
-private fun <C : Any> sameClass(value: Any): C? {
-  val comparator =
-    when (value) {
-      is java.util.SortedSet<*> -> value.comparator()
-      is java.util.SortedMap<*, *> -> value.comparator()
-      is java.util.PriorityQueue<*> -> value.comparator()
-      is java.util.concurrent.PriorityBlockingQueue<*> -> value.comparator()
-      else -> null
-    }
-  // Only a JDK class is known to start empty: an author's subclass can add elements in its constructor.
-  val jdk = value.javaClass.packageName.let { it == "java.util" || it == "java.util.concurrent" }
-  if (comparator != null || !jdk) return null
-  val made =
-    try {
-      value.javaClass.getConstructor().newInstance()
-    } catch (e: ReflectiveOperationException) {
-      return null
-    } catch (e: RuntimeException) {
-      return null
-    }
-  val empty = (made as? Collection<*>)?.isEmpty() ?: (made as? Map<*, *>)?.isEmpty() ?: false
-  return if (empty) made as C else null
-}
-
-/** [elements] as an array of [component], or as a list when one of them does not fit it. */
-private fun sameArray(
-  elements: List<Any?>,
-  component: Class<*>,
-): Any =
-  try {
-    java.lang.reflect.Array.newInstance(component, elements.size).also { array ->
-      elements.forEachIndexed { index, element ->
-        java.lang.reflect.Array
-          .set(array, index, element)
-      }
-    }
-  } catch (e: IllegalArgumentException) {
-    ArrayList(elements)
-  }

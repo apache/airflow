@@ -406,7 +406,7 @@ private fun argBindings(
         mapOf("name" to name, "kind" to if (input.def.isMapped) "sequence" else "xcom", "task_id" to input.def.id)
       is MappedTaskRef<*> -> mapOf("name" to name, "kind" to "sequence", "task_id" to input.def.id)
       is LiteralArg<*> ->
-        mapOf("name" to name, "kind" to "literal", "value" to plainJson(input.value, name, taskId))
+        mapOf("name" to name, "kind" to "literal", "value" to plainJson(input.written, name, taskId))
     }
   }
 }

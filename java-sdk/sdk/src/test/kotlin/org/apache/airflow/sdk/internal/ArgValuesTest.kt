@@ -335,33 +335,6 @@ internal class ArgValuesTest {
     assertEquals(5L, ArgValues.decode(5.7, java.lang.Long::class.java))
   }
 
-  @Test
-  @DisplayName("Should give an unmapped task the type a literal was given, as a copy the author cannot change later")
-  fun shouldKeepTheLiteralsType() {
-    fun copied(value: Any?) = (Arg.lit(value) as LiteralArg<*>).value
-
-    val array = arrayOf("a", "b")
-    val kept = copied(array)
-    assertEquals(Array<String>::class.java, kept!!.javaClass)
-    array[0] = "z"
-    assertEquals(listOf("a", "b"), (kept as Array<*>).toList())
-
-    val queue = java.util.concurrent.LinkedBlockingQueue(listOf("a"))
-    val keptQueue = copied(queue)
-    queue.add("later")
-    assertEquals(listOf("a"), (ArgValues.decodeWired(keptQueue, java.util.concurrent.BlockingQueue::class.java) as Collection<*>).toList())
-    assertEquals(java.util.concurrent.LinkedBlockingQueue::class.java, keptQueue!!.javaClass)
-
-    // A class with no public constructor, or one that orders by a comparator, becomes the standard kind.
-    assertEquals(java.util.ArrayList::class.java, copied(listOf("a"))!!.javaClass)
-    assertEquals(java.util.ArrayList::class.java, copied(java.util.List.of("a"))!!.javaClass)
-    assertEquals(
-      java.util.LinkedHashSet::class.java,
-      copied(java.util.TreeSet<String>(Comparator.reverseOrder()).apply { add("a") })!!.javaClass,
-    )
-    assertEquals(java.util.TreeSet::class.java, copied(java.util.TreeSet(listOf("a")))!!.javaClass)
-  }
-
   /** An author's list whose constructor fills it, which a copy through that constructor would fill twice. */
   class Regions : ArrayList<String>() {
     init {
@@ -370,14 +343,45 @@ internal class ArgValuesTest {
     }
   }
 
+  private enum class Day { MON, TUE }
+
+  @Test
+  @DisplayName("Should give an unmapped task the literal it was given, as 1.0.0 did, and write the Dag from a copy")
+  fun shouldGiveTheTaskTheLiteralItself() {
+    fun received(
+      value: Any?,
+      type: Class<*>,
+    ): Any? = TaskArgs.of(contextFor(listOf(Arg.lit(value))), clientWith(emptyMap()), 1).get(0, type)
+
+    // An author's class that fills itself, kept as it is.
+    val regions = Regions()
+    assertEquals(listOf("eu", "us"), received(regions, Regions::class.java))
+    // A map that orders by a comparator keeps that order.
+    val reversed = java.util.TreeMap<String, Int>(Comparator.reverseOrder()).apply { putAll(mapOf("a" to 1, "b" to 2)) }
+    assertEquals(listOf("b", "a"), (received(reversed, java.util.SortedMap::class.java) as Map<*, *>).keys.toList())
+    // Classes with no public no-argument constructor.
+    val queue =
+      java.util.concurrent
+        .ArrayBlockingQueue<String>(2)
+        .apply { add("a") }
+    assertEquals(listOf("a"), (received(queue, java.util.concurrent.BlockingQueue::class.java) as Collection<*>).toList())
+    val days = java.util.EnumMap<Day, Int>(Day::class.java).apply { put(Day.TUE, 2) }
+    assertEquals(mapOf(Day.TUE to 2), received(days, java.util.EnumMap::class.java))
+    val array = arrayOf("a")
+    assertEquals(Array<String>::class.java, received(array, Any::class.java)!!.javaClass)
+
+    // The Dag is written from what the literal held when it was made, so a later change does not reach it.
+    val names = mutableListOf("a")
+    val literal = Arg.lit(names) as LiteralArg<*>
+    names.add("b")
+    assertEquals(listOf("a"), literal.written)
+  }
+
   @Test
   @DisplayName("Should copy an author's own collection class into a plain one, without adding what its constructor does")
   fun shouldNotRebuildAnAuthorsClass() {
-    val lit = (Arg.lit(Regions()) as LiteralArg<*>).value
-    assertEquals(java.util.ArrayList::class.java, lit!!.javaClass)
-    assertEquals(listOf("eu", "us"), lit)
-
     val items = (object : org.apache.airflow.sdk.Deps {}.expand(Regions()).node as org.apache.airflow.sdk.SourceNode.Items).value
     assertEquals(listOf("eu", "us"), items)
+    assertEquals(listOf("eu", "us"), (Arg.lit(Regions()) as LiteralArg<*>).written)
   }
 }

@@ -58,8 +58,9 @@ language that keeps no insertion order, since `Map.of`, `HashMap` and a wrapper 
    each later callable the previous one's result as it is. For a named class that implements
    `MapFn`, it reads the class from the class's `MapFn<T, U>` supertype instead, and where neither
    names one, as for a lambda in a module not opened to the SDK, the element decodes with Jackson's
-   untyped defaults. The class is erased either way: a record, an `Integer` or a `String` decodes
-   fully, but a parameterized type such as `List<Row>` decodes with Jackson's untyped defaults.
+   untyped defaults. A lambda or method reference gets the erased class: a record, an `Integer` or a
+   `String` decodes fully, but a parameterized type such as `List<Row>` decodes with Jackson's untyped
+   defaults. A named class that implements `MapFn` keeps the type arguments it gives.
 4. **Bindings decode into Java types.** A dict element's two-item array decodes into a `Map.Entry`,
    which Jackson does not do by itself. A `zip` element's array decodes as any `List` parameter
    does. A `TaskInput` parameter of a mapped task of a Dag definition decodes its one binding as a
@@ -79,8 +80,9 @@ language that keeps no insertion order, since `Map.of`, `HashMap` and a wrapper 
   instance.
 - **A literal map's order is not the author's.** The keys are written sorted, so a `LinkedHashMap`'s
   order is not kept, though a Python dict's is. An author who needs an order expands over a list.
-- **A callable's element is decoded into an erased class.** A callable that needs a parameterized
-  type takes its element through a typed task parameter instead.
+- **A lambda's element is decoded into an erased class.** A lambda or method reference that needs a
+  parameterized type takes its element through a typed task parameter instead. A named class that
+  implements `MapFn` keeps the type arguments it gives.
 - **Every bundle on the release that maps needs the newer Airflow.** The floor is the SDK release's,
   so a bundle that maps nothing still needs it.
 
