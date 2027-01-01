@@ -20,12 +20,60 @@ from collections.abc import Iterable, Mapping
 from datetime import datetime
 from typing import Any
 
-from pydantic import AwareDatetime, Field, field_validator
+from pydantic import (
+    AwareDatetime,
+    Field,
+    ModelWrapValidatorHandler,
+    PrivateAttr,
+    field_serializer,
+    field_validator,
+    model_validator,
+)
 
+from airflow._shared.secrets_masker import should_hide_value_for_key
 from airflow.api_fastapi.core_api.base import BaseModel
-from airflow.api_fastapi.core_api.datamodels.common import find_reserved_keys
+from airflow.api_fastapi.core_api.datamodels.common import find_reserved_keys, is_password_param_schema
 from airflow.api_fastapi.core_api.datamodels.task_instance_history import TaskInstanceHistoryResponse
 from airflow.api_fastapi.core_api.datamodels.task_instances import TaskInstanceResponse
+from airflow.typing_compat import Self
+
+MASKED_VALUE = "***"
+
+
+def _get_param_value(spec: Any) -> Any:
+    # Older providers store a param as its plain value, without a schema.
+    return spec["value"] if BaseHITLDetail._is_param(spec) else spec
+
+
+def _is_hidden(key: str, spec: Any, value: Any) -> bool:
+    """Whether ``value`` of the param ``key`` is masked in responses: a sensitive name or a password-format Param."""
+    if value is None or value == "":
+        return False
+    schema = spec.get("schema") if isinstance(spec, Mapping) else None
+    return should_hide_value_for_key(key) or is_password_param_schema(schema)
+
+
+def mask_params_input(params: Mapping[str, Any], params_input: Mapping[str, Any]) -> dict[str, Any]:
+    """Return ``params_input`` with the values of sensitive and password-format params masked."""
+    return {
+        key: MASKED_VALUE if _is_hidden(key, params.get(key), value) else value
+        for key, value in params_input.items()
+    }
+
+
+def restore_masked_params_input(params: Mapping[str, Any], params_input: Mapping[str, Any]) -> dict[str, Any]:
+    """
+    Replace a masked default sent back unchanged with the default it stands for.
+
+    Responses mask the default of a password-format param, so a form filled from one submits the mask
+    when the respondent keeps the default.
+    """
+    restored = dict(params_input)
+    for key, value in params_input.items():
+        default = _get_param_value(params.get(key))
+        if value == MASKED_VALUE and _is_hidden(key, params.get(key), default):
+            restored[key] = default
+    return restored
 
 
 class UpdateHITLDetailPayload(BaseModel):
@@ -66,6 +114,21 @@ class HITLDetailResponse(BaseModel):
     responded_at: datetime
     chosen_options: list[str] = Field(min_length=1)
     params_input: Mapping = Field(default_factory=dict)
+
+    _params: Mapping = PrivateAttr(default_factory=dict)
+
+    @model_validator(mode="wrap")
+    @classmethod
+    def _attach_params(cls, data: Any, handler: ModelWrapValidatorHandler[Self]) -> Self:
+        response = handler(data)
+        if not isinstance(data, cls):
+            params = data.get("params") if isinstance(data, dict) else getattr(data, "params", None)
+            response._params = params or {}
+        return response
+
+    @field_serializer("params_input")
+    def _mask_params_input(self, params_input: Mapping) -> Mapping:
+        return mask_params_input(self._params, params_input)
 
 
 class HITLUser(BaseModel):
@@ -114,6 +177,17 @@ class BaseHITLDetail(BaseModel):
     @staticmethod
     def _is_param(value: Any) -> bool:
         return isinstance(value, dict) and all(key in value for key in ("description", "schema", "value"))
+
+    @field_serializer("params")
+    def _mask_params(self, params: Mapping) -> Mapping:
+        return {
+            key: {**spec, "value": MASKED_VALUE} if _is_hidden(key, spec, spec.get("value")) else spec
+            for key, spec in params.items()
+        }
+
+    @field_serializer("params_input")
+    def _mask_params_input(self, params_input: dict[str, Any]) -> dict[str, Any]:
+        return mask_params_input(self.params, params_input)
 
 
 class HITLDetail(BaseHITLDetail):

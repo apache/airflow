@@ -57,6 +57,7 @@ from airflow.api_fastapi.core_api.datamodels.hitl import (
     HITLDetailHistory,
     HITLDetailResponse,
     UpdateHITLDetailPayload,
+    restore_masked_params_input,
 )
 from airflow.api_fastapi.core_api.openapi.exceptions import create_openapi_http_exception_doc
 from airflow.api_fastapi.core_api.security import (
@@ -305,8 +306,11 @@ def update_hitl_detail(
             status.HTTP_400_BAD_REQUEST,
             "Multiple options chosen but this Human-in-the-loop task accepts only a single option.",
         )
+    params_input = restore_masked_params_input(
+        hitl_detail_model.params or {}, update_hitl_detail_payload.params_input
+    )
     try:
-        _validate_params_input(hitl_detail_model.params or {}, update_hitl_detail_payload.params_input)
+        _validate_params_input(hitl_detail_model.params or {}, params_input)
     except ParamValidationError as e:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(e)) from e
 
@@ -320,7 +324,7 @@ def update_hitl_detail(
     hitl_detail_model.responded_by = dict(hitl_user)
     hitl_detail_model.responded_at = timezone.utcnow()
     hitl_detail_model.chosen_options = update_hitl_detail_payload.chosen_options
-    hitl_detail_model.params_input = dict(update_hitl_detail_payload.params_input)
+    hitl_detail_model.params_input = params_input
     session.add(hitl_detail_model)
 
     if locked_ti.state == TaskInstanceState.RUNNING:

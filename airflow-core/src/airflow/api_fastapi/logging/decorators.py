@@ -138,6 +138,14 @@ def _mask_connection_entity(extra_fields):
     return result
 
 
+def _mask_hitl_params_input(body):
+    """Record which params a Human-in-the-loop answer filled, not their values."""
+    params_input = body.get("params_input")
+    if not isinstance(params_input, dict):
+        return body
+    return {**body, "params_input": {key: "***" for key in params_input}}
+
+
 def _mask_variable_fields(extra_fields):
     """Mask variable values, for either a single-entity or a bulk request body."""
     bulk = _mask_bulk_entities(extra_fields, _mask_variable_entity)
@@ -375,6 +383,10 @@ def action_logging(event: str | None = None):
             extra_fields = _mask_variable_fields(request_body or extra_fields)
         elif "connection" in event_name:
             extra_fields = _mask_connection_fields(request_body or extra_fields)
+        elif event_name == "update_hitl_detail":
+            # The answer can hold a password-format param under any name, and the request's params
+            # declaring which are not loaded here. The answer itself is kept on the HITL detail.
+            extra_fields = {**extra_fields, **_mask_hitl_params_input(masked_body_json)}
         elif "xcom" in event_name:
             # Unlike Variables and Connections, an XCom update names its target only in the path
             # (``xcom_key``) and query, so the body is merged into that context, not swapped for it.

@@ -36,7 +36,7 @@ from pydantic import (
 
 from airflow._shared.timezones import timezone
 from airflow.api_fastapi.core_api.base import BaseModel, StrictBaseModel
-from airflow.api_fastapi.core_api.datamodels.common import check_conf_reserved_keys
+from airflow.api_fastapi.core_api.datamodels.common import check_conf_reserved_keys, is_password_param_schema
 from airflow.api_fastapi.core_api.datamodels.dag_versions import DagVersionResponse
 from airflow.timetables.base import DataInterval
 from airflow.typing_compat import Self
@@ -179,10 +179,6 @@ class BulkDAGRunClearBody(BaseDAGRunClear, PartitionSelectorMixin):
         return self
 
 
-def _allows_string(schema_type: Any) -> bool:
-    return schema_type == "string" or (isinstance(schema_type, list) and "string" in schema_type)
-
-
 def password_conf_keys(dag: SerializedDAG) -> frozenset[str]:
     """Return the conf keys the Dag declares as string Params with format="password"."""
     params = getattr(dag, "params", None)
@@ -190,8 +186,7 @@ def password_conf_keys(dag: SerializedDAG) -> frozenset[str]:
         return frozenset()
     keys = set()
     for key in params:
-        schema = params.get_param(key).schema
-        if _allows_string(schema.get("type")) and schema.get("format") == "password":
+        if is_password_param_schema(params.get_param(key).schema):
             keys.add(key)
     return frozenset(keys)
 
