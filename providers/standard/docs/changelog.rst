@@ -35,6 +35,16 @@
 Changelog
 ---------
 
+.. note::
+
+    ``@task.stub`` rejects task callbacks (``on_execute_callback``, ``on_success_callback``,
+    ``on_failure_callback``, ``on_retry_callback`` and ``on_skipped_callback``) and ``email``. A Dag that
+    passes one of them to a stub task fails to import until it is removed, as does a YAML Dag that sets
+    ``email`` on a ``run:`` task. One that a stub task inherits from ``default_args`` is dropped with a
+    warning. The runtime that executes a stub task never ran these callbacks or sent the email. A failure
+    or retry callback and the email only took effect when the scheduler ended the task itself, for example
+    after a heartbeat timeout.
+
 1.23.0
 ......
 

@@ -22,7 +22,7 @@ import datetime
 import pytest
 
 from airflow.exceptions import SerializationError
-from airflow.providers.common.compat.sdk import DAG, task_group
+from airflow.providers.common.compat.sdk import DAG, task, task_group
 from airflow.providers.standard.decorators.stub import stub
 
 from tests_common.test_utils.version_compat import AIRFLOW_V_3_3_PLUS, AIRFLOW_V_3_4_PLUS, AIRFLOW_V_3_5_PLUS
@@ -129,6 +129,87 @@ def test_stub_rejects_retry_policy():
 
 def test_stub_allows_retries():
     stub(fn_pass, retries=5)()
+
+
+def fn_callback(context): ...
+
+
+UNSUPPORTED_ARGS = {
+    "on_execute_callback": fn_callback,
+    "on_success_callback": fn_callback,
+    "on_failure_callback": fn_callback,
+    "on_retry_callback": fn_callback,
+    "on_skipped_callback": fn_callback,
+    "email": "team@example.com",
+}
+
+
+def _get_stub_warnings(caught):
+    return [str(warning.message) for warning in caught if "@task.stub" in str(warning.message)]
+
+
+@pytest.mark.parametrize("name", UNSUPPORTED_ARGS)
+def test_stub_rejects_a_callback_or_email_when_decorated(name):
+    """A mapped stub never runs the operator's constructor while the Dag is parsed."""
+    with pytest.raises(ValueError, match=f"does not support `{name}`"):
+        stub(**{name: UNSUPPORTED_ARGS[name]})
+
+
+@pytest.mark.parametrize("name", UNSUPPORTED_ARGS)
+def test_stub_rejects_a_callback_or_email_from_override(name):
+    with pytest.raises(ValueError, match=f"does not support `{name}`"):
+        stub(fn_pass).override(**{name: UNSUPPORTED_ARGS[name]})()
+
+
+@pytest.mark.parametrize("name", UNSUPPORTED_ARGS)
+def test_stub_drops_a_callback_or_email_from_default_args(name):
+    with DAG("test_stub_default_args", default_args={name: UNSUPPORTED_ARGS[name]}) as dag:
+        with pytest.warns(UserWarning, match=r"@task\.stub") as caught:
+            stub(fn_pass)()
+
+    assert not getattr(dag.get_task("fn_pass"), name)
+    (message,) = _get_stub_warnings(caught)
+    assert f"'fn_pass' drops `{name}`" in message
+
+
+def test_stub_names_every_dropped_default_arg_in_one_warning():
+    default_args = dict.fromkeys(
+        ("on_failure_callback", "on_retry_callback", "on_success_callback"), fn_callback
+    )
+    with DAG("test_stub_default_args", default_args=default_args) as dag:
+        with pytest.warns(UserWarning, match=r"@task\.stub") as caught:
+            stub(fn_pass, on_retry_callback=None)()
+        task(fn_code)()
+
+    (message,) = _get_stub_warnings(caught)
+    assert "drops `on_failure_callback`, `on_success_callback`" in message
+    assert "on_retry_callback" not in message
+    assert dag.get_task("fn_code").on_failure_callback
+
+
+def test_stub_drops_a_callback_from_task_group_default_args():
+    with DAG("test_stub_task_group_default_args") as dag:
+
+        @task_group(default_args={"on_failure_callback": fn_callback})
+        def group():
+            stub(fn_pass)()
+
+        with pytest.warns(UserWarning, match="'fn_pass' drops `on_failure_callback`"):
+            group()
+
+    assert not dag.get_task("group.fn_pass").on_failure_callback
+
+
+def test_unmapping_a_stub_does_not_reject_what_it_inherited():
+    """Unmapping passes what a mapped stub inherited from ``default_args`` as its own arguments."""
+    with DAG("test_mapped_stub_default_args", default_args={"on_failure_callback": fn_callback}) as dag:
+
+        @stub
+        def mapped(x): ...
+
+        mapped.expand(x=[1])
+
+    dag.get_task("mapped").unmap({"op_kwargs": {"x": 1}})
 
 
 def fn_extract(): ...

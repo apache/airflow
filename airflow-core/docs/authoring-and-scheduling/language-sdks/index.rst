@@ -336,8 +336,8 @@ Stub tasks
 ~~~~~~~~~~
 
 A stub task is declared with the :func:`@task.stub <airflow.sdk.task.stub>` decorator. Since it is still a
-Python task declaration, every parameter available on a normal Dag or task applies. Task dependencies are also
-defined in the Python Dag file. The scheduler treats a stub like any other task.
+Python task declaration, the parameters available on a normal Dag or task apply, except the ones noted below.
+Task dependencies are also defined in the Python Dag file. The scheduler treats a stub like any other task.
 
 .. code-block:: python
 
@@ -369,6 +369,15 @@ defined in the Python Dag file. The scheduler treats a stub like any other task.
 
 The ``queue`` parameter determines which coordinator handles the task. Any other ``@task`` keyword argument is
 stored on the task instance and honored by Airflow's scheduler and worker as usual.
+
+Task callbacks (``on_execute_callback``, ``on_success_callback``, ``on_failure_callback``,
+``on_retry_callback`` and ``on_skipped_callback``) and ``email`` are the exception: the runtime that executes
+a stub task's handler runs no Python callback and sends no email. Passing one of them to ``@task.stub`` fails
+the Dag import. One that a stub task inherits from ``default_args`` is dropped, with a warning when the Dag
+file is parsed; pass ``None`` for it to ``@task.stub`` to silence the warning. A mapped stub task
+(``.expand()`` or ``.expand_kwargs()``) only rejects what is passed to ``@task.stub`` itself: it keeps what it
+inherits from ``default_args`` or gets through ``.override()``, without a warning. The Dag's own callbacks are
+not affected.
 
 A stub task that sets no ``execution_timeout`` uses the
 :ref:`[core] default_task_execution_timeout <config:core__default_task_execution_timeout>` of the worker that
