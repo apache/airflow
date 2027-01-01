@@ -400,6 +400,8 @@ class TestDagCommands:
             assert dag_command.next_execution(args, api_client=api_client) is None
             return capsys.readouterr()
 
+        # The fixture dump above can log a Pydantic warning to stdout.
+        capsys.readouterr()
         plain = run_command("-o", "plain")
         structured = run_command(*output_args)
         assert parse_output(structured.out) == []
