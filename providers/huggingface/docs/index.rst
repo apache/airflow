@@ -35,6 +35,7 @@ Supported capabilities
 * Synchronous publication of materialized or streamed datasets with the Hub
   commit SHA and URL in results.
 * ``hf://datasets/<repo_id>`` assets and OpenLineage conversion.
+* :ref:`huggingface-bucket-reads` with ``ObjectStoragePath``.
 
 ``StreamDatasetOperator`` lazily transforms and filters an ``IterableDataset``
 and publishes it directly to the Hub. Datasets uploads Parquet shards
