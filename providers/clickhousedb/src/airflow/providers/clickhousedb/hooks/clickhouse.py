@@ -89,6 +89,13 @@ def _build_client_name(custom: str | None = None) -> str:
     return name
 
 
+def _to_bool(value: Any) -> bool:
+    """Read a boolean extra, which arrives as a string when the connection is defined as a URI."""
+    if isinstance(value, str) and value.strip().lower() in ("false", "0"):
+        return False
+    return bool(value)
+
+
 def _uses_session_per_connection(client_kwargs: dict[str, Any]) -> bool:
     """
     Return whether :meth:`ClickHouseHook.get_conn` should open a session per connection.
@@ -320,9 +327,9 @@ class ClickHouseHook(DbApiHook):
                 "username": conn.login or "default",
                 "password": conn.password or "",
                 "database": self.database or conn.schema or "default",
-                "secure": bool(extra.get("secure", False)),
+                "secure": _to_bool(extra.get("secure", False)),
                 # A null or empty ``verify`` (untouched connection form field) keeps the default of True.
-                "verify": extra.get("verify") in (None, "") or bool(extra["verify"]),
+                "verify": extra.get("verify") in (None, "") or _to_bool(extra["verify"]),
             }
         )
 
@@ -470,9 +477,9 @@ class ClickHouseHook(DbApiHook):
         database = self.database or conn.schema or "default"
 
         params: dict[str, str] = {}
-        if extra.get("secure", False):
+        if _to_bool(extra.get("secure", False)):
             params["secure"] = "true"
-        if extra.get("verify") not in (None, "") and not extra["verify"]:
+        if extra.get("verify") not in (None, "") and not _to_bool(extra["verify"]):
             params["verify"] = "false"
         for key in _OPTIONAL_CLIENT_KWARGS:
             if extra.get(key) is not None:
