@@ -243,7 +243,7 @@ def get_facets_from_bq_table_for_given_fields(
 
     if table.external_data_configuration:
         symlinks = get_namespace_name_from_source_uris(table.external_data_configuration.source_uris)
-        facets["symlink"] = SymlinksDatasetFacet(
+        facets["symlinks"] = SymlinksDatasetFacet(
             identifiers=[
                 Identifier(
                     namespace=namespace, name=name, type="file" if namespace.startswith("gs://") else "table"
