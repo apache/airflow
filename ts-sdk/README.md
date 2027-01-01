@@ -162,7 +162,7 @@ Generated from capabilities.yaml by the update-ts-sdk-readme-matrix prek hook: e
 | state: `success` | MUST | ✓ | 3.4.0 | 1.0.0 |  |
 | state: `failed` | MUST | ✓ | 3.4.0 | 1.0.0 |  |
 | state: `up_for_retry` | MUST | ✓ | 3.4.0 | 1.0.0 | RetryTask |
-| state: `skipped` | SHOULD | ✓ | 3.4.0 | 1.0.0 | triggerDagRun with skipWhenAlreadyExists only |
+| state: `skipped` | SHOULD | ✓ | 3.4.0 | 1.0.0 | A handler that throws SkipError, or triggerDagRun with skipWhenAlreadyExists |
 | state: `deferred` | MAY | ✓ | 3.4.0 | 1.0.0 | triggerDagRun with deferrable only |
 | state: `up_for_reschedule` | MAY | ✗ | – | – | runtime does not emit RescheduleTask yet |
 | state: `awaiting_input` | MAY | ✓ | 3.4.0 | 1.0.0 | approval() / hitl() in a Dag definition |
