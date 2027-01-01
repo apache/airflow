@@ -19,7 +19,7 @@
 
 # Performance harness
 
-A scratch environment for measuring a scheduler or executor-path change under load, inside
+A scratch environment for measuring a scheduler, executor-path or triggerer change under load, inside
 breeze. The test starts an API server, Celery workers and a scheduler as its own subprocesses,
 creates a backlog of queued Dag runs and measures how long the deployment takes to finish running them,
 once with the code of a base checkout (`original_code`) and once with the code of this checkout (`new_code`). While the Dag runs are active,
@@ -203,6 +203,36 @@ pytest airflow-core/tests/integration/performance/test_in_flight_runs_perf.py -s
 
 `perf_dag` takes `PERF_TEST__DAG_RUN_COUNT` and `PERF_TEST__MAPPED_TASK_COUNT`, as above. The dashboard's
 scheduler loop duration and scheduler CPU show the cost per loop.
+
+## The triggerer load
+
+`test_triggerer.py` loads the triggerer instead of the scheduler, with one or more `airflow triggerer`
+processes next to the deployment above. Its Dags are in `trigger_dags/`, a folder of their own because
+`create_runs` serializes every Dag in its folder:
+
+- `perf_trigger_dag`: 50 deferred tasks per run. The scheduler defers them without a worker
+  (`start_from_trigger`), their triggers are due evenly over a window after the run started, and they resume
+  on a worker.
+- `perf_deadline_dag`: a 400-task Dag whose runs miss a deadline while a deferred task holds them, so each
+  run runs one callback in the triggerer.
+- `perf_asset_watcher_dag`: 200 asset watchers. The test creates the files they watch, so each fires once.
+
+| Setting                  | Default | Override                             | Effect                                                         |
+|--------------------------|---------|--------------------------------------|----------------------------------------------------------------|
+| `dag_run_count`          | `40`    | `PERF_TEST__DAG_RUN_COUNT`           | Runs of `perf_trigger_dag`, 50 deferred tasks each.            |
+| `deadline_dag_run_count` | `20`    | `PERF_TEST__DEADLINE_DAG_RUN_COUNT`  | Runs of `perf_deadline_dag`, one deadline callback each.       |
+| `fire_after_seconds`     | `60`    | `PERF_TEST__FIRE_AFTER_SECONDS`      | When the first trigger of a run is due, after the run started. |
+| `fire_window_seconds`    | `120`   | `PERF_TEST__FIRE_WINDOW_SECONDS`     | The window over which a run's triggers are due.                |
+| `timeout_seconds`        | `3600`  | `PERF_TEST__TIMEOUT_SECONDS`         | Give up on a test case after this.                             |
+| `triggerer_count`        | `1`     | `PERF_TEST__TRIGGERER_COUNT`         | Triggerer processes; class-level, like the profile.            |
+
+At the end of each test case it prints when every deferred task had a triggerer, how long after its
+trigger was due each task resumed, the triggerers' CPU time and peak memory, and the statements the
+triggerers ran against the metadata DB with their execution time and the slowest ones. The statements
+come from `pg_stat_statements`: the triggerers connect as their own database role, `perf_triggerer`, so the
+scheduler's and the API server's statements are not counted. The first run loads `pg_stat_statements`,
+which restarts Postgres like raising the connection limit does. The dashboard shows the triggerers' CPU and
+memory next to the other processes.
 
 ## Adjusting the harness
 
