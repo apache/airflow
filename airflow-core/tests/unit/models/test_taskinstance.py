@@ -133,6 +133,7 @@ from airflow.serialization.definitions.baseoperator import SerializedBaseOperato
 from airflow.serialization.definitions.dag import SerializedDAG
 from airflow.serialization.encoders import encode_deadline_reference, ensure_serialized_asset
 from airflow.serialization.serialized_objects import OperatorSerialization, create_scheduler_operator
+from airflow.task.priority_strategy import _DownstreamPriorityWeightStrategy
 from airflow.ti_deps.dep_context import DepContext
 from airflow.ti_deps.dependencies_deps import REQUEUEABLE_DEPS, RUNNING_DEPS
 from airflow.ti_deps.dependencies_states import RUNNABLE_STATES
@@ -6839,6 +6840,54 @@ def test_insert_mapping_carries_is_stub(dag_maker, session, is_stub):
     )
 
     assert mapping["is_stub"] is is_stub
+
+
+@pytest.mark.db_test
+@mock.patch.object(_DownstreamPriorityWeightStrategy, "get_weight", autospec=True, return_value=7)
+def test_insert_mapping_evaluates_priority_weight_once(mock_get_weight, dag_maker, session):
+    with dag_maker("test_insert_mapping_priority_weight"):
+        EmptyOperator(task_id="t1")
+    session.flush()
+
+    mapping = TaskInstance.insert_mapping(
+        run_id="test_run",
+        task=create_scheduler_operator(dag_maker.dag.get_task("t1")),
+        dag_version_id=None,
+        dag_run=mock.MagicMock(spec=DagRun, context_carrier=new_dagrun_trace_carrier()),
+    )
+
+    assert mapping["priority_weight"] == 7
+    mock_get_weight.assert_called_once()
+
+
+@pytest.mark.db_test
+@pytest.mark.parametrize("bulk", [True, False])
+@mock.patch.object(_DownstreamPriorityWeightStrategy, "get_weight", autospec=True)
+def test_weight_rule_sees_complete_task_instance(mock_get_weight, dag_maker, session, bulk):
+    seen = []
+
+    def get_weight(_, ti):
+        seen.append((ti.id is not None, ti.max_tries, ti.dag_version_id))
+        return 1
+
+    mock_get_weight.side_effect = get_weight
+    with dag_maker("test_weight_rule_task_instance"):
+        EmptyOperator(task_id="t1", retries=3)
+    session.flush()
+    dag_version_id = uuid6.uuid7()
+    kwargs = {
+        "run_id": "test_run",
+        "task": create_scheduler_operator(dag_maker.dag.get_task("t1")),
+        "dag_version_id": dag_version_id,
+    }
+
+    if bulk:
+        dag_run = mock.MagicMock(spec=DagRun, context_carrier=new_dagrun_trace_carrier())
+        TaskInstance.insert_mapping(**kwargs, dag_run=dag_run)
+    else:
+        TaskInstance(**kwargs)
+
+    assert seen == [(True, 3, dag_version_id)]
 
 
 @pytest.mark.db_test
