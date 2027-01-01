@@ -50,7 +50,6 @@ type HITLResponseFormProps = {
 export const HITLResponseForm = ({ hitlDetail, namespace = "hitl", onResponded }: HITLResponseFormProps) => {
   const { t: translate } = useTranslation("hitl");
   const [errors, setErrors] = useState<boolean>(false);
-  const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const { paramsDict } = useParamStore(namespace);
   // The request this form was loaded for. The server refuses the answer if the task has asked again since.
   const loadedCreatedAt = useRef(hitlDetail.created_at);
@@ -65,19 +64,16 @@ export const HITLResponseForm = ({ hitlDetail, namespace = "hitl", onResponded }
   const shouldRenderOptionButton =
     hitlDetail.options.length <= 4 && !hitlDetail.multiple && preloadedHITLOptions.length === 0;
 
-  const isPending = isHITLPending(hitlDetail.task_instance.state);
+  const isAwaitingResponse = isHITLPending(hitlDetail.task_instance.state) && !hitlDetail.response_received;
 
   const chosenOptionsValue = paramsDict.chosen_options?.value;
   const isChosenOptionsEmpty = Array.isArray(chosenOptionsValue)
     ? chosenOptionsValue.length === 0
     : chosenOptionsValue === undefined || chosenOptionsValue === null || chosenOptionsValue === "";
   const isSelectionMissing =
-    !(shouldRenderOptionButton || isApprovalTask) &&
-    isPending &&
-    !hitlDetail.response_received &&
-    isChosenOptionsEmpty;
+    !(shouldRenderOptionButton || isApprovalTask) && isAwaitingResponse && isChosenOptionsEmpty;
 
-  const { updateHITLResponse } = useUpdateHITLDetail({
+  const { isPending: isSubmitting, updateHITLResponse } = useUpdateHITLDetail({
     dagId: hitlDetail.task_instance.dag_id,
     dagRunId: hitlDetail.task_instance.dag_run_id,
     mapIndex: hitlDetail.task_instance.map_index,
@@ -87,12 +83,13 @@ export const HITLResponseForm = ({ hitlDetail, namespace = "hitl", onResponded }
     taskId: hitlDetail.task_instance.task_id,
   });
 
+  const isReadOnly = !isAwaitingResponse || isSubmitting;
+  const isSubmitDisabled = isReadOnly || errors || isSelectionMissing;
+
   const handleSubmit = (option?: string) => {
-    if (errors || isSubmitting || isSelectionMissing) {
+    if (isSubmitDisabled) {
       return;
     }
-
-    setIsSubmitting(true);
 
     try {
       const formData = getHITLFormData(paramsDict, option);
@@ -101,8 +98,6 @@ export const HITLResponseForm = ({ hitlDetail, namespace = "hitl", onResponded }
     } catch {
       setErrors(true);
     }
-
-    setIsSubmitting(false);
   };
 
   return (
@@ -122,14 +117,14 @@ export const HITLResponseForm = ({ hitlDetail, namespace = "hitl", onResponded }
             })}
           </Text>
         </>
-      ) : isPending && (hitlDetail.defaults?.length ?? 0) > 0 ? (
+      ) : isAwaitingResponse && (hitlDetail.defaults?.length ?? 0) > 0 ? (
         <Text color="fg.muted" data-testid="hitl-timeout-default" fontSize="sm">
           {translate("response.defaultOnTimeout", { options: hitlDetail.defaults?.join(", ") })}
         </Text>
       ) : undefined}
       <Box mb={4} mt={4} overflow="visible">
         <FlexibleForm
-          disabled={!isPending || hitlDetail.response_received}
+          disabled={isReadOnly}
           flexFormDescription={hitlDetail.body ?? undefined}
           flexibleFormDefaultSection={hitlDetail.subject}
           initialParamsDict={{
@@ -150,7 +145,7 @@ export const HITLResponseForm = ({ hitlDetail, namespace = "hitl", onResponded }
               <Button
                 colorPalette={isHighlightOption(option, hitlDetail, preloadedHITLOptions) ? "brand" : "gray"}
                 data-testid={`hitl-option-${option}`}
-                disabled={errors || isSubmitting || !isPending || hitlDetail.response_received}
+                disabled={isSubmitDisabled}
                 key={option}
                 onClick={() => handleSubmit(option)}
                 variant={isHighlightOption(option, hitlDetail, preloadedHITLOptions) ? "solid" : "subtle"}
@@ -165,11 +160,7 @@ export const HITLResponseForm = ({ hitlDetail, namespace = "hitl", onResponded }
                   {translate("response.selectAtLeastOne")}
                 </Text>
               ) : undefined}
-              <Button
-                disabled={errors || isSubmitting || !isPending || isSelectionMissing}
-                loading={isSubmitting}
-                onClick={() => handleSubmit()}
-              >
+              <Button disabled={isSubmitDisabled} loading={isSubmitting} onClick={() => handleSubmit()}>
                 <FiSend /> {translate("response.respond")}
               </Button>
             </>

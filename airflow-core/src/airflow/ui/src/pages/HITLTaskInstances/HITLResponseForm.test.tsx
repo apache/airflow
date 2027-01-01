@@ -22,12 +22,13 @@ import "@testing-library/jest-dom/vitest";
 import { fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { CancelablePromise } from "openapi/requests/core/CancelablePromise";
 import { TaskInstanceService } from "openapi/requests/services.gen";
 import type { HITLDetailHistory, TaskInstanceHistoryResponse } from "openapi/requests/types.gen";
 
 import { toaster } from "src/system-components";
 
-import type { useUpdateHITLDetail as UseUpdateHITLDetail } from "src/queries/useUpdateHITLDetail";
+import { useUpdateHITLDetail } from "src/queries/useUpdateHITLDetail";
 import { Wrapper } from "src/utils/Wrapper";
 
 import { HITLResponseForm } from "./HITLResponseForm";
@@ -45,7 +46,7 @@ vi.mock("react-i18next", () => ({
 const { updateHITLResponse } = vi.hoisted(() => ({ updateHITLResponse: vi.fn() }));
 
 vi.mock("src/queries/useUpdateHITLDetail", () => ({
-  useUpdateHITLDetail: () => ({ updateHITLResponse }),
+  useUpdateHITLDetail: vi.fn(() => ({ isPending: false, updateHITLResponse })),
 }));
 
 // ---------------------------------------------------------------------------
@@ -302,10 +303,47 @@ describe("HITLResponseForm – multiple requires a selection", () => {
   });
 });
 
+const loadHITLQuery = () =>
+  vi.importActual<{ useUpdateHITLDetail: typeof useUpdateHITLDetail }>("src/queries/useUpdateHITLDetail");
+
+describe("HITLResponseForm – submission in progress", () => {
+  it.each([
+    { mode: "approval", multiple: false, options: ["Approve", "Reject"] },
+    { mode: "multiple choice", multiple: true, options: ["A", "B"] },
+  ])("blocks another $mode response until a failed request settles", async ({ multiple, options }) => {
+    const { useUpdateHITLDetail: useRealUpdateHITLDetail } = await loadHITLQuery();
+
+    vi.mocked(useUpdateHITLDetail).mockImplementation(useRealUpdateHITLDetail);
+    vi.spyOn(toaster, "create").mockImplementation(() => "toast-id");
+    let rejectResponse: ((reason: unknown) => void) | undefined;
+    const update = vi.spyOn(TaskInstanceService, "updateHitlDetail").mockReturnValue(
+      new CancelablePromise((_, reject) => {
+        rejectResponse = reject;
+      }),
+    );
+
+    renderForm(options, { multiple });
+    if (multiple) {
+      selectOption("B");
+    }
+    const submit = screen.getByRole("button", { name: multiple ? /response\.respond/u : "Approve" });
+    const other = multiple ? screen.getByRole("combobox") : screen.getByRole("button", { name: "Reject" });
+
+    fireEvent.click(submit);
+    await waitFor(() => expect(submit).toBeDisabled());
+    await waitFor(() => expect(other).toBeDisabled());
+    expect(update).toHaveBeenCalledTimes(1);
+    fireEvent.click(multiple ? submit : other);
+
+    rejectResponse?.({ message: "Service unavailable", status: 503 });
+    await waitFor(() => expect(submit).toBeEnabled());
+    await waitFor(() => expect(other).toBeEnabled());
+    expect(update).toHaveBeenCalledTimes(1);
+  });
+});
+
 const submitRejectedAnswer = async (rejection: unknown) => {
-  const { useUpdateHITLDetail: useRealUpdateHITLDetail } = await vi.importActual<{
-    useUpdateHITLDetail: typeof UseUpdateHITLDetail;
-  }>("src/queries/useUpdateHITLDetail");
+  const { useUpdateHITLDetail: useRealUpdateHITLDetail } = await loadHITLQuery();
 
   vi.spyOn(TaskInstanceService, "updateHitlDetail").mockRejectedValue(rejection);
   const createToast = vi.spyOn(toaster, "create").mockImplementation(() => "toast-id");
