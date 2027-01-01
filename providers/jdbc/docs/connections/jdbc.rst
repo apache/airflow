@@ -31,10 +31,11 @@ Host (required)
 Schema (required)
     Specify the database name to be used in.
 
-Login (required)
-    Specify the user name to connect to.
+Login (optional)
+    Specify the user name to connect to. Leave it empty if the JDBC URL contains the credentials or the
+    database does not need them.
 
-Password (required)
+Password (optional)
     Specify the password to connect to.
 
 Port (optional)
