@@ -196,7 +196,6 @@ def create_loop(
     ):
         raise TypeError("until must be synchronous")
     group = LoopTaskGroup(
-        add_suffix_on_collision=True,
         **factory.tg_kwargs,
         max_iterations=max_iterations,
         has_until=until is not None,

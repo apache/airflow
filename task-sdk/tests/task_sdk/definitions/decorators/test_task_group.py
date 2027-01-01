@@ -33,6 +33,7 @@ from airflow.sdk.definitions._internal.expandinput import (
     MappedArgument,
 )
 from airflow.sdk.definitions.taskgroup import MappedTaskGroup
+from airflow.sdk.exceptions import DuplicateTaskIdFound
 
 
 class _CallableUntil:
@@ -148,6 +149,40 @@ def test_loop_after_partial_and_override_in_either_order_does_not_warn(partial_f
 
     assert pipeline.get_task("refine.terminal")
     assert [str(warning.message) for warning in recorded if "never mapped" in str(warning.message)] == []
+
+
+@pytest.mark.parametrize("mode", ["plain", "mapped", "loop"])
+def test_task_group_honors_explicit_suffix_option(mode):
+    @task_group(add_suffix_on_collision=False)
+    def body(value=1):
+        EmptyOperator(task_id="terminal")
+
+    def create_group(factory):
+        if mode == "loop":
+            return factory.loop(max_iterations=2)
+        if mode == "mapped":
+            return factory.expand(value=[1])
+        return factory()
+
+    with DAG("test_dag", schedule=None):
+        assert create_group(body).group_id == "body"
+        with pytest.raises(DuplicateTaskIdFound):
+            create_group(body)
+        assert create_group(body.override(add_suffix_on_collision=True)).group_id == "body__1"
+
+
+def test_reused_task_group_decorator_keeps_function_names():
+    decorate = task_group(tooltip="Shared tooltip")
+
+    @decorate
+    def first(): ...
+
+    @decorate
+    def second(): ...
+
+    with DAG("test_dag", schedule=None):
+        assert first().group_id == "first"
+        assert second().group_id == "second"
 
 
 def test_task_group_with_overridden_kwargs():
