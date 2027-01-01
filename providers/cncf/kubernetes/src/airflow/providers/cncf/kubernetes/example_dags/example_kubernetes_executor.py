@@ -28,7 +28,7 @@ sidecar tasks. It is also run by ``kubernetes-tests``, which waits for ``start_t
 succeed, so keep the ``dag_id`` and ``start_task`` when changing it.
 
 Prerequisites: the KubernetesExecutor, and the ``kubernetes`` package, which the ``cncf.kubernetes``
-provider installs. The sidecar task pulls the ``ubuntu`` image.
+provider installs. The sidecar task pulls the ``ubuntu:24.04`` image.
 """
 
 from __future__ import annotations
@@ -119,7 +119,7 @@ with DAG(
                     ),
                     k8s.V1Container(
                         name="sidecar",
-                        image="ubuntu",
+                        image="ubuntu:24.04",
                         args=['echo "retrieved from mount" > /shared/test.txt'],
                         command=["bash", "-cx"],
                         volume_mounts=[k8s.V1VolumeMount(mount_path="/shared/", name="shared-empty-dir")],
