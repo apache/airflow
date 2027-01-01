@@ -56,6 +56,10 @@ data:
     {{- end }}
     {{ end }}
 
+  {{- if .Values.createPoolsJob.enabled }}
+  pools.json: {{ .Values.createPoolsJob.pools | toJson | quote }}
+  {{- end }}
+
   {{- if .Values.airflowLocalSettings }}
   airflow_local_settings.py: |-
     {{- tpl .Values.airflowLocalSettings . | nindent 4 }}

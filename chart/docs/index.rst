@@ -154,7 +154,7 @@ The command removes all the Kubernetes components associated with the chart and 
 Installing the Helm Chart with Argo CD, Flux, Rancher or Terraform
 ------------------------------------------------------------------
 
-When installing the chart using Argo CD, Flux, Rancher or Terraform, you **must** set the four following values, or your application
+When installing the chart using Argo CD, Flux, Rancher or Terraform, you **must** set the following values, or your application
 will not start as the migrations will not be run:
 
 .. code-block:: yaml
@@ -168,6 +168,8 @@ will not start as the migrations will not be run:
      applyCustomEnv: false
 
 This is so these CI/CD services can perform updates without issues and preserve the immutability of Kubernetes Job manifests.
+
+If ``createPoolsJob.enabled`` is set to ``true``, also set ``createPoolsJob.useHelmHooks`` to ``false``.
 
 .. note::
 

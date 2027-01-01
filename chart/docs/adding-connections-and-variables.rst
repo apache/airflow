@@ -16,8 +16,8 @@
     under the License.
 
 
-Adding Connections, Variables and Environment Variables
-=======================================================
+Adding Connections, Variables, Pools and Environment Variables
+==============================================================
 
 You can programmatically add Connections, Variables and arbitrary Environment Variables to your
 Airflow deployment using the Helm Chart.
@@ -87,3 +87,27 @@ You can also utilize ``extraEnv`` and ``extraEnvFrom`` if you need the name or v
      '{{ .Release.Name }}-airflow-variables':
        data: |
          AIRFLOW_VAR_HELLO_MESSAGE: "Hi!"
+
+Pools
+-----
+
+The chart can create or update Airflow pools after installation and upgrades. Pools that are not
+listed in ``createPoolsJob.pools`` remain unchanged.
+
+.. code-block:: yaml
+   :caption: override.yaml
+
+   createPoolsJob:
+     enabled: true
+     pools:
+       default_pool:
+         slots: 128
+         description: Default pool
+         include_deferred: false
+       unlimited_pool:
+         slots: -1
+         description: Pool with unlimited slots
+
+The pool initialization job uses Helm hooks by default. For GitOps deployments, set
+``createPoolsJob.useHelmHooks`` to ``false`` and configure the deployment system to rerun the job
+when its configuration changes.

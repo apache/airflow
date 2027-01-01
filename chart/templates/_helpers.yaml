@@ -718,6 +718,10 @@ server_tls_key_file = /etc/pgbouncer/server.key
   {{- printf "%s/airflow.cfg" .Values.airflowHome | quote }}
 {{- end }}
 
+{{- define "airflow_pools_path" -}}
+  {{- printf "%s/pools.json" .Values.airflowHome | quote }}
+{{- end }}
+
 {{- define "airflow_webserver_config_path" -}}
   {{- printf "%s/webserver_config.py" .Values.airflowHome | quote }}
 {{- end }}
@@ -821,6 +825,11 @@ server_tls_key_file = /etc/pgbouncer/server.key
 {{/* Create the name of the create user job service account to use */}}
 {{- define "createUserJob.serviceAccountName" -}}
   {{- include "_serviceAccountName" (merge (dict "key" "createUserJob" "nameSuffix" "create-user-job") .) -}}
+{{- end }}
+
+{{/* Create the name of the create pools job service account to use */}}
+{{- define "createPoolsJob.serviceAccountName" -}}
+  {{- include "_serviceAccountName" (merge (dict "key" "createPoolsJob" "nameSuffix" "create-pools-job") .) -}}
 {{- end }}
 
 {{/* Create the name of the migrate database job service account to use */}}
