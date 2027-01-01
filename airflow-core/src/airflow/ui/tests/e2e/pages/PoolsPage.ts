@@ -63,12 +63,17 @@ export class PoolsPage extends BasePage {
     await expect(saveButton).toBeEnabled({ timeout: 5000 });
 
     const responsePromise = this.page.waitForResponse(
-      (response) => response.url().includes("/api/v2/pools") && response.request().method() === "POST",
+      (response) =>
+        new URL(response.url()).pathname.endsWith("/api/v2/pools") &&
+        response.request().method() === "POST" &&
+        (response.request().postDataJSON() as { name: string }).name === name,
       { timeout: 10_000 },
     );
 
     await saveButton.click();
-    await responsePromise;
+    const created = await responsePromise;
+
+    expect([200, 201]).toContain(created.status());
   }
 
   public async deletePool(poolName: string): Promise<void> {
@@ -84,12 +89,16 @@ export class PoolsPage extends BasePage {
     const confirmDeleteButton = confirmDialog.getByRole("button", { name: "Delete" });
 
     const responsePromise = this.page.waitForResponse(
-      (response) => response.url().includes("/api/v2/pools") && response.request().method() === "DELETE",
+      (response) =>
+        new URL(response.url()).pathname.endsWith(`/api/v2/pools/${encodeURIComponent(poolName)}`) &&
+        response.request().method() === "DELETE",
       { timeout: 10_000 },
     );
 
     await confirmDeleteButton.click();
-    await responsePromise;
+    const deletion = await responsePromise;
+
+    expect(deletion.status()).toBe(204);
   }
 
   public async editPoolSlots(poolName: string, newSlots: number): Promise<void> {
@@ -121,7 +130,7 @@ export class PoolsPage extends BasePage {
   }
 
   public getPoolCard(poolName: string): Locator {
-    return this.cardList.locator("div").filter({ hasText: poolName }).first();
+    return this.cardList.getByTestId(`pool-card-${poolName}`);
   }
 
   public async navigate(): Promise<void> {
@@ -133,39 +142,27 @@ export class PoolsPage extends BasePage {
   }
 
   public async verifyPoolExists(poolName: string): Promise<void> {
-    const poolText = this.cardList.getByText(poolName, { exact: false });
-
-    await expect(poolText.first()).toBeVisible();
+    await expect(this.getPoolCard(poolName)).toBeVisible();
   }
 
   public async verifyPoolNotExists(poolName: string): Promise<void> {
-    const poolText = this.cardList.getByText(poolName, { exact: true });
-
-    await expect(poolText).toBeHidden();
+    await expect(this.getPoolCard(poolName)).toHaveCount(0);
   }
 
   public async verifyPoolsListDisplays(): Promise<void> {
     await expect(this.addPoolButton).toBeVisible();
     await expect(this.cardList).toBeVisible();
-
-    const defaultPoolCard = this.cardList.getByText("default_pool", { exact: false });
-
-    await expect(defaultPoolCard.first()).toBeVisible();
+    await this.verifyPoolExists("default_pool");
   }
 
   public async verifyPoolSlots(poolName: string, expectedSlots: number): Promise<void> {
-    const slotsText = this.cardList.getByText(`${poolName} (${expectedSlots} Slots)`, { exact: false });
-
-    await expect(slotsText.first()).toBeVisible();
+    await expect(this.getPoolCard(poolName)).toContainText(`${poolName} (${expectedSlots} Slots)`);
   }
 
   public async verifyPoolUsageDisplays(poolName: string): Promise<void> {
-    const poolCard = this.getPoolCard(poolName);
+    const usage = this.getPoolCard(poolName).getByTestId("pool-usage");
 
-    await expect(poolCard).toBeVisible();
-
-    const slotsText = poolCard.getByText("Slots", { exact: false });
-
-    await expect(slotsText.first()).toBeVisible();
+    await expect(usage).toBeVisible();
+    await expect(usage).toHaveText(/[0-9∞]/u);
   }
 }

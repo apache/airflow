@@ -26,7 +26,7 @@ test.describe("Pools Page", () => {
   const testPoolSlots = 10;
   const testPoolDescription = "E2E test pool";
   const updatedSlots = 25;
-  const createdPoolNames: Array<string> = [];
+  const createdPoolNames = new Set<string>();
 
   test.beforeAll(async ({ authenticatedRequest }) => {
     testPoolName = `test_pool_${uniqueRunId("pool")}`;
@@ -41,11 +41,12 @@ test.describe("Pools Page", () => {
       headers: { "Content-Type": "application/json" },
     });
 
-    expect([200, 201, 409]).toContain(response.status());
+    expect([200, 201]).toContain(response.status());
+    createdPoolNames.add(testPoolName);
   });
 
   test.afterAll(async ({ authenticatedRequest }) => {
-    for (const name of [testPoolName, ...createdPoolNames]) {
+    for (const name of createdPoolNames) {
       const response = await authenticatedRequest.delete(`/api/v2/pools/${encodeURIComponent(name)}`);
 
       if (response.status() !== 404 && !response.ok()) {
@@ -78,16 +79,15 @@ test.describe("Pools Page", () => {
 
   test("verify pool usage displays", async ({ poolsPage }) => {
     await poolsPage.navigate();
-    await poolsPage.verifyPoolUsageDisplays("default_pool");
+    await poolsPage.verifyPoolUsageDisplays(testPoolName);
   });
 
   test("create a new pool", async ({ poolsPage }) => {
     const poolName = `test_crud_pool_${uniqueRunId("crud")}`;
 
-    createdPoolNames.push(poolName);
-
     await poolsPage.navigate();
     await poolsPage.createPool(poolName, 5, "Created pool");
+    createdPoolNames.add(poolName);
     await poolsPage.navigate();
     await poolsPage.verifyPoolExists(poolName);
   });
@@ -95,15 +95,22 @@ test.describe("Pools Page", () => {
   test("delete pool", async ({ poolsPage }) => {
     const poolName = `test_del_pool_${uniqueRunId("del")}`;
 
-    // Create via API so we have a pool to delete via UI
-    await poolsPage.page.request.post("/api/v2/pools", {
+    const created = await poolsPage.page.request.post("/api/v2/pools", {
       data: { description: "To be deleted", include_deferred: false, name: poolName, slots: 5 },
       headers: { "Content-Type": "application/json" },
     });
 
+    expect([200, 201]).toContain(created.status());
+    createdPoolNames.add(poolName);
     await poolsPage.navigate();
     await poolsPage.verifyPoolExists(poolName);
     await poolsPage.deletePool(poolName);
+    await poolsPage.navigate();
+    await poolsPage.verifyPoolsListDisplays();
     await poolsPage.verifyPoolNotExists(poolName);
+    const deleted = await poolsPage.page.request.get(`/api/v2/pools/${encodeURIComponent(poolName)}`);
+
+    expect(deleted.status()).toBe(404);
+    createdPoolNames.delete(poolName);
   });
 });
