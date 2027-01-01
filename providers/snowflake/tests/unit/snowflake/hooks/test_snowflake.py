@@ -35,6 +35,7 @@ from packaging.version import Version
 from requests.exceptions import ConnectionError, HTTPError
 from snowflake.connector import SnowflakeConnection
 from snowflake.connector.cursor import SnowflakeCursor
+from snowflake.connector.errors import ProgrammingError
 
 from airflow.models import Connection
 from airflow.providers.common.compat.sdk import AirflowOptionalProviderFeatureException, timezone
@@ -1294,6 +1295,20 @@ class TestPytestSnowflakeHook:
         assert cur.execute.call_count == 2
         for call in cur.execute.call_args_list:
             assert "num_statements" not in call.kwargs
+
+    @mock.patch("airflow.providers.snowflake.hooks.snowflake.SnowflakeHook.get_conn", autospec=True)
+    def test_run_error_names_failed_statement(self, mock_conn):
+        """When a statement fails, the error has a note with its position and SQL."""
+        hook = SnowflakeHook()
+        cur = _create_cursor([])
+        cur.execute.side_effect = [cur, ProgrammingError("Object does not exist")]
+        mock_conn.return_value.cursor.return_value = cur
+
+        with pytest.raises(ProgrammingError) as exc_info:
+            hook.run("SELECT 1; SELECT * FROM missing; SELECT 3")
+
+        assert exc_info.value.__notes__ == ["Failed on statement 2: SELECT * FROM missing;"]
+        assert cur.execute.call_count == 2
 
     @mock.patch("airflow.providers.snowflake.hooks.snowflake.SnowflakeHook.get_conn", autospec=True)
     def test_run_sql_list_does_not_pass_num_statements(self, mock_conn):
