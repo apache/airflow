@@ -127,7 +127,13 @@ def next_execution(args, api_client=NEW_API_CLIENT) -> dict | None:
     next_exec_data = {field: response_dict[field] for field in _NEXT_EXECUTION_FIELDS}
 
     if all(value is None for value in next_exec_data.values()):
-        rich.print(f"[yellow]No upcoming run scheduled for Dag {args.dag_id}.[/yellow]")
+        structured = args.output in ("json", "yaml")
+        rich.print(
+            f"[yellow]No upcoming run scheduled for Dag {args.dag_id}.[/yellow]",
+            file=sys.stderr if structured else sys.stdout,
+        )
+        if structured:
+            AirflowConsole().print_as(data=[], output=args.output)
         return None
 
     result = next_exec_data
