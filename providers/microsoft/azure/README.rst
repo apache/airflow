@@ -61,7 +61,7 @@ PIP package                                 Version required
 ``azure-ai-projects``                       ``>=2.3.0``
 ``azure-common``                            ``>=1.1.28``
 ``azure-cosmos``                            ``>=4.16.1``
-``azure-mgmt-cosmosdb``                     ``>=9.9.0``
+``azure-mgmt-cosmosdb``                     ``>=10.0.0``
 ``azure-datalake-store``                    ``>=1.0.1``
 ``azure-identity``                          ``>=1.25.3``
 ``azure-keyvault-secrets``                  ``>=4.11.0``
