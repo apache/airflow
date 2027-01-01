@@ -379,34 +379,42 @@ def _clear_second_failure_from_another_session(
     """
     Clear the second task instance that ``session`` fails, from another session, the way the API does.
 
-    The clear starts while that failure's listeners run and they return once it waits for a lock that
-    ``session`` holds, or has finished. The returned list holds the clear's future.
+    The clear starts when that failure's listeners are called, and they run once it waits for a lock that
+    ``session`` holds. It must still be waiting when they return: a clear that finishes meanwhile was not
+    kept out by the failure. The returned list holds the clear's future.
     """
     clears: list[Future[None]] = []
     clearing_ids: list[int] = []
     failed: list[UUID] = []
+    finished = threading.Event()
     notify_failure = TaskInstance.notify_failure
 
     def clear(dag_id: str, run_id: str, ti_id: UUID) -> None:
-        with create_session(scoped=False) as clearing:
-            clearing_ids.append(_get_connection_id(clearing))
-            lock_dag_runs(clearing, [(dag_id, run_id)])
-            clear_task_instances(
-                list(clearing.scalars(select(TaskInstance).where(TaskInstance.id == ti_id))), clearing
-            )
+        try:
+            with create_session(scoped=False) as clearing:
+                clearing_ids.append(_get_connection_id(clearing))
+                lock_dag_runs(clearing, [(dag_id, run_id)])
+                clear_task_instances(
+                    list(clearing.scalars(select(TaskInstance).where(TaskInstance.id == ti_id))), clearing
+                )
+        finally:
+            finished.set()
 
     def clear_while_failing(ti: TaskInstance, error: str | None) -> None:
         failed.append(ti.id)
-        if len(failed) == 2:
-            failing_id = _get_connection_id(session)
-            clears.append(pool.submit(clear, ti.dag_id, ti.run_id, ti.id))
-            deadline = time.monotonic() + 30
-            while not clears[0].done() and not (
-                clearing_ids and _is_waiting_for_lock(clearing_ids[0], failing_id)
-            ):
-                assert time.monotonic() < deadline, "the clear neither finished nor waited for the failure"
-                time.sleep(0.2)
+        if len(failed) != 2:
+            notify_failure(ti, error)
+            return
+        failing_id = _get_connection_id(session)
+        clears.append(pool.submit(clear, ti.dag_id, ti.run_id, ti.id))
+        deadline = time.monotonic() + 30
+        while not (clearing_ids and _is_waiting_for_lock(clearing_ids[0], failing_id)):
+            assert not finished.is_set(), "the clear finished while the failure was being handled"
+            assert time.monotonic() < deadline, "the clear did not wait for the failure"
+            # MySQL refreshes information_schema.innodb_trx only after it has gone unread for 0.1 s.
+            finished.wait(0.2)
         notify_failure(ti, error)
+        assert not finished.is_set(), "the clear finished while the failure was being handled"
 
     mocker.patch.object(TaskInstance, "notify_failure", autospec=True, side_effect=clear_while_failing)
     return clears
@@ -2099,8 +2107,12 @@ class TestSchedulerJob:
 
         with ThreadPoolExecutor(max_workers=1) as pool:
             clears = _clear_second_failure_from_another_session(session, mocker, pool)
-            self.job_runner._process_executor_events(executor=executor, session=session)
-            session.commit()
+            try:
+                self.job_runner._process_executor_events(executor=executor, session=session)
+                session.commit()
+            finally:
+                # Before the pool waits for the clear, which waits for this session's locks.
+                session.rollback()
             clears[0].result(timeout=30)
 
         session.expire_all()
@@ -2127,10 +2139,14 @@ class TestSchedulerJob:
 
         with ThreadPoolExecutor(max_workers=1) as pool:
             clears = _clear_second_failure_from_another_session(session, mocker, pool)
-            self.job_runner._purge_task_instances_without_heartbeats(
-                self.job_runner._find_task_instances_without_heartbeats(session=session), session=session
-            )
-            session.commit()
+            try:
+                self.job_runner._purge_task_instances_without_heartbeats(
+                    self.job_runner._find_task_instances_without_heartbeats(session=session), session=session
+                )
+                session.commit()
+            finally:
+                # Before the pool waits for the clear, which waits for this session's locks.
+                session.rollback()
             clears[0].result(timeout=30)
 
         session.expire_all()
@@ -2238,6 +2254,89 @@ class TestSchedulerJob:
         session.expire_all()
         live_states = session.scalars(select(TaskInstance.state).where(TaskInstance.dag_id == dr.dag_id))
         assert list(live_states) == [State.UP_FOR_RETRY, State.UP_FOR_RETRY]
+
+    @pytest.mark.backend("postgres", "mysql")
+    @pytest.mark.parametrize("path", ["executor_event", "heartbeat_timeout"])
+    def test_failure_handling_defers_a_task_instance_whose_dag_run_is_locked(
+        self, dag_maker, session, mocker, path
+    ):
+        """
+        A failure whose Dag run another transaction holds is left untouched until the lock is released.
+
+        The task is unmapped, so neither the executor event batch nor the heartbeat scan locks its run first.
+        """
+        with dag_maker(dag_id="locked_dag_run_failure", serialized=True):
+            EmptyOperator(task_id="task", retries=1)
+        dr = dag_maker.create_dagrun()
+        executor = MockExecutor(do_update=False)
+        scheduler_job = Job()
+        session.add(scheduler_job)
+        session.flush()
+        self.job_runner = job_runner = SchedulerJobRunner(scheduler_job, executors=[executor])
+        ti = dr.get_task_instance("task", session=session)
+        ti.state = State.RUNNING
+        ti.try_number = 1
+        ti.queued_by_job_id = scheduler_job.id
+        ti.last_heartbeat_at = DEFAULT_DATE
+        events = {TaskInstanceUuid(ti.id): (State.FAILED, None)} if path == "executor_event" else {}
+        executor.event_buffer.update(events)
+        session.commit()
+        notify_failure = mocker.patch.object(TaskInstance, "notify_failure", autospec=True)
+        change_state = mocker.spy(executor, "change_state")
+        send_callback = mocker.spy(executor, "send_callback")
+        locked = threading.Event()
+        released = threading.Event()
+
+        def handle_failures() -> None:
+            if path == "executor_event":
+                job_runner._process_executor_events(executor=executor, session=session)
+            else:
+                job_runner._purge_task_instances_without_heartbeats(
+                    job_runner._find_task_instances_without_heartbeats(session=session), session=session
+                )
+            session.commit()
+
+        def lock_the_dag_run() -> None:
+            with create_session(scoped=False) as locking:
+                lock_dag_runs(locking, [(dr.dag_id, dr.run_id)])
+                locked.set()
+                # Bounded, so that a scheduler waiting for the lock gets through and fails below.
+                released.wait(15)
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            holder = pool.submit(lock_the_dag_run)
+            assert locked.wait(30), "the Dag run was not locked"
+            try:
+                handle_failures()
+                while_locked = {
+                    "states": list(
+                        session.scalars(select(TaskInstance.state).where(TaskInstance.dag_id == dr.dag_id))
+                    ),
+                    "events": dict(executor.event_buffer),
+                    "notifications": notify_failure.call_count,
+                    "executor cleanups": change_state.call_count,
+                    "callbacks": send_callback.call_count,
+                }
+            finally:
+                session.rollback()
+                released.set()
+            holder.result(timeout=30)
+
+        assert while_locked == {
+            "states": [State.RUNNING],
+            "events": events,
+            "notifications": 0,
+            "executor cleanups": 0,
+            "callbacks": 0,
+        }
+        handle_failures()
+        live_states = session.scalars(select(TaskInstance.state).where(TaskInstance.dag_id == dr.dag_id))
+        assert list(live_states) == [State.UP_FOR_RETRY]
+        assert notify_failure.call_count == 1
+        if path == "executor_event":
+            assert executor.event_buffer == {}
+        else:
+            assert (change_state.call_count, send_callback.call_count) == (1, 1)
 
     @mock.patch("airflow.jobs.scheduler_job_runner.TaskCallbackRequest")
     def test_process_executor_events_callback_for_removed_mapped_task(
