@@ -22,6 +22,8 @@
     },
     "favoriteState": "حالة التفضيل",
     "favoriteStatePlaceholder": "اختر حالة التفضيل…",
+    "hasAssetSchedule": "لديه جدولة قائمة على الأصول",
+    "hasImportErrors": "لديه أخطاء استيراد",
     "noTimetableTypesFound": "لم يتم العثور على أنواع جداول زمنية",
     "paused": {
       "active": "مفعّل",
@@ -96,6 +98,7 @@
       "downstream": "المهام اللاحقة",
       "existingTasks": "مسح المهام الحالية",
       "future": "المستقبل",
+      "includeDependentDags": "مسح المهام في Dags التابعة",
       "keepTaskState": "الاحتفاظ بحالة المهمة والاستئناف",
       "laterIterations": "التكرارات اللاحقة",
       "onlyFailed": "مسح المهام الفاشلة فقط",

@@ -28,6 +28,7 @@
         "lastParsed": "آخر تحليل",
         "parseDuration": "مدة التحليل"
       },
+      "importErrorForbidden": "ليس لديك إذن لقراءة خطأ الاستيراد هذا.",
       "importErrorGone": "لم يعد خطأ الاستيراد هذا مسجلاً. ربما تم إصلاحه بإعادة التحليل.",
       "neverParsed": "أبداً",
       "parsedFile_few": "ملفات محللة",
@@ -70,6 +71,50 @@
       }
     },
     "title": "المواعيد النهائية"
+  },
+  "triggers": {
+    "columns": {
+      "dagsAffected": "Dags المتأثرة",
+      "failures": "الإخفاقات",
+      "kind": "النوع",
+      "lastError": "آخر خطأ",
+      "lastEvent": "آخر حدث",
+      "status": "الحالة",
+      "triggerer": "المُطلِق",
+      "usedBy": "يستخدمه"
+    },
+    "detail": {
+      "firstFailedAt": "متعطّل منذ",
+      "lastFailedAt": "آخر فشل في",
+      "noReadableScheduledDags": "لا يوجد ما يمكنك قراءته",
+      "scheduledDags": "Dags المجدولة"
+    },
+    "filters": {
+      "triggererHostname": "اسم مضيف المُطلِق"
+    },
+    "forbidden": {
+      "description": "تُعرض المُحفِّزات لمن يستطيع رؤية ما تعمل من أجله: مثيلات المهام أو تشغيلات Dag، أو أصل تراقبه. لا يمكنك رؤية أيٍّ من ذلك.",
+      "title": "لا توجد مُحفِّزات لعرضها"
+    },
+    "kind": {
+      "asset_watcher": "مراقب الأصل",
+      "callback": "استدعاء رجعي",
+      "task": "مهمة"
+    },
+    "notFound": {
+      "backToList": "العودة إلى المُحفِّزات",
+      "description": "تُزال المُحفِّزات بمجرد إطلاقها أو انتهاء ما تعمل من أجله، لذا فمن المرجح أن هذا المُحفِّز قد انتهى.",
+      "title": "هذا المُحفِّز لم يعد موجوداً"
+    },
+    "status": {
+      "failing": "متعطّل",
+      "finished": "منتهٍ",
+      "orphaned": "غير مرتبط"
+    },
+    "statusHint": {
+      "finished": "فشل ولم يعد هناك ما يستخدمه. يُحتفظ به لفترة ثم يُحذف.",
+      "orphaned": "توقف المُطلِق الخاص به، وهو ينتظر أن يتولاه مُطلِق آخر."
+    }
   },
   "xcom": {
     "add": {
