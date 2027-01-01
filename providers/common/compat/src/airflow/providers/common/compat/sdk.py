@@ -127,7 +127,11 @@ if TYPE_CHECKING:
             RetryPolicy as RetryPolicy,
             RetryRule as RetryRule,
         )
-    from airflow.sdk import ResumableJobMixin as ResumableJobMixin, ResumeDecision as ResumeDecision
+    from airflow.sdk import (
+        ResumableJobMixin as ResumableJobMixin,
+        ResumeDecision as ResumeDecision,
+        StartedJob as StartedJob,
+    )
     from airflow.sdk.execution_time.context import (
         AIRFLOW_VAR_NAME_FORMAT_MAPPING as AIRFLOW_VAR_NAME_FORMAT_MAPPING,
         context_to_airflow_vars as context_to_airflow_vars,
@@ -350,6 +354,7 @@ _IMPORT_MAP: dict[str, str | tuple[str, ...]] = {
     # persist_job_id added on 3.3 and 3.4, and a stand-in that never resumes below 3.3.
     "ResumableJobMixin": "airflow.providers.common.compat._resumable_job_mixin",
     "ResumeDecision": ("airflow.sdk", "airflow.providers.common.compat._resumable_job_mixin"),
+    "StartedJob": ("airflow.sdk", "airflow.providers.common.compat._resumable_job_mixin"),
 }
 
 # Airflow 3-only exceptions (not available in Airflow 2)
