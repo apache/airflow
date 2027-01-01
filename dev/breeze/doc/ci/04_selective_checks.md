@@ -249,6 +249,8 @@ When unit tests run, selective checks narrow *which* test types execute, separat
   changed source file is left over after removing provider files, test files, UI files, etc. — i.e.
   something "core/other" changed — *all* core test types are added, because a core change can affect
   anything. In full mode, or when `uv.lock` changed, all core types run unconditionally.
+  A change to a provider's plugins adds `API` and `Other`, because core tests in those types expect
+  the exact set of plugins that all providers register.
 * **Provider test types** (`_get_providers_test_types_to_run`): empty on non-`main` branches. In full
   mode (or when dependencies were upgraded) → `Providers` (all). Otherwise selective checks compute the
   **affected providers** from the changed files and add their **direct upstream and downstream
@@ -292,6 +294,7 @@ representative examples (file → effect):
 | `README.md` only                                      | (almost) nothing                                                      | `.md`/`.txt` are text-non-doc; on a push this even skips full tests |
 | `airflow-core/docs/...rst`                            | `docs_build` (+ CI image)                                             | matches `DOC_FILES`; docs need the CI image to render |
 | `providers/amazon/.../s3.py`                          | unit tests with `Providers[amazon, …dependents]` + `Always`          | a provider file → only that provider and its direct dependents |
+| `providers/databricks/.../plugins/databricks_workflow.py` | as for any provider file, + the `API` and `Other` core test types | core tests expect the exact set of plugins that all providers register |
 | `airflow-core/src/airflow/jobs/scheduler_job_runner.py` | unit tests with **all** core test types                            | a core/other file → escape hatch runs all core types |
 | `uv.lock`, alone or with a provider or airflow-ctl `pyproject.toml` | unit tests with **all** core test types, Task SDK tests, `mypy-airflow-core` and `mypy-task-sdk`; no provider unit tests | a lock bump can upgrade a library that core or the Task SDK imports; the lock file alone does not make provider unit tests run |
 | `pyproject.toml`                                       | **full matrix, all versions**                                        | dependency surface changed → `_should_run_all_tests_and_versions` |
@@ -476,6 +479,8 @@ We have the following Groups of files for CI that determine which tests are run:
 * `shared/<dist>/**/*.py` - each `shared/<dist>` workspace member has its own `mypy-shared-<dist>`
   hook (selective-checks enumerates them at runtime)
 * `All Provider Yaml files` - all provider yaml files
+* `Provider plugin files` - Python files in the `plugins` package of a provider. All provider plugins
+  must be defined there; a breeze unit test checks it
 
 We have a number of `TEST_TYPES` that can be selectively disabled/enabled based on the
 content of the incoming PR. Usually they are limited to a sub-folder of the "tests" folder but there
@@ -697,6 +702,7 @@ are run in parallel - each within separate docker-compose project. Each `Non-DB`
 * The specific unit test type is enabled only if changed files match the expected patterns for each type
   (`API`, `CLI`, `WWW`, `Providers` etc.). The `Always` test type is added always if any unit
   tests are run. `Providers` tests are removed if current branch is different than `main`
+* If any `Provider plugin files` changed, the `API` and `Other` core test types are added
 * If there are no files left in sources after matching the test types and Kubernetes files,
   then apparently some Core/Other files have been changed. This automatically adds all test
   types to execute. This is done because changes in core might impact all the other test types.
