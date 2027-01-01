@@ -17,6 +17,7 @@
 # under the License.
 from __future__ import annotations
 
+from datetime import timedelta
 from unittest.mock import patch
 
 import pendulum
@@ -309,3 +310,40 @@ class TestDagCode:
 
         latest = DagCode.get_latest_dagcode(dag.dag_id, session=session)
         assert (latest.source_code, latest.language) == ("print('custom importer')", "custom_lang")
+
+    def _write_two_versions_with_older_version_updated_last(self, dag_maker, session):
+        with dag_maker("dag_code_two_versions", session=session) as dag:
+            pass
+        sync_dag_to_db(dag, session=session)
+        v1 = DagVersion.get_latest_version(dag.dag_id, session=session)
+        v2 = DagVersion.write_dag(
+            dag_id=dag.dag_id, bundle_name=v1.bundle_name, version_number=2, session=session
+        )
+        v2_code = DagCode(v2, dag.fileloc, "# version 2")
+        session.add(v2_code)
+        session.flush()
+        v1.dag_code.source_code = "# version 1"
+        v1.dag_code.source_code_hash = DagCode.dag_source_hash("# version 1")
+        v1.dag_code.last_updated = v2_code.last_updated + timedelta(hours=1)
+        session.commit()
+        return dag, v1.dag_code, v2_code
+
+    def test_code_returns_highest_version_number(self, dag_maker, session):
+        dag, _, v2_code = self._write_two_versions_with_older_version_updated_last(dag_maker, session)
+
+        assert DagCode.code(dag.dag_id, session=session) == "# version 2"
+        assert DagCode.get_latest_dagcode(dag.dag_id, session=session).id == v2_code.id
+
+    def test_update_source_code_updates_only_highest_version_number(self, dag_maker, session):
+        dag, v1_code, v2_code = self._write_two_versions_with_older_version_updated_last(dag_maker, session)
+
+        DagCode.update_source_code(
+            dag.dag_id,
+            dag.fileloc,
+            dag_source_code=DagSourceCode(source_code="# version 2 edited", language="python"),
+            session=session,
+        )
+        session.commit()
+        session.expire_all()
+
+        assert (v1_code.source_code, v2_code.source_code) == ("# version 1", "# version 2 edited")

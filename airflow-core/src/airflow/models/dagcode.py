@@ -32,6 +32,7 @@ from airflow._shared.timezones import timezone
 from airflow.configuration import conf
 from airflow.exceptions import DagCodeNotFound
 from airflow.models.base import ID_LEN, Base
+from airflow.models.dag_version import DagVersion
 from airflow.utils.file import open_maybe_zipped
 from airflow.utils.hashlib_wrapper import md5
 from airflow.utils.session import NEW_SESSION, provide_session
@@ -41,7 +42,6 @@ if TYPE_CHECKING:
     from sqlalchemy.orm import Session
     from sqlalchemy.sql import Select
 
-    from airflow.models.dag_version import DagVersion
     from airflow.sdk.importers import DagSourceCode  # noqa: SDK001
 
 log = logging.getLogger(__name__)
@@ -161,9 +161,7 @@ class DagCode(Base):
     @classmethod
     @provide_session
     def _get_code_from_db(cls, dag_id, *, session: Session = NEW_SESSION) -> str:
-        dag_code = session.scalar(
-            select(cls).where(cls.dag_id == dag_id).order_by(cls.last_updated.desc()).limit(1)
-        )
+        dag_code = cls.get_latest_dagcode(dag_id, session=session)
         if not dag_code:
             raise DagCodeNotFound()
         code = dag_code.source_code
@@ -186,7 +184,16 @@ class DagCode(Base):
         :param dag_id: The DAG ID.
         :return: The select object.
         """
-        return select(cls).where(cls.dag_id == dag_id).order_by(cls.last_updated.desc()).limit(1)
+        # Sort only the ids: sorting rows with the large source_code column can fail on MySQL with
+        # "Out of sort memory".
+        latest_dagcode_id = (
+            select(cls.id)
+            .join(DagVersion, cls.dag_version_id == DagVersion.id)
+            .where(cls.dag_id == dag_id)
+            .order_by(DagVersion.version_number.desc())
+            .limit(1)
+        )
+        return select(cls).where(cls.id == latest_dagcode_id.scalar_subquery())
 
     @classmethod
     @provide_session
