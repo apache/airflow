@@ -641,7 +641,7 @@ class DagRun(Base, LoggingMixin):
         else:
             # Transient run (e.g. built in memory in tests): use the in-memory relationships.
             versions = dict.fromkeys(list(self._historical_dag_versions) + list(self._ti_dag_versions))
-        return sorted((dv for dv in versions if dv is not None), key=lambda dv: dv.id)
+        return sorted((dv for dv in versions if dv is not None), key=lambda dv: dv.version_number)
 
     @property
     def version_number(self) -> int | None:

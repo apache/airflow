@@ -1889,6 +1889,21 @@ class TestDagRun:
         # the latest task instance dag_version
         assert dag_run.version_number == dag_v.version_number
 
+    def test_dag_run_dag_versions_sorted_by_version_number(self, dag_maker, session):
+        with dag_maker("test_dag_run_dag_versions_sorted", session=session):
+            EmptyOperator(task_id="empty") >> EmptyOperator(task_id="empty2")
+        dag_run = dag_maker.create_dagrun()
+        v1 = dag_run.created_dag_version
+        v2 = DagVersion(id=UUID(int=1), dag_id=dag_run.dag_id, version_number=2, bundle_name=v1.bundle_name)
+        session.add(v2)
+        session.flush()
+        assert v2.id < v1.id
+        dag_run.task_instances[1].dag_version_id = v2.id
+        session.flush()
+
+        assert [dv.version_number for dv in dag_run.dag_versions] == [1, 2]
+        assert dag_run.version_number == 2
+
     def test_dag_run_dag_versions_with_null_created_dag_version(self, dag_maker, session):
         """bundle_version alone must not hide TI versions when created_dag_version is None."""
         with dag_maker(

@@ -40,6 +40,7 @@ from airflow.models.serialized_dag import SerializedDagModel as SDM
 from airflow.providers.standard.operators.bash import BashOperator
 from airflow.providers.standard.operators.empty import EmptyOperator
 from airflow.providers.standard.operators.python import PythonOperator
+from airflow.providers.standard.operators.trigger_dagrun import TriggerDagRunOperator
 from airflow.sdk import DAG, Asset, AssetAlias, task as task_decorator
 from airflow.sdk.definitions.callback import AsyncCallback
 from airflow.sdk.definitions.deadline import (
@@ -536,6 +537,42 @@ class TestSerializedDagModel:
         session.execute(update(DagModel).where(DagModel.dag_id == dag_id).values(is_stale=True))
         dependencies = SDM.get_dag_dependencies(session=session)
         assert dag_id not in dependencies
+
+    @pytest.mark.parametrize(
+        "v1_created_after_v2",
+        [
+            pytest.param(timedelta(days=1), id="lower-version-created-later"),
+            pytest.param(timedelta(0), id="same-created-at"),
+        ],
+    )
+    def test_get_dependencies_uses_highest_version_number(self, v1_created_after_v2, dag_maker, session):
+        dag_id = "test_get_dependencies_latest_version"
+        with dag_maker(dag_id, session=session):
+            TriggerDagRunOperator(task_id="trigger", trigger_dag_id="triggered_by_v1")
+        # Give version 1 a task instance so the next change creates version 2.
+        dag_maker.create_dagrun()
+        with dag_maker(dag_id, session=session):
+            TriggerDagRunOperator(task_id="trigger", trigger_dag_id="triggered_by_v2")
+        v1 = DagVersion.get_version(dag_id, 1, session=session)
+        v2 = DagVersion.get_version(dag_id, 2, session=session)
+        session.execute(
+            update(SDM)
+            .where(SDM.dag_version_id == v1.id)
+            .values(created_at=v2.serialized_dag.created_at + v1_created_after_v2)
+        )
+        session.commit()
+
+        with mock.patch.object(
+            serialized_dag_module,
+            "_DagDependenciesResolver",
+            autospec=True,
+            side_effect=serialized_dag_module._DagDependenciesResolver,
+        ) as resolver:
+            dependencies = SDM.get_dag_dependencies(session=session)
+
+        assert [dep.target for dep in dependencies[dag_id]] == ["triggered_by_v2"]
+        # The result is keyed by dag_id, so a second row for the Dag would silently replace the first.
+        assert len(resolver.call_args.kwargs["dag_id_dependencies"]) == 1
 
     def test_get_dependencies_with_asset_ref(self, dag_maker, session):
         asset_name = "name"
