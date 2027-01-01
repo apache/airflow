@@ -343,6 +343,12 @@ Example of a parameterized Dag:
         dag=dag,
     )
 
+Using CLI
+^^^^^^^^^^^
+
+.. code-block:: bash
+
+    airflow dags trigger --conf '{"conf1": "value1"}' example_parameterized_dag
 
 **Note**: The parameters from ``dag_run.conf`` can only be used in a template field of an operator.
 
@@ -373,14 +379,6 @@ This allows clients to monitor the run in real time and optionally collect XCom 
 .. note::
 
    This feature is **experimental** and may change or be removed in future Airflow versions.
-
-Using CLI
-^^^^^^^^^^^
-
-.. code-block:: bash
-
-    airflow dags trigger --conf '{"conf1": "value1"}' example_parameterized_dag
-
 
 To Keep in Mind
 ''''''''''''''''
