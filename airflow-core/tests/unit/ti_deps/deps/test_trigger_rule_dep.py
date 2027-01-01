@@ -34,7 +34,7 @@ from airflow.models.dynamic_region import SENTINEL_REGION_ID, DynamicRegion
 from airflow.models.taskinstance import PAST_DEPENDS_MET, TaskInstance
 from airflow.models.xcom import XComModel
 from airflow.providers.standard.operators.empty import EmptyOperator
-from airflow.providers.standard.operators.python import PythonOperator
+from airflow.providers.standard.operators.python import BranchPythonOperator, PythonOperator
 from airflow.sdk import task, task_group
 from airflow.sdk.bases.operator import BaseOperator
 from airflow.sdk.definitions._internal.loop import create_loop
@@ -42,6 +42,9 @@ from airflow.task.trigger_rule import TriggerRule
 from airflow.ti_deps.dep_context import DepContext
 from airflow.ti_deps.deps.trigger_rule_dep import TriggerRuleDep, _UpstreamTIStates
 from airflow.utils.state import DagRunState, TaskInstanceState
+from airflow.utils.types import DagRunType
+
+from tests_common.test_utils.taskinstance import run_task_instance
 
 pytestmark = pytest.mark.db_test
 
@@ -2710,3 +2713,72 @@ class TestTriggerRuleUpstreamCountMemo:
         assert evolved.upstream_task_id_counts is dep_context.upstream_task_id_counts
         evolved.upstream_task_id_counts[("d", "r", frozenset({"u2"}))] = [("u2", 1)]
         assert ("d", "r", frozenset({"u2"})) in dep_context.upstream_task_id_counts
+
+
+def _run_branches(dag_maker, session, *branches):
+    dr = dag_maker.create_dagrun(run_type=DagRunType.MANUAL, state=DagRunState.RUNNING)
+    tis = {ti.task_id: ti for ti in dr.task_instances}
+    for branch in branches:
+        run_task_instance(tis[branch.task_id], branch)
+    return dr, tis
+
+
+def _schedulable_task_ids(dr, session):
+    return [ti.task_id for ti in dr.task_instance_scheduling_decisions(session=session).schedulable_tis]
+
+
+def test_join_is_not_run_by_a_branch_that_did_not_choose_it(dag_maker, session):
+    """The DAG from https://github.com/apache/airflow/issues/55187."""
+    with dag_maker(session=session):
+        branch1 = BranchPythonOperator(task_id="branch1", python_callable=lambda: "branch2")
+        branch2 = BranchPythonOperator(task_id="branch2", python_callable=lambda: "deadend")
+        deadend = EmptyOperator(task_id="deadend")
+        dummy = EmptyOperator(task_id="dummy")
+        join = EmptyOperator(task_id="join", trigger_rule=TriggerRule.NONE_FAILED_MIN_ONE_SUCCESS)
+        branch1 >> [join, branch2]
+        branch2 >> [deadend, dummy]
+        dummy >> join
+
+    dr, _ = _run_branches(dag_maker, session, branch1, branch2)
+
+    assert "join" not in _schedulable_task_ids(dr, session)
+
+
+def test_one_done_join_waits_for_the_chosen_path(dag_maker, session):
+    with dag_maker(session=session):
+        branch = BranchPythonOperator(task_id="branch", python_callable=lambda: "a")
+        a = EmptyOperator(task_id="a")
+        join = EmptyOperator(task_id="join", trigger_rule=TriggerRule.ONE_DONE)
+        branch >> [a, join]
+        a >> join
+
+    dr, tis = _run_branches(dag_maker, session, branch)
+    assert "join" not in _schedulable_task_ids(dr, session)
+
+    tis["a"].state = SUCCESS
+    session.merge(tis["a"])
+    session.flush()
+
+    assert "join" in _schedulable_task_ids(dr, session)
+
+
+@pytest.mark.parametrize(("a_state", "join_runs"), [(SKIPPED, False), (SUCCESS, True)])
+def test_join_after_two_branches(dag_maker, session, a_state, join_runs):
+    with dag_maker(session=session):
+        branch1 = BranchPythonOperator(task_id="branch1", python_callable=lambda: "a")
+        branch2 = BranchPythonOperator(task_id="branch2", python_callable=lambda: "b")
+        a = EmptyOperator(task_id="a")
+        b = EmptyOperator(task_id="b")
+        join = EmptyOperator(task_id="join", trigger_rule=TriggerRule.NONE_FAILED_MIN_ONE_SUCCESS)
+        branch1 >> [a, join]
+        branch2 >> [b, join]
+        [a, b] >> join
+
+    dr, tis = _run_branches(dag_maker, session, branch1, branch2)
+    tis["a"].state = a_state
+    tis["b"].state = SKIPPED
+    session.merge(tis["a"])
+    session.merge(tis["b"])
+    session.flush()
+
+    assert ("join" in _schedulable_task_ids(dr, session)) is join_runs
