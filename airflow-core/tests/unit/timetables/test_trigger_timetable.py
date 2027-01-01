@@ -253,6 +253,12 @@ def test_hourly_delta_trigger_no_catchup_next_info(
             id="last_automated_not_on_boundary",
         ),
         pytest.param(
+            PREV_DATA_INTERVAL_EXACT,
+            CURRENT_TIME.add(minutes=15),
+            DagRunInfo.exact(CURRENT_TIME.add(hours=1)),
+            id="start-date-moved-forward",
+        ),
+        pytest.param(
             None,
             pendulum.DateTime(2022, 7, 27, 0, 0, 0, tzinfo=utc),
             DagRunInfo.exact(pendulum.DateTime(2022, 7, 27, 0, 0, 0, tzinfo=utc)),
@@ -292,6 +298,12 @@ def test_hourly_cron_trigger_catchup_next_info(
             START_DATE,
             DagRunInfo.exact(pendulum.DateTime(2022, 7, 27, 1, 30, 0, tzinfo=utc)),
             id="last_automated_not_on_boundary",
+        ),
+        pytest.param(
+            PREV_DATA_INTERVAL_EXACT,
+            CURRENT_TIME.add(minutes=15),
+            DagRunInfo.exact(CURRENT_TIME.add(minutes=15)),
+            id="start-date-moved-forward",
         ),
         pytest.param(
             None,
@@ -605,6 +617,44 @@ def test_multi_run_next_no_catchup(last, current_time, expected):
     assert next_info == DagRunInfo.exact(expected)
 
 
+@time_machine.travel(pendulum.datetime(2025, 2, 1, minute=45))
+def test_multi_run_prefers_due_trigger_when_future_interval_has_started():
+    timetable = MultipleCronTriggerTimetable(
+        "@hourly", "30 * * * *", timezone=utc, interval=datetime.timedelta(hours=1)
+    )
+    next_info = timetable.next_dagrun_info(
+        last_automated_data_interval=DataInterval(
+            start=pendulum.datetime(2025, 1, 31, 23), end=pendulum.datetime(2025, 2, 1)
+        ),
+        restriction=TimeRestriction(earliest=None, latest=None, catchup=False),
+    )
+    assert next_info == DagRunInfo.interval(
+        start=pendulum.datetime(2025, 1, 31, 23, 30), end=pendulum.datetime(2025, 2, 1, minute=30)
+    )
+
+
+def test_multi_run_catchup_advances_past_triggers_with_same_logical_date():
+    # Subtracting a month from either March 30 or March 31 gives February 28.
+    timetable = MultipleCronTriggerTimetable(
+        "0 0 30 * *",
+        "0 0 31 * *",
+        "0 0 1 4 *",
+        timezone=utc,
+        interval=dateutil.relativedelta.relativedelta(months=1),
+    )
+    restriction = TimeRestriction(earliest=pendulum.datetime(2025, 3, 1), latest=None, catchup=True)
+    first = timetable.next_dagrun_info(last_automated_data_interval=None, restriction=restriction)
+    assert first == DagRunInfo.interval(
+        start=pendulum.datetime(2025, 2, 28), end=pendulum.datetime(2025, 3, 31)
+    )
+    following = timetable.next_dagrun_info(
+        last_automated_data_interval=first.data_interval, restriction=restriction
+    )
+    assert following == DagRunInfo.interval(
+        start=pendulum.datetime(2025, 3, 1), end=pendulum.datetime(2025, 4, 1)
+    )
+
+
 def test_multi_serialization():
     timetable = MultipleCronTriggerTimetable(
         "@every 30s",
@@ -807,6 +857,7 @@ SEP_10 = pendulum.DateTime(2021, 9, 10, tzinfo=utc)
     ("last_run_after", "earliest", "latest", "catchup", "expected_run_after"),
     [
         pytest.param(SEP_5, None, None, True, SEP_6, id="catchup-advances-from-last-run"),
+        pytest.param(SEP_5, NEXT_DAGRUN_NOW, None, True, SEP_8, id="catchup-start-date-moved-forward"),
         pytest.param(None, None, None, True, SEP_8, id="catchup-no-last-uses-first-run"),
         pytest.param(SEP_8, None, None, False, SEP_9, id="no-catchup-advances-from-last-run"),
         pytest.param(None, None, None, False, SEP_8, id="no-catchup-no-last-uses-first-run"),
