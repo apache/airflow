@@ -50,7 +50,11 @@ from airflow_breeze.global_constants import (
 )
 from airflow_breeze.utils.fork_compare import UpstreamFileError
 from airflow_breeze.utils.functools_cache import clearable_cache
-from airflow_breeze.utils.packages import get_available_distributions
+from airflow_breeze.utils.packages import (
+    get_available_distributions,
+    get_provider_distributions_metadata,
+    get_provider_root_path,
+)
 from airflow_breeze.utils.path_utils import AIRFLOW_ROOT_PATH
 from airflow_breeze.utils.provider_dependencies import get_provider_dependencies
 from airflow_breeze.utils.selective_checks import (
@@ -5025,6 +5029,38 @@ def test_provider_change_runs_no_integration_on_a_release_branch():
         platform=CI_AMD_PLATFORM,
     )
     assert selective_checks.testable_providers_integrations == []
+
+
+def test_provider_plugin_change_runs_core_tests_listing_all_plugins():
+    selective_checks = SelectiveChecks(
+        files=(
+            "providers/common/io/provider.yaml",
+            "providers/common/io/src/airflow/providers/common/io/plugins/common_io.py",
+        ),
+        commit_ref=NEUTRAL_COMMIT,
+        github_event=GithubEvents.PULL_REQUEST,
+        default_branch="main",
+    )
+    assert selective_checks._get_core_test_types_to_run() == ["API", "Always", "Other"]
+
+
+def test_all_provider_plugins_are_defined_in_provider_plugin_files():
+    """A plugin defined elsewhere would not trigger the core tests that list all the plugins."""
+    patterns = CI_FILE_GROUP_MATCHES[FileGroupForCi.PROVIDER_PLUGIN_FILES]
+    plugin_classes = [
+        (provider_id, plugin["plugin-class"])
+        for provider_id, metadata in get_provider_distributions_metadata().items()
+        for plugin in metadata.get("plugins", [])
+    ]
+    assert plugin_classes
+    misplaced = []
+    for provider_id, plugin_class in plugin_classes:
+        module_path = get_provider_root_path(provider_id).joinpath("src", *plugin_class.split(".")[:-1])
+        source = module_path / "__init__.py" if module_path.is_dir() else module_path.with_suffix(".py")
+        relative_source = source.relative_to(AIRFLOW_ROOT_PATH).as_posix()
+        if not any(re.match(pattern, relative_source) for pattern in patterns):
+            misplaced.append(f"{plugin_class} ({relative_source})")
+    assert not misplaced, "Move these plugins to the `plugins` package of their provider"
 
 
 def test_lock_file_with_dependency_bump_selects_no_individual_provider_tests():
