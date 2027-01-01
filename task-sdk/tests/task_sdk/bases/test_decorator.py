@@ -30,6 +30,7 @@ from airflow.sdk.bases.decorator import (
     DecoratedOperator,
     Task,
     _TaskDecorator,
+    get_unique_task_id,
     is_async_callable,
 )
 from airflow.sdk.definitions.iterableoperator import IterableOperator
@@ -86,6 +87,29 @@ class TestBaseDecorator:
         op = my_task().operator
 
         assert op.doc_md == "Summary line.\n\nBody line indented under the function."
+
+    @pytest.mark.parametrize(
+        ("task_id", "expected_id", "expected_scans"),
+        [("other", "other", 0), ("step", "step__1", 1)],
+    )
+    def test_unique_task_id_only_scans_for_suffixes_on_collision(self, task_id, expected_id, expected_scans):
+        class CountingDict(dict):
+            scans = 0
+
+            def __iter__(self):
+                self.scans += 1
+                return super().__iter__()
+
+        with DAG("test_dag") as dag:
+
+            @task
+            def step():
+                pass
+
+            step()
+            dag.task_dict = CountingDict(dag.task_dict)
+            assert get_unique_task_id(task_id) == expected_id
+            assert dag.task_dict.scans == expected_scans
 
     @pytest.mark.parametrize("use_task_group", [False, True], ids=["task_id", "task_group"])
     def test_unique_task_id_escapes_regex_metacharacters(self, use_task_group):
