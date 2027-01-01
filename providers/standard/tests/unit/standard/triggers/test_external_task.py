@@ -30,6 +30,7 @@ from airflow.triggers.base import TriggerEvent
 from airflow.utils.state import DagRunState
 
 from tests_common.test_utils.version_compat import AIRFLOW_V_3_0_PLUS
+from unit.standard.utils.test_sensor_helper import task_states_or_not_found
 
 _DATES = (
     {"run_ids": ["external_task_run_id"]}
@@ -333,6 +334,62 @@ class TestWorkflowTrigger:
     @pytest.mark.parametrize(
         ("polls", "expected_status"),
         [
+            pytest.param([{"a": "success"}, {"a": "success", "b": "success"}], "success", id="task-added"),
+            pytest.param([{"a": "running"}, {"a": "failed"}], "failed", id="known-task-failed"),
+            pytest.param([{"a": "running"}, {"a": "skipped"}], "skipped", id="known-task-skipped"),
+        ],
+    )
+    @pytest.mark.asyncio
+    @mock.patch("airflow.providers.standard.triggers.external_task.asyncio.sleep", autospec=True)
+    @mock.patch("airflow.sdk.execution_time.task_runner.RuntimeTaskInstance.get_task_states", autospec=True)
+    async def test_task_workflow_trigger_waits_for_unknown_task_and_acts_on_the_others(
+        self, mock_get_task_states, mock_sleep, polls, expected_status
+    ):
+        def get_task_states(**kwargs):
+            return task_states_or_not_found(polls[mock_sleep.await_count])(**kwargs)
+
+        mock_get_task_states.side_effect = get_task_states
+        trigger = WorkflowTrigger(
+            external_dag_id=self.DAG_ID,
+            run_ids=[self.RUN_ID],
+            external_task_ids=["a", "b"],
+            failed_states=["failed"],
+            skipped_states=["skipped"],
+            allowed_states=["success"],
+        )
+
+        event = await trigger.run().__anext__()
+
+        assert event == TriggerEvent({"status": expected_status})
+        assert mock_sleep.await_count == 1
+
+    @pytest.mark.asyncio
+    @mock.patch(
+        "airflow.providers.standard.triggers.external_task.asyncio.sleep",
+        autospec=True,
+        side_effect=AssertionError("kept waiting"),
+    )
+    @mock.patch("airflow.sdk.execution_time.task_runner.RuntimeTaskInstance.get_task_states", autospec=True)
+    async def test_task_workflow_trigger_with_check_existence_raises_for_unknown_task(
+        self, mock_get_task_states, mock_sleep
+    ):
+        from airflow.sdk.exceptions import AirflowRuntimeError
+
+        mock_get_task_states.side_effect = task_states_or_not_found({"a": "success"})
+        trigger = WorkflowTrigger(
+            external_dag_id=self.DAG_ID,
+            run_ids=[self.RUN_ID],
+            external_task_ids=["a", "b"],
+            allowed_states=["success"],
+            check_existence=True,
+        )
+
+        with pytest.raises(AirflowRuntimeError, match="Task b not found in DAG"):
+            await trigger.run().__anext__()
+
+    @pytest.mark.parametrize(
+        ("polls", "expected_status"),
+        [
             pytest.param(
                 [{"group.a": "running", "group.b": "running"}, {"group.a": "failed", "group.b": "running"}],
                 "failed",
@@ -549,6 +606,7 @@ class TestWorkflowTrigger:
             external_task_ids=[self.TASK_ID],
             allowed_states=self.STATES,
             poke_interval=5,
+            check_existence=True,
         )
         classpath, kwargs = trigger.serialize()
         assert classpath == "airflow.providers.standard.triggers.external_task.WorkflowTrigger"
@@ -563,6 +621,7 @@ class TestWorkflowTrigger:
             "allowed_states": self.STATES,
             "poke_interval": 5,
             "soft_fail": False,
+            "check_existence": True,
         }
 
 
