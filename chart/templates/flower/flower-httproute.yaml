@@ -45,7 +45,7 @@ metadata:
       {{- mustMerge .Values.flower.httpRoute.labels .Values.flower.labels .Values.labels | toYaml | nindent 4 }}
     {{- end }}
   {{- with .Values.flower.httpRoute.annotations }}
-  annotations: {{- toYaml . | nindent 4 }}
+  annotations: {{- tpl (toYaml .) $ | nindent 4 }}
   {{- end }}
 spec:
   parentRefs: {{- toYaml .Values.flower.httpRoute.parentRefs | nindent 4 }}

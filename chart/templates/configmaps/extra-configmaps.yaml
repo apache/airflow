@@ -45,7 +45,7 @@ metadata:
     {{- $_ := set $annotations "helm.sh/hook-delete-policy" "before-hook-creation" }}
   {{- end }}
   {{- with $annotations := merge $annotations ($configMapContent.annotations | default dict) }}
-  annotations: {{- $annotations | toYaml | nindent 4 }}
+  annotations: {{- tpl (toYaml $annotations) $Global | nindent 4 }}
   {{- end }}
 {{- if $configMapContent.data }}
 data:

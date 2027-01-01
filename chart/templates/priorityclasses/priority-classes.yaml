@@ -36,7 +36,7 @@ metadata:
       {{- toYaml . | nindent 4 }}
     {{- end }}
   {{- with $e.annotations }}
-  annotations: {{- toYaml . | nindent 4 }}
+  annotations: {{- tpl (toYaml .) $Global | nindent 4 }}
   {{- end }}
 preemptionPolicy: {{ default "PreemptLowerPriority" $e.preemptionPolicy }}
 value: {{ $e.value | required "value is required for priority classes" }}

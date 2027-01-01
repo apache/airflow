@@ -48,7 +48,7 @@ metadata:
       {{- toYaml . | nindent 4 }}
     {{- end }}
   {{- if .Values.triggerer.annotations }}
-  annotations: {{- toYaml .Values.triggerer.annotations | nindent 4 }}
+  annotations: {{- tpl (toYaml .Values.triggerer.annotations) . | nindent 4 }}
   {{- end }}
 spec:
   {{- if $persistence }}
@@ -325,7 +325,7 @@ spec:
       metadata:
         name: logs
         {{- if .Values.triggerer.persistence.annotations }}
-        annotations: {{- toYaml .Values.triggerer.persistence.annotations | nindent 10 }}
+        annotations: {{- tpl (toYaml .Values.triggerer.persistence.annotations) . | nindent 10 }}
         {{- end }}
       spec:
       {{- if .Values.triggerer.persistence.storageClassName }}

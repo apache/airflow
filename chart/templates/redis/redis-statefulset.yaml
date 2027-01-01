@@ -43,7 +43,7 @@ metadata:
       {{- toYaml . | nindent 4 }}
     {{- end }}
   {{- if .Values.redis.annotations }}
-  annotations: {{- toYaml .Values.redis.annotations | nindent 4 }}
+  annotations: {{- tpl (toYaml .Values.redis.annotations) . | nindent 4 }}
   {{- end }}
 spec:
   serviceName: {{ include "airflow.fullname" . }}-redis
@@ -134,7 +134,7 @@ spec:
       metadata:
         name: redis-db
         {{- if .Values.redis.persistence.annotations }}
-        annotations: {{- toYaml .Values.redis.persistence.annotations | nindent 10 }}
+        annotations: {{- tpl (toYaml .Values.redis.persistence.annotations) . | nindent 10 }}
         {{- end }}
       spec:
         {{- if .Values.redis.persistence.storageClassName }}

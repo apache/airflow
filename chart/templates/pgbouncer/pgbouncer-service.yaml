@@ -38,7 +38,7 @@ metadata:
     prometheus.io/scrape: "true"
     prometheus.io/port: {{ .Values.ports.pgbouncerScrape | quote }}
     {{- if .Values.pgbouncer.service.extraAnnotations }}
-      {{- toYaml .Values.pgbouncer.service.extraAnnotations | nindent 4 }}
+      {{- tpl (toYaml .Values.pgbouncer.service.extraAnnotations) . | nindent 4 }}
     {{- end }}
 spec:
   type: ClusterIP
