@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import time
 from functools import cached_property
 from typing import TYPE_CHECKING, Any
@@ -27,7 +28,6 @@ import akeyless
 
 from airflow.providers.common.compat.sdk import conf
 from airflow.secrets import BaseSecretsBackend
-from airflow.utils.log.logging_mixin import LoggingMixin
 
 if TYPE_CHECKING:
     from airflow.models.connection import Connection
@@ -37,7 +37,7 @@ _CLOUD_AUTH_TYPES = ("aws_iam", "gcp", "azure_ad")
 _DEFAULT_TOKEN_TTL = 600  # 10 minutes
 
 
-class AkeylessBackend(BaseSecretsBackend, LoggingMixin):
+class AkeylessBackend(BaseSecretsBackend):
     """
     Retrieve Connections, Variables, and Configuration from Akeyless.
 
@@ -135,6 +135,10 @@ class AkeylessBackend(BaseSecretsBackend, LoggingMixin):
         self._token_ttl = token_ttl
         self._cached_token: str | None = None
         self._token_expiry: float = 0.0
+
+    @cached_property
+    def log(self) -> logging.Logger:
+        return logging.getLogger(f"{self.__class__.__module__}.{self.__class__.__name__}")
 
     @cached_property
     def _client(self) -> akeyless.V2Api:
