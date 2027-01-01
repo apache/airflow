@@ -2696,25 +2696,42 @@ def test_providers_test_types_follow_runners(
 
 
 @pytest.mark.parametrize(
-    ("platform", "expected_test_types"),
+    ("platform", "github_context_dict", "expected_test_types"),
     [
-        pytest.param(CI_AMD_PLATFORM, "Providers", id="AMD"),
-        pytest.param(CI_ARM_PLATFORM, "Providers[-ibm.db2,ibm.mq]", id="ARM skips platform-excluded"),
+        pytest.param(
+            CI_AMD_PLATFORM,
+            {},
+            ["Providers[-amazon,celery,google,standard]", "Providers[amazon,celery,google,standard]"],
+            id="public AMD",
+        ),
+        pytest.param(
+            CI_ARM_PLATFORM,
+            {},
+            [
+                "Providers[-amazon,celery,google,ibm.db2,ibm.mq,standard]",
+                "Providers[amazon,celery,google,standard]",
+            ],
+            id="public ARM",
+        ),
+        pytest.param(CI_AMD_PLATFORM, {"run_id": 42}, ["Providers"], id="RunsOn AMD"),
+        pytest.param(CI_ARM_PLATFORM, {"run_id": 42}, ["Providers[-ibm.db2,ibm.mq]"], id="RunsOn ARM"),
     ],
 )
-def test_providers_xdist_test_types_are_not_split(platform: str, expected_test_types: str):
+def test_providers_xdist_slices_follow_runners(
+    platform: str, github_context_dict: dict[str, Any], expected_test_types: list[str]
+):
     selective_checks = SelectiveChecks(
         files=("airflow-core/tests/test_example.py",),
         commit_ref=NEUTRAL_COMMIT,
         github_event=GithubEvents.PUSH,
         github_repository="apache/airflow",
-        github_context_dict={"run_id": 42},
+        github_context_dict=github_context_dict,
         default_branch="main",
         pr_labels=("full tests needed",),
         platform=platform,
     )
     slices = json.loads(selective_checks.providers_xdist_test_types_list_as_strings_in_json)
-    assert [s["test_types"] for s in slices] == [expected_test_types]
+    assert [s["test_types"] for s in slices] == expected_test_types
 
 
 @patch.object(SelectiveChecks, "_is_on_runs_on", new=property(lambda self: True))

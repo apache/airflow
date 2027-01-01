@@ -48,6 +48,7 @@ from airflow.dag_processing.processor import (
     DagFileParsingResult,
     ToManagerMessage,
 )
+from airflow.dag_processing.setup_teardown_checks import check_setup_teardown
 from airflow.exceptions import DeserializationError
 from airflow.models.pool import Pool
 from airflow.sdk._shared.secrets_masker import redact  # noqa: SDK001
@@ -454,6 +455,7 @@ class LangSDKDagFileProcessorProcess(BaseDagFileProcessorProcess):
                 deserialized = DagSerialization.validate_serialized_dag(dag.data)
                 self._apply_team_rules(dag.data, deserialized)
                 normalize_loops(dag.data, deserialized)
+                check_setup_teardown(deserialized)
                 check_mapped_tasks(dag.data, deserialized)
                 check_dag_result_tasks(deserialized)
             except DeserializationError as e:

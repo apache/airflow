@@ -42,13 +42,14 @@ class TestGetPlugins:
             # Filters
             (
                 {},
-                20,
+                21,
                 [
                     "InformaticaProviderPlugin",
                     "MetadataCollectionPlugin",
                     "OpenLineageProviderPlugin",
                     "ai_model_panel",
                     "business_day_window_plugin",
+                    "common_io",
                     "databricks_workflow",
                     "decreasing_priority_weight_strategy_plugin",
                     "edge_executor",
@@ -68,14 +69,14 @@ class TestGetPlugins:
             ),
             (
                 {"limit": 3, "offset": 3},
-                20,
+                21,
                 [
                     "ai_model_panel",
                     "business_day_window_plugin",
-                    "databricks_workflow",
+                    "common_io",
                 ],
             ),
-            ({"limit": 1}, 20, ["InformaticaProviderPlugin"]),
+            ({"limit": 1}, 21, ["InformaticaProviderPlugin"]),
         ],
     )
     def test_should_respond_200(
@@ -288,7 +289,7 @@ class TestGetPlugins:
         assert len(plugins_page) == 8
         assert "test_plugin_invalid" not in [p["name"] for p in plugins_page]
 
-        assert body["total_entries"] == 20
+        assert body["total_entries"] == 21
 
 
 @skip_if_force_lowest_dependencies_marker
