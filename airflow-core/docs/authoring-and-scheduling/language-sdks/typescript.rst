@@ -568,9 +568,10 @@ parameter has a default throws. Give the defaults inside the destructuring patte
 ``expand`` takes one source for each argument it expands: an array, an object (whose elements are
 ``[key, value]`` pairs), or the reference of a task that returns one. Several arguments give every combination.
 ``expandKwargs`` takes a list of objects, or the reference of a task that returns one, and each object holds the
-arguments of one instance. A key set to ``undefined`` in one of those objects, or in ``partial``, counts as left
-out, so the handler's default applies. ``undefined`` anywhere else in the values throws, because Airflow would
-record it as ``null``.
+arguments of one instance. A key set to ``undefined`` in ``partial``, in a literal object or in what a ``map``
+function returns counts as left out, so the handler's default applies; ``undefined`` anywhere else in literal data
+throws, because Airflow would record it as ``null``. An upstream task's objects arrive as it pushed them, where
+``undefined`` is already ``null``.
 
 An object's keys keep the order you wrote them in, except that JavaScript puts integer-like keys such as ``"10"``
 and ``"2"`` first, in numeric order, so ``expand`` over ``{ "10": a, "2": b }`` runs ``"2"`` as instance 0 where

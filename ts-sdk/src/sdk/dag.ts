@@ -903,9 +903,11 @@ export type TaskInputs<TArgs> = {
   [K in keyof TArgs]:
     | TaskRef
     | JsonCompatible<TArgs[K]>
-    // A mapped task is read whole, as a reduce, only where the argument is a sequence, optional
-    // or not.
-    | (Exclude<TArgs[K], undefined> extends XComSequence<infer E> ? MappedTaskRef<E> : never);
+    // A mapped task is read whole, as a reduce, only where the argument is a sequence, optional,
+    // nullable or not.
+    | (Exclude<TArgs[K], undefined | null> extends XComSequence<infer E>
+        ? MappedTaskRef<E>
+        : never);
 };
 
 /**

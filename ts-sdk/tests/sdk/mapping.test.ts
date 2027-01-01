@@ -941,6 +941,44 @@ describe("what a call stores", () => {
     expect(() => given.expandKwargs([{}, {}])).not.toThrow();
   });
 
+  it("narrows partial() of a union handler to the members its values fit", () => {
+    const dag = new Dag("unions");
+    type Measure = { kind: "count"; x: number } | { kind: "text"; x: string };
+    type Send = { kind: "mail"; email: string } | { kind: "file"; path: string };
+    const count = dag.task("count", async (_: Measure) => 1);
+    const send = dag.task("send", async (_: Send) => 1);
+
+    // Checked by tsc only: calling it would expand the task.
+    const typeOnly = (): void => {
+      // @ts-expect-error the count member takes a number for x.
+      count.partial({ kind: "count" }).expand({ x: ["hello"] });
+    };
+    void typeOnly;
+    expect(() => count.partial({ kind: "count" }).expand({ x: [1, 2] })).not.toThrow();
+    expect(() => send.partial({ kind: "mail" }).expand({ email: ["a@example.com"] })).not.toThrow();
+  });
+
+  it("types expandKwargs elements as empty objects, not arrays, once partial() gives every argument", () => {
+    const { measure } = declare();
+    const given = measure.partial({ path: "a", bucket: "raw" });
+
+    // Checked by tsc only: calling it would expand the task.
+    const typeOnly = (): void => {
+      // @ts-expect-error an array is no instance's arguments.
+      given.expandKwargs([[1]]);
+    };
+    void typeOnly;
+  });
+
+  it("takes a mapped task's reference for a nullable sequence argument", () => {
+    const { dag, files, measure } = declare();
+    const sizes = measure.partial({ bucket: "raw" }).expand({ path: files });
+    const report = async ({ sizes: read }: { sizes: XComSequence<number> | null }) =>
+      (await read?.length()) ?? 0;
+
+    expect(() => dag.task("report", report, { sizes })).not.toThrow();
+  });
+
   it("types every value of an object expanded as entries", () => {
     const dag = new Dag("entries");
     const tag = dag.task("tag", async ({ entry }: { entry: ["a", number] }) => entry[1]);

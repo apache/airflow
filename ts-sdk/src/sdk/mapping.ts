@@ -171,13 +171,29 @@ export type GivenKeys<P> = {
   [K in keyof P]-?: [P[K]] extends [never] ? K : [P[K]] extends [undefined] ? never : K;
 }[keyof P];
 
+/** Every key of every member of a union, where `keyof` gives only the keys all members share. */
+export type KeysOfUnion<T> = T extends unknown ? keyof T : never;
+
+/**
+ * What `partial` leaves to `expand`: each member of a union handler's arguments that the values of
+ * `P` fit, without the keys `P` gives.
+ */
+export type PartialRest<TArgs, P> = TArgs extends unknown
+  ? P extends Partial<TaskInputs<TArgs>>
+    ? Omit<TArgs, GivenKeys<P>>
+    : never
+  : never;
+
 /** What `partial` returns: `expand` or `expandKwargs` maps the task with these arguments. */
 export interface PartialTask<TRest, TReturn> {
   /** `never` once `partial` has taken every argument, so `expand({})` does not compile. */
   expand(
     inputs: keyof TRest extends never ? never : ExpandInputs<TRest>,
   ): MappedTaskRef<Exclude<TReturn, undefined>>;
-  expandKwargs(source: KwargsSource<TRest>): MappedTaskRef<Exclude<TReturn, undefined>>;
+  /** Once `partial` gives every argument, each element is an empty object, not an array. */
+  expandKwargs(
+    source: KwargsSource<[KeysOfUnion<TRest>] extends [never] ? Record<string, never> : TRest>,
+  ): MappedTaskRef<Exclude<TReturn, undefined>>;
 }
 
 /**
@@ -185,15 +201,16 @@ export interface PartialTask<TRest, TReturn> {
  * left out: `expand` or `expandKwargs` maps the task. It is not a `TaskRef`, so a task that is never
  * expanded cannot be used downstream; it runs once with no inputs.
  *
- * `partial` refuses `undefined` for a required argument: the key would be left out, and the handler
- * would get `undefined` where its type says it gets a value.
+ * A key `partial` sets to `undefined` is left out, for `expand` to give; a required argument cannot
+ * take a value that may be `undefined`. For a handler that takes a union, `partial` keeps the members
+ * its values fit, so `.partial({ kind: "mail" })` leaves the mail member's other arguments to `expand`.
  */
 export interface MappableTask<TArgs extends object, TReturn> {
   expand(inputs: ExpandInputs<Keyed<TArgs>>): MappedTaskRef<Exclude<TReturn, undefined>>;
   expandKwargs(source: KwargsSource<Keyed<TArgs>>): MappedTaskRef<Exclude<TReturn, undefined>>;
   partial<const P extends Partial<TaskInputs<Keyed<TArgs>>>>(
     inputs: P &
-      Record<Exclude<keyof P, keyof TArgs>, never> & {
+      Record<Exclude<keyof P, KeysOfUnion<TArgs>>, never> & {
         // A required argument can be left out with an undefined, for `expand` to give it, but
         // not given a value that may be undefined.
         [K in keyof P & keyof TArgs as undefined extends TArgs[K] ? never : K]: [P[K]] extends [
@@ -202,7 +219,7 @@ export interface MappableTask<TArgs extends object, TReturn> {
           ? undefined
           : Exclude<P[K], undefined>;
       },
-  ): PartialTask<Omit<TArgs, GivenKeys<P>>, TReturn>;
+  ): PartialTask<PartialRest<TArgs, P>, TReturn>;
 }
 
 /** Internal: a task's reference, as a leaf of a source tree. `owner` is the reference itself. */
