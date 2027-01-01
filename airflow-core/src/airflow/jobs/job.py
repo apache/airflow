@@ -283,9 +283,9 @@ class Job(Base, LoggingMixin):
             sleep(sleep_for)
             # Update last heartbeat time
             with create_session() as session:
+                self.latest_heartbeat = timezone.utcnow()
                 # Make the session aware of this object
                 session.merge(self)
-                self.latest_heartbeat = timezone.utcnow()
                 session.commit()
                 time_since_last_heartbeat: float = (
                     0
