@@ -78,7 +78,9 @@ these guidelines:
 
 -   Mind the **limit on open PRs**: contributors without write access can have at most 5 open PRs
     at a time. See `Limit on open Pull Requests <32_open_pull_request_limit.rst>`__ for why, and what
-    to do when you reach it.
+    to do when you reach it. Participants of the fork CI pilot are exempt from the limit, because the
+    CI of their PRs runs in their own forks. See
+    `Joining and leaving the pilot <18_contribution_workflow.rst#joining-and-leaving-the-pilot>`__.
 
 -   Start with **Draft**: Until you are sure that your PR passes all the quality checks and tests, keep it
     in **Draft** status. This will signal to maintainers that the PR is not yet ready
