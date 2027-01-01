@@ -370,6 +370,7 @@ class DatabricksHook(BaseDatabricksHook):
         """
         Call the ``api/2.2/jobs/reset`` endpoint.
 
+        :param job_id: The id of the job to reset.
         :param json: The data used in the new_settings of the request to the ``reset`` endpoint.
         """
         access_control_list = json.get("access_control_list", None)
@@ -427,7 +428,8 @@ class DatabricksHook(BaseDatabricksHook):
         :param limit: The limit/batch size used to retrieve jobs.
         :param expand_tasks: Whether to include task and cluster details in the response.
         :param job_name: Optional name of a job to search.
-        :param page_token: The optional page token pointing at the first first job to return.
+        :param page_token: The optional page token pointing at the first job to return.
+        :param include_user_names: Whether to include user names in the response.
         :return: A list of jobs.
         """
         has_more = True
