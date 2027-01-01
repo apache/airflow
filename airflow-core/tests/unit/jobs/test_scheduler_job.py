@@ -57,7 +57,12 @@ from airflow._shared.observability.metrics.metrics_registry import MetricsRegist
 from airflow._shared.timezones import timezone
 from airflow.api.common.delete_dag import delete_dag
 from airflow.api_fastapi.auth.tokens import JWTGenerator
-from airflow.api_fastapi.execution_api.datamodels.taskinstance import TaskInstance as TIDataModel
+from airflow.api_fastapi.execution_api.datamodels.taskinstance import (
+    TaskInstance as TIDataModel,
+    TIRetryStatePayload,
+)
+from airflow.api_fastapi.execution_api.routes.task_instances import ti_update_state
+from airflow.api_fastapi.execution_api.versions import bundle as version_bundle
 from airflow.assets.manager import AssetManager
 from airflow.callbacks.callback_requests import (
     DagCallbackRequest,
@@ -113,7 +118,7 @@ from airflow.models.connection_test import (
 )
 from airflow.models.dag import DagModel, get_last_dagrun, infer_automated_data_interval
 from airflow.models.dag_version import DagVersion
-from airflow.models.dagbag import CachedDBDagBag
+from airflow.models.dagbag import CachedDBDagBag, DBDagBag
 from airflow.models.dagbundle import DagBundleModel
 from airflow.models.dagrun import DagRun, lock_dag_runs
 from airflow.models.dagwarning import DagWarning
@@ -192,7 +197,14 @@ from airflow.utils.event_scheduler import EventScheduler
 from airflow.utils.log.task_log_address import prepare_task_log_contexts
 from airflow.utils.session import NEW_SESSION, create_session, provide_session
 from airflow.utils.sqlalchemy import CommitProhibitorGuard, get_dialect_name, prohibit_commit, with_row_locks
-from airflow.utils.state import CallbackState, DagRunState, DagSchedulingState, State, TaskInstanceState
+from airflow.utils.state import (
+    CallbackState,
+    DagRunState,
+    DagSchedulingState,
+    IntermediateTIState,
+    State,
+    TaskInstanceState,
+)
 from airflow.utils.types import DagRunTriggeredByType, DagRunType
 
 from tests_common.pytest_plugin import AIRFLOW_ROOT_PATH
@@ -2121,6 +2133,108 @@ class TestSchedulerJob:
             session.commit()
             clears[0].result(timeout=30)
 
+        session.expire_all()
+        live_states = session.scalars(select(TaskInstance.state).where(TaskInstance.dag_id == dr.dag_id))
+        assert list(live_states) == [State.UP_FOR_RETRY, State.UP_FOR_RETRY]
+
+    @pytest.mark.backend("postgres", "mysql")
+    @pytest.mark.parametrize("path", ["executor_event", "heartbeat_timeout"])
+    def test_failure_handling_skips_a_task_instance_whose_retry_a_worker_reports(
+        self, dag_maker, session, mocker, path
+    ):
+        """
+        A worker reporting a retry holds its task instance while the retry's insert waits for the Dag run.
+
+        An earlier failure's commit released the batch's locks, and the scheduler then holds the Dag run, so
+        waiting for that task instance deadlocks on MySQL. The scheduler leaves it, and the worker's retry is
+        saved once the scheduler commits.
+        """
+        dr = _create_two_failing_tasks_with_retries(dag_maker, "retry_report_lock_order", mapped=False)
+        executor = MockExecutor(do_update=False)
+        scheduler_job = Job()
+        session.add(scheduler_job)
+        session.flush()
+        self.job_runner = SchedulerJobRunner(scheduler_job, executors=[executor])
+        for ti in dr.task_instances:
+            ti.state = State.RUNNING
+            ti.try_number = 1
+            ti.queued_by_job_id = scheduler_job.id
+            if path == "executor_event":
+                executor.event_buffer[TaskInstanceUuid(ti.id)] = State.FAILED, None
+            else:
+                ti.last_heartbeat_at = DEFAULT_DATE
+        session.commit()
+
+        reports: list[Future[None]] = []
+        reported: list[UUID] = []
+        holding = threading.Event()
+        handled = threading.Event()
+        scheduler_waited: list[bool] = []
+        prepare_db_for_next_try = TaskInstance.prepare_db_for_next_try
+        save_to_db = TaskInstance.save_to_db
+
+        def report_retry(ti_id: UUID) -> None:
+            # A direct call has no request to set the API version, which the version checks read.
+            version_bundle.api_version_var.set(None)
+            with create_session(scoped=False) as api_session:
+                ti_update_state(
+                    task_instance_id=ti_id,
+                    ti_patch_payload=TIRetryStatePayload(
+                        state=IntermediateTIState.UP_FOR_RETRY, end_date=timezone.utcnow()
+                    ),
+                    session=api_session,
+                    dag_bag=DBDagBag(),
+                )
+
+        def insert_the_retry_once_handled(ti: TaskInstance, retry_session: Session) -> TaskInstance:
+            if threading.current_thread() is not threading.main_thread():
+                # The worker holds the row, updated, and inserts the retry once the scheduler is done with
+                # its batch. A scheduler that waits for the row is never done.
+                holding.set()
+                if not handled.wait(10):
+                    scheduler_waited.append(True)
+            return prepare_db_for_next_try(ti, retry_session)
+
+        def report_after_the_first_failure(ti: TaskInstance, *, session: Session) -> None:
+            save_to_db(ti, session=session)
+            if not reports:
+                reported.append(
+                    session.scalars(
+                        select(TaskInstance.id).where(
+                            TaskInstance.dag_id == dr.dag_id, TaskInstance.state == State.RUNNING
+                        )
+                    ).one()
+                )
+                reports.append(pool.submit(report_retry, reported[0]))
+                assert holding.wait(30), "the worker did not lock its task instance"
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            mocker.patch.object(
+                TaskInstance,
+                "prepare_db_for_next_try",
+                autospec=True,
+                side_effect=insert_the_retry_once_handled,
+            )
+            mocker.patch.object(
+                TaskInstance, "save_to_db", autospec=True, side_effect=report_after_the_first_failure
+            )
+            try:
+                if path == "executor_event":
+                    self.job_runner._process_executor_events(executor=executor, session=session)
+                else:
+                    self.job_runner._purge_task_instances_without_heartbeats(
+                        self.job_runner._find_task_instances_without_heartbeats(session=session),
+                        session=session,
+                    )
+                session.commit()
+            finally:
+                session.rollback()
+                handled.set()
+            reports[0].result(timeout=30)
+
+        assert not scheduler_waited, "the scheduler waited for the task instance the worker holds"
+        if path == "executor_event":
+            assert list(executor.event_buffer) == [TaskInstanceUuid(reported[0])]
         session.expire_all()
         live_states = session.scalars(select(TaskInstance.state).where(TaskInstance.dag_id == dr.dag_id))
         assert list(live_states) == [State.UP_FOR_RETRY, State.UP_FOR_RETRY]
