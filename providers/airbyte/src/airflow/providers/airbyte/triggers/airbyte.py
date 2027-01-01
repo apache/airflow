@@ -100,7 +100,8 @@ class AirbyteSyncTrigger(BaseTrigger):
                     )
                     return
 
-                job_run_status = hook.get_job_status(self.job_id)
+                # The Airbyte hook makes blocking HTTP requests.
+                job_run_status = await asyncio.to_thread(hook.get_job_status, self.job_id)
 
                 if job_run_status == JobStatusEnum.SUCCEEDED:
                     yield TriggerEvent(
