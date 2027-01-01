@@ -115,6 +115,8 @@ class _TableConfig:
     :param extra_columns: any columns besides recency_column_name that we'll need in queries
     :param recency_column_name: date column to filter by
     :param keep_last: whether the last record should be kept even if it's older than clean_before_timestamp
+    :param keep_last_column_name: column whose highest value identifies the last record; defaults to
+        ``recency_column_name``. Must be listed in ``extra_columns`` if it is a different column.
     :param keep_last_filters: the "keep last" functionality will preserve the most recent record
         in the table.  to ignore certain records even if they are the latest in the table, you can
         supply additional filters here (e.g. externally triggered dag runs)
@@ -138,6 +140,7 @@ class _TableConfig:
     dag_id_column_name: str | None = None
     dag_id_scope: _IndirectDagScope | None = None
     keep_last: bool = False
+    keep_last_column_name: str | None = None
     keep_last_filters: Any | None = None
     keep_last_group_by: Any | None = None
     # We explicitly list these tables instead of detecting foreign keys automatically,
@@ -172,6 +175,7 @@ class _TableConfig:
                 self.recency_column,
                 schema=self.schema_name,
             )
+        self.keep_last_column = self.orm_model.c[self.keep_last_column_name or self.recency_column_name]
 
         if self.dag_id_scope is not None:
             if self.dag_id_column_name is not None:
@@ -341,10 +345,12 @@ config_list: list[_TableConfig] = [
     _TableConfig(
         table_name="dag_version",
         recency_column_name="created_at",
-        extra_columns=["id"],
+        extra_columns=["id", "version_number"],
         dependent_tables=["task_instance", "dag_run"],
         dag_id_column_name="dag_id",
         keep_last=True,
+        # Matches DagVersion.get_latest_version; created_at can order versions differently.
+        keep_last_column_name="version_number",
         keep_last_group_by=["dag_id"],
         # task_instance.dag_version_id is ON DELETE RESTRICT, so a version still referenced by any
         # task instance cannot be deleted. Skip those rows instead of issuing a delete that would
@@ -697,13 +703,13 @@ def _delete_directly(
 
 def _subquery_keep_last(
     *,
-    recency_column,
+    keep_last_column,
     keep_last_filters,
     group_by_columns,
     max_date_colname,
     fallback_column=None,
 ):
-    max_primary = func.max(recency_column)
+    max_primary = func.max(keep_last_column)
     aggregates = (
         [
             max_primary.label("max_primary_per_group"),
@@ -748,6 +754,7 @@ def _build_query(
     keep_last_group_by,
     clean_before_timestamp: DateTime,
     session: Session,
+    keep_last_column=None,
     dag_id_column=None,
     dag_id_scope: _IndirectDagScope | None = None,
     dag_ids: list[str] | None = None,
@@ -826,10 +833,12 @@ def _build_query(
             conditions.append(or_(fk_col.is_(None), fk_col.not_in(_rows_for(exclude_dag_ids))))
 
     if keep_last:
+        if keep_last_column is None:
+            keep_last_column = recency_column
         max_date_col_name = "max_date_per_group"
         group_by_columns: list[Any] = [column(x) for x in keep_last_group_by]
         subquery = _subquery_keep_last(
-            recency_column=recency_column,
+            keep_last_column=keep_last_column,
             fallback_column=_build_unstarted_dag_run_recency(orm_model)
             if orm_model.name == "dag_run"
             else None,
@@ -838,7 +847,7 @@ def _build_query(
             max_date_colname=max_date_col_name,
         )
         is_latest_date = (
-            base_table_recency_col == column(max_date_col_name)
+            base_table.c[keep_last_column.name] == column(max_date_col_name)
             if base_fallback_col is None
             else or_(
                 base_table_recency_col == subquery.c.max_primary_per_group,
@@ -869,6 +878,7 @@ def _cleanup_table(
     keep_last_filters,
     keep_last_group_by,
     clean_before_timestamp: DateTime,
+    keep_last_column=None,
     dag_id_column=None,
     dag_id_scope: _IndirectDagScope | None = None,
     dag_ids=None,
@@ -894,6 +904,7 @@ def _cleanup_table(
         dag_ids=dag_ids,
         exclude_dag_ids=exclude_dag_ids,
         keep_last=keep_last,
+        keep_last_column=keep_last_column,
         keep_last_filters=keep_last_filters,
         keep_last_group_by=keep_last_group_by,
         clean_before_timestamp=clean_before_timestamp,
