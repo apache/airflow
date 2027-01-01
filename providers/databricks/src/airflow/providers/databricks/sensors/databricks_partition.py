@@ -21,7 +21,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
-from datetime import datetime
+from datetime import date
 from functools import cached_property
 from typing import TYPE_CHECKING, Any
 
@@ -207,13 +207,19 @@ class DatabricksPartitionSensor(BaseSensorOperator):
                     if isinstance(partition_value, list):
                         output_list.append(f"""{partition_col} in {tuple(partition_value)}""")
                         self.log.debug("List formatting for partitions: %s", output_list)
-                    if isinstance(partition_value, (int, float, complex)):
+                    elif isinstance(partition_value, (int, float, complex)):
                         output_list.append(
                             f"""{partition_col}{self.partition_operator}{self.escaper.escape_item(partition_value)}"""
                         )
-                    if isinstance(partition_value, (str, datetime)):
+                    elif isinstance(partition_value, (str, date)):  # datetime is a date too
                         output_list.append(
                             f"""{partition_col}{self.partition_operator}{self.escaper.escape_item(partition_value)}"""
+                        )
+                    else:
+                        # Skipping the value would drop the condition and match other partitions.
+                        raise TypeError(
+                            f"Unsupported type {type(partition_value).__name__} for partition column "
+                            f"{partition_col}: use a string, a number, a date, a datetime or a list."
                         )
                 else:
                     message = f"Column {partition_col} not part of table partitions: {partition_columns}"
