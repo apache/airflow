@@ -170,6 +170,8 @@ class TestCheckProvidersNotDowngraded:
         assert exc_info.value.code == 1
         payload = json.loads((tmp_path / "provider-downgrade-slack-message.json").read_text())
         assert payload["channel"] == "internal-airflow-ci-cd"
+        assert payload["unfurl_links"] is False
+        assert payload["unfurl_media"] is False
         text_blocks = json.dumps(payload["blocks"])
         assert "apache-airflow-providers-amazon" in text_blocks
         assert "apache-airflow-providers-google" not in text_blocks

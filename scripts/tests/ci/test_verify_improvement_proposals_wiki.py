@@ -487,6 +487,8 @@ def test_slack_payload_lists_problems_and_truncates(wiki):
     payload = wiki.build_slack_payload(problems, "https://run")
     text = payload["blocks"][0]["text"]["text"]
     assert payload["channel"] == wiki.SLACK_CHANNEL
+    assert payload["unfurl_links"] is False
+    assert payload["unfurl_media"] is False
     assert f"found {len(problems)} problem(s)" in payload["text"]
     assert "• problem 0" in text
     assert f"• problem {wiki.MAX_PROBLEMS_IN_SLACK}" not in text

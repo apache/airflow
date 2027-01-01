@@ -414,6 +414,8 @@ def write_provider_downgrade_slack_message(
         )
     payload = {
         "channel": channel,
+        "unfurl_links": False,
+        "unfurl_media": False,
         "text": (
             f"Provider downgrade in {DEFAULT_BRANCH} constraints "
             f"(Python {config_params.python}): {len(downgraded)} provider(s)"
