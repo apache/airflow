@@ -54,7 +54,10 @@ from airflow.models.deadline import (
     EVALUATION_TIMING_FIELD,
     Deadline,
 )
-from airflow.models.deadline_alert import DeadlineAlert as DeadlineAlertModel
+from airflow.models.deadline_alert import (
+    ASSET_DEADLINE_REFERENCE_TYPES,
+    DeadlineAlert as DeadlineAlertModel,
+)
 from airflow.models.task_coordinates import public_map_index_expression
 from airflow.models.tasklog import LogTemplate
 from airflow.serialization.decoders import (
@@ -66,6 +69,7 @@ from airflow.serialization.definitions.deadline import DeadlineAlertFields, Seri
 from airflow.serialization.definitions.param import SerializedParamsDict
 from airflow.serialization.helpers import TimetableNotRegistered
 from airflow.timetables.base import DagRunInfo, DataInterval, TimeRestriction
+from airflow.timetables.simple import PartitionedAssetTimetable
 from airflow.utils.helpers import prune_dict
 from airflow.utils.session import NEW_SESSION, provide_session
 from airflow.utils.sqlalchemy import PROHIBIT_COMMIT_ERROR_MESSAGE
@@ -776,6 +780,8 @@ class SerializedDAG:
                 session,
                 evaluation_timings=evaluation_timings,
             )
+        if isinstance(params_dag.timetable, PartitionedAssetTimetable):
+            Deadline.prune_run_deadlines(session=session, dagrun=orm_dagrun)
 
         return orm_dagrun
 
@@ -797,6 +803,9 @@ class SerializedDAG:
         from airflow.models.serialized_dag import SerializedDagModel
 
         reference_timing = DeadlineAlertModel.reference[EVALUATION_TIMING_FIELD].as_string()
+        reference_type = DeadlineAlertModel.reference[
+            SerializedReferenceModels.REFERENCE_TYPE_FIELD
+        ].as_string()
         stored_alerts = session.execute(
             select(
                 DeadlineAlertModel.id,
@@ -811,6 +820,12 @@ class SerializedDAG:
             )
             .where(
                 SerializedDagModel.dag_version_id == orm_dagrun.created_dag_version_id,
+                DeadlineAlertModel.asset_id.is_(None),
+                DeadlineAlertModel.cron.is_(None),
+                or_(
+                    reference_type.is_(None),
+                    reference_type.not_in(ASSET_DEADLINE_REFERENCE_TYPES),
+                ),
                 func.coalesce(reference_timing, DAGRUN_CREATED_TIMING).in_(evaluation_timings),
             )
         ).all()

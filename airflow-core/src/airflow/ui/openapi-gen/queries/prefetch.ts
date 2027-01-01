@@ -165,6 +165,19 @@ export const prefetchUseAssetServiceGetDagAssetQueuedEvent = (queryClient: Query
   dagId: string;
 }) => queryClient.prefetchQuery({ queryKey: Common.UseAssetServiceGetDagAssetQueuedEventKeyFn({ assetId, before, dagId }), queryFn: () => AssetService.getDagAssetQueuedEvent({ assetId, before, dagId }) });
 /**
+* Get Asset Deadlines
+* Get configured deadline rules and scheduled/missed deadline instances for an asset.
+*
+* Only rules declared by Dags the user can read, and the instances of these rules, are returned.
+* @param data The data for the request.
+* @param data.assetId
+* @returns AssetDeadlinesResponse Successful Response
+* @throws ApiError
+*/
+export const prefetchUseAssetServiceGetAssetDeadlines = (queryClient: QueryClient, { assetId }: {
+  assetId: number;
+}) => queryClient.prefetchQuery({ queryKey: Common.UseAssetServiceGetAssetDeadlinesKeyFn({ assetId }), queryFn: () => AssetService.getAssetDeadlines({ assetId }) });
+/**
 * Get Assets
 * Get assets. Like the public endpoint, but also supports sorting by group and last asset event timestamp.
 * @param data The data for the request.
