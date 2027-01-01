@@ -1008,7 +1008,7 @@ def assert_outputs_are_printed(expected_outputs: dict[str, str], stderr: str):
                     "providers/http/tests/file.py",
                 ),
                 {
-                    "selected-providers-list-as-string": "amazon apache.livy atlassian.jira common.compat dbt.cloud dingding discord google http informatica pagerduty",
+                    "selected-providers-list-as-string": "amazon apache.livy atlassian.jira common.ai common.compat dbt.cloud dingding discord google http informatica pagerduty",
                     "all-python-versions": f"['{DEFAULT_PYTHON_MAJOR_MINOR_VERSION}']",
                     "all-python-versions-list-as-string": DEFAULT_PYTHON_MAJOR_MINOR_VERSION,
                     "python-versions": f"['{DEFAULT_PYTHON_MAJOR_MINOR_VERSION}']",
@@ -1029,7 +1029,7 @@ def assert_outputs_are_printed(expected_outputs: dict[str, str], stderr: str):
                         [
                             {
                                 "description": "amazon...google",
-                                "test_types": "Providers[amazon] Providers[apache.livy,atlassian.jira,cncf.kubernetes,common.compat,dbt.cloud,dingding,discord,http,informatica,pagerduty] Providers[google]",
+                                "test_types": "Providers[amazon] Providers[apache.livy,atlassian.jira,cncf.kubernetes,common.ai,common.compat,dbt.cloud,dingding,discord,http,informatica,pagerduty] Providers[google]",
                             }
                         ]
                     ),
@@ -1040,8 +1040,8 @@ def assert_outputs_are_printed(expected_outputs: dict[str, str], stderr: str):
                                 "test_types": "Providers[amazon] Providers[apache.livy] Providers[atlassian.jira]",
                             },
                             {
-                                "description": "common.compat...dbt.cloud",
-                                "test_types": "Providers[common.compat] Providers[dbt.cloud]",
+                                "description": "common.ai...dbt.cloud",
+                                "test_types": "Providers[common.ai] Providers[common.compat] Providers[dbt.cloud]",
                             },
                             {
                                 "description": "dingding...discord",
@@ -2318,6 +2318,26 @@ def test_lang_sdk_conformance_sdks(files: tuple[str, ...], expected_sdks: list[s
 
 
 @pytest.mark.parametrize(
+    ("files", "expected"),
+    [
+        pytest.param(("go-sdk/AGENTS.md",), "true", id="go-sdk-agents-md"),
+        pytest.param(("java-sdk/AGENTS.md",), "true", id="java-sdk-agents-md"),
+        pytest.param(("ts-sdk/AGENTS.md",), "true", id="ts-sdk-agents-md"),
+        pytest.param(("go-sdk/README.md",), "false", id="sdk-readme"),
+    ],
+)
+def test_lang_sdk_agents_md_runs_scripts_tests(files: tuple[str, ...], expected: str):
+    stderr = SelectiveChecks(
+        files=files,
+        commit_ref=NEUTRAL_COMMIT,
+        github_event=GithubEvents.PULL_REQUEST,
+        pr_labels=tuple(),
+        default_branch="main",
+    )
+    assert get_outputs_from_stderr(str(stderr))["run-scripts-tests"] == expected
+
+
+@pytest.mark.parametrize(
     ("pr_labels", "docker_cache", "use_pinned_os_deps_images"),
     [
         pytest.param((), "registry", "true", id="default"),
@@ -2676,25 +2696,42 @@ def test_providers_test_types_follow_runners(
 
 
 @pytest.mark.parametrize(
-    ("platform", "expected_test_types"),
+    ("platform", "github_context_dict", "expected_test_types"),
     [
-        pytest.param(CI_AMD_PLATFORM, "Providers", id="AMD"),
-        pytest.param(CI_ARM_PLATFORM, "Providers[-ibm.db2,ibm.mq]", id="ARM skips platform-excluded"),
+        pytest.param(
+            CI_AMD_PLATFORM,
+            {},
+            ["Providers[-amazon,celery,google,standard]", "Providers[amazon,celery,google,standard]"],
+            id="public AMD",
+        ),
+        pytest.param(
+            CI_ARM_PLATFORM,
+            {},
+            [
+                "Providers[-amazon,celery,google,ibm.db2,ibm.mq,standard]",
+                "Providers[amazon,celery,google,standard]",
+            ],
+            id="public ARM",
+        ),
+        pytest.param(CI_AMD_PLATFORM, {"run_id": 42}, ["Providers"], id="RunsOn AMD"),
+        pytest.param(CI_ARM_PLATFORM, {"run_id": 42}, ["Providers[-ibm.db2,ibm.mq]"], id="RunsOn ARM"),
     ],
 )
-def test_providers_xdist_test_types_are_not_split(platform: str, expected_test_types: str):
+def test_providers_xdist_slices_follow_runners(
+    platform: str, github_context_dict: dict[str, Any], expected_test_types: list[str]
+):
     selective_checks = SelectiveChecks(
         files=("airflow-core/tests/test_example.py",),
         commit_ref=NEUTRAL_COMMIT,
         github_event=GithubEvents.PUSH,
         github_repository="apache/airflow",
-        github_context_dict={"run_id": 42},
+        github_context_dict=github_context_dict,
         default_branch="main",
         pr_labels=("full tests needed",),
         platform=platform,
     )
     slices = json.loads(selective_checks.providers_xdist_test_types_list_as_strings_in_json)
-    assert [s["test_types"] for s in slices] == [expected_test_types]
+    assert [s["test_types"] for s in slices] == expected_test_types
 
 
 @patch.object(SelectiveChecks, "_is_on_runs_on", new=property(lambda self: True))
@@ -3539,7 +3576,7 @@ def test_expected_output_fork_push(
                 "selected-providers-list-as-string": "amazon apache.beam apache.cassandra apache.kafka "
                 "cncf.kubernetes common.ai common.compat common.messaging common.sql databricks "
                 "facebook google hashicorp http microsoft.azure microsoft.mssql mongo mysql "
-                "openlineage oracle postgres presto salesforce samba sftp ssh standard trino",
+                "openlineage oracle.oracledb postgres presto salesforce samba sftp ssh standard trino",
                 "all-python-versions": f"['{DEFAULT_PYTHON_MAJOR_MINOR_VERSION}']",
                 "all-python-versions-list-as-string": DEFAULT_PYTHON_MAJOR_MINOR_VERSION,
                 "ci-image-build": "true",
@@ -3550,7 +3587,7 @@ def test_expected_output_fork_push(
                 "docs-build": "true",
                 "docs-list-as-string": "apache-airflow helm-chart task-sdk amazon apache.beam apache.cassandra "
                 "apache.kafka cncf.kubernetes common.ai common.compat common.messaging common.sql databricks facebook google hashicorp http microsoft.azure "
-                "microsoft.mssql mongo mysql openlineage oracle postgres "
+                "microsoft.mssql mongo mysql openlineage oracle.oracledb postgres "
                 "presto salesforce samba sftp ssh standard trino",
                 "skip-prek-hooks": (
                     "check-ts-sdk-supervisor-schema,identity,ktlint,mypy-airflow-ctl,mypy-airflow-ctl-tests,mypy-airflow-e2e-tests,"
@@ -3574,7 +3611,7 @@ def test_expected_output_fork_push(
                             "test_types": "Providers[amazon] Providers[apache.beam,apache.cassandra,"
                             "apache.kafka,cncf.kubernetes,common.ai,common.compat,common.messaging,common.sql,databricks,facebook,"
                             "hashicorp,http,microsoft.azure,microsoft.mssql,mongo,mysql,"
-                            "openlineage,oracle,postgres,presto,salesforce,samba,sftp,ssh,trino] "
+                            "openlineage,oracle.oracledb,postgres,presto,salesforce,samba,sftp,ssh,trino] "
                             "Providers[google] "
                             "Providers[standard]",
                         }
@@ -3668,7 +3705,7 @@ def test_expected_output_fork_push(
             {
                 "selected-providers-list-as-string": "amazon common.compat common.io common.sql "
                 "databricks dbt.cloud ftp google huggingface jdbc microsoft.azure microsoft.mssql mysql "
-                "openlineage oracle postgres sftp snowflake standard trino",
+                "openlineage oracle.oracledb postgres sftp snowflake standard trino",
                 "all-python-versions": f"['{DEFAULT_PYTHON_MAJOR_MINOR_VERSION}']",
                 "all-python-versions-list-as-string": DEFAULT_PYTHON_MAJOR_MINOR_VERSION,
                 "ci-image-build": "true",
@@ -3686,7 +3723,7 @@ def test_expected_output_fork_push(
                         {
                             "description": "amazon...standard",
                             "test_types": "Providers[amazon] Providers[common.compat,common.io,common.sql,"
-                            "databricks,dbt.cloud,ftp,huggingface,jdbc,microsoft.azure,microsoft.mssql,mysql,openlineage,oracle,"
+                            "databricks,dbt.cloud,ftp,huggingface,jdbc,microsoft.azure,microsoft.mssql,mysql,openlineage,oracle.oracledb,"
                             "postgres,sftp,snowflake,trino] Providers[google] Providers[standard]",
                         }
                     ]
@@ -3947,7 +3984,7 @@ def test_generate_constraints(files, pr_labels, github_event, expected_constrain
             {
                 "docs-list-as-string": "amazon apache.beam apache.cassandra apache.kafka "
                 "cncf.kubernetes common.ai common.compat common.messaging common.sql databricks facebook google hashicorp http "
-                "microsoft.azure microsoft.mssql mongo mysql openlineage oracle "
+                "microsoft.azure microsoft.mssql mongo mysql openlineage oracle.oracledb "
                 "postgres presto salesforce samba sftp ssh standard trino",
             },
             id="Google provider docs changed",
@@ -3958,7 +3995,7 @@ def test_generate_constraints(files, pr_labels, github_event, expected_constrain
                 "docs-list-as-string": "amazon apache.arrow apache.drill apache.druid apache.hive apache.iceberg "
                 "apache.impala apache.pinot clickhousedb common.ai common.compat common.sql databricks duckdb "
                 "elasticsearch exasol google ibm.db2 informatica jdbc microsoft.mssql mysql odbc openlineage "
-                "oracle pgvector postgres presto slack snowflake sqlite teradata trino vertica ydb",
+                "oracle.oracledb pgvector postgres presto slack snowflake sqlite teradata trino vertica ydb",
             },
             id="Common SQL provider package python files changed",
         ),
@@ -6053,6 +6090,13 @@ def _pull_request_context(
     }
 
 
+def _workflow_run_context(event: str, head_repository: str) -> dict[str, Any]:
+    return {
+        "run_id": 42,
+        "event": {"workflow_run": {"event": event, "head_repository": {"full_name": head_repository}}},
+    }
+
+
 @pytest.mark.parametrize(
     ("github_event", "github_repository", "github_context_dict", "pr_labels", "platform", "expected"),
     [
@@ -6265,6 +6309,51 @@ def _pull_request_context(
             CI_AMD_PLATFORM,
             '["ubuntu-22.04"]',
             id="pull_request_target uses public runners",
+        ),
+        pytest.param(
+            GithubEvents.WORKFLOW_RUN,
+            "apache/airflow",
+            _workflow_run_context("workflow_dispatch", "apache/airflow"),
+            (),
+            CI_AMD_PLATFORM,
+            RUNS_ON_AMD,
+            id="workflow_run after a dispatch in apache/airflow uses RunsOn",
+        ),
+        pytest.param(
+            GithubEvents.WORKFLOW_RUN,
+            "apache/airflow",
+            _workflow_run_context("push", "apache/airflow"),
+            (),
+            CI_AMD_PLATFORM,
+            RUNS_ON_AMD,
+            id="workflow_run after a push in apache/airflow uses RunsOn",
+        ),
+        pytest.param(
+            GithubEvents.WORKFLOW_RUN,
+            "apache/airflow",
+            _workflow_run_context("pull_request", "apache/airflow"),
+            (),
+            CI_AMD_PLATFORM,
+            '["ubuntu-22.04"]',
+            id="workflow_run after a pull request uses public runners",
+        ),
+        pytest.param(
+            GithubEvents.WORKFLOW_RUN,
+            "apache/airflow",
+            _workflow_run_context("workflow_dispatch", "someone/airflow"),
+            (),
+            CI_AMD_PLATFORM,
+            '["ubuntu-22.04"]',
+            id="workflow_run after a run from another repository uses public runners",
+        ),
+        pytest.param(
+            GithubEvents.WORKFLOW_RUN,
+            "apache/airflow",
+            {"run_id": 42},
+            (),
+            CI_AMD_PLATFORM,
+            '["ubuntu-22.04"]',
+            id="workflow_run without the triggering run uses public runners",
         ),
     ],
 )
@@ -6926,6 +7015,18 @@ def test_import_graph_narrowing_can_drop_every_provider(
             "airflow-core/src/airflow/models/dag.py",
             id="shared-distributions-tests-mypy-distribution",
         ),
+        pytest.param(
+            "run_deprecated_providers_tests",
+            "deprecated-providers/oracle/src/airflow/providers/oracle/hooks/oracle.py",
+            "providers/amazon/src/airflow/providers/amazon/aws/hooks/s3.py",
+            id="deprecated-providers-tests",
+        ),
+        pytest.param(
+            "run_deprecated_providers_tests",
+            "providers/oracle/oracledb/src/airflow/providers/oracle/oracledb/hooks/oracle.py",
+            "providers/oracle/oracledb/docs/index.rst",
+            id="deprecated-providers-tests-replacement-provider",
+        ),
     ],
 )
 def test_gated_jobs_run_only_for_the_files_they_depend_on(output: str, matching_file: str, other_file: str):
@@ -6942,6 +7043,16 @@ def test_gated_jobs_run_only_for_the_files_they_depend_on(output: str, matching_
     assert get_output((matching_file,)) is True
     assert get_output((other_file,)) is False
     assert get_output((other_file,), ("full tests needed",)) is True
+
+
+def test_deprecated_providers_tests_run_only_on_main():
+    checks = SelectiveChecks(
+        files=("deprecated-providers/oracle/src/airflow/providers/oracle/hooks/oracle.py",),
+        commit_ref=NEUTRAL_COMMIT,
+        github_event=GithubEvents.PULL_REQUEST,
+        default_branch="v3-1-test",
+    )
+    assert checks.run_deprecated_providers_tests is False
 
 
 def test_image_rebuild_check_files_select_the_image_build_time_check():

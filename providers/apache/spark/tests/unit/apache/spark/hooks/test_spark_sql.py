@@ -124,7 +124,7 @@ class TestSparkSqlHook:
             assert "--verbose" in cmd
 
     @pytest.mark.db_test
-    @patch("airflow.providers.apache.spark.hooks.spark_sql.subprocess.Popen")
+    @patch("airflow.providers.apache.spark.hooks.spark_sql.subprocess.Popen", autospec=True)
     def test_spark_process_runcmd(self, mock_popen):
         # Given
         mock_popen.return_value.stdout = StringIO("Spark-sql communicates using stdout")
@@ -133,8 +133,8 @@ class TestSparkSqlHook:
 
         # When
         hook = SparkSqlHook(conn_id="spark_default", sql="SELECT 1")
-        with patch.object(hook.log, "debug") as mock_debug:
-            with patch.object(hook.log, "info") as mock_info:
+        with patch.object(hook.log, "debug", autospec=True) as mock_debug:
+            with patch.object(hook.log, "info", autospec=True) as mock_info:
                 hook.run_query()
                 mock_debug.assert_called_once_with(
                     "Spark-Sql cmd: %s",
@@ -173,9 +173,10 @@ class TestSparkSqlHook:
         )
 
     @pytest.mark.db_test
-    @patch("airflow.providers.apache.spark.hooks.spark_sql.subprocess.Popen")
+    @patch("airflow.providers.apache.spark.hooks.spark_sql.subprocess.Popen", autospec=True)
     def test_spark_process_runcmd_with_str(self, mock_popen):
         # Given
+        mock_popen.return_value.stdout = StringIO("")
         mock_popen.return_value.wait.return_value = 0
 
         # When
@@ -204,9 +205,10 @@ class TestSparkSqlHook:
         )
 
     @pytest.mark.db_test
-    @patch("airflow.providers.apache.spark.hooks.spark_sql.subprocess.Popen")
+    @patch("airflow.providers.apache.spark.hooks.spark_sql.subprocess.Popen", autospec=True)
     def test_spark_process_runcmd_with_list(self, mock_popen):
         # Given
+        mock_popen.return_value.stdout = StringIO("")
         mock_popen.return_value.wait.return_value = 0
 
         # When
@@ -235,13 +237,14 @@ class TestSparkSqlHook:
         )
 
     @pytest.mark.db_test
-    @patch("airflow.providers.apache.spark.hooks.spark_sql.subprocess.Popen")
+    @patch("airflow.providers.apache.spark.hooks.spark_sql.subprocess.Popen", autospec=True)
     def test_spark_process_runcmd_and_fail(self, mock_popen):
         # Given
         sql = "SELECT 1"
         master = "local"
         params = "--deploy-mode cluster"
         status = 1
+        mock_popen.return_value.stdout = StringIO("")
         mock_popen.return_value.wait.return_value = status
 
         # When

@@ -21,8 +21,9 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Annotated
 
 from fastapi import Depends, HTTPException, Query, status
-from sqlalchemy import select
+from sqlalchemy import or_, select
 
+from airflow.api_fastapi.app import get_auth_manager
 from airflow.api_fastapi.auth.managers.models.resource_details import AccessView
 from airflow.api_fastapi.common.db.common import SessionDep  # noqa: TC001
 from airflow.api_fastapi.common.router import AirflowRouter
@@ -41,6 +42,7 @@ from airflow.providers.edge3.models.edge_worker import (
     request_shutdown,
     set_worker_concurrency,
 )
+from airflow.providers.edge3.models.types import build_callback_job_filter, build_connection_test_job_filter
 from airflow.providers.edge3.worker_api.datamodels_ui import (
     ConcurrencyRequest,
     Job,
@@ -107,6 +109,7 @@ def worker(
 )
 def jobs(
     session: SessionDep,
+    user: GetUserDep,
     dag_id_pattern: str | None = None,
     run_id_pattern: str | None = None,
     task_id_pattern: str | None = None,
@@ -114,8 +117,16 @@ def jobs(
     queue_pattern: str | None = None,
     worker_name_pattern: str | None = None,
 ) -> JobCollectionResponse:
-    """Return Edge Jobs."""
-    query = select(EdgeJobModel)
+    """Return Edge Jobs of the Dags the user can read, and those that belong to no Dag."""
+    readable_dag_ids = get_auth_manager().get_authorized_dag_ids(user=user, method="GET")
+    query = select(EdgeJobModel).where(
+        or_(
+            EdgeJobModel.dag_id.in_(readable_dag_ids),
+            # Callbacks and connection tests belong to no Dag and hold only generated ids.
+            build_callback_job_filter(),
+            build_connection_test_job_filter(),
+        )
+    )
     if dag_id_pattern:
         query = query.where(EdgeJobModel.dag_id.ilike(f"%{dag_id_pattern}%"))
     if run_id_pattern:

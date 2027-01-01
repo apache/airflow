@@ -58,7 +58,7 @@ from airflow.providers.common.ai.utils.tool_definition import (
     return_schema_kwargs,
 )
 from airflow.providers.common.ai.utils.tool_prefix import ToolPrefixMixin
-from airflow.providers.common.ai.utils.toolset_base import AirflowToolset
+from airflow.providers.common.ai.utils.toolset_base import AirflowToolset, validate_max_retries
 from airflow.providers.common.compat.sdk import ObjectStoragePath, get_current_context
 
 if TYPE_CHECKING:
@@ -363,6 +363,9 @@ class SandboxToolset(ToolPrefixMixin, AirflowToolset):
         stamps with ``SandboxSpec(owner=dag_run_owner(context))``. Set it only when
         the sandbox was provisioned under another name, or when the toolset runs
         outside an Airflow task. Only meaningful with ``attach_to``.
+    :param max_retries: How many times the model may correct a failed call to one of these
+        tools before the run fails. Default 2. ``None`` uses the agent's tool retry
+        budget, its ``retries``, as pydantic-ai's own toolsets do.
     """
 
     # Rendered, on a copy, by AgentOperator. Deliberately not ``template_fields``, which
@@ -392,7 +395,9 @@ class SandboxToolset(ToolPrefixMixin, AirflowToolset):
         exports: Mapping[str, str] | None = None,
         export_conn_id: str | None = None,
         max_export_bytes: int = 1024 * 1024 * 1024,
+        max_retries: int | None = 2,
     ) -> None:
+        self._max_retries = validate_max_retries(max_retries)
         _validate_positive_finite(default_command_timeout, "default_command_timeout")
         _validate_positive_finite(max_command_timeout, "max_command_timeout")
         _validate_positive_finite(max_output_lines, "max_output_lines")
@@ -526,6 +531,7 @@ class SandboxToolset(ToolPrefixMixin, AirflowToolset):
             exports=self._exports or None,
             export_conn_id=self._export_conn_id,
             max_export_bytes=self._max_export_bytes,
+            max_retries=self._max_retries,
         )
 
     def get_templated_env_keys(self) -> list[str]:
@@ -1028,6 +1034,7 @@ class SandboxToolset(ToolPrefixMixin, AirflowToolset):
 
     async def get_tools(self, ctx: RunContext[Any]) -> dict[str, ToolsetTool[Any]]:
         tools: dict[str, ToolsetTool[Any]] = {}
+        max_retries = self._get_tool_max_retries(ctx)
         for base, schema in _SCHEMAS.items():
             # sequential=True: every tool shares one sandbox and later calls
             # depend on files earlier ones wrote, so they must not interleave.
@@ -1051,7 +1058,7 @@ class SandboxToolset(ToolPrefixMixin, AirflowToolset):
             tools[name] = ToolsetTool(
                 toolset=self,
                 tool_def=tool_def,
-                max_retries=2,
+                max_retries=max_retries,
                 args_validator=build_args_validator(schema),
             )
         return tools

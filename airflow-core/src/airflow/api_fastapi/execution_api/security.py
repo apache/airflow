@@ -39,8 +39,10 @@ Token types (``TokenType``):
     valid only while that Job is open: completing the Job, or registering
     another Job for the session, ends it. It never outlives the session token
     it was exchanged for. Accepted for Job lifecycle, parsing-token exchange,
-    and Connection/Variable reads needed by bundle preparation. These reads
-    select a granted bundle with the ``Airflow-Dag-Bundle`` header. Routes
+    Connection/Variable reads needed by bundle preparation, and reading and
+    publishing the manifests and release references of its granted bundles.
+    Connection and Variable reads select a granted bundle with the
+    ``Airflow-Dag-Bundle`` header; the bundle routes name it in the path. Routes
     declaring ``job:unchecked`` (Job completion) check the Job themselves.
 
 ``"dag_parse"``

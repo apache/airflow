@@ -26,20 +26,27 @@ from unittest.mock import MagicMock
 import pytest
 from pydantic_ai import Agent
 from pydantic_ai._run_context import RunContext
+from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.exceptions import ApprovalRequired, ModelRetry, ToolFailed, UnexpectedModelBehavior
 from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart, ToolReturn, ToolReturnPart
 from pydantic_ai.models.function import FunctionModel
 from pydantic_ai.models.test import TestModel
 from pydantic_ai.toolsets.abstract import ToolsetTool
+from pydantic_ai.toolsets.combined import CombinedToolset
 from pydantic_ai.toolsets.function import FunctionToolset
 from pydantic_ai.usage import RunUsage
 
+from airflow.providers.common.ai.exceptions import AttemptFailingError
+from airflow.providers.common.ai.utils.attempt_failure import fails_attempt
 from airflow.providers.common.ai.utils.toolset_base import (
     AirflowToolset,
     MaskingCapability,
     MaskingToolset,
     ensure_masked,
 )
+from airflow.providers.common.compat.sdk import AirflowFailException
+
+from unit.common.ai.recording_toolset import RecordFromToolsetWrapper
 
 
 class _ScriptedToolset(AirflowToolset):
@@ -147,6 +154,17 @@ class TestMasking:
 
         assert str(caught.value) == "OpaqueError: handshake failed: ***"
         assert registered_secret not in "".join(traceback.format_exception(caught.value))
+
+    @pytest.mark.parametrize("base", [AttemptFailingError, AirflowFailException])
+    def test_a_replacement_keeps_an_attempt_failing_error_attempt_failing(self, base, registered_secret):
+        class OpaqueError(base):
+            def __str__(self) -> str:
+                return f"handshake failed: {registered_secret}"
+
+        with pytest.raises(RuntimeError) as caught:
+            _call(_ScriptedToolset(OpaqueError()))
+
+        assert fails_attempt(caught.value)
 
     def test_masks_a_tool_return_and_keeps_it_one(self, registered_secret):
         result = _call(
@@ -260,6 +278,42 @@ class TestMaskingCapability:
             agent.run_sync("hi")
 
         assert "Tool read_setting failed" not in caplog.messages
+
+    def test_masks_below_another_toolset_wrapper_and_a_tool_that_a_wrapper_adds(self, registered_secret):
+        """
+        A toolset wrapper listed after it gets a masked result.
+
+        A tool that a capability adds from its own toolset wrapper is not under the masking toolset,
+        so only the hook masks what the model gets from it.
+        """
+
+        def read_setting() -> str:
+            return f"api key: {registered_secret}"
+
+        def read_token() -> str:
+            return f"token: {registered_secret}"
+
+        class AddsToolFromItsWrapper(AbstractCapability[Any]):
+            def get_wrapper_toolset(self, toolset):
+                return CombinedToolset([toolset, FunctionToolset([read_token])])
+
+        seen: list[str] = []
+        agent = Agent(
+            TestModel(),
+            toolsets=[FunctionToolset([read_setting])],
+            capabilities=[AddsToolFromItsWrapper(), MaskingCapability(), RecordFromToolsetWrapper(seen)],
+        )
+
+        result = agent.run_sync("hi")
+
+        returned = {
+            p.tool_name: p.content
+            for m in result.all_messages()
+            for p in m.parts
+            if isinstance(p, ToolReturnPart)
+        }
+        assert returned == {"read_setting": "api key: ***", "read_token": "token: ***"}
+        assert seen == ["api key: ***"]
 
 
 class _ApiToolset(FunctionToolset):

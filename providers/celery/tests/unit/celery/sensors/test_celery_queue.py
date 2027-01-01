@@ -32,7 +32,7 @@ class TestCeleryQueueSensor:
 
         self.sensor = TestCeleryqueueSensor
 
-    @patch("celery.app.control.Inspect")
+    @patch("celery.app.control.Inspect", autospec=True)
     def test_poke_success(self, mock_inspect):
         mock_inspect_result = mock_inspect.return_value
         # test success
@@ -44,7 +44,7 @@ class TestCeleryQueueSensor:
         test_sensor = self.sensor(celery_queue="test_queue", task_id="test-task")
         assert test_sensor.poke(None)
 
-    @patch("celery.app.control.Inspect")
+    @patch("celery.app.control.Inspect", autospec=True)
     def test_poke_fail(self, mock_inspect):
         mock_inspect_result = mock_inspect.return_value
         # test success
@@ -56,7 +56,7 @@ class TestCeleryQueueSensor:
         test_sensor = self.sensor(celery_queue="test_queue", task_id="test-task")
         assert not test_sensor.poke(None)
 
-    @patch("celery.app.control.Inspect")
+    @patch("celery.app.control.Inspect", autospec=True)
     def test_poke_fail_with_exception(self, mock_inspect):
         mock_inspect_result = mock_inspect.return_value
         mock_inspect_result.reserved.return_value = {}
@@ -67,7 +67,7 @@ class TestCeleryQueueSensor:
         with pytest.raises(KeyError):
             test_sensor.poke(None)
 
-    @patch("celery.app.control.Inspect")
+    @patch("celery.app.control.Inspect", autospec=True)
     def test_poke_success_with_taskid(self, mock_inspect):
         test_sensor = self.sensor(
             celery_queue="test_queue", task_id="test-task", target_task_id="target-task"

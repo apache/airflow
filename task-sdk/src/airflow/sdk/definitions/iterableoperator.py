@@ -29,6 +29,7 @@ from collections.abc import (
     AsyncIterator,
     Awaitable,
     Callable,
+    Collection,
     Generator,
     Iterable,
     Iterator,
@@ -1670,9 +1671,16 @@ class IndexedTaskUnmapper:
             params.update(mapped_kwargs["params"])
         return {**mapped_kwargs, "params": params}
 
-    def unmap(self, index: int, mapped_kwargs: Mapping[str, Any]) -> IndexedTaskInstance:
-        """Build the indexed task of ``index`` from its ``mapped_kwargs``, rendered and fingerprinted."""
+    def unmap(
+        self, index: int, mapped_kwargs: Mapping[str, Any], resolved_keys: Collection[str]
+    ) -> IndexedTaskInstance:
+        """
+        Build the indexed task of ``index`` from its ``mapped_kwargs``, rendered and fingerprinted.
+
+        The values of ``resolved_keys`` are already resolved, so they are not rendered.
+        """
         context = self._context
+        mapped_kwargs, resolved_kwargs = self._expand_input.unwrap_item_kwargs(mapped_kwargs, resolved_keys)
         unmapped_task = self._mapped_operator.unmap(self._with_own_params(mapped_kwargs))
         self._partial_object_copies.copy_into(unmapped_task, mapped_kwargs)
         self.do_xcom_push = unmapped_task.do_xcom_push
@@ -1698,13 +1706,11 @@ class IndexedTaskUnmapper:
 
         # Rendered against the context the indexed task will execute with (its own ti, task, params
         # and store view), not the parent's: a template must read the same values as execute() does.
-        unmapped_task._do_render_template_fields(
-            parent=unmapped_task,
-            template_fields=self._mapped_operator.template_fields,
+        self._mapped_operator._render_unmapped_template_fields(
+            unmapped_task,
+            resolved_kwargs=resolved_kwargs,
             context=indexed_ti.context_for(context),
             jinja_env=self._jinja_env,
-            # The values an upstream returned are data, not templates, as for a mapped task instance.
-            seen_oids=self._expand_input.get_resolved_oids(mapped_kwargs),
         )
         # Taken once rendered, so the partial kwargs an upstream provides are in it with their value.
         indexed_ti.input_fingerprint = self._input_fingerprint.compute(mapped_kwargs, unmapped_task)
@@ -2429,13 +2435,17 @@ class IterationRun:
         if TYPE_CHECKING:
             assert resolved is not None
         try:
-            mapped_kwargs = await resolved.aget(index)
+            item = await resolved.aget(index)
             # Rendering may call the supervisor synchronously (an XComArg in a partial kwarg,
             # ``{{ var.value.x }}``, ``{{ conn.x }}``): on the loop thread that call would hold up
             # every indexed task for its round trip, from a worker thread it waits its turn while the
             # loop runs, as in XComArg.aresolve.
             task = await asyncio.to_thread(
-                raise_stop_iteration_as_runtime_error, self.unmapper.unmap, index, mapped_kwargs
+                raise_stop_iteration_as_runtime_error,
+                self.unmapper.unmap,
+                index,
+                item.kwargs,
+                item.resolved_keys,
             )
         except Exception as exception:
             return IndexedTaskOutcome(UnreadIndex(task_id, index), exception=exception)

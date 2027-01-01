@@ -19,7 +19,7 @@
 # requires-python = ">=3.11,<3.12"
 # dependencies = [
 #   "jsonschema>=3.2.0,<5.0",
-#   "pyyaml>=6.0.4",
+#   "pyyaml>=6.0.5",
 #   "requests==2.32.3",
 #   "rich>=13.6.0",
 # ]
@@ -32,19 +32,21 @@ import json
 import os
 import re
 import sys
+import time
+from urllib.parse import urlsplit
 
 import requests
 import yaml
+from common_prek_utils import AIRFLOW_ROOT_PATH
 from jsonschema.exceptions import ValidationError
 from jsonschema.validators import extend, validator_for
 
-if __name__ != "__main__":
-    raise SystemExit(
-        "This file is intended to be executed as an executable program. You cannot use it as a module."
-        "To run this script, run the ./build_docs.py command"
-    )
-
-from common_prek_utils import AIRFLOW_ROOT_PATH
+REQUEST_TIMEOUT_SECONDS = 30
+MAX_RETRIES = 3
+RETRY_BACKOFF_SECONDS = 1
+RETRYABLE_STATUS_CODES = frozenset({408, 429, 500, 502, 503, 504})
+# Every --spec-url in the hook configurations points here; anything else is refused before fetching.
+ALLOWED_SPEC_URL_HOSTS = frozenset({"raw.githubusercontent.com"})
 
 
 def _cache_dir():
@@ -57,6 +59,35 @@ def _cache_dir():
 def _gethash(string: str):
     hash_object = hashlib.sha256(string.encode())
     return hash_object.hexdigest()[:8]
+
+
+def check_spec_url(url: str) -> None:
+    parts = urlsplit(url)
+    if parts.scheme != "https" or parts.hostname not in ALLOWED_SPEC_URL_HOSTS:
+        raise ValueError(
+            f"Refusing to fetch {url!r}: spec URLs must use https and one of the hosts "
+            f"{sorted(ALLOWED_SPEC_URL_HOSTS)}."
+        )
+
+
+def get_with_retry(url: str, headers: dict[str, str] | None = None) -> requests.Response:
+    check_spec_url(url)
+    for attempt in range(MAX_RETRIES + 1):
+        try:
+            response = requests.get(url, headers=headers, timeout=REQUEST_TIMEOUT_SECONDS)
+        except (requests.ConnectionError, requests.Timeout):
+            if attempt == MAX_RETRIES:
+                raise
+        else:
+            if response.status_code not in RETRYABLE_STATUS_CODES:
+                response.raise_for_status()
+                return response
+            if attempt == MAX_RETRIES:
+                response.raise_for_status()
+
+        time.sleep(RETRY_BACKOFF_SECONDS * 2**attempt)
+
+    raise RuntimeError("Unreachable retry state")
 
 
 def fetch_and_cache(url: str, output_filename: str):
@@ -79,13 +110,12 @@ def fetch_and_cache(url: str, output_filename: str):
 
     # If we have a file and etag, check the fast path
     if os.path.exists(cache_filepath) and etag:
-        res = requests.get(url, headers={"If-None-Match": etag})
+        res = get_with_retry(url, headers={"If-None-Match": etag})
         if res.status_code == 304:
             return cache_filepath
 
     # Slow patch
-    res = requests.get(url)
-    res.raise_for_status()
+    res = get_with_retry(url)
 
     with open(cache_filepath, "wb") as output_file:
         output_file.write(res.content)
@@ -183,4 +213,5 @@ def main() -> int:
     return exit_code
 
 
-sys.exit(main())
+if __name__ == "__main__":
+    sys.exit(main())

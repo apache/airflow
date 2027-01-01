@@ -22,6 +22,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from airflow.models import TaskInstance
 from airflow.providers.common.compat.sdk import AirflowException, BaseHook, TaskDeferred, timezone
 from airflow.providers.microsoft.azure.operators.powerbi import (
     PowerBIDatasetListOperator,
@@ -67,13 +68,13 @@ DEFAULT_DATE = timezone.datetime(2021, 1, 1)
 
 
 class TestPowerBIDatasetListOperator:
-    @mock.patch.object(BaseHook, "get_connection", side_effect=get_airflow_connection)
+    @mock.patch.object(BaseHook, "get_connection", side_effect=get_airflow_connection, autospec=True)
     def test_powerbi_operator_async_get_dataset_list_success(self, connection):
         """Assert that get_dataset_list log success message"""
         operator = PowerBIDatasetListOperator(
             **CONFIG_DATASETS,
         )
-        context = {"ti": MagicMock()}
+        context = {"ti": MagicMock(spec=TaskInstance)}
         context["ti"].task_id = TASK_ID
 
         with pytest.raises(TaskDeferred) as exc:
@@ -90,7 +91,7 @@ class TestPowerBIDatasetListOperator:
         operator = PowerBIDatasetListOperator(
             **CONFIG_DATASETS,
         )
-        context = {"ti": MagicMock()}
+        context = {"ti": MagicMock(spec=TaskInstance)}
         operator.execute_complete(
             context=context,
             event=SUCCESS_LIST_EVENT_DATASETS,
@@ -102,7 +103,7 @@ class TestPowerBIDatasetListOperator:
         operator = PowerBIDatasetListOperator(
             **CONFIG_DATASETS,
         )
-        context = {"ti": MagicMock()}
+        context = {"ti": MagicMock(spec=TaskInstance)}
         with pytest.raises(AirflowException) as exc:
             operator.execute_complete(
                 context=context,
@@ -120,7 +121,7 @@ class TestPowerBIDatasetListOperator:
         operator = PowerBIDatasetListOperator(
             **CONFIG_DATASETS,
         )
-        context = {"ti": MagicMock()}
+        context = {"ti": MagicMock(spec=TaskInstance)}
         with pytest.raises(AirflowException) as exc:
             operator.execute_complete(
                 context=context,
@@ -138,7 +139,7 @@ class TestPowerBIDatasetListOperator:
         operator = PowerBIDatasetListOperator(
             **CONFIG_DATASETS,
         )
-        context = {"ti": MagicMock()}
+        context = {"ti": MagicMock(spec=TaskInstance)}
         operator.execute_complete(
             context=context,
             event=None,
@@ -147,13 +148,13 @@ class TestPowerBIDatasetListOperator:
 
 
 class TestPowerBIWorkspaceListOperator:
-    @mock.patch.object(BaseHook, "get_connection", side_effect=get_airflow_connection)
+    @mock.patch.object(BaseHook, "get_connection", side_effect=get_airflow_connection, autospec=True)
     def test_powerbi_operator_async_get_workspace_list_success(self, connection):
         """Assert that get_workspace_list log success message"""
         operator = PowerBIWorkspaceListOperator(
             **CONFIG_WORKSPACES,
         )
-        context = {"ti": MagicMock()}
+        context = {"ti": MagicMock(spec=TaskInstance)}
         context["ti"].task_id = TASK_ID
 
         with pytest.raises(TaskDeferred) as exc:
@@ -169,7 +170,7 @@ class TestPowerBIWorkspaceListOperator:
         operator = PowerBIWorkspaceListOperator(
             **CONFIG_WORKSPACES,
         )
-        context = {"ti": MagicMock()}
+        context = {"ti": MagicMock(spec=TaskInstance)}
         operator.execute_complete(
             context=context,
             event=SUCCESS_LIST_EVENT_WORKSPACES,
@@ -181,7 +182,7 @@ class TestPowerBIWorkspaceListOperator:
         operator = PowerBIWorkspaceListOperator(
             **CONFIG_WORKSPACES,
         )
-        context = {"ti": MagicMock()}
+        context = {"ti": MagicMock(spec=TaskInstance)}
         with pytest.raises(AirflowException) as exc:
             operator.execute_complete(
                 context=context,
@@ -199,7 +200,7 @@ class TestPowerBIWorkspaceListOperator:
         operator = PowerBIWorkspaceListOperator(
             **CONFIG_WORKSPACES,
         )
-        context = {"ti": MagicMock()}
+        context = {"ti": MagicMock(spec=TaskInstance)}
         with pytest.raises(AirflowException) as exc:
             operator.execute_complete(
                 context=context,
@@ -217,7 +218,7 @@ class TestPowerBIWorkspaceListOperator:
         operator = PowerBIWorkspaceListOperator(
             **CONFIG_WORKSPACES,
         )
-        context = {"ti": MagicMock()}
+        context = {"ti": MagicMock(spec=TaskInstance)}
         operator.execute_complete(
             context=context,
             event=None,

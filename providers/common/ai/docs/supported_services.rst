@@ -44,6 +44,8 @@ Toolsets
      - Any Airflow connection, through its provider hook
    * - :doc:`SQLToolset <toolsets/sql>`
      - Any common.sql database connection (with table allowlists and AST validation)
+   * - :doc:`HttpToolset <toolsets/http>`
+     - Any HTTP API via an Airflow HTTP connection (one fixed ``GET`` endpoint)
    * - :doc:`DataFusionToolset <toolsets/datafusion>`
      - Object storage (S3, GCS, Azure Blob Storage, local filesystem, Apache Iceberg) via
        Apache DataFusion

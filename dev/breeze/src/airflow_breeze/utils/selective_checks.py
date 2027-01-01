@@ -111,6 +111,8 @@ LATEST_VERSIONS_ONLY_LABEL = "latest versions only"
 NON_COMMITTER_BUILD_LABEL = "non committer build"
 UPGRADE_TO_NEWER_DEPENDENCIES_LABEL = "upgrade to newer dependencies"
 USE_PUBLIC_RUNNERS_LABEL = "use public runners"
+# Events only people with write access can start in apache/airflow.
+RUNS_ON_TRIGGERING_EVENTS = (GithubEvents.PUSH, GithubEvents.SCHEDULE, GithubEvents.WORKFLOW_DISPATCH)
 USE_SELF_HOSTED_RUNNERS_LABEL = "use self-hosted runners"
 ALLOW_PROVIDER_DEPENDENCY_BUMP_LABEL = "allow provider dependency bump"
 SKIP_COMMON_COMPAT_CHECK_LABEL = "skip common compat check"
@@ -125,8 +127,8 @@ LONG_RUNNING_TEST_PROVIDERS = ["amazon", "celery", "google", "standard"]
 # module-level caches). DB tests of one test type run in a single pytest process, with provider test
 # folders in sorted order, so every provider sorting after one of these inherits that state on canary.
 # A PR that changes such a later provider runs these providers in the same test type too, otherwise
-# isolation failures in the changed tests surface only after merge. Non-DB tests share one xdist pool
-# across all test types, so no deterministic order exists there to reproduce.
+# isolation failures in the changed tests surface only after merge. Non-DB tests run under xdist,
+# so no deterministic order exists there to reproduce.
 PROVIDERS_WITH_PROCESS_GLOBAL_TEST_SIDE_EFFECTS = ["cncf.kubernetes"]
 
 ALL_CI_SELECTIVE_TEST_TYPES = "API Always CLI Core Other Serialization"
@@ -201,6 +203,7 @@ class FileGroupForCi(Enum):
     UNIT_TEST_FILES = auto()
     DEVEL_TOML_FILES = auto()
     SCRIPTS_FILES = auto()
+    DEPRECATED_PROVIDERS_FILES = auto()
     UV_LOCK_FILE = auto()
     CORE_PACKAGING_FILES = auto()
     PREK_FILES = auto()
@@ -682,6 +685,13 @@ CI_FILE_GROUP_MATCHES: HashableDict[FileGroupForCi] = HashableDict(
             r"^scripts/cov/.*\.py$",
             r"^scripts/tools/.*\.py$",
             r"^scripts/tests/.*\.py$",
+            r"^(go|java|ts)-sdk/AGENTS\.md$",
+        ],
+        # Deprecated providers and the providers that their old import paths redirect to.
+        FileGroupForCi.DEPRECATED_PROVIDERS_FILES: [
+            r"^deprecated-providers/.*\.(py|toml)$",
+            r"^providers/oracle/oracledb/src/.*\.py$",
+            r"^providers/oracle/oracledb/pyproject\.toml$",
         ],
         FileGroupForCi.PREK_FILES: [
             r"^scripts/ci/prek",
@@ -1778,6 +1788,14 @@ class SelectiveChecks:
 
     @cached_property
     @_scoped_to_component_branch
+    def run_deprecated_providers_tests(self) -> bool:
+        # Providers are released from main only, as for skip_providers_tests.
+        if self._default_branch != "main":
+            return False
+        return self._should_be_run(FileGroupForCi.DEPRECATED_PROVIDERS_FILES)
+
+    @cached_property
+    @_scoped_to_component_branch
     def run_kubernetes_tests(self) -> bool:
         if AREA_KUBERNETES_TESTS_LABEL in self._pr_labels:
             console_print(
@@ -2283,15 +2301,20 @@ class SelectiveChecks:
 
     @cached_property
     def providers_xdist_test_types_list_as_strings_in_json(self) -> str:
-        """Provider test types for the xdist jobs, which run them all in one pytest, so none is split out."""
+        """Split full non-DB runs on public runners, where each xdist worker collects the whole job."""
         if not self.run_unit_tests:
             return "[]"
         current_test_types = self._get_providers_test_types_for_branch()
-        if "Providers" in current_test_types and self._platform_excluded_providers:
+        if current_test_types == {"Providers"} and not self._is_on_runs_on:
+            long_providers = ",".join(LONG_RUNNING_TEST_PROVIDERS)
+            current_test_types = {f"Providers[{long_providers}]", f"Providers[-{long_providers}]"}
+        elif "Providers" in current_test_types and self._platform_excluded_providers:
             current_test_types.remove("Providers")
             current_test_types.add(f"Providers[-{','.join(sorted(self._platform_excluded_providers))}]")
         self._filter_platform_excluded_test_types(current_test_types)
-        return json.dumps(_get_test_list_as_json([sorted(current_test_types)]))
+        return json.dumps(
+            _get_test_list_as_json([[test_type] for test_type in sorted(current_test_types)]) or None
+        )
 
     def _get_individual_providers_list(self):
         if self._uv_lock_alone_runs_unit_tests:
@@ -2761,7 +2784,8 @@ class SelectiveChecks:
         workflows (backports, ``ci-upgrade-*``) and Dependabot, whose bumps wait out a cooldown, can
         write those branches. A fork PR goes there while it carries the ``use self-hosted runners``
         label, a committer has approved its head commit and no committer's request for changes is
-        outstanding.
+        outstanding. A ``workflow_run`` goes there when the run that triggered it is a push, schedule
+        or dispatch in apache/airflow.
         The repository variable ``USE_PUBLIC_RUNNERS=true`` moves every run back to public runners.
         """
         if self._github_repository != APACHE_AIRFLOW_GITHUB_REPOSITORY:
@@ -2770,8 +2794,16 @@ class SelectiveChecks:
             return False
         if USE_PUBLIC_RUNNERS_LABEL in self._pr_labels:
             return False
-        if self._github_event in [GithubEvents.PUSH, GithubEvents.SCHEDULE, GithubEvents.WORKFLOW_DISPATCH]:
+        if self._github_event in RUNS_ON_TRIGGERING_EVENTS:
             return True
+        if self._github_event == GithubEvents.WORKFLOW_RUN:
+            # Runs main's workflow code, but on the triggering run's artifacts: route it as that run.
+            triggering_run = self._github_context_dict.get("event", {}).get("workflow_run") or {}
+            return (
+                triggering_run.get("event") in {event.value for event in RUNS_ON_TRIGGERING_EVENTS}
+                and (triggering_run.get("head_repository") or {}).get("full_name")
+                == APACHE_AIRFLOW_GITHUB_REPOSITORY
+            )
         if self._github_event != GithubEvents.PULL_REQUEST:
             return False
         if USE_SELF_HOSTED_RUNNERS_LABEL in self._pr_labels and self._is_self_hosted_label_approved():

@@ -114,7 +114,7 @@ PIP package                                 Version required
 ``adlfs``                                   ``>=2026.5.0``
 ``aiohttp``                                 ``>=3.14.0``
 ``azure-batch``                             ``>=15.1.0``
-``azure-ai-projects``                       ``>=2.2.0``
+``azure-ai-projects``                       ``>=2.3.0``
 ``azure-common``                            ``>=1.1.28``
 ``azure-cosmos``                            ``>=4.16.1``
 ``azure-mgmt-cosmosdb``                     ``>=9.9.0``
@@ -132,7 +132,7 @@ PIP package                                 Version required
 ``azure-kusto-data``                        ``>=4.1.0,!=5.0.0``
 ``azure-mgmt-datafactory``                  ``>=10.0.0``
 ``azure-mgmt-containerregistry``            ``>=15.0.0``
-``azure-mgmt-compute``                      ``>=38.0.0``
+``azure-mgmt-compute``                      ``>=38.1.0``
 ``azure-mgmt-containerinstance``            ``>=11.0.0``
 ``msgraph-core``                            ``>=1.3.3``
 ``msgraphfs``                               ``>=0.3.0``
@@ -165,7 +165,7 @@ Dependent package                                                               
 `apache-airflow-providers-duckdb <https://airflow.apache.org/docs/apache-airflow-providers-duckdb>`_                      ``duckdb``
 `apache-airflow-providers-google <https://airflow.apache.org/docs/apache-airflow-providers-google>`_                      ``google``
 `apache-airflow-providers-openlineage <https://airflow.apache.org/docs/apache-airflow-providers-openlineage>`_            ``openlineage``
-`apache-airflow-providers-oracle <https://airflow.apache.org/docs/apache-airflow-providers-oracle>`_                      ``oracle``
+`apache-airflow-providers-oracle-oracledb <https://airflow.apache.org/docs/apache-airflow-providers-oracle-oracledb>`_    ``oracle.oracledb``
 `apache-airflow-providers-sftp <https://airflow.apache.org/docs/apache-airflow-providers-sftp>`_                          ``sftp``
 ========================================================================================================================  ====================
 
@@ -180,17 +180,18 @@ Install them when installing from PyPI. For example:
     pip install apache-airflow-providers-microsoft-azure[amazon]
 
 
-====================  ====================================================
-Extra                 Dependencies
-====================  ====================================================
-``amazon``            ``apache-airflow-providers-amazon``
-``oracle``            ``apache-airflow-providers-oracle``
-``sftp``              ``apache-airflow-providers-sftp``
-``common.messaging``  ``apache-airflow-providers-common-messaging>=2.0.0``
-``google``            ``apache-airflow-providers-google``
-``openlineage``       ``apache-airflow-providers-openlineage>=2.3.0``
-``duckdb``            ``apache-airflow-providers-duckdb>=0.1.0``
-====================  ====================================================
+================================================  ====================================================
+Extra                                             Dependencies
+================================================  ====================================================
+``amazon``                                        ``apache-airflow-providers-amazon``
+``oracle`` (deprecated, use ``oracle.oracledb``)  ``apache-airflow-providers-oracle>=4.8.0``
+``sftp``                                          ``apache-airflow-providers-sftp``
+``common.messaging``                              ``apache-airflow-providers-common-messaging>=2.0.0``
+``google``                                        ``apache-airflow-providers-google``
+``openlineage``                                   ``apache-airflow-providers-openlineage>=2.3.0``
+``duckdb``                                        ``apache-airflow-providers-duckdb>=0.1.0``
+``oracle.oracledb``                               ``apache-airflow-providers-oracle-oracledb``
+================================================  ====================================================
 
 Downloading official packages
 -----------------------------

@@ -39,6 +39,10 @@ This ADR records the TypeScript spelling.
    spelling to `@result`.
 2. **The runtime sets `dag_result` on the task's XCom pushes** when `ti_context.returns_dag_result`
    is true. `client.setXCom()` does not take the flag.
+3. **Only a task, a setup or a teardown takes the option.** `if` and `switch`, on a Dag and on a
+   task group, take the same `TaskArgs` as a task, and declaring a condition or a switch that sets
+   it to `true` throws. A loop's `LoopOptions` leave it out for the gate, and a gate given it as
+   `true` from plain JavaScript throws too.
 
 ## Signature
 
