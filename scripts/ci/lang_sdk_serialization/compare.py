@@ -79,6 +79,7 @@ FEATURES = frozenset(
         "setup_teardown",
         "derived_gate_names",
         "params",
+        "map_index_template",
         "retry_policy",
         "dag_result",
     }
@@ -99,7 +100,8 @@ TASK_KEYS_NOT_COMPARED = frozenset(
         "_task_module",
         # The SDK's marker for a task in its language, which Python has no equivalent for.
         "language",
-        # Python bookkeeping for mapped tasks, which a language SDK's Dag cannot declare.
+        # Whether a task is mapped. The language SDKs write it for every task, while Python leaves it
+        # out of a mapped task, whose default is true.
         "_needs_expansion",
         # The stub contract every language SDK task carries, which the Python operator built here
         # has no counterpart for. Loading the SDK's output through Airflow checks them.

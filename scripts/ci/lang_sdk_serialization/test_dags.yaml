@@ -60,6 +60,9 @@
 # - params: `params` in a Dag's or a task's `spec` is a list of `{name, default, required, description,
 #   schema}`, in the order the trigger form shows. `required: true` leaves out the default, as a Param
 #   with no default. A task also gets the params of its Dag, as Python copies them into each task.
+# - map_index_template: a task's `spec` sets `map_index_template`, the Jinja label of a mapped task's
+#   instances. Only Python's task runner renders it, so an SDK that labels an instance at run time leaves
+#   it out.
 # - retry_policy: a task's `retry_policy: true` makes it a task that has a policy, and `retry_policy:
 #   null` opts it out of the Dag's. A Dag's own `retry_policy: true` sets a Dag-level policy, which
 #   every task that sets none of its own has, a loop's gate among them. compare.py ignores the value,
@@ -118,7 +121,6 @@ dags:
           email_on_failure: false
           email_on_retry: false
           doc_md: extracts things
-          map_index_template: "{{ task.task_id }}"
           max_active_tis_per_dag: 3
           max_active_tis_per_dagrun: 4
       # Every value explicitly at its schema default, so all of them are still written.
@@ -142,6 +144,15 @@ dags:
           do_xcom_push: true
           email_on_failure: true
           email_on_retry: true
+
+  # The label template of a mapped task instance, which Airflow renders and a language SDK may leave to
+  # the instance to set.
+  - dag_id: conformance_map_index_template
+    requires: [map_index_template]
+    tasks:
+      - task_id: label
+        spec:
+          map_index_template: "{{ task.task_id }}"
 
   # The @once preset, fail_fast, and a task feeding two downstreams. fail_fast is set here
   # rather than on conformance_cron, since Airflow only allows it when every task uses the
