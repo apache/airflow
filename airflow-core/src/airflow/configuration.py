@@ -331,9 +331,8 @@ class AirflowConfigParser(_SharedAirflowConfigParser):
 
                 value = orig_value
                 if key in modifications.default_updates:
-                    mod_comment += (
-                        f"# Default updated from {orig_value} to {modifications.default_updates[key]}\n"
-                    )
+                    update_note = f"Default updated from {orig_value} to {modifications.default_updates[key]}"
+                    mod_comment += "# " + update_note.replace("\n", "\n# ") + "\n"
                     value = modifications.default_updates[key]
 
                 default_value = self.get_default_value(effective_section, effective_option, fallback="")

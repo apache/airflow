@@ -35,6 +35,7 @@ from airflow.configuration import (
     SECRET_KEY,
     AirflowConfigException,
     AirflowConfigParser,
+    ConfigModifications,
     conf,
     ensure_secrets_loaded,
     expand_env_var,
@@ -1139,6 +1140,37 @@ class TestConf:
                 "kwargs": {},
             }
         ]
+
+    def test_write_custom_config_comments_every_line_of_multiline_default_update_note(self):
+        test_conf = AirflowConfigParser()
+        test_conf.read_string(
+            textwrap.dedent(
+                """\
+                [dag_processor]
+                refresh_interval = 30
+                dag_bundle_config_list = [
+                        {
+                            "name": "dags-folder",
+                            "classpath": "airflow.dag_processing.bundles.local.LocalDagBundle",
+                            "kwargs": {}
+                        }
+                    ]
+                """
+            )
+        )
+        modifications = ConfigModifications()
+        modifications.add_default_update("dag_processor", "dag_bundle_config_list", "[]")
+
+        with StringIO() as string_file:
+            test_conf.write_custom_config(
+                string_file, comment_out_defaults=False, modifications=modifications
+            )
+            content = string_file.getvalue()
+
+        written_conf = AirflowConfigParser()
+        written_conf.read_string(content)
+        assert written_conf.get("dag_processor", "refresh_interval") == "30"
+        assert written_conf.get("dag_processor", "dag_bundle_config_list") == "[]"
 
     @pytest.mark.parametrize(
         ("input_scheme", "expected_scheme"),
