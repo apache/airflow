@@ -26,7 +26,7 @@ import os
 import sys
 import textwrap
 from collections.abc import Callable, Iterable
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 import lazy_object_proxy
 
@@ -39,6 +39,42 @@ from airflow.utils.cli import ColorMode
 from airflow.utils.state import DagRunState
 
 BUILD_DOCS = "BUILDING_AIRFLOW_DOCS" in os.environ
+
+_XCOM_RETURN_KEY = "return_value"
+
+
+def _parse_xcoms(value: str) -> list[dict[str, Any]]:
+    try:
+        xcoms = json.loads(value)
+    except json.JSONDecodeError as e:
+        raise argparse.ArgumentTypeError(f"Failed to parse JSON: {e}") from e
+    if not isinstance(xcoms, list):
+        raise argparse.ArgumentTypeError("--xcoms must be a JSON list of objects")
+
+    seen: set[tuple[str, str]] = set()
+    for index, xcom in enumerate(xcoms):
+        if not isinstance(xcom, dict):
+            raise argparse.ArgumentTypeError(f"--xcoms entry {index} must be a JSON object")
+        unknown_fields = set(xcom) - {"task_id", "key", "value"}
+        if unknown_fields:
+            raise argparse.ArgumentTypeError(
+                f"--xcoms entry {index} has unknown field(s): {', '.join(sorted(unknown_fields))}"
+            )
+        task_id = xcom.get("task_id")
+        if not isinstance(task_id, str) or not task_id:
+            raise argparse.ArgumentTypeError(f"--xcoms entry {index} needs a non-empty string 'task_id'")
+        key = xcom.get("key", _XCOM_RETURN_KEY)
+        if not isinstance(key, str) or not key:
+            raise argparse.ArgumentTypeError(f"--xcoms entry {index} needs a non-empty string 'key'")
+        if "value" not in xcom:
+            raise argparse.ArgumentTypeError(f"--xcoms entry {index} needs a 'value'")
+        task_and_key = (task_id, key)
+        if task_and_key in seen:
+            raise argparse.ArgumentTypeError(
+                f"--xcoms entries must have unique (task_id, key) pairs; duplicated: {task_and_key!r}"
+            )
+        seen.add(task_and_key)
+    return xcoms
 
 
 def lazy_load_command(import_path: str) -> Callable:
@@ -898,6 +934,16 @@ ARG_WITHOUT_GOSSIP = Arg(
 )
 
 ARG_TASK_PARAMS = Arg(("-t", "--task-params"), help="Sends a JSON params dict to the task")
+ARG_XCOMS = Arg(
+    ("--xcoms",),
+    help=(
+        "A JSON list of XCom values for upstream tasks, used only with a temporary test Dag run. "
+        'Each object needs "task_id" and "value", and may set "key" (default "return_value"). '
+        'For example: \'[{"task_id": "get_numbers", "value": [1, 2, 3]}]\'.'
+    ),
+    type=_parse_xcoms,
+    metavar="JSON",
+)
 ARG_POST_MORTEM = Arg(
     ("-m", "--post-mortem"), action="store_true", help="Open debugger on uncaught exception"
 )
@@ -1610,6 +1656,7 @@ TASKS_COMMANDS = (
             ARG_LOGICAL_DATE_OR_RUN_ID_OPTIONAL,
             ARG_BUNDLE_NAME,
             ARG_TASK_PARAMS,
+            ARG_XCOMS,
             ARG_POST_MORTEM,
             ARG_ENV_VARS,
             ARG_MAP_INDEX,

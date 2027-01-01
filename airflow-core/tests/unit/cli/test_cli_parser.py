@@ -657,6 +657,36 @@ class TestCli:
         with pytest.raises(argparse.ArgumentTypeError):
             cli_config.positive_int(allow_zero=True)("-1")
 
+    @pytest.mark.parametrize(
+        ("value", "match"),
+        [
+            pytest.param("not json", "Failed to parse JSON", id="invalid-json"),
+            pytest.param('{"task_id": "x", "value": 1}', "must be a JSON list", id="not-a-list"),
+            pytest.param("[1]", "must be a JSON object", id="entry-not-an-object"),
+            pytest.param('[{"task_id": "x", "value": 1, "extra": 2}]', "unknown field", id="unknown-field"),
+            pytest.param('[{"value": 1}]', "non-empty string 'task_id'", id="missing-task-id"),
+            pytest.param(
+                '[{"task_id": "x", "key": "", "value": 1}]',
+                "non-empty string 'key'",
+                id="empty-key",
+            ),
+            pytest.param('[{"task_id": "x"}]', "needs a 'value'", id="missing-value"),
+            pytest.param(
+                '[{"task_id": "x", "value": 1}, {"task_id": "x", "value": 2}]',
+                "unique \\(task_id, key\\) pairs",
+                id="duplicate-task-and-key",
+            ),
+        ],
+    )
+    def test_parse_xcoms_rejects_invalid(self, value, match):
+        with pytest.raises(argparse.ArgumentTypeError, match=match):
+            cli_config._parse_xcoms(value)
+
+    def test_parse_xcoms_defaults_key(self):
+        assert cli_config._parse_xcoms('[{"task_id": "x", "value": {"a": 1}}]') == [
+            {"task_id": "x", "value": {"a": 1}}
+        ]
+
     def test_writable_text_file_dash_returns_stdout(self):
         assert cli_config.writable_text_file("-") is sys.stdout
 

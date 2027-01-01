@@ -26,7 +26,7 @@ import os
 import re
 import textwrap
 from contextlib import redirect_stdout
-from typing import TYPE_CHECKING, Protocol, cast
+from typing import TYPE_CHECKING, Any, Protocol, cast
 
 import uuid6
 from sqlalchemy import select
@@ -35,7 +35,14 @@ from airflow import settings
 from airflow._shared.timezones import timezone
 from airflow.cli.simple_table import AirflowConsole
 from airflow.cli.utils import deprecated_for_airflowctl, fetch_dag_run_from_run_id_or_logical_date_string
-from airflow.exceptions import AirflowConfigException, DagRunNotFound, NotMapped, TaskInstanceNotFound
+from airflow.exceptions import (
+    AirflowConfigException,
+    AirflowException,
+    DagRunNotFound,
+    NotMapped,
+    TaskInstanceNotFound,
+    TaskNotFound,
+)
 from airflow.models import TaskInstance
 from airflow.models.dag_version import DagVersion
 from airflow.models.dagbag import DBDagBag
@@ -49,6 +56,7 @@ from airflow.models.task_coordinates import (
     mapped_region_expression,
     public_map_index_expression,
 )
+from airflow.models.xcom import XCOM_RETURN_KEY
 from airflow.sdk.definitions.dag import DAG, _run_task
 from airflow.sdk.definitions.param import ParamsDict
 from airflow.serialization.definitions.dag import SerializedDAG
@@ -485,6 +493,67 @@ def task_states_for_dag_run(args, *, session: Session = NEW_SESSION) -> None:
     AirflowConsole().print_as(data=task_instances, output=args.output, mapper=format_task_instance)
 
 
+def _validate_test_xcom_tasks(dag: SerializedDAG, xcoms: list[dict[str, Any]]) -> None:
+    for xcom in xcoms:
+        task_id = xcom["task_id"]
+        try:
+            task = dag.get_task(task_id)
+        except TaskNotFound as e:
+            raise AirflowException(
+                f"Cannot pass an XCom for task {task_id!r}: task not found in Dag {dag.dag_id!r}."
+            ) from e
+        if task.get_needs_expansion():
+            raise AirflowException(
+                f"Cannot pass an XCom for mapped task {task_id!r}: "
+                "the --xcoms option supports unmapped upstream tasks only."
+            )
+
+
+def _inject_test_xcoms(
+    *, dag: SerializedDAG, ti: TaskInstance, xcoms: list[dict[str, Any]]
+) -> list[tuple[str, Any]]:
+    from airflow.models.xcom import get_xcom_model
+    from airflow.sdk.bases.xcom import XComCoordinate
+    from airflow.sdk.execution_time.comms import XComResult
+    from airflow.sdk.execution_time.xcom import XCom
+
+    injected: list[tuple[str, Any]] = []
+    try:
+        with create_session() as session:
+            xcom_model = get_xcom_model()
+            for xcom in xcoms:
+                task_id = xcom["task_id"]
+                key = xcom.get("key", XCOM_RETURN_KEY)
+                upstream_task = dag.get_task(task_id)
+                upstream_ti, _ = _get_ti(
+                    upstream_task,
+                    -1,
+                    logical_date_or_run_id=ti.run_id,
+                    create_if_necessary="db",
+                    session=session,
+                )
+                upstream_ti.state = State.SUCCESS
+                stored = XCom._store(
+                    XComCoordinate(dag_id=dag.dag_id, run_id=ti.run_id, task_id=task_id),
+                    -1,
+                    key,
+                    xcom["value"],
+                )
+                injected.append((key, stored))
+                xcom_model.set_for_attempt(
+                    task_instance_id=upstream_ti.id,
+                    key=key,
+                    value=stored,
+                    serialize=False,
+                    session=session,
+                )
+    except Exception:
+        for key, stored in injected:
+            XCom.purge(XComResult(key=key, value=stored))
+        raise
+    return injected
+
+
 @cli_utils.action_cli(check_db=False)
 def task_test(args, dag: DAG | None = None) -> None:
     """Test task for a given dag_id."""
@@ -527,13 +596,26 @@ def task_test(args, dag: DAG | None = None) -> None:
     if sdk_task.params and isinstance(sdk_task.params, ParamsDict):
         sdk_task.params.validate()
 
+    xcoms = args.xcoms or []
+    if xcoms:
+        _validate_test_xcom_tasks(scheduler_dag, xcoms)
+
     ti, dr_created = _get_ti(
         scheduler_dag.get_task(args.task_id),
         args.map_index,
         logical_date_or_run_id=args.logical_date_or_run_id,
         create_if_necessary="db",
     )
+    injected_xcoms: list[tuple[str, Any]] = []
     try:
+        if xcoms:
+            if not dr_created:
+                raise AirflowException(
+                    "The --xcoms option can only be used with a temporary test Dag run. "
+                    "Run without a run id or logical date, or pass one that does not exist yet."
+                )
+            injected_xcoms = _inject_test_xcoms(dag=scheduler_dag, ti=ti, xcoms=xcoms)
+
         # TODO: move bulk of this logic into the SDK: http://github.com/apache/airflow/issues/54658
         from airflow.sdk._shared.secrets_masker import RedactedIO
 
@@ -547,9 +629,17 @@ def task_test(args, dag: DAG | None = None) -> None:
             # Make sure to reset back to normal. When run for CLI this doesn't
             # matter, but it does for test suite
             logging.getLogger("airflow.task").propagate = False
-        if dr_created:
-            with create_session() as session:
-                session.delete(ti.dag_run)
+        try:
+            if injected_xcoms:
+                from airflow.sdk.execution_time.comms import XComResult
+                from airflow.sdk.execution_time.xcom import XCom
+
+                for key, stored in injected_xcoms:
+                    XCom.purge(XComResult(key=key, value=stored))
+        finally:
+            if dr_created:
+                with create_session() as session:
+                    session.delete(ti.dag_run)
 
 
 @cli_utils.action_cli(check_db=False)
