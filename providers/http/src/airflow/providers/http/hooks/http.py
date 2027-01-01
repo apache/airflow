@@ -20,7 +20,7 @@ from __future__ import annotations
 import copy
 import math
 import random
-from collections.abc import AsyncGenerator, Awaitable, Callable, Iterable
+from collections.abc import AsyncGenerator, Awaitable, Callable, Iterable, Mapping
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
@@ -174,6 +174,35 @@ def _build_connection_header_middleware(names: set[str]) -> ClientMiddlewareType
     return middleware
 
 
+class _ConnectionHeaderSession(Session):
+    """A requests session that drops Connection Extra headers on cross-origin redirects."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._connection_header_names: set[str] = set()
+
+    def add_connection_headers(self, headers: Mapping[Any, Any]) -> None:
+        self.headers.update(headers)
+        self._connection_header_names.update(str(name).lower() for name in headers)
+
+    def add_caller_headers(self, headers: Mapping[Any, Any]) -> None:
+        self.headers.update(headers)
+        self._connection_header_names.difference_update(str(name).lower() for name in headers)
+
+    def rebuild_auth(self, prepared_request: PreparedRequest, response: Response) -> None:
+        origin_url = response.request.url
+        new_url = prepared_request.url
+        if (
+            self._connection_header_names
+            and origin_url is not None
+            and new_url is not None
+            and self.should_strip_auth(origin_url, new_url)
+        ):
+            for name in self._connection_header_names:
+                prepared_request.headers.pop(name, None)
+        super().rebuild_auth(prepared_request, response)
+
+
 def _parse_retry_after(value: str | None) -> float | None:
     """
     Return the wait a ``Retry-After`` header asks for, in seconds.
@@ -300,10 +329,10 @@ class HttpHook(BaseHook):
         :param extra_options: additional options to be used when executing the request
         :return: A configured requests.Session object.
         """
-        session = Session()
+        session = _ConnectionHeaderSession()
         connection = self.get_connection(self.http_conn_id)
         self._set_base_url(connection)
-        session = self._configure_session_from_auth(session, connection)  # type: ignore[arg-type]
+        session = cast("_ConnectionHeaderSession", self._configure_session_from_auth(session, connection))  # type: ignore[arg-type]
 
         # Since get_conn can be called outside of run, we'll check this again
         extra_options = extra_options or {}
@@ -312,11 +341,11 @@ class HttpHook(BaseHook):
             # These are being passed from to _configure_session_from_extra, no manipulation has been done yet
             session = self._configure_session_from_extra(session, connection, extra_options)
 
-        session = self._configure_session_from_mount_adapters(session)
+        session = cast("_ConnectionHeaderSession", self._configure_session_from_mount_adapters(session))
         if self.default_headers:
-            session.headers.update(self.default_headers)
+            session.add_caller_headers(self.default_headers)
         if headers:
-            session.headers.update(headers)
+            session.add_caller_headers(headers)
         return session
 
     def _set_base_url(self, connection) -> None:
@@ -382,15 +411,15 @@ class HttpHook(BaseHook):
         return None
 
     def _configure_session_from_extra(
-        self, session: Session, connection, extra_options: dict[str, Any]
-    ) -> Session:
+        self, session: _ConnectionHeaderSession, connection, extra_options: dict[str, Any]
+    ) -> _ConnectionHeaderSession:
         """
         Configure the session using both the extra field from the Connection and passed in extra_options.
 
-        :param session: (Session)
+        :param session: (_ConnectionHeaderSession)
         :param connection: HTTP Connection passed into Hook
         :param extra_options: (dict)
-        :return: (Session)
+        :return: (_ConnectionHeaderSession)
         """
         # This is going to update self.merged_extra, which will be used below
         conn_extra_options, self.merged_extra = _process_extra_options_from_connection(
@@ -405,7 +434,7 @@ class HttpHook(BaseHook):
         session.trust_env = self.merged_extra.get("trust_env", True)
 
         try:
-            session.headers.update(conn_extra_options)
+            session.add_connection_headers(conn_extra_options)
         except TypeError:
             self.log.warning("Connection to %s has invalid extra field.", connection.host)
 

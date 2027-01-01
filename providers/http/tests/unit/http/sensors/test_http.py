@@ -26,6 +26,7 @@ from requests.auth import AuthBase
 
 from airflow.models.dag import DAG
 from airflow.providers.common.compat.sdk import AirflowException, AirflowSensorTimeout, TaskDeferred, timezone
+from airflow.providers.http.hooks.http import _ConnectionHeaderSession
 from airflow.providers.http.operators.http import HttpOperator
 from airflow.providers.http.sensors.http import HttpSensor
 from airflow.providers.http.triggers.http import HttpSensorTrigger
@@ -316,8 +317,9 @@ class TestHttpSensor:
         assert sensor.http_conn_id == "http_staging"
 
 
-class FakeSession:
+class FakeSession(_ConnectionHeaderSession):
     def __init__(self):
+        super().__init__()
         self.response = requests.Response()
         self.response.status_code = 200
         self.response._content = "apache/airflow".encode("ascii", "ignore")
@@ -342,7 +344,7 @@ class FakeSession:
 
 
 class TestHttpOpSensor:
-    @mock.patch("airflow.providers.http.hooks.http.Session", FakeSession)
+    @mock.patch("airflow.providers.http.hooks.http._ConnectionHeaderSession", FakeSession)
     def test_get(self):
         op = HttpOperator(
             task_id="get_op",
@@ -353,7 +355,7 @@ class TestHttpOpSensor:
         )
         op.execute({})
 
-    @mock.patch("airflow.providers.http.hooks.http.Session", FakeSession)
+    @mock.patch("airflow.providers.http.hooks.http._ConnectionHeaderSession", FakeSession)
     def test_get_response_check(self):
         op = HttpOperator(
             task_id="get_op",
@@ -366,7 +368,7 @@ class TestHttpOpSensor:
         op.execute({})
 
     @pytest.mark.skipif(not AIRFLOW_V_3_0_PLUS, reason="Test only for Airflow 3.0+")
-    @mock.patch("airflow.providers.http.hooks.http.Session", FakeSession)
+    @mock.patch("airflow.providers.http.hooks.http._ConnectionHeaderSession", FakeSession)
     def test_sensor(self, run_task):
         sensor = HttpSensor(
             task_id="http_sensor_check",
@@ -384,7 +386,7 @@ class TestHttpOpSensor:
         assert run_task.error is None
 
     @pytest.mark.skipif(AIRFLOW_V_3_0_PLUS, reason="Test only for Airflow < 3.0")
-    @mock.patch("airflow.providers.http.hooks.http.Session", FakeSession)
+    @mock.patch("airflow.providers.http.hooks.http._ConnectionHeaderSession", FakeSession)
     def test_sensor_af2(self):
         dag = DAG(TEST_DAG_ID, schedule=None)
         sensor = HttpSensor(
