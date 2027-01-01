@@ -45,6 +45,16 @@ class TestScheduler:
                 "StatefulSet",
             ),
             ("LocalExecutor", {"celery": {"persistence": {"enabled": False}}}, "Deployment"),
+            (
+                "LocalExecutor:KubernetesExecutor",
+                {"celery": {"persistence": {"enabled": True}}},
+                "Deployment",
+            ),
+            (
+                "KubernetesExecutor;team_a=LocalExecutor:CeleryExecutor",
+                {"celery": {"persistence": {"enabled": True}}},
+                "Deployment",
+            ),
         ],
     )
     def test_scheduler_kind(self, executor, workers_values, kind):

@@ -35,7 +35,7 @@ The sole purpose of this YAML file is it to check the values file is consistent 
 #############################
 */ -}}
 
-  {{- if contains "CeleryExecutor" .Values.executor }}
+  {{- if include "airflow.executorContains" (list "CeleryExecutor" .) }}
     {{- if .Values.redis.enabled }}
 
       {{- if .Values.redis.passwordSecretName }}

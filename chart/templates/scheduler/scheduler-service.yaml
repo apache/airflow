@@ -20,7 +20,7 @@
 ############################
 ## Airflow Scheduler Service
 ############################
-{{- if and .Values.scheduler.enabled (contains "LocalExecutor" .Values.executor) }}
+{{- if and .Values.scheduler.enabled (include "airflow.executorContains" (list "LocalExecutor" .)) }}
 apiVersion: v1
 kind: Service
 metadata:

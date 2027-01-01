@@ -20,7 +20,7 @@
 ###########################
 ## Airflow Flower HTTPRoute
 ###########################
-{{- if and .Values.flower.enabled .Values.flower.httpRoute.enabled (contains "CeleryExecutor" .Values.executor) }}
+{{- if and .Values.flower.enabled .Values.flower.httpRoute.enabled (include "airflow.executorContains" (list "CeleryExecutor" .)) }}
 {{- if .Values.ingress.flower.enabled }}
 {{- fail "`flower.httpRoute.enabled` and `ingress.flower.enabled` are both set to `true`. HTTPRoute (Gateway API) is an alternative to the Flower Ingress; enable only one of them." }}
 {{- end }}

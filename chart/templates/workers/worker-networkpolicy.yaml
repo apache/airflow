@@ -29,7 +29,7 @@
   {{- $workers := (include "workersMergeValues" (list $.Values.workers.celery $workerSet) | fromYaml) -}}
   {{- $_ := set $globals.Values.workers "celery" $workers -}}
   {{- with $globals -}}
-{{- if and .Values.networkPolicies.enabled (contains "CeleryExecutor" .Values.executor) }}
+{{- if and .Values.networkPolicies.enabled (include "airflow.executorContains" (list "CeleryExecutor" .)) }}
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy

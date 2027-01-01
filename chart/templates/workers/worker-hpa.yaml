@@ -29,7 +29,7 @@
   {{- $workers := (include "workersMergeValues" (list $.Values.workers.celery $workerSet) | fromYaml) -}}
   {{- $_ := set $globals.Values.workers "celery" $workers -}}
   {{- with $globals -}}
-{{- if and (and (not .Values.workers.celery.keda.enabled) .Values.workers.celery.hpa.enabled) (contains "CeleryExecutor" .Values.executor) }}
+{{- if and (and (not .Values.workers.celery.keda.enabled) .Values.workers.celery.hpa.enabled) (include "airflow.executorContains" (list "CeleryExecutor" .)) }}
 ---
 apiVersion: autoscaling/v2
 kind: HorizontalPodAutoscaler

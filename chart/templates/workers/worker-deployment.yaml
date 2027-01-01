@@ -34,7 +34,7 @@
   {{- end -}}
   {{- $_ := set $globals.Values.workers "celery" $workers -}}
   {{- with $globals -}}
-{{- if contains "CeleryExecutor" .Values.executor }}
+{{- if include "airflow.executorContains" (list "CeleryExecutor" .) }}
 ---
 {{- $persistence := .Values.workers.celery.persistence.enabled }}
 {{- $keda := .Values.workers.celery.keda.enabled }}
