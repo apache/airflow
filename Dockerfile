@@ -71,7 +71,7 @@ ARG AIRFLOW_VERSION="3.4.1"
 # build fails if a version passed here does not match it. Breeze passes the Python patchlevel that
 # "breeze ci upgrade" last moved, so a new patch release also rebuilds the legacy flavor.
 ARG AIRFLOW_IMAGE_FLAVOR="hardened"
-ARG BASE_IMAGE="ghcr.io/apache/airflow/base/python:3.14.11-debian13-dev@sha256:79fbc1264b8854c34c89be970b48b6b8295ebf486c5ba9922fe1eff6131d5fcc"
+ARG BASE_IMAGE="ghcr.io/apache/airflow/base/python:3.14.11-debian13-dev@sha256:27a1f1e47c766df9118eb8b07c224f384be488b76d4cad80212f3401934c5ccc"
 
 # DEV_OS_DEPS_IMAGE / RUNTIME_OS_DEPS_IMAGE: the images the build and the final image install their OS
 # dependencies on. By default both are BASE_IMAGE and the build installs them from the apt repositories.

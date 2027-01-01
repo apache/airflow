@@ -20,9 +20,11 @@ from __future__ import annotations
 
 import ast
 import re
+import subprocess
 from pathlib import Path
 
 import pytest
+import yaml
 from derive_wave_providers import META_TOKENS, NON_PROVIDER_TOKENS, derive
 
 AIRFLOW_ROOT = Path(__file__).parents[3]
@@ -246,3 +248,32 @@ def test_breeze_publish_docs_non_short_names_match_script():
     # apache-airflow-providers-{}" semantics. In sync today; pinned so it stays that way.
     non_short_name_packages = _string_collection_constant(PUBLISH_DOCS_TO_S3, "NON_SHORT_NAME_PACKAGES")
     assert non_short_name_packages == NON_PROVIDER_TOKENS
+
+
+@pytest.mark.parametrize(
+    ("providers", "expected"),
+    [
+        ("oracle oracle-oracledb google", "oracle-oracledb google"),
+        ("oracle", ""),
+        ("oracle unknown-provider", "unknown-provider"),
+    ],
+)
+def test_registry_skips_only_deprecated_providers(tmp_path, providers, expected):
+    workflow = yaml.safe_load(PUBLISH_DOCS_WORKFLOW.read_text())
+    job = workflow["jobs"]["build-info"]
+    assert (
+        job["outputs"]["registry-providers"]
+        == "${{ steps.filter_registry_providers.outputs.registry-providers }}"
+    )
+    step = next(s for s in job["steps"] if s.get("id") == "filter_registry_providers")
+    shim = tmp_path / "deprecated-providers" / "oracle"
+    shim.mkdir(parents=True)
+    (shim / "provider.yaml").touch()
+    output = tmp_path / "output"
+    subprocess.run(
+        ["bash", "-eo", "pipefail", "-c", step["run"]],
+        cwd=tmp_path,
+        env={"REGISTRY_PROVIDERS": providers, "GITHUB_OUTPUT": str(output)},
+        check=True,
+    )
+    assert output.read_text() == f"registry-providers={expected}\n"

@@ -129,7 +129,7 @@ Install them when installing from PyPI. For example:
 ==========  ===================================
 Extra       Dependencies
 ==========  ===================================
-``boto3``   ``boto3>=1.43.39``
+``boto3``   ``boto3>=1.43.40``
 ``google``  ``apache-airflow-providers-google``
 ==========  ===================================
 

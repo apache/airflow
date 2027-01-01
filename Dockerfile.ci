@@ -29,7 +29,7 @@
 # The FIPS-validated variants require a paid Docker subscription and cannot be mirrored or made the
 # default, but you can build a FIPS-compliant image by pointing the build at one:
 #   docker build . --build-arg BASE_IMAGE="dhi.io/python:3.14.11-debian13-fips-dev"
-ARG BASE_IMAGE="ghcr.io/apache/airflow/base/python:3.14.11-debian13-dev@sha256:79fbc1264b8854c34c89be970b48b6b8295ebf486c5ba9922fe1eff6131d5fcc"
+ARG BASE_IMAGE="ghcr.io/apache/airflow/base/python:3.14.11-debian13-dev@sha256:27a1f1e47c766df9118eb8b07c224f384be488b76d4cad80212f3401934c5ccc"
 
 # CI_OS_DEPS_IMAGE: the image the OS dependencies are installed on. By default that is BASE_IMAGE and
 # the build installs them from the apt repositories. Breeze passes the pinned OS-dependencies image
