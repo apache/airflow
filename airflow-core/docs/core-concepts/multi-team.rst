@@ -113,6 +113,19 @@ Secrets Backends are supported on a case by case basis.
 When a task requests a Variable or Connection, the secrets backend will return a team-specific value, if any. The
 backend will automatically resolve the correct value based on the requesting task's team.
 
+The :ref:`local filesystem secrets backend <local_filesystem_secrets>` stores team-specific entries under
+``{team}___{key}`` or ``{team}___{conn_id}``, using the team name exactly as registered. For example, in a
+``.env`` connections file:
+
+.. code-block:: text
+
+    my_database=postgresql://...
+    team_a___my_database=postgresql://...
+
+Tasks always request the plain ID (``my_database``). In multi-team mode, the environment variables and local
+filesystem backends refuse to look up IDs containing ``___``. The local filesystem backend does not support
+team-specific entries for team names ending with an underscore.
+
 Plugins
 """""""
 
