@@ -40,8 +40,8 @@ def test_keytab_secret_is_non_empty(overlay_namespace, overlay_release_name):
     """The bootstrap Job must have populated the keytab Secret with real bytes."""
     secret_name = f"{overlay_release_name}-kerberos-keytab"
     data = get_secret_data(secret_name, overlay_namespace)
-    keytab_b64 = data.get("airflow.keytab")
-    assert keytab_b64, f"Secret {secret_name} has no airflow.keytab key"
+    keytab_b64 = data.get("kerberos.keytab")
+    assert keytab_b64, f"Secret {secret_name} has no kerberos.keytab key"
     keytab_bytes = base64.b64decode(keytab_b64)
     assert len(keytab_bytes) > 0, "Keytab is empty"
     # MIT keytab files start with the keytab version word 0x0502 or 0x0501.
@@ -68,7 +68,7 @@ def test_kinit_against_in_cluster_kdc(overlay_namespace, overlay_release_name, r
     # the first time a fresh KDC sees an AS-REQ.
     kinit_with_retry = (
         f"for i in 1 2 3 4 5; do "
-        f"kinit -kt /keytab/airflow.keytab {principal} && break; "
+        f"kinit -kt /keytab/kerberos.keytab {principal} && break; "
         f"echo 'kinit attempt '$i' failed, sleeping 2s' >&2; sleep 2; "
         f"done && klist"
     )
