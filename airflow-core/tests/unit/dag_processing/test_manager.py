@@ -8154,15 +8154,26 @@ class TestMultiTeamMetrics:
         mock_decr.assert_called_once_with("dag_processing.processes", tags=expected_tags)
 
     @pytest.mark.parametrize(
-        ("team_name", "expected_tags"),
+        ("bundle_name", "team_name", "expected_tags"),
         [
-            pytest.param("team_alpha", {"team_name": "team_alpha"}, id="with_team"),
-            pytest.param(None, {}, id="without_team"),
+            pytest.param(
+                "testing",
+                "team_alpha",
+                {"bundle_name": "testing", "team_name": "team_alpha"},
+                id="with_team",
+            ),
+            pytest.param("testing", None, {"bundle_name": "testing"}, id="without_team"),
+            pytest.param(
+                "my bundle/v1",
+                None,
+                {"bundle_name": "my_bundle_v1"},
+                id="normalized_bundle_name",
+            ),
         ],
     )
     @mock.patch("airflow.dag_processing.manager.stats.incr")
-    def test_process_parse_results_callback_only_count_includes_team_name(
-        self, mock_incr, team_name, expected_tags
+    def test_process_parse_results_callback_only_count_includes_bundle_and_team_name(
+        self, mock_incr, bundle_name, team_name, expected_tags
     ):
         from airflow.dag_processing.manager import process_parse_results
 
@@ -8170,7 +8181,7 @@ class TestMultiTeamMetrics:
             run_duration=1.5,
             finish_time=timezone.utcnow(),
             run_count=0,
-            bundle_name="testing",
+            bundle_name=bundle_name,
             parsing_result=None,
             is_callback_only=True,
             relative_fileloc="dag.py",
@@ -8179,19 +8190,56 @@ class TestMultiTeamMetrics:
 
         mock_incr.assert_called_once_with("dag_processing.callback_only_count", tags=expected_tags)
 
+    @mock.patch("airflow.dag_processing.manager.stats.timing")
+    @mock.patch("airflow.dag_processing.manager.stats.incr")
+    def test_process_parse_results_callback_only_without_relative_fileloc(self, mock_incr, mock_timing):
+        from airflow.dag_processing.manager import process_parse_results
+
+        process_parse_results(
+            run_duration=1.5,
+            finish_time=timezone.utcnow(),
+            run_count=0,
+            bundle_name="my bundle/v1",
+            parsing_result=None,
+            is_callback_only=True,
+            relative_fileloc=None,
+            team_name="team_alpha",
+        )
+
+        mock_incr.assert_called_once_with(
+            "dag_processing.callback_only_count",
+            tags={"bundle_name": "my_bundle_v1", "team_name": "team_alpha"},
+        )
+        mock_timing.assert_not_called()
+
     @pytest.mark.parametrize(
-        ("multi_team", "team_name", "expected_tags"),
+        ("bundle_name", "multi_team", "team_name", "expected_tags"),
         [
-            pytest.param(True, "team_alpha", {"team_name": "team_alpha"}, id="with_team"),
-            pytest.param(False, None, {}, id="without_team"),
+            pytest.param(
+                "testing",
+                True,
+                "team_alpha",
+                {"bundle_name": "testing", "team_name": "team_alpha"},
+                id="with_team",
+            ),
+            pytest.param("testing", False, None, {"bundle_name": "testing"}, id="without_team"),
+            pytest.param(
+                "my bundle/v1",
+                False,
+                None,
+                {"bundle_name": "my_bundle_v1"},
+                id="normalized_bundle_name",
+            ),
         ],
     )
     @mock.patch("airflow.dag_processing.manager.stats.incr")
-    def test_add_callback_to_queue_includes_team_name(self, mock_incr, multi_team, team_name, expected_tags):
+    def test_add_callback_to_queue_includes_bundle_and_team_name(
+        self, mock_incr, bundle_name, multi_team, team_name, expected_tags
+    ):
         manager = DagFileProcessorManager(max_runs=1)
         manager._multi_team = multi_team
         request = DagCallbackRequest(
-            filepath="test_dag.py", dag_id="test", run_id="run", bundle_name="testing", bundle_version=None
+            filepath="test_dag.py", dag_id="test", run_id="run", bundle_name=bundle_name, bundle_version=None
         )
         bundle = MagicMock(path=TEST_DAGS_FOLDER)
 
@@ -8200,7 +8248,7 @@ class TestMultiTeamMetrics:
             mock.patch.object(manager, "_add_files_to_queue"),
             mock.patch(
                 "airflow.dag_processing.manager.DagBundleModel.get_team_names",
-                return_value={"testing": team_name},
+                return_value={bundle_name: team_name},
             ),
         ):
             manager._add_callbacks_to_queue([request])
