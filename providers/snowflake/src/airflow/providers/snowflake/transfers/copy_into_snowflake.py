@@ -55,7 +55,6 @@ class CopyFromExternalStageToSnowflakeOperator(BaseOperator):
     and, password field must be setup in the connection. Other inputs can be defined
     in the connection or hook instantiation.
 
-    :param namespace: snowflake namespace
     :param table: snowflake table
     :param file_format: file format name i.e. CSV, AVRO, etc
     :param stage: reference to a specific snowflake stage. If the stage's schema is not the same as the
@@ -64,12 +63,13 @@ class CopyFromExternalStageToSnowflakeOperator(BaseOperator):
     :param files: files to load into table
     :param pattern: pattern to load files from external location to table
     :param snowflake_conn_id:  Reference to :ref:`Snowflake connection id<howto/connection:snowflake>`
-    :param account: snowflake account name
     :param warehouse: name of snowflake warehouse
     :param database: name of snowflake database
-    :param region: name of snowflake region
     :param role: name of snowflake role
     :param schema: name of snowflake schema
+    :param columns_array: optional list of table columns to load the files into
+    :param autocommit: if True, each command is automatically committed.
+        (default value: True)
     :param authenticator: authenticator for Snowflake.
         'snowflake' (default) to use the internal Snowflake authenticator
         'oauth' to authenticate with an OAuth token fetched using the
@@ -78,7 +78,7 @@ class CopyFromExternalStageToSnowflakeOperator(BaseOperator):
         'workload_identity' to authenticate with Workload Identity Federation;
         the connection extra must also set ``workload_identity_provider``
         'externalbrowser' to authenticate using your web browser and
-        Okta, ADFS or any other SAML 2.0-compliant identify provider
+        Okta, ADFS or any other SAML 2.0-compliant identity provider
         (IdP) that has been defined for your account
         ``https://<your_okta_account_name>.okta.com`` to authenticate
         through native Okta.

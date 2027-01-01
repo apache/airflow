@@ -96,7 +96,7 @@ class SnowflakeCheckOperator(SQLCheckOperator):
         'workload_identity' to authenticate with Workload Identity Federation;
         the connection extra must also set ``workload_identity_provider``
         'externalbrowser' to authenticate using your web browser and
-        Okta, ADFS or any other SAML 2.0-compliant identify provider
+        Okta, ADFS or any other SAML 2.0-compliant identity provider
         (IdP) that has been defined for your account
         'https://<your_okta_account_name>.okta.com' to authenticate
         through native Okta.
@@ -149,8 +149,6 @@ class SnowflakeValueCheckOperator(SQLValueCheckOperator):
         passing
     :param snowflake_conn_id: Reference to
         :ref:`Snowflake connection id<howto/connection:snowflake>`
-    :param autocommit: if True, each command is automatically committed.
-        (default value: True)
     :param parameters: (optional) the parameters to render the SQL query with.
     :param warehouse: name of warehouse (will overwrite any warehouse
         defined in the connection's extra JSON)
@@ -168,7 +166,7 @@ class SnowflakeValueCheckOperator(SQLValueCheckOperator):
         'workload_identity' to authenticate with Workload Identity Federation;
         the connection extra must also set ``workload_identity_provider``
         'externalbrowser' to authenticate using your web browser and
-        Okta, ADFS or any other SAML 2.0-compliant identify provider
+        Okta, ADFS or any other SAML 2.0-compliant identity provider
         (IdP) that has been defined for your account
         'https://<your_okta_account_name>.okta.com' to authenticate
         through native Okta.
@@ -229,6 +227,7 @@ class SnowflakeIntervalCheckOperator(SQLIntervalCheckOperator):
         WHERE {date_filter_column}=<date>
 
     :param table: the table name
+    :param date_filter_column: column name for dates to filter on (default value: "ds")
     :param days_back: number of days between ds and the ds we want to check
         against. Defaults to 7 days
     :param metrics_thresholds: a dictionary of ratios indexed by metrics, for
@@ -236,9 +235,6 @@ class SnowflakeIntervalCheckOperator(SQLIntervalCheckOperator):
         between the current day, and the prior days_back.
     :param snowflake_conn_id: Reference to
         :ref:`Snowflake connection id<howto/connection:snowflake>`
-    :param autocommit: if True, each command is automatically committed.
-        (default value: True)
-    :param parameters: (optional) the parameters to render the SQL query with.
     :param warehouse: name of warehouse (will overwrite any warehouse
         defined in the connection's extra JSON)
     :param database: name of database (will overwrite database defined
@@ -255,7 +251,7 @@ class SnowflakeIntervalCheckOperator(SQLIntervalCheckOperator):
         'workload_identity' to authenticate with Workload Identity Federation;
         the connection extra must also set ``workload_identity_provider``
         'externalbrowser' to authenticate using your web browser and
-        Okta, ADFS or any other SAML 2.0-compliant identify provider
+        Okta, ADFS or any other SAML 2.0-compliant identity provider
         (IdP) that has been defined for your account
         'https://<your_okta_account_name>.okta.com' to authenticate
         through native Okta.
@@ -368,7 +364,7 @@ class SnowflakeSqlApiOperator(ResumableJobMixin, SQLExecuteQueryOperator):
         'workload_identity' to authenticate with Workload Identity Federation;
         the connection extra must also set ``workload_identity_provider``
         'externalbrowser' to authenticate using your web browser and
-        Okta, ADFS or any other SAML 2.0-compliant identify provider
+        Okta, ADFS or any other SAML 2.0-compliant identity provider
         (IdP) that has been defined for your account
         'https://<your_okta_account_name>.okta.com' to authenticate
         through native Okta.
