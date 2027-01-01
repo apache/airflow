@@ -29,7 +29,7 @@ workflow. Airflow is essentially a graph (Directed Acyclic Graph) made up of tas
 A task defined or implemented by an operator is a unit of work in your data pipeline.
 
 The purpose of this guide is to define tasks involving interactions with a PostgreSQL database with
-the :class:`~airflow.providers.common.sql.operators.SQLExecuteQueryOperator`.
+the :class:`~airflow.providers.common.sql.operators.sql.SQLExecuteQueryOperator`.
 
 .. note::
     Previously, PostgresOperator was used to perform this kind of operation. After deprecation this has been removed. Please use SQLExecuteQueryOperator instead.
@@ -42,8 +42,6 @@ These two parameters are eventually fed to the DbApiHook object that interacts d
 
 Creating a Postgres database table
 ----------------------------------
-
-The code snippets below are based on Airflow-2.0
 
 .. exampleinclude:: /../../postgres/tests/system/postgres/example_postgres.py
     :language: python
@@ -87,10 +85,10 @@ Let's say we already have the SQL insert statement below in our ``dags/sql/pet_s
 ::
 
   -- populate pet table
-  INSERT INTO pet VALUES ( 'Max', 'Dog', '2018-07-05', 'Jane');
-  INSERT INTO pet VALUES ( 'Susie', 'Cat', '2019-05-01', 'Phil');
-  INSERT INTO pet VALUES ( 'Lester', 'Hamster', '2020-06-23', 'Lily');
-  INSERT INTO pet VALUES ( 'Quincy', 'Parrot', '2013-08-11', 'Anne');
+  INSERT INTO pet (name, pet_type, birth_date, OWNER) VALUES ( 'Max', 'Dog', '2018-07-05', 'Jane');
+  INSERT INTO pet (name, pet_type, birth_date, OWNER) VALUES ( 'Susie', 'Cat', '2019-05-01', 'Phil');
+  INSERT INTO pet (name, pet_type, birth_date, OWNER) VALUES ( 'Lester', 'Hamster', '2020-06-23', 'Lily');
+  INSERT INTO pet (name, pet_type, birth_date, OWNER) VALUES ( 'Quincy', 'Parrot', '2013-08-11', 'Anne');
 
 We can then create a SQLExecuteQueryOperator task that populate the ``pet`` table.
 
@@ -140,12 +138,13 @@ To find the birth dates of all pets between two dates, when we use the SQL state
 
 Now lets refactor our ``get_birth_date`` task. Now, instead of dumping SQL statements directly into our code, let's tidy things up
 by creating a sql file. And this time we will use the ``params`` attribute which we get for free from the parent ``BaseOperator``
-class.
+class. Unlike ``parameters``, ``params`` are rendered into the SQL text by Jinja, so string and date values need quotes in the
+SQL file.
 
 ::
 
   -- dags/sql/birth_date.sql
-  SELECT * FROM pet WHERE birth_date BETWEEN SYMMETRIC {{ params.begin_date }} AND {{ params.end_date }};
+  SELECT * FROM pet WHERE birth_date BETWEEN SYMMETRIC '{{ params.begin_date }}' AND '{{ params.end_date }}';
 
 
 .. code-block:: python
@@ -161,7 +160,7 @@ class.
 Enable logging of database messages sent to the client
 -------------------------------------------------------------
 
-SQLExecuteQueryOperator provides ``hook_params`` attribute that allows you to pass add parameters to DbApiHook.
+SQLExecuteQueryOperator provides ``hook_params`` attribute that allows you to pass additional parameters to DbApiHook.
 You can use ``enable_log_db_messages`` to log database messages or errors emitted by the ``RAISE`` statement.
 
 .. code-block:: python
@@ -174,10 +173,10 @@ You can use ``enable_log_db_messages`` to log database messages or errors emitte
   )
 
 
-Passing Server Configuration Parameters into PostgresOperator
--------------------------------------------------------------
+Passing Server Configuration Parameters into SQLExecuteQueryOperator
+--------------------------------------------------------------------
 
-SQLExecuteQueryOperator provides ``hook_params`` attribute that allows you to pass add parameters to DbApiHook.
+SQLExecuteQueryOperator provides ``hook_params`` attribute that allows you to pass additional parameters to DbApiHook.
 You can pass ``options`` argument this way so that you specify `command-line options <https://www.postgresql.org/docs/current/libpq-connect.html#LIBPQ-CONNECT-OPTIONS>`_
 sent to the server at connection start.
 
@@ -204,6 +203,6 @@ Conclusion
 In this how-to guide we explored the Apache Airflow SQLExecuteQueryOperator to connect to PostgreSQL Database. Let's quickly highlight the key takeaways.
 It is best practice to create subdirectory called ``sql`` in your ``dags`` directory where you can store your sql files.
 This will make your code more elegant and more maintainable.
-And finally, we looked at the different ways you can dynamically pass parameters into our PostgresOperator
+And finally, we looked at the different ways you can dynamically pass parameters into our SQLExecuteQueryOperator
 tasks using ``parameters`` or ``params`` attribute and how you can control the session parameters by passing
 options in the ``hook_params`` attribute.

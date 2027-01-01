@@ -35,8 +35,8 @@ Database (optional)
 
         If you want to define a default database schema:
 
-        * using :class:`~airflow.providers.postgres.operators.postgres.PostgresOperator`
-          see :ref:`Passing Server Configuration Parameters into PostgresOperator <howto/operators:postgres>`
+        * using :class:`~airflow.providers.common.sql.operators.sql.SQLExecuteQueryOperator`
+          see :ref:`Passing Server Configuration Parameters into SQLExecuteQueryOperator <howto/operators:postgres>`
         * using :class:`~airflow.providers.postgres.hooks.postgres.PostgresHook`
           see `search_path <https://www.postgresql.org/docs/current/ddl-schemas.html#DDL-SCHEMAS-PATH>`_
 
