@@ -3254,6 +3254,43 @@ class TestDagFileProcessorManager:
         manager._file_stats[listed] = DagFileStat(run_count=1)
         assert manager.max_runs_reached()
 
+    def test_max_runs_finishes_with_a_versioned_queue_entry_after_its_callback(self):
+        manager = DagFileProcessorManager(max_runs=1)
+        manager._num_run = 1
+        listed = _get_file_infos(["callbacks.py"])[0]
+        versioned = _get_versioned_file_info("callbacks.py")
+        manager.handle_removed_files({listed.bundle_name: {listed}})
+        # A callback parses nothing, so it leaves a stat under the pinned key with no run, and that key
+        # is queued for an ordinary parse. Only the file's own scan stat can finish the run.
+        manager._record_callback_attempt(versioned, DagFileStat(last_duration=1.0))
+        manager._add_files_to_queue([versioned], mode="front")
+        manager._file_stats[listed] = DagFileStat(run_count=0)
+
+        assert not manager.max_runs_reached()
+
+        manager._file_stats[listed] = DagFileStat(run_count=1)
+        assert manager.max_runs_reached()
+
+    def test_max_runs_waits_for_a_queued_unversioned_file(self):
+        manager = DagFileProcessorManager(max_runs=1)
+        manager._num_run = 1
+        file = _get_file_infos(["dag.py"])[0]
+        manager._file_stats[file] = DagFileStat(run_count=1)
+        manager._add_files_to_queue([file], mode="front")
+
+        assert not manager.max_runs_reached()
+
+    def test_max_runs_finishes_while_a_queued_file_awaits_its_callback(self):
+        manager = DagFileProcessorManager(max_runs=1)
+        manager._num_run = 1
+        file = _get_file_infos(["dag.py"])[0]
+        manager._file_stats[file] = DagFileStat(run_count=1)
+        manager._callback_to_execute[file] = [mock.create_autospec(DagCallbackRequest, instance=True)]
+        manager._add_files_to_queue([file], mode="front")
+
+        # The queue clause leaves claimed callback work to the callback and outstanding-work checks.
+        assert manager.max_runs_reached()
+
     def test_max_runs_waits_for_an_active_regular_parse_after_counts_reach_the_limit(self):
         manager = DagFileProcessorManager(max_runs=1)
         manager._num_run = 1
