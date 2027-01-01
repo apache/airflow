@@ -26,6 +26,7 @@ from unittest import mock
 from unittest.mock import ANY, MagicMock, call, patch
 
 import pytest
+from openlineage.client import OpenLineageClient
 from openlineage.client.event_v2 import Dataset, Job, Run, RunEvent, RunState
 from openlineage.client.facet_v2 import (
     documentation_job,
@@ -39,6 +40,7 @@ from openlineage.client.facet_v2 import (
     sql_job,
     tags_job,
 )
+from uuid6 import uuid7
 
 from airflow import DAG
 from airflow.models.dagrun import DagRun, DagRunState
@@ -70,6 +72,12 @@ from tests_common.test_utils.taskinstance import create_task_instance
 from tests_common.test_utils.version_compat import AIRFLOW_V_3_0_PLUS, AIRFLOW_V_3_3_PLUS
 
 stats_reference = f"{Stats.__module__}.Stats"
+
+
+def _make_client():
+    client = MagicMock(spec=OpenLineageClient)
+    client.transport = SimpleNamespace(kind="console")
+    return client
 
 
 @pytest.mark.parametrize(
@@ -110,7 +118,7 @@ def test_create_client_from_config_with_options():
     assert client.transport.url == "http://ol-api:5000"
 
 
-@patch.object(BaseHook, "get_connection")
+@patch.object(BaseHook, "get_connection", autospec=True)
 @conf_vars(
     {
         ("openlineage", "transport"): '{"type": "http", "url": "http://ol-api:5000",'
@@ -134,7 +142,7 @@ def _connection_auth_transport_config(**auth_config):
     return json.dumps({"type": "http", "url": "http://ol-api:5000", "auth": auth})
 
 
-@patch.object(BaseHook, "get_connection")
+@patch.object(BaseHook, "get_connection", autospec=True)
 def test_create_client_from_config_with_connection_auth_password(mock_get_connection):
     mock_get_connection.return_value = Connection(
         conn_id="openlineage_default", conn_type="http", password="api-key"
@@ -148,7 +156,7 @@ def test_create_client_from_config_with_connection_auth_password(mock_get_connec
     assert client.transport.config.auth.api_key == "api-key"
 
 
-@patch.object(BaseHook, "get_connection")
+@patch.object(BaseHook, "get_connection", autospec=True)
 def test_create_client_from_config_with_connection_auth_extra(mock_get_connection):
     mock_get_connection.return_value = Connection(
         conn_id="openlineage_default",
@@ -164,7 +172,7 @@ def test_create_client_from_config_with_connection_auth_extra(mock_get_connectio
     assert client.transport.config.auth.api_key == "api-key-from-extra"
 
 
-@patch.object(BaseHook, "get_connection")
+@patch.object(BaseHook, "get_connection", autospec=True)
 def test_create_client_from_config_with_connection_auth_token_extra(mock_get_connection):
     mock_get_connection.return_value = Connection(
         conn_id="openlineage_default",
@@ -179,7 +187,7 @@ def test_create_client_from_config_with_connection_auth_token_extra(mock_get_con
     assert client.transport.config.auth.api_key == "api-key-from-token"
 
 
-@patch.object(BaseHook, "get_connection")
+@patch.object(BaseHook, "get_connection", autospec=True)
 def test_create_client_from_config_with_connection_auth_missing_secret(mock_get_connection):
     mock_get_connection.return_value = Connection(conn_id="openlineage_default", conn_type="http", extra="{}")
 
@@ -188,7 +196,7 @@ def test_create_client_from_config_with_connection_auth_missing_secret(mock_get_
             OpenLineageAdapter().get_or_create_openlineage_client()
 
 
-@patch.object(BaseHook, "get_connection")
+@patch.object(BaseHook, "get_connection", autospec=True)
 def test_create_client_from_connection_config_with_connection_auth_password(mock_get_connection):
     mock_get_connection.return_value = Connection(
         conn_id="openlineage_default",
@@ -215,7 +223,7 @@ def test_create_client_from_connection_config_with_connection_auth_password(mock
     assert client.transport.config.auth.api_key == "api-key"
 
 
-@patch.object(BaseHook, "get_connection")
+@patch.object(BaseHook, "get_connection", autospec=True)
 def test_create_client_from_connection_transport_config(mock_get_connection):
     mock_get_connection.return_value = Connection(
         conn_id="openlineage_default",
@@ -229,7 +237,7 @@ def test_create_client_from_connection_transport_config(mock_get_connection):
     assert client.transport.kind == "console"
 
 
-@patch.object(BaseHook, "get_connection")
+@patch.object(BaseHook, "get_connection", autospec=True)
 def test_connection_config_takes_precedence_over_transport_config(mock_get_connection):
     mock_get_connection.return_value = Connection(
         conn_id="openlineage_default",
@@ -248,7 +256,7 @@ def test_connection_config_takes_precedence_over_transport_config(mock_get_conne
     assert client.transport.kind == "console"
 
 
-@patch.object(BaseHook, "get_connection")
+@patch.object(BaseHook, "get_connection", autospec=True)
 def test_connection_config_missing_transport_raises_custom_exception(mock_get_connection):
     mock_get_connection.return_value = Connection(
         conn_id="openlineage_default",
@@ -332,8 +340,8 @@ def test_create_client_overrides_env_vars():
         ),
     ],
 )
-@mock.patch(f"{stats_reference}.timer")
-@mock.patch(f"{stats_reference}.incr")
+@mock.patch(f"{stats_reference}.timer", autospec=True)
+@mock.patch(f"{stats_reference}.incr", autospec=True)
 def test_emit_start_event(
     mock_stats_incr,
     mock_stats_timer,
@@ -341,7 +349,7 @@ def test_emit_start_event(
     expected_tags,
 ):
 
-    client = MagicMock()
+    client = _make_client()
     adapter = OpenLineageAdapter(client)
 
     run_id = str(uuid.uuid4())
@@ -415,10 +423,10 @@ def test_emit_start_event(
     )
 
 
-@mock.patch(f"{stats_reference}.timer")
-@mock.patch(f"{stats_reference}.incr")
+@mock.patch(f"{stats_reference}.timer", autospec=True)
+@mock.patch(f"{stats_reference}.incr", autospec=True)
 def test_emit_start_event_with_additional_information(mock_stats_incr, mock_stats_timer):
-    client = MagicMock()
+    client = _make_client()
     adapter = OpenLineageAdapter(client)
 
     run_id = str(uuid.uuid4())
@@ -554,15 +562,15 @@ def test_emit_start_event_with_additional_information(mock_stats_incr, mock_stat
         ),
     ],
 )
-@mock.patch(f"{stats_reference}.timer")
-@mock.patch(f"{stats_reference}.incr")
+@mock.patch(f"{stats_reference}.timer", autospec=True)
+@mock.patch(f"{stats_reference}.incr", autospec=True)
 def test_emit_complete_event(
     mock_stats_incr,
     mock_stats_timer,
     team_name,
     expected_tags,
 ):
-    client = MagicMock()
+    client = _make_client()
     adapter = OpenLineageAdapter(client)
 
     run_id = str(uuid.uuid4())
@@ -639,13 +647,13 @@ def test_emit_complete_event(
     )
 
 
-@mock.patch(f"{stats_reference}.timer")
-@mock.patch(f"{stats_reference}.incr")
+@mock.patch(f"{stats_reference}.timer", autospec=True)
+@mock.patch(f"{stats_reference}.incr", autospec=True)
 def test_emit_complete_event_dagrun_fallback(
     mock_stats_incr,
     mock_stats_timer,
 ):
-    client = MagicMock()
+    client = _make_client()
     adapter = OpenLineageAdapter(client)
 
     event = RunEvent(
@@ -683,10 +691,10 @@ def test_emit_complete_event_dagrun_fallback(
     )
 
 
-@mock.patch(f"{stats_reference}.timer")
-@mock.patch(f"{stats_reference}.incr")
+@mock.patch(f"{stats_reference}.timer", autospec=True)
+@mock.patch(f"{stats_reference}.incr", autospec=True)
 def test_emit_complete_event_with_additional_information(mock_stats_incr, mock_stats_timer):
-    client = MagicMock()
+    client = _make_client()
     adapter = OpenLineageAdapter(client)
 
     run_id = str(uuid.uuid4())
@@ -824,15 +832,15 @@ def test_emit_complete_event_with_additional_information(mock_stats_incr, mock_s
         ),
     ],
 )
-@mock.patch(f"{stats_reference}.timer")
-@mock.patch(f"{stats_reference}.incr")
+@mock.patch(f"{stats_reference}.timer", autospec=True)
+@mock.patch(f"{stats_reference}.incr", autospec=True)
 def test_emit_failed_event(
     mock_stats_incr,
     mock_stats_timer,
     team_name,
     expected_tags,
 ):
-    client = MagicMock()
+    client = _make_client()
     adapter = OpenLineageAdapter(client)
 
     run_id = str(uuid.uuid4())
@@ -904,10 +912,10 @@ def test_emit_failed_event(
     )
 
 
-@mock.patch(f"{stats_reference}.timer")
-@mock.patch(f"{stats_reference}.incr")
+@mock.patch(f"{stats_reference}.timer", autospec=True)
+@mock.patch(f"{stats_reference}.incr", autospec=True)
 def test_emit_failed_event_with_additional_information(mock_stats_incr, mock_stats_timer):
-    client = MagicMock()
+    client = _make_client()
     adapter = OpenLineageAdapter(client)
 
     run_id = str(uuid.uuid4())
@@ -1020,13 +1028,13 @@ def test_emit_failed_event_with_additional_information(mock_stats_incr, mock_sta
     mock_stats_timer.assert_called_with("ol.emit.attempts", tags={"event_type": ANY, "transport_type": ANY})
 
 
-@mock.patch("airflow.providers.openlineage.conf.debug_mode", return_value=True)
-@mock.patch("airflow.providers.openlineage.plugins.adapter.build_dag_run_ol_run_id")
-@mock.patch(f"{stats_reference}.timer")
-@mock.patch(f"{stats_reference}.incr")
+@mock.patch("airflow.providers.openlineage.conf.debug_mode", autospec=True, return_value=True)
+@mock.patch("airflow.providers.openlineage.plugins.adapter.build_dag_run_ol_run_id", autospec=True)
+@mock.patch(f"{stats_reference}.timer", autospec=True)
+@mock.patch(f"{stats_reference}.incr", autospec=True)
 def test_emit_dag_started_event(mock_stats_incr, mock_stats_timer, build_ol_id, mock_debug_mode):
     random_uuid = "9d3b14f7-de91-40b6-aeef-e887e2c7673e"
-    client = MagicMock()
+    client = _make_client()
     adapter = OpenLineageAdapter(client)
     event_time = datetime.datetime.fromisoformat("2021-01-01T00:00:00+00:00")
     dag_id = "dag_id"
@@ -1193,16 +1201,16 @@ def test_emit_dag_started_event(mock_stats_incr, mock_stats_timer, build_ol_id, 
     mock_stats_timer.assert_called_with("ol.emit.attempts", tags={"event_type": ANY, "transport_type": ANY})
 
 
-@mock.patch("airflow.providers.openlineage.conf.debug_mode", return_value=True)
-@mock.patch.object(DagRun, "fetch_task_instances")
-@mock.patch("airflow.providers.openlineage.plugins.adapter.build_dag_run_ol_run_id")
-@mock.patch(f"{stats_reference}.timer")
-@mock.patch(f"{stats_reference}.incr")
+@mock.patch("airflow.providers.openlineage.conf.debug_mode", autospec=True, return_value=True)
+@mock.patch.object(DagRun, "fetch_task_instances", autospec=True)
+@mock.patch("airflow.providers.openlineage.plugins.adapter.build_dag_run_ol_run_id", autospec=True)
+@mock.patch(f"{stats_reference}.timer", autospec=True)
+@mock.patch(f"{stats_reference}.incr", autospec=True)
 def test_emit_dag_complete_event(
     mock_stats_incr, mock_stats_timer, build_ol_id, mocked_fetch_tis, mock_debug_mode
 ):
     random_uuid = "9d3b14f7-de91-40b6-aeef-e887e2c7673e"
-    client = MagicMock()
+    client = _make_client()
     adapter = OpenLineageAdapter(client)
     event_time = datetime.datetime.now()
     dag_id = "dag_id"
@@ -1232,15 +1240,16 @@ def test_emit_dag_complete_event(
     dag_run._state = DagRunState.SUCCESS
     dag_run.end_date = event_time
     if AIRFLOW_V_3_0_PLUS:
+        dag_version_id = uuid7()
         ti0 = create_task_instance(
-            task=task_0, run_id=run_id, state=TaskInstanceState.SUCCESS, dag_version_id=mock.MagicMock()
+            task=task_0, run_id=run_id, state=TaskInstanceState.SUCCESS, dag_version_id=dag_version_id
         )
         ti1 = create_task_instance(
-            task=task_1, run_id=run_id, state=TaskInstanceState.SKIPPED, dag_version_id=mock.MagicMock()
+            task=task_1, run_id=run_id, state=TaskInstanceState.SKIPPED, dag_version_id=dag_version_id
         )
 
         ti2 = create_task_instance(
-            task=task_2, run_id=run_id, state=TaskInstanceState.FAILED, dag_version_id=mock.MagicMock()
+            task=task_2, run_id=run_id, state=TaskInstanceState.FAILED, dag_version_id=dag_version_id
         )
     else:
         ti0 = TaskInstance(task=task_0, run_id=run_id, state=TaskInstanceState.SUCCESS)
@@ -1360,16 +1369,16 @@ def test_emit_dag_complete_event(
     mock_stats_timer.assert_called_with("ol.emit.attempts", tags={"event_type": ANY, "transport_type": ANY})
 
 
-@mock.patch("airflow.providers.openlineage.conf.debug_mode", return_value=True)
-@mock.patch.object(DagRun, "fetch_task_instances")
-@mock.patch("airflow.providers.openlineage.plugins.adapter.build_dag_run_ol_run_id")
-@mock.patch(f"{stats_reference}.timer")
-@mock.patch(f"{stats_reference}.incr")
+@mock.patch("airflow.providers.openlineage.conf.debug_mode", autospec=True, return_value=True)
+@mock.patch.object(DagRun, "fetch_task_instances", autospec=True)
+@mock.patch("airflow.providers.openlineage.plugins.adapter.build_dag_run_ol_run_id", autospec=True)
+@mock.patch(f"{stats_reference}.timer", autospec=True)
+@mock.patch(f"{stats_reference}.incr", autospec=True)
 def test_emit_dag_failed_event(
     mock_stats_incr, mock_stats_timer, build_ol_id, mocked_fetch_tis, mock_debug_mode
 ):
     random_uuid = "9d3b14f7-de91-40b6-aeef-e887e2c7673e"
-    client = MagicMock()
+    client = _make_client()
     adapter = OpenLineageAdapter(client)
     event_time = datetime.datetime.now()
     dag_id = "dag_id"
@@ -1398,15 +1407,16 @@ def test_emit_dag_failed_event(
     dag_run.end_date = event_time
 
     if AIRFLOW_V_3_0_PLUS:
+        dag_version_id = uuid7()
         ti0 = create_task_instance(
-            task=task_0, run_id=run_id, state=TaskInstanceState.SUCCESS, dag_version_id=mock.MagicMock()
+            task=task_0, run_id=run_id, state=TaskInstanceState.SUCCESS, dag_version_id=dag_version_id
         )
         ti1 = create_task_instance(
-            task=task_1, run_id=run_id, state=TaskInstanceState.SKIPPED, dag_version_id=mock.MagicMock()
+            task=task_1, run_id=run_id, state=TaskInstanceState.SKIPPED, dag_version_id=dag_version_id
         )
 
         ti2 = create_task_instance(
-            task=task_2, run_id=run_id, state=TaskInstanceState.FAILED, dag_version_id=mock.MagicMock()
+            task=task_2, run_id=run_id, state=TaskInstanceState.FAILED, dag_version_id=dag_version_id
         )
     else:
         ti0 = TaskInstance(task=task_0, run_id=run_id, state=TaskInstanceState.SUCCESS)
@@ -1561,10 +1571,13 @@ def test_emit_dag_failed_event(
         ),
     ],
 )
-@patch("airflow.providers.openlineage.plugins.adapter.OpenLineageAdapter.get_or_create_openlineage_client")
-@patch("airflow.providers.openlineage.plugins.adapter.OpenLineageRedactor")
-@patch(f"{stats_reference}.timer")
-@patch(f"{stats_reference}.incr")
+@patch(
+    "airflow.providers.openlineage.plugins.adapter.OpenLineageAdapter.get_or_create_openlineage_client",
+    autospec=True,
+)
+@patch("airflow.providers.openlineage.plugins.adapter.OpenLineageRedactor", autospec=True)
+@patch(f"{stats_reference}.timer", autospec=True)
+@patch(f"{stats_reference}.incr", autospec=True)
 def test_openlineage_adapter_stats_emit_failed(
     mock_stats_incr,
     mock_stats_timer,
@@ -1575,6 +1588,7 @@ def test_openlineage_adapter_stats_emit_failed(
     expected_failed_tags,
 ):
     adapter = OpenLineageAdapter()
+    mock_get_client.return_value = _make_client()
     mock_get_client.return_value.emit.side_effect = Exception()
 
     event = SimpleNamespace(

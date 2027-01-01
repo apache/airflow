@@ -28,6 +28,7 @@ from cachetools import TTLCache
 from flask import Flask
 from flask_appbuilder import const
 from limits import RateLimitItemPerDay, RateLimitItemPerSecond
+from sqlalchemy.engine import ScalarResult
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -46,6 +47,7 @@ from airflow.providers.fab.auth_manager.security_manager.override import (
     FabAirflowSecurityManagerOverride,
     FabException,
 )
+from airflow.providers.fab.www.extensions.init_appbuilder import AirflowAppBuilder
 
 TENANT_GUID = "72f988bf-86f1-41af-91ab-2d7cd011db47"
 OTHER_GUID = "00000000-0000-0000-0000-000000000000"
@@ -103,14 +105,14 @@ class EmptySecurityManager(FabAirflowSecurityManagerOverride):
 
 
 class TestFabAirflowSecurityManagerOverride:
-    @mock.patch("airflow.providers.fab.auth_manager.security_manager.override.log")
+    @mock.patch("airflow.providers.fab.auth_manager.security_manager.override.log", autospec=True)
     def test_delete_role_cleans_up_associations_before_delete(self, mock_log):
         """delete_role must remove association rows before the role row itself."""
         sm = EmptySecurityManager()
         role = Mock(spec=Role, id=42, name="TestRole")
 
         mock_session = Mock(spec=Session)
-        mock_scalars = Mock()
+        mock_scalars = Mock(spec=ScalarResult)
         mock_scalars.first.return_value = role
         mock_session.scalars.return_value = mock_scalars
 
@@ -127,7 +129,7 @@ class TestFabAirflowSecurityManagerOverride:
         sm = EmptySecurityManager()
 
         mock_session = Mock(spec=Session)
-        mock_scalars = Mock()
+        mock_scalars = Mock(spec=ScalarResult)
         mock_scalars.first.return_value = None
         mock_session.scalars.return_value = mock_scalars
 
@@ -138,7 +140,7 @@ class TestFabAirflowSecurityManagerOverride:
         mock_session.execute.assert_not_called()
         mock_session.commit.assert_not_called()
 
-    @mock.patch("airflow.providers.fab.auth_manager.security_manager.override.log")
+    @mock.patch("airflow.providers.fab.auth_manager.security_manager.override.log", autospec=True)
     def test_add_permission_to_role_ignores_duplicate_from_concurrent_worker(self, mock_log):
         sm = EmptySecurityManager()
         role = Mock(spec=Role, id=1, name="test_admin", permissions=[])
@@ -147,7 +149,9 @@ class TestFabAirflowSecurityManagerOverride:
         mock_session = Mock(spec=Session)
         mock_session.commit.side_effect = IntegrityError("stmt", {}, Exception("Duplicate entry"))
 
-        sm._is_permission_assigned_to_role = Mock(return_value=True)
+        sm._is_permission_assigned_to_role = mock.create_autospec(
+            sm._is_permission_assigned_to_role, return_value=True
+        )
 
         with mock.patch.object(EmptySecurityManager, "session", mock_session):
             sm.add_permission_to_role(role, permission)
@@ -156,7 +160,7 @@ class TestFabAirflowSecurityManagerOverride:
         assert sm._is_permission_assigned_to_role.mock_calls == [call(role_id=1, permission_view_id=2)]
         assert mock_log.error.mock_calls == []
 
-    @mock.patch("airflow.providers.fab.auth_manager.security_manager.override.log")
+    @mock.patch("airflow.providers.fab.auth_manager.security_manager.override.log", autospec=True)
     def test_add_permission_to_role_logs_error_when_duplicate_not_persisted(self, mock_log):
         sm = EmptySecurityManager()
         role = Mock(spec=Role, id=1, name="Admin", permissions=[])
@@ -166,7 +170,9 @@ class TestFabAirflowSecurityManagerOverride:
         mock_error = IntegrityError("stmt", {}, Exception("duplicate key"))
         mock_session.commit.side_effect = mock_error
 
-        sm._is_permission_assigned_to_role = Mock(return_value=False)
+        sm._is_permission_assigned_to_role = mock.create_autospec(
+            sm._is_permission_assigned_to_role, return_value=False
+        )
 
         with mock.patch.object(EmptySecurityManager, "session", mock_session):
             sm.add_permission_to_role(role, permission)
@@ -178,14 +184,14 @@ class TestFabAirflowSecurityManagerOverride:
             f"Failed to add '{permission}' permission to the '{role}' role Error: {mock_error}",
         )
 
-    @mock.patch("airflow.providers.fab.auth_manager.security_manager.override.log")
+    @mock.patch("airflow.providers.fab.auth_manager.security_manager.override.log", autospec=True)
     def test_add_role_returns_existing_on_concurrent_insert(self, mock_log):
         sm = EmptySecurityManager()
         existing_role = Mock(spec=Role, name="Admin")
 
         mock_session = Mock(spec=Session)
         mock_session.commit.side_effect = IntegrityError("stmt", {}, Exception("Duplicate entry"))
-        sm.find_role = Mock(side_effect=[None, existing_role])
+        sm.find_role = mock.create_autospec(sm.find_role, side_effect=[None, existing_role])
 
         with mock.patch.object(EmptySecurityManager, "session", mock_session):
             result = sm.add_role("Admin")
@@ -194,10 +200,10 @@ class TestFabAirflowSecurityManagerOverride:
         assert mock_session.rollback.called
         assert mock_log.error.call_count == 0
 
-    @mock.patch("airflow.providers.fab.auth_manager.security_manager.override.log")
+    @mock.patch("airflow.providers.fab.auth_manager.security_manager.override.log", autospec=True)
     def test_add_user_returns_none_when_commit_fails(self, mock_log):
         sm = EmptySecurityManager()
-        sm._hash_password = Mock(return_value="hashed")
+        sm._hash_password = mock.create_autospec(sm._hash_password, return_value="hashed")
 
         mock_session = Mock(spec=Session)
         mock_session.commit.side_effect = IntegrityError("stmt", {}, Exception("Duplicate entry"))
@@ -218,7 +224,7 @@ class TestFabAirflowSecurityManagerOverride:
             pytest.param(True, False, None, True, id="parallel-login-inactive-user"),
         ],
     )
-    @mock.patch("airflow.providers.fab.auth_manager.security_manager.override.log")
+    @mock.patch("airflow.providers.fab.auth_manager.security_manager.override.log", autospec=True)
     def test_register_user_on_login(
         self, mock_log, commit_fails, found_is_active, expected, logs_parallel_login
     ):
@@ -226,8 +232,8 @@ class TestFabAirflowSecurityManagerOverride:
             None if found_is_active is None else Mock(spec=User, username="alice", is_active=found_is_active)
         )
         sm = EmptySecurityManager()
-        sm.find_user = Mock(return_value=found)
-        sm._hash_password = Mock(return_value="hashed")
+        sm.find_user = mock.create_autospec(sm.find_user, return_value=found)
+        sm._hash_password = mock.create_autospec(sm._hash_password, return_value="hashed")
 
         mock_session = Mock(spec=Session)
         if commit_fails:
@@ -333,10 +339,10 @@ class TestFabAirflowSecurityManagerOverride:
         user = Mock(spec=User, is_active=True)
         mock_register.return_value = user if registered else None
         sm = EmptySecurityManager()
-        sm.find_user = Mock(return_value=None)
-        sm._oauth_calculate_user_roles = Mock(return_value=[])
-        sm._rotate_session_id = Mock()
-        sm.update_user_auth_stat = Mock()
+        sm.find_user = mock.create_autospec(sm.find_user, return_value=None)
+        sm._oauth_calculate_user_roles = mock.create_autospec(sm._oauth_calculate_user_roles, return_value=[])
+        sm._rotate_session_id = mock.create_autospec(sm._rotate_session_id)
+        sm.update_user_auth_stat = mock.create_autospec(sm.update_user_auth_stat)
 
         result = sm.auth_user_oauth({"username": "alice", "email": "alice@example.com"})
 
@@ -361,10 +367,10 @@ class TestFabAirflowSecurityManagerOverride:
         user = Mock(spec=User, is_active=True)
         mock_register.return_value = user if registered else None
         sm = EmptySecurityManager()
-        sm.find_user = Mock(return_value=None)
-        sm.find_role = Mock(return_value=None)
-        sm._rotate_session_id = Mock()
-        sm.update_user_auth_stat = Mock()
+        sm.find_user = mock.create_autospec(sm.find_user, return_value=None)
+        sm.find_role = mock.create_autospec(sm.find_role, return_value=None)
+        sm._rotate_session_id = mock.create_autospec(sm._rotate_session_id)
+        sm.update_user_auth_stat = mock.create_autospec(sm.update_user_auth_stat)
 
         result = sm.auth_user_remote_user("alice")
 
@@ -386,22 +392,27 @@ class TestFabAirflowSecurityManagerOverride:
         user = Mock(spec=User, is_active=True)
         mock_register.return_value = user if registered else None
         sm = EmptySecurityManager()
-        sm.find_user = Mock(return_value=None)
-        sm._ldap_bind = Mock(return_value=True)
-        sm._search_ldap = Mock(
+        sm.find_user = mock.create_autospec(sm.find_user, return_value=None)
+        sm._ldap_bind = mock.create_autospec(sm._ldap_bind, return_value=True)
+        sm._search_ldap = mock.create_autospec(
+            sm._search_ldap,
             return_value=(
                 "uid=alice,dc=example,dc=org",
                 {"givenName": [b"Alice"], "sn": [b"Smith"], "mail": [b"alice@example.org"]},
-            )
+            ),
         )
-        sm._ldap_calculate_user_roles = Mock(return_value=[])
-        sm._rotate_session_id = Mock()
-        sm.update_user_auth_stat = Mock()
-        sm._reset_user_permissions_cache = Mock()
+        sm._ldap_calculate_user_roles = mock.create_autospec(sm._ldap_calculate_user_roles, return_value=[])
+        sm._rotate_session_id = mock.create_autospec(sm._rotate_session_id)
+        sm.update_user_auth_stat = mock.create_autospec(sm.update_user_auth_stat)
+        sm._reset_user_permissions_cache = mock.create_autospec(sm._reset_user_permissions_cache)
 
         # python-ldap is an optional dependency, so stub the module auth_user_ldap imports
-        mock_ldap = mock.MagicMock()
-        mock_ldap.LDAPError = type("LDAPError", (Exception,), {})
+        mock_ldap = SimpleNamespace(
+            LDAPError=type("LDAPError", (Exception,), {}),
+            OPT_REFERRALS=0,
+            initialize=lambda server: SimpleNamespace(set_option=lambda option, value: None),
+            filter=SimpleNamespace(),
+        )
 
         app = Flask(__name__)
         app.config.update(
@@ -443,14 +454,14 @@ class TestFabAirflowSecurityManagerOverride:
         assert result is (user if registered else None)
         assert sm.update_user_auth_stat.called is registered
 
-    @mock.patch("airflow.providers.fab.auth_manager.security_manager.override.log")
+    @mock.patch("airflow.providers.fab.auth_manager.security_manager.override.log", autospec=True)
     def test_create_action_returns_existing_on_concurrent_insert(self, mock_log):
         sm = EmptySecurityManager()
         existing_action = Mock(spec=Action, name="can_read")
 
         mock_session = Mock(spec=Session)
         mock_session.commit.side_effect = IntegrityError("stmt", {}, Exception("Duplicate entry"))
-        sm.get_action = Mock(side_effect=[None, existing_action])
+        sm.get_action = mock.create_autospec(sm.get_action, side_effect=[None, existing_action])
 
         with mock.patch.object(EmptySecurityManager, "session", mock_session):
             result = sm.create_action("can_read")
@@ -459,14 +470,14 @@ class TestFabAirflowSecurityManagerOverride:
         assert mock_session.rollback.called
         assert mock_log.error.call_count == 0
 
-    @mock.patch("airflow.providers.fab.auth_manager.security_manager.override.log")
+    @mock.patch("airflow.providers.fab.auth_manager.security_manager.override.log", autospec=True)
     def test_create_resource_returns_existing_on_concurrent_insert(self, mock_log):
         sm = EmptySecurityManager()
         existing_resource = Mock(spec=Resource, name="Connections")
 
         mock_session = Mock(spec=Session)
         mock_session.commit.side_effect = IntegrityError("stmt", {}, Exception("Duplicate entry"))
-        sm.get_resource = Mock(side_effect=[None, existing_resource])
+        sm.get_resource = mock.create_autospec(sm.get_resource, side_effect=[None, existing_resource])
 
         with mock.patch.object(EmptySecurityManager, "session", mock_session):
             result = sm.create_resource("Connections")
@@ -475,7 +486,7 @@ class TestFabAirflowSecurityManagerOverride:
         assert mock_session.rollback.called
         assert mock_log.error.call_count == 0
 
-    @mock.patch("airflow.providers.fab.auth_manager.security_manager.override.log")
+    @mock.patch("airflow.providers.fab.auth_manager.security_manager.override.log", autospec=True)
     def test_create_permission_returns_existing_on_concurrent_insert(self, mock_log):
         sm = EmptySecurityManager()
         existing_perm = Mock(spec=Permission)
@@ -485,9 +496,9 @@ class TestFabAirflowSecurityManagerOverride:
         mock_session = Mock(spec=Session)
         mock_session.commit.side_effect = IntegrityError("stmt", {}, Exception("Duplicate entry"))
 
-        sm.get_permission = Mock(side_effect=[None, existing_perm])
-        sm.create_resource = Mock(return_value=existing_resource)
-        sm.create_action = Mock(return_value=existing_action)
+        sm.get_permission = mock.create_autospec(sm.get_permission, side_effect=[None, existing_perm])
+        sm.create_resource = mock.create_autospec(sm.create_resource, return_value=existing_resource)
+        sm.create_action = mock.create_autospec(sm.create_action, return_value=existing_action)
 
         with mock.patch.object(EmptySecurityManager, "session", mock_session):
             result = sm.create_permission("can_read", "Connections")
@@ -498,7 +509,7 @@ class TestFabAirflowSecurityManagerOverride:
 
     def test_load_user(self):
         sm = EmptySecurityManager()
-        sm.get_user_by_id = Mock()
+        sm.get_user_by_id = mock.create_autospec(sm.get_user_by_id)
 
         sm.load_user("123")
 
@@ -507,8 +518,8 @@ class TestFabAirflowSecurityManagerOverride:
     @mock.patch("airflow.providers.fab.auth_manager.security_manager.override.g", spec={})
     def test_load_user_jwt(self, mock_g):
         sm = EmptySecurityManager()
-        mock_user = Mock()
-        sm.load_user = Mock(return_value=mock_user)
+        mock_user = User(active=True)
+        sm.load_user = mock.create_autospec(sm.load_user, return_value=mock_user)
 
         actual_user = sm.load_user_jwt(None, {"sub": "test_identity"})
 
@@ -516,26 +527,32 @@ class TestFabAirflowSecurityManagerOverride:
         assert actual_user is mock_user
         assert mock_g.user is mock_user
 
-    @mock.patch("airflow.providers.fab.auth_manager.security_manager.override.check_password_hash")
+    @mock.patch(
+        "airflow.providers.fab.auth_manager.security_manager.override.check_password_hash", autospec=True
+    )
     def test_check_password(self, check_password):
         sm = EmptySecurityManager()
-        mock_user = Mock()
-        sm.find_user = Mock(return_value=mock_user)
+        mock_user = User(password="hashed")
+        sm.find_user = mock.create_autospec(sm.find_user, return_value=mock_user)
         check_password.return_value = True
         assert sm.check_password("test_user", "test_password")
 
-    @mock.patch("airflow.providers.fab.auth_manager.security_manager.override.check_password_hash")
+    @mock.patch(
+        "airflow.providers.fab.auth_manager.security_manager.override.check_password_hash", autospec=True
+    )
     def test_check_password_user_not_found(self, check_password):
         sm = EmptySecurityManager()
-        sm.find_user = Mock(return_value=None)
+        sm.find_user = mock.create_autospec(sm.find_user, return_value=None)
         check_password.return_value = False
         assert not sm.check_password("test_user", "test_password")
 
-    @mock.patch("airflow.providers.fab.auth_manager.security_manager.override.check_password_hash")
+    @mock.patch(
+        "airflow.providers.fab.auth_manager.security_manager.override.check_password_hash", autospec=True
+    )
     def test_check_password_not_match(self, check_password):
         sm = EmptySecurityManager()
-        mock_user = Mock()
-        sm.find_user = Mock(return_value=mock_user)
+        mock_user = User(password="hashed")
+        sm.find_user = mock.create_autospec(sm.find_user, return_value=mock_user)
         check_password.return_value = False
         assert not sm.check_password("test_user", "test_password")
 
@@ -809,14 +826,18 @@ class TestFabAirflowSecurityManagerOverride:
         app = Flask(__name__)
         with app.app_context():
             sm = EmptySecurityManager()
-            sm.appbuilder = Mock(sm=sm)
+            sm.appbuilder = Mock(spec=AirflowAppBuilder, sm=sm)
             sm.oauth_remotes = {}
-            sm.oauth_remotes[provider] = Mock(
-                get=Mock(return_value=Mock(json=Mock(return_value=resp))),
-                userinfo=Mock(return_value=resp),
+            remote = Mock(spec=["get", "userinfo"])
+            remote.get.return_value = _create_mock_response(json_data=resp)
+            remote.userinfo.return_value = resp
+            sm.oauth_remotes[provider] = remote
+            sm._decode_and_validate_azure_jwt = mock.create_autospec(
+                sm._decode_and_validate_azure_jwt, return_value=resp
             )
-            sm._decode_and_validate_azure_jwt = Mock(return_value=resp)
-            sm._get_authentik_token_info = Mock(return_value=resp)
+            sm._get_authentik_token_info = mock.create_autospec(
+                sm._get_authentik_token_info, return_value=resp
+            )
             assert sm.get_oauth_user_info(provider, {"id_token": None}) == user_info
 
     def test_get_oauth_user_info_azure_with_groups_config(self):
@@ -835,9 +856,11 @@ class TestFabAirflowSecurityManagerOverride:
 
         with app.app_context():
             sm = EmptySecurityManager()
-            sm.appbuilder = Mock(sm=sm)
+            sm.appbuilder = Mock(spec=AirflowAppBuilder, sm=sm)
             sm.oauth_remotes = {}
-            sm._decode_and_validate_azure_jwt = Mock(return_value=azure_response)
+            sm._decode_and_validate_azure_jwt = mock.create_autospec(
+                sm._decode_and_validate_azure_jwt, return_value=azure_response
+            )
 
             user_info = sm.get_oauth_user_info("azure", {"id_token": "test-token"})
 
@@ -880,9 +903,9 @@ class TestFabAirflowSecurityManagerOverride:
         id_token = f"header.{payload}.signature"
 
         sm = EmptySecurityManager()
-        sm.oauth_remotes = {"azure": Mock(client_kwargs={"verify_signature": False})}
+        sm.oauth_remotes = {"azure": SimpleNamespace(client_kwargs={"verify_signature": False})}
 
-        with mock.patch.object(EmptySecurityManager, "_get_microsoft_jwks") as mock_jwks:
+        with mock.patch.object(EmptySecurityManager, "_get_microsoft_jwks", autospec=True) as mock_jwks:
             result = sm._decode_and_validate_azure_jwt(id_token)
 
         mock_jwks.assert_not_called()
@@ -1660,8 +1683,6 @@ class TestFabAirflowSecurityManagerOverride:
 
 def test_ldap_search_escapes_username_and_validates_filter():
     """Test that LDAP search properly escapes username and validates search filter."""
-    mock_ldap = Mock()
-    mock_ldap.SCOPE_SUBTREE = 2
 
     def escape_chars(text):
         # Escape backslash first, then special chars
@@ -1671,9 +1692,9 @@ def test_ldap_search_escapes_username_and_validates_filter():
         result = result.replace(")", "\\29")
         return result
 
-    mock_ldap.filter.escape_filter_chars = escape_chars
-    mock_con = Mock()
-    mock_con.search_s = Mock(return_value=[("cn=test,dc=example,dc=com", {})])
+    mock_ldap = SimpleNamespace(SCOPE_SUBTREE=2, filter=SimpleNamespace(escape_filter_chars=escape_chars))
+    mock_con = Mock(spec=["search_s"])
+    mock_con.search_s.return_value = [("cn=test,dc=example,dc=com", {})]
 
     sm = EmptySecurityManager()
     with (

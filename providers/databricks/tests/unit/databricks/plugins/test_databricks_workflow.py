@@ -60,10 +60,10 @@ TASK_INSTANCE_KEY = TaskInstanceKey(dag_id=DAG_ID, task_id=TASK_ID, run_id=RUN_I
 DATABRICKS_CONN_ID = "databricks_default"
 DATABRICKS_RUN_ID = 12345
 GROUP_ID = "test_group"
-LOG = MagicMock()
+LOG = Mock(spec=["debug"])
 TASK_MAP = {
-    "task1": MagicMock(dag_id=DAG_ID, task_id="task1", databricks_task_key="task_key1"),
-    "task2": MagicMock(dag_id=DAG_ID, task_id="task2", databricks_task_key="task_key2"),
+    "task1": Mock(spec=["databricks_task_key"], databricks_task_key="task_key1"),
+    "task2": Mock(spec=["databricks_task_key"], databricks_task_key="task_key2"),
 }
 
 logger = logging.getLogger(__name__)
@@ -80,8 +80,8 @@ def test_get_databricks_task_ids():
 def test_get_dagrun_airflow2():
     from airflow.providers.databricks.plugins.databricks_workflow import _get_dagrun
 
-    session = MagicMock()
-    dag = MagicMock(dag_id=DAG_ID)
+    session = Mock(spec=Session)
+    dag = Mock(spec=["dag_id"], dag_id=DAG_ID)
     session.scalars.return_value.one.return_value = DagRun()
 
     result = _get_dagrun(dag, RUN_ID, session=session)
@@ -89,7 +89,7 @@ def test_get_dagrun_airflow2():
     assert isinstance(result, DagRun)
 
 
-@patch("airflow.providers.databricks.plugins.databricks_workflow.DatabricksHook")
+@patch("airflow.providers.databricks.plugins.databricks_workflow.DatabricksHook", autospec=True)
 def test_repair_task(mock_databricks_hook):
     mock_hook_instance = mock_databricks_hook.return_value
     mock_hook_instance.get_latest_repair_id.return_value = 100
@@ -105,7 +105,7 @@ def test_repair_task(mock_databricks_hook):
     assert mock_hook_instance.repair_run.call_args[0][0]["rerun_dependent_tasks"] is True
 
 
-@patch("airflow.providers.databricks.plugins.databricks_workflow.DatabricksHook")
+@patch("airflow.providers.databricks.plugins.databricks_workflow.DatabricksHook", autospec=True)
 def test_repair_task_with_params(mock_databricks_hook):
     mock_hook_instance = mock_databricks_hook.return_value
     mock_hook_instance.get_latest_repair_id.return_value = 100
@@ -137,8 +137,11 @@ def test_repair_task_with_params(mock_databricks_hook):
 
 
 def test_get_launch_task_id_no_launch_task():
-    task_group = MagicMock(get_child_by_label=MagicMock(side_effect=KeyError))
-    task_group.parent_group = None
+    task_group = Mock(
+        spec=TaskGroup,
+        get_child_by_label=Mock(spec=["__call__"], side_effect=KeyError),
+        parent_group=None,
+    )
 
     with pytest.raises(AirflowException):
         get_launch_task_id(task_group)
@@ -163,16 +166,18 @@ def test_get_task_instance_airflow2():
     app.config["SERVER_NAME"] = "localhost"
 
     with app.app_context():
-        operator = Mock()
-        operator.dag.dag_id = "dag_id"
+        operator = Mock(spec=BaseOperator)
+        operator.dag = Mock(spec=["dag_id"], dag_id="dag_id")
         operator.task_id = "task_id"
         dttm = "2022-01-01T00:00:00Z"
-        session = Mock()
-        dag_run = Mock()
+        session = Mock(spec=Session)
+        dag_run = Mock(spec=DagRun)
         session.scalars().one_or_none.return_value = dag_run
 
         with patch(
-            "airflow.providers.databricks.plugins.databricks_workflow.DagRun.find", return_value=[dag_run]
+            "airflow.providers.databricks.plugins.databricks_workflow.DagRun.find",
+            return_value=[dag_run],
+            autospec=True,
         ):
             result = get_task_instance(operator, dttm, session=session)
             assert result == dag_run
@@ -204,32 +209,43 @@ def test_workflow_job_run_link_airflow2():
 
     with app.app_context():
         link = WorkflowJobRunLink()
-        operator = Mock()
-        ti_key = Mock()
-        ti_key.dag_id = "dag_id"
-        ti_key.task_id = "task_id"
-        ti_key.run_id = "run_id"
-        ti_key.try_number = 1
+        operator = Mock(spec=BaseOperator)
+        ti_key = Mock(
+            spec=["dag_id", "task_id", "run_id", "try_number"],
+            dag_id="dag_id",
+            task_id="task_id",
+            run_id="run_id",
+            try_number=1,
+        )
 
         with (
             patch(
-                "airflow.providers.databricks.plugins.databricks_workflow.get_task_instance"
+                "airflow.providers.databricks.plugins.databricks_workflow.get_task_instance",
+                autospec=True,
             ) as mock_get_task_instance,
             patch(
-                "airflow.providers.databricks.plugins.databricks_workflow.get_xcom_result"
+                "airflow.providers.databricks.plugins.databricks_workflow.get_xcom_result",
+                autospec=True,
             ) as mock_get_xcom_result,
-            patch("airflow.providers.databricks.plugins.databricks_workflow._get_dag") as mock_get_dag,
+            patch(
+                "airflow.providers.databricks.plugins.databricks_workflow._get_dag",
+                autospec=True,
+            ) as mock_get_dag,
         ):
-            mock_connection = Mock()
-            mock_connection.extra_dejson = {"host": "mockhost"}
+            mock_connection = Mock(spec=["extra_dejson"], extra_dejson={"host": "mockhost"})
 
             with patch(
-                "airflow.providers.databricks.hooks.databricks.DatabricksHook.get_connection",
+                "airflow.providers.databricks.hooks.databricks.DatabricksHook.databricks_conn",
+                new_callable=PropertyMock,
                 return_value=mock_connection,
             ):
-                mock_get_task_instance.return_value = Mock(key=ti_key)
-                mock_get_xcom_result.return_value = Mock(conn_id="conn_id", run_id=1, job_id=1)
-                mock_get_dag.return_value.get_task = Mock(return_value=Mock(task_id="task_id"))
+                mock_get_task_instance.return_value = Mock(spec=["key"], key=ti_key)
+                mock_get_xcom_result.return_value = Mock(
+                    spec=WorkflowRunMetadata, conn_id="conn_id", run_id=1, job_id=1
+                )
+                mock_get_dag.return_value.get_task = Mock(
+                    spec=["__call__"], return_value=Mock(spec=BaseOperator, task_id="task_id")
+                )
 
                 result = link.get_link(operator, ti_key=ti_key)
                 assert "https://mockhost/#job/1/run/1" in result
@@ -247,28 +263,41 @@ def test_workflow_job_repair_single_failed_link_airflow2():
     app.config["SERVER_NAME"] = "localhost"
     with app.app_context():
         link = WorkflowJobRepairSingleTaskLink()
-        operator = Mock()
-        operator.task_group = Mock()
-        operator.task_group.group_id = "group_id"
-        operator.task_group.get_child_by_label = Mock()
-        ti_key = Mock()
-        ti_key.dag_id = "dag_id"
-        ti_key.task_id = "task_id"
-        ti_key.run_id = "run_id"
-        ti_key.try_number = 1
+        operator = Mock(
+            spec=BaseOperator,
+            task_group=Mock(
+                spec=TaskGroup,
+                group_id="group_id",
+                get_child_by_label=Mock(spec=["__call__"]),
+            ),
+        )
+        ti_key = Mock(
+            spec=["dag_id", "task_id", "run_id", "try_number"],
+            dag_id="dag_id",
+            task_id="task_id",
+            run_id="run_id",
+            try_number=1,
+        )
 
         with (
             patch(
-                "airflow.providers.databricks.plugins.databricks_workflow.get_task_instance"
+                "airflow.providers.databricks.plugins.databricks_workflow.get_task_instance",
+                autospec=True,
             ) as mock_get_task_instance,
             patch(
-                "airflow.providers.databricks.plugins.databricks_workflow.get_xcom_result"
+                "airflow.providers.databricks.plugins.databricks_workflow.get_xcom_result",
+                autospec=True,
             ) as mock_get_xcom_result,
-            patch("airflow.providers.databricks.plugins.databricks_workflow.DagBag.get_dag") as mock_get_dag,
+            patch(
+                "airflow.providers.databricks.plugins.databricks_workflow.DagBag.get_dag",
+                autospec=True,
+            ) as mock_get_dag,
         ):
-            mock_get_task_instance.return_value = Mock(key=ti_key)
-            mock_get_xcom_result.return_value = Mock(conn_id="conn_id", run_id=1)
-            mock_get_dag.return_value.get_task = Mock(return_value=Mock(task_id="task_id"))
+            mock_get_task_instance.return_value = Mock(spec=["key"], key=ti_key)
+            mock_get_xcom_result.return_value = Mock(spec=WorkflowRunMetadata, conn_id="conn_id", run_id=1)
+            mock_get_dag.return_value.get_task = Mock(
+                spec=["__call__"], return_value=Mock(spec=BaseOperator, task_id="task_id")
+            )
 
             result = link.get_link(operator, ti_key=ti_key)
             assert result.startswith("http://localhost/repair_databricks_job")
@@ -618,21 +647,21 @@ class TestDatabricksWorkflowPluginAirflow3:
 
     def test_store_databricks_job_run_link_function_works(self):
         """Test that store_databricks_job_run_link works correctly in Airflow 3.x."""
-        ti_mock = Mock()
-        ti_mock.xcom_push = Mock()
+        ti_mock = Mock(spec=["xcom_push"], xcom_push=Mock(spec=["__call__"]))
 
-        context = {
-            "ti": ti_mock,
-            "dag": Mock(dag_id="test_dag"),
-            "dag_run": Mock(run_id="test_run"),
-            "task": Mock(task_id="test_task"),
-        }
+        context = {"ti": ti_mock}
 
-        metadata = Mock(conn_id="databricks_default", job_id=12345, run_id=67890)
+        metadata = Mock(
+            spec=["conn_id", "job_id", "run_id"],
+            conn_id="databricks_default",
+            job_id=12345,
+            run_id=67890,
+        )
 
-        with patch("airflow.providers.databricks.plugins.databricks_workflow.DatabricksHook") as mock_hook:
-            mock_hook_instance = Mock()
-            mock_hook_instance.host = "test-databricks-host"
+        with patch(
+            "airflow.providers.databricks.plugins.databricks_workflow.DatabricksHook", autospec=True
+        ) as mock_hook:
+            mock_hook_instance = Mock(spec=["host"], host="test-databricks-host")
             mock_hook.return_value = mock_hook_instance
 
             store_databricks_job_run_link(context, metadata, logger)
@@ -649,12 +678,14 @@ class TestDatabricksWorkflowPluginAirflow3:
     def test_workflow_job_run_link_uses_xcom(self):
         """Test that WorkflowJobRunLink.get_link uses XCom in Airflow 3.x."""
         link = WorkflowJobRunLink()
-        operator = Mock()
+        operator = Mock(spec=BaseOperator)
         ti_key = TaskInstanceKey(dag_id="test_dag", task_id="test_task", run_id="test_run", try_number=1)
 
         expected_link = "https://test-host/#job/123/run/456"
 
-        with patch("airflow.providers.databricks.plugins.databricks_workflow.XCom") as mock_xcom:
+        with patch(
+            "airflow.providers.databricks.plugins.databricks_workflow.XCom", autospec=True
+        ) as mock_xcom:
             mock_xcom.get_value.return_value = expected_link
 
             result = link.get_link(operator, ti_key=ti_key)
@@ -665,20 +696,21 @@ class TestDatabricksWorkflowPluginAirflow3:
 
     def test_store_databricks_job_run_link_exception_handling(self):
         """Test that exceptions are properly handled in store_databricks_job_run_link."""
-        ti_mock = Mock()
-        ti_mock.xcom_push = Mock()
+        ti_mock = Mock(spec=["xcom_push"], xcom_push=Mock(spec=["__call__"]))
 
-        context = {
-            "ti": ti_mock,
-            "dag": Mock(dag_id="test_dag"),
-            "dag_run": Mock(run_id="test_run"),
-            "task": Mock(task_id="test_task"),
-        }
+        context = {"ti": ti_mock}
 
-        metadata = Mock(conn_id="databricks_default", job_id=12345, run_id=67890)
+        metadata = Mock(
+            spec=["conn_id", "job_id", "run_id"],
+            conn_id="databricks_default",
+            job_id=12345,
+            run_id=67890,
+        )
 
-        with patch("airflow.providers.databricks.plugins.databricks_workflow.DatabricksHook") as mock_hook:
-            mock_hook_instance = Mock()
+        with patch(
+            "airflow.providers.databricks.plugins.databricks_workflow.DatabricksHook", autospec=True
+        ) as mock_hook:
+            mock_hook_instance = Mock(spec=["host"])
             type(mock_hook_instance).host = PropertyMock(side_effect=Exception("Connection failed"))
             mock_hook.return_value = mock_hook_instance
 
@@ -866,17 +898,16 @@ class TestDatabricksWorkflowPluginAirflow2:
 
     def test_store_databricks_job_run_link_returns_early(self):
         """Test that store_databricks_job_run_link returns early in Airflow 2.x."""
-        ti_mock = Mock()
-        ti_mock.xcom_push = Mock()
+        ti_mock = Mock(spec=["xcom_push"], xcom_push=Mock(spec=["__call__"]))
 
-        context = {
-            "ti": ti_mock,
-            "dag": Mock(dag_id="test_dag"),
-            "dag_run": Mock(run_id="test_run"),
-            "task": Mock(task_id="test_task"),
-        }
+        context = {"ti": ti_mock}
 
-        metadata = Mock(conn_id="databricks_default", job_id=12345, run_id=67890)
+        metadata = Mock(
+            spec=["conn_id", "job_id", "run_id"],
+            conn_id="databricks_default",
+            job_id=12345,
+            run_id=67890,
+        )
 
         store_databricks_job_run_link(context, metadata, logger)
 
@@ -885,28 +916,33 @@ class TestDatabricksWorkflowPluginAirflow2:
     def test_workflow_job_run_link_uses_legacy_method(self):
         """Test that WorkflowJobRunLink.get_link uses legacy method in Airflow 2.x."""
         link = WorkflowJobRunLink()
-        operator = Mock()
-        operator.task_group = Mock()
-        operator.task_group.group_id = "test_group"
+        operator = Mock(spec=BaseOperator, task_group=Mock(spec=TaskGroup, group_id="test_group"))
 
         ti_key = TaskInstanceKey(dag_id="test_dag", task_id="test_task", run_id="test_run", try_number=1)
 
         with (
             patch(
-                "airflow.providers.databricks.plugins.databricks_workflow.get_task_instance"
+                "airflow.providers.databricks.plugins.databricks_workflow.get_task_instance",
+                autospec=True,
             ) as mock_get_ti,
             patch(
-                "airflow.providers.databricks.plugins.databricks_workflow.get_xcom_result"
+                "airflow.providers.databricks.plugins.databricks_workflow.get_xcom_result",
+                autospec=True,
             ) as mock_get_xcom,
-            patch("airflow.providers.databricks.plugins.databricks_workflow._get_dag") as mock_get_dag,
-            patch("airflow.providers.databricks.plugins.databricks_workflow.DatabricksHook") as mock_hook,
+            patch(
+                "airflow.providers.databricks.plugins.databricks_workflow._get_dag",
+                autospec=True,
+            ) as mock_get_dag,
+            patch(
+                "airflow.providers.databricks.plugins.databricks_workflow.DatabricksHook",
+                autospec=True,
+            ) as mock_hook,
         ):
-            mock_get_ti.return_value = Mock(key=ti_key)
-            mock_get_xcom.return_value = Mock(conn_id="conn_id", run_id=1, job_id=1)
-            mock_get_dag.return_value.get_task.return_value = Mock(task_id="test_task")
+            mock_get_ti.return_value = Mock(spec=["key"], key=ti_key)
+            mock_get_xcom.return_value = Mock(spec=WorkflowRunMetadata, conn_id="conn_id", run_id=1, job_id=1)
+            mock_get_dag.return_value.get_task.return_value = Mock(spec=BaseOperator, task_id="test_task")
 
-            mock_hook_instance = Mock()
-            mock_hook_instance.host = "test-host"
+            mock_hook_instance = Mock(spec=["host"], host="test-host")
             mock_hook.return_value = mock_hook_instance
 
             result = link.get_link(operator, ti_key=ti_key)

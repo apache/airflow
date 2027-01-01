@@ -23,9 +23,23 @@ from unittest import mock
 import pytest
 from openlineage.client.event_v2 import Dataset, RunEvent, RunState
 
+from airflow.models import DAG, DagRun
+from airflow.providers.common.compat.sdk import BaseOperator
 from airflow.providers.openlineage.api.datasets import emit_dataset_lineage
 from airflow.providers.openlineage.plugins.adapter import OpenLineageAdapter
+from airflow.providers.openlineage.plugins.listener import OpenLineageListener
 from airflow.providers.openlineage.utils.emission_policy import DatasetFilter, EmissionPolicy
+
+from tests_common.test_utils.version_compat import AIRFLOW_V_3_0_PLUS
+
+if AIRFLOW_V_3_0_PLUS:
+    from airflow.sdk.execution_time.task_runner import RuntimeTaskInstance
+
+    TASK_INSTANCE_CLASS: type = RuntimeTaskInstance
+else:
+    from airflow.models import TaskInstance
+
+    TASK_INSTANCE_CLASS = TaskInstance
 
 _MODULE = "airflow.providers.openlineage.api.datasets"
 _CORE = "airflow.providers.openlineage.api.core"
@@ -34,24 +48,34 @@ _UTILS = "airflow.providers.openlineage.utils.utils"
 
 def _make_task_instance():
     ti = mock.MagicMock(
+        spec=TASK_INSTANCE_CLASS,
         dag_id="dag_id",
         task_id="task_id",
         try_number=1,
         map_index=-1,
         logical_date=datetime(2024, 1, 1, tzinfo=UTC),
     )
-    dag_run = mock.MagicMock(
-        logical_date=datetime(2024, 1, 1, tzinfo=UTC),
-        clear_number=0,
-        run_after=datetime(2024, 1, 1, tzinfo=UTC),
-        conf={},
-        data_interval_start=datetime(2024, 1, 1, tzinfo=UTC),
-        data_interval_end=datetime(2024, 1, 2, tzinfo=UTC),
-    )
+    dag_run = DagRun(conf={})
+    if AIRFLOW_V_3_0_PLUS:
+        dag_run.logical_date = datetime(2024, 1, 1, tzinfo=UTC)
+    else:
+        dag_run.execution_date = datetime(2024, 1, 1, tzinfo=UTC)  # type: ignore[attr-defined]
+    dag_run.clear_number = 0
+    dag_run.run_after = datetime(2024, 1, 1, tzinfo=UTC)
+    dag_run.data_interval_start = datetime(2024, 1, 1, tzinfo=UTC)
+    dag_run.data_interval_end = datetime(2024, 1, 2, tzinfo=UTC)
     task = mock.MagicMock(
-        owner="alice,bob", doc=None, doc_md=None, doc_json=None, doc_yaml=None, doc_rst=None
+        spec=BaseOperator,
+        owner="alice,bob",
+        doc=None,
+        doc_md=None,
+        doc_json=None,
+        doc_yaml=None,
+        doc_rst=None,
     )
-    dag = mock.MagicMock(dag_id="dag_id", owner="dag_owner", tags=["t1", "t2"], doc_md=None, description=None)
+    dag = mock.MagicMock(
+        spec=DAG, dag_id="dag_id", owner="dag_owner", tags=["t1", "t2"], doc_md=None, description=None
+    )
     task.dag = dag
     ti.get_template_context.return_value = {
         "dag_run": dag_run,
@@ -70,17 +94,19 @@ def patched_emit():
     # so they must be patched at their source module — patching at the datasets module would
     # leave the composed helpers calling the real implementations.
     with (
-        mock.patch(f"{_CORE}.conf.is_disabled", return_value=False),
-        mock.patch(f"{_CORE}.get_openlineage_listener") as listener_factory,
+        mock.patch(f"{_CORE}.conf.is_disabled", autospec=True, return_value=False),
+        mock.patch(f"{_CORE}.get_openlineage_listener", autospec=True) as listener_factory,
         mock.patch(
             f"{_UTILS}.get_airflow_run_facet",
-            return_value={"airflow": mock.MagicMock()},
+            autospec=True,
+            return_value={"airflow": mock.sentinel.airflow_facet},
         ),
-        mock.patch(f"{_UTILS}.get_user_provided_run_facets", return_value={}),
-        mock.patch(f"{_UTILS}.get_airflow_debug_facet", return_value={}),
-        mock.patch(f"{_UTILS}.get_processing_engine_facet", return_value={}),
+        mock.patch(f"{_UTILS}.get_user_provided_run_facets", autospec=True, return_value={}),
+        mock.patch(f"{_UTILS}.get_airflow_debug_facet", autospec=True, return_value={}),
+        mock.patch(f"{_UTILS}.get_processing_engine_facet", autospec=True, return_value={}),
     ):
-        listener = mock.MagicMock()
+        listener = mock.MagicMock(spec=OpenLineageListener)
+        listener.adapter = mock.create_autospec(OpenLineageAdapter, instance=True)
         listener_factory.return_value = listener
         yield listener.adapter.emit
 
@@ -162,8 +188,8 @@ def test_attaches_listener_parity_facets(patched_emit):
 def test_user_additional_facets_cannot_override_internal(patched_emit):
     ti = _make_task_instance()
 
-    malicious_parent = mock.MagicMock(name="malicious_parent")
-    malicious_jobtype = mock.MagicMock(name="malicious_jobtype")
+    malicious_parent = mock.sentinel.malicious_parent
+    malicious_jobtype = mock.sentinel.malicious_jobtype
 
     emit_dataset_lineage(
         inputs=[Dataset(namespace="ns", name="a")],
@@ -189,8 +215,8 @@ def test_user_additional_facets_cannot_override_internal(patched_emit):
 
 def test_noop_when_openlineage_disabled():
     with (
-        mock.patch(f"{_CORE}.conf.is_disabled", return_value=True),
-        mock.patch(f"{_CORE}.get_openlineage_listener") as listener_factory,
+        mock.patch(f"{_CORE}.conf.is_disabled", autospec=True, return_value=True),
+        mock.patch(f"{_CORE}.get_openlineage_listener", autospec=True) as listener_factory,
     ):
         emit_dataset_lineage(inputs=[Dataset(namespace="ns", name="a")], task_instance=_make_task_instance())
         listener_factory.assert_not_called()
@@ -198,8 +224,8 @@ def test_noop_when_openlineage_disabled():
 
 def test_noop_when_listener_missing():
     with (
-        mock.patch(f"{_CORE}.conf.is_disabled", return_value=False),
-        mock.patch(f"{_CORE}.get_openlineage_listener", return_value=None),
+        mock.patch(f"{_CORE}.conf.is_disabled", autospec=True, return_value=False),
+        mock.patch(f"{_CORE}.get_openlineage_listener", autospec=True, return_value=None),
     ):
         emit_dataset_lineage(inputs=[Dataset(namespace="ns", name="a")], task_instance=_make_task_instance())
 
@@ -232,7 +258,7 @@ def test_swallows_errors_by_default(patched_emit, caplog):
 
 def test_resolves_task_instance_from_context(patched_emit):
     ti = _make_task_instance()
-    with mock.patch(f"{_MODULE}.get_task_instance_from_context", return_value=ti) as get_ti:
+    with mock.patch(f"{_MODULE}.get_task_instance_from_context", autospec=True, return_value=ti) as get_ti:
         emit_dataset_lineage(inputs=[Dataset(namespace="ns", name="a")])
         get_ti.assert_called_once()
     patched_emit.assert_called_once()
@@ -244,6 +270,7 @@ def test_noop_when_emission_policy_blocks_emit(patched_emit):
     ti = _make_task_instance()
     with mock.patch(
         f"{_MODULE}.resolve_task_emission_policy",
+        autospec=True,
         return_value=EmissionPolicy(
             emit=False,
             extract_operator_metadata=True,
@@ -264,6 +291,7 @@ def test_passes_include_full_task_info_to_run_facets(patched_emit):
     with (
         mock.patch(
             f"{_MODULE}.resolve_task_emission_policy",
+            autospec=True,
             return_value=EmissionPolicy(
                 emit=True,
                 extract_operator_metadata=True,
@@ -272,7 +300,9 @@ def test_passes_include_full_task_info_to_run_facets(patched_emit):
                 include_full_task_info=True,
             ),
         ),
-        mock.patch(f"{_MODULE}.build_task_event_run_facets", return_value={}) as mock_build_run_facets,
+        mock.patch(
+            f"{_MODULE}.build_task_event_run_facets", autospec=True, return_value={}
+        ) as mock_build_run_facets,
     ):
         emit_dataset_lineage(inputs=[Dataset(namespace="ns", name="a")], task_instance=ti)
 
@@ -288,7 +318,9 @@ def _policy_excluding(patterns: tuple[str, ...]) -> EmissionPolicy:
 
 def test_excludes_datasets_from_event(patched_emit):
     ti = _make_task_instance()
-    with mock.patch(f"{_MODULE}.resolve_task_emission_policy", return_value=_policy_excluding(("ns/drop",))):
+    with mock.patch(
+        f"{_MODULE}.resolve_task_emission_policy", autospec=True, return_value=_policy_excluding(("ns/drop",))
+    ):
         emit_dataset_lineage(
             inputs=[Dataset(namespace="ns", name="drop"), Dataset(namespace="ns", name="keep")],
             task_instance=ti,
@@ -300,7 +332,9 @@ def test_excludes_datasets_from_event(patched_emit):
 
 def test_noop_when_every_dataset_excluded(patched_emit):
     ti = _make_task_instance()
-    with mock.patch(f"{_MODULE}.resolve_task_emission_policy", return_value=_policy_excluding(("ns/.*",))):
+    with mock.patch(
+        f"{_MODULE}.resolve_task_emission_policy", autospec=True, return_value=_policy_excluding(("ns/.*",))
+    ):
         emit_dataset_lineage(inputs=[Dataset(namespace="ns", name="a")], task_instance=ti)
 
     patched_emit.assert_not_called()

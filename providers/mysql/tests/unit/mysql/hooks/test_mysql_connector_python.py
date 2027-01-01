@@ -37,10 +37,11 @@ class TestMySqlHookConnMySqlConnectorPython:
         )
 
         self.db_hook = MySqlHook()
-        self.db_hook.get_connection = mock.Mock()
-        self.db_hook.get_connection.return_value = self.connection
+        self.db_hook.get_connection = mock.create_autospec(
+            self.db_hook.get_connection, return_value=self.connection
+        )
 
-    @mock.patch("mysql.connector.connect")
+    @mock.patch("mysql.connector.connect", autospec=True)
     def test_get_conn(self, mock_connect):
         self.db_hook.get_conn()
         assert mock_connect.call_count == 1
@@ -51,7 +52,7 @@ class TestMySqlHookConnMySqlConnectorPython:
         assert kwargs["host"] == "host"
         assert kwargs["database"] == "schema"
 
-    @mock.patch("mysql.connector.connect")
+    @mock.patch("mysql.connector.connect", autospec=True)
     def test_get_conn_port(self, mock_connect):
         self.connection.port = 3307
         self.db_hook.get_conn()
@@ -60,7 +61,7 @@ class TestMySqlHookConnMySqlConnectorPython:
         assert args == ()
         assert kwargs["port"] == 3307
 
-    @mock.patch("mysql.connector.connect")
+    @mock.patch("mysql.connector.connect", autospec=True)
     def test_get_conn_allow_local_infile(self, mock_connect):
         extra_dict = self.connection.extra_dejson
         self.connection.extra = json.dumps(extra_dict)
@@ -71,7 +72,7 @@ class TestMySqlHookConnMySqlConnectorPython:
         assert args == ()
         assert kwargs["allow_local_infile"] == 1
 
-    @mock.patch("mysql.connector.connect")
+    @mock.patch("mysql.connector.connect", autospec=True)
     def test_get_ssl_mode(self, mock_connect):
         extra_dict = self.connection.extra_dejson
         extra_dict.update(ssl_disabled=True)
@@ -82,7 +83,7 @@ class TestMySqlHookConnMySqlConnectorPython:
         assert args == ()
         assert kwargs["ssl_disabled"] == 1
 
-    @mock.patch("mysql.connector.connect")
+    @mock.patch("mysql.connector.connect", autospec=True)
     def test_get_conn_init_command(self, mock_connect):
         extra_dict = self.connection.extra_dejson
         self.connection.extra = json.dumps(extra_dict)

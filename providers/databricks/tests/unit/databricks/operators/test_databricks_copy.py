@@ -34,6 +34,7 @@ from airflow.providers.databricks.operators.databricks_sql import (
     DatabricksCopyIntoOperator,
 )
 from airflow.providers.openlineage.extractors import OperatorLineage
+from airflow.providers.openlineage.sqlparser import DatabaseInfo
 
 DATE = "2017-04-20"
 TASK_ID = "databricks-sql-operator"
@@ -454,15 +455,15 @@ def test_build_output_openlineage_dataset_correct(table_name, default_catalog, d
         catalog=default_catalog,
         schema=default_schema,
     )
-    mock_hook = mock.MagicMock()
-    mock_hook.get_openlineage_default_schema.return_value = (
-        "ol_default_schema" if not default_schema else default_schema
+    mock_hook = mock.Mock(
+        spec=["get_openlineage_default_schema", "catalog"],
+        get_openlineage_default_schema=mock.Mock(
+            spec=["__call__"],
+            return_value="ol_default_schema" if not default_schema else default_schema,
+        ),
+        catalog=default_catalog,
     )
-    mock_hook.catalog = default_catalog
-
-    mock_get_hook = mock.MagicMock()
-    mock_get_hook.return_value = mock_hook
-    op._get_hook = mock_get_hook
+    op._get_hook = mock.Mock(spec=["__call__"], return_value=mock_hook)
 
     ds, errors = op._build_output_openlineage_dataset("ol_namespace")
     assert ds == Dataset(namespace="ol_namespace", name=expected_name)
@@ -511,15 +512,24 @@ def test_get_openlineage_facets():
         catalog="default_catalog",
         schema="default_schema",
     )
-    mock_hook = mock.MagicMock()
-    mock_hook.get_openlineage_default_schema.return_value = "default_schema"
-    mock_hook.catalog = "default_catalog"
-    mock_hook.query_ids = ["query_id"]
-    mock_hook.get_openlineage_database_info.return_value = mock.MagicMock(scheme="scheme", authority="host")
+    mock_hook = mock.Mock(
+        spec=[
+            "get_openlineage_default_schema",
+            "catalog",
+            "query_ids",
+            "get_openlineage_database_info",
+            "get_connection",
+            "run",
+        ],
+        get_openlineage_default_schema=mock.Mock(spec=["__call__"], return_value="default_schema"),
+        catalog="default_catalog",
+        query_ids=["query_id"],
+        get_openlineage_database_info=mock.Mock(
+            spec=["__call__"], return_value=DatabaseInfo(scheme="scheme", authority="host")
+        ),
+    )
 
-    mock_get_hook = mock.MagicMock()
-    mock_get_hook.return_value = mock_hook
-    op._get_hook = mock_get_hook
+    op._get_hook = mock.Mock(spec=["__call__"], return_value=mock_hook)
 
     op.execute(None)
 
@@ -539,7 +549,9 @@ USERS_URI = "databricks://my-workspace.cloud.databricks.com/main/default/users"
 
 
 def run_copy_into(op, context=None):
-    with mock.patch("airflow.providers.databricks.operators.databricks_sql.DatabricksSqlHook") as hook_cls:
+    with mock.patch(
+        "airflow.providers.databricks.operators.databricks_sql.DatabricksSqlHook", autospec=True
+    ) as hook_cls:
         hook_cls.return_value.host = USERS_TABLE.host
         if context is not None:
             op.render_template_fields(context)
@@ -636,7 +648,9 @@ def test_asset_operator_mismatch_raises_before_sql(table_name, catalog, schema):
         schema=schema,
         unity_table=USERS_TABLE,
     )
-    with mock.patch("airflow.providers.databricks.operators.databricks_sql.DatabricksSqlHook") as hook_cls:
+    with mock.patch(
+        "airflow.providers.databricks.operators.databricks_sql.DatabricksSqlHook", autospec=True
+    ) as hook_cls:
         with pytest.raises(ValueError, match="does not match unity_table"):
             op.execute(None)
     assert hook_cls.return_value.run.call_args_list == []
@@ -652,7 +666,9 @@ def test_asset_operator_rejects_connection_for_other_workspace_before_sql(host):
         table_name="main.default.users",
         unity_table=USERS_TABLE,
     )
-    with mock.patch("airflow.providers.databricks.operators.databricks_sql.DatabricksSqlHook") as hook_cls:
+    with mock.patch(
+        "airflow.providers.databricks.operators.databricks_sql.DatabricksSqlHook", autospec=True
+    ) as hook_cls:
         hook_cls.return_value.host = host
         with pytest.raises(ValueError, match="connection host .* does not match unity_table host"):
             op.execute(None)

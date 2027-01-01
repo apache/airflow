@@ -679,7 +679,7 @@ class TestResetUserSessions:
             return original_decode(data)
 
         with (
-            mock.patch.object(interface.serializer, "decode", side_effect=decode_and_add_row),
+            mock.patch.object(interface.serializer, "decode", autospec=True, side_effect=decode_and_add_row),
             self.app.app_context(),
         ):
             self.security_manager.reset_password(self.user_1.id, "new_password")

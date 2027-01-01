@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import os
 from datetime import datetime
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 import pytest
 
@@ -39,8 +39,8 @@ class TestTrinoToMySqlTransfer:
         args = {"owner": "airflow", "start_date": DEFAULT_DATE}
         self.dag = DAG("test_trino_to_mysql_transfer", schedule=None, default_args=args)
 
-    @patch("airflow.providers.mysql.transfers.trino_to_mysql.MySqlHook")
-    @patch("airflow.providers.mysql.transfers.trino_to_mysql.TrinoHook")
+    @patch("airflow.providers.mysql.transfers.trino_to_mysql.MySqlHook", autospec=True)
+    @patch("airflow.providers.mysql.transfers.trino_to_mysql.TrinoHook", autospec=True)
     def test_execute(self, mock_trino_hook, mock_mysql_hook):
         TrinoToMySqlOperator(**self.kwargs).execute(context={})
 
@@ -49,18 +49,20 @@ class TestTrinoToMySqlTransfer:
             table=self.kwargs["mysql_table"], rows=mock_trino_hook.return_value.get_records.return_value
         )
 
-    @patch("airflow.providers.mysql.transfers.trino_to_mysql.MySqlHook")
-    @patch("airflow.providers.mysql.transfers.trino_to_mysql.TrinoHook")
+    @patch("airflow.providers.mysql.transfers.trino_to_mysql.MySqlHook", autospec=True)
+    @patch("airflow.providers.mysql.transfers.trino_to_mysql.TrinoHook", autospec=True)
     def test_execute_with_mysql_preoperator(self, mock_trino_hook, mock_mysql_hook):
         self.kwargs.update(dict(mysql_preoperator="mysql_preoperator"))
 
         TrinoToMySqlOperator(**self.kwargs).execute(context={})
 
         mock_trino_hook.return_value.get_records.assert_called_once_with(self.kwargs["sql"])
-        mock_mysql_hook.return_value.run.assert_called_once_with(self.kwargs["mysql_preoperator"])
-        mock_mysql_hook.return_value.insert_rows.assert_called_once_with(
-            table=self.kwargs["mysql_table"], rows=mock_trino_hook.return_value.get_records.return_value
-        )
+        assert mock_mysql_hook.return_value.method_calls == [
+            call.run(self.kwargs["mysql_preoperator"]),
+            call.insert_rows(
+                table=self.kwargs["mysql_table"], rows=mock_trino_hook.return_value.get_records.return_value
+            ),
+        ]
 
     @pytest.mark.skipif(
         "AIRFLOW_RUNALL_TESTS" not in os.environ, reason="Skipped because AIRFLOW_RUNALL_TESTS is not set"

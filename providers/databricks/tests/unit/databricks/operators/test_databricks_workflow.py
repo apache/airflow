@@ -18,7 +18,7 @@
 from __future__ import annotations
 
 import hashlib
-from unittest.mock import MagicMock, patch
+from unittest.mock import Mock, patch
 
 import pytest
 
@@ -28,8 +28,7 @@ from tests_common.test_utils.version_compat import AIRFLOW_V_3_0_PLUS
 pytest.importorskip("flask_session")
 
 from airflow import DAG
-from airflow.models.baseoperator import BaseOperator
-from airflow.providers.common.compat.sdk import AirflowException, timezone
+from airflow.providers.common.compat.sdk import AirflowException, TaskGroup, timezone
 from airflow.providers.databricks.hooks.databricks import RunLifeCycleState
 from airflow.providers.databricks.operators.databricks import DatabricksNotebookOperator
 from airflow.providers.databricks.operators.databricks_workflow import (
@@ -53,40 +52,36 @@ ACCESS_CONTROL_LIST = [
 @pytest.fixture
 def mock_databricks_hook():
     """Provide a mock DatabricksHook."""
-    with patch("airflow.providers.databricks.operators.databricks_workflow.DatabricksHook") as mock_hook:
+    with patch(
+        "airflow.providers.databricks.operators.databricks_workflow.DatabricksHook", autospec=True
+    ) as mock_hook:
         yield mock_hook
-
-
-@pytest.fixture
-def context():
-    """Provide a mock context object."""
-    return MagicMock()
 
 
 @pytest.fixture
 def mock_task_group():
     """Provide a mock DatabricksWorkflowTaskGroup with necessary attributes."""
-    mock_group = MagicMock(spec=DatabricksWorkflowTaskGroup)
-    mock_group.group_id = "test_group"
-    return mock_group
+    return Mock(spec=DatabricksWorkflowTaskGroup, group_id="test_group")
 
 
 @pytest.fixture
 def mock_workflow_run_metadata():
-    return MagicMock(spec=WorkflowRunMetadata)
+    return Mock(spec=WorkflowRunMetadata)
 
 
 def test_flatten_node():
     """Test that _flatten_node returns a flat list of operators."""
-    task_group = MagicMock(spec=DatabricksWorkflowTaskGroup)
-    base_operator = MagicMock(spec=BaseOperator)
-    task_group.children = {"task1": base_operator, "task2": base_operator}
+    base_operator = EmptyOperator(task_id="task")
+    task_group = Mock(
+        spec=DatabricksWorkflowTaskGroup,
+        children={"task1": base_operator, "task2": base_operator},
+    )
 
     result = _flatten_node(task_group)
     assert result == [base_operator, base_operator]
 
 
-def test_create_workflow_json(mock_databricks_hook, context, mock_task_group):
+def test_create_workflow_json(mock_databricks_hook, mock_task_group):
     """Test that _CreateDatabricksWorkflowOperator.create_workflow_json returns the expected JSON."""
     operator = _CreateDatabricksWorkflowOperator(
         task_id="test_task",
@@ -94,11 +89,11 @@ def test_create_workflow_json(mock_databricks_hook, context, mock_task_group):
     )
     operator.task_group = mock_task_group
 
-    task = MagicMock(spec=BaseOperator, task_id="task_1")
-    task._convert_to_databricks_workflow_task = MagicMock(return_value={})
+    task = EmptyOperator(task_id="task_1")
+    task._convert_to_databricks_workflow_task = Mock(spec=["__call__"], return_value={})
     operator.add_task(task.task_id, task)
 
-    workflow_json = operator.create_workflow_json(context=context)
+    workflow_json = operator.create_workflow_json(context={})
 
     assert ".test_group" in workflow_json["name"]
     assert "tasks" in workflow_json
@@ -112,9 +107,7 @@ def test_create_workflow_json(mock_databricks_hook, context, mock_task_group):
 
 
 @pytest.mark.parametrize("access_control_list", [ACCESS_CONTROL_LIST, []])
-def test_create_workflow_json_access_control_list(
-    mock_databricks_hook, context, mock_task_group, access_control_list
-):
+def test_create_workflow_json_access_control_list(mock_databricks_hook, mock_task_group, access_control_list):
     """Test that _CreateDatabricksWorkflowOperator.create_workflow_json includes access_control_list."""
     operator = _CreateDatabricksWorkflowOperator(
         task_id="test_task",
@@ -123,17 +116,17 @@ def test_create_workflow_json_access_control_list(
     )
     operator.task_group = mock_task_group
 
-    task = MagicMock(spec=BaseOperator, task_id="task_1")
-    task._convert_to_databricks_workflow_task = MagicMock(return_value={})
+    task = EmptyOperator(task_id="task_1")
+    task._convert_to_databricks_workflow_task = Mock(spec=["__call__"], return_value={})
     operator.add_task(task.task_id, task)
 
-    workflow_json = operator.create_workflow_json(context=context)
+    workflow_json = operator.create_workflow_json(context={})
 
     # Only validate the access_control_list parameter; everything else has been tested above
     assert workflow_json["access_control_list"] == access_control_list
 
 
-def test_create_or_reset_job_empty_access_control_list(mock_databricks_hook, context, mock_task_group):
+def test_create_or_reset_job_empty_access_control_list(mock_databricks_hook, mock_task_group):
     """Test that access_control_list=[] reaches reset_job unchanged."""
     operator = _CreateDatabricksWorkflowOperator(
         task_id="test_task",
@@ -143,7 +136,7 @@ def test_create_or_reset_job_empty_access_control_list(mock_databricks_hook, con
     operator.task_group = mock_task_group
     operator._hook.list_jobs.return_value = [{"job_id": 123}]
 
-    operator._create_or_reset_job(context)
+    operator._create_or_reset_job({})
 
     operator._hook.reset_job.assert_called_once()
     _, job_spec = operator._hook.reset_job.call_args.args
@@ -152,25 +145,25 @@ def test_create_or_reset_job_empty_access_control_list(mock_databricks_hook, con
     assert job_spec["access_control_list"] == []
 
 
-def test_create_or_reset_job_existing(mock_databricks_hook, context, mock_task_group):
+def test_create_or_reset_job_existing(mock_databricks_hook, mock_task_group):
     """Test that _CreateDatabricksWorkflowOperator._create_or_reset_job resets the job if it already exists."""
     operator = _CreateDatabricksWorkflowOperator(task_id="test_task", databricks_conn_id="databricks_default")
     operator.task_group = mock_task_group
     operator._hook.list_jobs.return_value = [{"job_id": 123}]
 
-    job_id = operator._create_or_reset_job(context)
+    job_id = operator._create_or_reset_job({})
     assert job_id == 123
     operator._hook.reset_job.assert_called_once()
 
 
-def test_create_or_reset_job_new(mock_databricks_hook, context, mock_task_group):
+def test_create_or_reset_job_new(mock_databricks_hook, mock_task_group):
     """Test that _CreateDatabricksWorkflowOperator._create_or_reset_job creates a new job if it does not exist."""
     operator = _CreateDatabricksWorkflowOperator(task_id="test_task", databricks_conn_id="databricks_default")
     operator.task_group = mock_task_group
     operator._hook.list_jobs.return_value = []
     operator._hook.create_job.return_value = 456
 
-    job_id = operator._create_or_reset_job(context)
+    job_id = operator._create_or_reset_job({})
     assert job_id == 456
     operator._hook.create_job.assert_called_once()
 
@@ -180,8 +173,8 @@ def test_wait_for_job_to_start(mock_databricks_hook):
     operator = _CreateDatabricksWorkflowOperator(task_id="test_task", databricks_conn_id="databricks_default")
     mock_hook_instance = mock_databricks_hook.return_value
     mock_hook_instance.get_run_state.side_effect = [
-        MagicMock(life_cycle_state=RunLifeCycleState.PENDING.value),
-        MagicMock(life_cycle_state=RunLifeCycleState.RUNNING.value),
+        Mock(spec=["life_cycle_state"], life_cycle_state=RunLifeCycleState.PENDING.value),
+        Mock(spec=["life_cycle_state"], life_cycle_state=RunLifeCycleState.RUNNING.value),
     ]
 
     operator._wait_for_job_to_start(123)
@@ -189,7 +182,7 @@ def test_wait_for_job_to_start(mock_databricks_hook):
 
 
 @pytest.mark.db_test
-def test_execute(mock_databricks_hook, context, mock_task_group):
+def test_execute(mock_databricks_hook, mock_task_group):
     """Test that _CreateDatabricksWorkflowOperator.execute runs the task group."""
     operator = _CreateDatabricksWorkflowOperator(task_id="test_task", databricks_conn_id="databricks_default")
     operator.task_group = mock_task_group
@@ -197,16 +190,16 @@ def test_execute(mock_databricks_hook, context, mock_task_group):
     mock_hook_instance = mock_databricks_hook.return_value
     mock_hook_instance.run_now.return_value = 789
     mock_hook_instance.list_jobs.return_value = [{"job_id": 123}]
-    mock_hook_instance.get_run_state.return_value = MagicMock(
-        life_cycle_state=RunLifeCycleState.RUNNING.value
+    mock_hook_instance.get_run_state.return_value = Mock(
+        spec=["life_cycle_state"], life_cycle_state=RunLifeCycleState.RUNNING.value
     )
 
-    task = MagicMock(spec=BaseOperator, task_id="task_1")
+    task = EmptyOperator(task_id="task_1")
     task.databricks_task_key = "explicit_key_1"
-    task._convert_to_databricks_workflow_task = MagicMock(return_value={})
+    task._convert_to_databricks_workflow_task = Mock(spec=["__call__"], return_value={})
     operator.add_task(task.task_id, task)
 
-    result = operator.execute(context)
+    result = operator.execute({})
 
     assert result == {
         "conn_id": "databricks_default",
@@ -217,20 +210,22 @@ def test_execute(mock_databricks_hook, context, mock_task_group):
     mock_hook_instance.run_now.assert_called_once()
 
 
-def test_execute_invalid_task_group(context):
+def test_execute_invalid_task_group():
     """Test that _CreateDatabricksWorkflowOperator.execute raises an exception if the task group is invalid."""
     operator = _CreateDatabricksWorkflowOperator(task_id="test_task", databricks_conn_id="databricks_default")
-    operator.task_group = MagicMock()  # Not a DatabricksWorkflowTaskGroup
+    operator.task_group = Mock(spec=TaskGroup)  # Not a DatabricksWorkflowTaskGroup.
 
     with pytest.raises(AirflowException, match="Task group must be a DatabricksWorkflowTaskGroup"):
-        operator.execute(context)
+        operator.execute({})
 
 
 @pytest.fixture
 def mock_databricks_workflow_operator():
     with patch(
-        "airflow.providers.databricks.operators.databricks_workflow._CreateDatabricksWorkflowOperator"
+        "airflow.providers.databricks.operators.databricks_workflow._CreateDatabricksWorkflowOperator",
+        autospec=True,
     ) as mock_operator:
+        mock_operator.return_value.relevant_upstreams = []
         yield mock_operator
 
 
@@ -241,7 +236,7 @@ def test_task_group_initialization():
             group_id="test_databricks_workflow", databricks_conn_id="databricks_conn"
         ) as task_group:
             task_1 = EmptyOperator(task_id="task1")
-            task_1._convert_to_databricks_workflow_task = MagicMock(return_value={})
+            task_1._convert_to_databricks_workflow_task = Mock(spec=["__call__"], return_value={})
         assert task_group.group_id == "test_databricks_workflow"
         assert task_group.databricks_conn_id == "databricks_conn"
         assert task_group.dag == example_dag
@@ -254,13 +249,10 @@ def test_task_group_exit_creates_operator(mock_databricks_workflow_operator):
             group_id="test_databricks_workflow",
             databricks_conn_id="databricks_conn",
         ) as task_group:
-            task1 = MagicMock(task_id="task1")
-            task1._convert_to_databricks_workflow_task = MagicMock(return_value={})
-            task2 = MagicMock(task_id="task2")
-            task2._convert_to_databricks_workflow_task = MagicMock(return_value={})
-
-            task_group.add(task1)
-            task_group.add(task2)
+            task1 = EmptyOperator(task_id="task1")
+            task1._convert_to_databricks_workflow_task = Mock(spec=["__call__"], return_value={})
+            task2 = EmptyOperator(task_id="task2")
+            task2._convert_to_databricks_workflow_task = Mock(spec=["__call__"], return_value={})
 
             task1.set_downstream(task2)
 
@@ -313,16 +305,16 @@ def test_task_group_root_tasks_set_upstream_to_operator(mock_databricks_workflow
         with DatabricksWorkflowTaskGroup(
             group_id="test_databricks_workflow1",
             databricks_conn_id="databricks_conn",
-        ) as task_group:
-            task1 = MagicMock(task_id="task1")
-            task1._convert_to_databricks_workflow_task = MagicMock(return_value={})
-            task_group.add(task1)
+        ):
+            task1 = EmptyOperator(task_id="task1")
+            task1._convert_to_databricks_workflow_task = Mock(spec=["__call__"], return_value={})
+            task1.set_upstream = Mock(spec=["__call__"])
 
     create_operator_instance = mock_databricks_workflow_operator.return_value
     task1.set_upstream.assert_called_once_with(create_operator_instance)
 
 
-def test_on_kill(mock_databricks_hook, context, mock_workflow_run_metadata):
+def test_on_kill(mock_databricks_hook, mock_workflow_run_metadata):
     """Test that _CreateDatabricksWorkflowOperator.execute runs the task group."""
     operator = _CreateDatabricksWorkflowOperator(task_id="test_task", databricks_conn_id="databricks_default")
     operator.workflow_run_metadata = mock_workflow_run_metadata
@@ -554,7 +546,7 @@ class TestWorkflowDependsOnWirePayload:
         launch_task._hook.list_jobs.return_value = []
         launch_task._hook.create_job.return_value = 999
 
-        launch_task._create_or_reset_job(context=MagicMock())
+        launch_task._create_or_reset_job(context={})
 
         launch_task._hook.create_job.assert_called_once()
         launch_task._hook.reset_job.assert_not_called()
@@ -566,7 +558,7 @@ class TestWorkflowDependsOnWirePayload:
         launch_task = self._launch_task(self._build_two_task_dag())
         launch_task._hook.list_jobs.return_value = [{"job_id": 42}]
 
-        launch_task._create_or_reset_job(context=MagicMock())
+        launch_task._create_or_reset_job(context={})
 
         launch_task._hook.reset_job.assert_called_once()
         launch_task._hook.create_job.assert_not_called()

@@ -1014,17 +1014,18 @@ class TestGitHook:
 
     def test_github_app_integration_call_shape(self, monkeypatch):
         """Verify GithubIntegration is called with correct arguments."""
-        from datetime import datetime, timedelta
-        from unittest import mock
-
-        mock_integration = mock.MagicMock()
-        mock_access_token = mock.MagicMock()
-        mock_access_token.token = "ghs_test_token"
-        mock_access_token.expires_at = datetime.now(UTC) + timedelta(hours=1)
-        mock_integration.get_access_token.return_value = mock_access_token
-
         import sys
+        from datetime import datetime, timedelta
         from types import SimpleNamespace
+
+        token = SimpleNamespace(token="ghs_test_token", expires_at=datetime.now(UTC) + timedelta(hours=1))
+
+        def get_access_token(installation_id):
+            return token
+
+        mock_integration = SimpleNamespace(
+            get_access_token=mock.create_autospec(get_access_token, side_effect=get_access_token)
+        )
 
         fake_github = SimpleNamespace(
             Auth=SimpleNamespace(AppAuth=lambda app_id, key: "auth"),

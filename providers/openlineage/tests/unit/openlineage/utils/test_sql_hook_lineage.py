@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import logging
+from types import SimpleNamespace
 from unittest import mock
 from uuid import uuid4
 
@@ -27,7 +28,7 @@ from openlineage.client.facet_v2 import external_query_run, sql_job
 from airflow.providers.common.sql.hooks.lineage import SqlJobHookLineageExtra
 from airflow.providers.common.sql.hooks.sql import DbApiHook
 from airflow.providers.openlineage.extractors.base import OperatorLineage
-from airflow.providers.openlineage.sqlparser import SQLParser
+from airflow.providers.openlineage.sqlparser import DatabaseInfo, SQLParser
 from airflow.providers.openlineage.utils.emission_policy import DatasetFilter, Rule
 from airflow.providers.openlineage.utils.sql_hook_lineage import (
     _create_ol_event_pair,
@@ -47,15 +48,12 @@ def _make_extra(sql="", job_id=None, hook=None, default_db=None):
         value[SqlJobHookLineageExtra.VALUE__JOB_ID.value] = job_id
     if default_db is not None:
         value[SqlJobHookLineageExtra.VALUE__DEFAULT_DB.value] = default_db
-    extra = mock.MagicMock()
-    extra.value = value
-    extra.context = hook or mock.MagicMock()
-    return extra
+    return SimpleNamespace(value=value, context=hook or mock.MagicMock(spec=DbApiHook))
 
 
 class TestGetHookConnId:
     def test_get_conn_id_from_method(self):
-        hook = mock.MagicMock()
+        hook = mock.MagicMock(spec=DbApiHook)
         hook.get_conn_id.return_value = "my_conn"
         assert _get_hook_conn_id(hook) == "my_conn"
 
@@ -74,12 +72,12 @@ class TestEmitLineageFromSqlExtras:
     @pytest.fixture(autouse=True)
     def _patch_deps(self):
         with (
-            mock.patch(f"{_MODULE}._get_hook_conn_id", return_value="my_conn") as mock_conn_id,
-            mock.patch(f"{_MODULE}.SQLParser.create_namespace") as mock_ns,
-            mock.patch(f"{_MODULE}.get_openlineage_facets_with_sql") as mock_facets_fn,
-            mock.patch(f"{_MODULE}.get_sql_parser_for_hook") as mock_get_parser,
-            mock.patch(f"{_MODULE}._create_ol_event_pair") as mock_build,
-            mock.patch(f"{_MODULE}.get_openlineage_listener") as mock_listener,
+            mock.patch(f"{_MODULE}._get_hook_conn_id", autospec=True, return_value="my_conn") as mock_conn_id,
+            mock.patch(f"{_MODULE}.SQLParser.create_namespace", autospec=True) as mock_ns,
+            mock.patch(f"{_MODULE}.get_openlineage_facets_with_sql", autospec=True) as mock_facets_fn,
+            mock.patch(f"{_MODULE}.get_sql_parser_for_hook", autospec=True) as mock_get_parser,
+            mock.patch(f"{_MODULE}._create_ol_event_pair", autospec=True) as mock_build,
+            mock.patch(f"{_MODULE}.get_openlineage_listener", autospec=True) as mock_listener,
         ):
             self.mock_conn_id = mock_conn_id
             self.mock_ns = mock_ns
@@ -103,7 +101,7 @@ class TestEmitLineageFromSqlExtras:
     )
     def test_no_processable_extras(self, sql_extras):
         result = emit_lineage_from_sql_extras(
-            task_instance=mock.MagicMock(),
+            task_instance=SimpleNamespace(dag_id="dag_id", task_id="task_id"),
             sql_extras=sql_extras,
         )
         assert result is None
@@ -113,7 +111,7 @@ class TestEmitLineageFromSqlExtras:
 
     def test_single_query_delegates_to_create_ol_event_pair(self):
         self.mock_ns.return_value = "postgres://host/db"
-        mock_ti = mock.MagicMock(dag_id="dag_id", task_id="task_id")
+        mock_ti = SimpleNamespace(dag_id="dag_id", task_id="task_id")
 
         parsed_sql_facet = sql_job.SQLJobFacet(query="SELECT 1")
         parsed_inputs = [OpenLineageDataset(namespace="ns", name="in_table")]
@@ -151,10 +149,10 @@ class TestEmitLineageFromSqlExtras:
     def test_datasets_excluded_for_reporting_hook_only(self):
         class FakeHook:
             def get_connection(self, conn_id):
-                return mock.MagicMock()
+                return SimpleNamespace(conn_id=conn_id)
 
             def get_openlineage_database_info(self, connection):
-                return mock.MagicMock()
+                return DatabaseInfo(scheme="postgres")
 
         self.mock_ns.return_value = "postgres://host/db"
         in_table = OpenLineageDataset(namespace="ns", name="in_table")
@@ -166,7 +164,7 @@ class TestEmitLineageFromSqlExtras:
         )
 
         emit_lineage_from_sql_extras(
-            task_instance=mock.MagicMock(dag_id="dag_id", task_id="task_id"),
+            task_instance=SimpleNamespace(dag_id="dag_id", task_id="task_id"),
             sql_extras=[_make_extra(sql="SELECT 1", hook=FakeHook()), _make_extra(sql="SELECT 2")],
             dataset_filter=DatasetFilter(tiers=((rule,),)),
         )
@@ -177,12 +175,12 @@ class TestEmitLineageFromSqlExtras:
 
     def test_multiple_queries_increment_counter(self):
         self.mock_ns.return_value = "postgres://host/db"
-        mock_ti = mock.MagicMock(dag_id="dag_id", task_id="task_id")
+        mock_ti = SimpleNamespace(dag_id="dag_id", task_id="task_id")
         self.mock_facets_fn.side_effect = lambda **kw: OperatorLineage(
             job_facets={"sql": sql_job.SQLJobFacet(query=kw.get("sql", ""))},
         )
-        pair1 = (mock.MagicMock(), mock.MagicMock())
-        pair2 = (mock.MagicMock(), mock.MagicMock())
+        pair1 = (mock.sentinel.start_event_1, mock.sentinel.end_event_1)
+        pair2 = (mock.sentinel.start_event_2, mock.sentinel.end_event_2)
         self.mock_build.side_effect = [pair1, pair2]
 
         extras = [
@@ -207,7 +205,7 @@ class TestEmitLineageFromSqlExtras:
     def test_sql_parsing_failure_falls_back_to_normalized_sql_facet(self):
         self.mock_ns.return_value = "ns"
         self.mock_facets_fn.side_effect = Exception("parse error")
-        mock_ti = mock.MagicMock(dag_id="dag_id", task_id="task_id")
+        mock_ti = SimpleNamespace(dag_id="dag_id", task_id="task_id")
 
         result = emit_lineage_from_sql_extras(
             task_instance=mock_ti,
@@ -228,7 +226,7 @@ class TestEmitLineageFromSqlExtras:
     def test_sql_parsing_failure_is_logged_as_warning(self, mock_log):
         self.mock_ns.return_value = "ns"
         self.mock_facets_fn.side_effect = Exception("parse error")
-        mock_ti = mock.MagicMock(dag_id="dag_id", task_id="task_id")
+        mock_ti = SimpleNamespace(dag_id="dag_id", task_id="task_id")
 
         emit_lineage_from_sql_extras(
             task_instance=mock_ti,
@@ -243,7 +241,7 @@ class TestEmitLineageFromSqlExtras:
         hook = mock.MagicMock(spec=DbApiHook)
         hook.get_openlineage_database_info.side_effect = AttributeError("broken import")
         self.mock_ns.return_value = "ns"
-        mock_ti = mock.MagicMock(dag_id="dag_id", task_id="task_id")
+        mock_ti = SimpleNamespace(dag_id="dag_id", task_id="task_id")
 
         emit_lineage_from_sql_extras(
             task_instance=mock_ti,
@@ -266,7 +264,7 @@ class TestEmitLineageFromSqlExtras:
     def test_sql_parser_is_built_once_per_hook(self):
         hook = mock.MagicMock(spec=DbApiHook)
         self.mock_ns.return_value = "ns"
-        mock_ti = mock.MagicMock(dag_id="dag_id", task_id="task_id")
+        mock_ti = SimpleNamespace(dag_id="dag_id", task_id="task_id")
 
         emit_lineage_from_sql_extras(
             task_instance=mock_ti,
@@ -281,7 +279,7 @@ class TestEmitLineageFromSqlExtras:
     def test_sql_parsing_is_skipped_when_sql_parser_is_unavailable(self):
         self.mock_get_parser.return_value = None
         self.mock_ns.return_value = "ns"
-        mock_ti = mock.MagicMock(dag_id="dag_id", task_id="task_id")
+        mock_ti = SimpleNamespace(dag_id="dag_id", task_id="task_id")
 
         emit_lineage_from_sql_extras(
             task_instance=mock_ti,
@@ -295,7 +293,7 @@ class TestEmitLineageFromSqlExtras:
     def test_hook_without_database_info_method_is_not_a_failure(self, mock_log):
         hook = mock.MagicMock(spec=["get_connection"])
         self.mock_ns.return_value = None
-        mock_ti = mock.MagicMock(dag_id="dag_id", task_id="task_id")
+        mock_ti = SimpleNamespace(dag_id="dag_id", task_id="task_id")
 
         emit_lineage_from_sql_extras(
             task_instance=mock_ti,
@@ -309,7 +307,7 @@ class TestEmitLineageFromSqlExtras:
         """When namespace cannot be resolved, no externalQuery facet is added."""
         self.mock_ns.return_value = None
         self.mock_facets_fn.return_value = None
-        mock_ti = mock.MagicMock(dag_id="dag_id", task_id="task_id")
+        mock_ti = SimpleNamespace(dag_id="dag_id", task_id="task_id")
 
         emit_lineage_from_sql_extras(
             task_instance=mock_ti,
@@ -321,7 +319,7 @@ class TestEmitLineageFromSqlExtras:
 
     def test_failed_state_forwarded(self):
         self.mock_ns.return_value = "postgres://host/db"
-        mock_ti = mock.MagicMock(dag_id="dag_id", task_id="task_id")
+        mock_ti = SimpleNamespace(dag_id="dag_id", task_id="task_id")
         self.mock_facets_fn.return_value = OperatorLineage(
             job_facets={"sql": sql_job.SQLJobFacet(query="SELECT 1")},
         )
@@ -339,7 +337,7 @@ class TestEmitLineageFromSqlExtras:
         self.mock_ns.return_value = None
         self.mock_facets_fn.return_value = OperatorLineage()
         self.mock_listener.side_effect = Exception("listener unavailable")
-        mock_ti = mock.MagicMock(dag_id="dag_id", task_id="task_id")
+        mock_ti = SimpleNamespace(dag_id="dag_id", task_id="task_id")
 
         with caplog.at_level(logging.WARNING, logger=_MODULE):
             result = emit_lineage_from_sql_extras(
@@ -354,7 +352,7 @@ class TestEmitLineageFromSqlExtras:
         """An extra with only job_id (no SQL text) still builds and emits an event pair."""
         self.mock_conn_id.return_value = None
         self.mock_facets_fn.return_value = None
-        mock_ti = mock.MagicMock(dag_id="dag_id", task_id="task_id")
+        mock_ti = SimpleNamespace(dag_id="dag_id", task_id="task_id")
 
         emit_lineage_from_sql_extras(
             task_instance=mock_ti,
@@ -371,7 +369,7 @@ class TestEmitLineageFromSqlExtras:
         """Parser-produced externalQuery run facet is preserved (setdefault is a no-op)."""
         self.mock_ns.return_value = "ns"
         self.mock_conn_id.return_value = "conn"
-        mock_ti = mock.MagicMock(dag_id="dag_id", task_id="task_id")
+        mock_ti = SimpleNamespace(dag_id="dag_id", task_id="task_id")
 
         parser_ext_query = external_query_run.ExternalQueryRunFacet(
             externalQueryId="parser-produced-id", source="parser-source"
@@ -390,29 +388,35 @@ class TestEmitLineageFromSqlExtras:
 
     def test_different_hooks_same_conn_id_get_separate_db_info(self):
         """Two hooks sharing a conn_id but returning different database info are cached separately."""
-        mock_ti = mock.MagicMock(dag_id="dag_id", task_id="task_id")
+        mock_ti = SimpleNamespace(dag_id="dag_id", task_id="task_id")
 
-        hook_a = mock.MagicMock()
-        hook_b = mock.MagicMock()
+        hook_a = mock.MagicMock(spec=DbApiHook)
+        hook_b = mock.MagicMock(spec=DbApiHook)
 
-        db_info_a = mock.MagicMock()
-        db_info_b = mock.MagicMock()
+        db_info_a = DatabaseInfo(scheme="postgres", authority="host-a")
+        db_info_b = DatabaseInfo(scheme="postgres", authority="host-b")
         hook_a.get_openlineage_database_info.return_value = db_info_a
         hook_b.get_openlineage_database_info.return_value = db_info_b
 
         self.mock_conn_id.return_value = "same_conn"
-        self.mock_ns.side_effect = lambda db_info: f"ns_{id(db_info)}"
-        self.mock_facets_fn.return_value = OperatorLineage()
+        self.mock_ns.side_effect = lambda db_info: f"postgres://{db_info.authority}"
+        self.mock_facets_fn.side_effect = lambda **_: OperatorLineage()
 
         extras = [
-            _make_extra(sql="SELECT 1", hook=hook_a),
-            _make_extra(sql="SELECT 2", hook=hook_b),
+            _make_extra(sql="SELECT 1", job_id="qid-a", hook=hook_a),
+            _make_extra(sql="SELECT 2", job_id="qid-b", hook=hook_b),
         ]
         emit_lineage_from_sql_extras(task_instance=mock_ti, sql_extras=extras)
 
-        # Both hooks should have had get_openlineage_database_info called
         hook_a.get_openlineage_database_info.assert_called_once()
         hook_b.get_openlineage_database_info.assert_called_once()
+        assert [
+            (call.kwargs["hook"], call.kwargs["sql"], call.kwargs["database_info"])
+            for call in self.mock_facets_fn.call_args_list
+        ] == [(hook_a, "SELECT 1", db_info_a), (hook_b, "SELECT 2", db_info_b)]
+        assert [
+            call.kwargs["run_facets"]["externalQuery"].source for call in self.mock_build.call_args_list
+        ] == ["postgres://host-a", "postgres://host-b"]
 
 
 class TestCreateOlEventPair:
@@ -445,7 +449,9 @@ class TestCreateOlEventPair:
     ):
         mock_root_job_type.return_value = root_job_type
         start, end = _create_ol_event_pair(
-            task_instance=mock.MagicMock(), job_name="dag_id.task_id.hll_query.1", is_successful=True
+            task_instance=SimpleNamespace(dag_id="dag_id", task_id="task_id"),
+            job_name="dag_id.task_id.hll_query.1",
+            is_successful=True,
         )
 
         for event in (start, end):

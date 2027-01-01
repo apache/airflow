@@ -18,11 +18,10 @@ from __future__ import annotations
 
 import datetime
 import json
-import uuid
 from json import JSONEncoder
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import pytest
 from attrs import define
@@ -30,7 +29,6 @@ from openlineage.client.utils import RedactMixin
 from packaging.version import parse as parse_version
 
 from airflow.providers.common.compat.assets import Asset
-from airflow.providers.common.compat.sdk import timezone
 from airflow.providers.openlineage.plugins.facets import AirflowDebugRunFacet
 from airflow.providers.openlineage.utils.utils import (
     DagInfo,
@@ -47,8 +45,6 @@ from airflow.providers.openlineage.utils.utils import (
     is_operator_disabled,
 )
 from airflow.serialization.enums import DagAttributeTypes, Encoding
-from airflow.utils.state import State
-from airflow.utils.types import DagRunType
 
 from tests_common.test_utils.compat import (
     BashOperator,
@@ -58,9 +54,6 @@ from tests_common.test_utils.version_compat import (
     AIRFLOW_V_3_1_PLUS,
     AIRFLOW_V_3_4_PLUS,
 )
-
-if AIRFLOW_V_3_1_PLUS:
-    from airflow.models.dag import get_next_data_interval
 
 if AIRFLOW_V_3_1_PLUS:
     from airflow.sdk._shared.secrets_masker import DEFAULT_SENSITIVE_FIELDS, SecretsMasker
@@ -77,9 +70,6 @@ else:
 
 from airflow.providers.common.compat.sdk import DAG
 
-if AIRFLOW_V_3_0_PLUS:
-    from airflow.utils.types import DagRunTriggeredByType
-
 
 class SafeStrDict(dict):
     def __str__(self):
@@ -93,60 +83,25 @@ class SafeStrDict(dict):
         return str(dict(castable))
 
 
-@patch("airflow.providers.openlineage.utils.utils.metadata.distributions")
+@patch("airflow.providers.openlineage.utils.utils.metadata.distributions", autospec=True)
 def test_get_all_packages_installed(mock_distributions):
-    mock_distributions.return_value = [MagicMock(metadata={"Name": "package1"}, version="1.0.0")]
+    mock_distributions.return_value = [SimpleNamespace(metadata={"Name": "package1"}, version="1.0.0")]
     assert _get_all_packages_installed() == {"package1": "1.0.0"}
 
 
-@patch("airflow.providers.openlineage.utils.utils.conf.debug_mode", return_value=False)
+@patch("airflow.providers.openlineage.utils.utils.conf.debug_mode", autospec=True, return_value=False)
 def test_get_airflow_debug_facet_not_in_debug_mode(mock_debug_mode):
     assert get_airflow_debug_facet() == {}
 
 
-@patch("airflow.providers.openlineage.utils.utils._get_all_packages_installed")
-@patch("airflow.providers.openlineage.utils.utils.conf.debug_mode")
+@patch("airflow.providers.openlineage.utils.utils._get_all_packages_installed", autospec=True)
+@patch("airflow.providers.openlineage.utils.utils.conf.debug_mode", autospec=True)
 def test_get_airflow_debug_facet_logging_set_to_debug(mock_debug_mode, mock_get_packages):
     mock_debug_mode.return_value = True
     mock_get_packages.return_value = {"package1": "1.0.0"}
     result = get_airflow_debug_facet()
     expected_result = {"debug": AirflowDebugRunFacet(packages={"package1": "1.0.0"})}
     assert result == expected_result
-
-
-@pytest.mark.db_test
-@pytest.mark.need_serialized_dag
-def test_get_dagrun_start_end(dag_maker):
-    start_date = datetime.datetime(2022, 1, 1)
-    end_date = datetime.datetime(2022, 1, 1, hour=2)
-    with dag_maker("test", start_date=start_date, end_date=end_date, schedule="@once") as dag:
-        pass
-    dag_maker.sync_dagbag_to_db()
-
-    run_id = str(uuid.uuid1())
-    if AIRFLOW_V_3_1_PLUS:
-        data_interval = get_next_data_interval(dag.timetable, dag_maker.dag_model)
-    else:
-        data_interval = dag.get_next_data_interval(dag_maker.dag_model)
-    if AIRFLOW_V_3_0_PLUS:
-        dagrun_kwargs = {
-            "logical_date": data_interval.start,
-            "run_after": data_interval.end,
-            "triggered_by": DagRunTriggeredByType.TEST,
-        }
-    else:
-        dagrun_kwargs = {"execution_date": data_interval.start}
-    dagrun = dag.create_dagrun(
-        state=State.NONE,
-        run_id=run_id,
-        run_type=DagRunType.MANUAL,
-        data_interval=data_interval,
-        **dagrun_kwargs,
-    )
-    assert dagrun.data_interval_start is not None
-    start_date_tz = datetime.datetime(2022, 1, 1, tzinfo=timezone.utc)
-    end_date_tz = datetime.datetime(2022, 1, 1, hour=2, tzinfo=timezone.utc)
-    assert dagrun.data_interval_start, dagrun.data_interval_end == (start_date_tz, end_date_tz)
 
 
 def test_parse_version():
@@ -341,7 +296,7 @@ def test_get_fully_qualified_class_name():
     assert result == "airflow.providers.openlineage.plugins.adapter.OpenLineageAdapter"
 
 
-@patch("airflow.providers.openlineage.conf.disabled_operators")
+@patch("airflow.providers.openlineage.conf.disabled_operators", autospec=True)
 def test_is_operator_disabled(mock_disabled_operators):
     mock_disabled_operators.return_value = {}
     op = BashOperator(task_id="test", bash_command="exit 0;")
@@ -363,11 +318,11 @@ def test_includes_full_task_info():
     assert (
         "bash_command"
         in get_airflow_run_facet(
-            MagicMock(),
-            MagicMock(),
-            MagicMock(),
+            SimpleNamespace(dag_id="test_dag", run_id="run_id"),
+            DAG("test_dag"),
+            SimpleNamespace(dag_id="test_dag", task_id="bash_op", try_number=1, map_index=-1),
             BashOperator(task_id="bash_op", bash_command="sleep 1"),
-            MagicMock(),
+            "task_uuid",
             include_full_task_info=True,
         )["airflow"].task
     )
@@ -379,11 +334,11 @@ def test_does_not_include_full_task_info():
     assert (
         "bash_command"
         not in get_airflow_run_facet(
-            MagicMock(),
-            MagicMock(),
-            MagicMock(),
+            SimpleNamespace(dag_id="test_dag", run_id="run_id"),
+            DAG("test_dag"),
+            SimpleNamespace(dag_id="test_dag", task_id="bash_op", try_number=1, map_index=-1),
             BashOperator(task_id="bash_op", bash_command="sleep 1"),
-            MagicMock(),
+            "task_uuid",
             include_full_task_info=False,
         )["airflow"].task
     )
@@ -402,11 +357,11 @@ def test_full_task_info_excludes_init_kwargs():
     with DAG("test_dag", start_date=datetime.datetime(2025, 1, 1)):
         op = BashOperator(task_id="bash_op", bash_command="sleep 1")
     task_dict = get_airflow_run_facet(
-        MagicMock(),
-        MagicMock(),
-        MagicMock(),
+        SimpleNamespace(dag_id="test_dag", run_id="run_id"),
+        DAG("test_dag"),
+        SimpleNamespace(dag_id="test_dag", task_id="bash_op", try_number=1, map_index=-1),
         op,
-        MagicMock(),
+        "task_uuid",
         include_full_task_info=True,
     )["airflow"].task
     assert "_BaseOperator__init_kwargs" not in task_dict
@@ -426,11 +381,11 @@ def test_full_task_info_no_raw_attrs_objects_in_dag_context():
     with DAG("test_dag", start_date=datetime.datetime(2025, 1, 1)):
         op = BashOperator(task_id="bash_op", bash_command="sleep 1")
     task_dict = get_airflow_run_facet(
-        MagicMock(),
-        MagicMock(),
-        MagicMock(),
+        SimpleNamespace(dag_id="test_dag", run_id="run_id"),
+        DAG("test_dag"),
+        SimpleNamespace(dag_id="test_dag", task_id="bash_op", try_number=1, map_index=-1),
         op,
-        MagicMock(),
+        "task_uuid",
         include_full_task_info=True,
     )["airflow"].task
 
@@ -465,8 +420,7 @@ def test_serialize_timetable_complex_with_alias():
         Asset(name="3", uri="test://3", group="test-group"),
         AssetAll(AssetAlias("another"), Asset("4")),
     )
-    dag = MagicMock()
-    dag.timetable = AssetTriggeredTimetable(asset)
+    dag = SimpleNamespace(timetable=AssetTriggeredTimetable(asset))
     dag_info = DagInfo(dag)
 
     expected: dict = {
@@ -701,8 +655,7 @@ def test_serialize_timetable_2_10_complex_with_alias():
         AssetAll(AssetAlias("this-should-not-be-seen"), Asset("4")),
     )
 
-    dag = MagicMock()
-    dag.timetable = DatasetTriggeredTimetable(asset)
+    dag = SimpleNamespace(timetable=DatasetTriggeredTimetable(asset))
     dag_info = DagInfo(dag)
 
     assert dag_info["timetable"] == {

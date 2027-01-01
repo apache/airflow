@@ -23,6 +23,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from fastapi import HTTPException
 from sqlalchemy import column
+from sqlalchemy.orm import Session
 
 from airflow.providers.fab.auth_manager.api_fastapi.datamodels.roles import (
     Action,
@@ -36,18 +37,19 @@ from airflow.providers.fab.auth_manager.api_fastapi.services.roles import (
 )
 from airflow.providers.fab.auth_manager.cli_commands.utils import get_application_builder
 from airflow.providers.fab.auth_manager.fab_auth_manager import FabAuthManager
+from airflow.providers.fab.auth_manager.security_manager.override import FabAirflowSecurityManagerOverride
 
 from tests_common.test_utils.config import conf_vars
 
 
 @pytest.fixture
 def fab_auth_manager():
-    return MagicMock()
+    return MagicMock(spec=FabAuthManager)
 
 
 @pytest.fixture
 def security_manager():
-    sm = MagicMock()
+    sm = MagicMock(spec=FabAirflowSecurityManagerOverride)
     sm.get_action.side_effect = lambda n: object() if n in {"can_read", "can_edit"} else None
     sm.get_resource.side_effect = lambda n: object() if n in {"DAG"} else None
     return sm
@@ -95,7 +97,7 @@ class _FakeScalarRoles:
         return self._items
 
 
-@patch("airflow.providers.fab.auth_manager.api_fastapi.services.roles.get_fab_auth_manager")
+@patch("airflow.providers.fab.auth_manager.api_fastapi.services.roles.get_fab_auth_manager", autospec=True)
 class TestRolesService:
     def setup_method(self):
         self.body_ok = types.SimpleNamespace(
@@ -189,14 +191,14 @@ class TestRolesService:
 
     # GET /roles
 
-    @patch("airflow.providers.fab.auth_manager.api_fastapi.services.roles.build_ordering")
-    @patch("airflow.providers.fab.auth_manager.api_fastapi.services.roles.create_session")
+    @patch("airflow.providers.fab.auth_manager.api_fastapi.services.roles.build_ordering", autospec=True)
+    @patch("airflow.providers.fab.auth_manager.api_fastapi.services.roles.create_session", autospec=True)
     def test_get_roles_happy_path(self, create_session, build_ordering, get_fab_auth_manager):
         role1 = _make_role_obj("viewer", [("can_read", "DAG")])
         role2 = _make_role_obj("admin", [("can_read", "DAG")])
         fake_roles_result = _FakeScalarRoles([role1, role2])
 
-        session = MagicMock()
+        session = MagicMock(spec=Session)
         session.scalars.side_effect = [
             _FakeScalarCount(2),
             fake_roles_result,
@@ -220,12 +222,12 @@ class TestRolesService:
         create_session.assert_called_once_with(scoped=False)
         create_session.return_value.__exit__.assert_called_once_with(None, None, None)
 
-    @patch("airflow.providers.fab.auth_manager.api_fastapi.services.roles.build_ordering")
-    @patch("airflow.providers.fab.auth_manager.api_fastapi.services.roles.create_session")
+    @patch("airflow.providers.fab.auth_manager.api_fastapi.services.roles.build_ordering", autospec=True)
+    @patch("airflow.providers.fab.auth_manager.api_fastapi.services.roles.create_session", autospec=True)
     def test_get_roles_invalid_order_by_bubbles_400(
         self, create_session, build_ordering, get_fab_auth_manager
     ):
-        create_session.return_value.__enter__.return_value = MagicMock()
+        create_session.return_value.__enter__.return_value = MagicMock(spec=Session)
 
         build_ordering.side_effect = HTTPException(status_code=400, detail="disallowed")
 
@@ -547,9 +549,9 @@ class TestRolesService:
         security_manager.add_permission_to_role.assert_not_called()
         security_manager.remove_permission_from_role.assert_not_called()
 
-    @patch("airflow.providers.fab.auth_manager.api_fastapi.services.roles.create_session")
+    @patch("airflow.providers.fab.auth_manager.api_fastapi.services.roles.create_session", autospec=True)
     def test_get_permissions_success(self, create_session, get_fab_auth_manager):
-        session = MagicMock()
+        session = MagicMock(spec=Session)
         perm_obj = types.SimpleNamespace(
             action=types.SimpleNamespace(name="can_read"),
             resource=types.SimpleNamespace(name="DAG"),
@@ -570,9 +572,9 @@ class TestRolesService:
         create_session.assert_called_once_with(scoped=False)
         create_session.return_value.__exit__.assert_called_once_with(None, None, None)
 
-    @patch("airflow.providers.fab.auth_manager.api_fastapi.services.roles.create_session")
+    @patch("airflow.providers.fab.auth_manager.api_fastapi.services.roles.create_session", autospec=True)
     def test_get_permissions_empty(self, create_session, get_fab_auth_manager):
-        session = MagicMock()
+        session = MagicMock(spec=Session)
         session.scalars.side_effect = [
             types.SimpleNamespace(one=lambda: 0),
             types.SimpleNamespace(all=lambda: []),
@@ -585,9 +587,9 @@ class TestRolesService:
         create_session.assert_called_once_with(scoped=False)
         create_session.return_value.__exit__.assert_called_once_with(None, None, None)
 
-    @patch("airflow.providers.fab.auth_manager.api_fastapi.services.roles.create_session")
+    @patch("airflow.providers.fab.auth_manager.api_fastapi.services.roles.create_session", autospec=True)
     def test_get_permissions_with_multiple(self, create_session, get_fab_auth_manager):
-        session = MagicMock()
+        session = MagicMock(spec=Session)
         perm_objs = [
             types.SimpleNamespace(
                 action=types.SimpleNamespace(name="can_read"),
@@ -617,14 +619,14 @@ class TestRolesService:
         create_session.assert_called_once_with(scoped=False)
         create_session.return_value.__exit__.assert_called_once_with(None, None, None)
 
-    @patch("airflow.providers.fab.auth_manager.api_fastapi.services.roles.build_ordering")
-    @patch("airflow.providers.fab.auth_manager.api_fastapi.services.roles.create_session")
+    @patch("airflow.providers.fab.auth_manager.api_fastapi.services.roles.build_ordering", autospec=True)
+    @patch("airflow.providers.fab.auth_manager.api_fastapi.services.roles.create_session", autospec=True)
     def test_get_permissions_ordering_happy_path(self, create_session, build_ordering, get_fab_auth_manager):
         perm_obj = types.SimpleNamespace(
             action=types.SimpleNamespace(name="can_read"),
             resource=types.SimpleNamespace(name="DAG"),
         )
-        session = MagicMock()
+        session = MagicMock(spec=Session)
         session.scalars.side_effect = [
             types.SimpleNamespace(one=lambda: 1),
             types.SimpleNamespace(all=lambda: [perm_obj]),
@@ -645,12 +647,12 @@ class TestRolesService:
         create_session.assert_called_once_with(scoped=False)
         create_session.return_value.__exit__.assert_called_once_with(None, None, None)
 
-    @patch("airflow.providers.fab.auth_manager.api_fastapi.services.roles.build_ordering")
-    @patch("airflow.providers.fab.auth_manager.api_fastapi.services.roles.create_session")
+    @patch("airflow.providers.fab.auth_manager.api_fastapi.services.roles.build_ordering", autospec=True)
+    @patch("airflow.providers.fab.auth_manager.api_fastapi.services.roles.create_session", autospec=True)
     def test_get_permissions_invalid_order_by_bubbles_400(
         self, create_session, build_ordering, get_fab_auth_manager
     ):
-        session = MagicMock()
+        session = MagicMock(spec=Session)
         create_session.return_value.__enter__.return_value = session
 
         build_ordering.side_effect = HTTPException(status_code=400, detail="disallowed")

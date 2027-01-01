@@ -20,6 +20,7 @@ from __future__ import annotations
 import dataclasses
 import functools
 import tempfile
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 from unittest import mock
 from unittest.mock import MagicMock, patch
@@ -69,7 +70,7 @@ def hook_lineage_collector():
     if AIRFLOW_V_3_2_PLUS:
         patch_target = "airflow.sdk.lineage.get_hook_lineage_collector"
     if AIRFLOW_V_3_0_PLUS:
-        with patch(patch_target, return_value=hlc):
+        with patch(patch_target, autospec=True, return_value=hlc):
             from airflow.providers.common.compat.lineage.hook import get_hook_lineage_collector
 
             yield get_hook_lineage_collector()
@@ -278,11 +279,9 @@ def test_convert_to_ol_dataset_table():
 
 @skip_if_force_lowest_dependencies_marker
 def test_extractor_manager_uses_hook_level_lineage(hook_lineage_collector):
-    dagrun = MagicMock()
-    task = MagicMock()
-    del task.get_openlineage_facets_on_start
-    del task.get_openlineage_facets_on_complete
-    ti = MagicMock()
+    dagrun = SimpleNamespace(run_id="dagrun_run_id")
+    task = BaseOperator(task_id="test_task")
+    ti = MagicMock(spec=TaskInstance)
 
     hook_lineage_collector.add_input_asset(None, uri="s3://bucket/input_key")
     hook_lineage_collector.add_output_asset(None, uri="s3://bucket/output_key")
@@ -307,9 +306,9 @@ def test_extractor_manager_does_not_use_hook_level_lineage_when_operator(
                 inputs=[OpenLineageDataset(namespace="s3://bucket", name="proper_input_key")]
             )
 
-    dagrun = MagicMock()
+    dagrun = SimpleNamespace(run_id="dagrun_run_id")
     task = FakeSupportedOperator(task_id="test_task_extractor")
-    ti = MagicMock()
+    ti = MagicMock(spec=TaskInstance)
     hook_lineage_collector.add_input_asset(None, uri="s3://bucket/input_key")
 
     extractor_manager = ExtractorManager()
@@ -338,9 +337,9 @@ def test_extract_metadata_extractor_empty_result_uses_hook_lineage_when_enabled(
             return OperatorLineage()
 
     hook_input = OpenLineageDataset(namespace="s3://bucket", name="hook_input")
-    dagrun = MagicMock()
+    dagrun = SimpleNamespace(run_id="dagrun_run_id")
     task = FakeSupportedOperator(task_id="test_task_hook_lineage_policy")
-    ti = MagicMock()
+    ti = MagicMock(spec=TaskInstance)
 
     controls = EmissionPolicy(
         emit=True,
@@ -351,7 +350,7 @@ def test_extract_metadata_extractor_empty_result_uses_hook_lineage_when_enabled(
     )
 
     with mock.patch.object(
-        ExtractorManager, "get_hook_lineage", return_value=OperatorLineage(inputs=[hook_input])
+        ExtractorManager, "get_hook_lineage", autospec=True, return_value=OperatorLineage(inputs=[hook_input])
     ):
         extractor_manager = ExtractorManager()
         metadata = extractor_manager.extract_metadata(
@@ -382,9 +381,9 @@ def test_extract_metadata_no_extractor_emits_unknown_source_and_inlets_outlets(
         def execute(self, context: Context) -> Any:
             pass
 
-    dagrun = MagicMock()
+    dagrun = SimpleNamespace(run_id="dagrun_run_id")
     task = FakeUnsupportedOperator(task_id="unsupported_task", inlets=inlets, outlets=outlets)
-    ti = MagicMock()
+    ti = MagicMock(spec=TaskInstance)
 
     controls = EmissionPolicy(
         emit=True,
@@ -425,8 +424,7 @@ def test_extract_metadata_of_an_iterated_operator_falls_back_to_its_inlets_and_o
     assert extractor_manager.get_extractor_class(task) is None
 
     metadata = extractor_manager.extract_metadata(
-        # spec=DagRun would evaluate DagRun.duration's SQL expression, which opens a DB session.
-        dagrun=MagicMock(spec=["run_id"]),
+        dagrun=SimpleNamespace(run_id="dagrun_run_id"),
         task=task,
         task_instance_state=None,
         task_instance=MagicMock(spec=TaskInstance),
@@ -456,7 +454,7 @@ def test_get_extractor_supports_legacy_custom_extractor_signature():
         def _execute_extraction(self):
             return OperatorLineage()
 
-    task = MagicMock()
+    task = MagicMock(spec=BaseOperator)
     task.task_type = "LegacyOperator"
 
     extractor_manager = ExtractorManager()
@@ -551,7 +549,7 @@ def test_extract_inlets_and_outlets_with_sensor():
 def test_get_hook_lineage_with_sql_extras_only(hook_lineage_collector):
     """When only sql_job extras are present (no assets), get_hook_lineage returns None
     because get_lineage_from_sql_extras only emits events and returns None."""
-    hook = MagicMock()
+    hook = _FakeStorageHook()
     hook_lineage_collector.add_extra(
         context=hook,
         key=SqlJobHookLineageExtra.KEY.value,
@@ -561,9 +559,9 @@ def test_get_hook_lineage_with_sql_extras_only(hook_lineage_collector):
         },
     )
 
-    mock_ti = MagicMock()
+    mock_ti = MagicMock(spec=TaskInstance)
     extractor_manager = ExtractorManager()
-    with patch(_SQL_FN_PATH, return_value=None) as mock_sql_fn:
+    with patch(_SQL_FN_PATH, autospec=True, return_value=None) as mock_sql_fn:
         result = extractor_manager.get_hook_lineage(
             task_instance=mock_ti,
             task_instance_state=TaskInstanceState.SUCCESS,
@@ -582,7 +580,7 @@ def test_get_hook_lineage_with_sql_extras_only(hook_lineage_collector):
 @skip_if_force_lowest_dependencies_marker
 def test_get_hook_lineage_with_assets_and_sql_extras(hook_lineage_collector):
     """Asset-based lineage is returned; sql_extras only trigger event emission."""
-    hook = MagicMock()
+    hook = _FakeStorageHook()
     hook_lineage_collector.add_input_asset(None, uri="s3://bucket/input_key")
     hook_lineage_collector.add_extra(
         context=hook,
@@ -592,9 +590,9 @@ def test_get_hook_lineage_with_assets_and_sql_extras(hook_lineage_collector):
         },
     )
 
-    mock_ti = MagicMock()
+    mock_ti = MagicMock(spec=TaskInstance)
     extractor_manager = ExtractorManager()
-    with patch(_SQL_FN_PATH, return_value=None) as mock_sql_fn:
+    with patch(_SQL_FN_PATH, autospec=True, return_value=None) as mock_sql_fn:
         result = extractor_manager.get_hook_lineage(
             task_instance=mock_ti,
             task_instance_state=TaskInstanceState.SUCCESS,
@@ -616,7 +614,7 @@ def test_get_hook_lineage_with_assets_and_sql_extras(hook_lineage_collector):
 
 @skip_if_force_lowest_dependencies_marker
 def test_get_hook_lineage_sql_extras_multiple_queries(hook_lineage_collector):
-    hook = MagicMock()
+    hook = _FakeStorageHook()
     hook_lineage_collector.add_input_asset(None, uri="s3://bucket/input_key")
     hook_lineage_collector.add_extra(
         context=hook,
@@ -629,9 +627,9 @@ def test_get_hook_lineage_sql_extras_multiple_queries(hook_lineage_collector):
         value={SqlJobHookLineageExtra.VALUE__SQL_STATEMENT.value: "SELECT b from src2"},
     )
 
-    mock_ti = MagicMock()
+    mock_ti = MagicMock(spec=TaskInstance)
     extractor_manager = ExtractorManager()
-    with patch(_SQL_FN_PATH, return_value=None) as mock_sql_fn:
+    with patch(_SQL_FN_PATH, autospec=True, return_value=None) as mock_sql_fn:
         result = extractor_manager.get_hook_lineage(
             task_instance=mock_ti,
             task_instance_state=TaskInstanceState.SUCCESS,
@@ -651,9 +649,9 @@ def test_get_hook_lineage_sql_extras_multiple_queries(hook_lineage_collector):
 
 def test_get_hook_lineage_returns_none_when_nothing_collected(hook_lineage_collector):
     extractor_manager = ExtractorManager()
-    with patch(_SQL_FN_PATH) as mock_sql_fn:
+    with patch(_SQL_FN_PATH, autospec=True) as mock_sql_fn:
         result = extractor_manager.get_hook_lineage(
-            task_instance=MagicMock(),
+            task_instance=MagicMock(spec=TaskInstance),
             task_instance_state=TaskInstanceState.SUCCESS,
         )
 
@@ -725,16 +723,16 @@ class TestIsHookLineageCollectorCreatedBeforeAirflow32:
 
 
 def test_get_hook_lineage_passes_failed_state(hook_lineage_collector):
-    hook = MagicMock()
+    hook = _FakeStorageHook()
     hook_lineage_collector.add_extra(
         context=hook,
         key=SqlJobHookLineageExtra.KEY.value,
         value={SqlJobHookLineageExtra.VALUE__SQL_STATEMENT.value: "SELECT 1"},
     )
 
-    mock_ti = MagicMock()
+    mock_ti = MagicMock(spec=TaskInstance)
     extractor_manager = ExtractorManager()
-    with patch(_SQL_FN_PATH, return_value=None) as mock_sql_fn:
+    with patch(_SQL_FN_PATH, autospec=True, return_value=None) as mock_sql_fn:
         extractor_manager.get_hook_lineage(
             task_instance=mock_ti,
             task_instance_state=TaskInstanceState.FAILED,
@@ -765,6 +763,7 @@ def test_extract_inlets_and_outlets_converts_asset_inlet_outlet():
     ]
     with patch(
         "airflow.providers.openlineage.extractors.manager.translate_airflow_asset",
+        autospec=True,
         side_effect=translated,
     ):
         extractor_manager.extract_inlets_and_outlets(lineage, task)
@@ -783,14 +782,18 @@ def test_extract_inlets_and_outlets_appends_runtime_outlets():
     with (
         patch(
             "airflow.providers.openlineage.extractors.manager.get_runtime_outlet_assets",
+            autospec=True,
             return_value=runtime_assets,
         ),
         patch(
             "airflow.providers.openlineage.extractors.manager.translate_airflow_asset",
+            autospec=True,
             return_value=OpenLineageDataset(namespace="s3://bucket", name="runtime.txt"),
         ),
     ):
-        extractor_manager.extract_inlets_and_outlets(lineage, task, task_instance=MagicMock())
+        extractor_manager.extract_inlets_and_outlets(
+            lineage, task, task_instance=MagicMock(spec=TaskInstance)
+        )
 
     assert lineage.outputs == [OpenLineageDataset(namespace="s3://bucket", name="runtime.txt")]
 
@@ -807,14 +810,18 @@ def test_extract_inlets_and_outlets_dedupes_runtime_against_static_outlets():
     with (
         patch(
             "airflow.providers.openlineage.extractors.manager.get_runtime_outlet_assets",
+            autospec=True,
             return_value=runtime_assets,
         ),
         patch(
             "airflow.providers.openlineage.extractors.manager.translate_airflow_asset",
+            autospec=True,
             return_value=ol_dataset,
         ),
     ):
-        extractor_manager.extract_inlets_and_outlets(lineage, task, task_instance=MagicMock())
+        extractor_manager.extract_inlets_and_outlets(
+            lineage, task, task_instance=MagicMock(spec=TaskInstance)
+        )
 
     # Exactly one output — the static one; runtime emission deduped on (namespace, name).
     assert lineage.outputs == [ol_dataset]
@@ -832,14 +839,18 @@ def test_extract_inlets_and_outlets_dedupes_runtime_outlets_against_each_other()
     with (
         patch(
             "airflow.providers.openlineage.extractors.manager.get_runtime_outlet_assets",
+            autospec=True,
             return_value=runtime_assets,
         ),
         patch(
             "airflow.providers.openlineage.extractors.manager.translate_airflow_asset",
+            autospec=True,
             return_value=ol_dataset,
         ),
     ):
-        extractor_manager.extract_inlets_and_outlets(lineage, task, task_instance=MagicMock())
+        extractor_manager.extract_inlets_and_outlets(
+            lineage, task, task_instance=MagicMock(spec=TaskInstance)
+        )
 
     assert lineage.outputs == [ol_dataset]
 
@@ -885,14 +896,18 @@ def test_extract_inlets_and_outlets_mixed_inlets_outlets_and_runtime_outlets():
     with (
         patch(
             "airflow.providers.openlineage.extractors.manager.get_runtime_outlet_assets",
+            autospec=True,
             return_value=runtime_assets,
         ),
         patch(
             "airflow.providers.openlineage.extractors.manager.translate_airflow_asset",
+            autospec=True,
             side_effect=_translate,
         ),
     ):
-        extractor_manager.extract_inlets_and_outlets(lineage, task, task_instance=MagicMock())
+        extractor_manager.extract_inlets_and_outlets(
+            lineage, task, task_instance=MagicMock(spec=TaskInstance)
+        )
 
     assert lineage.inputs == [
         dataset_inlet,
@@ -917,14 +932,18 @@ def test_extract_inlets_and_outlets_skips_runtime_when_translate_returns_none():
     with (
         patch(
             "airflow.providers.openlineage.extractors.manager.get_runtime_outlet_assets",
+            autospec=True,
             return_value=[(Asset(uri="no-scheme://x", extra={}), None)],
         ),
         patch(
             "airflow.providers.openlineage.extractors.manager.translate_airflow_asset",
+            autospec=True,
             return_value=None,
         ),
     ):
-        extractor_manager.extract_inlets_and_outlets(lineage, task, task_instance=MagicMock())
+        extractor_manager.extract_inlets_and_outlets(
+            lineage, task, task_instance=MagicMock(spec=TaskInstance)
+        )
 
     assert lineage.outputs == []
 
@@ -935,6 +954,7 @@ def test_convert_to_ol_dataset_handles_asset():
     translated = OpenLineageDataset(namespace="s3://bucket", name="key.txt")
     with patch(
         "airflow.providers.openlineage.extractors.manager.translate_airflow_asset",
+        autospec=True,
         return_value=translated,
     ) as mock_translate:
         assert ExtractorManager.convert_to_ol_dataset(asset) == translated
@@ -946,6 +966,7 @@ def test_convert_to_ol_dataset_asset_returns_none_when_translation_fails():
     asset = Asset(uri="unsupported-scheme://x/y", extra={})
     with patch(
         "airflow.providers.openlineage.extractors.manager.translate_airflow_asset",
+        autospec=True,
         return_value=None,
     ):
         assert ExtractorManager.convert_to_ol_dataset(asset) is None
@@ -1030,15 +1051,15 @@ def test_get_hook_lineage_returns_empty_lineage_when_everything_excluded(hook_li
 
 def test_get_hook_lineage_passes_dataset_filter_to_sql_extras(hook_lineage_collector):
     hook_lineage_collector.add_extra(
-        context=MagicMock(),
+        context=_FakeStorageHook(),
         key=SqlJobHookLineageExtra.KEY.value,
         value={SqlJobHookLineageExtra.VALUE__SQL_STATEMENT.value: "SELECT 1"},
     )
     dataset_filter = DatasetFilter(authoring_patterns=("x",))
 
-    with patch(_SQL_FN_PATH, return_value=None) as mock_sql_fn:
+    with patch(_SQL_FN_PATH, autospec=True, return_value=None) as mock_sql_fn:
         ExtractorManager().get_hook_lineage(
-            task_instance=MagicMock(),
+            task_instance=MagicMock(spec=TaskInstance),
             task_instance_state=TaskInstanceState.SUCCESS,
             controls=_controls(dataset_filter),
         )
@@ -1057,10 +1078,10 @@ def test_extract_metadata_excluded_hook_lineage_does_not_fall_back_to_inlets(hoo
     )
 
     metadata = ExtractorManager().extract_metadata(
-        dagrun=MagicMock(),
+        dagrun=SimpleNamespace(run_id="dagrun_run_id"),
         task=task,
         task_instance_state=None,
-        task_instance=MagicMock(),
+        task_instance=MagicMock(spec=TaskInstance),
         controls=_controls(DatasetFilter(authoring_patterns=("file://.*",))),
     )
 
@@ -1080,10 +1101,10 @@ def test_extract_metadata_excludes_extractor_datasets():
             )
 
     metadata = ExtractorManager().extract_metadata(
-        dagrun=MagicMock(),
+        dagrun=SimpleNamespace(run_id="dagrun_run_id"),
         task=FakeSupportedOperator(task_id="supported_task"),
         task_instance_state=None,
-        task_instance=MagicMock(),
+        task_instance=MagicMock(spec=TaskInstance),
         controls=_controls(DatasetFilter(authoring_patterns=("ns/drop",))),
     )
 
@@ -1106,15 +1127,20 @@ def test_extract_inlets_and_outlets_excludes_static_and_runtime_datasets():
     with (
         patch(
             "airflow.providers.openlineage.extractors.manager.get_runtime_outlet_assets",
+            autospec=True,
             return_value=[(Asset(uri="s3://bucket/runtime.txt", extra={}), None)],
         ),
         patch(
             "airflow.providers.openlineage.extractors.manager.translate_airflow_asset",
+            autospec=True,
             return_value=OpenLineageDataset(namespace="ns", name="drop_runtime"),
         ),
     ):
         ExtractorManager().extract_inlets_and_outlets(
-            lineage, task, MagicMock(), _controls(DatasetFilter(authoring_patterns=("ns/drop_.*",)))
+            lineage,
+            task,
+            MagicMock(spec=TaskInstance),
+            _controls(DatasetFilter(authoring_patterns=("ns/drop_.*",))),
         )
 
     assert lineage.inputs == [OpenLineageDataset(namespace="ns", name="in")]

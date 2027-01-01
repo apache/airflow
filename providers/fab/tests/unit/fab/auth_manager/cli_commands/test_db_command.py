@@ -49,21 +49,25 @@ try:
                     reload(cli_parser)
                     self.parser = cli_parser.get_parser()
 
-        @mock.patch.object(FABDBManager, "resetdb")
+        @mock.patch.object(FABDBManager, "resetdb", autospec=True)
         def test_cli_resetdb(self, mock_resetdb):
             db_command.resetdb(self.parser.parse_args(["fab-db", "reset", "--yes"]))
+            manager = mock_resetdb.call_args.args[0]
+            assert isinstance(manager, FABDBManager)
             if AIRFLOW_V_3_2_PLUS:
-                mock_resetdb.assert_called_once_with(skip_init=False, use_migration_files=False)
+                mock_resetdb.assert_called_once_with(manager, skip_init=False, use_migration_files=False)
             else:
-                mock_resetdb.assert_called_once_with(skip_init=False)
+                mock_resetdb.assert_called_once_with(manager, skip_init=False)
 
-        @mock.patch.object(FABDBManager, "resetdb")
+        @mock.patch.object(FABDBManager, "resetdb", autospec=True)
         def test_cli_resetdb_skip_init(self, mock_resetdb):
             db_command.resetdb(self.parser.parse_args(["fab-db", "reset", "--yes", "--skip-init"]))
+            manager = mock_resetdb.call_args.args[0]
+            assert isinstance(manager, FABDBManager)
             if AIRFLOW_V_3_2_PLUS:
-                mock_resetdb.assert_called_once_with(skip_init=True, use_migration_files=False)
+                mock_resetdb.assert_called_once_with(manager, skip_init=True, use_migration_files=False)
             else:
-                mock_resetdb.assert_called_once_with(skip_init=True)
+                mock_resetdb.assert_called_once_with(manager, skip_init=True)
 
         @pytest.mark.skipif(not AIRFLOW_V_3_2_PLUS, reason="3.2+ reintroduced --use-migration-files")
         @pytest.mark.parametrize(
@@ -116,10 +120,12 @@ try:
                 ),
             ],
         )
-        @mock.patch.object(FABDBManager, "upgradedb")
+        @mock.patch.object(FABDBManager, "upgradedb", autospec=True)
         def test_cli_upgrade_success(self, mock_upgradedb, args, called_with):
             db_command.migratedb(self.parser.parse_args(["fab-db", "migrate", *args]))
-            mock_upgradedb.assert_called_once_with(**called_with)
+            manager = mock_upgradedb.call_args.args[0]
+            assert isinstance(manager, FABDBManager)
+            mock_upgradedb.assert_called_once_with(manager, **called_with)
 
         @pytest.mark.parametrize(
             ("args", "pattern"),
@@ -158,7 +164,7 @@ try:
                 ),
             ],
         )
-        @mock.patch.object(FABDBManager, "upgradedb")
+        @mock.patch.object(FABDBManager, "upgradedb", autospec=True)
         def test_cli_migratedb_failure(self, mock_upgradedb, args, pattern):
             with pytest.raises(SystemExit, match=pattern):
                 db_command.migratedb(self.parser.parse_args(["fab-db", "migrate", *args]))

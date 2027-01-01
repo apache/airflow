@@ -21,21 +21,22 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from fastapi import HTTPException
+from flask import Flask
 
 from airflow.providers.fab.auth_manager.api_fastapi.routes.login import _get_flask_app
 from airflow.providers.fab.auth_manager.fab_auth_manager import FabAuthManager
 
 
 class TestGetFlaskAppLazyInit:
-    @patch("airflow.providers.fab.auth_manager.api_fastapi.routes.login.get_auth_manager")
-    @patch("airflow.providers.fab.www.app.create_app")
+    @patch("airflow.providers.fab.auth_manager.api_fastapi.routes.login.get_auth_manager", autospec=True)
+    @patch("airflow.providers.fab.www.app.create_app", autospec=True)
     def test_get_flask_app_lazy_init(self, mock_create_app, mock_get_auth_manager):
         """Test that _get_flask_app lazily initializes the flask app if it's None."""
         mock_fab_auth_manager = MagicMock(spec=FabAuthManager)
         mock_fab_auth_manager.flask_app = None
         mock_get_auth_manager.return_value = mock_fab_auth_manager
 
-        mock_flask_app = MagicMock()
+        mock_flask_app = MagicMock(spec=Flask)
         mock_create_app.return_value = mock_flask_app
 
         # First call
@@ -53,8 +54,8 @@ class TestGetFlaskAppLazyInit:
         assert result == mock_flask_app
         mock_create_app.assert_not_called()
 
-    @patch("airflow.providers.fab.auth_manager.api_fastapi.routes.login.get_auth_manager")
-    @patch("airflow.providers.fab.www.app.create_app")
+    @patch("airflow.providers.fab.auth_manager.api_fastapi.routes.login.get_auth_manager", autospec=True)
+    @patch("airflow.providers.fab.www.app.create_app", autospec=True)
     def test_get_flask_app_lazy_init_error(self, mock_create_app, mock_get_auth_manager):
         """Test that _get_flask_app raises HTTPException if create_app fails."""
         mock_fab_auth_manager = MagicMock(spec=FabAuthManager)

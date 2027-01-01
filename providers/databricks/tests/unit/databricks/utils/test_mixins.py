@@ -17,11 +17,12 @@
 # under the License.
 from __future__ import annotations
 
-from unittest.mock import MagicMock
+from unittest.mock import Mock
 
 import pytest
 
 from airflow.providers.common.compat.sdk import AirflowException
+from airflow.providers.databricks.hooks.databricks import DatabricksHook, SQLStatementState
 from airflow.providers.databricks.utils.mixins import DatabricksSQLStatementsMixin
 
 
@@ -37,9 +38,9 @@ class DatabricksSQLStatements(DatabricksSQLStatementsMixin):
         self.timeout = 60
 
         # Utilities
-        self._hook = MagicMock()
-        self.defer = MagicMock()
-        self.log = MagicMock()
+        self._hook = Mock(spec=DatabricksHook)
+        self.defer = Mock(spec=["__call__"])
+        self.log = Mock(spec=["info", "error"])
 
 
 @pytest.fixture
@@ -49,21 +50,12 @@ def databricks_sql_statements():
 
 @pytest.fixture
 def terminal_success_state():
-    terminal_success_state = MagicMock()
-    terminal_success_state.is_terminal = True
-    terminal_success_state.is_successful = True
-    return terminal_success_state
+    return SQLStatementState("SUCCEEDED")
 
 
 @pytest.fixture
 def terminal_failure_state():
-    terminal_fail_state = MagicMock()
-    terminal_fail_state.is_terminal = True
-    terminal_fail_state.is_successful = False
-    terminal_fail_state.state = "FAILED"
-    terminal_fail_state.error_code = "123"
-    terminal_fail_state.error_message = "Query failed"
-    return terminal_fail_state
+    return SQLStatementState("FAILED", error_code="123", error_message="Query failed")
 
 
 class TestDatabricksSQLStatementsMixin:
@@ -93,8 +85,7 @@ class TestDatabricksSQLStatementsMixin:
         databricks_sql_statements._hook.cancel_sql_statement.assert_not_called()
 
     def test_handle_deferrable_execution_running(self, databricks_sql_statements):
-        terminal_running_state = MagicMock()
-        terminal_running_state.is_terminal = False
+        terminal_running_state = SQLStatementState("RUNNING")
 
         # Test an immediate success of the SQL statement
         databricks_sql_statements._hook.get_sql_statement_state.return_value = terminal_running_state

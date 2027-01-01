@@ -27,7 +27,7 @@ from urllib.parse import quote_plus
 import pandas as pd
 import polars as pl
 import pytest
-from databricks.sql.client import Cursor
+from databricks.sql.client import Connection as DatabricksConnection, Cursor
 from databricks.sql.types import Row
 
 from airflow.models import Connection
@@ -73,7 +73,9 @@ def databricks_hook():
 @pytest.fixture
 def mock_get_conn():
     # Start the patcher
-    mock_patch = patch("airflow.providers.databricks.hooks.databricks_sql.DatabricksSqlHook.get_conn")
+    mock_patch = patch(
+        "airflow.providers.databricks.hooks.databricks_sql.DatabricksSqlHook.get_conn", autospec=True
+    )
     mock_conn = mock_patch.start()
     # Use yield to provide the mock object
     yield mock_conn
@@ -84,7 +86,7 @@ def mock_get_conn():
 @pytest.fixture
 def mock_get_requests():
     # Start the patcher
-    mock_patch = patch("airflow.providers.databricks.hooks.databricks_base.requests")
+    mock_patch = patch("airflow.providers.databricks.hooks.databricks_base.requests", autospec=True)
     mock_requests = mock_patch.start()
 
     # Configure the mock object with the current API response format ("warehouses" key)
@@ -146,7 +148,7 @@ def test_get_uri():
     assert uri == expected_uri
 
 
-@mock.patch("airflow.providers.databricks.hooks.databricks_sql.sql.connect")
+@mock.patch("airflow.providers.databricks.hooks.databricks_sql.sql.connect", autospec=True)
 def test_get_conn_prefers_sql_endpoint_name_over_connection_extra_http_path(mock_connect, mock_get_requests):
     hook = DatabricksSqlHook(databricks_conn_id=DEFAULT_CONN_ID, sql_endpoint_name="Test")
     hook.databricks_conn = Connection(
@@ -383,8 +385,10 @@ def test_query(
     cursors = []
 
     for index, cursor_description in enumerate(cursor_descriptions):
-        conn = mock.MagicMock()
-        cur = mock.MagicMock(
+        conn = mock.create_autospec(DatabricksConnection, instance=True)
+        cur = mock.create_autospec(
+            Cursor,
+            instance=True,
             rowcount=len(cursor_results[index]),
             description=get_cursor_descriptions(cursor_description),
         )
@@ -413,8 +417,8 @@ def test_make_common_data_structure_none_result():
 
 
 def test_query_with_fetch_one_handler_on_empty_result(mock_get_conn, mock_get_requests):
-    conn = mock.MagicMock()
-    cur = mock.MagicMock(rowcount=0, description=get_cursor_descriptions(["id"]))
+    conn = mock.create_autospec(DatabricksConnection, instance=True)
+    cur = mock.create_autospec(Cursor, instance=True, rowcount=0, description=get_cursor_descriptions(["id"]))
     cur.fetchone.return_value = None
     conn.cursor.return_value = cur
     mock_get_conn.side_effect = [conn]
@@ -438,11 +442,13 @@ def test_no_query(databricks_hook, empty_statement):
         databricks_hook.run(sql=empty_statement)
 
 
-@mock.patch("airflow.providers.common.sql.hooks.sql.send_sql_hook_lineage")
+@mock.patch("airflow.providers.common.sql.hooks.sql.send_sql_hook_lineage", autospec=True)
 def test_run_hook_lineage(mock_send_lineage, mock_get_conn, mock_get_requests):
     """Ensure run() triggers send_sql_hook_lineage via base DbApiHook._run_command."""
-    conn = mock.MagicMock()
-    cur = mock.MagicMock(
+    conn = mock.create_autospec(DatabricksConnection, instance=True)
+    cur = mock.create_autospec(
+        Cursor,
+        instance=True,
         rowcount=1,
         description=[("id",), ("value",)],
     )
@@ -462,10 +468,10 @@ def test_run_hook_lineage(mock_send_lineage, mock_get_conn, mock_get_requests):
     assert call_kw["cur"] is cur
 
 
-@mock.patch("airflow.providers.common.sql.hooks.sql.send_sql_hook_lineage")
+@mock.patch("airflow.providers.common.sql.hooks.sql.send_sql_hook_lineage", autospec=True)
 def test_insert_rows_hook_lineage(mock_send_lineage, mock_get_conn):
-    conn = mock.MagicMock()
-    cur = mock.MagicMock(rowcount=0)
+    conn = mock.create_autospec(DatabricksConnection, instance=True)
+    cur = mock.create_autospec(Cursor, instance=True, rowcount=0)
     conn.cursor.return_value = cur
     mock_get_conn.return_value = conn
 
@@ -481,8 +487,8 @@ def test_insert_rows_hook_lineage(mock_send_lineage, mock_get_conn):
     assert call_kw["row_count"] == 2
 
 
-@mock.patch("airflow.providers.common.sql.hooks.sql.send_sql_hook_lineage")
-@mock.patch("airflow.providers.common.sql.hooks.sql.DbApiHook._get_pandas_df")
+@mock.patch("airflow.providers.common.sql.hooks.sql.send_sql_hook_lineage", autospec=True)
+@mock.patch("airflow.providers.common.sql.hooks.sql.DbApiHook._get_pandas_df", autospec=True)
 def test_get_df_hook_lineage(mock_get_pandas_df, mock_send_lineage, mock_get_conn):
     sql = "SELECT 1"
     parameters = ("x",)
@@ -496,8 +502,8 @@ def test_get_df_hook_lineage(mock_get_pandas_df, mock_send_lineage, mock_get_con
     assert call_kw["sql_parameters"] == parameters
 
 
-@mock.patch("airflow.providers.common.sql.hooks.sql.send_sql_hook_lineage")
-@mock.patch("airflow.providers.common.sql.hooks.sql.DbApiHook._get_pandas_df_by_chunks")
+@mock.patch("airflow.providers.common.sql.hooks.sql.send_sql_hook_lineage", autospec=True)
+@mock.patch("airflow.providers.common.sql.hooks.sql.DbApiHook._get_pandas_df_by_chunks", autospec=True)
 def test_get_df_by_chunks_hook_lineage(mock_get_pandas_df_by_chunks, mock_send_lineage, mock_get_conn):
     sql = "SELECT 1"
     parameters = ("x",)
@@ -548,20 +554,27 @@ def test_get_openlineage_database_specific_lineage_with_no_query_id():
     assert result is None
 
 
-@mock.patch("airflow.providers.databricks.utils.openlineage.emit_openlineage_events_for_databricks_queries")
+@mock.patch(
+    "airflow.providers.databricks.utils.openlineage.emit_openlineage_events_for_databricks_queries",
+    autospec=True,
+)
 def test_get_openlineage_database_specific_lineage_with_single_query_id(mock_emit):
     from airflow.providers.common.compat.openlineage.facet import ExternalQueryRunFacet
     from airflow.providers.openlineage.extractors import OperatorLineage
+    from airflow.providers.openlineage.sqlparser import DatabaseInfo
 
     hook = DatabricksSqlHook()
     hook.query_ids = ["query1"]
-    hook.get_connection = mock.MagicMock()
-    hook.get_openlineage_database_info = lambda x: mock.MagicMock(
-        authority="auth", scheme="scheme", database="mydb"
+    hook.get_connection = mock.create_autospec(hook.get_connection)
+    hook.get_openlineage_database_info = mock.create_autospec(
+        hook.get_openlineage_database_info,
+        return_value=DatabaseInfo(scheme="scheme", authority="auth", database="mydb"),
     )
-    hook.get_openlineage_default_schema = lambda: "myschema"
+    hook.get_openlineage_default_schema = mock.create_autospec(
+        hook.get_openlineage_default_schema, return_value="myschema"
+    )
 
-    ti = mock.MagicMock()
+    ti = mock.sentinel.task_instance
 
     result = hook.get_openlineage_database_specific_lineage(ti)
     mock_emit.assert_called_once_with(
@@ -580,17 +593,25 @@ def test_get_openlineage_database_specific_lineage_with_single_query_id(mock_emi
     )
 
 
-@mock.patch("airflow.providers.databricks.utils.openlineage.emit_openlineage_events_for_databricks_queries")
+@mock.patch(
+    "airflow.providers.databricks.utils.openlineage.emit_openlineage_events_for_databricks_queries",
+    autospec=True,
+)
 def test_get_openlineage_database_specific_lineage_with_multiple_query_ids(mock_emit):
+    from airflow.providers.openlineage.sqlparser import DatabaseInfo
+
     hook = DatabricksSqlHook()
     hook.query_ids = ["query1", "query2"]
-    hook.get_connection = mock.MagicMock()
-    hook.get_openlineage_database_info = lambda x: mock.MagicMock(
-        authority="auth", scheme="scheme", database="mydb"
+    hook.get_connection = mock.create_autospec(hook.get_connection)
+    hook.get_openlineage_database_info = mock.create_autospec(
+        hook.get_openlineage_database_info,
+        return_value=DatabaseInfo(scheme="scheme", authority="auth", database="mydb"),
     )
-    hook.get_openlineage_default_schema = lambda: "myschema"
+    hook.get_openlineage_default_schema = mock.create_autospec(
+        hook.get_openlineage_default_schema, return_value="myschema"
+    )
 
-    ti = mock.MagicMock()
+    ti = mock.sentinel.task_instance
 
     result = hook.get_openlineage_database_specific_lineage(ti)
     mock_emit.assert_called_once_with(
@@ -607,19 +628,24 @@ def test_get_openlineage_database_specific_lineage_with_multiple_query_ids(mock_
     assert result is None
 
 
-@mock.patch("importlib.metadata.version", return_value="1.99.0")
+@mock.patch("importlib.metadata.version", autospec=True, return_value="1.99.0")
 def test_get_openlineage_database_specific_lineage_with_old_openlineage_provider(mock_version):
+    from airflow.providers.openlineage.sqlparser import DatabaseInfo
+
     hook = DatabricksSqlHook()
     hook.query_ids = ["query1", "query2"]
-    hook.get_connection = mock.MagicMock()
-    hook.get_openlineage_database_info = lambda x: mock.MagicMock(authority="auth", scheme="scheme")
+    hook.get_connection = mock.create_autospec(hook.get_connection)
+    hook.get_openlineage_database_info = mock.create_autospec(
+        hook.get_openlineage_database_info,
+        return_value=DatabaseInfo(scheme="scheme", authority="auth", database="mydb"),
+    )
 
     expected_err = (
         "OpenLineage provider version `1.99.0` is lower than required `2.16.0`, "
         "skipping function `emit_openlineage_events_for_databricks_queries` execution"
     )
     with pytest.raises(AirflowOptionalProviderFeatureException, match=expected_err):
-        hook.get_openlineage_database_specific_lineage(mock.MagicMock())
+        hook.get_openlineage_database_specific_lineage(mock.sentinel.task_instance)
 
 
 @pytest.mark.parametrize(
@@ -641,21 +667,22 @@ def test_get_df(df_type, df_class, description):
     result_sets = [("row1",), ("row2",)]
 
     with mock.patch(
-        "airflow.providers.databricks.hooks.databricks_sql.DatabricksSqlHook.get_conn"
+        "airflow.providers.databricks.hooks.databricks_sql.DatabricksSqlHook.get_conn",
+        autospec=True,
     ) as mock_get_conn:
         if df_type == "pandas":
             # Setup for pandas test case
-            mock_cursor = mock.MagicMock()
+            mock_cursor = mock.create_autospec(Cursor, instance=True)
             mock_cursor.description = description
             mock_cursor.fetchall.return_value = result_sets
             mock_get_conn.return_value.cursor.return_value = mock_cursor
         else:
             # Setup for polars test case
-            mock_execute = mock.MagicMock()
+            mock_execute = mock.create_autospec(Cursor, instance=True)
             mock_execute.description = description
             mock_execute.fetchall.return_value = result_sets
 
-            mock_cursor = mock.MagicMock()
+            mock_cursor = mock.create_autospec(Cursor, instance=True)
             mock_cursor.execute.return_value = mock_execute
             mock_get_conn.return_value.cursor.return_value = mock_cursor
 
@@ -679,7 +706,7 @@ def test_get_df(df_type, df_class, description):
 class TestGetSqlEndpointByName:
     """Tests for _get_sql_endpoint_by_name with both 'warehouses' and legacy 'endpoints' API response keys."""
 
-    @patch("airflow.providers.databricks.hooks.databricks_base.requests")
+    @patch("airflow.providers.databricks.hooks.databricks_base.requests", autospec=True)
     def test_resolve_warehouse_name_with_warehouses_key(self, mock_requests):
         """Test that the current API response format with 'warehouses' key works."""
         mock_requests.codes.ok = 200
@@ -702,7 +729,7 @@ class TestGetSqlEndpointByName:
         assert endpoint["id"] == "abc123"
         assert endpoint["odbc_params"]["path"] == "/sql/1.0/warehouses/abc123"
 
-    @patch("airflow.providers.databricks.hooks.databricks_base.requests")
+    @patch("airflow.providers.databricks.hooks.databricks_base.requests", autospec=True)
     def test_resolve_warehouse_name_with_legacy_endpoints_key(self, mock_requests):
         """Test that the legacy API response format with 'endpoints' key still works."""
         mock_requests.codes.ok = 200
@@ -725,7 +752,7 @@ class TestGetSqlEndpointByName:
         assert endpoint["id"] == "def456"
         assert endpoint["odbc_params"]["path"] == "/sql/1.0/endpoints/def456"
 
-    @patch("airflow.providers.databricks.hooks.databricks_base.requests")
+    @patch("airflow.providers.databricks.hooks.databricks_base.requests", autospec=True)
     def test_resolve_warehouse_name_not_found(self, mock_requests):
         """Test that a clear error is raised when the warehouse name doesn't match any warehouse."""
         mock_requests.codes.ok = 200
@@ -744,7 +771,7 @@ class TestGetSqlEndpointByName:
         with pytest.raises(ValueError, match="Can't find Databricks SQL warehouse with name"):
             hook._get_sql_endpoint_by_name("Nonexistent Warehouse")
 
-    @patch("airflow.providers.databricks.hooks.databricks_base.requests")
+    @patch("airflow.providers.databricks.hooks.databricks_base.requests", autospec=True)
     def test_resolve_warehouse_name_empty_response(self, mock_requests):
         """Test that a clear error is raised when the API returns no warehouses."""
         mock_requests.codes.ok = 200
@@ -756,7 +783,7 @@ class TestGetSqlEndpointByName:
             hook._get_sql_endpoint_by_name("Test")
 
 
-@mock.patch("airflow.providers.databricks.hooks.databricks_sql.sql.connect")
+@mock.patch("airflow.providers.databricks.hooks.databricks_sql.sql.connect", autospec=True)
 def test_get_conn_passes_query_tags_via_session_configuration(mock_connect, mock_get_requests):
     """query_tags must be injected into session_configuration['QUERY_TAGS'], not sql.connect(query_tags=)."""
     hook = DatabricksSqlHook(
@@ -777,7 +804,7 @@ def test_get_conn_passes_query_tags_via_session_configuration(mock_connect, mock
     assert "query_tags" not in mock_connect.call_args.kwargs
 
 
-@mock.patch("airflow.providers.databricks.hooks.databricks_sql.sql.connect")
+@mock.patch("airflow.providers.databricks.hooks.databricks_sql.sql.connect", autospec=True)
 def test_get_conn_merges_query_tags_with_existing_session_configuration(mock_connect, mock_get_requests):
     """Existing QUERY_TAGS in session_configuration must be preserved and new tags appended."""
     hook = DatabricksSqlHook(
@@ -796,7 +823,7 @@ def test_get_conn_merges_query_tags_with_existing_session_configuration(mock_con
     assert "airflow_dag_id:dag_1" in query_tags_str
 
 
-@mock.patch("airflow.providers.databricks.hooks.databricks_sql.sql.connect")
+@mock.patch("airflow.providers.databricks.hooks.databricks_sql.sql.connect", autospec=True)
 def test_get_conn_no_query_tags(mock_connect, mock_get_requests):
     """When no query_tags are provided, session_configuration should not gain a QUERY_TAGS key."""
     hook = DatabricksSqlHook(
@@ -811,7 +838,7 @@ def test_get_conn_no_query_tags(mock_connect, mock_get_requests):
     assert session_cfg is None or "QUERY_TAGS" not in session_cfg
 
 
-@mock.patch("airflow.providers.databricks.hooks.databricks_sql.sql.connect")
+@mock.patch("airflow.providers.databricks.hooks.databricks_sql.sql.connect", autospec=True)
 def test_get_conn_does_not_leak_proxies_into_connector(mock_connect, mock_get_requests):
     """A ``proxies`` connection extra must not be forwarded to ``sql.connect()``.
 
@@ -880,6 +907,7 @@ class TestDatabricksSqlHookQueryTagsParamOrder:
         """query_tags kwarg must be stored on the instance."""
         with patch(
             "airflow.providers.databricks.hooks.databricks_sql.BaseDatabricksHook.__init__",
+            autospec=True,
             return_value=None,
         ) as mock_base_init:
             hook = DatabricksSqlHook.__new__(DatabricksSqlHook)
@@ -896,6 +924,7 @@ class TestDatabricksSqlHookQueryTagsParamOrder:
         """Passing caller as the 8th positional arg must not end up in query_tags."""
         with patch(
             "airflow.providers.databricks.hooks.databricks_sql.BaseDatabricksHook.__init__",
+            autospec=True,
             return_value=None,
         ) as mock_base_init:
             hook = DatabricksSqlHook.__new__(DatabricksSqlHook)

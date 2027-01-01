@@ -54,105 +54,97 @@ class TestNeo4jHookConn:
 
             assert uri == expected_uri
 
-    @mock.patch("airflow.providers.neo4j.hooks.neo4j.GraphDatabase")
+    @mock.patch("airflow.providers.neo4j.hooks.neo4j.GraphDatabase", autospec=True)
     def test_run_with_schema(self, mock_graph_database):
         connection = Connection(
             conn_type="neo4j", login="login", password="password", host="host", schema="schema"
         )
-        mock_sql = mock.MagicMock(name="sql")
+        cypher = "RETURN 1"
 
         # Use the environment variable mocking to test saving the configuration as a URI and
         # to avoid mocking Airflow models class
         with mock.patch.dict("os.environ", AIRFLOW_CONN_NEO4J_DEFAULT=connection.get_uri()):
             neo4j_hook = Neo4jHook()
-            op_result = neo4j_hook.run(mock_sql)
-            mock_graph_database.assert_has_calls(
-                [
-                    mock.call.driver("bolt://host:7687", auth=("login", "password"), encrypted=False),
-                    mock.call.driver().session(database="schema"),
-                    mock.call.driver().session().__enter__(),
-                    mock.call.driver().session().__enter__().run(mock_sql),
-                    mock.call.driver().session().__enter__().run().data(),
-                    mock.call.driver().session().__exit__(None, None, None),
-                ]
-            )
+            op_result = neo4j_hook.run(cypher)
+            assert mock_graph_database.mock_calls == [
+                mock.call.driver("bolt://host:7687", auth=("login", "password"), encrypted=False),
+                mock.call.driver().session(database="schema"),
+                mock.call.driver().session().__enter__(),
+                mock.call.driver().session().__enter__().run(cypher),
+                mock.call.driver().session().__enter__().run().data(),
+                mock.call.driver().session().__exit__(None, None, None),
+            ]
             session = mock_graph_database.driver.return_value.session.return_value.__enter__.return_value
             assert op_result == session.run.return_value.data.return_value
 
-    @mock.patch("airflow.providers.neo4j.hooks.neo4j.GraphDatabase")
+    @mock.patch("airflow.providers.neo4j.hooks.neo4j.GraphDatabase", autospec=True)
     def test_run_with_schema_and_params(self, mock_graph_database):
         connection = Connection(
             conn_type="neo4j", login="login", password="password", host="host", schema="schema"
         )
-        mock_sql = mock.MagicMock(name="sql")
-        mock_parameters = mock.MagicMock(name="parameters")
+        cypher = "RETURN $name"
+        parameters = {"name": "Ada"}
 
         # Use the environment variable mocking to test saving the configuration as a URI and
         # to avoid mocking Airflow models class
         with mock.patch.dict("os.environ", AIRFLOW_CONN_NEO4J_DEFAULT=connection.get_uri()):
             neo4j_hook = Neo4jHook()
-            op_result = neo4j_hook.run(mock_sql, mock_parameters)
-            mock_graph_database.assert_has_calls(
-                [
-                    mock.call.driver("bolt://host:7687", auth=("login", "password"), encrypted=False),
-                    mock.call.driver().session(database="schema"),
-                    mock.call.driver().session().__enter__(),
-                    mock.call.driver().session().__enter__().run(mock_sql, mock_parameters),
-                    mock.call.driver().session().__enter__().run().data(),
-                    mock.call.driver().session().__exit__(None, None, None),
-                ]
-            )
+            op_result = neo4j_hook.run(cypher, parameters)
+            assert mock_graph_database.mock_calls == [
+                mock.call.driver("bolt://host:7687", auth=("login", "password"), encrypted=False),
+                mock.call.driver().session(database="schema"),
+                mock.call.driver().session().__enter__(),
+                mock.call.driver().session().__enter__().run(cypher, parameters),
+                mock.call.driver().session().__enter__().run().data(),
+                mock.call.driver().session().__exit__(None, None, None),
+            ]
             session = mock_graph_database.driver.return_value.session.return_value.__enter__.return_value
             assert op_result == session.run.return_value.data.return_value
 
-    @mock.patch("airflow.providers.neo4j.hooks.neo4j.GraphDatabase")
+    @mock.patch("airflow.providers.neo4j.hooks.neo4j.GraphDatabase", autospec=True)
     def test_run_without_schema(self, mock_graph_database):
         connection = Connection(
             conn_type="neo4j", login="login", password="password", host="host", schema=None
         )
-        mock_sql = mock.MagicMock(name="sql")
+        cypher = "RETURN 1"
 
         # Use the environment variable mocking to test saving the configuration as a URI and
         # to avoid mocking Airflow models class
         with mock.patch.dict("os.environ", AIRFLOW_CONN_NEO4J_DEFAULT=connection.get_uri()):
             neo4j_hook = Neo4jHook()
-            op_result = neo4j_hook.run(mock_sql)
-            mock_graph_database.assert_has_calls(
-                [
-                    mock.call.driver("bolt://host:7687", auth=("login", "password"), encrypted=False),
-                    mock.call.driver().session(),
-                    mock.call.driver().session().__enter__(),
-                    mock.call.driver().session().__enter__().run(mock_sql),
-                    mock.call.driver().session().__enter__().run().data(),
-                    mock.call.driver().session().__exit__(None, None, None),
-                ]
-            )
+            op_result = neo4j_hook.run(cypher)
+            assert mock_graph_database.mock_calls == [
+                mock.call.driver("bolt://host:7687", auth=("login", "password"), encrypted=False),
+                mock.call.driver().session(),
+                mock.call.driver().session().__enter__(),
+                mock.call.driver().session().__enter__().run(cypher),
+                mock.call.driver().session().__enter__().run().data(),
+                mock.call.driver().session().__exit__(None, None, None),
+            ]
             session = mock_graph_database.driver.return_value.session.return_value.__enter__.return_value
             assert op_result == session.run.return_value.data.return_value
 
-    @mock.patch("airflow.providers.neo4j.hooks.neo4j.GraphDatabase")
+    @mock.patch("airflow.providers.neo4j.hooks.neo4j.GraphDatabase", autospec=True)
     def test_run_without_schema_and_params(self, mock_graph_database):
         connection = Connection(
             conn_type="neo4j", login="login", password="password", host="host", schema=None
         )
-        mock_sql = mock.MagicMock(name="sql")
-        mock_parameters = mock.MagicMock(name="parameters")
+        cypher = "RETURN $name"
+        parameters = {"name": "Ada"}
 
         # Use the environment variable mocking to test saving the configuration as a URI and
         # to avoid mocking Airflow models class
         with mock.patch.dict("os.environ", AIRFLOW_CONN_NEO4J_DEFAULT=connection.get_uri()):
             neo4j_hook = Neo4jHook()
-            op_result = neo4j_hook.run(mock_sql, mock_parameters)
-            mock_graph_database.assert_has_calls(
-                [
-                    mock.call.driver("bolt://host:7687", auth=("login", "password"), encrypted=False),
-                    mock.call.driver().session(),
-                    mock.call.driver().session().__enter__(),
-                    mock.call.driver().session().__enter__().run(mock_sql, mock_parameters),
-                    mock.call.driver().session().__enter__().run().data(),
-                    mock.call.driver().session().__exit__(None, None, None),
-                ]
-            )
+            op_result = neo4j_hook.run(cypher, parameters)
+            assert mock_graph_database.mock_calls == [
+                mock.call.driver("bolt://host:7687", auth=("login", "password"), encrypted=False),
+                mock.call.driver().session(),
+                mock.call.driver().session().__enter__(),
+                mock.call.driver().session().__enter__().run(cypher, parameters),
+                mock.call.driver().session().__enter__().run().data(),
+                mock.call.driver().session().__exit__(None, None, None),
+            ]
             session = mock_graph_database.driver.return_value.session.return_value.__enter__.return_value
             assert op_result == session.run.return_value.data.return_value
 
@@ -171,7 +163,7 @@ class TestNeo4jHookConn:
             ({"certs_trusted_ca": True, "neo4j_scheme": True, "encrypted": False}, False, None),
         ],
     )
-    @mock.patch("airflow.providers.neo4j.hooks.neo4j.GraphDatabase.driver")
+    @mock.patch("airflow.providers.neo4j.hooks.neo4j.GraphDatabase.driver", autospec=True)
     def test_encrypted_provided(
         self, mock_graph_database, conn_extra, should_provide_encrypted, expected_encrypted
     ):

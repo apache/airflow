@@ -24,10 +24,14 @@ import sqlalchemy as sa
 from alembic import command
 from alembic.autogenerate import compare_metadata
 from alembic.migration import MigrationContext
+from alembic.script.revision import Revision
+from flask import Flask
 from sqlalchemy import MetaData
+from sqlalchemy.engine import Connection
 
 import airflow.providers.fab as provider_fab
 from airflow import settings
+from airflow.providers.fab.www.db import AirflowSQLAlchemy
 from airflow.settings import engine
 from airflow.utils.db import (
     compare_server_default,
@@ -95,13 +99,13 @@ try:
 
             assert not diff, "Database schema and SQLAlchemy model are not in sync: " + str(diff)
 
-        @mock.patch("airflow.providers.fab.auth_manager.models.db._offline_migration")
+        @mock.patch("airflow.providers.fab.auth_manager.models.db._offline_migration", autospec=True)
         def test_downgrade_sql_no_from(self, mock_om, session, caplog):
             FABDBManager(session=session).downgrade(to_revision="abc", show_sql_only=True, from_revision=None)
             actual = mock_om.call_args.kwargs["revision"]
             assert re.match(r"[a-z0-9]+:abc", actual) is not None
 
-        @mock.patch("airflow.providers.fab.auth_manager.models.db._offline_migration")
+        @mock.patch("airflow.providers.fab.auth_manager.models.db._offline_migration", autospec=True)
         def test_downgrade_sql_with_from(self, mock_om, session):
             FABDBManager(session=session).downgrade(
                 to_revision="abc", show_sql_only=True, from_revision="123"
@@ -109,19 +113,19 @@ try:
             actual = mock_om.call_args.kwargs["revision"]
             assert actual == "123:abc"
 
-        @mock.patch("alembic.command.downgrade")
+        @mock.patch("alembic.command.downgrade", autospec=True)
         def test_downgrade_invalid_combo(self, mock_om, session):
             """can't combine `sql=False` and `from_revision`"""
             with pytest.raises(ValueError, match="can't be combined"):
                 FABDBManager(session=session).downgrade(to_revision="abc", from_revision="123")
 
-        @mock.patch("alembic.command.downgrade")
+        @mock.patch("alembic.command.downgrade", autospec=True)
         def test_downgrade_with_from(self, mock_om, session):
             FABDBManager(session=session).downgrade(to_revision="abc")
             actual = mock_om.call_args.kwargs["revision"]
             assert actual == "abc"
 
-        @mock.patch.object(FABDBManager, "get_current_revision")
+        @mock.patch.object(FABDBManager, "get_current_revision", autospec=True)
         def test_sqlite_offline_upgrade_raises_with_revision(self, mock_gcr, session):
             with mock.patch(
                 "airflow.providers.fab.auth_manager.models.db.settings.SQL_ALCHEMY_CONN",
@@ -170,10 +174,10 @@ try:
             for statement in expected_statements:
                 assert statement in script
 
-        @mock.patch("alembic.command.upgrade")
-        @mock.patch.object(FABDBManager, "create_db_from_orm")
-        @mock.patch.object(FABDBManager, "_has_existing_manager_tables", return_value=False)
-        @mock.patch.object(FABDBManager, "get_current_revision", return_value=None)
+        @mock.patch("alembic.command.upgrade", autospec=True)
+        @mock.patch.object(FABDBManager, "create_db_from_orm", autospec=True)
+        @mock.patch.object(FABDBManager, "_has_existing_manager_tables", autospec=True, return_value=False)
+        @mock.patch.object(FABDBManager, "get_current_revision", autospec=True, return_value=None)
         def test_upgradedb_empty_db_without_migration_files_uses_create_db_from_orm(
             self,
             mock_get_current_revision,
@@ -189,13 +193,13 @@ try:
             mock_upgrade.assert_not_called()
             mock_get_current_revision.assert_called_once()
 
-        @mock.patch("alembic.command.upgrade")
-        @mock.patch("alembic.command.stamp")
-        @mock.patch.object(FABDBManager, "get_script_object")
-        @mock.patch.object(FABDBManager, "get_alembic_config", return_value=object())
-        @mock.patch.object(FABDBManager, "create_db_from_orm")
-        @mock.patch.object(FABDBManager, "_has_existing_manager_tables", return_value=True)
-        @mock.patch.object(FABDBManager, "get_current_revision", return_value=None)
+        @mock.patch("alembic.command.upgrade", autospec=True)
+        @mock.patch("alembic.command.stamp", autospec=True)
+        @mock.patch.object(FABDBManager, "get_script_object", autospec=True)
+        @mock.patch.object(FABDBManager, "get_alembic_config", autospec=True, return_value=object())
+        @mock.patch.object(FABDBManager, "create_db_from_orm", autospec=True)
+        @mock.patch.object(FABDBManager, "_has_existing_manager_tables", autospec=True, return_value=True)
+        @mock.patch.object(FABDBManager, "get_current_revision", autospec=True, return_value=None)
         def test_upgradedb_existing_tables_without_version_stamps_base_then_runs_migrations(
             self,
             mock_get_current_revision,
@@ -207,9 +211,9 @@ try:
             mock_upgrade,
             session,
         ):
-            base_revision = mock.Mock(revision="base-revision", down_revision=None)
+            base_revision = Revision(revision="base_revision", down_revision=None)
             mock_get_script_object.return_value.walk_revisions.return_value = [
-                mock.Mock(revision="head-revision", down_revision="base-revision"),
+                Revision(revision="head_revision", down_revision="base_revision"),
                 base_revision,
             ]
 
@@ -217,14 +221,14 @@ try:
 
             mock_has_existing_manager_tables.assert_called_once()
             mock_create_db_from_orm.assert_not_called()
-            mock_stamp.assert_called_once_with(mock_get_alembic_config.return_value, "base-revision")
+            mock_stamp.assert_called_once_with(mock_get_alembic_config.return_value, "base_revision")
             mock_upgrade.assert_called_once_with(mock_get_alembic_config.return_value, revision="heads")
             mock_get_current_revision.assert_called_once()
 
-        @mock.patch("alembic.command.upgrade")
-        @mock.patch.object(FABDBManager, "create_db_from_orm")
-        @mock.patch.object(FABDBManager, "get_current_revision", return_value=None)
-        @mock.patch.object(FABDBManager, "get_alembic_config", return_value=object())
+        @mock.patch("alembic.command.upgrade", autospec=True)
+        @mock.patch.object(FABDBManager, "create_db_from_orm", autospec=True)
+        @mock.patch.object(FABDBManager, "get_current_revision", autospec=True, return_value=None)
+        @mock.patch.object(FABDBManager, "get_alembic_config", autospec=True, return_value=object())
         def test_upgradedb_empty_db_with_use_migration_files_runs_alembic_upgrade(
             self,
             mock_get_alembic_config,
@@ -240,23 +244,23 @@ try:
             mock_get_alembic_config.assert_called_once()
             mock_upgrade.assert_called_once_with(mock_get_alembic_config.return_value, revision="heads")
 
-        @mock.patch("airflow.utils.db_manager.inspect")
-        @mock.patch.object(FABDBManager, "metadata")
-        @mock.patch("airflow.providers.fab.auth_manager.models.db._get_flask_db")
+        @mock.patch("airflow.utils.db_manager.inspect", autospec=True)
+        @mock.patch.object(FABDBManager, "metadata", autospec=True)
+        @mock.patch("airflow.providers.fab.auth_manager.models.db._get_flask_db", autospec=True)
         def test_drop_tables(self, mock__get_flask_db, mock_metadata, mock_inspect, session):
             manager = FABDBManager(session)
-            connection = mock.MagicMock()
-            db = mock.MagicMock()
-            mock__get_flask_db.return_value = db, mock.MagicMock()
+            connection = mock.MagicMock(spec=Connection)
+            db = mock.MagicMock(spec=AirflowSQLAlchemy)
+            mock__get_flask_db.return_value = db, Flask(__name__)
             manager.drop_tables(connection)
             db.drop_all.assert_called_once_with()
             mock_metadata.drop_all.assert_called_once_with(connection)
 
         @pytest.mark.parametrize("skip_init", [True, False])
-        @mock.patch.object(FABDBManager, "drop_tables")
-        @mock.patch.object(FABDBManager, "initdb")
-        @mock.patch("airflow.utils.db.create_global_lock", new=mock.MagicMock)
-        def test_resetdb(self, mock_initdb, mock_drop_tables, session, skip_init):
+        @mock.patch.object(FABDBManager, "drop_tables", autospec=True)
+        @mock.patch.object(FABDBManager, "initdb", autospec=True)
+        @mock.patch("airflow.utils.db.create_global_lock", autospec=True)
+        def test_resetdb(self, mock_lock, mock_initdb, mock_drop_tables, session, skip_init):
             manager = FABDBManager(session)
             manager.resetdb(skip_init=skip_init)
             mock_drop_tables.assert_called_once()

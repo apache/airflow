@@ -16,13 +16,13 @@
 # under the License.
 from __future__ import annotations
 
-from unittest.mock import patch
+from unittest.mock import ANY, patch
 
 import pytest
 from sqlalchemy import delete, or_
 
 from airflow import models
-from airflow.providers.mysql.transfers.s3_to_mysql import S3ToMySqlOperator
+from airflow.providers.mysql.transfers.s3_to_mysql import MySqlHook, S3Hook, S3ToMySqlOperator
 from airflow.utils.session import create_session
 
 pytestmark = pytest.mark.db_test
@@ -66,37 +66,43 @@ class TestS3ToMySqlTransfer:
             "dag": None,
         }
 
-    @patch("airflow.providers.mysql.transfers.s3_to_mysql.S3Hook.download_file")
-    @patch("airflow.providers.mysql.transfers.s3_to_mysql.MySqlHook.bulk_load_custom")
-    @patch("airflow.providers.mysql.transfers.s3_to_mysql.os.remove")
+    @patch("airflow.providers.mysql.transfers.s3_to_mysql.S3Hook.download_file", autospec=True)
+    @patch("airflow.providers.mysql.transfers.s3_to_mysql.MySqlHook.bulk_load_custom", autospec=True)
+    @patch("airflow.providers.mysql.transfers.s3_to_mysql.os.remove", autospec=True)
     def test_execute(self, mock_remove, mock_bulk_load_custom, mock_download_file):
         S3ToMySqlOperator(**self.s3_to_mysql_transfer_kwargs).execute({})
 
-        mock_download_file.assert_called_once_with(key=self.s3_to_mysql_transfer_kwargs["s3_source_key"])
+        mock_download_file.assert_called_once_with(ANY, key=self.s3_to_mysql_transfer_kwargs["s3_source_key"])
+        assert isinstance(mock_download_file.call_args.args[0], S3Hook)
         mock_bulk_load_custom.assert_called_once_with(
+            ANY,
             table=self.s3_to_mysql_transfer_kwargs["mysql_table"],
             tmp_file=mock_download_file.return_value,
             duplicate_key_handling=self.s3_to_mysql_transfer_kwargs["mysql_duplicate_key_handling"],
             extra_options=self.s3_to_mysql_transfer_kwargs["mysql_extra_options"],
         )
+        assert isinstance(mock_bulk_load_custom.call_args.args[0], MySqlHook)
         mock_remove.assert_called_once_with(mock_download_file.return_value)
 
-    @patch("airflow.providers.mysql.transfers.s3_to_mysql.S3Hook.download_file")
-    @patch("airflow.providers.mysql.transfers.s3_to_mysql.MySqlHook.bulk_load_custom")
-    @patch("airflow.providers.mysql.transfers.s3_to_mysql.os.remove")
+    @patch("airflow.providers.mysql.transfers.s3_to_mysql.S3Hook.download_file", autospec=True)
+    @patch("airflow.providers.mysql.transfers.s3_to_mysql.MySqlHook.bulk_load_custom", autospec=True)
+    @patch("airflow.providers.mysql.transfers.s3_to_mysql.os.remove", autospec=True)
     def test_execute_exception(self, mock_remove, mock_bulk_load_custom, mock_download_file):
         mock_bulk_load_custom.side_effect = RuntimeError("Some exception occurred")
 
         with pytest.raises(RuntimeError, match="Some exception occurred"):
             S3ToMySqlOperator(**self.s3_to_mysql_transfer_kwargs).execute({})
 
-        mock_download_file.assert_called_once_with(key=self.s3_to_mysql_transfer_kwargs["s3_source_key"])
+        mock_download_file.assert_called_once_with(ANY, key=self.s3_to_mysql_transfer_kwargs["s3_source_key"])
+        assert isinstance(mock_download_file.call_args.args[0], S3Hook)
         mock_bulk_load_custom.assert_called_once_with(
+            ANY,
             table=self.s3_to_mysql_transfer_kwargs["mysql_table"],
             tmp_file=mock_download_file.return_value,
             duplicate_key_handling=self.s3_to_mysql_transfer_kwargs["mysql_duplicate_key_handling"],
             extra_options=self.s3_to_mysql_transfer_kwargs["mysql_extra_options"],
         )
+        assert isinstance(mock_bulk_load_custom.call_args.args[0], MySqlHook)
         mock_remove.assert_called_once_with(mock_download_file.return_value)
 
     def teardown_method(self):

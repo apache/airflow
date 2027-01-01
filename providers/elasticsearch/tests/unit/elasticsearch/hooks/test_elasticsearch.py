@@ -82,10 +82,11 @@ class TestElasticsearchSQLHookConn:
             conn_name_attr = "elasticsearch_conn_id"
 
         self.db_hook = UnitTestElasticsearchSQLHook()
-        self.db_hook.get_connection = mock.Mock()
-        self.db_hook.get_connection.return_value = self.connection
+        self.db_hook.get_connection = mock.create_autospec(
+            self.db_hook.get_connection, return_value=self.connection
+        )
 
-    @mock.patch("airflow.providers.elasticsearch.hooks.elasticsearch.connect")
+    @mock.patch("airflow.providers.elasticsearch.hooks.elasticsearch.connect", autospec=True)
     def test_get_conn(self, mock_connect):
         self.db_hook.test_conn_id = "non_default"
         self.db_hook.get_conn()
@@ -253,11 +254,11 @@ class TestElasticsearchSQLHook:
         self.spy_agency.assert_spy_called(self.cur.close)
         self.spy_agency.assert_spy_called(self.cur.execute)
 
-    @mock.patch("airflow.providers.elasticsearch.hooks.elasticsearch.read_sql_to_polars")
+    @mock.patch("airflow.providers.elasticsearch.hooks.elasticsearch.read_sql_to_polars", autospec=True)
     def test_get_df_polars(self, mock_reader):
         mock_reader.return_value = "df"
 
-        self.conn.es = MagicMock()
+        self.conn.es = mock.Mock(spec=Elasticsearch)
 
         result = self.db_hook.get_df(
             sql="SELECT 1",
@@ -276,10 +277,12 @@ class TestElasticsearchSQLHook:
             max_rows=10,
         )
 
-    @mock.patch("airflow.providers.elasticsearch.hooks.elasticsearch.read_sql_to_polars_by_chunks")
+    @mock.patch(
+        "airflow.providers.elasticsearch.hooks.elasticsearch.read_sql_to_polars_by_chunks", autospec=True
+    )
     def test_get_df_polars_df_by_chunks(self, mock_reader):
 
-        self.conn.es = MagicMock()
+        self.conn.es = mock.Mock(spec=Elasticsearch)
 
         generator = iter(["df"])
         mock_reader.return_value = generator
@@ -310,7 +313,7 @@ class TestElasticsearchSQLHook:
         self.spy_agency.assert_spy_called(self.cur.close)
         self.spy_agency.assert_spy_called(self.cur.execute)
 
-    @mock.patch("airflow.providers.common.sql.hooks.sql.send_sql_hook_lineage")
+    @mock.patch("airflow.providers.common.sql.hooks.sql.send_sql_hook_lineage", autospec=True)
     def test_run_hook_lineage(self, mock_send_lineage):
         statement = "SELECT * FROM hollywood.actors"
         self.db_hook.run(statement, handler=fetch_all_handler)
@@ -322,8 +325,8 @@ class TestElasticsearchSQLHook:
         assert call_kw["sql_parameters"] is None
         assert call_kw["cur"] is self.cur
 
-    @mock.patch("airflow.providers.common.sql.hooks.sql.send_sql_hook_lineage")
-    @mock.patch("airflow.providers.common.sql.hooks.sql.DbApiHook._get_pandas_df")
+    @mock.patch("airflow.providers.common.sql.hooks.sql.send_sql_hook_lineage", autospec=True)
+    @mock.patch("airflow.providers.common.sql.hooks.sql.DbApiHook._get_pandas_df", autospec=True)
     def test_get_df_hook_lineage(self, mock_get_pandas_df, mock_send_lineage):
         statement = "SELECT 1"
         self.db_hook.get_df(statement, df_type="pandas")
@@ -334,8 +337,8 @@ class TestElasticsearchSQLHook:
         assert call_kw["sql"] == statement
         assert call_kw["sql_parameters"] is None
 
-    @mock.patch("airflow.providers.common.sql.hooks.sql.send_sql_hook_lineage")
-    @mock.patch("airflow.providers.common.sql.hooks.sql.DbApiHook._get_pandas_df_by_chunks")
+    @mock.patch("airflow.providers.common.sql.hooks.sql.send_sql_hook_lineage", autospec=True)
+    @mock.patch("airflow.providers.common.sql.hooks.sql.DbApiHook._get_pandas_df_by_chunks", autospec=True)
     def test_get_df_by_chunks_hook_lineage(self, mock_get_pandas_df_by_chunks, mock_send_lineage):
         sql = "SELECT 1"
         parameters = ("x",)
@@ -347,9 +350,9 @@ class TestElasticsearchSQLHook:
         assert call_kw["sql"] == sql
         assert call_kw["sql_parameters"] == parameters
 
-    @mock.patch("airflow.providers.elasticsearch.hooks.elasticsearch.Elasticsearch")
+    @mock.patch("airflow.providers.elasticsearch.hooks.elasticsearch.Elasticsearch", autospec=True)
     def test_execute_sql_query(self, mock_es):
-        mock_es_sql_client = MagicMock()
+        mock_es_sql_client = mock.Mock(spec=SqlClient)
         mock_es_sql_client.query.return_value = RESPONSE_WITHOUT_CURSOR
         mock_es.return_value.sql = mock_es_sql_client
 
@@ -389,7 +392,8 @@ class TestElasticsearchPythonHook:
         assert isinstance(es_connection, Elasticsearch)
 
     @mock.patch(
-        "airflow.providers.elasticsearch.hooks.elasticsearch.ElasticsearchPythonHook._get_elastic_connection"
+        "airflow.providers.elasticsearch.hooks.elasticsearch.ElasticsearchPythonHook._get_elastic_connection",
+        autospec=True,
     )
     def test_search(self, elastic_mock):
         es_data = {"hits": "test_hit"}

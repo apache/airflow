@@ -30,7 +30,7 @@ if TYPE_CHECKING:
 
 def client_with_login(app, expected_response_code=302, **kwargs):
     patch_path = "airflow.providers.fab.auth_manager.security_manager.override.check_password_hash"
-    with mock.patch(patch_path) as check_password_hash:
+    with mock.patch(patch_path, autospec=True) as check_password_hash:
         check_password_hash.return_value = True
         client = app.test_client()
         resp = client.post("/login/", data=kwargs)

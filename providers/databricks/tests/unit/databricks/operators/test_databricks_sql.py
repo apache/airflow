@@ -125,7 +125,9 @@ def test_exec_success(sql, return_last, split_statement, hook_results, hook_desc
     """
     Test the execute function in case where SQL query was successful.
     """
-    with patch("airflow.providers.databricks.operators.databricks_sql.DatabricksSqlHook") as db_mock_class:
+    with patch(
+        "airflow.providers.databricks.operators.databricks_sql.DatabricksSqlHook", autospec=True
+    ) as db_mock_class:
         op = DatabricksSqlOperator(
             task_id=TASK_ID,
             sql=sql,
@@ -257,7 +259,9 @@ def test_exec_write_file(
     Test the execute function in case where SQL query was successful
     and data is written as CSV, JSON.
     """
-    with patch("airflow.providers.databricks.operators.databricks_sql.DatabricksSqlHook") as db_mock_class:
+    with patch(
+        "airflow.providers.databricks.operators.databricks_sql.DatabricksSqlHook", autospec=True
+    ) as db_mock_class:
         path = tmp_path / "testfile"
         op = DatabricksSqlOperator(
             task_id=TASK_ID,
@@ -321,7 +325,9 @@ def test_hook_is_cached():
 
 def test_exec_write_parquet_file(tmp_path):
     """Test writing output to Parquet format."""
-    with patch("airflow.providers.databricks.operators.databricks_sql.DatabricksSqlHook") as db_mock_class:
+    with patch(
+        "airflow.providers.databricks.operators.databricks_sql.DatabricksSqlHook", autospec=True
+    ) as db_mock_class:
         path = tmp_path / "testfile.parquet"
         op = DatabricksSqlOperator(
             task_id=TASK_ID,
@@ -350,7 +356,9 @@ def test_exec_write_parquet_file(tmp_path):
 def test_exec_write_avro_file_with_fastavro(tmp_path):
     """Test writing output to Avro format using fastavro."""
     pytest.importorskip("fastavro")
-    with patch("airflow.providers.databricks.operators.databricks_sql.DatabricksSqlHook") as db_mock_class:
+    with patch(
+        "airflow.providers.databricks.operators.databricks_sql.DatabricksSqlHook", autospec=True
+    ) as db_mock_class:
         path = tmp_path / "testfile.avro"
         op = DatabricksSqlOperator(
             task_id=TASK_ID,
@@ -379,8 +387,10 @@ def test_exec_write_avro_file_with_fastavro(tmp_path):
 def test_exec_write_gcs_output(tmp_path):
     """Test writing output to GCS."""
     with (
-        patch("airflow.providers.databricks.operators.databricks_sql.DatabricksSqlHook") as db_mock_class,
-        patch("airflow.providers.google.cloud.hooks.gcs.GCSHook") as gcs_mock_class,
+        patch(
+            "airflow.providers.databricks.operators.databricks_sql.DatabricksSqlHook", autospec=True
+        ) as db_mock_class,
+        patch("airflow.providers.google.cloud.hooks.gcs.GCSHook", autospec=True) as gcs_mock_class,
     ):
         op = DatabricksSqlOperator(
             task_id=TASK_ID,
@@ -411,8 +421,10 @@ def test_exec_write_gcs_output(tmp_path):
 def test_exec_write_gcs_parquet_output(tmp_path):
     """Test writing Parquet output to GCS."""
     with (
-        patch("airflow.providers.databricks.operators.databricks_sql.DatabricksSqlHook") as db_mock_class,
-        patch("airflow.providers.google.cloud.hooks.gcs.GCSHook") as gcs_mock_class,
+        patch(
+            "airflow.providers.databricks.operators.databricks_sql.DatabricksSqlHook", autospec=True
+        ) as db_mock_class,
+        patch("airflow.providers.google.cloud.hooks.gcs.GCSHook", autospec=True) as gcs_mock_class,
     ):
         op = DatabricksSqlOperator(
             task_id=TASK_ID,
@@ -496,12 +508,14 @@ class TestDatabricksSqlOperatorQueryTags:
             sql="SELECT 1",
             query_tags={"custom_tag": "custom_value"},
         )
-        mock_ti = mock.MagicMock(spec=["dag_id", "task_id", "run_id", "try_number", "map_index"])
-        mock_ti.dag_id = "test_dag"
-        mock_ti.task_id = "test_task"
-        mock_ti.run_id = "test_run"
-        mock_ti.try_number = 1
-        mock_ti.map_index = -1
+        mock_ti = mock.Mock(
+            spec=["dag_id", "task_id", "run_id", "try_number", "map_index"],
+            dag_id="test_dag",
+            task_id="test_task",
+            run_id="test_run",
+            try_number=1,
+            map_index=-1,
+        )
         mock_context = {"ti": mock_ti}
 
         result = op._get_query_tags(mock_context)
@@ -516,7 +530,9 @@ class TestDatabricksSqlOperatorQueryTags:
 
     def test_execute_sets_query_tags_on_hook(self):
         """execute() sets query_tags on the hook before delegating to SQLExecuteQueryOperator."""
-        with patch("airflow.providers.databricks.operators.databricks_sql.DatabricksSqlHook") as mock_cls:
+        with patch(
+            "airflow.providers.databricks.operators.databricks_sql.DatabricksSqlHook", autospec=True
+        ) as mock_cls:
             mock_hook = mock_cls.return_value
             mock_hook.run.return_value = []
             mock_hook.descriptions = [[]]
@@ -539,12 +555,14 @@ class TestDatabricksSqlOperatorQueryTags:
             sql="SELECT 1",
             query_tags={"airflow_dag_id": "overridden"},
         )
-        mock_ti = mock.MagicMock(spec=["dag_id", "task_id", "run_id", "try_number", "map_index"])
-        mock_ti.dag_id = "original_dag"
-        mock_ti.task_id = "task"
-        mock_ti.run_id = "run"
-        mock_ti.try_number = 1
-        mock_ti.map_index = -1
+        mock_ti = mock.Mock(
+            spec=["dag_id", "task_id", "run_id", "try_number", "map_index"],
+            dag_id="original_dag",
+            task_id="task",
+            run_id="run",
+            try_number=1,
+            map_index=-1,
+        )
         mock_context = {"ti": mock_ti}
 
         result = op._get_query_tags(mock_context)
@@ -579,12 +597,14 @@ class TestDatabricksCopyIntoOperatorQueryTags:
 
     def test_get_query_tags_with_airflow_context(self):
         op = self._make_op(query_tags={"env": "staging"})
-        mock_ti = mock.MagicMock(spec=["dag_id", "task_id", "run_id", "try_number", "map_index"])
-        mock_ti.dag_id = "copy_dag"
-        mock_ti.task_id = "copy_task"
-        mock_ti.run_id = "run_1"
-        mock_ti.try_number = 2
-        mock_ti.map_index = 0
+        mock_ti = mock.Mock(
+            spec=["dag_id", "task_id", "run_id", "try_number", "map_index"],
+            dag_id="copy_dag",
+            task_id="copy_task",
+            run_id="run_1",
+            try_number=2,
+            map_index=0,
+        )
         mock_context = {"ti": mock_ti}
 
         result = op._get_query_tags(mock_context)
@@ -597,7 +617,9 @@ class TestDatabricksCopyIntoOperatorQueryTags:
     def test_execute_sets_query_tags_on_hook(self):
         from airflow.providers.databricks.operators.databricks_sql import DatabricksCopyIntoOperator
 
-        with patch("airflow.providers.databricks.operators.databricks_sql.DatabricksSqlHook") as mock_cls:
+        with patch(
+            "airflow.providers.databricks.operators.databricks_sql.DatabricksSqlHook", autospec=True
+        ) as mock_cls:
             mock_hook = mock_cls.return_value
             op = DatabricksCopyIntoOperator(
                 task_id=TASK_ID,

@@ -31,28 +31,28 @@ TEST_DAG_ID = "unit_test_dag"
 
 
 class TestNeo4jOperator:
-    @mock.patch("airflow.providers.neo4j.operators.neo4j.Neo4jHook")
+    @mock.patch("airflow.providers.neo4j.operators.neo4j.Neo4jHook", autospec=True)
     def test_neo4j_operator_test(self, mock_hook):
         cypher = """
             MATCH (tom {name: "Tom Hanks"}) RETURN tom
             """
         op = Neo4jOperator(task_id="basic_neo4j", cypher=cypher)
-        op.execute(mock.MagicMock())
+        op.execute({})
         mock_hook.assert_called_once_with(conn_id="neo4j_default")
         mock_hook.return_value.run.assert_called_once_with(cypher, None)
 
-    @mock.patch("airflow.providers.neo4j.operators.neo4j.Neo4jHook")
+    @mock.patch("airflow.providers.neo4j.operators.neo4j.Neo4jHook", autospec=True)
     def test_neo4j_operator_test_with_params(self, mock_hook):
         cypher = """
             MATCH (actor {name: $name}) RETURN actor
             """
         parameters = {"name": "Tom Hanks"}
         op = Neo4jOperator(task_id="basic_neo4j", cypher=cypher, parameters=parameters)
-        op.execute(mock.MagicMock())
+        op.execute({})
         mock_hook.assert_called_once_with(conn_id="neo4j_default")
         mock_hook.return_value.run.assert_called_once_with(cypher, parameters)
 
-    @mock.patch("airflow.providers.neo4j.operators.neo4j.Neo4jHook")
+    @mock.patch("airflow.providers.neo4j.operators.neo4j.Neo4jHook", autospec=True)
     def test_neo4j_operator_sql_param_is_deprecated(self, mock_hook):
         cypher = """
             MATCH (tom {name: "Tom Hanks"}) RETURN tom
@@ -63,7 +63,7 @@ class TestNeo4jOperator:
             AirflowProviderDeprecationWarning,
             match="`sql` parameter is deprecated, please use `cypher` instead.",
         ):
-            op.execute(mock.MagicMock())
+            op.execute({})
         mock_hook.return_value.run.assert_called_once_with(cypher, None)
 
     def test_neo4j_operator_both_sql_and_cypher_raises(self):
@@ -79,4 +79,4 @@ class TestNeo4jOperator:
         op.cypher = None
 
         with pytest.raises(ValueError, match="Parameter `cypher` is required."):
-            op.execute(mock.MagicMock())
+            op.execute({})

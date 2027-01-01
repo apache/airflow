@@ -22,6 +22,7 @@ import os
 from unittest import mock
 
 import pytest
+import requests
 import tenacity
 from azure.core.credentials import AccessToken
 
@@ -31,7 +32,7 @@ from airflow.providers.databricks.hooks.databricks_base import DEFAULT_AZURE_CRE
 
 
 def create_successful_response_mock(content):
-    response = mock.MagicMock()
+    response = mock.create_autospec(requests.Response, instance=True)
     response.json.return_value = content
     response.status_code = 200
     return response
@@ -82,9 +83,11 @@ class TestDatabricksHookAadTokenWorkloadIdentity:
         },
     )
     @mock.patch(
-        "azure.identity.DefaultAzureCredential.get_token", return_value=create_aad_token_for_resource()
+        "azure.identity.DefaultAzureCredential.get_token",
+        autospec=True,
+        return_value=create_aad_token_for_resource(),
     )
-    @mock.patch("airflow.providers.databricks.hooks.databricks_base.requests.get")
+    @mock.patch("airflow.providers.databricks.hooks.databricks_base.requests.get", autospec=True)
     def test_one(self, requests_mock, get_token_mock: mock.MagicMock):
         requests_mock.return_value = create_successful_response_mock({"jobs": []})
 

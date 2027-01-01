@@ -16,6 +16,7 @@
 # under the License.
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 from unittest import mock
 
@@ -24,7 +25,7 @@ from attrs import Factory, define, field
 from openlineage.client.event_v2 import Dataset
 from openlineage.client.facet_v2 import BaseFacet, JobFacet, parent_run, sql_job
 
-from airflow.models.taskinstance import TaskInstanceState
+from airflow.models.taskinstance import TaskInstance, TaskInstanceState
 from airflow.providers.common.compat.sdk import BaseOperator
 from airflow.providers.openlineage.extractors.base import (
     BaseExtractor,
@@ -41,7 +42,7 @@ if TYPE_CHECKING:
 
 
 INPUTS = [Dataset(namespace="database://host:port", name="inputtable")]
-OUTPUTS = [Dataset(namespace="database://host:port", name="inputtable")]
+OUTPUTS = [Dataset(namespace="database://host:port", name="outputtable")]
 RUN_FACETS: dict[str, RunFacet] = {
     "parent": parent_run.ParentRunFacet(
         run=parent_run.Run(runId="3bb703d1-09c1-4a42-8da5-35a0b3216072"),
@@ -246,7 +247,7 @@ def test_default_extraction():
 
     metadata = extractor(OperatorWithoutFailure(task_id="test")).extract()
 
-    task_instance = mock.MagicMock()
+    task_instance = mock.MagicMock(spec=TaskInstance)
 
     metadata_on_complete = extractor(OperatorWithoutFailure(task_id="test")).extract_on_complete(
         task_instance=task_instance
@@ -273,7 +274,7 @@ def test_extraction_without_on_complete():
 
     metadata = extractor(OperatorWithoutComplete(task_id="test")).extract()
 
-    task_instance = mock.MagicMock()
+    task_instance = mock.MagicMock(spec=TaskInstance)
 
     metadata_on_complete = extractor(OperatorWithoutComplete(task_id="test")).extract_on_complete(
         task_instance=task_instance
@@ -297,7 +298,7 @@ def test_extraction_without_on_start():
 
     metadata = extractor(OperatorWithoutStart(task_id="test")).extract()
 
-    task_instance = mock.MagicMock()
+    task_instance = mock.MagicMock(spec=TaskInstance)
 
     metadata_on_complete = extractor(OperatorWithoutStart(task_id="test")).extract_on_complete(
         task_instance=task_instance
@@ -344,15 +345,15 @@ def test_extractor_manager_calls_appropriate_extractor_method(
     # Mocking get_hook_lineage_collector to prevent test pollution from other tests
     # (e.g. test_serialization_deserialization_basic in common.io)
     with mock.patch(
-        "airflow.providers.common.compat.lineage.hook.get_hook_lineage_collector"
+        "airflow.providers.common.compat.lineage.hook.get_hook_lineage_collector", autospec=True
     ) as mock_collector:
         mock_collector.return_value.has_collected = False
         extractor_manager = ExtractorManager()
 
-        ti = mock.MagicMock()
+        ti = mock.MagicMock(spec=TaskInstance)
 
         metadata = extractor_manager.extract_metadata(
-            dagrun=mock.MagicMock(run_id="dagrun_run_id"),
+            dagrun=SimpleNamespace(run_id="dagrun_run_id"),
             task=operator_class(task_id="task_id"),
             task_instance_state=task_state,
             task_instance=ti,
@@ -369,7 +370,7 @@ def test_extractor_manager_calls_appropriate_extractor_method(
             assert metadata.run_facets == RUN_FACETS
 
 
-@mock.patch("airflow.providers.openlineage.conf.custom_extractors")
+@mock.patch("airflow.providers.openlineage.conf.custom_extractors", autospec=True)
 def test_extractors_env_var(custom_extractors):
     custom_extractors.return_value = {
         "unit.openlineage.extractors.test_base.ExtractorWithoutExecuteOnFailure"
@@ -447,13 +448,15 @@ def test_default_extractor_uses_wrong_operatorlineage_class():
 
     with mock.patch(
         "airflow.providers.common.compat.lineage.hook.get_hook_lineage_collector",
+        autospec=True,
         return_value=HookLineageCollector(),
     ):
         operator = OperatorWrongOperatorLineageClass(task_id="task_id")
         # If extractor returns lineage class that can't be changed into OperatorLineage,
         # just return empty OperatorLineage
         assert (
-            ExtractorManager().extract_metadata(mock.MagicMock(), operator, None, None) == OperatorLineage()
+            ExtractorManager().extract_metadata(SimpleNamespace(run_id="dagrun_run_id"), operator, None, None)
+            == OperatorLineage()
         )
 
 

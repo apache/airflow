@@ -19,11 +19,10 @@ from __future__ import annotations
 import json
 import logging
 import uuid
-from collections import defaultdict
 from collections.abc import Callable
 from concurrent.futures import Future, ProcessPoolExecutor
 from contextlib import suppress
-from datetime import datetime
+from datetime import date, datetime
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 from unittest import mock
@@ -44,7 +43,9 @@ from airflow.providers.common.compat.sdk import (
     timezone,
 )
 from airflow.providers.openlineage.extractors.base import OperatorLineage
+from airflow.providers.openlineage.extractors.manager import ExtractorManager
 from airflow.providers.openlineage.plugins.adapter import OpenLineageAdapter
+from airflow.providers.openlineage.plugins.facets import AirflowDebugRunFacet
 from airflow.providers.openlineage.plugins.listener import OpenLineageListener, _get_task_end_date
 from airflow.providers.openlineage.plugins.macros import lineage_run_id
 from airflow.providers.openlineage.utils.emission_policy import EmissionPolicy
@@ -138,7 +139,7 @@ class MockExecutor:
             self.succeeded = True
         except Exception:
             pass
-        return MagicMock()
+        return MagicMock(spec=Future)
 
     def shutdown(self, *args, **kwargs):
         print("Shutting down")
@@ -171,9 +172,9 @@ class TestProcessAdapterReuse:
         assert pid_first == pid_second
         assert adapter_id_first == adapter_id_second
 
-    @patch("airflow.providers.openlineage.plugins.listener.Stats")
-    @patch("airflow.providers.openlineage.plugins.listener.Serde")
-    @patch("airflow.providers.openlineage.plugins.listener._get_process_adapter")
+    @patch("airflow.providers.openlineage.plugins.listener.Stats", spec=["gauge"])
+    @patch("airflow.providers.openlineage.plugins.listener.Serde", autospec=True)
+    @patch("airflow.providers.openlineage.plugins.listener._get_process_adapter", autospec=True)
     def test_pool_wrappers_return_nothing(self, mock_get_adapter, mock_serde, mock_stats):
         """The emitted event must not be pickled back to the parent.
 
@@ -195,7 +196,7 @@ class TestProcessAdapterReuse:
 class TestExecutorInitializer:
     """Tests for _executor_initializer function."""
 
-    @patch("airflow.settings.configure_orm")
+    @patch("airflow.settings.configure_orm", autospec=True)
     def test_executor_initializer_calls_configure_orm(self, mock_configure_orm):
         """Test that _executor_initializer always calls settings.configure_orm().
 
@@ -208,8 +209,8 @@ class TestExecutorInitializer:
         mock_configure_orm.assert_called_once()
 
     @pytest.mark.skipif(AIRFLOW_V_3_2_PLUS, reason="Testing older Airflow behavior")
-    @patch("airflow.settings.configure_orm")
-    @patch("airflow.providers.openlineage.plugins.listener.Stats")
+    @patch("airflow.settings.configure_orm", autospec=True)
+    @patch("airflow.providers.openlineage.plugins.listener.Stats", spec=["initialize"])
     def test_executor_initializer_skips_stats_on_older_af(self, mock_stats, mock_configure_orm):
         """Test that _executor_initializer skips Stats initialization on Airflow < 3.2."""
         from airflow.providers.openlineage.plugins.listener import _executor_initializer
@@ -222,14 +223,16 @@ class TestExecutorInitializer:
         mock_stats.initialize.assert_not_called()
 
     @pytest.mark.skipif(not AIRFLOW_V_3_2_PLUS, reason="Airflow 3.2+ tests")
-    @patch("airflow.settings.configure_orm")
-    @patch("airflow.providers.openlineage.plugins.listener.Stats")
+    @patch("airflow.settings.configure_orm", autospec=True)
+    @patch("airflow.providers.openlineage.plugins.listener.Stats", spec=["initialize"])
     def test_executor_initializer_initializes_stats_on_af32(self, mock_stats, mock_configure_orm):
         """Test that _executor_initializer initializes Stats on Airflow 3.2+."""
         from airflow.providers.openlineage.plugins.listener import _executor_initializer
 
-        with patch("airflow.observability.metrics.stats_utils.get_stats_factory") as mock_get_factory:
-            mock_get_factory.return_value = MagicMock()
+        with patch(
+            "airflow.observability.metrics.stats_utils.get_stats_factory", autospec=True
+        ) as mock_get_factory:
+            mock_get_factory.return_value = mock.sentinel.stats_factory
 
             _executor_initializer()
 
@@ -237,17 +240,21 @@ class TestExecutorInitializer:
             mock_stats.initialize.assert_called_once()
 
     @pytest.mark.skipif(not AIRFLOW_V_3_2_PLUS, reason="Airflow 3.2+ tests")
-    @patch("airflow.settings.configure_orm")
-    @patch("airflow.providers.openlineage.plugins.listener.Stats")
+    @patch("airflow.settings.configure_orm", autospec=True)
+    @patch("airflow.providers.openlineage.plugins.listener.Stats", autospec=True)
     def test_executor_initializer_stats_fallback_on_type_error(self, mock_stats, mock_configure_orm):
         """Test that _executor_initializer falls back to old Stats.initialize signature on TypeError."""
         from airflow.providers.openlineage.plugins.listener import _executor_initializer
 
-        with patch("airflow.observability.metrics.stats_utils.get_stats_factory") as mock_get_factory:
-            mock_get_factory.return_value = MagicMock()
+        with patch(
+            "airflow.observability.metrics.stats_utils.get_stats_factory", spec=True
+        ) as mock_get_factory:
+            mock_get_factory.return_value = mock.sentinel.stats_factory
             # First call to Stats.initialize raises TypeError (old signature not supported)
             # Second call succeeds (using the fallback)
-            mock_stats.initialize.side_effect = [TypeError("unexpected keyword argument"), None]
+            mock_stats.initialize = mock.Mock(
+                spec=Callable, side_effect=[TypeError("unexpected keyword argument"), None]
+            )
 
             _executor_initializer()
 
@@ -256,16 +263,18 @@ class TestExecutorInitializer:
             # get_stats_factory should be called twice: once for new signature, once for fallback
             assert mock_get_factory.call_count == 2
             # Second call should pass Stats as argument
-            mock_get_factory.assert_called_with(mock_stats)
+            assert mock_get_factory.call_args == mock.call(mock_stats)
 
     @pytest.mark.skipif(not AIRFLOW_V_3_2_PLUS, reason="Airflow 3.2+ tests")
-    @patch("airflow.settings.configure_orm")
-    @patch("airflow.providers.openlineage.plugins.listener.Stats")
+    @patch("airflow.settings.configure_orm", autospec=True)
+    @patch("airflow.providers.openlineage.plugins.listener.Stats", autospec=True)
     def test_executor_initializer_exception_does_not_break(self, mock_stats, mock_configure_orm):
         """Test that _executor_initializer doesn't break on exception and logs warning."""
         from airflow.providers.openlineage.plugins.listener import _executor_initializer
 
-        with patch("airflow.observability.metrics.stats_utils.get_stats_factory") as mock_get_factory:
+        with patch(
+            "airflow.observability.metrics.stats_utils.get_stats_factory", autospec=True
+        ) as mock_get_factory:
             # Make stats_utils.get_stats_factory raise an exception
             mock_get_factory.side_effect = RuntimeError("stats initialization failed")
 
@@ -276,7 +285,7 @@ class TestExecutorInitializer:
             mock_configure_orm.assert_called_once()
 
     @pytest.mark.skipif(not AIRFLOW_V_3_2_PLUS, reason="Airflow 3.2+ tests")
-    @patch("airflow.settings.configure_orm")
+    @patch("airflow.settings.configure_orm", autospec=True)
     def test_executor_initializer_with_real_stats(self, mock_configure_orm):
         """Integration test that calls real stats code to catch API changes.
 
@@ -317,8 +326,8 @@ class TestOpenLineageListenerAirflow2:
     def _use_task_run_id_builder(self, task_run_id_builder):
         self.build_task_run_id = task_run_id_builder
 
-    @patch("airflow.models.TaskInstance.xcom_push")
-    @patch("airflow.models.BaseOperator.render_template")
+    @patch("airflow.models.TaskInstance.xcom_push", spec=True)
+    @patch("airflow.models.BaseOperator.render_template", spec=True)
     def test_listener_does_not_change_task_instance(self, render_mock, xcom_push_mock):
         render_mock.return_value = render_df()
         date = timezone.datetime(2022, 1, 1)
@@ -445,38 +454,36 @@ class TestOpenLineageListenerAirflow2:
             return f"{logical_date.isoformat()}.{dag_id}.{clear_number}"
 
         listener = OpenLineageListener()
-        listener.extractor_manager = mock.Mock()
+        listener.extractor_manager = mock.Mock(spec=ExtractorManager)
 
-        metadata = mock.Mock()
-        metadata.run_facets = {"run_facet": 1}
+        metadata: OperatorLineage = OperatorLineage(
+            run_facets={"run_facet": AirflowDebugRunFacet(packages={})}
+        )
         listener.extractor_manager.extract_metadata.return_value = metadata
 
-        adapter = mock.Mock()
+        adapter = mock.Mock(spec=OpenLineageAdapter)
         adapter.build_dag_run_id.side_effect = mock_dag_id
-        adapter.start_task = mock.Mock()
-        adapter.fail_task = mock.Mock()
-        adapter.complete_task = mock.Mock()
         listener.adapter = adapter
         if AIRFLOW_V_3_2_PLUS:
             from airflow.serialization.definitions.baseoperator import SerializedBaseOperator
 
             task_instance = TaskInstance(
                 task=SerializedBaseOperator(task_id="task_id_from_task_and_not_ti"),
-                dag_version_id=mock.MagicMock(),
+                dag_version_id=uuid7(),
             )
         elif AIRFLOW_V_3_0_PLUS:
-            task_instance = TaskInstance(task=mock.Mock(), dag_version_id=mock.MagicMock())
+            task_instance = TaskInstance(task=EmptyOperator(task_id="task_id"), dag_version_id=uuid7())  # type: ignore[arg-type]
         else:
-            task_instance = TaskInstance(task=mock.Mock())  # type: ignore
+            task_instance = TaskInstance(task=EmptyOperator(task_id="task_id"))  # type: ignore
         task_instance.dag_run = DagRun()
         task_instance.dag_run.run_id = "dag_run_run_id"
         task_instance.dag_run.data_interval_start = None
         task_instance.dag_run.data_interval_end = None
         task_instance.dag_run.clear_number = 0
         task_instance.dag_run.execution_date = timezone.datetime(2020, 1, 1, 1, 1, 1)
-        task_instance.task = mock.Mock()
+        task_instance.task = mock.Mock(spec=BaseOperator)
         task_instance.task.task_id = "task_id_from_task_and_not_ti"
-        task_instance.task.dag = mock.Mock()
+        task_instance.task.dag = mock.Mock(spec=DAG)
         task_instance.task.dag.dag_id = "dag_id"
         task_instance.task.dag.description = "Test DAG Description"
         task_instance.task.dag.doc_md = None
@@ -500,19 +507,20 @@ class TestOpenLineageListenerAirflow2:
         task_instance.logical_date = timezone.datetime(2020, 1, 1, 1, 1, 1)
         task_instance.map_index = -1
         task_instance.next_method = None  # Ensure this is None to reach start_task
-        task_instance.get_template_context = mock.MagicMock()  # type: ignore[method-assign]
-        task_instance.get_template_context.return_value = defaultdict(mock.MagicMock)
-        task_instance.get_template_context()["task_reschedule_count"] = 0
+        task_instance.get_template_context = mock.MagicMock(  # type: ignore[method-assign]
+            spec=task_instance.get_template_context
+        )
+        task_instance.get_template_context.return_value = {"task_reschedule_count": 0}
 
         return listener, task_instance
 
-    @mock.patch("airflow.providers.openlineage.conf.debug_mode", return_value=True)
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_debug_facet")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.resolve_task_emission_policy")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_task_parent_run_facet")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_run_facet")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_mapped_task_facet")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_user_provided_run_facets")
+    @mock.patch("airflow.providers.openlineage.conf.debug_mode", autospec=True, return_value=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_debug_facet", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.resolve_task_emission_policy", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_task_parent_run_facet", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_run_facet", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_mapped_task_facet", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_user_provided_run_facets", autospec=True)
     @mock.patch(
         "airflow.providers.openlineage.plugins.listener.OpenLineageListener._execute", new=regular_call
     )
@@ -563,13 +571,13 @@ class TestOpenLineageListenerAirflow2:
             },
         )
 
-    @mock.patch("airflow.providers.openlineage.conf.debug_mode", return_value=True)
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_debug_facet")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.resolve_task_emission_policy")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_task_parent_run_facet")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_run_facet")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_mapped_task_facet")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_user_provided_run_facets")
+    @mock.patch("airflow.providers.openlineage.conf.debug_mode", autospec=True, return_value=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_debug_facet", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.resolve_task_emission_policy", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_task_parent_run_facet", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_run_facet", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_mapped_task_facet", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_user_provided_run_facets", autospec=True)
     @mock.patch(
         "airflow.providers.openlineage.plugins.listener.OpenLineageListener._execute", new=regular_call
     )
@@ -595,14 +603,14 @@ class TestOpenLineageListenerAirflow2:
         listener.on_task_instance_running(None, task_instance, None)
         assert listener.adapter.start_task.call_args.kwargs["owners"] == ["Test Owner"]
 
-    @mock.patch("airflow.providers.openlineage.conf.debug_mode", return_value=True)
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_debug_facet")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.resolve_task_emission_policy")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_task_parent_run_facet")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_run_facet")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_mapped_task_facet")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_user_provided_run_facets")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_job_name")
+    @mock.patch("airflow.providers.openlineage.conf.debug_mode", autospec=True, return_value=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_debug_facet", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.resolve_task_emission_policy", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_task_parent_run_facet", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_run_facet", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_mapped_task_facet", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_user_provided_run_facets", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_job_name", autospec=True)
     @mock.patch(
         "airflow.providers.openlineage.plugins.listener.OpenLineageListener._execute", new=regular_call
     )
@@ -631,12 +639,12 @@ class TestOpenLineageListenerAirflow2:
         assert listener.adapter.start_task.call_args.kwargs["job_description"] == "Test DAG Description"
         assert listener.adapter.start_task.call_args.kwargs["job_description_type"] == "text/plain"
 
-    @mock.patch("airflow.providers.openlineage.conf.debug_mode", return_value=True)
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_debug_facet")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.resolve_task_emission_policy")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_task_parent_run_facet")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_run_facet")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_user_provided_run_facets")
+    @mock.patch("airflow.providers.openlineage.conf.debug_mode", autospec=True, return_value=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_debug_facet", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.resolve_task_emission_policy", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_task_parent_run_facet", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_run_facet", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_user_provided_run_facets", autospec=True)
     @mock.patch(
         "airflow.providers.openlineage.plugins.listener.OpenLineageListener._execute", new=regular_call
     )
@@ -691,13 +699,13 @@ class TestOpenLineageListenerAirflow2:
             error=err,
         )
 
-    @mock.patch("airflow.providers.openlineage.conf.debug_mode", return_value=True)
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_debug_facet")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.resolve_task_emission_policy")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_task_parent_run_facet")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_run_facet")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_mapped_task_facet")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_user_provided_run_facets")
+    @mock.patch("airflow.providers.openlineage.conf.debug_mode", autospec=True, return_value=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_debug_facet", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.resolve_task_emission_policy", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_task_parent_run_facet", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_run_facet", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_mapped_task_facet", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_user_provided_run_facets", autospec=True)
     @mock.patch(
         "airflow.providers.openlineage.plugins.listener.OpenLineageListener._execute", new=regular_call
     )
@@ -726,13 +734,13 @@ class TestOpenLineageListenerAirflow2:
         )
         assert listener.adapter.fail_task.call_args.kwargs["owners"] == ["Test Owner"]
 
-    @mock.patch("airflow.providers.openlineage.conf.debug_mode", return_value=True)
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_debug_facet")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.resolve_task_emission_policy")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_task_parent_run_facet")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_run_facet")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_mapped_task_facet")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_user_provided_run_facets")
+    @mock.patch("airflow.providers.openlineage.conf.debug_mode", autospec=True, return_value=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_debug_facet", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.resolve_task_emission_policy", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_task_parent_run_facet", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_run_facet", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_mapped_task_facet", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_user_provided_run_facets", autospec=True)
     @mock.patch(
         "airflow.providers.openlineage.plugins.listener.OpenLineageListener._execute", new=regular_call
     )
@@ -762,12 +770,12 @@ class TestOpenLineageListenerAirflow2:
         assert listener.adapter.fail_task.call_args.kwargs["job_description"] == "Test DAG Description"
         assert listener.adapter.fail_task.call_args.kwargs["job_description_type"] == "text/plain"
 
-    @mock.patch("airflow.providers.openlineage.conf.debug_mode", return_value=True)
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_debug_facet")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.resolve_task_emission_policy")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_task_parent_run_facet")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_run_facet")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_user_provided_run_facets")
+    @mock.patch("airflow.providers.openlineage.conf.debug_mode", autospec=True, return_value=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_debug_facet", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.resolve_task_emission_policy", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_task_parent_run_facet", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_run_facet", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_user_provided_run_facets", autospec=True)
     @mock.patch(
         "airflow.providers.openlineage.plugins.listener.OpenLineageListener._execute", new=regular_call
     )
@@ -822,13 +830,13 @@ class TestOpenLineageListenerAirflow2:
             },
         )
 
-    @mock.patch("airflow.providers.openlineage.conf.debug_mode", return_value=True)
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_debug_facet")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.resolve_task_emission_policy")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_task_parent_run_facet")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_run_facet")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_mapped_task_facet")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_user_provided_run_facets")
+    @mock.patch("airflow.providers.openlineage.conf.debug_mode", autospec=True, return_value=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_debug_facet", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.resolve_task_emission_policy", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_task_parent_run_facet", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_run_facet", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_mapped_task_facet", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_user_provided_run_facets", autospec=True)
     @mock.patch(
         "airflow.providers.openlineage.plugins.listener.OpenLineageListener._execute", new=regular_call
     )
@@ -854,13 +862,13 @@ class TestOpenLineageListenerAirflow2:
         listener.on_task_instance_success(None, task_instance, None)
         assert listener.adapter.complete_task.call_args.kwargs["owners"] == ["Test Owner"]
 
-    @mock.patch("airflow.providers.openlineage.conf.debug_mode", return_value=True)
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_debug_facet")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.resolve_task_emission_policy")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_task_parent_run_facet")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_run_facet")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_mapped_task_facet")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_user_provided_run_facets")
+    @mock.patch("airflow.providers.openlineage.conf.debug_mode", autospec=True, return_value=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_debug_facet", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.resolve_task_emission_policy", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_task_parent_run_facet", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_run_facet", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_mapped_task_facet", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_user_provided_run_facets", autospec=True)
     @mock.patch(
         "airflow.providers.openlineage.plugins.listener.OpenLineageListener._execute", new=regular_call
     )
@@ -894,11 +902,11 @@ class TestOpenLineageListenerAirflow2:
             pytest.param("on_task_instance_failed", {"error": ValueError("boom")}, "fail_task", id="failed"),
         ],
     )
-    @mock.patch("airflow.providers.openlineage.conf.debug_mode", return_value=True)
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_debug_facet")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_task_parent_run_facet")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_run_facet")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_user_provided_run_facets")
+    @mock.patch("airflow.providers.openlineage.conf.debug_mode", autospec=True, return_value=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_debug_facet", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_task_parent_run_facet", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_run_facet", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_user_provided_run_facets", autospec=True)
     @mock.patch(
         "airflow.providers.openlineage.plugins.listener.OpenLineageListener._execute", new=regular_call
     )
@@ -994,7 +1002,7 @@ class TestOpenLineageListenerAirflow2:
             map_index=-1,
         )
 
-    @mock.patch("airflow.models.taskinstance.get_listener_manager")
+    @mock.patch("airflow.models.taskinstance.get_listener_manager", autospec=True)
     def test_listener_on_task_instance_failed_is_called_before_try_number_increment(self, mock_listener):
         """Validates the listener's on-failure method is called before try_number increment happens.
 
@@ -1026,7 +1034,7 @@ class TestOpenLineageListenerAirflow2:
         # try_number after task has been executed
         assert task_instance.try_number == TRY_NUMBER_AFTER_EXECUTION
 
-    @mock.patch("airflow.models.taskinstance.get_listener_manager")
+    @mock.patch("airflow.models.taskinstance.get_listener_manager", autospec=True)
     def test_listener_on_task_instance_success_is_called_after_try_number_increment(self, mock_listener):
         """Validates the listener's on-success method is called before try_number increment happens.
 
@@ -1053,9 +1061,9 @@ class TestOpenLineageListenerAirflow2:
         # try_number after task has been executed
         assert task_instance.try_number == TRY_NUMBER_AFTER_EXECUTION
 
-    @mock.patch("airflow.providers.openlineage.plugins.listener.resolve_task_emission_policy")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_run_facet")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_user_provided_run_facets")
+    @mock.patch("airflow.providers.openlineage.plugins.listener.resolve_task_emission_policy", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_run_facet", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_user_provided_run_facets", autospec=True)
     def test_listener_on_task_instance_running_do_not_call_adapter_when_disabled_operator(
         self, mock_get_user_provided_run_facets, mock_get_airflow_run_facet, mock_disabled
     ):
@@ -1077,8 +1085,8 @@ class TestOpenLineageListenerAirflow2:
         listener.extractor_manager.extract_metadata.assert_not_called()
         listener.adapter.start_task.assert_not_called()
 
-    @mock.patch("airflow.providers.openlineage.plugins.listener.resolve_task_emission_policy")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_user_provided_run_facets")
+    @mock.patch("airflow.providers.openlineage.plugins.listener.resolve_task_emission_policy", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_user_provided_run_facets", autospec=True)
     def test_listener_on_task_instance_failed_do_not_call_adapter_when_disabled_operator(
         self, mock_get_user_provided_run_facets, mock_disabled
     ):
@@ -1103,8 +1111,8 @@ class TestOpenLineageListenerAirflow2:
         listener.extractor_manager.extract_metadata.assert_not_called()
         listener.adapter.fail_task.assert_not_called()
 
-    @mock.patch("airflow.providers.openlineage.plugins.listener.resolve_task_emission_policy")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_user_provided_run_facets")
+    @mock.patch("airflow.providers.openlineage.plugins.listener.resolve_task_emission_policy", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_user_provided_run_facets", autospec=True)
     def test_listener_on_task_instance_success_do_not_call_adapter_when_disabled_operator(
         self, mock_get_user_provided_run_facets, mock_disabled
     ):
@@ -1140,7 +1148,7 @@ class TestOpenLineageListenerAirflow2:
         listener = OpenLineageListener()
         # mock ProcessPoolExecutor class
         with conf_vars({("openlineage", "dag_state_change_process_pool_size"): max_workers}):
-            listener.on_dag_run_running(mock.MagicMock(), None)
+            listener.on_dag_run_running(DagRun(dag_id="dag_id", run_id="run_id"), None)
         mock_executor.assert_called_once_with(max_workers=expected, initializer=mock.ANY)
         mock_executor.return_value.submit.assert_called_once()
 
@@ -1153,7 +1161,7 @@ class TestOpenLineageListenerAirflow2:
             ("on_dag_run_failed", DagRunState.FAILED),
         ],
     )
-    @patch("airflow.providers.openlineage.plugins.adapter.OpenLineageAdapter.emit")
+    @patch("airflow.providers.openlineage.plugins.adapter.OpenLineageAdapter.emit", spec=True)
     def test_listener_on_dag_run_state_changes(self, mock_emit, method, dag_run_state, create_task_instance):
         mock_executor = MockExecutor()
         ti = create_task_instance(dag_id="dag", task_id="op")
@@ -1162,7 +1170,9 @@ class TestOpenLineageListenerAirflow2:
         # Change the state explicitly to set end_date following the logic in the method
         ti.dag_run.set_state(dag_run_state)
         with mock.patch(
-            "airflow.providers.openlineage.plugins.listener.ProcessPoolExecutor", return_value=mock_executor
+            "airflow.providers.openlineage.plugins.listener.ProcessPoolExecutor",
+            autospec=True,
+            return_value=mock_executor,
         ):
             listener = OpenLineageListener()
             getattr(listener, method)(ti.dag_run, None)
@@ -1177,8 +1187,8 @@ class TestOpenLineageListenerAirflow2:
         def set_result(*args, **kwargs):
             callback_future.set_result(True)
 
-        listener.log = MagicMock()
-        listener.log.warning = MagicMock(side_effect=set_result)
+        listener.log = MagicMock(spec=logging.Logger)
+        listener.log.warning.side_effect = set_result
         listener.adapter = OpenLineageAdapter(
             client=OpenLineageClient(transport=ConsoleTransport(config=ConsoleConfig()))
         )
@@ -1394,7 +1404,7 @@ class TestOpenLineageListenerAirflow3:
         assert task_instance_facet.get("loop") == (None if holds_another_version or mapped else {"index": 1})
 
     @pytest.mark.skip("Rendering fields is not migrated yet in Airflow 3")
-    @patch("airflow.models.BaseOperator.render_template")
+    @patch("airflow.models.BaseOperator.render_template", spec=True)
     def test_listener_does_not_change_task_instance(self, render_mock, mock_supervisor_comms, spy_agency):
         from airflow.sdk.execution_time.task_runner import (
             RuntimeTaskInstance,
@@ -1556,7 +1566,7 @@ class TestOpenLineageListenerAirflow3:
                     dag_version_id=uuid7(),
                 )
             else:
-                task_instance = TaskInstance(task=MagicMock(), dag_version_id=uuid7())
+                task_instance = TaskInstance(task=EmptyOperator(task_id="task_id"), dag_version_id=uuid7())  # type: ignore[arg-type]
 
             dag = DAG(
                 dag_id="dag_id_from_dag_not_ti",
@@ -1650,17 +1660,15 @@ class TestOpenLineageListenerAirflow3:
             return f"{logical_date.isoformat()}.{dag_id}.{clear_number}"
 
         listener = OpenLineageListener()
-        listener.extractor_manager = mock.Mock()
+        listener.extractor_manager = mock.Mock(spec=ExtractorManager)
 
-        metadata = mock.Mock()
-        metadata.run_facets = {"run_facet": 1}
+        metadata: OperatorLineage = OperatorLineage(
+            run_facets={"run_facet": AirflowDebugRunFacet(packages={})}
+        )
         listener.extractor_manager.extract_metadata.return_value = metadata
 
-        adapter = mock.Mock()
+        adapter = mock.Mock(spec=OpenLineageAdapter)
         adapter.build_dag_run_id.side_effect = mock_dag_id
-        adapter.start_task = mock.Mock()
-        adapter.fail_task = mock.Mock()
-        adapter.complete_task = mock.Mock()
         listener.adapter = adapter
 
         return listener, task_instance
@@ -1691,16 +1699,16 @@ class TestOpenLineageListenerAirflow3:
             ),
         ],
     )
-    @mock.patch("airflow.providers.openlineage.plugins.listener.Serde.to_json")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.DagRunInfo.team_name")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.Stats")
-    @mock.patch("airflow.providers.openlineage.conf.debug_mode", return_value=True)
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_debug_facet")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.resolve_task_emission_policy")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_task_parent_run_facet")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_run_facet")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_mapped_task_facet")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_user_provided_run_facets")
+    @mock.patch("airflow.providers.openlineage.plugins.listener.Serde.to_json", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.DagRunInfo.team_name", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.Stats", spec=["timer", "gauge"])
+    @mock.patch("airflow.providers.openlineage.conf.debug_mode", autospec=True, return_value=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_debug_facet", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.resolve_task_emission_policy", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_task_parent_run_facet", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_run_facet", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_mapped_task_facet", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_user_provided_run_facets", autospec=True)
     @mock.patch(
         "airflow.providers.openlineage.plugins.listener.OpenLineageListener._execute", new=regular_call
     )
@@ -1788,12 +1796,12 @@ class TestOpenLineageListenerAirflow3:
             tags=expected_tags,
         )
 
-    @mock.patch("airflow.providers.openlineage.conf.debug_mode", return_value=True)
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_debug_facet")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_task_parent_run_facet")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_run_facet")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_mapped_task_facet")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_user_provided_run_facets")
+    @mock.patch("airflow.providers.openlineage.conf.debug_mode", autospec=True, return_value=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_debug_facet", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_task_parent_run_facet", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_run_facet", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_mapped_task_facet", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_user_provided_run_facets", autospec=True)
     @mock.patch(
         "airflow.providers.openlineage.plugins.listener.OpenLineageListener._execute", new=regular_call
     )
@@ -1824,12 +1832,12 @@ class TestOpenLineageListenerAirflow3:
 
         listener.adapter.start_task.assert_called_once()
 
-    @mock.patch("airflow.providers.openlineage.conf.debug_mode", return_value=True)
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_debug_facet")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_task_parent_run_facet")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_run_facet")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_mapped_task_facet")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_user_provided_run_facets")
+    @mock.patch("airflow.providers.openlineage.conf.debug_mode", autospec=True, return_value=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_debug_facet", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_task_parent_run_facet", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_run_facet", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_mapped_task_facet", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_user_provided_run_facets", autospec=True)
     @mock.patch(
         "airflow.providers.openlineage.plugins.listener.OpenLineageListener._execute", new=regular_call
     )
@@ -1857,12 +1865,12 @@ class TestOpenLineageListenerAirflow3:
 
         listener.adapter.fail_task.assert_called_once()
 
-    @mock.patch("airflow.providers.openlineage.conf.debug_mode", return_value=True)
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_debug_facet")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_task_parent_run_facet")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_run_facet")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_mapped_task_facet")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_user_provided_run_facets")
+    @mock.patch("airflow.providers.openlineage.conf.debug_mode", autospec=True, return_value=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_debug_facet", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_task_parent_run_facet", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_run_facet", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_mapped_task_facet", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_user_provided_run_facets", autospec=True)
     @mock.patch(
         "airflow.providers.openlineage.plugins.listener.OpenLineageListener._execute", new=regular_call
     )
@@ -1888,11 +1896,11 @@ class TestOpenLineageListenerAirflow3:
 
         listener.adapter.complete_task.assert_called_once()
 
-    @mock.patch("airflow.providers.openlineage.plugins.listener.resolve_task_emission_policy")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_task_parent_run_facet")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_run_facet")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_mapped_task_facet")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_user_provided_run_facets")
+    @mock.patch("airflow.providers.openlineage.plugins.listener.resolve_task_emission_policy", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_task_parent_run_facet", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_run_facet", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_mapped_task_facet", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_user_provided_run_facets", autospec=True)
     @mock.patch(
         "airflow.providers.openlineage.plugins.listener.OpenLineageListener._execute", new=regular_call
     )
@@ -1925,11 +1933,11 @@ class TestOpenLineageListenerAirflow3:
         call_task = listener.adapter.start_task.call_args.kwargs["task"]
         assert call_task == OperatorLineage()
 
-    @mock.patch("airflow.providers.openlineage.plugins.listener.resolve_task_emission_policy")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_task_parent_run_facet")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_run_facet")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_mapped_task_facet")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_user_provided_run_facets")
+    @mock.patch("airflow.providers.openlineage.plugins.listener.resolve_task_emission_policy", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_task_parent_run_facet", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_run_facet", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_mapped_task_facet", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_user_provided_run_facets", autospec=True)
     @mock.patch(
         "airflow.providers.openlineage.plugins.listener.OpenLineageListener._execute", new=regular_call
     )
@@ -1961,13 +1969,13 @@ class TestOpenLineageListenerAirflow3:
         _, call_kwargs = mock_get_airflow_run_facet.call_args
         assert call_kwargs.get("include_full_task_info") is True
 
-    @mock.patch("airflow.providers.openlineage.conf.debug_mode", return_value=True)
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_debug_facet")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.resolve_task_emission_policy")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_task_parent_run_facet")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_run_facet")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_mapped_task_facet")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_user_provided_run_facets")
+    @mock.patch("airflow.providers.openlineage.conf.debug_mode", autospec=True, return_value=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_debug_facet", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.resolve_task_emission_policy", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_task_parent_run_facet", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_run_facet", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_mapped_task_facet", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_user_provided_run_facets", autospec=True)
     @mock.patch(
         "airflow.providers.openlineage.plugins.listener.OpenLineageListener._execute", new=regular_call
     )
@@ -1994,14 +2002,14 @@ class TestOpenLineageListenerAirflow3:
         call_owners = listener.adapter.start_task.call_args.kwargs["owners"]
         assert sorted(call_owners) == ["airflow", "another_owner"]
 
-    @mock.patch("airflow.providers.openlineage.conf.debug_mode", return_value=True)
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_debug_facet")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.resolve_task_emission_policy")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_task_parent_run_facet")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_run_facet")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_mapped_task_facet")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_user_provided_run_facets")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_job_name")
+    @mock.patch("airflow.providers.openlineage.conf.debug_mode", autospec=True, return_value=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_debug_facet", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.resolve_task_emission_policy", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_task_parent_run_facet", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_run_facet", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_mapped_task_facet", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_user_provided_run_facets", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_job_name", autospec=True)
     @mock.patch(
         "airflow.providers.openlineage.plugins.listener.OpenLineageListener._execute", new=regular_call
     )
@@ -2056,15 +2064,15 @@ class TestOpenLineageListenerAirflow3:
             ),
         ],
     )
-    @mock.patch("airflow.providers.openlineage.plugins.listener.Serde.to_json")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.DagRunInfo.team_name")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.Stats")
-    @mock.patch("airflow.providers.openlineage.conf.debug_mode", return_value=True)
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_debug_facet")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.resolve_task_emission_policy")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_task_parent_run_facet")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_run_facet")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_user_provided_run_facets")
+    @mock.patch("airflow.providers.openlineage.plugins.listener.Serde.to_json", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.DagRunInfo.team_name", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.Stats", spec=["timer", "gauge"])
+    @mock.patch("airflow.providers.openlineage.conf.debug_mode", autospec=True, return_value=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_debug_facet", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.resolve_task_emission_policy", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_task_parent_run_facet", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_run_facet", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_user_provided_run_facets", autospec=True)
     @mock.patch(
         "airflow.providers.openlineage.plugins.listener.OpenLineageListener._execute", new=regular_call
     )
@@ -2154,13 +2162,13 @@ class TestOpenLineageListenerAirflow3:
             tags=expected_tags,
         )
 
-    @mock.patch("airflow.providers.openlineage.conf.debug_mode", return_value=True)
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_debug_facet")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.resolve_task_emission_policy")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_task_parent_run_facet")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_run_facet")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_mapped_task_facet")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_user_provided_run_facets")
+    @mock.patch("airflow.providers.openlineage.conf.debug_mode", autospec=True, return_value=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_debug_facet", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.resolve_task_emission_policy", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_task_parent_run_facet", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_run_facet", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_mapped_task_facet", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_user_provided_run_facets", autospec=True)
     @mock.patch(
         "airflow.providers.openlineage.plugins.listener.OpenLineageListener._execute", new=regular_call
     )
@@ -2189,13 +2197,13 @@ class TestOpenLineageListenerAirflow3:
         call_owners = listener.adapter.fail_task.call_args.kwargs["owners"]
         assert sorted(call_owners) == ["airflow", "another_owner"]
 
-    @mock.patch("airflow.providers.openlineage.conf.debug_mode", return_value=True)
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_debug_facet")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.resolve_task_emission_policy")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_task_parent_run_facet")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_run_facet")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_mapped_task_facet")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_user_provided_run_facets")
+    @mock.patch("airflow.providers.openlineage.conf.debug_mode", autospec=True, return_value=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_debug_facet", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.resolve_task_emission_policy", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_task_parent_run_facet", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_run_facet", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_mapped_task_facet", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_user_provided_run_facets", autospec=True)
     @mock.patch(
         "airflow.providers.openlineage.plugins.listener.OpenLineageListener._execute", new=regular_call
     )
@@ -2223,12 +2231,12 @@ class TestOpenLineageListenerAirflow3:
         assert listener.adapter.fail_task.call_args.kwargs["job_description"] == "Test DAG Description"
         assert listener.adapter.fail_task.call_args.kwargs["job_description_type"] == "text/plain"
 
-    @mock.patch("airflow.providers.openlineage.plugins.listener.OpenLineageListener._fork_execute")
-    @mock.patch("airflow.providers.openlineage.plugins.adapter.OpenLineageAdapter.emit")
-    @mock.patch("airflow.providers.openlineage.conf.debug_mode", return_value=True)
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_debug_facet")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_run_facet")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_task_parent_run_facet")
+    @mock.patch("airflow.providers.openlineage.plugins.listener.OpenLineageListener._fork_execute", spec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.adapter.OpenLineageAdapter.emit", spec=True)
+    @mock.patch("airflow.providers.openlineage.conf.debug_mode", autospec=True, return_value=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_debug_facet", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_run_facet", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_task_parent_run_facet", autospec=True)
     @mock.patch(
         "airflow.providers.openlineage.plugins.listener.OpenLineageListener.submit_callable",
         new=direct_submit_call,
@@ -2251,7 +2259,7 @@ class TestOpenLineageListenerAirflow3:
         time_machine.move_to(timezone.datetime(2023, 1, 3, 13, 1, 1), tick=False)
 
         listener, task_instance = self._create_listener_and_task_instance(runtime_ti=False)
-        listener._executor = MagicMock()  # satisfy `if not self.executor` guard
+        listener._executor = MagicMock(spec=ProcessPoolExecutor)  # satisfy `if not self.executor` guard
         mock_get_airflow_run_facet.return_value = {"airflow": 3}
         mock_get_task_parent_run_facet.return_value = {"parent": 4}
         mock_debug_facet.return_value = {"debug": "packages"}
@@ -2317,15 +2325,15 @@ class TestOpenLineageListenerAirflow3:
             ),
         ],
     )
-    @mock.patch("airflow.providers.openlineage.plugins.listener.Serde.to_json")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.DagRunInfo.team_name")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.Stats")
-    @mock.patch("airflow.providers.openlineage.conf.debug_mode", return_value=True)
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_debug_facet")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.resolve_task_emission_policy")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_task_parent_run_facet")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_run_facet")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_user_provided_run_facets")
+    @mock.patch("airflow.providers.openlineage.plugins.listener.Serde.to_json", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.DagRunInfo.team_name", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.Stats", spec=["timer", "gauge"])
+    @mock.patch("airflow.providers.openlineage.conf.debug_mode", autospec=True, return_value=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_debug_facet", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.resolve_task_emission_policy", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_task_parent_run_facet", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_run_facet", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_user_provided_run_facets", autospec=True)
     @mock.patch(
         "airflow.providers.openlineage.plugins.listener.OpenLineageListener._execute", new=regular_call
     )
@@ -2414,13 +2422,13 @@ class TestOpenLineageListenerAirflow3:
             tags=expected_tags,
         )
 
-    @mock.patch("airflow.providers.openlineage.conf.debug_mode", return_value=True)
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_debug_facet")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.resolve_task_emission_policy")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_task_parent_run_facet")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_run_facet")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_mapped_task_facet")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_user_provided_run_facets")
+    @mock.patch("airflow.providers.openlineage.conf.debug_mode", autospec=True, return_value=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_debug_facet", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.resolve_task_emission_policy", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_task_parent_run_facet", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_run_facet", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_mapped_task_facet", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_user_provided_run_facets", autospec=True)
     @mock.patch(
         "airflow.providers.openlineage.plugins.listener.OpenLineageListener._execute", new=regular_call
     )
@@ -2448,13 +2456,13 @@ class TestOpenLineageListenerAirflow3:
         call_owners = listener.adapter.complete_task.call_args.kwargs["owners"]
         assert sorted(call_owners) == ["airflow", "another_owner"]
 
-    @mock.patch("airflow.providers.openlineage.conf.debug_mode", return_value=True)
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_debug_facet")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.resolve_task_emission_policy")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_task_parent_run_facet")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_run_facet")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_mapped_task_facet")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_user_provided_run_facets")
+    @mock.patch("airflow.providers.openlineage.conf.debug_mode", autospec=True, return_value=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_debug_facet", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.resolve_task_emission_policy", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_task_parent_run_facet", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_run_facet", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_mapped_task_facet", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_user_provided_run_facets", autospec=True)
     @mock.patch(
         "airflow.providers.openlineage.plugins.listener.OpenLineageListener._execute", new=regular_call
     )
@@ -2481,11 +2489,11 @@ class TestOpenLineageListenerAirflow3:
         assert listener.adapter.complete_task.call_args.kwargs["job_description"] == "Test DAG Description"
         assert listener.adapter.complete_task.call_args.kwargs["job_description_type"] == "text/plain"
 
-    @mock.patch("airflow.providers.openlineage.plugins.listener.OpenLineageListener._fork_execute")
-    @mock.patch("airflow.providers.openlineage.plugins.adapter.OpenLineageAdapter.emit")
-    @mock.patch("airflow.providers.openlineage.conf.debug_mode", return_value=True)
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_debug_facet")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_task_parent_run_facet")
+    @mock.patch("airflow.providers.openlineage.plugins.listener.OpenLineageListener._fork_execute", spec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.adapter.OpenLineageAdapter.emit", spec=True)
+    @mock.patch("airflow.providers.openlineage.conf.debug_mode", autospec=True, return_value=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_debug_facet", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_task_parent_run_facet", autospec=True)
     @mock.patch(
         "airflow.providers.openlineage.plugins.listener.OpenLineageListener.submit_callable",
         new=direct_submit_call,
@@ -2507,7 +2515,7 @@ class TestOpenLineageListenerAirflow3:
         time_machine.move_to(timezone.datetime(2023, 1, 3, 13, 1, 1), tick=False)
 
         listener, task_instance = self._create_listener_and_task_instance(runtime_ti=False)
-        listener._executor = MagicMock()  # satisfy `if not self.executor` guard
+        listener._executor = MagicMock(spec=ProcessPoolExecutor)  # satisfy `if not self.executor` guard
         delattr(task_instance, "task")  # Test api server path, where task is not available
         mock_get_task_parent_run_facet.return_value = {"parent": 4}
         mock_debug_facet.return_value = {"debug": "packages"}
@@ -2574,12 +2582,12 @@ class TestOpenLineageListenerAirflow3:
             pytest.param(None, 3, True, id="non_sensor_with_reschedule_rows_still_emits"),
         ],
     )
-    @mock.patch("airflow.providers.openlineage.conf.debug_mode", return_value=True)
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_debug_facet")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_task_parent_run_facet")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_run_facet")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_mapped_task_facet")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_user_provided_run_facets")
+    @mock.patch("airflow.providers.openlineage.conf.debug_mode", autospec=True, return_value=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_debug_facet", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_task_parent_run_facet", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_run_facet", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_mapped_task_facet", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_user_provided_run_facets", autospec=True)
     @mock.patch(
         "airflow.providers.openlineage.plugins.listener.OpenLineageListener._execute", new=regular_call
     )
@@ -2686,11 +2694,11 @@ class TestOpenLineageListenerAirflow3:
             pytest.param(None, "2023-01-03T13:01:01+00:00", id="end_date_not_set_falls_back_to_now"),
         ],
     )
-    @mock.patch("airflow.providers.openlineage.conf.debug_mode", return_value=True)
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_debug_facet")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_task_parent_run_facet")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_run_facet")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_user_provided_run_facets")
+    @mock.patch("airflow.providers.openlineage.conf.debug_mode", autospec=True, return_value=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_debug_facet", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_task_parent_run_facet", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_run_facet", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_user_provided_run_facets", autospec=True)
     @mock.patch(
         "airflow.providers.openlineage.plugins.listener.OpenLineageListener._execute", new=regular_call
     )
@@ -2724,17 +2732,17 @@ class TestOpenLineageListenerAirflow3:
         # The facet must describe the same end date as the event, or its duration would disagree with it
         assert mock_get_airflow_run_facet.call_args.kwargs["end_date"] == timezone.parse(expected_end_time)
 
-    @pytest.mark.parametrize("end_date", [None, "2023-01-02T03:04:05+00:00", MagicMock()])
-    @mock.patch("airflow.providers.openlineage.plugins.listener.timezone")
+    @pytest.mark.parametrize("end_date", [None, "2023-01-02T03:04:05+00:00", date(2023, 1, 2)])
+    @mock.patch("airflow.providers.openlineage.plugins.listener.timezone", autospec=True)
     def test_get_task_end_date_ignores_values_that_are_not_datetimes(self, mock_timezone, end_date):
         mock_timezone.utcnow.return_value = timezone.datetime(2023, 1, 3, 13, 1, 1)
-        task_instance = MagicMock(end_date=end_date)
+        task_instance = SimpleNamespace(end_date=end_date)
 
         assert _get_task_end_date(task_instance) == timezone.datetime(2023, 1, 3, 13, 1, 1)
 
-    @mock.patch("airflow.providers.openlineage.plugins.listener.resolve_task_emission_policy")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_run_facet")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_user_provided_run_facets")
+    @mock.patch("airflow.providers.openlineage.plugins.listener.resolve_task_emission_policy", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_run_facet", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_user_provided_run_facets", autospec=True)
     def test_listener_on_task_instance_running_do_not_call_adapter_when_disabled_operator(
         self, mock_get_user_provided_run_facets, mock_get_airflow_run_facet, mock_disabled
     ):
@@ -2756,8 +2764,8 @@ class TestOpenLineageListenerAirflow3:
         listener.extractor_manager.extract_metadata.assert_not_called()
         listener.adapter.start_task.assert_not_called()
 
-    @mock.patch("airflow.providers.openlineage.plugins.listener.resolve_task_emission_policy")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_user_provided_run_facets")
+    @mock.patch("airflow.providers.openlineage.plugins.listener.resolve_task_emission_policy", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_user_provided_run_facets", autospec=True)
     def test_listener_on_task_instance_failed_do_not_call_adapter_when_disabled_operator(
         self, mock_get_user_provided_run_facets, mock_disabled
     ):
@@ -2782,8 +2790,8 @@ class TestOpenLineageListenerAirflow3:
         listener.extractor_manager.extract_metadata.assert_not_called()
         listener.adapter.fail_task.assert_not_called()
 
-    @mock.patch("airflow.providers.openlineage.plugins.listener.resolve_task_emission_policy")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_user_provided_run_facets")
+    @mock.patch("airflow.providers.openlineage.plugins.listener.resolve_task_emission_policy", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_user_provided_run_facets", autospec=True)
     def test_listener_on_task_instance_success_do_not_call_adapter_when_disabled_operator(
         self, mock_get_user_provided_run_facets, mock_disabled
     ):
@@ -2824,8 +2832,8 @@ class TestOpenLineageListenerAirflow3:
             map_index=-1,
         )
 
-    @mock.patch("airflow.providers.openlineage.plugins.listener.resolve_task_emission_policy")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_user_provided_run_facets")
+    @mock.patch("airflow.providers.openlineage.plugins.listener.resolve_task_emission_policy", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_user_provided_run_facets", autospec=True)
     def test_listener_on_task_instance_skipped_do_not_call_adapter_when_disabled_operator(
         self, mock_get_user_provided_run_facets, mock_disabled
     ):
@@ -2872,15 +2880,15 @@ class TestOpenLineageListenerAirflow3:
             ),
         ],
     )
-    @mock.patch("airflow.providers.openlineage.plugins.listener.Serde.to_json")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.DagRunInfo.team_name")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.Stats")
-    @mock.patch("airflow.providers.openlineage.conf.debug_mode", return_value=True)
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_debug_facet")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.resolve_task_emission_policy")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_task_parent_run_facet")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_run_facet")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_user_provided_run_facets")
+    @mock.patch("airflow.providers.openlineage.plugins.listener.Serde.to_json", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.DagRunInfo.team_name", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.Stats", spec=["timer", "gauge"])
+    @mock.patch("airflow.providers.openlineage.conf.debug_mode", autospec=True, return_value=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_debug_facet", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.resolve_task_emission_policy", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_task_parent_run_facet", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_run_facet", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_user_provided_run_facets", autospec=True)
     @mock.patch(
         "airflow.providers.openlineage.plugins.listener.OpenLineageListener._execute",
         new=regular_call,
@@ -2961,11 +2969,11 @@ class TestOpenLineageListenerAirflow3:
             tags=expected_tags,
         )
 
-    @mock.patch("airflow.providers.openlineage.plugins.listener.OpenLineageListener._fork_execute")
-    @mock.patch("airflow.providers.openlineage.plugins.adapter.OpenLineageAdapter.emit")
-    @mock.patch("airflow.providers.openlineage.conf.debug_mode", return_value=True)
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_debug_facet")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.get_task_parent_run_facet")
+    @mock.patch("airflow.providers.openlineage.plugins.listener.OpenLineageListener._fork_execute", spec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.adapter.OpenLineageAdapter.emit", spec=True)
+    @mock.patch("airflow.providers.openlineage.conf.debug_mode", autospec=True, return_value=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_airflow_debug_facet", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.get_task_parent_run_facet", autospec=True)
     @mock.patch(
         "airflow.providers.openlineage.plugins.listener.OpenLineageListener.submit_callable",
         new=direct_submit_call,
@@ -2987,7 +2995,7 @@ class TestOpenLineageListenerAirflow3:
         time_machine.move_to(timezone.datetime(2023, 1, 3, 13, 1, 1), tick=False)
 
         listener, task_instance = self._create_listener_and_task_instance(runtime_ti=False)
-        listener._executor = MagicMock()  # satisfy `if not self.executor` guard
+        listener._executor = MagicMock(spec=ProcessPoolExecutor)  # satisfy `if not self.executor` guard
         delattr(task_instance, "task")  # Test api server path, where task is not available
         mock_get_task_parent_run_facet.return_value = {"parent": 4}
         mock_debug_facet.return_value = {"debug": "packages"}
@@ -3040,7 +3048,7 @@ class TestOpenLineageListenerAirflow3:
         listener = OpenLineageListener()
         # mock ProcessPoolExecutor class
         with conf_vars({("openlineage", "dag_state_change_process_pool_size"): max_workers}):
-            listener.on_dag_run_running(mock.MagicMock(), None)
+            listener.on_dag_run_running(DagRun(dag_id="dag_id", run_id="run_id"), None)
         mock_executor.assert_called_once_with(max_workers=expected, initializer=mock.ANY)
         mock_executor.return_value.submit.assert_called_once()
 
@@ -3053,7 +3061,7 @@ class TestOpenLineageListenerAirflow3:
             ("on_dag_run_failed", DagRunState.FAILED),
         ],
     )
-    @patch("airflow.providers.openlineage.plugins.adapter.OpenLineageAdapter.emit")
+    @patch("airflow.providers.openlineage.plugins.adapter.OpenLineageAdapter.emit", spec=True)
     def test_listener_on_dag_run_state_changes(self, mock_emit, method, dag_run_state, create_task_instance):
         mock_executor = MockExecutor()
         ti = create_task_instance(dag_id="dag", task_id="op")
@@ -3062,7 +3070,9 @@ class TestOpenLineageListenerAirflow3:
         # Change the state explicitly to set end_date following the logic in the method
         ti.dag_run.set_state(dag_run_state)
         with mock.patch(
-            "airflow.providers.openlineage.plugins.listener.ProcessPoolExecutor", return_value=mock_executor
+            "airflow.providers.openlineage.plugins.listener.ProcessPoolExecutor",
+            autospec=True,
+            return_value=mock_executor,
         ):
             listener = OpenLineageListener()
             getattr(listener, method)(ti.dag_run, None)
@@ -3077,8 +3087,8 @@ class TestOpenLineageListenerAirflow3:
         def set_result(*args, **kwargs):
             callback_future.set_result(True)
 
-        listener.log = MagicMock()
-        listener.log.warning = MagicMock(side_effect=set_result)
+        listener.log = MagicMock(spec=logging.Logger)
+        listener.log.warning.side_effect = set_result
         listener.adapter = OpenLineageAdapter(
             client=OpenLineageClient(transport=ConsoleTransport(config=ConsoleConfig()))
         )
@@ -3107,20 +3117,21 @@ class TestOpenLineageListenerAirflow3:
         from concurrent.futures.process import BrokenProcessPool
 
         listener = OpenLineageListener()
-        broken_executor = MagicMock()
+        broken_executor = MagicMock(spec=ProcessPoolExecutor)
         broken_executor.submit.side_effect = BrokenProcessPool()
-        new_executor = MagicMock()
-        new_future = MagicMock()
+        new_executor = MagicMock(spec=ProcessPoolExecutor)
+        new_future = MagicMock(spec=Future)
         new_executor.submit.return_value = new_future
 
         listener._executor = broken_executor
-        listener.log = MagicMock()
+        listener.log = MagicMock(spec=logging.Logger)
 
         def dummy_callable():
             pass
 
         with mock.patch(
             "airflow.providers.openlineage.plugins.listener.ProcessPoolExecutor",
+            autospec=True,
             return_value=new_executor,
         ):
             fut = listener.submit_callable(dummy_callable, "arg1", kwarg1="val1")
@@ -3143,6 +3154,7 @@ class TestOpenLineageListenerAirflow3:
 
         with mock.patch(
             "airflow.providers.openlineage.plugins.listener.ProcessPoolExecutor",
+            autospec=True,
             return_value=new_executor,
         ):
             fut = listener.submit_callable(lambda: None)
@@ -3155,9 +3167,9 @@ class TestOpenLineageListenerAirflow3:
         listener = OpenLineageListener()
 
         with mock.patch(
-            "airflow.providers.openlineage.plugins.listener.ProcessPoolExecutor"
+            "airflow.providers.openlineage.plugins.listener.ProcessPoolExecutor", autospec=True
         ) as mock_pool_cls:
-            listener.before_stopping(MagicMock())
+            listener.before_stopping(mock.sentinel.component)
 
         mock_pool_cls.assert_not_called()
         assert listener._executor is None
@@ -3167,7 +3179,7 @@ class TestOpenLineageListenerAirflow3:
         listener = OpenLineageListener()
         listener._executor = executor
 
-        listener.before_stopping(MagicMock())
+        listener.before_stopping(mock.sentinel.component)
 
         executor.shutdown.assert_called_once_with(wait=True)
         assert listener._executor is None
@@ -3183,15 +3195,15 @@ class TestOpenLineageListenerAirflow3:
         listener._executor = executor
         listener.log = MagicMock(spec=logging.Logger)
 
-        listener.before_stopping(MagicMock())
+        listener.before_stopping(mock.sentinel.component)
 
         assert executor.shutdown.call_args_list == [mock.call(wait=True), mock.call(wait=False)]
         assert listener._executor is None
         listener.log.warning.assert_called_once()
 
-    @mock.patch("airflow.providers.openlineage.plugins.listener.logging.shutdown")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.os._exit")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.os.fork", return_value=0)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.logging.shutdown", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.os._exit", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.os.fork", autospec=True, return_value=0)
     def test_fork_execute_child_exits_on_base_exception(self, mock_fork, mock_exit, mock_log_shutdown):
         """A SIGINT to the process group reaches the child as KeyboardInterrupt.
 
@@ -3209,9 +3221,9 @@ class TestOpenLineageListenerAirflow3:
         mock_log_shutdown.assert_called_once()
         listener.log.warning.assert_called_once()
 
-    @mock.patch("airflow.providers.openlineage.plugins.listener.logging.shutdown")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.os._exit")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.os.fork", return_value=0)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.logging.shutdown", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.os._exit", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.os.fork", autospec=True, return_value=0)
     def test_fork_execute_child_exits_when_setup_fails(self, mock_fork, mock_exit, mock_log_shutdown):
         """A failure before the emission call must still exit, not unwind into the caller."""
         listener = OpenLineageListener()
@@ -3220,6 +3232,7 @@ class TestOpenLineageListenerAirflow3:
 
         with mock.patch(
             "airflow.providers.openlineage.plugins.listener.getproctitle",
+            autospec=True,
             side_effect=OSError("cannot read proc title"),
         ):
             listener._fork_execute(callable_, "on_running")
@@ -3230,10 +3243,11 @@ class TestOpenLineageListenerAirflow3:
 
     @mock.patch(
         "airflow.providers.openlineage.plugins.listener.logging.shutdown",
+        autospec=True,
         side_effect=RuntimeError("handler close failed"),
     )
-    @mock.patch("airflow.providers.openlineage.plugins.listener.os._exit")
-    @mock.patch("airflow.providers.openlineage.plugins.listener.os.fork", return_value=0)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.os._exit", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.os.fork", autospec=True, return_value=0)
     def test_fork_execute_child_exits_when_logging_shutdown_raises(
         self, mock_fork, mock_exit, mock_log_shutdown
     ):
@@ -3307,12 +3321,14 @@ class TestOpenLineageSelectiveEnableAirflow2:
 
         with conf_vars({("openlineage", "selective_enable"): selective_enable}):
             listener = OpenLineageListener()
-            listener._executor = mock.Mock()
+            listener._executor = mock.Mock(spec=ProcessPoolExecutor)
 
             # run all three DagRun-related hooks
             listener.on_dag_run_running(self.dagrun, msg="test running")
             listener.on_dag_run_failed(self.dagrun, msg="test failure")
             listener.on_dag_run_success(self.dagrun, msg="test success")
+
+            assert listener._executor.submit.call_count == expected_call_count
 
     @pytest.mark.parametrize(
         ("selective_enable", "enable_task", "expected_dag_call_count", "expected_task_call_count"),
@@ -3338,9 +3354,9 @@ class TestOpenLineageSelectiveEnableAirflow2:
 
         with conf_vars({("openlineage", "selective_enable"): selective_enable}):
             listener = OpenLineageListener()
-            listener._executor = mock.Mock()
-            listener.extractor_manager = mock.Mock()
-            listener.adapter = mock.Mock()
+            listener._executor = mock.Mock(spec=ProcessPoolExecutor)
+            listener.extractor_manager = mock.Mock(spec=ExtractorManager)
+            listener.adapter = mock.Mock(spec=OpenLineageAdapter)
 
             # run all three DagRun-related hooks
             listener.on_dag_run_running(self.dagrun, msg="test running")
@@ -3396,9 +3412,9 @@ class TestOpenLineageSelectiveEnableAirflow2:
 
         with conf_vars({("openlineage", "selective_enable"): selective_enable}):
             listener = OpenLineageListener()
-            listener._executor = mock.Mock()
-            listener.extractor_manager = mock.Mock()
-            listener.adapter = mock.Mock()
+            listener._executor = mock.Mock(spec=ProcessPoolExecutor)
+            listener.extractor_manager = mock.Mock(spec=ExtractorManager)
+            listener.adapter = mock.Mock(spec=OpenLineageAdapter)
 
             # run all three DagRun-related hooks
             listener.on_dag_run_running(self.dagrun, msg="test running")
@@ -3420,38 +3436,44 @@ class TestExecuteRouting:
     """Tests for `_execute` fork/thread routing and the `_thread_execute` bound (#65714 follow-up)."""
 
     @conf_vars({("openlineage", "execute_in_thread"): "False"})
-    @patch("airflow.providers.openlineage.plugins.listener.OpenLineageListener._thread_execute")
-    @patch("airflow.providers.openlineage.plugins.listener.OpenLineageListener._fork_execute")
+    @patch(
+        "airflow.providers.openlineage.plugins.listener.OpenLineageListener._thread_execute", autospec=True
+    )
+    @patch("airflow.providers.openlineage.plugins.listener.OpenLineageListener._fork_execute", autospec=True)
     def test_execute_uses_fork_by_default(self, mock_fork, mock_thread):
         listener = OpenLineageListener()
-        callable_ = MagicMock()
+        callable_ = MagicMock(spec=Callable)
 
         listener._execute(callable_, "on_running", use_fork=True)
 
-        mock_fork.assert_called_once_with(callable_, "on_running")
+        mock_fork.assert_called_once_with(listener, callable_, "on_running")
         mock_thread.assert_not_called()
         callable_.assert_not_called()
 
     @conf_vars({("openlineage", "execute_in_thread"): "True"})
-    @patch("airflow.providers.openlineage.plugins.listener.OpenLineageListener._thread_execute")
-    @patch("airflow.providers.openlineage.plugins.listener.OpenLineageListener._fork_execute")
+    @patch(
+        "airflow.providers.openlineage.plugins.listener.OpenLineageListener._thread_execute", autospec=True
+    )
+    @patch("airflow.providers.openlineage.plugins.listener.OpenLineageListener._fork_execute", autospec=True)
     def test_execute_uses_thread_when_enabled(self, mock_fork, mock_thread):
         listener = OpenLineageListener()
-        callable_ = MagicMock()
+        callable_ = MagicMock(spec=Callable)
 
         listener._execute(callable_, "on_running", use_fork=True)
 
-        mock_thread.assert_called_once_with(callable_, "on_running")
+        mock_thread.assert_called_once_with(listener, callable_, "on_running")
         mock_fork.assert_not_called()
         callable_.assert_not_called()
 
     @conf_vars({("openlineage", "execute_in_thread"): "True"})
-    @patch("airflow.providers.openlineage.plugins.listener.OpenLineageListener._thread_execute")
-    @patch("airflow.providers.openlineage.plugins.listener.OpenLineageListener._fork_execute")
+    @patch(
+        "airflow.providers.openlineage.plugins.listener.OpenLineageListener._thread_execute", autospec=True
+    )
+    @patch("airflow.providers.openlineage.plugins.listener.OpenLineageListener._fork_execute", autospec=True)
     def test_execute_runs_inline_without_fork_flag(self, mock_fork, mock_thread):
         # use_fork=False always runs the callable directly, regardless of execute_in_thread.
         listener = OpenLineageListener()
-        callable_ = MagicMock()
+        callable_ = MagicMock(spec=Callable)
 
         listener._execute(callable_, "on_state_change", use_fork=False)
 
@@ -3503,7 +3525,7 @@ class TestExecuteRouting:
     @conf_vars({("openlineage", "execute_in_thread"): "True", ("openlineage", "execution_timeout"): "5"})
     def test_thread_execute_swallows_callable_exception(self):
         listener = OpenLineageListener()
-        listener.log = MagicMock()
+        listener.log = MagicMock(spec=logging.Logger)
 
         def _failing_emit():
             raise RuntimeError("boom")

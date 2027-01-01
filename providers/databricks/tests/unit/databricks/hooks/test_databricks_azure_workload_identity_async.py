@@ -30,13 +30,6 @@ from airflow.providers.databricks.hooks.databricks import DatabricksHook
 from airflow.providers.databricks.hooks.databricks_base import DEFAULT_AZURE_CREDENTIAL_SETTING_KEY
 
 
-def create_successful_response_mock(content):
-    response = mock.MagicMock()
-    response.json.return_value = content
-    response.status_code = 200
-    return response
-
-
 def create_aad_token_for_resource() -> AccessToken:
     return AccessToken(expires_on=1575500666, token="sample-token")
 
@@ -69,9 +62,11 @@ class TestDatabricksHookAadTokenWorkloadIdentityAsync:
 
     @pytest.mark.asyncio
     @mock.patch(
-        "azure.identity.aio.DefaultAzureCredential.get_token", return_value=create_aad_token_for_resource()
+        "azure.identity.aio.DefaultAzureCredential.get_token",
+        autospec=True,
+        return_value=create_aad_token_for_resource(),
     )
-    @mock.patch("airflow.providers.databricks.hooks.databricks_base.aiohttp.ClientSession.get")
+    @mock.patch("airflow.providers.databricks.hooks.databricks_base.aiohttp.ClientSession.get", autospec=True)
     async def test_one(self, requests_mock, get_token_mock: mock.MagicMock):
         with mock.patch.dict(
             os.environ,
@@ -82,8 +77,8 @@ class TestDatabricksHookAadTokenWorkloadIdentityAsync:
                 "KUBERNETES_SERVICE_HOST": "fakeip",
             },
         ):
-            requests_mock.return_value.__aenter__.return_value.json.side_effect = mock.AsyncMock(
-                side_effect=[{"data": 1}]
+            requests_mock.return_value.__aenter__.return_value.json = mock.AsyncMock(
+                spec=["__call__"], side_effect=[{"data": 1}]
             )
 
             async with DatabricksHook(retry_args=DEFAULT_RETRY_ARGS) as hook:

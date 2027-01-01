@@ -16,6 +16,7 @@
 # under the License.
 from __future__ import annotations
 
+import sqlite3
 from unittest.mock import MagicMock
 
 import pytest
@@ -25,6 +26,7 @@ from openlineage.client.facet_v2 import schema_dataset
 from openlineage.common.sql import DbTableMeta
 from sqlalchemy import Column, MetaData, Table
 
+from airflow.providers.common.sql.hooks.sql import DbApiHook
 from airflow.providers.openlineage import __version__ as OPENLINEAGE_PROVIDER_VERSION
 from airflow.providers.openlineage.utils.sql import (
     create_filter_clauses,
@@ -50,8 +52,15 @@ SCHEMA_FACET = schema_dataset.SchemaDatasetFacet(
 )
 
 
+def _make_hook():
+    hook = MagicMock(spec=DbApiHook)
+    hook.get_conn.return_value = MagicMock(spec=sqlite3.Connection)
+    hook.get_conn.return_value.cursor.return_value = MagicMock(spec=sqlite3.Cursor)
+    return hook
+
+
 def test_get_table_schemas():
-    hook = MagicMock()
+    hook = _make_hook()
     # (2) Mock calls to database
     rows = [
         (DB_SCHEMA_NAME, DB_TABLE_NAME.name, "ID", 1, "int4"),
@@ -87,7 +96,7 @@ def test_get_table_schemas():
 
 
 def test_get_table_schemas_with_mixed_databases():
-    hook = MagicMock()
+    hook = _make_hook()
     ANOTHER_DB_NAME = "ANOTHER_DB"
 
     rows = [
@@ -149,7 +158,7 @@ def test_get_table_schemas_with_mixed_databases():
 
 
 def test_get_table_schemas_with_mixed_schemas():
-    hook = MagicMock()
+    hook = _make_hook()
     ANOTHER_DB_SCHEMA_NAME = "ANOTHER_DB_SCHEMA"
 
     rows = [
@@ -187,7 +196,7 @@ def test_get_table_schemas_with_mixed_schemas():
 
 
 def test_get_table_schemas_with_other_database():
-    hook = MagicMock()
+    hook = _make_hook()
     ANOTHER_DB_NAME = "ANOTHER_DB"
 
     rows = [
@@ -246,7 +255,7 @@ def test_get_table_schemas_with_other_database():
 
 def test_get_table_schemas_filters_by_default_schema():
     """When the same table exists in multiple schemas, only the default schema should be returned."""
-    hook = MagicMock()
+    hook = _make_hook()
     ANOTHER_DB_SCHEMA_NAME = "ANOTHER_DB_SCHEMA"
 
     rows = [
@@ -286,7 +295,7 @@ def test_get_table_schemas_filters_by_default_schema():
 
 def test_get_table_schemas_no_default_schema_keeps_all():
     """When no default schema is provided, all schemas should be returned."""
-    hook = MagicMock()
+    hook = _make_hook()
     ANOTHER_DB_SCHEMA_NAME = "ANOTHER_DB_SCHEMA"
 
     rows = [

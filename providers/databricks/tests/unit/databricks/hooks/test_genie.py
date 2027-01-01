@@ -134,7 +134,7 @@ class TestDatabricksGenieHook:
         assert spec is not None
         assert spec.loader is not None
         module = importlib.util.module_from_spec(spec)
-        with mock.patch("builtins.__import__", side_effect=block_common_ai):
+        with mock.patch("builtins.__import__", autospec=True, side_effect=block_common_ai):
             spec.loader.exec_module(module)
 
         hook = module.DatabricksGenieHook()

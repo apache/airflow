@@ -16,12 +16,13 @@
 # under the License.
 from __future__ import annotations
 
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, create_autospec, patch
 
 import pytest
 from flask import Response
 
 from airflow.providers.fab.auth_manager.api.auth.backend.session import requires_authentication
+from airflow.providers.fab.auth_manager.fab_auth_manager import FabAuthManager
 from airflow.providers.fab.www import app as application
 
 
@@ -30,22 +31,23 @@ def app():
     return application.create_app(enable_plugins=False)
 
 
-mock_call = Mock()
+@pytest.fixture
+def protected_function():
+    def handler():
+        return "authenticated"
 
-
-@requires_authentication
-def function_decorated():
-    mock_call()
+    handler_mock = create_autospec(handler, side_effect=handler)
+    return requires_authentication(handler_mock), handler_mock
 
 
 @pytest.mark.db_test
 class TestSessionAuth:
-    def setup_method(self) -> None:
-        mock_call.reset_mock()
-
-    @patch("airflow.providers.fab.auth_manager.api.auth.backend.session.get_auth_manager")
-    def test_requires_authentication_when_not_authenticated(self, mock_get_auth_manager, app):
-        auth_manager = Mock()
+    @patch("airflow.providers.fab.auth_manager.api.auth.backend.session.get_auth_manager", autospec=True)
+    def test_requires_authentication_when_not_authenticated(
+        self, mock_get_auth_manager, app, protected_function
+    ):
+        function_decorated, handler = protected_function
+        auth_manager = Mock(spec=FabAuthManager)
         auth_manager.is_logged_in.return_value = False
         mock_get_auth_manager.return_value = auth_manager
         with app.test_request_context() as mock_context:
@@ -54,14 +56,17 @@ class TestSessionAuth:
 
         assert type(result) is Response
         assert result.status_code == 401
+        handler.assert_not_called()
 
-    @patch("airflow.providers.fab.auth_manager.api.auth.backend.session.get_auth_manager")
-    def test_requires_authentication_when_authenticated(self, mock_get_auth_manager, app):
-        auth_manager = Mock()
+    @patch("airflow.providers.fab.auth_manager.api.auth.backend.session.get_auth_manager", autospec=True)
+    def test_requires_authentication_when_authenticated(self, mock_get_auth_manager, app, protected_function):
+        function_decorated, handler = protected_function
+        auth_manager = Mock(spec=FabAuthManager)
         auth_manager.is_logged_in.return_value = True
         mock_get_auth_manager.return_value = auth_manager
         with app.test_request_context() as mock_context:
             mock_context.request.authorization = None
-            function_decorated()
+            result = function_decorated()
 
-        mock_call.assert_called_once()
+        assert result == "authenticated"
+        handler.assert_called_once_with()

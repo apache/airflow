@@ -23,6 +23,7 @@ import pytest
 
 from airflow.callbacks.base_callback_sink import BaseCallbackSink
 from airflow.callbacks.callback_requests import CallbackRequest, DagCallbackRequest
+from airflow.models import TaskInstance
 from airflow.providers.celery.executors.celery_executor import CeleryExecutor
 from airflow.providers.celery.executors.celery_kubernetes_executor import CeleryKubernetesExecutor
 from airflow.providers.cncf.kubernetes.executors.kubernetes_executor import KubernetesExecutor
@@ -120,7 +121,7 @@ class TestCeleryKubernetesExecutor:
         k8s_executor_mock = mock.MagicMock(spec=KubernetesExecutor)
         cke = CeleryKubernetesExecutor(celery_executor_mock, k8s_executor_mock)
 
-        ti = mock.MagicMock()
+        ti = mock.MagicMock(spec=TaskInstance)
         ti.queue = test_queue
 
         kwargs = dict(
@@ -136,6 +137,8 @@ class TestCeleryKubernetesExecutor:
             cfg_path=None,
         )
         cke.queue_task_instance(**kwargs)
+        if not hasattr(ti, "pickle_id"):
+            del kwargs["pickle_id"]
         if test_queue == KUBERNETES_QUEUE:
             k8s_executor_mock.queue_task_instance.assert_called_once_with(**kwargs)
             celery_executor_mock.queue_task_instance.assert_not_called()

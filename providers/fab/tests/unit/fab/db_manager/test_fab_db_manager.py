@@ -20,6 +20,7 @@ from unittest import mock
 
 import pytest
 from sqlalchemy import Table
+from sqlalchemy.engine import Connection
 
 from airflow.providers.common.compat.sdk import AirflowException
 from airflow.utils.db import initdb
@@ -58,24 +59,28 @@ class TestRunDBManagerWithFab:
             run_db_manager.validate()
         metadata._remove_table("dag_run", None)
 
-    @mock.patch.object(RunDBManager, "upgradedb")
-    @mock.patch.object(RunDBManager, "initdb")
+    @mock.patch.object(RunDBManager, "upgradedb", autospec=True)
+    @mock.patch.object(RunDBManager, "initdb", autospec=True)
     def test_init_db_calls_rundbmanager(self, mock_initdb, mock_upgrade_db, session):
         initdb(session=session)
         mock_initdb.assert_called()
+        manager = mock_initdb.call_args.args[0]
+        assert isinstance(manager, RunDBManager)
         if AIRFLOW_V_3_2_PLUS:
-            mock_initdb.assert_called_once_with(session, use_migration_files=False)
+            mock_initdb.assert_called_once_with(manager, session, use_migration_files=False)
         else:
-            mock_initdb.assert_called_once_with(session)
+            mock_initdb.assert_called_once_with(manager, session)
 
     @conf_vars(
         {("database", "external_db_managers"): "airflow.providers.fab.auth_manager.models.db.FABDBManager"}
     )
-    @mock.patch("airflow.providers.fab.auth_manager.models.db.FABDBManager")
+    @mock.patch("airflow.providers.fab.auth_manager.models.db.FABDBManager", autospec=True)
     def test_rundbmanager_calls_dbmanager_methods(self, mock_fabdb_manager, session):
         mock_fabdb_manager.supports_table_dropping = True
         fabdb_manager = mock_fabdb_manager.return_value
         ext_db = RunDBManager()
+        assert mock_fabdb_manager in ext_db._managers
+        ext_db._managers = [mock_fabdb_manager]
         # initdb
         ext_db.initdb(session=session)
         fabdb_manager.initdb.assert_called_once()
@@ -83,6 +88,6 @@ class TestRunDBManagerWithFab:
         ext_db.upgradedb(session=session)
         fabdb_manager.upgradedb.assert_called_once()
         # drop_tables
-        connection = mock.MagicMock()
+        connection = mock.MagicMock(spec=Connection)
         ext_db.drop_tables(session, connection)
         mock_fabdb_manager.return_value.drop_tables.assert_called_once_with(connection)

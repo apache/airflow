@@ -20,6 +20,7 @@ from __future__ import annotations
 from unittest import mock
 
 import pytest
+from flask import Flask, Response, session
 from flask_appbuilder.security.views import AuthOAuthView
 
 from airflow.providers.fab.auth_manager.views.auth_oauth import CustomAuthOAuthView
@@ -40,36 +41,41 @@ class TestCustomAuthOAuthView:
         )
 
     @pytest.mark.parametrize("backend", ["database", "securecookie"])
-    @mock.patch("airflow.providers.fab.auth_manager.views.auth_oauth.conf")
+    @mock.patch("airflow.providers.fab.auth_manager.views.auth_oauth.conf", autospec=True)
     def test_oauth_authorized_marks_session_modified(self, mock_conf, backend):
         """Test that oauth_authorized marks session as modified regardless of backend."""
         mock_conf.get.return_value = backend
-        mock_session = mock.MagicMock()
         view = CustomAuthOAuthView()
+        app = Flask(__name__)
+        app.secret_key = "test-secret"
 
         with (
-            mock.patch("airflow.providers.fab.auth_manager.views.auth_oauth.session", new=mock_session),
-            mock.patch.object(AuthOAuthView, "oauth_authorized", return_value=mock.Mock()) as mock_parent,
+            app.test_request_context(),
+            mock.patch.object(
+                AuthOAuthView, "oauth_authorized", autospec=True, return_value=Response()
+            ) as mock_parent,
         ):
             view.oauth_authorized("test_provider")
 
-            mock_parent.assert_called_once_with("test_provider")
-            assert mock_session.modified is True
+            mock_parent.assert_called_once_with(view, "test_provider")
+            assert session.modified is True
             mock_conf.get.assert_called_once_with("fab", "SESSION_BACKEND", fallback="securecookie")
 
-    @mock.patch("airflow.providers.fab.auth_manager.views.auth_oauth.conf")
+    @mock.patch("airflow.providers.fab.auth_manager.views.auth_oauth.conf", autospec=True)
     def test_oauth_authorized_returns_parent_response(self, mock_conf):
         """Test that oauth_authorized returns the response from parent method."""
         mock_conf.get.return_value = "database"
         view = CustomAuthOAuthView()
-        mock_response = mock.Mock()
+        response = Response()
+        app = Flask(__name__)
+        app.secret_key = "test-secret"
 
         with (
-            mock.patch("airflow.providers.fab.auth_manager.views.auth_oauth.session", new=mock.MagicMock()),
-            mock.patch.object(AuthOAuthView, "oauth_authorized", return_value=mock_response),
+            app.test_request_context(),
+            mock.patch.object(AuthOAuthView, "oauth_authorized", autospec=True, return_value=response),
         ):
             result = view.oauth_authorized("google")
-            assert result == mock_response
+            assert result is response
 
 
 @pytest.fixture

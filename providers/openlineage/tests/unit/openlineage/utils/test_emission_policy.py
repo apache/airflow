@@ -700,7 +700,9 @@ class TestAuditLogging:
         op = MockOperator()
         rules = [{"scope": {}, "controls": {"emit": False}}]
         with conf_vars({("openlineage", "emission_policy"): json.dumps(rules)}):
-            with mock.patch("airflow.providers.openlineage.utils.emission_policy.log") as mock_log:
+            with mock.patch(
+                "airflow.providers.openlineage.utils.emission_policy.log", autospec=True
+            ) as mock_log:
                 resolve_task_emission_policy(op, "dag", "task")
         mock_log.info.assert_called_once_with(
             self._CONF_FMT,
@@ -714,7 +716,9 @@ class TestAuditLogging:
         op = MockOperator()
         rule = {"scope": {}, "controls": {"include_source_code": False}}
         with conf_vars({("openlineage", "emission_policy"): json.dumps([rule])}):
-            with mock.patch("airflow.providers.openlineage.utils.emission_policy.log") as mock_log:
+            with mock.patch(
+                "airflow.providers.openlineage.utils.emission_policy.log", autospec=True
+            ) as mock_log:
                 resolve_task_emission_policy(op, "dag", "task")
         mock_log.info.assert_called_once_with(
             self._CONF_FMT,
@@ -728,7 +732,9 @@ class TestAuditLogging:
         """No INFO log when no rule touches any field."""
         op = MockOperator()
         with conf_vars({("openlineage", "emission_policy"): "[]"}):
-            with mock.patch("airflow.providers.openlineage.utils.emission_policy.log") as mock_log:
+            with mock.patch(
+                "airflow.providers.openlineage.utils.emission_policy.log", autospec=True
+            ) as mock_log:
                 resolve_task_emission_policy(op, "dag", "task")
         mock_log.info.assert_not_called()
 
@@ -737,7 +743,9 @@ class TestAuditLogging:
         op = MockOperator()
         rule = {"scope": {"dag_id": "audit_dag"}, "controls": {"extract_operator_metadata": False}}
         with conf_vars({("openlineage", "emission_policy"): json.dumps([rule])}):
-            with mock.patch("airflow.providers.openlineage.utils.emission_policy.log") as mock_log:
+            with mock.patch(
+                "airflow.providers.openlineage.utils.emission_policy.log", autospec=True
+            ) as mock_log:
                 resolve_task_emission_policy(op, "audit_dag", "t")
         mock_log.info.assert_called_once_with(
             self._CONF_FMT,
@@ -756,7 +764,9 @@ class TestAuditLogging:
         """INFO log emitted when dag event emit is disabled by a rule."""
         rules = [{"scope": {"dag_id": "my_dag"}, "controls": {"emit_dag_events": False}}]
         with conf_vars({("openlineage", "emission_policy"): json.dumps(rules)}):
-            with mock.patch("airflow.providers.openlineage.utils.emission_policy.log") as mock_log:
+            with mock.patch(
+                "airflow.providers.openlineage.utils.emission_policy.log", autospec=True
+            ) as mock_log:
                 resolve_dag_emission_policy("my_dag")
         mock_log.info.assert_called_once_with(
             self._CONF_FMT,
@@ -781,7 +791,9 @@ class TestAuditLogging:
                 ("openlineage", "selective_enable"): "True",
             }
         ):
-            with mock.patch("airflow.providers.openlineage.utils.emission_policy.log") as mock_log:
+            with mock.patch(
+                "airflow.providers.openlineage.utils.emission_policy.log", autospec=True
+            ) as mock_log:
                 with warnings.catch_warnings():
                     warnings.simplefilter("ignore", DeprecationWarning)
                     resolve_task_emission_policy(task, "test_se_dag", "t")
@@ -803,7 +815,9 @@ class TestAuditLogging:
                 ("openlineage", "selective_enable"): "True",
             }
         ):
-            with mock.patch("airflow.providers.openlineage.utils.emission_policy.log") as mock_log:
+            with mock.patch(
+                "airflow.providers.openlineage.utils.emission_policy.log", autospec=True
+            ) as mock_log:
                 with warnings.catch_warnings():
                     warnings.simplefilter("ignore", DeprecationWarning)
                     resolve_dag_emission_policy("se_dag2", dag=dag)
@@ -827,7 +841,9 @@ class TestAuditLogging:
             {"scope": {"dag_id": "my_dag"}, "controls": {"include_source_code": True}},
         ]
         with conf_vars({("openlineage", "emission_policy"): json.dumps(rules)}):
-            with mock.patch("airflow.providers.openlineage.utils.emission_policy.log") as mock_log:
+            with mock.patch(
+                "airflow.providers.openlineage.utils.emission_policy.log", autospec=True
+            ) as mock_log:
                 cfg = resolve_task_emission_policy(MockOperator(), "my_dag", "task")
         assert cfg.include_source_code is True
         mock_log.info.assert_called_once_with(
@@ -859,7 +875,9 @@ class TestAuditLogging:
 
         rules = [{"scope": {}, "controls": {"include_source_code": False}}]
         with conf_vars({("openlineage", "emission_policy"): json.dumps(rules)}):
-            with mock.patch("airflow.providers.openlineage.utils.emission_policy.log") as mock_log:
+            with mock.patch(
+                "airflow.providers.openlineage.utils.emission_policy.log", autospec=True
+            ) as mock_log:
                 cfg = resolve_task_emission_policy(task, "test_dag", "test_task")
 
         assert cfg.include_source_code is True
@@ -893,7 +911,9 @@ class TestAuditLogging:
 
         rules = [{"scope": {}, "controls": {"include_source_code": False}}]
         with conf_vars({("openlineage", "emission_policy"): json.dumps(rules)}):
-            with mock.patch("airflow.providers.openlineage.utils.emission_policy.log") as mock_log:
+            with mock.patch(
+                "airflow.providers.openlineage.utils.emission_policy.log", autospec=True
+            ) as mock_log:
                 cfg = resolve_task_emission_policy(task, "test_dag", "test_task")
 
         assert cfg.include_source_code is False
@@ -913,7 +933,9 @@ class TestAuditLogging:
         """
         rule = {"scope": {}, "controls": {"include_source_code": True}}
         with conf_vars({("openlineage", "emission_policy"): json.dumps([rule])}):
-            with mock.patch("airflow.providers.openlineage.utils.emission_policy.log") as mock_log:
+            with mock.patch(
+                "airflow.providers.openlineage.utils.emission_policy.log", autospec=True
+            ) as mock_log:
                 resolve_task_emission_policy(MockOperator(), "dag", "task")
         mock_log.info.assert_called_once_with(
             self._CONF_FMT,
@@ -932,7 +954,9 @@ class TestAuditLogging:
         rule1 = {"scope": {}, "controls": {"include_source_code": False}}
         rule2 = {"scope": {}, "controls": {"include_source_code": False}}
         with conf_vars({("openlineage", "emission_policy"): json.dumps([rule1, rule2])}):
-            with mock.patch("airflow.providers.openlineage.utils.emission_policy.log") as mock_log:
+            with mock.patch(
+                "airflow.providers.openlineage.utils.emission_policy.log", autospec=True
+            ) as mock_log:
                 resolve_task_emission_policy(MockOperator(), "dag", "task")
         mock_log.info.assert_called_once_with(
             self._CONF_FMT,
@@ -951,7 +975,9 @@ class TestAuditLogging:
         rule_false = {"scope": {}, "controls": {"include_source_code": False}}
         rule_true = {"scope": {}, "controls": {"include_source_code": True}}
         with conf_vars({("openlineage", "emission_policy"): json.dumps([rule_false, rule_true])}):
-            with mock.patch("airflow.providers.openlineage.utils.emission_policy.log") as mock_log:
+            with mock.patch(
+                "airflow.providers.openlineage.utils.emission_policy.log", autospec=True
+            ) as mock_log:
                 cfg = resolve_task_emission_policy(MockOperator(), "dag", "task")
         assert cfg.include_source_code is True
         assert mock_log.info.call_count == 1
@@ -974,7 +1000,9 @@ class TestAuditLogging:
             scope={}, controls={"emit": False, "include_source_code": False}, match_mode="exact", locked=False
         )
         with conf_vars({("openlineage", "emission_policy"): json.dumps([rule])}):
-            with mock.patch("airflow.providers.openlineage.utils.emission_policy.log") as mock_log:
+            with mock.patch(
+                "airflow.providers.openlineage.utils.emission_policy.log", autospec=True
+            ) as mock_log:
                 resolve_task_emission_policy(MockOperator(), "dag", "task")
         assert mock_log.info.call_count == 2
         mock_log.info.assert_has_calls(
@@ -994,7 +1022,9 @@ class TestAuditLogging:
         """A conf rule enabling include_full_task_info (default False) is logged as 'enabled'."""
         rule = {"scope": {}, "controls": {"include_full_task_info": True}}
         with conf_vars({("openlineage", "emission_policy"): json.dumps([rule])}):
-            with mock.patch("airflow.providers.openlineage.utils.emission_policy.log") as mock_log:
+            with mock.patch(
+                "airflow.providers.openlineage.utils.emission_policy.log", autospec=True
+            ) as mock_log:
                 resolve_task_emission_policy(MockOperator(), "dag", "task")
         mock_log.info.assert_called_once_with(
             self._CONF_FMT,
@@ -1014,7 +1044,9 @@ class TestAuditLogging:
         extend_global_openlineage_emission_policy(task, include_source_code=False)
 
         with conf_vars({("openlineage", "emission_policy"): "[]"}):
-            with mock.patch("airflow.providers.openlineage.utils.emission_policy.log") as mock_log:
+            with mock.patch(
+                "airflow.providers.openlineage.utils.emission_policy.log", autospec=True
+            ) as mock_log:
                 cfg = resolve_task_emission_policy(task, "test_dag", "test_task")
 
         assert cfg.include_source_code is False
@@ -1039,7 +1071,9 @@ class TestAuditLogging:
         extend_global_openlineage_emission_policy(task, include_source_code=True)
 
         with conf_vars({("openlineage", "emission_policy"): "[]"}):
-            with mock.patch("airflow.providers.openlineage.utils.emission_policy.log") as mock_log:
+            with mock.patch(
+                "airflow.providers.openlineage.utils.emission_policy.log", autospec=True
+            ) as mock_log:
                 resolve_task_emission_policy(task, "test_dag", "test_task")
 
         mock_log.info.assert_not_called()
@@ -1061,7 +1095,9 @@ class TestAuditLogging:
 
         rules = [{"scope": {}, "controls": {"include_source_code": False}}]
         with conf_vars({("openlineage", "emission_policy"): json.dumps(rules)}):
-            with mock.patch("airflow.providers.openlineage.utils.emission_policy.log") as mock_log:
+            with mock.patch(
+                "airflow.providers.openlineage.utils.emission_policy.log", autospec=True
+            ) as mock_log:
                 cfg = resolve_task_emission_policy(task, "test_dag", "test_task")
 
         assert cfg.include_source_code is False
@@ -1087,7 +1123,9 @@ class TestAuditLogging:
         extend_global_openlineage_emission_policy(task, emit_task_events=False)
 
         with conf_vars({("openlineage", "emission_policy"): "[]"}):
-            with mock.patch("airflow.providers.openlineage.utils.emission_policy.log") as mock_log:
+            with mock.patch(
+                "airflow.providers.openlineage.utils.emission_policy.log", autospec=True
+            ) as mock_log:
                 cfg = resolve_task_emission_policy(task, "test_dag", "test_task")
 
         assert cfg.emit is False
@@ -1112,7 +1150,9 @@ class TestAuditLogging:
 
         rules = [{"scope": {}, "controls": {"include_source_code": True}}]
         with conf_vars({("openlineage", "emission_policy"): json.dumps(rules)}):
-            with mock.patch("airflow.providers.openlineage.utils.emission_policy.log") as mock_log:
+            with mock.patch(
+                "airflow.providers.openlineage.utils.emission_policy.log", autospec=True
+            ) as mock_log:
                 cfg = resolve_task_emission_policy(task, "test_dag", "test_task")
 
         assert cfg.include_source_code is False
@@ -1149,7 +1189,9 @@ class TestAuditLogging:
 
         rules = [{"scope": {}, "controls": {"emit": False}}]
         with conf_vars({("openlineage", "emission_policy"): json.dumps(rules)}):
-            with mock.patch("airflow.providers.openlineage.utils.emission_policy.log") as mock_log:
+            with mock.patch(
+                "airflow.providers.openlineage.utils.emission_policy.log", autospec=True
+            ) as mock_log:
                 cfg = resolve_task_emission_policy(task, "test_dag", "test_task")
 
         assert cfg.include_source_code is True
@@ -1174,7 +1216,9 @@ class TestAuditLogging:
             {"scope": {"dag_id": "test_dag"}, "controls": {"include_source_code": True}},
         ]
         with conf_vars({("openlineage", "emission_policy"): json.dumps(rules)}):
-            with mock.patch("airflow.providers.openlineage.utils.emission_policy.log") as mock_log:
+            with mock.patch(
+                "airflow.providers.openlineage.utils.emission_policy.log", autospec=True
+            ) as mock_log:
                 cfg = resolve_task_emission_policy(task, "test_dag", "test_task")
 
         assert cfg.include_source_code is False
@@ -1224,7 +1268,9 @@ class TestAuditLogging:
             locked=False,
         )
         with conf_vars({("openlineage", "emission_policy"): json.dumps([rule])}):
-            with mock.patch("airflow.providers.openlineage.utils.emission_policy.log") as mock_log:
+            with mock.patch(
+                "airflow.providers.openlineage.utils.emission_policy.log", autospec=True
+            ) as mock_log:
                 cfg = resolve_task_emission_policy(task, "test_dag", "test_task")
 
         assert cfg.emit is False
@@ -1255,7 +1301,7 @@ class TestAuditLogging:
 class TestContradictoryRules:
     def test_contradictory_global_emit_warns_and_uses_last(self):
         """Two global rules set emit to opposite values → warning, last wins."""
-        with mock.patch("airflow.providers.openlineage.utils.emission_policy.log") as mock_log:
+        with mock.patch("airflow.providers.openlineage.utils.emission_policy.log", autospec=True) as mock_log:
             cfg = _resolve_task_controls(
                 [{"scope": {}, "controls": {"emit": False}}, {"scope": {}, "controls": {"emit": True}}],
                 operator=MockOperator(),
@@ -1272,7 +1318,7 @@ class TestContradictoryRules:
             {"scope": {"dag_id": "my_dag"}, "controls": {"emit": False}},
             {"scope": {"dag_id": "my_dag"}, "controls": {"emit": True}},
         ]
-        with mock.patch("airflow.providers.openlineage.utils.emission_policy.log") as mock_log:
+        with mock.patch("airflow.providers.openlineage.utils.emission_policy.log", autospec=True) as mock_log:
             cfg = _resolve_task_controls(rules, operator=MockOperator(), dag_id="my_dag", task_id="my_task")
         assert cfg.emit is True
         warn_calls = [str(c) for c in mock_log.warning.call_args_list]
@@ -1280,7 +1326,7 @@ class TestContradictoryRules:
 
     def test_same_value_twice_does_not_warn(self):
         """Redundant rules with the same value should not produce a contradictory warning."""
-        with mock.patch("airflow.providers.openlineage.utils.emission_policy.log") as mock_log:
+        with mock.patch("airflow.providers.openlineage.utils.emission_policy.log", autospec=True) as mock_log:
             cfg = _resolve_task_controls(
                 [{"scope": {}, "controls": {"emit": False}}, {"scope": {}, "controls": {"emit": False}}],
                 operator=MockOperator(),
@@ -1298,7 +1344,7 @@ class TestContradictoryRules:
             {"scope": {}, "controls": {"emit": False}},
             {"scope": {"dag_id": "my_dag"}, "controls": {"emit": True}},
         ]
-        with mock.patch("airflow.providers.openlineage.utils.emission_policy.log") as mock_log:
+        with mock.patch("airflow.providers.openlineage.utils.emission_policy.log", autospec=True) as mock_log:
             cfg = _resolve_task_controls(rules, operator=MockOperator(), dag_id="my_dag", task_id="my_task")
         assert cfg.emit is True  # dag tier beats global tier
         warn_calls = [str(c) for c in mock_log.warning.call_args_list]
@@ -1310,7 +1356,7 @@ class TestContradictoryRules:
             {"scope": {}, "controls": {"include_source_code": True}},
             {"scope": {}, "controls": {"include_source_code": False}},
         ]
-        with mock.patch("airflow.providers.openlineage.utils.emission_policy.log") as mock_log:
+        with mock.patch("airflow.providers.openlineage.utils.emission_policy.log", autospec=True) as mock_log:
             cfg = _resolve_task_controls(rules, operator=MockOperator(), dag_id="my_dag", task_id="my_task")
         assert cfg.include_source_code is False
         warn_calls = [str(c) for c in mock_log.warning.call_args_list]
@@ -1322,7 +1368,7 @@ class TestContradictoryRules:
             {"scope": {"dag_id": "my_dag"}, "controls": {"emit_dag_events": False}},
             {"scope": {"dag_id": "my_dag"}, "controls": {"emit_dag_events": True}},
         ]
-        with mock.patch("airflow.providers.openlineage.utils.emission_policy.log") as mock_log:
+        with mock.patch("airflow.providers.openlineage.utils.emission_policy.log", autospec=True) as mock_log:
             cfg = _resolve_dag_controls(rules, dag_id="my_dag")
         assert cfg.emit is True
         warn_calls = [str(c) for c in mock_log.warning.call_args_list]
@@ -2039,7 +2085,9 @@ class TestLockedField:
 
         rule = {"scope": {}, "locked": True, "controls": {"emit": False}}
         with conf_vars({("openlineage", "emission_policy"): json.dumps([rule])}):
-            with mock.patch("airflow.providers.openlineage.utils.emission_policy.log") as mock_log:
+            with mock.patch(
+                "airflow.providers.openlineage.utils.emission_policy.log", autospec=True
+            ) as mock_log:
                 cfg = resolve_task_emission_policy(task, "test_dag", "test_task")
 
         assert cfg.emit is False
@@ -2063,7 +2111,9 @@ class TestLockedField:
 
         rule = {"scope": {}, "locked": True, "controls": {"include_source_code": False}}
         with conf_vars({("openlineage", "emission_policy"): json.dumps([rule])}):
-            with mock.patch("airflow.providers.openlineage.utils.emission_policy.log") as mock_log:
+            with mock.patch(
+                "airflow.providers.openlineage.utils.emission_policy.log", autospec=True
+            ) as mock_log:
                 cfg = resolve_task_emission_policy(task, "test_dag", "test_task")
 
         assert cfg.include_source_code is False
@@ -2088,7 +2138,9 @@ class TestLockedField:
 
         rule = {"scope": {"dag_id": "locked_dag_msg_test"}, "locked": True, "controls": {"emit": False}}
         with conf_vars({("openlineage", "emission_policy"): json.dumps([rule])}):
-            with mock.patch("airflow.providers.openlineage.utils.emission_policy.log") as mock_log:
+            with mock.patch(
+                "airflow.providers.openlineage.utils.emission_policy.log", autospec=True
+            ) as mock_log:
                 cfg = resolve_dag_emission_policy("locked_dag_msg_test", dag)
 
         assert cfg.emit is False
@@ -2164,7 +2216,7 @@ class TestEmitMixedKeyContradictions:
         This pins current behaviour: ``emit`` and ``emit_task_events`` participate in the same
         resolution stream for task scope, so disagreement across rules in one tier is flagged.
         """
-        with mock.patch("airflow.providers.openlineage.utils.emission_policy.log") as mock_log:
+        with mock.patch("airflow.providers.openlineage.utils.emission_policy.log", autospec=True) as mock_log:
             cfg = _resolve_task_controls(
                 [
                     {"scope": {}, "controls": {"emit": False}},
@@ -2271,7 +2323,7 @@ class TestStrictUnknownKeyHandling:
 
     def test_unknown_top_level_key_skipped(self):
         rule = {"scope": {}, "controls": {"emit": False}, "bogus_top_level_key": 1}
-        with mock.patch("airflow.providers.openlineage.utils.emission_policy.log") as mock_log:
+        with mock.patch("airflow.providers.openlineage.utils.emission_policy.log", autospec=True) as mock_log:
             cfg = _resolve_task_controls([rule], operator=MockOperator(), dag_id="my_dag", task_id="my_task")
         warn_calls = [str(c) for c in mock_log.warning.call_args_list]
         assert any("unknown top-level key" in c for c in warn_calls)
@@ -2279,7 +2331,7 @@ class TestStrictUnknownKeyHandling:
 
     def test_unknown_scope_key_skipped(self):
         rule = {"scope": {"dgg_id": "typo_dag"}, "controls": {"emit": False}}
-        with mock.patch("airflow.providers.openlineage.utils.emission_policy.log") as mock_log:
+        with mock.patch("airflow.providers.openlineage.utils.emission_policy.log", autospec=True) as mock_log:
             cfg = _resolve_task_controls([rule], operator=MockOperator(), dag_id="my_dag", task_id="my_task")
         warn_calls = [str(c) for c in mock_log.warning.call_args_list]
         assert any("scope" in c and "unknown key" in c for c in warn_calls)
@@ -2287,7 +2339,7 @@ class TestStrictUnknownKeyHandling:
 
     def test_unknown_controls_key_skipped(self):
         rule = {"scope": {}, "controls": {"emiit": False}}  # typo
-        with mock.patch("airflow.providers.openlineage.utils.emission_policy.log") as mock_log:
+        with mock.patch("airflow.providers.openlineage.utils.emission_policy.log", autospec=True) as mock_log:
             cfg = _resolve_task_controls([rule], operator=MockOperator(), dag_id="my_dag", task_id="my_task")
         warn_calls = [str(c) for c in mock_log.warning.call_args_list]
         assert any("controls" in c and "unknown key" in c for c in warn_calls)
@@ -2295,7 +2347,7 @@ class TestStrictUnknownKeyHandling:
 
     def test_empty_controls_skipped(self):
         rule = {"scope": {"dag_id": "x"}, "controls": {}}
-        with mock.patch("airflow.providers.openlineage.utils.emission_policy.log") as mock_log:
+        with mock.patch("airflow.providers.openlineage.utils.emission_policy.log", autospec=True) as mock_log:
             cfg = _resolve_task_controls([rule], operator=MockOperator(), dag_id="my_dag", task_id="my_task")
         warn_calls = [str(c) for c in mock_log.warning.call_args_list]
         assert any("empty 'controls'" in c for c in warn_calls)
@@ -2303,7 +2355,7 @@ class TestStrictUnknownKeyHandling:
 
     def test_missing_scope_skipped(self):
         rule = {"controls": {"emit": False}}
-        with mock.patch("airflow.providers.openlineage.utils.emission_policy.log") as mock_log:
+        with mock.patch("airflow.providers.openlineage.utils.emission_policy.log", autospec=True) as mock_log:
             cfg = _resolve_task_controls([rule], operator=MockOperator(), dag_id="my_dag", task_id="my_task")
         warn_calls = [str(c) for c in mock_log.warning.call_args_list]
         assert any("missing required 'scope'" in c for c in warn_calls)
@@ -2311,7 +2363,7 @@ class TestStrictUnknownKeyHandling:
 
     def test_missing_controls_skipped(self):
         rule = {"scope": {"dag_id": "x"}}
-        with mock.patch("airflow.providers.openlineage.utils.emission_policy.log") as mock_log:
+        with mock.patch("airflow.providers.openlineage.utils.emission_policy.log", autospec=True) as mock_log:
             cfg = _resolve_task_controls([rule], operator=MockOperator(), dag_id="my_dag", task_id="my_task")
         warn_calls = [str(c) for c in mock_log.warning.call_args_list]
         assert any("missing required 'controls'" in c for c in warn_calls)
@@ -2319,7 +2371,7 @@ class TestStrictUnknownKeyHandling:
 
     def test_operator_combined_with_dag_id_skipped(self):
         rule = {"scope": {"dag_id": "x", "operator": "y"}, "controls": {"emit": False}}
-        with mock.patch("airflow.providers.openlineage.utils.emission_policy.log") as mock_log:
+        with mock.patch("airflow.providers.openlineage.utils.emission_policy.log", autospec=True) as mock_log:
             cfg = _resolve_task_controls([rule], operator=MockOperator(), dag_id="my_dag", task_id="my_task")
         warn_calls = [str(c) for c in mock_log.warning.call_args_list]
         assert any("operator" in c and "dag_id" in c for c in warn_calls)
@@ -2593,7 +2645,7 @@ class TestExcludeDatasetsResolution:
         cfg = _resolve_task_controls(
             [global_rule, task_rule], operator=MockOperator(), dag_id="dag", task_id="task"
         )
-        with mock.patch("airflow.providers.openlineage.utils.emission_policy.log") as mock_log:
+        with mock.patch("airflow.providers.openlineage.utils.emission_policy.log", autospec=True) as mock_log:
             cfg.dataset_filter.get_patterns(None)
             cfg.dataset_filter.get_patterns(None)
         mock_log.info.assert_called_once_with(
@@ -2642,7 +2694,7 @@ class TestExcludeDatasetsAuthoring:
         rules = [_exclude_rule({"hook": _HOOK}, ["locked"], locked=True)]
         cfg = _resolve_task_controls(rules, operator=task, dag_id="test_dag", task_id="test_task")
 
-        with mock.patch("airflow.providers.openlineage.utils.emission_policy.log") as mock_log:
+        with mock.patch("airflow.providers.openlineage.utils.emission_policy.log", autospec=True) as mock_log:
             assert cfg.dataset_filter.get_patterns(_HOOK) == ("locked",)
         mock_log.warning.assert_called_once()
         assert cfg.dataset_filter.get_patterns(_OTHER_HOOK) == ("authored",)

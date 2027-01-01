@@ -32,6 +32,7 @@ import attrs
 import pendulum
 import pytest
 from openlineage.client.facet_v2 import parent_run
+from sqlalchemy.orm import Session
 from sqlalchemy.orm.exc import DetachedInstanceError
 from uuid6 import uuid7
 
@@ -270,7 +271,7 @@ def test_get_airflow_dag_run_facet():
     dagrun_mock.partition_key = "some_partition_key"
     dagrun_mock.partition_date = datetime.datetime(2024, 6, 1, 2, 3, 34, tzinfo=datetime.UTC)
     dagrun_mock.dag_versions = [
-        MagicMock(
+        SimpleNamespace(
             bundle_name="bundle_name",
             bundle_version="bundle_version",
             id="version_id",
@@ -356,14 +357,13 @@ def test_get_airflow_dag_run_facet():
     ),
 )
 def test_dag_run_duration(dag_run_attrs, expected_duration):
-    dag_run = MagicMock(**dag_run_attrs)
+    dag_run = SimpleNamespace(**dag_run_attrs)
     result = DagRunInfo.duration(dag_run)
     assert result == expected_duration
 
 
 def test_dag_run_version_no_versions():
-    dag_run = MagicMock()
-    del dag_run.dag_versions
+    dag_run = SimpleNamespace()
     result = DagRunInfo.dag_version_info(dag_run, "somekey")
     assert result is None
 
@@ -371,12 +371,12 @@ def test_dag_run_version_no_versions():
 @pytest.mark.parametrize("key", ["bundle_name", "bundle_version", "version_id", "version_number"])
 def test_dag_run_version_detached_version_row(key):
     """The DagVersion rows are lazy-loaded, so reading their columns can hit a detached session."""
-    version = MagicMock()
+    version = MagicMock(spec=["bundle_name", "bundle_version", "id", "version_number"])
     type(version).bundle_name = PropertyMock(side_effect=DetachedInstanceError)
     type(version).bundle_version = PropertyMock(side_effect=DetachedInstanceError)
     type(version).id = PropertyMock(side_effect=DetachedInstanceError)
     type(version).version_number = PropertyMock(side_effect=DetachedInstanceError)
-    dag_run = MagicMock()
+    dag_run = SimpleNamespace()
     dag_run.dag_versions = [version]
     assert DagRunInfo.dag_version_info(dag_run, key) is None
 
@@ -386,7 +386,7 @@ def test_dag_run_version_detached_version_row(key):
 def test_dag_run_version(key):
     dagrun_mock = MagicMock(DagRun)
     dagrun_mock.dag_versions = [
-        MagicMock(
+        SimpleNamespace(
             bundle_name="bundle_name",
             bundle_version="bundle_version",
             id="version_id",
@@ -401,7 +401,7 @@ def test_dag_run_version(key):
 @pytest.mark.skipif(not AIRFLOW_V_3_3_PLUS, reason="version_data requires Airflow 3.3+")
 def test_dag_run_version_data():
     dagrun_mock = MagicMock(DagRun)
-    dagrun_mock.dag_versions = [MagicMock(version_data={"schema": 1})]
+    dagrun_mock.dag_versions = [SimpleNamespace(version_data={"schema": 1})]
     assert DagRunInfo.dag_version_info(dagrun_mock, "version_data") == {"schema": 1}
 
 
@@ -409,28 +409,28 @@ def test_dag_run_version_data():
 @patch("airflow.providers.openlineage.utils.utils.AIRFLOW_V_3_3_PLUS", False)
 def test_dag_run_version_data_below_3_3():
     dagrun_mock = MagicMock(DagRun)
-    dagrun_mock.dag_versions = [MagicMock(version_data={"schema": 1})]
+    dagrun_mock.dag_versions = [SimpleNamespace(version_data={"schema": 1})]
     assert DagRunInfo.dag_version_info(dagrun_mock, "version_data") is None
 
 
 @pytest.mark.skipif(not AIRFLOW_V_3_3_PLUS, reason="version_data requires Airflow 3.3+")
 def test_dag_run_version_data_detached_version_row():
     """version_data is lazy-loaded and can hit a detached session like the other columns."""
-    version = MagicMock()
+    version = MagicMock(spec=["version_data"])
     type(version).version_data = PropertyMock(side_effect=DetachedInstanceError)
-    dag_run = MagicMock()
+    dag_run = SimpleNamespace()
     dag_run.dag_versions = [version]
     assert DagRunInfo.dag_version_info(dag_run, "version_data") is None
 
 
 @pytest.mark.db_test
 @pytest.mark.skipif(not AIRFLOW_V_3_3_PLUS, reason="multi-team requires Airflow 3.3+")
-@patch("airflow.models.dag.DagModel.get_team_name", return_value="team_a")
-@patch("sqlalchemy.orm.object_session")
-@patch("airflow.providers.openlineage.utils.utils.airflow_conf.getboolean", return_value=True)
+@patch("airflow.models.dag.DagModel.get_team_name", autospec=True, return_value="team_a")
+@patch("sqlalchemy.orm.object_session", autospec=True)
+@patch("airflow.providers.openlineage.utils.utils.airflow_conf.getboolean", autospec=True, return_value=True)
 def test_dag_run_team_name(mock_getboolean, mock_object_session, mock_get_team_name):
     """DB fallback uses the dagrun's existing session — no new session opened, no HA lock risk."""
-    mock_session = MagicMock()
+    mock_session = MagicMock(spec=Session)
     mock_object_session.return_value = mock_session
 
     dagrun_mock = MagicMock(spec=DagRun)
@@ -442,8 +442,8 @@ def test_dag_run_team_name(mock_getboolean, mock_object_session, mock_get_team_n
 
 @pytest.mark.skipif(not AIRFLOW_V_3_3_PLUS, reason="multi-team requires Airflow 3.3+")
 @pytest.mark.parametrize("team_name", ["team_a", None])
-@patch("sqlalchemy.orm.object_session")
-@patch("airflow.providers.openlineage.utils.utils.airflow_conf.getboolean", return_value=True)
+@patch("sqlalchemy.orm.object_session", autospec=True)
+@patch("airflow.providers.openlineage.utils.utils.airflow_conf.getboolean", autospec=True, return_value=True)
 def test_dag_run_team_name_from_execution_api_dag_run(mock_getboolean, mock_object_session, team_name):
     """
     The task runner has no DB session, so a DagRun carrying `team_name` must be trusted as-is.
@@ -460,14 +460,14 @@ def test_dag_run_team_name_from_execution_api_dag_run(mock_getboolean, mock_obje
 
 @pytest.mark.db_test
 @pytest.mark.skipif(not AIRFLOW_V_3_3_PLUS, reason="multi-team requires Airflow 3.3+")
-@patch("airflow.models.dag.DagModel.get_team_name", side_effect=RuntimeError("db gone"))
-@patch("sqlalchemy.orm.object_session")
-@patch("airflow.providers.openlineage.utils.utils.airflow_conf.getboolean", return_value=True)
+@patch("airflow.models.dag.DagModel.get_team_name", autospec=True, side_effect=RuntimeError("db gone"))
+@patch("sqlalchemy.orm.object_session", autospec=True)
+@patch("airflow.providers.openlineage.utils.utils.airflow_conf.getboolean", autospec=True, return_value=True)
 def test_dag_run_team_name_lookup_failure_does_not_raise(
     mock_getboolean, mock_object_session, mock_get_team_name
 ):
     """A failed lookup must degrade to None -- `_cast_fields` would otherwise lose the whole event."""
-    mock_object_session.return_value = MagicMock()
+    mock_object_session.return_value = MagicMock(spec=Session)
     dagrun_mock = MagicMock(spec=DagRun)
     dagrun_mock.dag_id = "test_dag"
 
@@ -476,8 +476,8 @@ def test_dag_run_team_name_lookup_failure_does_not_raise(
 
 @pytest.mark.db_test
 @pytest.mark.skipif(not AIRFLOW_V_3_3_PLUS, reason="multi-team requires Airflow 3.3+")
-@patch("sqlalchemy.orm.object_session", return_value=None)
-@patch("airflow.providers.openlineage.utils.utils.airflow_conf.getboolean", return_value=True)
+@patch("sqlalchemy.orm.object_session", autospec=True, return_value=None)
+@patch("airflow.providers.openlineage.utils.utils.airflow_conf.getboolean", autospec=True, return_value=True)
 def test_dag_run_team_name_no_session(mock_getboolean, mock_object_session):
     """When the dagrun has no attached session the lookup is skipped and None is returned."""
     dagrun_mock = MagicMock(spec=DagRun)
@@ -488,8 +488,8 @@ def test_dag_run_team_name_no_session(mock_getboolean, mock_object_session):
 
 @pytest.mark.db_test
 @pytest.mark.skipif(not AIRFLOW_V_3_3_PLUS, reason="multi-team requires Airflow 3.3+")
-@patch("airflow.models.dagbundle.DagBundleModel.get_team_name")
-@patch("airflow.providers.openlineage.utils.utils.airflow_conf.getboolean", return_value=False)
+@patch("airflow.models.dagbundle.DagBundleModel.get_team_name", autospec=True)
+@patch("airflow.providers.openlineage.utils.utils.airflow_conf.getboolean", autospec=True, return_value=False)
 def test_dag_run_team_name_multi_team_disabled(mock_getboolean, mock_get_team_name):
 
     dagrun_mock = MagicMock(DagRun)
@@ -510,8 +510,8 @@ def test_dag_run_team_name_below_airflow_3_3():
 
 @pytest.mark.db_test
 @pytest.mark.skipif(not AIRFLOW_V_3_3_PLUS, reason="multi-team requires Airflow 3.3+")
-@patch("sqlalchemy.orm.object_session")
-@patch("airflow.providers.openlineage.utils.utils.airflow_conf.getboolean", return_value=True)
+@patch("sqlalchemy.orm.object_session", autospec=True)
+@patch("airflow.providers.openlineage.utils.utils.airflow_conf.getboolean", autospec=True, return_value=True)
 def test_dag_run_team_name_from_scheduler_stamp(mock_getboolean, mock_object_session):
     """
     Scheduler stamps _team_name on ORM DagRun objects; the attribute is read back as-is.
@@ -528,8 +528,8 @@ def test_dag_run_team_name_from_scheduler_stamp(mock_getboolean, mock_object_ses
 
 @pytest.mark.db_test
 @pytest.mark.skipif(not AIRFLOW_V_3_3_PLUS, reason="multi-team requires Airflow 3.3+")
-@patch("sqlalchemy.orm.object_session", return_value=None)
-@patch("airflow.providers.openlineage.utils.utils.airflow_conf.getboolean", return_value=True)
+@patch("sqlalchemy.orm.object_session", autospec=True, return_value=None)
+@patch("airflow.providers.openlineage.utils.utils.airflow_conf.getboolean", autospec=True, return_value=True)
 def test_dag_run_team_name_from_scheduler_stamp_non_str(mock_getboolean, mock_object_session):
     """Non-str _team_name (corrupted stamp) must not propagate — fall through returns None."""
     dagrun_mock = MagicMock(spec=DagRun)
@@ -650,21 +650,21 @@ def test_truncate_string_to_byte_size_non_bmp_characters():
     ("operator", "expected_doc", "expected_mime_type"),
     [
         (None, None, None),
-        (MagicMock(doc=None, doc_md=None, doc_json=None, doc_yaml=None, doc_rst=None), None, None),
-        (MagicMock(doc="Test doc"), "Test doc", "text/plain"),
-        (MagicMock(doc_md="test.md", doc=None), "test.md", "text/markdown"),
+        (SimpleNamespace(doc=None, doc_md=None, doc_json=None, doc_yaml=None, doc_rst=None), None, None),
+        (SimpleNamespace(doc="Test doc"), "Test doc", "text/plain"),
+        (SimpleNamespace(doc_md="test.md", doc=None), "test.md", "text/markdown"),
         (
-            MagicMock(doc_json='{"key": "value"}', doc=None, doc_md=None),
+            SimpleNamespace(doc_json='{"key": "value"}', doc=None, doc_md=None),
             '{"key": "value"}',
             "application/json",
         ),
         (
-            MagicMock(doc_yaml="key: value", doc_json=None, doc=None, doc_md=None),
+            SimpleNamespace(doc_yaml="key: value", doc_json=None, doc=None, doc_md=None),
             "key: value",
             "application/x-yaml",
         ),
         (
-            MagicMock(doc_rst="Test RST", doc_yaml=None, doc_json=None, doc=None, doc_md=None),
+            SimpleNamespace(doc_rst="Test RST", doc_yaml=None, doc_json=None, doc=None, doc_md=None),
             "Test RST",
             "text/x-rst",
         ),
@@ -696,7 +696,7 @@ def test_get_task_documentation_mapped_operator():
 
 def test_get_task_documentation_longer_than_allowed():
     doc = "A" * (_MAX_DOC_BYTES + 10)
-    operator = MagicMock(doc=doc)
+    operator = SimpleNamespace(doc=doc)
     result_doc, result_mime_type = get_task_documentation(operator)
     assert result_doc == "A" * _MAX_DOC_BYTES
     assert result_mime_type == "text/plain"
@@ -706,10 +706,10 @@ def test_get_task_documentation_longer_than_allowed():
     ("dag", "expected_doc", "expected_mime_type"),
     [
         (None, None, None),
-        (MagicMock(doc_md=None, description=None), None, None),
-        (MagicMock(doc_md="test.md", description=None), "test.md", "text/markdown"),
-        (MagicMock(doc_md="test.md", description="Description text"), "test.md", "text/markdown"),
-        (MagicMock(description="Description text", doc_md=None), "Description text", "text/plain"),
+        (SimpleNamespace(doc_md=None, description=None), None, None),
+        (SimpleNamespace(doc_md="test.md", description=None), "test.md", "text/markdown"),
+        (SimpleNamespace(doc_md="test.md", description="Description text"), "test.md", "text/markdown"),
+        (SimpleNamespace(description="Description text", doc_md=None), "Description text", "text/plain"),
     ],
 )
 def test_get_dag_documentation(dag, expected_doc, expected_mime_type):
@@ -720,20 +720,20 @@ def test_get_dag_documentation(dag, expected_doc, expected_mime_type):
 
 def test_get_dag_documentation_longer_than_allowed():
     doc = "A" * (_MAX_DOC_BYTES + 10)
-    dag = MagicMock(doc_md=doc, description=None)
+    dag = SimpleNamespace(doc_md=doc, description=None)
     result_doc, result_mime_type = get_dag_documentation(dag)
     assert result_doc == "A" * _MAX_DOC_BYTES
     assert result_mime_type == "text/markdown"
 
 
 def test_get_job_name():
-    task_instance = MagicMock(dag_id="example_dag", task_id="example_task")
+    task_instance = SimpleNamespace(dag_id="example_dag", task_id="example_task")
     expected_result = "example_dag.example_task"
     assert get_job_name(task_instance) == expected_result
 
 
 def test_get_job_name_empty_ids():
-    task_instance = MagicMock(dag_id="", task_id="")
+    task_instance = SimpleNamespace(dag_id="", task_id="")
     expected_result = "."
     assert get_job_name(task_instance) == expected_result
 
@@ -2184,7 +2184,7 @@ def test_get_task_groups_details_tells_a_loop_by_its_type():
     assert not {"gate_task_id", "has_until", "max_iterations", "terminal_task_id"} & set(result["group"])
 
 
-@patch(f"{_UTILS}._emits_ol_events", return_value=True)
+@patch(f"{_UTILS}._emits_ol_events", autospec=True, return_value=True)
 def test_get_tasks_details_leaves_out_what_a_task_does_not_have(mock_emits):
     # A task of an Airflow version, or an operator, without the attributes that describe how it runs
     task = SimpleNamespace(
@@ -2219,7 +2219,7 @@ def test_get_tasks_details_leaves_out_what_a_task_does_not_have(mock_emits):
 
 
 @pytest.mark.skipif(not AIRFLOW_V_3_4_PLUS, reason="Loops require Airflow 3.4")
-@patch(f"{_UTILS}._find_enclosing_loop", return_value=(True, SimpleNamespace(group_id="body")))
+@patch(f"{_UTILS}._find_enclosing_loop", autospec=True, return_value=(True, SimpleNamespace(group_id="body")))
 def test_task_loop_info_leaves_out_what_the_loop_group_does_not_have(mock_find_enclosing_loop):
     # A loop group of another Airflow version, which may not define all of these
     assert get_task_loop_info(SimpleNamespace()) == {
@@ -2387,7 +2387,7 @@ def test_get_task_groups_details_no_task_groups():
     assert _get_task_groups_details(dag, edge_map=_build_labeled_edge_map(dag)) == {}
 
 
-@patch("airflow.providers.openlineage.conf.custom_run_facets", return_value=set())
+@patch("airflow.providers.openlineage.conf.custom_run_facets", autospec=True, return_value=set())
 def test_get_user_provided_run_facets_with_no_function_definition(mock_custom_facet_funcs):
     if AIRFLOW_V_3_0_PLUS:
         sample_ti = create_task_instance(
@@ -2396,7 +2396,7 @@ def test_get_user_provided_run_facets_with_no_function_definition(mock_custom_fa
                 dag=DAG("test-dag", schedule=None, start_date=datetime.datetime(2024, 7, 1)),
             ),
             state="running",
-            dag_version_id=mock.MagicMock(),
+            dag_version_id=uuid7(),
         )
     else:
         sample_ti = TaskInstance(
@@ -2412,6 +2412,7 @@ def test_get_user_provided_run_facets_with_no_function_definition(mock_custom_fa
 
 @patch(
     "airflow.providers.openlineage.conf.custom_run_facets",
+    autospec=True,
     return_value={"unit.openlineage.utils.custom_facet_fixture.get_additional_test_facet"},
 )
 def test_get_user_provided_run_facets_with_function_definition(mock_custom_facet_funcs):
@@ -2422,7 +2423,7 @@ def test_get_user_provided_run_facets_with_function_definition(mock_custom_facet
                 dag=DAG("test-dag", schedule=None, start_date=datetime.datetime(2024, 7, 1)),
             ),
             state="running",
-            dag_version_id=mock.MagicMock(),
+            dag_version_id=uuid7(),
         )
     else:
         sample_ti = TaskInstance(
@@ -2440,6 +2441,7 @@ def test_get_user_provided_run_facets_with_function_definition(mock_custom_facet
 
 @patch(
     "airflow.providers.openlineage.conf.custom_run_facets",
+    autospec=True,
     return_value={
         "unit.openlineage.utils.custom_facet_fixture.get_additional_test_facet",
     },
@@ -2453,7 +2455,7 @@ def test_get_user_provided_run_facets_with_return_value_as_none(mock_custom_face
                 dag=DAG("test-dag", schedule=None, start_date=datetime.datetime(2024, 7, 1)),
             ),
             state="running",
-            dag_version_id=mock.MagicMock(),
+            dag_version_id=uuid7(),
         )
     else:
         sample_ti = TaskInstance(
@@ -2470,6 +2472,7 @@ def test_get_user_provided_run_facets_with_return_value_as_none(mock_custom_face
 
 @patch(
     "airflow.providers.openlineage.conf.custom_run_facets",
+    autospec=True,
     return_value={
         "invalid_function",
         "unit.openlineage.utils.custom_facet_fixture.get_additional_test_facet",
@@ -2485,7 +2488,7 @@ def test_get_user_provided_run_facets_with_multiple_function_definition(mock_cus
                 dag=DAG("test-dag", schedule=None, start_date=datetime.datetime(2024, 7, 1)),
             ),
             state="running",
-            dag_version_id=mock.MagicMock(),
+            dag_version_id=uuid7(),
         )
     else:
         sample_ti = TaskInstance(
@@ -2504,6 +2507,7 @@ def test_get_user_provided_run_facets_with_multiple_function_definition(mock_cus
 
 @patch(
     "airflow.providers.openlineage.conf.custom_run_facets",
+    autospec=True,
     return_value={
         "unit.openlineage.utils.custom_facet_fixture.get_additional_test_facet",
         "unit.openlineage.utils.custom_facet_fixture.get_duplicate_test_facet_key",
@@ -2517,7 +2521,7 @@ def test_get_user_provided_run_facets_with_duplicate_facet_keys(mock_custom_face
                 dag=DAG("test-dag", schedule=None, start_date=datetime.datetime(2024, 7, 1)),
             ),
             state="running",
-            dag_version_id=mock.MagicMock(),
+            dag_version_id=uuid7(),
         )
     else:
         sample_ti = TaskInstance(
@@ -2535,6 +2539,7 @@ def test_get_user_provided_run_facets_with_duplicate_facet_keys(mock_custom_face
 
 @patch(
     "airflow.providers.openlineage.conf.custom_run_facets",
+    autospec=True,
     return_value={"invalid_function"},
 )
 def test_get_user_provided_run_facets_with_invalid_function_definition(mock_custom_facet_funcs):
@@ -2545,7 +2550,7 @@ def test_get_user_provided_run_facets_with_invalid_function_definition(mock_cust
                 dag=DAG("test-dag", schedule=None, start_date=datetime.datetime(2024, 7, 1)),
             ),
             state="running",
-            dag_version_id=mock.MagicMock(),
+            dag_version_id=uuid7(),
         )
     else:
         sample_ti = TaskInstance(
@@ -2561,6 +2566,7 @@ def test_get_user_provided_run_facets_with_invalid_function_definition(mock_cust
 
 @patch(
     "airflow.providers.openlineage.conf.custom_run_facets",
+    autospec=True,
     return_value={"providers.unit.openlineage.utils.custom_facet_fixture.return_type_is_not_dict"},
 )
 def test_get_user_provided_run_facets_with_wrong_return_type_function(mock_custom_facet_funcs):
@@ -2571,7 +2577,7 @@ def test_get_user_provided_run_facets_with_wrong_return_type_function(mock_custo
                 dag=DAG("test-dag", schedule=None, start_date=datetime.datetime(2024, 7, 1)),
             ),
             state="running",
-            dag_version_id=mock.MagicMock(),
+            dag_version_id=uuid7(),
         )
     else:
         sample_ti = TaskInstance(
@@ -2587,6 +2593,7 @@ def test_get_user_provided_run_facets_with_wrong_return_type_function(mock_custo
 
 @patch(
     "airflow.providers.openlineage.conf.custom_run_facets",
+    autospec=True,
     return_value={"providers.unit.openlineage.utils.custom_facet_fixture.get_custom_facet_throws_exception"},
 )
 def test_get_user_provided_run_facets_with_exception(mock_custom_facet_funcs):
@@ -2597,7 +2604,7 @@ def test_get_user_provided_run_facets_with_exception(mock_custom_facet_funcs):
                 dag=DAG("test-dag", schedule=None, start_date=datetime.datetime(2024, 7, 1)),
             ),
             state="running",
-            dag_version_id=mock.MagicMock(),
+            dag_version_id=uuid7(),
         )
     else:
         sample_ti = TaskInstance(
@@ -2614,7 +2621,7 @@ def test_get_user_provided_run_facets_with_exception(mock_custom_facet_funcs):
 def test_daginfo_timetable_summary():
     from airflow.timetables.simple import NullTimetable
 
-    dag = MagicMock()
+    dag = SimpleNamespace()
     # timetable is enough to get summary
     dag.timetable = NullTimetable()
     dag.timetable_summary = None
@@ -3234,7 +3241,7 @@ class TestDagRunInfoDeadlines:
         assert DagRunInfo.deadlines(dagrun) is None
 
     def test_dagrun_empty_deadlines(self):
-        dagrun = MagicMock()
+        dagrun = MagicMock(spec=["deadlines"])
         dagrun.deadlines = []
         assert DagRunInfo.deadlines(dagrun) is None
 
@@ -3251,7 +3258,7 @@ class TestDagRunInfoDeadlines:
         deadline.missed = False
         deadline.deadline_alert = alert
 
-        dagrun = MagicMock()
+        dagrun = MagicMock(spec=["deadlines"])
         dagrun.deadlines = [deadline]
 
         assert DagRunInfo.deadlines(dagrun) == {
@@ -3293,7 +3300,7 @@ class TestDagRunInfoDeadlines:
         d2.missed = False
         d2.deadline_alert = alert2
 
-        dagrun = MagicMock()
+        dagrun = MagicMock(spec=["deadlines"])
         dagrun.deadlines = [d1, d2]
 
         assert DagRunInfo.deadlines(dagrun) == {
@@ -3323,7 +3330,7 @@ class TestDagRunInfoDeadlines:
         deadline.missed = False
         type(deadline).deadline_alert = PropertyMock(side_effect=Exception("DB not available"))
 
-        dagrun = MagicMock()
+        dagrun = MagicMock(spec=["deadlines"])
         dagrun.deadlines = [deadline]
 
         assert DagRunInfo.deadlines(dagrun) == {
@@ -3349,7 +3356,7 @@ class TestDagRunInfoDeadlines:
         deadline.missed = True
         deadline.deadline_alert = alert
 
-        dagrun = MagicMock()
+        dagrun = MagicMock(spec=["deadlines"])
         dagrun.deadlines = [deadline]
 
         result = DagRunInfo.deadlines(dagrun)
@@ -3369,14 +3376,14 @@ class TestDagRunInfoDeadlines:
 
     def test_dagrun_deadlines_property_raises(self):
         """When accessing dagrun.deadlines itself raises, return None."""
-        dagrun = MagicMock()
+        dagrun = MagicMock(spec=["deadlines"])
         type(dagrun).deadlines = PropertyMock(side_effect=Exception("Session closed"))
 
         assert DagRunInfo.deadlines(dagrun) is None
 
     def test_dagrun_deadline_time_isoformat_raises(self):
         """When deadline_time.isoformat() raises, that deadline is skipped."""
-        bad_time = MagicMock()
+        bad_time = MagicMock(spec=datetime.datetime)
         bad_time.isoformat.side_effect = AttributeError("not a datetime")
 
         deadline = MagicMock(spec=["deadline_time", "missed", "deadline_alert"])
@@ -3384,7 +3391,7 @@ class TestDagRunInfoDeadlines:
         deadline.missed = False
         deadline.deadline_alert = None
 
-        dagrun = MagicMock()
+        dagrun = MagicMock(spec=["deadlines"])
         dagrun.deadlines = [deadline]
 
         assert DagRunInfo.deadlines(dagrun) is None
@@ -3392,7 +3399,7 @@ class TestDagRunInfoDeadlines:
     def test_dagrun_bad_deadline_skipped_others_preserved(self):
         """A failing deadline is skipped; valid siblings still appear."""
         bad_deadline = MagicMock(spec=["deadline_time", "missed", "deadline_alert"])
-        bad_time = MagicMock()
+        bad_time = MagicMock(spec=datetime.datetime)
         bad_time.isoformat.side_effect = TypeError("broken")
         bad_deadline.deadline_time = bad_time
         bad_deadline.missed = False
@@ -3403,7 +3410,7 @@ class TestDagRunInfoDeadlines:
         good_deadline.missed = True
         good_deadline.deadline_alert = None
 
-        dagrun = MagicMock()
+        dagrun = MagicMock(spec=["deadlines"])
         dagrun.deadlines = [bad_deadline, good_deadline]
 
         assert DagRunInfo.deadlines(dagrun) == {
@@ -3426,7 +3433,7 @@ class TestDagRunInfoDeadlines:
         deadline.missed = False
         deadline.deadline_alert = alert
 
-        dagrun = MagicMock()
+        dagrun = MagicMock(spec=["deadlines"])
         dagrun.deadlines = [deadline]
 
         result = DagRunInfo.deadlines(dagrun)
@@ -3441,7 +3448,7 @@ class TestDagRunInfoDeadlines:
 
 
 @pytest.mark.skipif(not AIRFLOW_V_3_0_PLUS, reason="Airflow 3 test")
-@patch.object(DagRun, "dag_versions", new_callable=PropertyMock)
+@patch.object(DagRun, "dag_versions", new_callable=PropertyMock, return_value=[])
 def test_dagrun_info_af3(mocked_dag_versions):
     from airflow.models.dag_version import DagVersion
     from airflow.utils.types import DagRunTriggeredByType
@@ -3596,7 +3603,7 @@ def test_taskinstance_info_af3():
         start_date=start_date,
     )
     runtime_ti.end_date = start_date + datetime.timedelta(seconds=12, milliseconds=345)
-    bundle_instance = MagicMock(version="bundle_version")
+    bundle_instance = SimpleNamespace(version="bundle_version")
     bundle_instance.name = "bundle_name"
     runtime_ti.bundle_instance = bundle_instance
     runtime_ti.max_tries = 3
@@ -3967,10 +3974,10 @@ def test_task_info_complete():
     assert result["retry_delay"] == "300.0 seconds"
 
 
-@patch("airflow.providers.openlineage.utils.utils.get_fully_qualified_class_name")
+@patch("airflow.providers.openlineage.utils.utils.get_fully_qualified_class_name", autospec=True)
 def test_get_operator_provider_version_exception_handling(mock_class_name):
     mock_class_name.side_effect = Exception("Test exception")
-    operator = MagicMock()
+    operator = EmptyOperator(task_id="test_task")
     assert get_operator_provider_version(operator) is None
 
 
@@ -3981,18 +3988,18 @@ def test_get_operator_provider_version_for_core_operator():
     assert result is None
 
 
-@patch("airflow.providers_manager.ProvidersManager")
+@patch("airflow.providers_manager.ProvidersManager", autospec=True)
 def test_get_operator_provider_version_for_provider_operator(mock_providers_manager):
     """Test that get_operator_provider_version returns version for provider operators."""
     # Mock ProvidersManager
-    mock_manager_instance = MagicMock()
+    mock_manager_instance = SimpleNamespace()
     mock_providers_manager.return_value = mock_manager_instance
 
     # Mock providers data
     mock_manager_instance.providers = {
-        "apache-airflow-providers-standard": MagicMock(version="1.2.0"),
-        "apache-airflow-providers-amazon": MagicMock(version="8.12.0"),
-        "apache-airflow-providers-google": MagicMock(version="10.5.0"),
+        "apache-airflow-providers-standard": SimpleNamespace(version="1.2.0"),
+        "apache-airflow-providers-amazon": SimpleNamespace(version="8.12.0"),
+        "apache-airflow-providers-google": SimpleNamespace(version="10.5.0"),
     }
 
     # Test with BashOperator (standard provider)
@@ -4001,15 +4008,15 @@ def test_get_operator_provider_version_for_provider_operator(mock_providers_mana
     assert result == "1.2.0"
 
 
-@patch("airflow.providers_manager.ProvidersManager")
+@patch("airflow.providers_manager.ProvidersManager", autospec=True)
 def test_get_operator_provider_version_provider_not_found(mock_providers_manager):
     """Test that get_operator_provider_version returns None when provider is not found."""
     # Mock ProvidersManager with no matching provider
-    mock_manager_instance = MagicMock()
+    mock_manager_instance = SimpleNamespace()
     mock_providers_manager.return_value = mock_manager_instance
     mock_manager_instance.providers = {
-        "apache-airflow-providers-amazon": MagicMock(version="8.12.0"),
-        "apache-airflow-providers-google": MagicMock(version="10.5.0"),
+        "apache-airflow-providers-amazon": SimpleNamespace(version="8.12.0"),
+        "apache-airflow-providers-google": SimpleNamespace(version="10.5.0"),
     }
 
     operator = BashOperator(task_id="test_task", bash_command="echo test")
@@ -4030,17 +4037,17 @@ def test_get_operator_provider_version_for_custom_operator():
     assert result is None
 
 
-@patch("airflow.providers_manager.ProvidersManager")
+@patch("airflow.providers_manager.ProvidersManager", autospec=True)
 def test_get_operator_provider_version_for_mapped_operator(mock_providers_manager):
     """Test that get_operator_provider_version works with mapped operators."""
     # Mock ProvidersManager
-    mock_manager_instance = MagicMock()
+    mock_manager_instance = SimpleNamespace()
     mock_providers_manager.return_value = mock_manager_instance
 
     # Mock providers data
     mock_manager_instance.providers = {
-        "apache-airflow-providers-standard": MagicMock(version="1.2.0"),
-        "apache-airflow-providers-amazon": MagicMock(version="8.12.0"),
+        "apache-airflow-providers-standard": SimpleNamespace(version="1.2.0"),
+        "apache-airflow-providers-amazon": SimpleNamespace(version="8.12.0"),
     }
 
     # Test with mapped BashOperator (standard provider)
@@ -4112,6 +4119,7 @@ class TestGetAirflowStateRunFacet:
 
     @patch(
         "airflow.providers.openlineage.utils.utils.DagRun.fetch_task_instances",
+        autospec=True,
         side_effect=Exception("db hiccup"),
     )
     def test_db_failure_returns_empty_facet(self, _mock_fetch):
@@ -4130,7 +4138,7 @@ def test_is_dag_run_asset_triggered_af3():
     """Test is_dag_run_asset_triggered for Airflow 3."""
     from airflow.models.dagrun import DagRunTriggeredByType
 
-    dag_run = MagicMock(triggered_by=DagRunTriggeredByType.ASSET)
+    dag_run = SimpleNamespace(triggered_by=DagRunTriggeredByType.ASSET)
 
     assert is_dag_run_asset_triggered(dag_run) is True
 
@@ -4143,7 +4151,7 @@ def test_is_dag_run_asset_triggered_af2():
     """Test is_dag_run_asset_triggered for Airflow 2."""
     from airflow.models.dagrun import DagRunType
 
-    dag_run = MagicMock(run_type=DagRunType.DATASET_TRIGGERED)
+    dag_run = SimpleNamespace(run_type=DagRunType.DATASET_TRIGGERED)
 
     assert is_dag_run_asset_triggered(dag_run) is True
 
@@ -4601,7 +4609,11 @@ def test_task_instance_info_has_no_loop_decision_for_other_tasks():
 def test_task_instance_info_has_attempt_id_and_region_only_in_a_region(stored, in_region):
     region_id = uuid4() if in_region else UUID(int=0)
     if stored:
-        ti = TaskInstance(task=MagicMock(), run_id="run_id", dag_version_id=uuid7())
+        ti = TaskInstance(
+            task=EmptyOperator(task_id="task", dag=DAG("test_dag")),
+            run_id="run_id",
+            dag_version_id=uuid7(),
+        )
     else:
         ti = SimpleNamespace(id=uuid7(), map_index=-1)
     ti.region_id = region_id
@@ -4632,7 +4644,9 @@ def test_stored_task_instance_in_loop_has_its_iteration():
 
 @pytest.mark.skipif(not AIRFLOW_V_3_4_PLUS, reason="Region identity requires Airflow 3.4")
 def test_task_instance_info_of_stored_instance_without_task_does_not_raise():
-    ti = TaskInstance(task=MagicMock(), run_id="run_id", dag_version_id=uuid7())
+    ti = TaskInstance(
+        task=EmptyOperator(task_id="task_id", dag=DAG("dag_id")), run_id="run_id", dag_version_id=uuid7()
+    )
     ti.dag_id = "dag_id"
     ti.task_id = "task_id"
     ti.region_id = uuid4()
@@ -4827,10 +4841,12 @@ def test_stored_regional_instance_without_its_task_is_placed_from_its_region(dag
 
 @pytest.mark.skipif(not AIRFLOW_V_3_4_PLUS, reason="Region identity requires Airflow 3.4")
 def test_placing_stored_instances_without_a_session_only_refuses_those_needing_their_region():
-    placed = TaskInstance(task=MagicMock(), dag_version_id=uuid7())
+    placed = TaskInstance(task=EmptyOperator(task_id="placed", dag=DAG("test_dag")), dag_version_id=uuid7())
     placed.region_id = UUID(int=0)
     placed.region_index = -1
-    unplaced = TaskInstance(task=MagicMock(), dag_version_id=uuid7())
+    unplaced = TaskInstance(
+        task=EmptyOperator(task_id="unplaced", dag=DAG("test_dag")), dag_version_id=uuid7()
+    )
     unplaced.region_id = uuid4()
     unplaced.region_index = 2
     unplaced.task = None
@@ -4908,7 +4924,9 @@ class TestExtractOlInfoFromAssetEvent:
         events = []
         tis = {}
         for region, task_id in [(root, "mapped"), (loop, "work"), (nested, "nested")]:
-            ti = tis[task_id] = TaskInstance(task=MagicMock(), dag_version_id=uuid7())
+            ti = tis[task_id] = TaskInstance(
+                task=EmptyOperator(task_id=task_id, dag=DAG(run.dag_id)), dag_version_id=uuid7()
+            )
             ti.dag_id = run.dag_id
             ti.task_id = task_id
             ti.run_id = run.run_id
@@ -4957,8 +4975,8 @@ class TestExtractOlInfoFromAssetEvent:
         """Test extraction from TaskInstance (priority 1)."""
         logical_date = datetime.datetime(2024, 1, 1, 12, 0, 0, tzinfo=datetime.UTC)
 
-        # Mock TaskInstance - using MagicMock without spec to avoid SQLAlchemy mapper inspection
-        ti = MagicMock()
+        # Task instance data without SQLAlchemy mapper inspection
+        ti = SimpleNamespace(id=uuid7())
         ti.dag_id = "source_dag"
         ti.task_id = "source_task"
         ti.try_number = 1
@@ -4966,12 +4984,12 @@ class TestExtractOlInfoFromAssetEvent:
         ti.region_id = UUID(int=0)
 
         # Mock DagRun
-        source_dr = MagicMock()
+        source_dr = SimpleNamespace()
         source_dr.logical_date = logical_date
         source_dr.run_after = None
 
         # Mock AssetEvent
-        asset_event = MagicMock()
+        asset_event = SimpleNamespace()
         asset_event.source_task_instance = ti
         asset_event.source_map_index = 0
         asset_event.source_dag_run = source_dr
@@ -4997,7 +5015,7 @@ class TestExtractOlInfoFromAssetEvent:
     def test_extract_ol_info_from_task_instance_no_logical_date(self):
         """Test extraction from TaskInstance without logical_date."""
         # Mock TaskInstance
-        ti = MagicMock()
+        ti = SimpleNamespace(id=uuid7())
         ti.dag_id = "source_dag"
         ti.task_id = "source_task"
         ti.try_number = 1
@@ -5005,12 +5023,12 @@ class TestExtractOlInfoFromAssetEvent:
         ti.region_id = UUID(int=0)
 
         # Mock DagRun with None logical_date
-        source_dr = MagicMock()
+        source_dr = SimpleNamespace()
         source_dr.logical_date = None
         source_dr.run_after = None
 
         # Mock AssetEvent
-        asset_event = MagicMock()
+        asset_event = SimpleNamespace()
         asset_event.source_task_instance = ti
         asset_event.source_map_index = 0
         asset_event.source_dag_run = source_dr
@@ -5032,7 +5050,7 @@ class TestExtractOlInfoFromAssetEvent:
         run_after = datetime.datetime(2024, 1, 1, 12, 0, 0, tzinfo=datetime.UTC)
 
         # Mock TaskInstance
-        ti = MagicMock()
+        ti = SimpleNamespace(id=uuid7())
         ti.dag_id = "source_dag"
         ti.task_id = "source_task"
         ti.try_number = 1
@@ -5040,12 +5058,12 @@ class TestExtractOlInfoFromAssetEvent:
         ti.region_id = UUID(int=0)
 
         # Mock DagRun with None logical_date but run_after set
-        source_dr = MagicMock()
+        source_dr = SimpleNamespace()
         source_dr.logical_date = None
         source_dr.run_after = run_after
 
         # Mock AssetEvent
-        asset_event = MagicMock()
+        asset_event = SimpleNamespace()
         asset_event.source_task_instance = ti
         asset_event.source_map_index = 0
         asset_event.source_dag_run = source_dr
@@ -5072,7 +5090,7 @@ class TestExtractOlInfoFromAssetEvent:
     def test_extract_ol_info_from_source_fields(self):
         """Test extraction from AssetEvent source fields (priority 2)."""
         # Mock AssetEvent without TaskInstance
-        asset_event = MagicMock()
+        asset_event = SimpleNamespace()
         asset_event.source_task_instance = None
         asset_event.source_dag_run = None
         asset_event.source_dag_id = "source_dag"
@@ -5090,7 +5108,7 @@ class TestExtractOlInfoFromAssetEvent:
     def test_extract_ol_info_from_extra(self):
         """Test extraction from asset_event.extra (priority 3)."""
         # Mock AssetEvent
-        asset_event = MagicMock()
+        asset_event = SimpleNamespace()
         asset_event.source_task_instance = None
         asset_event.source_dag_run = None
         asset_event.source_dag_id = None
@@ -5114,7 +5132,7 @@ class TestExtractOlInfoFromAssetEvent:
     def test_extract_ol_info_from_extra_no_run_id(self):
         """Test extraction from asset_event.extra without run_id."""
         # Mock AssetEvent
-        asset_event = MagicMock()
+        asset_event = SimpleNamespace()
         asset_event.source_task_instance = None
         asset_event.source_dag_run = None
         asset_event.source_dag_id = None
@@ -5136,7 +5154,7 @@ class TestExtractOlInfoFromAssetEvent:
     def test_extract_ol_info_from_extra_no_job_name(self):
         """Test extraction from asset_event.extra without job_name."""
         # Mock AssetEvent
-        asset_event = MagicMock()
+        asset_event = SimpleNamespace()
         asset_event.source_task_instance = None
         asset_event.source_dag_run = None
         asset_event.source_dag_id = None
@@ -5155,7 +5173,7 @@ class TestExtractOlInfoFromAssetEvent:
     def test_extract_ol_info_insufficient_info(self):
         """Test extraction when no information is available."""
         # Mock AssetEvent with no information
-        asset_event = MagicMock()
+        asset_event = SimpleNamespace()
         asset_event.source_task_instance = None
         asset_event.source_dag_run = None
         asset_event.source_dag_id = None
@@ -5176,11 +5194,11 @@ class TestGetOlJobDependenciesFromAssetEvents:
 
         assert result == []
 
-    @patch("airflow.providers.openlineage.utils.utils._extract_ol_info_from_asset_event")
+    @patch("airflow.providers.openlineage.utils.utils._extract_ol_info_from_asset_event", autospec=True)
     def test_get_ol_job_dependencies_with_events(self, mock_extract):
         """Test extraction and deduplication of asset events."""
         # Mock asset events
-        asset_event1 = MagicMock()
+        asset_event1 = SimpleNamespace()
         asset_event1.source_task_instance = None
         asset_event1.id = 1
         asset_event1.source_run_id = "run1"
@@ -5190,7 +5208,7 @@ class TestGetOlJobDependenciesFromAssetEvents:
         asset_event1.extra = {}
         asset_event1.partition_key = None
 
-        asset_event2 = MagicMock()
+        asset_event2 = SimpleNamespace()
         asset_event2.source_task_instance = None
         asset_event2.id = 2
         asset_event2.source_run_id = "run2"
@@ -5249,11 +5267,11 @@ class TestGetOlJobDependenciesFromAssetEvents:
             },
         ]
 
-    @patch("airflow.providers.openlineage.utils.utils._extract_ol_info_from_asset_event")
+    @patch("airflow.providers.openlineage.utils.utils._extract_ol_info_from_asset_event", autospec=True)
     def test_get_ol_job_dependencies_deduplication(self, mock_extract):
         """Test deduplication of duplicate asset events."""
         # Mock asset events
-        asset_event1 = MagicMock()
+        asset_event1 = SimpleNamespace()
         asset_event1.source_task_instance = None
         asset_event1.id = 1
         asset_event1.source_run_id = "run1"
@@ -5263,7 +5281,7 @@ class TestGetOlJobDependenciesFromAssetEvents:
         asset_event1.extra = {}
         asset_event1.partition_key = None
 
-        asset_event2 = MagicMock()
+        asset_event2 = SimpleNamespace()
         asset_event2.source_task_instance = None
         asset_event2.id = 2
         asset_event2.source_run_id = "run2"
@@ -5308,11 +5326,11 @@ class TestGetOlJobDependenciesFromAssetEvents:
             }
         ]
 
-    @patch("airflow.providers.openlineage.utils.utils._extract_ol_info_from_asset_event")
+    @patch("airflow.providers.openlineage.utils.utils._extract_ol_info_from_asset_event", autospec=True)
     def test_get_ol_job_dependencies_insufficient_info(self, mock_extract):
         """Test handling when extraction returns None."""
         # Mock asset event
-        asset_event = MagicMock()
+        asset_event = SimpleNamespace()
         asset_event.source_task_instance = None
         asset_event.id = 1
 
@@ -5332,7 +5350,10 @@ class TestGetDagJobDependencyFacet:
     to test the full flow of facet generation including event processing and facet building.
     """
 
-    @patch("airflow.providers.openlineage.utils.utils._get_eagerly_loaded_dagrun_consumed_asset_events")
+    @patch(
+        "airflow.providers.openlineage.utils.utils._get_eagerly_loaded_dagrun_consumed_asset_events",
+        autospec=True,
+    )
     def test_get_dag_job_dependency_facet_no_events(self, mock_get_events):
         """Test when no asset events are found."""
         mock_get_events.return_value = []
@@ -5342,7 +5363,10 @@ class TestGetDagJobDependencyFacet:
         assert result == {}
         mock_get_events.assert_called_once_with("test_dag", "test_run_id")
 
-    @patch("airflow.providers.openlineage.utils.utils._get_eagerly_loaded_dagrun_consumed_asset_events")
+    @patch(
+        "airflow.providers.openlineage.utils.utils._get_eagerly_loaded_dagrun_consumed_asset_events",
+        autospec=True,
+    )
     def test_get_dag_job_dependency_facet_exception_handling(self, mock_get_events):
         """Test exception handling in get_dag_job_dependency_facet."""
         mock_get_events.side_effect = Exception("Database error")
@@ -5351,11 +5375,14 @@ class TestGetDagJobDependencyFacet:
 
         assert result == {}
 
-    @patch("airflow.providers.openlineage.utils.utils._get_eagerly_loaded_dagrun_consumed_asset_events")
+    @patch(
+        "airflow.providers.openlineage.utils.utils._get_eagerly_loaded_dagrun_consumed_asset_events",
+        autospec=True,
+    )
     def test_get_dag_job_dependency_facet_insufficient_info_skipped(self, mock_get_events):
         """Test that events with insufficient info are skipped."""
         # Create an event with no usable information
-        asset_event = MagicMock()
+        asset_event = SimpleNamespace()
         asset_event.source_task_instance = None
         asset_event.source_dag_run = None
         asset_event.source_dag_id = None
@@ -5374,24 +5401,27 @@ class TestGetDagJobDependencyFacet:
 
         assert result == {}
 
-    @patch("airflow.providers.openlineage.utils.utils._get_eagerly_loaded_dagrun_consumed_asset_events")
+    @patch(
+        "airflow.providers.openlineage.utils.utils._get_eagerly_loaded_dagrun_consumed_asset_events",
+        autospec=True,
+    )
     def test_get_dag_job_dependency_facet_with_events(self, mock_get_events):
         """Test facet generation with asset events - tests full flow."""
         logical_date = datetime.datetime(2024, 1, 1, 12, 0, 0, tzinfo=datetime.UTC)
 
         # Create mock asset events with source TaskInstance (priority 1 source)
-        ti1 = MagicMock()
+        ti1 = SimpleNamespace(id=uuid7())
         ti1.dag_id = "source_dag1"
         ti1.task_id = "source_task1"
         ti1.try_number = 1
         ti1.map_index = 0
         ti1.region_id = UUID(int=0)
 
-        source_dr1 = MagicMock()
+        source_dr1 = SimpleNamespace()
         source_dr1.logical_date = logical_date
         source_dr1.run_after = None
 
-        asset_event1 = MagicMock()
+        asset_event1 = SimpleNamespace()
         asset_event1.source_task_instance = ti1
         asset_event1.source_map_index = 0
         asset_event1.source_dag_run = source_dr1
@@ -5406,7 +5436,7 @@ class TestGetDagJobDependencyFacet:
         asset_event1.partition_key = None
 
         # Second event with source fields (priority 2 source, no run_id)
-        asset_event2 = MagicMock()
+        asset_event2 = SimpleNamespace()
         asset_event2.source_task_instance = None
         asset_event2.source_dag_run = None
         asset_event2.source_dag_id = "source_dag2"
@@ -5470,24 +5500,27 @@ class TestGetDagJobDependencyFacet:
             }
         ]
 
-    @patch("airflow.providers.openlineage.utils.utils._get_eagerly_loaded_dagrun_consumed_asset_events")
+    @patch(
+        "airflow.providers.openlineage.utils.utils._get_eagerly_loaded_dagrun_consumed_asset_events",
+        autospec=True,
+    )
     def test_get_dag_job_dependency_facet_deduplication(self, mock_get_events):
         """Test that duplicate asset events from same job/run are deduplicated."""
         logical_date = datetime.datetime(2024, 1, 1, 12, 0, 0, tzinfo=datetime.UTC)
 
         # Create two events from the same source TI (should be deduplicated)
-        ti = MagicMock()
+        ti = SimpleNamespace(id=uuid7())
         ti.dag_id = "source_dag"
         ti.task_id = "source_task"
         ti.try_number = 1
         ti.map_index = 0
         ti.region_id = UUID(int=0)
 
-        source_dr = MagicMock()
+        source_dr = SimpleNamespace()
         source_dr.logical_date = logical_date
         source_dr.run_after = None
 
-        asset_event1 = MagicMock()
+        asset_event1 = SimpleNamespace()
         asset_event1.source_task_instance = ti
         asset_event1.source_map_index = 0
         asset_event1.source_dag_run = source_dr
@@ -5501,7 +5534,7 @@ class TestGetDagJobDependencyFacet:
         asset_event1.uri = "s3://bucket/file1"
         asset_event1.partition_key = None
 
-        asset_event2 = MagicMock()
+        asset_event2 = SimpleNamespace()
         asset_event2.source_task_instance = ti  # Same TI
         asset_event2.source_map_index = 0
         asset_event2.source_dag_run = source_dr  # Same DR
@@ -5560,7 +5593,7 @@ class TestGetDagJobDependencyFacet:
 
 
 def test_get_dag_run_dag_and_task_from_ti_af3():
-    ti = MagicMock()
+    ti = MagicMock(spec=["get_template_context"])
     ti.get_template_context.return_value = {
         "dag_run": mock.sentinel.dr,
         "dag": mock.sentinel.dag,
@@ -5575,9 +5608,9 @@ def test_get_dag_run_dag_and_task_from_ti_af3():
 
 
 def test_get_dag_run_dag_and_task_from_ti_af2():
-    ti = MagicMock()
+    ti = MagicMock(spec=["get_template_context", "dag_run", "task"])
     ti.dag_run = mock.sentinel.dr
-    ti.task = MagicMock(dag=mock.sentinel.dag)
+    ti.task = SimpleNamespace(dag=mock.sentinel.dag)
     expected_task = ti.task
     with patch(f"{_UTILS}.AIRFLOW_V_3_0_PLUS", False):
         assert get_dag_run_dag_and_task_from_ti(ti) == (
@@ -5588,25 +5621,25 @@ def test_get_dag_run_dag_and_task_from_ti_af2():
     ti.get_template_context.assert_not_called()
 
 
-@patch(f"{_UTILS}.get_processing_engine_facet", return_value={"processing_engine": "pe"})
-@patch(f"{_UTILS}.get_airflow_debug_facet", return_value={"debug": "d"})
-@patch(f"{_UTILS}.get_airflow_run_facet", return_value={"airflow": "af"})
-@patch(f"{_UTILS}.get_task_parent_run_facet", return_value={"parent": "p"})
-@patch(f"{_UTILS}.get_user_provided_run_facets", return_value={"user": "u"})
+@patch(f"{_UTILS}.get_processing_engine_facet", autospec=True, return_value={"processing_engine": "pe"})
+@patch(f"{_UTILS}.get_airflow_debug_facet", autospec=True, return_value={"debug": "d"})
+@patch(f"{_UTILS}.get_airflow_run_facet", autospec=True, return_value={"airflow": "af"})
+@patch(f"{_UTILS}.get_task_parent_run_facet", autospec=True, return_value={"parent": "p"})
+@patch(f"{_UTILS}.get_user_provided_run_facets", autospec=True, return_value={"user": "u"})
 def test_build_task_event_run_facets_composes_all_sections(
     mock_user, mock_parent, mock_airflow, mock_debug, mock_pe
 ):
-    dag = MagicMock(dag_id="my_dag")
-    dag_run = MagicMock(
+    dag = SimpleNamespace(dag_id="my_dag")
+    dag_run = SimpleNamespace(
         conf={"k": "v"},
         data_interval_start=datetime.datetime(2024, 1, 1, tzinfo=datetime.UTC),
         data_interval_end=datetime.datetime(2024, 1, 2, tzinfo=datetime.UTC),
     )
     facets = build_task_event_run_facets(
-        task_instance=MagicMock(),
+        task_instance=SimpleNamespace(dag_id="my_dag", task_id="task"),
         dag_run=dag_run,
         dag=dag,
-        task=MagicMock(),
+        task=EmptyOperator(task_id="task"),
         task_uuid="uuid",
         ti_state=TaskInstanceState.RUNNING,
         parent_run_id="pid",
@@ -5618,18 +5651,18 @@ def test_build_task_event_run_facets_composes_all_sections(
     assert facets["nominalTime"].nominalEndTime == "2024-01-02T00:00:00+00:00"
 
 
-@patch(f"{_UTILS}.get_processing_engine_facet", return_value={})
-@patch(f"{_UTILS}.get_airflow_debug_facet", return_value={})
-@patch(f"{_UTILS}.get_airflow_run_facet", return_value={})
-@patch(f"{_UTILS}.get_task_parent_run_facet", return_value={})
-@patch(f"{_UTILS}.get_user_provided_run_facets", return_value={})
+@patch(f"{_UTILS}.get_processing_engine_facet", autospec=True, return_value={})
+@patch(f"{_UTILS}.get_airflow_debug_facet", autospec=True, return_value={})
+@patch(f"{_UTILS}.get_airflow_run_facet", autospec=True, return_value={})
+@patch(f"{_UTILS}.get_task_parent_run_facet", autospec=True, return_value={})
+@patch(f"{_UTILS}.get_user_provided_run_facets", autospec=True, return_value={})
 def test_build_task_event_run_facets_omits_nominal_time_when_missing(*_):
-    dag_run = MagicMock(conf={}, data_interval_start=None, data_interval_end=None)
+    dag_run = SimpleNamespace(conf={}, data_interval_start=None, data_interval_end=None)
     facets = build_task_event_run_facets(
-        task_instance=MagicMock(),
+        task_instance=SimpleNamespace(dag_id="my_dag", task_id="task"),
         dag_run=dag_run,
-        dag=MagicMock(dag_id="d"),
-        task=MagicMock(),
+        dag=SimpleNamespace(dag_id="d"),
+        task=EmptyOperator(task_id="task"),
         task_uuid="uuid",
         ti_state=TaskInstanceState.RUNNING,
         parent_run_id="pid",
@@ -5637,17 +5670,17 @@ def test_build_task_event_run_facets_omits_nominal_time_when_missing(*_):
     assert "nominalTime" not in facets
 
 
-@patch(f"{_UTILS}.get_processing_engine_facet", return_value={})
-@patch(f"{_UTILS}.get_airflow_debug_facet", return_value={})
-@patch(f"{_UTILS}.get_airflow_run_facet", return_value={})
-@patch(f"{_UTILS}.get_task_parent_run_facet", return_value={"parent": "internal"})
-@patch(f"{_UTILS}.get_user_provided_run_facets", return_value={})
+@patch(f"{_UTILS}.get_processing_engine_facet", autospec=True, return_value={})
+@patch(f"{_UTILS}.get_airflow_debug_facet", autospec=True, return_value={})
+@patch(f"{_UTILS}.get_airflow_run_facet", autospec=True, return_value={})
+@patch(f"{_UTILS}.get_task_parent_run_facet", autospec=True, return_value={"parent": "internal"})
+@patch(f"{_UTILS}.get_user_provided_run_facets", autospec=True, return_value={})
 def test_build_task_event_run_facets_internals_win_over_additional(*_):
     facets = build_task_event_run_facets(
-        task_instance=MagicMock(),
-        dag_run=MagicMock(conf={}, data_interval_start=None),
-        dag=MagicMock(dag_id="d"),
-        task=MagicMock(),
+        task_instance=SimpleNamespace(dag_id="my_dag", task_id="task"),
+        dag_run=SimpleNamespace(conf={}, data_interval_start=None),
+        dag=SimpleNamespace(dag_id="d"),
+        task=EmptyOperator(task_id="task"),
         task_uuid="uuid",
         ti_state=TaskInstanceState.RUNNING,
         parent_run_id="pid",
@@ -5660,13 +5693,13 @@ def test_build_task_event_run_facets_internals_win_over_additional(*_):
 def _job_task(**kw):
     defaults = dict(owner="alice", doc=None, doc_md=None, doc_json=None, doc_yaml=None, doc_rst=None)
     defaults.update(kw)
-    return MagicMock(**defaults)
+    return SimpleNamespace(**defaults)
 
 
 def _job_dag(**kw):
     defaults = dict(owner="dag_owner", tags=[], doc_md=None, description=None)
     defaults.update(kw)
-    return MagicMock(**defaults)
+    return SimpleNamespace(**defaults)
 
 
 def test_build_task_event_job_facets_prefers_task_doc_over_dag_doc():
@@ -5885,7 +5918,7 @@ class TestGetRuntimeOutletAssets:
             ctx = {}
         else:
             ctx = {"outlet_events": _FakeOutletEvents(outlet_events)}
-        ti.get_template_context = MagicMock(return_value=ctx)
+        ti.get_template_context.return_value = ctx
         return ti, _FakeRuntimeTI
 
     def test_returns_empty_on_non_runtime_task_instance(self):
@@ -5899,7 +5932,7 @@ class TestGetRuntimeOutletAssets:
     def test_returns_empty_on_af2(self):
         """When the version gate is off the function must bail before any imports."""
         with mock.patch("airflow.providers.openlineage.utils.utils.AIRFLOW_V_3_0_PLUS", False):
-            assert get_runtime_outlet_assets(MagicMock()) == []
+            assert get_runtime_outlet_assets(mock.sentinel.task_instance) == []
 
     def test_returns_empty_when_outlet_events_missing_from_context(self):
         ti, fake_cls = self._make_runtime_ti(outlet_events=None)
@@ -5919,7 +5952,7 @@ class TestGetRuntimeOutletAssets:
         from airflow.sdk.definitions.asset import AssetAliasEvent, AssetUniqueKey
 
         alias = AssetAlias("my-alias")
-        accessor = MagicMock()
+        accessor = SimpleNamespace()
         accessor.asset_alias_events = [
             AssetAliasEvent(
                 source_alias_name="my-alias",
@@ -5952,7 +5985,7 @@ class TestGetRuntimeOutletAssets:
         from airflow.sdk.definitions.asset import AssetAliasEvent, AssetUniqueKey
 
         alias = AssetAlias("collision")
-        accessor = MagicMock()
+        accessor = SimpleNamespace()
         accessor.asset_alias_events = [
             AssetAliasEvent(
                 source_alias_name="collision",
@@ -5972,7 +6005,7 @@ class TestGetRuntimeOutletAssets:
     def test_collects_dynamic_asset_event(self):
         """``outlet_events[Asset].extra = {...}`` → ``(Asset, None)`` pair."""
         asset_key = Asset(uri="s3://bucket/dyn.txt")
-        accessor = MagicMock()
+        accessor = SimpleNamespace()
         accessor.extra = {"row_count": 42}
         # No asset_alias_events path for a non-alias accessor.
         accessor.asset_alias_events = []
@@ -5993,7 +6026,7 @@ class TestGetRuntimeOutletAssets:
     def test_skips_asset_keys_without_extra(self):
         """Static outlets with no runtime-emitted extra must not appear as dynamic events."""
         asset_key = Asset(uri="s3://bucket/static.txt")
-        accessor = MagicMock()
+        accessor = SimpleNamespace()
         accessor.extra = {}
         accessor.asset_alias_events = []
 
@@ -6019,7 +6052,7 @@ class TestGetRuntimeOutletAssets:
         # Static outlet declares its own extra at DAG definition time.
         asset_key = Asset(uri="s3://bucket/static.txt", extra={"static_key": "static_value"})
         # Accessor mirrors production behavior: `extra={}` at construction, unchanged.
-        accessor = MagicMock()
+        accessor = SimpleNamespace()
         accessor.extra = {}
         accessor.asset_alias_events = []
 
@@ -6036,7 +6069,7 @@ class TestGetRuntimeOutletAssets:
         from airflow.sdk.definitions.asset import AssetAliasEvent, AssetUniqueKey
 
         alias = AssetAlias("my-alias")
-        alias_accessor = MagicMock()
+        alias_accessor = SimpleNamespace()
         # ``dest_asset_extra`` is required on 3.1.4+ / 3.2+ and doesn't exist at all on
         # older 3.x — build the kwargs conditionally so the test works across versions.
         event_kwargs: dict = {
@@ -6048,7 +6081,7 @@ class TestGetRuntimeOutletAssets:
             event_kwargs["dest_asset_extra"] = {}
         alias_accessor.asset_alias_events = [AssetAliasEvent(**event_kwargs)]
         asset_key = Asset(uri="s3://b/dyn.txt")
-        dyn_accessor = MagicMock()
+        dyn_accessor = SimpleNamespace()
         dyn_accessor.extra = {"y": 2}
         dyn_accessor.asset_alias_events = []
 
@@ -6390,14 +6423,14 @@ def test_task_instance_info_start_date_of_task_resumed_from_deferral(
     assert info["end_date"] == "2024-06-01T12:00:09+00:00"
 
 
-@patch("airflow.providers.openlineage.utils.utils.get_runtime_outlet_assets", return_value=[])
+@patch("airflow.providers.openlineage.utils.utils.get_runtime_outlet_assets", autospec=True, return_value=[])
 def test_get_airflow_run_facet_passes_end_date_to_task_instance_facet(mock_get_runtime):
     task = BashOperator(task_id="t", bash_command="echo 1")
     ti = SimpleNamespace(id=uuid7(), map_index=-1, start_date=_DURATION_START)
 
     facet = get_airflow_run_facet(
-        MagicMock(),
-        MagicMock(),
+        SimpleNamespace(dag_id="test_dag", run_id="test_run"),
+        DAG("test_dag"),
         ti,
         task,
         "task_uuid",
@@ -6407,18 +6440,18 @@ def test_get_airflow_run_facet_passes_end_date_to_task_instance_facet(mock_get_r
     assert facet.taskInstance["duration"] == 4.0
 
 
-@patch("airflow.providers.openlineage.utils.utils.get_runtime_outlet_assets")
-@patch("airflow.providers.openlineage.conf.include_full_task_info")
-def test_get_airflow_run_facet_plumbs_runtime_assets(mock_include_full, mock_get_runtime):
+@patch("airflow.providers.openlineage.utils.utils.get_runtime_outlet_assets", autospec=True)
+def test_get_airflow_run_facet_plumbs_runtime_assets(mock_get_runtime):
     """``get_airflow_run_facet`` must pipe runtime outlets into TaskInfo's outlets."""
-    mock_include_full.return_value = False
     dyn = Asset(uri="s3://bucket/dynamic.txt", extra={"row_count": 7})
     mock_get_runtime.return_value = [(dyn, None)]
 
     task = BashOperator(task_id="t", bash_command="echo 1", outlets=[])
-    ti = MagicMock()
+    ti = SimpleNamespace(id=uuid7(), map_index=-1)
 
-    facet = get_airflow_run_facet(MagicMock(), MagicMock(), ti, task, MagicMock())
+    facet = get_airflow_run_facet(
+        SimpleNamespace(dag_id="test_dag", run_id="test_run"), DAG("test_dag"), ti, task, "task_uuid"
+    )
 
     mock_get_runtime.assert_called_once_with(ti)
     assert facet["airflow"].task["outlets"] == (
@@ -6426,19 +6459,25 @@ def test_get_airflow_run_facet_plumbs_runtime_assets(mock_include_full, mock_get
     )
 
 
-@patch("airflow.providers.openlineage.utils.utils.get_runtime_outlet_assets")
-@patch("airflow.providers.openlineage.conf.include_full_task_info")
-def test_get_airflow_run_facet_plumbs_runtime_assets_full(mock_include_full, mock_get_runtime):
+@patch("airflow.providers.openlineage.utils.utils.get_runtime_outlet_assets", autospec=True)
+def test_get_airflow_run_facet_plumbs_runtime_assets_full(mock_get_runtime):
     """Same plumbing must work for TaskInfoComplete when include_full_task_info=True."""
-    mock_include_full.return_value = True
     dyn = Asset(uri="s3://bucket/dynamic.txt", extra={"x": 1})
     mock_get_runtime.return_value = [(dyn, None)]
 
     task = BashOperator(task_id="t", bash_command="echo 1", outlets=[])
-    facet = get_airflow_run_facet(MagicMock(), MagicMock(), MagicMock(), task, MagicMock())
+    facet = get_airflow_run_facet(
+        SimpleNamespace(dag_id="test_dag", run_id="test_run"),
+        DAG("test_dag"),
+        SimpleNamespace(id=uuid7(), map_index=-1),
+        task,
+        "task_uuid",
+        include_full_task_info=True,
+    )
     assert facet["airflow"].task["outlets"] == (
         "[{'uri': 's3://bucket/dynamic.txt', 'extra': {'x': 1}, 'type': 'asset_event'}]"
     )
+    assert facet["airflow"].task["bash_command"] == "echo 1"
 
 
 class TestTranslateAirflowAsset:
@@ -6456,23 +6495,24 @@ class TestTranslateAirflowAsset:
         from openlineage.client.event_v2 import Dataset
 
         expected = Dataset(namespace="s3://bucket", name="dir/file.txt")
-        fake_pm = MagicMock()
+        fake_pm = SimpleNamespace()
         fake_pm.asset_to_openlineage_converters = {"s3": lambda asset, ctx: expected}
 
         # Use a mocked asset so we don't depend on an ``s3`` URI normalizer being registered.
-        asset = MagicMock()
+        asset = SimpleNamespace()
         asset.normalized_uri = "s3://bucket/dir/file.txt"
         asset.extra = {}
 
         with mock.patch(
             "airflow.providers.openlineage.utils.utils._get_providers_manager_instance",
+            autospec=True,
             return_value=fake_pm,
         ):
             result = translate_airflow_asset(asset, None)
         assert result == expected
 
     def test_none_when_normalized_uri_empty(self):
-        asset = MagicMock()
+        asset = SimpleNamespace()
         asset.normalized_uri = None
         assert translate_airflow_asset(asset, None) is None
 
@@ -6496,16 +6536,17 @@ class TestTranslateAirflowAsset:
         def _boom(*args, **kwargs):
             raise RuntimeError("converter blew up")
 
-        fake_pm = MagicMock()
+        fake_pm = SimpleNamespace()
         fake_pm.asset_to_openlineage_converters = {"s3": _boom}
 
         # Mocked asset — see note in ``test_known_scheme_returns_ol_dataset``.
-        asset = MagicMock()
+        asset = SimpleNamespace()
         asset.normalized_uri = "s3://bucket/key"
         asset.extra = {}
 
         with mock.patch(
             "airflow.providers.openlineage.utils.utils._get_providers_manager_instance",
+            autospec=True,
             return_value=fake_pm,
         ):
             assert translate_airflow_asset(asset, None) is None
@@ -6521,7 +6562,7 @@ class TestNextQueryCounterFromContext:
             if AIRFLOW_V_3_0_PLUS
             else "airflow.operators.python.get_current_context"
         )
-        with mock.patch(context_path, return_value=fake_context):
+        with mock.patch(context_path, autospec=True, return_value=fake_context):
             assert next_query_counter_from_context() == "1"
             assert next_query_counter_from_context() == "2"
             assert next_query_counter_from_context() == "3"
@@ -6539,10 +6580,10 @@ class TestNextQueryCounterFromContext:
             if AIRFLOW_V_3_0_PLUS
             else "airflow.operators.python.get_current_context"
         )
-        with mock.patch(context_path, return_value=ctx_a):
+        with mock.patch(context_path, autospec=True, return_value=ctx_a):
             assert next_query_counter_from_context() == "1"
             assert next_query_counter_from_context() == "2"
-        with mock.patch(context_path, return_value=ctx_b):
+        with mock.patch(context_path, autospec=True, return_value=ctx_b):
             assert next_query_counter_from_context() == "1"
 
     def test_returns_random_suffix_and_warns_when_no_context(self, caplog):
@@ -6557,7 +6598,7 @@ class TestNextQueryCounterFromContext:
             else "airflow.operators.python.get_current_context"
         )
         with (
-            mock.patch(context_path, side_effect=RuntimeError("no context")),
+            mock.patch(context_path, autospec=True, side_effect=RuntimeError("no context")),
             caplog.at_level(logging.INFO),
         ):
             first = next_query_counter_from_context()

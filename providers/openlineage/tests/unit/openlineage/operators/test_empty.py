@@ -20,6 +20,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from airflow.models.taskinstance import TaskInstance
 from airflow.providers.openlineage.extractors.base import OperatorLineage
 from airflow.providers.openlineage.operators.empty import EmptyOperator
 
@@ -27,7 +28,7 @@ from airflow.providers.openlineage.operators.empty import EmptyOperator
 def test_execute_returns_none_and_does_not_raise():
     op = EmptyOperator(task_id="empty")
     # Calling execute should do nothing and return None
-    result = op.execute(Mock())
+    result = op.execute({})
     assert result is None
 
 
@@ -44,11 +45,11 @@ def test_openlineage_facets_methods_return_operator_lineage(method_name, use_tas
     method = getattr(op, method_name)
     # Invoke with or without a mock for task_instance
     if use_task_instance:
-        facets = method(Mock())
+        facets = method(Mock(spec=TaskInstance))
     else:
         facets = method()
     # Should return an OperatorLineage instance
     assert isinstance(facets, OperatorLineage)
     # Each call returns a fresh instance
-    second_call = method(Mock()) if use_task_instance else method()
+    second_call = method(Mock(spec=TaskInstance)) if use_task_instance else method()
     assert facets is not second_call

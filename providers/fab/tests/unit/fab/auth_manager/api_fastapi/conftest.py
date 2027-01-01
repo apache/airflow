@@ -89,5 +89,5 @@ def real_app_client():
         auth_manager = create_auth_manager()
         app = auth_manager.get_fastapi_app()
         app.dependency_overrides[get_user_dep] = lambda: types.SimpleNamespace(id=1, username="tester")
-        with patch.object(auth_manager, "is_authorized_custom_view", return_value=True):
+        with patch.object(auth_manager, "is_authorized_custom_view", autospec=True, return_value=True):
             yield auth_manager, TestClient(app)

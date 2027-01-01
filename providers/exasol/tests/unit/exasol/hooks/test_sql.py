@@ -20,23 +20,18 @@ from __future__ import annotations
 
 from typing import Any
 from unittest import mock
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import pytest
+from pyexasol import ExaConnection, ExaStatement
 
 from airflow.models import Connection
-from airflow.providers.common.sql.hooks.handlers import fetch_all_handler
-from airflow.providers.exasol.hooks.exasol import ExasolHook
+from airflow.providers.exasol.hooks.exasol import ExasolHook, exasol_fetch_all_handler
 
 TASK_ID = "sql-operator"
 HOST = "host"
 DEFAULT_CONN_ID = "exasol_default"
 PASSWORD = "password"
-
-
-class ExasolHookForTests(ExasolHook):
-    conn_name_attr = "exasol_conn_id"
-    get_conn = MagicMock(name="conn")
 
 
 @pytest.fixture(autouse=True)
@@ -261,19 +256,25 @@ def test_query(
     hook_descriptions,
     hook_results,
 ):
-    with patch("airflow.providers.exasol.hooks.exasol.ExasolHook.get_conn") as mock_conn:
+    with patch("airflow.providers.exasol.hooks.exasol.ExasolHook.get_conn", autospec=True) as mock_get_conn:
+        mock_conn = mock.Mock(spec=ExaConnection, attr={"autocommit": False})
+        mock_get_conn.return_value = mock_conn
         cursors = []
         for index in range(len(cursor_descriptions)):
             cur = mock.MagicMock(
-                rowcount=lambda _idx=index: len(cursor_results[_idx]),
+                spec=ExaStatement,
+                result_type="resultSet",
             )
+            cur.rowcount.return_value = len(cursor_results[index])
             cur.columns.return_value = get_columns(cursor_descriptions[index])
             cur.fetchall.return_value = cursor_results[index]
             cursors.append(cur)
         mock_conn.execute.side_effect = cursors
-        mock_conn.return_value = mock_conn
         results = exasol_hook.run(
-            sql=sql, handler=fetch_all_handler, return_last=return_last, split_statements=split_statements
+            sql=sql,
+            handler=exasol_fetch_all_handler,
+            return_last=return_last,
+            split_statements=split_statements,
         )
 
         assert exasol_hook.descriptions == hook_descriptions
@@ -291,7 +292,6 @@ def test_query(
     ],
 )
 def test_no_query(empty_statement):
-    dbapi_hook = ExasolHookForTests()
-    dbapi_hook.get_conn.return_value.cursor.rowcount = lambda: 0
+    dbapi_hook = ExasolHook()
     with pytest.raises(ValueError, match="List of SQL statements is empty"):
         dbapi_hook.run(sql=empty_statement)

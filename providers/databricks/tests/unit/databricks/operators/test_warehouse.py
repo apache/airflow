@@ -138,10 +138,15 @@ class TestDatabricksStartWarehouseOperator:
         ["STARTING", "STOPPED"],
         ids=["transitioning", "stale-stopped"],
     )
-    @mock.patch("airflow.providers.databricks.operators.warehouse.time.sleep")
-    @mock.patch.object(DatabricksStartWarehouseOperator, "_hook", new_callable=mock.PropertyMock)
+    @mock.patch("airflow.providers.databricks.operators.warehouse.time.sleep", autospec=True)
+    @mock.patch.object(
+        DatabricksStartWarehouseOperator,
+        "_hook",
+        new_callable=mock.PropertyMock,
+        return_value=mock.sentinel.warehouse_hook,
+    )
     def test_starts_then_waits_until_running(self, mock_hook_property, mock_sleep, first_polled_state):
-        hook = mock.MagicMock(spec=DatabricksHook)
+        hook = mock.Mock(spec=DatabricksHook)
         mock_hook_property.return_value = hook
         hook.get_warehouse_state.side_effect = [
             WarehouseState("STOPPED"),
@@ -160,9 +165,14 @@ class TestDatabricksStartWarehouseOperator:
         assert hook.get_warehouse_state.call_count == 3
         mock_sleep.assert_called_once_with(0)
 
-    @mock.patch.object(DatabricksStartWarehouseOperator, "_hook", new_callable=mock.PropertyMock)
+    @mock.patch.object(
+        DatabricksStartWarehouseOperator,
+        "_hook",
+        new_callable=mock.PropertyMock,
+        return_value=mock.sentinel.warehouse_hook,
+    )
     def test_skips_start_when_already_running(self, mock_hook_property):
-        hook = mock.MagicMock(spec=DatabricksHook)
+        hook = mock.Mock(spec=DatabricksHook)
         mock_hook_property.return_value = hook
         hook.get_warehouse_state.return_value = WarehouseState("RUNNING")
         operator = DatabricksStartWarehouseOperator(task_id=TASK_ID, warehouse_id=WAREHOUSE_ID)
@@ -172,9 +182,14 @@ class TestDatabricksStartWarehouseOperator:
         hook.start_warehouse.assert_not_called()
         hook.get_warehouse_state.assert_called_once_with(WAREHOUSE_ID)
 
-    @mock.patch.object(DatabricksStartWarehouseOperator, "_hook", new_callable=mock.PropertyMock)
+    @mock.patch.object(
+        DatabricksStartWarehouseOperator,
+        "_hook",
+        new_callable=mock.PropertyMock,
+        return_value=mock.sentinel.warehouse_hook,
+    )
     def test_skips_start_when_starting_without_waiting(self, mock_hook_property):
-        hook = mock.MagicMock(spec=DatabricksHook)
+        hook = mock.Mock(spec=DatabricksHook)
         mock_hook_property.return_value = hook
         hook.get_warehouse_state.return_value = WarehouseState("STARTING")
         operator = DatabricksStartWarehouseOperator(
@@ -188,10 +203,15 @@ class TestDatabricksStartWarehouseOperator:
         hook.start_warehouse.assert_not_called()
         hook.get_warehouse_state.assert_called_once_with(WAREHOUSE_ID)
 
-    @mock.patch("airflow.providers.databricks.operators.warehouse.time.sleep")
-    @mock.patch.object(DatabricksStartWarehouseOperator, "_hook", new_callable=mock.PropertyMock)
+    @mock.patch("airflow.providers.databricks.operators.warehouse.time.sleep", autospec=True)
+    @mock.patch.object(
+        DatabricksStartWarehouseOperator,
+        "_hook",
+        new_callable=mock.PropertyMock,
+        return_value=mock.sentinel.warehouse_hook,
+    )
     def test_starts_while_stopping_and_waits_until_running(self, mock_hook_property, mock_sleep):
-        hook = mock.MagicMock(spec=DatabricksHook)
+        hook = mock.Mock(spec=DatabricksHook)
         mock_hook_property.return_value = hook
         hook.get_warehouse_state.side_effect = [
             WarehouseState("STOPPING"),
@@ -212,10 +232,15 @@ class TestDatabricksStartWarehouseOperator:
 
 
 class TestDatabricksStopWarehouseOperator:
-    @mock.patch("airflow.providers.databricks.operators.warehouse.time.sleep")
-    @mock.patch.object(DatabricksStopWarehouseOperator, "_hook", new_callable=mock.PropertyMock)
+    @mock.patch("airflow.providers.databricks.operators.warehouse.time.sleep", autospec=True)
+    @mock.patch.object(
+        DatabricksStopWarehouseOperator,
+        "_hook",
+        new_callable=mock.PropertyMock,
+        return_value=mock.sentinel.warehouse_hook,
+    )
     def test_stops_then_waits_until_stopped(self, mock_hook_property, mock_sleep):
-        hook = mock.MagicMock(spec=DatabricksHook)
+        hook = mock.Mock(spec=DatabricksHook)
         mock_hook_property.return_value = hook
         hook.get_warehouse_state.side_effect = [
             WarehouseState("RUNNING"),
@@ -234,9 +259,14 @@ class TestDatabricksStopWarehouseOperator:
         assert hook.get_warehouse_state.call_count == 3
         mock_sleep.assert_called_once_with(0)
 
-    @mock.patch.object(DatabricksStopWarehouseOperator, "_hook", new_callable=mock.PropertyMock)
+    @mock.patch.object(
+        DatabricksStopWarehouseOperator,
+        "_hook",
+        new_callable=mock.PropertyMock,
+        return_value=mock.sentinel.warehouse_hook,
+    )
     def test_skips_stop_when_already_stopped(self, mock_hook_property):
-        hook = mock.MagicMock(spec=DatabricksHook)
+        hook = mock.Mock(spec=DatabricksHook)
         mock_hook_property.return_value = hook
         hook.get_warehouse_state.return_value = WarehouseState("STOPPED")
         operator = DatabricksStopWarehouseOperator(task_id=TASK_ID, warehouse_id=WAREHOUSE_ID)
@@ -246,9 +276,14 @@ class TestDatabricksStopWarehouseOperator:
         hook.stop_warehouse.assert_not_called()
         hook.get_warehouse_state.assert_called_once_with(WAREHOUSE_ID)
 
-    @mock.patch.object(DatabricksStopWarehouseOperator, "_hook", new_callable=mock.PropertyMock)
+    @mock.patch.object(
+        DatabricksStopWarehouseOperator,
+        "_hook",
+        new_callable=mock.PropertyMock,
+        return_value=mock.sentinel.warehouse_hook,
+    )
     def test_skips_stop_when_stopping_without_waiting(self, mock_hook_property):
-        hook = mock.MagicMock(spec=DatabricksHook)
+        hook = mock.Mock(spec=DatabricksHook)
         mock_hook_property.return_value = hook
         hook.get_warehouse_state.return_value = WarehouseState("STOPPING")
         operator = DatabricksStopWarehouseOperator(
@@ -271,8 +306,18 @@ class TestDatabricksWarehouseOperatorBase:
             (DatabricksStopWarehouseOperator, "RUNNING", "DELETED", "stop_warehouse", "STOPPED"),
         ],
     )
-    @mock.patch.object(DatabricksStartWarehouseOperator, "_hook", new_callable=mock.PropertyMock)
-    @mock.patch.object(DatabricksStopWarehouseOperator, "_hook", new_callable=mock.PropertyMock)
+    @mock.patch.object(
+        DatabricksStartWarehouseOperator,
+        "_hook",
+        new_callable=mock.PropertyMock,
+        return_value=mock.sentinel.warehouse_hook,
+    )
+    @mock.patch.object(
+        DatabricksStopWarehouseOperator,
+        "_hook",
+        new_callable=mock.PropertyMock,
+        return_value=mock.sentinel.warehouse_hook,
+    )
     def test_execute_raises_on_failure_state(
         self,
         mock_stop_hook_property,
@@ -283,7 +328,7 @@ class TestDatabricksWarehouseOperatorBase:
         transition_method,
         target_state,
     ):
-        hook = mock.MagicMock(spec=DatabricksHook)
+        hook = mock.Mock(spec=DatabricksHook)
         mock_start_hook_property.return_value = hook
         mock_stop_hook_property.return_value = hook
         hook.get_warehouse_state.side_effect = [
@@ -307,9 +352,19 @@ class TestDatabricksWarehouseOperatorBase:
             (DatabricksStopWarehouseOperator, "STOPPING", "STOPPED", "stop_warehouse"),
         ],
     )
-    @mock.patch("airflow.providers.databricks.operators.warehouse.time.sleep")
-    @mock.patch.object(DatabricksStartWarehouseOperator, "_hook", new_callable=mock.PropertyMock)
-    @mock.patch.object(DatabricksStopWarehouseOperator, "_hook", new_callable=mock.PropertyMock)
+    @mock.patch("airflow.providers.databricks.operators.warehouse.time.sleep", autospec=True)
+    @mock.patch.object(
+        DatabricksStartWarehouseOperator,
+        "_hook",
+        new_callable=mock.PropertyMock,
+        return_value=mock.sentinel.warehouse_hook,
+    )
+    @mock.patch.object(
+        DatabricksStopWarehouseOperator,
+        "_hook",
+        new_callable=mock.PropertyMock,
+        return_value=mock.sentinel.warehouse_hook,
+    )
     def test_transition_in_progress_skips_request_and_continues_waiting(
         self,
         mock_stop_hook_property,
@@ -320,7 +375,7 @@ class TestDatabricksWarehouseOperatorBase:
         target_state,
         transition_method,
     ):
-        hook = mock.MagicMock(spec=DatabricksHook)
+        hook = mock.Mock(spec=DatabricksHook)
         mock_start_hook_property.return_value = hook
         mock_stop_hook_property.return_value = hook
         hook.get_warehouse_state.side_effect = [
@@ -347,8 +402,18 @@ class TestDatabricksWarehouseOperatorBase:
             (DatabricksStopWarehouseOperator, "RUNNING", "stop_warehouse"),
         ],
     )
-    @mock.patch.object(DatabricksStartWarehouseOperator, "_hook", new_callable=mock.PropertyMock)
-    @mock.patch.object(DatabricksStopWarehouseOperator, "_hook", new_callable=mock.PropertyMock)
+    @mock.patch.object(
+        DatabricksStartWarehouseOperator,
+        "_hook",
+        new_callable=mock.PropertyMock,
+        return_value=mock.sentinel.warehouse_hook,
+    )
+    @mock.patch.object(
+        DatabricksStopWarehouseOperator,
+        "_hook",
+        new_callable=mock.PropertyMock,
+        return_value=mock.sentinel.warehouse_hook,
+    )
     def test_transition_without_waiting(
         self,
         mock_stop_hook_property,
@@ -357,7 +422,7 @@ class TestDatabricksWarehouseOperatorBase:
         initial_state,
         transition_method,
     ):
-        hook = mock.MagicMock(spec=DatabricksHook)
+        hook = mock.Mock(spec=DatabricksHook)
         mock_start_hook_property.return_value = hook
         mock_stop_hook_property.return_value = hook
         hook.get_warehouse_state.return_value = WarehouseState(initial_state)
@@ -372,16 +437,22 @@ class TestDatabricksWarehouseOperatorBase:
         getattr(hook, transition_method).assert_called_once_with(WAREHOUSE_ID)
         hook.get_warehouse_state.assert_called_once_with(WAREHOUSE_ID)
 
-    @mock.patch("airflow.providers.databricks.operators.warehouse.time.sleep")
+    @mock.patch("airflow.providers.databricks.operators.warehouse.time.sleep", autospec=True)
     @mock.patch(
         "airflow.providers.databricks.operators.warehouse.time.monotonic",
+        autospec=True,
         return_value=0,
     )
-    @mock.patch.object(DatabricksStartWarehouseOperator, "_hook", new_callable=mock.PropertyMock)
+    @mock.patch.object(
+        DatabricksStartWarehouseOperator,
+        "_hook",
+        new_callable=mock.PropertyMock,
+        return_value=mock.sentinel.warehouse_hook,
+    )
     def test_wait_caps_sleep_and_does_not_poll_after_deadline(
         self, mock_hook_property, mock_monotonic, mock_sleep
     ):
-        hook = mock.MagicMock(spec=DatabricksHook)
+        hook = mock.Mock(spec=DatabricksHook)
         mock_hook_property.return_value = hook
         hook.get_warehouse_state.side_effect = [WarehouseState("STARTING"), WarehouseState("RUNNING")]
         operator = DatabricksStartWarehouseOperator(
@@ -405,16 +476,22 @@ class TestDatabricksWarehouseOperatorBase:
         hook.get_warehouse_state.assert_called_once_with(WAREHOUSE_ID)
         mock_sleep.assert_called_once_with(10)
 
-    @mock.patch("airflow.providers.databricks.operators.warehouse.time.sleep")
+    @mock.patch("airflow.providers.databricks.operators.warehouse.time.sleep", autospec=True)
     @mock.patch(
         "airflow.providers.databricks.operators.warehouse.time.monotonic",
+        autospec=True,
         return_value=0,
     )
-    @mock.patch.object(DatabricksStartWarehouseOperator, "_hook", new_callable=mock.PropertyMock)
+    @mock.patch.object(
+        DatabricksStartWarehouseOperator,
+        "_hook",
+        new_callable=mock.PropertyMock,
+        return_value=mock.sentinel.warehouse_hook,
+    )
     def test_wait_accepts_target_received_after_deadline(
         self, mock_hook_property, mock_monotonic, mock_sleep
     ):
-        hook = mock.MagicMock(spec=DatabricksHook)
+        hook = mock.Mock(spec=DatabricksHook)
         mock_hook_property.return_value = hook
 
         def get_state_after_deadline(_):
@@ -433,16 +510,22 @@ class TestDatabricksWarehouseOperatorBase:
         hook.get_warehouse_state.assert_called_once_with(WAREHOUSE_ID)
         mock_sleep.assert_not_called()
 
-    @mock.patch("airflow.providers.databricks.operators.warehouse.time.sleep")
+    @mock.patch("airflow.providers.databricks.operators.warehouse.time.sleep", autospec=True)
     @mock.patch(
         "airflow.providers.databricks.operators.warehouse.time.monotonic",
+        autospec=True,
         return_value=0,
     )
-    @mock.patch.object(DatabricksStartWarehouseOperator, "_hook", new_callable=mock.PropertyMock)
+    @mock.patch.object(
+        DatabricksStartWarehouseOperator,
+        "_hook",
+        new_callable=mock.PropertyMock,
+        return_value=mock.sentinel.warehouse_hook,
+    )
     def test_wait_rejects_deleted_state_received_after_deadline(
         self, mock_hook_property, mock_monotonic, mock_sleep
     ):
-        hook = mock.MagicMock(spec=DatabricksHook)
+        hook = mock.Mock(spec=DatabricksHook)
         mock_hook_property.return_value = hook
 
         def get_state_after_deadline(_):
@@ -524,8 +607,18 @@ class TestDatabricksWarehouseOperatorDeferrable:
             (DatabricksStopWarehouseOperator, "RUNNING", "stop_warehouse", "STOPPED"),
         ],
     )
-    @mock.patch.object(DatabricksStartWarehouseOperator, "_hook", new_callable=mock.PropertyMock)
-    @mock.patch.object(DatabricksStopWarehouseOperator, "_hook", new_callable=mock.PropertyMock)
+    @mock.patch.object(
+        DatabricksStartWarehouseOperator,
+        "_hook",
+        new_callable=mock.PropertyMock,
+        return_value=mock.sentinel.warehouse_hook,
+    )
+    @mock.patch.object(
+        DatabricksStopWarehouseOperator,
+        "_hook",
+        new_callable=mock.PropertyMock,
+        return_value=mock.sentinel.warehouse_hook,
+    )
     @time_machine.travel("2026-08-19 12:00:00", tick=False)
     def test_execute_defers_until_target_state(
         self,
@@ -536,7 +629,7 @@ class TestDatabricksWarehouseOperatorDeferrable:
         transition_method,
         target_state,
     ):
-        hook = mock.MagicMock(spec=DatabricksHook)
+        hook = mock.Mock(spec=DatabricksHook)
         mock_start_hook_property.return_value = hook
         mock_stop_hook_property.return_value = hook
         hook.get_warehouse_state.return_value = WarehouseState(initial_state)
@@ -558,9 +651,14 @@ class TestDatabricksWarehouseOperatorDeferrable:
         ["STARTING", "STOPPED"],
         ids=["transitioning", "stale-stopped"],
     )
-    @mock.patch.object(DatabricksStartWarehouseOperator, "_hook", new_callable=mock.PropertyMock)
+    @mock.patch.object(
+        DatabricksStartWarehouseOperator,
+        "_hook",
+        new_callable=mock.PropertyMock,
+        return_value=mock.sentinel.warehouse_hook,
+    )
     def test_start_defers_after_stale_or_starting_precheck(self, mock_hook_property, first_polled_state):
-        hook = mock.MagicMock(spec=DatabricksHook)
+        hook = mock.Mock(spec=DatabricksHook)
         mock_hook_property.return_value = hook
         hook.get_warehouse_state.return_value = WarehouseState(first_polled_state)
         operator = DatabricksStartWarehouseOperator(
@@ -583,12 +681,22 @@ class TestDatabricksWarehouseOperatorDeferrable:
             (DatabricksStopWarehouseOperator, WarehouseState("STOPPED")),
         ],
     )
-    @mock.patch.object(DatabricksStartWarehouseOperator, "_hook", new_callable=mock.PropertyMock)
-    @mock.patch.object(DatabricksStopWarehouseOperator, "_hook", new_callable=mock.PropertyMock)
+    @mock.patch.object(
+        DatabricksStartWarehouseOperator,
+        "_hook",
+        new_callable=mock.PropertyMock,
+        return_value=mock.sentinel.warehouse_hook,
+    )
+    @mock.patch.object(
+        DatabricksStopWarehouseOperator,
+        "_hook",
+        new_callable=mock.PropertyMock,
+        return_value=mock.sentinel.warehouse_hook,
+    )
     def test_already_at_target_does_not_defer(
         self, mock_stop_hook_property, mock_start_hook_property, operator_class, target_state
     ):
-        hook = mock.MagicMock(spec=DatabricksHook)
+        hook = mock.Mock(spec=DatabricksHook)
         mock_start_hook_property.return_value = hook
         mock_stop_hook_property.return_value = hook
         hook.get_warehouse_state.return_value = target_state
@@ -606,8 +714,18 @@ class TestDatabricksWarehouseOperatorDeferrable:
             (DatabricksStopWarehouseOperator, "RUNNING", "stop_warehouse"),
         ],
     )
-    @mock.patch.object(DatabricksStartWarehouseOperator, "_hook", new_callable=mock.PropertyMock)
-    @mock.patch.object(DatabricksStopWarehouseOperator, "_hook", new_callable=mock.PropertyMock)
+    @mock.patch.object(
+        DatabricksStartWarehouseOperator,
+        "_hook",
+        new_callable=mock.PropertyMock,
+        return_value=mock.sentinel.warehouse_hook,
+    )
+    @mock.patch.object(
+        DatabricksStopWarehouseOperator,
+        "_hook",
+        new_callable=mock.PropertyMock,
+        return_value=mock.sentinel.warehouse_hook,
+    )
     def test_wait_for_termination_false_does_not_defer(
         self,
         mock_stop_hook_property,
@@ -616,7 +734,7 @@ class TestDatabricksWarehouseOperatorDeferrable:
         initial_state,
         transition_method,
     ):
-        hook = mock.MagicMock(spec=DatabricksHook)
+        hook = mock.Mock(spec=DatabricksHook)
         mock_start_hook_property.return_value = hook
         mock_stop_hook_property.return_value = hook
         hook.get_warehouse_state.return_value = WarehouseState(initial_state)
@@ -638,8 +756,18 @@ class TestDatabricksWarehouseOperatorDeferrable:
             (DatabricksStopWarehouseOperator, "STOPPING", "STOPPED", "stop_warehouse"),
         ],
     )
-    @mock.patch.object(DatabricksStartWarehouseOperator, "_hook", new_callable=mock.PropertyMock)
-    @mock.patch.object(DatabricksStopWarehouseOperator, "_hook", new_callable=mock.PropertyMock)
+    @mock.patch.object(
+        DatabricksStartWarehouseOperator,
+        "_hook",
+        new_callable=mock.PropertyMock,
+        return_value=mock.sentinel.warehouse_hook,
+    )
+    @mock.patch.object(
+        DatabricksStopWarehouseOperator,
+        "_hook",
+        new_callable=mock.PropertyMock,
+        return_value=mock.sentinel.warehouse_hook,
+    )
     def test_in_progress_transition_defers_without_duplicate_request(
         self,
         mock_stop_hook_property,
@@ -649,7 +777,7 @@ class TestDatabricksWarehouseOperatorDeferrable:
         target_state,
         transition_method,
     ):
-        hook = mock.MagicMock(spec=DatabricksHook)
+        hook = mock.Mock(spec=DatabricksHook)
         mock_start_hook_property.return_value = hook
         mock_stop_hook_property.return_value = hook
         hook.get_warehouse_state.return_value = WarehouseState(initial_state)
@@ -661,9 +789,14 @@ class TestDatabricksWarehouseOperatorDeferrable:
         getattr(hook, transition_method).assert_not_called()
         assert exc.value.trigger.target_state == target_state
 
-    @mock.patch.object(DatabricksStartWarehouseOperator, "_hook", new_callable=mock.PropertyMock)
+    @mock.patch.object(
+        DatabricksStartWarehouseOperator,
+        "_hook",
+        new_callable=mock.PropertyMock,
+        return_value=mock.sentinel.warehouse_hook,
+    )
     def test_start_while_stopping_defers_after_start_request(self, mock_hook_property):
-        hook = mock.MagicMock(spec=DatabricksHook)
+        hook = mock.Mock(spec=DatabricksHook)
         mock_hook_property.return_value = hook
         hook.get_warehouse_state.return_value = WarehouseState("STOPPING")
         operator = DatabricksStartWarehouseOperator(

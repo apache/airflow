@@ -387,7 +387,7 @@ class TestOdbcHook:
         hook.get_uri = raise_argument_error
         assert hook.dialect_name == "oracle"
 
-    @mock.patch("airflow.providers.common.sql.hooks.sql.send_sql_hook_lineage")
+    @mock.patch("airflow.providers.common.sql.hooks.sql.send_sql_hook_lineage", autospec=True)
     def test_run_hook_lineage(self, mock_send_lineage):
         hook = mock_db_hook(OdbcHook)
         sql = "SELECT 1"
@@ -399,8 +399,8 @@ class TestOdbcHook:
         assert call_kw["sql"] == sql
         assert call_kw["sql_parameters"] is None
 
-    @mock.patch("airflow.providers.common.sql.hooks.sql.send_sql_hook_lineage")
-    @mock.patch("airflow.providers.common.sql.hooks.sql.DbApiHook._get_pandas_df")
+    @mock.patch("airflow.providers.common.sql.hooks.sql.send_sql_hook_lineage", autospec=True)
+    @mock.patch("airflow.providers.common.sql.hooks.sql.DbApiHook._get_pandas_df", autospec=True)
     def test_get_df_hook_lineage(self, mock_get_pandas_df, mock_send_lineage):
         hook = mock_db_hook(OdbcHook)
         sql = "SELECT 1"
@@ -412,8 +412,8 @@ class TestOdbcHook:
         assert call_kw["sql"] == sql
         assert call_kw["sql_parameters"] is None
 
-    @mock.patch("airflow.providers.common.sql.hooks.sql.send_sql_hook_lineage")
-    @mock.patch("airflow.providers.common.sql.hooks.sql.DbApiHook._get_pandas_df_by_chunks")
+    @mock.patch("airflow.providers.common.sql.hooks.sql.send_sql_hook_lineage", autospec=True)
+    @mock.patch("airflow.providers.common.sql.hooks.sql.DbApiHook._get_pandas_df_by_chunks", autospec=True)
     def test_get_df_by_chunks_hook_lineage(self, mock_get_pandas_df_by_chunks, mock_send_lineage):
         hook = mock_db_hook(OdbcHook)
         sql = "SELECT 1"
