@@ -1097,8 +1097,8 @@ def test_an_expand_over_a_loop_task_from_outside_is_refused_by_the_loop_check_fi
     mock_check.assert_not_called()
     assert proc.parsing_result.serialized_dags == []
     assert proc.parsing_result.import_errors == {
-        "dag.native": "ValueError: 'consume' cannot expand over 'body.produce', a task in loop 'body'; "
-        "only tasks in the same loop can expand over its output"
+        "dag.native": "ValueError: 'consume' cannot expand or iterate over 'body.produce', a task in loop 'body'; "
+        "only tasks in the same loop can expand or iterate over its output"
     }
 
 

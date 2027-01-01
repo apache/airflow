@@ -909,6 +909,54 @@ def test_validate_accepts_iteration_over_a_loop_task_in_the_same_loop():
     dag.validate()
 
 
+def test_validate_accepts_loop_whose_body_ends_in_teardowns():
+    @task_group
+    def body():
+        setup = BaseOperator(task_id="setup")
+        work = BaseOperator(task_id="work")
+        first = BaseOperator(task_id="first").as_teardown(setups=setup)
+        second = BaseOperator(task_id="second").as_teardown(setups=setup)
+        setup >> work >> [first, second]
+
+    with DAG("loop_teardowns", schedule=None) as dag:
+        create_loop(body, max_iterations=2)
+
+    dag.validate()
+
+
+def test_validate_rejects_loop_dag_result_added_after_creation():
+    @task_group
+    def body():
+        BaseOperator(task_id="work")
+
+    with DAG("mutated_loop_result", schedule=None) as dag:
+        create_loop(body, max_iterations=2)
+    dag.get_task("body.work").returns_dag_result = True
+
+    with pytest.raises(ValueError, match="Task 'body.work' is inside loop 'body' and cannot be a Dag result"):
+        dag.validate()
+
+
+def test_validate_rejects_loop_with_extra_terminal_added_after_creation():
+    @task_group
+    def body():
+        BaseOperator(task_id="work")
+
+    with DAG("mutated_loop_terminal", schedule=None) as dag:
+        loop = create_loop(body, max_iterations=2)
+    with dag, loop:
+        BaseOperator(task_id="extra")
+
+    with pytest.raises(
+        ValueError,
+        match=re.escape(
+            "The body of loop 'body' has to end in exactly one task, its terminal task 'body.work', "
+            "but it ends in ['body.extra', 'body.work']"
+        ),
+    ):
+        dag.validate()
+
+
 class TestDagDecorator:
     DEFAULT_ARGS = {
         "owner": "test",

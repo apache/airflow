@@ -17,15 +17,17 @@
 from __future__ import annotations
 
 import inspect
-from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 import attrs
 
+from airflow.sdk._shared.dagnode.loop import validate_loops
 from airflow.sdk.bases.operator import BaseOperator
 from airflow.sdk.definitions.taskgroup import MappedTaskGroup, TaskGroup
 
 if TYPE_CHECKING:
+    from collections.abc import Callable, Iterable
+
     from airflow.sdk.definitions.context import Context
     from airflow.sdk.definitions.decorators.task_group import _TaskGroupFactory
     from airflow.sdk.definitions.loop import LoopDecision
@@ -133,38 +135,53 @@ def _find_loop(group: TaskGroup | None) -> LoopTaskGroup | None:
     return None
 
 
-# TODO: Share these loop checks between Python and language SDK Dags;
-# tracked at https://github.com/apache/airflow/issues/76903
-def check_expansions_over_loop_tasks(dag: Any) -> None:
-    """
-    Raise if a task or task group expands or iterates over a loop task without being in that loop.
-
-    The loop task ran once per iteration, so outside the loop there is no single result to expand or
-    iterate over: a task reading it from there gets every iteration's value, one item per iteration.
-    """
-
-    def refuse_fanning_out_from_outside(loop: LoopTaskGroup) -> None:
-        # A task outside the loop that reads one of its tasks depends on the loop's gate instead (see
-        # get_edge_source), so only the gate's downstream tasks can fan out over a task of this loop.
-        # That holds because loops do not nest (LoopTaskGroup refuses it): a task in a nested loop
-        # would read an outer-loop task directly, not through the outer gate.
-        for task in dag.get_task(loop.gate_task_id).downstream_list:
-            consumers = [(task.task_id, task.iter_expansion_sources())]
-            consumers.extend(
-                (group.group_id, group.iter_mapped_dependencies()) for group in task.iter_mapped_task_groups()
-            )
-            for consumer_id, producers in consumers:
-                for producer in producers:
-                    if _find_loop(producer.task_group) is loop:
-                        raise ValueError(
-                            f"{consumer_id!r} cannot expand or iterate over {producer.task_id!r}, a task in "
-                            f"loop {loop.group_id!r}; only tasks in the same loop can expand or iterate over "
-                            "its output"
-                        )
-
-    for group in dag.task_group.get_task_group_dict().values():
-        if isinstance(group, LoopTaskGroup):
-            refuse_fanning_out_from_outside(group)
+def validate_dag_loops(dag: Any) -> None:
+    """Validate all whole-Dag task loop rules on a Task SDK Dag."""
+    groups = dag.task_group.get_task_group_dict()
+    loops = {
+        group_id: group
+        for group_id, group in groups.items()
+        if group_id is not None and isinstance(group, LoopTaskGroup)
+    }
+    if not loops:
+        return
+    consumers: list[tuple[str | None, str | None, Iterable[str]]] = [
+        (
+            task.task_id,
+            loop.group_id if (loop := get_enclosing_loop(task)) is not None else None,
+            (producer.task_id for producer in task.iter_expansion_sources()),
+        )
+        for task in dag.task_dict.values()
+    ]
+    consumers.extend(
+        (
+            group.group_id,
+            loop.group_id if (loop := _find_loop(group.parent_group)) is not None else None,
+            (producer.task_id for producer in group.iter_mapped_dependencies()),
+        )
+        for group in groups.values()
+        if isinstance(group, MappedTaskGroup)
+    )
+    validate_loops(
+        loops,
+        parent_of=lambda gid: parent.group_id if (parent := groups[gid].parent_group) is not None else None,
+        is_loop=lambda gid: isinstance(groups[gid], LoopTaskGroup),
+        is_mapped_group=lambda gid: isinstance(groups[gid], MappedTaskGroup),
+        tasks_of_loop=lambda gid: (task.task_id for task in loops[gid].iter_tasks()),
+        gate_of=lambda gid: getattr(loops[gid], "gate_task_id", None),
+        terminal_of=lambda gid: getattr(loops[gid], "terminal_task_id", None),
+        returns_dag_result=lambda tid: bool(dag.get_task(tid).returns_dag_result),
+        upstream_of=lambda tid: dag.get_task(tid).upstream_task_ids,
+        downstream_of=lambda tid: dag.get_task(tid).downstream_task_ids,
+        is_setup=lambda tid: bool(dag.get_task(tid).is_setup),
+        is_teardown=lambda tid: bool(dag.get_task(tid).is_teardown),
+        expanding_consumers=consumers,
+        enclosing_loop_of_task=lambda tid: (
+            loop.group_id
+            if (task := dag.task_dict.get(tid)) is not None and (loop := get_enclosing_loop(task)) is not None
+            else None
+        ),
+    )
 
 
 class LoopGateOperator(BaseOperator):

@@ -23,18 +23,19 @@ what decides, so every language gets the same errors and the same graph.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any
 
 from airflow._shared.dagnode.cycle import detect_cycle
+from airflow._shared.dagnode.loop import validate_loops
 from airflow.models.task_coordinates import LOOP_GATE_OPERATOR, enclosing_loop, enclosing_loop_of_group
 from airflow.serialization.definitions.mappedoperator import SerializedMappedOperator
 from airflow.serialization.definitions.taskgroup import SerializedLoopTaskGroup, SerializedMappedTaskGroup
 from airflow.serialization.enums import Encoding
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
     from airflow.serialization.definitions.dag import SerializedDAG
-    from airflow.serialization.definitions.taskgroup import SerializedTaskGroup
 
 
 def normalize_loops(data: dict[str, Any], dag: SerializedDAG) -> None:
@@ -47,20 +48,67 @@ def normalize_loops(data: dict[str, Any], dag: SerializedDAG) -> None:
     terminal task is put before the gate, and an edge from a body task to a task outside the loop
     leaves from the gate instead, as Python's ``create_loop`` does.
     """
-    groups = dag.task_group.get_task_group_dict().values()
-    loops = [group for group in groups if isinstance(group, SerializedLoopTaskGroup)]
+    groups = list(dag.task_group.get_task_group_dict().values())
+    loops = {
+        group.group_id: group
+        for group in groups
+        if group.group_id is not None and isinstance(group, SerializedLoopTaskGroup)
+    }
     if not loops:
         _check_gates_are_in_their_loops(dag)
         return
+    group_by_id = {group.group_id: group for group in groups if group.group_id is not None}
+    members_by_loop = {
+        loop_id: {task.task_id for task in loop.iter_tasks()} for loop_id, loop in loops.items()
+    }
+    consumers: list[tuple[str | None, str | None, Iterable[str]]] = [
+        (
+            task.task_id,
+            loop.group_id if (loop := enclosing_loop(task)) is not None else None,
+            (producer.task_id for producer in task.iter_mapped_dependencies()),
+        )
+        for task in dag.task_dict.values()
+        if isinstance(task, SerializedMappedOperator)
+    ]
+    consumers.extend(
+        (
+            group.group_id,
+            loop.group_id if (loop := enclosing_loop_of_group(group)) is not None else None,
+            (producer.task_id for producer in group.iter_mapped_dependencies()),
+        )
+        for group in groups
+        if isinstance(group, SerializedMappedTaskGroup)
+    )
+    validate_loops(
+        loops,
+        parent_of=lambda gid: (
+            parent.group_id if (parent := group_by_id[gid].parent_group) is not None else None
+        ),
+        is_loop=lambda gid: isinstance(group_by_id[gid], SerializedLoopTaskGroup),
+        is_mapped_group=lambda gid: isinstance(group_by_id[gid], SerializedMappedTaskGroup),
+        tasks_of_loop=members_by_loop.__getitem__,
+        gate_of=lambda gid: loops[gid].gate_task_id,
+        terminal_of=lambda gid: loops[gid].terminal_task_id,
+        returns_dag_result=lambda tid: bool(dag.get_task(tid).returns_dag_result),
+        upstream_of=lambda tid: dag.get_task(tid).upstream_task_ids,
+        downstream_of=lambda tid: dag.get_task(tid).downstream_task_ids,
+        is_setup=lambda tid: bool(dag.get_task(tid).is_setup),
+        is_teardown=lambda tid: bool(dag.get_task(tid).is_teardown),
+        expanding_consumers=consumers,
+        enclosing_loop_of_task=lambda tid: (
+            loop.group_id
+            if (task := dag.task_dict.get(tid)) is not None and (loop := enclosing_loop(task)) is not None
+            else None
+        ),
+        check_gate=lambda gid, members: _check_loop_gate(loops[gid], dag, members),
+    )
+    _check_gates_are_in_their_loops(dag)
     downstream = {
         task[Encoding.VAR]["task_id"]: set(task[Encoding.VAR].get("downstream_task_ids", []))
         for task in data["dag"]["tasks"]
     }
-    members_by_loop = [(loop, _check_loop(loop, dag, downstream)) for loop in loops]
-    _check_gates_are_in_their_loops(dag)
-    _check_expansions_over_loop_tasks(dag, groups)
-    for loop, members in members_by_loop:
-        _rewire_edges_out(loop, members, downstream)
+    for loop_id, loop in loops.items():
+        _rewire_edges_out(loop, members_by_loop[loop_id], downstream)
     # The Dag as sent was checked for a cycle; the edges changed here can still close one.
     if (task_id := detect_cycle(downstream, downstream.__getitem__)) is not None:
         raise ValueError(f"Making each loop's gate its only way out makes a cycle through {task_id!r}")
@@ -82,21 +130,8 @@ def _check_gates_are_in_their_loops(dag: SerializedDAG) -> None:
             raise ValueError(f"Task {task.task_id!r} is serialized as {LOOP_GATE_OPERATOR} but gates no loop")
 
 
-def _check_loop(
-    loop: SerializedLoopTaskGroup, dag: SerializedDAG, downstream: dict[str, set[str]]
-) -> set[str]:
-    """Raise unless *loop* is one core can run, and return the ids of the tasks it holds."""
-    parent = loop.parent_group
-    while parent is not None:
-        if isinstance(parent, SerializedLoopTaskGroup):
-            raise ValueError(
-                f"Loop {loop.group_id!r} is inside loop {parent.group_id!r}; loops cannot be nested"
-            )
-        if isinstance(parent, SerializedMappedTaskGroup):
-            raise ValueError(f"Loop {loop.group_id!r} cannot be inside mapped task group {parent.group_id!r}")
-        parent = parent.parent_group
-    tasks = list(loop.iter_tasks())
-    members = {task.task_id for task in tasks}
+def _check_loop_gate(loop: SerializedLoopTaskGroup, dag: SerializedDAG, members: set[str]) -> None:
+    """Raise unless *loop*'s gate is an unmapped ``LoopGateOperator`` directly inside *loop*."""
     if loop.gate_task_id not in members:
         raise ValueError(
             f"Loop {loop.group_id!r} names gate {loop.gate_task_id!r}, which is not a task of it"
@@ -124,43 +159,6 @@ def _check_loop(
         raise ValueError(
             f"The gate {loop.gate_task_id!r} of loop {loop.group_id!r} cannot start from a trigger"
         )
-    for task in tasks:
-        if task.returns_dag_result:
-            raise ValueError(
-                f"Task {task.task_id!r} is inside loop {loop.group_id!r} and cannot be a Dag result"
-            )
-    body = members - {loop.gate_task_id}
-    leaves = sorted(task_id for task_id in body if not downstream[task_id] & body)
-    if leaves != [loop.terminal_task_id]:
-        raise ValueError(
-            f"The body of loop {loop.group_id!r} has to end in exactly one task, its terminal task "
-            f"{loop.terminal_task_id!r}, but it ends in {leaves}"
-        )
-    return members
-
-
-# TODO: Share these loop checks between Python and language SDK Dags;
-# tracked at https://github.com/apache/airflow/issues/76903
-def _check_expansions_over_loop_tasks(dag: SerializedDAG, groups: Iterable[SerializedTaskGroup]) -> None:
-    """Raise for a mapped task or group that expands over a task of a loop it is not in."""
-    consumers: list[tuple[str | None, SerializedLoopTaskGroup | None, Any]] = [
-        (task.task_id, enclosing_loop(task), task.iter_mapped_dependencies())
-        for task in dag.task_dict.values()
-        if isinstance(task, SerializedMappedOperator)
-    ]
-    consumers.extend(
-        (group.group_id, enclosing_loop_of_group(group), group.iter_mapped_dependencies())
-        for group in groups
-        if isinstance(group, SerializedMappedTaskGroup)
-    )
-    for consumer_id, consumer_loop, producers in consumers:
-        for producer in producers:
-            loop = enclosing_loop(producer)
-            if loop is not None and (consumer_loop is None or consumer_loop.group_id != loop.group_id):
-                raise ValueError(
-                    f"{consumer_id!r} cannot expand over {producer.task_id!r}, a task in loop "
-                    f"{loop.group_id!r}; only tasks in the same loop can expand over its output"
-                )
 
 
 def _rewire_edges_out(
