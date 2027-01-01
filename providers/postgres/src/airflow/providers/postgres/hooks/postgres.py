@@ -296,7 +296,7 @@ class PostgresHook(DbApiHook):
                 "SQLAlchemy is not installed. Please install it with "
                 "`pip install apache-airflow-providers-postgres[sqlalchemy]`."
             ) from err
-        conn = self.connection
+        conn = deepcopy(self.connection)
         query = conn.extra_dejson.get("sqlalchemy_query", {})
         if not isinstance(query, dict):
             raise TypeError("The parameter 'sqlalchemy_query' must be of type dict!")
