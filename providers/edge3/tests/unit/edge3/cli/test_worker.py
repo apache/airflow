@@ -26,7 +26,18 @@ import stat
 import subprocess
 import sys
 import tempfile
-from asyncio import Event, create_task, gather, sleep, wait_for
+from asyncio import (
+    Event,
+    Task,
+    Timeout,
+    create_task,
+    current_task,
+    gather,
+    get_running_loop,
+    sleep,
+    timeout,
+    wait_for,
+)
 from datetime import datetime
 from io import StringIO
 from multiprocessing import Process
@@ -861,6 +872,101 @@ class TestEdgeWorker:
         assert len(sent) == 2
         assert sent[0] == "last lines"
         assert sent[1].startswith("Error executing job:")
+        assert not worker_with_job.pending_job_reports
+
+    @pytest.fixture
+    def slow_log_upload(self, worker_with_job, mocker) -> list[tuple[str, str]]:
+        """
+        Let the upload timeout expire during every second log chunk and record what reaches the API.
+
+        Another job starts while the first chunk stalls, so its report is queued during the upload.
+        A stopping worker exits if the fake clock passes its deadline before a state request ends.
+        """
+        job = worker_with_job.jobs[0]
+        job.process.generated_returncode = 0
+        job.logfile.write_text("aaaabbbbcccc")
+        worker_with_job.push_logs = True
+        worker_with_job.push_log_chunk_size = 4
+        worker_with_job.api_operation_timeout = 60
+        other_job = job.edge_job.model_copy(update={"task_id": "other"})
+        requests: list[tuple[str, str]] = []
+        timeouts: dict[Task | None, tuple[float, Timeout]] = {}
+        clock = mocker.patch("airflow.providers.edge3.cli.worker.time", autospec=True)
+        clock.monotonic.return_value = 100.0
+
+        def record_timeout(delay):
+            timeouts[current_task()] = delay, timeout(delay)
+            return timeouts[current_task()][1]
+
+        async def push_log(*, log_chunk_data, **kwargs):
+            if logs.call_count % 2 == 0:
+                requests.append(("stalled log", log_chunk_data))
+                if logs.call_count == 2:
+                    worker_with_job.pending_job_reports[worker_with_job._get_job_key(other_job)] = JobReport(
+                        edge_job=other_job, state=TaskInstanceState.RUNNING
+                    )
+                delay, upload_timeout = timeouts[current_task()]
+                clock.monotonic.return_value += delay
+                upload_timeout.reschedule(get_running_loop().time())
+                await Event().wait()
+            requests.append(("log", log_chunk_data))
+
+        async def set_state(key, state, **kwargs):
+            clock.monotonic.return_value += 1
+            deadline = worker_with_job._final_report_deadline
+            if deadline is not None and clock.monotonic.return_value >= deadline:
+                await Event().wait()
+            requests.append(("state", key.task_id))
+
+        mocker.patch("airflow.providers.edge3.cli.worker.timeout", autospec=True, side_effect=record_timeout)
+        logs = mocker.patch(
+            "airflow.providers.edge3.cli.worker.logs_push", autospec=True, side_effect=push_log
+        )
+        mocker.patch(
+            "airflow.providers.edge3.cli.worker.jobs_set_state", autospec=True, side_effect=set_state
+        )
+        return requests
+
+    async def test_slow_final_log_upload_continues_while_it_progresses(
+        self, worker_with_job, slow_log_upload
+    ):
+        worker_with_job._collect_completed_jobs()
+        while worker_with_job.pending_job_reports:
+            slow_log_upload.append(("flush", ""))
+            await worker_with_job._flush_job_reports()
+
+        assert slow_log_upload == [
+            ("flush", ""),
+            ("log", "aaaa"),
+            ("stalled log", "bbbb"),
+            ("flush", ""),
+            ("state", "other"),
+            ("log", "bbbb"),
+            ("stalled log", "cccc"),
+            ("flush", ""),
+            ("log", "cccc"),
+            ("state", "test1"),
+        ]
+
+    async def test_slow_final_log_upload_leaves_time_for_state_at_shutdown(
+        self, worker_with_job, slow_log_upload, mocker
+    ):
+        mocker.patch(
+            "airflow.providers.edge3.cli.worker.worker_set_state",
+            autospec=True,
+            return_value=WorkerSetStateReturn(state=EdgeWorkerState.TERMINATING, queues=None),
+        )
+        mocker.patch.object(worker_with_job, "interruptible_sleep", autospec=True, side_effect=_yield_control)
+        worker_with_job._force_shutdown = True
+        worker_with_job._start_draining()
+        await wait_for(worker_with_job.loop(), timeout=5)
+
+        assert slow_log_upload == [
+            ("log", "aaaa"),
+            ("stalled log", "bbbb"),
+            ("state", "test1"),
+            ("state", "other"),
+        ]
         assert not worker_with_job.pending_job_reports
 
     async def test_stalled_final_logs_do_not_discard_completion(self, worker_with_job, mocker):

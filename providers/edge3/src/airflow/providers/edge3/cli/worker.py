@@ -467,21 +467,42 @@ class EdgeWorker:
             report.failure_details = None
         return logs_pushed
 
+    def _is_stopping(self) -> bool:
+        """Tell whether the worker exits soon after its last job, even if reports are still pending."""
+        return self._force_shutdown or self._permanent_api_error is not None
+
     def _get_final_log_timeout(self) -> float:
-        if self._final_report_deadline is None:
+        if not self._is_stopping():
             return self.api_operation_timeout
         # Stalled log uploads must leave time to send the state of this job and of the ones after it.
+        if self._final_report_deadline is None:
+            # The deadline is about to be set: it starts once the loop sees that the last job has exited.
+            return self.api_operation_timeout / 2
         return max(0.0, (self._final_report_deadline - time.monotonic()) / 2)
+
+    def _move_report_to_end(self, job_key: JobKey, report: JobReport) -> None:
+        """Retry a report last, so that one the server always rejects or a slow one cannot block the others."""
+        if self.pending_job_reports.get(job_key) is report:
+            self.pending_job_reports[job_key] = self.pending_job_reports.pop(job_key)
 
     async def _flush_job_reports(self) -> None:
         for job_key, report in list(self.pending_job_reports.items()):
             if self.pending_job_reports.get(job_key) is not report:
                 continue
             if report.state != TaskInstanceState.RUNNING and not report.logs_pushed:
+                acknowledged_logsize = report.job.logsize if report.job else 0
                 try:
                     async with timeout(self._get_final_log_timeout()):
                         report.logs_pushed = await self._push_final_logs(report)
                 except TimeoutError:
+                    if (
+                        report.job is not None
+                        and report.job.logsize > acknowledged_logsize
+                        and self._final_report_deadline is None
+                    ):
+                        # Slow but not stalled: sending the state now would drop the rest of the log.
+                        self._move_report_to_end(job_key, report)
+                        continue
                     logger.warning("Final log upload timed out for %s", report.edge_job.identifier)
             try:
                 async with timeout(self.api_operation_timeout):
@@ -499,9 +520,7 @@ class EdgeWorker:
                         )
             except Exception as error:
                 self._handle_api_error("state", error)
-                if self.pending_job_reports.get(job_key) is report:
-                    # Retry it last, so that a report the server always rejects cannot block the others.
-                    self.pending_job_reports[job_key] = self.pending_job_reports.pop(job_key)
+                self._move_report_to_end(job_key, report)
                 return
             self._mark_api_recovered("state")
             if self.pending_job_reports.get(job_key) is report:
@@ -520,7 +539,7 @@ class EdgeWorker:
             and now >= self.drain_started_at + self.drain_timeout_sec + self.drain_kill_grace_sec
         ):
             return False
-        if not self._force_shutdown and self._permanent_api_error is None:
+        if not self._is_stopping():
             return True
         if self._final_report_deadline is None:
             self._final_report_deadline = now + self.api_operation_timeout

@@ -62,8 +62,11 @@ After a permanent API error the worker fetches no more jobs, but it keeps sendin
 heartbeats, logs and reports for the jobs that still run.
 Pending reports are lost if the worker process exits or is forcibly terminated.
 Log upload resumes after an outage from the last part that the Edge API acknowledged, so
-a part whose acknowledgement was lost can appear twice in the task log. It remains best
-effort: a completed job is reported even if the end of its log cannot be uploaded.
+a part whose acknowledgement was lost can appear twice in the task log. The state of a
+completed job is sent after its log, however long the upload takes while it progresses.
+Log upload remains best effort: if it fails, makes no progress within
+``api_operation_timeout``, or runs into the time limit of a stopping worker, the job is
+reported without the rest of its log.
 Lost responses to a committed job fetch and
 durable recovery across worker restarts require additional protocol support.
 If the worker cannot start the process of a job, for example because the disk is full,
