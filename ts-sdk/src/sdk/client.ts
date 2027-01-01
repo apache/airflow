@@ -20,6 +20,7 @@
 import type {
   ConnectionResult,
   GetXComOpts,
+  JsonCompatible,
   JsonValue,
   SetXComOpts,
   TaskStateStoreSetOpts,
@@ -105,7 +106,7 @@ export interface TaskClient {
    * `Date` or a `Buffer`.
    * @throws `RangeError` when `key`, `dagId`, `taskId` or `runId` is an empty string, or `mapIndex` is not an integer.
    */
-  setXCom(opts: SetXComOpts): Promise<void>;
+  setXCom<T>(opts: SetXComOpts<T>): Promise<void>;
 
   /**
    * Key/value state private to this task instance.
@@ -181,7 +182,11 @@ export interface TaskStateStore {
    * @throws `TypeError` when `value` holds something JSON cannot carry, such as a
    * `Date` or a `Buffer`.
    */
-  set(key: string, value: NonNullable<JsonValue>, opts?: TaskStateStoreSetOpts): Promise<void>;
+  set<T>(
+    key: string,
+    value: NonNullable<JsonValue | JsonCompatible<T>>,
+    opts?: TaskStateStoreSetOpts,
+  ): Promise<void>;
 
   /**
    * Delete a key.

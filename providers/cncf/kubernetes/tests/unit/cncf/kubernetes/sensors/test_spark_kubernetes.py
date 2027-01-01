@@ -553,7 +553,7 @@ TEST_POD_LOGS = [b"LOG LINE 1\n", b"LOG LINE 2"]
 TEST_POD_LOG_RESULT = "LOG LINE 1\nLOG LINE 2"
 
 
-@patch("airflow.providers.cncf.kubernetes.hooks.kubernetes.KubernetesHook.get_conn")
+@patch("airflow.providers.cncf.kubernetes.hooks.kubernetes.KubernetesHook.get_conn", spec=True)
 class TestSparkKubernetesSensor:
     @pytest.fixture(autouse=True)
     def setup_connections(self, create_connection_without_db):
@@ -586,22 +586,28 @@ class TestSparkKubernetesSensor:
 
     @patch(
         "kubernetes.client.api.custom_objects_api.CustomObjectsApi.get_namespaced_custom_object",
+        spec=True,
         return_value=TEST_COMPLETED_APPLICATION,
     )
     def test_completed_application(self, mock_get_namespaced_crd, mock_kubernetes_hook):
         sensor = SparkKubernetesSensor(application_name="spark_pi", dag=self.dag, task_id="test_task_id")
         assert sensor.poke({})
-        mock_kubernetes_hook.assert_called_once_with()
-        mock_get_namespaced_crd.assert_called_once_with(
-            group="sparkoperator.k8s.io",
-            name="spark_pi",
-            namespace="default",
-            plural="sparkapplications",
-            version="v1beta2",
-        )
+        assert mock_kubernetes_hook.call_count == 1
+        assert mock_kubernetes_hook.call_args.args == ()
+        assert mock_kubernetes_hook.call_args.kwargs == {}
+        assert mock_get_namespaced_crd.call_count == 1
+        assert mock_get_namespaced_crd.call_args.args == ()
+        assert mock_get_namespaced_crd.call_args.kwargs == {
+            "group": "sparkoperator.k8s.io",
+            "version": "v1beta2",
+            "namespace": "default",
+            "plural": "sparkapplications",
+            "name": "spark_pi",
+        }
 
     @patch(
         "kubernetes.client.api.custom_objects_api.CustomObjectsApi.get_namespaced_custom_object",
+        spec=True,
         return_value=TEST_FAILED_APPLICATION,
     )
     def test_failed_application(
@@ -612,14 +618,18 @@ class TestSparkKubernetesSensor:
         sensor = SparkKubernetesSensor(application_name="spark_pi", dag=self.dag, task_id="test_task_id")
         with pytest.raises(AirflowException):
             sensor.poke({})
-        mock_kubernetes_hook.assert_called_once_with()
-        mock_get_namespaced_crd.assert_called_once_with(
-            group="sparkoperator.k8s.io",
-            name="spark_pi",
-            namespace="default",
-            plural="sparkapplications",
-            version="v1beta2",
-        )
+        assert mock_kubernetes_hook.call_count == 1
+        assert mock_kubernetes_hook.call_args.args == ()
+        assert mock_kubernetes_hook.call_args.kwargs == {}
+        assert mock_get_namespaced_crd.call_count == 1
+        assert mock_get_namespaced_crd.call_args.args == ()
+        assert mock_get_namespaced_crd.call_args.kwargs == {
+            "group": "sparkoperator.k8s.io",
+            "version": "v1beta2",
+            "namespace": "default",
+            "plural": "sparkapplications",
+            "name": "spark_pi",
+        }
 
     @pytest.mark.parametrize(
         "application",
@@ -633,24 +643,28 @@ class TestSparkKubernetesSensor:
     )
     @patch(
         "kubernetes.client.api.custom_objects_api.CustomObjectsApi.get_namespaced_custom_object",
-        autospec=True,
+        spec=True,
     )
     def test_waiting_application(self, mock_get_namespaced_crd, mock_kubernetes_hook, application):
         mock_get_namespaced_crd.return_value = application
         sensor = SparkKubernetesSensor(application_name="spark_pi", dag=self.dag, task_id="test_task_id")
         assert not sensor.poke({})
-        mock_kubernetes_hook.assert_called_once_with()
-        mock_get_namespaced_crd.assert_called_once_with(
-            ANY,
-            group="sparkoperator.k8s.io",
-            name="spark_pi",
-            namespace="default",
-            plural="sparkapplications",
-            version="v1beta2",
-        )
+        assert mock_kubernetes_hook.call_count == 1
+        assert mock_kubernetes_hook.call_args.args == ()
+        assert mock_kubernetes_hook.call_args.kwargs == {}
+        assert mock_get_namespaced_crd.call_count == 1
+        assert mock_get_namespaced_crd.call_args.args == ()
+        assert mock_get_namespaced_crd.call_args.kwargs == {
+            "group": "sparkoperator.k8s.io",
+            "version": "v1beta2",
+            "namespace": "default",
+            "plural": "sparkapplications",
+            "name": "spark_pi",
+        }
 
     @patch(
         "kubernetes.client.api.custom_objects_api.CustomObjectsApi.get_namespaced_custom_object",
+        spec=True,
         return_value=TEST_UNKNOWN_APPLICATION,
     )
     def test_unknown_application(
@@ -661,17 +675,22 @@ class TestSparkKubernetesSensor:
         sensor = SparkKubernetesSensor(application_name="spark_pi", dag=self.dag, task_id="test_task_id")
         with pytest.raises(AirflowException):
             sensor.poke({})
-        mock_kubernetes_hook.assert_called_once_with()
-        mock_get_namespaced_crd.assert_called_once_with(
-            group="sparkoperator.k8s.io",
-            name="spark_pi",
-            namespace="default",
-            plural="sparkapplications",
-            version="v1beta2",
-        )
+        assert mock_kubernetes_hook.call_count == 1
+        assert mock_kubernetes_hook.call_args.args == ()
+        assert mock_kubernetes_hook.call_args.kwargs == {}
+        assert mock_get_namespaced_crd.call_count == 1
+        assert mock_get_namespaced_crd.call_args.args == ()
+        assert mock_get_namespaced_crd.call_args.kwargs == {
+            "group": "sparkoperator.k8s.io",
+            "version": "v1beta2",
+            "namespace": "default",
+            "plural": "sparkapplications",
+            "name": "spark_pi",
+        }
 
     @patch(
         "kubernetes.client.api.custom_objects_api.CustomObjectsApi.get_namespaced_custom_object",
+        spec=True,
         return_value=TEST_COMPLETED_APPLICATION,
     )
     def test_namespace_from_sensor(self, mock_get_namespaced_crd, mock_kubernetes_hook):
@@ -683,17 +702,22 @@ class TestSparkKubernetesSensor:
             task_id="test_task_id",
         )
         sensor.poke({})
-        mock_kubernetes_hook.assert_called_once_with()
-        mock_get_namespaced_crd.assert_called_once_with(
-            group="sparkoperator.k8s.io",
-            name="spark_pi",
-            namespace="sensor_namespace",
-            plural="sparkapplications",
-            version="v1beta2",
-        )
+        assert mock_kubernetes_hook.call_count == 1
+        assert mock_kubernetes_hook.call_args.args == ()
+        assert mock_kubernetes_hook.call_args.kwargs == {}
+        assert mock_get_namespaced_crd.call_count == 1
+        assert mock_get_namespaced_crd.call_args.args == ()
+        assert mock_get_namespaced_crd.call_args.kwargs == {
+            "group": "sparkoperator.k8s.io",
+            "version": "v1beta2",
+            "namespace": "sensor_namespace",
+            "plural": "sparkapplications",
+            "name": "spark_pi",
+        }
 
     @patch(
         "kubernetes.client.api.custom_objects_api.CustomObjectsApi.get_namespaced_custom_object",
+        spec=True,
         return_value=TEST_COMPLETED_APPLICATION,
     )
     def test_api_group_and_version_from_sensor(self, mock_get_namespaced_crd, mock_kubernetes_hook):
@@ -708,17 +732,22 @@ class TestSparkKubernetesSensor:
             api_version=api_version,
         )
         sensor.poke({})
-        mock_kubernetes_hook.assert_called_once_with()
-        mock_get_namespaced_crd.assert_called_once_with(
-            group=api_group,
-            name="spark_pi",
-            namespace="mock_namespace",
-            plural="sparkapplications",
-            version=api_version,
-        )
+        assert mock_kubernetes_hook.call_count == 1
+        assert mock_kubernetes_hook.call_args.args == ()
+        assert mock_kubernetes_hook.call_args.kwargs == {}
+        assert mock_get_namespaced_crd.call_count == 1
+        assert mock_get_namespaced_crd.call_args.args == ()
+        assert mock_get_namespaced_crd.call_args.kwargs == {
+            "group": api_group,
+            "version": api_version,
+            "namespace": "mock_namespace",
+            "plural": "sparkapplications",
+            "name": "spark_pi",
+        }
 
     @patch(
         "kubernetes.client.api.custom_objects_api.CustomObjectsApi.get_namespaced_custom_object",
+        spec=True,
         return_value=TEST_COMPLETED_APPLICATION,
     )
     def test_namespace_from_connection(self, mock_get_namespaced_crd, mock_kubernetes_hook):
@@ -729,21 +758,27 @@ class TestSparkKubernetesSensor:
             task_id="test_task_id",
         )
         sensor.poke({})
-        mock_kubernetes_hook.assert_called_once_with()
-        mock_get_namespaced_crd.assert_called_once_with(
-            group="sparkoperator.k8s.io",
-            name="spark_pi",
-            namespace="mock_namespace",
-            plural="sparkapplications",
-            version="v1beta2",
-        )
+        assert mock_kubernetes_hook.call_count == 1
+        assert mock_kubernetes_hook.call_args.args == ()
+        assert mock_kubernetes_hook.call_args.kwargs == {}
+        assert mock_get_namespaced_crd.call_count == 1
+        assert mock_get_namespaced_crd.call_args.args == ()
+        assert mock_get_namespaced_crd.call_args.kwargs == {
+            "group": "sparkoperator.k8s.io",
+            "version": "v1beta2",
+            "namespace": "mock_namespace",
+            "plural": "sparkapplications",
+            "name": "spark_pi",
+        }
 
     @patch(
         "kubernetes.client.api.custom_objects_api.CustomObjectsApi.get_namespaced_custom_object",
+        spec=True,
         return_value=TEST_FAILED_APPLICATION,
     )
     @patch(
         "airflow.providers.cncf.kubernetes.hooks.kubernetes.KubernetesHook.get_pod_logs",
+        spec=True,
         return_value=TEST_POD_LOGS,
     )
     def test_driver_logging_failure(
@@ -761,17 +796,22 @@ class TestSparkKubernetesSensor:
         )
         with pytest.raises(AirflowException):
             sensor.poke({})
-        mock_log_call.assert_called_once_with(
-            "spark-pi-driver", namespace="default", container="spark-kubernetes-driver"
-        )
+        assert mock_log_call.call_count == 1
+        assert mock_log_call.call_args.args == ("spark-pi-driver",)
+        assert mock_log_call.call_args.kwargs == {
+            "namespace": "default",
+            "container": "spark-kubernetes-driver",
+        }
         assert (ANY, logging.ERROR, TEST_POD_LOG_RESULT) in caplog.record_tuples
 
     @patch(
         "kubernetes.client.api.custom_objects_api.CustomObjectsApi.get_namespaced_custom_object",
+        spec=True,
         return_value=TEST_COMPLETED_APPLICATION,
     )
     @patch(
         "airflow.providers.cncf.kubernetes.hooks.kubernetes.KubernetesHook.get_pod_logs",
+        spec=True,
         return_value=TEST_POD_LOGS,
     )
     def test_driver_logging_completed(self, mock_log_call, mock_get_namespaced_crd, mock_kube_conn, caplog):
@@ -782,17 +822,22 @@ class TestSparkKubernetesSensor:
             task_id="test_task_id",
         )
         sensor.poke({})
-        mock_log_call.assert_called_once_with(
-            "spark-pi-2020-02-24-1-driver", namespace="default", container="spark-kubernetes-driver"
-        )
+        assert mock_log_call.call_count == 1
+        assert mock_log_call.call_args.args == ("spark-pi-2020-02-24-1-driver",)
+        assert mock_log_call.call_args.kwargs == {
+            "namespace": "default",
+            "container": "spark-kubernetes-driver",
+        }
         assert (ANY, logging.INFO, TEST_POD_LOG_RESULT) in caplog.record_tuples
 
     @patch(
         "kubernetes.client.api.custom_objects_api.CustomObjectsApi.get_namespaced_custom_object",
+        spec=True,
         return_value=TEST_COMPLETED_APPLICATION,
     )
     @patch(
         "airflow.providers.cncf.kubernetes.hooks.kubernetes.KubernetesHook.get_pod_logs",
+        spec=True,
         side_effect=ApiException("Test api exception"),
     )
     def test_driver_logging_error(self, mock_log_call, mock_get_namespaced_crd, mock_kube_conn, caplog):
@@ -807,10 +852,12 @@ class TestSparkKubernetesSensor:
 
     @patch(
         "kubernetes.client.api.custom_objects_api.CustomObjectsApi.get_namespaced_custom_object",
+        spec=True,
         return_value=TEST_DRIVER_WITH_SIDECAR_APPLICATION,
     )
     @patch(
         "airflow.providers.cncf.kubernetes.hooks.kubernetes.KubernetesHook.get_pod_logs",
+        spec=True,
         return_value=TEST_POD_LOGS,
     )
     def test_sidecar_driver_logging_completed(
@@ -823,7 +870,10 @@ class TestSparkKubernetesSensor:
             task_id="test_task_id",
         )
         sensor.poke({})
-        mock_log_call.assert_called_once_with(
-            "spark-pi-2020-02-24-1-driver", namespace="default", container="spark-kubernetes-driver"
-        )
+        assert mock_log_call.call_count == 1
+        assert mock_log_call.call_args.args == ("spark-pi-2020-02-24-1-driver",)
+        assert mock_log_call.call_args.kwargs == {
+            "namespace": "default",
+            "container": "spark-kubernetes-driver",
+        }
         assert (ANY, logging.INFO, TEST_POD_LOG_RESULT) in caplog.record_tuples

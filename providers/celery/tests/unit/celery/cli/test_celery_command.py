@@ -29,6 +29,7 @@ from unittest.mock import MagicMock, patch
 
 import psutil
 import pytest
+from celery import Celery
 
 from airflow.cli import cli_parser
 from airflow.executors import executor_loader
@@ -48,14 +49,14 @@ PY313 = sys.version_info >= (3, 13)
 
 
 @pytest.fixture(autouse=True)
-def _stub_worker_configure_logging():
+def mock_configure_logging():
     # On Airflow 3.0+, worker() calls the real configure_logging(output=sys.stdout.buffer), leaking a
     # handler onto pytest's captured stdout that raises "I/O operation on closed file" in later tests.
     if not AIRFLOW_V_3_0_PLUS:
         yield
         return
-    with mock.patch("airflow.sdk.log.configure_logging"):
-        yield
+    with mock.patch("airflow.sdk.log.configure_logging", autospec=True) as mock_configure:
+        yield mock_configure
 
 
 @pytest.fixture(autouse=False)
@@ -107,9 +108,9 @@ class TestCeleryStopCommand:
         mock_process.assert_called_once_with(pid)
         assert mock_process.return_value.terminate.call_args_list == [mock.call()] * expected_terminate_calls
 
-    @mock.patch("airflow.providers.celery.cli.celery_command.read_pid_from_pidfile")
-    @mock.patch("airflow.providers.celery.executors.celery_executor.app")
-    @mock.patch("airflow.providers.celery.cli.celery_command.setup_locations")
+    @mock.patch("airflow.providers.celery.cli.celery_command.read_pid_from_pidfile", autospec=True)
+    @mock.patch("airflow.providers.celery.executors.celery_executor.app", spec=Celery)
+    @mock.patch("airflow.providers.celery.cli.celery_command.setup_locations", autospec=True)
     def test_same_pid_file_is_used_in_start_and_stop(
         self, mock_setup_locations, mock_celery_app, mock_read_pid_from_pidfile
     ):
@@ -130,11 +131,11 @@ class TestCeleryStopCommand:
         celery_command.stop_worker(stop_args)
         mock_read_pid_from_pidfile.assert_called_once_with(pid_file)
 
-    @mock.patch("airflow.providers.celery.cli.celery_command.remove_existing_pidfile")
-    @mock.patch("airflow.providers.celery.cli.celery_command.read_pid_from_pidfile")
-    @mock.patch("airflow.providers.celery.executors.celery_executor.app")
-    @mock.patch("airflow.providers.celery.cli.celery_command.psutil.Process")
-    @mock.patch("airflow.providers.celery.cli.celery_command.setup_locations")
+    @mock.patch("airflow.providers.celery.cli.celery_command.remove_existing_pidfile", autospec=True)
+    @mock.patch("airflow.providers.celery.cli.celery_command.read_pid_from_pidfile", autospec=True)
+    @mock.patch("airflow.providers.celery.executors.celery_executor.app", spec=Celery)
+    @mock.patch("airflow.providers.celery.cli.celery_command.psutil.Process", autospec=True)
+    @mock.patch("airflow.providers.celery.cli.celery_command.setup_locations", autospec=True)
     def test_custom_pid_file_is_used_in_start_and_stop(
         self,
         mock_setup_locations,
@@ -171,17 +172,18 @@ class TestWorkerStart:
             importlib.reload(cli_parser)
             cls.parser = cli_parser.get_parser()
 
-    @mock.patch("airflow.providers.celery.cli.celery_command.kombu.pools.reset")
-    @mock.patch("airflow.providers.celery.cli.celery_command.Celery")
-    @mock.patch("airflow.providers.celery.cli.celery_command.setup_locations")
-    @mock.patch("airflow.providers.celery.cli.celery_command.Process")
-    @mock.patch("airflow.providers.celery.executors.celery_executor.app")
+    @mock.patch("airflow.providers.celery.cli.celery_command.kombu.pools.reset", autospec=True)
+    @mock.patch("airflow.providers.celery.cli.celery_command.Celery", autospec=True)
+    @mock.patch("airflow.providers.celery.cli.celery_command.setup_locations", autospec=True)
+    @mock.patch("airflow.providers.celery.cli.celery_command.Process", autospec=True)
+    @mock.patch("airflow.providers.celery.executors.celery_executor.app", spec=Celery)
     @conf_vars({("celery", "pool"): "prefork"})
     def test_worker_started_with_required_arguments(
         self, mock_celery_app, mock_popen, mock_locations, mock_celery_cls, mock_pools_reset
     ):
         pid_file = "pid_file"
         mock_locations.return_value = (pid_file, None, None, None)
+        mock_celery_cls.return_value = MagicMock(spec=Celery)
         concurrency = "1"
         celery_hostname = "celery_hostname"
         queues = "queue"
@@ -230,18 +232,19 @@ class TestWorkerStart:
     @pytest.mark.skipif(
         not AIRFLOW_V_3_3_PLUS, reason="set_component_mp_start_method only exists on Airflow 3.3+"
     )
-    @mock.patch("airflow.utils.process_utils.set_component_mp_start_method")
-    @mock.patch("airflow.providers.celery.cli.celery_command.kombu.pools.reset")
-    @mock.patch("airflow.providers.celery.cli.celery_command.Celery")
-    @mock.patch("airflow.providers.celery.cli.celery_command.setup_locations")
-    @mock.patch("airflow.providers.celery.cli.celery_command.Process")
-    @mock.patch("airflow.providers.celery.executors.celery_executor.app")
+    @mock.patch("airflow.utils.process_utils.set_component_mp_start_method", autospec=True)
+    @mock.patch("airflow.providers.celery.cli.celery_command.kombu.pools.reset", autospec=True)
+    @mock.patch("airflow.providers.celery.cli.celery_command.Celery", autospec=True)
+    @mock.patch("airflow.providers.celery.cli.celery_command.setup_locations", autospec=True)
+    @mock.patch("airflow.providers.celery.cli.celery_command.Process", autospec=True)
+    @mock.patch("airflow.providers.celery.executors.celery_executor.app", spec=Celery)
     def test_worker_applies_celery_mp_start_method(
         self, mock_celery_app, mock_popen, mock_locations, mock_celery_cls, mock_pools_reset, mock_set_mp
     ):
         # The worker pins its stdlib multiprocessing start method (serve_logs / bundle-cleanup /
         # SecretCache Manager) from [celery] mp_start_method before spawning any helper process.
         mock_locations.return_value = ("pid_file", None, None, None)
+        mock_celery_cls.return_value = MagicMock(spec=Celery)
         args = self.parser.parse_args(["celery", "worker", "--concurrency", "1", "--queues", "queue"])
 
         celery_command.worker(args)
@@ -254,8 +257,8 @@ class TestWorkerLogLevel:
     @pytest.fixture(autouse=True)
     def _disable_cli_action_logging(self):
         with (
-            patch("airflow.utils.cli.cli_action_loggers.on_pre_execution"),
-            patch("airflow.utils.cli.cli_action_loggers.on_post_execution"),
+            patch("airflow.utils.cli.cli_action_loggers.on_pre_execution", autospec=True),
+            patch("airflow.utils.cli.cli_action_loggers.on_post_execution", autospec=True),
         ):
             yield
 
@@ -267,9 +270,9 @@ class TestWorkerLogLevel:
             cls.parser = cli_parser.get_parser()
 
     @conf_vars({("logging", "celery_logging_level"): "INFO"})
-    @mock.patch("airflow.providers.celery.cli.celery_command.setup_locations")
-    @mock.patch("airflow.providers.celery.cli.celery_command.Process")
-    @mock.patch("airflow.providers.celery.executors.celery_executor.app")
+    @mock.patch("airflow.providers.celery.cli.celery_command.setup_locations", autospec=True)
+    @mock.patch("airflow.providers.celery.cli.celery_command.Process", autospec=True)
+    @mock.patch("airflow.providers.celery.executors.celery_executor.app", spec=Celery)
     def test_worker_verbose_overrides_configured_celery_loglevel(
         self, mock_celery_app, mock_popen, mock_locations
     ):
@@ -293,11 +296,11 @@ class TestWorkerMultiTeam:
             cls.parser = cli_parser.get_parser()
 
     @pytest.mark.skipif(not AIRFLOW_V_3_2_PLUS, reason="Multi-team requires Airflow 3.2+")
-    @mock.patch("airflow.providers.celery.cli.celery_command.conf")
-    @mock.patch("airflow.providers.celery.cli.celery_command.setup_locations")
-    @mock.patch("airflow.providers.celery.cli.celery_command.Process")
-    @mock.patch("airflow.providers.celery.executors.celery_executor_utils.create_celery_app")
-    @mock.patch("airflow.executors.base_executor.ExecutorConf")
+    @mock.patch("airflow.providers.celery.cli.celery_command.conf", autospec=True)
+    @mock.patch("airflow.providers.celery.cli.celery_command.setup_locations", autospec=True)
+    @mock.patch("airflow.providers.celery.cli.celery_command.Process", autospec=True)
+    @mock.patch("airflow.providers.celery.executors.celery_executor_utils.create_celery_app", autospec=True)
+    @mock.patch("airflow.executors.base_executor.ExecutorConf", autospec=True)
     def test_worker_with_team_creates_team_specific_app(
         self, mock_executor_conf_class, mock_create_celery_app, mock_popen, mock_locations, mock_global_conf
     ):
@@ -309,7 +312,7 @@ class TestWorkerMultiTeam:
         mock_global_conf.getint.return_value = 0
 
         # Setup mock team config
-        mock_team_config = MagicMock()
+        mock_team_config = mock_executor_conf_class.return_value
         mock_team_config.get.side_effect = lambda section, key, **kwargs: {
             ("logging", "CELERY_LOGGING_LEVEL"): "INFO",
             ("celery", "worker_autoscale"): None,
@@ -318,10 +321,9 @@ class TestWorkerMultiTeam:
         }.get((section, key), kwargs.get("fallback"))
         mock_team_config.getint.return_value = 0  # For stale_bundle_cleanup_interval
         mock_team_config.has_option.return_value = True
-        mock_executor_conf_class.return_value = mock_team_config
 
         # Setup mock team-specific Celery app
-        mock_team_app = MagicMock()
+        mock_team_app = MagicMock(spec=Celery)
         mock_team_app.control.inspect.return_value.active_queues.return_value = None
         mock_create_celery_app.return_value = mock_team_app
 
@@ -398,11 +400,11 @@ class TestWorkerFailure:
             importlib.reload(cli_parser)
             cls.parser = cli_parser.get_parser()
 
-    @mock.patch("airflow.providers.celery.cli.celery_command.Process")
-    @mock.patch("airflow.providers.celery.executors.celery_executor.app")
+    @mock.patch("airflow.providers.celery.cli.celery_command.Process", autospec=True)
+    @mock.patch("airflow.providers.celery.executors.celery_executor.app", spec=Celery)
     def test_worker_failure_gracefull_shutdown(self, mock_celery_app, mock_popen):
         args = self.parser.parse_args(["celery", "worker"])
-        mock_celery_app.run.side_effect = Exception("Mock exception to trigger runtime error")
+        mock_celery_app.worker_main.side_effect = Exception("Mock exception to trigger runtime error")
         try:
             celery_command.worker(args)
         finally:
@@ -420,13 +422,13 @@ class TestWorkerDuplicateHostnameCheck:
             cls.parser = cli_parser.get_parser()
 
     @pytest.mark.db_test
-    @mock.patch("airflow.providers.celery.cli.celery_command.kombu.pools.reset")
-    @mock.patch("airflow.providers.celery.cli.celery_command.Celery")
+    @mock.patch("airflow.providers.celery.cli.celery_command.kombu.pools.reset", autospec=True)
+    @mock.patch("airflow.providers.celery.cli.celery_command.Celery", autospec=True)
     def test_worker_fails_when_hostname_already_exists(self, mock_celery_cls, mock_pools_reset):
         """Test that worker command fails when trying to start a worker with a duplicate hostname."""
         args = self.parser.parse_args(["celery", "worker", "--celery-hostname", "existing_host"])
 
-        mock_temp_app = MagicMock()
+        mock_temp_app = MagicMock(spec=Celery)
         mock_temp_app.control.inspect.return_value.active_queues.return_value = {
             "celery@existing_host": [{"name": "queue1"}],
         }
@@ -443,17 +445,17 @@ class TestWorkerDuplicateHostnameCheck:
         mock_pools_reset.assert_called_once()
 
     @pytest.mark.db_test
-    @mock.patch("airflow.providers.celery.cli.celery_command.kombu.pools.reset")
-    @mock.patch("airflow.providers.celery.cli.celery_command.Celery")
-    @mock.patch("airflow.providers.celery.cli.celery_command.Process")
-    @mock.patch("airflow.providers.celery.executors.celery_executor.app")
+    @mock.patch("airflow.providers.celery.cli.celery_command.kombu.pools.reset", autospec=True)
+    @mock.patch("airflow.providers.celery.cli.celery_command.Celery", autospec=True)
+    @mock.patch("airflow.providers.celery.cli.celery_command.Process", autospec=True)
+    @mock.patch("airflow.providers.celery.executors.celery_executor.app", spec=Celery)
     def test_worker_starts_when_hostname_is_unique(
         self, mock_celery_app, mock_popen, mock_celery_cls, mock_pools_reset
     ):
         """Test that worker command succeeds when the hostname is unique."""
         args = self.parser.parse_args(["celery", "worker", "--celery-hostname", "new_host"])
 
-        mock_temp_app = MagicMock()
+        mock_temp_app = MagicMock(spec=Celery)
         mock_temp_app.control.inspect.return_value.active_queues.return_value = {
             "celery@existing_host": [{"name": "queue1"}],
         }
@@ -473,7 +475,7 @@ class TestWorkerDuplicateHostnameCheck:
 
 
 @pytest.mark.skipif(not AIRFLOW_V_3_0_PLUS, reason="configure_logging only called in Airflow 3+")
-@mock.patch("airflow.utils.cli_action_loggers.on_pre_execution")
+@mock.patch("airflow.utils.cli_action_loggers.on_pre_execution", autospec=True)
 @pytest.mark.usefixtures("conf_stale_bundle_cleanup_disabled")
 class TestWorkerJsonLogs:
     @classmethod
@@ -486,11 +488,10 @@ class TestWorkerJsonLogs:
     @pytest.mark.skipif(
         not AIRFLOW_V_3_1_PLUS, reason="json_output only passed to configure_logging on Airflow 3.1+"
     )
-    @mock.patch("airflow.providers.celery.cli.celery_command.Process")
-    @mock.patch("airflow.providers.celery.executors.celery_executor.app")
-    @mock.patch("airflow.sdk.log.configure_logging")
+    @mock.patch("airflow.providers.celery.cli.celery_command.Process", autospec=True)
+    @mock.patch("airflow.providers.celery.executors.celery_executor.app", spec=Celery)
     def test_json_logs_defaults_to_false(
-        self, mock_configure_logging, mock_celery_app, mock_popen, mock_pre_exec
+        self, mock_celery_app, mock_popen, mock_pre_exec, mock_configure_logging
     ):
         args = self.parser.parse_args(["celery", "worker"])
         celery_command.worker(args)
@@ -501,11 +502,10 @@ class TestWorkerJsonLogs:
     @pytest.mark.skipif(
         not AIRFLOW_V_3_1_PLUS, reason="json_output only passed to configure_logging on Airflow 3.1+"
     )
-    @mock.patch("airflow.providers.celery.cli.celery_command.Process")
-    @mock.patch("airflow.providers.celery.executors.celery_executor.app")
-    @mock.patch("airflow.sdk.log.configure_logging")
+    @mock.patch("airflow.providers.celery.cli.celery_command.Process", autospec=True)
+    @mock.patch("airflow.providers.celery.executors.celery_executor.app", spec=Celery)
     def test_json_logs_uses_global_logging_config(
-        self, mock_configure_logging, mock_celery_app, mock_popen, mock_pre_exec
+        self, mock_celery_app, mock_popen, mock_pre_exec, mock_configure_logging
     ):
         args = self.parser.parse_args(["celery", "worker"])
         with conf_vars({("logging", "json_logs"): "True"}):
@@ -517,11 +517,10 @@ class TestWorkerJsonLogs:
     @pytest.mark.skipif(
         not AIRFLOW_V_3_1_PLUS, reason="json_output only passed to configure_logging on Airflow 3.1+"
     )
-    @mock.patch("airflow.providers.celery.cli.celery_command.Process")
-    @mock.patch("airflow.providers.celery.executors.celery_executor.app")
-    @mock.patch("airflow.sdk.log.configure_logging")
+    @mock.patch("airflow.providers.celery.cli.celery_command.Process", autospec=True)
+    @mock.patch("airflow.providers.celery.executors.celery_executor.app", spec=Celery)
     def test_celery_json_logs_overrides_global(
-        self, mock_configure_logging, mock_celery_app, mock_popen, mock_pre_exec
+        self, mock_celery_app, mock_popen, mock_pre_exec, mock_configure_logging
     ):
         args = self.parser.parse_args(["celery", "worker"])
         with conf_vars({("logging", "json_logs"): "True", ("celery", "json_logs"): "False"}):
@@ -531,11 +530,10 @@ class TestWorkerJsonLogs:
         assert kwargs.get("json_output") is False
 
     @mock.patch("airflow.providers.celery.cli.celery_command.AIRFLOW_V_3_1_PLUS", False)
-    @mock.patch("airflow.providers.celery.cli.celery_command.Process")
-    @mock.patch("airflow.providers.celery.executors.celery_executor.app")
-    @mock.patch("airflow.sdk.log.configure_logging")
+    @mock.patch("airflow.providers.celery.cli.celery_command.Process", autospec=True)
+    @mock.patch("airflow.providers.celery.executors.celery_executor.app", spec=Celery)
     def test_json_output_not_passed_on_airflow_3_0(
-        self, mock_configure_logging, mock_celery_app, mock_popen, mock_pre_exec
+        self, mock_celery_app, mock_popen, mock_pre_exec, mock_configure_logging
     ):
         # Airflow 3.0.x's configure_logging has no json_output parameter; passing it
         # crashes the worker with TypeError. Ensure we omit it below Airflow 3.1.
@@ -556,7 +554,7 @@ class TestFlowerCommand:
             importlib.reload(cli_parser)
             cls.parser = cli_parser.get_parser()
 
-    @mock.patch("airflow.providers.celery.executors.celery_executor.app")
+    @mock.patch("airflow.providers.celery.executors.celery_executor.app", spec=Celery)
     def test_run_command(self, mock_celery_app):
         args = self.parser.parse_args(
             [
@@ -593,10 +591,10 @@ class TestFlowerCommand:
 
     def _test_run_command_daemon(self, mock_celery_app, mock_daemon, mock_setup_locations, mock_pid_file):
         mock_setup_locations.return_value = (
-            mock.MagicMock(name="pidfile"),
-            mock.MagicMock(name="stdout"),
-            mock.MagicMock(name="stderr"),
-            mock.MagicMock(name="INVALID"),
+            "pidfile",
+            "stdout",
+            "stderr",
+            "INVALID",
         )
         args = self.parser.parse_args(
             [
@@ -690,20 +688,20 @@ class TestFlowerCommand:
             ]
 
     @pytest.mark.skipif(AIRFLOW_V_3_0_PLUS, reason="Test requires Airflow 3.0-")
-    @mock.patch("airflow.cli.commands.daemon_utils.TimeoutPIDLockFile")
-    @mock.patch("airflow.cli.commands.daemon_utils.setup_locations")
-    @mock.patch("airflow.cli.commands.daemon_utils.daemon")
-    @mock.patch("airflow.providers.celery.executors.celery_executor.app")
+    @mock.patch("airflow.cli.commands.daemon_utils.TimeoutPIDLockFile", autospec=True)
+    @mock.patch("airflow.cli.commands.daemon_utils.setup_locations", autospec=True)
+    @mock.patch("airflow.cli.commands.daemon_utils.daemon", autospec=True)
+    @mock.patch("airflow.providers.celery.executors.celery_executor.app", spec=Celery)
     def test_run_command_daemon_v_3_below(
         self, mock_celery_app, mock_daemon, mock_setup_locations, mock_pid_file
     ):
         self._test_run_command_daemon(mock_celery_app, mock_daemon, mock_setup_locations, mock_pid_file)
 
     @pytest.mark.skipif(not AIRFLOW_V_3_0_PLUS, reason="Test requires Airflow 3.0+")
-    @mock.patch("airflow.cli.commands.daemon_utils.TimeoutPIDLockFile")
-    @mock.patch("airflow.cli.commands.daemon_utils.setup_locations")
-    @mock.patch("airflow.cli.commands.daemon_utils.daemon")
-    @mock.patch("airflow.providers.celery.executors.celery_executor.app")
+    @mock.patch("airflow.cli.commands.daemon_utils.TimeoutPIDLockFile", autospec=True)
+    @mock.patch("airflow.cli.commands.daemon_utils.setup_locations", autospec=True)
+    @mock.patch("airflow.cli.commands.daemon_utils.daemon", autospec=True)
+    @mock.patch("airflow.providers.celery.executors.celery_executor.app", spec=Celery)
     def test_run_command_daemon_v3_above(
         self, mock_celery_app, mock_daemon, mock_setup_locations, mock_pid_file
     ):
@@ -715,8 +713,8 @@ class TestRemoteCeleryControlCommands:
     def _disable_cli_action_logging(self):
         # Keep these tests as true unit tests: action_cli's default callbacks write to DB.
         with (
-            patch("airflow.utils.cli.cli_action_loggers.on_pre_execution"),
-            patch("airflow.utils.cli.cli_action_loggers.on_post_execution"),
+            patch("airflow.utils.cli.cli_action_loggers.on_pre_execution", autospec=True),
+            patch("airflow.utils.cli.cli_action_loggers.on_post_execution", autospec=True),
         ):
             yield
 
@@ -727,15 +725,13 @@ class TestRemoteCeleryControlCommands:
             importlib.reload(cli_parser)
             cls.parser = cli_parser.get_parser()
 
-    @mock.patch("airflow.providers.celery.executors.celery_executor.app.control.inspect")
+    @mock.patch("airflow.providers.celery.executors.celery_executor.app.control.inspect", autospec=True)
     def test_list_celery_workers(self, mock_inspect):
         args = self.parser.parse_args(["celery", "list-workers", "--output", "json"])
-        mock_instance = MagicMock()
-        mock_instance.active_queues.return_value = {
+        mock_inspect.return_value.active_queues.return_value = {
             "celery@host_1": [{"name": "queue1"}, {"name": "queue2"}],
             "celery@host_2": [{"name": "queue3"}],
         }
-        mock_inspect.return_value = mock_instance
         with contextlib.redirect_stdout(StringIO()) as temp_stdout:
             celery_command.list_workers(args)
             out = temp_stdout.getvalue()
@@ -744,54 +740,66 @@ class TestRemoteCeleryControlCommands:
             assert key in celery_workers[0]
         assert any("celery@host_1" in h["worker_name"] for h in celery_workers)
 
-    @mock.patch("airflow.providers.celery.executors.celery_executor.app.control.shutdown")
+    @mock.patch("airflow.providers.celery.executors.celery_executor.app.control.shutdown", autospec=True)
     def test_shutdown_worker(self, mock_shutdown):
         args = self.parser.parse_args(["celery", "shutdown-worker", "-H", "celery@host_1"])
         with patch(
-            "airflow.providers.celery.cli.celery_command._check_if_active_celery_worker", return_value=None
+            "airflow.providers.celery.cli.celery_command._check_if_active_celery_worker",
+            return_value=None,
+            autospec=True,
         ):
             celery_command.shutdown_worker(args)
             mock_shutdown.assert_called_once_with(destination=["celery@host_1"])
 
-    @mock.patch("airflow.providers.celery.executors.celery_executor.app.control.broadcast")
+    @mock.patch("airflow.providers.celery.executors.celery_executor.app.control.broadcast", autospec=True)
     def test_shutdown_all_workers(self, mock_broadcast):
         args = self.parser.parse_args(["celery", "shutdown-all-workers", "-y"])
         with patch(
-            "airflow.providers.celery.cli.celery_command._check_if_active_celery_worker", return_value=None
+            "airflow.providers.celery.cli.celery_command._check_if_active_celery_worker",
+            return_value=None,
+            autospec=True,
         ):
             celery_command.shutdown_all_workers(args)
             mock_broadcast.assert_called_once_with("shutdown")
 
-    @mock.patch("airflow.providers.celery.executors.celery_executor.app.control.add_consumer")
+    @mock.patch("airflow.providers.celery.executors.celery_executor.app.control.add_consumer", autospec=True)
     def test_add_queue(self, mock_add_consumer):
         args = self.parser.parse_args(["celery", "add-queue", "-q", "test1", "-H", "celery@host_1"])
         with patch(
-            "airflow.providers.celery.cli.celery_command._check_if_active_celery_worker", return_value=None
+            "airflow.providers.celery.cli.celery_command._check_if_active_celery_worker",
+            return_value=None,
+            autospec=True,
         ):
             celery_command.add_queue(args)
             mock_add_consumer.assert_called_once_with("test1", destination=["celery@host_1"])
 
-    @mock.patch("airflow.providers.celery.executors.celery_executor.app.control.cancel_consumer")
+    @mock.patch(
+        "airflow.providers.celery.executors.celery_executor.app.control.cancel_consumer", autospec=True
+    )
     def test_remove_queue(self, mock_cancel_consumer):
         args = self.parser.parse_args(["celery", "remove-queue", "-q", "test1", "-H", "celery@host_1"])
         with patch(
-            "airflow.providers.celery.cli.celery_command._check_if_active_celery_worker", return_value=None
+            "airflow.providers.celery.cli.celery_command._check_if_active_celery_worker",
+            return_value=None,
+            autospec=True,
         ):
             celery_command.remove_queue(args)
             mock_cancel_consumer.assert_called_once_with("test1", destination=["celery@host_1"])
 
-    @mock.patch("airflow.providers.celery.executors.celery_executor.app.control.cancel_consumer")
-    @mock.patch("airflow.providers.celery.executors.celery_executor.app.control.inspect")
+    @mock.patch(
+        "airflow.providers.celery.executors.celery_executor.app.control.cancel_consumer", autospec=True
+    )
+    @mock.patch("airflow.providers.celery.executors.celery_executor.app.control.inspect", autospec=True)
     def test_remove_all_queues(self, mock_inspect, mock_cancel_consumer):
         args = self.parser.parse_args(["celery", "remove-all-queues", "-H", "celery@host_1"])
-        mock_instance = MagicMock()
-        mock_instance.active_queues.return_value = {
+        mock_inspect.return_value.active_queues.return_value = {
             "celery@host_1": [{"name": "queue1"}, {"name": "queue2"}],
             "celery@host_2": [{"name": "queue3"}],
         }
-        mock_inspect.return_value = mock_instance
         with patch(
-            "airflow.providers.celery.cli.celery_command._check_if_active_celery_worker", return_value=None
+            "airflow.providers.celery.cli.celery_command._check_if_active_celery_worker",
+            return_value=None,
+            autospec=True,
         ):
             celery_command.remove_all_queues(args)
             # Verify cancel_consumer was called for each queue
@@ -803,10 +811,9 @@ class TestRemoteCeleryControlCommands:
             assert mock_cancel_consumer.call_count == 2
 
 
-@patch("airflow.providers.celery.cli.celery_command.Process")
+@patch("airflow.providers.celery.cli.celery_command.Process", autospec=True)
 @pytest.mark.skipif(not AIRFLOW_V_3_0_PLUS, reason="Doesn't apply to pre-3.0")
 def test_stale_bundle_cleanup(mock_process):
-    mock_process.__bool__.return_value = True
     with _run_stale_bundle_cleanup():
         ...
     calls = mock_process.call_args_list
@@ -815,7 +822,7 @@ def test_stale_bundle_cleanup(mock_process):
     assert actual[0] is _bundle_cleanup_main
 
 
-@patch("airflow.providers.celery.cli.celery_command.Process")
+@patch("airflow.providers.celery.cli.celery_command.Process", autospec=True)
 @pytest.mark.skipif(not AIRFLOW_V_3_0_PLUS, reason="Doesn't apply to pre-3.0")
 @conf_vars({("dag_processor", "stale_bundle_cleanup_interval"): "not-an-int"})
 def test_stale_bundle_cleanup_skipped_on_non_integer_interval(mock_process):

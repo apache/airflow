@@ -29,6 +29,7 @@ class AssetResponse(BaseModel):
     uri: str
     group: str
     extra: dict[str, JsonValue] | None = None
+    description: str | None = None
 
 
 class AssetAliasResponse(BaseModel):

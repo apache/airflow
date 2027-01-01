@@ -24,19 +24,23 @@ from pydantic import AliasChoices, Discriminator, Field, RootModel, Tag, field_v
 
 from airflow.sdk.importers.yaml_importer.models._values import (
     _MISPLACED_TAG,
+    ARG_KEY,
     CONCAT_KEY,
     EXPAND_KEY,
     EXPAND_KEYWORD,
+    IMPORT_KEY,
     KEYWORD_KEY,
     MAP_KEY,
     ZIP_KEY,
     Literal,
     Value,
     XComRef,
+    _contains_import,
     _get_marker_key,
     _get_marker_tag,
     _MarkerRef,
     _Misplaced,
+    resolve_untyped_markers,
 )
 
 if TYPE_CHECKING:
@@ -70,7 +74,7 @@ def _source_discriminator(v: Any) -> str | None:
         return _LIST_TAG
     if tag := _get_marker_tag(v, (XComRef, ZipRef, ConcatRef)):
         return tag
-    if _get_marker_key(v) == MAP_KEY:
+    if _get_marker_key(v) in (ARG_KEY, IMPORT_KEY, MAP_KEY):
         return _MISPLACED_TAG
     return None
 
@@ -82,7 +86,7 @@ class LiteralListSource(RootModel):
 
     @model_validator(mode="after")
     def _reject_markers(self):
-        if any(item.build_marker_flags().has_marker for item in self.root):
+        if any(item.build_marker_flags().has_marker or _contains_import(item) for item in self.root):
             raise ValueError("a literal list to expand over cannot contain a marker; expand over $x instead")
         return self
 
@@ -94,7 +98,7 @@ class LiteralListSource(RootModel):
 
     def as_expand_argument(self, ctx: ArgumentContext, coerce: Callable[[Any], Any]) -> list[Any]:
         """Return each item, coerced as the argument it is expanded into."""
-        return [coerce(item.as_operator_argument(ctx, rendered=False)) for item in self.root]
+        return [item.as_field_argument(ctx, coerce, rendered=False) for item in self.root]
 
 
 class KwargsListSource(RootModel):
@@ -171,7 +175,8 @@ class ZipRef(_MarkerRef):
     def as_xcom_arg(self, ctx: ArgumentContext) -> XComArg:
         first, *rest = (source.as_xcom_arg(ctx) for source in self.sources)
         if self.has_default:
-            return first.zip(*rest, fillvalue=self.default)
+            default = resolve_untyped_markers(self.default, reject_others=False)
+            return first.zip(*rest, fillvalue=default)
         return first.zip(*rest)
 
     def as_expand_argument(self, ctx: ArgumentContext, coerce: Callable[[Any], Any]) -> XComArg:

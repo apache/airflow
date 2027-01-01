@@ -124,7 +124,7 @@ export const SearchMapIndexes = ({
 
   const search = useDebouncedCallback((value: string) => {
     void queryClient
-      .fetchQuery({
+      .query({
         queryFn: () =>
           TaskInstanceService.getMappedTaskInstances({
             dagId,

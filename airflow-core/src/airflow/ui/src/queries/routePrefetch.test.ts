@@ -21,19 +21,46 @@ import type { LoaderFunctionArgs } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
+  UseAssetServiceGetAssetEventsKeyFn,
   UseDagRunServiceGetDagRunKeyFn,
   UseDagServiceGetDagDetailsKeyFn,
   UseDagServiceGetDagKeyFn,
+  UseDagServiceGetDagsUiKeyFn,
   UseDagServiceGetLatestRunInfoKeyFn,
+  UseDashboardServiceDagStatsKeyFn,
+  UseDashboardServiceHistoricalMetricsKeyFn,
+  UseGridServiceGetGridRunsKeyFn,
   UseTaskInstanceServiceGetLogKeyFn,
   UseTaskInstanceServiceGetMappedTaskInstanceKeyFn,
 } from "openapi/queries";
-import { DagRunService, DagService, TaskInstanceService } from "openapi/requests/services.gen";
+import {
+  AssetService,
+  DagRunService,
+  DagService,
+  DashboardService,
+  GridService,
+  ImportErrorService,
+  MonitorService,
+  PluginService,
+  PoolService,
+  TaskInstanceService,
+} from "openapi/requests/services.gen";
 import type { TaskInstanceResponse } from "openapi/requests/types.gen";
 
-import { DEFAULT_TASK_INSTANCE_TAB_KEY } from "src/constants/localStorage";
+import {
+  dagRunsLimitKey,
+  DEFAULT_DAG_VIEW_KEY,
+  DEFAULT_LANDING_PAGE_KEY,
+  DEFAULT_TASK_INSTANCE_TAB_KEY,
+} from "src/constants/localStorage";
 
-import { createDagLoader, createRunLoader, createTaskLogsLoader } from "./routePrefetch";
+import { getDashboardRange } from "./dashboardQueryParams";
+import {
+  createDagLoader,
+  createDashboardLoader,
+  createRunLoader,
+  createTaskLogsLoader,
+} from "./routePrefetch";
 
 const BASE = "http://localhost/dags/my_dag/runs/run_1/tasks/my_task";
 
@@ -53,6 +80,10 @@ const taskInstance = (overrides: Partial<TaskInstanceResponse> = {}) =>
 
 const taskParams = { dagId: "my_dag", runId: "run_1", taskId: "my_task" };
 
+// The Grid's first page as Grid and DetailsLayout request it with no filter in the URL.
+const gridKey = (limit: number) =>
+  UseGridServiceGetGridRunsKeyFn({ dagId: "my_dag", limit, offset: 0, orderBy: ["-run_after"] });
+
 describe("route prefetch loaders", () => {
   let queryClient: QueryClient;
 
@@ -64,6 +95,7 @@ describe("route prefetch loaders", () => {
     vi.spyOn(DagRunService, "getDagRun").mockResolvedValue({ dag_run_id: "run_1" } as never);
     vi.spyOn(TaskInstanceService, "getMappedTaskInstance").mockResolvedValue(taskInstance());
     vi.spyOn(TaskInstanceService, "getLog").mockResolvedValue({ content: [] } as never);
+    vi.spyOn(GridService, "getGridRuns").mockResolvedValue([]);
   });
 
   afterEach(() => {
@@ -94,6 +126,7 @@ describe("route prefetch loaders", () => {
     expect(DagService.getDag).not.toHaveBeenCalled();
     expect(DagService.getDagDetails).not.toHaveBeenCalled();
     expect(DagService.getLatestRunInfo).not.toHaveBeenCalled();
+    expect(GridService.getGridRuns).not.toHaveBeenCalled();
   });
 
   it("fetches the task instance, then the log of its current try under the Logs tab's key", async () => {
@@ -209,5 +242,159 @@ describe("route prefetch loaders", () => {
       ).toBe("error"),
     );
     expect(TaskInstanceService.getLog).not.toHaveBeenCalled();
+  });
+
+  it("prefetches the Grid's first page with the default limit plus one", async () => {
+    createDagLoader(queryClient)(args({ dagId: "my_dag" }, "http://localhost/dags/my_dag"));
+
+    await vi.waitFor(() => expect(queryClient.getQueryData(gridKey(11))).toBeDefined());
+  });
+
+  it("uses the URL's limit, else the Dag's stored limit, for the Grid's first page", async () => {
+    globalThis.localStorage.setItem(dagRunsLimitKey("my_dag"), JSON.stringify(25));
+    createDagLoader(queryClient)(
+      args({ dagId: "my_dag", runId: "run_1" }, "http://localhost/dags/my_dag/runs/run_1"),
+    );
+    await vi.waitFor(() => expect(queryClient.getQueryData(gridKey(26))).toBeDefined());
+
+    createDagLoader(queryClient)(
+      args({ dagId: "my_dag", runId: "run_1" }, "http://localhost/dags/my_dag/runs/run_1?limit=5"),
+    );
+    await vi.waitFor(() => expect(queryClient.getQueryData(gridKey(6))).toBeDefined());
+  });
+
+  it("uses the default Grid limit when the URL limit is invalid", async () => {
+    createDagLoader(queryClient)(
+      args({ dagId: "my_dag" }, "http://localhost/dags/my_dag?limit=not-a-number"),
+    );
+
+    await vi.waitFor(() => expect(queryClient.getQueryData(gridKey(11))).toBeDefined());
+  });
+
+  it.each<{ dagView: string; name: string; params: Record<string, string>; url: string }>([
+    {
+      dagView: "grid",
+      name: "the URL filters the runs",
+      params: { dagId: "my_dag" },
+      url: "http://localhost/dags/my_dag?state=failed",
+    },
+    {
+      dagView: "gantt",
+      name: "a run page shows the Gantt view",
+      params: { dagId: "my_dag", runId: "run_1" },
+      url: "http://localhost/dags/my_dag/runs/run_1",
+    },
+    {
+      dagView: "graph",
+      name: "the graph view shows no Grid on the Dag page",
+      params: { dagId: "my_dag" },
+      url: "http://localhost/dags/my_dag",
+    },
+  ])("leaves the Grid's runs to the page when $name", ({ dagView, params, url }) => {
+    globalThis.localStorage.setItem(DEFAULT_DAG_VIEW_KEY, JSON.stringify(dagView));
+
+    createDagLoader(queryClient)(args(params, url));
+
+    expect(GridService.getGridRuns).not.toHaveBeenCalled();
+  });
+
+  it("prefetches the Grid's first page on Dag pages for a stored Gantt view, which shows the Grid there", async () => {
+    globalThis.localStorage.setItem(DEFAULT_DAG_VIEW_KEY, JSON.stringify("gantt"));
+
+    createDagLoader(queryClient)(args({ dagId: "my_dag" }, "http://localhost/dags/my_dag"));
+
+    await vi.waitFor(() => expect(queryClient.getQueryData(gridKey(11))).toBeDefined());
+  });
+
+  it("prefetches the Grid's first page on run pages in the graph view, which DetailsLayout requests", async () => {
+    globalThis.localStorage.setItem(DEFAULT_DAG_VIEW_KEY, JSON.stringify("graph"));
+
+    createDagLoader(queryClient)(
+      args({ dagId: "my_dag", runId: "run_1" }, "http://localhost/dags/my_dag/runs/run_1"),
+    );
+
+    await vi.waitFor(() => expect(queryClient.getQueryData(gridKey(11))).toBeDefined());
+  });
+});
+
+describe("Dashboard route prefetch", () => {
+  let queryClient: QueryClient;
+
+  beforeEach(() => {
+    queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    vi.spyOn(DashboardService, "historicalMetrics").mockResolvedValue({} as never);
+    vi.spyOn(DashboardService, "dagStats").mockResolvedValue({} as never);
+    vi.spyOn(AssetService, "getAssetEvents").mockResolvedValue({ asset_events: [], total_entries: 0 });
+    vi.spyOn(MonitorService, "getHealth").mockResolvedValue({} as never);
+    vi.spyOn(DagService, "getDagsUi").mockResolvedValue({ dags: [], total_entries: 0 });
+    vi.spyOn(ImportErrorService, "getImportErrors").mockResolvedValue({
+      import_errors: [],
+      total_entries: 0,
+    });
+    vi.spyOn(PluginService, "importErrors").mockResolvedValue({ import_errors: [], total_entries: 0 });
+    vi.spyOn(PluginService, "getPlugins").mockResolvedValue({ plugins: [], total_entries: 0 });
+    vi.spyOn(PoolService, "getPools").mockResolvedValue({ pools: [], total_entries: 0 });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    globalThis.localStorage.clear();
+  });
+
+  it("caches the Dashboard's queries, with its history range shared with the Dashboard", async () => {
+    expect(createDashboardLoader(queryClient, { isLandingPage: false })()).toBeNull();
+
+    // The Dashboard mounts right after and starts from the same range, so its keys match.
+    const { endDate, startDate } = getDashboardRange();
+
+    await vi.waitFor(() => {
+      expect(
+        queryClient.getQueryData(UseDashboardServiceHistoricalMetricsKeyFn({ startDate })),
+      ).toBeDefined();
+      expect(
+        queryClient.getQueryData(
+          UseAssetServiceGetAssetEventsKeyFn({
+            limit: 6,
+            orderBy: ["-timestamp"],
+            timestampGte: startDate,
+            timestampLte: endDate,
+          }),
+        ),
+      ).toBeDefined();
+      expect(queryClient.getQueryData(UseDashboardServiceDagStatsKeyFn())).toBeDefined();
+      expect(
+        queryClient.getQueryData(UseDagServiceGetDagsUiKeyFn({ isFavorite: true, limit: 10 })),
+      ).toBeDefined();
+    });
+    expect(PoolService.getPools).toHaveBeenCalled();
+    expect(PluginService.getPlugins).toHaveBeenCalled();
+  });
+
+  it("ends the range at the next full minute, so the loader and the Dashboard agree within a minute", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2099-01-01T10:00:05Z"));
+    const range = getDashboardRange();
+
+    expect(range).toEqual({
+      endDate: "2099-01-01T10:01:00.000Z",
+      startDate: "2098-12-31T10:01:00.000Z",
+    });
+
+    vi.setSystemTime(new Date("2099-01-01T10:00:59.999Z"));
+    expect(getDashboardRange()).toEqual(range);
+
+    vi.setSystemTime(new Date("2099-01-01T10:01:00Z"));
+    expect(getDashboardRange().endDate).toBe("2099-01-01T10:02:00.000Z");
+  });
+
+  it("skips the app root when the user's landing page is the Dags list, but not /home", () => {
+    globalThis.localStorage.setItem(DEFAULT_LANDING_PAGE_KEY, JSON.stringify("dags"));
+
+    createDashboardLoader(queryClient, { isLandingPage: true })();
+    expect(DashboardService.historicalMetrics).not.toHaveBeenCalled();
+
+    createDashboardLoader(queryClient, { isLandingPage: false })();
+    expect(DashboardService.historicalMetrics).toHaveBeenCalledTimes(1);
   });
 });

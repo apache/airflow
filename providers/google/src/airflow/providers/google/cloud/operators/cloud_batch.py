@@ -43,7 +43,8 @@ class CloudBatchSubmitJobOperator(GoogleCloudBaseOperator):
     :param job: Required. The job descriptor containing the configuration of the job to submit.
     :param polling_period_seconds: Optional: Control the rate of the poll for the result of deferrable run.
         By default, the trigger will poll every 10 seconds.
-    :param timeout: The timeout for this request.
+    :param timeout_seconds: Optional. How long, in seconds, to wait for the job to finish.
+        If not set, the operator waits until the job reaches a final state.
     :param gcp_conn_id: The connection ID used to connect to Google Cloud.
     :param impersonation_chain: Optional service account to impersonate using short-term
         credentials, or chained list of accounts required to get the access_token

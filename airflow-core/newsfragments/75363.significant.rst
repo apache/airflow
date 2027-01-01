@@ -1,0 +1,15 @@
+Deadline Alert callbacks get their context when they run, and their kwargs are templated
+
+The context of Deadline Alert callbacks is now built where the callback runs, like a task's context without the
+task fields, instead of being stored by the scheduler when the deadline is missed. ``context["dag_run"]`` is now a
+Dag run object, as in a task's context, not a dict of REST API fields, so read its fields as attributes
+(``context["dag_run"].dag_id``), and ``context["deadline"]`` is a ``DeadlineContext`` whose fields read as
+attributes or keys, with ``deadline_time`` a datetime. Notifier templates need ``dag_run.run_id`` instead of
+``dag_run.dag_run_id``, no longer get the fields only the REST API had (``queued_at``, ``duration``,
+``last_scheduling_decision``, ``triggered_by``, ``dag_versions``, ``bundle_version`` and ``dag_display_name``), and
+render with ``StrictUndefined``, so a missing field fails the notifier instead of rendering as an empty string.
+Function callback kwargs are rendered as Jinja templates with this context, like ``PythonOperator`` ``op_kwargs``.
+A Notifier returned by a synchronous function callback is still sent, but its template fields are not rendered
+again, since they hold the rendered kwargs, so templates belong in the kwargs. Callbacks queued before the upgrade
+still run with their stored context. Upgrade workers and triggerers together with the scheduler, since callbacks
+queued while their versions differ may fail.

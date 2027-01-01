@@ -110,7 +110,7 @@ class TestEcsClusterStateSensor(EcsBaseTestCase):
     )
     def test_default_values_poke(self, return_state, expected):
         task = self.create_rendered_task(EcsClusterStateSensor, cluster_name=TEST_CLUSTER_NAME)
-        with mock.patch.object(task.hook, "get_cluster_state") as m:
+        with mock.patch.object(task.hook, "get_cluster_state", autospec=True) as m:
             m.return_value = return_state
             assert task.poke({}) == expected
             m.assert_called_once_with(cluster_name=TEST_CLUSTER_NAME)
@@ -118,7 +118,7 @@ class TestEcsClusterStateSensor(EcsBaseTestCase):
     @pytest.mark.parametrize("return_state", ["FAILED", "INACTIVE"])
     def test_default_values_terminal_state(self, return_state):
         task = self.create_rendered_task(EcsClusterStateSensor, cluster_name=TEST_CLUSTER_NAME)
-        with mock.patch.object(task.hook, "get_cluster_state") as m:
+        with mock.patch.object(task.hook, "get_cluster_state", autospec=True) as m:
             m.return_value = return_state
             with pytest.raises(AirflowException, match="Terminal state reached"):
                 task.poke({})
@@ -137,7 +137,7 @@ class TestEcsClusterStateSensor(EcsBaseTestCase):
         task = self.create_rendered_task(
             EcsClusterStateSensor, cluster_name=TEST_CLUSTER_NAME, target_state=target_state
         )
-        with mock.patch.object(task.hook, "get_cluster_state") as m:
+        with mock.patch.object(task.hook, "get_cluster_state", autospec=True) as m:
             m.return_value = return_state
             assert task.poke({}) == expected
             m.assert_called_once_with(cluster_name=TEST_CLUSTER_NAME)
@@ -157,7 +157,7 @@ class TestEcsClusterStateSensor(EcsBaseTestCase):
             target_state=EcsClusterStates.FAILED,
             failure_states=failure_states,
         )
-        with mock.patch.object(task.hook, "get_cluster_state") as m:
+        with mock.patch.object(task.hook, "get_cluster_state", autospec=True) as m:
             m.return_value = return_state
             with pytest.raises(AirflowException, match="Terminal state reached"):
                 task.poke({})
@@ -172,7 +172,7 @@ class TestEcsTaskDefinitionStateSensor(EcsBaseTestCase):
         task = self.create_rendered_task(
             EcsTaskDefinitionStateSensor, task_definition=TEST_TASK_DEFINITION_ARN
         )
-        with mock.patch.object(task.hook, "get_task_definition_state") as m:
+        with mock.patch.object(task.hook, "get_task_definition_state", autospec=True) as m:
             m.return_value = return_state
             assert task.poke({}) == expected
             m.assert_called_once_with(task_definition=TEST_TASK_DEFINITION_ARN)
@@ -190,7 +190,7 @@ class TestEcsTaskDefinitionStateSensor(EcsBaseTestCase):
         task = self.create_rendered_task(
             EcsTaskDefinitionStateSensor, task_definition=TEST_TASK_DEFINITION_ARN, target_state=target_state
         )
-        with mock.patch.object(task.hook, "get_task_definition_state") as m:
+        with mock.patch.object(task.hook, "get_task_definition_state", autospec=True) as m:
             m.return_value = return_state
             assert task.poke({}) == expected
             m.assert_called_once_with(task_definition=TEST_TASK_DEFINITION_ARN)
@@ -212,7 +212,7 @@ class TestEcsTaskStateSensor(EcsBaseTestCase):
     )
     def test_default_values_poke(self, return_state, expected):
         task = self.create_rendered_task(EcsTaskStateSensor, cluster=TEST_CLUSTER_NAME, task=TEST_TASK_ARN)
-        with mock.patch.object(task.hook, "get_task_state") as m:
+        with mock.patch.object(task.hook, "get_task_state", autospec=True) as m:
             m.return_value = return_state
             assert task.poke({}) == expected
             m.assert_called_once_with(cluster=TEST_CLUSTER_NAME, task=TEST_TASK_ARN)
@@ -220,7 +220,7 @@ class TestEcsTaskStateSensor(EcsBaseTestCase):
     @pytest.mark.parametrize("return_state", ["STOPPED"])
     def test_default_values_terminal_state(self, return_state):
         task = self.create_rendered_task(EcsTaskStateSensor, cluster=TEST_CLUSTER_NAME, task=TEST_TASK_ARN)
-        with mock.patch.object(task.hook, "get_task_state") as m:
+        with mock.patch.object(task.hook, "get_task_state", autospec=True) as m:
             m.return_value = return_state
             with pytest.raises(AirflowException, match="Terminal state reached"):
                 task.poke({})
@@ -239,7 +239,7 @@ class TestEcsTaskStateSensor(EcsBaseTestCase):
         task = self.create_rendered_task(
             EcsTaskStateSensor, cluster=TEST_CLUSTER_NAME, task=TEST_TASK_ARN, target_state=target_state
         )
-        with mock.patch.object(task.hook, "get_task_state") as m:
+        with mock.patch.object(task.hook, "get_task_state", autospec=True) as m:
             m.return_value = return_state
             assert task.poke({}) == expected
             m.assert_called_once_with(cluster=TEST_CLUSTER_NAME, task=TEST_TASK_ARN)
@@ -260,7 +260,7 @@ class TestEcsTaskStateSensor(EcsBaseTestCase):
             target_state=EcsTaskStates.NONE,
             failure_states=failure_states,
         )
-        with mock.patch.object(task.hook, "get_task_state") as m:
+        with mock.patch.object(task.hook, "get_task_state", autospec=True) as m:
             m.return_value = return_state
             with pytest.raises(AirflowException, match="Terminal state reached"):
                 task.poke({})

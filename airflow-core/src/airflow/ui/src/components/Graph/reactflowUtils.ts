@@ -25,11 +25,13 @@ import type {
   TaskInstanceResponse,
 } from "openapi/requests/types.gen";
 
+import type { AssetConditionStatus } from "./evaluateAssetConditions";
 import type { LayoutNode } from "./useGraphLayout";
 
 export type CustomNodeProps = {
   assetCondition?: NodeResponse["asset_condition_type"];
   childCount?: number;
+  conditionStatus?: AssetConditionStatus;
   depth?: number;
   height?: number;
   id: string;
@@ -46,6 +48,8 @@ export type CustomNodeProps = {
   /** How many map indexes the expanded mapped task has, which its pager pages through. */
   mappedTotal?: number;
   operator?: string | null;
+  /** Asset nodes: when the event queued toward the Dag's next run arrived. */
+  queuedEventTimestamp?: string;
   setupTeardownType?: NodeResponse["setup_teardown_type"];
   taskInstance?: LightGridTaskInstanceSummary;
   team?: string | null;
@@ -110,7 +114,7 @@ export const flattenGraph = ({
         })),
         sections: edge.sections?.map((section) => ({
           ...section,
-          bendPoints: section.bendPoints?.map((bp) => ({ x: bp.x + x, y: bp.y + y })),
+          bendPoints: section.bendPoints?.map((bendPoint) => ({ x: bendPoint.x + x, y: bendPoint.y + y })),
           endPoint: { x: section.endPoint.x + x, y: section.endPoint.y + y },
           startPoint: { x: section.startPoint.x + x, y: section.startPoint.y + y },
         })),
@@ -139,9 +143,11 @@ type Edge = {
 export type EdgeData = {
   rest: {
     edgeType?: "data" | "scheduling";
+    isFaded?: boolean;
     isFiltered?: boolean;
     isSelected?: boolean;
     isSetupTeardown?: boolean;
+    isUsed?: boolean;
   } & ElkExtendedEdge;
 };
 

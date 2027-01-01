@@ -157,7 +157,7 @@ def _read_global_constants_assignment(name: str) -> Any:
 def read_allowed_kubernetes_versions() -> list[str]:
     """Parse ALLOWED_KUBERNETES_VERSIONS from global_constants.py (single source of truth).
 
-    Returns versions without the ``v`` prefix, e.g. ``["1.30.13", "1.31.12", ...]``.
+    Returns versions without the ``v`` prefix, e.g. ``["1.32.11", "1.33.12", ...]``.
     """
     versions: list[str] = _read_global_constants_assignment("ALLOWED_KUBERNETES_VERSIONS")
     return [v.lstrip("v") for v in versions]

@@ -1,0 +1,16 @@
+Declare and place a TypeScript SDK task in one ``dag.task`` call
+
+``dag.task`` now places the task and returns its reference, instead of returning a factory that had to
+be called to place it. ``TaskFactory`` and ``DeciderArgs`` are removed; ``TaskArgs`` describes what
+follows a handler or an operator: its inputs, then its options.
+
+**Migration:**
+
+- Drop the call that placed the task, and pass its inputs to ``dag.task`` after the handler:
+  ``dag.task(summarize)({ eu, us })`` becomes ``dag.task(summarize, { eu, us })``, and
+  ``dag.task("extract", extract)()`` becomes ``dag.task("extract", extract)``.
+- Pass a task's options after its inputs, with ``undefined`` in their place for a handler that takes
+  no arguments: ``dag.task("cleanup", cleanUp, { retries: 2 })()`` becomes
+  ``dag.task("cleanup", cleanUp, undefined, { retries: 2 })``. The same applies to an operator given
+  no positional id: ``dag.task(triggerDagRun(spec), undefined, { taskId: "trigger" })``.
+- Replace ``TaskFactory`` with ``TaskRef``, and ``DeciderArgs`` with ``TaskArgs``.

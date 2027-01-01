@@ -104,6 +104,7 @@ PIP package                                 Version required
 ``apache-airflow-providers-common-compat``  ``>=1.12.0``
 ``apache-airflow-providers-common-sql``     ``>=1.32.0``
 ``vertica-python``                          ``>=1.3.0``
+``methodtools``                             ``>=0.4.7``
 ==========================================  ==================
 
 Optional dependencies

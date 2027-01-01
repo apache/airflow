@@ -80,6 +80,10 @@ integrations:
     logo: /docs/integration-logos/Vertica.png
     tags: [software]
 
+dialects:
+  - dialect-type: vertica
+    dialect-class-name: airflow.providers.vertica.dialects.vertica.VerticaDialect
+
 hooks:
   - integration-name: Vertica
     python-modules:

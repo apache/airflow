@@ -31,6 +31,7 @@ from sphinx_exts.operators_and_hooks_ref import (
     DEFAULT_HEADER_SEPARATOR,
     BaseJinjaReferenceDirective,
 )
+from sphinx_exts.provider_yaml_utils import get_provider_path
 
 DOCS_ROOT = AIRFLOW_ROOT_PATH / "docs"
 AIRFLOW_PROVIDERS_ROOT_PATH = AIRFLOW_ROOT_PATH / "providers"
@@ -54,7 +55,7 @@ class Change(NamedTuple):
 
 
 def get_provider_root_path(provider_id: str) -> Path:
-    return Path("providers") / provider_id.replace(".", "/")
+    return get_provider_path(provider_id).relative_to(AIRFLOW_ROOT_PATH)
 
 
 def _get_version_tag(version: str, provider_id: str):
@@ -75,6 +76,12 @@ def _get_possible_old_provider_paths(provider_id: str) -> list[Path]:
     if provider_id == "edge3":
         paths.append(get_provider_root_path("edge"))
         paths.append(get_provider_root_path("edgeexecutor"))
+    if get_provider_root_path(provider_id).parts[0] == "deprecated-providers":
+        # Listed one by one because other providers can be in subfolders of the old folder.
+        old_root_path = Path("providers", *provider_id.split("."))
+        paths.extend(
+            old_root_path / name for name in ("docs", "provider.yaml", "pyproject.toml", "src", "tests")
+        )
     return paths
 
 
@@ -178,7 +185,7 @@ def _convert_git_changes_to_table(
 def _get_all_changes_for_package_as_rst(
     provider_id: str,
 ) -> str:
-    provider_root_path = AIRFLOW_PROVIDERS_ROOT_PATH / provider_id.replace(".", "/")
+    provider_root_path = AIRFLOW_ROOT_PATH / get_provider_root_path(provider_id)
     provider_yaml_file = provider_root_path / "provider.yaml"
     provider_yaml_dict = yaml.safe_load(provider_yaml_file.read_text())
     providers_folder_paths_for_git_commit_retrieval = [

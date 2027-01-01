@@ -47,6 +47,11 @@ import packaging.version
 from airflow import __version__ as airflow_version
 
 __all__ = ["__version__"]
+{%- if IS_DEPRECATED_PROVIDER %}
+
+# Other distributions ship providers inside this package.
+__path__ = __import__("pkgutil").extend_path(__path__, __name__)
+{%- endif %}
 
 __version__ = "{{ RELEASE }}{{ VERSION_SUFFIX }}"
 
