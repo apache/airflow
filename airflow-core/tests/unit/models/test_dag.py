@@ -4182,6 +4182,97 @@ def test_set_task_instance_state(run_id, session, dag_maker):
     }
 
 
+def test_set_task_instance_state_failed_does_not_clear_downstream(session, dag_maker):
+    """Marking a task FAILED must not clear downstream FAILED or UPSTREAM_FAILED tasks."""
+    start_date = datetime_tz(2020, 1, 1)
+    with dag_maker(
+        "test_set_task_instance_state_failed",
+        start_date=start_date,
+        session=session,
+        serialized=True,
+    ) as dag:
+        task_1 = EmptyOperator(task_id="task_1")
+        task_2 = EmptyOperator(task_id="task_2")
+        task_3 = EmptyOperator(task_id="task_3")
+        task_1 >> task_2 >> task_3
+
+    dagrun = dag_maker.create_dagrun(
+        state=State.RUNNING,
+        run_type=DagRunType.SCHEDULED,
+    )
+
+    def get_ti_from_db(task):
+        return session.scalar(
+            select(TI).where(
+                TI.dag_id == dag.dag_id,
+                TI.task_id == task.task_id,
+                TI.run_id == dagrun.run_id,
+            )
+        )
+
+    get_ti_from_db(task_1).state = State.NONE
+    get_ti_from_db(task_2).state = State.FAILED
+    get_ti_from_db(task_3).state = State.UPSTREAM_FAILED
+    session.flush()
+
+    dag.set_task_instance_state(
+        task_id=task_1.task_id,
+        run_id=dagrun.run_id,
+        state=State.FAILED,
+        session=session,
+    )
+
+    assert get_ti_from_db(task_1).state == State.FAILED
+    assert get_ti_from_db(task_2).state == State.FAILED
+    assert get_ti_from_db(task_3).state == State.UPSTREAM_FAILED
+
+
+def test_set_task_group_state_failed_does_not_clear_downstream(session, dag_maker):
+    """Marking a TaskGroup FAILED must not clear downstream FAILED or UPSTREAM_FAILED tasks."""
+    start_date = datetime_tz(2020, 1, 1)
+    with dag_maker(
+        "test_set_task_group_state_failed",
+        start_date=start_date,
+        session=session,
+        serialized=True,
+    ) as dag:
+        with TaskGroup(group_id="tg1") as tg1:
+            task_1 = EmptyOperator(task_id="task_1")
+        task_2 = EmptyOperator(task_id="task_2")
+        task_3 = EmptyOperator(task_id="task_3")
+        tg1 >> task_2 >> task_3
+
+    dagrun = dag_maker.create_dagrun(
+        state=State.RUNNING,
+        run_type=DagRunType.SCHEDULED,
+    )
+
+    def get_ti_from_db(task):
+        return session.scalar(
+            select(TI).where(
+                TI.dag_id == dag.dag_id,
+                TI.task_id == task.task_id,
+                TI.run_id == dagrun.run_id,
+            )
+        )
+
+    get_ti_from_db(task_1).state = State.NONE
+    get_ti_from_db(task_2).state = State.FAILED
+    get_ti_from_db(task_3).state = State.UPSTREAM_FAILED
+    session.flush()
+
+    dag.set_task_group_state(
+        group_id="tg1",
+        run_id=dagrun.run_id,
+        state=State.FAILED,
+        session=session,
+    )
+
+    assert get_ti_from_db(task_1).state == State.FAILED
+    assert get_ti_from_db(task_2).state == State.FAILED
+    assert get_ti_from_db(task_3).state == State.UPSTREAM_FAILED
+
+
 @pytest.mark.need_serialized_dag
 def test_set_task_instance_state_mapped(dag_maker, session):
     """Test that when setting an individual mapped TI that the other TIs are not affected"""
