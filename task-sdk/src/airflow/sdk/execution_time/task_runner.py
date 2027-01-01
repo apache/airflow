@@ -385,7 +385,7 @@ class RuntimeTaskInstance(TaskInstance):
         # Cache the context object, which ensures that all calls to get_template_context
         # are operating on the same context object.
         if self._cached_template_context is None:
-            self._cached_template_context = {
+            cached_context: dict[str, Any] = {
                 # From the Task Execution interface
                 "dag": self.task.dag,
                 "inlets": self.task.inlets,
@@ -409,7 +409,8 @@ class RuntimeTaskInstance(TaskInstance):
                 "task_state_store": self.task_state_store,
             }
             if (asset_state_store := create_asset_state_store(self)) is not None:
-                self._cached_template_context["asset_state_store"] = asset_state_store
+                cached_context["asset_state_store"] = asset_state_store
+            self._cached_template_context = cast("Context", cached_context)
         if TYPE_CHECKING:
             assert self._cached_template_context is not None
         if from_server:
@@ -419,16 +420,19 @@ class RuntimeTaskInstance(TaskInstance):
             # Without the Dag, so the task's own params set above are kept.
             dag_run_context = build_dag_run_context(dag_run, multi_team=bool(from_server.multi_team))
             self._cached_template_context.update(dag_run_context)
-            context_from_server: Context = {
-                "task_instance_key_str": f"{self.task.dag_id}__{self.task.task_id}__{dag_run.run_id}",
-                "task_reschedule_count": from_server.task_reschedule_count or 0,
-                "prev_start_date_success": lazy_object_proxy.Proxy(
-                    lambda: coerce_datetime(get_previous_dagrun_success(self.id).start_date)
-                ),
-                "prev_end_date_success": lazy_object_proxy.Proxy(
-                    lambda: coerce_datetime(get_previous_dagrun_success(self.id).end_date)
-                ),
-            }
+            context_from_server: Context = cast(
+                "Context",
+                {
+                    "task_instance_key_str": f"{self.task.dag_id}__{self.task.task_id}__{dag_run.run_id}",
+                    "task_reschedule_count": from_server.task_reschedule_count or 0,
+                    "prev_start_date_success": lazy_object_proxy.Proxy(
+                        lambda: coerce_datetime(get_previous_dagrun_success(self.id).start_date)
+                    ),
+                    "prev_end_date_success": lazy_object_proxy.Proxy(
+                        lambda: coerce_datetime(get_previous_dagrun_success(self.id).end_date)
+                    ),
+                },
+            )
             self._cached_template_context.update(context_from_server)
 
             if ds_nodash := dag_run_context.get("ds_nodash"):

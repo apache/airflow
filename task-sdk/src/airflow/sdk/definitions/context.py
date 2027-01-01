@@ -94,7 +94,7 @@ if TYPE_CHECKING:
     )
 
 
-class Context(TypedDict, total=False):
+class Context(TypedDict):
     """Jinja2 template context for task rendering."""
 
     callback: NotRequired[CallbackMeta]
@@ -113,7 +113,7 @@ class Context(TypedDict, total=False):
     inlets: list
     inlet_events: InletEventsAccessors
     logical_date: DateTime
-    loop: LoopContextAccessor
+    loop: NotRequired[LoopContextAccessor]
     macros: Any
     map_index_template: NotRequired[str | None]
     outlets: list
@@ -133,10 +133,10 @@ class Context(TypedDict, total=False):
     task_instance: RuntimeTaskInstanceProtocol
     task_instance_key_str: str
     task_state_store: TaskStateStoreAccessor
-    asset_state_store: AssetStateStoreAccessors
+    asset_state_store: NotRequired[AssetStateStoreAccessors]
     # `templates_dict` is only set in PythonOperator
     templates_dict: NotRequired[dict[str, Any] | None]
-    test_mode: bool
+    test_mode: NotRequired[bool]
     ti: RuntimeTaskInstanceProtocol
     # triggering_asset_events: Mapping[str, Collection[AssetEvent | AssetEventPydantic]]
     triggering_asset_events: Any
@@ -206,8 +206,7 @@ def clone_context(context: Context) -> Context:
 
     :meta private:
     """
-    cloned_context = Context()
-    cloned_context.update(context)
+    cloned_context = cast("Context", dict(context))
     cloned_context["params"] = copy.deepcopy(context.get("params", {}))
     cloned_context["inlets"] = list(context.get("inlets", []))
     cloned_context["outlets"] = list(context.get("outlets", []))

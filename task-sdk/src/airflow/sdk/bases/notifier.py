@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import copy
 from collections.abc import Generator, Sequence
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 from airflow.sdk.definitions._internal.logging_mixin import LoggingMixin
 from airflow.sdk.definitions._internal.templater import Templater, unwrap_literals
@@ -58,7 +58,7 @@ class BaseNotifier(LoggingMixin, Templater):
 
     def __init__(self, context: Context | None = None):
         super().__init__()
-        self.context = context or {}
+        self.context = context or cast("Context", {})
         self.resolve_template_files()
 
     def _update_context(self, context: Context) -> None:

@@ -29,7 +29,7 @@ from collections.abc import Generator, Iterable, Iterator, Mapping, Sequence
 from contextvars import ContextVar
 from datetime import UTC, datetime, timedelta
 from functools import cache
-from typing import TYPE_CHECKING, Any, Generic, TypeVar, overload
+from typing import TYPE_CHECKING, Any, Generic, TypeVar, cast, overload
 from uuid import UUID
 
 import attrs
@@ -1955,11 +1955,14 @@ def build_asset_context(ti: RuntimeTaskInstanceProtocol) -> Context:
     :meta private:
     """
     task = ti.task
-    asset_context: Context = {
-        "inlets": task.inlets,
-        "outlets": task.outlets,
-        "inlet_events": InletEventsAccessors(task.inlets),
-    }
+    asset_context: Context = cast(
+        "Context",
+        {
+            "inlets": task.inlets,
+            "outlets": task.outlets,
+            "inlet_events": InletEventsAccessors(task.inlets),
+        },
+    )
     if (asset_state_store := create_asset_state_store(ti)) is not None:
         asset_context["asset_state_store"] = asset_state_store
     return asset_context
@@ -2051,22 +2054,25 @@ def build_dag_run_context(
 
     integrate_macros_plugins()
 
-    context: Context = {
-        "dag_run": dag_run,
-        "run_id": dag_run.run_id,
-        "partition_key": dag_run.partition_key,
-        "partition_date": coerce_datetime(dag_run.partition_date),
-        "triggering_asset_events": TriggeringAssetEventsAccessor.build(
-            AssetEventDagRunReferenceResult.from_asset_event_dag_run_reference(event)
-            for event in dag_run.consumed_asset_events
-        ),
-        "macros": MacrosAccessor(team_name=getattr(dag_run, "team_name", None), multi_team=multi_team),
-        "var": {
-            "json": VariableAccessor(deserialize_json=True),
-            "value": VariableAccessor(deserialize_json=False),
+    context: Context = cast(
+        "Context",
+        {
+            "dag_run": dag_run,
+            "run_id": dag_run.run_id,
+            "partition_key": dag_run.partition_key,
+            "partition_date": coerce_datetime(dag_run.partition_date),
+            "triggering_asset_events": TriggeringAssetEventsAccessor.build(
+                AssetEventDagRunReferenceResult.from_asset_event_dag_run_reference(event)
+                for event in dag_run.consumed_asset_events
+            ),
+            "macros": MacrosAccessor(team_name=getattr(dag_run, "team_name", None), multi_team=multi_team),
+            "var": {
+                "json": VariableAccessor(deserialize_json=True),
+                "value": VariableAccessor(deserialize_json=False),
+            },
+            "conn": ConnectionAccessor(),
         },
-        "conn": ConnectionAccessor(),
-    }
+    )
 
     if logical_date := coerce_datetime(dag_run.logical_date):
         ds = logical_date.strftime("%Y-%m-%d")
