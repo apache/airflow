@@ -2775,6 +2775,129 @@ def test_airflow_fail_exception_does_not_retry(
     )
 
 
+def test_airflow_fail_exception_in_retry_callback_fails_task_without_retry(
+    time_machine, create_runtime_ti, mock_supervisor_comms
+):
+    """An AirflowFailException raised in ``on_retry_callback`` fails the task without retrying.
+
+    Regression test for https://github.com/apache/airflow/issues/60172. The retry
+    decision has already been reported to the supervisor, so the callback's
+    explicit failure request replaces it and the task is finalized as failed,
+    including its ``on_failure_callback`` with the original task error.
+    """
+    failure_callback_errors = []
+
+    def fail_retry_callback(context):
+        raise AirflowFailException("do not retry")
+
+    def failure_callback(context):
+        failure_callback_errors.append(context["exception"])
+
+    class FailingOperator(BaseOperator):
+        def execute(self, context):
+            raise ValueError("task failed")
+
+    task = FailingOperator(
+        task_id="fail_in_retry_callback",
+        retries=1,
+        on_retry_callback=fail_retry_callback,
+        on_failure_callback=failure_callback,
+    )
+    ti = create_runtime_ti(task=task, should_retry=True)
+    instant = timezone.datetime(2024, 12, 3, 10, 0, tzinfo=UTC)
+    time_machine.move_to(instant, tick=False)
+    log = mock.MagicMock()
+    context = ti.get_template_context()
+
+    state, _, error = run(ti, context, log)
+    assert state == TaskInstanceState.UP_FOR_RETRY
+
+    context["exception"] = error
+    finalize(ti, state, context, log, error)
+
+    assert ti.state == TaskInstanceState.FAILED
+    assert isinstance(error, ValueError)
+    assert failure_callback_errors == [error]
+    mock_supervisor_comms.send.assert_any_call(
+        msg=TaskState(state=TaskInstanceState.FAILED, end_date=instant)
+    )
+
+
+def test_airflow_fail_exception_in_success_callback_is_logged_and_ignored(
+    time_machine, create_runtime_ti, mock_supervisor_comms
+):
+    """AirflowFailException in ``on_success_callback`` keeps the old logging behaviour."""
+
+    def fail_callback(context):
+        raise AirflowFailException("not fatal here")
+
+    class SucceedingOperator(BaseOperator):
+        def execute(self, context):
+            return "ok"
+
+    task = SucceedingOperator(
+        task_id="succeed_with_failing_callback", on_success_callback=fail_callback
+    )
+    ti = create_runtime_ti(task=task)
+    instant = timezone.datetime(2024, 12, 3, 10, 0, tzinfo=UTC)
+    time_machine.move_to(instant, tick=False)
+    log = mock.MagicMock()
+    context = ti.get_template_context()
+
+    state, _, error = run(ti, context, log)
+    assert state == TaskInstanceState.SUCCESS
+
+    finalize(ti, state, context, log, error)
+
+    assert ti.state == TaskInstanceState.SUCCESS
+    sent_messages = [c.kwargs.get("msg") for c in mock_supervisor_comms.send.call_args_list]
+    assert not any(
+        isinstance(msg, TaskState) and msg.state == TaskInstanceState.FAILED for msg in sent_messages
+    )
+    assert any(
+        c.args and c.args[0] == "Failed to run task callback" for c in log.exception.call_args_list
+    )
+
+
+def test_airflow_fail_exception_in_failure_callback_is_logged_and_ignored(
+    time_machine, create_runtime_ti, mock_supervisor_comms
+):
+    """AirflowFailException in ``on_failure_callback`` is logged, with no duplicate state report."""
+
+    def fail_callback(context):
+        raise AirflowFailException("callback failed")
+
+    class FailingOperator(BaseOperator):
+        def execute(self, context):
+            raise ValueError("task failed")
+
+    task = FailingOperator(
+        task_id="fail_with_failing_callback", retries=1, on_failure_callback=fail_callback
+    )
+    ti = create_runtime_ti(task=task, should_retry=False)
+    instant = timezone.datetime(2024, 12, 3, 10, 0, tzinfo=UTC)
+    time_machine.move_to(instant, tick=False)
+    log = mock.MagicMock()
+    context = ti.get_template_context()
+
+    state, _, error = run(ti, context, log)
+    assert state == TaskInstanceState.FAILED
+
+    finalize(ti, state, context, log, error)
+
+    assert ti.state == TaskInstanceState.FAILED
+    failed_messages = [
+        c.kwargs["msg"]
+        for c in mock_supervisor_comms.send.call_args_list
+        if isinstance(c.kwargs.get("msg"), TaskState)
+        and c.kwargs["msg"].state == TaskInstanceState.FAILED
+    ]
+    assert len(failed_messages) == 1
+    assert any(
+        c.args and c.args[0] == "Failed to run task callback" for c in log.exception.call_args_list
+    )
+
+
 def test_dag_parsing_context(make_ti_context, mock_supervisor_comms, monkeypatch, test_dags_dir):
     """
     Test that the Dag parsing context is correctly set during the startup process.
