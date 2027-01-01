@@ -453,8 +453,8 @@ However, this is just the default behaviour, and you can control it using the ``
     "done" for rules like ``all_done``, ``all_done_setup_success``, and ``all_done_min_one_success``,
     but it does not count as ``success``, ``failed``, ``upstream_failed``, or ``skipped``. For
     dynamically mapped tasks, ``removed`` upstream map indexes are also subtracted from the failure
-    counts of ``all_success``, ``all_failed``, ``none_failed``, ``none_failed_min_one_success``, and
-    ``all_done_min_one_success``.
+    counts of ``all_success``, ``all_failed``, ``all_skipped``, ``none_failed``,
+    ``none_failed_min_one_success``, and ``all_done_min_one_success``.
 
 
 You can also combine this with the :ref:`concepts:depends-on-past` functionality if you wish.

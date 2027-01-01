@@ -425,7 +425,9 @@ class TriggerRuleDep(BaseTIDep):
             task_id_counts: list[tuple[str, int]] | None = None
             # Optimization: Don't need to hit the database if all upstreams are
             # "simple" tasks (no task or task group mapping involved).
-            if not any(t.get_needs_expansion() for t in upstream_tasks.values()):
+            # all_skipped subtracts REMOVED instances, which a formerly mapped task keeps, so count instances.
+            uses_removed = trigger_rule == TR.ALL_SKIPPED and removed
+            if not uses_removed and not any(t.get_needs_expansion() for t in upstream_tasks.values()):
                 upstream = len(upstream_tasks)
                 upstream_setup = sum(1 for x in upstream_tasks.values() if x.is_setup)
             else:
@@ -653,7 +655,7 @@ class TriggerRuleDep(BaseTIDep):
                         )
                     )
             elif trigger_rule == TR.ALL_SKIPPED:
-                num_non_skipped = upstream - skipped
+                num_non_skipped = upstream - skipped - removed
                 if num_non_skipped > 0:
                     yield self._failing_status(
                         reason=(

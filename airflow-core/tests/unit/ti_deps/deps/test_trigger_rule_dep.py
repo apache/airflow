@@ -1304,17 +1304,18 @@ class TestTriggerRuleDep:
             expected_ti_state=expected_ti_state,
         )
 
+    @pytest.mark.parametrize(("skipped", "removed"), [(3, 0), (2, 1)])
     @pytest.mark.parametrize("flag_upstream_failed", [True, False])
-    def test_all_skipped_tr_success(self, session, get_task_instance, flag_upstream_failed):
+    def test_all_skipped_tr_success(self, session, get_task_instance, flag_upstream_failed, skipped, removed):
         """
         All-skipped trigger rule success
         """
         ti = get_task_instance(
             TriggerRule.ALL_SKIPPED,
             success=0,
-            skipped=3,
+            skipped=skipped,
             failed=0,
-            removed=0,
+            removed=removed,
             upstream_failed=0,
             done=3,
             normal_tasks=["FakeTaskID", "OtherFakeTaskID", "FailedFakeTaskID"],
@@ -1868,6 +1869,27 @@ class TestTriggerRuleDep:
         )
         monkeypatch.setattr(_UpstreamTIStates, "calculate", lambda *_: upstream_states)
         _test_trigger_rule(ti=ti, session=session, flag_upstream_failed=flag_upstream_failed)
+
+
+def test_removed_instances_of_formerly_mapped_upstream_do_not_hide_live_one(dag_maker, session):
+    with dag_maker(session=session, serialized=True):
+        EmptyOperator(task_id="up") >> EmptyOperator(task_id="down", trigger_rule=TriggerRule.ALL_SKIPPED)
+    dr = dag_maker.create_dagrun()
+    tis = {ti.task_id: ti for ti in dr.get_task_instances(session=session)}
+    tis["up"].state = TaskInstanceState.RUNNING
+    session.add(
+        TaskInstance(
+            dag_maker.serialized_dag.get_task("up"),
+            run_id=dr.run_id,
+            map_index=1,
+            state=REMOVED,
+            dag_version_id=tis["up"].dag_version_id,
+        )
+    )
+    session.flush()
+    tis["down"].task = dag_maker.serialized_dag.get_task("down")
+
+    assert not TriggerRuleDep().is_met(ti=tis["down"], dep_context=DepContext(), session=session)
 
 
 def test_upstream_in_mapped_group_triggers_only_relevant(dag_maker, session):
