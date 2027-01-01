@@ -2425,6 +2425,19 @@ class TestPoolsOperations:
         response = client.pools.update(pool_body=self.pool_patch_body)
         assert response == self.pool_response
 
+    def test_update_sends_update_mask_for_set_fields_only(self):
+        """A partial update names its fields so the server keeps the rest of the pool."""
+
+        def handle_request(request: httpx.Request) -> httpx.Response:
+            assert request.url.path == f"/api/v2/pools/{self.pool_name}"
+            assert request.url.params.get_list("update_mask") == ["slots"]
+            assert json.loads(request.content.decode()) == {"pool": self.pool_name, "slots": 16}
+            return httpx.Response(200, json=json.loads(self.pool_response.model_dump_json()))
+
+        client = make_api_client(transport=httpx.MockTransport(handle_request))
+        response = client.pools.update(pool_body=PoolPatchBody(pool=self.pool_name, slots=16))
+        assert response == self.pool_response
+
 
 class TestProvidersOperations:
     provider_response = ProviderResponse(
