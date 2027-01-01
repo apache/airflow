@@ -26,9 +26,9 @@ runs:
       # `breeze ci upgrade` moves this pin. It is kept here and not in the release workflows because
       # GitHub rejects the push of the upgrade job when it changes a file in .github/workflows.
       env:
-        REGCTL_VERSION: "v0.12.0"
+        REGCTL_VERSION: "v0.12.1"
         # GitHub-computed digest of the regctl-linux-amd64 asset of that release.
-        REGCTL_SHA256: "5d29de7d03b04b50e03d7504bf57430d0d0cb434ffa126989b09960f1b0180e4"
+        REGCTL_SHA256: "8dce4cda2c628b0eda89665f7dbaf7fbbeeef0a9cd4b248a31d310ecad447fe6"
       run: |
         curl -fsSL -o "${RUNNER_TEMP}/regctl" \
           "https://github.com/regclient/regclient/releases/download/${REGCTL_VERSION}/regctl-linux-amd64"
