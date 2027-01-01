@@ -115,7 +115,7 @@ from airflow.models.dag import DagModel, get_last_dagrun, infer_automated_data_i
 from airflow.models.dag_version import DagVersion
 from airflow.models.dagbag import CachedDBDagBag
 from airflow.models.dagbundle import DagBundleModel
-from airflow.models.dagrun import DagRun
+from airflow.models.dagrun import DagRun, lock_dag_runs
 from airflow.models.dagwarning import DagWarning
 from airflow.models.db_callback_request import DbCallbackRequest
 from airflow.models.deadline import Deadline
@@ -346,6 +346,58 @@ def _record_task_instance_reloads(mocker) -> list[tuple[str, bool | None]]:
 
     mocker.patch.object(TaskInstance, "refresh_from_db", autospec=True, side_effect=record_reload)
     return events
+
+
+def _create_two_failing_tasks_with_retries(dag_maker: DagMaker, dag_id: str, *, mapped: bool) -> DagRun:
+    """Create a Dag run of two task instances with a retry left, the two of a mapped task or two tasks."""
+    with dag_maker(dag_id=dag_id, serialized=True):
+        if mapped:
+            BashOperator.partial(task_id="mapped", bash_command="true", retries=1).expand(
+                env=[{"n": "0"}, {"n": "1"}]
+            )
+        else:
+            EmptyOperator(task_id="first", retries=1)
+            EmptyOperator(task_id="second", retries=1)
+    return dag_maker.create_dagrun()
+
+
+def _clear_second_failure_from_another_session(
+    session: Session, mocker, pool: ThreadPoolExecutor
+) -> list[Future[None]]:
+    """
+    Clear the second task instance that ``session`` fails, from another session, the way the API does.
+
+    The clear starts while that failure's listeners run and they return once it waits for a lock that
+    ``session`` holds, or has finished. The returned list holds the clear's future.
+    """
+    clears: list[Future[None]] = []
+    clearing_ids: list[int] = []
+    failed: list[UUID] = []
+    notify_failure = TaskInstance.notify_failure
+
+    def clear(dag_id: str, run_id: str, ti_id: UUID) -> None:
+        with create_session(scoped=False) as clearing:
+            clearing_ids.append(_get_connection_id(clearing))
+            lock_dag_runs(clearing, [(dag_id, run_id)])
+            clear_task_instances(
+                list(clearing.scalars(select(TaskInstance).where(TaskInstance.id == ti_id))), clearing
+            )
+
+    def clear_while_failing(ti: TaskInstance, error: str | None) -> None:
+        failed.append(ti.id)
+        if len(failed) == 2:
+            failing_id = _get_connection_id(session)
+            clears.append(pool.submit(clear, ti.dag_id, ti.run_id, ti.id))
+            deadline = time.monotonic() + 30
+            while not clears[0].done() and not (
+                clearing_ids and _is_waiting_for_lock(clearing_ids[0], failing_id)
+            ):
+                assert time.monotonic() < deadline, "the clear neither finished nor waited for the failure"
+                time.sleep(0.2)
+        notify_failure(ti, error)
+
+    mocker.patch.object(TaskInstance, "notify_failure", autospec=True, side_effect=clear_while_failing)
+    return clears
 
 
 @pytest.fixture(scope="class")
@@ -2013,6 +2065,65 @@ class TestSchedulerJob:
         session.expire_all()
         live_states = session.scalars(select(TaskInstance.state).where(TaskInstance.dag_id == dr.dag_id))
         assert list(live_states) == [State.FAILED]
+
+    @pytest.mark.backend("postgres", "mysql")
+    @pytest.mark.parametrize("mapped", [pytest.param(True, id="mapped"), pytest.param(False, id="unmapped")])
+    def test_process_executor_events_locks_the_dag_run_before_the_task_instance_it_fails(
+        self, dag_maker, session, mocker, mapped
+    ):
+        """An earlier failure's commit released the batch's locks, and a clear locks the Dag run before the row."""
+        dr = _create_two_failing_tasks_with_retries(dag_maker, "executor_event_lock_order", mapped=mapped)
+        executor = MockExecutor(do_update=False)
+        scheduler_job = Job()
+        session.add(scheduler_job)
+        session.flush()
+        self.job_runner = SchedulerJobRunner(scheduler_job, executors=[executor])
+        for ti in dr.task_instances:
+            ti.state = State.RUNNING
+            ti.try_number = 1
+            ti.queued_by_job_id = scheduler_job.id
+            executor.event_buffer[TaskInstanceUuid(ti.id)] = State.FAILED, None
+        session.commit()
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            clears = _clear_second_failure_from_another_session(session, mocker, pool)
+            self.job_runner._process_executor_events(executor=executor, session=session)
+            session.commit()
+            clears[0].result(timeout=30)
+
+        session.expire_all()
+        live_states = session.scalars(select(TaskInstance.state).where(TaskInstance.dag_id == dr.dag_id))
+        assert list(live_states) == [State.UP_FOR_RETRY, State.UP_FOR_RETRY]
+
+    @pytest.mark.backend("postgres", "mysql")
+    @pytest.mark.parametrize("mapped", [pytest.param(True, id="mapped"), pytest.param(False, id="unmapped")])
+    def test_purge_task_instances_without_heartbeats_locks_the_dag_run_before_the_task_instance(
+        self, dag_maker, session, mocker, mapped
+    ):
+        """An earlier failure's commit released the scan's locks, and a clear locks the Dag run before the row."""
+        dr = _create_two_failing_tasks_with_retries(dag_maker, "heartbeat_timeout_lock_order", mapped=mapped)
+        scheduler_job = Job()
+        session.add(scheduler_job)
+        session.flush()
+        self.job_runner = SchedulerJobRunner(scheduler_job, executors=[MockExecutor(do_update=False)])
+        for ti in dr.task_instances:
+            ti.state = State.RUNNING
+            ti.try_number = 1
+            ti.queued_by_job_id = scheduler_job.id
+            ti.last_heartbeat_at = DEFAULT_DATE
+        session.commit()
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            clears = _clear_second_failure_from_another_session(session, mocker, pool)
+            self.job_runner._purge_task_instances_without_heartbeats(
+                self.job_runner._find_task_instances_without_heartbeats(session=session), session=session
+            )
+            session.commit()
+            clears[0].result(timeout=30)
+
+        session.expire_all()
+        live_states = session.scalars(select(TaskInstance.state).where(TaskInstance.dag_id == dr.dag_id))
+        assert list(live_states) == [State.UP_FOR_RETRY, State.UP_FOR_RETRY]
 
     @mock.patch("airflow.jobs.scheduler_job_runner.TaskCallbackRequest")
     def test_process_executor_events_callback_for_removed_mapped_task(

@@ -2709,8 +2709,12 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
 
             if cls._is_killed_externally(ti, state, executor=executor, job_id=job_id):
                 # An earlier failure in this batch committed and released the batch's row locks, so lock the
-                # row again. What to do with it is decided again on the row as it is now: it may have been
-                # cleared, finished, or queued again, meanwhile.
+                # row again, after its Dag run. What to do with it is decided again on the row as it is now: it
+                # may have been cleared, finished, or queued again, meanwhile.
+                if not cls._lock_dag_run(ti, session=session):
+                    executor.event_buffer.setdefault(buffer_key, (state, info))
+                    num_requeued += 1
+                    continue
                 if not ti.refresh_from_db(session=session, lock_for_update=True):
                     cls.logger().warning(
                         "Task instance no longer exists, skipping its failure handling",
@@ -2883,6 +2887,21 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
             )
         )
         return ti_queued and not ti_requeued
+
+    @staticmethod
+    def _lock_dag_run(ti: TI, *, session: Session) -> bool:
+        """
+        Lock the Dag run of ``ti`` unless another transaction holds it, and report whether it is locked.
+
+        Lock it before the task instance, in the order a clear locks them: failing the task instance also locks
+        the Dag run's row, through the foreign key a retry's insert checks, so the other order can deadlock.
+        Like the batch, skip a run that is locked elsewhere rather than wait for it.
+        """
+        run_query = select(DagRun.id).where(DagRun.dag_id == ti.dag_id, DagRun.run_id == ti.run_id)
+        locked = session.execute(
+            with_row_locks(run_query, of=DagRun, session=session, skip_locked=True).limit(1)
+        )
+        return locked.first() is not None
 
     @staticmethod
     def _is_event_only_logged(event_state: str | None, row: Row) -> bool:
@@ -5810,7 +5829,10 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
             # (e.g. SUCCESS) around the same time the scan runs. Failing the TI here would clobber
             # that terminal state and emit a spurious failure callback. Mirrors the lock-then-recheck
             # guard in process_executor_events. An earlier failure's commit released the scan's lock,
-            # so the row is locked again here.
+            # so the row is locked again here, after its Dag run; one whose run another transaction
+            # holds is left for the next scan.
+            if not self._lock_dag_run(ti, session=session):
+                continue
             ti.refresh_from_db(session=session, lock_for_update=True)
             if ti.state not in (TaskInstanceState.RUNNING, TaskInstanceState.RESTARTING):
                 self.log.info(
