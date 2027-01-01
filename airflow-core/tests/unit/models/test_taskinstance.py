@@ -37,7 +37,7 @@ import uuid6
 from opentelemetry import trace
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
-from sqlalchemy import create_engine, delete, event, func, inspect as sa_inspect, select, update
+from sqlalchemy import create_engine, delete, event, func, inspect as sa_inspect, select, text, update
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session, lazyload, load_only
 from sqlalchemy.orm.attributes import set_committed_value
@@ -72,7 +72,7 @@ from airflow.models.callback import Callback
 from airflow.models.dag import DagModel
 from airflow.models.dag_version import DagVersion
 from airflow.models.dagbag import DBDagBag
-from airflow.models.dagrun import DagRun
+from airflow.models.dagrun import DagRun, lock_dag_runs
 from airflow.models.deadline import Deadline
 from airflow.models.deadline_alert import DeadlineAlert as DeadlineAlertModel
 from airflow.models.dynamic_region import DynamicRegion
@@ -3076,6 +3076,37 @@ class TestTaskInstance:
         assert deleted_meanwhile == [False]
         assert session.scalars(select(TI.state).where(TI.dag_id == dag_id)).all() == [State.FAILED]
         assert _delete_task_instances_from_another_connection(session, dag_id) is True
+
+    @pytest.mark.backend("postgres")
+    def test_handle_failure_saves_the_failure_without_the_dag_run_lock(self, dag_maker, session, mocker):
+        """A clear locks the Dag run before the row, so saving a claimed row must not wait for the Dag run."""
+        with dag_maker(dag_id="test_handle_failure_dag_run_lock"):
+            task = EmptyOperator(task_id="mytask")
+        dr = dag_maker.create_dagrun()
+        ti = dr.get_task_instance(task.task_id, session=session)
+        ti.state = State.RUNNING
+        ti.try_number = 1
+        session.commit()
+
+        with create_session(scoped=False) as clearing:
+
+            def lock_the_dag_run_as_a_clear_does(task_instance):
+                lock_dag_runs(clearing, [(dr.dag_id, dr.run_id)])
+
+            # The state is logged after the row is claimed and before it is saved.
+            mocker.patch(
+                "airflow.models.taskinstance._log_state",
+                autospec=True,
+                side_effect=lock_the_dag_run_as_a_clear_does,
+            )
+            # Fails instead of hanging if saving the failure waits for the Dag run's lock.
+            session.execute(text("SET LOCAL lock_timeout = '5s'"))
+            try:
+                ti.handle_failure("boom", session=session)
+            finally:
+                clearing.rollback()
+
+        assert session.scalars(select(TI.state).where(TI.id == ti.id)).one() == State.FAILED
 
     def test_handle_failure_skips_a_deleted_task_instance(self, dag_maker, session):
         with dag_maker():

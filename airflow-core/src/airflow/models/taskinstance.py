@@ -152,6 +152,7 @@ from airflow.utils.sqlalchemy import (
     ExtendedJSON,
     UtcDateTime,
     compact_uuid_default,
+    get_dialect_name,
     with_row_locks,
 )
 from airflow.utils.state import DagRunState, State, TaskInstanceState
@@ -1763,14 +1764,22 @@ class TaskInstance(Base, LoggingMixin, BaseWorkload):
         """
         Lock this task instance's row until the session commits, and report whether it still exists.
 
-        The row is updated, which locks it on PostgreSQL and MySQL and takes the database's write lock on
-        SQLite, which has no row locks. Either keeps a delete from landing before the caller has saved its
-        changes. Claim it just before writing: the lock stops other writers for as long as it is held.
+        PostgreSQL and MySQL lock the row with a locking read. An update would lock it as well, but PostgreSQL
+        then checks the row's Dag run foreign key at its next update in the transaction, which locks the Dag
+        run after the row, the opposite of the order a clear locks them in. SQLite has no row locks, so there
+        the row is updated, which takes the database's write lock. Either keeps a delete from landing before
+        the caller has saved its changes. Claim it just before writing: the lock stops other writers for as
+        long as it is held.
 
         On SQLite a reload does not lock the row, so a delete can still land between it and the claim. The
         claim reports that, but whatever the caller queued meanwhile, such as callback requests, stays queued.
         """
         table = TaskInstance.__table__
+        if get_dialect_name(session) != "sqlite":
+            locked = session.execute(
+                select(table.c.id).where(table.c.id == self.id).limit(1).with_for_update()
+            )
+            return locked.first() is not None
         claimed = session.execute(
             update(table).where(table.c.id == self.id).values(updated_at=timezone.utcnow())
         )
