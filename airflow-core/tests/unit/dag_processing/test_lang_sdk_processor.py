@@ -953,7 +953,7 @@ def test_a_dag_with_an_unavailable_executor_is_an_import_error(mock_lookup):
 
 
 @conf_vars({("core", "multi_team"): "True"})
-@patch("airflow.dag_processing.bundles.manager.DagBundlesManager", autospec=True)
+@patch("airflow.dag_processing.bundles.manager.get_configured_bundle_team_names", autospec=True)
 @pytest.mark.parametrize(
     ("bundle_config", "pool"),
     [
@@ -962,8 +962,8 @@ def test_a_dag_with_an_unavailable_executor_is_an_import_error(mock_lookup):
         pytest.param(BundleParseContext(team_name="team_a"), "default_pool_team_a", id="accepted-team"),
     ],
 )
-def test_tasks_in_the_default_pool_move_to_the_teams_pool(mock_bundles_manager, bundle_config, pool):
-    mock_bundles_manager.return_value._bundle_config = {"testing": MagicMock(team_name="team_a")}
+def test_tasks_in_the_default_pool_move_to_the_teams_pool(mock_team_names, bundle_config, pool):
+    mock_team_names.return_value = {"testing": "team_a"}
     with DAG("team_dag", schedule=None) as dag:
         BaseOperator(task_id="extract")
         BaseOperator(task_id="load", pool="custom")
@@ -975,7 +975,7 @@ def test_tasks_in_the_default_pool_move_to_the_teams_pool(mock_bundles_manager, 
     proc = _make_process()
     if bundle_config is not None:
         proc.bundle_config = bundle_config
-        mock_bundles_manager.side_effect = OSError("configuration source unavailable")
+        mock_team_names.side_effect = OSError("configuration source unavailable")
 
     proc._handle_request(
         DagFileParsingResult(
