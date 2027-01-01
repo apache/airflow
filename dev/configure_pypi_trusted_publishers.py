@@ -41,14 +41,15 @@ Run it from the repository root:
 
 ``--dry-run`` lists what it would change and needs no browser. Projects that already have the publisher
 are skipped, so the script can be re-run after a failure. Projects are handled in alphabetical order;
-``--start-from`` resumes at a given one. It uses Google Chrome; pass ``--channel chromium`` after
+``--start-from`` resumes at a given one. Providers in ``deprecated-providers/`` are handled only when
+``--only`` names them. It uses Google Chrome; pass ``--channel chromium`` after
 ``uv run --with playwright playwright install chromium`` to use Playwright's browser.
 
 PyPI limits how many trusted publishers one account may add in a period and answers further attempts with
 HTTP 429 and a ``Retry-After`` header. The script then waits and retries the same project, unless PyPI
 asks it to wait longer than ``--max-wait``; the limit can reset only once a day. When it gives up, after
-``--max-rate-limit-retries`` waits or a too-long one, it stops and prints the ``--start-from`` command
-that resumes where it stopped.
+``--max-rate-limit-retries`` waits or a too-long one, it stops and prints the command that resumes
+where it stopped, with the same selection of projects.
 """
 
 from __future__ import annotations
@@ -92,14 +93,20 @@ class RateLimited(Exception):
 
 
 def find_distributions(only: list[str], start_from: str | None) -> list[str]:
-    """Return, sorted by name, the distribution names of the providers that are released to PyPI."""
+    """
+    Return, sorted by name, the distribution names of the providers that are released to PyPI.
+
+    Deprecated providers are included only when ``only`` names them.
+    """
     names = []
-    for provider_yaml in sorted((REPO_ROOT / "providers").rglob("provider.yaml")):
-        if "node_modules" in provider_yaml.parts:
-            continue
-        data = yaml.safe_load(provider_yaml.read_text())
-        if data.get("state") == "ready":
-            names.append(data["package-name"])
+    for folder in ("providers", "deprecated-providers"):
+        for provider_yaml in (REPO_ROOT / folder).rglob("provider.yaml"):
+            if "node_modules" in provider_yaml.parts:
+                continue
+            data = yaml.safe_load(provider_yaml.read_text())
+            name = data["package-name"]
+            if data.get("state") == "ready" and (folder == "providers" or name in only):
+                names.append(name)
     names.sort()
     if start_from:
         if start_from not in names:
@@ -151,10 +158,29 @@ def is_rate_limited(page, status: int | None) -> bool:
     return "too many" in page.locator("body").inner_text().lower()
 
 
+def is_publisher_listed(publishers: list[str]) -> bool:
+    """
+    Whether one of the publishers, given as PyPI's ``Label: value`` lines, is this workflow's.
+
+    The case of repository and environment names is ignored, as PyPI does.
+    """
+    for publisher in publishers:
+        details = {
+            label.strip(): value.strip()
+            for label, _, value in (line.partition(":") for line in publisher.splitlines())
+        }
+        if (
+            details.get("Repository", "").lower() == f"{OWNER}/{REPOSITORY}"
+            and details.get("Workflow") == WORKFLOW
+            and details.get("Environment name", "").lower() == ENVIRONMENT
+        ):
+            return True
+    return False
+
+
 def has_publisher(page) -> bool:
     """Whether the project's publisher list shows this workflow's GitHub publisher."""
-    text = page.locator("main").inner_text()
-    return f"{OWNER}/{REPOSITORY}" in text and WORKFLOW in text and ENVIRONMENT in text
+    return is_publisher_listed(page.locator("table.table--publisher-list tbody td small").all_inner_texts())
 
 
 def add_publisher(page, name: str) -> None:
@@ -202,6 +228,13 @@ def print_report(report: Report) -> None:
         console.print(f"  [yellow]not on PyPI[/] {name}: add a pending publisher before its first release")
     for name, reason in report.failed.items():
         console.print(f"  [red]failed[/] {name}: {reason}")
+
+
+def build_resume_options(names: list[str], stopped_at: str, only: list[str]) -> str:
+    """Return the options that select the projects left to configure, and no others."""
+    if only:
+        return f"--only {' '.join(names[names.index(stopped_at) :])}"
+    return f"--start-from {stopped_at}"
 
 
 def process(page, names: list[str], report: Report, args: argparse.Namespace) -> str | None:
@@ -322,7 +355,9 @@ def main() -> int:
     if stopped_at:
         console.print(
             f"\n[yellow]Stopped at {stopped_at}.[/] Resume with:\n"
-            f"  uv run dev/configure_pypi_trusted_publishers.py --start-from {stopped_at}"
+            f"  uv run dev/configure_pypi_trusted_publishers.py "
+            f"{build_resume_options(on_pypi, stopped_at, args.only)}",
+            soft_wrap=True,
         )
         return 1
     return 1 if report.failed else 0

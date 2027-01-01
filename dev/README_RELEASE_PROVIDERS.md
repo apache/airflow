@@ -967,8 +967,8 @@ stop these reports.
 > with `uv run dev/configure_pypi_trusted_publishers.py`, which fills in each project's publishing
 > form in a browser where they log in (`--dry-run` lists the projects first). PyPI lets one account add
 > only a limited number of trusted publishers a day and answers more attempts with HTTP 429. The script
-> then stops and prints the `--start-from` command that resumes where it stopped, for the same owner the
-> next day or for another owner of the projects.
+> then stops and prints the command that resumes where it stopped, for the same owner the next day or for
+> another owner of the projects. Name a provider in `deprecated-providers/` with `--only` to include it.
 
 The workflow builds the distributions on GitHub from the wave tag, so you do not upload anything.
 Start it through `start-providers-pypi-publish.yml`, which runs from `main` and checks the wave tag
