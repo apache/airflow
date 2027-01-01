@@ -32,6 +32,7 @@ from openlineage.client.facet_v2 import (
     schema_dataset,
 )
 
+from airflow.models.dagrun import DagRun
 from airflow.models.taskinstance import TaskInstance
 from airflow.providers.common.compat.lineage.entities import Column, File, Table, User
 from airflow.providers.common.compat.sdk import BaseOperator, Context, ObjectStoragePath
@@ -42,7 +43,7 @@ from airflow.providers.openlineage.extractors.manager import (
     _is_hook_lineage_collector_created,
 )
 from airflow.providers.openlineage.utils.emission_policy import DatasetFilter, EmissionPolicy, Rule
-from airflow.providers.openlineage.utils.utils import Asset
+from airflow.providers.openlineage.utils.utils import Asset, AssetAlias, OutletPartitionKeys
 from airflow.utils.state import State, TaskInstanceState
 
 from tests_common.test_utils.compat import DateTimeSensor, PythonOperator
@@ -795,6 +796,98 @@ def test_extract_inlets_and_outlets_appends_runtime_outlets():
     assert lineage.outputs == [OpenLineageDataset(namespace="s3://bucket", name="runtime.txt")]
 
 
+@patch("airflow.providers.openlineage.extractors.manager.get_outlet_partition_keys", autospec=True)
+@patch("airflow.providers.openlineage.extractors.manager.get_runtime_outlet_assets", autospec=True)
+def test_extract_inlets_and_outlets_adds_partition_subset_to_outputs(mock_runtime, mock_partition_keys):
+    """Outlets get their own partition keys, alias-resolved assets the Dag run's key, inlets none."""
+    from openlineage.client.event_v2 import OutputDataset
+    from openlineage.client.facet_v2 import base_subset_dataset
+
+    def subset(*keys):
+        return {
+            "subset": base_subset_dataset.OutputSubsetOutputDatasetFacet(
+                outputCondition=base_subset_dataset.PartitionSubsetCondition(
+                    partitions=[base_subset_dataset.Partition(identifier=k, dimensions={}) for k in keys]
+                )
+            )
+        }
+
+    task = PythonOperator(
+        task_id="t",
+        python_callable=lambda: 1,
+        inlets=[Asset(uri="file://host/in.txt")],
+        outlets=[Asset(name="part", uri="file://host/part.txt"), Asset(uri="file://host/plain.txt")],
+    )
+    mock_runtime.return_value = [(Asset(uri="file://host/aliased.txt"), AssetAlias("al"))]
+    mock_partition_keys.return_value = OutletPartitionKeys(
+        dag_run_key="run-key", runtime_keys={("part", "file://host/part.txt"): ["p1", "p2"]}
+    )
+    ti, dag_run, lineage = MagicMock(spec=TaskInstance), MagicMock(spec=DagRun), OperatorLineage()
+
+    def to_dataset(asset, _):
+        return OpenLineageDataset(namespace="file://host", name=asset.uri.rsplit("/", 1)[-1])
+
+    with patch(
+        "airflow.providers.openlineage.extractors.manager.translate_airflow_asset",
+        autospec=True,
+        side_effect=to_dataset,
+    ):
+        ExtractorManager().extract_inlets_and_outlets(lineage, task, task_instance=ti, dag_run=dag_run)
+
+    mock_partition_keys.assert_called_once_with(ti, dag_run)
+    assert lineage.inputs == [OpenLineageDataset(namespace="file://host", name="in.txt")]
+    assert lineage.outputs == [
+        OutputDataset(namespace="file://host", name="part.txt", facets={}, outputFacets=subset("p1", "p2")),
+        OutputDataset(namespace="file://host", name="plain.txt", facets={}, outputFacets=subset("run-key")),
+        OutputDataset(namespace="file://host", name="aliased.txt", facets={}, outputFacets=subset("run-key")),
+    ]
+
+
+@patch(
+    "airflow.providers.openlineage.extractors.manager.get_runtime_outlet_assets",
+    autospec=True,
+    return_value=[],
+)
+def test_extract_inlets_and_outlets_leaves_outputs_without_partitions_unchanged(_mock_runtime):
+    task = PythonOperator(
+        task_id="t", python_callable=lambda: 1, outlets=[Asset(uri="file://host/plain.txt")]
+    )
+    dataset = OpenLineageDataset(namespace="file://host", name="plain.txt")
+    lineage = OperatorLineage()
+
+    with patch(
+        "airflow.providers.openlineage.extractors.manager.translate_airflow_asset",
+        autospec=True,
+        return_value=dataset,
+    ):
+        ExtractorManager().extract_inlets_and_outlets(
+            lineage,
+            task,
+            task_instance=MagicMock(spec=TaskInstance),
+            dag_run=MagicMock(spec=DagRun, partition_key=None),
+        )
+
+    assert lineage.outputs == [dataset]
+    assert type(lineage.outputs[0]) is OpenLineageDataset
+
+
+@patch.object(ExtractorManager, "extract_inlets_and_outlets", autospec=True)
+def test_extract_metadata_passes_dag_run_to_inlets_and_outlets(mock_extract):
+    """Without an extractor, the Dag run reaches the inlet/outlet fallback for its partition key."""
+    task = MagicMock(
+        task_type="NoExtractorOperator", spec=["task_type", "dag_id", "task_id", "inlets", "outlets"]
+    )
+    dagrun, ti = MagicMock(spec=DagRun), MagicMock(spec=TaskInstance)
+    controls = EmissionPolicy.defaults()
+    controls_no_hook = dataclasses.replace(controls, hook_lineage=False)
+
+    ExtractorManager().extract_metadata(
+        dagrun, task, TaskInstanceState.SUCCESS, ti, controls=controls_no_hook
+    )
+
+    assert mock_extract.call_args.args[-1] is dagrun
+
+
 def test_extract_inlets_and_outlets_dedupes_runtime_against_static_outlets():
     """A runtime event on an already-statically-declared Asset must not duplicate the output."""
     extractor_manager = ExtractorManager()
@@ -949,6 +1042,39 @@ def test_convert_to_ol_dataset_asset_returns_none_when_translation_fails():
         return_value=None,
     ):
         assert ExtractorManager.convert_to_ol_dataset(asset) is None
+
+
+@pytest.mark.parametrize(
+    ("resolved", "expected"),
+    [
+        pytest.param(
+            Asset(name="orders", uri="s3://bucket/orders"),
+            OpenLineageDataset(namespace="s3://bucket", name="orders"),
+            id="resolved",
+        ),
+        pytest.param(None, None, id="unresolved"),
+    ],
+)
+def test_convert_to_ol_dataset_handles_asset_ref(resolved, expected):
+    ref = object()
+    with (
+        patch(
+            "airflow.providers.openlineage.extractors.manager.get_resolved_asset_ref",
+            autospec=True,
+            return_value=resolved,
+        ) as mock_resolve,
+        patch(
+            "airflow.providers.openlineage.extractors.manager.translate_airflow_asset",
+            autospec=True,
+            return_value=expected,
+        ) as mock_translate,
+    ):
+        assert ExtractorManager.convert_to_ol_dataset(ref) == expected
+    mock_resolve.assert_called_once_with(ref)
+    if resolved is None:
+        mock_translate.assert_not_called()
+    else:
+        mock_translate.assert_called_once_with(resolved, None)
 
 
 class _FakeStorageHook:

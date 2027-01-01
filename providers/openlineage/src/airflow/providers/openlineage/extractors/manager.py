@@ -33,6 +33,9 @@ from airflow.providers.openlineage.extractors.bash import BashExtractor
 from airflow.providers.openlineage.extractors.python import PythonExtractor
 from airflow.providers.openlineage.utils.emission_policy import EmissionPolicy, get_hook_class_name
 from airflow.providers.openlineage.utils.utils import (
+    build_partitioned_output_dataset,
+    get_outlet_partition_keys,
+    get_resolved_asset_ref,
     get_runtime_outlet_assets,
     get_unknown_source_attribute_run_facet,
     try_import_from_string,
@@ -170,13 +173,15 @@ class ExtractorManager(LoggingMixin):
                         if hook_lineage is not None:
                             task_metadata = task_metadata.merge(hook_lineage)
                         else:  # Last resort - check manual annotations
-                            self.extract_inlets_and_outlets(task_metadata, task, task_instance, controls)
+                            self.extract_inlets_and_outlets(
+                                task_metadata, task, task_instance, controls, dagrun
+                            )
                     else:
                         self.log.info(
                             "Skipping OpenLineage hook lineage collection for task '%s' due to emission_policy.",
                             task.task_id,
                         )
-                        self.extract_inlets_and_outlets(task_metadata, task, task_instance, controls)
+                        self.extract_inlets_and_outlets(task_metadata, task, task_instance, controls, dagrun)
                 else:
                     task_metadata.inputs = controls.dataset_filter.exclude(task_metadata.inputs)
                     task_metadata.outputs = controls.dataset_filter.exclude(task_metadata.outputs)
@@ -222,7 +227,7 @@ class ExtractorManager(LoggingMixin):
             task_metadata = OperatorLineage(
                 run_facets=get_unknown_source_attribute_run_facet(task=task),
             )
-            self.extract_inlets_and_outlets(task_metadata, task, task_instance, controls)
+            self.extract_inlets_and_outlets(task_metadata, task, task_instance, controls, dagrun)
             return task_metadata
 
         return OperatorLineage()
@@ -257,21 +262,34 @@ class ExtractorManager(LoggingMixin):
         task,
         task_instance=None,
         controls: EmissionPolicy | None = None,
+        dag_run=None,
     ) -> None:
         if controls is None:
             controls = EmissionPolicy.defaults()
         if task.inlets or task.outlets:
             self.log.debug("Manually extracting lineage metadata from inlets and outlets")
+        partition_keys = get_outlet_partition_keys(task_instance, dag_run)
         inputs = [d for i in task.inlets if (d := self.convert_to_ol_dataset(i))]
-        outputs = [d for o in task.outlets if (d := self.convert_to_ol_dataset(o))]
+        outputs = []
+        for outlet in task.outlets:
+            if (dataset := self.convert_to_ol_dataset(outlet)) is None:
+                continue
+            asset = get_resolved_asset_ref(outlet) or outlet
+            keys = partition_keys.get_asset_keys(getattr(asset, "name", None), getattr(asset, "uri", None))
+            outputs.append(build_partitioned_output_dataset(dataset, keys))
 
         # Add runtime-emitted outlets (alias resolutions + dynamic asset events), deduped
         # by (namespace, name) against both static outputs and each other.
         seen = {(d.namespace, d.name) for d in task_metadata.outputs + outputs}
-        for asset, _alias in get_runtime_outlet_assets(task_instance):
+        for asset, alias in get_runtime_outlet_assets(task_instance):
             ol = translate_airflow_asset(asset, None)
             if ol is not None and (ol.namespace, ol.name) not in seen:
-                outputs.append(ol)
+                keys = (
+                    partition_keys.get_asset_keys(asset.name, asset.uri)
+                    if alias is None
+                    else partition_keys.get_alias_keys()
+                )
+                outputs.append(build_partitioned_output_dataset(ol, keys))
                 seen.add((ol.namespace, ol.name))
 
         task_metadata.inputs.extend(controls.dataset_filter.exclude(inputs))
@@ -445,6 +463,8 @@ class ExtractorManager(LoggingMixin):
             return obj
         if isinstance(obj, Asset):
             return translate_airflow_asset(obj, None)
+        if (resolved_asset := get_resolved_asset_ref(obj)) is not None:
+            return translate_airflow_asset(resolved_asset, None)
         if isinstance(obj, Table):
             return ExtractorManager.convert_to_ol_dataset_from_table(obj)
         if isinstance(obj, File):

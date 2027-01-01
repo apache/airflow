@@ -1,0 +1,504 @@
+[
+    {
+        "eventType": "START",
+        "job": {
+            "name": "openlineage_asset_outlets_dag"
+        }
+    },
+    {
+        "eventType": "START",
+        "job": {
+            "name": "openlineage_asset_outlets_dag.declare_assets"
+        },
+        "inputs": [],
+        "outputs": [
+            {
+                "namespace": "file://host",
+                "name": "/dir/openlineage_asset_outlets_dag_source.txt",
+                "outputFacets": null
+            },
+            {
+                "namespace": "file://host",
+                "name": "/dir/openlineage_asset_outlets_dag_target.txt",
+                "outputFacets": null
+            },
+            {
+                "namespace": "file://host",
+                "name": "/dir/openlineage_asset_outlets_dag_partitioned.txt",
+                "outputFacets": null
+            }
+        ],
+        "run": {
+            "facets": {
+                "airflow": {
+                    "task": {
+                        "inlets_list": [],
+                        "outlets_list": [
+                            {
+                                "name": "openlineage_asset_outlets_dag_source",
+                                "uri": "file://host/dir/openlineage_asset_outlets_dag_source.txt",
+                                "extra": {},
+                                "type": "asset",
+                                "partition_keys": null
+                            },
+                            {
+                                "name": "openlineage_asset_outlets_dag_target",
+                                "uri": "file://host/dir/openlineage_asset_outlets_dag_target.txt",
+                                "extra": {},
+                                "type": "asset",
+                                "partition_keys": null
+                            },
+                            {
+                                "name": "openlineage_asset_outlets_dag_partitioned",
+                                "uri": "file://host/dir/openlineage_asset_outlets_dag_partitioned.txt",
+                                "extra": {},
+                                "type": "asset",
+                                "partition_keys": null
+                            }
+                        ]
+                    }
+                }
+            }
+        }
+    },
+    {
+        "eventType": "COMPLETE",
+        "job": {
+            "name": "openlineage_asset_outlets_dag.declare_assets"
+        },
+        "inputs": [],
+        "outputs": [
+            {
+                "namespace": "file://host",
+                "name": "/dir/openlineage_asset_outlets_dag_source.txt",
+                "outputFacets": null
+            },
+            {
+                "namespace": "file://host",
+                "name": "/dir/openlineage_asset_outlets_dag_target.txt",
+                "outputFacets": null
+            },
+            {
+                "namespace": "file://host",
+                "name": "/dir/openlineage_asset_outlets_dag_partitioned.txt",
+                "outputFacets": null
+            }
+        ],
+        "run": {
+            "facets": {
+                "airflow": {
+                    "task": {
+                        "inlets_list": [],
+                        "outlets_list": [
+                            {
+                                "name": "openlineage_asset_outlets_dag_source",
+                                "uri": "file://host/dir/openlineage_asset_outlets_dag_source.txt",
+                                "extra": {},
+                                "type": "asset",
+                                "partition_keys": null
+                            },
+                            {
+                                "name": "openlineage_asset_outlets_dag_target",
+                                "uri": "file://host/dir/openlineage_asset_outlets_dag_target.txt",
+                                "extra": {},
+                                "type": "asset",
+                                "partition_keys": null
+                            },
+                            {
+                                "name": "openlineage_asset_outlets_dag_partitioned",
+                                "uri": "file://host/dir/openlineage_asset_outlets_dag_partitioned.txt",
+                                "extra": {},
+                                "type": "asset",
+                                "partition_keys": null
+                            }
+                        ]
+                    }
+                }
+            }
+        }
+    },
+    {
+        "eventType": "START",
+        "job": {
+            "name": "openlineage_asset_outlets_dag.use_refs"
+        },
+        "inputs": [
+            {
+                "namespace": "file://host",
+                "name": "/dir/openlineage_asset_outlets_dag_source.txt"
+            }
+        ],
+        "outputs": [
+            {
+                "namespace": "file://host",
+                "name": "/dir/openlineage_asset_outlets_dag_target.txt",
+                "outputFacets": null
+            }
+        ],
+        "run": {
+            "facets": {
+                "airflow": {
+                    "task": {
+                        "inlets_list": [
+                            {
+                                "name": "openlineage_asset_outlets_dag_source",
+                                "uri": "file://host/dir/openlineage_asset_outlets_dag_source.txt",
+                                "extra": {},
+                                "type": "asset_ref",
+                                "partition_keys": null
+                            }
+                        ],
+                        "outlets_list": [
+                            {
+                                "name": "openlineage_asset_outlets_dag_target",
+                                "uri": "file://host/dir/openlineage_asset_outlets_dag_target.txt",
+                                "extra": {},
+                                "type": "asset_ref",
+                                "partition_keys": null
+                            }
+                        ]
+                    }
+                }
+            }
+        }
+    },
+    {
+        "eventType": "COMPLETE",
+        "job": {
+            "name": "openlineage_asset_outlets_dag.use_refs"
+        },
+        "inputs": [
+            {
+                "namespace": "file://host",
+                "name": "/dir/openlineage_asset_outlets_dag_source.txt"
+            }
+        ],
+        "outputs": [
+            {
+                "namespace": "file://host",
+                "name": "/dir/openlineage_asset_outlets_dag_target.txt",
+                "outputFacets": null
+            }
+        ],
+        "run": {
+            "facets": {
+                "airflow": {
+                    "task": {
+                        "inlets_list": [
+                            {
+                                "name": "openlineage_asset_outlets_dag_source",
+                                "uri": "file://host/dir/openlineage_asset_outlets_dag_source.txt",
+                                "extra": {},
+                                "type": "asset_ref",
+                                "partition_keys": null
+                            }
+                        ],
+                        "outlets_list": [
+                            {
+                                "name": "openlineage_asset_outlets_dag_target",
+                                "uri": "file://host/dir/openlineage_asset_outlets_dag_target.txt",
+                                "extra": {},
+                                "type": "asset_ref",
+                                "partition_keys": null
+                            }
+                        ]
+                    }
+                }
+            }
+        }
+    },
+    {
+        "eventType": "START",
+        "job": {
+            "name": "openlineage_asset_outlets_dag.add_partitions"
+        },
+        "inputs": [],
+        "outputs": [
+            {
+                "namespace": "file://host",
+                "name": "/dir/openlineage_asset_outlets_dag_partitioned.txt",
+                "outputFacets": null
+            },
+            {
+                "namespace": "file://host",
+                "name": "/dir/openlineage_asset_outlets_dag_child_trigger.txt",
+                "outputFacets": null
+            },
+            {
+                "namespace": "file://host",
+                "name": "/dir/openlineage_asset_outlets_dag_target.txt",
+                "outputFacets": null
+            }
+        ],
+        "run": {
+            "facets": {
+                "airflow": {
+                    "task": {
+                        "inlets_list": [],
+                        "outlets_list": [
+                            {
+                                "name": "openlineage_asset_outlets_dag_partitioned",
+                                "uri": "file://host/dir/openlineage_asset_outlets_dag_partitioned.txt",
+                                "extra": {},
+                                "type": "asset_ref",
+                                "partition_keys": null
+                            },
+                            {
+                                "name": "openlineage_asset_outlets_dag_child_trigger",
+                                "uri": "file://host/dir/openlineage_asset_outlets_dag_child_trigger.txt",
+                                "extra": {},
+                                "type": "asset",
+                                "partition_keys": null
+                            },
+                            {
+                                "name": "openlineage_asset_outlets_dag_target",
+                                "uri": "file://host/dir/openlineage_asset_outlets_dag_target.txt",
+                                "extra": {},
+                                "type": "asset",
+                                "partition_keys": null
+                            }
+                        ]
+                    }
+                }
+            }
+        }
+    },
+    {
+        "eventType": "COMPLETE",
+        "job": {
+            "name": "openlineage_asset_outlets_dag.add_partitions"
+        },
+        "inputs": [],
+        "outputs": [
+            {
+                "namespace": "file://host",
+                "name": "/dir/openlineage_asset_outlets_dag_partitioned.txt",
+                "outputFacets": {
+                    "subset": {
+                        "outputCondition": {
+                            "type": "partition",
+                            "partitions": [
+                                {
+                                    "identifier": "2026-11-01",
+                                    "dimensions": {}
+                                },
+                                {
+                                    "identifier": "2026-11-02",
+                                    "dimensions": {}
+                                }
+                            ]
+                        }
+                    }
+                }
+            },
+            {
+                "namespace": "file://host",
+                "name": "/dir/openlineage_asset_outlets_dag_child_trigger.txt",
+                "outputFacets": {
+                    "subset": {
+                        "outputCondition": {
+                            "type": "partition",
+                            "partitions": [
+                                {
+                                    "identifier": "2026-11-18",
+                                    "dimensions": {}
+                                }
+                            ]
+                        }
+                    }
+                }
+            },
+            {
+                "namespace": "file://host",
+                "name": "/dir/openlineage_asset_outlets_dag_target.txt",
+                "outputFacets": null
+            }
+        ],
+        "run": {
+            "facets": {
+                "airflow": {
+                    "task": {
+                        "inlets_list": [],
+                        "outlets_list": [
+                            {
+                                "name": "openlineage_asset_outlets_dag_partitioned",
+                                "uri": "file://host/dir/openlineage_asset_outlets_dag_partitioned.txt",
+                                "extra": {},
+                                "type": "asset_ref",
+                                "partition_keys": [
+                                    "2026-11-01",
+                                    "2026-11-02"
+                                ]
+                            },
+                            {
+                                "name": "openlineage_asset_outlets_dag_child_trigger",
+                                "uri": "file://host/dir/openlineage_asset_outlets_dag_child_trigger.txt",
+                                "extra": {},
+                                "type": "asset",
+                                "partition_keys": [
+                                    "2026-11-18"
+                                ]
+                            },
+                            {
+                                "name": "openlineage_asset_outlets_dag_target",
+                                "uri": "file://host/dir/openlineage_asset_outlets_dag_target.txt",
+                                "extra": {},
+                                "type": "asset",
+                                "partition_keys": null
+                            }
+                        ]
+                    }
+                }
+            }
+        }
+    },
+    {
+        "eventType": "START",
+        "job": {
+            "name": "openlineage_asset_outlets_dag.wait_for_child_dag_run"
+        }
+    },
+    {
+        "eventType": "COMPLETE",
+        "job": {
+            "name": "openlineage_asset_outlets_dag.wait_for_child_dag_run"
+        }
+    },
+    {
+        "eventType": "START",
+        "job": {
+            "name": "openlineage_asset_outlets_dag_child__notrigger"
+        }
+    },
+    {
+        "eventType": "COMPLETE",
+        "job": {
+            "name": "openlineage_asset_outlets_dag_child__notrigger"
+        }
+    },
+    {
+        "eventType": "START",
+        "job": {
+            "name": "openlineage_asset_outlets_dag_child__notrigger.write_child_outlets"
+        },
+        "inputs": [],
+        "outputs": [
+            {
+                "namespace": "file://host",
+                "name": "/dir/openlineage_asset_outlets_dag_child_output.txt",
+                "outputFacets": {
+                    "subset": {
+                        "outputCondition": {
+                            "type": "partition",
+                            "partitions": [
+                                {
+                                    "identifier": "2026-11-18",
+                                    "dimensions": {}
+                                }
+                            ]
+                        }
+                    }
+                }
+            }
+        ],
+        "run": {
+            "facets": {
+                "airflow": {
+                    "task": {
+                        "inlets_list": [],
+                        "outlets_list": [
+                            {
+                                "name": "openlineage_asset_outlets_dag_child_output",
+                                "uri": "file://host/dir/openlineage_asset_outlets_dag_child_output.txt",
+                                "extra": {},
+                                "type": "asset",
+                                "partition_keys": [
+                                    "2026-11-18"
+                                ]
+                            }
+                        ]
+                    },
+                    "dagRun": {
+                        "partition_key": "2026-11-18"
+                    }
+                }
+            }
+        }
+    },
+    {
+        "eventType": "COMPLETE",
+        "job": {
+            "name": "openlineage_asset_outlets_dag_child__notrigger.write_child_outlets"
+        },
+        "inputs": [],
+        "outputs": [
+            {
+                "namespace": "file://host",
+                "name": "/dir/openlineage_asset_outlets_dag_child_output.txt",
+                "outputFacets": {
+                    "subset": {
+                        "outputCondition": {
+                            "type": "partition",
+                            "partitions": [
+                                {
+                                    "identifier": "2026-11-18",
+                                    "dimensions": {}
+                                }
+                            ]
+                        }
+                    }
+                }
+            },
+            {
+                "namespace": "file://host",
+                "name": "/dir/openlineage_asset_outlets_dag_child_aliased.txt",
+                "outputFacets": {
+                    "subset": {
+                        "outputCondition": {
+                            "type": "partition",
+                            "partitions": [
+                                {
+                                    "identifier": "2026-11-18",
+                                    "dimensions": {}
+                                }
+                            ]
+                        }
+                    }
+                }
+            }
+        ],
+        "run": {
+            "facets": {
+                "airflow": {
+                    "task": {
+                        "inlets_list": [],
+                        "outlets_list": [
+                            {
+                                "name": "openlineage_asset_outlets_dag_child_output",
+                                "uri": "file://host/dir/openlineage_asset_outlets_dag_child_output.txt",
+                                "extra": {},
+                                "type": "asset",
+                                "partition_keys": [
+                                    "2026-11-18"
+                                ]
+                            },
+                            {
+                                "name": "openlineage_asset_outlets_dag_child_aliased",
+                                "uri": "file://host/dir/openlineage_asset_outlets_dag_child_aliased.txt",
+                                "extra": {},
+                                "type": "asset_event_from_alias",
+                                "source_alias": "openlineage_asset_outlets_dag_child_alias",
+                                "partition_keys": [
+                                    "2026-11-18"
+                                ]
+                            }
+                        ]
+                    },
+                    "dagRun": {
+                        "partition_key": "2026-11-18"
+                    }
+                }
+            }
+        }
+    }
+]
