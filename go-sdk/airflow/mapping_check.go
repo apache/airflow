@@ -190,8 +190,8 @@ func (d *DagRef) checkExpandRef(
 		if canPushNull(result) && !binding.CanHoldNil(paramType) {
 			panic(fmt.Sprintf(
 				"%sparameter %d is %s and cannot hold nil, but task %q is mapped and returns %s, "+
-					"which can push null; declare the parameter as %s or an interface",
-				prefix, param, paramType, upstream.taskID, result, pointerTo(paramType),
+					"which can push null; declare the parameter as %s",
+				prefix, param, paramType, upstream.taskID, result, nullSafeName(result),
 			))
 		}
 		if !result.AssignableTo(paramType) {
@@ -248,6 +248,18 @@ func (d *DagRef) checkExpandRef(
 }
 
 func pointerTo(t reflect.Type) reflect.Type { return reflect.PointerTo(t) }
+
+// nullSafeName names a parameter type that takes every element of a mapped task that returns
+// result, null included: result itself when it is a pointer or an interface, and any otherwise.
+func nullSafeName(result reflect.Type) string {
+	switch {
+	case result.Kind() == reflect.Interface && result.NumMethod() == 0:
+		return "any"
+	case result.Kind() == reflect.Pointer || result.Kind() == reflect.Interface:
+		return result.String()
+	}
+	return "any"
+}
 
 // literalPairAccepts reports whether a parameter of type param can take the [key, value] pairs of
 // a literal map of type literal, as pairAccepts does for a task's map. The values of a map of an
@@ -720,8 +732,9 @@ func checkMappedNull(prefix string, param int, target reflect.Type, part elemInf
 	}
 	panic(fmt.Sprintf(
 		"%sparameter %d takes %s from each instance of task %q, which is mapped and returns %s, "+
-			"which can push null; declare it as %s or an interface",
-		prefix, param, target, part.task.taskID, part.task.resultType, pointerTo(target),
+			"which can push null; declare it as %s",
+		prefix, param, target, part.task.taskID, part.task.resultType,
+		nullSafeName(part.task.resultType),
 	))
 }
 
@@ -778,8 +791,8 @@ func (d *DagRef) checkFill(
 	if err := pre.err(param, partFill, 0, ""); err != nil {
 		panic(fmt.Sprintf(
 			"%sparameter %d: the FillValue %v cannot be decoded into %s, the element type of "+
-				"the parameter",
-			prefix, param, zip.fill, elem,
+				"the parameter: %v",
+			prefix, param, zip.fill, elem, err,
 		))
 	}
 }
@@ -902,7 +915,11 @@ func (r decodeResults) prepassFill(param int, target reflect.Type, zip *source) 
 	if target.Kind() != reflect.Slice && target.Kind() != reflect.Array {
 		return
 	}
-	r.decode(decodeKey{param: param, part: partFill}, zip.fill, target.Elem())
+	key := decodeKey{param: param, part: partFill}
+	r.decode(key, zip.fill, target.Elem())
+	if r[key] == nil {
+		r[key] = binding.CheckElement(zip.fill, target.Elem())
+	}
 }
 
 // expandLoopViolation returns the message of the panic for a task that expands over a task of a loop

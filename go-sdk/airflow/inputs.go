@@ -65,8 +65,8 @@ func (literal) input() {}
 // whole number fills an int or a float64.
 //
 // The method that adds the task panics if the literal does not decode into the parameter type, or
-// if value holds a *TaskRef, because a literal is data and a TaskRef is an edge. Pass the TaskRef
-// to Inputs itself instead. A literal adds no edge to the Dag. The method decodes the literal
+// if value holds a *TaskRef or a source such as an Expand, because a literal is data and they read
+// another task. Pass them to Inputs itself instead. A literal adds no edge to the Dag. The method decodes the literal
 // before its other checks, so the parameter type's UnmarshalJSON runs even for a task that one of
 // those checks then refuses, such as one whose id is taken.
 func Literal(value any) Expandable {
@@ -90,7 +90,16 @@ func copyLiteral(value any) (any, error) {
 	if err := dec.Decode(&copied); err != nil {
 		return nil, err
 	}
-	if path, found := findTaskRef(reflect.ValueOf(value), "value", map[uintptr]bool{}); found {
+	if path, t, found := findTaskRef(reflect.ValueOf(value), "value", map[uintptr]bool{}); found {
+		if isSourceRefType(t) {
+			// Core refuses an upstream reference nested in a value, so the source has to be an
+			// input of its own.
+			return nil, fmt.Errorf(
+				"%s is a %s, which reads another task's output and is not data; "+
+					"pass it to airflow.Inputs itself",
+				path, t,
+			)
+		}
 		return nil, fmt.Errorf(
 			"%s is a *airflow.TaskRef, which is an edge and not data; "+
 				"pass the TaskRef to airflow.Inputs itself",
@@ -106,20 +115,21 @@ var (
 	xcomSequenceType = reflect.TypeFor[XComSequence]()
 )
 
-// findTaskRef returns the path to the first TaskRef or *TaskRef that encoding/json would read
-// inside v. It looks at exported struct fields only, as encoding/json does. seen holds the
-// pointers, maps and slices already walked, so that a value that points at itself ends the walk.
-func findTaskRef(v reflect.Value, path string, seen map[uintptr]bool) (string, bool) {
+// findTaskRef returns the path to the first TaskRef or source, such as an ExpandRef, that
+// encoding/json would read inside v, and its type. It looks at exported struct fields only, as
+// encoding/json does. seen holds the pointers, maps and slices already walked, so that a value that
+// points at itself ends the walk.
+func findTaskRef(v reflect.Value, path string, seen map[uintptr]bool) (string, reflect.Type, bool) {
 	if !v.IsValid() {
-		return "", false
+		return "", nil, false
 	}
-	if t := v.Type(); t == taskRefType || t == taskRefPtrType {
-		return path, true
+	if t := v.Type(); t == taskRefType || t == taskRefPtrType || isSourceRefType(t) {
+		return path, t, true
 	}
 	switch v.Kind() {
 	case reflect.Pointer, reflect.Map, reflect.Slice:
 		if v.IsNil() || seen[v.Pointer()] {
-			return "", false
+			return "", nil, false
 		}
 		seen[v.Pointer()] = true
 	}
@@ -128,27 +138,40 @@ func findTaskRef(v reflect.Value, path string, seen map[uintptr]bool) (string, b
 		return findTaskRef(v.Elem(), path, seen)
 	case reflect.Slice, reflect.Array:
 		for i := range v.Len() {
-			if found, ok := findTaskRef(v.Index(i), fmt.Sprintf("%s[%d]", path, i), seen); ok {
-				return found, true
+			if found, t, ok := findTaskRef(v.Index(i), fmt.Sprintf("%s[%d]", path, i), seen); ok {
+				return found, t, true
 			}
 		}
 	case reflect.Map:
 		for _, key := range v.MapKeys() {
 			name := fmt.Sprintf("%s[%v]", path, key)
-			if found, ok := findTaskRef(v.MapIndex(key), name, seen); ok {
-				return found, true
+			if found, t, ok := findTaskRef(v.MapIndex(key), name, seen); ok {
+				return found, t, true
 			}
 		}
 	case reflect.Struct:
 		for i := range v.NumField() {
 			if field := v.Type().Field(i); field.IsExported() {
-				if found, ok := findTaskRef(v.Field(i), path+"."+field.Name, seen); ok {
-					return found, true
+				if found, t, ok := findTaskRef(v.Field(i), path+"."+field.Name, seen); ok {
+					return found, t, true
 				}
 			}
 		}
 	}
-	return "", false
+	return "", nil, false
+}
+
+// isSourceRefType reports one of the sources an Expand builds, or a pointer to one.
+func isSourceRefType(t reflect.Type) bool {
+	if t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	switch t {
+	case reflect.TypeFor[ExpandRef](), reflect.TypeFor[MapRef](), reflect.TypeFor[ZipRef](),
+		reflect.TypeFor[ConcatRef]():
+		return true
+	}
+	return false
 }
 
 // taskInput is one Input after the method that adds the task has checked it. A task input holds

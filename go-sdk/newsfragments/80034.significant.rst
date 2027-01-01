@@ -5,8 +5,8 @@ logs a warning, and the value is left out of the serialized Dag. The field stays
 
 A task that sets ``WaitForDownstream`` now also has ``depends_on_past``, as a Python task does. In 1.0.0 it did
 nothing on its own, since Airflow checks ``wait_for_downstream`` only for a task that depends on past. A Dag that sets
-it now waits for the previous run of the task, and of the tasks right after it, and is blocked when that run did not
-succeed.
+it now waits for the previous run of the task, and of the tasks right after it, and a failed or unfinished previous
+run blocks it.
 
 A ``PoolSlots`` below 1, which loaded in 1.0.0, now makes the method that adds the task panic, as Python refuses it.
 

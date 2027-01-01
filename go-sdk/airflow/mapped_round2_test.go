@@ -308,3 +308,95 @@ func TestMapCallablesAndZipsAreCheckedAsAPlainExpandIs(t *testing.T) {
 		})
 	}
 }
+
+func TestALiteralRefusesASourceInside(t *testing.T) {
+	tests := []struct {
+		name string
+		add  func(d *DagRef, p *TaskRef)
+		want string
+	}{
+		{"an Expand in an expanded literal", func(d *DagRef, p *TaskRef) {
+			d.MappedTask(
+				takeAnyArg,
+				Inputs(Expand(Literal([]any{Expand(p)}))),
+				TaskSpec{TaskID: "x"},
+			)
+		}, "value[0] is a *airflow.ExpandRef, which reads another task's output and is not data"},
+		{"a Map as a plain literal", func(d *DagRef, p *TaskRef) {
+			d.Task(
+				takeAnyArg,
+				Inputs(Literal(Expand(p).Map(func(v any) (any, error) { return v, nil }))),
+				TaskSpec{TaskID: "x"},
+			)
+		}, "value is a *airflow.MapRef, which reads another task's output and is not data"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			d := Dag("d")
+			p := d.Task(listStrings, TaskSpec{TaskID: "p"})
+			assert.Contains(t, panicMessage(t, func() { tt.add(d, p) }), tt.want)
+			assert.Empty(t, p.downstreams, "a refused task draws no edge")
+		})
+	}
+}
+
+func listStringLists(Context) ([][]string, error)      { return nil, nil }
+func listPairs(Context) ([][2]int, error)              { return nil, nil }
+func takeStringLists(Context, [][]string) (int, error) { return 0, nil }
+func takePairs(Context, [][2]int) (int, error)         { return 0, nil }
+
+func TestAFillValueIsCheckedAsAnElement(t *testing.T) {
+	const where = `airflow.DagRef.MappedTask: task "x" of Dag "d": `
+	tests := []struct {
+		name string
+		add  func(d *DagRef)
+		want string
+	}{
+		{"a null item the element cannot hold", func(d *DagRef) {
+			d.MappedTask(
+				takeStringLists,
+				Inputs(Expand(d.Task(listStringLists, TaskSpec{TaskID: "a"})).
+					Zip(Expand(d.Task(listStringLists, TaskSpec{TaskID: "b"}))).
+					FillValue([]any{nil})),
+				TaskSpec{TaskID: "x"},
+			)
+		}, where + "parameter 1: the FillValue [<nil>] cannot be decoded into []string, the element " +
+			"type of the parameter: item 0 is null, which string cannot hold"},
+		{"a list shorter than the element's array", func(d *DagRef) {
+			d.MappedTask(
+				takePairs,
+				Inputs(Expand(d.Task(listPairs, TaskSpec{TaskID: "a"})).
+					Zip(Expand(d.Task(listPairs, TaskSpec{TaskID: "b"}))).
+					FillValue([]int{1})),
+				TaskSpec{TaskID: "x"},
+			)
+		}, "the list has 1 items, but [2]int holds exactly 2"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Contains(t, panicMessage(t, func() { tt.add(Dag("d")) }), tt.want)
+		})
+	}
+}
+
+func anyOf(Context, string) (any, error) { return nil, nil }
+
+func TestANullableMappedProducerIsGivenATypeThatTakesIt(t *testing.T) {
+	msg := panicMessage(t, func() {
+		d := Dag("d")
+		m := d.MappedTask(anyOf, Inputs(Expand(d.Task(listStrings))), TaskSpec{TaskID: "m"})
+		d.MappedTask(takeIntArg, Inputs(Expand(m)), TaskSpec{TaskID: "x"})
+	})
+	assert.Contains(t, msg, "which can push null; declare the parameter as any")
+
+	msg = panicMessage(t, func() {
+		d := Dag("d")
+		m := d.MappedTask(labelOf, Inputs(Expand(d.Task(listStrings))), TaskSpec{TaskID: "m"})
+		d.MappedTask(
+			takeLabel,
+			Inputs(Expand(m).Concat(Expand(d.Task(listLabels)))),
+			TaskSpec{TaskID: "x"},
+		)
+	})
+	assert.Contains(t, msg, "which can push null; declare it as any")
+}

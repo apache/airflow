@@ -19,10 +19,12 @@ package binding
 
 import (
 	"encoding/json"
+	"net/netip"
 	"reflect"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // selfDecoding reads its Path from the key "p", which no field names.
@@ -233,4 +235,78 @@ func TestCheckElementWalksNestedValues(t *testing.T) {
 			assert.ErrorContains(t, err, tt.wantErr)
 		})
 	}
+}
+
+type addressed struct {
+	Address netip.Addr `json:"address"`
+}
+
+func TestCheckElementTreatsATextDecoderAsAString(t *testing.T) {
+	target := reflect.TypeFor[addressed]()
+	assert.ErrorContains(t, CheckElement(map[string]any{"address": nil}, target),
+		`key "address" is null, which field Address of addressed cannot hold`)
+	assert.ErrorContains(t, CheckElement(map[string]any{"address": 5.0}, target),
+		"field Address of addressed: netip.Addr decodes from a string, not a number")
+	assert.NoError(t, CheckElement(map[string]any{"address": "10.0.0.1"}, target))
+}
+
+type pairField struct {
+	A [2]int `json:"A"`
+}
+
+type dstBase struct {
+	D string `json:"DST,omitempty"`
+}
+
+type twoFolded struct {
+	Upper string `json:"DST"`
+	Lower string `json:"dst"`
+}
+
+type dstOuter struct {
+	dstBase
+	Dst string `json:"dst"`
+}
+
+// TestCheckElementMatchesKeysAsEncodingJSONDoes runs each object through json.Unmarshal too, so
+// that what the check says is lost is what encoding/json loses.
+func TestCheckElementMatchesKeysAsEncodingJSONDoes(t *testing.T) {
+	t.Run("two keys that fill one field are both checked", func(t *testing.T) {
+		raw := `{"A":[1,2],"a":[3,4,5]}`
+		var got pairField
+		require.NoError(t, json.Unmarshal([]byte(raw), &got))
+		assert.Equal(t, [2]int{3, 4}, got.A, "encoding/json keeps the last key and drops the 5")
+		assert.ErrorContains(t, CheckElement(decodeObject(t, raw), reflect.TypeFor[pairField]()),
+			"field A of pairField: the list has 3 items, but [2]int holds exactly 2")
+	})
+	t.Run("a null key next to one with a value loses nothing", func(t *testing.T) {
+		raw := `{"SRC":null,"src":"x"}`
+		var got srcJob
+		require.NoError(t, json.Unmarshal([]byte(raw), &got))
+		assert.Equal(t, "x", got.Src)
+		assert.NoError(t, CheckElement(decodeObject(t, raw), reflect.TypeFor[srcJob]()))
+	})
+	t.Run("a key fills the shallowest field that differs only in case", func(t *testing.T) {
+		raw := `{"Dst":"x"}`
+		var got dstOuter
+		require.NoError(t, json.Unmarshal([]byte(raw), &got))
+		assert.Equal(t, "x", got.Dst, "encoding/json fills the outer field, the shallower")
+		assert.NoError(t, CheckElement(decodeObject(t, raw), reflect.TypeFor[dstOuter]()))
+	})
+	t.Run("between fields at one depth, a key fills the first", func(t *testing.T) {
+		raw := `{"Dst":"x"}`
+		var got twoFolded
+		require.NoError(t, json.Unmarshal([]byte(raw), &got))
+		assert.Equal(t, "x", got.Upper)
+		assert.Empty(t, got.Lower)
+		assert.ErrorContains(t, CheckElement(decodeObject(t, raw), reflect.TypeFor[twoFolded]()),
+			`the object has no key "dst" for field Lower of twoFolded`)
+	})
+}
+
+func decodeObject(t *testing.T, raw string) map[string]any {
+	t.Helper()
+	var object map[string]any
+	require.NoError(t, json.Unmarshal([]byte(raw), &object))
+	return object
 }

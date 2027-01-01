@@ -495,7 +495,8 @@ the loop cannot expand over a task of the loop, and the method panics: outside t
 
 .. note::
 
-    An instance that returns ``nil`` is an element like any other, read as ``null``, where Python's returns no value.
+    An instance that returns a nil pointer or interface is an element like any other, read as ``null``, where
+    Python's returns no value; a nil slice or map is read as an empty one.
     An instance fails when a JSON object leaves out a key that its struct parameter reads, unless the field is
     tagged ``omitempty`` or ``omitzero``, and so does one that ``encoding/json`` would decode with something else
     lost, at any depth: a ``null`` where the type is not a pointer or an interface, or a list whose length is not an

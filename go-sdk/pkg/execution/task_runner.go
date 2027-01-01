@@ -117,8 +117,9 @@ func RunTask(
 	}
 
 	// A mapped instance's arguments are resolved before execution_timeout is sent, as Python
-	// resolves them before the task function it times: the sidecar's start, the Dag rebuild, the
-	// XCom reads and the Map callables stay out of the supervisor's clock for the task.
+	// resolves them before the task function it times. The supervisor's clock starts when the task
+	// starts, so the sidecar's start, the Dag rebuild, the XCom reads and the Map callables count
+	// against execution_timeout until SetExecutionTimeout restarts the clock for the function.
 	var resolved []binding.Arg
 	mapped, isMappedInstance := mappedTaskOf(task, details)
 	if isMappedInstance {

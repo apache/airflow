@@ -270,8 +270,8 @@ func (d *DagRef) Task(fn any, opts ...TaskOption) *TaskRef {
 //
 // An instance gets one element of each expanded input, and with several the task runs over their
 // cross product. The results of the instances reach a later task as an [XComSequence], in map
-// index order. An instance that returns nil is an element like any other, read as null, where
-// Python's returns no value.
+// index order. An instance that returns a nil pointer or interface is an element like any other,
+// read as null, where Python's returns no value; a nil slice or map is read as an empty one.
 //
 // MappedTask panics for the reasons that DagRef.Task lists. It also panics when no input is
 // marked Expand, when an element cannot be assigned to its parameter or a [Literal] is not a list

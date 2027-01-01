@@ -237,7 +237,7 @@ func TestMappedTaskRejectsWhatItCannotExpand(t *testing.T) {
 				TaskSpec{TaskID: "m"},
 			)
 			d.MappedTask(takeIntArg, Inputs(Expand(m)), TaskSpec{TaskID: "x"})
-		}, where + `parameter 1 is int and cannot hold nil, but task "m" is mapped and returns *int, which can push null; declare the parameter as *int or an interface`},
+		}, where + `parameter 1 is int and cannot hold nil, but task "m" is mapped and returns *int, which can push null; declare the parameter as *int`},
 		{
 			"G10 Entry result", func(d *DagRef) { d.Task(entryResult, TaskSpec{TaskID: "x"}) },
 			`airflow.DagRef.Task: task "x" of Dag "d" returns airflow.Entry[string], which only decodes: an XCom is written as encoding/json writes it, so the pair would be pushed as an object; return a slice of structs or a map[string]V`,

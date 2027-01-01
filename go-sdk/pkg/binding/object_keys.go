@@ -32,16 +32,23 @@ import (
 //   - a null where the type cannot hold nil, which encoding/json leaves at its zero value;
 //   - a list whose length is not an array's, which encoding/json pads or cuts.
 //
-// It stops at a type that decodes itself with UnmarshalJSON or UnmarshalText, and at an
-// interface. A null for the whole value is refused where it is decoded.
+// It stops at a type that decodes itself with UnmarshalJSON, and at an interface. A type that
+// decodes itself only with UnmarshalText takes a string, as encoding/json gives it one; it never
+// gets a null. A null for the whole value is refused where it is decoded.
 func CheckElement(value any, target reflect.Type) error {
 	if value == nil {
 		return nil
 	}
-	for target.Kind() == reflect.Pointer && !implementsUnmarshaler(target) {
+	for target.Kind() == reflect.Pointer && !decodesJSON(target) && !decodesText(target) {
 		target = target.Elem()
 	}
-	if implementsUnmarshaler(target) {
+	switch {
+	case decodesJSON(target):
+		return nil
+	case decodesText(target):
+		if _, ok := value.(string); !ok {
+			return fmt.Errorf("%s decodes from a string, not %s", target, jsonKindOf(value))
+		}
 		return nil
 	}
 	switch target.Kind() {
@@ -55,9 +62,35 @@ func CheckElement(value any, target reflect.Type) error {
 	return nil
 }
 
-// holdsNull reports whether a null decodes into t without the value being lost.
+// holdsNull reports whether a null decodes into t without the value being lost: a nilable type, or
+// one whose UnmarshalJSON gets the null. encoding/json never calls UnmarshalText for a null.
 func holdsNull(t reflect.Type) bool {
-	return isNilableType(t) || implementsUnmarshaler(t)
+	return isNilableType(t) || decodesJSON(t)
+}
+
+// decodesJSON reports whether t, or a pointer to it, has an UnmarshalJSON method.
+func decodesJSON(t reflect.Type) bool {
+	return t.Implements(jsonUnmarshalerType) || reflect.PointerTo(t).Implements(jsonUnmarshalerType)
+}
+
+// decodesText reports whether t, or a pointer to it, has an UnmarshalText method.
+func decodesText(t reflect.Type) bool {
+	return t.Implements(textUnmarshalerType) || reflect.PointerTo(t).Implements(textUnmarshalerType)
+}
+
+// jsonKindOf names the JSON kind of a decoded value, for a message.
+func jsonKindOf(value any) string {
+	switch value.(type) {
+	case map[string]any:
+		return "an object"
+	case []any:
+		return "a list"
+	case bool:
+		return "a bool"
+	case string:
+		return "a string"
+	}
+	return "a number"
 }
 
 func checkList(value any, target reflect.Type) error {
@@ -125,15 +158,16 @@ func checkObject(value any, target reflect.Type) error {
 		return nil
 	}
 	fields := jsonFields(target)
-	claimed := make([]string, len(fields))
-	found := make([]bool, len(fields))
+	// Each key fills one field, as encoding/json gives it: the field it names exactly, or else the
+	// first, in jsonFields' order, whose name differs only in case. Several keys can fill one field, and
+	// the last in the object wins; the object's order is not known here, so each value is checked.
+	byField := make([][]any, len(fields))
+	keyOf := make([]string, len(fields))
 	keys := make([]string, 0, len(object))
 	for key := range object {
 		keys = append(keys, key)
 	}
 	slices.Sort(keys)
-	// Each key fills one field, as encoding/json gives it: the field it names exactly, or else the
-	// first whose name differs only in case.
 	for _, key := range keys {
 		i := slices.IndexFunc(fields, func(f jsonField) bool { return f.key == key })
 		if i < 0 {
@@ -142,12 +176,16 @@ func checkObject(value any, target reflect.Type) error {
 				func(f jsonField) bool { return strings.EqualFold(f.key, key) },
 			)
 		}
-		if i >= 0 && !found[i] {
-			claimed[i], found[i] = key, true
+		if i >= 0 {
+			byField[i] = append(byField[i], object[key])
+			if keyOf[i] == "" || object[key] == nil {
+				keyOf[i] = key
+			}
 		}
 	}
 	for i, field := range fields {
-		if !found[i] {
+		values := byField[i]
+		if len(values) == 0 {
 			if !field.optional {
 				return fmt.Errorf(
 					"the object has no key %q for field %s of %s; "+
@@ -157,18 +195,19 @@ func checkObject(value any, target reflect.Type) error {
 			}
 			continue
 		}
-		item := object[claimed[i]]
-		if item == nil {
-			if !holdsNull(field.typ) {
-				return fmt.Errorf(
-					"key %q is null, which field %s of %s cannot hold, as a %s; declare the field "+
-						"as a pointer", claimed[i], field.goName, target.Name(), field.typ,
-				)
-			}
-			continue
+		// encoding/json skips a null for a type that cannot hold it, so a null loses a value only
+		// when no other key fills the field.
+		if !holdsNull(field.typ) &&
+			!slices.ContainsFunc(values, func(v any) bool { return v != nil }) {
+			return fmt.Errorf(
+				"key %q is null, which field %s of %s cannot hold, as a %s; declare the field "+
+					"as a pointer", keyOf[i], field.goName, target.Name(), field.typ,
+			)
 		}
-		if err := CheckElement(item, field.typ); err != nil {
-			return fmt.Errorf("field %s of %s: %w", field.goName, target.Name(), err)
+		for _, item := range values {
+			if err := CheckElement(item, field.typ); err != nil {
+				return fmt.Errorf("field %s of %s: %w", field.goName, target.Name(), err)
+			}
 		}
 	}
 	return nil
@@ -180,6 +219,9 @@ type jsonField struct {
 	optional    bool
 	tagged      bool
 	depth       int
+	// index is the path of field indexes from the struct, which with depth orders the fields as
+	// encoding/json orders them.
+	index []int
 }
 
 // jsonFields lists the fields encoding/json fills from an object, with its rules: exported fields
@@ -190,6 +232,7 @@ func jsonFields(t reflect.Type) []jsonField {
 		typ      reflect.Type
 		depth    int
 		optional bool
+		index    []int
 	}
 	var all []jsonField
 	// A type is read once, at the shallowest depth it is embedded at. Embedded through two paths at
@@ -232,6 +275,7 @@ func jsonFields(t reflect.Type) []jsonField {
 					if nextCount[ft] == 1 {
 						next = append(next, level{
 							typ:      ft,
+							index:    append(slices.Clone(l.index), i),
 							depth:    l.depth + 1,
 							optional: l.optional || sf.Type.Kind() == reflect.Pointer,
 						})
@@ -240,6 +284,7 @@ func jsonFields(t reflect.Type) []jsonField {
 				}
 				field := jsonField{
 					key: name, goName: sf.Name, typ: sf.Type, tagged: name != "", depth: l.depth,
+					index:    append(slices.Clone(l.index), i),
 					optional: l.optional || isOptionalField(options),
 				}
 				if name == "" {
@@ -253,7 +298,16 @@ func jsonFields(t reflect.Type) []jsonField {
 		}
 		current, count = next, nextCount
 	}
-	return dominantFields(all)
+	fields := dominantFields(all)
+	// encoding/json gives a key that matches no field exactly to the first field whose name differs
+	// only in case, the shallowest first, then in field order.
+	slices.SortFunc(fields, func(a, b jsonField) int {
+		if a.depth != b.depth {
+			return a.depth - b.depth
+		}
+		return slices.Compare(a.index, b.index)
+	})
+	return fields
 }
 
 // dominantFields keeps, for each key, the field encoding/json fills: the shallowest, then the
