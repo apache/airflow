@@ -92,6 +92,13 @@ class TestRetryRuleMatching:
         rule = RetryRule(exception="nonexistent.module.SomeError")
         assert not rule.matches(ValueError("test"))
 
+    @pytest.mark.parametrize("path", ["asyncio.timeout", "builtins.object"])
+    def test_non_exception_path_does_not_interfere_with_other_matches(self, path):
+        rule = RetryRule(exception=[path, TimeoutError])
+
+        assert not rule.matches(ValueError())
+        assert rule.matches(TimeoutError())
+
     def test_invalid_string_without_dot_raises(self):
         with pytest.raises(ValueError, match="dotted import path"):
             RetryRule(exception="ValueError")
