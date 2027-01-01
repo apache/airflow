@@ -249,12 +249,18 @@ first, event for the data interval. Otherwise, manual runs begin with a ``data_i
 ``data_interval_end`` equal to the time at which the manual run started. You can also name the set of events using the
 ``description`` parameter, which will be displayed in the Airflow UI.
 
+This example enables catchup so Airflow can schedule runs for the listed dates even after they have passed.
+
 .. code-block:: python
 
-    from airflow.timetables.events import EventsTimetable
+    import pendulum
+
+    from airflow.sdk import EventsTimetable, dag, task
 
 
     @dag(
+        start_date=pendulum.datetime(2022, 4, 1, tz="America/Chicago"),
+        catchup=True,
         schedule=EventsTimetable(
             event_dates=[
                 pendulum.datetime(2022, 4, 5, 8, 27, tz="America/Chicago"),
@@ -264,10 +270,16 @@ first, event for the data interval. Otherwise, manual runs begin with a ``data_i
             description="My Team's Baseball Games",
             restrict_to_events=False,
         ),
-        ...,
     )
     def example_dag():
-        pass
+        @task
+        def process_game():
+            print("Processing the scheduled game")
+
+        process_game()
+
+
+    example_dag()
 
 .. _asset-timetable-section:
 
