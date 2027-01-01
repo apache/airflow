@@ -85,46 +85,6 @@ def test_normalize_data(value, output, expected):
     assert console._normalize_data(value, output) == expected
 
 
-@pytest.mark.parametrize("output", ["json", "yaml"])
-def test_normalize_data_preserves_scalar_types_for_json_and_yaml(output):
-    console = console_formatting.AirflowConsole(record=True)
-    data = {
-        "int_val": 128,
-        "float_val": 3.14,
-        "bool_true": True,
-        "bool_false": False,
-        "str_val": "default_pool",
-        "none_val": None,
-        "nested_list": [10, 20.5, True, "item"],
-        "nested_dict": {"inner_int": 42, "inner_bool": False},
-    }
-    normalized = console._normalize_data(data, output)
-
-    assert normalized["int_val"] == 128
-    assert type(normalized["int_val"]) is int
-
-    assert normalized["float_val"] == 3.14
-    assert type(normalized["float_val"]) is float
-
-    assert normalized["bool_true"] is True
-    assert normalized["bool_false"] is False
-
-    assert normalized["str_val"] == "default_pool"
-    assert type(normalized["str_val"]) is str
-
-    assert normalized["none_val"] is None
-
-    assert normalized["nested_list"] == [10, 20.5, True, "item"]
-    assert type(normalized["nested_list"][0]) is int
-    assert type(normalized["nested_list"][1]) is float
-    assert type(normalized["nested_list"][2]) is bool
-    assert type(normalized["nested_list"][3]) is str
-
-    assert normalized["nested_dict"] == {"inner_int": 42, "inner_bool": False}
-    assert type(normalized["nested_dict"]["inner_int"]) is int
-    assert type(normalized["nested_dict"]["inner_bool"]) is bool
-
-
 class _SampleStrEnum(str, Enum):
     ACTIVE = "active"
 
@@ -145,6 +105,7 @@ def test_print_as_roundtrip_preserves_types_and_handles_edge_cases(output):
             "neg_inf_val": float("-inf"),
             "enum_val": _SampleStrEnum.ACTIVE,
             "nested": {"count": 2, "flag": True, "state": _SampleStrEnum.ACTIVE},
+            "nested_list": [10, 20.5, True, "item"],
         }
     ]
 
@@ -171,14 +132,8 @@ def test_print_as_roundtrip_preserves_types_and_handles_edge_cases(output):
     assert row["nested"] == {"count": 2, "flag": True, "state": "active"}
     assert type(row["nested"]["count"]) is int
     assert row["nested"]["flag"] is True
-
-
-@pytest.mark.parametrize("output", ["table", "plain"])
-def test_normalize_data_converts_scalars_to_strings_for_table_and_plain(output):
-    console = console_formatting.AirflowConsole(record=True)
-    assert console._normalize_data(128, output) == "128"
-    assert console._normalize_data(False, output) == "False"
-    assert console._normalize_data(3.14, output) == "3.14"
+    assert row["nested_list"] == [10, 20.5, True, "item"]
+    assert [type(v) for v in row["nested_list"]] == [int, float, bool, str]
 
 
 def test_print_as_raises_for_unknown_output():
