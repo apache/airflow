@@ -215,6 +215,12 @@ class PostgresHook(DbApiHook):
     the host field, so is optional. It can however be overridden in the extra field.
     extras example: ``{"iam":true, "redshift-serverless":true, "workgroup-name": "my_serverless_workgroup"}``
 
+    For Google Cloud SQL IAM database authentication, set iam to true and gcp_conn_id
+    to the Google Cloud connection whose credentials are used to get the OAuth2 access
+    token. If login is not set, it is derived from the service account email of those
+    credentials.
+    extras example: ``{"iam":true, "gcp_conn_id": "google_cloud_default"}``
+
     :param postgres_conn_id: The :ref:`postgres conn id <howto/connection:postgres>`
         reference to a specific postgres database.
     :param options: Optional. Specifies command-line options to send to the server
@@ -250,8 +256,10 @@ class PostgresHook(DbApiHook):
         "sqlalchemy_scheme",
         "sqlalchemy_query",
         "azure_conn_id",
+        "gcp_conn_id",
     }
     default_azure_oauth_scope = "https://ossrdbms-aad.database.windows.net/.default"
+    default_gcp_oauth_scope = "https://www.googleapis.com/auth/sqlservice.login"
 
     def __init__(
         self,
@@ -592,6 +600,8 @@ class PostgresHook(DbApiHook):
         """Get the IAM token from different identity providers."""
         if conn.extra_dejson.get("azure_conn_id"):
             return self.get_azure_iam_token(conn)
+        if conn.extra_dejson.get("gcp_conn_id"):
+            return self.get_gcp_iam_token(conn)
         return self.get_aws_iam_token(conn)
 
     def get_aws_iam_token(self, conn: Connection) -> tuple[str, str, int]:
@@ -691,6 +701,44 @@ class PostgresHook(DbApiHook):
         scope = conf.get("postgres", "azure_oauth_scope", fallback=self.default_azure_oauth_scope)
         token = azure_base_hook.get_token(scope).token
         return cast("str", conn.login or azure_conn.login), token, conn.port or 5432
+
+    def get_gcp_iam_token(self, conn: Connection) -> tuple[str, str, int]:
+        """
+        Get the Google Cloud IAM token.
+
+        This uses GoogleBaseHook to retrieve an OAuth2 access token, scoped to Cloud SQL login,
+        which is used as the password for Cloud SQL IAM database authentication. If the connection
+        login is empty, the service account email of the credentials without the
+        ``.gserviceaccount.com`` suffix is used, which is the database user name Cloud SQL creates
+        for an IAM service account.
+        """
+        try:
+            from google.auth.credentials import Scoped
+            from google.auth.transport.requests import Request
+
+            from airflow.providers.google.common.hooks.base_google import GoogleBaseHook
+        except ImportError:
+            raise AirflowOptionalProviderFeatureException(
+                "apache-airflow-providers-google not installed, run: "
+                "pip install 'apache-airflow-providers-postgres[google]'."
+            )
+
+        gcp_conn_id = conn.extra_dejson.get("gcp_conn_id", "google_cloud_default")
+        credentials = GoogleBaseHook(gcp_conn_id=gcp_conn_id).get_credentials()
+        if isinstance(credentials, Scoped):
+            credentials = credentials.with_scopes([self.default_gcp_oauth_scope])
+        credentials.refresh(Request())
+
+        login = conn.login
+        if not login:
+            service_account_email = getattr(credentials, "service_account_email", None)
+            if not service_account_email:
+                raise ValueError(
+                    "Connection login is required for Google Cloud IAM authentication when the "
+                    "credentials are not a service account."
+                )
+            login = service_account_email.removesuffix(".gserviceaccount.com")
+        return login, cast("str", credentials.token), conn.port or 5432
 
     def get_table_primary_key(self, table: str, schema: str | None = "public") -> list[str] | None:
         """

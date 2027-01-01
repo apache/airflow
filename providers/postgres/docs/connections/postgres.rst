@@ -98,7 +98,9 @@ Extra (optional)
       `Amazon Aurora <https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/UsingWithRDS.IAMDBAuth.html>`__
       `Amazon Redshift <https://docs.aws.amazon.com/redshift/latest/mgmt/generating-user-credentials.html>`__
       or use Microsoft Entra Authentication for
-      `Azure Postgres Flexible Server <https://learn.microsoft.com/en-us/azure/postgresql/flexible-server/security-entra-concepts>`__.
+      `Azure Postgres Flexible Server <https://learn.microsoft.com/en-us/azure/postgresql/flexible-server/security-entra-concepts>`__
+      or IAM database authentication for
+      `Google Cloud SQL for PostgreSQL <https://cloud.google.com/sql/docs/postgres/iam-authentication>`__.
     * ``aws_conn_id`` - AWS Connection ID which use for authentication via AWS IAM,
       if not specified then **aws_default** is used.
     * ``redshift`` - Used when AWS IAM database authentication enabled.
@@ -108,6 +110,11 @@ Extra (optional)
       If not specified than hostname from **Connection Host** is used.
     * ``azure_conn_id`` - Azure Connection ID to be used for authentication via Azure Entra ID. Azure Oauth token
       is retrieved from the azure connection which is used as password for PostgreSQL connection. Scope for the Azure OAuth token can be set in the config option ``azure_oauth_scope`` under the section ``[postgres]``. Requires `apache-airflow-providers-microsoft-azure>=12.8.0`.
+    * ``gcp_conn_id`` - Google Cloud Connection ID to be used for Cloud SQL IAM database authentication. An OAuth2
+      access token scoped to ``https://www.googleapis.com/auth/sqlservice.login`` is retrieved from the Google Cloud
+      connection and used as password for PostgreSQL connection. If **Connection Login** is empty, the service account
+      email of the credentials without the ``.gserviceaccount.com`` suffix is used, which is the database user name
+      Cloud SQL creates for an IAM service account. Requires `apache-airflow-providers-google`.
     * ``sqlalchemy_scheme`` - The SQLAlchemy ``drivername`` used for the URLs the hook builds
       (``get_uri``, ``get_sqlalchemy_engine``). Must be ``postgresql`` or ``postgresql+<driver>``.
       Since provider 7.0.0 the hook selects psycopg (v3) whenever SQLAlchemy 2.x is installed;
@@ -145,6 +152,16 @@ Extra (optional)
        {
           "iam": true,
           "azure_conn_id": "azure_default_conn"
+       }
+
+    Example "extras" field (to use IAM database authentication for Google Cloud SQL for PostgreSQL):
+
+    .. code-block:: json
+
+       {
+          "iam": true,
+          "gcp_conn_id": "google_cloud_default",
+          "sslmode": "require"
        }
 
     When specifying the connection as URI (in :envvar:`AIRFLOW_CONN_{CONN_ID}` variable) you should specify it

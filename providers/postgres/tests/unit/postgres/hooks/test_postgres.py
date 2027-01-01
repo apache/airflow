@@ -27,6 +27,7 @@ import pandas as pd
 import polars as pl
 import pytest
 import sqlalchemy
+from google.auth.credentials import Scoped
 
 from airflow.models import Connection
 from airflow.providers.common.compat.sdk import AirflowOptionalProviderFeatureException
@@ -543,6 +544,60 @@ class TestPostgresHookConn:
 
         # Check AzureBaseHook initialization
         mock_connection_class.get.assert_called_once_with(azure_conn_id)
+
+    @pytest.mark.parametrize(
+        ("login", "service_account_email", "expected_login"),
+        [
+            ("db-user", "sa@project.iam.gserviceaccount.com", "db-user"),
+            (None, "sa@project.iam.gserviceaccount.com", "sa@project.iam"),
+        ],
+    )
+    def test_get_conn_gcp_iam(self, mocker, mock_connect, login, service_account_email, expected_login):
+        self.connection.login = login
+        self.connection.extra = json.dumps({"iam": True, "gcp_conn_id": "gcp_conn1"})
+        mock_google_base_hook = mocker.patch(
+            "airflow.providers.google.common.hooks.base_google.GoogleBaseHook", autospec=True
+        )
+        mock_credentials = mocker.create_autospec(Scoped, instance=True)
+        mock_google_base_hook.return_value.get_credentials.return_value = mock_credentials
+        scoped_credentials = mock_credentials.with_scopes.return_value
+        scoped_credentials.token = "gcp_token1"
+        scoped_credentials.service_account_email = service_account_email
+
+        self.db_hook.get_conn()
+
+        mock_google_base_hook.assert_called_once_with(gcp_conn_id="gcp_conn1")
+        mock_credentials.with_scopes.assert_called_once_with([PostgresHook.default_gcp_oauth_scope])
+        scoped_credentials.refresh.assert_called_once()
+        mock_connect.assert_called_once_with(
+            user=expected_login,
+            password="gcp_token1",
+            host=self.connection.host,
+            dbname=self.connection.schema,
+            port=(self.connection.port or 5432),
+        )
+
+    def test_get_gcp_iam_token_requires_login_for_non_service_account_credentials(self, mocker):
+        self.connection.login = None
+        self.connection.extra = json.dumps({"iam": True, "gcp_conn_id": "gcp_conn1"})
+        mock_google_base_hook = mocker.patch(
+            "airflow.providers.google.common.hooks.base_google.GoogleBaseHook", autospec=True
+        )
+        mock_google_base_hook.return_value.get_credentials.return_value = mocker.MagicMock(
+            spec=["refresh", "token"]
+        )
+
+        with pytest.raises(ValueError, match="Connection login is required"):
+            self.db_hook.get_gcp_iam_token(self.connection)
+
+    def test_get_gcp_iam_token_without_google_provider(self, mocker):
+        mocker.patch.dict("sys.modules", {"airflow.providers.google.common.hooks.base_google": None})
+        self.connection.extra = json.dumps({"iam": True, "gcp_conn_id": "gcp_conn1"})
+
+        with pytest.raises(
+            AirflowOptionalProviderFeatureException, match="apache-airflow-providers-google not installed"
+        ):
+            self.db_hook.get_gcp_iam_token(self.connection)
 
     def test_get_uri_from_connection_without_database_override(self, mocker):
         expected: str = f"postgresql{'+psycopg' if USE_PSYCOPG3 else ''}://login:password@host:1/database"
