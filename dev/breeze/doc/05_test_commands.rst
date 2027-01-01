@@ -120,8 +120,10 @@ The option also applies to ``breeze testing providers-tests``.
 If you use this mode you will have to clean up old projects manually:
 
 .. code-block:: bash
+
     breeze down --project-name breeze-history
     breeze down --project-name breeze-clearing
+
 Here is the detailed set of options for the ``breeze testing core-tests`` command.
 
 .. image:: ./images/output_testing_core-tests.svg

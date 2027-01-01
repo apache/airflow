@@ -285,12 +285,13 @@ short ``provider id`` (might be multiple of them).
 
      breeze build-docs <provider id> <provider id>
 
-To build documentation for Task SDK package, use the below command
+To build the Task SDK documentation, run the following command:
+
 .. code-block:: bash
+
      breeze build-docs task-sdk
 
-or you can use package filter. The filters are glob pattern matching full
-package names and can be used to select more than one package with single filter.
+You can also use a package filter. A single glob pattern can match multiple full package names.
 
 .. code-block:: bash
 

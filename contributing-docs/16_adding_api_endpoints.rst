@@ -76,7 +76,8 @@ Step 4: Run prek Hooks
 ----------------------
 1. Ensure all code meets the project's quality standards by running prek hooks.
 2. Prek hooks include static code checks, formatting, and other validations.
-3. Persisted openapi spec is located in ``v2-rest-api-generated.yaml` and a hook will take care of updating it based on your new endpoint, you just need to add and commit the change.
+3. A hook updates the OpenAPI specification in ``v2-rest-api-generated.yaml`` to include your new endpoint.
+   Stage and commit the generated changes.
 4. Run the following command to execute all prek hooks:
 
 .. code-block:: bash
