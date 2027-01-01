@@ -834,6 +834,36 @@ class TestGitDagBundle:
         with pytest.raises(GitCommandError, match="reference is not a tree|unable to read tree"):
             bundle.initialize()
 
+    @mock.patch("airflow.providers.git.bundles.git.GitHook", autospec=True)
+    def test_versioned_clone_with_leftover_index_lock_is_recovered(self, mock_githook, git_repo):
+        """A versioned clone killed during its final reset keeps HEAD at the version and leaves index.lock."""
+        repo_path, repo = git_repo
+        mock_githook.return_value.repo_url = repo_path
+        mock_githook.return_value.env = {}
+        version = repo.head.commit.hexsha
+        bundle = GitDagBundle(
+            name="test", git_conn_id=CONN_HTTPS, tracking_ref=GIT_DEFAULT_BRANCH, version=version
+        )
+        Repo.clone_from(repo_path, bundle.bare_repo_path, bare=True).close()
+        clone = Repo.clone_from(bundle.bare_repo_path, bundle.repo_path)
+        clone.head.set_reference(version)
+        clone.close()
+        index_lock = bundle.repo_path / ".git" / "index.lock"
+        index_lock.touch()
+        (bundle.repo_path / "test_dag.py").write_text("partial")
+
+        # A recent lock may belong to a git process that outlived its parent, so it is left alone.
+        with pytest.raises(GitCommandError, match="index.lock"):
+            bundle.initialize()
+        assert index_lock.exists()
+
+        os.utime(index_lock, (0, 0))
+        bundle.initialize()
+
+        assert _version_str(bundle.get_current_version()) == version
+        assert (bundle.path / "test_dag.py").read_text() == "hello world"
+        assert_repo_is_closed(bundle)
+
     @mock.patch("airflow.providers.git.bundles.git.GitHook")
     def test_tracking_ref_commit_sha_promote_succeeds_with_fresh_storage(self, mock_githook, git_repo):
         """Promoting a SHA-pinned tracking_ref to a new commit succeeds once local storage
@@ -2267,6 +2297,48 @@ class TestGitDagBundle:
             bundle.initialize()
 
         mock_shutil.rmtree.assert_not_called()
+
+    @patch.dict(
+        os.environ,
+        {
+            "GIT_CONFIG_COUNT": "1",
+            "GIT_CONFIG_KEY_0": "protocol.file.allow",
+            "GIT_CONFIG_VALUE_0": "always",
+        },
+    )
+    @mock.patch("airflow.providers.git.bundles.git.GitHook", autospec=True)
+    def test_reused_versioned_clone_fetches_missing_submodules(
+        self, mock_githook, git_repo, tmp_path_factory
+    ):
+        """A versioned clone whose process died before the submodule fetch gets its submodules on reuse."""
+        sub_dir = tmp_path_factory.mktemp("subrepo")
+        sub_repo = Repo.init(sub_dir)
+        sub_file = sub_dir / "sub_file.py"
+        sub_file.write_text("sub content")
+        sub_repo.index.add([sub_file])
+        sub_repo.index.commit("Sub initial commit")
+
+        repo_path, repo = git_repo
+        repo.git.submodule("add", str(sub_dir), "mysub")
+        version = repo.index.commit("Add submodule").hexsha
+        mock_githook.return_value.repo_url = str(repo_path)
+        mock_githook.return_value.env = {}
+        bundle = GitDagBundle(
+            name="test",
+            git_conn_id=CONN_HTTPS,
+            tracking_ref=GIT_DEFAULT_BRANCH,
+            version=version,
+            submodules=True,
+        )
+        Repo.clone_from(repo_path, bundle.bare_repo_path, bare=True).close()
+        Repo.clone_from(bundle.bare_repo_path, bundle.repo_path).close()
+        assert not (bundle.repo_path / "mysub" / "sub_file.py").exists()
+
+        bundle.initialize()
+
+        assert _version_str(bundle.get_current_version()) == version
+        assert (bundle.repo_path / "mysub" / "sub_file.py").read_text() == "sub content"
+        mock_githook.return_value.configure_hook_env.assert_called_once_with()
 
     @patch.dict(
         os.environ,
