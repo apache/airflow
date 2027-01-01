@@ -175,10 +175,34 @@ It is left up to the Dag to handle this.
 Cron schedules
 ''''''''''''''
 
-Time zone aware Dags that use cron schedules respect daylight savings
-time. For example, a Dag with a start date in the ``US/Eastern`` time zone
-with a schedule of ``0 0 * * *`` will run daily at 04:00 UTC during
-daylight savings time and at 05:00 otherwise.
+Time zone aware Dags that use cron schedules interpret the cron expression in the Dag's time zone.
+The corresponding UTC time changes when the time zone's offset changes. For example, a Dag with a
+start date in the ``US/Eastern`` time zone and a schedule of ``0 0 * * *`` runs at 04:00 UTC during
+daylight saving time and at 05:00 UTC otherwise.
+
+The clock changes also affect the elapsed time between cron ticks. In the spring, the clock skips
+forward and some local times do not exist. In the fall, the clock moves backward and some local
+times occur twice. The effect on Dag runs depends on which local times the cron expression selects:
+
+* With ``0 2 * * *`` in ``America/New_York``, the scheduled 02:00 tick on March 10, 2024 falls in
+  the skipped hour. Airflow schedules that run at 03:00 EDT (07:00 UTC); the next run is at 02:00
+  EDT the following day (06:00 UTC).
+* With ``0 1 * * *`` in ``America/New_York``, the 01:00 tick on November 3, 2024 is scheduled at
+  the second occurrence of 01:00, in standard time (06:00 UTC). With an hourly schedule such as
+  ``0 * * * *``, Airflow schedules both occurrences of the repeated hour.
+
+With a :ref:`CronDataIntervalTimetable <CronDataIntervalTimetable>`, runs have contiguous data
+intervals between consecutive cron ticks. A daily interval can therefore be 23 or 25 elapsed hours
+when it spans a clock change. A :ref:`CronTriggerTimetable <CronTriggerTimetable>` schedules runs
+at the cron ticks instead; its data interval is a point in time by default. See
+:ref:`the timetable comparison <Differences between "trigger" and "data interval" timetables>` for
+more about these timetable types.
+
+With catchup enabled, Airflow creates pending runs in chronological order. For example,
+``1 5-19 * * *`` in ``Europe/Helsinki`` has no ticks in the hours that change during the transition.
+It still has 15 ticks per local day; only the elapsed duration of the overnight interval changes
+(9 hours in spring and 11 hours in fall). Catchup should continue across this transition because
+none of the scheduled ticks falls in the changing hours.
 
 Time deltas
 '''''''''''
