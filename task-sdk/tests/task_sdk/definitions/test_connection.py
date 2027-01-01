@@ -265,6 +265,73 @@ class TestConnections:
         assert connection.host == "localhost"
         assert connection.port == 5432
 
+    @pytest.mark.parametrize("port", [0, 65535, None])
+    def test_allows_valid_port_boundaries(self, port):
+        connection = Connection(conn_id="test_conn", conn_type="http", port=port)
+        assert connection.port == port
+
+    @pytest.mark.parametrize(("port", "expected"), [("123", 123), ("0", 0), ("", None)])
+    def test_converts_string_port_values(self, port, expected):
+        connection = Connection(conn_id="test_conn", conn_type="http", port=port)
+        assert connection.port == expected
+
+    @pytest.mark.parametrize("port", [-1, 65536, 99999999, True, False, 1.5, "abc", "1.5", "65536"])
+    def test_rejects_invalid_direct_port_values(self, port):
+        with pytest.raises(ValueError, match="port"):
+            Connection(conn_id="test_conn", conn_type="http", port=port)
+
+    def test_port_assignment_coerces_and_validates(self):
+        connection = Connection(conn_id="test_conn", conn_type="http", port=5432)
+
+        connection.port = "8080"
+        assert connection.port == 8080
+
+        connection.port = ""
+        assert connection.port is None
+
+        connection.port = 0
+        assert connection.port == 0
+
+        with pytest.raises(ValueError, match="port"):
+            connection.port = 65536
+
+        assert connection.port == 0
+
+    def test_get_uri_includes_zero_port(self):
+        connection = Connection(conn_id="test_conn", conn_type="http", host="localhost", port=0)
+        assert connection.get_uri() == "http://localhost:0"
+
+    @pytest.mark.parametrize(
+        ("payload", "expected_port"),
+        [
+            ({"port": 0}, 0),
+            ({"port": "0"}, 0),
+            ({"port": 65535}, 65535),
+            ({"port": "65535"}, 65535),
+            ({"port": ""}, None),
+            ({"port": None}, None),
+        ],
+    )
+    def test_from_json_port_boundaries(self, payload, expected_port):
+        connection = Connection.from_json(json.dumps(payload), conn_id="test_conn")
+        assert connection.port == expected_port
+
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            {"port": -1},
+            {"port": 65536},
+            {"port": True},
+            {"port": 1.5},
+            {"port": "1.5"},
+            {"port": "abc"},
+            {"port": "65536"},
+        ],
+    )
+    def test_from_json_rejects_invalid_port(self, payload):
+        with pytest.raises(ValueError, match="port"):
+            Connection.from_json(json.dumps(payload), conn_id="test_conn")
+
     def test_from_json_without_conn_type(self):
         """Test that from_json works without conn_type (backward compatibility with AF 2)."""
         json_data = {
@@ -504,6 +571,16 @@ class TestConnectionFromUri:
         uri = "http://user@host://example.com"
         with pytest.raises(AirflowException, match="Invalid connection string"):
             Connection.from_uri(uri, conn_id="test_conn")
+
+    @pytest.mark.parametrize("uri", ["http://example.com:65536", "http://example.com:-1"])
+    def test_from_uri_rejects_out_of_range_port(self, uri):
+        with pytest.raises(ValueError, match=r"(?i)port"):
+            Connection.from_uri(uri, conn_id="test_conn")
+
+    def test_from_uri_allows_zero_port_roundtrip(self):
+        conn = Connection.from_uri("http://example.com:0", conn_id="test_conn")
+        assert conn.port == 0
+        assert conn.get_uri() == "http://example.com:0"
 
     def test_connection_constructor_with_uri(self):
         """Test Connection(uri=..., conn_id=...) constructor form."""

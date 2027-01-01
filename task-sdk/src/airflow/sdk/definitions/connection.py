@@ -29,6 +29,31 @@ from airflow.sdk.exceptions import AirflowException, AirflowNotFoundException, A
 from airflow.sdk.providers_manager_runtime import ProvidersManagerTaskRuntime
 
 log = logging.getLogger(__name__)
+PORT_MIN = 0
+PORT_MAX = 65535
+
+
+def _validate_port(port: int | None) -> int | None:
+    if port is None:
+        return None
+    if type(port) is not int:
+        raise ValueError(f"Expected integer value for `port`, but got {port!r} instead.")
+    if not PORT_MIN <= port <= PORT_MAX:
+        raise ValueError(
+            f"Expected value for `port` in the range {PORT_MIN}-{PORT_MAX}, but got {port!r} instead."
+        )
+    return port
+
+
+def _coerce_port(port: Any) -> int | None:
+    if port is None or port == "":
+        return None
+    if isinstance(port, str):
+        try:
+            port = int(port)
+        except ValueError:
+            raise ValueError(f"Expected integer value for `port`, but got {port!r} instead.") from None
+    return _validate_port(port)
 
 
 def _parse_netloc_to_hostname(uri_parts):
@@ -118,7 +143,7 @@ class Connection:
     schema: str | None = None
     login: str | None = None
     password: str | None = None
-    port: int | None = None
+    port: int | None = attrs.field(default=None, converter=_coerce_port)
     extra: str | None = None
 
     EXTRA_KEY = "__extra__"
@@ -137,7 +162,7 @@ class Connection:
         schema: str | None = None,
         login: str | None = None,
         password: str | None = None,
-        port: int | None = None,
+        port: int | str | None = None,
         extra: str | None = None,
     ) -> None: ...
 
@@ -194,7 +219,7 @@ class Connection:
         host_block = ""
         if host_to_use:
             host_block += quote(host_to_use, safe="")
-        if self.port:
+        if self.port is not None:
             if host_block == "" and authority_block == "":
                 host_block += f"@:{self.port}"
             else:
@@ -426,11 +451,8 @@ class Connection:
         if conn_type:
             kwargs["conn_type"] = cls._normalize_conn_type(conn_type)
         port = kwargs.pop("port", None)
-        if port:
-            try:
-                kwargs["port"] = int(port)
-            except ValueError:
-                raise ValueError(f"Expected integer value for `port`, but got {port!r} instead.")
+        if port is not None:
+            kwargs["port"] = _coerce_port(port)
         return cls(conn_id=conn_id, **kwargs)
 
     def as_json(self) -> str:
