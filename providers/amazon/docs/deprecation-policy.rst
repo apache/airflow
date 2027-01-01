@@ -49,6 +49,7 @@ A class, method, parameter or behaviour is deprecated before it is removed or ch
           )
           kwargs["region_name"] = region
 
+- The warning links to the :doc:`upgrade guide <upgrading>`, so the same pull request adds an entry there.
 - The deprecation is released in a minor version of the package and appears in its :doc:`changelog <changelog>`.
 - The removal or behaviour change is released in a later major version. The changelog of that version lists
   every removal or change and how to migrate.

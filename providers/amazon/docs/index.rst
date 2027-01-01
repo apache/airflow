@@ -28,6 +28,7 @@
     Changelog <changelog>
     Security <security>
     Deprecation policy <deprecation-policy>
+    Upgrading <upgrading>
 
 .. toctree::
     :hidden:
