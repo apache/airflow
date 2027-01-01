@@ -17,6 +17,7 @@
 # under the License.
 from __future__ import annotations
 
+import logging
 import os
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -482,3 +483,30 @@ class TestOSSRemoteLogIOReadFolder:
             subject.upload(root_log)
             assert not root_log.exists()
             assert tmp_path.exists()
+
+
+def test_upload_skips_path_outside_base_log_folder(tmp_path, caplog):
+    """A traversing log path is refused before the file is read or removed.
+
+    ``base_log_folder.joinpath(path)`` is purely lexical, so a ``..``-bearing relative path
+    escapes the log folder. Without the containment check the file would be uploaded to OSS
+    and, with ``delete_local_copy``, removed locally.
+    """
+    base = tmp_path / "logs"
+    base.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    secret = outside / "secret.log"
+    secret.write_text("sensitive")
+
+    subject = OSSRemoteLogIO(remote_base="oss://bucket/remote", base_log_folder=base, delete_local_copy=True)
+    with (
+        mock.patch.object(OSSRemoteLogIO, "oss_write", autospec=True, return_value=True) as mock_write,
+        caplog.at_level(logging.WARNING),
+    ):
+        subject.upload(os.path.join("..", "outside", "secret.log"))
+
+    mock_write.assert_not_called()
+    assert secret.exists()
+    assert outside.exists()
+    assert "outside base_log_folder" in caplog.text
