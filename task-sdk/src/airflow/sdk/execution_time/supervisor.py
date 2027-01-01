@@ -2189,6 +2189,11 @@ class ActivitySubprocess(WatchedSubprocess):
             log.debug("Received message from task runner", msg=msg)
         super()._handle_request(msg, log, req_id)
 
+    def _keep_rendered_map_index(self, label: str | None) -> None:
+        """Take the label of a final message, but do not drop one set earlier by ``SetRenderedMapIndex``."""
+        if label is not None:
+            self._rendered_map_index = label
+
     def _handle_task_state(
         self, msg: TaskState | RetryTask, log: FilteringBoundLogger, req_id: int
     ) -> RequestResult:
@@ -2196,21 +2201,21 @@ class ActivitySubprocess(WatchedSubprocess):
             self._terminal_state = msg.state
             self._pending_terminal_state_msg = msg
             self._task_end_time_monotonic = time.monotonic()
-            self._rendered_map_index = msg.rendered_map_index
+            self._keep_rendered_map_index(msg.rendered_map_index)
         return None, {}
 
     def _handle_finished_task(
         self, msg: SucceedTask, log: FilteringBoundLogger, req_id: int
     ) -> RequestResult:
         self._task_end_time_monotonic = time.monotonic()
-        self._rendered_map_index = msg.rendered_map_index
+        self._keep_rendered_map_index(msg.rendered_map_index)
         self._send_terminal_state_msg(msg)
         return None, {}
 
     def _handle_suspended_task(
         self, msg: DeferTask | AwaitInputTask, log: FilteringBoundLogger, req_id: int
     ) -> RequestResult:
-        self._rendered_map_index = msg.rendered_map_index
+        self._keep_rendered_map_index(msg.rendered_map_index)
         self._send_terminal_state_msg(msg)
         if self._terminal_state == TaskInstanceState.AWAITING_INPUT:
             # The server accepted the park. What still runs in the task process (listeners, extra
@@ -2265,6 +2270,7 @@ class ActivitySubprocess(WatchedSubprocess):
         self, msg: SetRenderedMapIndex, log: FilteringBoundLogger, req_id: int
     ) -> RequestResult:
         self.client.task_instances.set_rendered_map_index(self.id, msg.rendered_map_index)
+        self._rendered_map_index = msg.rendered_map_index
         return None, {}
 
     def _handle_get_asset_by_name(

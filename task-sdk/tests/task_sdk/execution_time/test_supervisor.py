@@ -4350,6 +4350,59 @@ class TestHandleRequest:
         assert process._pending_terminal_state_msg is None
         assert process.final_state == state
 
+    @pytest.mark.parametrize(
+        ("msg", "api_method"),
+        [
+            (TaskState(state=TaskInstanceState.FAILED), "finish"),
+            (SucceedTask(end_date=timezone.parse("2024-10-31T12:00:00Z")), "succeed"),
+            (RetryTask(end_date=timezone.parse("2024-10-31T12:00:00Z")), "retry"),
+        ],
+    )
+    @pytest.mark.parametrize(
+        ("final_label", "reported"), [(None, "early label"), ("final label", "final label")]
+    )
+    def test_set_rendered_map_index_is_reported_with_final_message(
+        self, watched_subprocess, msg, api_method, final_label, reported
+    ):
+        process, _ = watched_subprocess
+        log = structlog.get_logger()
+
+        process._handle_request(SetRenderedMapIndex(rendered_map_index="early label"), log, req_id=1)
+        process._handle_request(msg.model_copy(update={"rendered_map_index": final_label}), log, req_id=2)
+        process._exit_code = 0
+        process.update_task_state_if_needed()
+
+        process.client.task_instances.set_rendered_map_index.assert_called_once_with(TI_ID, "early label")
+        api_call = getattr(process.client.task_instances, api_method)
+        assert api_call.call_args.kwargs["rendered_map_index"] == reported
+
+    @pytest.mark.parametrize(
+        "msg",
+        [
+            DeferTask(next_method="execute_complete", classpath="test.Trigger", trigger_kwargs={}),
+            AwaitInputTask(next_method="execute_complete"),
+        ],
+    )
+    def test_set_rendered_map_index_survives_suspending_message(self, watched_subprocess, msg):
+        process, _ = watched_subprocess
+        log = structlog.get_logger()
+
+        process._handle_request(SetRenderedMapIndex(rendered_map_index="early label"), log, req_id=1)
+        process._handle_request(msg, log, req_id=2)
+
+        assert process._rendered_map_index == "early label"
+
+    def test_failed_set_rendered_map_index_is_not_remembered(self, watched_subprocess):
+        process, _ = watched_subprocess
+        process.client.task_instances.set_rendered_map_index.side_effect = httpx2.ConnectError("refused")
+
+        with pytest.raises(httpx2.ConnectError):
+            process._handle_set_rendered_map_index(
+                SetRenderedMapIndex(rendered_map_index="label"), structlog.get_logger(), req_id=1
+            )
+
+        assert process._rendered_map_index is None
+
     def test_failed_finish_retains_pending_report(self, watched_subprocess, mocker):
         process, _ = watched_subprocess
         msg = TaskState(state=TaskInstanceState.FAILED)
