@@ -263,7 +263,7 @@ func (d *DagRef) Task(fn any, opts ...TaskOption) *TaskRef {
 //
 // A task directly downstream of a setup that is not a teardown has to keep the trigger rule
 // all_success, as Python's DAG.validate_setup_teardown requires. [BundleRef.Register] panics for
-// one that sets another. The Dag processor does not check it.
+// one that sets another.
 //
 // A task from [TriggerDagRun] can be a setup or a teardown. A condition from [DagRef.If] or a
 // switch from [DagRef.Switch] cannot.
