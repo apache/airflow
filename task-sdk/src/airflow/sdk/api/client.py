@@ -1328,7 +1328,10 @@ class CallbackOperations:
         def before_sleep(retry_state) -> None:
             # Only an attempt that may have reached the server can have used the token.
             nonlocal reached_server
-            if not isinstance(retry_state.outcome.exception(), (httpx2.ConnectError, httpx2.ConnectTimeout)):
+            if not isinstance(
+                retry_state.outcome.exception(),
+                (httpx2.ConnectError, httpx2.ConnectTimeout, httpx2.PoolTimeout),
+            ):
                 reached_server = True
             _log_and_trace_retry(retry_state)
 
@@ -1348,12 +1351,20 @@ class CallbackOperations:
                 timeout=httpx2.Timeout(API_TIMEOUT, read=API_CALLBACK_RUN_READ_TIMEOUT),
             )
         except httpx2.HTTPStatusError as e:
-            if e.response.status_code == HTTPStatus.CONFLICT and reached_server:
-                log.error(
-                    "Callback token already used, possibly by an earlier attempt of this exchange",
-                    callback_id=callback_id,
-                    attempts=retrying.statistics["attempt_number"],
-                )
+            if e.response.status_code == HTTPStatus.CONFLICT:
+                if reached_server:
+                    log.error(
+                        "Callback token already used, possibly by an earlier attempt of this exchange",
+                        callback_id=callback_id,
+                        attempts=retrying.statistics["attempt_number"],
+                    )
+                elif (
+                    isinstance(e, ServerResponseError)
+                    and isinstance(e.detail, dict)
+                    and e.detail.get("reason") == "invalid_state"
+                    and e.detail.get("previous_state") == "running"
+                ):
+                    raise TaskAlreadyRunningError(f"Callback {callback_id} is already running") from e
             raise
 
     def finish(self, callback_id: uuid.UUID, state: CallbackTerminalState, output: str | None = None) -> None:
