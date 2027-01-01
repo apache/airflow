@@ -617,15 +617,18 @@ The ``prev_ds``, ``prev_ds_nodash``, ``next_ds`` and ``next_ds_nodash`` template
 removed in Airflow 3.0 and are no longer part of the task context. Templates that still use them
 need to be updated:
 
-- Instead of ``next_ds`` / ``next_ds_nodash``, use ``{{ data_interval_end | ds }}`` /
-  ``{{ data_interval_end | ds_nodash }}``.
+- ``next_ds`` / ``next_ds_nodash``: if your Dag uses a data-interval based timetable (for example
+  ``CronDataIntervalTimetable``, or a cron ``schedule`` with ``[scheduler] create_cron_data_intervals``
+  set to ``True``), ``{{ data_interval_end | ds }}`` / ``{{ data_interval_end | ds_nodash }}`` gives
+  the same value. With the default ``CronTriggerTimetable``, ``data_interval_start`` and
+  ``data_interval_end`` are both equal to the logical date, so there is no direct replacement.
 - To get the date of the previous Dag run, use ``prev_data_interval_start_success``. Note that it
-  only considers *successful* runs, and it is ``None`` when there is no previous successful run, so
-  guard it before applying a filter, for example:
-  ``{{ prev_data_interval_start_success | ds if prev_data_interval_start_success is not none else '' }}``.
+  only considers *successful* runs, and it is ``None`` when there is no previous successful run.
+  Because it is a lazy proxy, check its truthiness (not ``is not none``) before applying a filter,
+  for example:
+  ``{{ prev_data_interval_start_success | ds if prev_data_interval_start_success else '' }}``.
 
 See :ref:`Template variables<templates:variables>` for the full list of available variables.
-
 
 Task execution interactions
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^
