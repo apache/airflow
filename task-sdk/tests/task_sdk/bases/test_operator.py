@@ -393,6 +393,35 @@ class TestBaseOperator:
         else:
             assert a.upstream_task_ids == {b.task_id, c.task_id}
 
+    @pytest.mark.parametrize("orphan_first", [True, False])
+    def test_set_dependencies_attaches_orphan_task_to_dag(self, orphan_first):
+        with DAG("test_dag", schedule=None):
+            anchored = BaseOperator(task_id="anchored")
+        orphan = BaseOperator(task_id="orphan")
+        assert not orphan.has_dag()
+
+        if orphan_first:
+            orphan >> anchored
+        else:
+            anchored >> orphan
+
+        assert orphan.dag is anchored.dag
+        assert anchored.dag.get_task("orphan") is orphan
+        assert anchored.upstream_task_ids == {"orphan"}
+        assert orphan.downstream_task_ids == {"anchored"}
+
+    def test_set_dependencies_with_label_does_not_hash_the_dag(self):
+        with DAG("test_dag", schedule=None):
+            a = BaseOperator(task_id="a")
+            b = BaseOperator(task_id="b")
+
+        with mock.patch.object(DAG, "__hash__", side_effect=AssertionError("DAG hashed")):
+            a >> Label("test_label") >> b
+
+        assert a.downstream_task_ids == {"b"}
+        assert b.upstream_task_ids == {"a"}
+        assert a.dag.get_edge_info(upstream_task_id="a", downstream_task_id="b") == {"label": "test_label"}
+
     def test_chain(self):
         dag = DAG(dag_id="test_chain", schedule=None, start_date=datetime.now())
 
