@@ -56,7 +56,7 @@ Differences between extras and providers
 Just to prevent confusion of extras versus providers: Extras and providers are different things,
 though many extras are leading to installing providers.
 
-Extras are standard Python setuptools feature that allows to add additional set of dependencies as
+Extras are a standard Python setuptools feature that allows you to add an additional set of dependencies as
 optional features to "core" Apache Airflow. One type of such optional features is providers
 packages, but not all optional features of Apache Airflow have corresponding providers.
 

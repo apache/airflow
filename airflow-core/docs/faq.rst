@@ -136,7 +136,7 @@ When the return value is less than or equal to 0, it means no timeout during the
 
     def get_dagbag_import_timeout(dag_file_path: str) -> Union[int, float]:
         """
-        This setting allows to dynamically control the Dag file parsing timeout.
+        This setting allows you to dynamically control the Dag file parsing timeout.
 
         It is useful when there are a few Dag files requiring longer parsing times, while others do not.
         You can control them separately instead of having one value for all Dag files.
