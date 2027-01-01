@@ -55,9 +55,10 @@ A draining worker waits for required reports after its last process exits. When
 ``drain_kill_grace_sec`` have passed since the drain started. Without it, a drain during
 an outage lasts until the outage ends. After an external SIGTERM or a permanent API
 error, such as rejected credentials, the worker waits at most ``api_operation_timeout``
-for the reports. The offline announcement that follows can take the same time again, so
-allow for the time your tasks need to stop plus twice ``api_operation_timeout`` in the
-Kubernetes ``terminationGracePeriodSeconds`` or the systemd ``TimeoutStopSec``.
+for the reports. A job fetch in flight and the offline announcement that follows can each
+take the same time again, so allow for the time your tasks need to stop plus three times
+``api_operation_timeout`` in the Kubernetes ``terminationGracePeriodSeconds`` or the
+systemd ``TimeoutStopSec``.
 After a permanent API error the worker fetches no more jobs, but it keeps sending
 heartbeats, logs and reports for the jobs that still run.
 Pending reports are lost if the worker process exits or is forcibly terminated.
