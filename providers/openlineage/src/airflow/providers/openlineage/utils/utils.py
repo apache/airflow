@@ -106,13 +106,13 @@ if TYPE_CHECKING:
     from sqlalchemy.orm import Session
 
     from airflow.models.asset import AssetEvent
+    from airflow.providers.common.compat.sdk import DagRunState, TaskInstanceState
     from airflow.sdk.execution_time.secrets_masker import (
         Redactable,
         Redacted,
         SecretsMasker,
     )
     from airflow.sdk.execution_time.task_runner import RuntimeTaskInstance
-    from airflow.utils.state import DagRunState, TaskInstanceState
 
     AnyOperator: TypeAlias = BaseOperator | MappedOperator | SerializedBaseOperator | SerializedMappedOperator
 else:

@@ -31,7 +31,14 @@ from sqlalchemy.orm import object_session
 
 from airflow import settings
 from airflow.models import DagRun, TaskInstance
-from airflow.providers.common.compat.sdk import Stats, conf as airflow_conf, hookimpl, timeout, timezone
+from airflow.providers.common.compat.sdk import (
+    Stats,
+    TaskInstanceState,
+    conf as airflow_conf,
+    hookimpl,
+    timeout,
+    timezone,
+)
 from airflow.providers.openlineage import conf
 from airflow.providers.openlineage.extractors import ExtractorManager, OperatorLineage
 from airflow.providers.openlineage.plugins.adapter import OpenLineageAdapter, RunState
@@ -63,7 +70,6 @@ from airflow.providers.openlineage.utils.utils import (
 )
 from airflow.settings import configure_orm
 from airflow.utils.helpers import prune_dict
-from airflow.utils.state import TaskInstanceState
 
 if TYPE_CHECKING:
     from sqlalchemy.orm import Session

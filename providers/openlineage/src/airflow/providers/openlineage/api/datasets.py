@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING
 
 from openlineage.client.event_v2 import Dataset, Job, Run, RunEvent, RunState
 
+from airflow.providers.common.compat.sdk import TaskInstanceState
 from airflow.providers.openlineage.api.core import emit, is_openlineage_active
 from airflow.providers.openlineage.plugins.adapter import _PRODUCER, OpenLineageAdapter
 from airflow.providers.openlineage.plugins.macros import (
@@ -41,7 +42,6 @@ from airflow.providers.openlineage.utils.utils import (
     get_dag_run_dag_and_task_from_ti,
     get_task_instance_from_context,
 )
-from airflow.utils.state import TaskInstanceState
 
 if TYPE_CHECKING:
     from openlineage.client.event_v2 import InputDataset, OutputDataset
