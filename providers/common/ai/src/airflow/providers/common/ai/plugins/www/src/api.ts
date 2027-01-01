@@ -76,8 +76,8 @@ export function createApi(dagId: string, runId: string, taskId: string, mapIndex
   const qs = buildQs(dagId, runId, taskId, mapIndex, region);
 
   return {
-    fetchSession: () =>
-      apiFetch<SessionResponse>("/sessions/find", qs),
+    fetchSession: (signal?: AbortSignal) =>
+      apiFetch<SessionResponse>("/sessions/find", qs, { signal }),
 
     submitFeedback: (feedback: string) =>
       apiFetch<SessionResponse>("/sessions/feedback", qs, {
