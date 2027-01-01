@@ -322,6 +322,19 @@ class TestDag:
         # Copied DAG should not include unused task IDs in used_group_ids
         assert "t3" not in partial.task_group.used_group_ids
 
+    def test_partial_subset_after_task_group_lookup(self):
+        with DAG("test_dag", schedule=None) as dag:
+            with TaskGroup("kept"):
+                BaseOperator(task_id="a")
+            with TaskGroup("dropped"):
+                BaseOperator(task_id="b")
+
+        assert dag.has_task_group("dropped")
+        subset = dag.partial_subset(["kept.a"])
+
+        assert not subset.has_task_group("dropped")
+        assert subset["kept"] is subset.task_group.children["kept"]
+
     def test_partial_subset_taskgroup_join_ids(self):
         from airflow.sdk.definitions.taskgroup import TaskGroup
 
@@ -1455,6 +1468,13 @@ class TestDagGetItem:
             with TaskGroup(group_id="section") as tg:
                 DoNothingOperator(task_id="t")
         assert dag["section"] is tg
+
+    def test_getitem_finds_group_added_after_lookup(self):
+        with DAG("test_dag", schedule=None) as dag:
+            with TaskGroup("outer"):
+                assert not dag.has_task_group("outer.inner")
+                inner = TaskGroup("inner")
+            assert dag["outer.inner"] is inner
 
     def test_getitem_nested_task_by_qualified_id(self):
         dag = DAG("test_dag", schedule=None, start_date=DEFAULT_DATE)

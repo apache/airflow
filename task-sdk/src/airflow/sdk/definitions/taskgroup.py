@@ -274,6 +274,7 @@ class TaskGroup(TaskGroupMixin, DAGNode):
                 task.dag = self.dag
             if task.children:
                 raise ValueError("Cannot add a non-empty TaskGroup")
+            self.dag.__dict__.pop("task_group_dict", None)
 
         self.children[key] = task
         return task
