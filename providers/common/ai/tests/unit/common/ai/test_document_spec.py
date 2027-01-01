@@ -32,6 +32,8 @@ from airflow.providers.common.ai.operators.document_loader import DocumentLoader
 
 SPEC_FILE = Path(common_ai.__file__).parent / "example_dags" / "filings_10k.spec.yaml"
 SPEC = DocumentSpec.load(SPEC_FILE)
+AIP_SPEC_FILE = SPEC_FILE.with_name("aip.spec.yaml")
+AIP_SPEC = DocumentSpec.load(AIP_SPEC_FILE)
 APPLE = {
     "cik": "0000320193",
     "ticker": "AAPL",
@@ -800,10 +802,11 @@ def test_the_schema_uses_the_spec_files_names():
         assert name in schema
 
 
-def test_the_10k_spec_meets_the_json_schema():
+@pytest.mark.parametrize("path", [SPEC_FILE, AIP_SPEC_FILE], ids=["10-K", "AIP"])
+def test_the_example_specs_meet_the_json_schema(path):
     schema = DocumentSpec.model_json_schema(by_alias=True)
 
-    jsonschema.validate(yaml.safe_load(SPEC_FILE.read_text()), schema)
+    jsonschema.validate(yaml.safe_load(path.read_text()), schema)
 
 
 @pytest.mark.parametrize(
@@ -1004,7 +1007,7 @@ def test_a_translation_without_a_language_is_held_back(language):
         ),
         pytest.param(
             {"sections": [{"item": "1", "title": "Business"}], "min_section_chars": 1},
-            "a spec with sections needs section_headings",
+            "a spec whose sections have items needs section_headings",
             id="sections-without-headings",
         ),
         pytest.param(
@@ -1024,7 +1027,7 @@ def test_a_translation_without_a_language_is_held_back(language):
                 "section_headings": {"start": "Item {item}", "next": "Item"},
                 "min_section_chars": 1,
             },
-            "more than one section has item 2",
+            "more than one section has the item or title 2",
             id="repeated-item",
         ),
         pytest.param({"fields": {"a": {"count": "2-1"}}}, "has a minimum above its maximum", id="count-2-1"),
@@ -1061,6 +1064,44 @@ def test_a_translation_without_a_language_is_held_back(language):
             "'label' must contain {item}",
             id="label-without-item",
         ),
+        pytest.param(
+            {"sections": [{"title": "Scope"}, {"title": "Scope"}], "min_section_chars": 1},
+            "more than one section has the item or title Scope",
+            id="repeated-title",
+        ),
+        pytest.param(
+            {"related": {"parent": {"document_type": "Memo"}}},
+            "a relation needs 'match' or 'cited_as'",
+            id="relation-without-a-way-to-find-it",
+        ),
+        pytest.param(
+            {"related": {"parent": {"document_type": "Memo", "match": {"memo": "number"}}}},
+            "related 'parent' matches 'memo', which is not a field",
+            id="relation-matching-an-unknown-field",
+        ),
+        pytest.param(
+            {"related": {"parent": {"document_type": "Memo", "cited_as": ["Memo \\d+"]}}},
+            "has no named group",
+            id="citation-without-a-named-group",
+        ),
+        pytest.param(
+            {"related": {"others": {"document_type": "Note", "cited_as": ["Note (?P<aip_no>\\d+)"]}}},
+            "related 'others' names aip_no, which Note doesn't have",
+            id="misspelled-field-of-its-own-type",
+        ),
+        pytest.param(
+            {
+                "related": {
+                    "parent": {
+                        "document_type": "Memo",
+                        "cited_as": ["Memo (?P<number>\\d+)"],
+                        "in_section": "References",
+                    }
+                }
+            },
+            "related 'parent' looks in 'References', which is not a section",
+            id="relation-in-an-unknown-section",
+        ),
     ],
 )
 def test_a_spec_that_contradicts_itself_does_not_load(spec, message):
@@ -1079,3 +1120,216 @@ def test_a_check_result_cannot_be_changed():
     )
     with pytest.raises(ValidationError, match="frozen"):
         check.passed = []
+
+
+AIP_PAGE = {
+    "aip_number": 105,
+    "title": "Pluggable Retry Policies",
+    "state": "Completed",
+    "authors": ["An author"],
+    "date_created": "2026-04-16",
+    "discussion_thread": "https://lists.apache.org/thread/a",
+    "vote_thread": "https://lists.apache.org/thread/b",
+    "vote_result_thread": "https://lists.apache.org/thread/c",
+    "progress_tracking": ["https://github.com/apache/airflow/pull/65474"],
+    "version_released": "3.3.0",
+    "file_name": "aip-105.html",
+}
+_WORDS = "Why a retry decision belongs in a policy of its own. " * 3
+AIP_TEXT = f"""\
+## Status
+{_WORDS}
+# Motivation
+{_WORDS}
+## Current workarounds
+{_WORDS}
+# Relationship to Other AIPs
+{_WORDS}It builds on AIP-72, and AIP-72 alone.
+# Rationale
+{_WORDS}See AIP-99, unlike AIP-105 itself.
+# Considerations
+{_WORDS}
+# What defines this AIP as "done"?
+{_WORDS}
+"""
+
+
+def test_the_aip_spec_finds_an_aips_sections_and_the_aips_it_names():
+    check = AIP_SPEC.check(
+        [{"text": AIP_TEXT, "metadata": {**AIP_PAGE, "umbrella_aip": 73}}], by_section=True
+    )
+
+    [result] = check.results
+    assert result.passed
+    assert result.problems == []
+    assert result.document_id == "Apache Airflow/AIP/105"
+    assert [(r.relation, r.kind, r.cited, r.values) for r in result.related] == [
+        ("umbrella", "part_of", None, {"aip_number": 73}),
+        ("related_aips", "cites", "AIP-72", {"aip_number": 72}),
+        ("mentions", "cites", "AIP-72", {"aip_number": 72}),
+        ("mentions", "cites", "AIP-99", {"aip_number": 99}),
+    ]
+    sections = {doc["metadata"]["section"]: doc["text"] for doc in check.passed}
+    # A section keeps its subheadings, and ends at a heading of its own level the spec doesn't name.
+    assert "## Current workarounds" in sections["Motivation"]
+    assert "Rationale" not in sections["Relationship to Other AIPs"]
+
+
+def test_the_aip_spec_keeps_an_aip_without_its_considerations():
+    text = AIP_TEXT.replace("# Considerations", "# Costs")
+
+    [result] = AIP_SPEC.check([{"text": text, "metadata": AIP_PAGE}]).results
+
+    assert result.passed
+    assert [(p.kind, p.about) for p in result.problems] == [("count", "Considerations")]
+
+
+def test_a_citation_is_found_in_a_section_too_short_to_count():
+    text = AIP_TEXT.replace(f"{_WORDS}It builds on AIP-72, and AIP-72 alone.", "Part of AIP-72.")
+
+    [result] = AIP_SPEC.check([{"text": text, "metadata": AIP_PAGE}]).results
+
+    assert result.sections["Relationship to Other AIPs"] == []
+    assert [r.values for r in result.related if r.relation == "related_aips"] == [{"aip_number": 72}]
+
+
+@pytest.mark.parametrize(
+    ("line", "found"),
+    [
+        pytest.param("Considerations", True, id="the-title-alone"),
+        pytest.param("Considerations:", True, id="with-a-colon"),
+        pytest.param("3. Considerations", True, id="numbered"),
+        pytest.param("Chapter 3: Considerations", True, id="chapter-and-colon"),
+        pytest.param("### Considerations", True, id="markdown"),
+        pytest.param("## 3. Considerations ##", True, id="markdown-numbered-and-closed"),
+        pytest.param("Security Considerations", False, id="another-heading-that-ends-with-it"),
+        pytest.param("## Security Considerations", False, id="another-markdown-heading"),
+        pytest.param("We list the Considerations", False, id="a-sentence"),
+        pytest.param("Considerations and costs", False, id="more-after-the-title"),
+    ],
+)
+def test_a_section_without_an_item_is_found_by_its_title_on_a_heading_line(line, found):
+    spec = _spec(sections=[{"title": "Considerations"}], min_section_chars=1)
+
+    assert bool(spec.find_sections(f"Intro\n{line}\nText.")["Considerations"]) is found
+
+
+@pytest.mark.parametrize(
+    ("text", "scope"),
+    [
+        pytest.param(
+            "Scope\nIn.\nDetails\nMore.\nCosts\nLow.", "Scope\nIn.\nDetails\nMore.", id="plain-text"
+        ),
+        pytest.param(
+            "## Scope\nIn.\n### Details\nMore.\n## Plan\nNext.",
+            "## Scope\nIn.\n### Details\nMore.",
+            id="same",
+        ),
+        pytest.param("## Scope\nIn.\n# Plan\nNext.", "## Scope\nIn.", id="higher-level"),
+        pytest.param("## Scope\nIn.\n### Costs\nLow.", "## Scope\nIn.", id="a-subheading-the-spec-names"),
+        pytest.param(
+            "## Scope\n```python\n# a comment\n```\nIn.\n## Plan",
+            "## Scope\n```python\n# a comment\n```\nIn.",
+            id="code",
+        ),
+        pytest.param("We set the\nScope\nearly.\n## Scope\nIn.", "## Scope\nIn.", id="marked-heading-wins"),
+    ],
+)
+def test_where_a_section_without_an_item_ends(text, scope):
+    spec = _spec(sections=[{"title": "Scope"}, {"title": "Costs", "count": "0-1"}], min_section_chars=1)
+
+    assert spec.find_sections(text)["Scope"] == [scope]
+
+
+def test_a_numbered_section_is_found_under_a_markdown_heading():
+    text = "## Item 1A. Risk Factors\nDemand can fall.\n## Item 1B. Unresolved Staff Comments\nNone."
+
+    assert _extract(SPEC.sections[1], text) == "## Item 1A. Risk Factors\nDemand can fall."
+
+
+TEN_Q = {
+    "document_type": "10-Q",
+    "fields": {
+        "cik": {},
+        "fiscal_period_end": {"datatype": "Date"},
+        "fiscal_year": {"datatype": "Integer"},
+    },
+    "related": {
+        "annual_report": {
+            "document_type": "10-K",
+            "kind": "part_of",
+            "match": {"cik": "cik", "fiscal_year": "fiscal_year"},
+        },
+        "last_annual_report": {
+            "document_type": "10-K",
+            "kind": "cites",
+            "count": "1+",
+            "match": {"cik": "cik"},
+            "cited_as": [
+                r"Form 10-K for the fiscal year ended (?P<fiscal_period_end>[A-Z][a-z]+ \d{1,2}, \d{4})",
+                r"(?P<fiscal_year>\d{4}) Annual Report on Form 10-K",
+            ],
+        },
+    },
+}
+
+
+@pytest.mark.parametrize(
+    ("text", "cited", "values"),
+    [
+        pytest.param(
+            "the Form 10-K for the fiscal\nyear ended September 27, 2025. The Form 10-K for the fiscal year "
+            "ended September 27, 2025 lists more.",
+            "Form 10-K for the fiscal year ended September 27, 2025",
+            {"fiscal_period_end": "2025-09-27"},
+            id="a-date-as-written-cited-twice",
+        ),
+        pytest.param(
+            "our 2025 Annual Report on Form 10-K",
+            "2025 Annual Report on Form 10-K",
+            {"fiscal_year": 2025},
+            id="a-year",
+        ),
+    ],
+)
+def test_a_citation_is_read_as_the_other_documents_metadata_holds_it(text, cited, values):
+    # Apple's first quarter of fiscal 2026 ends in 2025; the risk factors it points to are in the
+    # fiscal 2025 10-K.
+    metadata = {"cik": "0000320193", "fiscal_period_end": "2025-12-27", "fiscal_year": 2026, "file_name": "q"}
+
+    [result] = _spec(**TEN_Q).check([{"text": text, "metadata": metadata}]).results
+
+    assert [(r.relation, r.document_type, r.cited, r.values) for r in result.related] == [
+        ("annual_report", "10-K", None, {"cik": "0000320193", "fiscal_year": 2026}),
+        ("last_annual_report", "10-K", cited, {"cik": "0000320193", **values}),
+    ]
+    assert result.problems == []
+
+
+def test_a_missing_related_document_is_reported_and_never_holds_a_document_back():
+    metadata = {"cik": "0000320193", "fiscal_period_end": "2025-12-27", "fiscal_year": 2026, "file_name": "q"}
+
+    [result] = _spec(**TEN_Q).check([{"text": "No material changes.", "metadata": metadata}]).results
+
+    assert result.passed
+    assert [(p.kind, p.about, p.found, p.expected, p.holds_back) for p in result.problems] == [
+        ("count", "last_annual_report", 0, "1+", False)
+    ]
+
+
+def test_a_field_with_several_values_names_a_document_for_each():
+    spec = _spec(
+        fields={"replaces": {"count": "0+"}},
+        related={"replaced": {"document_type": "Memo", "match": {"replaces": "number"}}},
+    )
+    documents = [
+        {"text": "x", "metadata": {"file_name": "a", "replaces": ["12", "15"]}},
+        {"text": "y", "metadata": {"file_name": "b"}},
+    ]
+
+    results = spec.check(documents).results
+
+    assert [[r.values for r in result.related] for result in results] == [
+        [{"number": "12"}, {"number": "15"}],
+        [],
+    ]
