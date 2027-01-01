@@ -42,6 +42,7 @@ from typing import TYPE_CHECKING, Any, cast
 import aiosmtplib
 
 from airflow.providers.common.compat.sdk import AirflowException, AirflowNotFoundException, BaseHook
+from airflow.utils.strings import to_boolean
 
 if TYPE_CHECKING:
     from airflow.providers.common.compat.sdk import Connection
@@ -134,7 +135,7 @@ class SmtpHook(BaseHook):
                         raise AirflowException("Unable to connect to smtp server")
                 else:
                     try:
-                        if self.smtp_starttls:
+                        if self.smtp_starttls and not self.use_ssl:
                             smtp_client.starttls(context=self._build_ssl_context())
                             smtp_client.ehlo()
 
@@ -701,7 +702,8 @@ class SmtpHook(BaseHook):
 
     @property
     def smtp_starttls(self) -> bool:
-        return not bool(self.conn.extra_dejson.get("disable_tls", False))
+        # Extras from a connection URI can be strings, and bool("false") is True.
+        return not to_boolean(str(self.conn.extra_dejson.get("disable_tls", False)))
 
     @property
     def host(self) -> str:
@@ -717,7 +719,7 @@ class SmtpHook(BaseHook):
 
     @property
     def use_ssl(self) -> bool:
-        return not bool(self.conn.extra_dejson.get("disable_ssl", False))
+        return not to_boolean(str(self.conn.extra_dejson.get("disable_ssl", False)))
 
     @property
     def subject_template(self) -> str | None:
