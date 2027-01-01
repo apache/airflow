@@ -67,11 +67,12 @@ class AirflowConsole(Console):
             return
 
         table = SimpleTable(show_header=self.show_header)
-        for col in data[0]:
+        columns = dict.fromkeys(key for row in data for key in row)
+        for col in columns:
             table.add_column(col)
 
         for row in data:
-            table.add_row(*(str(d) for d in row.values()))
+            table.add_row(*(str(row.get(col, "")) for col in columns))
         self.print(table)
 
     def print_as_plain_table(self, data: list[dict]):
@@ -79,8 +80,7 @@ class AirflowConsole(Console):
         if not data:
             self.print("No data found")
             return
-        rows = [d.values() for d in data]
-        output = tabulate(rows, tablefmt="plain", headers=list(data[0]))
+        output = tabulate(data, tablefmt="plain", headers="keys")
         print(output)
 
     def _normalize_data(self, value: Any, output: str) -> list | str | dict | None:
