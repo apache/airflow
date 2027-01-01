@@ -149,11 +149,17 @@ if LLMSQLQueryOperator is not None:
     def example_llm_sql_allowed_tables():
         LLMSQLQueryOperator(
             task_id="generate_sql",
-            prompt="Average customer age in days for orders placed last month",
+            prompt=(
+                "Average customer age in days per region for orders placed last month. "
+                "Join regions on customers.region_id = regions.id and group by regions.name."
+            ),
             llm_conn_id="pydanticai_default",
             db_conn_id="postgres_default",
             table_names=["orders", "customers"],
-            allowed_tables=["orders", "customers"],
+            # This list is what the SQL is checked against. regions is left out of table_names
+            # because the prompt already names the columns it needs, but the query must still be
+            # allowed to read it.
+            allowed_tables=["orders", "customers", "regions"],
             # Postgres' age() is not a function sqlglot recognizes, so it must be allowed explicitly.
             allowed_functions=["age"],
         )

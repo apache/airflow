@@ -463,6 +463,8 @@ We have the following Groups of files for CI that determine which tests are run:
 * `All Providers Python files` - files that are checked by `mypy-providers` static checks
 * `All Dev Python files` - files that are checked by `mypy-dev` static checks
 * `All Scripts Python files` - files that are checked by `mypy-scripts` static checks
+* `Scripts files` - Python files under `scripts/ci`, `scripts/cov`, `scripts/tools` and `scripts/tests`,
+  and the Go, Java and TypeScript SDK `AGENTS.md` files. A change runs the scripts tests.
 * `Task SDK files` - files that are checked by `mypy-task-sdk` static checks
 * `All Airflow CTL Python files` - files that are checked by `mypy-airflow-ctl` static checks
 * `All Devel Common Python files` - files that are checked by `mypy-devel-common` static checks
@@ -481,8 +483,8 @@ are some exceptions. You can read more about those in `testing.rst <contributing
 are determined by selective checks and are used to run `DB` and `Non-DB` tests.
 
 The `DB` tests inside each `TEST_TYPE` are run sequentially (because they use DB as state) while `TEST_TYPES`
-are run in parallel - each within separate docker-compose project. The `Non-DB` tests are all executed
-together using `pytest-xdist` (pytest-xdist distributes the tests among parallel workers).
+are run in parallel - each within separate docker-compose project. Each `Non-DB` job uses
+`pytest-xdist` to distribute its tests among parallel workers.
 
 ## Selective check decision rules
 
@@ -602,6 +604,8 @@ together using `pytest-xdist` (pytest-xdist distributes the tests among parallel
     `IMPORT_GRAPH_NARROWING=true` repository variable. Otherwise it runs in shadow mode: the
     `Selective checks` step of `Build info` prints the providers it would drop, and the selection
     stays the same. Integration test selection is not narrowed.
+* When all providers are selected, public runners split the Non-DB tests into two jobs per Python
+  version. RunsOn and selections of individual providers keep one job per Python version.
 * `Deprecated providers tests` (the redirect tests of the providers in `deprecated-providers/`, exposed as
   the `run-deprecated-providers-tests` output) run when `Deprecated providers files` change: the Python
   files and `pyproject.toml` in `deprecated-providers/`, and those of the providers that the old import
@@ -855,7 +859,7 @@ GitHub Actions to pass the list of parameters to a command to execute
 | providers-compatibility-tests-matrix                    | Matrix of providers compatibility tests: (python_version, airflow_version, removed_providers). Excludes unbuilt python versions and the entry whose airflow_version equals the current branch version (unreleased on a vX-Y-test branch until GA) | \[{}\]                                   |      |
 | providers-test-types-list-as-strings-in-json            | Which test types should be run for unit tests for providers                                             | Providers Providers\[-google\]           | *    |
 | providers-split-test-types-list-as-strings-in-json      | Provider test types for the jobs running them in parallel in the CI image (one per provider on RunsOn)  | Providers Providers\[-google\]           | *    |
-| providers-xdist-test-types-list-as-strings-in-json      | Which test types the Non-DB (xdist) provider tests run, with no provider split out                      | Providers                                | *    |
+| providers-xdist-test-types-list-as-strings-in-json      | Non-DB provider test groups, one per xdist job                                                        | Providers                                | *    |
 | pyproject-toml-changed                                  | When pyproject.toml changed in the PR.                                                                  | false                                    |      |
 | python-versions                                         | List of python versions to use for that build                                                           | \['3.11'\]                               |      |
 | python-versions-list-as-string                          | Which versions of MySQL to use for tests as space-separated string                                      | 3.11                                     | *    |
@@ -959,8 +963,10 @@ image read, lists each provider as its own test type, in one job, instead of the
 plus one group of all the others, so the job is not left waiting on that group. The provider
 compatibility tests keep the grouped `providers-test-types-list-as-strings-in-json`, because each of their
 test types installs an Airflow version first. The Non-DB xdist jobs read
-`providers-xdist-test-types-list-as-strings-in-json` instead, which never splits the providers: xdist runs
-them all in one pytest anyway.
+`providers-xdist-test-types-list-as-strings-in-json`. Each xdist worker collects every test in its job.
+To limit memory use on public runners, a full provider run puts `LONG_RUNNING_TEST_PROVIDERS`
+(amazon, celery, google and standard) in one job and all remaining providers in another.
+Both jobs respect the platform and Python version exclusions.
 The matrix slices follow it too. On public runners the core test types are split into
 `NUMBER_OF_CORE_SLICES` (2) jobs, to keep the Non-DB xdist collection inside the runner's memory, and
 the individually listed providers into `NUMBER_OF_LOW_DEP_SLICES` (5). On RunsOn the core test types
