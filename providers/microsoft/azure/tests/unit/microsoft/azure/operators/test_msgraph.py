@@ -1259,7 +1259,7 @@ class TestMSGraphAsyncOperatorOnTheWorker:
         with patch_hook_and_request_adapter(mock_json_response(200, *pages)) as (*_, send):
             operator.execute(mock_context(task=operator))
 
-        assert [call.args[0].url for call in send.call_args_list] == [
+        assert [call.args[1].url for call in send.call_args_list] == [
             "users/1/messages?%24top=12&%24count=true",
             "users/1/messages?%24top=12&%24count=true&%24skip=12",
             "users/1/messages?%24top=12&%24count=true&%24skip=24",
@@ -1344,7 +1344,7 @@ class TestDurableMSGraphAsyncOperatorOnTheWorker:
         context = {"ti": mock.MagicMock(spec=["xcom_push"]), "task_state_store": task_state_store}
         with patch_hook_and_request_adapter(response) as (*_, send):
             results = operator.execute(context)
-        return results, [call.args[0].url for call in send.call_args_list]
+        return results, [call.args[1].url for call in send.call_args_list]
 
     def test_retry_continues_at_the_page_the_earlier_try_stopped_at(self):
         task_state_store = TaskStateStore(written_by_the_dag="kept")
