@@ -456,8 +456,8 @@ Override the global default for specific DAGs:
 
     from datetime import datetime
 
-    from airflow import DAG
-    from airflow.operators.empty import EmptyOperator
+    from airflow.providers.standard.operators.empty import EmptyOperator
+    from airflow.sdk import DAG
 
     # Always rerun with the latest version
     with DAG(
