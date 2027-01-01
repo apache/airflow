@@ -30,6 +30,8 @@ from urllib3.util import Retry
 
 from airflow.providers.hashicorp._internal_client.vault_client import _VaultClient
 
+from tests_common.test_utils.markers import xfail_on_python_315
+
 
 class TestVaultClient:
     @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac", autospec=True)
@@ -257,6 +259,7 @@ class TestVaultClient:
     @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac.Client", autospec=True)
     @mock.patch("googleapiclient.discovery.build", autospec=True)
     @mock.patch("time.time", autospec=True)
+    @xfail_on_python_315("The google provider is excluded on Python 3.15")
     def test_gcp_key(
         self, mock_time, mock_google_build, mock_hvac_client, mock_get_credentials, mock_get_scopes
     ):
@@ -315,6 +318,7 @@ class TestVaultClient:
     @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac.Client", autospec=True)
     @mock.patch("googleapiclient.discovery.build", autospec=True)
     @mock.patch("time.time", autospec=True)
+    @xfail_on_python_315("The google provider is excluded on Python 3.15")
     def test_gcp_adc(
         self, mock_time, mock_google_build, mock_hvac_client, mock_get_credentials, mock_get_scopes
     ):
@@ -369,6 +373,7 @@ class TestVaultClient:
     @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac.Client", autospec=True)
     @mock.patch("googleapiclient.discovery.build", autospec=True)
     @mock.patch("time.time", autospec=True)
+    @xfail_on_python_315("The google provider is excluded on Python 3.15")
     def test_gcp_adc_compute_engine_default_email_refresh(
         self, mock_time, mock_google_build, mock_hvac_client, mock_get_credentials, mock_get_scopes
     ):
@@ -424,6 +429,7 @@ class TestVaultClient:
     @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac.Client", autospec=True)
     @mock.patch("googleapiclient.discovery.build", autospec=True)
     @mock.patch("time.time", autospec=True)
+    @xfail_on_python_315("The google provider is excluded on Python 3.15")
     def test_gcp_different_auth_mount_point(
         self,
         mock_time,
@@ -486,6 +492,7 @@ class TestVaultClient:
     @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac.Client", autospec=True)
     @mock.patch("googleapiclient.discovery.build", autospec=True)
     @mock.patch("time.time", autospec=True)
+    @xfail_on_python_315("The google provider is excluded on Python 3.15")
     def test_gcp_dict(
         self, mock_time, mock_google_build, mock_hvac_client, mock_get_credentials, mock_get_scopes
     ):
@@ -540,6 +547,7 @@ class TestVaultClient:
         autospec=True,
     )
     @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac.Client", autospec=True)
+    @xfail_on_python_315("The google provider is excluded on Python 3.15")
     def test_gcp_error_wrong_type(self, mock_hvac_client, mock_get_credentials, mock_get_scopes):
         mock_get_scopes.return_value = ["scope1"]
 
@@ -1771,6 +1779,7 @@ class TestVaultClient:
     @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.hvac.Client", autospec=True)
     @mock.patch("googleapiclient.discovery.build", autospec=True)
     @mock.patch("airflow.providers.hashicorp._internal_client.vault_client.time", autospec=True)
+    @xfail_on_python_315("The google provider is excluded on Python 3.15")
     def test_gcp_login_tracks_token_lease(
         self,
         mock_time,

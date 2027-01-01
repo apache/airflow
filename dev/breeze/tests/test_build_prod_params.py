@@ -107,6 +107,24 @@ def test_ci_image_is_hardened_trixie():
     assert "AIRFLOW_IMAGE_FLAVOR" not in build_args
 
 
+@pytest.mark.parametrize("params_class", [BuildCiParams, BuildProdParams])
+def test_python_315_images_use_the_pinned_hardened_base(params_class):
+    build_args = _build_args(params_class(python="3.15"))
+    patchlevel = ALL_PYTHON_VERSION_TO_PATCHLEVEL_VERSION["3.15"]
+    tag = f"{patchlevel}-debian13-dev"
+
+    assert build_args["BASE_IMAGE"] == (
+        f"ghcr.io/apache/airflow/base/python:{tag}@{HARDENED_PYTHON_IMAGE_DIGESTS[tag]}"
+    )
+    assert build_args["AIRFLOW_PYTHON_VERSION"] == patchlevel
+    assert build_args.get("AIRFLOW_IMAGE_FLAVOR", "hardened") == "hardened"
+
+
+def test_python_315_bookworm_has_no_default_hardened_base():
+    with pytest.raises(ValueError, match="No hardened Python 3.15 base image is pinned for Debian bookworm"):
+        _build_args(BuildProdParams(python="3.15", debian_version="bookworm"))
+
+
 def test_base_image_without_a_pinned_digest_uses_the_tag():
     # A Python version Airflow does not pin - for example one passed in to try a new release.
     build_args = _build_args(BuildCiParams(python="3.99"))

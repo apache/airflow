@@ -109,6 +109,7 @@ PIP package                              Version required
 ``more-itertools``                       ``>=9.0.0``
 ``pyarrow``                              ``>=16.1.0; python_version < "3.13"``
 ``pyarrow``                              ``>=18.0.0; python_version >= "3.13"``
+``pyarrow``                              ``>=26.0.0; python_version == "3.15"``
 =======================================  ======================================
 
 Optional dependencies
