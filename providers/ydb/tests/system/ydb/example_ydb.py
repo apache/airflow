@@ -44,6 +44,7 @@ ENV_ID = os.environ.get("SYSTEM_TESTS_ENV_ID")
 DAG_ID = "ydb_operator_dag"
 
 
+# [START ydb_hook_howto_guide_bulk_upsert]
 @task
 def populate_pet_table_via_bulk_upsert():
     hook = YDBHook()
@@ -61,6 +62,9 @@ def populate_pet_table_via_bulk_upsert():
         {"pet_id": 4, "name": "Quincy", "pet_type": "Parrot", "birth_date": "2013-08-11", "owner": "Anne"},
     ]
     hook.bulk_upsert("pet", rows=rows, column_types=column_types)
+
+
+# [END ydb_hook_howto_guide_bulk_upsert]
 
 
 def sanitize_date(value: str) -> str:

@@ -29,7 +29,7 @@ workflow. Airflow is essentially a graph (Directed Acyclic Graph) made up of tas
 A task defined or implemented by an operator is a unit of work in your data pipeline.
 
 The purpose of this guide is to define tasks involving interactions with a YDB database with
-the :class:`~airflow.providers.ydb.operators.YDBExecuteQueryOperator`.
+the :class:`~airflow.providers.ydb.operators.ydb.YDBExecuteQueryOperator`.
 
 Common database operations with YDBExecuteQueryOperator
 -------------------------------------------------------
@@ -38,17 +38,19 @@ YDBExecuteQueryOperator executes either DML or DDL query. Parameters of the oper
 
 - ``sql`` - string with query;
 - ``is_ddl`` - flag indicating that query is DDL. By default is ``false``;
-- ``conn_id`` - YDB connection id. Default value is ``ydb_default``;
+- ``ydb_conn_id`` - YDB connection id. Default value is ``ydb_default``;
 - ``params`` - parameters to be injected into query if it is Jinja template, more details about :doc:`params <apache-airflow:core-concepts/params>`
 
 
 .. note::
     Parameter ``is_ddl`` could be removed in future versions of operator.
 
+.. note::
+    The ``parameters`` argument of ``SQLExecuteQueryOperator`` is not supported yet: passing it
+    raises an error. Use Jinja templating with ``params``, as shown below, instead.
+
 Creating an YDB table
 ---------------------
-
-The code snippets below are based on Airflow-2.0
 
 .. exampleinclude:: /../../ydb/tests/system/ydb/example_ydb.py
     :language: python
@@ -114,17 +116,31 @@ We can then create a YDBExecuteQueryOperator task that populate the ``pet`` tabl
   )
 
 
+Inserting many rows with YDBHook.bulk_upsert
+--------------------------------------------
+
+To load many rows at once, call
+:meth:`~airflow.providers.ydb.hooks.ydb.YDBHook.bulk_upsert` from a task instead of sending
+``UPSERT`` statements. It uses the YDB `BulkUpsert <https://ydb.tech/docs/en/recipes/ydb-sdk/bulk-upsert>`__
+API, which is faster for large batches. Describe the column types with ``ydb.BulkUpsertColumns``
+and pass the rows as a list of dictionaries:
+
+.. exampleinclude:: /../../ydb/tests/system/ydb/example_ydb.py
+    :language: python
+    :start-after: [START ydb_hook_howto_guide_bulk_upsert]
+    :end-before: [END ydb_hook_howto_guide_bulk_upsert]
+
+
 Fetching records from your YDB table
 ------------------------------------
 
 Fetching records from your YDB table can be as simple as:
 
-.. code-block:: python
-
-  get_all_pets = YDBExecuteQueryOperator(
-      task_id="get_all_pets",
-      sql="SELECT * FROM pet;",
-  )
+.. exampleinclude:: /../../ydb/tests/system/ydb/example_ydb.py
+    :language: python
+    :dedent: 4
+    :start-after: [START ydb_operator_howto_guide_get_all_pets]
+    :end-before: [END ydb_operator_howto_guide_get_all_pets]
 
 
 Passing parameters into YDBExecuteQueryOperator
