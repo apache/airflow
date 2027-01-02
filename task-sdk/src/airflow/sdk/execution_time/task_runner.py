@@ -178,6 +178,7 @@ from airflow.sdk.execution_time.email_backend import (
 from airflow.sdk.execution_time.lazy_sequence import LazyXComSequence
 from airflow.sdk.execution_time.loop import LoopContextAccessor
 from airflow.sdk.execution_time.sentry import Sentry
+from airflow.sdk.execution_time.timeout import TimeoutPosix
 from airflow.sdk.execution_time.tracing import detail_span
 from airflow.sdk.execution_time.xcom import XCom
 from airflow.sdk.listener import get_listener_manager
@@ -196,6 +197,7 @@ if TYPE_CHECKING:
     from structlog.typing import FilteringBoundLogger as Logger
 
     from airflow.dag_processing.dagbag import BundleDagBag
+    from airflow.sdk.api.datamodels._generated import BundleInfo
     from airflow.sdk.coordinators._dag_importer import CoordinatorDagImporter
     from airflow.sdk.definitions._internal.abstractoperator import AbstractOperator
     from airflow.sdk.definitions.context import Context
@@ -263,9 +265,6 @@ class RuntimeTaskInstance(TaskInstance):
 
     _state_store_clear_owed: bool = False
     """True once a successful task has been reported to the supervisor and ``clear_on_success`` still owes the custom backend a delete; finalize() does it last, after every callback and listener, so a slow remote delete cannot eat the task_success_overtime budget ahead of them. finalize() is the seam both the subprocess and the in-process (dag.test()) paths cross."""
-
-    _failure_metrics_emitted: bool = False
-    """True once the failure counters have been recorded, so a second pass through the failure path (one attempt raised part-way through) does not count the same failure twice."""
 
     _ti_context_from_server: Annotated[TIRunContext | None, Field(repr=False)] = None
     """The Task Instance context from the API server, if any."""
@@ -1543,7 +1542,7 @@ class IndexedTaskRunner(LoggingMixin):
         #: :meth:`report_failure` once the whole task's fate is known.
         self.failure: BaseException | None = None
         #: Whether the ``AirflowTaskTimeout`` this indexed task ended with was raised by its operator
-        #: off the main thread, where the parent's limit never strikes; see :meth:`in_flight`.
+        #: itself rather than the parent's timeout handler; see :meth:`in_flight`.
         self.timed_out_on_its_own = False
         self._cancelled = False
 
@@ -1628,11 +1627,11 @@ class IndexedTaskRunner(LoggingMixin):
         ``on_kill`` must not run there, where a synchronous SDK call would hold up the loop, and every
         indexed task on it, for its round trip, so ``IterationRun.run`` kills it off the loop
         thread with the others once the timeout has unwound. ``TimeoutPosix`` raises on the main
-        thread only, so an ``AirflowTaskTimeout`` on a worker thread was raised by the operator
-        itself (a hook that gave up waiting): that is this indexed task's own failure, noted as
-        :attr:`timed_out_on_its_own`, and the operator is unregistered like any other. An async
-        operator runs on the main thread, so one that raises ``AirflowTaskTimeout`` itself cannot be
-        told apart from the parent's timeout and is taken for it, a limitation the docs name.
+        thread only when its timeout handler fires, so an ``AirflowTaskTimeout`` on a worker thread,
+        or on the main thread when no active ``TimeoutPosix`` has timed out, was raised by the
+        operator itself (such as a hook that gave up waiting): that is this indexed task's own
+        failure, noted as :attr:`timed_out_on_its_own`, and the operator is unregistered like any
+        other.
         """
         if self._register is not None:
             self._register.register(self.operator)
@@ -1640,8 +1639,10 @@ class IndexedTaskRunner(LoggingMixin):
         try:
             yield
         except AirflowTaskTimeout:
-            self.timed_out_on_its_own = threading.current_thread() is not threading.main_thread()
-            struck_by_the_parent = not self.timed_out_on_its_own
+            struck_by_the_parent = (
+                threading.current_thread() is threading.main_thread() and TimeoutPosix.has_timed_out()
+            )
+            self.timed_out_on_its_own = not struck_by_the_parent
             raise
         finally:
             if self._register is not None and not struck_by_the_parent:
@@ -1974,6 +1975,33 @@ def parse_bundle_dag_file(
         bundle_name=bundle_name,
         importer_registry=importer_registry,
     )
+
+
+def load_dag_task(
+    bundle_info: BundleInfo, dag_rel_path: str, dag_id: str, task_id: str
+) -> BaseOperator | MappedOperator:
+    """
+    Import the Dag file at *dag_rel_path* from its pinned bundle, and return task *task_id* of Dag *dag_id*.
+
+    The Python sidecar uses this to resolve the arguments of a Python Dag's mapped stub task. It registers
+    the Dag's XCom model classes as :func:`parse` does, so the sidecar reads a structured upstream output.
+
+    :raises LookupError: if the file declares no such Dag or task.
+    """
+    bundle_instance = initialize_ti_bundle(bundle_info)
+    bag = parse_bundle_dag_file(
+        os.fspath(Path(bundle_instance.path, dag_rel_path)), bundle_instance.path, bundle_info.name
+    )
+    if (dag := bag.dags.get(dag_id)) is None:
+        message = f"Dag {dag_id!r} is not in {dag_rel_path!r}"
+        if bag.import_errors:
+            message += "; importing it failed: " + "\n".join(bag.import_errors.values())
+        raise LookupError(message)
+    task = dag.task_dict.get(task_id)
+    if not isinstance(task, (BaseOperator, MappedOperator)):
+        raise LookupError(f"Task {task_id!r} is not in Dag {dag_id!r}")
+    _register_deserialization_allowed_classes(dag, log)
+    return task
 
 
 @detail_span("parse")
@@ -2662,9 +2690,6 @@ def run(
     state: TaskInstanceState | None = None
     error: BaseException | None = None
 
-    stats_tags = ti.stats_tags
-    stats.incr("ti.start", tags=stats_tags)
-
     try:
         state, msg, error = _run_task_and_map_outcome(ti, context, log)
     except Exception as e:
@@ -2673,11 +2698,6 @@ def run(
         # skipping the retry decision and every callback in ``finalize()``.
         msg, state, error = _handle_handler_failure(ti, e, log, context)
     finally:
-        # `state` may still be unset if an exception handler above raised before
-        # binding it
-        if state is not None:
-            stats.incr("ti.finish", tags={**stats_tags, "state": state.value})
-
         if msg:
             # If the supervisor rejects the terminal-state report
             # (e.g. the server already moved the TI to a terminal state and
@@ -2766,13 +2786,6 @@ def _handle_current_task_success(
 ) -> tuple[SucceedTask, TaskInstanceState]:
     end_date = datetime.now(tz=UTC)
     ti.end_date = end_date
-
-    # Record operator and task instance success metrics
-    operator = ti.task.__class__.__name__
-    stats_tags = ti.stats_tags
-
-    stats.incr("operator_successes", tags={**stats_tags, "operator_name": operator})
-    stats.incr("ti_successes", tags=stats_tags)
 
     task_outlets = list(_build_asset_profiles(ti.task.outlets))
     outlet_events = list(_serialize_outlet_events(context["outlet_events"]))
@@ -2965,17 +2978,6 @@ def _finalize_task_failure(
     """
     end_date = datetime.now(tz=UTC)
     ti.end_date = end_date
-
-    # Record operator and task instance failed metrics. One failure is one increment even
-    # if this runs twice, which happens when a first pass raised after counting -- see
-    # `_handle_handler_failure`.
-    if not ti._failure_metrics_emitted:
-        operator = ti.task.__class__.__name__
-        stats_tags = ti.stats_tags
-
-        stats.incr("operator_failures", tags={**stats_tags, "operator_name": operator})
-        stats.incr("ti_failures", tags=stats_tags)
-        ti._failure_metrics_emitted = True
 
     if ti._ti_context_from_server and ti._ti_context_from_server.should_retry:
         retry_kwargs: dict[str, Any] = {"end_date": end_date}
@@ -3520,11 +3522,6 @@ def finalize(
     log: Logger,
     error: BaseException | None = None,
 ):
-    # Record task duration metrics for all terminal states
-    if ti.start_date and ti.end_date:
-        duration_ms = (ti.end_date - ti.start_date).total_seconds() * 1000
-        stats.timing("task.duration", duration_ms, tags=ti.stats_tags)
-
     task = ti.task
     # Pushing xcom for each operator extra links defined on the operator only.
     for oe in task.operator_extra_links:

@@ -16,8 +16,9 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { Box, Flex, Grid, GridItem, HStack, Text } from "@chakra-ui/react";
+import { Badge, Box, Flex, Grid, GridItem, HStack, Text } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
+import { FiBox } from "react-icons/fi";
 
 import type { DAGWithLatestDagRunsResponse } from "openapi/requests/types.gen";
 
@@ -84,6 +85,12 @@ export const DagCard = ({
               {dag.dag_display_name}
             </RouterLink>
           </Tooltip>
+          {dag.bundle_name ? (
+            <Badge colorPalette="gray" data-testid="dag-bundle" size="sm" variant="subtle">
+              <FiBox />
+              {dag.bundle_name}
+            </Badge>
+          ) : undefined}
           <DagTags tags={dag.tags} />
         </HStack>
         <HStack data-testid="dag-card-actions" gap={1} minHeight="32px">

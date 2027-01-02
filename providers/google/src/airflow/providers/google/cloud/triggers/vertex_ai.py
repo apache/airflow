@@ -37,6 +37,7 @@ from airflow.providers.google.cloud.hooks.vertex_ai.custom_job import CustomJobA
 from airflow.providers.google.cloud.hooks.vertex_ai.hyperparameter_tuning_job import (
     HyperparameterTuningJobAsyncHook,
 )
+from airflow.providers.google.cloud.hooks.vertex_ai.notebook_service import NotebookServiceAsyncHook
 from airflow.providers.google.cloud.hooks.vertex_ai.pipeline_job import PipelineJobAsyncHook
 from airflow.triggers.base import BaseTrigger, TriggerEvent
 
@@ -404,7 +405,12 @@ class CustomPythonPackageTrainingJobTrigger(BaseVertexAIJobTrigger):
 
 
 class CustomJobTrigger(BaseTrigger):
-    """Trigger that waits until a Vertex AI Custom job completes."""
+    """
+    Trigger that waits until a Vertex AI Custom job completes.
+
+    :param cancel_on_kill: If True (default), cancel the Custom job when the user acts on the
+        deferred task (mark-failed, clear or mark-succeeded).
+    """
 
     def __init__(
         self,
@@ -414,6 +420,7 @@ class CustomJobTrigger(BaseTrigger):
         gcp_conn_id: str = "google_cloud_default",
         impersonation_chain: str | Sequence[str] | None = None,
         poll_interval: int = 10,
+        cancel_on_kill: bool = True,
     ):
         super().__init__()
         self.project_id = project_id
@@ -422,6 +429,7 @@ class CustomJobTrigger(BaseTrigger):
         self.gcp_conn_id = gcp_conn_id
         self.impersonation_chain = impersonation_chain
         self.poll_interval = poll_interval
+        self.cancel_on_kill = cancel_on_kill
 
     def serialize(self) -> tuple[str, dict[str, Any]]:
         return (
@@ -433,8 +441,32 @@ class CustomJobTrigger(BaseTrigger):
                 "gcp_conn_id": self.gcp_conn_id,
                 "impersonation_chain": self.impersonation_chain,
                 "poll_interval": self.poll_interval,
+                "cancel_on_kill": self.cancel_on_kill,
             },
         )
+
+    async def on_kill(self) -> None:
+        """Cancel the Custom job when the user acts on the deferred task."""
+        if not self.cancel_on_kill or not self.custom_job_id:
+            return
+        self.log.info(
+            "Cancelling Custom job. Project ID: %s, Location: %s, Job ID: %s",
+            self.project_id,
+            self.location,
+            self.custom_job_id,
+        )
+        try:
+            await self.async_hook.cancel_custom_job(
+                project_id=self.project_id,
+                location=self.location,
+                job_id=self.custom_job_id,
+            )
+            self.log.info("Cancellation requested for Custom job %s.", self.custom_job_id)
+        except Exception:
+            self.log.exception(
+                "Failed to cancel Custom job %s. The job may still be running.",
+                self.custom_job_id,
+            )
 
     @cached_property
     def async_hook(self) -> CustomJobAsyncHook:
@@ -468,3 +500,51 @@ class CustomJobTrigger(BaseTrigger):
                 "custom_job": types.custom_job.CustomJob.to_dict(custom_job),
             }
         )
+
+
+class CreateNotebookExecutionJobTrigger(BaseTrigger):
+    """Monitor a Colab Enterprise notebook execution by its full resource name."""
+
+    def __init__(
+        self,
+        *,
+        name: str,
+        region: str,
+        gcp_conn_id: str,
+        poll_interval: int,
+        impersonation_chain: str | Sequence[str] | None,
+    ) -> None:
+        super().__init__()
+        self.name = name
+        self.region = region
+        self.gcp_conn_id = gcp_conn_id
+        self.poll_interval = poll_interval
+        self.impersonation_chain = impersonation_chain
+
+    def serialize(self) -> tuple[str, dict[str, Any]]:
+        return (
+            "airflow.providers.google.cloud.triggers.vertex_ai.CreateNotebookExecutionJobTrigger",
+            {
+                "name": self.name,
+                "region": self.region,
+                "gcp_conn_id": self.gcp_conn_id,
+                "poll_interval": self.poll_interval,
+                "impersonation_chain": self.impersonation_chain,
+            },
+        )
+
+    async def run(self) -> AsyncIterator[TriggerEvent]:
+        hook = NotebookServiceAsyncHook(
+            gcp_conn_id=self.gcp_conn_id, impersonation_chain=self.impersonation_chain
+        )
+        try:
+            await hook.wait_for_notebook_execution_job(
+                name=self.name, region=self.region, poll_interval=self.poll_interval
+            )
+        except Exception as exc:
+            message = str(exc)
+            if self.name not in message:
+                message = f"Failed to monitor notebook execution {self.name}: {exc}"
+            yield TriggerEvent({"status": "error", "name": self.name, "message": message})
+            return
+        yield TriggerEvent({"status": "success", "name": self.name, "message": None})

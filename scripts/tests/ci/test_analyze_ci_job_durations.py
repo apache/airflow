@@ -786,6 +786,8 @@ class TestFormatSlackMessage:
             channel="internal-airflow-ci-cd",
         )
         assert msg["channel"] == "internal-airflow-ci-cd"
+        assert msg["unfurl_links"] is False
+        assert msg["unfurl_media"] is False
         assert any(b["type"] == "header" for b in msg["blocks"])
         text_blob = json.dumps(msg)
         assert "Tests" in text_blob

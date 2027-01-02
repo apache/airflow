@@ -648,18 +648,18 @@ def test_latest_regctl_release_comes_with_its_checksum(monkeypatch, releases, ex
     ],
 )
 def test_regctl_version_and_checksum_move_together(monkeypatch, version, sha256, expect_change):
-    """The release workflow's regctl pin is rewritten only when both the tag and its checksum are known."""
+    """The regctl pin is rewritten only when both the tag and its checksum are known."""
     from ci.prek import upgrade_important_versions as uiv
 
     monkeypatch.setattr(uiv, "UPGRADE_PYTHON", False)
-    workflow = uiv.AIRFLOW_ROOT_PATH / ".github" / "workflows" / "release_single_dockerhub_image.yml"
+    action = uiv.AIRFLOW_ROOT_PATH / ".github" / "actions" / "install-regctl" / "action.yml"
     files_to_update = dict(uiv.FILES_TO_UPDATE)
-    assert workflow in files_to_update
-    original = workflow.read_text()
+    assert action in files_to_update
+    original = action.read_text()
 
     new_content = uiv.update_file_with_versions(
         original,
-        files_to_update[workflow],
+        files_to_update[action],
         {"regctl": version, "regctl_sha256": sha256},
         latest_python_versions={},
     )
@@ -669,3 +669,11 @@ def test_regctl_version_and_checksum_move_together(monkeypatch, version, sha256,
         assert f'REGCTL_SHA256: "{sha256}"' in new_content
     else:
         assert new_content == original
+
+
+def test_no_workflow_file_is_upgraded():
+    """GitHub rejects the upgrade job's push when its commit changes a workflow file."""
+    from ci.prek import upgrade_important_versions as uiv
+
+    workflows = uiv.AIRFLOW_ROOT_PATH / ".github" / "workflows"
+    assert [path for path, _ in uiv.FILES_TO_UPDATE if path.is_relative_to(workflows)] == []

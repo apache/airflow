@@ -538,6 +538,7 @@ RELEASE_MANAGEMENT_PARAMETERS: dict[str, list[dict[str, str | list[str]]]] = {
                 "--github-token",
                 "--only-available-in-dist",
                 "--output-file",
+                "--packages-file",
             ],
         }
     ],

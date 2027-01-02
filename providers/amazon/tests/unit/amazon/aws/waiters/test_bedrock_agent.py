@@ -49,7 +49,7 @@ class TestKnowledgeBaseActiveWaiter(TestBedrockAgentCustomWaitersBase):
 
     @pytest.fixture
     def mock_getter(self):
-        with mock.patch.object(self.client, "get_knowledge_base") as getter:
+        with mock.patch.object(self.client, "get_knowledge_base", autospec=True) as getter:
             yield getter
 
     @pytest.mark.parametrize("state", SENSOR.SUCCESS_STATES)
@@ -84,7 +84,7 @@ class TestIngestionJobWaiter(TestBedrockAgentCustomWaitersBase):
 
     @pytest.fixture
     def mock_getter(self):
-        with mock.patch.object(self.client, "get_ingestion_job") as getter:
+        with mock.patch.object(self.client, "get_ingestion_job", autospec=True) as getter:
             yield getter
 
     @pytest.mark.parametrize("state", SENSOR.SUCCESS_STATES)

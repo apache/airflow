@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import os
+import time
 from collections.abc import Callable
 from functools import cached_property
 from typing import TypeVar
@@ -32,6 +33,7 @@ from airflow.utils.log.logging_mixin import LoggingMixin
 
 DEFAULT_KUBERNETES_JWT_PATH = "/var/run/secrets/kubernetes.io/serviceaccount/token"
 DEFAULT_KV_ENGINE_VERSION = 2
+TOKEN_REFRESH_MARGIN_SECONDS = 60
 
 T = TypeVar("T")
 
@@ -204,11 +206,13 @@ class _VaultClient(LoggingMixin):
         self.jwt_role = jwt_role
         self.jwt_token = jwt_token
         self.jwt_token_path = jwt_token_path
+        self._token_requested_at: float = 0.0
+        self._token_lease_duration: int = 0
 
     @property
     def client(self):
         """
-        Return the client, authenticating on first use.
+        Return the client, authenticating on first use and again shortly before its token expires.
 
         The token is not validated here. Vault answers 403 for an expired token and for a path the
         token may not read, so a probe before every request costs a round trip that cannot tell the
@@ -217,11 +221,21 @@ class _VaultClient(LoggingMixin):
 
         :return: Vault Client
         """
+        if self._is_token_expiring():
+            self._invalidate_client()
         return self._client
 
     def _invalidate_client(self) -> None:
         """Drop the cached client so that the next access authenticates again."""
         self.__dict__.pop("_client", None)
+
+    def _is_token_expiring(self) -> bool:
+        """Tell whether the token is close enough to the end of its lease to log in again."""
+        if not self._token_lease_duration:
+            return False
+        # Capped at a tenth of the lease so that a short-lived token is not replaced on almost every access.
+        margin = min(TOKEN_REFRESH_MARGIN_SECONDS, self._token_lease_duration / 10)
+        return time.monotonic() - self._token_requested_at >= self._token_lease_duration - margin
 
     def _run_with_reauth(self, operation: Callable[[hvac.Client], T]) -> T:
         """
@@ -274,30 +288,36 @@ class _VaultClient(LoggingMixin):
             self.kwargs["session"] = session
 
         _client = hvac.Client(url=self.url, **self.kwargs)
+        login_response: dict | None = None
+        self._token_requested_at = time.monotonic()
         if self.auth_type == "approle":
-            self._auth_approle(_client)
+            login_response = self._auth_approle(_client)
         elif self.auth_type == "aws_iam":
-            self._auth_aws_iam(_client)
+            login_response = self._auth_aws_iam(_client)
         elif self.auth_type == "azure":
             self._auth_azure(_client)
         elif self.auth_type == "gcp":
-            self._auth_gcp(_client)
+            login_response = self._auth_gcp(_client)
         elif self.auth_type == "github":
-            self._auth_github(_client)
+            login_response = self._auth_github(_client)
         elif self.auth_type == "jwt":
-            self._auth_jwt(_client)
+            login_response = self._auth_jwt(_client)
         elif self.auth_type == "kubernetes":
-            self._auth_kubernetes(_client)
+            login_response = self._auth_kubernetes(_client)
         elif self.auth_type == "ldap":
-            self._auth_ldap(_client)
+            login_response = self._auth_ldap(_client)
         elif self.auth_type == "radius":
             self._auth_radius(_client)
         elif self.auth_type == "token":
             self._set_token(_client)
         elif self.auth_type == "userpass":
-            self._auth_userpass(_client)
+            login_response = self._auth_userpass(_client)
         else:
             raise VaultError(f"Authentication type '{self.auth_type}' not supported")
+        # hvac's RawAdapter returns the login response unparsed, so its lease is treated as unknown.
+        self._token_lease_duration = (
+            login_response["auth"]["lease_duration"] if isinstance(login_response, dict) else 0
+        )
 
         # The login response above already carries the token, so asking Vault to confirm it would be
         # a wasted round trip. Only the free half of hvac's is_authenticated() is kept, catching an
@@ -306,13 +326,12 @@ class _VaultClient(LoggingMixin):
             raise VaultError("Vault Authentication Error!")
         return _client
 
-    def _auth_userpass(self, _client: hvac.Client) -> None:
+    def _auth_userpass(self, _client: hvac.Client) -> dict:
         if self.auth_mount_point:
-            _client.auth.userpass.login(
+            return _client.auth.userpass.login(
                 username=self.username, password=self.password, mount_point=self.auth_mount_point
             )
-        else:
-            _client.auth.userpass.login(username=self.username, password=self.password)
+        return _client.auth.userpass.login(username=self.username, password=self.password)
 
     def _auth_radius(self, _client: hvac.Client) -> None:
         if self.auth_mount_point:
@@ -327,27 +346,25 @@ class _VaultClient(LoggingMixin):
                 host=self.radius_host, secret=self.radius_secret, port=self.radius_port
             )
 
-    def _auth_ldap(self, _client: hvac.Client) -> None:
+    def _auth_ldap(self, _client: hvac.Client) -> dict:
         if self.auth_mount_point:
-            _client.auth.ldap.login(
+            return _client.auth.ldap.login(
                 username=self.username, password=self.password, mount_point=self.auth_mount_point
             )
-        else:
-            _client.auth.ldap.login(username=self.username, password=self.password)
+        return _client.auth.ldap.login(username=self.username, password=self.password)
 
-    def _auth_kubernetes(self, _client: hvac.Client) -> None:
+    def _auth_kubernetes(self, _client: hvac.Client) -> dict:
         if not self.kubernetes_jwt_path:
             raise VaultError("The kubernetes_jwt_path should be set here. This should not happen.")
         with open(self.kubernetes_jwt_path) as f:
             jwt = f.read().strip()
             if self.auth_mount_point:
-                Kubernetes(_client.adapter).login(
+                return Kubernetes(_client.adapter).login(
                     role=self.kubernetes_role, jwt=jwt, mount_point=self.auth_mount_point
                 )
-            else:
-                Kubernetes(_client.adapter).login(role=self.kubernetes_role, jwt=jwt)
+            return Kubernetes(_client.adapter).login(role=self.kubernetes_role, jwt=jwt)
 
-    def _auth_jwt(self, _client: hvac.Client) -> None:
+    def _auth_jwt(self, _client: hvac.Client) -> dict:
         """Authenticate using JWT auth method."""
         if self.jwt_token:
             jwt = self.jwt_token.strip()
@@ -358,17 +375,15 @@ class _VaultClient(LoggingMixin):
             raise VaultError("The jwt_token or jwt_token_path should be set here. This should not happen.")
 
         if self.auth_mount_point:
-            _client.auth.jwt.jwt_login(role=self.jwt_role, jwt=jwt, path=self.auth_mount_point)
-        else:
-            _client.auth.jwt.jwt_login(role=self.jwt_role, jwt=jwt)
+            return _client.auth.jwt.jwt_login(role=self.jwt_role, jwt=jwt, path=self.auth_mount_point)
+        return _client.auth.jwt.jwt_login(role=self.jwt_role, jwt=jwt)
 
-    def _auth_github(self, _client: hvac.Client) -> None:
+    def _auth_github(self, _client: hvac.Client) -> dict:
         if self.auth_mount_point:
-            _client.auth.github.login(token=self.token, mount_point=self.auth_mount_point)
-        else:
-            _client.auth.github.login(token=self.token)
+            return _client.auth.github.login(token=self.token, mount_point=self.auth_mount_point)
+        return _client.auth.github.login(token=self.token)
 
-    def _auth_gcp(self, _client: hvac.Client) -> None:
+    def _auth_gcp(self, _client: hvac.Client) -> dict:
         from airflow.providers.google.cloud.utils.credentials_provider import (
             _get_scopes,
             get_credentials_and_project_id,
@@ -380,7 +395,6 @@ class _VaultClient(LoggingMixin):
         )
 
         import json
-        import time
 
         # Determine service account email
         service_account_email = getattr(credentials, "service_account_email", None)
@@ -427,9 +441,8 @@ class _VaultClient(LoggingMixin):
         jwt = resp["signedJwt"]
 
         if self.auth_mount_point:
-            _client.auth.gcp.login(role=self.role_id, jwt=jwt, mount_point=self.auth_mount_point)
-        else:
-            _client.auth.gcp.login(role=self.role_id, jwt=jwt)
+            return _client.auth.gcp.login(role=self.role_id, jwt=jwt, mount_point=self.auth_mount_point)
+        return _client.auth.gcp.login(role=self.role_id, jwt=jwt)
 
     def _auth_azure(self, _client: hvac.Client) -> None:
         if self.auth_mount_point:
@@ -448,7 +461,7 @@ class _VaultClient(LoggingMixin):
                 client_secret=self.secret_id,
             )
 
-    def _auth_aws_iam(self, _client: hvac.Client) -> None:
+    def _auth_aws_iam(self, _client: hvac.Client) -> dict:
         if self.key_id and self.secret_id:
             auth_args = {
                 "access_key": self.key_id,
@@ -483,15 +496,14 @@ class _VaultClient(LoggingMixin):
         if self.role_id:
             auth_args["role"] = self.role_id
 
-        _client.auth.aws.iam_login(**auth_args)
+        return _client.auth.aws.iam_login(**auth_args)
 
-    def _auth_approle(self, _client: hvac.Client) -> None:
+    def _auth_approle(self, _client: hvac.Client) -> dict:
         if self.auth_mount_point:
-            _client.auth.approle.login(
+            return _client.auth.approle.login(
                 role_id=self.role_id, secret_id=self.secret_id, mount_point=self.auth_mount_point
             )
-        else:
-            _client.auth.approle.login(role_id=self.role_id, secret_id=self.secret_id)
+        return _client.auth.approle.login(role_id=self.role_id, secret_id=self.secret_id)
 
     def _set_token(self, _client: hvac.Client) -> None:
         if self.token_path:

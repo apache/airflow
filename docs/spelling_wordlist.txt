@@ -239,6 +239,7 @@ Cancelled
 cancelled
 Cancelling
 cancelling
+CapabilityState
 cas
 Cassandra
 cassandra
@@ -304,6 +305,7 @@ codebase
 codec
 codecov
 codepoints
+Colab
 colima
 Colour
 colour
@@ -427,6 +429,8 @@ Datafusion
 datafusion
 Datagram
 datagram
+Datalab
+datalab
 Datalake
 datamodel
 Datanodes
@@ -1293,6 +1297,7 @@ orm
 os
 OSS
 oss
+Ossie
 ot
 Otari
 OTel
@@ -1989,6 +1994,7 @@ urls
 useHCatalog
 useLogGroups
 useQueryCache
+UserError
 userguide
 userId
 userpass

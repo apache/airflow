@@ -36,6 +36,10 @@ from sqlalchemy.exc import OperationalError, SAWarning
 import airflow.dag_processing.collection
 from airflow import plugins_manager
 from airflow._shared.module_loading import qualname
+from airflow._shared.secrets_masker import (
+    mask_secret as mask_core_secret,
+    reset_secrets_masker as reset_core_secrets_masker,
+)
 from airflow._shared.timezones import timezone as tz
 from airflow.configuration import conf
 from airflow.dag_processing.collection import (
@@ -58,7 +62,10 @@ from airflow.models.asset import (
     AssetModel,
     AssetWatcherModel,
     DagScheduleAssetNameReference,
+    DagScheduleAssetReference,
     DagScheduleAssetUriReference,
+    TaskInletAssetReference,
+    TaskOutletAssetReference,
 )
 from airflow.models.dag import DagTag
 from airflow.models.dagbundle import DagBundleModel
@@ -85,6 +92,7 @@ from airflow.sdk import (
     AssetAndTimeSchedule,
     AssetWatcher,
 )
+from airflow.sdk._shared.secrets_masker import reset_secrets_masker
 from airflow.sdk.definitions.deadline import (
     AsyncCallback,
     BaseDeadlineReference,
@@ -93,8 +101,10 @@ from airflow.sdk.definitions.deadline import (
 )
 from airflow.sdk.definitions.timetables.assets import AssetOrTimeSchedule, PartitionedAssetTimetable
 from airflow.sdk.importers import DagSourceCode
+from airflow.sdk.log import mask_secret
 from airflow.serialization.decoders import decode_timetable
 from airflow.serialization.definitions.assets import SerializedAsset
+from airflow.serialization.definitions.dag import SerializedDAG
 from airflow.serialization.encoders import encode_trigger, ensure_serialized_asset
 from airflow.serialization.serialized_objects import LazyDeserializedDAG
 from airflow.timetables.simple import PartitionedAtRuntime
@@ -105,6 +115,7 @@ from airflow.utils.sqlalchemy import is_lock_not_available_error
 from airflow.utils.state import DagRunState
 from airflow.utils.types import DagRunTriggeredByType, DagRunType
 
+from tests_common.test_utils.asserts import capture_orm_selects
 from tests_common.test_utils.config import conf_vars
 from tests_common.test_utils.db import (
     clear_db_assets,
@@ -122,6 +133,16 @@ mark_fab_auth_manager_test = pytest.mark.skipif(
     condition="FabAuthManager" not in conf.get("core", "auth_manager"),
     reason="This is only for FabAuthManager. Please set the environment variable `AIRFLOW__CORE__AUTH_MANAGER` to `airflow.providers.fab.auth_manager.fab_auth_manager.FabAuthManager` in `files/airflow-breeze-config/environment_variables.env` before running breeze shell. To run the test, add the flag `--keep-env-variables` to the pytest command.",
 )
+
+
+@pytest.fixture
+def empty_secrets_masker():
+    """Start with no masked values, and leave none for the tests that follow."""
+    for reset in (reset_secrets_masker, reset_core_secrets_masker):
+        reset()
+    yield
+    for reset in (reset_secrets_masker, reset_core_secrets_masker):
+        reset()
 
 
 def test_statement_latest_runs_one_dag():
@@ -343,6 +364,56 @@ class TestAssetModelOperation:
         assert ref is not None
         assert ref.allow_consumer_teams is None
         assert ref.allow_global_consumers is True
+
+    @pytest.mark.parametrize(
+        ("model", "before", "after"),
+        [
+            pytest.param(
+                DagScheduleAssetReference,
+                {"schedule": [Asset("a")]},
+                {"schedule": [AssetAlias("x")]},
+                id="schedule",
+            ),
+            pytest.param(TaskInletAssetReference, {"inlets": [Asset("a")]}, {}, id="inlet"),
+            pytest.param(
+                TaskOutletAssetReference,
+                {"outlets": [Asset("a")]},
+                {"outlets": [AssetAlias("x")]},
+                id="outlet",
+            ),
+        ],
+    )
+    @pytest.mark.usefixtures("testing_dag_bundle")
+    def test_reparse_removes_references_when_no_asset_is_left(self, session, model, before, after):
+        """References are removed even if the parsed Dags no longer use any concrete asset."""
+        for ports in (before, after):
+            with DAG(dag_id="mydag", schedule=ports.get("schedule")) as dag:
+                EmptyOperator(
+                    task_id="mytask", inlets=ports.get("inlets", []), outlets=ports.get("outlets", [])
+                )
+            SerializedDAG.bulk_write_to_db(
+                "testing", None, [LazyDeserializedDAG.from_dag(dag)], session=session
+            )
+            session.commit()
+            expected = ["mydag"] if ports is before else []
+            assert session.scalars(select(model.dag_id)).all() == expected
+
+    @pytest.mark.usefixtures("testing_dag_bundle")
+    def test_inlet_references_are_loaded_in_one_query(self, session):
+        """Re-parsing does not load the inlet references of each Dag separately."""
+        dags = []
+        for i in range(3):
+            with DAG(dag_id=f"dag_{i}", schedule=None) as dag:
+                EmptyOperator(task_id="mytask", inlets=[Asset(f"a_{i}")])
+            dags.append(LazyDeserializedDAG.from_dag(dag))
+        SerializedDAG.bulk_write_to_db("testing", None, dags, session=session)
+        session.commit()
+        session.expunge_all()
+
+        with capture_orm_selects("task_inlet_asset_reference") as selects:
+            SerializedDAG.bulk_write_to_db("testing", None, dags, session=session)
+
+        assert len(selects) == 1
 
     @pytest.mark.parametrize(
         ("is_active", "is_paused", "expected_num_triggers"),
@@ -849,10 +920,10 @@ class TestAssetModelOperation:
                 id="name-ref",
             ),
             pytest.param(
-                Asset.ref(uri="foo://1"),
+                Asset.ref(uri="foo://bucket/1"),
                 DagScheduleAssetUriReference,
                 (DagScheduleAssetUriReference.uri, DagScheduleAssetUriReference.dag_id),
-                [("foo://1", "test")],
+                [("foo://bucket/1", "test")],
                 id="uri-ref",
             ),
         ],
@@ -1211,6 +1282,27 @@ class TestUpdateDagParsingResults:
 
         new_serialized_dags_count = session.scalar(select(func.count(SerializedDagModel.dag_id)))
         assert new_serialized_dags_count == 1
+
+    @pytest.mark.parametrize(
+        "register", [pytest.param(mask_secret, id="sdk"), pytest.param(mask_core_secret, id="core")]
+    )
+    @pytest.mark.enable_redact
+    @pytest.mark.usefixtures("clean_db", "empty_secrets_masker")
+    def test_import_errors_are_stored_without_masked_values(
+        self, session, dag_import_error_listener, testing_dag_bundle, register
+    ):
+        register("value-of-the-token")
+        key = ("testing", "a.py")
+
+        for _ in range(2):  # The first call adds the row, the second updates it.
+            _update_import_errors(
+                {key}, {key: "cannot use value-of-the-token"}, session, resolve_bundle_paths=False
+            )
+            session.flush()
+
+            assert session.scalars(select(ParseImportError.stacktrace)).all() == ["cannot use ***"]
+        assert dag_import_error_listener.new == {"a.py": "cannot use ***"}
+        assert dag_import_error_listener.existing == {"a.py": "cannot use ***"}
 
     @staticmethod
     def write_and_collect_import_errors(lazy_dag, session):
@@ -2458,7 +2550,7 @@ class TestPartitionMapperInfoSync:
         """Cover regular Asset, name ref, and uri ref entries in partition_mapper_info."""
         rollup_asset = Asset(uri="s3://bucket/rollup", name="rollup")
         name_ref = Asset.ref(name="ref_by_name")
-        uri_ref = Asset.ref(uri="s3://ref")
+        uri_ref = Asset.ref(uri="s3://bucket/ref")
         rollup_mapper = RollupMapper(upstream_mapper=StartOfDayMapper(), window=DayWindow())
 
         with dag_maker(
@@ -2479,12 +2571,12 @@ class TestPartitionMapperInfoSync:
         assert dag_model.partition_mapper_info == [
             {"name": "rollup", "uri": "s3://bucket/rollup", "is_rollup": True},
             {"name": "ref_by_name", "is_rollup": True},
-            {"uri": "s3://ref", "is_rollup": True},
+            {"uri": "s3://bucket/ref", "is_rollup": True},
         ]
         assert dag_model.has_rollup_mappers is True
         assert dag_model.is_rollup_asset(name="rollup", uri="s3://bucket/rollup") is True
         assert dag_model.is_rollup_asset(name="ref_by_name", uri="") is True
-        assert dag_model.is_rollup_asset(name="", uri="s3://ref") is True
+        assert dag_model.is_rollup_asset(name="", uri="s3://bucket/ref") is True
 
     def test_partitioned_dag_with_default_rollup_mapper(self, dag_maker, session):
         """
