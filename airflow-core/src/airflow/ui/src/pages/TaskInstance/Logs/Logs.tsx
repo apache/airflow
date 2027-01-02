@@ -108,17 +108,18 @@ export const Logs = () => {
     { enabled: Boolean(taskInstance) && !isPendingTry },
   );
 
-  const downloadTextLines = getDownloadText({
-    fetchedData,
-    logLevelFilters,
-    showLogLevel,
-    showSource,
-    showTimestamp,
-    sourceFilters,
-    translate,
-  });
-
-  const getLogString = () => downloadTextLines.filter((line) => line !== "").join("\n");
+  const getLogString = () =>
+    getDownloadText({
+      fetchedData,
+      logLevelFilters,
+      showLogLevel,
+      showSource,
+      showTimestamp,
+      sourceFilters,
+      translate,
+    })
+      .filter((line) => line !== "")
+      .join("\n");
 
   const urlSearchQuery = searchParams.get(LOG_SEARCH_PARAMS.search) ?? "";
   const [searchQuery, setSearchQuery] = useState(urlSearchQuery);
