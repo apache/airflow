@@ -18,6 +18,8 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import subprocess
+import sys
 from unittest import mock
 from unittest.mock import MagicMock, patch
 
@@ -1276,3 +1278,12 @@ def test_inject_openlineage_properties_into_dataproc_workflow_template_all_injec
         template, EXAMPLE_CONTEXT, True, True
     )
     assert result == expected_template
+
+
+def test_bigquery_operators_import_without_dataproc_client():
+    script = (
+        "import sys\n"
+        "sys.modules['google.cloud.dataproc_v1'] = None\n"
+        "import airflow.providers.google.cloud.operators.bigquery\n"
+    )
+    subprocess.run([sys.executable, "-c", script], check=True)
