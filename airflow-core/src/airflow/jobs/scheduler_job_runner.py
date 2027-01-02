@@ -84,7 +84,14 @@ from airflow.executors.executor_loader import ExecutorLoader
 from airflow.executors.workloads.types import TaskInstanceUuid
 from airflow.jobs.asset_partition_warnings import AssetPartitionWaitMonitor
 from airflow.jobs.base_job_runner import BaseJobRunner
-from airflow.jobs.job import EXECUTOR_JOB_TYPE, HealthCheckResult, Job, JobState, perform_heartbeat
+from airflow.jobs.job import (
+    EXECUTOR_JOB_TYPE,
+    HealthCheckResult,
+    Job,
+    JobState,
+    health_check_threshold,
+    perform_heartbeat,
+)
 from airflow.models import Deadline, Log
 from airflow.models.asset import (
     AssetActive,
@@ -898,6 +905,8 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
         self._task_instance_heartbeat_timeout_secs = conf.getint(
             "scheduler", "task_instance_heartbeat_timeout"
         )
+        # The scan for these task instances blocks the scheduler heartbeat.
+        self._heartbeat_timeout_scan_warning_secs = health_check_threshold(self.job_type, self.job.heartrate)
         self._task_queued_timeout = conf.getfloat("scheduler", "task_queued_timeout")
         self._enable_tracemalloc = conf.getboolean("scheduler", "enable_tracemalloc")
 
@@ -5745,17 +5754,32 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
             )
             .order_by(DagRun.dag_id, DagRun.run_id)
         )
-        locked_runs = list(
-            session.execute(with_row_locks(run_query, of=DagRun, session=session, skip_locked=True))
-        )
-        query = query.where(or_(~regional_expression(TI), tuple_(TI.dag_id, TI.run_id).in_(locked_runs)))
-        # Lock the rows (FOR UPDATE, of=TI so the FOR UPDATE isn't applied to the joined dag_model)
-        # so a worker can't commit a terminal state on the same TI between this scan and the
-        # handle_failure() in the purge that follows in the same transaction. skip_locked keeps HA
-        # schedulers from blocking on each other. _purge_task_instances_without_heartbeats still
-        # revalidates each row's state before acting, as defense in depth.
-        query = with_row_locks(query, of=TI, session=session, skip_locked=True)
-        task_instances_without_heartbeats = list(session.scalars(query))
+        timer = stats.timer("scheduler.task_instance_heartbeat_timeout_scan_duration")
+        timer.start()
+        try:
+            locked_runs = list(
+                session.execute(with_row_locks(run_query, of=DagRun, session=session, skip_locked=True))
+            )
+            query = query.where(or_(~regional_expression(TI), tuple_(TI.dag_id, TI.run_id).in_(locked_runs)))
+            # Lock the rows (FOR UPDATE, of=TI so the FOR UPDATE isn't applied to the joined dag_model)
+            # so a worker can't commit a terminal state on the same TI between this scan and the
+            # handle_failure() in the purge that follows in the same transaction. skip_locked keeps HA
+            # schedulers from blocking on each other. _purge_task_instances_without_heartbeats still
+            # revalidates each row's state before acting, as defense in depth.
+            query = with_row_locks(query, of=TI, session=session, skip_locked=True)
+            task_instances_without_heartbeats = list(session.scalars(query))
+        finally:
+            # Attribute slow scans even when one of the database queries fails.
+            timer.stop(send=True)
+            scan_duration_seconds = (timer.duration or 0.0) / 1000.0
+            if scan_duration_seconds > self._heartbeat_timeout_scan_warning_secs:
+                self.log.warning(
+                    "Scan for task instances without heartbeat took %.2fs, longer than "
+                    "scheduler_health_check_threshold (%ss); the scheduler heartbeat is delayed "
+                    "while it runs.",
+                    scan_duration_seconds,
+                    self._heartbeat_timeout_scan_warning_secs,
+                )
         if task_instances_without_heartbeats:
             self.log.warning(
                 "Failing %s TIs without heartbeat after %s",
