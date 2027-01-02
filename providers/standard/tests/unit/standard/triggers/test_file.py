@@ -111,6 +111,51 @@ class TestFileDeleteTrigger:
         await asyncio.wait_for(task, timeout=5.0)
         assert await anyio.Path(p).exists() is False
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("race_method", ["stat", "unlink"])
+    async def test_file_delete_trigger_keeps_polling_if_file_disappears(self, tmp_path, mocker, race_method):
+        """A marker removed by another consumer mid-check must not kill the trigger."""
+        p = tmp_path / "hello.txt"
+        p.touch()
+        original = getattr(anyio.Path, race_method)
+        call_count = 0
+
+        async def disappear(self, *args, **kwargs):
+            nonlocal call_count
+            call_count += 1
+            if call_count == 1:
+                p.unlink()
+                raise FileNotFoundError(str(p))
+            return await original(self, *args, **kwargs)
+
+        mocker.patch.object(anyio.Path, race_method, disappear)
+
+        trigger = FileDeleteTrigger(filepath=str(p.resolve()), poke_interval=0.05)
+        task = asyncio.create_task(trigger.run().__anext__())
+        await asyncio.sleep(0.3)
+
+        # The trigger survived the race and is still polling, without firing.
+        assert task.done() is False
+
+        p.touch()
+        event = await asyncio.wait_for(task, timeout=5.0)
+        assert event.payload is True
+        assert p.exists() is False
+
+    @pytest.mark.asyncio
+    async def test_file_delete_trigger_propagates_other_os_errors(self, tmp_path, mocker):
+        p = tmp_path / "hello.txt"
+        p.touch()
+
+        async def denied(self, *args, **kwargs):
+            raise PermissionError(str(p))
+
+        mocker.patch.object(anyio.Path, "stat", denied)
+
+        trigger = FileDeleteTrigger(filepath=str(p.resolve()), poke_interval=0.05)
+        with pytest.raises(PermissionError):
+            await asyncio.wait_for(trigger.run().__anext__(), timeout=5.0)
+
 
 @pytest.mark.skipif(not AIRFLOW_V_3_0_PLUS, reason="Skip on Airflow < 3.0")
 class TestDirectoryFileDeleteTrigger:
