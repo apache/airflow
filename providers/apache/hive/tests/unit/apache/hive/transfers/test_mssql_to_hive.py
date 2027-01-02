@@ -17,6 +17,7 @@
 # under the License.
 from __future__ import annotations
 
+from pathlib import Path
 from unittest.mock import patch
 
 import pymssql
@@ -108,3 +109,19 @@ class TestMsSqlToHiveTransfer:
             recreate=mssql_to_hive_transfer.recreate,
             tblproperties=mssql_to_hive_transfer.tblproperties,
         )
+
+    @patch("airflow.providers.apache.hive.transfers.mssql_to_hive.MsSqlHook", autospec=True)
+    @patch("airflow.providers.apache.hive.transfers.mssql_to_hive.HiveCliHook", autospec=True)
+    def test_execute_loads_file_before_it_is_deleted(self, mock_hive_hook, mock_mssql_hook):
+        mock_conn = mock_mssql_hook.return_value.get_conn.return_value.__enter__.return_value
+        mock_cursor = mock_conn.cursor.return_value.__enter__.return_value
+        mock_cursor.description = [("id", pymssql.NUMBER.value), ("name", pymssql.STRING.value)]
+        mock_cursor.__iter__.return_value = iter([(1, "a"), (2, "b")])
+        loaded = []
+        mock_hive_hook.return_value.load_file.side_effect = lambda filepath, *args, **kwargs: loaded.append(
+            Path(filepath).read_text()
+        )
+
+        MsSqlToHiveOperator(**self.kwargs, delimiter=",").execute(context={})
+
+        assert loaded == ["1,a\n2,b\n"]

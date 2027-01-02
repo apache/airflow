@@ -113,10 +113,10 @@ class MsSqlToHiveOperator(BaseOperator):
     def execute(self, context: Context):
         mssql = MsSqlHook(mssql_conn_id=self.mssql_conn_id)
         self.log.info("Dumping Microsoft SQL Server query results to local file")
-        with mssql.get_conn() as conn:
-            with conn.cursor() as cursor:
-                cursor.execute(self.sql)
-                with NamedTemporaryFile(mode="w", encoding="utf-8") as tmp_file:
+        with NamedTemporaryFile(mode="w", encoding="utf-8") as tmp_file:
+            with mssql.get_conn() as conn:
+                with conn.cursor() as cursor:
+                    cursor.execute(self.sql)
                     csv_writer = csv.writer(tmp_file, delimiter=self.delimiter)
                     field_dict = {}
                     if cursor.description is not None:
@@ -124,7 +124,7 @@ class MsSqlToHiveOperator(BaseOperator):
                             col_position = f"Column{col_count}"
                             field_dict[col_position if field[0] == "" else field[0]] = self.type_map(field[1])
                     csv_writer.writerows(cursor)  # type:ignore[arg-type]
-                    tmp_file.flush()
+            tmp_file.flush()
 
             hive = HiveCliHook(hive_cli_conn_id=self.hive_cli_conn_id, auth=self.hive_auth)
             self.log.info("Loading file into Hive")
