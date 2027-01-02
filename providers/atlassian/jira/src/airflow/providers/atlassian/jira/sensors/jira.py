@@ -116,7 +116,13 @@ class JiraTicketSensor(JiraSensor):
             field_val = jira_result.get("fields", {}).get(self.field, None)
             if field_val is not None:
                 if isinstance(field_val, list):
-                    result = self.expected_value in field_val
+                    # Labels are plain strings, but fixVersions and components are lists of named objects.
+                    result = any(
+                        self.expected_value.lower() == (item.get("name") or "").lower()
+                        if isinstance(item, dict)
+                        else self.expected_value == item
+                        for item in field_val
+                    )
                 elif isinstance(field_val, str):
                     result = self.expected_value.lower() == field_val.lower()
                 elif isinstance(field_val, dict) and field_val.get("name", None):

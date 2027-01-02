@@ -78,3 +78,27 @@ class TestJiraSensor:
 
         assert mocked_jira_client.called
         assert mocked_jira_client.return_value.issue.called
+
+    @pytest.mark.parametrize(
+        ("field", "expected_value"),
+        [
+            pytest.param("fixVersions", "2.0", id="fix-version"),
+            pytest.param("components", "scheduler", id="component-ignoring-case"),
+        ],
+    )
+    def test_issue_field_with_list_of_objects(self, mocked_jira_client, field, expected_value):
+        mocked_jira_client.return_value.issue.return_value = {
+            "key": "TEST-1226",
+            "fields": {
+                "fixVersions": [{"id": "1", "name": "1.9"}, {"id": "2", "name": "2.0"}],
+                "components": [{"id": "3", "name": "Webserver"}, {"id": "4", "name": "Scheduler"}],
+            },
+        }
+        sensor = JiraTicketSensor(
+            task_id="object-list-field-test",
+            ticket_id="TEST-1226",
+            field=field,
+            expected_value=expected_value,
+        )
+
+        assert sensor.poke({}) is True
