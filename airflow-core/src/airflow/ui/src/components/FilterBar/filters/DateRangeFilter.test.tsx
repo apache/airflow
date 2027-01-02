@@ -348,6 +348,60 @@ describe("DateRangeFilter", () => {
     expect(onChange).toHaveBeenCalledTimes(1);
   });
 
+  it("keeps the calendar's end of day when editing the start time", async () => {
+    const onChange = vi.fn();
+    const startDate = "2024-01-15T00:00:12.345Z";
+    const endDate = "2024-01-15T14:59:59.999Z";
+    const picker = (value: DateRangeValue) => (
+      <TestWrapper selectedTimezone="Asia/Tokyo">
+        <DateRangeFilter {...defaultProps} filter={{ ...mockFilter, value }} onChange={onChange} />
+      </TestWrapper>
+    );
+    const { rerender } = render(picker({ endDate: "2024-01-16T00:00:00.000Z", startDate }));
+
+    await openPicker();
+    focusInput(getInputs().endDateInput);
+    fireEvent.click(screen.getByText("15"));
+    expect(onChange).toHaveBeenLastCalledWith({ endDate, startDate });
+    rerender(picker({ endDate, startDate }));
+    expect(getInputs().endTimeInput).toHaveValue("23:59");
+    await waitForNoError("Start date/time must be before end date/time");
+
+    changeTimeInput(getInputs().startTimeInput, "10:00");
+    await closePicker();
+
+    expect(onChange).toHaveBeenLastCalledWith({ endDate, startDate: "2024-01-15T01:00:00.000Z" });
+  });
+
+  it("keeps the precise start when editing the end date", async () => {
+    const onChange = vi.fn();
+    const value = { endDate: "2024-01-15T17:00:00.000Z", startDate: "2024-01-15T09:00:12.345Z" };
+
+    renderFilter({ ...defaultProps, filter: { ...mockFilter, value }, onChange });
+    await openPicker();
+    const { endDateInput } = getInputs();
+
+    changeDateInput(endDateInput, "2024/01/16");
+    triggerEnterKey(endDateInput);
+
+    expect(onChange).toHaveBeenLastCalledWith({ ...value, endDate: "2024-01-16T17:00:00.000Z" });
+  });
+
+  it("rejects an end time before the precise start within the same minute", async () => {
+    const onChange = vi.fn();
+    const value = { endDate: "2024-01-15T17:00:00.000Z", startDate: "2024-01-15T09:00:12.345Z" };
+
+    renderFilter({ ...defaultProps, filter: { ...mockFilter, value }, onChange });
+    await openPicker();
+    const { endTimeInput } = getInputs();
+
+    changeTimeInput(endTimeInput, "09:00");
+    triggerEnterKey(endTimeInput);
+
+    expect(onChange).not.toHaveBeenCalled();
+    await waitForError("Start date/time must be before end date/time");
+  });
+
   it("accepts a start time on the end date when the end time is empty", async () => {
     renderFilter();
     const { endDateInput, startDateInput, startTimeInput } = getInputs();

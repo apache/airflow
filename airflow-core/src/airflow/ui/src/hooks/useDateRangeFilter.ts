@@ -178,6 +178,21 @@ export const useDateRangeFilter = ({ onChange, translate, value }: UseDateRangeF
     validationErrors: [],
   }));
 
+  const resolveBound = (inputs: DateRangeEditingState["inputs"], field: "end" | "start") => {
+    const date = inputs[field];
+    const time = inputs[`${field}Time`];
+    const current = field === "start" ? startDateValue : endDateValue;
+
+    // The inputs only show minutes. Keep the original seconds and milliseconds on an untouched bound.
+    if (current && date === formatInputDate(current) && time === formatInputTime(current)) {
+      return value[`${field}Date`];
+    }
+
+    return (
+      combineDateAndTime(date, time, { endOfDay: field === "end", timezone: selectedTimezone }) || undefined
+    );
+  };
+
   const validateInputs = (inputs: DateRangeEditingState["inputs"]): Array<ValidationError> => {
     const errors: Array<ValidationError> = [];
 
@@ -213,22 +228,13 @@ export const useDateRangeFilter = ({ onChange, translate, value }: UseDateRangeF
       Boolean(inputs.start) &&
       Boolean(inputs.end) &&
       validateDateInput(inputs.start) &&
-      validateDateInput(inputs.end)
+      validateDateInput(inputs.end) &&
+      !validateDateRange(resolveBound(inputs, "start"), resolveBound(inputs, "end"))
     ) {
-      const startDateTime = combineDateAndTime(inputs.start, inputs.startTime, {
-        timezone: selectedTimezone,
+      errors.push({
+        field: "range",
+        message: translate("components:dateRangeFilter.validation.startBeforeEnd"),
       });
-      const endDateTime = combineDateAndTime(inputs.end, inputs.endTime, {
-        endOfDay: true,
-        timezone: selectedTimezone,
-      });
-
-      if (Boolean(startDateTime) && Boolean(endDateTime) && !validateDateRange(startDateTime, endDateTime)) {
-        errors.push({
-          field: "range",
-          message: translate("components:dateRangeFilter.validation.startBeforeEnd"),
-        });
-      }
     }
 
     return errors;
@@ -280,26 +286,19 @@ export const useDateRangeFilter = ({ onChange, translate, value }: UseDateRangeF
     }
 
     onChange({ endDate: newEndDate, startDate: newStartDate });
-    setEditingState((prev) => {
-      // Update inputs to reflect the new date values
-      const newInputs = {
-        ...prev.inputs,
-        end: newEndDate === undefined ? "" : dayjs(newEndDate).tz(selectedTimezone).format(DATE_INPUT_FORMAT),
-        start:
-          newStartDate === undefined
-            ? ""
-            : dayjs(newStartDate).tz(selectedTimezone).format(DATE_INPUT_FORMAT),
-      };
-      // Revalidate with the new inputs
-      const validationErrors = validateInputs(newInputs);
+    const start = isValidDateValue(newStartDate) ? dayjs(newStartDate) : undefined;
+    const end = isValidDateValue(newEndDate) ? dayjs(newEndDate) : undefined;
 
-      return {
-        ...prev,
-        currentMonth: clickedDate,
-        inputs: newInputs,
-        selectionTarget: nextTarget,
-        validationErrors,
-      };
+    setEditingState({
+      currentMonth: clickedDate,
+      inputs: {
+        end: formatInputDate(end),
+        endTime: formatInputTime(end),
+        start: formatInputDate(start),
+        startTime: formatInputTime(start),
+      },
+      selectionTarget: nextTarget,
+      validationErrors: [],
     });
   };
 
@@ -330,16 +329,9 @@ export const useDateRangeFilter = ({ onChange, translate, value }: UseDateRangeF
       return;
     }
 
-    const nextStartDate = combineDateAndTime(inputs.start, inputs.startTime, {
-      timezone: selectedTimezone,
-    });
-    const nextEndDate = combineDateAndTime(inputs.end, inputs.endTime, {
-      endOfDay: true,
-      timezone: selectedTimezone,
-    });
     const nextValue = {
-      endDate: nextEndDate || undefined,
-      startDate: nextStartDate || undefined,
+      endDate: resolveBound(inputs, "end"),
+      startDate: resolveBound(inputs, "start"),
     };
 
     if (
