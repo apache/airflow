@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import datetime
 
+import attrs
 from dateutil.relativedelta import relativedelta
 
 from airflow.sdk.bases.timetable import BaseTimetable
@@ -27,6 +28,7 @@ from airflow.sdk.definitions.timetables._delta import DeltaMixin
 Delta = datetime.timedelta | relativedelta
 
 
+@attrs.define
 class CronDataIntervalTimetable(CronMixin, BaseTimetable):
     """
     Timetable that schedules data intervals with a cron expression.
@@ -41,9 +43,22 @@ class CronDataIntervalTimetable(CronMixin, BaseTimetable):
     Using this class is equivalent to supplying a cron expression dire
 
     Don't pass ``@once`` in here; use ``OnceTimetable`` instead.
+
+    *run_immediately* controls whether, on the first run or right after an
+    unpause, the most recently completed interval is scheduled immediately,
+    or whether Airflow waits for the next one.
+
+    * If *True* (default, preserves old behavior), always schedule the most
+      recent completed interval immediately.
+    * If *False*, never schedule it immediately -- wait for the next interval.
+    * If a ``timedelta``, schedule it immediately only if that interval's end
+      is within the timedelta of now.
     """
 
+    run_immediately: bool | datetime.timedelta = attrs.field(kw_only=True, default=True)
 
+
+@attrs.define
 class DeltaDataIntervalTimetable(DeltaMixin, BaseTimetable):
     """
     Timetable that schedules data intervals with a time delta.
@@ -51,4 +66,16 @@ class DeltaDataIntervalTimetable(DeltaMixin, BaseTimetable):
     This corresponds to ``schedule=<delta>``, where ``<delta>`` is
     either a ``datetime.timedelta`` or ``dateutil.relativedelta.relativedelta``
     instance.
+
+    *run_immediately* controls whether, on the first run or right after an
+    unpause, the most recently completed interval is scheduled immediately,
+    or whether Airflow waits for the next one.
+
+    * If *True* (default, preserves old behavior), always schedule the most
+      recent completed interval immediately.
+    * If *False*, never schedule it immediately -- wait for the next interval.
+    * If a ``timedelta``, schedule it immediately only if that interval's end
+      is within the timedelta of now.
     """
+
+    run_immediately: bool | datetime.timedelta = attrs.field(kw_only=True, default=True)

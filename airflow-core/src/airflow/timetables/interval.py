@@ -42,12 +42,19 @@ class _DataIntervalTimetable(Timetable):
     instance), and schedule a DagRun at the end of each interval.
     """
 
-    def _skip_to_latest(self, earliest: DateTime | None) -> DateTime:
+    def _skip_to_latest(
+        self, earliest: DateTime | None, last_automated_data_interval: DataInterval | None
+    ) -> DateTime:
         """
         Bound the earliest time a run can be scheduled.
 
         This is called when ``catchup=False``. See docstring of subclasses for
         exact skipping behaviour of a schedule.
+
+        ``last_automated_data_interval`` distinguishes a normal, on-schedule
+        parse (the next due interval directly follows the last run) from a
+        real gap after a pause. ``run_immediately`` only applies in the gap
+        case; a normal re-parse must never skip an on-time run.
         """
         raise NotImplementedError()
 
@@ -91,7 +98,7 @@ class _DataIntervalTimetable(Timetable):
     ) -> DagRunInfo | None:
         earliest = restriction.earliest
         if not restriction.catchup:
-            earliest = self._skip_to_latest(earliest)
+            earliest = self._skip_to_latest(earliest, last_automated_data_interval)
         elif earliest is not None:
             earliest = self._align_to_next(earliest)
         if last_automated_data_interval is None:
@@ -143,18 +150,50 @@ class CronDataIntervalTimetable(CronMixin, _DataIntervalTimetable):
     when determining the next/previous time.
 
     Don't pass ``@once`` in here; use ``OnceTimetable`` instead.
+
+    *run_immediately* controls whether, on the first run or right after an
+    unpause, the most recently completed interval is scheduled immediately,
+    or whether Airflow waits for the next one.
+
+    * If *True* (default, preserves old behavior), always schedule the most
+      recent completed interval immediately.
+    * If *False*, never schedule it immediately -- wait for the next interval.
+    * If a ``timedelta``, schedule it immediately only if that interval's end
+      is within the timedelta of now.
     """
+
+    def __init__(
+        self,
+        cron: str,
+        timezone,
+        *,
+        run_immediately: bool | datetime.timedelta = True,
+    ) -> None:
+        super().__init__(cron, timezone)
+        self._run_immediately = run_immediately
 
     @classmethod
     def deserialize(cls, data: dict[str, Any]) -> Timetable:
-        return cls(data["expression"], parse_timezone(data["timezone"]))
+        from airflow.serialization.decoders import decode_run_immediately
+
+        return cls(
+            data["expression"],
+            parse_timezone(data["timezone"]),
+            run_immediately=decode_run_immediately(data.get("run_immediately", True)),
+        )
 
     def serialize(self) -> dict[str, Any]:
-        from airflow.serialization.encoders import encode_timezone
+        from airflow.serialization.encoders import encode_run_immediately, encode_timezone
 
-        return {"expression": self._expression, "timezone": encode_timezone(self._timezone)}
+        return {
+            "expression": self._expression,
+            "timezone": encode_timezone(self._timezone),
+            "run_immediately": encode_run_immediately(self._run_immediately),
+        }
 
-    def _skip_to_latest(self, earliest: DateTime | None) -> DateTime:
+    def _skip_to_latest(
+        self, earliest: DateTime | None, last_automated_data_interval: DataInterval | None
+    ) -> DateTime:
         """
         Bound the earliest time a run can be scheduled.
 
@@ -169,14 +208,41 @@ class CronDataIntervalTimetable(CronMixin, _DataIntervalTimetable):
         last_start = self._get_prev(current_time)
         next_start = self._get_next(last_start)
         if next_start == current_time:  # Current time is on interval boundary.
-            new_start = last_start
+            latest_start = last_start
         elif next_start > current_time:  # Current time is between boundaries.
-            new_start = self._get_prev(last_start)
+            latest_start = self._get_prev(last_start)
         else:
             raise ValueError("next schedule shouldn't be earlier")
-        if earliest is None:
-            return new_start
-        return max(new_start, self._align_to_next(earliest))
+
+        if earliest is not None:
+            latest_start = max(latest_start, self._align_to_next(earliest))
+
+        if (
+            last_automated_data_interval is not None
+            and self._align_to_prev(last_automated_data_interval.end) >= latest_start
+        ):
+            # No gap: the next due interval directly follows the last run.
+            # This is a normal, on-schedule parse, not a resume-after-pause.
+            # run_immediately must not apply here, or a routine re-parse a
+            # few seconds after the tick would wrongly skip an on-time run.
+            return latest_start
+
+        return self._apply_run_immediately(latest_start)
+
+    def _apply_run_immediately(self, latest_start: DateTime) -> DateTime:
+        """Gate ``latest_start`` (the most recently completed interval) behind run_immediately."""
+        if self._run_immediately is True:  # Check exactly for True; timedeltas evaluate truthy too.
+            return latest_start
+        if self._run_immediately is False:  # Explicit False: always defer, no grace buffer.
+            return self._get_next(latest_start)
+
+        # isinstance(self._run_immediately, datetime.timedelta): explicit grace buffer.
+        fire_time = self._get_next(latest_start)
+        current_time = coerce_datetime(utcnow())
+        gap_to_past = current_time - fire_time
+        if gap_to_past <= self._run_immediately:
+            return latest_start
+        return fire_time  # Defer to the next interval instead.
 
     def infer_manual_data_interval(self, *, run_after: DateTime) -> DataInterval:
         # Get the last complete period before run_after, e.g. if a DAG run is
@@ -193,26 +259,47 @@ class DeltaDataIntervalTimetable(DeltaMixin, _DataIntervalTimetable):
     This corresponds to ``schedule=<delta>``, where ``<delta>`` is
     either a ``datetime.timedelta`` or ``dateutil.relativedelta.relativedelta``
     instance.
+
+    *run_immediately* controls whether, on the first run or right after an
+    unpause, the most recently completed interval is scheduled immediately,
+    or whether Airflow waits for the next one.
+
+    * If *True* (default, preserves old behavior), always schedule the most
+      recent completed interval immediately.
+    * If *False*, never schedule it immediately -- wait for the next interval.
+    * If a ``timedelta``, schedule it immediately only if that interval's end
+      is within the timedelta of now.
     """
+
+    def __init__(
+        self,
+        delta: Delta,
+        *,
+        run_immediately: bool | datetime.timedelta = True,
+    ) -> None:
+        super().__init__(delta)
+        self._run_immediately = run_immediately
 
     @classmethod
     def deserialize(cls, data: dict[str, Any]) -> Timetable:
-        from airflow.serialization.decoders import decode_relativedelta
+        from airflow.serialization.decoders import decode_relativedelta, decode_run_immediately
 
-        delta = data["delta"]
-        if isinstance(delta, dict):
-            return cls(decode_relativedelta(delta))
-        return cls(datetime.timedelta(seconds=delta))
+        delta_data = data["delta"]
+        if isinstance(delta_data, dict):
+            delta = decode_relativedelta(delta_data)
+        else:
+            delta = datetime.timedelta(seconds=delta_data)
+        return cls(delta, run_immediately=decode_run_immediately(data.get("run_immediately", True)))
 
     def serialize(self) -> dict[str, Any]:
-        from airflow.serialization.encoders import encode_relativedelta
+        from airflow.serialization.encoders import encode_relativedelta, encode_run_immediately
 
         delta: Any
         if isinstance(self._delta, datetime.timedelta):
             delta = self._delta.total_seconds()
         else:
             delta = encode_relativedelta(self._delta)
-        return {"delta": delta}
+        return {"delta": delta, "run_immediately": encode_run_immediately(self._run_immediately)}
 
     @staticmethod
     def _relativedelta_in_seconds(delta: relativedelta) -> int:
@@ -253,7 +340,9 @@ class DeltaDataIntervalTimetable(DeltaMixin, _DataIntervalTimetable):
         rounded_dt = dt_in_seconds - (dt_in_seconds % delta_in_seconds)
         return DateTime.fromtimestamp(rounded_dt, tz=dt.tzinfo)
 
-    def _skip_to_latest(self, earliest: DateTime | None) -> DateTime:
+    def _skip_to_latest(
+        self, earliest: DateTime | None, last_automated_data_interval: DataInterval | None
+    ) -> DateTime:
         """
         Bound the earliest time a run can be scheduled.
 
@@ -263,10 +352,38 @@ class DeltaDataIntervalTimetable(DeltaMixin, _DataIntervalTimetable):
         This is slightly different from the cron version at terminal values.
         """
         now = coerce_datetime(utcnow())
-        new_start = self._get_prev(self._round(now, earliest or now))
-        if earliest is None:
-            return new_start
-        return max(new_start, earliest)
+        rounded_now = self._round(now, earliest or now)  # most recent completed interval end <= now
+        latest_start = self._get_prev(rounded_now)
+        fire_time = rounded_now
+
+        if earliest is not None and latest_start < earliest:
+            latest_start = earliest
+            fire_time = self._get_next(latest_start)
+
+        if (
+            last_automated_data_interval is not None
+            and self._align_to_prev(last_automated_data_interval.end) >= latest_start
+        ):
+            # No gap: the next due interval directly follows the last run.
+            # This is a normal, on-schedule parse, not a resume-after-pause.
+            # run_immediately must not apply here, or a routine re-parse a
+            # few seconds after the tick would wrongly skip an on-time run.
+            return latest_start
+
+        return self._apply_run_immediately(fire_time, latest_start)
+
+    def _apply_run_immediately(self, fire_time: DateTime, latest_start: DateTime) -> DateTime:
+        if self._run_immediately is True:  # Check exactly for True; timedeltas evaluate truthy too.
+            return latest_start
+        if self._run_immediately is False:  # Explicit False: always defer, no grace buffer.
+            return fire_time
+
+        # isinstance(self._run_immediately, datetime.timedelta): explicit grace buffer.
+        now = coerce_datetime(utcnow())
+        gap_to_past = now - fire_time
+        if gap_to_past <= self._run_immediately:
+            return latest_start
+        return fire_time  # Defer to the next interval instead.
 
     def infer_manual_data_interval(self, run_after: DateTime) -> DataInterval:
         return DataInterval(start=self._get_prev(run_after), end=run_after)

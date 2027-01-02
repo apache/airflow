@@ -621,7 +621,7 @@ class TestStringifiedDAGs:
                 cron_timetable("0 0 * * *"),
                 {
                     "__type": "airflow.timetables.interval.CronDataIntervalTimetable",
-                    "__var": {"expression": "0 0 * * *", "timezone": "UTC"},
+                    "__var": {"expression": "0 0 * * *", "timezone": "UTC", "run_immediately": True},
                 },
             ),
             (
