@@ -37,12 +37,14 @@ from pydantic_ai.usage import RunUsage
 from airflow.providers.common.ai.tools import AirflowTool, ToolCallError, ToolResult
 from airflow.providers.common.ai.tools._from_toolset import (
     RetryCount,
+    _contains_tool_return,
     airflow_tools_from_toolset,
     retry_count_restorer,
     tool_call_scope,
 )
 from airflow.providers.common.ai.toolsets.hook import HookToolset
 from airflow.providers.common.ai.toolsets.sql import SQLToolset
+from airflow.providers.common.ai.utils.toolset_base import MaskingToolset
 
 from unit.common.ai.sqlite_connection import sqlite_connection
 from unit.common.ai.toolsets.test_sql import _make_mock_db_hook
@@ -241,6 +243,57 @@ class TestToolReturnResult:
             "put any text it needs in return_value"
             for name in ("first", "second")
         ]
+
+    @pytest.mark.parametrize(
+        "outcome",
+        [
+            pytest.param(["ok", ToolReturn(return_value="ok")], id="list"),
+            pytest.param({"row": ToolReturn(return_value="ok")}, id="dict-value"),
+            pytest.param((ToolReturn(return_value="ok"),), id="tuple"),
+            pytest.param(ToolReturn(return_value=ToolReturn(return_value="ok")), id="return-value"),
+            pytest.param(
+                ToolReturn(return_value={"rows": [("a", ToolReturn(return_value="ok"))]}), id="deep"
+            ),
+        ],
+    )
+    def test_a_tool_return_inside_another_value_fails_the_call(self, outcome):
+        step = _scripted(outcome)
+
+        with pytest.raises(
+            ToolCallError, match="step failed: TypeError: returned a ToolReturn inside another value"
+        ):
+            asyncio.run(step.call({}))
+
+    @pytest.mark.enable_redact
+    def test_a_nested_tool_return_is_found_after_masking_without_repeating_it(self, registered_secret):
+        def step() -> list:
+            """Return rows carrying application data."""
+            return [ToolReturn(return_value="ok", metadata=[registered_secret, "app-only-data"])]
+
+        toolset = MaskingToolset(wrapped=FunctionToolset([step]))
+        tool = airflow_tools_from_toolset(toolset)[0]
+
+        with pytest.raises(ToolCallError, match="returned a ToolReturn inside another value") as caught:
+            asyncio.run(tool.call({}))
+
+        assert registered_secret not in str(caught.value)
+        assert "app-only-data" not in str(caught.value)
+
+    def test_a_value_that_contains_itself_is_still_handed_on(self):
+        rows: list = ["ok"]
+        rows.append(rows)
+        step = _scripted(rows)
+
+        result = asyncio.run(step.call({}))
+
+        assert result.content == ["ok", "<circular reference>"]
+
+    def test_searching_a_deeply_nested_value_does_not_exhaust_the_stack(self):
+        value: list | str = "ok"
+        for _ in range(600):
+            value = [value]
+
+        assert _contains_tool_return(value, set()) is False
 
 
 class TestRetryBudget:

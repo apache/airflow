@@ -137,7 +137,9 @@ def airflow_tools_from_toolset(toolset: AbstractToolset[Any], *, deps: Any = Non
     error results, bounded by the tool's ``max_retries``, and ``ToolFailed`` becomes an
     error result without using up that budget. Anything else raised by the toolset
     propagates. Tools the toolset marks ``sequential`` run one at a time, in the order
-    the calls were made, as they do in a pydantic-ai run.
+    the calls were made, as they do in a pydantic-ai run. A call fails when the value the
+    toolset returns holds a ``ToolReturn`` in a list, a dict, a tuple or another
+    ``ToolReturn``'s ``return_value``.
 
     Outside a pydantic-ai run there is no live ``RunContext``, so an inert one with a
     placeholder model is passed. That is enough for toolsets whose ``call_tool`` ignores
@@ -385,6 +387,20 @@ class _RetryBudget:
             self._failures = count["failures"]
 
 
+def _contains_tool_return(value: object, seen: set[int]) -> bool:
+    if isinstance(value, ToolReturn):
+        return True
+    # Fields of dataclasses and Pydantic models are deliberately not searched.
+    if not isinstance(value, (dict, list, tuple)) or id(value) in seen:
+        return False
+    seen.add(id(value))
+    # A plain loop, not any(), which uses more of the stack per level of nesting.
+    for item in value.values() if isinstance(value, dict) else value:
+        if _contains_tool_return(item, seen):
+            return True
+    return False
+
+
 def _as_airflow_tool(
     toolset: AbstractToolset[Any],
     name: str,
@@ -447,6 +463,11 @@ def _as_airflow_tool(
                     name,
                 )
             result = result.return_value
+        if _contains_tool_return(result, set()):
+            raise TypeError(
+                "returned a ToolReturn inside another value, which would show its metadata to the model. "
+                "Return the ToolReturn itself, or put only what the model should see in the value."
+            )
         return ToolResult(content=result)
 
     async def function(arguments: dict[str, Any]) -> ToolResult:
