@@ -61,7 +61,9 @@ def _completed(returncode: int = 0, stdout: str = "", stderr: str = "") -> subpr
     ],
 )
 def test_find_retired_packages(script, name, retired):
-    found = script.find_retired_packages([name], "airflow", {"main", "v3-4-test"}, {"3.11", "3.12"})
+    found = script.find_retired_packages(
+        [name], "airflow", {"main": {"3.11", "3.12"}, "v3-4-test": {"3.11", "3.12"}}
+    )
 
     assert found == ([name] if retired else [])
 
@@ -78,7 +80,7 @@ def test_find_retired_packages(script, name, retired):
 def test_only_narrows_the_retired_packages(script, only, expected):
     names = ["airflow/main/ci/python3.11", "airflow/main/ci/python3.10", "airflow/v2-2-test/ci/python3.7"]
 
-    assert script.find_retired_packages(names, "airflow", {"main"}, {"3.11"}, only) == expected
+    assert script.find_retired_packages(names, "airflow", {"main": {"3.11"}}, only) == expected
 
 
 def test_dry_run_deletes_nothing(script, monkeypatch, capsys):
@@ -173,3 +175,71 @@ def test_refuses_to_run_without_anything_to_keep(script, monkeypatch, keep):
         assert script.main() == 1
 
     gh.assert_not_called()
+
+
+def _run_keeping_supported_versions(script, monkeypatch, constants, keep_python="all"):
+    """Run the script with ``constants`` as global_constants.py of each branch; return the deleted names."""
+    monkeypatch.setenv("GITHUB_REPOSITORY", "apache/airflow")
+    monkeypatch.setattr(
+        sys, "argv", ["script", "--keep-branches", "main v3-4-test", "--keep-python", keep_python]
+    )
+    packages = [
+        f"airflow/{branch}/ci/python{python}"
+        for branch in ("main", "v3-4-test", "v3-3-test")
+        for python in ("3.10", "3.11", "3.12")
+    ]
+    deleted = []
+
+    def gh_api(args):
+        if args[0] == "--paginate":
+            return _completed(stdout="\n".join(packages))
+        if args[0] == "-X":
+            deleted.append(args[-1].rsplit("/", 1)[1].replace("%2F", "/"))
+            return _completed()
+        path, branch = args[-1].split("?ref=")
+        assert path == "/repos/apache/airflow/contents/dev/breeze/src/airflow_breeze/global_constants.py"
+        if constants[branch] is None:
+            return _completed(returncode=1, stderr="Not Found (HTTP 404)")
+        return _completed(stdout=constants[branch])
+
+    with mock.patch.object(script, "_gh_api", autospec=True, side_effect=gh_api):
+        return script.main(), sorted(deleted)
+
+
+@pytest.mark.parametrize(
+    ("keep_python", "deleted_from_kept_branches"),
+    [
+        pytest.param(
+            "all", ["main/ci/python3.10", "main/ci/python3.11", "v3-4-test/ci/python3.10"], id="all"
+        ),
+        pytest.param("all 3.10", ["main/ci/python3.11"], id="all-and-a-listed-version"),
+    ],
+)
+def test_all_keeps_the_versions_each_branch_supports(
+    script, monkeypatch, keep_python, deleted_from_kept_branches
+):
+    constants = {
+        "main": 'X = ["3.10"]\nALLOWED_PYTHON_MAJOR_MINOR_VERSIONS = ["3.12", "3.13"]\n',
+        "v3-4-test": 'ALLOWED_PYTHON_MAJOR_MINOR_VERSIONS: list[str] = [\n    "3.11",\n    "3.12",\n]\n',
+    }
+
+    result, deleted = _run_keeping_supported_versions(script, monkeypatch, constants, keep_python)
+
+    assert result == 0
+    retired_branch = [f"v3-3-test/ci/python{python}" for python in ("3.10", "3.11", "3.12")]
+    assert deleted == [f"airflow/{name}" for name in sorted([*deleted_from_kept_branches, *retired_branch])]
+
+
+@pytest.mark.parametrize(
+    "unreadable",
+    [
+        pytest.param(None, id="missing-file"),
+        pytest.param("ALL_VERSIONS = ['3.11']\n", id="no-constant"),
+        pytest.param("ALLOWED_PYTHON_MAJOR_MINOR_VERSIONS = []\n", id="no-versions"),
+    ],
+)
+def test_deletes_nothing_when_supported_versions_are_unknown(script, monkeypatch, capsys, unreadable):
+    constants = {"main": "ALLOWED_PYTHON_MAJOR_MINOR_VERSIONS = ['3.12']\n", "v3-4-test": unreadable}
+
+    assert _run_keeping_supported_versions(script, monkeypatch, constants) == (1, [])
+    assert "Refusing to run." in capsys.readouterr().out

@@ -20,12 +20,11 @@
 # dependencies = []
 # ///
 """
-Keep the defaults of the "Delete retired image packages" workflow in sync.
+Keep the ``keep-branches`` default of the "Delete retired image packages" workflow in sync.
 
-A run with the defaults must never delete images that CI still builds, so its ``keep-branches``
-default lists every maintained branch, which is every branch with a
-``scheduled-upgrade-check-<branch>.yml`` workflow, and its ``keep-python`` default lists
-ALLOWED_PYTHON_MAJOR_MINOR_VERSIONS from global_constants.py.
+A run with the defaults must never delete images that CI still builds, so the default lists every
+maintained branch, which is every branch with a ``scheduled-upgrade-check-<branch>.yml`` workflow.
+The run reads the Python versions to keep from those branches.
 """
 
 from __future__ import annotations
@@ -34,7 +33,7 @@ import re
 import sys
 from pathlib import Path
 
-from common_prek_utils import AIRFLOW_ROOT_PATH, read_allowed_python_major_minor_versions
+from common_prek_utils import AIRFLOW_ROOT_PATH
 
 WORKFLOWS_PATH = AIRFLOW_ROOT_PATH / ".github" / "workflows"
 WORKFLOW_PATH = WORKFLOWS_PATH / "delete-retired-image-packages.yml"
@@ -66,11 +65,10 @@ def set_input_default(text: str, input_name: str, value: str) -> str:
 def main() -> int:
     original = WORKFLOW_PATH.read_text()
     updated = set_input_default(original, "keep-branches", " ".join(find_maintained_branches(WORKFLOWS_PATH)))
-    updated = set_input_default(updated, "keep-python", " ".join(read_allowed_python_major_minor_versions()))
     if updated == original:
         return 0
     WORKFLOW_PATH.write_text(updated)
-    print(f"Updated the keep defaults in {WORKFLOW_PATH.relative_to(AIRFLOW_ROOT_PATH)}.")
+    print(f"Updated the kept branches in {WORKFLOW_PATH.relative_to(AIRFLOW_ROOT_PATH)}.")
     return 1
 
 

@@ -77,8 +77,5 @@ def test_workflow_defaults_are_in_sync():
     expected = hook.set_input_default(
         text, "keep-branches", " ".join(hook.find_maintained_branches(hook.WORKFLOWS_PATH))
     )
-    expected = hook.set_input_default(
-        expected, "keep-python", " ".join(hook.read_allowed_python_major_minor_versions())
-    )
 
     assert text == expected, "run 'prek run update-retired-image-packages-defaults --all-files'"

@@ -642,18 +642,19 @@ version is not in `keep-python`:
 | Input           | Default               | Meaning                                                                                   |
 |-----------------|-----------------------|-------------------------------------------------------------------------------------------|
 | `keep-branches` | `main v3-4-test`      | Branches whose images are kept: every branch that is still maintained.                    |
-| `keep-python`   | `3.11 3.12 3.13 3.14` | Python versions whose images are kept, on the kept branches.                              |
+| `keep-python`   | `all`                 | Python versions whose images are kept, on the kept branches; `all`: those each branch supports. |
 | `only`          | *(empty)*             | Glob patterns to delete just some of the retired packages, e.g. `airflow/v2-*`; empty deletes them all. |
 | `parallel`      | `4`                   | How many packages are deleted at once.                                                    |
 | `dry-run`       | `true`                | Only list the packages that would be deleted.                                             |
 
-A run with the defaults must never delete images that CI still uses, so the
-`update-retired-image-packages-defaults` prek hook keeps both defaults in sync: `keep-branches`
-lists `main` and every branch with a `scheduled-upgrade-check-<branch>.yml` workflow, and
-`keep-python` lists `ALLOWED_PYTHON_MAJOR_MINOR_VERSIONS` from
-`dev/breeze/src/airflow_breeze/global_constants.py` on `main`. A kept branch keeps only the
-Python versions in `keep-python`, so when a maintained branch still supports a Python version that
-`main` dropped, add that version to `keep-python` for the run.
+A run with the defaults never deletes images that CI still uses. `keep-branches` lists `main` and every
+branch with a `scheduled-upgrade-check-<branch>.yml` workflow; the
+`update-retired-image-packages-defaults` prek hook keeps it in sync. `all` in `keep-python` stands for
+the versions that each kept branch supports itself: the run reads `ALLOWED_PYTHON_MAJOR_MINOR_VERSIONS`
+from `dev/breeze/src/airflow_breeze/global_constants.py` of that branch, and stops without deleting
+anything when it cannot. So when `main` drops a Python version that a release branch still supports,
+only the images of `main` are deleted. Versions listed next to `all`, or instead of it, are kept on
+every kept branch.
 
 The workflow stops without deleting anything when a branch or Python version to keep matches no image
 package, because a misspelled or comma-separated value would not protect the images it was meant to
@@ -667,7 +668,7 @@ values to keep to every run: a run without them uses the defaults, and can delet
 run kept.
 
 ```bash
-keep=(-f keep-branches="main v3-4-test" -f keep-python="3.11 3.12 3.13 3.14")
+keep=(-f keep-branches="main v3-4-test" -f keep-python=all)
 gh workflow run delete-retired-image-packages.yml -R apache/airflow "${keep[@]}"
 gh workflow run delete-retired-image-packages.yml -R apache/airflow "${keep[@]}" \
   -f only="airflow/v2-11-test/ci/python3.12" -f dry-run=false

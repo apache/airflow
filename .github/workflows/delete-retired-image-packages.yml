@@ -29,9 +29,9 @@ on:  # yamllint disable-line rule:truthy
         type: string
         default: "main v3-4-test"
       keep-python:
-        description: "Space-separated Python versions whose images are kept"
+        description: "Space-separated Python versions whose images are kept (all: those each branch supports)"
         type: string
-        default: "3.11 3.12 3.13 3.14"
+        default: "all"
       only:
         description: "Space-separated globs to delete only some packages, e.g. 'airflow/v2-*' (empty: all)"
         type: string
