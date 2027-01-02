@@ -43,9 +43,8 @@ Docker Desktop
 - **Docker context**: Recent versions of Docker Desktop are by default configured to use ``desktop-linux``
   docker context that uses a docker socket created in the user home directory. Older versions (and plain
   Docker Engine) use ``/var/run/docker.sock`` and the ``default`` context. Lightweight engines such as
-  Colima create a ``colima`` context. Breeze tries to pick a suitable context automatically, but a leftover
-  ``desktop-linux`` context after quitting Docker Desktop can still win even when Colima is the running
-  engine.
+  Colima create a ``colima`` context. Breeze picks a suitable context automatically and skips contexts whose
+  Unix socket does not accept connections, such as a leftover ``desktop-linux`` context.
 
   To point Breeze at a specific Docker socket (for example Colima), set ``DOCKER_HOST`` or pass
   ``--docker-host``::

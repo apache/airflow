@@ -36,6 +36,7 @@ from airflow_breeze.params.build_ci_params import BuildCiParams
 from airflow_breeze.params.build_prod_params import BuildProdParams
 from airflow_breeze.utils import docker_command_utils
 from airflow_breeze.utils.docker_command_utils import (
+    _is_context_reachable,
     autodetect_docker_context,
     check_docker_compose_version,
     check_docker_is_running,
@@ -447,7 +448,12 @@ def _fake_ctx_output(*names: str) -> str:
         ),
     ],
 )
-def test_autodetect_docker_context(context_output: str, selected_context: str, console_output: str):
+@mock.patch(
+    "airflow_breeze.utils.docker_command_utils._is_context_reachable", autospec=True, return_value=True
+)
+def test_autodetect_docker_context(
+    mock_is_reachable, context_output: str, selected_context: str, console_output: str
+):
     with mock.patch("airflow_breeze.utils.docker_command_utils.run_command") as mock_run_command:
         mock_run_command.return_value.returncode = 0
         mock_run_command.return_value.stdout = context_output
@@ -455,6 +461,45 @@ def test_autodetect_docker_context(context_output: str, selected_context: str, c
             assert autodetect_docker_context() == selected_context
             mock_console_print.assert_called_once()
             assert console_output in mock_console_print.call_args[0][0]
+
+
+@pytest.mark.parametrize(
+    ("context_names", "reachable_names", "selected_context"),
+    [
+        (("colima", "default"), ("colima",), "colima"),
+        (("colima", "default", "desktop-linux"), ("colima",), "colima"),
+        (("colima", "desktop-linux"), ("colima", "desktop-linux"), "desktop-linux"),
+    ],
+)
+def test_autodetect_docker_context_skips_unreachable(
+    context_names: tuple[str, ...], reachable_names: tuple[str, ...], selected_context: str
+):
+    reachable = {f"unix://{name}" for name in reachable_names}
+    with (
+        mock.patch(
+            "airflow_breeze.utils.docker_command_utils.run_command", autospec=True
+        ) as mock_run_command,
+        mock.patch(
+            "airflow_breeze.utils.docker_command_utils._is_context_reachable",
+            autospec=True,
+            side_effect=reachable.__contains__,
+        ),
+        mock.patch("airflow_breeze.utils.docker_command_utils.console_print", autospec=True),
+    ):
+        mock_run_command.return_value.returncode = 0
+        mock_run_command.return_value.stdout = _fake_ctx_output(*context_names)
+        assert autodetect_docker_context() == selected_context
+
+
+@pytest.mark.parametrize(
+    ("endpoint", "expected"),
+    [
+        ("unix:///nonexistent/docker.sock", False),
+        ("tcp://127.0.0.1:2375", True),
+    ],
+)
+def test_is_context_reachable(endpoint: str, expected: bool):
+    assert _is_context_reachable(endpoint) is expected
 
 
 SOCKET_INFO = json.dumps(
