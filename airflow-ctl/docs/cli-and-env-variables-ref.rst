@@ -28,6 +28,20 @@ airflowctl has a very rich command line interface that allows for
 many types of operation on a Dag, starting services, and supporting
 development and testing.
 
+For commands such as ``connections create`` and ``pools create``, you can supply
+required text and numeric fields in the order shown in ``--help``. You can
+also use named options for some or all of those fields. Each command below
+creates the same connection.
+
+.. code-block:: bash
+
+    airflowctl connections create warehouse postgres --host db.example.com
+    airflowctl connections create warehouse --conn-type postgres --host db.example.com
+    airflowctl connections create --connection-id warehouse --conn-type postgres --host db.example.com
+
+Positional values always start at the first field. Supply each field once
+and use named options for optional fields.
+
 .. note::
     For more information on usage CLI, see :doc:`cli-and-env-variables-ref`
 
