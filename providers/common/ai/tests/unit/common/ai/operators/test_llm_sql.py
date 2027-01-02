@@ -2120,6 +2120,19 @@ class TestLLMSQLQueryOperatorApproval:
 
         assert result == "SELECT id, name FROM users LIMIT 10"
 
+    def test_execute_complete_strips_markdown_fences_from_modified_sql(self):
+        """Reviewer edits are normalized the same way as the model's SQL before validation and XCom."""
+        op = LLMSQLQueryOperator(task_id="t", prompt="p", llm_conn_id="c", allow_modifications=True)
+        event = {
+            "chosen_options": ["Approve"],
+            "responded_by_user": {"id": "u1", "name": "dba"},
+            "params_input": {"output": "```sql\nSELECT id, name FROM users LIMIT 10\n```"},
+        }
+
+        result = op.execute_complete({}, generated_output="SELECT * FROM users", event=event)
+
+        assert result == "SELECT id, name FROM users LIMIT 10"
+
     def test_execute_complete_revalidates_modified_sql(self):
         """execute_complete re-validates SQL when the reviewer modifies it."""
         op = LLMSQLQueryOperator(task_id="t", prompt="p", llm_conn_id="c", allow_modifications=True)

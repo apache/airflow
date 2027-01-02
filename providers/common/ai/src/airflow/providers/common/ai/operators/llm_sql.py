@@ -313,8 +313,10 @@ class LLMSQLQueryOperator(LLMOperator):
     ) -> Any:
         """Resume after human review, re-validating if the reviewer modified the SQL."""
         output = self._complete_review(context, generated_output, event, decision)
-        if self.validate_sql and output is not None and output != generated_output:
-            self._check_sql(output)
+        if output is not None and output != generated_output:
+            output = self._strip_llm_output(output, dialect=self._resolved_dialect)
+            if self.validate_sql:
+                self._check_sql(output)
         self._clear_usage_budget(context)
         return output
 
