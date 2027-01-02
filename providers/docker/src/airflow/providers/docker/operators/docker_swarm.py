@@ -225,18 +225,19 @@ class DockerSwarmOperator(DockerOperator):
                 docker_service = self.cli.inspect_service(task["ServiceID"])
                 self.containers.append(docker_service)
 
-        if self.retrieve_output:
-            return self._attempt_to_retrieve_results()
-
         self.log.info("auto_remove: %s", str(self.auto_remove))
         if self.service and self._service_status() != "complete":
             if self.auto_remove == "force":
                 self.cli.remove_service(self.service["ID"])
             raise AirflowException(f"Service did not complete: {self.service!r}")
+
+        # Removing the service also removes its containers, so read the results first.
+        results = self._attempt_to_retrieve_results() if self.retrieve_output else None
         if self.auto_remove in ["success", "force"]:
             if not self.service:
                 raise RuntimeError("The 'service' should be initialized before!")
             self.cli.remove_service(self.service["ID"])
+        return results
 
     def _service_status(self) -> str | None:
         if not self.service:
@@ -294,8 +295,9 @@ class DockerSwarmOperator(DockerOperator):
         """
         try:
             file_contents = []
-            for container in self.containers:
-                file_content = self._copy_from_docker(container["Id"], self.retrieve_output_path)
+            for task in self.tasks:
+                container_id = task["Status"]["ContainerStatus"]["ContainerID"]
+                file_content = self._copy_from_docker(container_id, self.retrieve_output_path)
                 file_contents.append(file_content)
             if len(file_contents) == 1:
                 return file_contents[0]
