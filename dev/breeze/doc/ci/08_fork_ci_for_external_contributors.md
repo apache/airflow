@@ -239,7 +239,10 @@ Logins are compared case-insensitively in `[allowlist]` and `[pilot]`, as GitHub
 
 Two labels override the automatic decision for one pull request.
 The monitor requires repository write permission or higher for the actor applying
-`use project ci`; `use fork ci` remains available to users with triage rights.
+`use project ci`, unless the actor is the pull request's own author with a `MEMBER`, `OWNER` or
+`COLLABORATOR` association: such an author's pull request runs project CI anyway unless they opted
+it into fork CI themselves (`[pilot]` or `use fork ci`), so the label only undoes their own
+opt-in. `use fork ci` remains available to users with triage rights.
 
 | Label | Effect |
 |---|---|
@@ -264,8 +267,9 @@ Consequences for the other components:
   "No action needed: moved to project CI". When an eligible gated workflow run exists,
   the reconciler can rerun project CI for the current head without requiring another push.
   Approval or rerun requires the latest `use project ci` label actor to have repository
-  write permission or higher. A label applied by a user with triage or read permission
-  is removed by the monitor, which comments that a committer must apply the label.
+  write permission or higher, or to be the pull request's trusted author (see above). Any other
+  label applied by a user with triage or read permission is removed by the monitor, which
+  comments that a committer must apply the label.
   If no eligible run is available, project CI requires a new run.
   Reruns use the original workflow event payload, so labels controlling selective checks
   may require a new workflow run to take effect.
