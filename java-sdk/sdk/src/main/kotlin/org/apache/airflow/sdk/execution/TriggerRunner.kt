@@ -23,6 +23,7 @@
 package org.apache.airflow.sdk.execution
 
 import org.apache.airflow.sdk.Client
+import org.apache.airflow.sdk.TaskTimeoutException
 import org.apache.airflow.sdk.TriggerDagRun
 import org.apache.airflow.sdk.execution.comm.DeferTask
 import org.apache.airflow.sdk.execution.comm.StartupDetails
@@ -75,8 +76,18 @@ internal object TriggerRunner {
     fail: (Throwable) -> Any = { TaskResult.failure(request.tiContext?.shouldRetry == true) },
   ): Any {
     val failed = { message: String ->
+      val error = IllegalStateException(message)
+      // The clock is read before logging, so that a slow log line cannot turn a failure found in time
+      // into a timeout.
+      val failure =
+        try {
+          timeout?.stop()
+          error
+        } catch (e: TaskTimeoutException) {
+          timeout!!.timeoutException(error)
+        }
       logger.error(message)
-      fail(IllegalStateException(message))
+      fail(failure)
     }
     val nextMethod = request.tiContext?.nextMethod as String?
     if (nextMethod != null) return resume(trigger, request, nextMethod, failed)
@@ -162,8 +173,9 @@ internal object TriggerRunner {
       sleep(pokeInterval)
       timeout?.check()
       val state = client.impl.getDagRunState(trigger.dagId, runId)
-      // A state read after the deadline is a timeout, whatever it is, as in Go and TypeScript.
-      timeout?.check()
+      // A state read after the deadline is a timeout, whatever it is, as in Go and TypeScript. One read
+      // in time stands, so the clock stops before the state is logged.
+      timeout?.stop()
       if (state in failedStates(trigger)) {
         logger.error("DagRun finished with failed state.", mapOf("dag_id" to trigger.dagId, "state" to state))
         return failed("${trigger.dagId} failed with failed state $state")
@@ -176,6 +188,7 @@ internal object TriggerRunner {
         "DagRun not yet in allowed or failed state.",
         mapOf("dag_id" to trigger.dagId, "state" to state),
       )
+      timeout?.resume()
     }
   }
 

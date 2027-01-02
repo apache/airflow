@@ -45,6 +45,7 @@ import org.apache.airflow.sdk.execution.comm.TaskState
 import org.apache.airflow.sdk.execution.comm.TaskStateStoreResult
 import org.apache.airflow.sdk.execution.comm.VariableResult
 import org.apache.airflow.sdk.execution.comm.XComResult
+import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertDoesNotThrow
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -583,6 +584,12 @@ class FailureHandlerTest {
     }
   }
 
+  /** The Cancellations [timed] made, closed after each test so that no signal trap outlives it. */
+  private val opened = mutableListOf<Cancellation>()
+
+  @AfterEach
+  fun closeCancellations() = opened.forEach { it.close() }
+
   private class Timed(
     val handler: FailureHandler,
     val timeout: ExecutionTimeout,
@@ -606,7 +613,7 @@ class FailureHandlerTest {
           RetryDecision.fail("asked")
         },
         RescheduleClient { null },
-        Cancellation(),
+        Cancellation().also { opened += it },
         timeout,
         now = { FAILED_AT },
       )

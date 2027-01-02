@@ -23,6 +23,7 @@ package org.apache.airflow.sdk
 
 import com.squareup.javapoet.ClassName
 import com.squareup.javapoet.CodeBlock
+import com.squareup.javapoet.FieldSpec
 import com.squareup.javapoet.JavaFile
 import com.squareup.javapoet.MethodSpec
 import com.squareup.javapoet.ParameterizedTypeName
@@ -35,6 +36,7 @@ import org.apache.airflow.sdk.internal.Field
 import org.apache.airflow.sdk.internal.FieldType
 import org.apache.airflow.sdk.internal.GROUP_ID
 import org.apache.airflow.sdk.internal.Loops
+import org.apache.airflow.sdk.internal.PreparedTask
 import org.apache.airflow.sdk.internal.Refs
 import org.apache.airflow.sdk.internal.SchemaFields
 import org.apache.airflow.sdk.internal.TaskArgs
@@ -1394,6 +1396,18 @@ class AirflowProcessor : AbstractProcessor() {
         .addParameter(CLIENT_TYPE, "client")
         .addException(Exception::class.java)
 
+    // The task's arguments are read in prepare, which the SDK calls before it starts the
+    // execution_timeout clock, and held in fields of the same names for the task method.
+    val prepareSpec =
+      MethodSpec
+        .methodBuilder("prepare")
+        .addAnnotation(Override::class.java)
+        .addModifiers(Modifier.PUBLIC)
+        .addParameter(CONTEXT_TYPE, "context")
+        .addParameter(CLIENT_TYPE, "client")
+        .addException(Exception::class.java)
+    val fields = mutableListOf<FieldSpec>()
+
     val dataByName = decl.dataParams.associateBy { it.name }
     val innerArgs =
       with(processingEnv) {
@@ -1424,13 +1438,14 @@ class AirflowProcessor : AbstractProcessor() {
             }
           else -> CodeBlock.of($$"new $T<$T>() {}", TYPE_REF_TYPE, TypeName.get(value))
         }
-      executeSpec.addStatement($$"$T $L = $T.of(context, $L)", TypeName.get(param.asType()), LOOP_LOCAL, LOOPS_TYPE, target)
+      fields += FieldSpec.builder(TypeName.get(param.asType()), LOOP_LOCAL, Modifier.PRIVATE).build()
+      prepareSpec.addStatement($$"this.$L = $T.of(context, $L)", LOOP_LOCAL, LOOPS_TYPE, target)
     }
     val taken = decl.dataParams.mapTo(mutableSetOf()) { it.local }
     val argsLocal = generateSequence("args") { "${it}_" }.first { it !in taken }
     val flatParams = decl.dataParams.filterNot { it.isTaskInput }
     if (flatParams.isNotEmpty()) {
-      executeSpec.addStatement(
+      prepareSpec.addStatement(
         $$"$T $L = $T.of(context, client, $L)",
         TASK_ARGS_TYPE,
         argsLocal,
@@ -1440,16 +1455,16 @@ class AirflowProcessor : AbstractProcessor() {
     }
     decl.dataParams.forEach { param ->
       val paramType = TypeName.get(param.type)
+      fields += FieldSpec.builder(paramType, param.local, Modifier.PRIVATE).build()
       if (param.isTaskInput) {
-        executeSpec.addStatement(
-          $$"$T $L = $T.bindInput(context, client, $T.class)",
-          paramType,
+        prepareSpec.addStatement(
+          $$"this.$L = $T.bindInput(context, client, $T.class)",
           param.local,
           ARG_VALUES_TYPE,
           paramType,
         )
       } else {
-        executeSpec.addStatement($$"$T $L = $L", paramType, param.local, positionalAccess(argsLocal, param))
+        prepareSpec.addStatement($$"this.$L = $L", param.local, positionalAccess(argsLocal, param))
       }
     }
 
@@ -1488,10 +1503,13 @@ class AirflowProcessor : AbstractProcessor() {
       TypeSpec
         .classBuilder(decl.className)
         .addModifiers(Modifier.PUBLIC, Modifier.FINAL, Modifier.STATIC)
-        .addMethod(executeSpec.build())
+        .addFields(fields)
+    if (fields.isNotEmpty()) task.addMethod(prepareSpec.build())
+    task.addMethod(executeSpec.build())
     // StoppableTask extends Task, so a class with a hook does not also need to implement Task.
     val taskInterface = if (returnsValue) VALUE_TASK_TYPE else decl.kind.taskInterface
     if (hook == null || taskInterface != TASK_TYPE) task.addSuperinterface(taskInterface)
+    if (fields.isNotEmpty()) task.addSuperinterface(PREPARED_TASK_TYPE)
     if (hook != null) {
       task
         .addSuperinterface(STOPPABLE_TASK_TYPE)
@@ -1531,7 +1549,8 @@ class AirflowProcessor : AbstractProcessor() {
    */
   private fun collectDataParams(method: ExecutableElement): List<DataParam> {
     val params = mutableListOf<DataParam>()
-    val taken = mutableSetOf("context", "client", LOOP_LOCAL)
+    // A data parameter's local is also a field of the generated task, beside a hook's "instance".
+    val taken = mutableSetOf("context", "client", LOOP_LOCAL, "instance")
     with(processingEnv) {
       require(method.parameters.count { isLoop(it.asType()) } <= 1) {
         "Task method '${method.simpleName}' declares more than one Loop parameter"
@@ -1717,6 +1736,7 @@ private val TASK_HANDLE_TYPE = ClassName.get(TaskRef::class.java)
 private val TASK_TYPE = ClassName.get(Task::class.java)
 private val STOPPABLE_TASK_TYPE = ClassName.get(StoppableTask::class.java)
 private val VALUE_TASK_TYPE = ClassName.get(ValueTask::class.java)
+private val PREPARED_TASK_TYPE = ClassName.get(PreparedTask::class.java)
 private val CONDITION_TASK_TYPE = ClassName.get(ConditionTask::class.java)
 private val CONDITION_REF_TYPE = ClassName.get(ConditionRef::class.java)
 private val SWITCH_TASK_TYPE = ClassName.get(SwitchTask::class.java)

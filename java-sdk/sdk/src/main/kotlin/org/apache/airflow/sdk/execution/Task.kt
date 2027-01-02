@@ -24,6 +24,7 @@ import org.apache.airflow.sdk.Client
 import org.apache.airflow.sdk.Context
 import org.apache.airflow.sdk.DeciderDef
 import org.apache.airflow.sdk.FixedCountGate
+import org.apache.airflow.sdk.InputTask
 import org.apache.airflow.sdk.LoopDecision
 import org.apache.airflow.sdk.SKIPMIXIN_SKIPPED
 import org.apache.airflow.sdk.SKIPMIXIN_XCOM_KEY
@@ -31,12 +32,14 @@ import org.apache.airflow.sdk.StoppableTask
 import org.apache.airflow.sdk.Task
 import org.apache.airflow.sdk.TaskDef
 import org.apache.airflow.sdk.UntilTask
+import org.apache.airflow.sdk.bindInput
 import org.apache.airflow.sdk.execution.comm.AssetProfile
 import org.apache.airflow.sdk.execution.comm.LoopDecisionPayload
 import org.apache.airflow.sdk.execution.comm.RetryTask
 import org.apache.airflow.sdk.execution.comm.StartupDetails
 import org.apache.airflow.sdk.execution.comm.SucceedTask
 import org.apache.airflow.sdk.execution.comm.TaskState
+import org.apache.airflow.sdk.internal.PreparedTask
 import org.apache.airflow.sdk.internal.ValueTask
 import org.apache.airflow.sdk.readLoop
 import org.apache.airflow.sdk.readLoopContext
@@ -118,9 +121,11 @@ private fun runLoopGate(
   gate: UntilTask,
   context: Context,
   client: Client,
+  timeout: ExecutionTimeout?,
 ): Any {
   val loop = readLoopContext(request)
   if (loop == null) {
+    timeout?.stop()
     TaskRunner.logger.error(
       "Task is the gate of a task loop, but Airflow ran it with no loop context; the Dag version it ran " +
         "against does not declare the loop",
@@ -131,6 +136,8 @@ private fun runLoopGate(
   // A gate written in Java can return null although check() declares a LoopDecision.
   val decision: LoopDecision? =
     if (gate is FixedCountGate) LoopDecision(loop.index >= loop.maxIterations) else gate.check(context, client)
+  // Before any logging, so that a slow log line cannot turn a decision made in time into a timeout.
+  timeout?.stop()
   if (decision == null) {
     TaskRunner.logger.error("The gate of a task loop returned no LoopDecision", mapOf("ti" to request.ti))
     return TaskResult.of(TaskState.State.FAILED)
@@ -182,18 +189,19 @@ internal object TaskRunner {
     request: StartupDetails,
     client: Client,
     cancellation: Cancellation? = null,
+    nanoTime: () -> Long = System::nanoTime,
   ): Any {
     val taskDef =
       bundle.taskDef(request.ti.dagId, request.ti.taskId)
         ?: return TaskResult.of(TaskState.State.REMOVED)
-    val timeout = ExecutionTimeout.of(request)
+    val timeout = ExecutionTimeout.of(request, nanoTime)
     val failureHandler = FailureHandler(request, RetrySettings.of(taskDef), client.impl, cancellation, timeout)
     taskDef.trigger?.let { trigger ->
       return try {
         timeout?.start(client.impl::setExecutionTimeout)
-        TriggerRunner.run(trigger, request, client, timeout = timeout) { e -> failureHandler.failTask(e, System.nanoTime()) }
+        TriggerRunner.run(trigger, request, client, timeout = timeout) { e -> failureHandler.failTask(e, nanoTime()) }
       } catch (e: Throwable) {
-        val failedAt = System.nanoTime()
+        val failedAt = nanoTime()
         logger.error(
           "Error triggering Dag run",
           mapOf("ti" to request.ti, "error" to e, "trace" to e.stackTraceToString()),
@@ -231,12 +239,15 @@ internal object TaskRunner {
       val context = Context.from(request, taskDef, cancellation)
       context.loopReader = readLoop(request, client, gate = taskDef.loopGate != null)
       if (instance is StoppableTask) cancellation?.hold(instance, context)
+      // The task's arguments are read before the clock starts, as Python does for an operator.
+      if (instance is PreparedTask) instance.prepare(context, client)
+      if (instance is InputTask<*>) context.boundInput = instance.bindInput(context, client)
       timeout?.start(client.impl::setExecutionTimeout)
       // A task that ran past its timeout never succeeds, whatever it returned. The deadline is checked
       // once the task's code returns, and before anything is pushed for it, as Python pushes what
       // execute returns only after its timer.
       if (taskDef.loopGate != null) {
-        runLoopGate(request, instance as UntilTask, context, client).also { timeout?.stop() }
+        runLoopGate(request, instance as UntilTask, context, client, timeout)
       } else {
         val decider = taskDef.decider
         when {
@@ -255,7 +266,7 @@ internal object TaskRunner {
       }
     } catch (e: Throwable) {
       // First, so that a timeout that passes from here on is not taken for the cause of the failure.
-      val failedAt = System.nanoTime()
+      val failedAt = nanoTime()
       // Throwable includes CancellationException, which a task gets from a future that onKill cancelled.
       // The serve coroutine's own cancellation cannot reach this blocking call, so the exception comes
       // from the task.
@@ -279,4 +290,5 @@ internal fun runTask(
   bundle: Bundle,
   request: StartupDetails,
   client: Client,
-) = TaskRunner.runTask(bundle, request, client)
+  nanoTime: () -> Long = System::nanoTime,
+) = TaskRunner.runTask(bundle, request, client, nanoTime = nanoTime)

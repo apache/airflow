@@ -111,6 +111,34 @@ class SlowContinue : UntilTask {
   }
 }
 
+/** A clock that a log line moves past any timeout, once [check] has decided, standing for a slow log. */
+object SlowLogClock {
+  var now = 0L
+  var decided = false
+
+  fun nanoTime(): Long = now
+
+  /** Log thresholds whose lookup moves the clock an hour once the gate has decided. */
+  val thresholds =
+    object : Map<String, Level> by emptyMap() {
+      override fun get(key: String): Level? {
+        if (decided) now += 3_600_000_000_000L
+        return null
+      }
+    }
+}
+
+/** Decides to stop, at once, and lets a log line after it take an hour. */
+class DecideThenSlowLog : UntilTask {
+  override fun check(
+    context: Context,
+    client: Client,
+  ): LoopDecision {
+    SlowLogClock.decided = true
+    return LoopDecision(true)
+  }
+}
+
 class LoopGateTest {
   /** A loop whose gate is [gate], or a counting one when [gate] is null, and the gate's task ID. */
   private fun bundle(gate: Class<out UntilTask>?): Pair<Bundle, String> {
@@ -126,6 +154,7 @@ class LoopGateTest {
     index: Int?,
     shouldRetry: Boolean = false,
     executionTimeout: Double? = null,
+    nanoTime: () -> Long = System::nanoTime,
   ): Any {
     val (bundle, gateId) = bundle(gate)
     val details =
@@ -157,7 +186,7 @@ class LoopGateTest {
               }
           }
       }
-    return runTask(bundle, details, Client(details, LoopTransport()))
+    return runTask(bundle, details, Client(details, LoopTransport()), nanoTime)
   }
 
   private fun decision(
@@ -216,6 +245,21 @@ class LoopGateTest {
 
     Assertions.assertEquals(TaskState.State.FAILED, (result as TaskState).state)
     Assertions.assertNull(result.loopDecision, "the decision to continue never reaches Airflow")
+  }
+
+  @Test
+  fun `a gate that decides in time keeps its decision however long logging it takes`() {
+    val savedNamed = Log.namedThresholds
+    Log.namedThresholds = SlowLogClock.thresholds
+    try {
+      val result = run(DecideThenSlowLog::class.java, 1, executionTimeout = 10.0, nanoTime = SlowLogClock::nanoTime)
+
+      Assertions.assertInstanceOf(SucceedTask::class.java, result)
+      Assertions.assertEquals(decision(true), (result as SucceedTask).loopDecision)
+    } finally {
+      SlowLogClock.decided = false
+      Log.namedThresholds = savedNamed
+    }
   }
 
   @Test

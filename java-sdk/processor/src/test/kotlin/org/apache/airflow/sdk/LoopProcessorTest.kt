@@ -97,7 +97,7 @@ class LoopProcessorTest {
     val builder = assertThat(compilation).generatedSourceFile("org.apache.airflow.example.RefineEstimateBuilder")
     builder.contentsAsUtf8String().contains("Map.ofEntries(Map.entry(\"refine\", 10), Map.entry(\"poll\", 3))")
     builder.contentsAsUtf8String().contains("implements UntilTask")
-    builder.contentsAsUtf8String().contains("Loop<RefineEstimate.Metrics> airflowLoop = Loops.of(context, RefineEstimate.Metrics.class)")
+    builder.contentsAsUtf8String().contains("this.airflowLoop = Loops.of(context, RefineEstimate.Metrics.class)")
   }
 
   @Test
@@ -142,7 +142,7 @@ class LoopProcessorTest {
     assertThat(compilation)
       .generatedSourceFile("org.apache.airflow.example.RefineEstimateBuilder")
       .contentsAsUtf8String()
-      .contains("Loop<List<String>> airflowLoop = Loops.of(context, new TypeRef<List<String>>() {})")
+      .contains("this.airflowLoop = Loops.of(context, new TypeRef<List<String>>() {})")
   }
 
   @Test

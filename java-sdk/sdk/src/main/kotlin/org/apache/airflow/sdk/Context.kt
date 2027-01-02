@@ -199,6 +199,9 @@ data class Context(
   // Set by the runtime for a task that runs in a task loop. A failed read is not kept, so a second call asks again.
   internal var loopReader: Lazy<Loop<Any?>>? = null
 
+  // Set by the runtime for an InputTask, whose input it binds before the task's execution_timeout starts.
+  internal var boundInput: TaskInput? = null
+
   /**
    * The iteration of a task loop that this task runs in, for a task in a loop's
    * body or its gate.

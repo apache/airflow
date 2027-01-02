@@ -137,13 +137,20 @@ public final class EtlPipeline_Dag {
     return dag;
   }
 
-  public static final class Transform implements Task {
+  public static final class Transform implements ValueTask, PreparedTask {
+    private long extracted;
+    private double threshold;
+
     @Override
-    public void execute(Context context, Client client) throws Exception {
+    public void prepare(Context context, Client client) throws Exception {
       TaskArgs args = TaskArgs.of(context, client, 1);
-      long extracted = args.require(0, Long.class);
-      double threshold = 0.9; // baked from lit(0.9) at Dag-build time
-      client.setXCom(new EtlPipeline().transform(client, context, extracted, threshold));
+      this.extracted = args.require(0, Long.class);
+      this.threshold = 0.9; // baked from lit(0.9) at Dag-build time
+    }
+
+    @Override
+    public Object call(Context context, Client client) throws Exception {
+      return new EtlPipeline().transform(client, context, extracted, threshold);
     }
   }
 

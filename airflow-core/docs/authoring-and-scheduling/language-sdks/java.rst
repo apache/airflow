@@ -854,17 +854,18 @@ A task's own policy replaces the Dag's, and ``RetryPolicies.none()`` opts a task
 A task that sets no ``retries`` or ``retry_delay`` takes ``[core] default_task_retries`` or
 ``[core] default_task_retry_delay``, as a Python task does.
 
-``RetryPolicy``, ``RetryRule`` and ``RetryPolicies`` in the
-`Java SDK API reference <https://airflow.apache.org/docs/java-sdk/stable/>`__ explain how rules match, what a
-decision's reason becomes, which failures do not ask the policy, and what happens when a stop signal arrives while
-it runs. ``StoppableTask`` there covers a task that Airflow stops. A task that returns or throws after its
-``execution_timeout`` has passed reaches its policy as a ``TaskTimeoutException``, as ``AirflowTaskTimeout`` does in
-Python, so a rule can match it with ``RetryRule.on(TaskTimeoutException.class)``. An ``AirflowFailException`` still
-fails it at once, and a misuse of the SDK still fails it without a retry. A ``TriggerDagRun`` task's trigger request
-is not timed, as in Python, so a request that fails reaches its policy with its own error, and a task that does not
-wait for its run, or defers the wait, keeps the outcome of its request. One that polls for the run stops waiting at
-the timeout. The SDK does not stop any other task at the timeout. A task still running when the supervisor sends
-``SIGTERM`` reaches its policy only if it is a ``StoppableTask``.
+``RetryPolicy``, ``RetryRule`` and ``RetryPolicies`` in the `Java SDK API reference
+<https://airflow.apache.org/docs/java-sdk/stable/>`__ explain how rules match, what a decision's reason becomes, which
+failures do not ask the policy, and what happens when a stop signal arrives while it runs. ``StoppableTask`` there
+covers a task that Airflow stops. A task that returns or throws after its ``execution_timeout`` has passed reaches its
+policy as a ``TaskTimeoutException``, as ``AirflowTaskTimeout`` does in Python, so a rule can match it with
+``RetryRule.on(TaskTimeoutException.class)``. An ``AirflowFailException`` still fails it at once, and a misuse of the
+SDK still fails it without a retry. As for a Python operator, only the task's own code counts against the timeout:
+reading its arguments from upstream XComs, pushing its return value and skipping downstream tasks do not. A
+``TriggerDagRun`` task's trigger request is not timed, as in Python, so a request that fails reaches its policy with
+its own error, and a task that does not wait for its run, or defers the wait, keeps the outcome of its request. One
+that polls for the run stops waiting at the timeout. The SDK does not stop any other task at the timeout. A task still
+running when the supervisor sends ``SIGTERM`` reaches its policy only if it is a ``StoppableTask``.
 
 To fail a task without asking its policy and without using its retries, as Python's ``AirflowFailException``
 does, throw ``org.apache.airflow.sdk.AirflowFailException`` or a subclass of it. As in Python, the task has to throw

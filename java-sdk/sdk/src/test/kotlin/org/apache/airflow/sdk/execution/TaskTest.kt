@@ -24,10 +24,12 @@ import org.apache.airflow.sdk.Client
 import org.apache.airflow.sdk.ConditionTask
 import org.apache.airflow.sdk.Context
 import org.apache.airflow.sdk.DagDef
+import org.apache.airflow.sdk.InputTask
 import org.apache.airflow.sdk.PlainCheckingTask
 import org.apache.airflow.sdk.PlainWaitingTask
 import org.apache.airflow.sdk.RetryDecision
 import org.apache.airflow.sdk.StoppableTask
+import org.apache.airflow.sdk.SummaryInput
 import org.apache.airflow.sdk.SwitchTask
 import org.apache.airflow.sdk.Task
 import org.apache.airflow.sdk.TaskDef
@@ -42,6 +44,9 @@ import org.apache.airflow.sdk.execution.comm.SucceedTask
 import org.apache.airflow.sdk.execution.comm.TIRunContext
 import org.apache.airflow.sdk.execution.comm.TaskInstance
 import org.apache.airflow.sdk.execution.comm.TaskState
+import org.apache.airflow.sdk.execution.comm.XComResult
+import org.apache.airflow.sdk.internal.PreparedTask
+import org.apache.airflow.sdk.internal.TaskArgs
 import org.apache.airflow.sdk.internal.ValueTask
 import org.junit.jupiter.api.Assertions
 import org.junit.jupiter.api.DisplayName
@@ -394,7 +399,9 @@ class TaskTest {
     val dag = DagDef("test_dag")
     dag.task(
       "trigger",
-      TriggerDagRun("downstream").config("wait_for_completion", true).config("poke_interval", Duration.ofSeconds(1)),
+      TriggerDagRun(
+        "downstream",
+      ).config("wait_for_completion", true).config("deferrable", false).config("poke_interval", Duration.ofSeconds(1)),
     )
     val transport = RecordingTransport().also { it.dagRunStates += "success" }
     val request = startupDetails("trigger").also { it.tiContext.executionTimeout = 0.1 }
@@ -413,7 +420,7 @@ class TaskTest {
     val transport = RecordingTransport().also { it.triggerDelay = Duration.ofMillis(500) }
     val request = startupDetails("trigger").also { it.tiContext.executionTimeout = 0.1 }
 
-    val result = runTask(triggerBundle(), request, Client(request, transport))
+    val result = runOnClock(triggerBundle(), request, transport)
 
     Assertions.assertInstanceOf(SucceedTask::class.java, result)
     Assertions.assertEquals(listOf("downstream"), transport.triggered)
@@ -443,7 +450,9 @@ class TaskTest {
     dag
       .task(
         "trigger",
-        TriggerDagRun("downstream").config("wait_for_completion", true).config("poke_interval", Duration.ofSeconds(1)),
+        TriggerDagRun(
+          "downstream",
+        ).config("wait_for_completion", true).config("deferrable", false).config("poke_interval", Duration.ofSeconds(1)),
       ).retryPolicy { e, _ ->
         seen += e
         RetryDecision.fail("asked")
@@ -471,7 +480,7 @@ class TaskTest {
     val transport = RecordingTransport().also { it.triggerDelay = Duration.ofMillis(500) }
     val request = startupDetails("trigger").also { it.tiContext.executionTimeout = 0.1 }
 
-    val result = runTask(Bundle(listOf(dag)), request, Client(request, transport))
+    val result = runOnClock(Bundle(listOf(dag)), request, transport)
 
     Assertions.assertInstanceOf(DeferTask::class.java, result)
     Assertions.assertEquals(listOf("downstream"), transport.triggered)
@@ -488,6 +497,40 @@ class TaskTest {
 
     Assertions.assertEquals(TaskState.State.FAILED, (result as TaskState).state)
     Assertions.assertEquals(emptyList<String>(), transport.triggered)
+  }
+
+  @Test
+  @DisplayName("Should read a task's arguments before its execution_timeout starts, however slow the read")
+  fun shouldReadArgumentsBeforeTheTimeout() {
+    for (taskClass in listOf(ArgumentTask::class.java, InputArgumentTask::class.java)) {
+      val transport = RecordingTransport().also { it.xComReadDelay = Duration.ofMillis(300) }
+      val request =
+        startupDetails("value").also {
+          it.tiContext.executionTimeout = 0.1
+          it.tiContext.argBindings =
+            listOf(
+              mapOf("kind" to "literal", "name" to "region_code", "value" to "emea"),
+              mapOf("kind" to "xcom", "name" to "threshold", "task_id" to "upstream"),
+            )
+        }
+
+      val result = runOnClock(bundleWith("value", taskClass), request, transport)
+
+      Assertions.assertInstanceOf(SucceedTask::class.java, result, taskClass.simpleName)
+      Assertions.assertEquals(listOf("return_value" to 0.5), transport.xComs, taskClass.simpleName)
+    }
+  }
+
+  @Test
+  @DisplayName("Should call an InputTask's own two-argument execute when its class overrides it")
+  fun shouldCallAnOverriddenInputTaskExecute() {
+    val transport = RecordingTransport()
+    val request = startupDetails("value")
+
+    val result = runTask(bundleWith("value", OverridingInputTask::class.java), request, Client(request, transport))
+
+    Assertions.assertInstanceOf(SucceedTask::class.java, result)
+    Assertions.assertEquals(listOf("return_value" to "own"), transport.xComs)
   }
 
   @Test
@@ -515,7 +558,7 @@ class TaskTest {
     val transport = RecordingTransport().also { it.xComDelay = Duration.ofMillis(500) }
     val request = startupDetails("value").also { it.tiContext.executionTimeout = 0.1 }
 
-    val result = runTask(bundleWith("value", SlowValueTask::class.java), request, Client(request, transport))
+    val result = runOnClock(bundleWith("value", SlowValueTask::class.java), request, transport)
 
     Assertions.assertInstanceOf(SucceedTask::class.java, result)
     Assertions.assertEquals(listOf("return_value" to 42), transport.xComs)
@@ -538,7 +581,7 @@ class TaskTest {
       }
     val request = startupDetails("value").also { it.tiContext.executionTimeout = 0.1 }
 
-    runTask(Bundle(listOf(dag)), request, Client(request, transport))
+    runOnClock(Bundle(listOf(dag)), request, transport)
 
     Assertions.assertEquals("cannot push", seen.single().message)
   }
@@ -564,7 +607,7 @@ class TaskTest {
         }
       val request = startupDetails("trigger").also { it.tiContext.executionTimeout = 0.1 }
 
-      runTask(Bundle(listOf(dag)), request, Client(request, transport))
+      runOnClock(Bundle(listOf(dag)), request, transport)
 
       Assertions.assertEquals("api down", seen.single().message, "wait_for_completion=$wait, deferrable=$deferrable")
     }
@@ -575,7 +618,12 @@ class TaskTest {
   @Timeout(value = 60, unit = TimeUnit.SECONDS)
   fun shouldPollAgainstTheOriginalDeadline() {
     val dag = DagDef("test_dag")
-    dag.task("trigger", TriggerDagRun("downstream").config("wait_for_completion", true).config("poke_interval", Duration.ofSeconds(1)))
+    dag.task(
+      "trigger",
+      TriggerDagRun(
+        "downstream",
+      ).config("wait_for_completion", true).config("deferrable", false).config("poke_interval", Duration.ofSeconds(1)),
+    )
     val transport =
       RecordingTransport().also {
         it.triggerDelay = Duration.ofMillis(500)
@@ -583,7 +631,7 @@ class TaskTest {
       }
     val request = startupDetails("trigger").also { it.tiContext.executionTimeout = 0.1 }
 
-    val result = runTask(Bundle(listOf(dag)), request, Client(request, transport))
+    val result = runOnClock(Bundle(listOf(dag)), request, transport)
 
     Assertions.assertEquals(TaskState.State.FAILED, (result as TaskState).state)
     Assertions.assertEquals(listOf("success"), transport.dagRunStates, "the untimed request does not extend the deadline")
@@ -599,7 +647,9 @@ class TaskTest {
       dag
         .task(
           "trigger",
-          TriggerDagRun("downstream").config("wait_for_completion", true).config("skip_when_already_exists", skip),
+          TriggerDagRun(
+            "downstream",
+          ).config("wait_for_completion", true).config("deferrable", false).config("skip_when_already_exists", skip),
         ).retryPolicy { _, _ ->
           asked = true
           RetryDecision.retry()
@@ -611,7 +661,7 @@ class TaskTest {
         }
       val request = startupDetails("trigger").also { it.tiContext.executionTimeout = 0.1 }
 
-      val result = runTask(Bundle(listOf(dag)), request, Client(request, transport))
+      val result = runOnClock(Bundle(listOf(dag)), request, transport)
 
       Assertions.assertEquals(state, (result as TaskState).state, "skip_when_already_exists=$skip")
       Assertions.assertFalse(asked, "as in Python, which neither times nor asks about an existing run")
@@ -836,6 +886,23 @@ class TaskTest {
     ): Class<out Task> = UnlistedTask::class.java
   }
 
+  /** A [System.nanoTime] that only the transport's delays move. */
+  class TestClock {
+    var now = 0L
+
+    fun nanoTime(): Long = now
+  }
+
+  /** Runs [request] against [transport] on a fake clock, so that the task's work takes no real time. */
+  private fun runOnClock(
+    bundle: Bundle,
+    request: StartupDetails,
+    transport: RecordingTransport,
+  ): Any {
+    val clock = TestClock().also { transport.clock = it }
+    return runTask(bundle, request, Client(request, transport), clock::nanoTime)
+  }
+
   /** Records what a deciding task pushed and asked to skip, and the order of the two. */
   private class RecordingTransport : org.apache.airflow.sdk.execution.Client {
     val xComs = mutableListOf<Pair<String, Any?>>()
@@ -848,6 +915,15 @@ class TaskTest {
     var stateDelay: Duration = Duration.ZERO
     var pausedDelay: Duration = Duration.ZERO
     var xComDelay: Duration = Duration.ZERO
+    var xComReadDelay: Duration = Duration.ZERO
+
+    /** When set, a delay moves this clock instead of sleeping, so a test does not race a real one. */
+    var clock: TestClock? = null
+
+    fun pause(delay: Duration) {
+      clock?.let { it.now += delay.toNanos() } ?: Thread.sleep(delay.toMillis())
+    }
+
     var xComFailure: Throwable? = null
     var alreadyExists = false
 
@@ -860,7 +936,7 @@ class TaskTest {
       mapIndex: Int,
       dagResult: Boolean,
     ) {
-      Thread.sleep(xComDelay.toMillis())
+      pause(xComDelay)
       xComFailure?.let { throw it }
       xComs += key to value
       events += "xcom:$key"
@@ -890,7 +966,13 @@ class TaskTest {
       runId: String,
       mapIndex: Int?,
       includePriorDates: Boolean,
-    ) = throw UnsupportedOperationException("not used in test")
+    ): XComResult {
+      pause(xComReadDelay)
+      return XComResult().also {
+        it.key = key
+        it.value = 0.5
+      }
+    }
 
     override fun getTaskStateStore(
       tiId: UUID,
@@ -921,7 +1003,7 @@ class TaskTest {
       note: String?,
     ): Boolean {
       triggered += dagId
-      Thread.sleep(triggerDelay.toMillis())
+      pause(triggerDelay)
       triggerFailure?.let { throw it }
       return alreadyExists
     }
@@ -930,14 +1012,61 @@ class TaskTest {
       dagId: String,
       runId: String,
     ): String {
-      Thread.sleep(stateDelay.toMillis())
+      pause(stateDelay)
       return dagRunStates.removeFirst()
     }
 
     override fun isDagPaused(dagId: String): Boolean {
-      Thread.sleep(pausedDelay.toMillis())
+      pause(pausedDelay)
       return false
     }
+  }
+
+  /** What the processor generates for a task method that takes two arguments and returns the second. */
+  class ArgumentTask :
+    ValueTask,
+    PreparedTask {
+    private var threshold: Double? = null
+
+    override fun prepare(
+      context: Context,
+      client: Client,
+    ) {
+      val args = TaskArgs.of(context, client, 2)
+      threshold = args.get(1, Double::class.javaObjectType)
+    }
+
+    override fun call(
+      context: Context,
+      client: Client,
+    ): Any? = threshold
+  }
+
+  /** A task written against the interface, which pushes the threshold its input binds. */
+  class InputArgumentTask : InputTask<SummaryInput> {
+    override fun execute(
+      context: Context,
+      client: Client,
+      input: SummaryInput,
+    ) {
+      client.setXCom(value = input.threshold)
+    }
+  }
+
+  /** An input task written before the SDK bound inputs itself, which does its own work in the two-argument execute. */
+  class OverridingInputTask : InputTask<SummaryInput> {
+    override fun execute(
+      context: Context,
+      client: Client,
+    ) {
+      client.setXCom(value = "own")
+    }
+
+    override fun execute(
+      context: Context,
+      client: Client,
+      input: SummaryInput,
+    ): Unit = throw IllegalStateException("the SDK bypassed the task's own execute")
   }
 
   /** A task method that returns 42, after [delay], as the processor generates one. */
