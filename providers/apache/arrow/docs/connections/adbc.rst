@@ -94,10 +94,11 @@ Extra (JSON)
         `ADBC driver documentation <https://arrow.apache.org/adbc/current/driver/>`__.
 
     ``conn_kwargs`` *(object, optional)*
-        Keyword arguments forwarded verbatim to the ADBC
+        Keyword arguments forwarded to the ADBC
         ``AdbcConnection`` constructor (connection-level settings within the
-        already-open database).  Common keys defined by the ADBC
-        specification:
+        already-open database), except for ``adbc.connection.autocommit``,
+        which the hook applies through the DBAPI connection's autocommit setting.
+        Common keys defined by the ADBC specification:
 
         .. list-table::
            :header-rows: 1
@@ -108,7 +109,9 @@ Extra (JSON)
              - Description
            * - ``adbc.connection.autocommit``
              - string
-             - Enable autocommit for this connection. Use ``"true"`` or ``"false"``.
+             - Configure the initial connection mode and the default mode for
+               ``get_records()`` and ``get_first()``. Use ``"true"`` for autocommit-only drivers.
+               The default is ``"false"`` to preserve transactional behavior.
            * - ``adbc.connection.read_only``
              - string
              - Open the connection in read-only mode. Use ``"true"`` or ``"false"``.
@@ -121,10 +124,17 @@ Extra (JSON)
 
         All other keys are driver-specific.
 
+        To override this connection setting for a particular read, pass
+        ``autocommit=True`` or ``autocommit=False`` to ``get_records()`` or ``get_first()``.
+        The connection test also uses the configured mode through ``get_first()``.
+        For ``run()`` and ``insert_rows()``, pass ``autocommit=True``
+        explicitly when using an autocommit-only driver. Unsupported explicit
+        transaction requests raise the driver error.
+
 .. warning:: **Security — blast radius of db_kwargs / conn_kwargs**
 
-    Both ``db_kwargs`` and ``conn_kwargs`` are passed through to the ADBC
-    driver **without filtering**.  Any user or role that can edit this
+    Driver-specific options in ``db_kwargs`` and ``conn_kwargs`` are passed
+    through to the ADBC driver **without filtering**.  Any user or role that can edit this
     connection in the Airflow UI or via the Connections API can therefore
     supply arbitrary driver-level options.  Depending on the driver, this
     may include options that:
