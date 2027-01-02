@@ -33,7 +33,7 @@ Every new SDK needs two things. The coordinator (Python) goes here:
 task-sdk/src/airflow/sdk/coordinators/<language>/
     __init__.py        # re-export + module docstring
     coordinator.py     # subclass of SubprocessCoordinator or BaseCoordinator
-task-sdk/tests/coordinators/<language>/
+task-sdk/tests/task_sdk/coordinators/<language>/
     test_coordinator.py
 task-sdk/tests/integration/coordinators/<language>/
     test_integration.py   # requires Breeze
@@ -131,7 +131,7 @@ Run locally with:
 
 ```bash
 E2E_TEST_MODE=<language>_sdk uv run --project airflow-e2e-tests pytest \
-    tests/airflow_e2e_tests/<language>_sdk_tests/ -xvs
+    airflow-e2e-tests/tests/airflow_e2e_tests/<language>_sdk_tests/ -xvs
 ```
 
 The Java (`java_sdk_tests/test_java_sdk_dag.py`) and Go
