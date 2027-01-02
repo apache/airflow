@@ -27,6 +27,7 @@ from airflow.providers.common.compat.sdk import AirflowException, AirflowSkipExc
 from airflow.providers.ssh.hooks.ssh import SSHHook
 from airflow.providers.ssh.operators.ssh_remote_job import SSHRemoteJobOperator
 from airflow.providers.ssh.triggers.ssh_remote_job import SSHRemoteJobTrigger
+from airflow.providers.ssh.utils.remote_job import RemoteJobPaths
 
 
 def _make_ti(dag_id="d", task_id="t", run_id="r", try_number=1):
@@ -404,8 +405,6 @@ class TestSSHRemoteJobOperator:
         # Simulate that execute was called
         op._job_id = "test_job_123"
         op._detected_os = "posix"
-        from airflow.providers.ssh.utils.remote_job import RemoteJobPaths
-
         op._paths = RemoteJobPaths(job_id="test_job_123", remote_os="posix")
 
         op.on_kill()
@@ -444,6 +443,49 @@ class TestSSHRemoteJobOperator:
         self.mock_hook.exec_ssh_client_command.assert_called_once()
         call_args = self.mock_hook.exec_ssh_client_command.call_args
         assert "kill" in call_args[0][1]
+
+    def test_on_kill_leaves_the_job_running_when_disabled(self):
+        """cancel_on_kill=False also applies while the task is still on a worker."""
+        op = SSHRemoteJobOperator(
+            task_id="test_task",
+            ssh_conn_id="test_conn",
+            command="/path/to/script.sh",
+            cancel_on_kill=False,
+        )
+        op._job_id = "test_job_123"
+        op._detected_os = "posix"
+        op._paths = RemoteJobPaths(job_id="test_job_123", remote_os="posix")
+
+        op.on_kill()
+
+        self.mock_hook.exec_ssh_client_command.assert_not_called()
+
+    @pytest.mark.parametrize("cancel_on_kill", [True, False])
+    def test_cancel_on_kill_reaches_the_trigger(self, cancel_on_kill):
+        """Both the first deferral and a re-deferral pass the setting to the trigger."""
+        op = SSHRemoteJobOperator(
+            task_id="test_task",
+            ssh_conn_id="test_conn",
+            command="/path/to/script.sh",
+            remote_os="posix",
+            cancel_on_kill=cancel_on_kill,
+        )
+        event = {
+            "job_id": "test_job_123",
+            "job_dir": "/tmp/airflow-ssh-jobs/test_job_123",
+            "log_file": "/tmp/airflow-ssh-jobs/test_job_123/stdout.log",
+            "exit_code_file": "/tmp/airflow-ssh-jobs/test_job_123/exit_code",
+            "remote_os": "posix",
+            "done": False,
+        }
+
+        with pytest.raises(TaskDeferred) as deferred:
+            op.execute({"ti": _make_ti()})
+        with pytest.raises(TaskDeferred) as redeferred:
+            op.execute_complete({}, event)
+
+        assert deferred.value.trigger.cancel_on_kill is cancel_on_kill
+        assert redeferred.value.trigger.cancel_on_kill is cancel_on_kill
 
     def test_on_kill_no_active_job(self):
         """Test on_kill does nothing if no active job."""

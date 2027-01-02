@@ -178,6 +178,8 @@ Parameters
   ``sshd`` transiently refuses connections (see :ref:`High Fan-out <howto/operator:SSHRemoteJobOperator:fanout>`)
 * ``cleanup_retries`` (int, optional): How many times to retry remote directory cleanup before giving up
   and leaving the directory in place. Default: 3
+* ``cancel_on_kill`` (bool, optional): Kill the remote job when the task is killed. Default: True
+  (see :ref:`Stopping the Remote Job <howto/operator:SSHRemoteJobOperator:stopping>`)
 
 Remote OS Detection
 -------------------
@@ -238,6 +240,20 @@ The SSH connection must support:
 * File I/O on the remote host
 
 See :ref:`howto/connection:ssh` for connection configuration.
+
+.. _howto/operator:SSHRemoteJobOperator:stopping:
+
+Stopping the Remote Job
+-----------------------
+
+By default, killing the task also kills the remote job. While the task is deferred, this happens when
+a user marks it as failed or success, or clears it: the triggerer connects to the remote host and kills
+the process recorded in the ``pid`` file. This requires Airflow 3.4 or later; on older versions the
+remote job keeps running, so clearing the task can leave two copies of the job running at once.
+
+Set ``cancel_on_kill=False`` to let the remote job continue independently of the task.
+
+The remote job also keeps running when the task reaches its ``timeout`` while it is deferred.
 
 Limitations and Considerations
 -------------------------------

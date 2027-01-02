@@ -30,11 +30,14 @@ from airflow.providers.ssh.hooks.ssh import SSHHookAsync
 from airflow.providers.ssh.utils.remote_job import (
     build_posix_completion_check_command,
     build_posix_file_size_command,
+    build_posix_kill_command,
     build_posix_log_tail_command,
     build_windows_completion_check_command,
     build_windows_file_size_command,
+    build_windows_kill_command,
     build_windows_log_tail_command,
 )
+from airflow.providers.ssh.version_compat import AIRFLOW_V_3_4_PLUS
 from airflow.triggers.base import BaseTrigger, TriggerEvent
 
 if TYPE_CHECKING:
@@ -75,6 +78,8 @@ class SSHRemoteJobTrigger(BaseTrigger):
     :param command_timeout: Per-command timeout in seconds
     :param max_reconnect_attempts: Consecutive connection failures tolerated before the
         trigger gives up and emits an error event
+    :param cancel_on_kill: If True (default), kill the remote job when the user acts on the
+        deferred task (mark-failed, clear or mark-succeeded). Has no effect before Airflow 3.4.
     """
 
     def __init__(
@@ -91,6 +96,7 @@ class SSHRemoteJobTrigger(BaseTrigger):
         log_offset: int = 0,
         command_timeout: float = 30.0,
         max_reconnect_attempts: int = 5,
+        cancel_on_kill: bool = True,
     ) -> None:
         super().__init__()
         self.ssh_conn_id = ssh_conn_id
@@ -105,6 +111,7 @@ class SSHRemoteJobTrigger(BaseTrigger):
         self.log_offset = log_offset
         self.command_timeout = command_timeout
         self.max_reconnect_attempts = max_reconnect_attempts
+        self.cancel_on_kill = cancel_on_kill
 
     def serialize(self) -> tuple[str, dict[str, Any]]:
         """Serialize the trigger for storage."""
@@ -123,6 +130,7 @@ class SSHRemoteJobTrigger(BaseTrigger):
                 "log_offset": self.log_offset,
                 "command_timeout": self.command_timeout,
                 "max_reconnect_attempts": self.max_reconnect_attempts,
+                "cancel_on_kill": self.cancel_on_kill,
             },
         )
 
@@ -235,6 +243,58 @@ class SSHRemoteJobTrigger(BaseTrigger):
                 "message": message,
             }
         )
+
+    async def _send_kill_command(self) -> None:
+        """Kill the remote job over a new connection; ``run`` has already closed its own."""
+        if self.remote_os == "posix":
+            cmd = build_posix_kill_command(f"{self.job_dir}/pid")
+        else:
+            cmd = build_windows_kill_command(f"{self.job_dir}\\pid")
+
+        conn = await self._connect()
+        try:
+            await self._run_command(conn, cmd)
+        finally:
+            await self._close(conn)
+
+    async def on_kill(self) -> None:
+        """
+        Kill the remote job when the user acts on the deferred task.
+
+        Does nothing before Airflow 3.4: older triggerers never call ``on_kill()``, and Airflow
+        3.3.x also calls it when the trigger is reassigned to another triggerer (fixed in #73454),
+        which would kill a job the new triggerer is still monitoring.
+
+        Connection failures are retried with backoff, because killing many tasks at once can make
+        ``sshd`` refuse some of the connections (``MaxStartups``). The triggerer limits the total
+        time with ``[triggerer] on_kill_timeout``.
+        """
+        if not self.cancel_on_kill or not AIRFLOW_V_3_4_PLUS:
+            return
+
+        self.log.info("Attempting to kill remote job: %s", self.job_id)
+        failures = 0
+        try:
+            while True:
+                try:
+                    await self._send_kill_command()
+                    break
+                except _CONNECTION_ERRORS as e:
+                    failures += 1
+                    if failures > self.max_reconnect_attempts:
+                        raise
+                    delay = self._reconnect_delay(failures)
+                    self.log.warning(
+                        "Could not send the kill command (attempt %d/%d), retrying in %.1fs: %s",
+                        failures,
+                        self.max_reconnect_attempts,
+                        delay,
+                        e,
+                    )
+                    await asyncio.sleep(delay)
+            self.log.info("Kill command sent to remote job: %s", self.job_id)
+        except Exception:
+            self.log.exception("Failed to kill remote job %s. It may still be running.", self.job_id)
 
     async def run(self) -> AsyncIterator[TriggerEvent]:
         """
