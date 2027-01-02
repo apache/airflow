@@ -2466,7 +2466,7 @@ class TaskInstance(Base, LoggingMixin, BaseWorkload):
             # timedelta object so the operation doesn't fail with "OverflowError".
             delay_backoff_in_seconds = min(modded_hash, MAX_RETRY_DELAY)
             delay = timedelta(seconds=delay_backoff_in_seconds)
-            if self.task.max_retry_delay:
+            if self.task.max_retry_delay is not None:
                 delay = min(self.task.max_retry_delay, delay)
         return base + delay
 
@@ -3399,14 +3399,16 @@ class TaskInstance(Base, LoggingMixin, BaseWorkload):
         return or_(
             *(
                 and_(
-                    public_region_filter(
-                        TaskInstance,
-                        dag_ids={ti.dag_id for ti in group},
-                        run_ids={ti.run_id for ti in group},
-                        task_ids={ti.task_id for ti in group},
-                    )
-                    if region_id is None
-                    else TaskInstance.region_id == region_id,
+                    (
+                        public_region_filter(
+                            TaskInstance,
+                            dag_ids={ti.dag_id for ti in group},
+                            run_ids={ti.run_id for ti in group},
+                            task_ids={ti.task_id for ti in group},
+                        )
+                        if region_id is None
+                        else TaskInstance.region_id == region_id
+                    ),
                     TaskInstance._filter_for_tis(group),
                 )
                 for region_id, group in by_region.items()
