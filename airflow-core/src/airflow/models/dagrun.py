@@ -63,12 +63,14 @@ from sqlalchemy.orm import (
     Mapped,
     declared_attr,
     joinedload,
+    lazyload,
     mapped_column,
     object_session,
     relationship,
     synonym,
     validates,
 )
+from sqlalchemy.orm.attributes import set_committed_value
 from sqlalchemy.orm.exc import StaleDataError
 from sqlalchemy.sql.expression import false, select
 from sqlalchemy.sql.functions import coalesce
@@ -206,6 +208,16 @@ class FinishedTI:
 # Rows are unpacked into FinishedTI positionally, so the column fields must stay
 # first and in declaration order, with ``task`` last.
 FINISHED_TI_COLUMNS = tuple(getattr(TI, f.name) for f in fields(FinishedTI) if f.name != "task")
+
+
+class PrefetchedTaskInstances(NamedTuple):
+    """Task instances of one Dag run, from ``DagRun.prefetch_task_instances``."""
+
+    unfinished: list[TI]
+    # Rows of FINISHED_TI_COLUMNS.
+    finished: list[Row[Any]]
+    # Before the queries, so that a change they missed is newer than the examination that uses them.
+    read_at: datetime
 
 
 class TISchedulingDecision(NamedTuple):
@@ -1388,7 +1400,11 @@ class DagRun(Base, LoggingMixin):
 
     @provide_session
     def update_state(
-        self, *, session: Session = NEW_SESSION, execute_callbacks: bool = True
+        self,
+        *,
+        session: Session = NEW_SESSION,
+        execute_callbacks: bool = True,
+        prefetched_tis: PrefetchedTaskInstances | None = None,
     ) -> tuple[list[TI], DagCallbackRequest | None]:
         """
         Determine the overall state of the DagRun based on the state of its TaskInstances.
@@ -1396,6 +1412,7 @@ class DagRun(Base, LoggingMixin):
         :param session: Sqlalchemy ORM Session
         :param execute_callbacks: Should dag callbacks (success/failure, SLA etc.) be invoked
             directly (default: true) or recorded as a pending request in the ``returned_callback`` property
+        :param prefetched_tis: The run's task instances, when read in advance for several runs
         :return: Tuple containing tis that can be scheduled in the current loop & `returned_callback` that
             needs to be executed
         """
@@ -1423,14 +1440,14 @@ class DagRun(Base, LoggingMixin):
             def recalculate(self) -> _UnfinishedStates:
                 return self._replace(tis=[t for t in self.tis if t.state in State.unfinished])
 
-        start_dttm = timezone.utcnow()
+        start_dttm = prefetched_tis.read_at if prefetched_tis else timezone.utcnow()
         self.last_scheduling_decision = start_dttm
         with stats.timer(
             "dagrun.dependency-check",
             tags=self.stats_tags,
         ):
             dag = self.get_dag()
-            info = self.task_instance_scheduling_decisions(session=session)
+            info = self.task_instance_scheduling_decisions(session=session, prefetched_tis=prefetched_tis)
 
             tis = info.tis
             schedulable_tis = info.schedulable_tis
@@ -1576,8 +1593,41 @@ class DagRun(Base, LoggingMixin):
 
         return schedulable_tis, callback
 
+    @staticmethod
+    def prefetch_task_instances(
+        dag_runs: Collection[DagRun], *, session: Session
+    ) -> dict[int, PrefetchedTaskInstances]:
+        """
+        Read the task instances that examining each of ``dag_runs`` needs, by Dag run id.
+
+        These are the two queries of ``task_instance_scheduling_decisions``, for all the runs at once.
+        """
+        if not dag_runs:
+            return {}
+        read_at = timezone.utcnow()
+        runs = {(run.dag_id, run.run_id): run for run in dag_runs}
+        prefetched = {key: PrefetchedTaskInstances([], [], read_at) for key in runs}
+        in_runs = tuple_(TI.dag_id, TI.run_id).in_(list(runs))
+        order_by = (TI.task_id, TI.region_id, TI.region_index)
+        for ti in session.scalars(
+            select(TI)
+            # The runs are at hand. Joining them would send all their columns again with each task instance.
+            .options(lazyload(TI.dag_run))
+            .where(in_runs, or_(TI.state.is_(None), TI.state.in_(State.unfinished - {None})))
+            .order_by(*order_by)
+        ):
+            set_committed_value(ti, "dag_run", runs[ti.dag_id, ti.run_id])
+            prefetched[ti.dag_id, ti.run_id].unfinished.append(ti)
+        for row in session.execute(
+            select(*FINISHED_TI_COLUMNS).where(in_runs, TI.state.in_(State.finished)).order_by(*order_by)
+        ):
+            prefetched[row.dag_id, row.run_id].finished.append(row)
+        return {run.id: prefetched[key] for key, run in runs.items()}
+
     @provide_session
-    def task_instance_scheduling_decisions(self, *, session: Session = NEW_SESSION) -> TISchedulingDecision:
+    def task_instance_scheduling_decisions(
+        self, *, session: Session = NEW_SESSION, prefetched_tis: PrefetchedTaskInstances | None = None
+    ) -> TISchedulingDecision:
         # Fetch finished task instances as lightweight read-only rows and only the
         # unfinished ones as full ORM objects. Scheduling only reads finished ones, so
         # hydrating them is pure overhead.
@@ -1595,21 +1645,26 @@ class DagRun(Base, LoggingMixin):
         # Both queries restrict a partial Dag to the same subset, so no row outside it is
         # mistaken for an orphan and marked REMOVED.
         task_ids = DagRun._get_partial_task_ids(self.dag)
-        unfinished_tis = DagRun.fetch_task_instances(
-            dag_id=self.dag_id,
-            run_id=self.run_id,
-            task_ids=task_ids,
-            state=State.unfinished,
-            session=session,
-        )
-        finished_rows = DagRun.fetch_task_instances(
-            dag_id=self.dag_id,
-            run_id=self.run_id,
-            task_ids=task_ids,
-            state=State.finished,
-            columns=FINISHED_TI_COLUMNS,
-            session=session,
-        )
+        unfinished_tis: list[TI]
+        finished_rows: Sequence[Row[Any]]
+        if prefetched_tis and task_ids is None and not has_pending_ti_changes:
+            unfinished_tis, finished_rows, _ = prefetched_tis
+        else:
+            unfinished_tis = DagRun.fetch_task_instances(
+                dag_id=self.dag_id,
+                run_id=self.run_id,
+                task_ids=task_ids,
+                state=State.unfinished,
+                session=session,
+            )
+            finished_rows = DagRun.fetch_task_instances(
+                dag_id=self.dag_id,
+                run_id=self.run_id,
+                task_ids=task_ids,
+                state=State.finished,
+                columns=FINISHED_TI_COLUMNS,
+                session=session,
+            )
         self.log.debug(
             "number of tis tasks for %s: %s task(s)", self, len(unfinished_tis) + len(finished_rows)
         )
