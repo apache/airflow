@@ -1193,6 +1193,17 @@ class CloudSQLExecuteQueryOperator(GoogleCloudBaseOperator):
         Note that according to the Secret Manager requirements, the mentioned dict should be saved as a
         string, and encoded with base64.
         Note that this parameter is incompatible with parameters ``ssl_cert``, ``ssl_key``, ``ssl_root_cert``.
+    :param impersonation_chain: Optional service account to impersonate using short-term
+        credentials, or chained list of accounts required to get the access_token
+        of the last account in the list, which will be impersonated in the request.
+        If set as a string, the account must grant the originating account
+        the Service Account Token Creator IAM role.
+        If set as a sequence, the identities from the list must grant
+        Service Account Token Creator IAM role to the directly preceding identity, with first
+        account from the list granting this role to the originating account (templated).
+        Used for Secret Manager SSL certificate retrieval and for Cloud SQL Auth Proxy v2
+        authentication. When ``sql_proxy_major_version=1``, it is not passed to the proxy and a
+        warning is logged.
     """
 
     # [START gcp_sql_query_template_fields]
@@ -1200,6 +1211,7 @@ class CloudSQLExecuteQueryOperator(GoogleCloudBaseOperator):
         "sql",
         "gcp_cloudsql_conn_id",
         "gcp_conn_id",
+        "impersonation_chain",
         "ssl_server_cert",
         "ssl_client_cert",
         "ssl_client_key",
@@ -1223,6 +1235,7 @@ class CloudSQLExecuteQueryOperator(GoogleCloudBaseOperator):
         ssl_client_cert: str | None = None,
         ssl_client_key: str | None = None,
         ssl_secret_id: str | None = None,
+        impersonation_chain: str | Sequence[str] | None = None,
         **kwargs,
     ) -> None:
         super().__init__(**kwargs)
@@ -1237,6 +1250,7 @@ class CloudSQLExecuteQueryOperator(GoogleCloudBaseOperator):
         self.ssl_client_cert = ssl_client_cert
         self.ssl_client_key = ssl_client_key
         self.ssl_secret_id = ssl_secret_id
+        self.impersonation_chain = impersonation_chain
 
     @contextmanager
     def cloud_sql_proxy_context(self, hook: CloudSQLDatabaseHook):
@@ -1273,6 +1287,7 @@ class CloudSQLExecuteQueryOperator(GoogleCloudBaseOperator):
         return CloudSQLDatabaseHook(
             gcp_cloudsql_conn_id=self.gcp_cloudsql_conn_id,
             gcp_conn_id=self.gcp_conn_id,
+            impersonation_chain=self.impersonation_chain,
             default_gcp_project_id=get_field(self.gcp_connection.extra_dejson, "project"),
             sql_proxy_binary_path=self.sql_proxy_binary_path,
             ssl_root_cert=self.ssl_server_cert,

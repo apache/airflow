@@ -609,6 +609,13 @@ class CloudSqlProxyRunner(LoggingMixin):
     :param sql_proxy_enable_iam_login: Whether the proxy should use IAM database authentication.
     :param sql_proxy_major_version: Major version of Cloud SQL Auth Proxy to run: ``1`` (default)
         or ``2``. The two versions have different download locations and command line flags.
+    :param impersonation_chain: Optional service account to impersonate using short-term
+        credentials, or chained list of accounts required to get the access_token of the last
+        account in the list, which will be impersonated in the request. With
+        ``sql_proxy_major_version=2``, it is passed via ``--impersonate-service-account``; passing a
+        non-empty value with ``sql_proxy_major_version=1`` raises ``ValueError``. If not set, falls
+        back to ``impersonation_chain`` configured in the ``extra`` field of ``gcp_conn_id``, which
+        is ignored with a warning when ``sql_proxy_major_version=1``.
     """
 
     def __init__(
@@ -622,6 +629,7 @@ class CloudSqlProxyRunner(LoggingMixin):
         *,
         sql_proxy_enable_iam_login: bool = False,
         sql_proxy_major_version: int = 1,
+        impersonation_chain: str | Sequence[str] | None = None,
     ) -> None:
         super().__init__()
         self.path_prefix = path_prefix
@@ -638,12 +646,34 @@ class CloudSqlProxyRunner(LoggingMixin):
         self.project_id = project_id
         self.gcp_conn_id = gcp_conn_id
         self.sql_proxy_enable_iam_login = sql_proxy_enable_iam_login
+        self.impersonation_chain = impersonation_chain
+        self._impersonation_warning_logged = False
         self.command_line_parameters: list[str] = []
         self.cloud_sql_proxy_socket_directory = self.path_prefix
         self.sql_proxy_path = sql_proxy_binary_path or f"{self.path_prefix}_cloud_sql_proxy"
         self.credentials_path = self.path_prefix + "_credentials.json"
         self._validate_sql_proxy_configuration()
         self._build_command_line_parameters()
+
+    def _warn_impersonation_not_supported(self) -> None:
+        if self._impersonation_warning_logged:
+            return
+        self._impersonation_warning_logged = True
+        self.log.warning(
+            "Cloud SQL Auth Proxy v1 does not support service account impersonation, "
+            "so impersonation_chain is ignored. Set sql_proxy_major_version to 2 to use it."
+        )
+
+    @staticmethod
+    def _extract_impersonation_accounts(
+        impersonation_chain: str | Sequence[str] | None,
+    ) -> list[str]:
+        if not impersonation_chain:
+            return []
+        raw_accounts: Sequence[str] = (
+            impersonation_chain.split(",") if isinstance(impersonation_chain, str) else impersonation_chain
+        )
+        return [account.strip() for account in raw_accounts if account.strip()]
 
     def _validate_sql_proxy_configuration(self) -> None:
         # Validated here rather than in start_proxy(): callers stop the proxy on failure, and
@@ -653,6 +683,11 @@ class CloudSqlProxyRunner(LoggingMixin):
                 raise ValueError(
                     f"The sql_proxy_version {self.sql_proxy_version!r} is a Cloud SQL Auth Proxy v2 "
                     "release. Set sql_proxy_major_version to 2 to use it!"
+                )
+            if self._extract_impersonation_accounts(self.impersonation_chain):
+                raise ValueError(
+                    "Service account impersonation is only supported with Cloud SQL Auth Proxy v2. "
+                    "Set sql_proxy_major_version to 2 to use it!"
                 )
             return
         if not self.instance_specification:
@@ -763,6 +798,20 @@ class CloudSqlProxyRunner(LoggingMixin):
                 self.gcp_conn_id,
             )
             credential_params = []
+
+        impersonation_accounts = self._extract_impersonation_accounts(
+            self.impersonation_chain
+        ) or self._extract_impersonation_accounts(get_field(extras, "impersonation_chain"))
+        if impersonation_accounts:
+            if self.sql_proxy_major_version == 2:
+                # Airflow orders impersonation_chain from first delegate to final target,
+                # whereas Cloud SQL Auth Proxy v2 expects target first followed by delegates
+                # in reverse order (target,delegate_n,...,delegate_1).
+                credential_params.extend(
+                    ["--impersonate-service-account", ",".join(reversed(impersonation_accounts))]
+                )
+            else:
+                self._warn_impersonation_not_supported()
 
         if not self.instance_specification:
             project_id = get_field(extras, "project")
@@ -953,6 +1002,11 @@ class CloudSQLDatabaseHook(BaseHook):
     :param gcp_cloudsql_conn_id: URL of the connection
     :param gcp_conn_id: The connection ID used to connect to Google Cloud for
         cloud-sql-proxy authentication.
+    :param impersonation_chain: Optional service account to impersonate using short-term
+        credentials, or chained list of accounts required to get the access_token of the last
+        account in the list, which will be impersonated in the request. Used for Secret Manager
+        SSL certificate retrieval and for Cloud SQL Auth Proxy v2 authentication. When
+        ``sql_proxy_major_version=1``, it is not passed to the proxy and a warning is logged.
     :param default_gcp_project_id: Default project id used if project_id not specified
         in the connection URL
     :param ssl_cert: Optional. Path to client certificate to authenticate when SSL is used. Overrides the
@@ -1400,7 +1454,8 @@ class CloudSQLDatabaseHook(BaseHook):
             raise ValueError("The sql_proxy_unique_path should be set")
         if self.project_id is None:
             raise ValueError("The project_id should not be None")
-        return CloudSqlProxyRunner(
+        impersonation_chain = self.impersonation_chain if self.sql_proxy_major_version == 2 else None
+        runner = CloudSqlProxyRunner(
             path_prefix=self.sql_proxy_unique_path,
             instance_specification=self._get_sqlproxy_instance_specification(),
             project_id=self.project_id,
@@ -1409,7 +1464,13 @@ class CloudSQLDatabaseHook(BaseHook):
             gcp_conn_id=self.gcp_conn_id,
             sql_proxy_enable_iam_login=self.sql_proxy_enable_iam_login,
             sql_proxy_major_version=self.sql_proxy_major_version,
+            impersonation_chain=impersonation_chain,
         )
+        if self.sql_proxy_major_version == 1 and CloudSqlProxyRunner._extract_impersonation_accounts(
+            self.impersonation_chain
+        ):
+            runner._warn_impersonation_not_supported()
+        return runner
 
     def get_database_hook(self, connection: Connection) -> DbApiHook:
         """

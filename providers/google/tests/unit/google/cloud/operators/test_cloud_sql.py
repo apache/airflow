@@ -17,6 +17,7 @@
 # under the License.
 from __future__ import annotations
 
+import json
 import os
 from unittest import mock
 from unittest.mock import MagicMock
@@ -848,6 +849,36 @@ class TestCloudSqlQueryValidation:
             operator.execute(None)
         err = ctx.value
         assert "The UNIX socket path length cannot exceed" in str(err)
+
+    @mock.patch("airflow.providers.google.cloud.operators.cloud_sql.CloudSQLDatabaseHook", autospec=True)
+    @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection", autospec=True)
+    def test_execute_query_operator_passes_impersonation_chain(self, mock_get_connection, mock_db_hook):
+        gcp_connection = Connection(
+            conn_id="google_cloud_default",
+            conn_type="google_cloud_platform",
+            extra=json.dumps({"project": PROJECT_ID}),
+        )
+        mock_get_connection.return_value = gcp_connection
+
+        operator = CloudSQLExecuteQueryOperator(
+            sql="SELECT 1",
+            task_id="task_id",
+            impersonation_chain="target@project.iam.gserviceaccount.com",
+        )
+        assert "impersonation_chain" in operator.template_fields
+        _ = operator.hook
+
+        mock_db_hook.assert_called_once_with(
+            gcp_cloudsql_conn_id="google_cloud_sql_default",
+            gcp_conn_id="google_cloud_default",
+            impersonation_chain="target@project.iam.gserviceaccount.com",
+            default_gcp_project_id=PROJECT_ID,
+            sql_proxy_binary_path=None,
+            ssl_root_cert=None,
+            ssl_cert=None,
+            ssl_key=None,
+            ssl_secret_id=None,
+        )
 
     @pytest.mark.parametrize(
         ("connection_port", "default_port", "expected_port"),
