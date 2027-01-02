@@ -43,6 +43,7 @@ from airflow.api_fastapi.core_api.datamodels.ui.partitioned_dag_runs import (
 )
 from airflow.api_fastapi.core_api.openapi.exceptions import create_openapi_http_exception_doc
 from airflow.api_fastapi.core_api.security import (
+    in_filter,
     ReadableAssetsFilterDep,
     ReadableDagsFilterDep,
     requires_access_asset,
@@ -276,7 +277,7 @@ def get_partitioned_dag_runs(
     query = apply_filters_to_select(statement=query, filters=[dag_id, has_created_dag_run_id])
     readable_dag_ids = readable_dags_filter.value
     if readable_dag_ids is not None:
-        query = query.where(AssetPartitionDagRun.target_dag_id.in_(readable_dag_ids))
+        query = query.where(in_filter(AssetPartitionDagRun.target_dag_id, readable_dag_ids))
     query = query.order_by(AssetPartitionDagRun.created_at.desc(), AssetPartitionDagRun.id.desc())
 
     query, total_entries = paginated_select(

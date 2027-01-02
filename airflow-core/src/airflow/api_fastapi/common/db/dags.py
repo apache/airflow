@@ -26,6 +26,7 @@ from airflow.api_fastapi.common.db.common import (
     apply_filters_to_select,
 )
 from airflow.api_fastapi.common.parameters import BaseParam, RangeFilter, SortParam
+from airflow.api_fastapi.core_api.security import in_filter
 from airflow.configuration import conf
 from airflow.models import DagModel
 from airflow.models.dagbundle import DagBundleModel
@@ -53,12 +54,12 @@ def generate_dag_with_latest_run_query(
 
     # Filter main query by dag_ids if provided
     if dag_ids is not None:
-        query = query.where(DagModel.dag_id.in_(dag_ids or set()))
+        query = query.where(in_filter(DagModel.dag_id, dag_ids))
 
     # Also filter the subquery for finding latest runs
     max_run_id_query_stmt = select(DagRun.dag_id, func.max(DagRun.id).label("max_dag_run_id"))
     if dag_ids is not None:
-        max_run_id_query_stmt = max_run_id_query_stmt.where(DagRun.dag_id.in_(dag_ids or set()))
+        max_run_id_query_stmt = max_run_id_query_stmt.where(in_filter(DagRun.dag_id, dag_ids))
     max_run_id_query = max_run_id_query_stmt.group_by(DagRun.dag_id).subquery(name="mrq")
 
     has_max_run_filter = False

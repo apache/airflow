@@ -64,6 +64,7 @@ from airflow.api_fastapi.core_api.datamodels.ui.assets import (
 from airflow.api_fastapi.core_api.openapi.exceptions import create_openapi_http_exception_doc
 from airflow.api_fastapi.core_api.routes.public.assets import OnlyActiveFilter
 from airflow.api_fastapi.core_api.security import (
+    in_filter,
     ReadableAssetsFilterDep,
     ReadableDagsFilterDep,
     requires_access_asset,
@@ -442,9 +443,9 @@ def _build_asset_partition_status_subquery(asset_id: int, readable_dag_ids: set[
     if readable_dag_ids is not None:
         # Events created through the API or by a watcher have no source Dag to authorize on.
         event_filters.append(
-            or_(AssetEvent.source_dag_id.in_(readable_dag_ids), AssetEvent.source_dag_id.is_(None))
+            or_(in_filter(AssetEvent.source_dag_id, readable_dag_ids), AssetEvent.source_dag_id.is_(None))
         )
-        run_filters.append(DagRun.dag_id.in_(readable_dag_ids))
+        run_filters.append(in_filter(DagRun.dag_id, readable_dag_ids))
 
     ranked_events = (
         select(

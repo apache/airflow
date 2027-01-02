@@ -51,6 +51,7 @@ from airflow.api_fastapi.core_api.datamodels.import_error import (
 )
 from airflow.api_fastapi.core_api.openapi.exceptions import create_openapi_http_exception_doc
 from airflow.api_fastapi.core_api.security import (
+    in_filter,
     REDACTED_FILE_CONTENT,
     AccessView,
     GetUserDep,
@@ -203,7 +204,7 @@ def get_import_errors(
     # the user is allowed to see at all.
     readable_files_cte = (
         select(DagModel.relative_fileloc, DagModel.bundle_name)
-        .where(DagModel.dag_id.in_(readable_dag_ids))
+        .where(in_filter(DagModel.dag_id, readable_dag_ids))
         .distinct()
         .cte()
     )
