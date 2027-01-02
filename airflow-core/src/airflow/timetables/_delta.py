@@ -55,7 +55,11 @@ class DeltaMixin:
 
     def validate(self) -> None:
         now = datetime.datetime.now()
-        if (now + self._delta) <= now:
+        try:
+            next_run = now + self._delta
+        except (OverflowError, ValueError) as ex:
+            raise AirflowTimetableInvalid(f"schedule interval is out of range: {self._delta!r}") from ex
+        if next_run <= now:
             raise AirflowTimetableInvalid(f"schedule interval must be positive, not {self._delta!r}")
 
     def _get_next(self, current: DateTime) -> DateTime:
