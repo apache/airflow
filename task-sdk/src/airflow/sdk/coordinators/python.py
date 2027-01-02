@@ -57,7 +57,7 @@ log: FilteringBoundLogger = structlog.get_logger(logger_name="coordinators.pytho
 
 
 @contextlib.contextmanager
-def _warm_shutdown_signals() -> Generator[None, None, None]:
+def _warm_shutdown_signals() -> Generator[list[int], None, None]:
     """
     Install SIGTERM/SIGINT warm-shutdown handlers during task supervision.
 
@@ -70,24 +70,27 @@ def _warm_shutdown_signals() -> Generator[None, None, None]:
     disposition could kill the supervisor and tear the just-started task down
     with it.
 
+    The handler only records the signal, in the list this yields; logging from
+    inside it would deadlock whenever the signal lands while the supervisor's
+    main thread holds the structlog write lock relaying a task log line. The
+    caller logs the recorded signals once the wait is over.
+
     The previous dispositions are restored on exit so a long-lived supervisor
     process (e.g. a reused Celery prefork worker) does not leak the handler into
     later tasks or clobber the worker's own signal handling.
     """
+    received: list[int] = []
 
     def _warm_shutdown(signum, frame):
-        log.info(
-            "Received signal; warm shutdown in progress, waiting for the running task to complete.",
-            signal=signal.Signals(signum).name,
-            pid=os.getpid(),
-        )
+        # Async-signal-safe: record only. Do the logging outside the handler.
+        received.append(signum)
 
     prev_sigterm = signal.getsignal(signal.SIGTERM)
     prev_sigint = signal.getsignal(signal.SIGINT)
     signal.signal(signal.SIGTERM, _warm_shutdown)
     signal.signal(signal.SIGINT, _warm_shutdown)
     try:
-        yield
+        yield received
     finally:
         signal.signal(signal.SIGTERM, prev_sigterm)
         signal.signal(signal.SIGINT, prev_sigint)
@@ -133,7 +136,7 @@ class PythonCoordinator(BaseCoordinator):
         # transitions the TI to RUNNING) and wait() (which runs the task and
         # reports its terminal state / uploads logs) so a SIGTERM at any point
         # in this window can't kill the supervisor and tear the task down.
-        with _warm_shutdown_signals():
+        with _warm_shutdown_signals() as shutdown_signals:
             process = ActivitySubprocess.start(
                 dag_rel_path=dag_rel_path,
                 what=what,
@@ -144,6 +147,12 @@ class PythonCoordinator(BaseCoordinator):
                 sentry_integration=sentry_integration,
             )
             exit_code = process.wait()
+            for signum in dict.fromkeys(shutdown_signals):
+                log.info(
+                    "Received signal while supervising; waited for the running task to complete before shutting down.",
+                    signal=signal.Signals(signum).name,
+                    pid=os.getpid(),
+                )
             return self.ExecutionResult(exit_code, process.final_state)
 
     def parse_task_handler(

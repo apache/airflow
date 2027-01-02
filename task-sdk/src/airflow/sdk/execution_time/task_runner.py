@@ -2536,15 +2536,47 @@ def _run_task_and_map_outcome(
         assert isinstance(ti.task, BaseOperator)
 
     parent_pid = os.getpid()
+    on_kill_requested = threading.Event()
+    on_kill_running = threading.Event()
 
     def _on_term(signum, frame):
         pid = os.getpid()
         if pid != parent_pid:
             return
 
-        ti.task.on_kill()
+        # Only record the signal: running on_kill here would execute it on the main
+        # thread inside the signal handler, where a log line from on_kill deadlocks on
+        # the structlog write lock the interrupted code may hold.
+        on_kill_requested.set()
+
+    def _run_on_kill_when_requested():
+        while True:
+            on_kill_requested.wait()
+            # Claim the run before clearing the request, so the exit path's
+            # "requested or running" check never slips through a gap between the two.
+            on_kill_running.set()
+            on_kill_requested.clear()
+            try:
+                ti.task.on_kill()
+            except Exception:
+                log.exception("Task on_kill raised")
+            finally:
+                on_kill_running.clear()
+
+    def _wait_for_on_kill_before_exit():
+        # An on_kill can take down the very thing execute() waits on and only then clean
+        # up (SparkSubmitHook kills the spark-submit client first, which fails execute()
+        # right away, and only afterwards deletes the driver pod), so a SIGTERM unwinds
+        # the run while on_kill is still working. Block the return until a requested or
+        # in-flight on_kill finishes; if on_kill itself hangs, the supervisor's SIGKILL
+        # escalation still ends the process.
+        while on_kill_requested.is_set() or on_kill_running.is_set():
+            time.sleep(0.05)
 
     signal.signal(signal.SIGTERM, _on_term)
+    # Run on_kill off the main thread, so it can log and make supervisor calls without
+    # re-entering whatever the signal interrupted.
+    threading.Thread(target=_run_on_kill_when_requested, name="on-kill-watcher", daemon=True).start()
 
     msg: ToSupervisor | None = None
     state: TaskInstanceState | None = None
@@ -2674,6 +2706,8 @@ def _run_task_and_map_outcome(
         log.info("::group::Post Execute")
         msg, state = _handle_current_task_failed(ti, e, log, context)
         error = e
+    finally:
+        _wait_for_on_kill_before_exit()
 
     return state, msg, error
 
