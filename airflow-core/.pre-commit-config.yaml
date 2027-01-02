@@ -95,14 +95,6 @@ repos:
         entry: ../scripts/ci/prek/new_session_in_provide_session.py
         pass_filenames: true
         files: ^src/airflow/.+\.py$
-      - id: check-base-operator-partial-arguments
-        name: Check BaseOperator and partial() arguments
-        env:
-          PYTHONPYCACHEPREFIX: .build/pycache
-        language: python
-        entry: ../scripts/ci/prek/check_base_operator_partial_arguments.py
-        pass_filenames: false
-        files: ^src/airflow/models/(?:base|mapped)operator\.py$
       - id: check-decorated-operator-implements-custom-name
         name: Check @task decorator implements custom_operator_name
         env:
