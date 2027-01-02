@@ -66,11 +66,11 @@ const PoolBarCard = ({ pool }: PoolBarCardProps) => {
               {pool.name === "default_pool" ? undefined : <DeletePoolButton poolName={pool.name} />}
             </HStack>
           </HStack>
-          {pool.description ?? (
+          {pool.description ? (
             <Text color="fg.muted" fontSize="sm">
               {pool.description}
             </Text>
-          )}
+          ) : undefined}
         </VStack>
       </Flex>
       <Box margin={4}>
