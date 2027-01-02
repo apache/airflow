@@ -78,10 +78,24 @@ export const DagCard = ({
       overflow="hidden"
       ref={ref}
     >
-      <Flex alignItems="center" bg="bg.muted" justifyContent="space-between" px={3} py={1}>
-        <HStack>
+      <Flex
+        alignItems="center"
+        bg="bg.muted"
+        flexWrap="wrap"
+        gap={2}
+        justifyContent="space-between"
+        px={3}
+        py={1}
+      >
+        <HStack flexWrap="wrap" minW={0}>
           <Tooltip content={dag.description} disabled={!dag.description}>
-            <RouterLink color="fg.info" data-testid="dag-id" fontWeight="bold" to={`/dags/${dag.dag_id}`}>
+            <RouterLink
+              color="fg.info"
+              data-testid="dag-id"
+              fontWeight="bold"
+              overflowWrap="anywhere"
+              to={`/dags/${dag.dag_id}`}
+            >
               {dag.dag_display_name}
             </RouterLink>
           </Tooltip>
@@ -93,7 +107,7 @@ export const DagCard = ({
           ) : undefined}
           <DagTags tags={dag.tags} />
         </HStack>
-        <HStack data-testid="dag-card-actions" gap={1} minHeight="32px">
+        <HStack data-testid="dag-card-actions" flexShrink={0} gap={1} minHeight="32px">
           {isNearViewport ? <DagCardActions dag={dag} /> : undefined}
         </HStack>
       </Flex>
