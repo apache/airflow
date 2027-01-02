@@ -87,7 +87,7 @@ from airflow.serialization.definitions.assets import (
     SerializedAssetBase,
     SerializedAssetRef,
 )
-from airflow.serialization.definitions.deadline import SerializedDeadlineAlert
+from airflow.serialization.definitions.deadline import SerializedAssetDeadline, SerializedDeadlineAlert
 from airflow.serialization.enums import DagAttributeTypes as DAT, Encoding
 from airflow.serialization.helpers import (
     WaitPolicyNotSupported,
@@ -107,7 +107,7 @@ if TYPE_CHECKING:
 
     from airflow.sdk.definitions._internal.expandinput import ExpandInput
     from airflow.sdk.definitions.asset import BaseAsset
-    from airflow.sdk.definitions.deadline import DeadlineAlert
+    from airflow.sdk.definitions.deadline import AssetDeadline, DeadlineAlert
     from airflow.sdk.definitions.partition_mappers.wait_policy import WaitPolicy
     from airflow.triggers.base import BaseEventTrigger
 
@@ -236,6 +236,8 @@ def encode_asset_like(a: BaseAsset | SerializedAssetBase) -> dict[str, Any]:
                     if ac.consumer_teams is not None:
                         ac_dict["consumer_teams"] = ac.consumer_teams
                     d["access_control"] = ac_dict
+            if a.deadline is not None:
+                d["deadline"] = encode_asset_deadline(a.deadline)
             return d
         case AssetAlias() | SerializedAssetAlias():
             return {"__type": DAT.ASSET_ALIAS, "name": a.name, "group": a.group}
@@ -248,22 +250,54 @@ def encode_asset_like(a: BaseAsset | SerializedAssetBase) -> dict[str, Any]:
     raise ValueError(f"serialization not implemented for {type(a).__name__!r}")
 
 
+def _serialize_deadline_value(value: Any) -> Any:
+    from airflow.sdk.serde import serialize
+
+    return serialize(value)
+
+
+def encode_asset_deadline(d: AssetDeadline | SerializedAssetDeadline) -> dict[str, Any]:
+    """
+    Encode an asset deadline.
+
+    :meta private:
+    """
+    on_resolve_encoded = None
+    if d.on_resolve is not None:
+        on_resolve_encoded = (
+            _encode_decoded_deadline_callback(d.on_resolve)
+            if isinstance(d, SerializedAssetDeadline)
+            else _serialize_deadline_value(d.on_resolve)
+        )
+
+    return {
+        "name": d.name,
+        "reference": d.reference_dict,
+        "cron": d.cron,
+        "interval": _serialize_deadline_value(d.interval) if d.interval is not None else None,
+        "callback": (
+            _encode_decoded_deadline_callback(d.callback)
+            if isinstance(d, SerializedAssetDeadline)
+            else _serialize_deadline_value(d.callback)
+        ),
+        "on_resolve": on_resolve_encoded,
+    }
+
+
 def encode_deadline_alert(d: DeadlineAlert | SerializedDeadlineAlert) -> dict[str, Any]:
     """
     Encode a deadline alert.
 
     :meta private:
     """
-    from airflow.sdk.serde import serialize
-
     return {
         "name": d.name,
         "reference": encode_deadline_reference(d.reference),
-        "interval": serialize(d.interval),
+        "interval": _serialize_deadline_value(d.interval),
         "callback": (
             _encode_decoded_deadline_callback(d.callback)
             if isinstance(d, SerializedDeadlineAlert)
-            else serialize(d.callback)
+            else _serialize_deadline_value(d.callback)
         ),
     }
 
@@ -514,6 +548,11 @@ class _Serializer:
                 (encode_asset_like(asset), encode_partition_mapper(partition_mapper))
                 for asset, partition_mapper in timetable.partition_mapper_config.items()
             ],
+            **(
+                {"run_deadline": encode_asset_deadline(timetable.run_deadline)}
+                if timetable.run_deadline is not None
+                else {}
+            ),
         }
 
     BUILTIN_PARTITION_MAPPERS: dict[type, str] = {
