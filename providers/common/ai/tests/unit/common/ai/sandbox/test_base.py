@@ -21,6 +21,7 @@ import io
 import os
 import subprocess
 from types import SimpleNamespace
+from unittest import mock
 
 import pytest
 import time_machine
@@ -428,6 +429,41 @@ class _RacingBackend(TaggedBackend):
         super().write_tags(sandbox, {**tags, HOLDER_TAG: "someone/faster"})
 
 
+class _StaleReadBackend(TaggedBackend):
+    """A store whose first reads after a write still show the tags from before it."""
+
+    def __init__(self, tags, *, stale_reads):
+        super().__init__(tags)
+        self.writes = 0
+        self._stale_reads = stale_reads
+        self._before = {}
+
+    def write_tags(self, sandbox, tags):
+        self.writes += 1
+        self._before = dict(self.tags[sandbox])
+        super().write_tags(sandbox, tags)
+
+    def read_tags(self, sandbox):
+        if self.writes and self._stale_reads:
+            self._stale_reads -= 1
+            return dict(self._before)
+        return super().read_tags(sandbox)
+
+
+class _LosingBackend(TaggedBackend):
+    """A store that accepts its first writes and keeps none of them."""
+
+    def __init__(self, tags, *, lost_writes):
+        super().__init__(tags)
+        self.writes = 0
+        self._lost_writes = lost_writes
+
+    def write_tags(self, sandbox, tags):
+        self.writes += 1
+        if self.writes > self._lost_writes:
+            super().write_tags(sandbox, tags)
+
+
 class TestNetworkPolicyTag:
     @pytest.mark.parametrize(
         "spec",
@@ -509,6 +545,47 @@ class TestAttachablePolicy:
 
         with pytest.raises(SandboxTerminalError, match="claimed by 'someone/faster' while 'dag/task'"):
             backend.attach("sb", owner="o", holder="dag/task")
+
+    @mock.patch("airflow.providers.common.ai.sandbox.base.time", autospec=True)
+    def test_a_claim_the_first_reads_miss_is_read_again(self, mock_time):
+        backend = _StaleReadBackend({"sb": {OWNER_TAG: "o"}}, stale_reads=2)
+
+        backend.attach("sb", owner="o", holder="dag/task")
+
+        assert backend.tags["sb"] == {OWNER_TAG: "o", HOLDER_TAG: "dag/task"}
+        assert backend.writes == 1, "a write that landed must not be repeated"
+        assert mock_time.sleep.call_args_list == [mock.call(0.0), mock.call(0.25), mock.call(0.5)]
+
+    @mock.patch("airflow.providers.common.ai.sandbox.base.time", autospec=True)
+    def test_a_rival_that_shows_after_an_empty_read_is_refused(self, mock_time):
+        backend = _StaleReadBackend({"sb": {OWNER_TAG: "o"}}, stale_reads=1)
+        mock_time.sleep.side_effect = lambda delay: (
+            backend.tags["sb"].update({HOLDER_TAG: "someone/slower"}) if delay else None
+        )
+
+        with pytest.raises(SandboxTerminalError, match="claimed by 'someone/slower' while 'dag/task'"):
+            backend.attach("sb", owner="o", holder="dag/task")
+
+        assert backend.writes == 1, "a rival's claim must not be overwritten"
+
+    @mock.patch("airflow.providers.common.ai.sandbox.base.time", autospec=True)
+    def test_a_claim_the_vendor_lost_is_written_again(self, mock_time):
+        backend = _LosingBackend({"sb": {OWNER_TAG: "o", "team": "data"}}, lost_writes=1)
+
+        backend.attach("sb", owner="o", holder="dag/task")
+
+        assert backend.tags["sb"] == {OWNER_TAG: "o", "team": "data", HOLDER_TAG: "dag/task"}
+        assert backend.writes == 2
+
+    @mock.patch("airflow.providers.common.ai.sandbox.base.time", autospec=True)
+    def test_a_claim_that_never_shows_is_not_blamed_on_another_run(self, mock_time):
+        backend = _LosingBackend({"sb": {OWNER_TAG: "o"}}, lost_writes=100)
+
+        with pytest.raises(SandboxTerminalError, match="Could not confirm the claim of 'dag/task'") as error:
+            backend.attach("sb", owner="o", holder="dag/task")
+
+        assert "claimed by" not in str(error.value)
+        assert backend.writes == 2
 
     @time_machine.travel(1_000_000, tick=False)
     def test_the_remaining_lifetime_comes_from_the_stamped_expiry(self):
