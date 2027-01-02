@@ -36,3 +36,12 @@ class Metadata:
     asset: Asset
     extra: dict[str, JsonValue] = attrs.field(factory=dict)
     alias: AssetAlias | None = None
+    partition_keys: str | list[str] | None = None
+
+    def __attrs_post_init__(self) -> None:
+        # Alias events carry no partition key, so the keys would be dropped without an error.
+        if self.alias is not None and self.partition_keys is not None:
+            raise TypeError(
+                "partition_keys cannot be combined with alias; "
+                "partition keys can only be attached to a concrete asset."
+            )

@@ -1148,6 +1148,23 @@ keys collapse to a single event:
     def multi_region_player_stats(self, outlet_events):
         outlet_events[self].add_partitions(["us", "eu", "apac"])
 
+Yielding ``Metadata`` with ``partition_keys`` writes to the same accessor, so it
+accepts the same single key or list of keys and can set the event extra at the
+same time. It cannot be combined with ``alias``, because events emitted through an
+asset alias do not carry partition keys:
+
+.. code-block:: python
+
+    from airflow.sdk import Metadata, PartitionedAtRuntime, asset
+
+
+    @asset(
+        uri="file://incoming/player-stats/yielded-region.csv",
+        schedule=PartitionedAtRuntime(),
+    )
+    def yielded_region_player_stats(self):
+        yield Metadata(self, {"row_count": 42}, partition_keys="us")
+
 When a runtime run emits exactly one partition key, the producing
 ``dag_run.partition_key`` is back-filled to that key. Downstream Dags consume
 these events the same way as timetable-produced partitions, through
