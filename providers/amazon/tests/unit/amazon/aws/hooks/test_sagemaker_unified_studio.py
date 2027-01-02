@@ -16,7 +16,7 @@
 # under the License.
 from __future__ import annotations
 
-from unittest.mock import ANY, MagicMock, call, patch
+from unittest.mock import MagicMock, call, patch
 
 import pytest
 from sagemaker_studio.models.execution import ExecutionClient
@@ -27,7 +27,6 @@ from airflow.providers.amazon.aws.hooks.sagemaker_unified_studio import (
     SageMakerNotebookHook,
 )
 from airflow.providers.common.compat.sdk import AirflowException
-from airflow.utils.session import create_session
 
 
 class TestSageMakerNotebookHook:
@@ -57,14 +56,9 @@ class TestSageMakerNotebookHook:
             )
 
             self.hook._sagemaker_studio = mock_sdk
-            self.files = [
-                {"display_name": "file1.txt", "url": "http://example.com/file1.txt"},
-                {"display_name": "file2.txt", "url": "http://example.com/file2.txt"},
-            ]
             self.context = {
                 "ti": MagicMock(spec=TaskInstance),
             }
-            self.s3Path = "S3Path"
             yield
 
     def test_format_input_config(self):
@@ -118,9 +112,19 @@ class TestSageMakerNotebookHook:
         execution_id = "123456"
         self.hook._sagemaker_studio = MagicMock(spec=SageMakerStudioAPI)
         self.hook._sagemaker_studio.execution_client = MagicMock(spec=ExecutionClient)
-        self.hook._sagemaker_studio.execution_client.get_execution.return_value = {"status": "COMPLETED"}
+        self.hook._sagemaker_studio.execution_client.get_execution.return_value = {
+            "status": "COMPLETED",
+            "files": [
+                {"display_name": "report", "file_format": "html", "file_path": "s3://bucket/report.html"}
+            ],
+            "s3_path": "s3://bucket/",
+        }
 
-        result = self.hook.wait_for_execution_completion(execution_id, {})
+        result = self.hook.wait_for_execution_completion(execution_id, self.context)
+        assert self.context["ti"].xcom_push.call_args_list == [
+            call(key="report.html", value="s3://bucket/report.html"),
+            call(key="s3_path", value="s3://bucket/"),
+        ]
         assert result == {"Status": "COMPLETED", "ExecutionId": execution_id}
         self.hook._sagemaker_studio.execution_client.get_execution.assert_called()
         mock_sleep.assert_called_once()
@@ -173,35 +177,9 @@ class TestSageMakerNotebookHook:
         with pytest.raises(AirflowException, match=error_message):
             self.hook._handle_state(execution_id, status, error_message)
 
-    @pytest.mark.db_test
-    @patch(
-        "airflow.providers.amazon.aws.hooks.sagemaker_unified_studio.SageMakerNotebookHook._set_xcom_files",
-        autospec=True,
-    )
-    def test_set_xcom_files(self, mock_set_xcom_files):
-        with create_session():
-            self.hook._set_xcom_files(self.files, self.context)
-        expected_call = call(self.files, self.context)
-        mock_set_xcom_files.assert_called_once_with(ANY, *expected_call.args, **expected_call.kwargs)
-
-    def test_set_xcom_files_negative_missing_context(self):
-        # When context is empty, _set_xcom_files returns early without raising
-        self.hook._set_xcom_files(self.files, {})
-
-    @pytest.mark.db_test
-    @patch(
-        "airflow.providers.amazon.aws.hooks.sagemaker_unified_studio.SageMakerNotebookHook._set_xcom_s3_path",
-        autospec=True,
-    )
-    def test_set_xcom_s3_path(self, mock_set_xcom_s3_path):
-        with create_session():
-            self.hook._set_xcom_s3_path(self.s3Path, self.context)
-        expected_call = call(self.s3Path, self.context)
-        mock_set_xcom_s3_path.assert_called_once_with(ANY, *expected_call.args, **expected_call.kwargs)
-
-    def test_set_xcom_s3_path_negative_missing_context(self):
-        # When context is empty, _set_xcom_s3_path returns early without raising
-        self.hook._set_xcom_s3_path(self.s3Path, {})
+    def test_push_xcom_without_context(self):
+        self.hook.push_xcom_files([{"display_name": "report"}], {})
+        self.hook.push_xcom_s3_path("s3://bucket/", {})
 
     def test_start_notebook_execution_custom_compute(self):
         """Test that custom compute config is used when provided."""

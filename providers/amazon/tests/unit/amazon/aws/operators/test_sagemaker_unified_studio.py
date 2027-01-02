@@ -16,17 +16,18 @@
 # under the License.
 from __future__ import annotations
 
-from unittest.mock import patch
+from unittest.mock import Mock, call, patch
 
 import pytest
 
+from airflow.providers.amazon.aws.hooks.sagemaker_unified_studio import SageMakerNotebookHook
 from airflow.providers.amazon.aws.operators.sagemaker_unified_studio import (
     SageMakerNotebookOperator,
 )
 from airflow.providers.amazon.aws.triggers.sagemaker_unified_studio import (
     SageMakerNotebookJobTrigger,
 )
-from airflow.providers.common.compat.sdk import AirflowException
+from airflow.providers.common.compat.sdk import AirflowException, TaskDeferred
 
 from unit.amazon.aws.utils.test_deferral import expect_deferral_warning
 
@@ -215,17 +216,7 @@ class TestSageMakerNotebookOperator:
         mock_hook_instance.wait_for_execution_completion.assert_called_once_with("123456", {})
 
     @pytest.mark.parametrize("wait_for_completion", [True, False])
-    @patch(
-        "airflow.providers.amazon.aws.operators.sagemaker_unified_studio.SageMakerNotebookHook", autospec=True
-    )
-    @patch.object(SageMakerNotebookOperator, "defer", autospec=True)
-    def test_execute_with_deferrable(self, mock_defer, mock_notebook_hook, wait_for_completion):
-        mock_hook_instance = mock_notebook_hook.return_value
-        mock_hook_instance.start_notebook_execution.return_value = {
-            "execution_id": "123456",
-            "executionType": "test",
-        }
-
+    def test_execute_with_deferrable(self, wait_for_completion):
         operator = SageMakerNotebookOperator(
             task_id="test_id",
             input_config={"input_path": "test_input_path"},
@@ -234,17 +225,56 @@ class TestSageMakerNotebookOperator:
             deferrable=True,
         )
 
-        with expect_deferral_warning(deferrable=True, wait_for_completion=wait_for_completion):
-            operator.execute({})
+        hook = Mock(spec=SageMakerNotebookHook)
+        hook.start_notebook_execution.return_value = {"execution_id": "123456"}
+        operator.notebook_execution_hook = hook
 
-        mock_hook_instance.start_notebook_execution.assert_called_once_with()
-        mock_defer.assert_called_once()
-        trigger_call = mock_defer.call_args[1]["trigger"]
+        with expect_deferral_warning(deferrable=True, wait_for_completion=wait_for_completion):
+            with pytest.raises(TaskDeferred) as deferred:
+                operator.execute({})
+
+        trigger_call = deferred.value.trigger
         assert isinstance(trigger_call, SageMakerNotebookJobTrigger)
         assert trigger_call.execution_id == "123456"
         assert trigger_call.execution_name == "test_id"
         assert trigger_call.waiter_delay == 10
-        mock_hook_instance.wait_for_execution_completion.assert_not_called()
+        event = {"status": "success", "execution_id": "123456", "files": None, "s3_path": None}
+        ti = Mock(spec=["xcom_push"])
+        assert operator.resume_execution(deferred.value.method_name, {"event": event}, {"ti": ti}) is None
+        ti.xcom_push.assert_not_called()
+        hook.start_notebook_execution.assert_called_once_with()
+        hook.wait_for_execution_completion.assert_not_called()
+
+    def test_resume_with_outputs(self):
+        operator = SageMakerNotebookOperator(task_id="test_id", input_config={}, deferrable=True)
+        ti = Mock(spec=["xcom_push"])
+        event = {
+            "status": "success",
+            "execution_id": "123456",
+            "files": [
+                {"display_name": "result", "file_format": "html", "file_path": "s3://bucket/result.html"}
+            ],
+            "s3_path": "s3://bucket/",
+        }
+
+        assert operator.resume_execution("execute_complete", {"event": event}, {"ti": ti}) is None
+        assert ti.xcom_push.call_args_list == [
+            call(key="result.html", value="s3://bucket/result.html"),
+            call(key="s3_path", value="s3://bucket/"),
+        ]
+
+    @pytest.mark.parametrize("error", ["Notebook failed", "Execution timed out"])
+    def test_resume_failure(self, error):
+        operator = SageMakerNotebookOperator(task_id="test_id", input_config={}, deferrable=True)
+        event = {"status": "failed", "execution_id": "123456", "error": error}
+
+        with pytest.raises(RuntimeError, match=error):
+            operator.resume_execution("execute_complete", {"event": event}, {})
+
+    def test_resume_missing_event(self):
+        operator = SageMakerNotebookOperator(task_id="test_id", input_config={}, deferrable=True)
+        with pytest.raises(AirflowException, match="event is None"):
+            operator.resume_execution("execute_complete", {}, {})
 
     @patch(
         "airflow.providers.amazon.aws.operators.sagemaker_unified_studio.SageMakerNotebookHook", autospec=True

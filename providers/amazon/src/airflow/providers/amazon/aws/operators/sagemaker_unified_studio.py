@@ -20,7 +20,7 @@
 from __future__ import annotations
 
 from functools import cached_property
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from airflow.providers.amazon.aws.hooks.sagemaker_unified_studio import (
     SageMakerNotebookHook,
@@ -31,6 +31,7 @@ from airflow.providers.amazon.aws.links.sagemaker_unified_studio import (
 from airflow.providers.amazon.aws.triggers.sagemaker_unified_studio import (
     SageMakerNotebookJobTrigger,
 )
+from airflow.providers.amazon.aws.utils import validate_execute_complete_event
 from airflow.providers.amazon.aws.utils.deferral import should_defer
 from airflow.providers.common.compat.sdk import AirflowException, BaseOperator, conf
 
@@ -191,3 +192,15 @@ class SageMakerNotebookOperator(BaseOperator):
                 f"Notebook Execution: {self.execution_name} Status: {status}. Run Id: {execution_id}"
             )
             self.log.info(log_info_message)
+
+    def execute_complete(self, context: Context, event: dict[str, Any] | None = None) -> None:
+        """Resume a deferred notebook execution and publish its outputs."""
+        event = validate_execute_complete_event(event)
+        if event["status"] != "success":
+            raise RuntimeError(f"Notebook execution {event['execution_id']} failed: {event['error']}")
+
+        if event.get("files") is not None:
+            SageMakerNotebookHook.push_xcom_files(event["files"], context)
+        if event.get("s3_path") is not None:
+            SageMakerNotebookHook.push_xcom_s3_path(event["s3_path"], context)
+        self.log.info("Notebook execution %s completed successfully", event["execution_id"])
