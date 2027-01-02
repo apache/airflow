@@ -1,0 +1,6 @@
+``triggers.failed`` metric now also counts asset watcher triggers that error after firing events
+
+Since 3.4.1, the ``triggers.failed`` metric counts an asset watcher trigger that errors after it has already
+fired one or more events, not only one that errors before firing its first event. The value of this metric can
+rise after an upgrade even if nothing else changed. Review any alert or dashboard that uses ``triggers.failed``.
+On versions that tag it with ``trigger_kind``, these failures have ``trigger_kind=asset_watcher``.

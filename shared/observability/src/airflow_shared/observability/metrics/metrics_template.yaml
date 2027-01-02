@@ -430,7 +430,8 @@ metrics:
     name_variables: []
 
   - name: "triggers.failed"
-    description: "Number of triggers that errored before they could fire an event.
+    description: "Number of triggers that errored before they could fire an event. For asset
+    watchers, also counts triggers that errored after firing one or more events.
     Tagged with trigger_kind (asset_watcher, callback or task)."
     type: "counter"
     legacy_name: "-"
