@@ -399,15 +399,19 @@ class TestGetDependencies:
         response = test_client.get("/dependencies", params=params)
 
         assert response.status_code == 200
-        assert _watcher_graph(response.json()) == (
+        nodes, edges = _watcher_graph(response.json())
+        # Watcher IDs sort as strings, so trigger 10 comes before trigger 9.
+        assert nodes == sorted(
             [
                 (f"asset-watcher:{asset1_id}:{running.id}", "kafka_watcher", running.id, "running"),
                 (f"asset-watcher:{asset1_id}:{failing.id}", "sqs_watcher", failing.id, "failing"),
-            ],
+            ]
+        )
+        assert edges == sorted(
             [
                 (f"asset-watcher:{asset1_id}:{running.id}", f"asset:{asset1_id}"),
                 (f"asset-watcher:{asset1_id}:{failing.id}", f"asset:{asset1_id}"),
-            ],
+            ]
         )
         # The auth manager may check every Dag and asset to answer, so each lookup runs once a request.
         assert (mock_dag_ids.call_count, mock_assets.call_count) == (1, 1)
