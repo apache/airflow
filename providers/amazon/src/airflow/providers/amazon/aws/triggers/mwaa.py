@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING
 
 from airflow.providers.amazon.aws.hooks.mwaa import MwaaHook
 from airflow.providers.amazon.aws.triggers.base import AwsBaseWaiterTrigger
-from airflow.utils.state import DagRunState, State, TaskInstanceState
+from airflow.providers.common.compat.sdk import DagRunState, TaskInstanceState
 
 if TYPE_CHECKING:
     from airflow.providers.amazon.aws.hooks.base_aws import AwsGenericHook
@@ -38,9 +38,9 @@ class MwaaDagRunCompletedTrigger(AwsBaseWaiterTrigger):
         (templated)
     :param external_dag_run_id: The Dag Run ID in the external MWAA environment that you want to wait for (templated)
     :param success_states: Collection of Dag Run states that would make this task marked as successful, default is
-        ``{airflow.utils.state.DagRunState.SUCCESS}`` (templated)
+        ``{airflow.sdk.DagRunState.SUCCESS}`` (templated)
     :param failure_states: Collection of Dag Run states that would make this task marked as failed and raise an
-        AirflowException, default is ``{airflow.utils.state.DagRunState.FAILED}`` (templated)
+        AirflowException, default is ``{airflow.sdk.DagRunState.FAILED}`` (templated)
     :param waiter_delay: The amount of time in seconds to wait between attempts. (default: 60)
     :param waiter_max_attempts: The maximum number of attempts to be made. (default: 720)
     :param aws_conn_id: The Airflow connection used for AWS credentials.
@@ -118,9 +118,11 @@ class MwaaTaskCompletedTrigger(AwsBaseWaiterTrigger):
         If not provided, the latest Dag run is used by default.
     :param external_task_id: The Task ID in the external MWAA environment that you want to wait for (templated)
     :param success_states: Collection of task instance states that would make this task marked as successful, default is
-        ``{airflow.utils.state.TaskInstanceState.SUCCESS}`` (templated)
+        ``{airflow.sdk.TaskInstanceState.SUCCESS,
+        airflow.sdk.TaskInstanceState.SKIPPED}`` (templated)
     :param failure_states: Collection of task instance states that would make this task marked as failed and raise an
-        AirflowException, default is ``{airflow.utils.state.TaskInstanceState.FAILED}`` (templated)
+        AirflowException, default is ``{airflow.sdk.TaskInstanceState.FAILED,
+        airflow.sdk.TaskInstanceState.UPSTREAM_FAILED}`` (templated)
     :param waiter_delay: The amount of time in seconds to wait between attempts. (default: 60)
     :param waiter_max_attempts: The maximum number of attempts to be made. (default: 720)
     :param aws_conn_id: The Airflow connection used for AWS credentials.
@@ -140,10 +142,14 @@ class MwaaTaskCompletedTrigger(AwsBaseWaiterTrigger):
         **kwargs,
     ) -> None:
         self.success_states = (
-            set(success_states) if success_states else {state.value for state in State.success_states}
+            set(success_states)
+            if success_states
+            else {TaskInstanceState.SUCCESS.value, TaskInstanceState.SKIPPED.value}
         )
         self.failure_states = (
-            set(failure_states) if failure_states else {state.value for state in State.failed_states}
+            set(failure_states)
+            if failure_states
+            else {TaskInstanceState.FAILED.value, TaskInstanceState.UPSTREAM_FAILED.value}
         )
 
         if len(self.success_states & self.failure_states):
