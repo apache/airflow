@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import signal
 import stat
 from unittest import mock
 
@@ -92,6 +93,14 @@ def provisioning_config():
         _get_bundle_config_source.cache_clear()
         yield
     _get_bundle_config_source.cache_clear()
+
+
+@pytest.fixture(autouse=True)
+def restore_signal_handlers():
+    previous = {signum: signal.getsignal(signum) for signum in (signal.SIGINT, signal.SIGTERM)}
+    yield
+    for signum, handler in previous.items():
+        signal.signal(signum, handler)
 
 
 class TestDagProcessorTokenCommand:
@@ -172,6 +181,21 @@ class TestDagProcessorTokenCommand:
             self._run("--token-file", str(tmp_path / "token"), "--valid-for", "120", "--rotate")
 
         assert written_at[1] - written_at[0] == 3600
+
+    @pytest.mark.parametrize("signum", [signal.SIGINT, signal.SIGTERM])
+    def test_rotation_exits_cleanly_when_stopped(self, clock, tmp_path, signum):
+        def receive_signal(_seconds):
+            signal.raise_signal(signum)
+            raise _StopRotation
+
+        signal.signal(signum, signal.SIG_IGN)
+        with (
+            mock.patch.object(clock, "sleep", autospec=True, side_effect=receive_signal),
+            pytest.raises(SystemExit) as exit_info,
+        ):
+            self._run("--token-file", str(tmp_path / "token"), "--rotate")
+
+        assert exit_info.value.code == 0
 
     def test_restart_keeps_the_session_for_the_same_bundles(self, tmp_path):
         token_file = tmp_path / "token"

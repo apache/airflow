@@ -1211,12 +1211,6 @@ class TestDagFileProcessorManager:
             manager.sync_bundles()
         mock_bundles_manager.return_value.sync_bundles_to_db.assert_called_once_with(deactivate_missing=False)
 
-    @mock.patch("airflow.dag_processing.manager.DagBundlesManager", autospec=True)
-    def test_sync_bundles_keeps_missing_bundles_when_asked_without_a_filter(self, mock_bundles_manager):
-        """Catalog provisioning from a host that configures only some bundles keeps the others active."""
-        DagFileProcessorManager(max_runs=0).sync_bundles(deactivate_missing=False)
-        mock_bundles_manager.return_value.sync_bundles_to_db.assert_called_once_with(deactivate_missing=False)
-
     @pytest.mark.parametrize(
         "safe_mode",
         [

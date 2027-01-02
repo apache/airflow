@@ -491,27 +491,22 @@ class DagFileProcessorManager(LoggingMixin):
             bundle_context=self.api_client.use_bundle,
         )
 
-    def sync_bundles(self, *, deactivate_missing: bool | None = None) -> None:
-        """
-        Sync configured DAG bundles to the metadata database.
-
-        :param deactivate_missing: Whether to deactivate catalog entries for bundles missing from this
-            configuration. By default, only a processor that parses every configured bundle deactivates them.
-        """
+    def sync_bundles(self) -> None:
+        """Sync configured DAG bundles to the metadata database, or in API mode check that they are there."""
         if self.api_client is not None:
             provisioned = {bundle.name for bundle in self.api_client.get_bundles(retry=True)}
             configured = set(self.bundle_names_to_parse or self._dag_bundle_manager.get_all_bundle_names())
             if missing := configured - provisioned:
-                raise ValueError(
-                    f"Bundles must be provisioned before starting the processor: {sorted(missing)}"
+                raise DagBundleLoadError(
+                    f"Dag bundles missing from the metadata database: {', '.join(sorted(missing))}. "
+                    "Run `airflow dag-processor-sync-bundles` on a host with database access, "
+                    "then start the Dag processor again."
                 )
             return
         # When this processor only parses a subset of bundles, it does not see the full
         # bundle configuration and must not deactivate bundles owned by other processors.
-        if deactivate_missing is None:
-            deactivate_missing = not self.bundle_names_to_parse
         dag_bundle_manager = self._dag_bundle_manager
-        dag_bundle_manager.sync_bundles_to_db(deactivate_missing=deactivate_missing)
+        dag_bundle_manager.sync_bundles_to_db(deactivate_missing=not self.bundle_names_to_parse)
         # Best-effort legacy repair: a failure here must not crash DFP startup.
         # Affected Dags self-heal on the next successful parse.
         try:

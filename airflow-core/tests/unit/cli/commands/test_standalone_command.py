@@ -17,6 +17,7 @@
 # under the License.
 from __future__ import annotations
 
+import functools
 import json
 import os
 import signal
@@ -26,6 +27,7 @@ from collections import deque
 from importlib import reload
 from unittest import mock
 
+import httpx2
 import psutil
 import pytest
 
@@ -271,6 +273,97 @@ class TestStandaloneCommand:
         assert cmd.is_ready() is expected
         port_open.assert_called_once_with(9999)
 
+    @pytest.mark.parametrize("configured_token_file", ["", "/run/external.jwt"])
+    @mock.patch("airflow.cli.commands.standalone_command.subprocess.run", autospec=True)
+    @mock.patch.object(StandaloneCommand, "print_output", autospec=True)
+    def test_provision_dag_processor(self, _, mock_run, configured_token_file, tmp_path, monkeypatch):
+        """A configured token file is issued by something else, so standalone must not replace it."""
+        monkeypatch.setattr("airflow.cli.commands.standalone_command.AIRFLOW_HOME", str(tmp_path))
+        mock_run.return_value.returncode = 0
+        env = {"EXISTING": "value"}
+        cmd = StandaloneCommand()
+
+        with conf_vars({("dag_processor", "execution_api_token_file"): configured_token_file}):
+            processor_env = cmd.provision_dag_processor(env)
+
+        token_file = configured_token_file or str(tmp_path / "standalone_dag_processor.jwt")
+        assert processor_env == {
+            "EXISTING": "value",
+            "AIRFLOW__DAG_PROCESSOR__EXECUTION_API_TOKEN_FILE": token_file,
+        }
+        assert env == {"EXISTING": "value"}
+        expected_commands = [["airflow", "dag-processor-sync-bundles"]]
+        if configured_token_file:
+            assert cmd.subcommands == {}
+        else:
+            issue_token = ["dag-processor-token", "--token-file", token_file]
+            expected_commands.append(["airflow", *issue_token])
+            rotator = cmd.subcommands["dag-processor-token"]
+            assert (rotator.command, rotator.env) == ([*issue_token, "--rotate"], env)
+        assert mock_run.call_args_list == [
+            mock.call(command, env=env, check=False) for command in expected_commands
+        ]
+
+    @mock.patch("airflow.cli.commands.standalone_command.subprocess.run", autospec=True)
+    def test_provision_dag_processor_exits_with_a_message_when_a_step_fails(self, mock_run):
+        mock_run.return_value.returncode = 3
+
+        with pytest.raises(
+            SystemExit,
+            match="^Could not set up the Dag processor: `airflow dag-processor-sync-bundles` exited with code 3",
+        ):
+            StandaloneCommand().provision_dag_processor({})
+
+        mock_run.assert_called_once()
+
+    @pytest.mark.parametrize("use_execution_api", [False, True])
+    @mock.patch("airflow.cli.commands.standalone_command.SubCommand", autospec=True)
+    @mock.patch.object(StandaloneCommand, "stop_components", autospec=True)
+    @mock.patch.object(StandaloneCommand, "provision_dag_processor", autospec=True)
+    @mock.patch.object(StandaloneCommand, "initialize_database", autospec=True)
+    @mock.patch.object(StandaloneCommand, "find_user_info", autospec=True)
+    @mock.patch.object(StandaloneCommand, "calculate_env", autospec=True, return_value={})
+    @mock.patch.object(StandaloneCommand, "print_output", autospec=True)
+    def test_run_provisions_the_dag_processor_only_in_api_mode(
+        self, _print, _env, _user, _db, mock_provision, _stop, mock_sub_command, use_execution_api
+    ):
+        mock_provision.return_value = {"PROVISIONED": "yes"}
+        cmd = StandaloneCommand()
+        with (
+            conf_vars({("dag_processor", "use_execution_api"): str(use_execution_api)}),
+            mock.patch.object(cmd, "update_output", autospec=True, side_effect=KeyboardInterrupt),
+        ):
+            cmd.run()
+
+        calls = {call.kwargs["name"]: call.kwargs for call in mock_sub_command.call_args_list}
+        processor = calls.pop("dag-processor")
+        if use_execution_api:
+            assert (processor["env"], processor["can_start"]) == (
+                {"PROVISIONED": "yes"},
+                cmd.is_execution_api_ready,
+            )
+        else:
+            mock_provision.assert_not_called()
+            assert (processor["env"], processor["can_start"]) == ({}, None)
+        assert calls.keys() == {"scheduler", "api-server", "triggerer"}
+        assert all(kwargs["env"] == {} and "can_start" not in kwargs for kwargs in calls.values())
+
+    @pytest.mark.parametrize(
+        ("response", "expected"),
+        [
+            pytest.param([httpx2.Response(200)], True, id="serving"),
+            pytest.param([httpx2.Response(404)], False, id="served-by-something-else"),
+            pytest.param(httpx2.ConnectError("refused"), False, id="not-listening"),
+        ],
+    )
+    @conf_vars({("core", "execution_api_server_url"): "https://api.example.com/prefix/execution/"})
+    @mock.patch("airflow.cli.commands.standalone_command.httpx2.get", autospec=True)
+    def test_is_execution_api_ready(self, mock_get, response, expected):
+        mock_get.side_effect = response
+
+        assert StandaloneCommand().is_execution_api_ready() is expected
+        assert mock_get.call_args.args == ("https://api.example.com/prefix/execution/health",)
+
     @conf_vars({("api", "port"): "9999"})
     @mock.patch("airflow.cli.commands.standalone_command.SubCommand", autospec=True)
     @mock.patch.object(StandaloneCommand, "stop_components", autospec=True)
@@ -474,6 +567,44 @@ class TestStandaloneCommand:
         monkeypatch.setattr("airflow.cli.commands.standalone_command.subprocess.Popen", popen)
         cmd = SubCommand(mock.Mock(spec=StandaloneCommand), "scheduler", ["scheduler"], {})
         cmd.stop()
+
+        cmd.run()
+
+        popen.assert_not_called()
+
+    def test_subcommand_run_checks_can_start_before_every_spawn(self, monkeypatch):
+        self._record_signals(monkeypatch)
+        parent = mock.Mock(spec=StandaloneCommand)
+        parent.output_queue = deque()
+        events: list[str] = []
+        answers = iter([False, True, False, False, True])
+
+        def can_start() -> bool:
+            answer = next(answers)
+            events.append("ready" if answer else "not ready")
+            return answer
+
+        cmd = SubCommand(parent, "dag-processor", ["dag-processor"], {}, can_start=can_start)
+        last = self._exiting_process(0)
+        last.wait.side_effect = lambda: (cmd.stop(), 0)[1]
+        processes = iter([self._exiting_process(1), last])
+        monkeypatch.setattr(
+            "airflow.cli.commands.standalone_command.subprocess.Popen",
+            lambda *_, **__: (events.append("spawn"), next(processes))[1],
+        )
+        delays: list[float] = []
+        monkeypatch.setattr(cmd._stopping, "wait", lambda timeout: delays.append(timeout) or False)
+
+        cmd.run()
+
+        assert events == ["not ready", "ready", "spawn", "not ready", "not ready", "ready", "spawn"]
+        assert delays == [0.5, 1.0, 0.5, 0.5]
+
+    def test_subcommand_run_stops_while_waiting_to_start(self, monkeypatch):
+        popen = mock.Mock(spec=subprocess.Popen)
+        monkeypatch.setattr("airflow.cli.commands.standalone_command.subprocess.Popen", popen)
+        cmd = SubCommand(mock.Mock(spec=StandaloneCommand), "dag-processor", ["dag-processor"], {})
+        cmd.can_start = lambda: (cmd.stop(), False)[1]
 
         cmd.run()
 
@@ -744,6 +875,35 @@ class TestStandaloneCommand:
             command.stop.assert_called_once_with()
             command.join.assert_called_once()
             command.kill.assert_not_called()
+
+    @pytest.mark.parametrize("use_execution_api", [False, True])
+    @mock.patch.object(StandaloneCommand, "print_output", autospec=True)
+    def test_stop_components_keeps_the_api_server_up_for_a_processor_that_uses_it(self, _, use_execution_api):
+        cmd = StandaloneCommand()
+        events: list[tuple[str, str]] = []
+        for name in ("scheduler", "dag-processor", "api-server"):
+            component = self._component(name, alive_after_join=False)
+            component.stop.side_effect = functools.partial(events.append, ("stop", name))
+            component.join.side_effect = lambda _timeout, name=name: events.append(("join", name))
+            cmd.subcommands[name] = component
+
+        with conf_vars({("dag_processor", "use_execution_api"): str(use_execution_api)}):
+            cmd.stop_components()
+
+        processor_exits_first = [
+            ("stop", "dag-processor"),
+            ("join", "dag-processor"),
+            ("stop", "scheduler"),
+            ("stop", "api-server"),
+            ("join", "scheduler"),
+            ("join", "api-server"),
+        ]
+        all_at_once = [
+            (action, name)
+            for action in ("stop", "join")
+            for name in ("scheduler", "dag-processor", "api-server")
+        ]
+        assert events == (processor_exits_first if use_execution_api else all_at_once)
 
     @conf_vars({("core", "killed_task_cleanup_time"): "7"})
     @mock.patch.object(StandaloneCommand, "print_output", autospec=True)

@@ -38,7 +38,7 @@ from airflow.api_fastapi.execution_api.datamodels.dag_parsing import (
 from airflow.dag_processing.api_client import DagProcessorAPIClient
 from airflow.dag_processing.bundles.base import BaseDagBundle
 from airflow.dag_processing.bundles.manager import _get_bundle_config_source
-from airflow.dag_processing.manager import DagFileProcessorManager
+from airflow.dag_processing.manager import DagBundleLoadError, DagFileProcessorManager
 
 from tests_common.test_utils.config import conf_vars
 from unit.dag_processing.requested_work_helpers import create_manager
@@ -108,7 +108,15 @@ def test_unreadable_catalog_does_not_read_bundle_state_or_refresh(get_bundle_sta
     ("provisioned", "expectation"),
     [
         pytest.param(["a", "b"], nullcontext(), id="all-provisioned"),
-        pytest.param(["a"], pytest.raises(ValueError, match=r"\['b'\]"), id="missing-bundle"),
+        pytest.param(
+            [],
+            pytest.raises(
+                DagBundleLoadError,
+                match="^Dag bundles missing from the metadata database: a, b. "
+                "Run `airflow dag-processor-sync-bundles` on a host with database access",
+            ),
+            id="missing-bundles",
+        ),
     ],
 )
 @mock.patch("airflow.dag_processing.manager.DagBundlesManager", autospec=True)

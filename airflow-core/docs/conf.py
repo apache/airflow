@@ -205,7 +205,10 @@ html_static_path = [AIRFLOW_CORE_DOC_STATIC_PATH.as_posix(), SPHINX_DESIGN_STATI
 # A list of JavaScript filenames.
 html_js_files = ["gh-jira-links.js", "redirects.js"]
 
-html_extra_path = [(AIRFLOW_CORE_DOCKER_COMPOSE_PATH / "airflow.sh").as_posix()]
+html_extra_path = [
+    (AIRFLOW_CORE_DOCKER_COMPOSE_PATH / name).as_posix()
+    for name in ("airflow.sh", "docker-compose.dag-processor-api.yaml")
+]
 html_extra_with_substitutions = [(AIRFLOW_CORE_DOCKER_COMPOSE_PATH / "docker-compose.yaml").as_posix()]
 
 # Substitute in links

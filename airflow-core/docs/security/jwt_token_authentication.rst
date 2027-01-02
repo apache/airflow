@@ -539,8 +539,9 @@ token file for each processor::
 Catalog synchronization needs database access, and the deployment's Fernet key when it signs
 bundle URLs. Repeat it when bundle configuration changes. It deactivates catalog entries for
 bundles that are no longer configured; on a host that configures only some of the deployment's
-bundles, pass ``--keep-unconfigured-bundles``. It exits with an error naming any configured bundle
-it could not provision, and processors refuse to start without it.
+bundles, pass ``--keep-unconfigured-bundles``. The host does not need the code of your custom bundle
+classes: a bundle whose class it cannot import is stored without a view URL. The command exits with an
+error naming any configured bundle it could not provision, and processors refuse to start without it.
 
 Token provisioning needs the API's JWT signing keys but not the metadata database. The command
 writes the token atomically and keeps an existing file's mode and group, so grant the processor
@@ -559,6 +560,38 @@ configuration, and block its database network path. With the standard image, als
 ``CONNECTION_CHECK_MAX_COUNT=0`` and leave ``_AIRFLOW_DB_MIGRATE``, its deprecated alias
 ``_AIRFLOW_DB_UPGRADE``, and ``_AIRFLOW_WWW_USER_CREATE`` unset, so the entrypoint does not check
 or change the database.
+
+.. _dag-processor-api-switch:
+
+Switching from database mode
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Both modes store the same data, so you can switch one processor at a time:
+
+1. Upgrade every API server that serves the Execution API to Airflow 3.5 or later, including
+   instances that run only ``airflow api-server --apps execution``. Give them the same
+   ``[dag_processor] dag_bundle_config_list`` as the processor.
+2. On the trusted host, synchronize the catalog and keep a token provisioner running for the
+   processor, as described above.
+3. Stop the database-mode processor. Do not run processors in both modes for the same bundle: the
+   database-mode processor can refresh the bundle while the other one parses it, and the API then
+   refuses the results.
+4. Start the processor with ``[dag_processor] use_execution_api`` enabled. If the API server uses
+   HTTPS with a private certificate authority, set ``[api] ssl_ca_file`` for the processor.
+5. Wait until ``airflow dag-processor --check-ready`` succeeds on the processor's host, and use
+   ``--check-health`` and ``--check-ready`` for its probes. ``airflow jobs check`` needs the database.
+6. Remove the database, Fernet and signing credentials from the processor and block its network
+   path to the database.
+
+Two things work differently for the processor afterwards. It cannot read
+``[dag_processor] dag_bundle_config_list`` from a ``_cmd`` or ``_secret`` option, and commands that use
+the database, such as ``airflow dags reserialize``, must run on a trusted host.
+
+To try this mode locally, enable the option for ``airflow standalone``. It synchronizes the catalog,
+issues the token unless ``[dag_processor] execution_api_token_file`` is set, and starts the processor
+once the Execution API responds. This tests the mode but does not isolate the processor, which still
+runs next to the other components' credentials. For Docker Compose, see
+:ref:`docker-compose-dag-processor-api`.
 
 Credentials
 ^^^^^^^^^^^
