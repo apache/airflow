@@ -16,11 +16,11 @@
 # under the License.
 from __future__ import annotations
 
-from airflow import DAG
 from airflow.providers.common.compat.sdk import timezone
 from airflow.providers.standard.operators.empty import EmptyOperator
 from airflow.providers.standard.operators.trigger_dagrun import TriggerDagRunOperator
 from airflow.providers.standard.sensors.external_task import ExternalTaskSensor
+from airflow.sdk import DAG
 
 with DAG(
     dag_id="example_external_task",
