@@ -16,8 +16,11 @@
 # under the License.
 from __future__ import annotations
 
+import gzip
+from pathlib import Path
 from unittest import mock
 
+import pandas as pd
 import pytest
 
 from airflow.providers.common.compat.sdk import AirflowSkipException
@@ -131,6 +134,36 @@ class TestSqlToSlackApiFileOperator:
             title=title,
             file=mock.ANY,
         )
+
+    @mock.patch("airflow.providers.slack.transfers.sql_to_slack.SlackHook", autospec=True)
+    @mock.patch(
+        "airflow.providers.slack.transfers.sql_to_slack.BaseSqlToSlackOperator._get_query_results",
+        autospec=True,
+    )
+    @pytest.mark.parametrize(
+        ("filename", "df_method"),
+        [
+            ("awesome.csv.gz", "to_csv"),
+            ("awesome.csv.gzip", "to_csv"),
+            ("awesome.json.gzip", "to_json"),
+        ],
+    )
+    def test_send_gzip_file(self, mock_get_query_results, mock_slack_hook_cls, filename, df_method):
+        df = pd.DataFrame({"a": [1, 2]})
+        mock_get_query_results.return_value = df
+        sent = {}
+
+        def read_sent_file(*, file, filename, **kwargs):
+            sent[filename] = Path(file).read_bytes()
+
+        mock_slack_hook_cls.return_value.send_file_v1_to_v2.side_effect = read_sent_file
+
+        op = SqlToSlackApiFileOperator(
+            task_id="test_send_file", slack_filename=filename, **self.default_op_kwargs
+        )
+        op.execute({})
+
+        assert gzip.decompress(sent[filename]).decode() == getattr(df, df_method)()
 
     @pytest.mark.parametrize(
         "filename",
