@@ -1480,7 +1480,7 @@ class TestDatabricksSubmitRunOperator:
             "new_cluster": NEW_CLUSTER,
             "notebook_task": NOTEBOOK_TASK,
         }
-        op = DatabricksSubmitRunOperator(deferrable=True, task_id=TASK_ID, json=run)
+        op = DatabricksSubmitRunOperator(deferrable=True, durable=False, task_id=TASK_ID, json=run)
         db_mock = db_mock_class.return_value
         db_mock.submit_run.return_value = RUN_ID
         db_mock.get_run = make_run_with_state_mock("RUNNING", "RUNNING")
@@ -1510,6 +1510,7 @@ class TestDatabricksSubmitRunOperator:
     def test_execute_task_deferred_rejects_non_serializable_retry_args(self, db_mock_class, retry_args):
         op = DatabricksSubmitRunOperator(
             deferrable=True,
+            durable=False,
             task_id=TASK_ID,
             json={"new_cluster": NEW_CLUSTER, "notebook_task": NOTEBOOK_TASK},
             databricks_retry_args=retry_args,
@@ -1623,7 +1624,7 @@ class TestDatabricksSubmitRunOperator:
             "new_cluster": NEW_CLUSTER,
             "notebook_task": NOTEBOOK_TASK,
         }
-        op = DatabricksSubmitRunOperator(deferrable=True, task_id=TASK_ID, json=run)
+        op = DatabricksSubmitRunOperator(deferrable=True, durable=False, task_id=TASK_ID, json=run)
         db_mock = db_mock_class.return_value
         db_mock.submit_run.return_value = RUN_ID
         db_mock.get_run = make_run_with_state_mock("TERMINATED", "FAILED")
@@ -1654,7 +1655,7 @@ class TestDatabricksSubmitRunOperator:
             "new_cluster": NEW_CLUSTER,
             "notebook_task": NOTEBOOK_TASK,
         }
-        op = DatabricksSubmitRunOperator(deferrable=True, task_id=TASK_ID, json=run)
+        op = DatabricksSubmitRunOperator(deferrable=True, durable=False, task_id=TASK_ID, json=run)
         db_mock = db_mock_class.return_value
         db_mock.submit_run.return_value = RUN_ID
         db_mock.get_run = make_run_with_state_mock("TERMINATED", "SUCCESS")
@@ -3178,7 +3179,9 @@ class TestDatabricksRunNowOperator:
         Test the execute function in case where the run is successful.
         """
         run = {"notebook_params": NOTEBOOK_PARAMS, "notebook_task": NOTEBOOK_TASK, "jar_params": JAR_PARAMS}
-        op = DatabricksRunNowOperator(deferrable=True, task_id=TASK_ID, job_id=JOB_ID, json=run)
+        op = DatabricksRunNowOperator(
+            deferrable=True, durable=False, task_id=TASK_ID, job_id=JOB_ID, json=run
+        )
         db_mock = db_mock_class.return_value
         db_mock.run_now.return_value = RUN_ID
         db_mock.get_run = make_run_with_state_mock("RUNNING", "RUNNING")
@@ -3397,7 +3400,9 @@ class TestDatabricksRunNowOperator:
     def test_databricks_run_now_deferrable_operator_failed_before_defer(self, mock_defer, db_mock_class):
         """Asserts that terminal failures before deferral fail the task immediately."""
         run = {"notebook_params": NOTEBOOK_PARAMS, "notebook_task": NOTEBOOK_TASK, "jar_params": JAR_PARAMS}
-        op = DatabricksRunNowOperator(deferrable=True, task_id=TASK_ID, job_id=JOB_ID, json=run)
+        op = DatabricksRunNowOperator(
+            deferrable=True, durable=False, task_id=TASK_ID, job_id=JOB_ID, json=run
+        )
         db_mock = db_mock_class.return_value
         db_mock.run_now.return_value = RUN_ID
         db_mock.get_run = make_run_with_state_mock("TERMINATED", "FAILED")
@@ -3431,7 +3436,9 @@ class TestDatabricksRunNowOperator:
     def test_databricks_run_now_deferrable_operator_success_before_defer(self, mock_defer, db_mock_class):
         """Asserts that a task is not deferred when its succeeds"""
         run = {"notebook_params": NOTEBOOK_PARAMS, "notebook_task": NOTEBOOK_TASK, "jar_params": JAR_PARAMS}
-        op = DatabricksRunNowOperator(deferrable=True, task_id=TASK_ID, job_id=JOB_ID, json=run)
+        op = DatabricksRunNowOperator(
+            deferrable=True, durable=False, task_id=TASK_ID, job_id=JOB_ID, json=run
+        )
         db_mock = db_mock_class.return_value
         db_mock.run_now.return_value = RUN_ID
         db_mock.get_run = make_run_with_state_mock("TERMINATED", "SUCCESS")
@@ -3995,6 +4002,175 @@ class TestDatabricksRunNowOperatorDurable:
     def test_default_args_durable_reaches_operator(self):
         op = DatabricksRunNowOperator(task_id=TASK_ID, job_id=JOB_ID, default_args={"durable": False})
         assert op.durable is False
+
+
+def build_deferrable_submit_run(**kwargs):
+    return DatabricksSubmitRunOperator(
+        task_id=TASK_ID,
+        json={"new_cluster": NEW_CLUSTER, "notebook_task": NOTEBOOK_TASK},
+        deferrable=True,
+        **kwargs,
+    )
+
+
+def build_deferrable_run_now(**kwargs):
+    return DatabricksRunNowOperator(task_id=TASK_ID, job_id=JOB_ID, deferrable=True, **kwargs)
+
+
+DEFERRABLE_DURABLE_OPERATORS = [
+    pytest.param(build_deferrable_submit_run, "submit_run", "databricks_run_id", {}, id="submit_run"),
+    pytest.param(
+        build_deferrable_run_now,
+        "run_now",
+        "databricks_run_now_id",
+        {"resume_on_retry": False},
+        id="run_now",
+    ),
+]
+
+
+@pytest.mark.skipif(
+    not AIRFLOW_V_3_3_PLUS, reason="task_state_store (durable execution) requires Airflow 3.3+"
+)
+@pytest.mark.parametrize(
+    ("build_operator", "submit_method", "state_key", "no_resume_kwargs"), DEFERRABLE_DURABLE_OPERATORS
+)
+@mock.patch("airflow.providers.databricks.operators.databricks.DatabricksHook", autospec=True)
+class TestDatabricksDeferrableDurable:
+    @staticmethod
+    def _make_task_store(stored_run_id):
+        task_store = MagicMock(spec_set=["get", "set"])
+        task_store.get.return_value = stored_run_id
+        return task_store
+
+    def test_fresh_submit_persists_run_id_before_deferring(
+        self, db_mock_class, build_operator, submit_method, state_key, no_resume_kwargs, caplog
+    ):
+        op = build_operator()
+        db_mock = db_mock_class.return_value
+        getattr(db_mock, submit_method).return_value = RUN_ID
+        db_mock.get_run = make_run_with_state_mock("RUNNING", "")
+        task_store = self._make_task_store(None)
+
+        with pytest.raises(TaskDeferred) as exc:
+            op.execute(
+                {
+                    "ti": MagicMock(spec=["stats_tags", "xcom_push"], stats_tags={}),
+                    "task_state_store": task_store,
+                }
+            )
+
+        getattr(db_mock, submit_method).assert_called_once()
+        assert get_non_reserved_task_state_writes(task_store) == [call(state_key, RUN_ID)]
+        assert exc.value.trigger.run_id == RUN_ID
+        submitted_logs = [e for e in caplog.entries if e["event"] == f"Run submitted with run_id: {RUN_ID}"]
+        assert len(submitted_logs) == 1
+
+    def test_reconnects_to_running_stored_run_without_submitting(
+        self, db_mock_class, build_operator, submit_method, state_key, no_resume_kwargs, caplog
+    ):
+        op = build_operator()
+        db_mock = db_mock_class.return_value
+        db_mock.get_run = make_run_with_state_mock("RUNNING", "")
+        task_store = self._make_task_store(RUN_ID)
+
+        with pytest.raises(TaskDeferred) as exc:
+            op.execute(
+                {
+                    "ti": MagicMock(spec=["stats_tags", "xcom_push"], stats_tags={}),
+                    "task_state_store": task_store,
+                }
+            )
+
+        getattr(db_mock, submit_method).assert_not_called()
+        assert get_non_reserved_task_state_writes(task_store) == []
+        assert exc.value.trigger.run_id == RUN_ID
+        assert op.run_id == RUN_ID
+        assert f"Run submitted with run_id: {RUN_ID}" not in caplog
+
+    def test_already_succeeded_stored_run_returns_without_deferring(
+        self, db_mock_class, build_operator, submit_method, state_key, no_resume_kwargs
+    ):
+        op = build_operator()
+        db_mock = db_mock_class.return_value
+        db_mock.get_run = make_run_with_state_mock("TERMINATED", "SUCCESS")
+        db_mock.get_run_page_url.return_value = RUN_PAGE_URL
+        db_mock.get_job_id.return_value = JOB_ID
+        task_store = self._make_task_store(RUN_ID)
+        ti = MagicMock(spec=["stats_tags", "xcom_push"], stats_tags={})
+
+        assert op.execute({"ti": ti, "task_state_store": task_store}) is None
+
+        getattr(db_mock, submit_method).assert_not_called()
+        ti.xcom_push.assert_any_call(key="job_id", value=JOB_ID)
+        ti.xcom_push.assert_any_call(key="run_id", value=RUN_ID)
+        ti.xcom_push.assert_any_call(key="run_page_url", value=RUN_PAGE_URL)
+
+    def test_failed_stored_run_is_resubmitted_and_new_id_persisted(
+        self, db_mock_class, build_operator, submit_method, state_key, no_resume_kwargs
+    ):
+        op = build_operator(**no_resume_kwargs)
+        db_mock = db_mock_class.return_value
+        getattr(db_mock, submit_method).return_value = RUN_ID
+        db_mock.get_run.side_effect = [make_run_state("TERMINATED", "FAILED"), make_run_state("RUNNING")]
+        task_store = self._make_task_store(999)
+
+        with pytest.raises(TaskDeferred) as exc:
+            op.execute(
+                {
+                    "ti": MagicMock(spec=["stats_tags", "xcom_push"], stats_tags={}),
+                    "task_state_store": task_store,
+                }
+            )
+
+        getattr(db_mock, submit_method).assert_called_once()
+        assert get_non_reserved_task_state_writes(task_store) == [call(state_key, RUN_ID)]
+        assert exc.value.trigger.run_id == RUN_ID
+
+
+@pytest.mark.skipif(
+    not AIRFLOW_V_3_3_PLUS, reason="task_state_store (durable execution) requires Airflow 3.3+"
+)
+@mock.patch("airflow.providers.databricks.operators.databricks.DatabricksHook", autospec=True)
+class TestDatabricksRunNowOperatorDeferrableDurable:
+    def test_reconnect_does_not_cancel_the_stored_run_with_cancel_previous_runs(self, db_mock_class):
+        op = build_deferrable_run_now(cancel_previous_runs=True)
+        db_mock = db_mock_class.return_value
+        db_mock.get_run = make_run_with_state_mock("RUNNING", "")
+        task_store = MagicMock(spec_set=["get", "set"])
+        task_store.get.return_value = RUN_ID
+
+        with pytest.raises(TaskDeferred):
+            op.execute(
+                {
+                    "ti": MagicMock(spec=["stats_tags", "xcom_push"], stats_tags={}),
+                    "task_state_store": task_store,
+                }
+            )
+
+        db_mock.cancel_all_runs.assert_not_called()
+        db_mock.run_now.assert_not_called()
+
+    @pytest.mark.skipif(not AIRFLOW_V_3_5_PLUS, reason="resume_failed_job requires Airflow 3.5+")
+    def test_repairs_failed_stored_run_and_defers_on_it(self, db_mock_class):
+        op = build_deferrable_run_now()
+        db_mock = db_mock_class.return_value
+        db_mock.get_run.side_effect = [make_run_state("TERMINATED", "FAILED"), make_run_state("RUNNING")]
+        db_mock.get_latest_repair_id.return_value = None
+        task_store = MagicMock(spec_set=["get", "set"])
+        task_store.get.return_value = RUN_ID
+
+        with pytest.raises(TaskDeferred) as exc:
+            op.execute(
+                {
+                    "ti": MagicMock(spec=["stats_tags", "xcom_push"], stats_tags={}),
+                    "task_state_store": task_store,
+                }
+            )
+
+        db_mock.repair_run.assert_called_once_with({"run_id": RUN_ID, "rerun_all_failed_tasks": True})
+        db_mock.run_now.assert_not_called()
+        assert exc.value.trigger.run_id == RUN_ID
 
 
 class TestDatabricksSQLStatementsOperator:

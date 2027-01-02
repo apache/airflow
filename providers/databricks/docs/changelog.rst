@@ -34,6 +34,16 @@ Changelog
     failing when the connection is slow to open. The ``create_timeout_thread`` helper, which never
     cancelled the statement, was removed.
 
+.. note::
+
+    On Airflow 3.3 and later, ``DatabricksSubmitRunOperator`` and ``DatabricksRunNowOperator`` with
+    ``deferrable=True`` are now durable by default, like their synchronous mode: the run id is stored
+    before the task defers, and a retry reconnects to that run while it is still running, or returns
+    without a new run when it has already succeeded. On Airflow 3.5 and later, a retry of
+    ``DatabricksRunNowOperator`` after its stored run failed, timed out or was canceled repairs that run
+    instead of starting a new one. Set ``durable=False`` to submit a new run on every try, or
+    ``resume_on_retry=False`` to keep starting a new run after a failure.
+
 7.27.0
 ......
 
