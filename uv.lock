@@ -13241,7 +13241,7 @@ wheels = [
 
 [[package]]
 name = "fastapi"
-version = "0.170.0"
+version = "0.170.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "annotated-doc" },
@@ -13252,9 +13252,9 @@ dependencies = [
     { name = "typing-extensions" },
     { name = "typing-inspection" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/bf/cd/a8d417a177f89a0f71189298431de3498306bf4e6aaea7a98dc350b9aae2/fastapi-0.170.0.tar.gz", hash = "sha256:7c8cc8dfaffd23d676d4bba6a43c99d92bc6367e91190d4e8f5c195d643211a0", size = 581833, upload-time = "2026-12-28T17:04:04.622Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/35/89/33e23bac180967ee06c8e160149ca753f8850057a3b1a3b49f5bd7962ffc/fastapi-0.170.1.tar.gz", hash = "sha256:b193cbcdd04fb9ceaab462039042ac651277c4bd9d03f9ad60b909f9c56607c9", size = 582134, upload-time = "2026-12-28T18:23:03.978Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/cc/d6/2a3094904e680df9c8e07aaf22b42a9a3a913f5b8c315464596585924017/fastapi-0.170.0-py3-none-any.whl", hash = "sha256:701fe13f7f33ea2614e54609ce8b1f099fad891d5929ed3a14134b0880b6d627", size = 170432, upload-time = "2026-12-28T17:04:02.804Z" },
+    { url = "https://files.pythonhosted.org/packages/c0/ae/d3f3187ab0729655d8a0bff579a3f7fd390689c8e1107b5d685f8e030b15/fastapi-0.170.1-py3-none-any.whl", hash = "sha256:25253ed7e676f31d5d5b3992e106407feae8b679667a54630b7fee7c476b80d0", size = 170460, upload-time = "2026-12-28T18:23:02.631Z" },
 ]
 
 [package.optional-dependencies]
@@ -13293,51 +13293,64 @@ standard-no-fastapi-cloud-cli = [
 
 [[package]]
 name = "fastavro"
-version = "1.14.0"
+version = "1.15.0"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/4b/97/8557beef06338b44da3f0b0ab663b6b1108dc1584e9118a5b1af559a02b2/fastavro-1.14.0.tar.gz", hash = "sha256:4f613bc4d666ccc25b6568197f223ecab691016147ed3ac9b851bd75446f0e75", size = 1178146, upload-time = "2026-12-02T19:35:40.055Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/4c/5f/bbe49a8ae9ab11063328cadf1632eb8e67277e75719ea4ee9f6224b0e25a/fastavro-1.15.0.tar.gz", hash = "sha256:10e0541cabdcce2f6a95aeb7fd8cf9227bd529d763a7d94aca755b61d0fda6e8", size = 1219637, upload-time = "2026-12-29T01:44:13.765Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/fd/88/f64a71531abac64c23a94f0c45877f25533e9cb475ff8cdf27cdf40f6d6c/fastavro-1.14.0-cp311-cp311-macosx_10_9_universal2.whl", hash = "sha256:bad74f4f9563df8300b3401cd9da5c87c40180552bd949e5e7f077b6eba3e126", size = 1088862, upload-time = "2026-12-02T19:35:42.86Z" },
-    { url = "https://files.pythonhosted.org/packages/1f/0e/83ec4978f68802a2eee873e6549492d4adf0bc79dacfc2b4c7a565512925/fastavro-1.14.0-cp311-cp311-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:1d2b5fbe938e178559ca305d8610201ac38fa759a2ddd1695cba8996f8d8cab0", size = 3709055, upload-time = "2026-12-02T19:35:44.982Z" },
-    { url = "https://files.pythonhosted.org/packages/8e/e1/a3fefc9adbe1e8905e2273efb8999e6d5e4cca48a628b7aa7ccb35a6d0a9/fastavro-1.14.0-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:dbbac667fdf00726b8cc89599822f8e7ce3439b44441aee25d23babff32cf8f4", size = 3759962, upload-time = "2026-12-02T19:35:47.048Z" },
-    { url = "https://files.pythonhosted.org/packages/30/e8/cd7385e14c1cc9231524773e0fa0847d6893cc6f815b8e15f869a795ae3d/fastavro-1.14.0-cp311-cp311-musllinux_1_2_aarch64.whl", hash = "sha256:0bdd8e6cfc40225802ab3f388b0baa386219980b4398119ce320ca89d1087db8", size = 3642581, upload-time = "2026-12-02T19:35:49.364Z" },
-    { url = "https://files.pythonhosted.org/packages/42/1c/37fbd1527d87a4733e3fec8c73d249af7b340ff6c53b82afccd59ef91a57/fastavro-1.14.0-cp311-cp311-musllinux_1_2_x86_64.whl", hash = "sha256:6386c2bccc8e0ff31655d9ecf56d99f3f088371d34143a55e772334c9f61c6dd", size = 3751867, upload-time = "2026-12-02T19:35:51.68Z" },
-    { url = "https://files.pythonhosted.org/packages/98/81/d0fc30c61abcf773a38fc518b9631913266b68407e337f8ed0e62dc583d8/fastavro-1.14.0-cp311-cp311-win_amd64.whl", hash = "sha256:b07df2fa1cc835f273375ba84fe64bbb2070b5c190d3025a13f4ce2e02c5b958", size = 485823, upload-time = "2026-12-02T19:35:52.98Z" },
-    { url = "https://files.pythonhosted.org/packages/42/5f/e790e2a087ad1129b0f4e24945bda8e54fc8699aee73f647755bdfc7993b/fastavro-1.14.0-cp311-cp311-win_arm64.whl", hash = "sha256:4f76696b241e3646b95347b5402729386597db4d500ba3a6945b111197ab59f5", size = 451441, upload-time = "2026-12-02T19:35:54.33Z" },
-    { url = "https://files.pythonhosted.org/packages/51/db/f4bc200fd105f1702071e3b1d861b8d2a3eebce1e2c9b446a4c67279c9e1/fastavro-1.14.0-cp312-cp312-macosx_10_13_universal2.whl", hash = "sha256:3079cb4c0088dab87adcdf18bd870a1521e5020d470a02182cdbbb8e41d5f060", size = 1082438, upload-time = "2026-12-02T19:35:55.572Z" },
-    { url = "https://files.pythonhosted.org/packages/d0/a5/5c963a5c716f4b8bf83531e3501622b2e673196e99b8cffee4a45654f200/fastavro-1.14.0-cp312-cp312-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:a02e804fea18b3303323fa9a33ad8806089e23df68ce6ddbe606f5baae05c7f0", size = 3637728, upload-time = "2026-12-02T19:35:57.921Z" },
-    { url = "https://files.pythonhosted.org/packages/a0/09/c980eaafb6d0acd301fde2625e0f036e11725a73a3d3c534351209d9922d/fastavro-1.14.0-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:6b011722820df4981710e2485c2dd62787e26750e170b5748615000f28621447", size = 3731750, upload-time = "2026-12-02T19:36:00Z" },
-    { url = "https://files.pythonhosted.org/packages/dc/1b/564608b4a64c3a5ea0ced8f0c2137b2b85852c35ba50ba5e0ee520869ea1/fastavro-1.14.0-cp312-cp312-musllinux_1_2_aarch64.whl", hash = "sha256:25247fa9880371fd0c78eaa048f3b743f9d811da6706a91680d733e8efc995b2", size = 3538801, upload-time = "2026-12-02T19:36:02.358Z" },
-    { url = "https://files.pythonhosted.org/packages/fd/d1/8500237dbc6267b4be7ca23939c3ff3682154d701a33074122ec5f15c2da/fastavro-1.14.0-cp312-cp312-musllinux_1_2_x86_64.whl", hash = "sha256:3312e4cdd3e6aa77839209a6a5f8a4bc02e66548b1c5b561763d4515a6b50767", size = 3682760, upload-time = "2026-12-02T19:36:04.648Z" },
-    { url = "https://files.pythonhosted.org/packages/35/45/9b1d9024fa79db33f20cb219afe4cdabe6950883ff7f75acd0ac88540568/fastavro-1.14.0-cp312-cp312-win_amd64.whl", hash = "sha256:4aa6612dc501026ec68d021a24b68f8d661d7648834c953d29561c9876c79d95", size = 472848, upload-time = "2026-12-02T19:36:05.966Z" },
-    { url = "https://files.pythonhosted.org/packages/25/06/36abb3234ddbe6cfaf462e6744d2cc0337f045efc019041e4929d31ec12d/fastavro-1.14.0-cp312-cp312-win_arm64.whl", hash = "sha256:eb7fc0c4cff5ce56b0a88d05e8263441a9d99fca298c0946215c5f00a0a74945", size = 437784, upload-time = "2026-12-02T19:36:07.049Z" },
-    { url = "https://files.pythonhosted.org/packages/51/c8/b6b4f526bb9fbcac72ca6a263a95af87a439fa96259ff625cf687bc505f7/fastavro-1.14.0-cp313-cp313-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:b582ed023de6851e7f6331b40551439dcfee50245fa1934cec01aadb5eb28062", size = 3595815, upload-time = "2026-12-02T19:36:08.901Z" },
-    { url = "https://files.pythonhosted.org/packages/38/bd/a1967d9f22e97018ff08b6d3b97c11b7aaef060cdc01a0516854e83ac9bb/fastavro-1.14.0-cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:114661bc875a796473420bda64b1a6d13f439fc2477e8f4de3a64e4dfb450766", size = 3681984, upload-time = "2026-12-02T19:36:11.911Z" },
-    { url = "https://files.pythonhosted.org/packages/c9/ca/ad43f5c25f4e3e3ae59b4daaa18835800be19fc77d94e65e3ed64c4b1a12/fastavro-1.14.0-cp313-cp313-musllinux_1_2_aarch64.whl", hash = "sha256:ac346ca21e8dfe65ae9ce20b17eba21de57495fec62ea0bd8deb15cf7353fc79", size = 3488101, upload-time = "2026-12-02T19:36:14.104Z" },
-    { url = "https://files.pythonhosted.org/packages/fe/cc/9e7191de3f80ea3839023424ce277de13189232ca570a4fd2ea3e4823735/fastavro-1.14.0-cp313-cp313-musllinux_1_2_x86_64.whl", hash = "sha256:002fe4b095acf6a74ffb1c1d50d056720b48bcf50f3e2883ff86dfd2a88501d8", size = 3629487, upload-time = "2026-12-02T19:36:16.361Z" },
-    { url = "https://files.pythonhosted.org/packages/92/fb/5b0a9f6bdafdb8698719e557127cc658c547f080c9fffb26024f88e29c6f/fastavro-1.14.0-cp313-cp313-win_amd64.whl", hash = "sha256:7537da515995aa34b64d3b9544d959efdcb1bc136d017ff95ecdf583fcf18926", size = 471933, upload-time = "2026-12-02T19:36:17.527Z" },
-    { url = "https://files.pythonhosted.org/packages/5f/73/66b288e45edca231d122cec67c102f928cafb4e666d93e7772ec2b9d87da/fastavro-1.14.0-cp313-cp313-win_arm64.whl", hash = "sha256:8f9859d03dff364c55a7bcd34733ab2198b418668180c326780adf04af410dc2", size = 433820, upload-time = "2026-12-02T19:36:18.731Z" },
-    { url = "https://files.pythonhosted.org/packages/22/08/604d6e98a043c54f19f446dd460d31a7aa1a277496a5f0233a2e7781308f/fastavro-1.14.0-cp314-cp314-macosx_10_15_universal2.whl", hash = "sha256:a3cda1b9b9ad5de7d06db4236fe10521648c08202ddf822a4dd2212930f0ed30", size = 1097539, upload-time = "2026-12-02T19:36:19.849Z" },
-    { url = "https://files.pythonhosted.org/packages/b8/60/fca70a12677f3e60a42c5b5de097bd2ffd5cf59a0bdcff2bc7d309fcc0ef/fastavro-1.14.0-cp314-cp314-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:d10d5a0ab6b90394fd6eba061795286befa273c8bf0e78ab3fb0cde56394c8b3", size = 3586773, upload-time = "2026-12-02T19:36:22.371Z" },
-    { url = "https://files.pythonhosted.org/packages/06/41/7a231b819e85c49e9d64b0a49b28d6de955025fe8d5370907ca26da0de67/fastavro-1.14.0-cp314-cp314-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:a311019652e3535f495c03b6715c2832d7826f72581b65167cd01bbdc3bb2bf1", size = 3635424, upload-time = "2026-12-02T19:36:24.497Z" },
-    { url = "https://files.pythonhosted.org/packages/50/f9/2998ec3daa45e46c3a4b6729538f15ef27213ab2b79d1af57ad42f57064c/fastavro-1.14.0-cp314-cp314-musllinux_1_2_aarch64.whl", hash = "sha256:32527a1d669f952e5b78effe61f113f0e4f2d5fd9389d8490389b234f1b5f118", size = 3488373, upload-time = "2026-12-02T19:36:26.717Z" },
-    { url = "https://files.pythonhosted.org/packages/2e/4c/2525c69346971b2215f5f844045d9f4dc682fdcc819bdabb4b97ae71ada0/fastavro-1.14.0-cp314-cp314-musllinux_1_2_x86_64.whl", hash = "sha256:d44ef418c15e16625ada303a95474e8dd71d88ccc7a319dbaa5379ee936f24e6", size = 3586813, upload-time = "2026-12-02T19:36:28.662Z" },
-    { url = "https://files.pythonhosted.org/packages/99/be/2bd0759c22ecf02d9ef8da8a860adefb07868aae191092830a735db244dc/fastavro-1.14.0-cp314-cp314-win_amd64.whl", hash = "sha256:7d2130d5ce822f8f1ba12c28e07ed5fa3c9023e6bae9ad80a3efe1eb012298ed", size = 483444, upload-time = "2026-12-02T19:36:29.92Z" },
-    { url = "https://files.pythonhosted.org/packages/33/ba/9aa6a3a6d172822bf2ad134b5e1e80cdc392e2854ce3e5e5e72bdb00e480/fastavro-1.14.0-cp314-cp314-win_arm64.whl", hash = "sha256:bc50714e38f02c497c05a1e32248199251a63a1b6c593886a80586e7a8769103", size = 448677, upload-time = "2026-12-02T19:36:31.023Z" },
-    { url = "https://files.pythonhosted.org/packages/c6/96/0790157de4821312e47092d713d0503d991e3ca3f97496921bb37a1f3fa8/fastavro-1.14.0-cp314-cp314t-macosx_10_15_universal2.whl", hash = "sha256:5c391e41628cf97866b19d50e4e87413312a6e74f4c49735306a1790b05e8362", size = 1174007, upload-time = "2026-12-02T19:36:32.309Z" },
-    { url = "https://files.pythonhosted.org/packages/24/63/a8c0d903fd11a15b533a335e5a1b68b1f8cf9d9a661799cc8d72bc7189de/fastavro-1.14.0-cp314-cp314t-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:f7f323768c726ab9d8e6f91a1744f96f69cbbd69f0b1d2bbf34e2eb1311a8e94", size = 3792900, upload-time = "2026-12-02T19:36:34.593Z" },
-    { url = "https://files.pythonhosted.org/packages/a6/8e/e0990fd735acb36831af0baec322be958a410c6a119bc23a9863bf96217b/fastavro-1.14.0-cp314-cp314t-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:36e641df9f18dea83099515eb62af8d155c67e2aaffdf0d082437c37d787997f", size = 3731640, upload-time = "2026-12-02T19:36:36.59Z" },
-    { url = "https://files.pythonhosted.org/packages/e1/a8/7cb6fd728b02c839c7b1118c490a5d7433ac97c0517f6f2c1658624fe860/fastavro-1.14.0-cp314-cp314t-musllinux_1_2_aarch64.whl", hash = "sha256:43dd6d224a9a4e3834dd4fc47c22f98cf77c1cd904c7415020dc61a4b96b4a9c", size = 3618502, upload-time = "2026-12-02T19:36:39.349Z" },
-    { url = "https://files.pythonhosted.org/packages/a8/e0/1f069d43d09271ae1fadfc6192e21e17fc129cd976e23fe70e79668a74d3/fastavro-1.14.0-cp314-cp314t-musllinux_1_2_x86_64.whl", hash = "sha256:0862ff71b584607df88e559ebb4bc55bc234eca2d518a50be1c2db242ea04367", size = 3671031, upload-time = "2026-12-02T19:36:41.296Z" },
-    { url = "https://files.pythonhosted.org/packages/8c/45/212194ba6825f78a3e2c51862481512fbe75e71ebba3f67fd50478a8ab3a/fastavro-1.14.0-cp314-cp314t-win_amd64.whl", hash = "sha256:b155da9511775d46c71b3fb01941a765dd78f36438a6b409e4aa9d0a57c535ef", size = 518094, upload-time = "2026-12-02T19:36:43.045Z" },
-    { url = "https://files.pythonhosted.org/packages/44/36/834feb5158d887a7e48e4cf1786671cdd41fe37ce104b2b8067644e72fa2/fastavro-1.14.0-cp314-cp314t-win_arm64.whl", hash = "sha256:6a31e6591db33fa68ae8c3f2354efa09947e99d5957b47c959ce0e189012fdb1", size = 482557, upload-time = "2026-12-02T19:36:44.326Z" },
-    { url = "https://files.pythonhosted.org/packages/a0/6e/872f93b484160b092057339e70d4b9919b5f3006818312b7ffc2841818d8/fastavro-1.14.0-cp315-cp315-macosx_10_15_universal2.whl", hash = "sha256:00b9456e45f006949eb3d673d142943feb8ce242d55efbb50bbcab797d93d068", size = 1097113, upload-time = "2026-12-02T19:36:45.788Z" },
-    { url = "https://files.pythonhosted.org/packages/04/d9/1b1e95685d86253e931430bc13d25d7899f5fc7f3814c708c2ee16677504/fastavro-1.14.0-cp315-cp315-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:b547502a0f62563485e53bad727c27cc5d04af620c25b99e8e1884d9807e2bc2", size = 3587521, upload-time = "2026-12-02T19:36:48.08Z" },
-    { url = "https://files.pythonhosted.org/packages/61/1f/464e96caeb2c036d05469436c700e849289228bca54afb410c772d4c9f94/fastavro-1.14.0-cp315-cp315-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:2c1118fba2fb98fde28271a4f793b8517ff85efd11a6bc525f124e4cc9d3a7ed", size = 3661048, upload-time = "2026-12-02T19:36:50.019Z" },
-    { url = "https://files.pythonhosted.org/packages/08/d6/6382e6539ea52424289dcaeb6d3a69a1d0e7bfba86ed1b96458477d2f092/fastavro-1.14.0-cp315-cp315-musllinux_1_2_aarch64.whl", hash = "sha256:be63546d25606661dda499bde8b69604e138c58bbd96663808b462e725f129c5", size = 3488914, upload-time = "2026-12-02T19:36:52.232Z" },
-    { url = "https://files.pythonhosted.org/packages/dc/10/ba139b9bec6781501c49ec01d01930d690d9247f8535778db3430a11766c/fastavro-1.14.0-cp315-cp315-musllinux_1_2_x86_64.whl", hash = "sha256:f80717952e05241e24a6c6fd942d956352b1ac7439f67a5542e8285b78118932", size = 3614283, upload-time = "2026-12-02T19:36:54.365Z" },
-    { url = "https://files.pythonhosted.org/packages/b7/76/3622742d75ab34cb7dd3d713d2a170c7eff8ef106637f3e5f252612f654c/fastavro-1.14.0-cp315-cp315-win_amd64.whl", hash = "sha256:197d5536c05c29a7b013e5f84c4ea116c822da929d0df8ce5be83abe84095033", size = 484738, upload-time = "2026-12-02T19:36:55.553Z" },
-    { url = "https://files.pythonhosted.org/packages/e9/0a/21c808824382149c91be2a184435994c75f2036a43697dba34524729f350/fastavro-1.14.0-cp315-cp315-win_arm64.whl", hash = "sha256:08538931b6dd05ee5ad5b2b9293f3422fe5ff7abac80d87da59e3c2748c1c673", size = 449175, upload-time = "2026-12-02T19:36:56.638Z" },
+    { url = "https://files.pythonhosted.org/packages/40/50/e9396fd4f0ccb17f96982b0123440ac8c7b633089e047fe2a42d0fa828b1/fastavro-1.15.0-cp311-cp311-macosx_10_9_universal2.whl", hash = "sha256:40c79759563b26341013f84bbe0b7836f27b43107b495e585becf7fe47defef0", size = 1131928, upload-time = "2026-12-29T01:44:16.55Z" },
+    { url = "https://files.pythonhosted.org/packages/8c/4a/70924c985982ab3761ef7749853b423fac3cedae2e4ba5a153ef4479f9eb/fastavro-1.15.0-cp311-cp311-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:f22ebe5044823041111cca14220b36ad90d03e3ba8b092561ea38354e06fa77d", size = 3898504, upload-time = "2026-12-29T01:44:20.911Z" },
+    { url = "https://files.pythonhosted.org/packages/02/f6/550c8610f56ddbb814ac1499a0e04d0c487f451186489a3ab79e9725f999/fastavro-1.15.0-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:80af888bdd7a43f68af096d3ded516db18be8c1e79ad999b4a6e9c1b34edc3a1", size = 3953835, upload-time = "2026-12-29T01:44:23.359Z" },
+    { url = "https://files.pythonhosted.org/packages/5a/24/4a25a6fbf494dffe5084e99fa268ad929b9e018e11654d562dcc0af72351/fastavro-1.15.0-cp311-cp311-manylinux_2_31_riscv64.manylinux_2_39_riscv64.whl", hash = "sha256:d95f149c0f3462193b1674f2cd3ba90ebe32cbea03201ac56ea3da4563845e08", size = 3645534, upload-time = "2026-12-29T01:44:18.599Z" },
+    { url = "https://files.pythonhosted.org/packages/40/b3/f326bde3275edb21870a4e73386002b8f19e6a97e12a990c9afa8a8c3242/fastavro-1.15.0-cp311-cp311-musllinux_1_2_aarch64.whl", hash = "sha256:3662cfbaeb96366742369c478ef25202c38390bebd6631795d85c5e54c469cb5", size = 3833516, upload-time = "2026-12-29T01:44:25.675Z" },
+    { url = "https://files.pythonhosted.org/packages/6d/6b/be0c886ec20d455b57d51ef01f726b9e0da6f120f6d89d17d9361edc1246/fastavro-1.15.0-cp311-cp311-musllinux_1_2_riscv64.whl", hash = "sha256:637243e308afc9ef494974dc7b2e9867a14cdfdda4fd5c2efba6c6631d8aedfd", size = 3620235, upload-time = "2026-12-29T01:44:28.143Z" },
+    { url = "https://files.pythonhosted.org/packages/61/a8/dfce78395a2decb87147095e00dcebc3b672cc6e140b07f9ee61d03ba376/fastavro-1.15.0-cp311-cp311-musllinux_1_2_x86_64.whl", hash = "sha256:9aa832f2cce79ec9a1bbae0c4c7d3f209d9b72710748762a0d958fd6440cc5a8", size = 3949656, upload-time = "2026-12-29T01:44:30.598Z" },
+    { url = "https://files.pythonhosted.org/packages/39/cb/fc4292083ffa6287cbff24828ee894ae1b2055744241fbaf799d76389431/fastavro-1.15.0-cp311-cp311-win_amd64.whl", hash = "sha256:3167a4036fc7602925efd9540fc3d0bc97a2e39f36682ca27aef71061cb4832b", size = 507988, upload-time = "2026-12-29T01:44:31.782Z" },
+    { url = "https://files.pythonhosted.org/packages/33/dd/e54ae365f92bc4ac086b4d278fce63aa30c873e30f5ca78333dca66eecc2/fastavro-1.15.0-cp311-cp311-win_arm64.whl", hash = "sha256:a73fc11681bda4925d27b93d1cd3281ab0c31f77cbbbc5561749e44beaaa33b6", size = 468913, upload-time = "2026-12-29T01:44:32.777Z" },
+    { url = "https://files.pythonhosted.org/packages/0d/57/e7ed40cd9e1773e5da9b7aae7006f1604c2681956dff016a7fcbc3776cea/fastavro-1.15.0-cp312-cp312-macosx_10_13_universal2.whl", hash = "sha256:36e58128083075b2b3da507f4ba26a389cc5fbe1eff75b4b4b1feace9964765d", size = 1125457, upload-time = "2026-12-29T01:44:33.975Z" },
+    { url = "https://files.pythonhosted.org/packages/dc/78/5f4d0d6475be2fe71ff26e005931954838fbce82be3175a5aaec5949551b/fastavro-1.15.0-cp312-cp312-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:7f748ae2283d212f4fb373e9e244fdb96e36722664eb38c80fcbd6427b262c16", size = 3814312, upload-time = "2026-12-29T01:44:37.978Z" },
+    { url = "https://files.pythonhosted.org/packages/21/4d/2b954a3ea0d5b6b0ff86883f8c7c7c81ccee0849320d51323d569ff6c99a/fastavro-1.15.0-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:0c0627ee5fcfee06648d5270955386616727c46e578c0996d2fc6e996c77bb2f", size = 3921653, upload-time = "2026-12-29T01:44:40.203Z" },
+    { url = "https://files.pythonhosted.org/packages/a6/e4/e3756873c959f1ae2c42e11c316fa70b391086ea1f3dfb51df6b53ae535f/fastavro-1.15.0-cp312-cp312-manylinux_2_31_riscv64.manylinux_2_39_riscv64.whl", hash = "sha256:bc5ae06e10dd488d83cd47ed4e661ddcb53aec20fbfcb06770f0cd6081f90b5e", size = 3419742, upload-time = "2026-12-29T01:44:36.117Z" },
+    { url = "https://files.pythonhosted.org/packages/2f/33/328ad51f9468cbc1f69ff782f5f5a53edf9c1f4edb1a81e21a33fc387a2e/fastavro-1.15.0-cp312-cp312-musllinux_1_2_aarch64.whl", hash = "sha256:fb834e58adb51986a2f1ff6ee40d3a9d0a8edba76b079da9e5ec7125d3a3e513", size = 3715639, upload-time = "2026-12-29T01:44:42.438Z" },
+    { url = "https://files.pythonhosted.org/packages/92/97/83a3797b8072d00c8b8189917dc86f1d3c53c3f2fa5fb4eec19b3666621e/fastavro-1.15.0-cp312-cp312-musllinux_1_2_riscv64.whl", hash = "sha256:10ab54493333a60393ed8332aa148d297bbbda536d2706564ceec82a10a3d27b", size = 3409336, upload-time = "2026-12-29T01:44:44.637Z" },
+    { url = "https://files.pythonhosted.org/packages/69/1e/49cc373d0e6dfdbd0fb7f162419563b8c2ad1bbd4e1daabf1a4e547eec88/fastavro-1.15.0-cp312-cp312-musllinux_1_2_x86_64.whl", hash = "sha256:64884ed5f1810c93190b4f2b0bfadf4822a55ff9ec642c3b27a084831b613eb8", size = 3870076, upload-time = "2026-12-29T01:44:46.994Z" },
+    { url = "https://files.pythonhosted.org/packages/7e/f9/67802580ca7bb444956698fd8fc92c0225688cc7b31dec9b44fe5b401482/fastavro-1.15.0-cp312-cp312-win_amd64.whl", hash = "sha256:9f09b50a6300d79f188acd4f7b8f55d758b96fc1ca0fa733e21dbcf4e971aa2a", size = 492950, upload-time = "2026-12-29T01:44:48.327Z" },
+    { url = "https://files.pythonhosted.org/packages/5e/ef/6c55084e8ca137446a88d55e8cf02afa786b21289af0eaa08180cad51607/fastavro-1.15.0-cp312-cp312-win_arm64.whl", hash = "sha256:645aeaf11a09c9ddf258c9c5f86c8875c436ab9dccbe22b5a88855cb4a8b03fb", size = 453495, upload-time = "2026-12-29T01:44:49.372Z" },
+    { url = "https://files.pythonhosted.org/packages/38/90/f6b4d71a8507c6864e6c33c234f9f680f20a92f1de9ab45c4665e6669d7b/fastavro-1.15.0-cp313-cp313-macosx_10_13_universal2.whl", hash = "sha256:4b6f8aa6dcc0086ade031dd4ce4c543619cffcb3544f24b8d5c48944a6c9d906", size = 1122611, upload-time = "2026-12-29T01:44:50.623Z" },
+    { url = "https://files.pythonhosted.org/packages/58/a6/8dd7c9eb29cedb984dd7d4b48718d75e782d25c687080069719bdd4e9b9b/fastavro-1.15.0-cp313-cp313-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:e398800c5420625288aee5b6dc9407487979f9d40f5821ebae7ac264984e544a", size = 3770630, upload-time = "2026-12-29T01:44:54.426Z" },
+    { url = "https://files.pythonhosted.org/packages/0a/6b/f28225f1b989a59043adb6899b34f44123ef3d8df00ca453845078138b67/fastavro-1.15.0-cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:a38f25f7c8cdd30018b3f55827ee795bd75819b2251122a72e7336855e8e7fea", size = 3870124, upload-time = "2026-12-29T01:44:56.373Z" },
+    { url = "https://files.pythonhosted.org/packages/8d/46/8b7861e3597c4f75d901eaa19a7d98ca6855479dd036af5ecf376ff5285e/fastavro-1.15.0-cp313-cp313-manylinux_2_31_riscv64.manylinux_2_39_riscv64.whl", hash = "sha256:76ee8dd1949626dfce05f0be4a7e8e21ac51038de76afc50a772c032c1895f54", size = 3376412, upload-time = "2026-12-29T01:44:52.55Z" },
+    { url = "https://files.pythonhosted.org/packages/3e/2a/b49af3ffba90d3b8402453bffb922c4017bb8987bbb90564eebb9a29af9c/fastavro-1.15.0-cp313-cp313-musllinux_1_2_aarch64.whl", hash = "sha256:1361f440f50c71d5b76f80e5a55c5c87e4984e5a7a3724282071c1f6d5001851", size = 3662472, upload-time = "2026-12-29T01:44:58.67Z" },
+    { url = "https://files.pythonhosted.org/packages/23/4d/a68efff62915b896fdfbdba0de42b40467f290104baad31e17bec5f0c79b/fastavro-1.15.0-cp313-cp313-musllinux_1_2_riscv64.whl", hash = "sha256:98c4bd71f3911b59e690615ff76d5ed4d230fc79d803ace005cc87096880f7b7", size = 3366938, upload-time = "2026-12-29T01:45:00.653Z" },
+    { url = "https://files.pythonhosted.org/packages/4c/3e/c6f6bb0cc76055c31f9d606f12f1baa1699740b19a3207eb967308804208/fastavro-1.15.0-cp313-cp313-musllinux_1_2_x86_64.whl", hash = "sha256:34369e1a943217c7396224fc7a5442eac27524cad947fec133c41039739d3772", size = 3814043, upload-time = "2026-12-29T01:45:02.869Z" },
+    { url = "https://files.pythonhosted.org/packages/cc/d4/3a2404e5dfea31e2a1a5e7722b0861b3c081876a9e685465091e956f7696/fastavro-1.15.0-cp313-cp313-win_amd64.whl", hash = "sha256:34dfde0ff69757e707939fb5e92a7177d4b401b80e3e7e739ad03a8b6ff428bd", size = 491548, upload-time = "2026-12-29T01:45:04.055Z" },
+    { url = "https://files.pythonhosted.org/packages/57/03/71a75ac1fa989976d1d8e64facd71e4a24189b5975f6e6ef7425a71faa8b/fastavro-1.15.0-cp313-cp313-win_arm64.whl", hash = "sha256:caf2f580f0dbff74e38b1ca3d2b06edb68e445490d4482cc7807f5cf6c3e9e98", size = 450704, upload-time = "2026-12-29T01:45:05.079Z" },
+    { url = "https://files.pythonhosted.org/packages/4f/8a/14d1d9df38a3838da99954ef6214d69d460f7c7076e59e84f59c6dce7bfa/fastavro-1.15.0-cp314-cp314-macosx_10_15_universal2.whl", hash = "sha256:3a5b66cdbc7c0efb4147081279646ea0f1ae58448733187e1e1da6d29dade614", size = 1141504, upload-time = "2026-12-29T01:45:06.303Z" },
+    { url = "https://files.pythonhosted.org/packages/42/55/035e2ce033fed511092ccbec9774013fc4182997e45b0bd0a32356ddd3a4/fastavro-1.15.0-cp314-cp314-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:71f8f4cdd8984364867b905a97e72aba990ae78c1ff08bce27336275ac11fc98", size = 3767439, upload-time = "2026-12-29T01:45:10.362Z" },
+    { url = "https://files.pythonhosted.org/packages/e5/9e/a898452b66ce83b2ca41655fe44673a04e448dec50282ac01312e2172230/fastavro-1.15.0-cp314-cp314-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:04ba56cd44136c8a987f7741f82055a4f3478797a9134a07c82a35805e829c4c", size = 3825817, upload-time = "2026-12-29T01:45:12.491Z" },
+    { url = "https://files.pythonhosted.org/packages/13/51/fad4363b7b786da5761ada56058832a48eb9f6b5ddad33e1ad7b04ce337b/fastavro-1.15.0-cp314-cp314-manylinux_2_31_riscv64.manylinux_2_39_riscv64.whl", hash = "sha256:7e08752e309d96ae1b7b4d9e49fc2b2dd29196314284f17753b330de5c39b727", size = 3370174, upload-time = "2026-12-29T01:45:08.226Z" },
+    { url = "https://files.pythonhosted.org/packages/b0/06/b8f03751618b842ac331cf1a7a9719a9347eb7dfd011f2dc9e9e0a3a23db/fastavro-1.15.0-cp314-cp314-musllinux_1_2_aarch64.whl", hash = "sha256:e76b229090a96e682a7cb93d013fcac31eb081498a09bc9c062de6464465cf97", size = 3669050, upload-time = "2026-12-29T01:45:14.81Z" },
+    { url = "https://files.pythonhosted.org/packages/a6/f8/c5488dd873ede57099e3a3e700139ccfd70ac7f3d7b8b416d3fda6a974c3/fastavro-1.15.0-cp314-cp314-musllinux_1_2_riscv64.whl", hash = "sha256:4a5cffc7e669d54dc8e03acb108a4855de120d1513031456b1c51163c54c1b85", size = 3363232, upload-time = "2026-12-29T01:45:16.733Z" },
+    { url = "https://files.pythonhosted.org/packages/ea/ab/42f48beea3cc7a9564f2f789414977d04c43f82ad23bf7b23a4c94c406d6/fastavro-1.15.0-cp314-cp314-musllinux_1_2_x86_64.whl", hash = "sha256:ae81c1b0935bac7400503a2bc4e56b76737124461f16128b3749d1a7ead45eeb", size = 3780415, upload-time = "2026-12-29T01:45:19.026Z" },
+    { url = "https://files.pythonhosted.org/packages/95/f8/49f32628b8a3b61017ada210d25de115321d0f313c658932234300ded2d0/fastavro-1.15.0-cp314-cp314-win_amd64.whl", hash = "sha256:60aa1ad404e4dfa4de4afb7caba7ca1137f1c5bc6000b820c6f31bc1f597216d", size = 503552, upload-time = "2026-12-29T01:45:20.336Z" },
+    { url = "https://files.pythonhosted.org/packages/cc/59/e44db3fb934c01b19c0e201d88c44255eba08a8eb08e2f20a448fe297dde/fastavro-1.15.0-cp314-cp314-win_arm64.whl", hash = "sha256:347e886f6bfbcde91d6d4c423be85cdef0fb3c80b9895abe825e53726e066c76", size = 466090, upload-time = "2026-12-29T01:45:22.064Z" },
+    { url = "https://files.pythonhosted.org/packages/5e/e9/cbf8507f3e4e45b1dd86c2935bfb266ccf7ea6375c9eb57747e7db7a20f3/fastavro-1.15.0-cp314-cp314t-macosx_10_15_universal2.whl", hash = "sha256:9025f00af42914977f818af734e42b6180b83a405c10aa601a751e5cd73db3a3", size = 1223059, upload-time = "2026-12-29T01:45:23.739Z" },
+    { url = "https://files.pythonhosted.org/packages/3b/e1/4d8584e1d5ef4f5f73094f51cbb9a384475837394aa0cbf47612064dcd0d/fastavro-1.15.0-cp314-cp314t-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:4b57794e6b9329c8596f279ba9d3d778b47ee99cd8fe34b873c88dceb53d3bdc", size = 3984248, upload-time = "2026-12-29T01:45:28.449Z" },
+    { url = "https://files.pythonhosted.org/packages/5d/93/be33385117925b4af2c383857cb99a8dc99acd30a4e624f6dd7143bf848a/fastavro-1.15.0-cp314-cp314t-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:44e0d46c41797490e62f579ef2070ab7b6a3e3360a582f0662b812eff6ee04c6", size = 3921587, upload-time = "2026-12-29T01:45:30.818Z" },
+    { url = "https://files.pythonhosted.org/packages/c1/b1/eeb21e4f44e432046d4ff0d2f9549313acb8b23b26b9451dfe4b86b435c3/fastavro-1.15.0-cp314-cp314t-manylinux_2_31_riscv64.manylinux_2_39_riscv64.whl", hash = "sha256:1d225508e4b2e5a9ac41cc5139c08000aab34f13e383d5b9727c92cb2c758a7d", size = 3425283, upload-time = "2026-12-29T01:45:25.89Z" },
+    { url = "https://files.pythonhosted.org/packages/37/ff/82cad91223c07ad0e5b99feaa2b012a4daeab228dfdaa0c129a5276d6c46/fastavro-1.15.0-cp314-cp314t-musllinux_1_2_aarch64.whl", hash = "sha256:695aa1cdfb2f804d87fc277c52a8f6bfc0015e9996cabc01e4ae85449f4d25ce", size = 3797848, upload-time = "2026-12-29T01:45:33.131Z" },
+    { url = "https://files.pythonhosted.org/packages/f1/cc/2e03e9c5a92233310f75a11bd9bdcfdbdd4c70bbc567c385c932d15f9898/fastavro-1.15.0-cp314-cp314t-musllinux_1_2_riscv64.whl", hash = "sha256:818390bdf9fb7ceb545f3b96c67efa9919acb20613ea50919a1326768020ac71", size = 3414361, upload-time = "2026-12-29T01:45:35.22Z" },
+    { url = "https://files.pythonhosted.org/packages/a9/b6/36c80fbeb263e0494677f236b2432bd8111d57dc5d40f32d56f7115f9352/fastavro-1.15.0-cp314-cp314t-musllinux_1_2_x86_64.whl", hash = "sha256:2199252c1e70cafe3480494ced9d9f91f929523f59af4a674f327b50e1f5825d", size = 3859778, upload-time = "2026-12-29T01:45:37.405Z" },
+    { url = "https://files.pythonhosted.org/packages/7a/6d/e4447d0f10d22f70591fae0712ab1ff07823387740216d29e5cc10a8da56/fastavro-1.15.0-cp314-cp314t-win_amd64.whl", hash = "sha256:45780f2ab0f7691021c4aa700de068e89fab49349b9e837679242f355e72f2d6", size = 540632, upload-time = "2026-12-29T01:45:38.678Z" },
+    { url = "https://files.pythonhosted.org/packages/f8/12/be955c4c63903e23525f297b9fb8a63d410b62b78639ddcba8f7125d70e1/fastavro-1.15.0-cp314-cp314t-win_arm64.whl", hash = "sha256:dba569ecfd4db5a4e24791c4955e419647da57c21453b5aa0e81105c198ccc08", size = 500763, upload-time = "2026-12-29T01:45:39.763Z" },
+    { url = "https://files.pythonhosted.org/packages/e0/67/18a4402041a916871f9978d445d30057e68eb90334b359c606c697e34abf/fastavro-1.15.0-cp315-cp315-macosx_10_15_universal2.whl", hash = "sha256:3545b9211401c69f92028a10a9aa94b5fac82297edf4b16fa403c8e84ab7eb25", size = 1140516, upload-time = "2026-12-29T01:45:41.082Z" },
+    { url = "https://files.pythonhosted.org/packages/f7/e8/e82b97c3ee1f4b5f5f9c842bcc6a43eadf92da96d42dd71e62ba1a840ea5/fastavro-1.15.0-cp315-cp315-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:d768ca7c02881cb93006758c54fb74406db23df051a1e95eb5a9341f71ac9fbd", size = 3764782, upload-time = "2026-12-29T01:45:45.269Z" },
+    { url = "https://files.pythonhosted.org/packages/7e/30/a0ca4205451d3af6319f61da4092227ea0e35c406b78776d3c5211013cb4/fastavro-1.15.0-cp315-cp315-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:7e2b94f4465db88f0d2185153b1801360e64f03202f74add857328bb489a3550", size = 3848059, upload-time = "2026-12-29T01:45:47.503Z" },
+    { url = "https://files.pythonhosted.org/packages/02/5f/f3cd20924002d33797b753305c3260c4c7a10390f68c9defd76c354b0875/fastavro-1.15.0-cp315-cp315-manylinux_2_31_riscv64.manylinux_2_39_riscv64.whl", hash = "sha256:3528c6c99b56af0bebdf8dbade23b7ca5d33059de6cd427b8b066292b9cfca54", size = 3406302, upload-time = "2026-12-29T01:45:43.189Z" },
+    { url = "https://files.pythonhosted.org/packages/28/b9/00e4596157e6b198f81a87a32a4c588169d3643308e15ef63bc21b1e32de/fastavro-1.15.0-cp315-cp315-musllinux_1_2_aarch64.whl", hash = "sha256:779bf5a643273e28dadba2af684abc8336088e1fa5e12b5d5efbb5bafa4024a0", size = 3664983, upload-time = "2026-12-29T01:45:49.508Z" },
+    { url = "https://files.pythonhosted.org/packages/43/59/42ca4269dc0cc0acfbce145730b5ce99ba6a357c39a6204c12fe01999d77/fastavro-1.15.0-cp315-cp315-musllinux_1_2_riscv64.whl", hash = "sha256:090d47792961500bdaadc00fb47bb6df6f22c03d9b3a115ab18068adb0259b55", size = 3399857, upload-time = "2026-12-29T01:45:51.67Z" },
+    { url = "https://files.pythonhosted.org/packages/eb/0b/a615b414f604cffb7a00868316da4506552e9750cecaea89eb8f836924e1/fastavro-1.15.0-cp315-cp315-musllinux_1_2_x86_64.whl", hash = "sha256:e741e0a62e5bca6f7da5418445e9c9a73775f5d0b5bb099acfdeeb50f574334a", size = 3798353, upload-time = "2026-12-29T01:45:53.835Z" },
+    { url = "https://files.pythonhosted.org/packages/30/65/9108d408dc72e28b6aa74a1ee1b7c4b738a192a9a52b89ad2b64b1b602cf/fastavro-1.15.0-cp315-cp315-win_amd64.whl", hash = "sha256:d0c8cb8fa53f225a569294ad89e7a244ea18d0fffff85a9f3e1ce668b6df51d7", size = 504919, upload-time = "2026-12-29T01:45:55.584Z" },
+    { url = "https://files.pythonhosted.org/packages/bb/fd/9456faa0974c86db83323e0ce6267e3188055325dfff6c78451585f550ac/fastavro-1.15.0-cp315-cp315-win_arm64.whl", hash = "sha256:1becfb67f14710581163bc3551474a4c5cc6b20a54e570566fc2479b834da835", size = 466955, upload-time = "2026-12-29T01:45:57.006Z" },
 ]
 
 [[package]]
@@ -13369,7 +13382,7 @@ wheels = [
 
 [[package]]
 name = "fastmcp-slim"
-version = "4.2.11"
+version = "4.2.12"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "mcp-types" },
@@ -13380,9 +13393,9 @@ dependencies = [
     { name = "rich" },
     { name = "typing-extensions" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/39/2b/7b369d779441ad654bb09792aeb0aabccc36bff23401413fc9cc51fb6429/fastmcp_slim-4.2.11.tar.gz", hash = "sha256:0fd9cd6a10602eafe78359dc35d07d22fd11f6238d9fe837d8adf77370ddbfb2", size = 890574, upload-time = "2026-12-22T05:10:44.92Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/00/dc/a20c34d776a829c220f05be4c069ded81eb5d98f5f11bedacc78992baef0/fastmcp_slim-4.2.12.tar.gz", hash = "sha256:c48eb5a7c7805718cc502ec451cdcdf53b731dcc88ca830a8e32102d8d97f2f8", size = 901772, upload-time = "2026-12-28T22:06:24.607Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/24/9a/136f034a821ce1382911ebae93a5a5f27407a36da4b5760db5824afdacc7/fastmcp_slim-4.2.11-py3-none-any.whl", hash = "sha256:a7ca6d08c609a645ffb8931c37b4a5c7efbabdc8a965871f9ae3885c658e3649", size = 1086183, upload-time = "2026-12-22T05:10:43.417Z" },
+    { url = "https://files.pythonhosted.org/packages/76/29/c6c46aa7c2241211f149c7abbabecb96193ed0905e2c0ab8f9b8a0598a20/fastmcp_slim-4.2.12-py3-none-any.whl", hash = "sha256:9f76ccaa55ca779a5cd0e8f332f64965e5a57a5199810515248fd148779da006", size = 1098078, upload-time = "2026-12-28T22:06:23.457Z" },
 ]
 
 [package.optional-dependencies]
@@ -13939,15 +13952,15 @@ wheels = [
 
 [[package]]
 name = "genai-prices"
-version = "0.4.1"
+version = "0.4.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "httpx2" },
     { name = "pydantic" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/2b/f5/0eff10cc379be35940b1ff315521f82d079577b0274a0431c52e70f1f78e/genai_prices-0.4.1.tar.gz", hash = "sha256:e4e439fce1134014e2737fd0d56d9db77a7c4978248fc75ce711921d40d480ba", size = 185438, upload-time = "2026-12-22T07:00:39.894Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/bb/1f/c57708b87f6d3d888cb326042cc6fcf03bb3994633595db3b3f1840f35a5/genai_prices-0.4.2.tar.gz", hash = "sha256:0005d6a69593074e0d280c0522f8ca001d704ffe9260cead26e12d33458d4881", size = 188111, upload-time = "2026-12-28T18:06:16.98Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/11/89/741d4d21df5bd2150d2af704f1de2d4a2ce3963cd6541ec6182d624df1c4/genai_prices-0.4.1-py3-none-any.whl", hash = "sha256:7112e1cb12460a1ad002e1f72f077fe574663310878b9ad347f0e5862cd10bf4", size = 195695, upload-time = "2026-12-22T07:00:38.58Z" },
+    { url = "https://files.pythonhosted.org/packages/53/a0/d52af25009c4badb483ee9889ac94c096b8aa1a8ccb1e1f5376f88cf5486/genai_prices-0.4.2-py3-none-any.whl", hash = "sha256:f859cb2fe83e05a666184e5c513d5aee32ba73fa47dc8c38ec256549194b05f8", size = 198547, upload-time = "2026-12-28T18:06:15.723Z" },
 ]
 
 [[package]]
@@ -15602,15 +15615,15 @@ wheels = [
 
 [[package]]
 name = "httpcore2"
-version = "2.18.3"
+version = "2.18.4"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "h11" },
     { name = "truststore" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/da/9a/50587607177dc0b4e9dbbae00aa0d91d5a5cbbe6a8e3b1c07e83c6f63592/httpcore2-2.18.3.tar.gz", hash = "sha256:2858fe01d639a391f488c05ae5b25bf1dbda68a61ae334ec39eada14c47a16b4", size = 72980, upload-time = "2026-12-28T10:26:59.024Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/ee/c4/98a56d2345696b70ce89f794e630dffbeb5629e2aa0387f6ee8974c52f0b/httpcore2-2.18.4.tar.gz", hash = "sha256:f8f285fb4c43aa6225502cedc15e12f0f92f1e1db336299f0e2992df9a925458", size = 73991, upload-time = "2026-12-28T18:10:07.439Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/c5/20/f1cade0faad08b4936dc1aa66b0d3b1525a7d8370b5348ff79367c274f32/httpcore2-2.18.3-py3-none-any.whl", hash = "sha256:c954cda42cc5fc2b8ba7c1111135be79f063627b3b32e71c399c1b48b1d4dbc7", size = 87436, upload-time = "2026-12-28T10:26:56.362Z" },
+    { url = "https://files.pythonhosted.org/packages/86/b8/0cc4999437049af13d0e41c74d4ba1e5aa43bae7ae8f3cc0897b9bdd21fa/httpcore2-2.18.4-py3-none-any.whl", hash = "sha256:e9f94085143ae194800c2bc0278a4be9e313cab3924ee456471f3fd05145cc4e", size = 88157, upload-time = "2026-12-28T18:10:04.657Z" },
 ]
 
 [[package]]
@@ -15802,7 +15815,7 @@ wheels = [
 
 [[package]]
 name = "httpx2"
-version = "2.18.3"
+version = "2.18.4"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "anyio", marker = "sys_platform != 'emscripten'" },
@@ -15812,9 +15825,9 @@ dependencies = [
     { name = "truststore", marker = "sys_platform != 'emscripten'" },
     { name = "typing-extensions", marker = "python_full_version < '3.13'" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/a3/e2/f52fcca84fc1aa4d298ab59933cd1de05ec31554d13a6a1d16b1f232056b/httpx2-2.18.3.tar.gz", hash = "sha256:be9122026a4477fca06babfa5f6f328e8c65049b40b3bd8544cf2b9cf7d3c1a0", size = 106928, upload-time = "2026-12-28T10:27:00.187Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/11/98/fa05686ed01cbdae6f85d6bc92448f8c432821096a525763716713825c5a/httpx2-2.18.4.tar.gz", hash = "sha256:7004a5b106745b48a99065df79d62b7718a5ae8808e50ed2dfc11b0609972e19", size = 108431, upload-time = "2026-12-28T18:10:08.493Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/72/40/042b447f677650e3296a3740bc7419209c7159d931c9ad033b8f98158e60/httpx2-2.18.3-py3-none-any.whl", hash = "sha256:8ea5f3a6ba1a0d6ad0f16d4de980a465e9bdeec9280d7c070489a83e08286c64", size = 99872, upload-time = "2026-12-28T10:26:57.533Z" },
+    { url = "https://files.pythonhosted.org/packages/10/41/186d361f3384ed64a0c7c915e0568ecfbe98e63d6494f62a912b4038f572/httpx2-2.18.4-py3-none-any.whl", hash = "sha256:4927c24567c854a0dc8b36fdfad0c112145d201b6471da55e033bb12a1a7f689", size = 100778, upload-time = "2026-12-28T18:10:06.004Z" },
 ]
 
 [[package]]
@@ -16960,7 +16973,7 @@ wheels = [
 
 [[package]]
 name = "langchain-core"
-version = "1.9.7"
+version = "1.9.8"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "certifi" },
@@ -16976,9 +16989,9 @@ dependencies = [
     { name = "typing-extensions" },
     { name = "uuid-utils" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/d9/f3/af4ba3a0dbc2d022f09942225ea8ee1c8a919ef5edcd935f60405baf4908/langchain_core-1.9.7.tar.gz", hash = "sha256:fec7818d984ea87558e84de69ab39c6417860cd05aac3ec5fa1e546c64898720", size = 1100297, upload-time = "2026-12-26T22:42:51.519Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/9a/f4/b5e2ff45a6e891f07a3d6ecc190eb5ca6734bc09d3c4755fdf3581fbbd61/langchain_core-1.9.8.tar.gz", hash = "sha256:2dbc5bd7a895a6d701fe2f8e000dc7c11427d92d33c59df7e1475389ea7a0867", size = 1100634, upload-time = "2026-12-29T02:03:50.805Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/a0/19/3dcaf5511c54c089507153e0bde6066f7ca15b7fa5313ef0b700519bb08c/langchain_core-1.9.7-py3-none-any.whl", hash = "sha256:2f7583f9be523d25d4b84b5eb1d585eb9fab919eb3a11aeabe02e54fb8166823", size = 598188, upload-time = "2026-12-26T22:42:50.149Z" },
+    { url = "https://files.pythonhosted.org/packages/be/69/8db7e923dbb296cff5d16ff27c52fc524aff977a7b4a7ec0ee427be2253c/langchain_core-1.9.8-py3-none-any.whl", hash = "sha256:3185da87973748b3218a18e6c15333112f21c9d862bb0597c5d9ff6bc8e6997f", size = 598170, upload-time = "2026-12-29T02:03:48.939Z" },
 ]
 
 [[package]]
@@ -23387,14 +23400,14 @@ default = [
 
 [[package]]
 name = "reactivex"
-version = "6.1.2"
+version = "6.2.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "typing-extensions" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/39/b7/4aa9bf8563ba379a3aee85c3ab501b22b4e06879bb0ee1607d480c6194c4/reactivex-6.1.2.tar.gz", hash = "sha256:cf5abc2a69d12f941c0027bb27b58f47e9e3747277f0e3b18600e54e5a810ee3", size = 145380, upload-time = "2026-12-11T20:53:06.685Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/3d/fb/f793a3024cc6a7cb0896ee9c40d7a35a639f706af7f30540793699fbd13c/reactivex-6.2.0.tar.gz", hash = "sha256:55a839e4679839789a0502424f75837ae2229bf206d863a3515fdd0ea71a228a", size = 149727, upload-time = "2026-12-28T20:19:39.653Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/69/f2/b54b31da2bcf1cfa7b9c5f39deb66462178c091ba497c467b4e767ef650a/reactivex-6.1.2-py3-none-any.whl", hash = "sha256:6823fff042f0bc6035c6f09b8de594deaabcca3ead6319ee1e4e28a948ea0e1c", size = 266719, upload-time = "2026-12-11T20:53:05.511Z" },
+    { url = "https://files.pythonhosted.org/packages/92/af/ec9da4f928220114d56f393ed661183b490010cce7dc4f2ecdc789aab9c7/reactivex-6.2.0-py3-none-any.whl", hash = "sha256:b198a11f7f7e068c59a3c37379ec1e0a91527c25e3f219f185404f319dd4d344", size = 270845, upload-time = "2026-12-28T20:19:38.66Z" },
 ]
 
 [[package]]
@@ -26569,7 +26582,7 @@ wheels = [
 
 [[package]]
 name = "typer"
-version = "0.30.2"
+version = "0.30.3"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "annotated-doc" },
@@ -26578,9 +26591,9 @@ dependencies = [
     { name = "rich" },
     { name = "shellingham" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/79/d9/445c09ce1401da9a56ce7724e17ea4a4ab5f968cc9954947ed0d6f595682/typer-0.30.2.tar.gz", hash = "sha256:fdd6062826eb0e78164cb7f6581feebdeb83b04ed4aa56feb6410005a21813fe", size = 213296, upload-time = "2026-12-28T14:32:02.071Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/a7/94/0e9517ecedb99adc937b0515ee254aecc60015166a7067d47c65c3da9f51/typer-0.30.3.tar.gz", hash = "sha256:fff2bdd2c6e32764c61227ce9c3a631a94af0d049e8a4f01fef528ab5314b9b4", size = 214852, upload-time = "2026-12-28T18:27:25.384Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/be/4e/589bea7b77ddacb28b139993aa87148f4c75bf043786411113ef51f2f085/typer-0.30.2-py3-none-any.whl", hash = "sha256:9eea53e03882723811e797ce1de4b0696ae2a6bb01987de4f92c482eae3e1069", size = 124553, upload-time = "2026-12-28T14:32:00.708Z" },
+    { url = "https://files.pythonhosted.org/packages/db/cf/e122639bfa87cbd387039601dce7a14d1a72ca9cf1f66f9eeacd34dcb5c4/typer-0.30.3-py3-none-any.whl", hash = "sha256:f2d15aae126778b54fdd28ad795618b9c7d62df6b81ced20125ed9c77703e2cd", size = 124822, upload-time = "2026-12-28T18:27:24.2Z" },
 ]
 
 [[package]]
@@ -27848,7 +27861,7 @@ wheels = [
 
 [[package]]
 name = "yandexcloud"
-version = "0.421.0"
+version = "0.422.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "cryptography" },
@@ -27862,9 +27875,9 @@ dependencies = [
     { name = "requests" },
     { name = "six" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/bb/78/56fb1ec1eab6416aaad9dd2ce0dcfa09947e72086a531dc86f34f198099c/yandexcloud-0.421.0.tar.gz", hash = "sha256:33a37bcd82e6796f8571519a4eeea8e1ded5d26c15c6546fea05408d3f8e9eb4", size = 4621173, upload-time = "2026-12-21T22:26:06.438Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/cd/6a/01d82da5ee25eb0d6876c739d28c70c669adf5dbdc4ae88398281297870f/yandexcloud-0.422.0.tar.gz", hash = "sha256:11f6688de915cc331c823f1bd4dc29f0890bbfdab44f065b129fb99dcbbf5f38", size = 4626735, upload-time = "2026-12-29T00:06:23.33Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/7e/05/b3b93a2f17cc64b5ab0ced86ef19e9c9091e4afecdf1dc681e4a7c91a4a1/yandexcloud-0.421.0-py3-none-any.whl", hash = "sha256:ed19ab97b9e132ff055b2d45e7f16fb2c0d2d32506665ef350c107fca55234e0", size = 7023193, upload-time = "2026-12-21T22:26:04.207Z" },
+    { url = "https://files.pythonhosted.org/packages/b1/f5/34a5d039264b35a6c9c040e57f81c5927d8ad432ce3aca0c58ff7c5fb46a/yandexcloud-0.422.0-py3-none-any.whl", hash = "sha256:f277cf50301202effd27ba62f9bd24f9ee25570c1560d0e8f8ded7269deda51d", size = 7028777, upload-time = "2026-12-29T00:06:21.698Z" },
 ]
 
 [[package]]
