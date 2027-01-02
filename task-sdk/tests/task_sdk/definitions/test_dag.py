@@ -760,6 +760,56 @@ def test_add_result_accepts_task_outside_a_loop():
     assert outside.returns_dag_result is True
 
 
+class _EchoOperator(BaseOperator):
+    def __init__(self, *, value=None, **kwargs):
+        super().__init__(**kwargs)
+        self.value = value
+
+    def execute(self, context: Context):
+        return self.value
+
+
+def _build_output_without_xcom_push(kind):
+    if kind == "operator":
+        return _EchoOperator(task_id="no_push", do_xcom_push=False).output
+    if kind == "mapped_operator":
+        return _EchoOperator.partial(task_id="no_push", do_xcom_push=False).expand(value=[1, 2]).output
+    if kind == "iterated_operator":
+        return _EchoOperator.partial(task_id="no_push", do_xcom_push=False).iterate(value=[1, 2]).output
+
+    @task(do_xcom_push=False)
+    def no_push(x=1):
+        return x
+
+    if kind == "task":
+        return no_push()
+    return no_push.expand(x=[1, 2]) if kind == "mapped_task" else no_push.iterate(x=[1, 2])
+
+
+@pytest.mark.parametrize(
+    "kind", ["operator", "task", "mapped_operator", "mapped_task", "iterated_operator", "iterated_task"]
+)
+def test_add_result_warns_for_task_without_xcom_push(kind):
+    with DAG("result_without_xcom_push", schedule=None) as dag:
+        output = _build_output_without_xcom_push(kind)
+
+        with pytest.warns(
+            RemovedInAirflow4Warning, match="'no_push' is a Dag result but has do_xcom_push turned off"
+        ):
+            dag.add_result(output)
+
+    assert output.operator.returns_dag_result is True
+
+
+def test_add_result_does_not_warn_for_task_with_xcom_push():
+    with DAG("result_with_xcom_push", schedule=None) as dag:
+        output = _EchoOperator(task_id="pushes").output
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", RemovedInAirflow4Warning)
+            dag.add_result(output)
+
+
 @task
 def _consume(value):
     return value
@@ -1073,6 +1123,22 @@ class TestDagDecorator:
             return return_num(123)
 
         dag = d()
+        assert dag.get_task("return_num").returns_dag_result is True
+
+    def test_function_result_without_xcom_push_warns(self):
+        @dag_decorator
+        def d():
+            @task(do_xcom_push=False)
+            def return_num(num):
+                return num
+
+            return return_num(123)
+
+        with pytest.warns(
+            RemovedInAirflow4Warning, match="'return_num' is a Dag result but has do_xcom_push turned off"
+        ):
+            dag = d()
+
         assert dag.get_task("return_num").returns_dag_result is True
 
 

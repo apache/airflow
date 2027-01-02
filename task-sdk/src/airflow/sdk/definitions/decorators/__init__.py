@@ -81,7 +81,8 @@ def result(t: C) -> C:
             something = ...
             return something
 
-    This causes :func:`DAG.add_result` to later be called internally.
+    The task created from the decorated function is marked as the Dag result, as
+    :meth:`DAG.add_result` does for a task that is already built.
     """
     if not is_decorated_task(t):
         raise TypeError("@result must be used on top of a @task-decorated function")
