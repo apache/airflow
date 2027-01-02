@@ -17,6 +17,7 @@
 # under the License.
 from __future__ import annotations
 
+import posixpath
 import warnings
 from collections.abc import Sequence
 from tempfile import NamedTemporaryFile
@@ -192,7 +193,8 @@ class AzureFileShareToGCSOperator(BaseOperator):
                     share_name=self.share_name,
                     azure_fileshare_conn_id=self.azure_fileshare_conn_id,
                     directory_path=self.directory_path,
-                    file_path=file,
+                    # list_files() returns bare names, but the hook expects a path from the root of the share.
+                    file_path=posixpath.join(self.directory_path.strip("/"), file),
                 )
                 with NamedTemporaryFile() as temp_file:
                     azure_fileshare_hook.get_file_to_stream(stream=temp_file)

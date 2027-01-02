@@ -27,6 +27,12 @@
 Changelog
 ---------
 
+.. note::
+    ``AzureFileShareToGCSOperator`` now reads files from the given directory. Since version 10.8.0 it read them
+    from the root of the share, so tasks failed, copied files of the same name from there, or both. Such copies
+    stay in place with ``replace=False``, the default: rerun affected tasks with ``replace=True``, and check
+    objects whose source file is no longer in the directory.
+
 23.3.0
 ......
 
