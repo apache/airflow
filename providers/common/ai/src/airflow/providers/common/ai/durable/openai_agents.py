@@ -153,6 +153,7 @@ async def run_durably(
     input: str | list[TResponseInputItem],
     *,
     run_config: RunConfig | None = None,
+    keep_until_task_succeeds: bool = True,
     tool_approval_timeout: timedelta | None = None,
     on_tool_approval_timeout: Literal["fail", "deny"] = "fail",
     tool_approval_assigned_users: HITLUser | Iterable[HITLUser] | None = None,
@@ -167,8 +168,9 @@ async def run_durably(
     runs again from the start, and every call that asks what the previous attempt asked,
     in the same order, returns the recorded result instead of calling the model or the tool
     again. From the first call that differs, such as a model answer that changed, that call
-    and every call after it run live. Once the run succeeds what was recorded is deleted, so
-    clearing the task later starts the agent over.
+    and every call after it run live. That holds for a task that fails after the agent has
+    answered too: by default what was recorded is deleted when the task succeeds, so clearing it
+    later starts the agent over, except in the cases :ref:`durable-plain-task` lists.
 
     .. code-block:: python
 
@@ -206,14 +208,21 @@ async def run_durably(
     A tool call that needs approval (``needs_approval``) is asked with the standard
     provider's ``request_input()``, which pauses the task in Required Actions. The answer
     resumes the task, the run replays up to the call, and the call is approved, or rejected
-    with the reviewer's reason as its result. Steps are deleted only once a run ends without
-    a pending approval.
+    with the reviewer's reason as its result.
 
     Outside a task there is no journal, and this is ``Runner.run``.
 
     :param starting_agent: The agent to run.
     :param input: The prompt, as for ``Runner.run``.
     :param run_config: As for ``Runner.run``.
+    :param keep_until_task_succeeds: Keep the run's steps until the task succeeds (default), so a
+        retry of a task that failed after the agent answered replays them. With ``False``, a
+        run's steps are deleted as soon as it succeeds, and a retry asks the model again for it,
+        unless the task paused during the run to ask a person, itself or through a run inside it.
+        A run that did not succeed still replays, but only while its ``input`` and instructions are
+        the same: if either holds the answer of a run that runs again, and that answer differs, it
+        starts over and repeats its tool calls. Without effect under ``AgentOperator``. See
+        :ref:`durable-keep-until-success`.
     :param tool_approval_timeout: How long each approval request waits for a decision.
         ``None`` (default) waits indefinitely. Must be positive.
     :param on_tool_approval_timeout: What a timed-out request does: ``"fail"`` (default)
@@ -252,7 +261,7 @@ async def run_durably(
     # Without a running task there is no Dag to check the templates against.
     if notifiers and (task_context := _get_task_context_and_attempt()) is not None:
         check_notifier_templates(notifiers, dag=task_context[0]["dag"])
-    durable_run = journal.start_run()
+    durable_run = journal.start_run(agent_name=starting_agent.name)
     config = copy.copy(run_config) if run_config is not None else RunConfig()
     config.model_provider = _DurableModelProvider(config.model_provider, durable_run)
     if isinstance(config.model, Model):
@@ -263,6 +272,9 @@ async def run_durably(
         try:
             return await Runner.run(agent, run_input, run_config=config, **kwargs)
         except BaseException as error:
+            if AIRFLOW_V_3_4_PLUS and isinstance(error, TaskAwaitingInput):
+                # From a tool that called request_input(), or from an agent run inside a tool.
+                durable_run.note_asked_person()
             durable_run.fail(error, model_at_fault=isinstance(error, _MODEL_AT_FAULT))
             raise
 
@@ -286,8 +298,7 @@ async def run_durably(
     if _answer_left_unread(durable_run, answered):
         _did_not_come_back(durable_run)
     # Only now: a run paused for approval replays what it recorded when the task resumes.
-    if journal.clean_up_after_run:
-        durable_run.cleanup()
+    durable_run.finish(keep_until_task_succeeds=keep_until_task_succeeds)
     return result
 
 
@@ -301,6 +312,7 @@ def run_durably_sync(
     """
     Run :func:`run_durably` from synchronous code, such as a plain ``@task``.
 
+    It takes every argument :func:`run_durably` does, such as ``keep_until_task_succeeds``.
     Like ``Runner.run_sync``, it runs on the thread's event loop and leaves it open, so several
     calls in one task can share a client: the SDK's own shared HTTP client, or one ``AsyncOpenAI``.
     That holds for calls from synchronous code; in async code, ``await run_durably(...)``.

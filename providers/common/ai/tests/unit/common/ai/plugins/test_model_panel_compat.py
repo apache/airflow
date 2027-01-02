@@ -36,6 +36,11 @@ def test_model_panel_plugin_registration_matches_airflow_version():
         assert ModelPanelPlugin.react_apps == []
 
 
+def test_the_plugin_registers_no_listener():
+    """While a plugin has one, Airflow refuses to load any Dag that uses ``end_from_trigger=True``."""
+    assert list(ModelPanelPlugin.listeners) == []
+
+
 @pytest.mark.skipif(not AIRFLOW_V_3_1_PLUS, reason="Requires Airflow 3.1+")
 def test_model_panel_plugin_registers_expected_fastapi_app_name():
     assert ModelPanelPlugin.fastapi_apps[0]["name"] == "ai-model-panel"

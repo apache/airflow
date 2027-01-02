@@ -116,6 +116,28 @@ Changelog
   ``invoke_durably()`` should call the agent itself and handle ``result.interrupts``.
 
 .. warning::
+  **A retry of a plain** ``@task`` **now replays an agent run that had already finished**
+
+  In 1.3.0 the steps recorded by an ``AirflowDurability`` capability or ``run_durably()`` were
+  deleted as soon as the agent run succeeded, so a task that failed after it asked the model
+  again on the retry. The steps are now kept until the task succeeds, and the retry gets the
+  same answer without paying for it again. A task that raises because it does not accept the
+  answer therefore raises again on every retry. Check the answer inside the agent run instead:
+  with ``output_type`` or an output validator in pydantic-ai, or an output guardrail in the
+  OpenAI Agents SDK. Sensors still ask the agent again on every poke, and so does an operator
+  that resumes after a deferral, unless the deferral cut the agent run short. See
+  :ref:`durable-plain-task`.
+
+  To delete a run's steps as soon as it succeeds instead, pass
+  ``keep_until_task_succeeds=False`` to ``AirflowDurability`` or ``run_durably()``. Consider it
+  for a task that checks an answer after the agent returned it, or that runs many agents,
+  especially before Airflow 3.3, where the journal is a file. A run that a person is asked about
+  keeps its steps anyway: one during which the task paused, itself or through a run inside it,
+  or, on Airflow 3.4 and later, a pydantic-ai run that returns or continues deferred tool
+  requests. The latter does not stop a run it was started inside from deleting those steps. See
+  :ref:`durable-keep-until-success` for what it costs.
+
+.. warning::
   **SQL with comments or Unicode escapes now fails SQL validation**
 
   ``LLMSQLQueryOperator`` and ``@task.llm_sql`` with ``validate_sql=True`` (the default),

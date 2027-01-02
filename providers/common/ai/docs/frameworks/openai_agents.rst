@@ -587,32 +587,18 @@ Durable execution on Airflow before 3.3 needs [common.ai] durable_cache_path to 
 Outside a task there is nothing to replay into, and the agent runs as ``Runner.run`` runs
 it.
 
-What was recorded is deleted when the agent's run succeeds, so clearing the task later
-starts over. That happens when ``run_durably`` or ``run_durably_sync`` returns, not when
-the task succeeds: if the task fails after the agent has answered, for example while
-writing the answer somewhere, the retry runs the whole agent again. Write the answer in a
-downstream task, so that a failed write retries on its own. Here ``build_agent(client)``
-stands for building the agent on the client as the task example does:
+By default what was recorded is deleted when the task succeeds, so clearing the task later
+starts over, except in the cases :ref:`durable-plain-task` lists. Until then a retry replays
+every agent run the task finished: a task that fails after the agent has answered, for example
+while writing the answer somewhere or in a second agent, gets the same answer back without
+calling the model or a tool again. To have an answer you do not accept asked again, check it
+with an output guardrail: with the default, a check after ``run_durably`` returns gets the same
+answer on every retry.
 
-.. code-block:: python
-
-    from airflow.providers.common.ai.durable.openai_agents import run_durably
-    from airflow.providers.openai.hooks.openai import OpenAIHook
-    from airflow.sdk import ObjectStoragePath, task
-
-
-    @task(retries=2)
-    async def answer(question: str) -> str:
-        async with await OpenAIHook(LLM_CONN_ID).aget_conn() as client:
-            return (await run_durably(build_agent(client), question)).final_output
-
-
-    @task(retries=5)
-    def publish(text: str) -> None:
-        ObjectStoragePath("s3://reports/answer.md", conn_id="aws_default").write_text(text)
-
-
-    publish(answer("Which customer has the highest ARR?"))
+Pass ``keep_until_task_succeeds=False`` to ``run_durably`` or ``run_durably_sync`` to delete a
+run's steps as soon as it succeeds instead, so that a retry runs it again. A run during which
+the task paused to ask a person, such as for a tool approval, keeps its steps anyway. See
+:ref:`durable-keep-until-success` for when the argument helps and what it costs.
 
 A tool call that needs approval pauses the task until a person answers; see
 :ref:`howto/frameworks:openai-agents-approval`.
@@ -764,9 +750,10 @@ Things to know:
   :func:`~airflow.providers.standard.operators.hitl.request_input`, and a ``@task`` or
   ``PythonOperator``. Elsewhere the task fails with ``UnsupportedToolDeferralError``
   instead, without retrying.
-- Code in the task before ``run_durably`` runs again every time the task resumes. So
-  does an earlier agent run in the same task, since what it recorded is deleted when it
-  finishes: run an agent whose tools need approval in a task of its own.
+- Code in the task before ``run_durably`` runs again every time the task resumes. An
+  earlier ``run_durably`` call in the same task replays, as on a retry, unless it passed
+  ``keep_until_task_succeeds=False`` and the task never paused during it to ask a person, in
+  which case it runs again (:ref:`durable-keep-until-success`).
 - If a step before the paused call returns something different when the task resumes (a
   tool that always runs live, a prompt built from live data, a Dag changed while the task
   waited), the run never comes back to the call the reviewer answered. The task then fails

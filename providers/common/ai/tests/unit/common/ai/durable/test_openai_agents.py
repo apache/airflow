@@ -57,15 +57,26 @@ from agents.retry import ModelRetryBackoffSettings, ModelRetrySettings
 from agents.tool_context import ToolContext
 from openai.types.responses import ResponseFunctionToolCall, ResponseOutputMessage, ResponseOutputText
 from pydantic import BaseModel
+from pydantic_ai import Agent as PydanticAgent
 from pydantic_ai.exceptions import ModelRetry
+from pydantic_ai.messages import (
+    ModelMessage,
+    ModelResponse as PydanticModelResponse,
+    TextPart,
+    ToolCallPart,
+    ToolReturnPart,
+)
+from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.toolsets import FunctionToolset
 
+from airflow.providers.common.ai.durable import AirflowDurability
 from airflow.providers.common.ai.durable.base import build_step_key
 from airflow.providers.common.ai.durable.journal import DurableJournal, journal_scope
 from airflow.providers.common.ai.durable.openai_agents import (
     _build_tool_fingerprint,
     _DurableModel,
     _get_durable_tool,
+    run_durably,
     run_durably_sync,
 )
 from airflow.providers.common.ai.exceptions import DurableJournalError, UnsupportedToolDeferralError
@@ -390,11 +401,13 @@ def _attempt(
     model: Model,
     tool: _CountingTool | _ToolsetLookup,
     prompt: str = "go",
+    *,
+    clean_up_after_run: bool = True,
     **kwargs: Any,
 ):
     """Run one task attempt: a fresh journal over the storage the attempts share."""
     agent = Agent(name="analyst", model=model, tools=AirflowTools(tool.tool()))
-    journal = DurableJournal(storage, clean_up_after_run=True)
+    journal = DurableJournal(storage, clean_up_after_run=clean_up_after_run)
     with journal_scope(journal):
         return run_durably_sync(agent, prompt, run_config=NO_TRACING, **kwargs), journal
 
@@ -486,6 +499,24 @@ class TestRunDurably:
         assert result.final_output == "answer: k0=42"
         assert retry_model.calls == 1
         assert tool.calls == 2
+
+    def test_a_retry_after_a_run_that_recovered_replays_all_of_it(self):
+        """The failure the run got past must not make a later retry ask the model again."""
+        storage, tool = MemoryStorage(), _CountingTool()
+        with pytest.raises(MaxTurnsExceeded):
+            _attempt(storage, _ScriptedModel(lookups=3), tool, max_turns=2, clean_up_after_run=False)
+        recovered, _ = _attempt(
+            storage, _ScriptedModel(lookups=1), tool, max_turns=5, clean_up_after_run=False
+        )
+        tool_calls = tool.calls
+
+        # The task failed after the agent had answered.
+        retry_model = _ScriptedModel(lookups=1)
+        result, _ = _attempt(storage, retry_model, tool, max_turns=5, clean_up_after_run=False)
+
+        assert result.final_output == recovered.final_output
+        assert retry_model.calls == 0
+        assert tool.calls == tool_calls
 
     def test_a_model_resolved_by_name_is_recorded(self):
         storage, tool = MemoryStorage(), _CountingTool()
@@ -1002,11 +1033,14 @@ class TestRunDurably:
 
         assert journal.stats.replayed == {}
 
-    def test_outside_a_task_it_runs_the_agent_as_runner_run_does(self):
+    @pytest.mark.parametrize(
+        "options", [{}, {"keep_until_task_succeeds": False}], ids=["default", "opted-out"]
+    )
+    def test_outside_a_task_it_runs_the_agent_as_runner_run_does(self, options):
         model, tool = _ScriptedModel(), _CountingTool()
         agent = Agent(name="analyst", model=model, tools=AirflowTools(tool.tool()))
 
-        result = run_durably_sync(agent, "go", run_config=NO_TRACING)
+        result = run_durably_sync(agent, "go", run_config=NO_TRACING, **options)
 
         assert result.final_output == "answer: k0=42"
         assert model.calls == 2
@@ -1553,6 +1587,27 @@ def _lookup_tool(calls: list[str], needs_approval: Any = True) -> Any:
     return lookup
 
 
+def _call_lookup_once(messages: list[ModelMessage], info: AgentInfo) -> PydanticModelResponse:
+    """A pydantic-ai model that calls ``lookup``, then answers with what it returned."""
+    for message in messages:
+        for part in message.parts:
+            if isinstance(part, ToolReturnPart):
+                assert isinstance(part.content, str)
+                return PydanticModelResponse(parts=[TextPart(part.content)])
+    return PydanticModelResponse(parts=[ToolCallPart("lookup", {"key": "k0"})])
+
+
+def _delegating_tool(agent: Any) -> Any:
+    """A tool that runs ``agent``, named ``lookup`` so that a ``_ScriptedModel`` calls it."""
+
+    @function_tool(name_override="lookup")
+    async def delegate(key: str) -> str:
+        """Ask another agent."""
+        return (await run_durably(agent, "go", run_config=NO_TRACING)).final_output
+
+    return delegate
+
+
 def _agent_task(
     storage: MemoryStorage,
     agent: Any,
@@ -1698,6 +1753,224 @@ class TestToolApproval:
             run_durably_sync(agent, "go", run_config=NO_TRACING, **options)
 
         assert model.calls == 0
+
+    @pytest.mark.parametrize(
+        ("then", "questions", "lookups"),
+        [
+            pytest.param(
+                ["second-agent"],
+                ["researcher wants to call lookup (request 1)", "analyst wants to call lookup (request 2)"],
+                ["k0", "x0"],
+                id="another-runs-approval",
+            ),
+            pytest.param(
+                ["publish"],
+                ["researcher wants to call lookup (request 1)", "Publish?"],
+                ["k0"],
+                id="request-input",
+            ),
+            pytest.param(
+                ["second-agent", "publish"],
+                [
+                    "researcher wants to call lookup (request 1)",
+                    "analyst wants to call lookup (request 2)",
+                    "Publish?",
+                ],
+                ["k0", "x0"],
+                id="three-pauses",
+            ),
+            pytest.param(
+                ["failure"],
+                ["researcher wants to call lookup (request 1)"],
+                ["k0"],
+                id="retry-after-a-failure",
+            ),
+        ],
+    )
+    def test_a_run_that_opted_out_but_asked_a_person_is_not_run_again(
+        self, reviewer, then, questions, lookups
+    ):
+        storage, calls, failures = MemoryStorage(), [], []
+        researcher_model = _ScriptedModel(fresh_call_ids=True)
+        analyst_model = _ScriptedModel(value_prefix="x", fresh_call_ids=True)
+        researcher = Agent(name="researcher", model=researcher_model, tools=[_lookup_tool(calls)])
+        analyst = Agent(name="analyst", model=analyst_model, tools=[_lookup_tool(calls)])
+
+        with DAG(dag_id="opted_out_runs_that_ask"):
+
+            @task(retries=1)
+            def research() -> None:
+                with journal_scope(DurableJournal(storage, runs_can_opt_out=True)):
+                    for agent in [researcher, *([analyst] if "second-agent" in then else [])]:
+                        run_durably_sync(agent, "go", run_config=NO_TRACING, keep_until_task_succeeds=False)
+                    if "publish" in then:
+                        request_input(subject="Publish?", options=["Approve"], key="publish")
+                    if "failure" in then and not failures:
+                        failures.append("lost")
+                        raise ConnectionError("could not write the answer")
+
+            op = research().operator
+
+        state, error = reviewer.run(op)
+        if "failure" in then:
+            assert state == TaskInstanceState.UP_FOR_RETRY
+            state, error = reviewer.run(op)
+
+        assert (state, error) == (TaskInstanceState.SUCCESS, None)
+        assert [request.subject for request in reviewer.requests] == questions
+        assert calls == lookups
+        assert researcher_model.calls == 2
+        assert analyst_model.calls == (2 if "second-agent" in then else 0)
+
+    @pytest.mark.parametrize(
+        "levels", [pytest.param(1, id="inner-run"), pytest.param(2, id="run-two-levels-down")]
+    )
+    def test_a_run_that_opted_out_keeps_the_runs_inside_it_once_one_asks_a_person(self, reviewer, levels):
+        """Deleted, the run would ask again and the SDK would hand its model the failure as a tool result."""
+        storage, calls, answers = MemoryStorage(), [], []
+        model = _ScriptedModel(fresh_call_ids=True)
+        agent = Agent(name="analyst", model=model, tools=[_lookup_tool(calls)])
+        for level in range(levels):
+            agent = Agent(
+                name=f"delegator-{level}",
+                model=_ScriptedModel(call_id_prefix=f"delegate-{level}"),
+                tools=[_delegating_tool(agent)],
+            )
+
+        with DAG(dag_id="opted_out_run_with_runs_inside"):
+
+            @task
+            def delegate() -> None:
+                with journal_scope(DurableJournal(storage, runs_can_opt_out=True)):
+                    result = run_durably_sync(
+                        agent, "go", run_config=NO_TRACING, keep_until_task_succeeds=False
+                    )
+                    answers.append(result.final_output)
+                    request_input(subject="Publish?", options=["Approve"], key="publish")
+
+            op = delegate().operator
+
+        state, error = reviewer.run(op)
+
+        assert (state, error) == (TaskInstanceState.SUCCESS, None)
+        assert [request.subject for request in reviewer.requests] == [
+            "analyst wants to call lookup (request 1)",
+            "Publish?",
+        ]
+        assert calls == ["k0"]
+        assert answers == ["answer: " * levels + "answer: k0=42"] * 2
+        assert model.calls == 2
+
+    def test_a_pydantic_ai_run_that_opted_out_keeps_the_openai_run_inside_it(self, reviewer):
+        storage, calls, answers = MemoryStorage(), [], []
+        inner = Agent(name="analyst", model=_ScriptedModel(fresh_call_ids=True), tools=[_lookup_tool(calls)])
+        toolset = FunctionToolset(id="delegation")
+
+        @toolset.tool_plain
+        async def lookup(key: str) -> str:
+            return (await run_durably(inner, "go", run_config=NO_TRACING)).final_output
+
+        agent = PydanticAgent(
+            FunctionModel(_call_lookup_once),
+            name="lead",
+            toolsets=[toolset],
+            capabilities=[AirflowDurability(keep_until_task_succeeds=False)],
+        )
+
+        with DAG(dag_id="openai_run_inside_a_pydantic_ai_run"):
+
+            @task
+            def delegate() -> None:
+                with journal_scope(DurableJournal(storage, runs_can_opt_out=True)):
+                    answers.append(agent.run_sync("go").output)
+                    request_input(subject="Publish?", options=["Approve"], key="publish")
+
+            op = delegate().operator
+
+        state, error = reviewer.run(op)
+
+        assert (state, error) == (TaskInstanceState.SUCCESS, None)
+        assert [request.subject for request in reviewer.requests] == [
+            "analyst wants to call lookup (request 1)",
+            "Publish?",
+        ]
+        assert calls == ["k0"]
+        assert answers == ["answer: k0=42"] * 2
+
+    def test_a_run_that_opted_out_keeps_the_pydantic_ai_run_inside_it(self, reviewer):
+        storage, refunds, answers = MemoryStorage(), [], []
+        toolset = FunctionToolset(id="payments")
+
+        @toolset.tool_plain
+        def lookup(key: str) -> str:
+            request_input(subject="Refund?", options=["Approve"], key="refund")
+            refunds.append(key)
+            return "refunded"
+
+        inner = PydanticAgent(
+            FunctionModel(_call_lookup_once),
+            name="payments",
+            toolsets=[toolset],
+            capabilities=[AirflowDurability()],
+        )
+
+        @function_tool(name_override="lookup")
+        async def delegate(key: str) -> str:
+            """Ask the payments agent."""
+            return (await inner.run("go")).output
+
+        model = _ScriptedModel()
+        agent = Agent(name="lead", model=model, tools=[delegate])
+
+        with DAG(dag_id="pydantic_ai_run_inside_an_openai_run"):
+
+            @task
+            def refund() -> None:
+                with journal_scope(DurableJournal(storage, runs_can_opt_out=True)):
+                    result = run_durably_sync(
+                        agent, "go", run_config=NO_TRACING, keep_until_task_succeeds=False
+                    )
+                    answers.append(result.final_output)
+                    request_input(subject="Publish?", options=["Approve"], key="publish")
+
+            op = refund().operator
+
+        state, error = reviewer.run(op)
+
+        assert (state, error) == (TaskInstanceState.SUCCESS, None)
+        assert [request.subject for request in reviewer.requests] == ["Refund?", "Publish?"]
+        assert refunds == ["k0"]
+        assert answers == ["answer: refunded"] * 2
+        assert model.calls == 2
+
+    def test_a_run_that_opted_out_keeps_its_steps_when_its_own_tool_asks_a_person(self, reviewer):
+        storage, refunds = MemoryStorage(), []
+
+        @function_tool(name_override="lookup")
+        def refund(key: str) -> str:
+            """Refund an order."""
+            request_input(subject="Refund?", options=["Approve"], key="refund")
+            refunds.append(key)
+            return "refunded"
+
+        model = _ScriptedModel()
+        agent = Agent(name="support", model=model, tools=[refund])
+
+        with DAG(dag_id="opted_out_run_whose_tool_asks"):
+
+            @task
+            def support() -> None:
+                with journal_scope(DurableJournal(storage, runs_can_opt_out=True)):
+                    run_durably_sync(agent, "go", run_config=NO_TRACING, keep_until_task_succeeds=False)
+                    request_input(subject="Publish?", options=["Approve"], key="publish")
+
+            op = support().operator
+
+        state, error = reviewer.run(op)
+
+        assert (state, error) == (TaskInstanceState.SUCCESS, None)
+        assert [request.subject for request in reviewer.requests] == ["Refund?", "Publish?"]
+        assert refunds == ["k0"]
 
     def test_a_later_approval_replays_the_calls_before_it(self, reviewer):
         storage, calls, journals, model = MemoryStorage(), [], [], _ScriptedModel(lookups=2)
@@ -1877,7 +2150,22 @@ class TestToolApproval:
         assert calls == []
         assert notifier.sent == []
 
-    def test_a_task_that_runs_another_agent_first_resumes_past_it(self, reviewer):
+    @pytest.mark.parametrize(
+        ("journal_options", "researcher_options", "calls_made"),
+        [
+            pytest.param({}, {}, ["k0", "x0"], id="kept-until-the-task-succeeds"),
+            pytest.param({"clean_up_after_run": True}, {}, ["k0", "k0", "x0"], id="deleted-after-each-run"),
+            pytest.param(
+                {"runs_can_opt_out": True},
+                {"keep_until_task_succeeds": False},
+                ["k0", "k0", "x0"],
+                id="first-agent-opted-out",
+            ),
+        ],
+    )
+    def test_a_task_that_runs_another_agent_first_resumes_past_it(
+        self, reviewer, journal_options, researcher_options, calls_made
+    ):
         """The answer belongs to the second agent's run, so the first one finishing does not claim it."""
         storage, calls = MemoryStorage(), []
         researcher = Agent(name="researcher", model=_ScriptedModel(), tools=[_lookup_tool(calls, False)])
@@ -1886,8 +2174,8 @@ class TestToolApproval:
 
             @task
             def research_then_analyse() -> str:
-                with journal_scope(DurableJournal(storage, clean_up_after_run=True)):
-                    run_durably_sync(researcher, "go", run_config=NO_TRACING)
+                with journal_scope(DurableJournal(storage, **journal_options)):
+                    run_durably_sync(researcher, "go", run_config=NO_TRACING, **researcher_options)
                     return run_durably_sync(analyst, "go", run_config=NO_TRACING).final_output
 
             op = research_then_analyse().operator
@@ -1896,8 +2184,8 @@ class TestToolApproval:
 
         assert (state, error) == (TaskInstanceState.SUCCESS, None)
         assert len(reviewer.requests) == 1
-        # The first agent's record is deleted when it finishes, so it runs again on the resume.
-        assert calls == ["k0", "k0", "x0"]
+        # The first agent runs again on the resume only if its record was deleted when it finished.
+        assert calls == calls_made
 
     def test_an_operator_that_cannot_resume_fails_instead_of_pausing(self, reviewer):
         class _TicketOperator(BaseOperator):

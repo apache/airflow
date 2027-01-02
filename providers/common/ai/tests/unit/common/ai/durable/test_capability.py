@@ -35,7 +35,13 @@ import pytest
 from pydantic import BaseModel
 from pydantic_ai import Agent, CancellationToken, RunContext
 from pydantic_ai.capabilities import AbstractCapability, SetToolMetadata, durable_operation
-from pydantic_ai.exceptions import ModelAPIError, ModelHTTPError, ModelRetry, UnexpectedModelBehavior
+from pydantic_ai.exceptions import (
+    ModelAPIError,
+    ModelHTTPError,
+    ModelRetry,
+    UnexpectedModelBehavior,
+    UsageLimitExceeded,
+)
 from pydantic_ai.mcp import MCPToolset
 from pydantic_ai.messages import (
     ModelMessage,
@@ -48,13 +54,14 @@ from pydantic_ai.messages import (
 )
 from pydantic_ai.models.fallback import FallbackModel
 from pydantic_ai.models.function import AgentInfo, FunctionModel
+from pydantic_ai.models.test import TestModel
 from pydantic_ai.settings import ModelSettings
 from pydantic_ai.toolsets import DynamicToolset, FunctionToolset
 from pydantic_ai.toolsets.wrapper import WrapperToolset
 from pydantic_ai.usage import RequestUsage, RunUsage, UsageLimits
 
 from airflow.providers.common.ai.durable import AirflowDurability
-from airflow.providers.common.ai.durable.base import RUNS_KEY
+from airflow.providers.common.ai.durable.base import RUNS_KEY, build_step_key
 from airflow.providers.common.ai.durable.capability import (
     _get_callable_toolset_id,
     _give_durable_ids,
@@ -2014,6 +2021,33 @@ class TestRuns:
 
         assert memory_storage.entries == {}
 
+    @pytest.mark.asyncio
+    async def test_a_journal_its_owner_manages_keeps_a_run_that_opted_out(self, memory_storage):
+        """An operator reads the steps again, such as when a reviewer turns the answer down."""
+        toolset = FunctionToolset(id="delegates")
+
+        @toolset.tool_plain
+        async def query(sql: str) -> str:
+            sub_agent = Agent(
+                TestModel(),
+                name="sub",
+                capabilities=[AirflowDurability(keep_until_task_succeeds=False)],
+            )
+            return (await sub_agent.run("go")).output
+
+        agent = Agent(
+            FunctionModel(tool_then_answer(Calls(), "query", fail_final=[False])),
+            name="outer",
+            toolsets=[toolset],
+            capabilities=[AirflowDurability()],
+        )
+
+        with journal_scope(DurableJournal(memory_storage)):
+            await agent.run("go")
+
+        assert memory_storage.entries[RUNS_KEY] == {"runs": ["0", "0.1.1"]}
+        assert memory_storage.load_step(build_step_key("0.1.1", 0)) is not None
+
 
 class TestReplayUsage:
     """A replayed step adds nothing to the usage the run counts and limits."""
@@ -2083,6 +2117,52 @@ class TestReplayUsage:
 
         assert result.output == "done"
         assert usage.requests == 3
+
+    @pytest.mark.asyncio
+    async def test_a_run_that_goes_on_after_a_deferral_counts_only_its_live_work(self, memory_storage):
+        """Which run it goes on with is known at its first request, after pydantic-ai checked the limit for it."""
+        calls = Calls()
+        with journal_scope(DurableJournal(memory_storage, note_completed_runs=True)):
+            await self.build(calls, [False]).run("finished")
+            with pytest.raises(RuntimeError):
+                await self.build(calls, [True]).run("unfinished")
+        journal = DurableJournal(memory_storage, note_completed_runs=True)
+        journal.skip_earlier_runs()
+        agent = self.build(calls, [False])
+        limits = UsageLimits(request_limit=3)
+        asked_again, too_many, goes_on = RunUsage(), RunUsage(requests=3), RunUsage(requests=2)
+
+        with journal_scope(journal):
+            await agent.run("finished", usage=asked_again, usage_limits=limits)
+            # The unfinished run's request is no reason to let another run past its limit.
+            with pytest.raises(UsageLimitExceeded, match="request_limit"):
+                await agent.run("finished", usage=too_many, usage_limits=limits)
+            await agent.run("unfinished", usage=goes_on, usage_limits=limits)
+
+        assert (asked_again.requests, asked_again.tool_calls, asked_again.input_tokens) == (2, 1, 300)
+        assert (too_many.requests, too_many.tool_calls, too_many.input_tokens) == (3, 0, 0)
+        assert (goes_on.requests, goes_on.tool_calls, goes_on.input_tokens) == (3, 0, 200)
+        # The two attempts before the deferral, then two live requests and the last one of the unfinished run.
+        assert calls["model"] == 4 + 2 + 1
+
+    @pytest.mark.asyncio
+    async def test_a_run_that_goes_on_with_a_spent_budget_replays_before_it_is_stopped(self, memory_storage):
+        """Only its next live request goes past the limit, not the recorded one it starts with."""
+        calls = Calls()
+        with journal_scope(DurableJournal(memory_storage)), pytest.raises(RuntimeError):
+            await self.build(calls, [True]).run("unfinished")
+        journal = DurableJournal(memory_storage)
+        journal.skip_earlier_runs()
+        usage = RunUsage(requests=3)
+
+        with journal_scope(journal), pytest.raises(UsageLimitExceeded, match="request_limit"):
+            await self.build(calls, [False]).run(
+                "unfinished", usage=usage, usage_limits=UsageLimits(request_limit=3)
+            )
+
+        assert journal.stats.replayed == {"model": 1, "tool": 1}
+        assert calls["model"] == 2
+        assert (usage.requests, usage.tool_calls, usage.input_tokens) == (3, 0, 0)
 
 
 class TestFallbackChainEdits:

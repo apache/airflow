@@ -866,6 +866,10 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
     # it caches step results via task_state_store for replay on retry.
     __supports_durable_execution: ClassVar[bool] = True
 
+    # Read by the durable journal: a capability given to this operator must not keep its steps past
+    # its run, or a retry would replay an answer a reviewer turned down.
+    manages_durable_journal: ClassVar[bool] = True
+
     template_fields: Sequence[str] = (
         "prompt",
         "llm_conn_id",
@@ -1679,7 +1683,8 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
             self._is_durable_run = self.durable
             return
         if _contains_capability(self._declared_capabilities, AirflowDurability):
-            # Inside a running task the capability opens a journal of its own (current_journal).
+            # Inside a running task the capability opens a journal of its own (current_journal), which
+            # deletes each run's steps as soon as the run succeeds.
             self._is_durable_run = False
             self.log.info(
                 "Durable execution is left to the AirflowDurability capability the agent was given, "

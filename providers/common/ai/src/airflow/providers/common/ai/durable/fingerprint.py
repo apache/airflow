@@ -107,7 +107,7 @@ from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import TypeAdapter
-from pydantic_ai.messages import ModelMessagesTypeAdapter
+from pydantic_ai.messages import ModelMessagesTypeAdapter, ModelRequest, UserPromptPart
 from pydantic_ai.models import ModelRequestParameters
 from pydantic_core import PydanticSerializationError, to_jsonable_python
 
@@ -117,9 +117,9 @@ from airflow.providers.common.ai.utils.prompt_cache import PROMPT_CACHE_SETTING_
 from airflow.providers.common.ai.utils.task_logger import get_task_logger
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Iterable, Sequence
 
-    from pydantic_ai.messages import ModelMessage
+    from pydantic_ai.messages import ModelMessage, UserContent
     from pydantic_ai.settings import ModelSettings
     from pydantic_ai.tools import DeferredToolRequests
 
@@ -661,6 +661,19 @@ def fingerprint_tool_call(
             step=step,
         )
         return None
+
+
+def fingerprint_run_input(
+    prompt: str | Sequence[UserContent] | None, messages: list[ModelMessage]
+) -> str | None:
+    """
+    Fingerprint what an agent run is asked: its prompt after the message history it was given.
+
+    ``None`` when either cannot be fingerprinted, as for :func:`fingerprint_model_request`.
+    """
+    if prompt is not None:
+        messages = [*messages, ModelRequest(parts=[UserPromptPart(prompt)])]
+    return fingerprint_model_request("", messages, None, ModelRequestParameters())
 
 
 def fingerprint_deferred_tool_requests(requests: DeferredToolRequests) -> str | None:

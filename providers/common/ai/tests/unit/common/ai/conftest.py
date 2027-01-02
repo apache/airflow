@@ -28,9 +28,11 @@ from pydantic_ai.messages import ModelResponse
 from pydantic_ai.run import AgentRunResult
 from pydantic_ai.usage import RunUsage
 
+from airflow.providers.common.ai.durable.listener import _durable_journal_listener
 from airflow.providers.common.ai.utils.coroutines import run_coroutine_on_thread_loop
 from airflow.providers.common.ai.utils.logging import MODEL_NAME_XCOM_KEY
 from airflow.providers.common.ai.utils.usage_budget import TaskStateStoreUsageBudget
+from airflow.providers.common.compat.sdk import get_listener_manager
 
 from tests_common.test_utils.version_compat import AIRFLOW_V_3_1_PLUS, AIRFLOW_V_3_3_PLUS
 
@@ -78,6 +80,19 @@ def isolate_hook_lineage_collector(hook_lineage_collector):
     ObjectStoragePath IO records assets on the process-wide collector in compat environments.
     """
     return None
+
+
+@pytest.fixture
+def unregister_journal_listener():
+    """
+    Unregister the durable journal listener after a test that opens a task's journal.
+
+    Not autouse for every test: the first look at the listener manager loads all plugins.
+    """
+    yield
+    plugin_manager = get_listener_manager().pm
+    if plugin_manager.is_registered(_durable_journal_listener):
+        plugin_manager.unregister(_durable_journal_listener)
 
 
 @pytest.fixture
