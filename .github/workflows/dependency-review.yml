@@ -51,6 +51,12 @@ on:  # yamllint disable-line rule:truthy
       - "**/pom.xml"
       # This workflow
       - ".github/workflows/dependency-review.yml"
+  workflow_dispatch:
+    inputs:
+      pull-request-number:
+        description: "Number of the pull request to check; its head is the branch this runs on."
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -70,10 +76,26 @@ jobs:
       'runs-on={0}/env=flex/family=m8a+m8i+m7a+m7i+m6i/{1}', github.run_id,
       'image=ubuntu24-full-x64/volume=150gb/spot=co/cpu=2+4/ram=8+16') || 'ubuntu-slim' }}
     timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
     steps:
+      # The action finds the commits to compare by itself only on `pull_request`.
+      - name: Find the base of the dispatched pull request
+        id: base
+        if: inputs.pull-request-number != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: repos/${{ github.repository }}/pulls/${{ inputs.pull-request-number }}
+        run: |
+          set -euo pipefail
+          sha=$(gh api "${PR}" --jq .base.sha)
+          echo "sha=${sha}" >> "${GITHUB_OUTPUT}"
       - name: Review dependency changes
         uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec  # v5.0.1
         with:
+          base-ref: ${{ steps.base.outputs.sha }}
+          head-ref: ${{ inputs.pull-request-number != '' && github.sha || '' }}
           fail-on-severity: high
           fail-on-scopes: runtime, development, unknown
           show-openssf-scorecard: true
@@ -87,3 +109,13 @@ jobs:
           # is merged on nltk's develop branch (nltk/nltk#3757, #3759, #3813) and
           # is waiting on a 3.10.4 release - drop this entry once that ships.
           allow-ghsas: GHSA-8mgp-746c-j5xp
+
+  report-to-pull-request:
+    name: "Report to the pull request"
+    needs: [dependency-review]
+    if: always() && inputs.pull-request-number != ''
+    permissions:
+      statuses: write
+    uses: ./.github/workflows/report-dispatched-check.yml
+    with:
+      results: ${{ needs.dependency-review.result }}

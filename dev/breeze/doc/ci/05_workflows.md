@@ -88,7 +88,16 @@ PR, the `Start CI of the upgrade PR` job of `upgrade-check.yml`:
   `post-ci-passed-status`, a full run like the canary,
 - posts `CI run started` on the head commit, pointing at that run, and comments
   the run's link on the PR,
-- deletes the held `pull_request` runs, so the PR shows nothing to approve.
+- looks for the PR's other held runs, such as CodeQL, dependency review and the ASF
+  allowlist check, dispatches their workflows on the PR branch with
+  `pull-request-number`, and posts a pending commit status for each,
+- deletes each held run that it replaced, so the PR shows nothing to approve. A
+  workflow that cannot be dispatched on the PR branch keeps its held run, for a
+  maintainer to approve.
+
+A workflow with a `pull_request` trigger therefore also needs a `workflow_dispatch`
+trigger with the `pull-request-number` input, and a last job that calls
+`report-dispatched-check.yml` to post its result as a commit status.
 
 GitHub attaches a dispatched run's check runs to no PR, so the `Report CI passed
 to the pull request` job of the dispatched run posts its result as a `CI passed`
