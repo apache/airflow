@@ -81,10 +81,6 @@ on:  # yamllint disable-line rule:truthy
         required: false
         default: "false"
         type: string
-      run-coverage:
-        description: "Whether to run coverage or not (true/false)"
-        required: true
-        type: string
       debug-resources:
         description: "Whether to debug resources or not (true/false)"
         required: true
@@ -143,12 +139,23 @@ on:  # yamllint disable-line rule:truthy
         required: false
         default: 65
         type: number
+      diagnose-test-stalls:
+        description: >
+          Whether the tests report stalled tests, slow garbage collections and leaks (true/false).
+          Measuring the heap after every test module slows the tests down, so the job then gets
+          180 minutes instead of job-timeout-minutes.
+        required: false
+        default: "false"
+        type: string
 permissions:
   contents: read
 jobs:
   tests:
     # run_unit_tests.sh derives the tests' own timeout from what is left of this budget.
-    timeout-minutes: ${{ fromJSON(inputs.job-timeout-minutes) }}
+    # Expressions cannot multiply, so a diagnosis run gets a fixed budget; keep it in sync with
+    # JOB_TIMEOUT_MINUTES below.
+    timeout-minutes: >-
+      ${{ inputs.diagnose-test-stalls == 'true' && 180 || fromJSON(inputs.job-timeout-minutes) }}
     # yamllint disable rule:line-length
     name: "\
       ${{ case(inputs.test-scope == 'Quarantined', 'Qrnt', inputs.test-scope == 'All', '', inputs.test-scope) }}\
@@ -174,7 +181,6 @@ jobs:
       DEBUG_RESOURCES: "${{ inputs.debug-resources }}"
       DOWNGRADE_SQLALCHEMY: "${{ inputs.downgrade-sqlalchemy }}"
       DOWNGRADE_PENDULUM: "${{ inputs.downgrade-pendulum }}"
-      ENABLE_COVERAGE: "${{ inputs.run-coverage }}"
       EXCLUDED_PROVIDERS: "${{ inputs.excluded-providers-as-string }}"
       FORCE_LOWEST_DEPENDENCIES: "${{ inputs.force-lowest-dependencies }}"
       GITHUB_REPOSITORY: ${{ github.repository }}
@@ -193,7 +199,9 @@ jobs:
       AIRFLOW_MONITOR_DELAY_TIME_IN_SECONDS: "${{inputs.monitor-delay-time-in-seconds}}"
       VERBOSE: "true"
       DEFAULT_BRANCH: "${{ inputs.default-branch }}"
-      JOB_TIMEOUT_MINUTES: "${{ inputs.job-timeout-minutes }}"
+      JOB_TIMEOUT_MINUTES: >-
+        ${{ inputs.diagnose-test-stalls == 'true' && 180 || inputs.job-timeout-minutes }}
+      DIAGNOSE_TEST_STALLS: "${{ inputs.diagnose-test-stalls }}"
     if: inputs.test-group == 'core' || inputs.skip-providers-tests != 'true'
     steps:
       - name: "Record job start time"
@@ -241,11 +249,16 @@ jobs:
           TEST_GROUP: "${{ inputs.test-group }}"
           TEST_SCOPE: "${{ inputs.test-scope }}"
         run: ./scripts/ci/testing/run_unit_tests.sh "${TEST_GROUP}" "${TEST_SCOPE}"
+      - name: "Upload test stall diagnostics"
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        if: always() && inputs.diagnose-test-stalls == 'true'
+        with:
+          name: test-stalls-${{ env.JOB_ID }}
+          path: ./files/test-stalls-*.txt
+          retention-days: 14
+          if-no-files-found: warn
       - name: "Post Tests success"
         uses: ./.github/actions/post_tests_success
-        with:
-          codecov-token: ${{ secrets.CODECOV_TOKEN }}
-          python-version: ${{ matrix.python-version }}
         if: success()
       - name: "Post Tests failure"
         uses: ./.github/actions/post_tests_failure

@@ -25,6 +25,7 @@ from unittest import mock
 import pytest
 from botocore.config import Config
 from botocore.exceptions import ClientError
+from botocore.paginate import Paginator
 from botocore.session import Session
 
 from airflow.providers.amazon.aws.hooks.bedrock import (
@@ -35,6 +36,8 @@ from airflow.providers.amazon.aws.hooks.bedrock import (
     BedrockHook,
     BedrockRuntimeHook,
 )
+
+from unit.amazon.aws.utils.boto_specs import get_client_class
 
 try:
     from airflow.providers.common.ai.exceptions import ManagedAgentInvocationError
@@ -70,24 +73,20 @@ class TestBedrockHooks:
 
 
 class TestBedrockHookGetGuardrailIdByName:
-    @mock.patch.object(BedrockHook, "conn", new_callable=mock.PropertyMock)
+    @mock.patch.object(BedrockHook, "conn", spec=get_client_class("bedrock"))
     def test_found(self, mock_conn):
-        mock_client = mock.MagicMock()
-        mock_paginator = mock.MagicMock()
+        mock_paginator = mock.MagicMock(spec=Paginator)
         mock_paginator.paginate.return_value = [{"guardrails": [{"name": "my-guardrail", "id": "abc123"}]}]
-        mock_client.get_paginator.return_value = mock_paginator
-        mock_conn.return_value = mock_client
+        mock_conn.get_paginator.return_value = mock_paginator
 
         hook = BedrockHook()
         assert hook.get_guardrail_id_by_name("my-guardrail") == "abc123"
 
-    @mock.patch.object(BedrockHook, "conn", new_callable=mock.PropertyMock)
+    @mock.patch.object(BedrockHook, "conn", spec=get_client_class("bedrock"))
     def test_not_found(self, mock_conn):
-        mock_client = mock.MagicMock()
-        mock_paginator = mock.MagicMock()
+        mock_paginator = mock.MagicMock(spec=Paginator)
         mock_paginator.paginate.return_value = [{"guardrails": []}]
-        mock_client.get_paginator.return_value = mock_paginator
-        mock_conn.return_value = mock_client
+        mock_conn.get_paginator.return_value = mock_paginator
 
         hook = BedrockHook()
         assert hook.get_guardrail_id_by_name("nonexistent") is None

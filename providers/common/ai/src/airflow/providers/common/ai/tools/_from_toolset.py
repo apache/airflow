@@ -14,7 +14,11 @@
 # KIND, either express or implied.  See the License for the
 # specific language governing permissions and limitations
 # under the License.
-"""Expose a pydantic-ai toolset's tools as framework-neutral :class:`AirflowTool` objects."""
+"""
+Expose a pydantic-ai toolset's tools as framework-neutral :class:`AirflowTool` objects.
+
+Also hosts the helpers the framework adapters share.
+"""
 
 from __future__ import annotations
 
@@ -34,6 +38,7 @@ from typing import TYPE_CHECKING, Any, TypedDict, TypeGuard
 from pydantic import ValidationError
 from pydantic_ai import RunContext
 from pydantic_ai.exceptions import ModelRetry, ToolFailed
+from pydantic_ai.messages import ToolReturn
 from pydantic_ai.models.test import TestModel
 from pydantic_ai.toolsets.approval_required import ApprovalRequiredToolset
 from pydantic_ai.toolsets.filtered import FilteredToolset
@@ -46,7 +51,7 @@ from airflow.providers.common.ai.tools import AirflowTool, ToolCallError, ToolRe
 from airflow.providers.common.ai.utils.coroutines import run_coroutine_sync
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
+    from collections.abc import AsyncIterable, Awaitable, Callable
 
     from pydantic_ai.toolsets.abstract import AbstractToolset, ToolsetTool
 
@@ -147,7 +152,11 @@ def airflow_tools_from_toolset(toolset: AbstractToolset[Any], *, deps: Any = Non
     ctx = _build_inert_context(deps)
     toolset_tools = run_coroutine_sync(toolset.get_tools(ctx))
     in_order = _InOrder()
-    return [_as_airflow_tool(toolset, name, tool, ctx, in_order) for name, tool in toolset_tools.items()]
+    warned_content: set[str] = set()
+    return [
+        _as_airflow_tool(toolset, name, tool, ctx, in_order, warned_content)
+        for name, tool in toolset_tools.items()
+    ]
 
 
 def _build_inert_context(deps: Any = None) -> RunContext[Any]:
@@ -382,6 +391,7 @@ def _as_airflow_tool(
     tool: ToolsetTool[Any],
     ctx: RunContext[Any],
     in_order: _InOrder,
+    warned_content: set[str],
 ) -> AirflowTool:
     budget = _RetryBudget(tool.max_retries)
 
@@ -425,6 +435,18 @@ def _as_airflow_tool(
             return ToolResult(content=e.message, is_error=True)
         budget.succeeded(scope.turn)
         scope.counted = budget.take()
+        if isinstance(result, ToolReturn):
+            # Its metadata is for the application, never the model. Its content is dropped too: a
+            # pydantic-ai run sends that as a separate user message, and appending it to return_value
+            # would change the shape of a structured result such as a dict or a list.
+            if result.content and name not in warned_content:
+                warned_content.add(name)
+                log.warning(
+                    "Tool %s: ToolReturn.content is not sent to this framework's model; "
+                    "put any text it needs in return_value",
+                    name,
+                )
+            result = result.return_value
         return ToolResult(content=result)
 
     async def function(arguments: dict[str, Any]) -> ToolResult:
@@ -455,3 +477,19 @@ def _as_airflow_tool(
         parameters=tool.tool_def.parameters_json_schema,
         function=function,
     )
+
+
+_MAX_ERROR_DETAIL_CHARS = 500
+
+
+def bound_detail(text: str) -> str:
+    omitted = len(text) - _MAX_ERROR_DETAIL_CHARS
+    return text if omitted <= 0 else f"{text[:_MAX_ERROR_DETAIL_CHARS]}...(+{omitted} chars)"
+
+
+async def close_stream(stream: AsyncIterable[Any]) -> None:
+    # ``AsyncIterable`` does not guarantee ``aclose``; the streams the adapters pass in (Claude's
+    # ``query()`` and ``receive_response()``, Codex's ``AsyncTurnHandle.stream()``) do.
+    aclose = getattr(stream, "aclose", None)
+    if aclose is not None:
+        await aclose()

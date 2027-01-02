@@ -35,10 +35,12 @@ from opentelemetry import trace
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
 from pydantic import BaseModel, JsonValue
 from tenacity import (
+    Retrying,
     before_log,
     retry,
     retry_if_exception,
     stop_after_attempt,
+    stop_after_delay,
     wait_random_exponential,
 )
 from uuid6 import uuid7
@@ -116,6 +118,8 @@ from airflow.sdk.execution_time.comms import (
 if TYPE_CHECKING:
     from datetime import datetime
     from typing import ParamSpec
+
+    from tenacity.stop import stop_base
 
     P = ParamSpec("P")
     T = TypeVar("T")
@@ -618,6 +622,25 @@ class VariableOperations:
 
 
 _OMITTED_MAP_INDEX_RESOLVED_VERSION = "2027-02-28"
+_XCOM_REGION_PARAMS_VERSION = "2027-02-28"
+
+
+def _require_xcom_region_params(response: httpx2.Response) -> None:
+    """
+    Refuse the answer to an XCom read that named a loop region when the server is older than that.
+
+    Such a server ignores the two query parameters and answers from the reader's own pass of the
+    loop, with a 200 or a 404 like any other read: the value of another pass, or none, would be taken
+    for the one asked for. The server says in its response which version it matched.
+    """
+    server_version = response.headers.get("Airflow-API-Version", API_VERSION)
+    if server_version < _XCOM_REGION_PARAMS_VERSION:
+        raise RuntimeError(
+            f"The API server answered with Execution API version {server_version}, which ignores the "
+            f"loop region of an XCom read. Reading the result of an iterated task from inside a loop "
+            f"needs an API server with version {_XCOM_REGION_PARAMS_VERSION} or newer: upgrade the "
+            f"API server to the release of this worker."
+        )
 
 
 def _build_xcom_slice_path(xcom_path: str) -> str:
@@ -675,6 +698,8 @@ class XComOperations:
         include_prior_dates: bool = False,
         *,
         previous_iteration: bool = False,
+        region_id: uuid.UUID | None = None,
+        region_index: int | None = None,
     ) -> XComResponse | XComSequenceSliceResponse:
         """
         Get a XCom value from the API server.
@@ -687,6 +712,13 @@ class XComOperations:
         params: dict[str, str | int] = {}
         if previous_iteration:
             params["previous_iteration"] = True
+        # Sent only when set, so a read without them works with servers older than the parameters.
+        # A read with them does not: see _require_xcom_region_params.
+        in_region = region_id is not None or region_index is not None
+        if region_id is not None:
+            params["region_id"] = str(region_id)
+        if region_index is not None:
+            params["region_index"] = region_index
         if map_index is not None:
             params["map_index"] = map_index
         if include_prior_dates:
@@ -694,20 +726,29 @@ class XComOperations:
         try:
             resp = self.client.get(_path("xcoms", dag_id, run_id, task_id, tail=key), params=params)
         except ServerResponseError as e:
+            if in_region and e.response.status_code in (HTTPStatus.BAD_REQUEST, HTTPStatus.NOT_FOUND):
+                # The two refusals of a server that ignored the region: it refuses a reader outside
+                # the loop (400) and answers one inside it from its own pass (404 when it has none).
+                # Any other error (not allowed, a conflict, a server error) says nothing about
+                # the region and is raised as it is.
+                _require_xcom_region_params(e.response)
             if e.response.status_code != HTTPStatus.NOT_FOUND:
                 raise
-            mapped = self._get_mapped_slice_or_none(
-                dag_id,
-                run_id,
-                task_id,
-                key,
-                map_index,
-                include_prior_dates=include_prior_dates,
-                previous_iteration=previous_iteration,
-                server_version=e.response.headers.get("Airflow-API-Version", API_VERSION),
-            )
-            if mapped is not None:
-                return mapped
+            # No slice read for a region: that endpoint takes none, so inside a loop region it
+            # would mix iterations.
+            if not in_region:
+                mapped = self._get_mapped_slice_or_none(
+                    dag_id,
+                    run_id,
+                    task_id,
+                    key,
+                    map_index,
+                    include_prior_dates=include_prior_dates,
+                    previous_iteration=previous_iteration,
+                    server_version=e.response.headers.get("Airflow-API-Version", API_VERSION),
+                )
+                if mapped is not None:
+                    return mapped
             log.debug(
                 "XCom not found",
                 dag_id=dag_id,
@@ -726,6 +767,8 @@ class XComOperations:
             mapped = XComSequenceSliceResponse.model_validate_json(self.client.get(slice_url).read())
             # A mapped task with no values is not found not an empty slice.
             return mapped if mapped.root else XComResponse(key=key, value=None)
+        if in_region:
+            _require_xcom_region_params(resp)
         return XComResponse.model_validate_json(resp.read())
 
     def _get_mapped_slice_or_none(
@@ -1274,8 +1317,44 @@ class CallbackOperations:
         self.client = client
 
     def run(self, callback_id: uuid.UUID) -> None:
-        """Exchange the single-use callback token for an execution token."""
-        self.client.patch(f"callbacks/{callback_id}/run")
+        """
+        Exchange the single-use callback token for an execution token.
+
+        The server uses up the token on the first request it handles, and a retry after that gets a 409.
+        So give a slow server longer to answer, and keep retrying for longer while it is down.
+        """
+        reached_server = False
+
+        def before_sleep(retry_state) -> None:
+            # Only an attempt that may have reached the server can have used the token.
+            nonlocal reached_server
+            if not isinstance(retry_state.outcome.exception(), (httpx2.ConnectError, httpx2.ConnectTimeout)):
+                reached_server = True
+            _log_and_trace_retry(retry_state)
+
+        retrying = Retrying(
+            retry=retry_if_exception(_should_retry_api_request),
+            stop=_callback_run_stop(),
+            wait=wait_random_exponential(min=API_RETRY_WAIT_MIN, max=API_RETRY_WAIT_MAX),
+            before_sleep=before_sleep,
+            reraise=True,
+        )
+        try:
+            retrying(
+                self.client.request,
+                "PATCH",
+                f"callbacks/{callback_id}/run",
+                retry=False,
+                timeout=httpx2.Timeout(API_TIMEOUT, read=API_CALLBACK_RUN_READ_TIMEOUT),
+            )
+        except httpx2.HTTPStatusError as e:
+            if e.response.status_code == HTTPStatus.CONFLICT and reached_server:
+                log.error(
+                    "Callback token already used, possibly by an earlier attempt of this exchange",
+                    callback_id=callback_id,
+                    attempts=retrying.statistics["attempt_number"],
+                )
+            raise
 
     def finish(self, callback_id: uuid.UUID, state: CallbackTerminalState, output: str | None = None) -> None:
         """Report the terminal state of a callback to the API server."""
@@ -1327,9 +1406,16 @@ API_RETRY_WAIT_MAX = conf.getfloat("workers", "execution_api_retry_wait_max")
 API_SSL_CERT_PATH = conf.get("api", "ssl_cert")
 API_SSL_CA_FILE_PATH = conf.get("api", "ssl_ca_file", fallback=None)
 API_TIMEOUT = conf.getfloat("workers", "execution_api_timeout")
+# The callback token exchange waits for one answer as long as the usual retries would wait on timeouts.
+API_CALLBACK_RUN_READ_TIMEOUT = API_TIMEOUT * max(API_RETRIES, 1)
 API_CLIENT_SSL_CERT = conf.get("api", "client_ssl_cert", fallback=None)
 API_CLIENT_SSL_KEY = conf.get("api", "client_ssl_key", fallback=None)
 API_CLIENT_USE_PUBLIC_CERTS = conf.getboolean("api", "client_use_public_certs", fallback=True)
+
+
+def _callback_run_stop() -> stop_base:
+    """Make at least the usual number of attempts, and keep going while the server is down."""
+    return stop_after_attempt(API_RETRIES) & stop_after_delay(API_RETRY_WAIT_MAX)
 
 
 def _should_retry_api_request(exception: BaseException) -> bool:

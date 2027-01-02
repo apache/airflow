@@ -36,6 +36,34 @@ Changelog
   ``subject_template`` / ``html_content_template`` connection extras at your own template files
   to keep the previous wording.
 
+3.2.4
+.....
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Keep existing SMTP connections open when testing them (#79688)``
+* ``Cache SMTP clients only after setup succeeds and close them on failure (#74185)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+
+3.2.3
+.....
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Close SMTP clients after connection tests (#77343)``
+
+Doc-only
+~~~~~~~~
+
+* ``Normalize the license header format in the provider documentation files (#75838)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Prepare providers release 2026-12-01 (#77912)``
 
 3.2.2
 .....

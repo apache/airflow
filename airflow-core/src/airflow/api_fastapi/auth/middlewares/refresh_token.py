@@ -17,6 +17,7 @@
 # under the License.
 from __future__ import annotations
 
+import logging
 from typing import TYPE_CHECKING
 
 from fastapi import HTTPException, Request, Response
@@ -29,6 +30,7 @@ from airflow.api_fastapi.auth.managers.base_auth_manager import COOKIE_NAME_JWT_
 from airflow.api_fastapi.auth.managers.exceptions import AuthManagerRefreshTokenExpiredException
 from airflow.api_fastapi.core_api.security import (
     USER_INJECTED_BY_TRUSTED_MIDDLEWARE,
+    get_token_cookie,
     resolve_user_from_token,
 )
 
@@ -36,6 +38,8 @@ if TYPE_CHECKING:
     from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
     from airflow.api_fastapi.auth.managers.models.base_user import BaseUser
+
+log = logging.getLogger(__name__)
 
 # Unauthenticated endpoints that never read the user, so resolving it there would only cost a
 # JWT decode and a revocation lookup on every health check and UI boot.
@@ -67,7 +71,7 @@ class JWTRefreshMiddleware:
             return
 
         request = Request(scope)
-        current_token = request.cookies.get(COOKIE_NAME_JWT_TOKEN)
+        current_token = get_token_cookie(request)
         if current_token is None:
             await self.app(scope, receive, send)
             return
@@ -87,6 +91,15 @@ class JWTRefreshMiddleware:
             # Receive a AuthManagerRefreshTokenExpiredException when the potential underlying refresh
             # token used by the auth manager is expired
             session_invalidated = True
+        except Exception:
+            # This middleware runs outside the FastAPI exception handlers, so any other exception raised
+            # while resolving/refreshing the user - e.g. an OperationalError from a dropped database
+            # connection - would surface as a bare 500 for a request that may not even need the refresh.
+            # Proceed without injecting the user (the route's own auth dependency revalidates the token)
+            # and leave the cookie untouched so a later request can refresh once the backend recovers.
+            # Logged at ERROR with the traceback: failing open here must not make a genuine bug in the
+            # auth manager quieter than the bare 500 it replaces.
+            log.exception("Unexpected error refreshing user from JWT token; proceeding without refresh")
 
         if session_invalidated or new_user is not None:
             extra_cookies = self.get_extra_cookies(request, new_user)
@@ -210,7 +223,7 @@ class JWTRefreshMiddleware:
 
         :param request: FastAPI Request
         """
-        current_token = request.cookies.get(COOKIE_NAME_JWT_TOKEN)
+        current_token = get_token_cookie(request)
         user = await resolve_user_from_token(current_token)
         # Auth managers may do blocking I/O here (e.g. calling an identity provider)
         return await run_in_threadpool(get_auth_manager().refresh_user, user=user), user

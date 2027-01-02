@@ -124,12 +124,18 @@ capabilities:
     supported: true
     since: "3.4.0"
     sdk_version: "1.0.0"
+  timetable:
+    supported: false
+    note: "a schedule is a cron expression or preset only"
   task-args:
     supported: true
     since: "3.4.0"
     sdk_version: "1.0.0"
   dag-params:
-    supported: false
+    supported: true
+    since: "3.5.0"
+    sdk_version: "1.1.0"
+    note: "DagSpec.Params, TaskSpec.Params; a task cannot read its params"
   dag-callbacks:
     supported: false
   explicit-dependencies:
@@ -152,7 +158,15 @@ capabilities:
     sdk_version: "1.0.0"
     note: "DagRef.TaskGroup"
   task-loops:
-    supported: false
+    supported: true
+    since: "3.5.0"
+    sdk_version: "1.1.0"
+    note: "TaskGroupRef.Loop"
+  setup-teardown:
+    supported: true
+    since: "3.5.0"
+    sdk_version: "1.1.0"
+    note: "Setup / Teardown on DagRef and TaskGroupRef"
   if-else-branching:
     supported: true
     since: "3.4.0"
@@ -174,8 +188,14 @@ capabilities:
     sdk_version: "1.0.0"
   human-in-the-loop:
     supported: false
+  task-test:
+    supported: false
+    note: >-
+      a task can be unit-tested with a Context from airflow.NewContext, but there is no local task
+      runner yet; the "airflow tasks test" command does not take a Go Dag
   dag-test:
     supported: false
+    note: 'no local Dag runner yet; the "airflow dags test" command does not take a Go Dag'
   asset-definition:
     supported: false
   asset-scheduling:
@@ -211,3 +231,10 @@ capabilities:
     stub-task-handler:
       supported: false
       note: "a Python-declared task callback does not run for a stub task"
+  dag-result:
+    dag-definition:
+      supported: false
+      note: "no ReturnsDagResult field in TaskSpec yet"
+    stub-task-handler:
+      supported: false
+      note: "runtime does not set dag_result on XCom pushes yet"

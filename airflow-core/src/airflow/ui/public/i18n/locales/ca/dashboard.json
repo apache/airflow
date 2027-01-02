@@ -1,5 +1,8 @@
 {
   "alerts": {
+    "collapseAlerts": "Mostrar menys alertes",
+    "expandAlerts_one": "Mostrar {{count, number}} alerta més",
+    "expandAlerts_other": "Mostrar {{count, number}} alertes més",
     "seeLessContext": "Veure menys",
     "seeMoreContext": "Veure més",
     "showMoreAlerts_one": "+{{count, number}} alerta més",
@@ -54,6 +57,8 @@
   },
   "history": "Historial",
   "importErrors": {
+    "bundle": "Col·lecció",
+    "copyStackTrace": "Copiar la traça de la pila",
     "dagImportError_one": "Error d'importació de Dag",
     "dagImportError_other": "Errors d'importació de Dag",
     "searchByFile": "Cerca per fitxer",
@@ -71,6 +76,7 @@
   "stats": {
     "activeDags": "Dags actius",
     "failedDags": "Dags fallits",
+    "failingTriggers": "Triggers amb errors",
     "queuedDags": "Dags en cua",
     "requiredActions": "Accions requerides",
     "runningDags": "Dags en execució",

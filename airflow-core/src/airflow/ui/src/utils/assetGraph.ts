@@ -20,3 +20,6 @@
 // Separator used in task node IDs to separate dag_id and task_id
 // Must match the separator used in the backend (dependencies.py)
 export const taskNodeSeparator = "__SEPARATOR__";
+
+// An asset's node id in the dependency graph, also used to key its graph's own options.
+export const getAssetNodeId = (assetId: number | string | undefined) => `asset:${assetId ?? ""}`;

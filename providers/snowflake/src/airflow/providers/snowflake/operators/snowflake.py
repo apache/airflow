@@ -17,6 +17,7 @@
 # under the License.
 from __future__ import annotations
 
+import re
 import time
 from collections.abc import Iterable, Mapping, Sequence
 from datetime import timedelta
@@ -36,9 +37,12 @@ from airflow.providers.snowflake.hooks.sql_api import SnowflakeSqlApiHook
 from airflow.providers.snowflake.triggers.snowflake_trigger import SnowflakeSqlApiTrigger
 
 if TYPE_CHECKING:
+    import jinja2
     from pydantic import JsonValue
 
     from airflow.providers.common.compat.sdk import Context
+
+_STATEMENT_HANDLE_PATTERN = re.compile(r"\A[A-Za-z0-9-]+\Z")
 
 
 class SnowflakeCheckOperator(SQLCheckOperator):
@@ -86,6 +90,11 @@ class SnowflakeCheckOperator(SQLCheckOperator):
         connection's extra JSON)
     :param authenticator: authenticator for Snowflake.
         'snowflake' (default) to use the internal Snowflake authenticator
+        'oauth' to authenticate with an OAuth token fetched using the
+        connection's grant type or ``azure_conn_id``
+        'programmatic_access_token' to authenticate with a Programmatic Access Token
+        'workload_identity' to authenticate with Workload Identity Federation;
+        the connection extra must also set ``workload_identity_provider``
         'externalbrowser' to authenticate using your web browser and
         Okta, ADFS or any other SAML 2.0-compliant identify provider
         (IdP) that has been defined for your account
@@ -153,6 +162,11 @@ class SnowflakeValueCheckOperator(SQLValueCheckOperator):
         connection's extra JSON)
     :param authenticator: authenticator for Snowflake.
         'snowflake' (default) to use the internal Snowflake authenticator
+        'oauth' to authenticate with an OAuth token fetched using the
+        connection's grant type or ``azure_conn_id``
+        'programmatic_access_token' to authenticate with a Programmatic Access Token
+        'workload_identity' to authenticate with Workload Identity Federation;
+        the connection extra must also set ``workload_identity_provider``
         'externalbrowser' to authenticate using your web browser and
         Okta, ADFS or any other SAML 2.0-compliant identify provider
         (IdP) that has been defined for your account
@@ -235,6 +249,11 @@ class SnowflakeIntervalCheckOperator(SQLIntervalCheckOperator):
         connection's extra JSON)
     :param authenticator: authenticator for Snowflake.
         'snowflake' (default) to use the internal Snowflake authenticator
+        'oauth' to authenticate with an OAuth token fetched using the
+        connection's grant type or ``azure_conn_id``
+        'programmatic_access_token' to authenticate with a Programmatic Access Token
+        'workload_identity' to authenticate with Workload Identity Federation;
+        the connection extra must also set ``workload_identity_provider``
         'externalbrowser' to authenticate using your web browser and
         Okta, ADFS or any other SAML 2.0-compliant identify provider
         (IdP) that has been defined for your account
@@ -343,6 +362,11 @@ class SnowflakeSqlApiOperator(ResumableJobMixin, SQLExecuteQueryOperator):
         connection's extra JSON)
     :param authenticator: authenticator for Snowflake.
         'snowflake' (default) to use the internal Snowflake authenticator
+        'oauth' to authenticate with an OAuth token fetched using the
+        connection's grant type or ``azure_conn_id``
+        'programmatic_access_token' to authenticate with a Programmatic Access Token
+        'workload_identity' to authenticate with Workload Identity Federation;
+        the connection extra must also set ``workload_identity_provider``
         'externalbrowser' to authenticate using your web browser and
         Okta, ADFS or any other SAML 2.0-compliant identify provider
         (IdP) that has been defined for your account
@@ -546,6 +570,15 @@ class SnowflakeSqlApiOperator(ResumableJobMixin, SQLExecuteQueryOperator):
 
     def get_job_status(self, external_id: JsonValue, context: Context) -> str:
         """Aggregate the status of every handle into a single verdict for the mixin."""
+        # Statement handles are UUIDs; refuse to act on a stored value of any other shape.
+        if not (
+            isinstance(external_id, list)
+            and all(isinstance(h, str) and _STATEMENT_HANDLE_PATTERN.fullmatch(h) for h in external_id)
+        ):
+            raise ValueError(
+                f"Value stored under {self.external_id_key!r} is not a list of Snowflake statement handles: "
+                f"{external_id!r}"
+            )
         statuses = []
         for query_id in cast("list[str]", external_id):
             try:
@@ -681,6 +714,26 @@ class SnowflakeNotebookOperator(SnowflakeSqlApiOperator):
         self.notebook = notebook
         self.notebook_parameters = notebook_parameters
         super().__init__(sql=self._build_execute_notebook_query(), statement_count=1, **kwargs)
+
+    def _do_render_template_fields(
+        self,
+        parent: Any,
+        template_fields: Iterable[str],
+        context: Context,
+        jinja_env: jinja2.Environment,
+        seen_oids: set[int],
+    ) -> None:
+        """
+        Render the arguments, then build ``sql`` from them.
+
+        ``sql`` itself is not rendered, because it can contain values from upstream tasks.
+        """
+        if parent is not self:
+            super()._do_render_template_fields(parent, template_fields, context, jinja_env, seen_oids)
+            return
+        arguments = [field for field in template_fields if field != "sql"]
+        super()._do_render_template_fields(parent, arguments, context, jinja_env, seen_oids)
+        self.sql = self._build_execute_notebook_query()
 
     def execute(self, context: Context) -> None:
         """Rebuild SQL from rendered template fields, then execute."""

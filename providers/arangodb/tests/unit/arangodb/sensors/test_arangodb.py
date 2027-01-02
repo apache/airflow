@@ -23,13 +23,16 @@ import pytest
 
 from airflow.models import Connection
 from airflow.models.dag import DAG
+from airflow.providers.arangodb.hooks.arangodb import ArangoDBHook
 from airflow.providers.arangodb.sensors.arangodb import AQLSensor
 from airflow.providers.common.compat.sdk import timezone
 
 # The tests do not create dag runs, so db isolation tests are skipped
 
 DEFAULT_DATE = timezone.datetime(2017, 1, 1)
-arangodb_hook_mock = Mock(name="arangodb_hook_for_test", **{"query.return_value.count.return_value": 1})
+arangodb_hook_mock = Mock(
+    name="arangodb_hook_for_test", spec=ArangoDBHook, **{"query.return_value.count.return_value": 1}
+)
 
 
 class TestAQLSensor:

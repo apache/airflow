@@ -89,6 +89,9 @@
     "upcomingCount_other": "{{count, number}} échéances à venir"
   },
   "extraLinks": "Liens supplémentaires",
+  "failingWatcherTriggers_many": "{{count, number}} déclencheurs d'observateur en échec",
+  "failingWatcherTriggers_one": "{{count, number}} déclencheur d'observateur en échec",
+  "failingWatcherTriggers_other": "{{count, number}} déclencheurs d'observateur en échec",
   "grid": {
     "buttons": {
       "newerRuns": "Runs plus récents",
@@ -112,6 +115,28 @@
     "allSources": "Toutes les sources",
     "critical": "CRITIQUE",
     "debug": "DÉBOGAGE",
+    "durable": {
+      "detail": {
+        "already_succeeded": "Le job était déjà terminé, aucune nouvelle exécution n'a donc été nécessaire.",
+        "reconnected": "Exécution d'une seconde copie d'un job de ~{{duration}} évitée.",
+        "reconnectedFailed": "Attente du job existant au lieu d'en démarrer une seconde copie, mais il a échoué.",
+        "reconnectedNoDuration": "Le job existant a été utilisé au lieu d'en démarrer une seconde copie.",
+        "reconnectedRunning": "Attente du job en cours au lieu de le redémarrer.",
+        "resumed": "Seules les parties en échec du job ont été réexécutées, au lieu de le reprendre depuis le début.",
+        "resumedFailed": "Seules les parties en échec du job ont été réexécutées, mais il a de nouveau échoué.",
+        "resumedRunning": "Réexécution des seules parties en échec du job, au lieu de le reprendre depuis le début."
+      },
+      "job": {
+        "id": "ID du job : {{id}}",
+        "runTime": "Durée d'exécution : {{duration}}",
+        "submittedAt": "Soumis :"
+      },
+      "title": {
+        "already_succeeded": "Résultat d'un job déjà terminé utilisé",
+        "reconnected": "Reconnecté au job existant",
+        "resumed": "Job en échec repris"
+      }
+    },
     "error": "ERREUR",
     "info": "INFO",
     "noTryNumber": "Aucun essai",

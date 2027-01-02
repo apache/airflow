@@ -116,7 +116,7 @@ Those are the most common arguments that you use when you want to build a custom
     functionality - only added confusion - so it has been removed.
 
 The default ``BASE_IMAGE`` is Airflow's public mirror of the `Docker Hardened Image <https://dhi.io>`_ for
-Python - for Airflow |airflow-version| that is ``ghcr.io/apache/airflow/base/python:3.14.10-debian13-dev``,
+Python - for Airflow |airflow-version| that is ``ghcr.io/apache/airflow/base/python:3.14.11-debian13-dev``,
 pinned to the digest the Airflow CI last passed on (see :ref:`the hardened base images <image-hardened-base>`). Pulling the mirror needs no
 credentials; pulling ``dhi.io`` directly requires a ``docker login dhi.io``.
 
@@ -241,6 +241,14 @@ for examples of using those arguments.
 +-------------------------------------+------------------------------------------+------------------------------------------+
 | ``INSTALL_POSTGRES_CLIENT``         | ``true``                                 | Whether Postgres client should be        |
 |                                     |                                          | installed                                |
++-------------------------------------+------------------------------------------+------------------------------------------+
+| ``INSTALL_POSTGRES_CLIENT_SOURCE``  | ``hardened``                             | Where the Postgres client comes from.    |
+|                                     |                                          | ``hardened`` takes the newest client     |
+|                                     |                                          | the hardened base image's repository     |
+|                                     |                                          | publishes, falling back to the           |
+|                                     |                                          | PostgreSQL (PGDG) repository when it has |
+|                                     |                                          | none or it does not install. ``pgdg``    |
+|                                     |                                          | always installs PGDG's newest client.    |
 +-------------------------------------+------------------------------------------+------------------------------------------+
 
 Installing Airflow using different methods

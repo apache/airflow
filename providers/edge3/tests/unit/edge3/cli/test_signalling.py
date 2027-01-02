@@ -46,14 +46,14 @@ def test_write_pid_to_pidfile_created_by_other_instance(tmp_path):
     pid_file_path = tmp_path / "file.pid"
     write_pid_to_pidfile(pid_file_path)
     # write a PID file, but set the current PID to 0
-    with patch("os.getpid", return_value=0):
+    with patch("os.getpid", return_value=0, autospec=True):
         with pytest.raises(SystemExit, match=r"contains the PID of another running process"):
             write_pid_to_pidfile(pid_file_path)
 
 
 def test_write_pid_to_pidfile_created_by_crashed_instance(tmp_path):
     # write a PID file with process ID 0
-    with patch("os.getpid", return_value=0):
+    with patch("os.getpid", return_value=0, autospec=True):
         pid_file_path = tmp_path / "file.pid"
         write_pid_to_pidfile(pid_file_path)
         assert pid_file_path.read_text().strip() == "0"

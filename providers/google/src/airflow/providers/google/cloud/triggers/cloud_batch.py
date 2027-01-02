@@ -20,12 +20,34 @@ import asyncio
 from collections.abc import AsyncIterator, Sequence
 from typing import Any
 
+from google.api_core.exceptions import (
+    Aborted,
+    GatewayTimeout,
+    InternalServerError,
+    ResourceExhausted,
+    RetryError,
+    ServiceUnavailable,
+)
 from google.cloud.batch_v1 import Job, JobStatus
 
 from airflow.providers.google.cloud.hooks.cloud_batch import CloudBatchAsyncHook
 from airflow.triggers.base import BaseTrigger, TriggerEvent
 
 DEFAULT_BATCH_LOCATION = "us-central1"
+
+# gRPC errors that indicate a transient failure of the Cloud Batch API rather than a terminal
+# state of the job. The default retry of ``BatchServiceAsyncClient.get_job`` only covers
+# ServiceUnavailable, so the others would otherwise fail the deferred task while the job keeps
+# running, and the task-level retry would submit the job again.
+_RETRYABLE_GRPC_EXCEPTIONS = (
+    ServiceUnavailable,  # 503 / UNAVAILABLE
+    InternalServerError,  # 500 / INTERNAL
+    GatewayTimeout,  # 504 / gateway timeout
+    ResourceExhausted,  # 429 / RESOURCE_EXHAUSTED
+    Aborted,  # ABORTED
+    # get_job's default retry wraps a ServiceUnavailable that outlasts its 60s deadline in RetryError.
+    RetryError,
+)
 
 
 class CloudBatchJobFinishedTrigger(BaseTrigger):
@@ -45,7 +67,7 @@ class CloudBatchJobFinishedTrigger(BaseTrigger):
         If set as a sequence, the identities from the list must grant
         Service Account Token Creator IAM role to the directly preceding identity, with first
         account from the list granting this role to the originating account (templated).
-    :param poll_sleep: Polling period in seconds to check for the status
+    :param polling_period_seconds: Polling period in seconds to check for the status
 
     """
 
@@ -98,7 +120,20 @@ class CloudBatchJobFinishedTrigger(BaseTrigger):
         hook = self._get_async_hook()
         try:
             while timeout is None or timeout > 0:
-                job: Job = await hook.get_batch_job(job_name=self.job_name)
+                try:
+                    job: Job = await hook.get_batch_job(job_name=self.job_name)
+                except _RETRYABLE_GRPC_EXCEPTIONS as e:
+                    self.log.warning(
+                        "Transient error from Cloud Batch get_job (%s). Retrying... (%s)",
+                        type(e).__name__,
+                        e,
+                    )
+                    if timeout is not None:
+                        timeout -= self.polling_period_seconds
+
+                    if timeout is None or timeout > 0:
+                        await asyncio.sleep(self.polling_period_seconds)
+                    continue
 
                 status: JobStatus.State = job.status.state
                 if status == JobStatus.State.SUCCEEDED:

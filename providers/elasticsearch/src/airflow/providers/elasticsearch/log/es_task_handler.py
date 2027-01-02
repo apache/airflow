@@ -45,7 +45,7 @@ from pydantic import ValidationError
 import airflow.logging_config as alc
 from airflow.exceptions import AirflowProviderDeprecationWarning
 from airflow.models.dagrun import DagRun
-from airflow.providers.common.compat.sdk import conf, timezone
+from airflow.providers.common.compat.sdk import TaskInstanceState, conf, timezone
 from airflow.providers.elasticsearch._compat import apply_compat_with
 from airflow.providers.elasticsearch.log.es_json_formatter import ElasticsearchJSONFormatter
 from airflow.providers.elasticsearch.log.es_response import ElasticSearchResponse, Hit, resolve_nested
@@ -56,7 +56,6 @@ from airflow.providers.elasticsearch.version_compat import (
 )
 from airflow.utils.log.file_task_handler import FileTaskHandler
 from airflow.utils.log.logging_mixin import ExternalLoggingMixin, LoggingMixin
-from airflow.utils.state import TaskInstanceState
 
 if AIRFLOW_V_3_2_PLUS:
     from airflow._shared.module_loading import import_string
@@ -152,7 +151,7 @@ def _safe_build_structured_log_message(hit_dict: dict[str, Any]) -> StructuredLo
     A single malformed stored log entry (for example a non-string ``event`` produced by
     logging a list or dict as the sole message argument) must not fail the entire
     log-fetch request. Fall back to a stringified event, mirroring the fallback used for
-    unparsable raw log lines in ``_log_stream_to_parsed_log_stream``.
+    unparsable raw log lines in ``log_stream_to_parsed_log_stream``.
     """
     fields = _build_log_fields(hit_dict)
     try:
@@ -171,6 +170,8 @@ def _safe_build_structured_log_message(hit_dict: dict[str, Any]) -> StructuredLo
 VALID_ES_CONFIG_KEYS = set(inspect.signature(elasticsearch.Elasticsearch.__init__).parameters.keys())
 # Remove `self` from the valid set of kwargs
 VALID_ES_CONFIG_KEYS.remove("self")
+ES_AUTH_CONFIG_KEYS = {"api_key", "basic_auth", "bearer_auth", "http_auth"} & VALID_ES_CONFIG_KEYS
+ES_BASIC_AUTH_CONFIG_KEYS = {"basic_auth", "http_auth"}
 
 
 def get_es_kwargs_from_config() -> dict[str, Any]:
@@ -180,6 +181,18 @@ def get_es_kwargs_from_config() -> dict[str, Any]:
         if elastic_search_config
         else {}
     )
+    # ``getsection`` returns the ``_cmd`` / ``_secret`` variants of the auth options under their own
+    # names, so read the auth options through ``conf.get``, which resolves those variants.
+    for key in ES_AUTH_CONFIG_KEYS:
+        value = conf.get("elasticsearch_configs", key, fallback=None)
+        if not value:
+            continue
+        # The client base64-encodes only a (user, password) tuple and sends a string as written. The
+        # base64 alphabet has no colon, so a value with one is a plain ``user:password``.
+        if key in ES_BASIC_AUTH_CONFIG_KEYS and ":" in value:
+            kwargs_dict[key] = tuple(value.split(":", 1))
+        else:
+            kwargs_dict[key] = value
     return kwargs_dict
 
 

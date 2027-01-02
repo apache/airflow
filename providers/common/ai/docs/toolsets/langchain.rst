@@ -60,6 +60,8 @@ behavior (connection resolution, ``SQLToolset``'s SQL validation, and
 conversion time to enumerate the tools.
 
 What a tool returns passes through Airflow's secret masker before the model sees it.
+When a tool returns pydantic-ai's ``ToolReturn``, as an ``MCPToolset`` can, only its
+``return_value`` is passed on; its ``content`` and ``metadata`` are not.
 
 When a toolset raises pydantic-ai's ``ModelRetry`` to ask the model to correct its
 input (``SQLToolset`` does this on, for example, an unknown column), or the model's

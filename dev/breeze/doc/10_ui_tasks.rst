@@ -35,14 +35,14 @@ Before starting Airflow, Airflow API server needs to prepare www assets - compil
 inside of the breeze.
 
 .. image:: ./images/output_ui_compile-assets.svg
-  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/images/output_ui_compile-assets.svg
+  :target: https://raw.githubusercontent.com/apache/airflow/main/dev/breeze/doc/images/output_ui_compile-assets.svg
   :width: 100%
   :alt: Breeze ui compile-assets
 
 Note
 
 This command requires the ``prek`` tool, which should be installed by following
-`this guide <../../../contributing-docs/03b_contributors_quick_start_seasoned_developers.rst#configuring-prek>`__.
+`this guide <../../../contributing-docs/03_contributors_quick_start.rst#configuring-prek>`__.
 
 
 Check translation completeness

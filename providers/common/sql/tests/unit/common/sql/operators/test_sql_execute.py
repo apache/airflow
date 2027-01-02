@@ -17,6 +17,7 @@
 # under the License.
 from __future__ import annotations
 
+import sqlite3
 from collections.abc import Sequence
 from typing import Any, NamedTuple
 from unittest import mock
@@ -136,7 +137,7 @@ def test_exec_success(sql, return_last, split_statement, hook_results, hook_desc
     """
 
     class SQLExecuteQueryOperatorForTest(SQLExecuteQueryOperator):
-        _mock_db_api_hook = MagicMock()
+        _mock_db_api_hook = MagicMock(spec=DbApiHook)
 
         def get_db_hook(self):
             return self._mock_db_api_hook
@@ -253,7 +254,7 @@ def test_exec_success_with_process_output(
     """
 
     class SQLExecuteQueryOperatorForTestWithProcessOutput(SQLExecuteQueryOperator):
-        _mock_db_api_hook = MagicMock()
+        _mock_db_api_hook = MagicMock(spec=DbApiHook)
 
         def get_db_hook(self):
             return self._mock_db_api_hook
@@ -292,10 +293,21 @@ def test_exec_success_with_process_output(
     [(None, 4321, 4321), (1234, None, 1234), (1234, 4321, 1234)],
 )
 def test_execute_openlineage_events(connection_port, default_port, expected_port):
+    cursor = MagicMock(spec=sqlite3.Cursor)
+    conn = MagicMock(spec=sqlite3.Connection)
+    conn.cursor.return_value = cursor
+
     class DBApiHookForTests(DbApiHook):
         conn_name_attr = "sql_default"
-        get_conn = MagicMock(name="conn")
-        get_connection = MagicMock()
+
+        def get_conn(self):
+            return conn
+
+        @classmethod
+        def get_connection(cls, conn_id: str) -> Connection:
+            return Connection(
+                conn_id="sql_default", conn_type="postgresql", host="host", port=connection_port
+            )
 
         def get_openlineage_database_info(self, connection):
             from airflow.providers.openlineage.sqlparser import DatabaseInfo
@@ -327,10 +339,7 @@ FORGOT TO COMMENT"""
         (DB_SCHEMA_NAME, "popular_orders_day_of_week", "order_placed_on", 2, "timestamp"),
         (DB_SCHEMA_NAME, "popular_orders_day_of_week", "orders_placed", 3, "int4"),
     ]
-    dbapi_hook.get_connection.return_value = Connection(
-        conn_id="sql_default", conn_type="postgresql", host="host", port=connection_port
-    )
-    dbapi_hook.get_conn.return_value.cursor.return_value.fetchall.side_effect = [rows, []]
+    cursor.fetchall.side_effect = [rows, []]
 
     lineage = op.get_openlineage_facets_on_start()
     assert len(lineage.inputs) == 0
@@ -354,7 +363,7 @@ FORGOT TO COMMENT"""
 
     assert lineage.run_facets["extractionError"].failedTasks == 1
 
-    dbapi_hook.get_conn.return_value.cursor.return_value.fetchall.side_effect = [rows, []]
+    cursor.fetchall.side_effect = [rows, []]
 
     lineage_on_complete = op.get_openlineage_facets_on_complete(None)
     assert (
@@ -465,7 +474,7 @@ def test_with_no_openlineage_provider():
             raise ImportError("No provider 'apache-airflow-providers-openlineage'")
         return importlib.__import__(name, globals=globals_, locals=locals_, fromlist=fromlist, level=level)
 
-    with mock.patch("builtins.__import__", side_effect=mock__import__):
+    with mock.patch("builtins.__import__", side_effect=mock__import__, autospec=True):
         op = SQLExecuteQueryOperator(task_id=TASK_ID, sql="SELECT 1;")
         assert op.get_openlineage_facets_on_start() is None
         assert op.get_openlineage_facets_on_complete(None) is None

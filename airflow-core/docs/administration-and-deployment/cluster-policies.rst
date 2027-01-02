@@ -53,8 +53,9 @@ There are three main types of cluster policy:
 
     ``task_instance_mutation_hook`` runs inside a scheduler transaction that prohibits committing the
     session. Do not open a new database session or commit from within the hook -- in particular, do not
-    call ``task_instance.get_dagrun()`` without passing the active session, as the resulting commit
-    crashes the scheduler. Use the ``dag_run`` argument to read run configuration instead.
+    call ``task_instance.get_dagrun()`` without passing the active session, as that raises a
+    ``RuntimeError`` and the Dag run is not scheduled. Use the ``dag_run`` argument to read run
+    configuration instead.
 
 The Dag and Task cluster policies can raise the  :class:`~airflow.exceptions.AirflowClusterPolicyViolation`
 exception to indicate that the Dag/task they were passed is not compliant and should not be loaded.

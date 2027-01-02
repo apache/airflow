@@ -121,7 +121,8 @@ export const TableList = <TData extends RowData>({
         ) : (
           rows.map((row) => (
             <Fragment key={row.id}>
-              <Table.Row>
+              {/* Color the cells, not the row: striped rows paint their cells, which would hide a row background. */}
+              <Table.Row _hover={{ "& > td": { bg: "bg.emphasized" } }}>
                 {row.getVisibleCells().map((cell) => (
                   <Table.Cell data-testid={`table-cell-${cell.column.id}`} key={cell.id}>
                     {flexRender(cell.column.columnDef.cell, cell.getContext())}

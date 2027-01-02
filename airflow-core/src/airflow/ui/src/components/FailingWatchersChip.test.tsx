@@ -37,6 +37,7 @@ const trigger = (id: number, ...scheduledDagIds: Array<Array<string>>) =>
       asset_id: index,
       asset_name: `asset_${index}`,
       asset_uri: `s3://bucket/asset_${index}`,
+      is_paused: false,
       scheduled_dag_ids: dagIds,
       watcher_name: `watcher_${id}_${index}`,
     })),
@@ -117,7 +118,7 @@ describe("DagFailingWatchersChip", () => {
   });
 
   it("pages through more failing watchers than a page holds, keeping a page until the next loads", async () => {
-    let showNextPage: () => void = () => undefined;
+    let showNextPage: (() => void) | undefined;
     const nextPage = new Promise<void>((resolve) => {
       showNextPage = resolve;
     });
@@ -136,7 +137,7 @@ describe("DagFailingWatchersChip", () => {
 
     await waitFor(() => expect(new URLSearchParams(requested.at(-1)).get("offset")).toBe(String(PAGE_SIZE)));
     expect(within(modal).getByText("QueueDoesNotExist: queue_2")).toBeInTheDocument();
-    showNextPage();
+    showNextPage?.();
     expect(await within(modal).findByText("QueueDoesNotExist: queue_3")).toBeInTheDocument();
     expect(within(modal).queryByText("QueueDoesNotExist: queue_1")).not.toBeInTheDocument();
   });

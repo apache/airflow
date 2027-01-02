@@ -43,6 +43,18 @@ bind core interfaces and apply to every language SDK, not just the Java SDK.
 - [ADR-0015](0015-per-dag-source-in-bundle-artifact.md): per-Dag source in the bundle artifact — de-duplicated by path, with an entrypoint fallback.
 - [ADR-0016](0016-mapped-tasks-across-lang-sdks.md): mapped tasks across Lang SDKs — expansion stays in the scheduler, SDKs emit an expand input and consume one element.
 - [ADR-0017](0017-task-loops-across-lang-sdks.md): task loops across Lang SDKs — iteration creation stays in core, SDKs emit a loop group and run the gate's callable.
+- [ADR-0018](0018-task-execution-context-across-lang-sdks.md): task execution context across Lang SDKs — one read-only `ti` with a nested `dagRun`, every value stored once.
+- [ADR-0019](0019-assets-and-timetables-across-lang-sdks.md): assets and timetables across Lang SDKs, with existing serialized formats, URIs normalized in a Python sidecar and Python references in a `python` module.
+- [ADR-0020](0020-callbacks-deadline-alerts-and-listeners-across-lang-sdks.md): callbacks, deadline alerts and listeners across Lang SDKs: SDK functions and Python references, one coordinator launch path, Python listeners in the sidecar.
+- [ADR-0021](0021-retry-policies-across-lang-sdks.md): retry policies across Lang SDKs, evaluated by the runtime, with Python policies run in the Python sidecar.
+- [ADR-0022](0022-callback-routing-across-lang-sdks.md): callback routing across Lang SDKs: a Dag-level `executor`, `callback_queue` and `callback_executor`, and a queue and executor per Python reference and deadline callback.
+- [ADR-0023](0023-setup-and-teardown-across-lang-sdks.md): setup and teardown across Lang SDKs, Dag definitions write Python's setup and teardown fields and core runs them unchanged.
+- [ADR-0024](0024-dag-result-across-lang-sdks.md): Dag result across Lang SDKs: the server sends `returns_dag_result` to stub tasks, SDKs flag their XCom pushes.
+- [ADR-0027](0027-operator-interface-and-lifecycle-across-lang-sdks.md): operator interface and lifecycle across Lang SDKs. One lifecycle with `execute` required, and every normal task runs as a `TaskOperator`.
+- [ADR-0028](0028-sensors-and-reschedule-mode-across-lang-sdks.md): sensors and reschedule mode across Lang SDKs: the SDK runs the poke loop, reschedule ends the run with `RescheduleTask`.
+- [ADR-0029](0029-lang-sdk-tasks-cannot-defer-yet.md): Lang SDK tasks cannot defer yet; built-in operators such as `TriggerDagRun` keep deferring to a fixed Python trigger.
+- [ADR-0030](0030-resumable-jobs-across-lang-sdks.md): resumable jobs across Lang SDKs: a helper stores the external job ID in the task state store so a retry reconnects to the job.
+- [ADR-0031](0031-object-storage-across-lang-sdks.md): object storage across Lang SDKs: an `ObjectStoragePath` in each SDK, the Python XCom envelope, and a filesystem interface for storage backends.
 
 Decisions specific to a single SDK stay next to that SDK — for example, the Go SDK's bundle-format
 decisions live in [`go-sdk/adr/`](../../../go-sdk/adr). Java-SDK-only interface-design decisions —

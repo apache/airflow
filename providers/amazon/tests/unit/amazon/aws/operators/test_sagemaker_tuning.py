@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 from unittest import mock
+from unittest.mock import ANY
 
 import pytest
 
@@ -90,9 +91,9 @@ class TestSageMakerTuningOperator:
             check_interval=5,
         )
 
-    @mock.patch.object(SageMakerHook, "get_conn")
-    @mock.patch.object(SageMakerHook, "create_tuning_job")
-    @mock.patch.object(sagemaker, "serialize", return_value="")
+    @mock.patch.object(SageMakerHook, "get_conn", autospec=True)
+    @mock.patch.object(SageMakerHook, "create_tuning_job", autospec=True)
+    @mock.patch.object(sagemaker, "serialize", return_value="", autospec=True)
     def test_integer_fields(self, serialize, mock_tuning, mock_client):
         mock_tuning.return_value = {"TrainingJobArn": "test_arn", "ResponseMetadata": {"HTTPStatusCode": 200}}
         self.sagemaker.execute(None)
@@ -100,25 +101,25 @@ class TestSageMakerTuningOperator:
         for key1, key2, key3 in EXPECTED_INTEGER_FIELDS:
             assert self.sagemaker.config[key1][key2][key3] == int(self.sagemaker.config[key1][key2][key3])
 
-    @mock.patch.object(SageMakerHook, "get_conn")
-    @mock.patch.object(SageMakerHook, "create_tuning_job")
-    @mock.patch.object(sagemaker, "serialize", return_value="")
+    @mock.patch.object(SageMakerHook, "get_conn", autospec=True)
+    @mock.patch.object(SageMakerHook, "create_tuning_job", autospec=True)
+    @mock.patch.object(sagemaker, "serialize", return_value="", autospec=True)
     def test_execute(self, serialize, mock_tuning, mock_client):
         mock_tuning.return_value = {"TrainingJobArn": "test_arn", "ResponseMetadata": {"HTTPStatusCode": 200}}
         self.sagemaker.execute(None)
         mock_tuning.assert_called_once_with(
-            CREATE_TUNING_PARAMS, wait_for_completion=False, check_interval=5, max_ingestion_time=None
+            ANY, CREATE_TUNING_PARAMS, wait_for_completion=False, check_interval=5, max_ingestion_time=None
         )
 
-    @mock.patch.object(SageMakerHook, "get_conn")
-    @mock.patch.object(SageMakerHook, "create_tuning_job")
+    @mock.patch.object(SageMakerHook, "get_conn", autospec=True)
+    @mock.patch.object(SageMakerHook, "create_tuning_job", autospec=True)
     def test_execute_with_failure(self, mock_tuning, mock_client):
         mock_tuning.return_value = {"TrainingJobArn": "test_arn", "ResponseMetadata": {"HTTPStatusCode": 404}}
         with pytest.raises(AirflowException):
             self.sagemaker.execute(None)
 
     @pytest.mark.parametrize("wait_for_completion", [True, False])
-    @mock.patch.object(SageMakerHook, "create_tuning_job")
+    @mock.patch.object(SageMakerHook, "create_tuning_job", autospec=True)
     def test_defers(self, create_mock, wait_for_completion):
         create_mock.return_value = {"ResponseMetadata": {"HTTPStatusCode": 200}}
         self.sagemaker.deferrable = True
@@ -134,7 +135,7 @@ class TestSageMakerTuningOperator:
         assert defer.value.trigger.job_name == "job_name"
         assert defer.value.trigger.job_type == "tuning"
 
-    @mock.patch.object(SageMakerHook, "create_tuning_job")
+    @mock.patch.object(SageMakerHook, "create_tuning_job", autospec=True)
     def test_deferred_trigger_receives_hook_configuration(self, create_mock):
         create_mock.return_value = {"ResponseMetadata": {"HTTPStatusCode": 200}}
         self.sagemaker.deferrable = True

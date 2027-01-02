@@ -20,19 +20,23 @@ import json
 import locale
 from base64 import b64decode, b64encode
 from datetime import datetime
+from http import HTTPStatus
 from os.path import dirname
 from uuid import uuid4
 
 import pendulum
 import pytest
+from httpx import Headers
 from kiota_http.httpx_request_adapter import HttpxRequestAdapter
 from msgraph_core import APIVersion
 
 from airflow.providers.common.compat.sdk import AirflowException
+from airflow.providers.microsoft.azure.exceptions import ThrottledRequestError
 from airflow.providers.microsoft.azure.hooks.msgraph import KiotaRequestAdapterHook
 from airflow.providers.microsoft.azure.triggers.msgraph import (
     MSGraphTrigger,
     ResponseSerializer,
+    failure_from_event,
 )
 from airflow.triggers.base import TriggerEvent
 
@@ -98,6 +102,19 @@ class TestMSGraphTrigger:
             assert isinstance(actual, TriggerEvent)
             assert actual.payload["status"] == "failure"
             assert actual.payload["message"] == ""
+
+    def test_run_when_throttled(self):
+        response = mock_json_response(429, {"error": {"code": "TooManyRequests"}})
+        response.headers = Headers({"Retry-After": "120"})
+
+        with patch_hook_and_request_adapter(response):
+            trigger = MSGraphTrigger("users/delta", conn_id="msgraph_api")
+            actual = next(iter(run_trigger(trigger)))
+
+        assert isinstance(actual, TriggerEvent)
+        assert actual.payload["status"] == "failure"
+        assert actual.payload["status_code"] == 429
+        assert actual.payload["retry_after"] == 120
 
     def test_run_when_response_is_bytes(self):
         content = load_file_from_resources(
@@ -225,3 +242,43 @@ class TestResponseSerializer:
 
         assert actual == response
         assert b64decode(actual) == content
+
+
+class TestFailureFromEvent:
+    @pytest.mark.parametrize(
+        ("status_code", "retry_after"),
+        [
+            pytest.param(HTTPStatus.TOO_MANY_REQUESTS, 120, id="429"),
+            pytest.param(HTTPStatus.SERVICE_UNAVAILABLE, None, id="503 without Retry-After"),
+        ],
+    )
+    def test_throttled_event_becomes_throttled_request_error(self, status_code, retry_after):
+        event = {
+            "status": "failure",
+            "message": "throttled",
+            "status_code": status_code.value,
+            "retry_after": retry_after,
+        }
+
+        exception = failure_from_event(event)
+
+        assert isinstance(exception, ThrottledRequestError)
+        assert exception.status_code == status_code
+        assert exception.retry_after == retry_after
+        assert str(exception) == "throttled"
+
+    @pytest.mark.parametrize(
+        "event",
+        [
+            pytest.param({"status": "failure", "message": "boom"}, id="without status code"),
+            pytest.param(
+                {"status": "failure", "message": "boom", "status_code": 500, "retry_after": None},
+                id="with another status code",
+            ),
+        ],
+    )
+    def test_other_failure_becomes_airflow_exception(self, event):
+        exception = failure_from_event(event)
+
+        assert type(exception) is AirflowException
+        assert str(exception) == "boom"
