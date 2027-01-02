@@ -574,6 +574,55 @@ class TestBaseSQLToGCSOperator:
         assert len(df.index) == 0
 
     @pytest.mark.parametrize(
+        ("export_format", "rows", "expected"),
+        [
+            pytest.param(
+                "csv",
+                [(0, False, None), ("", 0.0, "x")],
+                [["0", "False", "NULL"], ["", "0.0", "x"]],
+                id="csv",
+            ),
+            pytest.param(
+                "parquet",
+                [("", "x", None)],
+                [["", "x", "NULL"]],
+                id="parquet",
+            ),
+        ],
+    )
+    @mock.patch.object(
+        DummySQLToGCSOperator,
+        "convert_type",
+        autospec=True,
+        side_effect=lambda self, value, schema_type, stringify_dict: value,
+    )
+    def test__write_local_data_files_null_marker_replaces_only_none(
+        self, mock_convert_type, export_format, rows, expected
+    ):
+        """Falsy values such as ``0``, ``False`` and ``""`` are data, not nulls."""
+        op = DummySQLToGCSOperator(
+            sql=SQL,
+            bucket=BUCKET,
+            filename=FILENAME,
+            task_id=TASK_ID,
+            export_format=export_format,
+            null_marker="NULL",
+        )
+        cursor = MagicMock(spec=["description", "__iter__"])
+        cursor.__iter__.return_value = iter(rows)
+        cursor.description = CURSOR_DESCRIPTION
+
+        with next(op._write_local_data_files(cursor))["file_handle"] as file:
+            file.flush()
+            if export_format == "csv":
+                df = pd.read_csv(file.name, dtype=str, keep_default_na=False)
+            else:
+                df = pd.read_parquet(file.name)
+
+        assert list(df.columns) == COLUMNS
+        assert df.values.tolist() == expected
+
+    @pytest.mark.parametrize(
         ("filename", "expected_name"),
         (
             ("file_{}.csv", "/"),
