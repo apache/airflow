@@ -893,6 +893,7 @@ class WatchedSubprocess:
     when it sends the reply.
     """
 
+    _requests_eof: bool = attrs.field(default=False, init=False)
     _exit_code: int | None = attrs.field(default=None, init=False)
     _process_exit_monotonic: float | None = attrs.field(default=None, init=False)
     _open_sockets: weakref.WeakKeyDictionary[socket, str] = attrs.field(
@@ -1105,7 +1106,11 @@ class WatchedSubprocess:
         self.selector.register(
             requests,
             selectors.EVENT_READ,
-            length_prefixed_frame_reader(self.handle_requests(log), on_close=self._on_socket_closed),
+            length_prefixed_frame_reader(
+                self.handle_requests(log),
+                on_close=self._on_socket_closed,
+                on_clean_eof=self._on_requests_eof,
+            ),
         )
 
     @staticmethod
@@ -1145,6 +1150,9 @@ class WatchedSubprocess:
             data=data,
             on_close=self._on_socket_closed,
         )
+
+    def _on_requests_eof(self) -> None:
+        self._requests_eof = True
 
     def _on_socket_closed(self, sock: socket):
         # We want to keep servicing this process until we've read up to EOF from all the sockets.
@@ -1695,6 +1703,8 @@ class ActivitySubprocess(WatchedSubprocess):
 
     _terminal_state: str | None = attrs.field(default=None, init=False)
     _wait_completed: bool = attrs.field(default=False, init=False)
+    _early_report_attempted: bool = attrs.field(default=False, init=False)
+    _early_report_error: Exception | None = attrs.field(default=None, init=False)
     # Retain the full report until delivery succeeds, including reports deferred until process exit.
     _pending_terminal_state_msg: (
         TaskState | SucceedTask | RetryTask | DeferTask | RescheduleTask | AwaitInputTask | None
@@ -1847,7 +1857,10 @@ class ActivitySubprocess(WatchedSubprocess):
             )
 
         try:
-            self.update_task_state_if_needed()
+            if self._early_report_error is not None:
+                raise self._early_report_error
+            if not self._early_report_attempted:
+                self.update_task_state_if_needed()
         finally:
             # Now at the last possible moment, when all logs and comms with the subprocess has finished,
             # lets upload the remote logs. Run this in a `finally` so the logs are uploaded even if the
@@ -1992,6 +2005,7 @@ class ActivitySubprocess(WatchedSubprocess):
         - Processes events triggered on the monitored file objects, such as data availability or EOF.
         - Sends heartbeats to ensure the process is alive and checks if the subprocess has exited.
         """
+        report_blocked_time = 0.0
         while self._exit_code is None or self._open_sockets:
             last_heartbeat_ago = time.monotonic() - self._last_successful_heartbeat
             # Monitor the task to see if it's done. Wait in a syscall (`select`) for as long as possible
@@ -2009,10 +2023,43 @@ class ActivitySubprocess(WatchedSubprocess):
             # This listens for activity (e.g., subprocess output) on registered file objects
             alive = self._service_subprocess(max_wait_time=max_wait_time) is None
 
+            # EOF must be consumed, not inferred from a selector snapshot. A descendant
+            # retaining the control FD falls back to the existing bounded cleanup path.
+            pending = self._pending_terminal_state_msg
+            eligible = (
+                (
+                    isinstance(pending, RetryTask)
+                    or isinstance(pending, TaskState)
+                    and pending.state == TaskInstanceState.FAILED
+                    or pending is None
+                    and self._terminal_state is None
+                    and self.final_state == TaskInstanceState.FAILED
+                )
+                if not alive
+                else False
+            )
+            if (
+                not self._early_report_attempted
+                and self._requests_eof
+                and self._terminal_state != SERVER_TERMINATED
+                and eligible
+            ):
+                self._early_report_attempted = True
+                report_started = time.monotonic()
+                try:
+                    self.update_task_state_if_needed()
+                except Exception as error:
+                    self._early_report_error = error
+                finally:
+                    report_blocked_time += time.monotonic() - report_started
+                # The selector cannot drain logs while the synchronous API call runs.
+                continue
+
             if self._exit_code is not None and self._open_sockets:
                 if (
                     self._process_exit_monotonic
-                    and time.monotonic() - self._process_exit_monotonic > SOCKET_CLEANUP_TIMEOUT
+                    and time.monotonic() - self._process_exit_monotonic - report_blocked_time
+                    > SOCKET_CLEANUP_TIMEOUT
                 ):
                     log.warning(
                         "Process exited with open sockets; cleaning up after timeout",
@@ -2983,7 +3030,9 @@ def make_buffered_socket_reader(
 
 
 def length_prefixed_frame_reader(
-    gen: Generator[None, _RequestFrame, None], on_close: Callable[[socket], None]
+    gen: Generator[None, _RequestFrame, None],
+    on_close: Callable[[socket], None],
+    on_clean_eof: Callable[[], None] | None = None,
 ):
     length_needed: int | None = None
     # Accumulates the 4-byte length header across selector callbacks; stream
@@ -3004,6 +3053,8 @@ def length_prefixed_frame_reader(
         if length_needed is None:
             chunk = sock.recv(4 - len(header_buffer))
             if not chunk:
+                if not header_buffer and on_clean_eof is not None:
+                    on_clean_eof()
                 return False
             header_buffer.extend(chunk)
             if len(header_buffer) < 4:
