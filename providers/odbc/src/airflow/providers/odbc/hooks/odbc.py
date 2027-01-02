@@ -28,6 +28,47 @@ from pyodbc import Connection, Row, connect
 from airflow.providers.common.sql.hooks.sql import DbApiHook
 from airflow.utils.helpers import merge_dicts
 
+# Connection string keywords that choose the driver, directly or through a file.
+_DRIVER_KEYWORDS = frozenset({"driver", "filedsn", "savefile"})
+# Keyword arguments ``pyodbc.connect`` handles itself; it appends all others to the connection string.
+_PYODBC_OPTIONS = frozenset({"attrs_before", "autocommit", "encoding", "readonly", "timeout"})
+
+
+def _as_read_by_unixodbc(text: str) -> str:
+    """Return ``text`` as unixODBC parses it: it keeps only the low byte of each UTF-16 code unit."""
+    return text.encode("utf-16-le", "surrogatepass")[::2].decode("latin-1")
+
+
+def _is_single_value(value: str) -> bool:
+    """Whether ``value`` ends where it should when it is followed by ``;`` in a connection string."""
+    if value.startswith("{"):
+        # A value in braces ends at the first "}" that is not doubled.
+        return len(value) > 1 and value.endswith("}") and "}" not in value[1:-1].replace("}}", "")
+    # Whitespace before a brace is not skipped by unixODBC, but another driver manager may skip it.
+    return ";" not in value and not value.lstrip().startswith("{")
+
+
+def _quote_value(name: str, value: Any) -> str:
+    """Return ``value`` for use in a connection string, enclosed in braces if it needs them."""
+    value = str(value)
+    as_read = _as_read_by_unixodbc(value)
+    # Text after a ";" that only unixODBC sees is harmless without a "=": it is not a parameter.
+    adds_no_parameter = "=" not in as_read and not as_read.lstrip().startswith("{")
+    if _is_single_value(value) and (_is_single_value(as_read) or adds_no_parameter):
+        return value
+    quoted = "{" + value.replace("}", "}}") + "}"
+    if not _is_single_value(_as_read_by_unixodbc(quoted)):
+        raise ValueError(f"The value of {name} cannot be represented in an ODBC connection string.")
+    return quoted
+
+
+def _get_keywords(key: str) -> set[str]:
+    """Return the lower-case connection string keywords that ``key`` can be read as."""
+    keywords = {keyword.strip().lower() for keyword in (key, _as_read_by_unixodbc(key))}
+    if any(char in keyword for keyword in keywords for char in ";={}"):
+        raise ValueError(f"{key!r} in connection extra is not a valid ODBC connection string keyword.")
+    return keywords
+
 
 class OdbcHook(DbApiHook):
     """
@@ -94,13 +135,18 @@ class OdbcHook(DbApiHook):
         return self._sqlalchemy_scheme or extra_scheme or self.DEFAULT_SQLALCHEMY_SCHEME
 
     @property
+    def _allow_driver_in_extra(self) -> bool:
+        from airflow.providers.common.compat.sdk import conf
+
+        return conf.getboolean("providers.odbc", "allow_driver_in_extra", fallback=False)
+
+    @property
     def driver(self) -> str | None:
         """Driver from init param if given; else try to find one in connection extra."""
         extra_driver = self.connection_extra_lower.get("driver")
-        from airflow.providers.common.compat.sdk import conf
 
         if extra_driver:
-            if conf.getboolean("providers.odbc", "allow_driver_in_extra", fallback=False):
+            if self._allow_driver_in_extra:
                 self._driver = extra_driver
             else:
                 self.log.warning(
@@ -132,29 +178,34 @@ class OdbcHook(DbApiHook):
         because, for example, there is no param representing
         ``ApplicationIntent=ReadOnly``.  Any key-value pairs provided in
         ``Connection.extra`` will be added to the connection string.
+
+        A value that contains ``;`` is enclosed in braces, so that it stays the value of one attribute.
         """
         if not self._conn_str:
             conn_str = ""
             if self.driver:
                 conn_str += f"DRIVER={{{self.driver}}};"
             if self.dsn:
-                conn_str += f"DSN={self.dsn};"
+                conn_str += f"DSN={_quote_value('dsn', self.dsn)};"
             if self.connection.host:
-                conn_str += f"SERVER={self.connection.host};"
+                conn_str += f"SERVER={_quote_value('host', self.connection.host)};"
             database = self.database or self.connection.schema
             if database:
-                conn_str += f"DATABASE={database};"
+                conn_str += f"DATABASE={_quote_value('schema', database)};"
             if self.connection.login:
-                conn_str += f"UID={self.connection.login};"
+                conn_str += f"UID={_quote_value('login', self.connection.login)};"
             if self.connection.password:
-                conn_str += f"PWD={self.connection.password};"
+                conn_str += f"PWD={_quote_value('password', self.connection.password)};"
             if self.connection.port:
-                conn_str += f"PORT={self.connection.port};"
+                conn_str += f"PORT={_quote_value('port', self.connection.port)};"
 
             extra_exclude = {"driver", "dsn", "connect_kwargs", "sqlalchemy_scheme", "placeholder"}
             extra_params = {k: v for k, v in self.connection_extra.items() if k.lower() not in extra_exclude}
             for k, v in extra_params.items():
-                conn_str += f"{k}={v};"
+                if _get_keywords(k) & _DRIVER_KEYWORDS and not self._allow_driver_in_extra:
+                    self._warn_ignored(k, "connection extra")
+                    continue
+                conn_str += f"{k}={_quote_value(f'{k!r} in connection extra', v)};"
 
             self._conn_str = conn_str
         return self._conn_str
@@ -171,7 +222,7 @@ class OdbcHook(DbApiHook):
         If ``attrs_before`` is provided, keys and values are converted to int,
         as required by pyodbc.
         """
-        conn_connect_kwargs = self.connection_extra_lower.get("connect_kwargs", {})
+        conn_connect_kwargs = self._get_connect_kwargs_from_extra()
         hook_connect_kwargs = self._connect_kwargs or {}
         merged_connect_kwargs = merge_dicts(conn_connect_kwargs, hook_connect_kwargs)
 
@@ -181,6 +232,33 @@ class OdbcHook(DbApiHook):
             }
 
         return merged_connect_kwargs
+
+    def _get_connect_kwargs_from_extra(self) -> dict:
+        """
+        Return ``connect_kwargs`` from connection extra, prepared like the rest of the extra.
+
+        ``encoding`` is subject to ``allow_driver_in_extra`` because it changes how the connection
+        string, and so the driver in it, is read.
+        """
+        source = "'connect_kwargs' in connection extra"
+        connect_kwargs = {}
+        for k, v in (self.connection_extra_lower.get("connect_kwargs") or {}).items():
+            is_option = k in _PYODBC_OPTIONS
+            chooses_driver = k == "encoding" if is_option else bool(_get_keywords(k) & _DRIVER_KEYWORDS)
+            if chooses_driver and not self._allow_driver_in_extra:
+                self._warn_ignored(k, source)
+                continue
+            quoted = str(v) if is_option else _quote_value(f"{k!r} in {source}", v)
+            connect_kwargs[k] = v if quoted == str(v) else quoted
+        return connect_kwargs
+
+    def _warn_ignored(self, key: str, source: str) -> None:
+        self.log.warning(
+            "You have supplied %r via %s but it will not be used. In order to use it you must set "
+            "airflow config setting `allow_driver_in_extra = True` in section `providers.odbc`.",
+            key,
+            source,
+        )
 
     def get_sqlalchemy_engine(self, engine_kwargs=None):
         """

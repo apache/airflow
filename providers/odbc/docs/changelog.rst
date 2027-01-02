@@ -27,6 +27,13 @@
 Changelog
 ---------
 
+.. note::
+    ``OdbcHook`` now encloses connection values that contain a semicolon in braces when it builds the connection
+    string. If you added parameters by putting ``;name=value`` in a connection field or in an ``extra`` value, add
+    each of them to ``extra`` under its own name instead. Unless ``[providers.odbc] allow_driver_in_extra`` is
+    enabled, ``FILEDSN`` and ``SAVEFILE`` in ``extra``, and ``driver``, ``FILEDSN``, ``SAVEFILE`` and ``encoding``
+    under ``connect_kwargs`` in ``extra``, are now ignored with a warning, as ``driver`` in ``extra`` already was.
+
 4.13.2
 ......
 
