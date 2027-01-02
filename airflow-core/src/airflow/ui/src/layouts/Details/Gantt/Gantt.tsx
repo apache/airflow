@@ -38,6 +38,7 @@ import { SearchParamsKeys } from "src/constants/searchParams";
 import { useGroups } from "src/context/groups";
 import { useTimezone } from "src/context/timezone";
 import { NavigationModes, useNavigation } from "src/hooks/navigation";
+import { useFirstRunDeadline } from "src/queries/useDeadlines";
 import { useGridRuns } from "src/queries/useGridRuns";
 import { useGridStructure } from "src/queries/useGridStructure";
 import { useGridTiSummariesStream } from "src/queries/useGridTISummaries";
@@ -194,6 +195,16 @@ export const Gantt = ({
   const allDataItems = [...ganttDataItems, ...mappedDataItems];
   const rowSegments = buildGanttRowSegments(rows, allDataItems);
 
+  const { data: deadlines } = useFirstRunDeadline(
+    dagId,
+    runId,
+    isStatePending(selectedRun?.state) && refetchInterval,
+  );
+  const first = deadlines?.deadlines[0];
+  const deadline =
+    first?.dag_run_id === runId && first.dag_id === dagId
+      ? { missed: first.missed, time: Date.parse(first.deadline_time) }
+      : undefined;
   const { maxMs, minMs } = computeGanttTimeRangeMs({
     ganttItems: allDataItems,
     selectedRun,
@@ -212,6 +223,7 @@ export const Gantt = ({
     Boolean(selectedRun) && dagId ? (
       <GanttTimeline
         dagId={dagId}
+        deadline={deadline}
         flatNodes={rows}
         gridSummaries={gridSummaries}
         maxMs={maxMs}

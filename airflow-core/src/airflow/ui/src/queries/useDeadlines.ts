@@ -53,3 +53,10 @@ export const useDeadlines = ({ dagId, enabled, limit, offset = 0 }: UseDeadlines
     },
   );
 };
+
+// Gantt and the Run page share a cache entry, but either can mount first.
+export const useFirstRunDeadline = (dagId: string, runId: string, refetchInterval: number | false) =>
+  useDeadlinesServiceGetDeadlines({ dagId, dagRunId: runId, limit: 1 }, undefined, {
+    enabled: Boolean(dagId) && Boolean(runId),
+    refetchInterval,
+  });
