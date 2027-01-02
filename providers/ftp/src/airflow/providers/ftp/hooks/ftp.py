@@ -280,7 +280,12 @@ class FTPHook(BaseHook):
         conn = self.get_conn()
         ftp_mdtm = conn.sendcmd("MDTM " + path)
         time_val = ftp_mdtm[4:]
-        # time_val optionally has microseconds
+
+        # Truncate fractional seconds to Python's microsecond precision.
+        base, dot, fraction = time_val.partition(".")
+        if dot and fraction.isascii() and fraction.isdigit():
+            time_val = base + dot + fraction[:6]
+
         try:
             return datetime.datetime.strptime(time_val, "%Y%m%d%H%M%S.%f")
         except ValueError:

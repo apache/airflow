@@ -111,6 +111,21 @@ class TestFTPHook:
 
         self.conn_mock.sendcmd.assert_called_once_with("MDTM " + path)
 
+    @pytest.mark.parametrize("fraction", ["1234567", "123456789"])
+    def test_mod_time_high_precision(self, fraction):
+        self.conn_mock.sendcmd.return_value = f"213 20170428010138.{fraction}"
+
+        with fh.FTPHook() as ftp_hook:
+            result = ftp_hook.get_mod_time("/path/file")
+
+        assert result.microsecond == 123456
+
+    def test_mod_time_invalid_fraction(self):
+        self.conn_mock.sendcmd.return_value = "213 20170428010138.123456abc"
+
+        with fh.FTPHook() as ftp_hook, pytest.raises(ValueError, match="123456abc"):
+            ftp_hook.get_mod_time("/path/file")
+
     @pytest.mark.parametrize("size", [1942, 0, None], ids=["file", "empty-file", "no-size-reply"])
     def test_get_size(self, size):
         self.conn_mock.size.return_value = size
