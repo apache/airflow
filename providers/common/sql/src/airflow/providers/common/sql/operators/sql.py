@@ -1840,7 +1840,7 @@ class BranchSQLOperator(BaseSQLOperator, SkipMixin):
     :param sql: The SQL code to be executed, should return true or false (templated)
        Template reference are recognized by str ending in '.sql'.
        Expected SQL query to return a boolean (True/False), integer (0 = False, Otherwise = 1)
-       or string (true/y/yes/1/on/false/n/no/0/off).
+       or string (true/y/yes/1/on/false/n/no/0/off). A NULL result fails the task.
     :param follow_task_ids_if_true: task id or task ids to follow if query returns true
     :param follow_task_ids_if_false: task id or task ids to follow if query returns false
     :param conn_id: the connection ID used to connect to the database.
@@ -1898,6 +1898,13 @@ class BranchSQLOperator(BaseSQLOperator, SkipMixin):
 
         self.log.info("Query returns %s, type '%s'", query_result, type(query_result))
 
+        if query_result is None:
+            # Save check results before raising exception, to be used by listeners
+            self.check_results = self._build_check_results(query_result)
+            self._raise_exception(
+                f"The following query returned NULL, expected a true or false value: {self.sql}"
+            )
+
         try:
             if isinstance(query_result, bool):
                 if query_result:
@@ -1933,7 +1940,8 @@ class BranchSQLOperator(BaseSQLOperator, SkipMixin):
                     name=self.task_id,
                     check_type="expression_is_true",
                     success=self.follow_branch == self.follow_task_ids_if_true,
-                    severity="info",
+                    # A NULL result fails the task, any other result only selects the branch.
+                    severity="error" if query_result is None else "info",
                     expected="truthy",
                     actual=str(query_result),
                     content=self.sql,
