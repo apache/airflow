@@ -26,6 +26,14 @@
 Changelog
 ---------
 
+.. warning::
+  When the source ``*_filenames`` of ``FTPToS3Operator``, ``S3ToFTPOperator``, ``S3ToSFTPOperator`` or
+  ``SFTPToS3Operator`` is a list, the destination ``*_filenames`` must now have one name for each file.
+  Otherwise the task fails before it transfers anything. Previously the task succeeded: files without
+  a name were not transferred, and extra names were ignored. A string is now the name of the file when
+  the source list has one entry. It was read one character at a time, so files were stored under
+  one-letter names. To keep the source names, leave the destination ``*_filenames`` unset.
+
 9.44.0
 ......
 
