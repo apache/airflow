@@ -34,13 +34,23 @@ START = Path(__file__).resolve().parents[2] / ".agents/skills/airflow-runtime-ve
     ],
 )
 def test_start_uses_run_dag_folder(tmp_path, run, options, expected_folder, all_admins):
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    (tmp_path / "airflow-core").mkdir()
+    docker = """
+case "$1" in
+    info) echo test-daemon ;;
+    ps) echo test-container ;;
+    inspect) echo "$PWD/airflow-core" ;;
+    *) exit 1 ;;
+esac
+"""
     # Simulate Breeze setting its defaults and loading a saved bundle before the container command.
     breeze = """
 export AIRFLOW__CORE__DAGS_FOLDER=/files/dags
 export AIRFLOW__CORE__LOAD_EXAMPLES=True
 unset AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_ALL_ADMINS
 export AIRFLOW__DAG_PROCESSOR__DAG_BUNDLE_CONFIG_LIST='[{"name":"shared","classpath":"airflow.dag_processing.bundles.local.LocalDagBundle","kwargs":{"path":"/files/dags"}}]'
-exec bash -c "$(sed 's|/files/|./files/|' <<< "${!#}")"
+exec bash -c "$(sed 's|/files/|./files/|g' <<< "${!#}")"
 """
     airflow = """
 echo "$AIRFLOW__CORE__DAGS_FOLDER"
@@ -48,12 +58,12 @@ echo "$AIRFLOW__DAG_PROCESSOR__DAG_BUNDLE_CONFIG_LIST"
 echo "$AIRFLOW__CORE__LOAD_EXAMPLES"
 echo "$AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_ALL_ADMINS"
 """
-    for name, command in {"git": "pwd", "uv": "exit 0", "breeze": breeze, "airflow": airflow}.items():
+    for name, command in {"docker": docker, "uv": "exit 0", "breeze": breeze, "airflow": airflow}.items():
         executable = tmp_path / name
         executable.write_text(f"#!/usr/bin/env bash\n{command}\n")
         executable.chmod(0o755)
 
-    env = {**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}"}
+    env = {"PATH": f"{tmp_path}:{os.environ['PATH']}", "DOCKER_HOST": "unix:///fixture/docker.sock"}
     subprocess.run([START, run, *options], cwd=tmp_path, env=env, check=True)
 
     run_dir = tmp_path / "files" / "verify" / run
