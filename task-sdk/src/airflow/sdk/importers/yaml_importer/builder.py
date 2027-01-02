@@ -53,7 +53,6 @@ from airflow.sdk._shared.module_loading import import_string
 from airflow.sdk.definitions._internal.abstractoperator import AbstractOperator
 from airflow.sdk.definitions._internal.expandinput import MappedArgument
 from airflow.sdk.definitions.context import KNOWN_CONTEXT_KEYS
-from airflow.sdk.definitions.decorators.task_group import build_group_expand, build_group_expand_kwargs
 from airflow.sdk.definitions.taskgroup import MappedTaskGroup
 from airflow.sdk.importers.yaml_importer.coercion import FieldCoercer
 from airflow.sdk.importers.yaml_importer.envsub import EnvsubConversionError, EnvsubValue
@@ -63,6 +62,7 @@ from airflow.sdk.importers.yaml_importer.models import (
     TASK_CALLBACK_KEYS,
     ExpandPlaceholder,
     ExpandRef,
+    ExpansionHooks,
     FileRef,
     ImportRef,
     MappedArgRef,
@@ -83,7 +83,6 @@ if TYPE_CHECKING:
         ArgRef,
         DagDocument,
         HandlerArgumentValue,
-        KwargsSource,
         Task,
         Value,
         XComRef,
@@ -469,20 +468,15 @@ class _TaskBuilder(_DagBoundBuilder):
 
         This also returns the argument each mapped name is read as.
         """
-        group = node.group
+        if (expansion := node.group.get_expansion()) is None:
+            return None
+        hooks = ExpansionHooks(
+            context=self,
+            coerce=lambda _, value: _unwrap_envsub(value),
+            build_row_value=lambda _, value: value.as_operator_argument(self, rendered=False),
+        )
         try:
-            if (source := group.expand_kwargs) is not None:
-                names = [k for k, v in group.with_.items() if isinstance(v, ExpandPlaceholder)]
-                kwargs = source.as_expand_kwargs_argument(
-                    self, lambda _, value: value.as_operator_argument(self, rendered=False)
-                )
-                return build_group_expand_kwargs(kwargs, names)
-            expanded = {
-                name: value.as_expand_argument(self, _unwrap_envsub)
-                for name, value in group.with_.items()
-                if isinstance(value, ExpandRef)
-            }
-            return build_group_expand(expanded) if expanded else None
+            return expansion.build_group(hooks)
         except (TypeError, ValueError) as exc:
             raise YamlDagBuildError(f"{node.describe()}: {exc}") from exc
 
@@ -511,12 +505,10 @@ class _TaskBuilder(_DagBoundBuilder):
         template_fields = set(getattr(op_cls, "template_fields", ()))
         coercer = FieldCoercer.for_class(op_cls)
         kwargs: dict[str, Any] = {}
-        expanded: dict[str, Any] = {}
         render_fields: list[str] = []
         off_template: list[str] = []
         for name, value in task.with_.items():
-            if isinstance(value, ExpandRef):
-                expanded[name] = value.as_expand_argument(self, functools.partial(coercer.coerce, name))
+            if isinstance(value, ExpandRef):  # Built by the task's expansion below.
                 continue
             flags = value.build_marker_flags()
             kwargs[name] = self._build_field_value(name, value, coercer, renders=flags.needs_render)
@@ -533,13 +525,14 @@ class _TaskBuilder(_DagBoundBuilder):
         kwargs.update(self.build_python_objects(task, TASK_ASSET_IO_KEYS))
 
         operator: Operator
-        if expanded:
-            operator = op_cls.partial(task_id=task.id_, task_group=task_group, **kwargs).expand(**expanded)
-        elif task.expand_kwargs is not None:
-            source = self._build_expand_kwargs(task.task_id, task.expand_kwargs, coercer, template_fields)
-            operator = op_cls.partial(task_id=task.id_, task_group=task_group, **kwargs).expand_kwargs(source)
-        else:
+        if (expansion := task.get_expansion()) is None:
             operator = op_cls(task_id=task.id_, task_group=task_group, **kwargs)
+        else:
+            make_partial = functools.partial(
+                op_cls.partial, task_id=task.id_, task_group=task_group, **kwargs
+            )
+            hooks = self._build_uses_expansion_hooks(task.task_id, coercer, template_fields)
+            operator = expansion.expand(make_partial, hooks)
 
         # Keep fields marked as templates, and ones left unset for the operator's defaults.
         keep = {*render_fields, *(f for f in template_fields if f not in task.with_)}
@@ -570,23 +563,19 @@ class _TaskBuilder(_DagBoundBuilder):
                 f"task {task_id!r}: a run: task takes its inputs under 'run:', not 'with:'"
             )
         partial_kwargs: dict[str, Any] = {}
-        expanded: dict[str, Any] = {}
         defaults: dict[str, Any] = {}
+        expansion = task.get_expansion()
+        written_defaults = {} if expansion is None else expansion.get_defaults()
         for name, value in args.items():
             if not name.isidentifier() or keyword.iskeyword(name):
                 raise YamlDagBuildError(f"task {task_id!r}: run argument {name!r} is not a valid identifier")
             if name in KNOWN_CONTEXT_KEYS:
                 raise YamlDagBuildError(f"task {task_id!r}: run argument cannot be named {name!r}")
-            match value:
-                case ExpandRef():
-                    coerce = functools.partial(_coerce_run_item, task_id, name)
-                    expanded[name] = value.as_expand_argument(self, coerce)
-                case ExpandPlaceholder():
-                    if value.has_default:
-                        default = resolve_untyped_markers(value.default, reject_others=False)
-                        defaults[name] = _check_run_literal(task_id, name, default)
-                case _:
-                    partial_kwargs[name] = self._build_run_argument(task_id, name, value)
+            if not isinstance(value, (ExpandRef, ExpandPlaceholder)):
+                partial_kwargs[name] = self._build_run_argument(task_id, name, value)
+            elif name in written_defaults:
+                default = resolve_untyped_markers(written_defaults[name], reject_others=False)
+                defaults[name] = _check_run_literal(task_id, name, default)
 
         deco = task_decos.stub(
             task_id=task.id_,
@@ -594,14 +583,15 @@ class _TaskBuilder(_DagBoundBuilder):
             **_build_task_level_args(task, BaseOperator),
         )
         stub = deco(self._stub_callable(tuple(args), defaults))
-        if expanded:
-            stub.partial(**partial_kwargs).expand(**expanded)
-        elif (kwargs_source := task.expand_kwargs) is not None:
-            build_row_value = functools.partial(self._build_run_argument, task_id)
-            source = kwargs_source.as_expand_kwargs_argument(self, build_row_value)
-            stub.partial(**partial_kwargs).expand_kwargs(source)
-        else:
+        if expansion is None:
             stub(**partial_kwargs)
+        else:
+            hooks = ExpansionHooks(
+                context=self,
+                coerce=functools.partial(_coerce_run_item, task_id),
+                build_row_value=functools.partial(self._build_run_argument, task_id),
+            )
+            expansion.expand(functools.partial(stub.partial, **partial_kwargs), hooks)
 
     def _build_run_argument(self, task_id: str, name: str, value: Value | ArgRef) -> Any:
         """
@@ -611,15 +601,13 @@ class _TaskBuilder(_DagBoundBuilder):
         """
         return _check_run_literal(task_id, name, value.as_operator_argument(self, rendered=False))
 
-    def _build_expand_kwargs(
-        self,
-        task_id: str,
-        kwargs_source: KwargsSource,
-        coercer: FieldCoercer,
-        template_fields: set[str],
-    ) -> Any:
+    def _build_uses_expansion_hooks(
+        self, task_id: str, coercer: FieldCoercer, template_fields: set[str]
+    ) -> ExpansionHooks:
         """
-        Build what ``expand_kwargs()`` takes, keeping each row's values literal.
+        Build how a mapped ``uses:`` task builds what it expands over.
+
+        The values of each ``expand_kwargs()`` row are kept literal.
 
         A row may set any field, including a templated one the operator renders
         by default when it is left unset. So the field stays rendered, and a
@@ -638,7 +626,7 @@ class _TaskBuilder(_DagBoundBuilder):
                 )
             return self._build_field_value(key, value, coercer, renders=key in template_fields)
 
-        return kwargs_source.as_expand_kwargs_argument(self, build_row_value)
+        return ExpansionHooks(context=self, coerce=coercer.coerce, build_row_value=build_row_value)
 
     def _build_field_value(
         self, name: str, value: Value | ArgRef, coercer: FieldCoercer, *, renders: bool
@@ -706,7 +694,7 @@ def _restrict_template_fields(op: Operator, *, keep: set[str]) -> None:
     ``ExternalTaskMarker.logical_date``) still render. A field set without a
     marker, including an expanded one, is dropped and never rendered. A field
     an ``expand_kwargs()`` row may set stays, with the row's values kept
-    literal another way (see ``_TaskBuilder._build_expand_kwargs``).
+    literal another way (see ``_TaskBuilder._build_uses_expansion_hooks``).
 
     ``template_ext`` is emptied: a file is read only when asked for explicitly
     (``$f``), never by a rendered value's suffix.

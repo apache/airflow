@@ -36,6 +36,7 @@ from airflow.sdk.importers.yaml_importer.models._document import (
     Task as Task,
     TimetableSchedule as TimetableSchedule,
 )
+from airflow.sdk.importers.yaml_importer.models._expansion import ExpansionHooks as ExpansionHooks
 from airflow.sdk.importers.yaml_importer.models._mapping import (
     ExpandPlaceholder as ExpandPlaceholder,
     ExpandRef as ExpandRef,
