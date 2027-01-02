@@ -42,7 +42,7 @@ import { approval, hitl } from "../../src/hitl/index.js";
 import { Bundle } from "../../src/sdk/bundle.js";
 import { withArgNames } from "../../src/sdk/arg-names.js";
 import { TaskHandler } from "../../src/sdk/task-handler.js";
-import { getClient, getContext, TaskTimeoutError } from "../../src/sdk/task.js";
+import { getClient, getContext, TaskTimeoutError, type TaskContext } from "../../src/sdk/task.js";
 import { getLoop, type LoopContext } from "../../src/sdk/loop.js";
 import type { XComSequence } from "../../src/sdk/xcom-sequence.js";
 import { LazyXComSequence } from "../../src/coordinator/xcom-sequence.js";
@@ -406,6 +406,23 @@ describe("coordinator runtime integration", () => {
         dataIntervalEnd: new Date("2026-01-02T00:00:00Z"),
       },
     });
+  });
+
+  it("reads dagId and runId from the Dag run", async () => {
+    let observedCtx: TaskContext | null = null;
+    testDag.task("read_run_ids", async () => {
+      observedCtx = getContext();
+    });
+
+    const result = await driveSupervisor(
+      makeStartupDetails("read_run_ids", "test_dag", "r1", {
+        dag_run: { run_id: "from_dag_run" },
+      }),
+    );
+
+    expect(result.firstResponse!.body).toMatchObject({ type: "SucceedTask" });
+    expect(observedCtx!.runId).toBe("from_dag_run");
+    expect(observedCtx!.dagId).toBe(observedCtx!.dagRun.dagId);
   });
 
   it("logs and drops a Dag run date it cannot parse", async () => {
