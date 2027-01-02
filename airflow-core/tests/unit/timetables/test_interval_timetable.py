@@ -1107,3 +1107,41 @@ class TestRunImmediately:
         old_data = {"expression": "0 21 * * *", "timezone": "UTC"}
         restored = CronDataIntervalTimetable.deserialize(old_data)
         assert restored._run_immediately is True
+
+    @time_machine.travel(pendulum.DateTime(2026, 6, 15, 21, 0, 2, tzinfo=utc))
+    def test_cron_run_immediately_false_no_gap_does_not_skip(self) -> None:
+        """Regression for the bug seunggabi found: a normal re-parse 2 seconds
+        after the tick, with NO pause/gap, must NOT skip the run just because
+        run_immediately=False. Only a real gap should trigger the gate."""
+        timetable = CronDataIntervalTimetable("0 21 * * *", utc, run_immediately=False)
+        last_automated_data_interval = DataInterval(
+            start=pendulum.DateTime(2026, 6, 13, 21, 0, tzinfo=utc),
+            end=pendulum.DateTime(2026, 6, 14, 21, 0, tzinfo=utc),
+        )
+        next_info = timetable.next_dagrun_info(
+            last_automated_data_interval=last_automated_data_interval,
+            restriction=TimeRestriction(earliest=self.PAST_START_DATE, latest=None, catchup=False),
+        )
+        assert next_info == DagRunInfo.interval(
+            start=pendulum.DateTime(2026, 6, 14, 21, 0, tzinfo=utc),
+            end=pendulum.DateTime(2026, 6, 15, 21, 0, tzinfo=utc),
+        )
+
+    @time_machine.travel(pendulum.DateTime(2026, 6, 15, 21, 0, 2, tzinfo=utc))
+    def test_cron_run_immediately_false_real_gap_still_defers(self) -> None:
+        """Contrast case: last run was days ago (a real pause), so the gate
+        should still apply and defer, proving the gap-check doesn't
+        accidentally disable run_immediately entirely."""
+        timetable = CronDataIntervalTimetable("0 21 * * *", utc, run_immediately=False)
+        last_automated_data_interval = DataInterval(
+            start=pendulum.DateTime(2026, 6, 9, 21, 0, tzinfo=utc),
+            end=pendulum.DateTime(2026, 6, 10, 21, 0, tzinfo=utc),
+        )
+        next_info = timetable.next_dagrun_info(
+            last_automated_data_interval=last_automated_data_interval,
+            restriction=TimeRestriction(earliest=self.PAST_START_DATE, latest=None, catchup=False),
+        )
+        assert next_info == DagRunInfo.interval(
+            start=pendulum.DateTime(2026, 6, 15, 21, 0, tzinfo=utc),
+            end=pendulum.DateTime(2026, 6, 16, 21, 0, tzinfo=utc),
+        )

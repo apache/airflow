@@ -42,12 +42,19 @@ class _DataIntervalTimetable(Timetable):
     instance), and schedule a DagRun at the end of each interval.
     """
 
-    def _skip_to_latest(self, earliest: DateTime | None) -> DateTime:
+    def _skip_to_latest(
+        self, earliest: DateTime | None, last_automated_data_interval: DataInterval | None
+    ) -> DateTime:
         """
         Bound the earliest time a run can be scheduled.
 
         This is called when ``catchup=False``. See docstring of subclasses for
         exact skipping behaviour of a schedule.
+
+        ``last_automated_data_interval`` distinguishes a normal, on-schedule
+        parse (the next due interval directly follows the last run) from a
+        real gap after a pause. ``run_immediately`` only applies in the gap
+        case; a normal re-parse must never skip an on-time run.
         """
         raise NotImplementedError()
 
@@ -91,7 +98,7 @@ class _DataIntervalTimetable(Timetable):
     ) -> DagRunInfo | None:
         earliest = restriction.earliest
         if not restriction.catchup:
-            earliest = self._skip_to_latest(earliest)
+            earliest = self._skip_to_latest(earliest, last_automated_data_interval)
         elif earliest is not None:
             earliest = self._align_to_next(earliest)
         if last_automated_data_interval is None:
@@ -184,7 +191,9 @@ class CronDataIntervalTimetable(CronMixin, _DataIntervalTimetable):
             "run_immediately": encode_run_immediately(self._run_immediately),
         }
 
-    def _skip_to_latest(self, earliest: DateTime | None) -> DateTime:
+    def _skip_to_latest(
+        self, earliest: DateTime | None, last_automated_data_interval: DataInterval | None
+    ) -> DateTime:
         """
         Bound the earliest time a run can be scheduled.
 
@@ -205,11 +214,20 @@ class CronDataIntervalTimetable(CronMixin, _DataIntervalTimetable):
         else:
             raise ValueError("next schedule shouldn't be earlier")
 
-        new_start = self._apply_run_immediately(latest_start)
+        if earliest is not None:
+            latest_start = max(latest_start, self._align_to_next(earliest))
 
-        if earliest is None:
-            return new_start
-        return max(new_start, self._align_to_next(earliest))
+        if (
+            last_automated_data_interval is not None
+            and self._align_to_prev(last_automated_data_interval.end) >= latest_start
+        ):
+            # No gap: the next due interval directly follows the last run.
+            # This is a normal, on-schedule parse, not a resume-after-pause.
+            # run_immediately must not apply here, or a routine re-parse a
+            # few seconds after the tick would wrongly skip an on-time run.
+            return latest_start
+
+        return self._apply_run_immediately(latest_start)
 
     def _apply_run_immediately(self, latest_start: DateTime) -> DateTime:
         """Gate ``latest_start`` (the most recently completed interval) behind run_immediately."""
@@ -322,7 +340,9 @@ class DeltaDataIntervalTimetable(DeltaMixin, _DataIntervalTimetable):
         rounded_dt = dt_in_seconds - (dt_in_seconds % delta_in_seconds)
         return DateTime.fromtimestamp(rounded_dt, tz=dt.tzinfo)
 
-    def _skip_to_latest(self, earliest: DateTime | None) -> DateTime:
+    def _skip_to_latest(
+        self, earliest: DateTime | None, last_automated_data_interval: DataInterval | None
+    ) -> DateTime:
         """
         Bound the earliest time a run can be scheduled.
 
@@ -334,12 +354,23 @@ class DeltaDataIntervalTimetable(DeltaMixin, _DataIntervalTimetable):
         now = coerce_datetime(utcnow())
         rounded_now = self._round(now, earliest or now)  # most recent completed interval end <= now
         latest_start = self._get_prev(rounded_now)
+        fire_time = rounded_now
 
-        new_start = self._apply_run_immediately(rounded_now, latest_start)
+        if earliest is not None and latest_start < earliest:
+            latest_start = earliest
+            fire_time = self._get_next(latest_start)
 
-        if earliest is None:
-            return new_start
-        return max(new_start, earliest)
+        if (
+            last_automated_data_interval is not None
+            and self._align_to_prev(last_automated_data_interval.end) >= latest_start
+        ):
+            # No gap: the next due interval directly follows the last run.
+            # This is a normal, on-schedule parse, not a resume-after-pause.
+            # run_immediately must not apply here, or a routine re-parse a
+            # few seconds after the tick would wrongly skip an on-time run.
+            return latest_start
+
+        return self._apply_run_immediately(fire_time, latest_start)
 
     def _apply_run_immediately(self, fire_time: DateTime, latest_start: DateTime) -> DateTime:
         if self._run_immediately is True:  # Check exactly for True; timedeltas evaluate truthy too.
