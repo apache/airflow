@@ -22,7 +22,8 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
-from fastapi import HTTPException, Request
+from fastapi import HTTPException, Query, Request
+from fastapi.routing import APIRoute
 from itsdangerous import URLSafeSerializer
 from jwt import ExpiredSignatureError, InvalidTokenError
 from sqlalchemy import Result, select
@@ -81,6 +82,18 @@ from tests_common.test_utils.api_fastapi import is_on_event_loop
 from tests_common.test_utils.asserts import assert_queries_count
 from tests_common.test_utils.config import conf_vars
 from tests_common.test_utils.db import clear_db_dag_bundles, clear_db_dags
+
+
+def _list_with_dag_id(dag_id: str | None = None):
+    pass
+
+
+def _list_with_dag_ids(dag_ids: list[str] | None = Query(None)):
+    pass
+
+
+ROUTE_DECLARING_DAG_ID = APIRoute("/list", _list_with_dag_id)
+ROUTE_NOT_DECLARING_DAG_ID = APIRoute("/list", _list_with_dag_ids)
 
 
 @pytest.mark.db_test
@@ -383,6 +396,7 @@ class TestFastApiSecurity:
         fastapi_request = Mock()
         fastapi_request.path_params = path_params
         fastapi_request.query_params = query_params
+        fastapi_request.scope = {"route": ROUTE_DECLARING_DAG_ID}
         user = Mock()
 
         requires_access_dag("GET", DagAccessEntity.CODE, param_dag_id=param_dag_id)(fastapi_request, user)
@@ -423,6 +437,7 @@ class TestFastApiSecurity:
         fastapi_request = Mock()
         fastapi_request.path_params = path_params
         fastapi_request.query_params = query_params
+        fastapi_request.scope = {"route": ROUTE_DECLARING_DAG_ID}
         user = Mock()
 
         with pytest.raises(HTTPException, match="Forbidden"):
@@ -432,6 +447,34 @@ class TestFastApiSecurity:
             method="GET",
             access_entity=DagAccessEntity.CODE,
             details=DagDetails(id=expected_dag_id, team_name=mock_get_team_name.return_value),
+            user=user,
+        )
+
+    @pytest.mark.parametrize(
+        "route",
+        [
+            pytest.param(ROUTE_NOT_DECLARING_DAG_ID, id="route-without-dag-id-query"),
+            pytest.param(None, id="no-route"),
+        ],
+    )
+    @patch("airflow.api_fastapi.core_api.security.get_auth_manager", autospec=True)
+    def test_requires_access_dag_ignores_undeclared_query_dag_id(self, mock_get_auth_manager, route):
+        auth_manager = Mock(spec=BaseAuthManager)
+        auth_manager.is_authorized_dag.return_value = True
+        mock_get_auth_manager.return_value = auth_manager
+
+        fastapi_request = Mock(spec=Request)
+        fastapi_request.path_params = {}
+        fastapi_request.query_params = {"dag_id": "other_dag"}
+        fastapi_request.scope = {"route": route}
+        user = Mock(spec=BaseUser)
+
+        requires_access_dag("GET", DagAccessEntity.RUN)(fastapi_request, user)
+
+        auth_manager.is_authorized_dag.assert_called_once_with(
+            method="GET",
+            access_entity=DagAccessEntity.RUN,
+            details=DagDetails(id=None, team_name=None),
             user=user,
         )
 
@@ -549,6 +592,7 @@ class TestFastApiSecurity:
         request = Mock()
         request.path_params = {}
         request.query_params = {"dag_id": "query_dag_id"}
+        request.scope = {"route": ROUTE_DECLARING_DAG_ID}
         request.json = AsyncMock(return_value={"dag_id": "body_dag_id"})
         user = Mock()
 
@@ -921,6 +965,7 @@ class TestFastApiSecurity:
         request = Mock()
         request.path_params = {}
         request.query_params = {"dag_id": "query_dag"}
+        request.scope = {"route": ROUTE_DECLARING_DAG_ID}
         user = Mock()
 
         await requires_access_event_log("GET")(request, user)

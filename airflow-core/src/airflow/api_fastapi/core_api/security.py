@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Annotated, Any, Literal, ParamSpec, cast
 from urllib.parse import ParseResult, unquote, urljoin, urlparse
 
 from fastapi import Depends, HTTPException, Request, status
+from fastapi.dependencies.models import Dependant
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer, OAuth2PasswordBearer
 from itsdangerous import BadSignature, URLSafeSerializer
 from jwt import ExpiredSignatureError, InvalidTokenError
@@ -247,8 +248,26 @@ def collect_request_tokens(
 GetUserDep = Annotated[BaseUser, Depends(get_user)]
 
 
+def get_declared_query_param_names(route) -> set[str]:
+    """Return the names of the query parameters ``route`` declares, its dependencies included."""
+    dependant = getattr(route, "dependant", None)
+    if not isinstance(dependant, Dependant):
+        return set()
+    declared: set[str] = set()
+    dependants = [dependant]
+    while dependants:
+        current = dependants.pop()
+        declared.update(param.alias for param in current.query_params)
+        dependants.extend(current.dependencies)
+    return declared
+
+
 def _get_dag_id_from_request(request: Request) -> str | None:
-    dag_id = request.path_params.get("dag_id") or request.query_params.get("dag_id")
+    dag_id = request.path_params.get("dag_id")
+    # A query parameter the route does not declare is ignored by the handler, so it must not
+    # decide which Dag the request is authorized against either.
+    if not dag_id and "dag_id" in get_declared_query_param_names(request.scope.get("route")):
+        dag_id = request.query_params.get("dag_id")
     return dag_id if dag_id != "~" else None
 
 
