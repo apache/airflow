@@ -46,6 +46,10 @@ class JSONEncoder(json.JSONEncoder):
     def default(self, obj):
         """Convert decimal objects in a json serializable format."""
         if isinstance(obj, Decimal):
+            # DynamoDB numbers hold up to 38 digits; float is exact only for integers up to 2**53.
+            exponent = obj.as_tuple().exponent
+            if isinstance(exponent, int) and exponent >= 0:
+                return int(obj)
             return float(obj)
         return super().default(obj)
 
