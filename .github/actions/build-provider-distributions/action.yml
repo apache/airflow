@@ -1,0 +1,215 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+#
+# Builds the distributions of a provider wave, checks them and uploads them with a manifest for the
+# publish job of publish-providers-to-pypi.yml. Both of its build jobs use this action, so that the
+# deprecated providers are built and checked in the same way as the others.
+#
+# The caller checks out the wave tag with history and tags, and sets KEYS_URL, SVN_RELEASE_URL and
+# TWINE_VERSION.
+---
+name: 'Build provider distributions'
+description: 'Builds and checks the provider distributions of a release wave'
+inputs:
+  release-type:
+    description: 'rc: build with the rcN suffix. final: build without a suffix and compare with SVN'
+    required: true
+  release-date:
+    description: 'Release date of the wave'
+    required: true
+  rc-suffix:
+    description: 'rc only: the rcN suffix to start from'
+    required: true
+  providers:
+    description: 'Space separated provider ids to build'
+    required: true
+  artifact-name:
+    description: 'Name of the artifact with the distributions'
+    required: true
+outputs:
+  manifest-sha256:
+    description: 'SHA-256 of the SHA256SUMS file in the artifact'
+    value: ${{ steps.manifest.outputs.manifest-sha256 }}
+runs:
+  using: "composite"
+  steps:
+    - name: Import the Airflow KEYS
+      shell: bash
+      run: |
+        set -euo pipefail
+        export GNUPGHOME="${RUNNER_TEMP}/gnupg"
+        mkdir -m 700 "${GNUPGHOME}"
+        curl -fsSL --retry 3 "${KEYS_URL}" -o "${RUNNER_TEMP}/KEYS"
+        gpg --batch --import "${RUNNER_TEMP}/KEYS"
+    - name: Verify the signed wave tag
+      env:
+        DISPATCH_SHA: ${{ github.sha }}
+        RELEASE_DATE: ${{ inputs.release-date }}
+      shell: bash
+      run: |
+        set -euo pipefail
+        export GNUPGHOME="${RUNNER_TEMP}/gnupg"
+        tag="providers/${RELEASE_DATE}"
+        git verify-tag "${tag}"
+        commit="$(git rev-parse "refs/tags/${tag}^{commit}")"
+        # The attestations name the dispatched commit, so it must be the commit that is built.
+        test "${DISPATCH_SHA}" = "${commit}"
+        test "$(git rev-parse HEAD)" = "${commit}"
+        # Provider waves are cut from main; a tag on any other history is not one.
+        git merge-base --is-ancestor "${commit}" refs/remotes/origin/main
+        echo "Building ${tag} at ${commit}" >> "${GITHUB_STEP_SUMMARY}"
+    # Breeze and prek come from the wave tag, as they do for the release manager who builds it.
+    # prek is installed without the shared hook cache, which other workflows write: fab, edge3 and
+    # common.ai compile their UI assets through prek hooks while they are built.
+    - name: Install Breeze
+      uses: ./.github/actions/breeze
+    - name: Install prek without the shared cache
+      shell: bash
+      run: |
+        set -euo pipefail
+        prek_version=$(sed -n '/^name = "prek"$/{n;s/^version = "\(.*\)"$/\1/p;}' uv.lock)
+        uv_version=$(sed -n '/^name = "uv"$/{n;s/^version = "\(.*\)"$/\1/p;}' uv.lock)
+        uv tool install "prek==${prek_version}" --with "uv==${uv_version}"
+    - name: Build the distributions
+      env:
+        RELEASE_TYPE: ${{ inputs.release-type }}
+        RC_SUFFIX: ${{ inputs.rc-suffix }}
+        PROVIDERS: ${{ inputs.providers }}
+      shell: bash
+      run: |
+        set -euo pipefail
+        read -ra providers <<< "${PROVIDERS}"
+        args=(--distribution-format both --clean-dist --skip-git-fetch)
+        if [[ "${RELEASE_TYPE}" == "final" ]]; then
+          # The final release tags may already exist; without the flag breeze skips released providers.
+          args+=(--version-suffix "" --skip-tag-check)
+        else
+          args+=(--version-suffix "${RC_SUFFIX}")
+        fi
+        breeze release-management prepare-provider-distributions "${args[@]}" "${providers[@]}"
+    - name: Check one wheel and one sdist were built per provider
+      env:
+        RELEASE_TYPE: ${{ inputs.release-type }}
+        PROVIDERS: ${{ inputs.providers }}
+      shell: bash
+      run: |
+        set -euo pipefail
+        shopt -s nullglob
+        read -ra providers <<< "${PROVIDERS}"
+        expected=0
+        for provider in "${providers[@]}"; do
+          name="apache_airflow_providers_${provider//./_}"
+          wheels=(dist/"${name}"-*-py3-none-any.whl)
+          sdists=(dist/"${name}"-*.tar.gz)
+          if [[ "${#wheels[@]}" -ne 1 || "${#sdists[@]}" -ne 1 ]]; then
+            echo "Expected one wheel and one sdist for ${provider}, got: ${wheels[*]} ${sdists[*]}" >&2
+            exit 1
+          fi
+          version="${wheels[0]#dist/"${name}"-}"
+          version="${version%-py3-none-any.whl}"
+          if [[ "${RELEASE_TYPE}" == "final" && ! "${version}" =~ ^[0-9]+(\.[0-9]+)*$ ]]; then
+            echo "${provider} built as ${version}, which is not a final version" >&2
+            exit 1
+          fi
+          if [[ "${RELEASE_TYPE}" == "rc" && ! "${version}" =~ ^[0-9]+(\.[0-9]+)*rc[0-9]+$ ]]; then
+            echo "${provider} built as ${version}, which is not a release candidate" >&2
+            exit 1
+          fi
+          if [[ "${sdists[0]}" != "dist/${name}-${version}.tar.gz" ]]; then
+            echo "${provider}: sdist ${sdists[0]} does not match wheel version ${version}" >&2
+            exit 1
+          fi
+          expected=$((expected + 2))
+        done
+        built=(dist/*)
+        if [[ "${#built[@]}" -ne "${expected}" ]]; then
+          echo "dist holds files nobody asked for: ${built[*]}" >&2
+          exit 1
+        fi
+    - name: Compare the build with the voted files in SVN
+      if: inputs.release-type == 'final'
+      shell: bash
+      run: |
+        set -euo pipefail
+        export GNUPGHOME="${RUNNER_TEMP}/gnupg"
+        svn_dir="${RUNNER_TEMP}/svn"
+        mkdir -p "${svn_dir}"
+        mismatched=()
+        for built in dist/*; do
+          file="$(basename "${built}")"
+          for suffix in "" .asc .sha512; do
+            curl -fsSL --retry 3 "${SVN_RELEASE_URL}/${file}${suffix}" -o "${svn_dir}/${file}${suffix}"
+          done
+          gpg --batch --verify "${svn_dir}/${file}.asc" "${svn_dir}/${file}"
+          expected_sha512="$(awk '{print $1}' "${svn_dir}/${file}.sha512")"
+          actual_sha512="$(sha512sum "${svn_dir}/${file}" | awk '{print $1}')"
+          if [[ "${expected_sha512}" != "${actual_sha512}" ]]; then
+            echo "${file}: SVN checksum does not match the SVN file" >&2
+            exit 1
+          fi
+          if cmp --silent "${built}" "${svn_dir}/${file}"; then
+            echo "${file}: identical to SVN"
+          else
+            mismatched+=("${file}")
+          fi
+        done
+        if [[ "${#mismatched[@]}" -gt 0 ]]; then
+          {
+            echo "### The build does not reproduce the voted files"
+            echo
+            for file in "${mismatched[@]}"; do echo "- \`${file}\`"; done
+            echo
+            echo "Compare them locally with diffoscope. Nothing was published."
+          } >> "${GITHUB_STEP_SUMMARY}"
+          echo "Not identical to SVN: ${mismatched[*]}" >&2
+          exit 1
+        fi
+        # Publish the voted files themselves; they are identical to the build.
+        rm -f dist/*
+        for built in "${svn_dir}"/*; do
+          case "${built}" in
+            *.asc|*.sha512) ;;
+            *) cp "${built}" dist/ ;;
+          esac
+        done
+    - name: Check the distributions with twine
+      shell: bash
+      run: uvx --from "twine==${TWINE_VERSION}" twine check --strict dist/*
+    - name: Write the manifest
+      id: manifest
+      env:
+        RELEASE_TYPE: ${{ inputs.release-type }}
+      shell: bash
+      run: |
+        set -euo pipefail
+        (cd dist && sha256sum -- * > "${RUNNER_TEMP}/SHA256SUMS")
+        mv "${RUNNER_TEMP}/SHA256SUMS" dist/SHA256SUMS
+        {
+          echo "### Distributions to publish (${RELEASE_TYPE})"
+          echo
+          echo '```'
+          cat dist/SHA256SUMS
+          echo '```'
+        } >> "${GITHUB_STEP_SUMMARY}"
+        echo "manifest-sha256=$(sha256sum dist/SHA256SUMS | awk '{print $1}')" >> "${GITHUB_OUTPUT}"
+    - name: Upload the distributions
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+      with:
+        name: ${{ inputs.artifact-name }}
+        path: dist/
+        if-no-files-found: error
+        retention-days: 7

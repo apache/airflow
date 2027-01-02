@@ -19,7 +19,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 from datetime import datetime
-from enum import Enum
+from enum import StrEnum
 from importlib import import_module
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 from uuid import UUID
@@ -40,6 +40,7 @@ from airflow.configuration import conf
 from airflow.executors.workloads import BaseWorkload
 from airflow.executors.workloads.callback import (
     CALLBACK_KWARGS_ENCODING_KEY,
+    DEADLINE_CONTEXT_KEY,
     SERDE_KWARGS_ENCODING,
     CallbackFetchMethod,
 )
@@ -80,7 +81,7 @@ def _format_kwargs_for_display(kwargs: dict | None) -> Any:
     return format_encoded_value_for_display(kwargs) if kwargs else ""
 
 
-class CallbackType(str, Enum):
+class CallbackType(StrEnum):
     """
     Types of Callbacks.
 
@@ -90,9 +91,6 @@ class CallbackType(str, Enum):
     TRIGGERER = "triggerer"
     EXECUTOR = "executor"
     DAG_PROCESSOR = "dag_processor"
-
-    def __str__(self) -> str:
-        return self.value
 
 
 class CallbackDefinitionProtocol(Protocol):
@@ -163,6 +161,10 @@ class Callback(Base, BaseWorkload):
     # Creation time of the callback
     created_at: Mapped[datetime] = mapped_column(UtcDateTime, default=timezone.utcnow, nullable=False)
 
+    # When an executor callback was queued, and the id of the scheduler job that queued it.
+    queued_at: Mapped[datetime | None] = mapped_column(UtcDateTime, nullable=True)
+    queued_by_job_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+
     # Used for callbacks of type CallbackType.TRIGGERER
     trigger_id: Mapped[int | None] = mapped_column(Integer, ForeignKey("trigger.id"), nullable=True)
     trigger = relationship("Trigger", back_populates="callback", uselist=False)
@@ -197,6 +199,7 @@ class Callback(Base, BaseWorkload):
         tags = {"result": result, **self.data}
         tags.pop("prefix", None)
         tags.pop(CALLBACK_KWARGS_ENCODING_KEY, None)
+        tags.pop(DEADLINE_CONTEXT_KEY, None)
 
         if "kwargs" in tags:
             from airflow.serialization.decoders import format_encoded_value_for_display
@@ -275,7 +278,7 @@ class TriggererCallback(Callback):
 
     def queue(self, *, session: Session) -> None:
         from airflow.models.trigger import Trigger
-        from airflow.serialization.encoders import encode_queued_callback_kwargs
+        from airflow.serialization.encoders import encode_stored_callback_kwargs
         from airflow.triggers.callback import CallbackTrigger
 
         team_name: str | None = None
@@ -285,16 +288,15 @@ class TriggererCallback(Callback):
         if self.id is None:
             # Not flushed yet; the trigger records which callback it runs for.
             self.id = uuid6.uuid7()
-        dag_run = ((self.data.get("kwargs") or {}).get("context") or {}).get("dag_run") or {}
         # The kwargs stay encoded: the triggerer decodes them when it creates the CallbackTrigger.
         self.trigger = Trigger.from_serialized_kwargs(
             classpath=qualname(CallbackTrigger),
             serialized_kwargs={
                 "callback_path": self.data["path"],
-                "callback_kwargs": encode_queued_callback_kwargs(self.data["kwargs"] or {}),
+                "callback_kwargs": encode_stored_callback_kwargs(self.data["kwargs"] or {}),
             },
             queue=self.data.get("queue"),
-            dag_id=self.get_dag_id() or dag_run.get("dag_id"),
+            dag_id=self.get_dag_id(),
             used_by_ref={"callback_id": str(self.id)},
         )
         self.trigger.team_name = team_name
@@ -310,7 +312,11 @@ class TriggererCallback(Callback):
                 if self.bundle_name and conf.getboolean("core", "multi_team"):
                     team_name = DagBundleModel.get_team_name(self.bundle_name, session=session)
                 self.trigger = None
-                self.output = event.payload.get(PAYLOAD_BODY_KEY)
+                output = event.payload.get(PAYLOAD_BODY_KEY)
+                # The column is text, and an async callback can return anything, e.g. a dict.
+                self.output = (
+                    output if output is None or isinstance(output, str) else json.dumps(output, default=str)
+                )
                 stats.incr(**self.get_metric_info(status, self.output, team_name=team_name))
 
             session.add(self)
@@ -342,6 +348,11 @@ class ExecutorCallback(Callback):
         # to tell them apart from the already-decoded kwargs of callbacks stored before it.
         self.data["kwargs"] = encode_stored_callback_kwargs(self.data.get("kwargs") or {})
         self.data[CALLBACK_KWARGS_ENCODING_KEY] = SERDE_KWARGS_ENCODING
+
+    @property
+    def key(self) -> CallbackKey:
+        """Return the key that executors use to identify this callback."""
+        return CallbackKey(id=str(self.id))
 
     def __repr__(self):
         return (

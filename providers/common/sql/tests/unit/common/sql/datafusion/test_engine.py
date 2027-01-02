@@ -16,17 +16,20 @@
 # under the License.
 from __future__ import annotations
 
+import json
 import os
 import tempfile
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch, sentinel
 
 import pytest
-from datafusion import SessionContext
+from datafusion import DataFrame, SessionContext
 from datafusion.object_store import LocalFileSystem
 
-from airflow.models import Connection
-from airflow.providers.common.sql.config import ConnectionConfig, DataSourceConfig
+from airflow.exceptions import AirflowProviderDeprecationWarning
+from airflow.providers.common.compat.sdk import Connection
+from airflow.providers.common.sql.config import ConnectionConfig, DataSourceConfig, StorageType
 from airflow.providers.common.sql.datafusion.base import ObjectStorageProvider
 from airflow.providers.common.sql.datafusion.engine import DataFusionEngine
 from airflow.providers.common.sql.datafusion.exceptions import (
@@ -34,30 +37,10 @@ from airflow.providers.common.sql.datafusion.exceptions import (
     QueryExecutionException,
 )
 
-TEST_CONNECTION_CONFIG = ConnectionConfig(
-    conn_id="aws_default",
-    credentials={
-        "access_key_id": "test",
-        "secret_access_key": "test",
-        "session_token": None,
-    },
-    extra_config={"region_name": "us-east-1"},
-)
+TEST_CONNECTION_CONFIG = ConnectionConfig(conn_id="test_conn")
 
 
 class TestDataFusionEngine:
-    @pytest.fixture(autouse=True)
-    def setup_connections(self, create_connection_without_db):
-        create_connection_without_db(
-            Connection(
-                conn_id="aws_default",
-                conn_type="aws",
-                login="fake_id",
-                password="fake_secret",
-                extra='{"region": "us-east-1"}',
-            )
-        )
-
     def test_init(self):
         engine = DataFusionEngine()
         assert engine.df_ctx is not None
@@ -91,11 +74,11 @@ class TestDataFusionEngine:
         ],
     )
     @patch("airflow.providers.common.sql.datafusion.engine.get_object_storage_provider", autospec=True)
-    @patch.object(DataFusionEngine, "_get_connection_config")
+    @patch.object(DataFusionEngine, "_get_connection_config", autospec=True)
     def test_register_datasource_success(self, mock_get_conn, mock_factory, storage_type, format, scheme):
         mock_get_conn.return_value = TEST_CONNECTION_CONFIG
         mock_provider = MagicMock(spec=ObjectStorageProvider)
-        mock_store = MagicMock()
+        mock_store = sentinel.object_store
         mock_provider.create_object_store.return_value = mock_store
         mock_provider.get_scheme.return_value = scheme
         mock_provider.normalize_uri.side_effect = lambda uri: uri
@@ -104,7 +87,7 @@ class TestDataFusionEngine:
         engine = DataFusionEngine()
 
         datasource_config = DataSourceConfig(
-            conn_id="aws_default", table_name="test_table", uri=f"{scheme}://bucket/path", format=format
+            conn_id="test_conn", table_name="test_table", uri=f"{scheme}://bucket/path", format=format
         )
 
         engine.df_ctx = MagicMock(spec=SessionContext)
@@ -129,30 +112,30 @@ class TestDataFusionEngine:
         assert engine.registered_tables == {"test_table": f"{scheme}://bucket/path"}
 
     @patch("airflow.providers.common.sql.datafusion.engine.get_object_storage_provider", autospec=True)
-    @patch.object(DataFusionEngine, "_get_connection_config")
+    @patch.object(DataFusionEngine, "_get_connection_config", autospec=True)
     def test_register_datasource_object_store_exception(self, mock_get_conn, mock_factory):
         mock_get_conn.return_value = TEST_CONNECTION_CONFIG
         mock_factory.side_effect = Exception("Provider error")
 
         engine = DataFusionEngine()
         datasource_config = DataSourceConfig(
-            conn_id="aws_default", table_name="test_table", uri="s3://bucket/path", format="parquet"
+            conn_id="test_conn", table_name="test_table", uri="s3://bucket/path", format="parquet"
         )
 
         with pytest.raises(ObjectStoreCreationException, match="Error while creating object store"):
             engine.register_datasource(datasource_config)
 
-    @patch.object(DataFusionEngine, "_get_connection_config")
+    @patch.object(DataFusionEngine, "_get_connection_config", autospec=True)
     def test_register_datasource_duplicate_table(self, mock_get_conn):
         mock_get_conn.return_value = TEST_CONNECTION_CONFIG
         engine = DataFusionEngine()
         engine.registered_tables["test_table"] = "s3://old/path"
 
         datasource_config = DataSourceConfig(
-            conn_id="aws_default", table_name="test_table", uri="s3://new/path", format="parquet"
+            conn_id="test_conn", table_name="test_table", uri="s3://new/path", format="parquet"
         )
 
-        with patch.object(engine, "_register_object_store"):
+        with patch.object(engine, "_register_object_store", autospec=True):
             with pytest.raises(ValueError, match="Table test_table already registered"):
                 engine.register_datasource(datasource_config)
 
@@ -193,7 +176,7 @@ class TestDataFusionEngine:
         mock_df.limit.return_value = limited_df
         engine.df_ctx.sql.return_value = mock_df
 
-        with patch.object(engine.log, "warning") as mock_warning:
+        with patch.object(engine.log, "warning", autospec=True) as mock_warning:
             result = engine.execute_query("SELECT * FROM test_table", max_rows=3)
 
         engine.df_ctx.sql.assert_called_once_with("SELECT * FROM test_table")
@@ -214,7 +197,7 @@ class TestDataFusionEngine:
             engine.execute_query("SELECT * FROM test_table")
 
     @pytest.mark.parametrize("uri_prefix", ["file://", ""], ids=["file-uri", "bare-path"])
-    @patch.object(DataFusionEngine, "_get_connection_config")
+    @patch.object(DataFusionEngine, "_get_connection_config", autospec=True)
     def test_execute_query_with_local_csv(self, mock_get_conn, uri_prefix):
         """A bare path (no file:// prefix) is accepted with an explicit storage_type=StorageType.LOCAL."""
         mock_get_conn.return_value = None
@@ -241,7 +224,7 @@ class TestDataFusionEngine:
         finally:
             os.unlink(csv_path)
 
-    @patch.object(DataFusionEngine, "_get_connection_config")
+    @patch.object(DataFusionEngine, "_get_connection_config", autospec=True)
     def test_execute_query_with_abfs_uri_matches_real_registry(self, mock_get_conn):
         """Only object-store construction is mocked; normalize_uri and DataFusion's real
         registry run live, so a missing store surfaces as "No suitable object store found"."""
@@ -291,7 +274,7 @@ class TestDataFusionEngine:
             ),
         ],
     )
-    @patch.object(DataFusionEngine, "_get_connection_config")
+    @patch.object(DataFusionEngine, "_get_connection_config", autospec=True)
     def test_execute_query_with_shared_abfs_identifiers_reads_each_store(self, mock_get_conn, uri_a, uri_b):
         mock_get_conn.return_value = None
 
@@ -319,11 +302,11 @@ class TestDataFusionEngine:
             assert engine.execute_query("SELECT * FROM table_b") == {"name": ["Bob"], "age": [25]}
 
     @patch("airflow.providers.common.sql.datafusion.engine.get_object_storage_provider", autospec=True)
-    @patch.object(DataFusionEngine, "_get_connection_config")
+    @patch.object(DataFusionEngine, "_get_connection_config", autospec=True)
     def test_register_datasource_with_options(self, mock_get_conn, mock_factory):
         mock_get_conn.return_value = TEST_CONNECTION_CONFIG
         mock_provider = MagicMock(spec=ObjectStorageProvider)
-        mock_store = MagicMock()
+        mock_store = sentinel.object_store
         mock_provider.create_object_store.return_value = mock_store
         mock_provider.get_scheme.return_value = "s3"
         mock_provider.normalize_uri.side_effect = lambda uri: uri
@@ -332,7 +315,7 @@ class TestDataFusionEngine:
         engine = DataFusionEngine()
 
         datasource_config = DataSourceConfig(
-            conn_id="aws_default",
+            conn_id="test_conn",
             table_name="test_table",
             uri="s3://bucket/path/",
             format="parquet",
@@ -359,127 +342,47 @@ class TestDataFusionEngine:
 
         assert engine.registered_tables == {"test_table": "s3://bucket/path/"}
 
-    def test_remove_none_values(self):
-        result = DataFusionEngine._remove_none_values({"a": 1, "b": None, "c": "test", "d": None})
-        assert result == {"a": 1, "c": "test"}
-
-    def test_get_connection_config(self):
-
-        engine = DataFusionEngine()
-
-        result = engine._get_connection_config("aws_default")
-        expected = ConnectionConfig(
-            conn_id="aws_default",
-            credentials={
-                "access_key_id": "fake_id",
-                "secret_access_key": "fake_secret",
-            },
-            extra_config={"region": "us-east-1"},
-        )
-        assert result.conn_id == expected.conn_id
-        assert result.credentials == expected.credentials
-        assert result.extra_config == expected.extra_config
-
-    def test_get_credentials_gcs_with_key_path(self):
-        mock_conn = MagicMock()
-        mock_conn.conn_type = "google_cloud_platform"
-        mock_conn.extra_dejson = {"key_path": "/path/to/key.json"}
-        engine = DataFusionEngine()
-
-        credentials, extra_config = engine._get_credentials(mock_conn)
-
-        assert credentials == {"key_path": "/path/to/key.json"}
-        assert extra_config == {}
-
-    def test_get_credentials_gcs_with_keyfile_dict(self):
-        mock_conn = MagicMock()
-        mock_conn.conn_type = "google_cloud_platform"
-        mock_conn.extra_dejson = {"keyfile_dict": '{"type": "service_account"}'}
-        engine = DataFusionEngine()
-
-        credentials, extra_config = engine._get_credentials(mock_conn)
-
-        assert credentials == {"keyfile_dict": '{"type": "service_account"}'}
-        assert extra_config == {}
-
-    def test_get_credentials_gcs_without_key_path_uses_ambient_auth(self, monkeypatch):
-        monkeypatch.delenv("GOOGLE_APPLICATION_CREDENTIALS", raising=False)
-        mock_conn = MagicMock()
-        mock_conn.conn_type = "google_cloud_platform"
-        mock_conn.extra_dejson = {}
-        engine = DataFusionEngine()
-
-        credentials, extra_config = engine._get_credentials(mock_conn)
-
-        assert credentials == {}
-        assert extra_config == {}
-
-    def test_get_credentials_gcs_uses_google_application_credentials_env_var(self, monkeypatch):
-        monkeypatch.setenv("GOOGLE_APPLICATION_CREDENTIALS", "/env/key.json")
-        mock_conn = MagicMock()
-        mock_conn.conn_type = "google_cloud_platform"
-        mock_conn.extra_dejson = {}
-        engine = DataFusionEngine()
-
-        credentials, extra_config = engine._get_credentials(mock_conn)
-
-        assert credentials == {"key_path": "/env/key.json"}
-        assert extra_config == {}
-
-    def test_get_credentials_gcs_connection_key_path_takes_priority_over_env_var(self, monkeypatch):
-        monkeypatch.setenv("GOOGLE_APPLICATION_CREDENTIALS", "/env/key.json")
-        mock_conn = MagicMock()
-        mock_conn.conn_type = "google_cloud_platform"
-        mock_conn.extra_dejson = {"key_path": "/connection/key.json"}
-        engine = DataFusionEngine()
-
-        credentials, extra_config = engine._get_credentials(mock_conn)
-
-        assert credentials == {"key_path": "/connection/key.json"}
-        assert extra_config == {}
-
-    def test_get_credentials_gcs_key_path_and_keyfile_dict_mutually_exclusive(self):
-        mock_conn = MagicMock()
-        mock_conn.conn_type = "google_cloud_platform"
-        mock_conn.extra_dejson = {"key_path": "/path/to/key.json", "keyfile_dict": "{}"}
-        engine = DataFusionEngine()
-
-        with pytest.raises(ValueError, match="mutually exclusive"):
-            engine._get_credentials(mock_conn)
-
     @pytest.mark.parametrize(
-        "unsupported_field", ["key_secret_name", "credential_config_file", "impersonation_chain"]
+        ("conn_id", "storage_type"),
+        [("aws_default", StorageType.S3), ("google_cloud_default", StorageType.GCS)],
     )
-    def test_get_credentials_gcs_rejects_unsupported_identity_fields(self, unsupported_field):
-        mock_conn = MagicMock()
-        mock_conn.conn_type = "google_cloud_platform"
-        mock_conn.extra_dejson = {unsupported_field: "some-value"}
+    def test_get_connection_config_delegates_provider_owned_storage(self, conn_id, storage_type):
+        """A storage type owned by a provider package gets a bare ConnectionConfig without fetching the connection."""
         engine = DataFusionEngine()
 
-        with pytest.raises(ValueError, match=f"{unsupported_field!r} is not supported"):
-            engine._get_credentials(mock_conn)
+        with patch(
+            "airflow.providers.common.sql.datafusion.engine.BaseHook.get_connection",
+            autospec=True,
+        ) as mock_get_connection:
+            result = engine._get_connection_config(conn_id, storage_type)
 
-    def test_get_credentials_gcs_reads_legacy_extra_prefixed_key_path(self):
-        """Older Airflow connection UIs wrote custom extra fields as
-        extra__google_cloud_platform__<field>; GoogleBaseHook still reads that spelling."""
-        mock_conn = MagicMock()
-        mock_conn.conn_type = "google_cloud_platform"
-        mock_conn.extra_dejson = {"extra__google_cloud_platform__key_path": "/path/to/key.json"}
+        mock_get_connection.assert_not_called()
+        assert result.conn_id == conn_id
+        assert result.credentials == {}
+        assert result.extra_config == {}
+
+    def test_get_connection_config_resolves_embedded_storage(self):
+        """A storage type still implemented here has its credentials resolved by the engine."""
         engine = DataFusionEngine()
+        conn = Connection(
+            conn_id="wasb_default",
+            conn_type="wasb",
+            login="myaccount",
+            extra=json.dumps({"sas_token": "?sv=2020-08-04&sp=rl&sig=abc"}),
+        )
 
-        credentials, extra_config = engine._get_credentials(mock_conn)
+        with patch(
+            "airflow.providers.common.sql.datafusion.engine.BaseHook.get_connection",
+            return_value=conn,
+            autospec=True,
+        ):
+            result = engine._get_connection_config("wasb_default", StorageType.AZURE)
 
-        assert credentials == {"key_path": "/path/to/key.json"}
-        assert extra_config == {}
-
-    def test_get_credentials_gcs_rejects_legacy_extra_prefixed_unsupported_field(self):
-        mock_conn = MagicMock()
-        mock_conn.conn_type = "google_cloud_platform"
-        mock_conn.extra_dejson = {"extra__google_cloud_platform__impersonation_chain": "some-chain"}
-        engine = DataFusionEngine()
-
-        with pytest.raises(ValueError, match="'impersonation_chain' is not supported"):
-            engine._get_credentials(mock_conn)
+        assert result.conn_id == "wasb_default"
+        assert result.credentials == {
+            "account": "myaccount",
+            "sas_query_pairs": [("sv", "2020-08-04"), ("sp", "rl"), ("sig", "abc")],
+        }
 
     @pytest.mark.parametrize(
         ("password", "extra_dejson", "expected_access_key"),
@@ -491,29 +394,31 @@ class TestDataFusionEngine:
         ids=["password", "shared_access_key_extra", "account_key_extra"],
     )
     def test_get_credentials_azure_with_shared_key(self, password, extra_dejson, expected_access_key):
-        mock_conn = MagicMock()
-        mock_conn.conn_type = "wasb"
-        mock_conn.host = None
-        mock_conn.login = "myaccount"
-        mock_conn.password = password
-        mock_conn.extra_dejson = extra_dejson
+        conn = Connection(
+            conn_id="test_conn",
+            conn_type="wasb",
+            login="myaccount",
+            password=password,
+            extra=json.dumps(extra_dejson),
+        )
         engine = DataFusionEngine()
 
-        credentials, extra_config = engine._get_credentials(mock_conn)
+        credentials, extra_config = engine._get_credentials(conn)
 
         assert credentials == {"account": "myaccount", "access_key": expected_access_key}
         assert extra_config == {}
 
     def test_get_credentials_azure_with_service_principal(self):
-        mock_conn = MagicMock()
-        mock_conn.conn_type = "wasb"
-        mock_conn.host = None
-        mock_conn.login = "client-id"
-        mock_conn.password = "client-secret"
-        mock_conn.extra_dejson = {"tenant_id": "tenant-id"}
+        conn = Connection(
+            conn_id="test_conn",
+            conn_type="wasb",
+            login="client-id",
+            password="client-secret",
+            extra=json.dumps({"tenant_id": "tenant-id"}),
+        )
         engine = DataFusionEngine()
 
-        credentials, extra_config = engine._get_credentials(mock_conn)
+        credentials, extra_config = engine._get_credentials(conn)
 
         assert credentials == {
             "client_id": "client-id",
@@ -523,15 +428,17 @@ class TestDataFusionEngine:
         assert extra_config == {}
 
     def test_get_credentials_azure_with_service_principal_and_host_prefers_host_account(self):
-        mock_conn = MagicMock()
-        mock_conn.conn_type = "wasb"
-        mock_conn.host = "realaccount.blob.core.windows.net"
-        mock_conn.login = "11111111-2222-3333-4444-555555555555"
-        mock_conn.password = "client-secret"
-        mock_conn.extra_dejson = {"tenant_id": "tenant-id"}
+        conn = Connection(
+            conn_id="test_conn",
+            conn_type="wasb",
+            host="realaccount.blob.core.windows.net",
+            login="11111111-2222-3333-4444-555555555555",
+            password="client-secret",
+            extra=json.dumps({"tenant_id": "tenant-id"}),
+        )
         engine = DataFusionEngine()
 
-        credentials, extra_config = engine._get_credentials(mock_conn)
+        credentials, extra_config = engine._get_credentials(conn)
 
         assert credentials == {
             "account": "realaccount",
@@ -554,30 +461,26 @@ class TestDataFusionEngine:
         different identity (ambient auth, or the client secret sent as a shared key) --
         DataFusion's binding also panics on a partial client_id/client_secret/tenant_id
         combination."""
-        mock_conn = MagicMock()
-        mock_conn.conn_type = "wasb"
-        mock_conn.host = None
-        mock_conn.login = login
-        mock_conn.password = password
-        mock_conn.extra_dejson = {"tenant_id": "tenant-id"}
+        conn = Connection(
+            conn_id="test_conn",
+            conn_type="wasb",
+            login=login,
+            password=password,
+            extra=json.dumps({"tenant_id": "tenant-id"}),
+        )
         engine = DataFusionEngine()
 
         with pytest.raises(ValueError, match=f"{missing}.*is not"):
-            engine._get_credentials(mock_conn)
+            engine._get_credentials(conn)
 
     def test_get_credentials_azure_fully_empty_connection_omits_account(self):
         """Neither host nor login set (the shape of the ``wasb_default`` connection ``airflow
         db`` creates) must drop `account` entirely, not send the literal string 'None' --
         the binding then falls back to AZURE_STORAGE_ACCOUNT_NAME."""
-        mock_conn = MagicMock()
-        mock_conn.conn_type = "wasb"
-        mock_conn.host = None
-        mock_conn.login = None
-        mock_conn.password = None
-        mock_conn.extra_dejson = {}
+        conn = Connection(conn_id="test_conn", conn_type="wasb")
         engine = DataFusionEngine()
 
-        credentials, extra_config = engine._get_credentials(mock_conn)
+        credentials, extra_config = engine._get_credentials(conn)
 
         assert credentials == {}
         assert extra_config == {}
@@ -585,32 +488,34 @@ class TestDataFusionEngine:
     def test_get_credentials_azure_shared_access_key_takes_priority_over_sas_token(self):
         """Matches WasbHook.get_conn, which checks the `shared_access_key` extra before
         `sas_token`."""
-        mock_conn = MagicMock()
-        mock_conn.conn_type = "wasb"
-        mock_conn.host = None
-        mock_conn.login = "myaccount"
-        mock_conn.password = None
-        mock_conn.extra_dejson = {
-            "sas_token": "?sv=2020-08-04&sp=rl&sig=abc",
-            "shared_access_key": "extra-key",
-        }
+        conn = Connection(
+            conn_id="test_conn",
+            conn_type="wasb",
+            login="myaccount",
+            extra=json.dumps(
+                {
+                    "sas_token": "?sv=2020-08-04&sp=rl&sig=abc",
+                    "shared_access_key": "extra-key",
+                }
+            ),
+        )
         engine = DataFusionEngine()
 
-        credentials, extra_config = engine._get_credentials(mock_conn)
+        credentials, extra_config = engine._get_credentials(conn)
 
         assert credentials == {"account": "myaccount", "access_key": "extra-key"}
         assert extra_config == {}
 
     def test_get_credentials_azure_with_sas_token(self):
-        mock_conn = MagicMock()
-        mock_conn.conn_type = "wasb"
-        mock_conn.host = None
-        mock_conn.login = "myaccount"
-        mock_conn.password = None
-        mock_conn.extra_dejson = {"sas_token": "?sv=2020-08-04&sp=rl&sig=abc"}
+        conn = Connection(
+            conn_id="test_conn",
+            conn_type="wasb",
+            login="myaccount",
+            extra=json.dumps({"sas_token": "?sv=2020-08-04&sp=rl&sig=abc"}),
+        )
         engine = DataFusionEngine()
 
-        credentials, extra_config = engine._get_credentials(mock_conn)
+        credentials, extra_config = engine._get_credentials(conn)
 
         assert credentials == {
             "account": "myaccount",
@@ -619,15 +524,10 @@ class TestDataFusionEngine:
         assert extra_config == {}
 
     def test_get_credentials_azure_without_credentials_uses_ambient_auth(self):
-        mock_conn = MagicMock()
-        mock_conn.conn_type = "wasb"
-        mock_conn.host = None
-        mock_conn.login = "myaccount"
-        mock_conn.password = None
-        mock_conn.extra_dejson = {}
+        conn = Connection(conn_id="test_conn", conn_type="wasb", login="myaccount")
         engine = DataFusionEngine()
 
-        credentials, extra_config = engine._get_credentials(mock_conn)
+        credentials, extra_config = engine._get_credentials(conn)
 
         assert credentials == {"account": "myaccount"}
         assert extra_config == {}
@@ -637,27 +537,26 @@ class TestDataFusionEngine:
         ["connection_string", "managed_identity_client_id", "workload_identity_tenant_id"],
     )
     def test_get_credentials_azure_rejects_unsupported_identity_fields(self, unsupported_field):
-        mock_conn = MagicMock()
-        mock_conn.conn_type = "wasb"
-        mock_conn.host = None
-        mock_conn.extra_dejson = {unsupported_field: "some-value"}
+        conn = Connection(
+            conn_id="test_conn", conn_type="wasb", extra=json.dumps({unsupported_field: "some-value"})
+        )
         engine = DataFusionEngine()
 
         with pytest.raises(ValueError, match=f"{unsupported_field!r} is not supported"):
-            engine._get_credentials(mock_conn)
+            engine._get_credentials(conn)
 
     def test_get_credentials_azure_reads_legacy_extra_prefixed_sas_token(self):
         """Older Airflow connection UIs wrote custom extra fields as
         extra__wasb__<field>; WasbHook still reads that spelling as a fallback."""
-        mock_conn = MagicMock()
-        mock_conn.conn_type = "wasb"
-        mock_conn.host = None
-        mock_conn.login = "myaccount"
-        mock_conn.password = None
-        mock_conn.extra_dejson = {"extra__wasb__sas_token": "?sv=2020-08-04&sp=rl&sig=abc"}
+        conn = Connection(
+            conn_id="test_conn",
+            conn_type="wasb",
+            login="myaccount",
+            extra=json.dumps({"extra__wasb__sas_token": "?sv=2020-08-04&sp=rl&sig=abc"}),
+        )
         engine = DataFusionEngine()
 
-        credentials, extra_config = engine._get_credentials(mock_conn)
+        credentials, extra_config = engine._get_credentials(conn)
 
         assert credentials == {
             "account": "myaccount",
@@ -666,28 +565,28 @@ class TestDataFusionEngine:
         assert extra_config == {}
 
     def test_get_credentials_azure_rejects_legacy_extra_prefixed_unsupported_field(self):
-        mock_conn = MagicMock()
-        mock_conn.conn_type = "wasb"
-        mock_conn.host = None
-        mock_conn.login = "myaccount"
-        mock_conn.password = None
-        mock_conn.extra_dejson = {"extra__wasb__connection_string": "some-conn-string"}
+        conn = Connection(
+            conn_id="test_conn",
+            conn_type="wasb",
+            login="myaccount",
+            extra=json.dumps({"extra__wasb__connection_string": "some-conn-string"}),
+        )
         engine = DataFusionEngine()
 
         with pytest.raises(ValueError, match="'connection_string' is not supported"):
-            engine._get_credentials(mock_conn)
+            engine._get_credentials(conn)
 
     def test_get_credentials_azure_rejects_url_form_sas_token(self):
-        mock_conn = MagicMock()
-        mock_conn.conn_type = "wasb"
-        mock_conn.host = None
-        mock_conn.login = "myaccount"
-        mock_conn.password = None
-        mock_conn.extra_dejson = {"sas_token": "https://myaccount.blob.core.windows.net/?sv=2020-08-04"}
+        conn = Connection(
+            conn_id="test_conn",
+            conn_type="wasb",
+            login="myaccount",
+            extra=json.dumps({"sas_token": "https://myaccount.blob.core.windows.net/?sv=2020-08-04"}),
+        )
         engine = DataFusionEngine()
 
         with pytest.raises(ValueError, match="URL-form `sas_token` is not supported"):
-            engine._get_credentials(mock_conn)
+            engine._get_credentials(conn)
 
     @pytest.mark.parametrize(
         ("env_vars", "should_raise"),
@@ -728,19 +627,19 @@ class TestDataFusionEngine:
         the connection's own sas_query_pairs within SAS resolution itself), must not raise."""
         for var in env_vars:
             monkeypatch.setenv(var, "some-value")
-        mock_conn = MagicMock()
-        mock_conn.conn_type = "wasb"
-        mock_conn.host = None
-        mock_conn.login = "myaccount"
-        mock_conn.password = None
-        mock_conn.extra_dejson = {"sas_token": "?sv=2020-08-04&sp=rl&sig=abc"}
+        conn = Connection(
+            conn_id="test_conn",
+            conn_type="wasb",
+            login="myaccount",
+            extra=json.dumps({"sas_token": "?sv=2020-08-04&sp=rl&sig=abc"}),
+        )
         engine = DataFusionEngine()
 
         if should_raise:
             with pytest.raises(ValueError, match=", ".join(env_vars)):
-                engine._get_credentials(mock_conn)
+                engine._get_credentials(conn)
         else:
-            credentials, extra_config = engine._get_credentials(mock_conn)
+            credentials, extra_config = engine._get_credentials(conn)
             assert credentials == {
                 "account": "myaccount",
                 "sas_query_pairs": [("sv", "2020-08-04"), ("sp", "rl"), ("sig", "abc")],
@@ -774,19 +673,14 @@ class TestDataFusionEngine:
         every labelled pod."""
         for var in env_vars:
             monkeypatch.setenv(var, "some-value")
-        mock_conn = MagicMock()
-        mock_conn.conn_type = "wasb"
-        mock_conn.host = None
-        mock_conn.login = "myaccount"
-        mock_conn.password = "mykey"
-        mock_conn.extra_dejson = {}
+        conn = Connection(conn_id="test_conn", conn_type="wasb", login="myaccount", password="mykey")
         engine = DataFusionEngine()
 
         if should_raise:
             with pytest.raises(ValueError, match=", ".join(env_vars)):
-                engine._get_credentials(mock_conn)
+                engine._get_credentials(conn)
         else:
-            credentials, extra_config = engine._get_credentials(mock_conn)
+            credentials, extra_config = engine._get_credentials(conn)
             assert credentials == {"account": "myaccount", "access_key": "mykey"}
             assert extra_config == {}
 
@@ -819,19 +713,20 @@ class TestDataFusionEngine:
         own client_id/client_secret/tenant_id overwrite the same fields."""
         for var in env_vars:
             monkeypatch.setenv(var, "some-value")
-        mock_conn = MagicMock()
-        mock_conn.conn_type = "wasb"
-        mock_conn.host = None
-        mock_conn.login = "client-id"
-        mock_conn.password = "client-secret"
-        mock_conn.extra_dejson = {"tenant_id": "tenant-id"}
+        conn = Connection(
+            conn_id="test_conn",
+            conn_type="wasb",
+            login="client-id",
+            password="client-secret",
+            extra=json.dumps({"tenant_id": "tenant-id"}),
+        )
         engine = DataFusionEngine()
 
         if should_raise:
             with pytest.raises(ValueError, match=", ".join(env_vars)):
-                engine._get_credentials(mock_conn)
+                engine._get_credentials(conn)
         else:
-            credentials, extra_config = engine._get_credentials(mock_conn)
+            credentials, extra_config = engine._get_credentials(conn)
             assert credentials == {
                 "client_id": "client-id",
                 "client_secret": "client-secret",
@@ -843,15 +738,10 @@ class TestDataFusionEngine:
         """The guard only fires for an explicit connection credential -- a connection with none
         at all is meant to rely on the environment, so the same env vars must not raise here."""
         monkeypatch.setenv("AZURE_STORAGE_ACCOUNT_KEY", "some-value")
-        mock_conn = MagicMock()
-        mock_conn.conn_type = "wasb"
-        mock_conn.host = None
-        mock_conn.login = "myaccount"
-        mock_conn.password = None
-        mock_conn.extra_dejson = {}
+        conn = Connection(conn_id="test_conn", conn_type="wasb", login="myaccount")
         engine = DataFusionEngine()
 
-        credentials, extra_config = engine._get_credentials(mock_conn)
+        credentials, extra_config = engine._get_credentials(conn)
 
         assert credentials == {"account": "myaccount"}
         assert extra_config == {}
@@ -926,51 +816,49 @@ class TestDataFusionEngine:
         assert DataFusionEngine._resolve_wasb_account(None, "devstoreaccount1") == "devstoreaccount1"
 
     def test_get_credentials_unknown_type(self):
-        mock_conn = MagicMock()
-        mock_conn.conn_type = "dummy"
+        conn = Connection(conn_id="test_conn", conn_type="dummy")
         engine = DataFusionEngine()
 
         with pytest.raises(ValueError, match="Unknown connection type dummy"):
-            engine._get_credentials(mock_conn)
+            engine._get_credentials(conn)
 
-    def test_get_schema_success(self):
+    def test_get_table_schema_success(self):
         engine = DataFusionEngine()
         engine.df_ctx = MagicMock(spec=SessionContext)
-        mock_table = MagicMock()
-        mock_schema = MagicMock()
-        mock_schema.__str__ = lambda self: "id: int64, name: string"
+        mock_table = MagicMock(spec=DataFrame)
+        mock_schema = [SimpleNamespace(name="id", type="int64"), SimpleNamespace(name="name", type="string")]
         mock_table.schema.return_value = mock_schema
         engine.df_ctx.table.return_value = mock_table
 
-        result = engine.get_schema("test_table")
+        result = engine.get_table_schema("test_table")
 
         engine.df_ctx.table.assert_called_once_with("test_table")
         mock_table.schema.assert_called_once()
-        assert result == "id: int64, name: string"
+        assert result == [{"name": "id", "type": "int64"}, {"name": "name", "type": "string"}]
 
-    @patch.object(DataFusionEngine, "_get_connection_config")
-    def test_get_schema_with_local_csv(self, mock_get_conn):
-        mock_get_conn.return_value = None
-
-        with tempfile.NamedTemporaryFile(mode="w", suffix=".csv", delete=False) as f:
-            f.write("name,age\nAlice,30\nBob,25\n")
-            csv_path = f.name
-
-        try:
-            engine = DataFusionEngine()
-            datasource_config = DataSourceConfig(
+    @pytest.fixture
+    def local_csv_engine(self, tmp_path):
+        csv_path = tmp_path / "people.csv"
+        csv_path.write_text("name,age\nAlice,30\nBob,25\n")
+        engine = DataFusionEngine()
+        engine.register_datasource(
+            DataSourceConfig(
                 table_name="test_csv",
                 uri=f"file://{csv_path}",
                 format="csv",
                 storage_type="local",
                 conn_id="",
             )
+        )
+        return engine
 
-            engine.register_datasource(datasource_config)
+    def test_get_table_schema_with_local_csv(self, local_csv_engine):
+        result = local_csv_engine.get_table_schema("test_csv")
 
-            result = engine.get_schema("test_csv")
+        assert result == [{"name": "name", "type": "string"}, {"name": "age", "type": "int64"}]
 
-            assert "name: string" in result
-            assert "age: int64" in result
-        finally:
-            os.unlink(csv_path)
+    def test_get_schema_is_deprecated_and_still_returns_the_arrow_schema_string(self, local_csv_engine):
+        with pytest.warns(AirflowProviderDeprecationWarning, match="Use DataFusionEngine.get_table_schema"):
+            result = local_csv_engine.get_schema("test_csv")
+
+        assert result == "name: string\nage: int64"

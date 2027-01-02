@@ -70,7 +70,7 @@ export const CodeDiffViewer = ({
           bg: "gray.emphasized",
         },
       }}
-      fontSize="14px"
+      fontSize="sm"
       height={height}
       zIndex={1}
     >

@@ -23,8 +23,7 @@ Update .github/ configuration files on ``main`` when a new major/minor
 release branch (vX-Y-test) is created.
 
 Adds the new branch to dependabot, milestone-tag-assistant, basic-tests,
-ci-notification workflows, boring-cyborg auto-labelling, and the
-README.md build status badge.
+ci-notification workflows, and the README.md build status badge.
 
 Usage::
 
@@ -368,50 +367,6 @@ def update_ci_notification(new_branch: str, prev_branch: str) -> None:
 
 
 # ──────────────────────────────────────────────────────────────────────────────
-# boring-cyborg.yml
-# ──────────────────────────────────────────────────────────────────────────────
-BORING_CYBORG_BACKPORT_BLOCK = """\
-  # This should be copy of the "area:dev-tools" above minus contributing docs and some files that should
-  # only make sense in main - it should be updated when we switch maintenance branch
-  backport-to-{new_branch}:
-    - scripts/**/*
-    - dev/**/*
-    - .github/**/*
-    - Dockerfile.ci
-    - yamllint-config.yml
-    - .dockerignore
-    - .hadolint.yaml
-    - .pre-commit-config.yaml
-    - .rat-excludes
-
-"""
-
-
-def update_boring_cyborg(new_branch: str, prev_branch: str) -> None:
-    path = REPO_ROOT / ".github" / "boring-cyborg.yml"
-    content = _read(path)
-
-    if f"backport-to-{new_branch}:" in content:
-        print(f"boring-cyborg.yml: backport-to-{new_branch} already present, skipping.")
-        return
-
-    print(f"boring-cyborg.yml: adding backport-to-{new_branch}...")
-    new_block = BORING_CYBORG_BACKPORT_BLOCK.format(new_branch=new_branch)
-    anchor = f"  backport-to-{prev_branch}:"
-    # Find the comment block preceding the previous backport entry
-    prev_comment = f"""\
-  # This should be copy of the "area:dev-tools" above minus contributing docs and some files that should
-  # only make sense in main - it should be updated when we switch maintenance branch
-  backport-to-{prev_branch}:"""
-    if prev_comment in content:
-        content = content.replace(prev_comment, new_block + anchor, 1)
-    else:
-        content = content.replace(anchor, new_block + anchor, 1)
-
-    _write(path, content)
-
-
-# ──────────────────────────────────────────────────────────────────────────────
 # README.md — build status badge
 # ──────────────────────────────────────────────────────────────────────────────
 def update_readme_badge(new_branch: str, prev_branch: str, new_version: str, prev_version: str) -> None:
@@ -482,7 +437,6 @@ def main() -> None:
     update_milestone_tag_assistant(new_branch, prev_branch)
     update_basic_tests(new_branch, prev_branch, new_version, prev_version, new_dash, prev_dash)
     update_ci_notification(new_branch, prev_branch)
-    update_boring_cyborg(new_branch, prev_branch)
     update_readme_badge(new_branch, prev_branch, new_version, prev_version)
     update_release_readme(new_branch, prev_branch)
 

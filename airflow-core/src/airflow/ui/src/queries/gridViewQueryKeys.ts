@@ -22,6 +22,7 @@ import {
   useDagServiceGetDagRunStateCountsUiKey,
   useDagServiceGetDagsUiKey,
   UseDagServiceGetLatestRunInfoKeyFn,
+  UseGanttServiceGetGanttDataKeyFn,
   useDagServiceGetRecentTaskInstanceStateCountsUiKey,
   UseGridServiceGetDagStructureKeyFn,
   UseGridServiceGetGridRunsKeyFn,
@@ -29,6 +30,7 @@ import {
   UseGridServiceGetLoopSummaryKeyFn,
   useTaskInstanceServiceGetExtraLinksKey,
   useTaskInstanceServiceGetLogKey,
+  UseTaskInstanceServiceGetMappedTaskInstancesKeyFn,
   UseTaskInstanceServiceGetTaskInstancesKeyFn,
   useTaskInstanceServiceGetTaskInstanceTryDetailsKey,
 } from "openapi/queries";
@@ -44,7 +46,15 @@ export const gridQueryKeys = (dagId: string) =>
     UseDagServiceGetLatestRunInfoKeyFn({ dagId }, [{ dagId }]),
     UseDagRunServiceGetDagRunsKeyFn({ dagId }, [{ dagId }]),
     UseTaskInstanceServiceGetTaskInstancesKeyFn({ dagId, dagRunId: "~" }, [{ dagId, dagRunId: "~" }]),
+    UseTaskInstanceServiceGetMappedTaskInstancesKeyFn({ dagId, dagRunId: "~", taskId: "~" }, [{ dagId }]),
   ] as const;
+
+/**
+ * Prefix key for every Gantt query of a run. The generated key lists each filter, and an
+ * undefined filter never matches a query that sets it, such as one listing expanded map indexes.
+ */
+export const ganttQueryKey = (dagId: string, runId: string) =>
+  UseGanttServiceGetGanttDataKeyFn({ dagId, runId }, [{ dagId, runId }]);
 
 /** Prefix keys for the Dag cards on the Dags list, which a change to a Dag run leaves stale. */
 export const dagListQueryKeys = [

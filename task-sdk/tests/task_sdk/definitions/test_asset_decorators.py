@@ -101,6 +101,12 @@ class TestAssetDecorator:
         assert asset_definition._function == example_asset_func
         assert asset_definition._source.schedule is None
 
+    def test_description_describes_both_the_asset_and_its_dag(self, example_asset_func):
+        asset_definition = asset(schedule=None, description="One row per order")(example_asset_func)
+
+        assert asset_definition.description == "One row per order"
+        assert asset_definition._source.description == "One row per order"
+
     def test_with_group_and_extra(self, example_asset_func):
         asset_definition = asset(schedule=None, uri="s3://bucket/object", group="MLModel", extra={"k": "v"})(
             example_asset_func
@@ -383,6 +389,7 @@ class Test_AssetMainOperator:
                 uri="s3://bucket/object",
                 group="MLModel",
                 extra={"k": "v"},
+                description="One row per order",
             ),
             AssetResult(name="inlet_asset_1", uri="s3://bucket/object1", group="asset", extra=None),
             AssetResult(name="inlet_asset_2", uri="inlet_asset_2", group="asset", extra=None),
@@ -403,6 +410,7 @@ class Test_AssetMainOperator:
             uri="s3://bucket/object",
             group="MLModel",
             extra={"k": "v"},
+            description="One row per order",
         )
         assert kwargs["context"] is context
         assert kwargs["inlet_asset_1"] == Asset(name="inlet_asset_1", uri="s3://bucket/object1")

@@ -28,7 +28,8 @@ from contextlib import ExitStack, contextmanager
 from typing import TYPE_CHECKING, NoReturn
 
 from airflow.models import Log
-from airflow_shared.secrets_masker import DEFAULT_SENSITIVE_FIELDS
+
+from tests_common.test_utils.devel_compat import get_default_sensitive_fields
 
 if TYPE_CHECKING:
     from structlog.typing import EventDict, WrappedLogger
@@ -78,7 +79,7 @@ def check_last_log(session, dag_id, event, logical_date, expected_extra=None, ch
         assert json.loads(logs[0].extra) == expected_extra
     if check_masked:
         extra_json = json.loads(logs[0].extra)
-        _masked_value_check(extra_json, DEFAULT_SENSITIVE_FIELDS)
+        _masked_value_check(extra_json, get_default_sensitive_fields())
 
     session.execute(delete(Log))
 
@@ -92,11 +93,14 @@ class StructlogCapture:
     >>> def test_something(cap_structlog):
     ...     log.info("some event", field1=False, field2=[1, 2])
     ...     log.info("some event", field1=True)
-    ...     assert "some_event" in cap_structlog  # a string searches on `event` field
-    ...     assert {"event": "some_event", "field1": True} in cap_structlog  # Searches only on passed fields
+    ...     assert "some event" in cap_structlog  # a string searches on `event` field
+    ...     assert {"event": "some event", "field1": True} in cap_structlog  # Searches only on passed fields
     ...     assert {"field2": [1, 2]} in cap_structlog
     ...
     ...     assert "not logged" not in cap_structlog  # not in works too
+
+    A ``re.Pattern`` value in a dict is matched with ``.match``, i.e. from the start of the field's value.
+    A dict does not match an entry that lacks one of its keys or whose value does not match.
 
     This fixture class will also manage the log level of stdlib loggers via ``at_level`` and ``set_level``.
     """
@@ -146,23 +150,17 @@ class StructlogCapture:
                 self.PER_LOGGER_LEVELS[logger_name] = level
 
     def __contains__(self, target):
-        import operator
-
         if isinstance(target, str):
 
             def predicate(e):
                 return e["event"] == target
         elif isinstance(target, dict):
             # Partial comparison -- only check keys passed in
-            get = operator.itemgetter(*target.keys())
-            want = tuple(target.values())
-
             def predicate(e):
                 try:
-                    got = get(e)
                     return all(
-                        expected.match(val) if isinstance(expected, re.Pattern) else val == expected
-                        for (val, expected) in zip(got, want)
+                        expected.match(e[key]) if isinstance(expected, re.Pattern) else e[key] == expected
+                        for key, expected in target.items()
                     )
                 except Exception:
                     return False

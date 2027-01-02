@@ -23,12 +23,14 @@ description: |
 
 state: ready
 lifecycle: production
-source-date-epoch: 1793816745
+source-date-epoch: 1797560604
 # Note that those versions are maintained by release manager - do not update them manually
 # with the exception of case where other provider in sources has >= new provider version.
 # In such case adding >= NEW_VERSION and bumping to NEW_VERSION in a provider have
 # to be done in the same PR
 versions:
+  - 1.11.3
+  - 1.11.2
   - 1.11.1
   - 1.11.0
   - 1.10.1
@@ -90,6 +92,10 @@ dataset-uris:
     to_openlineage_converter: airflow.providers.common.io.assets.file.convert_asset_to_openlineage
     factory: airflow.providers.common.io.assets.file.create_asset
 
+plugins:
+  - name: common_io
+    plugin-class: airflow.providers.common.io.plugins.common_io.CommonIOPlugin
+
 config:
   common.io:
     description: Common IO configuration section
@@ -128,6 +134,7 @@ config:
           When set, StateStoreObjectStorageBackend will persist task and asset state under this
           prefix, organized as <dag_id>/<run_id>/[region=<region_id>/]<task_id>/<region_index>/<key>
           for tasks and assets/<asset_identifier>/<key> for assets.
+          Must include a URL scheme; use ``file:///path/to/task-state`` for local storage.
         version_added: 1.8.0
         type: string
         example: "s3://conn_id@bucket/task-state/"

@@ -670,6 +670,7 @@ def get_provider_info():
                     "airflow.providers.google.cloud.operators.vertex_ai.experiment_service",
                     "airflow.providers.google.cloud.operators.vertex_ai.hyperparameter_tuning_job",
                     "airflow.providers.google.cloud.operators.vertex_ai.model_service",
+                    "airflow.providers.google.cloud.operators.vertex_ai.notebook_service",
                     "airflow.providers.google.cloud.operators.vertex_ai.pipeline_job",
                     "airflow.providers.google.cloud.operators.vertex_ai.generative_model",
                     "airflow.providers.google.cloud.operators.vertex_ai.feature_store",
@@ -805,6 +806,12 @@ def get_provider_info():
             },
         ],
         "filesystems": ["airflow.providers.google.cloud.fs.gcs"],
+        "object-storage-providers": [
+            {
+                "storage-type": "gcs",
+                "provider-class-name": "airflow.providers.google.cloud.datafusion.object_storage.GCSObjectStorageProvider",
+            }
+        ],
         "asset-uris": [
             {"schemes": ["gcp"], "handler": None},
             {
@@ -1046,6 +1053,7 @@ def get_provider_info():
                     "airflow.providers.google.cloud.hooks.vertex_ai.experiment_service",
                     "airflow.providers.google.cloud.hooks.vertex_ai.hyperparameter_tuning_job",
                     "airflow.providers.google.cloud.hooks.vertex_ai.model_service",
+                    "airflow.providers.google.cloud.hooks.vertex_ai.notebook_service",
                     "airflow.providers.google.cloud.hooks.vertex_ai.pipeline_job",
                     "airflow.providers.google.cloud.hooks.vertex_ai.generative_model",
                     "airflow.providers.google.cloud.hooks.vertex_ai.prediction_service",
@@ -1161,6 +1169,10 @@ def get_provider_info():
             {
                 "integration-name": "Google Cloud Generative AI",
                 "python-modules": ["airflow.providers.google.cloud.triggers.gen_ai"],
+            },
+            {
+                "integration-name": "Google Cloud Firestore",
+                "python-modules": ["airflow.providers.google.firebase.triggers.firestore"],
             },
         ],
         "transfers": [

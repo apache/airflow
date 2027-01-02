@@ -23,6 +23,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from airflow.models import TaskInstance
 from airflow.providers.common.compat.sdk import DAG, AirflowException, BaseHook, TaskDeferred, timezone
 from airflow.providers.microsoft.azure.hooks.msgraph import KiotaRequestAdapterHook
 from airflow.providers.microsoft.azure.hooks.powerbi import (
@@ -35,6 +36,7 @@ from airflow.providers.microsoft.azure.operators.powerbi import PowerBIDatasetRe
 from airflow.providers.microsoft.azure.triggers.powerbi import PowerBITrigger
 
 from tests_common.test_utils.operators.run_deferrable import run_trigger
+from tests_common.test_utils.task_state import drop_reserved_task_state_keys
 from tests_common.test_utils.version_compat import AIRFLOW_V_3_3_PLUS
 from unit.microsoft.azure.test_utils import TaskStateStore, get_airflow_connection
 
@@ -106,14 +108,14 @@ def previous_refresh(status: str) -> dict[str, str]:
 
 
 class TestPowerBIDatasetRefreshOperator:
-    @mock.patch.object(BaseHook, "get_connection", side_effect=get_airflow_connection)
+    @mock.patch.object(BaseHook, "get_connection", side_effect=get_airflow_connection, autospec=True)
     def test_handle_refresh_wait_for_completion(self, connection):
         """Test that handle_refresh defers to execute_complete when wait_for_completion=True."""
         operator = PowerBIDatasetRefreshOperator(
             **CONFIG,
             wait_for_completion=True,
         )
-        context = {"ti": MagicMock()}
+        context = {"ti": MagicMock(spec=TaskInstance)}
 
         with pytest.raises(TaskDeferred) as exc:
             operator.handle_refresh(
@@ -127,14 +129,14 @@ class TestPowerBIDatasetRefreshOperator:
         assert exc.value.trigger.wait_for_termination is True
         assert exc.value.method_name == "execute_complete"
 
-    @mock.patch.object(BaseHook, "get_connection", side_effect=get_airflow_connection)
+    @mock.patch.object(BaseHook, "get_connection", side_effect=get_airflow_connection, autospec=True)
     def test_handle_refresh_fire_and_forget(self, connection):
         """Test that handle_refresh finishes immediately for fire-and-forget mode."""
         operator = PowerBIDatasetRefreshOperator(
             **CONFIG,
             wait_for_completion=False,
         )
-        context = {"ti": MagicMock()}
+        context = {"ti": MagicMock(spec=TaskInstance)}
 
         operator.handle_refresh(
             context=context,
@@ -143,14 +145,14 @@ class TestPowerBIDatasetRefreshOperator:
 
         assert context["ti"].xcom_push.call_count == 1
 
-    @mock.patch.object(BaseHook, "get_connection", side_effect=get_airflow_connection)
+    @mock.patch.object(BaseHook, "get_connection", side_effect=get_airflow_connection, autospec=True)
     def test_handle_refresh_failure(self, connection):
         """Test that handle_refresh raises exception on trigger error."""
         operator = PowerBIDatasetRefreshOperator(
             **CONFIG,
             wait_for_completion=False,
         )
-        context = {"ti": MagicMock()}
+        context = {"ti": MagicMock(spec=TaskInstance)}
 
         with pytest.raises(AirflowException, match="Failed to trigger the dataset refresh."):
             operator.handle_refresh(
@@ -168,7 +170,7 @@ class TestPowerBIDatasetRefreshOperator:
     def test_powerbi_operator_async_execute_complete_success(self):
         """Assert that execute_complete processes success event correctly"""
         operator = PowerBIDatasetRefreshOperator(**CONFIG)
-        context = {"ti": MagicMock()}
+        context = {"ti": MagicMock(spec=TaskInstance)}
 
         operator.execute_complete(
             context=context,
@@ -193,7 +195,7 @@ class TestPowerBIDatasetRefreshOperator:
         operator = PowerBIDatasetRefreshOperator(
             **CONFIG,
         )
-        context = {"ti": MagicMock()}
+        context = {"ti": MagicMock(spec=TaskInstance)}
         with pytest.raises(AirflowException) as exc:
             operator.execute_complete(
                 context=context,
@@ -212,7 +214,7 @@ class TestPowerBIDatasetRefreshOperator:
         operator = PowerBIDatasetRefreshOperator(
             **CONFIG,
         )
-        context = {"ti": MagicMock()}
+        context = {"ti": MagicMock(spec=TaskInstance)}
         with pytest.raises(AirflowException) as exc:
             operator.execute_complete(
                 context=context,
@@ -231,7 +233,7 @@ class TestPowerBIDatasetRefreshOperator:
         operator = PowerBIDatasetRefreshOperator(
             **CONFIG,
         )
-        context = {"ti": MagicMock()}
+        context = {"ti": MagicMock(spec=TaskInstance)}
         operator.execute_complete(
             context=context,
             event=None,
@@ -262,17 +264,19 @@ class TestPowerBIDatasetRefreshOperator:
         assert url == EXPECTED_ITEM_RUN_OP_EXTRA_LINK
 
     @pytest.mark.skipif(not AIRFLOW_V_3_3_PLUS, reason="The worker starts the refresh only from Airflow 3.3")
-    @mock.patch.object(PowerBIHook, "trigger_dataset_refresh", return_value=NEW_REFRESH_REQUEST_ID)
+    @mock.patch.object(
+        PowerBIHook, "trigger_dataset_refresh", return_value=NEW_REFRESH_REQUEST_ID, autospec=True
+    )
     def test_execute_starts_refresh_on_worker_and_defers_to_poll(self, mock_trigger_dataset_refresh):
         operator = PowerBIDatasetRefreshOperator(**CONFIG)
         task_state_store = TaskStateStore()
-        context = {"ti": MagicMock(), "task_state_store": task_state_store}
+        context = {"ti": MagicMock(spec=TaskInstance), "task_state_store": task_state_store}
 
         with pytest.raises(TaskDeferred) as exc:
             operator.execute(context)
 
         mock_trigger_dataset_refresh.assert_called_once_with(
-            dataset_id=DATASET_ID, group_id=GROUP_ID, request_body=REQUEST_BODY
+            mock.ANY, dataset_id=DATASET_ID, group_id=GROUP_ID, request_body=REQUEST_BODY
         )
         assert isinstance(exc.value.trigger, PowerBITrigger)
         assert exc.value.trigger.dataset_refresh_id == NEW_REFRESH_REQUEST_ID
@@ -281,15 +285,19 @@ class TestPowerBIDatasetRefreshOperator:
         context["ti"].xcom_push.assert_called_once_with(
             key=f"{TASK_ID}.powerbi_dataset_refresh_id", value=NEW_REFRESH_REQUEST_ID
         )
-        assert task_state_store.values == {REFRESH_ID_KEY: NEW_REFRESH_REQUEST_ID}
+        assert drop_reserved_task_state_keys(task_state_store.values) == {
+            REFRESH_ID_KEY: NEW_REFRESH_REQUEST_ID
+        }
         assert exc.value.trigger.cancel_on_error is False
 
     @pytest.mark.skipif(not AIRFLOW_V_3_3_PLUS, reason="The worker starts the refresh only from Airflow 3.3")
-    @mock.patch.object(PowerBIHook, "trigger_dataset_refresh", return_value=NEW_REFRESH_REQUEST_ID)
+    @mock.patch.object(
+        PowerBIHook, "trigger_dataset_refresh", return_value=NEW_REFRESH_REQUEST_ID, autospec=True
+    )
     def test_execute_fire_and_forget_mode(self, mock_trigger_dataset_refresh):
         """Fire-and-forget starts the refresh and returns without deferring."""
         operator = PowerBIDatasetRefreshOperator(**CONFIG, wait_for_completion=False)
-        context = {"ti": MagicMock(), "task_state_store": TaskStateStore()}
+        context = {"ti": MagicMock(spec=TaskInstance), "task_state_store": TaskStateStore()}
 
         assert operator.execute(context) is None
 
@@ -302,15 +310,15 @@ class TestPowerBIDatasetRefreshOperator:
     @pytest.mark.parametrize(
         "status", [PowerBIDatasetRefreshStatus.IN_PROGRESS, PowerBIDatasetRefreshStatus.COMPLETED]
     )
-    @mock.patch.object(PowerBIHook, "get_refresh_history")
-    @mock.patch.object(PowerBIHook, "trigger_dataset_refresh")
+    @mock.patch.object(PowerBIHook, "get_refresh_history", autospec=True)
+    @mock.patch.object(PowerBIHook, "trigger_dataset_refresh", autospec=True)
     def test_execute_fire_and_forget_does_not_refresh_again_once_started(
         self, mock_trigger_dataset_refresh, mock_get_refresh_history, status
     ):
         mock_get_refresh_history.return_value = [previous_refresh(status)]
         operator = PowerBIDatasetRefreshOperator(**CONFIG, wait_for_completion=False)
         context = {
-            "ti": MagicMock(),
+            "ti": MagicMock(spec=TaskInstance),
             "task_state_store": TaskStateStore(**{REFRESH_ID_KEY: PREVIOUS_REFRESH_REQUEST_ID}),
         }
 
@@ -322,27 +330,27 @@ class TestPowerBIDatasetRefreshOperator:
         )
 
     @pytest.mark.skipif(not AIRFLOW_V_3_3_PLUS, reason="The worker starts the refresh only from Airflow 3.3")
-    @mock.patch.object(PowerBIHook, "trigger_dataset_refresh", return_value=None)
+    @mock.patch.object(PowerBIHook, "trigger_dataset_refresh", return_value=None, autospec=True)
     def test_execute_raises_when_refresh_has_no_id(self, mock_trigger_dataset_refresh):
         operator = PowerBIDatasetRefreshOperator(**CONFIG)
         task_state_store = TaskStateStore()
-        context = {"ti": MagicMock(), "task_state_store": task_state_store}
+        context = {"ti": MagicMock(spec=TaskInstance), "task_state_store": task_state_store}
 
         with pytest.raises(PowerBIDatasetRefreshException, match="Failed to trigger the dataset refresh."):
             operator.execute(context)
 
-        assert task_state_store.values == {}
+        assert drop_reserved_task_state_keys(task_state_store.values) == {}
 
     @pytest.mark.skipif(not AIRFLOW_V_3_3_PLUS, reason="The task state store arrived in Airflow 3.3")
-    @mock.patch.object(PowerBIHook, "get_refresh_history")
-    @mock.patch.object(PowerBIHook, "trigger_dataset_refresh")
+    @mock.patch.object(PowerBIHook, "get_refresh_history", autospec=True)
+    @mock.patch.object(PowerBIHook, "trigger_dataset_refresh", autospec=True)
     def test_execute_reconnects_to_refresh_in_progress(
         self, mock_trigger_dataset_refresh, mock_get_refresh_history
     ):
         mock_get_refresh_history.return_value = [previous_refresh(PowerBIDatasetRefreshStatus.IN_PROGRESS)]
         operator = PowerBIDatasetRefreshOperator(**CONFIG)
         context = {
-            "ti": MagicMock(),
+            "ti": MagicMock(spec=TaskInstance),
             "task_state_store": TaskStateStore(**{REFRESH_ID_KEY: PREVIOUS_REFRESH_REQUEST_ID}),
         }
 
@@ -354,15 +362,15 @@ class TestPowerBIDatasetRefreshOperator:
         assert exc.value.method_name == "execute_complete"
 
     @pytest.mark.skipif(not AIRFLOW_V_3_3_PLUS, reason="The task state store arrived in Airflow 3.3")
-    @mock.patch.object(PowerBIHook, "get_refresh_history")
-    @mock.patch.object(PowerBIHook, "trigger_dataset_refresh")
+    @mock.patch.object(PowerBIHook, "get_refresh_history", autospec=True)
+    @mock.patch.object(PowerBIHook, "trigger_dataset_refresh", autospec=True)
     def test_execute_does_not_refresh_again_once_completed(
         self, mock_trigger_dataset_refresh, mock_get_refresh_history
     ):
         mock_get_refresh_history.return_value = [previous_refresh(PowerBIDatasetRefreshStatus.COMPLETED)]
         operator = PowerBIDatasetRefreshOperator(**CONFIG)
         context = {
-            "ti": MagicMock(),
+            "ti": MagicMock(spec=TaskInstance),
             "task_state_store": TaskStateStore(**{REFRESH_ID_KEY: PREVIOUS_REFRESH_REQUEST_ID}),
         }
 
@@ -386,22 +394,26 @@ class TestPowerBIDatasetRefreshOperator:
             pytest.param([], id="no-longer-in-history"),
         ],
     )
-    @mock.patch.object(PowerBIHook, "get_refresh_history")
-    @mock.patch.object(PowerBIHook, "trigger_dataset_refresh", return_value=NEW_REFRESH_REQUEST_ID)
+    @mock.patch.object(PowerBIHook, "get_refresh_history", autospec=True)
+    @mock.patch.object(
+        PowerBIHook, "trigger_dataset_refresh", return_value=NEW_REFRESH_REQUEST_ID, autospec=True
+    )
     def test_execute_starts_new_refresh_when_previous_cannot_be_resumed(
         self, mock_trigger_dataset_refresh, mock_get_refresh_history, refresh_history
     ):
         mock_get_refresh_history.return_value = refresh_history
         operator = PowerBIDatasetRefreshOperator(**CONFIG)
         task_state_store = TaskStateStore(**{REFRESH_ID_KEY: PREVIOUS_REFRESH_REQUEST_ID})
-        context = {"ti": MagicMock(), "task_state_store": task_state_store}
+        context = {"ti": MagicMock(spec=TaskInstance), "task_state_store": task_state_store}
 
         with pytest.raises(TaskDeferred) as exc:
             operator.execute(context)
 
         mock_trigger_dataset_refresh.assert_called_once()
         assert exc.value.trigger.dataset_refresh_id == NEW_REFRESH_REQUEST_ID
-        assert task_state_store.values == {REFRESH_ID_KEY: NEW_REFRESH_REQUEST_ID}
+        assert drop_reserved_task_state_keys(task_state_store.values) == {
+            REFRESH_ID_KEY: NEW_REFRESH_REQUEST_ID
+        }
 
     @pytest.mark.skipif(not AIRFLOW_V_3_3_PLUS, reason="The task state store arrived in Airflow 3.3")
     @pytest.mark.parametrize(
@@ -449,10 +461,14 @@ class TestPowerBIDatasetRefreshOperator:
             mock_trigger_dataset_refresh.assert_awaited_once_with(
                 operator.hook, dataset_id=DATASET_ID, group_id=GROUP_ID, request_body=REQUEST_BODY
             )
-            assert task_state_store.values == {REFRESH_ID_KEY: NEW_REFRESH_REQUEST_ID}
+            assert drop_reserved_task_state_keys(task_state_store.values) == {
+                REFRESH_ID_KEY: NEW_REFRESH_REQUEST_ID
+            }
         else:
             mock_trigger_dataset_refresh.assert_not_awaited()
-            assert task_state_store.values == {REFRESH_ID_KEY: PREVIOUS_REFRESH_REQUEST_ID}
+            assert drop_reserved_task_state_keys(task_state_store.values) == {
+                REFRESH_ID_KEY: PREVIOUS_REFRESH_REQUEST_ID
+            }
         assert mock_run.await_count == 3
         mock_run.assert_awaited_with(
             operator.hook,
@@ -495,7 +511,9 @@ class TestPowerBIDatasetRefreshOperator:
 
         mock_trigger_dataset_refresh.assert_not_awaited()
         mock_cancel_dataset_refresh.assert_not_awaited()
-        assert task_state_store.values == {REFRESH_ID_KEY: PREVIOUS_REFRESH_REQUEST_ID}
+        assert drop_reserved_task_state_keys(task_state_store.values) == {
+            REFRESH_ID_KEY: PREVIOUS_REFRESH_REQUEST_ID
+        }
 
     def test_durable_is_named_on_init_rather_than_left_to_kwargs(self):
         """Below 3.3 the compat ResumableJobMixin.__init__ has no `_apply_defaults` wrapper, so
@@ -528,14 +546,16 @@ class TestPowerBIDatasetRefreshOperator:
             ):
                 PowerBIDatasetRefreshOperator(**CONFIG)
 
-    @mock.patch.object(PowerBIHook, "trigger_dataset_refresh", return_value=NEW_REFRESH_REQUEST_ID)
+    @mock.patch.object(
+        PowerBIHook, "trigger_dataset_refresh", return_value=NEW_REFRESH_REQUEST_ID, autospec=True
+    )
     def test_execute_not_durable_defers_to_the_trigger_that_starts_the_refresh(
         self, mock_trigger_dataset_refresh
     ):
         """Without durable execution the worker never talks to Power BI, as before the operator was durable."""
         operator = PowerBIDatasetRefreshOperator(**CONFIG, durable=False)
         task_state_store = TaskStateStore(**{REFRESH_ID_KEY: PREVIOUS_REFRESH_REQUEST_ID})
-        context = {"ti": MagicMock(), "task_state_store": task_state_store}
+        context = {"ti": MagicMock(spec=TaskInstance), "task_state_store": task_state_store}
 
         with pytest.raises(TaskDeferred) as exc:
             operator.execute(context)
@@ -548,10 +568,14 @@ class TestPowerBIDatasetRefreshOperator:
         assert exc.value.trigger.wait_for_termination is False
         assert exc.value.trigger.cancel_on_error is True
         assert exc.value.method_name == "handle_refresh"
-        assert task_state_store.values == {REFRESH_ID_KEY: PREVIOUS_REFRESH_REQUEST_ID}
+        assert drop_reserved_task_state_keys(task_state_store.values) == {
+            REFRESH_ID_KEY: PREVIOUS_REFRESH_REQUEST_ID
+        }
 
-    @mock.patch.object(PowerBIHook, "get_refresh_details_by_refresh_id")
-    @mock.patch.object(PowerBIHook, "trigger_dataset_refresh", return_value=NEW_REFRESH_REQUEST_ID)
+    @mock.patch.object(PowerBIHook, "get_refresh_details_by_refresh_id", autospec=True)
+    @mock.patch.object(
+        PowerBIHook, "trigger_dataset_refresh", return_value=NEW_REFRESH_REQUEST_ID, autospec=True
+    )
     def test_execute_not_durable_full_lifecycle(
         self, mock_trigger_dataset_refresh, mock_get_refresh_details_by_refresh_id
     ):
@@ -561,7 +585,7 @@ class TestPowerBIDatasetRefreshOperator:
             PowerBIDatasetRefreshFields.ERROR.value: None,
         }
         operator = PowerBIDatasetRefreshOperator(**CONFIG, durable=False)
-        context = {"ti": MagicMock(), "task_state_store": TaskStateStore()}
+        context = {"ti": MagicMock(spec=TaskInstance), "task_state_store": TaskStateStore()}
 
         with pytest.raises(TaskDeferred) as started:
             operator.execute(context)
@@ -575,7 +599,7 @@ class TestPowerBIDatasetRefreshOperator:
         )
 
         mock_trigger_dataset_refresh.assert_called_once_with(
-            dataset_id=DATASET_ID, group_id=GROUP_ID, request_body=REQUEST_BODY
+            mock.ANY, dataset_id=DATASET_ID, group_id=GROUP_ID, request_body=REQUEST_BODY
         )
         assert started_event.payload["dataset_refresh_id"] == NEW_REFRESH_REQUEST_ID
         assert polled.value.trigger.dataset_refresh_id == NEW_REFRESH_REQUEST_ID
@@ -587,11 +611,13 @@ class TestPowerBIDatasetRefreshOperator:
                 key=f"{TASK_ID}.powerbi_dataset_refresh_status", value=PowerBIDatasetRefreshStatus.COMPLETED
             ),
         ]
-        assert context["task_state_store"].values == {}
+        assert drop_reserved_task_state_keys(context["task_state_store"].values) == {}
 
     @pytest.mark.skipif(not AIRFLOW_V_3_3_PLUS, reason="The worker starts the refresh only from Airflow 3.3")
-    @mock.patch.object(PowerBIHook, "get_refresh_details_by_refresh_id")
-    @mock.patch.object(PowerBIHook, "trigger_dataset_refresh", return_value=NEW_REFRESH_REQUEST_ID)
+    @mock.patch.object(PowerBIHook, "get_refresh_details_by_refresh_id", autospec=True)
+    @mock.patch.object(
+        PowerBIHook, "trigger_dataset_refresh", return_value=NEW_REFRESH_REQUEST_ID, autospec=True
+    )
     def test_execute_operator_wait_for_completion_full_lifecycle(
         self, mock_trigger_dataset_refresh, mock_get_refresh_details_by_refresh_id
     ):
@@ -608,7 +634,7 @@ class TestPowerBIDatasetRefreshOperator:
         ]
         operator = PowerBIDatasetRefreshOperator(**CONFIG)
 
-        context = {"ti": MagicMock(), "task_state_store": TaskStateStore()}
+        context = {"ti": MagicMock(spec=TaskInstance), "task_state_store": TaskStateStore()}
 
         with pytest.raises(TaskDeferred) as exc:
             operator.execute(context)
@@ -616,7 +642,7 @@ class TestPowerBIDatasetRefreshOperator:
 
         assert getattr(operator, exc.value.method_name)(context=context, event=events[0].payload) is None
         mock_trigger_dataset_refresh.assert_called_once_with(
-            dataset_id=DATASET_ID, group_id=GROUP_ID, request_body=REQUEST_BODY
+            mock.ANY, dataset_id=DATASET_ID, group_id=GROUP_ID, request_body=REQUEST_BODY
         )
         assert mock_get_refresh_details_by_refresh_id.call_count == 2
         assert [event.payload for event in events] == [

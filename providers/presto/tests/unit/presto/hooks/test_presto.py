@@ -20,9 +20,10 @@ from __future__ import annotations
 import json
 import re
 from unittest import mock
-from unittest.mock import patch
+from unittest.mock import ANY, patch
 
 import pytest
+from prestodb.dbapi import Connection as PrestoConnection, Cursor
 from prestodb.transaction import IsolationLevel
 
 from airflow.models import Connection
@@ -59,9 +60,9 @@ def test_generate_airflow_presto_client_info_header():
 
 
 class TestPrestoHookConn:
-    @patch("airflow.providers.presto.hooks.presto.prestodb.auth.BasicAuthentication")
-    @patch("airflow.providers.presto.hooks.presto.prestodb.dbapi.connect")
-    @patch("airflow.providers.presto.hooks.presto.PrestoHook.get_connection")
+    @patch("airflow.providers.presto.hooks.presto.prestodb.auth.BasicAuthentication", autospec=True)
+    @patch("airflow.providers.presto.hooks.presto.prestodb.dbapi.connect", autospec=True)
+    @patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
     def test_get_conn_basic_auth(self, mock_get_connection, mock_connect, mock_basic_auth):
         mock_get_connection.return_value = Connection(
             login="login", password="password", host="host", schema="hive"
@@ -83,7 +84,7 @@ class TestPrestoHookConn:
         mock_basic_auth.assert_called_once_with("login", "password")
         assert mock_connect.return_value == conn
 
-    @patch("airflow.providers.presto.hooks.presto.PrestoHook.get_connection")
+    @patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
     def test_get_conn_invalid_auth(self, mock_get_connection):
         mock_get_connection.return_value = Connection(
             login="login",
@@ -97,9 +98,9 @@ class TestPrestoHookConn:
         ):
             PrestoHook().get_conn()
 
-    @patch("airflow.providers.presto.hooks.presto.prestodb.auth.KerberosAuthentication")
-    @patch("airflow.providers.presto.hooks.presto.prestodb.dbapi.connect")
-    @patch("airflow.providers.presto.hooks.presto.PrestoHook.get_connection")
+    @patch("airflow.providers.presto.hooks.presto.prestodb.auth.KerberosAuthentication", autospec=True)
+    @patch("airflow.providers.presto.hooks.presto.prestodb.dbapi.connect", autospec=True)
+    @patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
     def test_get_conn_kerberos_auth(self, mock_get_connection, mock_connect, mock_auth):
         mock_get_connection.return_value = Connection(
             login="login",
@@ -147,10 +148,10 @@ class TestPrestoHookConn:
         )
         assert mock_connect.return_value == conn
 
-    @patch("airflow.providers.presto.hooks.presto.generate_presto_client_info")
-    @patch("airflow.providers.presto.hooks.presto.prestodb.auth.BasicAuthentication")
-    @patch("airflow.providers.presto.hooks.presto.prestodb.dbapi.connect")
-    @patch("airflow.providers.presto.hooks.presto.PrestoHook.get_connection")
+    @patch("airflow.providers.presto.hooks.presto.generate_presto_client_info", autospec=True)
+    @patch("airflow.providers.presto.hooks.presto.prestodb.auth.BasicAuthentication", autospec=True)
+    @patch("airflow.providers.presto.hooks.presto.prestodb.dbapi.connect", autospec=True)
+    @patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
     def test_http_headers(
         self,
         mock_get_connection,
@@ -204,8 +205,10 @@ class TestPrestoHookConn:
         ],
     )
     def test_get_conn_verify(self, current_verify, expected_verify):
-        patcher_connect = patch("airflow.providers.presto.hooks.presto.prestodb.dbapi.connect")
-        patcher_get_connections = patch("airflow.providers.presto.hooks.presto.PrestoHook.get_connection")
+        patcher_connect = patch("airflow.providers.presto.hooks.presto.prestodb.dbapi.connect", autospec=True)
+        patcher_get_connections = patch(
+            "airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True
+        )
 
         with patcher_connect as mock_connect, patcher_get_connections as mock_get_connection:
             mock_get_connection.return_value = Connection(
@@ -221,8 +224,8 @@ class TestPrestoHookConn:
 
 class TestPrestoHook:
     def setup_method(self):
-        self.cur = mock.MagicMock(rowcount=0)
-        self.conn = mock.MagicMock()
+        self.cur = mock.MagicMock(spec=Cursor, rowcount=0)
+        self.conn = mock.MagicMock(spec=PrestoConnection)
         self.conn.cursor.return_value = self.cur
         conn = self.conn
 
@@ -236,16 +239,18 @@ class TestPrestoHook:
                 return IsolationLevel.READ_COMMITTED
 
         self.db_hook = UnitTestPrestoHook()
-        self.db_hook.get_connection = mock.Mock(return_value=Connection(conn_type="presto"))
+        self.db_hook.get_connection = mock.create_autospec(
+            self.db_hook.get_connection, return_value=Connection(conn_type="presto")
+        )
 
-    @patch("airflow.providers.common.sql.hooks.sql.DbApiHook.insert_rows")
+    @patch("airflow.providers.common.sql.hooks.sql.DbApiHook.insert_rows", autospec=True)
     def test_insert_rows(self, mock_insert_rows):
         table = "table"
         rows = [("hello",), ("world",)]
         target_fields = None
         commit_every = 10
         self.db_hook.insert_rows(table, rows, target_fields, commit_every)
-        mock_insert_rows.assert_called_once_with(table, rows, None, 10)
+        mock_insert_rows.assert_called_once_with(ANY, table, rows, None, 10)
 
     def test_get_first_record(self):
         statement = "SQL"
@@ -299,7 +304,7 @@ class TestPrestoHook:
         assert self.db_hook._serialize_cell("foo", None) == "foo"
         assert self.db_hook._serialize_cell(1, None) == 1
 
-    @patch("airflow.providers.common.sql.hooks.sql.send_sql_hook_lineage")
+    @patch("airflow.providers.common.sql.hooks.sql.send_sql_hook_lineage", autospec=True)
     def test_run_hook_lineage(self, mock_send_lineage):
         statement = "SELECT 1"
         self.cur.fetchall.return_value = []
@@ -313,7 +318,7 @@ class TestPrestoHook:
         assert call_kw["sql_parameters"] is None
         assert call_kw["cur"] is self.cur
 
-    @patch("airflow.providers.common.sql.hooks.sql.send_sql_hook_lineage")
+    @patch("airflow.providers.common.sql.hooks.sql.send_sql_hook_lineage", autospec=True)
     def test_insert_rows_hook_lineage(self, mock_send_lineage):
         table = "table"
         rows = [("hello",), ("world",)]
@@ -326,8 +331,8 @@ class TestPrestoHook:
         assert call_kw["sql"] == "INSERT INTO table  VALUES (?)"
         assert call_kw["row_count"] == 2
 
-    @patch("airflow.providers.common.sql.hooks.sql.send_sql_hook_lineage")
-    @patch("airflow.providers.common.sql.hooks.sql.DbApiHook._get_pandas_df")
+    @patch("airflow.providers.common.sql.hooks.sql.send_sql_hook_lineage", autospec=True)
+    @patch("airflow.providers.common.sql.hooks.sql.DbApiHook._get_pandas_df", autospec=True)
     def test_get_df_hook_lineage(self, mock_get_pandas_df, mock_send_lineage):
         sql = "SELECT 1"
         parameters = ("x",)
@@ -339,8 +344,8 @@ class TestPrestoHook:
         assert call_kw["sql"] == sql
         assert call_kw["sql_parameters"] == parameters
 
-    @patch("airflow.providers.common.sql.hooks.sql.send_sql_hook_lineage")
-    @patch("airflow.providers.common.sql.hooks.sql.DbApiHook._get_pandas_df_by_chunks")
+    @patch("airflow.providers.common.sql.hooks.sql.send_sql_hook_lineage", autospec=True)
+    @patch("airflow.providers.common.sql.hooks.sql.DbApiHook._get_pandas_df_by_chunks", autospec=True)
     def test_get_df_by_chunks_hook_lineage(self, mock_get_pandas_df_by_chunks, mock_send_lineage):
         sql = "SELECT 1"
         parameters = ("x",)

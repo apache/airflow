@@ -100,6 +100,9 @@ it reads the effective policy back and destroys the sandbox unless it admits
 exactly the requested hosts, comes from the sandbox rather than a gateway-wide
 policy, keeps Landlock at ``hard_requirement``, and has neither
 ``proposal_approval_mode=auto`` nor agent policy proposals enabled at any scope.
+``SandboxSpec.env`` is part of the create request, so it has already reached the gateway
+when the policy is read back; if the policy differs, the sandbox is destroyed and the task
+fails, but ``env`` was sent.
 Auto-approval is refused because OpenShell turns a denied connection into a
 proposed allow rule and, in that mode, approves it without review. The same
 check runs before every command and file operation and after each one that

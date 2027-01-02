@@ -22,6 +22,7 @@ from airflow.models import Connection
 from airflow.providers.cohere.hooks.cohere import (
     CohereHook,
 )
+from airflow.providers.common.compat.sdk import BaseHook
 
 
 class TestCohereHook:
@@ -35,14 +36,16 @@ class TestCohereHook:
         timeout = 150
         with (
             patch.object(
-                CohereHook,
+                BaseHook,
                 "get_connection",
+                autospec=True,
                 return_value=Connection(conn_type="cohere", password=api_key, host=base_url),
-            ),
-            patch("cohere.ClientV2") as client,
+            ) as get_connection,
+            patch("cohere.ClientV2", autospec=True) as client,
         ):
             hook = CohereHook(timeout=timeout)
             _ = hook.get_conn()
+            get_connection.assert_called_once_with("cohere_default")
             client.assert_called_once_with(api_key=api_key, timeout=timeout, base_url=base_url)
 
     @patch.object(CohereHook, "get_conn", autospec=True)

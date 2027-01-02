@@ -103,11 +103,12 @@ internal class ArgValuesTest {
 
         override fun setXCom(
           key: String,
-          value: Any,
+          value: Any?,
           dagId: String,
           taskId: String,
           runId: String,
           mapIndex: Int,
+          dagResult: Boolean,
         ): Unit = throw NotImplementedError()
 
         override fun getTaskStateStore(

@@ -181,7 +181,7 @@ def warn(msg: str) -> None:
 
 
 def parse_updated_at(value: str) -> datetime:
-    return datetime.fromisoformat(value.replace("Z", "+00:00"))
+    return datetime.fromisoformat(value)
 
 
 def classify(

@@ -48,6 +48,25 @@ const node = (label: string) =>
     (item) => item.querySelector('[data-part="branch-text"], [data-part="item-text"]')?.textContent === label,
   );
 
+// happy-dom does not resolve Chakra's CSS variables, so inspect the winning rule for the selected
+// state instead of the computed colour.
+const selectedStateRule = (element: Element | null | undefined) => {
+  if (element === null || element === undefined) {
+    return undefined;
+  }
+
+  const classNames = [...element.classList];
+
+  return [...document.styleSheets]
+    .flatMap((sheet) => [...sheet.cssRules])
+    .map((rule) => rule.cssText)
+    .reverse()
+    .find(
+      (text) =>
+        text.includes("data-selected") && classNames.some((className) => text.includes(`.${className}:is(`)),
+    );
+};
+
 it.each([
   {
     bundleName: "dags-folder",
@@ -311,7 +330,7 @@ describe("DagFolderTree (multiple bundles)", () => {
     );
 
     expect(teamANodes).toHaveLength(2);
-    expect(teamANodes.map((item) => item.getAttribute("data-value"))).toEqual([
+    expect(teamANodes.map((item) => item.dataset.value)).toEqual([
       "folder:analytics:team_a",
       "folder:ml:team_a",
     ]);
@@ -333,7 +352,7 @@ describe("DagFolderTree (multiple bundles)", () => {
     // ``etl`` exists in both bundles; only the one under ``ml`` is selected.
     const selected = nodes().filter((item) => item.getAttribute("aria-selected") === "true");
 
-    expect(selected.map((item) => item.getAttribute("data-value"))).toEqual(["folder:ml:team_a/etl"]);
+    expect(selected.map((item) => item.dataset.value)).toEqual(["folder:ml:team_a/etl"]);
   });
 
   it("expands down to the selected folder once folders finish loading", () => {
@@ -350,7 +369,7 @@ describe("DagFolderTree (multiple bundles)", () => {
     // ``etl`` exists in both bundles; the one under ``ml`` is the one revealed and selected.
     const selected = nodes().filter((item) => item.getAttribute("aria-selected") === "true");
 
-    expect(selected.map((item) => item.getAttribute("data-value"))).toEqual(["folder:ml:team_a/etl"]);
+    expect(selected.map((item) => item.dataset.value)).toEqual(["folder:ml:team_a/etl"]);
   });
 
   it("keeps a selected bundle collapsed when the folder parameter is empty", () => {
@@ -376,6 +395,40 @@ describe("DagFolderTree (multiple bundles)", () => {
     expect(node("analytics")).toHaveAttribute("aria-selected", "true");
     expect(node("ml")).toHaveAttribute("aria-selected", "false");
   });
+
+  it("highlights the selected bundle row so it stands out from the panel background", () => {
+    render(
+      <DagFolderTree
+        folders={MULTI_BUNDLE}
+        onSelectFolder={vi.fn()}
+        selectedBundle="analytics"
+        selectedFolder={undefined}
+      />,
+      { wrapper: BaseWrapper },
+    );
+
+    const rule = selectedStateRule(node("analytics")?.querySelector('[data-part="branch-control"]'));
+
+    expect(rule).toContain("var(--chakra-colors-blue-subtle)");
+    expect(rule).toContain("font-weight");
+  });
+});
+
+it("highlights the selected folder row so it stands out from the panel background", () => {
+  render(
+    <DagFolderTree
+      folders={SINGLE_BUNDLE}
+      onSelectFolder={vi.fn()}
+      selectedBundle={undefined}
+      selectedFolder="team_a/etl"
+    />,
+    { wrapper: BaseWrapper },
+  );
+
+  const rule = selectedStateRule(node("etl"));
+
+  expect(rule).toContain("var(--chakra-colors-blue-subtle)");
+  expect(rule).toContain("font-weight");
 });
 
 it("selects the correct bundle when names and folder paths contain colons", async () => {
@@ -425,4 +478,29 @@ it("reveals the selected folder when bundle and folder names contain pipes", asy
 
   expect(node("b|c")).toHaveAttribute("aria-selected", "true");
   await waitFor(() => expect(screen.getByTitle("b|c")).toBeVisible());
+});
+
+it("shows and selects a root-only bundle alongside a bundle with folders", async () => {
+  const onSelectFolder = vi.fn();
+
+  render(
+    <DagFolderTree
+      folders={[
+        { bundle_name: "bundle_a", folder: "team_a/etl" },
+        { bundle_name: "bundle_b", folder: "" },
+      ]}
+      onSelectFolder={onSelectFolder}
+      selectedBundle={undefined}
+      selectedFolder={undefined}
+    />,
+    { wrapper: BaseWrapper },
+  );
+
+  expect(node("bundle_a")).toHaveAttribute("aria-expanded", "false");
+  expect(node("bundle_b")).not.toHaveAttribute("aria-expanded");
+
+  fireEvent.click(screen.getByTitle("bundle_b"), { button: 0 });
+  await waitFor(() =>
+    expect(onSelectFolder).toHaveBeenCalledWith({ bundleName: "bundle_b", folder: undefined }),
+  );
 });

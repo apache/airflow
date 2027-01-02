@@ -32,7 +32,7 @@ import time
 from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
 from multiprocessing import cpu_count
-from typing import TYPE_CHECKING, Any, ClassVar, TypeAlias
+from typing import TYPE_CHECKING, Any, ClassVar
 
 from celery import states as celery_states
 
@@ -40,7 +40,7 @@ from airflow.executors.base_executor import BaseExecutor
 from airflow.providers.celery.executors import (
     celery_executor_utils as _celery_executor_utils,  # noqa: F401 # Needed to register Celery tasks at worker startup, see #63043.
 )
-from airflow.providers.celery.version_compat import AIRFLOW_V_3_2_PLUS, AIRFLOW_V_3_4_PLUS
+from airflow.providers.celery.version_compat import AIRFLOW_V_3_2_PLUS, AIRFLOW_V_3_3_PLUS, AIRFLOW_V_3_4_PLUS
 from airflow.providers.common.compat.sdk import AirflowTaskTimeout, Stats
 from airflow.utils.helpers import prune_dict
 from airflow.utils.state import TaskInstanceState
@@ -48,7 +48,9 @@ from airflow.utils.state import TaskInstanceState
 if AIRFLOW_V_3_4_PLUS:
     from airflow.executors.workloads.base import WorkloadType
 
-    _SUPPORTED_WORKLOAD_TYPES = frozenset({WorkloadType.EXECUTE_TASK, WorkloadType.EXECUTE_CALLBACK})
+    _SUPPORTED_WORKLOAD_TYPES = frozenset(
+        {WorkloadType.EXECUTE_TASK, WorkloadType.EXECUTE_CALLBACK, WorkloadType.TEST_CONNECTION}
+    )
 
 log = logging.getLogger(__name__)
 
@@ -63,21 +65,10 @@ if TYPE_CHECKING:
 
     from airflow.cli.cli_config import GroupCommand
     from airflow.executors import workloads
+    from airflow.executors.workloads.types import WorkloadKey, WorkloadState
+    from airflow.models.callback import ExecutorCallback
     from airflow.models.taskinstance import TaskInstance
-    from airflow.models.taskinstancekey import TaskInstanceKey
     from airflow.providers.celery.executors.celery_executor_utils import TaskTuple, WorkloadInCelery
-
-    if AIRFLOW_V_3_2_PLUS:
-        from airflow.executors.workloads.types import (
-            WorkloadKey as _WorkloadKey,
-            WorkloadState as _WorkloadState,
-        )
-
-        WorkloadKey: TypeAlias = _WorkloadKey
-        WorkloadState: TypeAlias = _WorkloadState
-    else:
-        WorkloadKey: TypeAlias = TaskInstanceKey  # type: ignore[no-redef, misc]
-        WorkloadState: TypeAlias = TaskInstanceState  # type: ignore[no-redef, misc]
 
 
 # PEP562
@@ -102,7 +93,8 @@ class CeleryExecutor(BaseExecutor):
     """
     CeleryExecutor is recommended for production use of Airflow.
 
-    It allows distributing the execution of workloads (task instances and callbacks) to multiple worker nodes.
+    It allows distributing the execution of workloads (task instances, callbacks and connection tests) to
+    multiple worker nodes.
 
     Celery is a simple, flexible and reliable distributed system to process
     vast amounts of messages, while providing operations with the tools
@@ -115,6 +107,7 @@ class CeleryExecutor(BaseExecutor):
         supported_workload_types: frozenset[WorkloadType] = _SUPPORTED_WORKLOAD_TYPES
     else:
         supports_callbacks: bool = True
+        supports_connection_test: bool = True
     sentry_integration: str = "sentry_sdk.integrations.celery.CeleryIntegration"
     pre_assigns_external_executor_id: ClassVar[bool] = True
 
@@ -155,6 +148,8 @@ class CeleryExecutor(BaseExecutor):
 
         self.bulk_state_fetcher = BulkStateFetcher(self._sync_parallelism, celery_app=self.celery_app)
         self.workloads: dict[WorkloadKey, AsyncResult] = {}
+        # time.monotonic() value after which a sent connection test is dropped, see _expire_connection_tests.
+        self.connection_test_deadlines: dict[WorkloadKey, float] = {}
         self.workload_publish_retries: Counter[WorkloadKey] = Counter()
         self.workload_publish_max_retries = self.conf.getint("celery", "task_publish_max_retries", fallback=3)
 
@@ -182,6 +177,8 @@ class CeleryExecutor(BaseExecutor):
 
         if AIRFLOW_V_3_2_PLUS:
             from airflow.executors.workloads import ExecuteCallback
+        if AIRFLOW_V_3_3_PLUS:
+            from airflow.executors.workloads import TestConnection
 
         workloads_to_be_sent: list[WorkloadInCelery] = []
         for workload in workload_items:
@@ -194,10 +191,30 @@ class CeleryExecutor(BaseExecutor):
                 if isinstance(workload.callback.data, dict) and "queue" in workload.callback.data:
                     queue = workload.callback.data["queue"]
                 workloads_to_be_sent.append((workload.callback.key, workload, queue, self.team_name))
+            elif AIRFLOW_V_3_3_PLUS and isinstance(workload, TestConnection):
+                queue = workload.queue or self.conf.get_mandatory_value("operators", "default_queue")
+                workloads_to_be_sent.append((workload.key, workload, queue, self.team_name))
             else:
                 raise ValueError(f"{type(self)}._process_workloads cannot handle {type(workload)}")
 
         self._send_workloads(workloads_to_be_sent)
+
+        if AIRFLOW_V_3_3_PLUS:
+            for workload in workload_items:
+                if isinstance(workload, TestConnection) and workload.key in self.workloads:
+                    self.connection_test_deadlines[workload.key] = (
+                        time.monotonic() + self._connection_test_max_lifetime(workload.timeout)
+                    )
+
+    @staticmethod
+    def _connection_test_max_lifetime(timeout: int) -> int:
+        """
+        Return how many seconds after sending it a connection test can still be active.
+
+        The scheduler reaps a test that stays in one state for the timeout plus a grace period. That clock
+        restarts when the test goes from queued to running, so a healthy test can take up to twice as long.
+        """
+        return 2 * (timeout + max(30, timeout // 2))
 
     def _send_workloads(self, workload_tuples_to_send: Sequence[WorkloadInCelery]):
         # Celery state queries will be stuck if we do not use one same backend
@@ -224,15 +241,16 @@ class CeleryExecutor(BaseExecutor):
                     self.workload_publish_retries[key] = retries + 1
                     continue
             if AIRFLOW_V_3_4_PLUS:
-                if key in self.executor_queues.get(WorkloadType.EXECUTE_TASK, {}):
-                    self.executor_queues[WorkloadType.EXECUTE_TASK].pop(key)
-                else:
-                    self.executor_queues[WorkloadType.EXECUTE_CALLBACK].pop(key, None)
+                for queue in self.executor_queues.values():
+                    if queue.pop(key, None) is not None:
+                        break
             else:
                 if key in self.queued_tasks:
                     self.queued_tasks.pop(key)
-                else:
-                    self.queued_callbacks.pop(key, None)
+                elif key in self.queued_callbacks:
+                    self.queued_callbacks.pop(key)
+                elif AIRFLOW_V_3_3_PLUS and key in self.queued_connection_tests:  # type: ignore[attr-defined]
+                    self.queued_connection_tests.pop(key)  # type: ignore[attr-defined]
             self.workload_publish_retries.pop(key, None)
             if isinstance(result, ExceptionWithTraceback):
                 self.log.error("%s: %s\n%s\n", CELERY_SEND_ERR_MSG_HEADER, result.exception, result.traceback)
@@ -272,6 +290,21 @@ class CeleryExecutor(BaseExecutor):
             self.log.debug("No workload to query celery, skipping sync")
             return
         self.update_all_workload_states()
+        self._expire_connection_tests()
+
+    def _expire_connection_tests(self) -> None:
+        """
+        Drop connection tests that no worker finished in time.
+
+        Any scheduler can reap a stale connection test, but it only cleans up its own executor. Celery
+        reports a message that is never consumed as PENDING forever, so without this the executor that sent
+        the test would keep its slot occupied until the scheduler restarts.
+        """
+        now = time.monotonic()
+        for key, deadline in list(self.connection_test_deadlines.items()):
+            if now >= deadline:
+                self.log.warning("Connection test %s did not finish in time, revoking it", key)
+                self.fail_connection_test(key)
 
     def debug_dump(self) -> None:
         """Debug dump; called in response to SIGUSR2 by the scheduler."""
@@ -296,6 +329,7 @@ class CeleryExecutor(BaseExecutor):
     def change_state(self, key: WorkloadKey, state: WorkloadState, info=None, remove_running=True) -> None:
         super().change_state(key, state, info, remove_running=remove_running)
         self.workloads.pop(key, None)
+        self.connection_test_deadlines.pop(key, None)
 
     def update_task_state(self, key: WorkloadKey, state: str, info: Any) -> None:
         """Update state of a single workload."""
@@ -313,10 +347,19 @@ class CeleryExecutor(BaseExecutor):
 
     def end(self, synchronous: bool = False) -> None:
         if synchronous:
-            while any(
-                workload.state not in celery_states.READY_STATES for workload in self.workloads.values()
-            ):
-                time.sleep(5)
+            # Stop polling a workload once it has reached a ready state, so a result that expires
+            # later cannot turn it back into PENDING. A workload missing from the fetched states
+            # (a failed fetch) is still waited for.
+            pending = list(self.workloads.values())
+            while pending:
+                states = self.bulk_state_fetcher.get_many(pending)
+                pending = [
+                    result
+                    for result in pending
+                    if states.get(result.task_id, (None, None))[0] not in celery_states.READY_STATES
+                ]
+                if pending:
+                    time.sleep(5)
         self.sync()
 
     def terminate(self):
@@ -363,10 +406,6 @@ class CeleryExecutor(BaseExecutor):
         for celery_task_id, (state, info) in states_by_celery_task_id.items():
             result, ti = celery_tasks[celery_task_id]
             result.backend = cached_celery_backend
-            if isinstance(result.result, BaseException):
-                # Log the exception we got from the remote end
-                e = result.result
-                self.log.warning("Task %s failed with error", ti.key, exc_info=e)
 
             # Set the correct elements of the state dicts, then update this
             # like we just queried it.
@@ -384,19 +423,32 @@ class CeleryExecutor(BaseExecutor):
 
         return not_adopted_tis
 
+    def fail_connection_test(self, key) -> None:
+        self.connection_test_deadlines.pop(key, None)
+        self._revoke_celery_result(key, f"connection test {key}")
+        super().fail_connection_test(key)
+
     def revoke_task(self, *, ti: TaskInstance):
         key = self.get_task_key(ti) if self.supports_task_instance_uuid else ti.key
+        self._revoke_celery_result(key, f"task instance {ti.key}")
+        if AIRFLOW_V_3_4_PLUS:
+            self.executor_queues[WorkloadType.EXECUTE_TASK].pop(key, None)
+        else:
+            self.queued_tasks.pop(key, None)
+
+    def revoke_callback(self, *, callback: ExecutorCallback):
+        key = callback.key
+        self._revoke_celery_result(key, f"callback {key}")
+        self.executor_queues[WorkloadType.EXECUTE_CALLBACK].pop(key, None)
+
+    def _revoke_celery_result(self, key: WorkloadKey, description: str) -> None:
         celery_async_result = self.workloads.pop(key, None)
         if celery_async_result:
             try:
                 self.celery_app.control.revoke(celery_async_result.task_id)
             except Exception:
-                self.log.exception("Error revoking task instance %s from celery", ti.key)
+                self.log.exception("Error revoking %s from celery", description)
         self.running.discard(key)
-        if AIRFLOW_V_3_4_PLUS:
-            self.executor_queues[WorkloadType.EXECUTE_TASK].pop(key, None)
-        else:
-            self.queued_tasks.pop(key, None)
 
     @staticmethod
     def get_cli_commands() -> list[GroupCommand]:

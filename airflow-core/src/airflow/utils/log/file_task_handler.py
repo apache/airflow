@@ -23,6 +23,7 @@ import heapq
 import io
 import logging
 import os
+from collections import OrderedDict
 from collections.abc import Generator, Iterator
 from contextlib import suppress
 from datetime import datetime
@@ -69,6 +70,8 @@ Assuming 50 characters per line, an offset of 10,000,000 can represent approxima
 """
 HEAP_DUMP_SIZE = 5000
 HALF_HEAP_DUMP_SIZE = HEAP_DUMP_SIZE // 2
+RECENT_LINES_MAX = 10000
+"""How many of the last timestamped lines are kept to find their copies, which come soon after: same time."""
 
 StructuredLogStream: TypeAlias = Generator["StructuredLogMessage", None, None]
 """Structured log stream, containing structured log messages."""
@@ -144,13 +147,15 @@ class LogType(str, Enum):
     WORKER = "worker"
 
 
-def _fetch_logs_from_service(url: str, log_relative_path: str) -> Response:
+def fetch_logs_from_service(
+    url: str, log_relative_path: str, headers: dict[str, str] | None = None, timeout: float | None = None
+) -> Response:
     # Import occurs in function scope for perf. Ref: https://github.com/apache/airflow/pull/21438
     import requests
 
     from airflow.api_fastapi.auth.tokens import JWTGenerator, get_signing_key
 
-    timeout = conf.getint("api", "log_fetch_timeout_sec", fallback=None)
+    timeout = timeout or conf.getint("api", "log_fetch_timeout_sec", fallback=None)
     generator = JWTGenerator(
         secret_key=get_signing_key("api", "secret_key"),
         # Since we are using a secret key, we need to be explicit about the algorithm here too
@@ -165,7 +170,7 @@ def _fetch_logs_from_service(url: str, log_relative_path: str) -> Response:
     response = requests.get(
         url,
         timeout=timeout,
-        headers={"Authorization": generator.generate({"filename": log_relative_path})},
+        headers={**(headers or {}), "Authorization": generator.generate({"filename": log_relative_path})},
         stream=True,
     )
     response.encoding = "utf-8"
@@ -179,6 +184,31 @@ if not _parse_timestamp:
     def _parse_timestamp(line: str):
         timestamp_str, _ = line.split(" ", 1)
         return pendulum.parse(timestamp_str.strip("[]"))
+
+
+def get_log_server_url(hostname: str, log_relative_path: str, log_type: LogType | None = None) -> str:
+    """Return the URL of a log on a triggerer's log server, or a worker's for any other ``log_type``."""
+    if log_type == LogType.TRIGGER:
+        config_key = "trigger_log_server_port"
+        deprecated_config_key = "triggerer_log_server_port"
+        if (
+            conf.get("logging", config_key, fallback=None) is None
+            and conf.get("logging", deprecated_config_key, fallback=None) is not None
+        ):
+            logger.warning(
+                "The [logging] %s option is deprecated. Please use [logging] %s instead.",
+                deprecated_config_key,
+                config_key,
+            )
+            config_key = deprecated_config_key
+        config_default = 8794
+    else:
+        config_key = "worker_log_server_port"
+        config_default = 8793
+    return urljoin(
+        f"http://{hostname}:{conf.get('logging', config_key, fallback=config_default)}/log/",
+        log_relative_path,
+    )
 
 
 def _stream_lines_by_chunk(
@@ -225,7 +255,7 @@ def _stream_lines_by_chunk(
         yield from buffer.split("\n")
 
 
-def _log_stream_to_parsed_log_stream(
+def log_stream_to_parsed_log_stream(
     log_stream: RawLogStream,
 ) -> ParsedLogStream:
     """
@@ -284,12 +314,14 @@ def _is_sort_key_with_default_timestamp(sort_key: int) -> bool:
 def _add_log_from_parsed_log_streams_to_heap(
     heap: list[tuple[int, StructuredLogMessage]],
     parsed_log_streams: dict[int, ParsedLogStream],
+    origins: dict[int, int] | None = None,
 ) -> None:
     """
     Add one log record from each parsed log stream to the heap, and will remove empty log stream from the dict after iterating.
 
     :param heap: heap to store log records
     :param parsed_log_streams: dict of parsed log streams
+    :param origins: if given, the stream of each record added, by the record's ``id``
     """
     # We intend to initialize the list lazily, as in most cases we don't need to remove any log streams.
     # This reduces memory overhead, since this function is called repeatedly until all log streams are empty.
@@ -304,16 +336,43 @@ def _add_log_from_parsed_log_streams_to_heap(
         timestamp, line_num, line = record
         # take int as sort key to avoid overhead of memory usage
         heapq.heappush(heap, (_create_sort_key(timestamp, line_num), line))
+        if origins is not None:
+            origins[id(line)] = idx
     # remove empty log stream from the dict
     if log_stream_to_remove is not None:
         for idx in log_stream_to_remove:
             del parsed_log_streams[idx]
 
 
+def _is_copy(
+    line: StructuredLogMessage,
+    stream: int | None,
+    recent: OrderedDict[tuple[datetime, str], list[tuple[StructuredLogMessage, int | None]]],
+) -> bool:
+    """
+    Return whether another stream already gave this line, as copies of one log do; if not, remember it.
+
+    A copy has the same time, but it is not always next to the line it copies: a copy that lacks lines, such
+    as a remote one keeping only some levels, sorts its lines at other positions. Lines of one stream are
+    never copies of each other.
+    """
+    if line.timestamp is None:
+        return False
+    given = recent.setdefault((line.timestamp, line.event), [])
+    if any(other_stream != stream and other == line for other, other_stream in given):
+        return True
+    given.append((line, stream))
+    if len(recent) > RECENT_LINES_MAX:
+        recent.popitem(last=False)
+    return False
+
+
 def _flush_logs_out_of_heap(
     heap: list[tuple[int, StructuredLogMessage]],
     flush_size: int,
     last_log_container: list[StructuredLogMessage | None],
+    origins: dict[int, int] | None = None,
+    recent: OrderedDict[tuple[datetime, str], list[tuple[StructuredLogMessage, int | None]]] | None = None,
 ) -> Generator[StructuredLogMessage, None, None]:
     """
     Flush logs out of the heap, deduplicating them based on the last log.
@@ -321,12 +380,17 @@ def _flush_logs_out_of_heap(
     :param heap: heap to flush logs from
     :param flush_size: number of logs to flush
     :param last_log_container: a container to store the last log, to avoid duplicate logs
+    :param origins: the stream of each record in the heap, by the record's ``id``
+    :param recent: the last timestamped lines given, to also drop copies that are not next to each other
     :return: a generator that yields deduplicated logs
     """
     last_log = last_log_container[0]
     for _ in range(flush_size):
         sort_key, line = heapq.heappop(heap)
-        if line != last_log or _is_sort_key_with_default_timestamp(sort_key):  # dedupe
+        stream = origins.pop(id(line), None) if origins is not None else None
+        if _is_sort_key_with_default_timestamp(sort_key):
+            yield line
+        elif line != last_log and (recent is None or not _is_copy(line, stream, recent)):  # dedupe
             yield line
         last_log = line
     # update the last log container with the last log
@@ -355,20 +419,22 @@ def _interleave_logs(*log_streams: RawLogStream) -> StructuredLogStream:
     heap: list[tuple[int, StructuredLogMessage]] = []
     # to allow removing empty streams while iterating, also turn the str stream into parsed log stream
     parsed_log_streams: dict[int, ParsedLogStream] = {
-        idx: _log_stream_to_parsed_log_stream(log_stream) for idx, log_stream in enumerate(log_streams)
+        idx: log_stream_to_parsed_log_stream(log_stream) for idx, log_stream in enumerate(log_streams)
     }
 
     # keep adding records from logs until all logs are empty
     last_log_container: list[StructuredLogMessage | None] = [None]
+    origins: dict[int, int] = {}
+    recent: OrderedDict[tuple[datetime, str], list[tuple[StructuredLogMessage, int | None]]] = OrderedDict()
     while parsed_log_streams:
-        _add_log_from_parsed_log_streams_to_heap(heap, parsed_log_streams)
+        _add_log_from_parsed_log_streams_to_heap(heap, parsed_log_streams, origins)
 
         # yield HALF_HEAP_DUMP_SIZE records when heap size exceeds HEAP_DUMP_SIZE
         if len(heap) >= HEAP_DUMP_SIZE:
-            yield from _flush_logs_out_of_heap(heap, HALF_HEAP_DUMP_SIZE, last_log_container)
+            yield from _flush_logs_out_of_heap(heap, HALF_HEAP_DUMP_SIZE, last_log_container, origins, recent)
 
     # yield remaining records
-    yield from _flush_logs_out_of_heap(heap, len(heap), last_log_container)
+    yield from _flush_logs_out_of_heap(heap, len(heap), last_log_container, origins, recent)
     # free memory
     del heap
     del parsed_log_streams
@@ -672,36 +738,15 @@ class FileTaskHandler(logging.Handler):
         if log_type == LogType.TRIGGER:
             if not ti.triggerer_job:
                 raise RuntimeError("Could not build triggerer log URL; no triggerer job.")
-            config_key = "trigger_log_server_port"
-            deprecated_config_key = "triggerer_log_server_port"
-            if (
-                conf.get("logging", config_key, fallback=None) is None
-                and conf.get("logging", deprecated_config_key, fallback=None) is not None
-            ):
-                logger.warning(
-                    "The [logging] %s option is deprecated. Please use [logging] %s instead.",
-                    deprecated_config_key,
-                    config_key,
-                )
-                config_key = deprecated_config_key
-            config_default = 8794
             hostname = ti.triggerer_job.hostname
             log_relative_path = self.add_triggerer_suffix(log_relative_path, job_id=ti.triggerer_job.id)
         else:
             hostname = ti.hostname
-            config_key = "worker_log_server_port"
-            config_default = 8793
 
         if not hostname:
             return None, None
 
-        return (
-            urljoin(
-                f"http://{hostname}:{conf.get('logging', config_key, fallback=config_default)}/log/",
-                log_relative_path,
-            ),
-            log_relative_path,
-        )
+        return get_log_server_url(hostname, log_relative_path, log_type), log_relative_path
 
     def read(
         self,
@@ -752,12 +797,12 @@ class FileTaskHandler(logging.Handler):
         if isinstance(out_stream, list) and isinstance(out_stream[0], str):
             # If the out_stream is a list of strings, convert it to a generator
             raw_stream = _stream_lines_by_chunk(io.StringIO("".join(out_stream)))
-            out_stream = (log for _, _, log in _log_stream_to_parsed_log_stream(raw_stream))
+            out_stream = (log for _, _, log in log_stream_to_parsed_log_stream(raw_stream))
             return out_stream, metadata
         if isinstance(out_stream, str):
             # If the out_stream is a string, convert it to a generator
             raw_stream = _stream_lines_by_chunk(io.StringIO(out_stream))
-            out_stream = (log for _, _, log in _log_stream_to_parsed_log_stream(raw_stream))
+            out_stream = (log for _, _, log in log_stream_to_parsed_log_stream(raw_stream))
             return out_stream, metadata
         raise TypeError(
             "Invalid log stream type. Expected a generator of StructuredLogMessage, list of StructuredLogMessage, list of str or str."
@@ -883,7 +928,7 @@ class FileTaskHandler(logging.Handler):
                     f"Please check your `hostname_callable` configuration."
                 )
                 return sources, log_streams
-            response = _fetch_logs_from_service(url, rel_path)
+            response = fetch_logs_from_service(url, rel_path)
             if response.status_code == 403:
                 sources.append(
                     "!!!! Please make sure that all your Airflow components (e.g. "

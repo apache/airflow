@@ -16,20 +16,27 @@
  * specific language governing permissions and limitations
  * under the License.
  */
+// oxlint-disable typescript/no-deprecated -- `UIMatch` still requires its deprecated `data` field
 import type { ReactNode } from "react";
 
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { http, HttpResponse } from "msw";
 import { MemoryRouter, useLocation, useMatches, useNavigate } from "react-router-dom";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { useDagServiceGetDagsUiKey } from "openapi/queries";
 import { DagService } from "openapi/requests/services.gen";
 import type { DAGWithLatestDagRunsCollectionResponse } from "openapi/requests/types.gen";
 
 import { TabEntity, TabName } from "src/constants/tab";
+import { successDag } from "src/mocks/handlers/dags";
+import { server } from "src/mocks/server";
 import { BaseWrapper } from "src/utils/Wrapper";
 import type { DagSearchOption } from "src/utils/option";
 
 import { SearchDags } from "./SearchDags";
+import { typeSearch } from "./typeSearch.testUtils";
 
 vi.mock("react-router-dom", async (importOriginal) => {
   const original = await importOriginal();
@@ -110,9 +117,6 @@ const renderSearch = ({
   return onClose;
 };
 
-const typeSearch = (value: string) =>
-  fireEvent.change(screen.getByLabelText("Search"), { target: { value } });
-
 const selectDag = (name = "New Dag") => fireEvent.click(screen.getByRole("button", { name }));
 
 describe("SearchDags", () => {
@@ -127,10 +131,6 @@ describe("SearchDags", () => {
         pathname: "/dags/old_dag/details",
       },
     ]);
-  });
-
-  afterEach(() => {
-    vi.restoreAllMocks();
   });
 
   it("matches the start of the name by default", async () => {
@@ -180,6 +180,42 @@ describe("SearchDags", () => {
     await waitFor(() =>
       expect(getDagsUi).toHaveBeenCalledWith(expect.objectContaining({ dagDisplayNamePattern: "cons" })),
     );
+  });
+
+  it("keeps a pending search when the Dags list queries are cancelled", async () => {
+    const client = new QueryClient();
+    const searchStarted = vi.fn();
+    let releaseSearch: VoidFunction | undefined;
+    const pending = new Promise<void>((resolve) => {
+      releaseSearch = resolve;
+    });
+
+    server.use(
+      http.get("/ui/dags", async () => {
+        searchStarted();
+        await pending;
+
+        return HttpResponse.json({ dags: [successDag], total_entries: 1 });
+      }),
+    );
+
+    render(
+      <BaseWrapper>
+        <QueryClientProvider client={client}>
+          <MemoryRouter>
+            <SearchDags dags={[]} onClose={vi.fn()} />
+          </MemoryRouter>
+        </QueryClientProvider>
+      </BaseWrapper>,
+    );
+
+    typeSearch("tut");
+    await waitFor(() => expect(searchStarted).toHaveBeenCalled());
+
+    await client.cancelQueries({ queryKey: [useDagServiceGetDagsUiKey] });
+    releaseSearch?.();
+
+    expect(await screen.findByRole("button", { name: successDag.dag_display_name })).toBeInTheDocument();
   });
 
   it("preserves the selected Dag tab when switching Dags", () => {

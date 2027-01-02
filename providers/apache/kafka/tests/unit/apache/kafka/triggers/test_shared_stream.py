@@ -120,20 +120,19 @@ def _zero_subscriber(topic, partition, offset):
     return _item(topic, partition, offset, AdvanceOutcome(acked=0, failed=0))
 
 
-def _patch_connection(mocker, auto_commit="false"):
+def _patch_connection(mocker, extra_dejson=None):
     """Patch the connection so the manual-commit check reads ``enable.auto.commit``."""
-    conn = mocker.MagicMock(extra_dejson={"enable.auto.commit": auto_commit})
-    mocker.patch.object(
-        KafkaConsumerHook, "aget_connection", new_callable=mocker.AsyncMock, return_value=conn
-    )
-    return conn
+    if extra_dejson is None:
+        extra_dejson = {"enable.auto.commit": "false"}
+    conn = mocker.MagicMock(spec=["extra_dejson"], extra_dejson=extra_dejson)
+    mocker.patch("airflow.sdk.bases.hook.BaseHook.aget_connection", autospec=True, return_value=conn)
 
 
 class TestKafkaSharedStreamProducer:
     @pytest.mark.asyncio
     async def test_open_stream_yields_value_and_broker_payload(self, mocker):
         consumer = _FakeConsumer([_FakeMessage(b"hello", topic="orders", partition=2, offset=42)])
-        mocker.patch.object(KafkaConsumerHook, "get_consumer", return_value=consumer)
+        mocker.patch.object(KafkaConsumerHook, "get_consumer", return_value=consumer, autospec=True)
         _patch_connection(mocker)
 
         producer = KafkaSharedStreamProducer(topics=["orders"])
@@ -149,7 +148,7 @@ class TestKafkaSharedStreamProducer:
     @pytest.mark.asyncio
     async def test_open_stream_retains_value_and_key_when_dlq_configured(self, mocker):
         consumer = _FakeConsumer([_FakeMessage(b"hello", partition=2, offset=42, key=b"k")])
-        mocker.patch.object(KafkaConsumerHook, "get_consumer", return_value=consumer)
+        mocker.patch.object(KafkaConsumerHook, "get_consumer", return_value=consumer, autospec=True)
         _patch_connection(mocker)
 
         producer = KafkaSharedStreamProducer(topics=["orders"], dlq_topic="orders.dlq")
@@ -162,7 +161,7 @@ class TestKafkaSharedStreamProducer:
     @pytest.mark.asyncio
     async def test_open_stream_skips_empty_polls(self, mocker):
         consumer = _FakeConsumer([None, None, _FakeMessage(b"x", offset=1)])
-        mocker.patch.object(KafkaConsumerHook, "get_consumer", return_value=consumer)
+        mocker.patch.object(KafkaConsumerHook, "get_consumer", return_value=consumer, autospec=True)
         _patch_connection(mocker)
 
         producer = KafkaSharedStreamProducer(topics=["orders"])
@@ -175,7 +174,7 @@ class TestKafkaSharedStreamProducer:
     @pytest.mark.asyncio
     async def test_open_stream_raises_on_message_error(self, mocker):
         consumer = _FakeConsumer([_FakeMessage(b"x", error="boom")])
-        mocker.patch.object(KafkaConsumerHook, "get_consumer", return_value=consumer)
+        mocker.patch.object(KafkaConsumerHook, "get_consumer", return_value=consumer, autospec=True)
         _patch_connection(mocker)
 
         producer = KafkaSharedStreamProducer(topics=["orders"])
@@ -187,8 +186,8 @@ class TestKafkaSharedStreamProducer:
     @pytest.mark.parametrize("auto_commit", ["true", "True", True, 1, "1", "yes", 0, "0"])
     async def test_open_stream_rejects_enabled_auto_commit(self, mocker, auto_commit):
         # The consumer must never be built when auto-commit is on.
-        get_consumer = mocker.patch.object(KafkaConsumerHook, "get_consumer")
-        _patch_connection(mocker, auto_commit=auto_commit)
+        get_consumer = mocker.patch.object(KafkaConsumerHook, "get_consumer", autospec=True)
+        _patch_connection(mocker, extra_dejson={"enable.auto.commit": auto_commit})
 
         producer = KafkaSharedStreamProducer(topics=["orders"], kafka_config_id="my_kafka")
         with pytest.raises(ValueError, match="enable.auto.commit=false"):
@@ -198,11 +197,8 @@ class TestKafkaSharedStreamProducer:
     @pytest.mark.asyncio
     async def test_open_stream_rejects_unset_auto_commit(self, mocker):
         # Absent key defaults to Kafka's enable.auto.commit=true, which must be rejected.
-        get_consumer = mocker.patch.object(KafkaConsumerHook, "get_consumer")
-        conn = mocker.MagicMock(extra_dejson={})
-        mocker.patch.object(
-            KafkaConsumerHook, "aget_connection", new_callable=mocker.AsyncMock, return_value=conn
-        )
+        get_consumer = mocker.patch.object(KafkaConsumerHook, "get_consumer", autospec=True)
+        _patch_connection(mocker, extra_dejson={})
 
         producer = KafkaSharedStreamProducer(topics=["orders"])
         with pytest.raises(ValueError, match="enable.auto.commit=false"):
@@ -263,7 +259,7 @@ class TestKafkaSharedStreamProducer:
     @pytest.mark.asyncio
     async def test_advance_dead_letters_rejected_in_a_single_flush(self, mocker):
         dlq = _FakeProducer()
-        mocker.patch.object(KafkaProducerHook, "get_producer", return_value=dlq)
+        mocker.patch.object(KafkaProducerHook, "get_producer", return_value=dlq, autospec=True)
         producer = KafkaSharedStreamProducer(topics=["orders"], dlq_topic="orders.dlq")
         producer._consumer = _FakeConsumer()
 
@@ -284,7 +280,7 @@ class TestKafkaSharedStreamProducer:
 
     @pytest.mark.asyncio
     async def test_advance_drops_rejected_without_dlq(self, mocker):
-        get_producer = mocker.patch.object(KafkaProducerHook, "get_producer")
+        get_producer = mocker.patch.object(KafkaProducerHook, "get_producer", autospec=True)
         producer = KafkaSharedStreamProducer(topics=["orders"])  # no dlq_topic
         producer._consumer = _FakeConsumer()
 
@@ -297,7 +293,7 @@ class TestKafkaSharedStreamProducer:
 
     @pytest.mark.asyncio
     async def test_advance_with_dlq_does_not_commit_when_head_is_failed(self, mocker):
-        get_producer = mocker.patch.object(KafkaProducerHook, "get_producer")
+        get_producer = mocker.patch.object(KafkaProducerHook, "get_producer", autospec=True)
         producer = KafkaSharedStreamProducer(topics=["orders"], dlq_topic="orders.dlq")
         producer._consumer = _FakeConsumer()
 

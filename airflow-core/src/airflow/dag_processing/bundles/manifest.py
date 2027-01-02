@@ -349,7 +349,8 @@ def build_ref_payload(
     }
 
 
-def _build_ref_payload_from_manifest(manifest: dict[str, Any]) -> dict[str, Any]:
+def build_ref_payload_from_manifest(manifest: dict[str, Any]) -> dict[str, Any]:
+    """Build the release-reference payload that names ``manifest`` by its digest."""
     manifest_sha256 = hashlib.sha256(serialize_bundle_version_manifest(manifest)).hexdigest()
     return build_ref_payload(
         bundle_name=manifest["bundle_name"],
@@ -434,7 +435,7 @@ def build_bundle_version_manifest(
     return BundleVersionManifest(
         version=version,
         manifest=manifest,
-        ref_payload=_build_ref_payload_from_manifest(manifest),
+        ref_payload=build_ref_payload_from_manifest(manifest),
         source_snapshot=source_snapshot,
     )
 
@@ -466,6 +467,18 @@ def _validate_manifest_file_entry(file_info: Any) -> str:
             f"Bundle manifest entry {relative_path!r} does not contain a valid version id"
         )
     return relative_path
+
+
+def validate_bundle_ref_payload(payload: dict[str, Any], *, expected_bundle_name: str) -> None:
+    """Check that a release-reference payload is for ``expected_bundle_name`` and names a version."""
+    bundle_name = payload.get("bundle_name")
+    if bundle_name != expected_bundle_name:
+        raise BundleManifestError(
+            f"Bundle manifest reference is for bundle {bundle_name!r}, expected {expected_bundle_name!r}"
+        )
+    version = payload.get("version")
+    if not isinstance(version, str) or not version:
+        raise BundleManifestError("Bundle manifest reference does not contain a version")
 
 
 def validate_bundle_version_manifest_structure(

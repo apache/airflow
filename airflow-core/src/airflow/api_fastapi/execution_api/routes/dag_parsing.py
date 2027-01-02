@@ -20,11 +20,12 @@ from __future__ import annotations
 import hashlib
 import json
 from datetime import timedelta
-from typing import TYPE_CHECKING, Any, Literal, Protocol, TypeVar
+from typing import TYPE_CHECKING, Annotated, Any, Literal, Protocol, TypeVar
 from uuid import UUID
 
+import structlog
 from cadwyn import VersionedAPIRouter
-from fastapi import HTTPException, Request, Security, status
+from fastapi import HTTPException, Path, Request, Security, status
 from sqlalchemy import delete, or_, select
 from sqlalchemy.orm import selectinload
 from starlette.requests import ClientDisconnect
@@ -33,6 +34,13 @@ from uuid6 import uuid7
 from airflow._shared.timezones import timezone
 from airflow.api_fastapi.common.db.common import SessionDep
 from airflow.api_fastapi.core_api.openapi.exceptions import create_openapi_http_exception_doc
+from airflow.api_fastapi.execution_api.datamodels.bundle import (
+    BundleManifestPutBody,
+    BundleManifestPutResponse,
+    BundleManifestResponse,
+    BundleRefPutBody,
+    BundleRefResponse,
+)
 from airflow.api_fastapi.execution_api.datamodels.dag_parsing import (
     MAX_PUBLICATION_BYTES,
     DagBundleInventoryBody,
@@ -45,12 +53,18 @@ from airflow.api_fastapi.execution_api.datamodels.dag_parsing import (
     ProcessorWorkItem,
 )
 from airflow.api_fastapi.execution_api.datamodels.token import DagProcessorToken
+from airflow.api_fastapi.execution_api.routes.bundles import get_published_manifest
 from airflow.api_fastapi.execution_api.security import (
     CurrentDagProcessorToken,
     ExecutionAPIRoute,
     require_auth,
 )
 from airflow.configuration import conf
+from airflow.dag_processing.bundles.manifest import (
+    BundleManifestError,
+    validate_bundle_ref_payload,
+    validate_bundle_version_manifest_structure,
+)
 from airflow.dag_processing.claims import get_available_work_filter
 from airflow.dag_processing.collection import (
     DagBundleOwnershipError,
@@ -65,6 +79,12 @@ from airflow.jobs.job import Job
 from airflow.models.asset import remove_references_to_deleted_dags
 from airflow.models.callback import DagProcessorCallback
 from airflow.models.dag import DagModel
+from airflow.models.dag_bundle_manifest import (
+    BundleManifestNotPublishedError,
+    get_bundle_manifest_ref,
+    insert_bundle_manifest,
+    replace_bundle_manifest_ref,
+)
 from airflow.models.dag_processor_publication_receipt import DagProcessorPublicationReceipt
 from airflow.models.dag_processor_work_claim import DagProcessorWorkClaim
 from airflow.models.dagbag import DagPriorityParsingRequest
@@ -79,12 +99,12 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Coroutine
 
     from pydantic import BaseModel
-    from sqlalchemy import Select
     from sqlalchemy.orm import Session
     from starlette.responses import Response
     from starlette.types import Message
 
     from airflow.callbacks.callback_requests import CallbackRequest
+    from airflow.utils.sqlalchemy import Select
 
 
 class DagParsingRoute(ExecutionAPIRoute):
@@ -126,12 +146,13 @@ class DagParsingRoute(ExecutionAPIRoute):
         return handle_bounded_request
 
 
+log = structlog.get_logger(__name__)
 router = VersionedAPIRouter(route_class=DagParsingRoute)
 
 
-def _compute_payload_hash(body: BaseModel) -> str:
+def _compute_payload_hash(body: BaseModel, *, exclude: set[str] | None = None) -> str:
     """Hash a request body independently of key order; a non-JSON float raises ValueError."""
-    payload = json.dumps(body.model_dump(mode="json"), sort_keys=True, allow_nan=False)
+    payload = json.dumps(body.model_dump(mode="json", exclude=exclude), sort_keys=True, allow_nan=False)
     return hashlib.sha256(payload.encode()).hexdigest()
 
 
@@ -452,7 +473,7 @@ class _RequestedWork(Protocol[WorkT]):
     model: type[WorkT]
     kind: Literal["callbacks", "priority"]
 
-    def build_query(self, *, replaying: bool) -> Select[tuple[WorkT]]: ...
+    def build_query(self, *, replaying: bool) -> Select[WorkT]: ...
 
     def get_payload(self, work: WorkT) -> tuple[str, CallbackRequest | None]: ...
 
@@ -463,7 +484,7 @@ class _CallbackWork:
     model = DagProcessorCallback
     kind: Literal["callbacks", "priority"] = "callbacks"
 
-    def build_query(self, *, replaying: bool) -> Select[tuple[DagProcessorCallback]]:
+    def build_query(self, *, replaying: bool) -> Select[DagProcessorCallback]:
         query = select(self.model).order_by(self.model.priority_weight.desc(), self.model.id)
         if not replaying:
             query = query.where(self.model.state.is_(None))
@@ -486,7 +507,7 @@ class _PriorityWork:
     model = DagPriorityParsingRequest
     kind: Literal["callbacks", "priority"] = "priority"
 
-    def build_query(self, *, replaying: bool) -> Select[tuple[DagPriorityParsingRequest]]:
+    def build_query(self, *, replaying: bool) -> Select[DagPriorityParsingRequest]:
         return select(self.model).order_by(self.model.id)
 
     def get_payload(self, work: DagPriorityParsingRequest) -> tuple[str, None]:
@@ -494,6 +515,156 @@ class _PriorityWork:
 
     def parse_key(self, work_id: str) -> str:
         return work_id
+
+
+def _check_bundle_grant(bundle_name: str, token: DagProcessorToken) -> None:
+    if bundle_name not in token.claims.dag_bundles:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, detail={"reason": "bundle_not_granted"})
+
+
+# The ref routes must come before the bundle routes.  ``{bundle_name:path}`` is greedy, so for a
+# bundle named ``team/manifests`` the path ``.../team/manifests/ref`` would otherwise match the
+# manifest routes with version ``ref``, which is never a valid version.
+@router.get(
+    "/{job_id}/bundles/{bundle_name:path}/ref",
+    responses=create_openapi_http_exception_doc(
+        [
+            (status.HTTP_403_FORBIDDEN, "The bundle is not granted, or the Job has ended"),
+            status.HTTP_404_NOT_FOUND,
+        ]
+    ),
+    dependencies=[Security(require_auth, scopes=["token:dag_processor"])],
+)
+def get_bundle_ref(
+    job_id: int,
+    bundle_name: str,
+    *,
+    session: SessionDep,
+    token: DagProcessorToken = CurrentDagProcessorToken,
+) -> BundleRefResponse:
+    """Get the release reference of a bundle, which names its current version."""
+    _check_bundle_grant(bundle_name, token)
+    _validate_job(job_id, token, session=session, for_update=False)
+    row = get_bundle_manifest_ref(bundle_name, session=session)
+    if row is None:
+        raise HTTPException(
+            status.HTTP_404_NOT_FOUND,
+            detail={"reason": "not_found", "message": f"Bundle {bundle_name!r} has no release reference"},
+        )
+    return BundleRefResponse(payload=row.payload, revision=row.revision)
+
+
+@router.put(
+    "/{job_id}/bundles/{bundle_name:path}/ref",
+    responses=create_openapi_http_exception_doc(
+        [
+            (status.HTTP_403_FORBIDDEN, "The bundle is not granted, or the Job has ended"),
+            (status.HTTP_404_NOT_FOUND, "The manifest the reference names is not published"),
+            (status.HTTP_409_CONFLICT, "The reference was replaced by another publisher"),
+            (status.HTTP_422_UNPROCESSABLE_CONTENT, "The payload names no version or is for another bundle"),
+            status.HTTP_413_CONTENT_TOO_LARGE,
+        ]
+    ),
+    dependencies=[Security(require_auth, scopes=["token:dag_processor"])],
+)
+def put_bundle_ref(
+    job_id: int,
+    bundle_name: str,
+    body: BundleRefPutBody,
+    *,
+    session: SessionDep,
+    token: DagProcessorToken = CurrentDagProcessorToken,
+) -> BundleRefResponse:
+    """Replace the release reference of a bundle if it is still at the expected revision."""
+    _check_bundle_grant(bundle_name, token)
+    _validate_job(job_id, token, session=session)
+    try:
+        validate_bundle_ref_payload(body.payload, expected_bundle_name=bundle_name)
+    except BundleManifestError as e:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT, detail={"reason": "invalid_ref", "message": str(e)}
+        )
+    try:
+        revision = replace_bundle_manifest_ref(
+            bundle_name, body.payload, expected_revision=body.expected_revision, session=session
+        )
+    except BundleManifestNotPublishedError as e:
+        raise HTTPException(
+            status.HTTP_404_NOT_FOUND, detail={"reason": "manifest_not_published", "message": str(e)}
+        )
+    if revision is not None:
+        return BundleRefResponse(payload=body.payload, revision=revision)
+    row = get_bundle_manifest_ref(bundle_name, session=session)
+    # A retry of a request that already landed finds its own payload stored.
+    if row is None or row.payload != body.payload:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            detail={
+                "reason": "ref_conflict",
+                "message": f"Release reference of bundle {bundle_name!r} was replaced by another publisher",
+            },
+        )
+    return BundleRefResponse(payload=row.payload, revision=row.revision)
+
+
+@router.get(
+    "/{job_id}/bundles/{bundle_name:path}/manifests/{version}",
+    responses=create_openapi_http_exception_doc(
+        [
+            (status.HTTP_403_FORBIDDEN, "The bundle is not granted, or the Job has ended"),
+            status.HTTP_404_NOT_FOUND,
+        ]
+    ),
+    dependencies=[Security(require_auth, scopes=["token:dag_processor"])],
+)
+def get_bundle_manifest(
+    job_id: int,
+    bundle_name: str,
+    version: Annotated[str, Path(min_length=1)],
+    *,
+    session: SessionDep,
+    token: DagProcessorToken = CurrentDagProcessorToken,
+) -> BundleManifestResponse:
+    """Get the manifest of a published bundle version."""
+    _check_bundle_grant(bundle_name, token)
+    _validate_job(job_id, token, session=session, for_update=False)
+    return get_published_manifest(bundle_name, version, session=session)
+
+
+@router.put(
+    "/{job_id}/bundles/{bundle_name:path}/manifests/{version}",
+    responses=create_openapi_http_exception_doc(
+        [
+            (status.HTTP_403_FORBIDDEN, "The bundle is not granted, or the Job has ended"),
+            status.HTTP_404_NOT_FOUND,
+            (status.HTTP_422_UNPROCESSABLE_CONTENT, "The manifest is not valid for this bundle and version"),
+            status.HTTP_413_CONTENT_TOO_LARGE,
+        ]
+    ),
+    dependencies=[Security(require_auth, scopes=["token:dag_processor"])],
+)
+def put_bundle_manifest(
+    job_id: int,
+    bundle_name: str,
+    version: Annotated[str, Path(min_length=1)],
+    body: BundleManifestPutBody,
+    *,
+    session: SessionDep,
+    token: DagProcessorToken = CurrentDagProcessorToken,
+) -> BundleManifestPutResponse:
+    """Store the manifest of a bundle version, keeping the stored one if the version is already published."""
+    _check_bundle_grant(bundle_name, token)
+    _validate_job(job_id, token, session=session)
+    try:
+        validate_bundle_version_manifest_structure(
+            body.manifest, expected_version=version, expected_bundle_name=bundle_name
+        )
+    except BundleManifestError as e:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT, detail={"reason": "invalid_manifest", "message": str(e)}
+        )
+    manifest, created = insert_bundle_manifest(bundle_name, body.manifest, session=session)
+    return BundleManifestPutResponse(manifest=manifest, created=created)
 
 
 @router.post(
@@ -530,7 +701,7 @@ def _claim_work(
 ) -> list[ProcessorWorkItem]:
     model = source.model
     receipt = session.get(DagProcessorWorkClaim, (job_id, source.kind))
-    payload_hash = _compute_payload_hash(body)
+    payload_hash = _compute_payload_hash(body, exclude={"replay_only"})
     replaying = receipt is not None and body.claim_sequence <= receipt.claim_sequence
     query = source.build_query(replaying=replaying)
     if receipt is not None and replaying:
@@ -546,6 +717,9 @@ def _claim_work(
         receipt.claim_id = body.claim_id
         receipt.claim_sequence = body.claim_sequence
         receipt.payload_hash = payload_hash
+        if body.replay_only:
+            # Fence the original request if it arrives after this replay finds no receipt.
+            return []
         ready = select(DagBundleModel.name).where(DagBundleModel.active.is_(True))
         query = query.where(
             model.bundle_name.in_(body.bundle_names),
@@ -563,16 +737,27 @@ def _claim_work(
     for work in replay:
         if work.bundle_name is None or work.bundle_name not in granted_bundles:
             raise HTTPException(status.HTTP_403_FORBIDDEN, detail={"reason": "bundle_not_granted"})
-        path, callback = source.get_payload(work)
-        result.append(
-            ProcessorWorkItem(
+        try:
+            path, callback = source.get_payload(work)
+            item = ProcessorWorkItem(
                 id=str(work.id),
                 claim_id=body.claim_id,
                 bundle_name=work.bundle_name,
                 relative_fileloc=path,
                 callback=callback,
             )
-        )
+        except (AttributeError, KeyError, TypeError, ValueError) as error:
+            if source.kind != "callbacks":
+                raise
+            # Keep the unreadable row claimed until this Job ends so later polls can reach other callbacks.
+            log.warning(
+                "Withholding unreadable stored callback until the Dag processor Job ends",
+                job_id=job_id,
+                callback_id=str(work.id),
+                error_type=type(error).__name__,
+            )
+            continue
+        result.append(item)
     return result
 
 

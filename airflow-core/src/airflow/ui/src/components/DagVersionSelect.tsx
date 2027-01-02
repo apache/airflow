@@ -52,10 +52,10 @@ export const DagVersionSelect = ({ showLabel = true }: { readonly showLabel?: bo
         )
       : allVersions;
 
-  const selectedVersion = versions.find((dv) => dv.version_number === selectedVersionNumber);
+  const selectedVersion = versions.find((version) => version.version_number === selectedVersionNumber);
 
   const versionOptions = createListCollection({
-    items: versions.map((dv) => ({ value: dv.version_number, version: dv })),
+    items: versions.map((version) => ({ value: version.version_number, version })),
   });
 
   const handleStateChange = ({ items }: SelectValueChangeDetails<VersionSelected>) => {
