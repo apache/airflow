@@ -54,7 +54,7 @@ const TestConnectionButton = ({ connection }: Props) => {
   const { isPending, mutate } = useTestConnection((result) => {
     if (result === undefined) {
       setIcon(defaultIcon);
-    } else if (result === true) {
+    } else if (result) {
       setIcon(connectedIcon);
     } else {
       setIcon(disconnectedIcon);
@@ -71,7 +71,7 @@ const TestConnectionButton = ({ connection }: Props) => {
       loading={isPending}
       onClick={() => {
         // Only the id: the server tests the stored connection, secrets included.
-        mutate({ requestBody: { connection_id: connection.connection_id } });
+        mutate({ connection_id: connection.connection_id });
       }}
     >
       {icon}
