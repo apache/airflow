@@ -2707,20 +2707,29 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
             # All of this could also happen if the state is "running",
             # but that is handled by the scheduler detecting task instances without heartbeats.
 
-            ti_queued = ti.state in _UNFINISHED_TI_STATES_ON_EXECUTOR_EVENT
-            ti_requeued = (
-                ti.queued_by_job_id != job_id  # Another scheduler has queued this task again
-                or executor.has_task(ti)  # This scheduler has this task already
-                or (
-                    # Resume-after-defer: trigger moved TI to scheduled or queued (next_method set)
-                    # before we saw the executor success from the defer exit for the same try_number.
-                    ti.state in (TaskInstanceState.SCHEDULED, TaskInstanceState.QUEUED)
-                    and state == TaskInstanceState.SUCCESS
-                    and ti.next_method is not None
-                )
-            )
-
-            if ti_queued and not ti_requeued:
+            if cls._is_killed_externally(ti, state, executor=executor, job_id=job_id):
+                # An earlier failure in this batch committed and released the batch's row locks, so lock the
+                # row again, after its Dag run. What to do with it is decided again on the row as it is now: it
+                # may have been cleared, finished, or queued again, meanwhile.
+                if not cls._lock_dag_run_and_task_instance(ti, session=session):
+                    executor.event_buffer.setdefault(buffer_key, (state, info))
+                    num_requeued += 1
+                    continue
+                if not ti.refresh_from_db(session=session, lock_for_update=True):
+                    cls.logger().warning(
+                        "Task instance no longer exists, skipping its failure handling",
+                        task_instance_key=ti.key,
+                    )
+                    continue
+                if ti.state == TaskInstanceState.RESTARTING:
+                    # Cleared meanwhile: its restart is completed when the event is processed again, with the Dag
+                    # run of a mapped task locked before the task instance, in the order that clearing locks them.
+                    executor.event_buffer.setdefault(buffer_key, (state, info))
+                    num_requeued += 1
+                    continue
+                if not cls._is_killed_externally(ti, state, executor=executor, job_id=job_id):
+                    cls.logger().info("Task instance %s is %s now; not failing it", ti, ti.state)
+                    continue
                 team_name = (
                     DagModel.get_team_name(ti.dag_id, session=session)
                     if conf.getboolean("core", "multi_team")
@@ -2853,6 +2862,55 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                     )
         cls._emit_executor_events_batch_metrics(num_events - num_requeued)
         return len(event_buffer)
+
+    @staticmethod
+    def _is_killed_externally(
+        ti: TI, state: str | None, *, executor: BaseExecutor, job_id: int | None
+    ) -> bool:
+        """
+        Whether the executor event ``state`` says the workload finished while ``ti`` still looks unfinished.
+
+        That is a task instance killed externally, which had no time to mark itself failed. It is not one that
+        another scheduler or this executor has again, nor one that a trigger resumed after a deferral before
+        the stale success of the worker's exit was processed.
+        """
+        ti_queued = ti.state in _UNFINISHED_TI_STATES_ON_EXECUTOR_EVENT
+        ti_requeued = (
+            ti.queued_by_job_id != job_id  # Another scheduler has queued this task again
+            or executor.has_task(ti)  # This scheduler has this task already
+            or (
+                # Resume-after-defer: trigger moved TI to scheduled or queued (next_method set)
+                # before we saw the executor success from the defer exit for the same try_number.
+                ti.state in (TaskInstanceState.SCHEDULED, TaskInstanceState.QUEUED)
+                and state == TaskInstanceState.SUCCESS
+                and ti.next_method is not None
+            )
+        )
+        return ti_queued and not ti_requeued
+
+    @staticmethod
+    def _lock_dag_run_and_task_instance(ti: TI, *, session: Session) -> bool:
+        """
+        Lock the Dag run of ``ti``, then its row, and report whether both are locked.
+
+        The run is locked first, in the order a clear locks them: failing the task instance also locks the Dag
+        run's row, through the foreign key a retry's insert checks, so the other order can deadlock. Like the
+        batch, neither lock waits for another transaction: a worker that reports a retry holds its task
+        instance while that insert waits for the Dag run, and on MySQL no lock of the run lets the check
+        through, so waiting for the task instance while holding the run can deadlock there. A task instance
+        that no longer exists counts as locked, for the reload to find it gone.
+        """
+        run_query = select(DagRun.id).where(DagRun.dag_id == ti.dag_id, DagRun.run_id == ti.run_id)
+        locked = session.execute(
+            with_row_locks(run_query, of=DagRun, session=session, skip_locked=True).limit(1)
+        )
+        if locked.first() is None:
+            return False
+        ti_query = select(TI.id).where(TI.id == ti.id).execution_options(include_all_attempts=True)
+        row = session.execute(
+            with_row_locks(ti_query, of=TI, session=session, skip_locked=True, key_share=False).limit(1)
+        )
+        return row.first() is not None or session.execute(ti_query.limit(1)).first() is None
 
     @staticmethod
     def _is_event_only_logged(event_state: str | None, row: Row) -> bool:
@@ -5779,8 +5837,12 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
             # committed state before emitting any side effect: a worker can commit a terminal state
             # (e.g. SUCCESS) around the same time the scan runs. Failing the TI here would clobber
             # that terminal state and emit a spurious failure callback. Mirrors the lock-then-recheck
-            # guard in process_executor_events.
-            ti.refresh_from_db(session=session)
+            # guard in process_executor_events. An earlier failure's commit released the scan's lock,
+            # so the row is locked again here, after its Dag run; one whose run or row another
+            # transaction holds is left for the next scan.
+            if not self._lock_dag_run_and_task_instance(ti, session=session):
+                continue
+            ti.refresh_from_db(session=session, lock_for_update=True)
             if ti.state not in (TaskInstanceState.RUNNING, TaskInstanceState.RESTARTING):
                 self.log.info(
                     "Task instance %s is no longer running (state=%s); skipping heartbeat-timeout purge",

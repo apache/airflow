@@ -152,6 +152,7 @@ from airflow.utils.sqlalchemy import (
     ExtendedJSON,
     UtcDateTime,
     compact_uuid_default,
+    get_dialect_name,
     with_row_locks,
 )
 from airflow.utils.state import DagRunState, State, TaskInstanceState
@@ -1703,7 +1704,7 @@ class TaskInstance(Base, LoggingMixin, BaseWorkload):
         session: Session = NEW_SESSION,
         lock_for_update: bool = False,
         keep_local_changes: bool = False,
-    ) -> None:
+    ) -> bool:
         """
         Refresh the task instance from the database based on the primary key.
 
@@ -1713,6 +1714,8 @@ class TaskInstance(Base, LoggingMixin, BaseWorkload):
             session is committed.
         :param keep_local_changes: Force all attributes to the values from the database if False (the default),
             or if True don't overwrite locally set attributes
+        :return: False if the task instance no longer exists in the database, in which case none of its
+            changes are left to be written
         """
         query = (
             select(
@@ -1743,9 +1746,44 @@ class TaskInstance(Base, LoggingMixin, BaseWorkload):
                 dr_key = session.identity_key(type(self.dag_run), (self.dag_run.id,))
                 if (dr := session.identity_map.get(dr_key)) is not None:
                     set_committed_value(self, "dag_run", dr)
+            return True
 
-        else:
-            self.state = None
+        self._discard_changes_of_deleted_row()
+        return False
+
+    def _discard_changes_of_deleted_row(self) -> None:
+        """Forget the pending changes of a task instance whose row is gone, and its state."""
+        # A pending change would be flushed as an update matching no row and raise StaleDataError.
+        target_state: Any = inspect(self)
+        for attr_name in target_state.mapper.columns.keys():
+            if target_state.attrs[attr_name].history.has_changes():
+                set_committed_value(self, attr_name, getattr(self, attr_name))
+        set_committed_value(self, "state", None)
+
+    def _claim_row(self, *, session: Session) -> bool:
+        """
+        Lock this task instance's row until the session commits, and report whether it still exists.
+
+        PostgreSQL and MySQL lock the row with a locking read. An update would lock it as well, but PostgreSQL
+        then checks the row's Dag run foreign key at its next update in the transaction, which locks the Dag
+        run after the row, the opposite of the order a clear locks them in. SQLite has no row locks, so there
+        the row is updated, which takes the database's write lock. Either keeps a delete from landing before
+        the caller has saved its changes. Claim it just before writing: the lock stops other writers for as
+        long as it is held.
+
+        On SQLite a reload does not lock the row, so a delete can still land between it and the claim. The
+        claim reports that, but whatever the caller queued meanwhile, such as callback requests, stays queued.
+        """
+        table = TaskInstance.__table__
+        if get_dialect_name(session) != "sqlite":
+            locked = session.execute(
+                select(table.c.id).where(table.c.id == self.id).limit(1).with_for_update()
+            )
+            return locked.first() is not None
+        claimed = session.execute(
+            update(table).where(table.c.id == self.id).values(updated_at=timezone.utcnow())
+        )
+        return bool(getattr(claimed, "rowcount", 0))
 
     def refresh_from_task(
         self, task: Operator, pool_override: str | None = None, *, dag_run: DagRun | None = None
@@ -3080,7 +3118,7 @@ class TaskInstance(Base, LoggingMixin, BaseWorkload):
         *,
         session: Session,
         fail_fast: bool = False,
-    ):
+    ) -> TaskInstance | None:
         """
         Fetch the context needed to handle a failure.
 
@@ -3089,11 +3127,15 @@ class TaskInstance(Base, LoggingMixin, BaseWorkload):
         :param test_mode: doesn't record success or failure in the DB if True
         :param session: SQLAlchemy ORM Session
         :param fail_fast: if True, fail all downstream tasks
+        :return: the task instance to save, or None if it no longer exists in the database
         """
         if error:
             cls.logger().error("%s", error)
-        if not test_mode:
-            ti.refresh_from_db(session=session)
+        if not test_mode and not ti.refresh_from_db(session=session, lock_for_update=True):
+            cls.logger().warning(
+                "Task instance no longer exists, skipping its failure handling", task_instance_key=ti.key
+            )
+            return None
 
         ti.end_date = timezone.utcnow()
         ti.set_duration()
@@ -3123,9 +3165,6 @@ class TaskInstance(Base, LoggingMixin, BaseWorkload):
         allocate_next_try = False
         if not ti.is_eligible_to_retry():
             ti.state = TaskInstanceState.FAILED
-
-            if fail_fast and task and task.dag:
-                _stop_remaining_tasks(task_instance=ti, dag=task.dag, session=session)
         else:
             allocate_next_try = ti.state != TaskInstanceState.UP_FOR_RETRY
             ti.state = State.UP_FOR_RETRY
@@ -3135,10 +3174,30 @@ class TaskInstance(Base, LoggingMixin, BaseWorkload):
             stats.timing("task.duration", ti.duration * 1000, tags=ti.stats_tags)
 
         ti.notify_failure(error)
+        # Claimed after the listeners, which can take a while, so the lock is held only while the failure
+        # is written.
+        if not test_mode and not ti._claim_row(session=session):
+            cls._skip_deleted_task_instance(ti)
+            return None
+        if ti.state == TaskInstanceState.FAILED and fail_fast and task and task.dag:
+            # Stopping a running task commits the session. That writes this task instance too, under the
+            # claim, and then releases the claim, so it is claimed again before the rest is written.
+            _stop_remaining_tasks(task_instance=ti, dag=task.dag, session=session)
+            if not test_mode and not ti._claim_row(session=session):
+                cls._skip_deleted_task_instance(ti)
+                return None
         if allocate_next_try and not test_mode:
             ti = ti.prepare_db_for_next_try(session)
 
         return ti
+
+    @classmethod
+    def _skip_deleted_task_instance(cls, ti: TaskInstance) -> None:
+        """Drop the pending changes of a task instance whose row is gone and log that its failure is skipped."""
+        ti._discard_changes_of_deleted_row()
+        cls.logger().warning(
+            "Task instance no longer exists, skipping its failure handling", task_instance_key=ti.key
+        )
 
     def notify_failure(self, error: str | None) -> None:
         """Notify listeners before replacing this try's UUID and try number."""
@@ -3188,6 +3247,8 @@ class TaskInstance(Base, LoggingMixin, BaseWorkload):
             session=session,
             fail_fast=fail_fast,
         )
+        if ti is None:
+            return self
 
         _log_state(task_instance=ti)
 
