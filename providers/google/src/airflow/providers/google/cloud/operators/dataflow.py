@@ -134,7 +134,9 @@ class DataflowConfiguration:
         Supported only by:
         :class:`~airflow.providers.apache.beam.operators.beam.BeamRunJavaPipelineOperator`.
     :param service_account: Run the job as a specific service account, instead of the default GCE robot.
-    :param max_num_workers: Maximum amount of workers that will be used for Dataflow job execution.
+    :param max_num_workers: Maximum number of workers for a Dataflow job. An explicit value in the
+        Beam operator's ``pipeline_options`` takes precedence (``maxNumWorkers`` for Java,
+        ``max_num_workers`` for Python and Go).
     """
 
     template_fields: Sequence[str] = ("job_name", "location", "gcp_conn_id")
