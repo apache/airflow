@@ -42,6 +42,7 @@ async function globalTeardown() {
     "example_dynamic_task_mapping",
     "example_asset_with_watchers",
     "mapped_task_loop",
+    "example_short_circuit_operator",
   ];
 
   for (const dagId of dagIds) {

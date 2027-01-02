@@ -262,6 +262,150 @@ def test_expand_mapped_task_instance(dag_maker, session, num_existing_tis, expec
     assert indices == expected
 
 
+def test_expand_mapped_task_propagates_ignore_upstream_deps(dag_maker, session):
+    literal = [1, 2, 3]
+    with dag_maker(session=session, serialized=True) as dag:
+        task1 = BaseOperator(task_id="op1")
+        mapped = MockOperator.partial(task_id="task_2").expand(arg2=task1.output)
+
+    mapped_deser = dag.task_dict[mapped.task_id]
+    dr = dag_maker.create_dagrun()
+
+    push_mapped_length(dr.get_task_instance(task1.task_id, session=session), literal, session=session)
+
+    unmapped_ti = session.scalars(
+        select(TaskInstance).where(
+            TaskInstance.dag_id == mapped.dag_id,
+            TaskInstance.task_id == mapped.task_id,
+            TaskInstance.run_id == dr.run_id,
+            TaskInstance.map_index == -1,
+        )
+    ).one()
+    unmapped_ti.ignore_upstream_deps = True
+    session.flush()
+
+    expand_mapped_task_instances(mapped_deser, dr.run_id, session=session)
+
+    flags = session.scalars(
+        select(TaskInstance.ignore_upstream_deps).where(
+            TaskInstance.task_id == mapped.task_id,
+            TaskInstance.dag_id == mapped.dag_id,
+            TaskInstance.run_id == dr.run_id,
+        )
+    ).all()
+    assert flags == [True] * len(literal)
+
+
+def test_force_run_expands_an_unexpanded_mapped_task(dag_maker, session):
+    """Forcing a mapped task that has not been expanded yet expands it and forces every index.
+
+    The instance only has to be expand*able*: the values it maps over must already exist.
+    """
+    with dag_maker(session=session, serialized=True):
+        producer = BaseOperator(task_id="producer")
+        blocker = BaseOperator(task_id="blocker")
+        mapped = MockOperator.partial(task_id="mapped").expand(arg2=producer.output)
+        blocker >> mapped
+
+    dr = dag_maker.create_dagrun()
+    push_mapped_length(dr.get_task_instance("producer", session=session), [1, 2, 3], session=session)
+    tis = {(ti.task_id, ti.map_index): ti for ti in dr.task_instances}
+    tis[("producer", -1)].state = TaskInstanceState.SUCCESS
+    tis[("blocker", -1)].state = TaskInstanceState.FAILED
+    tis[("mapped", -1)].ignore_upstream_deps = True
+    session.flush()
+
+    decision = dr.task_instance_scheduling_decisions(session=session)
+
+    assert sorted(ti.map_index for ti in decision.schedulable_tis if ti.task_id == "mapped") == [0, 1, 2]
+    mapped_tis = [ti for ti in dr.get_task_instances(session=session) if ti.task_id == "mapped"]
+    assert all(ti.ignore_upstream_deps for ti in mapped_tis)
+
+
+def test_force_run_cannot_expand_a_mapped_task_without_values(dag_maker, session):
+    """Forcing cannot conjure the values a mapped task expands over.
+
+    Expansion happens outside the dependency system, so an instance with no mapped values is
+    marked ``upstream_failed`` whether or not it was forced.
+    """
+    with dag_maker(session=session, serialized=True):
+        producer = BaseOperator(task_id="producer")
+        MockOperator.partial(task_id="mapped").expand(arg2=producer.output)
+
+    dr = dag_maker.create_dagrun()
+    tis = {(ti.task_id, ti.map_index): ti for ti in dr.task_instances}
+    # No mapped length: the producer never pushed the values to expand over.
+    tis[("producer", -1)].state = TaskInstanceState.FAILED
+    mapped_ti = tis[("mapped", -1)]
+    mapped_ti.ignore_upstream_deps = True
+    session.flush()
+
+    decision = dr.task_instance_scheduling_decisions(session=session)
+    session.refresh(mapped_ti)
+
+    assert mapped_ti.state == TaskInstanceState.UPSTREAM_FAILED
+    assert not [ti for ti in decision.schedulable_tis if ti.task_id == "mapped"]
+
+
+@pytest.mark.parametrize(
+    ("unforced_indexes", "expected_schedulable"),
+    [
+        pytest.param([1], {0}, id="one-index-forced"),
+        pytest.param([], {0, 1, 2}, id="whole-expansion-forced"),
+    ],
+)
+def test_force_run_forces_new_mapped_siblings_only_with_the_whole_expansion(
+    dag_maker, session, unforced_indexes, expected_schedulable
+):
+    """A forced index must not push sibling indexes it causes to be created past their deps.
+
+    Indexes added by ``_revise_map_indexes_if_mapped`` are normally waved straight through on the
+    strength of the sibling that just passed its dependency check. A forced instance passes by
+    skipping that check, so the siblings — which the user never selected — must be evaluated.
+    They are forced as well only when every index that already exists was forced.
+    """
+    with dag_maker(session=session, serialized=True) as dag:
+        producer = BaseOperator(task_id="producer")
+        blocker = BaseOperator(task_id="blocker")
+        mapped = MockOperator.partial(task_id="mapped").expand(arg2=producer.output)
+        blocker >> mapped
+
+    dr = dag_maker.create_dagrun()
+    push_mapped_length(dr.get_task_instance("producer", session=session), [1, 2, 3], session=session)
+
+    tis = {(ti.task_id, ti.map_index): ti for ti in dr.task_instances}
+    tis[("producer", -1)].state = TaskInstanceState.SUCCESS
+    tis[("blocker", -1)].state = TaskInstanceState.FAILED
+
+    # Stand in for an earlier expansion to a single index, so the revise pass has indexes to add.
+    dag_version_id = tis[("mapped", -1)].dag_version_id
+    session.delete(tis[("mapped", -1)])
+    forced = TaskInstance(
+        dag.task_dict["mapped"], run_id=dr.run_id, map_index=0, state=None, dag_version_id=dag_version_id
+    )
+    forced.ignore_upstream_deps = True
+    session.add(forced)
+    session.add_all(
+        TaskInstance(
+            dag.task_dict["mapped"],
+            run_id=dr.run_id,
+            map_index=index,
+            state=None,
+            dag_version_id=dag_version_id,
+        )
+        for index in unforced_indexes
+    )
+    session.flush()
+
+    schedulable = {
+        ti.map_index
+        for ti in dr.task_instance_scheduling_decisions(session=session).schedulable_tis
+        if ti.task_id == "mapped"
+    }
+
+    assert schedulable == expected_schedulable
+
+
 def test_expand_mapped_task_failed_state_in_db(dag_maker, session):
     """
     This test tries to recreate a faulty state in the database and checks if we can recover from it.
@@ -2550,3 +2694,98 @@ def test_expansion_keeps_the_archived_attempts_of_a_sibling_region_placeholder(
         .execution_options(include_all_attempts=True)
     ).all()
     assert archived_ids == [first.id]
+
+
+@pytest.mark.parametrize("setup_in_group", [True, False], ids=["setup-in-group", "setup-outside-group"])
+@pytest.mark.parametrize("setup_state", [TaskInstanceState.SUCCESS, TaskInstanceState.FAILED])
+def test_force_run_placeholder_in_mapped_group_waits_for_setup(
+    dag_maker, session, setup_in_group, setup_state
+):
+    with dag_maker(session=session, serialized=True):
+        outer_setup = None if setup_in_group else BaseOperator(task_id="setup").as_setup()
+
+        @task_group
+        def tg(x):
+            setup = BaseOperator(task_id="setup").as_setup() if setup_in_group else outer_setup
+            setup >> BaseOperator(task_id="work")
+
+        tg.expand(x=[1, 2])
+
+    dr = dag_maker.create_dagrun()
+    work_id = "tg.work"
+    setup_id = "tg.setup" if setup_in_group else "setup"
+    for ti in dr.task_instances:
+        if ti.task_id == work_id:
+            ti.ignore_upstream_deps = True
+    session.flush()
+
+    def schedule():
+        return dr.task_instance_scheduling_decisions(session=session).schedulable_tis
+
+    assert {ti.task_id for ti in schedule()} == {setup_id}
+
+    for ti in dr.get_task_instances(session=session):
+        if ti.task_id == setup_id:
+            ti.state = setup_state
+    session.flush()
+
+    assert sorted(ti.map_index for ti in schedule() if ti.task_id == work_id) == [0, 1]
+
+
+@pytest.mark.parametrize("setup_state", [TaskInstanceState.SUCCESS, TaskInstanceState.FAILED])
+def test_force_run_mapped_over_setup_output_waits_for_setup(dag_maker, session, setup_state):
+    with dag_maker(session=session, serialized=True):
+        setup = BaseOperator(task_id="setup").as_setup()
+        MockOperator.partial(task_id="mapped").expand(arg2=setup.output)
+
+    dr = dag_maker.create_dagrun()
+    tis = {ti.task_id: ti for ti in dr.task_instances}
+    tis["mapped"].ignore_upstream_deps = True
+    session.flush()
+
+    def schedule():
+        return dr.task_instance_scheduling_decisions(session=session).schedulable_tis
+
+    assert {ti.task_id for ti in schedule()} == {"setup"}
+    assert tis["mapped"].state is None
+
+    push_mapped_length(tis["setup"], [1, 2], session=session)
+    tis["setup"].state = setup_state
+    session.flush()
+
+    assert sorted(ti.map_index for ti in schedule() if ti.task_id == "mapped") == [0, 1]
+
+
+@pytest.mark.parametrize("work_state", [TaskInstanceState.SUCCESS, TaskInstanceState.FAILED])
+def test_force_run_teardown_placeholder_in_mapped_group_waits_for_work(dag_maker, session, work_state):
+    with dag_maker(session=session, serialized=True):
+
+        @task_group
+        def tg(x):
+            setup = BaseOperator(task_id="setup").as_setup()
+            teardown = BaseOperator(task_id="teardown").as_teardown(setups=setup)
+            setup >> BaseOperator(task_id="work") >> teardown
+
+        tg.expand(x=[1, 2])
+
+    dr = dag_maker.create_dagrun()
+    for ti in dr.task_instances:
+        if ti.task_id == "tg.teardown":
+            ti.ignore_upstream_deps = True
+    session.flush()
+
+    def schedule():
+        return dr.task_instance_scheduling_decisions(session=session).schedulable_tis
+
+    def finish(task_id, state):
+        for ti in dr.get_task_instances(session=session):
+            if ti.task_id == task_id:
+                ti.state = state
+        session.flush()
+
+    assert {ti.task_id for ti in schedule()} == {"tg.setup"}
+    finish("tg.setup", TaskInstanceState.SUCCESS)
+    assert {ti.task_id for ti in schedule()} == {"tg.work"}
+    finish("tg.work", work_state)
+
+    assert sorted(ti.map_index for ti in schedule() if ti.task_id == "tg.teardown") == [0, 1]

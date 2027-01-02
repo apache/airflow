@@ -26,11 +26,14 @@ from unittest.mock import Mock
 
 import attrs
 import pytest
-from sqlalchemy import delete, event
+from sqlalchemy import delete, event, select
 
 import airflow.settings
 from airflow.models.dag_version import DagVersion
+from airflow.models.dagbag import DBDagBag
+from airflow.models.dagrun import DagRun
 from airflow.models.dynamic_region import SENTINEL_REGION_ID, DynamicRegion
+from airflow.models.task_coordinates import TaskCoordinateResolver
 from airflow.models.taskinstance import PAST_DEPENDS_MET, TaskInstance
 from airflow.models.xcom import XComModel
 from airflow.providers.standard.operators.empty import EmptyOperator
@@ -47,8 +50,6 @@ pytestmark = pytest.mark.db_test
 
 if TYPE_CHECKING:
     from sqlalchemy.orm.session import Session
-
-    from airflow.models.dagrun import DagRun
 
 SKIPPED = TaskInstanceState.SKIPPED
 UPSTREAM_FAILED = TaskInstanceState.UPSTREAM_FAILED
@@ -2710,3 +2711,175 @@ class TestTriggerRuleUpstreamCountMemo:
         assert evolved.upstream_task_id_counts is dep_context.upstream_task_id_counts
         evolved.upstream_task_id_counts[("d", "r", frozenset({"u2"}))] = [("u2", 1)]
         assert ("d", "r", frozenset({"u2"})) in dep_context.upstream_task_id_counts
+
+
+@pytest.mark.parametrize("indirect", [False, True], ids=["direct-setup", "indirect-setup"])
+@pytest.mark.parametrize(
+    ("setup_state", "blocked"),
+    [
+        (None, True),
+        (TaskInstanceState.RUNNING, True),
+        (TaskInstanceState.UP_FOR_RETRY, True),
+        (SUCCESS, False),
+        (FAILED, False),
+        (SKIPPED, False),
+        (UPSTREAM_FAILED, False),
+        (REMOVED, False),
+    ],
+)
+def test_forced_ti_waits_only_for_setups_to_finish(dag_maker, session, indirect, setup_state, blocked):
+    with dag_maker(session=session, serialized=True):
+        setup = EmptyOperator(task_id="setup").as_setup()
+        work = EmptyOperator(task_id="work")
+        other = EmptyOperator(task_id="other")
+        if indirect:
+            setup >> other >> work
+        else:
+            setup >> work
+            other >> work
+
+    dr = dag_maker.create_dagrun()
+    tis = {ti.task_id: ti for ti in dr.task_instances}
+    tis["setup"].state = setup_state
+    tis["other"].state = FAILED
+    forced = tis["work"]
+    forced.ignore_upstream_deps = True
+    forced.task = dag_maker.serialized_dag.get_task("work")
+    session.flush()
+
+    statuses = list(
+        TriggerRuleDep().get_dep_statuses(forced, DepContext(flag_upstream_failed=True), session=session)
+    )
+
+    assert [status.passed for status in statuses if not status.passed] == ([False] if blocked else [])
+    assert forced.state is None
+
+
+def test_forced_mapped_copy_ignores_other_copies_setup(dag_maker, session):
+    with dag_maker(session=session, serialized=True):
+
+        @task_group
+        def tg(x):
+            BaseOperator(task_id="setup").as_setup() >> BaseOperator(task_id="work")
+
+        tg.expand(x=[1, 2])
+
+    dr = dag_maker.create_dagrun()
+    dr.task_instance_scheduling_decisions(session=session)
+    tis = {(ti.task_id, ti.map_index): ti for ti in dr.get_task_instances(session=session)}
+    tis[("tg.setup", 0)].state = TaskInstanceState.RUNNING
+    tis[("tg.setup", 1)].state = SUCCESS
+    forced = tis[("tg.work", 1)]
+    forced.ignore_upstream_deps = True
+    forced.task = dag_maker.serialized_dag.get_task("tg.work")
+    session.flush()
+
+    statuses = TriggerRuleDep().get_dep_statuses(forced, DepContext(), session=session)
+
+    assert all(status.passed for status in statuses)
+
+
+@pytest.mark.parametrize("indirect", [False, True], ids=["direct-work", "indirect-work"])
+@pytest.mark.parametrize(
+    ("work_state", "blocked"),
+    [
+        (None, True),
+        (TaskInstanceState.RUNNING, True),
+        (SUCCESS, False),
+        (FAILED, False),
+        (SKIPPED, False),
+        (UPSTREAM_FAILED, False),
+    ],
+)
+def test_forced_teardown_waits_only_for_work_to_finish(dag_maker, session, indirect, work_state, blocked):
+    with dag_maker(session=session, serialized=True):
+        setup = EmptyOperator(task_id="setup").as_setup()
+        teardown = EmptyOperator(task_id="teardown").as_teardown(setups=setup)
+        work = EmptyOperator(task_id="work")
+        if indirect:
+            setup >> work >> EmptyOperator(task_id="last") >> teardown
+        else:
+            setup >> work >> teardown
+
+    dr = dag_maker.create_dagrun()
+    tis = {ti.task_id: ti for ti in dr.task_instances}
+    tis["setup"].state = SUCCESS
+    tis["work"].state = work_state
+    if indirect:
+        tis["last"].state = SUCCESS
+    forced = tis["teardown"]
+    forced.ignore_upstream_deps = True
+    forced.task = dag_maker.serialized_dag.get_task("teardown")
+    session.flush()
+
+    statuses = TriggerRuleDep().get_dep_statuses(
+        forced, DepContext(flag_upstream_failed=True), session=session
+    )
+
+    assert [status.passed for status in statuses if not status.passed] == ([False] if blocked else [])
+    assert forced.state is None
+
+
+def _drive_loop_run(dr, loop, session):
+    """Finish whatever is schedulable, pass by pass, yielding the schedulable task ids of each pass."""
+    session.scalar(select(DagRun).where(DagRun.id == dr.id).with_for_update())
+    resolver = TaskCoordinateResolver(DBDagBag(), session)
+    while tis := dr.task_instance_scheduling_decisions(session=session).schedulable_tis:
+        yield {ti.task_id for ti in tis}
+        for ti in tis:
+            ti.state = SUCCESS
+        session.flush()
+        for ti in tis:
+            if ti.task_id == loop.gate_task_id:
+                group, _ = resolver.loop_context(ti)
+                dr.complete_loop_gate(
+                    ti, group, SUCCESS, stop=ti.region_index >= 3, reason=None, session=session
+                )
+        session.flush()
+
+
+def test_forced_teardown_waits_for_every_loop_iteration(dag_maker, session):
+    @task_group
+    def body():
+        EmptyOperator(task_id="a") >> EmptyOperator(task_id="b")
+
+    with dag_maker(serialized=True):
+        setup = EmptyOperator(task_id="setup").as_setup()
+        loop = create_loop(body, max_iterations=3)
+        setup >> loop >> EmptyOperator(task_id="teardown").as_teardown(setups=setup)
+    dr = dag_maker.create_dagrun()
+    next(ti for ti in dr.task_instances if ti.task_id == "teardown").ignore_upstream_deps = True
+    session.flush()
+
+    passes = list(_drive_loop_run(dr, loop, session))
+
+    assert sum(loop.gate_task_id in ids for ids in passes) == 3
+    assert [i for i, ids in enumerate(passes) if "teardown" in ids] == [len(passes) - 1]
+
+
+def test_forced_task_waits_for_setup_when_loop_copies_outnumber_setups(dag_maker, session):
+    @task_group
+    def body():
+        EmptyOperator(task_id="s").as_setup() >> EmptyOperator(task_id="b")
+
+    with dag_maker(serialized=True):
+        outer_setup = EmptyOperator(task_id="outer_setup").as_setup()
+        loop = create_loop(body, max_iterations=3)
+        after = EmptyOperator(task_id="after")
+        loop >> after
+        outer_setup >> after
+    dr = dag_maker.create_dagrun()
+    tis = {ti.task_id: ti for ti in dr.task_instances}
+    tis["after"].ignore_upstream_deps = True
+    # Keep the outer setup unfinished while the loop runs.
+    tis["outer_setup"].state = TaskInstanceState.RUNNING
+    session.flush()
+
+    passes = list(_drive_loop_run(dr, loop, session))
+
+    assert sum("body.s" in ids for ids in passes) == 3
+    assert not any("after" in ids for ids in passes)
+    tis["outer_setup"].state = SUCCESS
+    session.flush()
+    decision = dr.task_instance_scheduling_decisions(session=session)
+    assert [ti.task_id for ti in decision.schedulable_tis] == ["after"]

@@ -87,7 +87,7 @@ from airflow.models.taskinstance import (
 from airflow.models.taskreschedule import TaskReschedule
 from airflow.models.trigger import Trigger
 from airflow.models.variable import Variable
-from airflow.models.xcom import XComModelV2
+from airflow.models.xcom import XComModel, XComModelV2
 from airflow.providers.standard.operators.bash import BashOperator
 from airflow.providers.standard.operators.empty import EmptyOperator
 from airflow.providers.standard.operators.python import PythonOperator, ShortCircuitOperator
@@ -110,6 +110,7 @@ from airflow.serialization.serialized_objects import DagSerialization, LazyDeser
 from airflow.settings import get_policy_plugin_manager
 from airflow.task.trigger_rule import TriggerRule
 from airflow.ti_deps.dep_context import DepContext
+from airflow.ti_deps.deps.not_previously_skipped_dep import XCOM_SKIPMIXIN_FOLLOWED, XCOM_SKIPMIXIN_KEY
 from airflow.ti_deps.deps.trigger_rule_dep import TriggerRuleDep
 from airflow.triggers.base import StartTriggerArgs
 from airflow.utils.session import create_session
@@ -674,6 +675,74 @@ class TestDagRun:
         assert len(finished) == 1
         assert ", data_interval_end=" in finished[0]
         assert finished[0].endswith(expected_suffix)
+
+    def test_get_ready_tis_force_run_after_short_circuit(self, dag_maker, session):
+        """Force run (``ignore_upstream_deps``) bypasses the branch/ShortCircuit skip propagation
+        that ``NotPreviouslySkippedDep`` would otherwise re-apply on clear."""
+        with dag_maker(
+            dag_id="test_get_ready_tis_force_run_after_short_circuit",
+            schedule=datetime.timedelta(days=1),
+            start_date=timezone.datetime(2017, 1, 1),
+        ) as dag:
+            upstream = ShortCircuitOperator(task_id="upstream", python_callable=bool)
+            downstream = EmptyOperator(task_id="downstream")
+            upstream >> downstream
+
+        initial_task_states = {
+            "upstream": TaskInstanceState.SUCCESS,
+            "downstream": TaskInstanceState.SKIPPED,
+        }
+        dag_run = self.create_dag_run(dag=dag, task_states=initial_task_states, session=session)
+        XComModel.set(
+            key=XCOM_SKIPMIXIN_KEY,
+            value={XCOM_SKIPMIXIN_FOLLOWED: []},
+            dag_id=dag_run.dag_id,
+            task_id="upstream",
+            run_id=dag_run.run_id,
+            map_index=-1,
+            session=session,
+        )
+        downstream_ti = dag_run.get_task_instance("downstream", session=session)
+
+        # Without force run: clearing re-applies the branch skip.
+        (downstream_ti,) = clear_task_instances([downstream_ti], session, dag_run_state=False)
+        decision = dag_run.task_instance_scheduling_decisions(session=session)
+        assert downstream_ti.state == TaskInstanceState.SKIPPED
+        assert downstream_ti.id not in {ti.id for ti in decision.schedulable_tis}
+
+        # Force run: the skip is bypassed, TI becomes schedulable.
+        (downstream_ti,) = clear_task_instances(
+            [downstream_ti], session, dag_run_state=False, ignore_upstream_deps=True
+        )
+        decision = dag_run.task_instance_scheduling_decisions(session=session)
+        assert downstream_ti.state is None
+        assert downstream_ti.id in {ti.id for ti in decision.schedulable_tis}
+
+    @pytest.mark.parametrize("forced", [{"setup", "work", "teardown"}, {"work"}], ids=["all", "work-only"])
+    def test_force_run_keeps_setup_work_teardown_order(self, dag_maker, session, forced):
+        with dag_maker("test_force_run_keeps_setup_work_teardown_order", serialized=True):
+            setup = EmptyOperator(task_id="setup").as_setup()
+            teardown = EmptyOperator(task_id="teardown").as_teardown(setups=setup)
+            setup >> EmptyOperator(task_id="work") >> teardown
+
+        dr = dag_maker.create_dagrun()
+        tis = {ti.task_id: ti for ti in dr.task_instances}
+        for ti in tis.values():
+            ti.state = TaskInstanceState.SUCCESS
+        session.flush()
+        cleared = clear_task_instances(
+            list(tis.values()),
+            session,
+            ignore_upstream_deps=True,
+            forced_ti_ids={tis[task_id].id for task_id in forced},
+        )
+        tis = {ti.task_id: ti for ti in cleared}
+
+        for task_id in ("setup", "work", "teardown"):
+            decision = dr.task_instance_scheduling_decisions(session=session)
+            assert {ti.task_id for ti in decision.schedulable_tis} == {task_id}
+            tis[task_id].state = TaskInstanceState.SUCCESS
+            session.flush()
 
     def test_dagrun_not_stuck_in_running_when_all_tasks_instances_are_removed(self, dag_maker, session):
         """

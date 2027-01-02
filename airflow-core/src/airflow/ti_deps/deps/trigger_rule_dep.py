@@ -323,15 +323,20 @@ class TriggerRuleDep(BaseTIDep):
             if not relevant_setups:
                 return
 
-            indirect_setups = {k: v for k, v in relevant_setups.items() if k not in task.upstream_task_ids}
+            # A forced instance skips the direct-relative evaluation, so its direct setups are awaited here.
+            awaited_setups = {
+                k: v
+                for k, v in relevant_setups.items()
+                if ti.ignore_upstream_deps or k not in task.upstream_task_ids
+            }
             finished_upstream_tis = (
                 x
                 for x in dep_context.ensure_finished_tis(ti.get_dagrun(session=session), session=session)
-                if _is_relevant_upstream(upstream=x, relevant_ids=indirect_setups.keys())
+                if _is_relevant_upstream(upstream=x, relevant_ids=awaited_setups.keys())
             )
             upstream_states = _UpstreamTIStates.calculate(finished_upstream_tis)
 
-            # all of these counts reflect indirect setups which are relevant for this ti
+            # all of these counts reflect awaited setups which are relevant for this ti
             success = upstream_states.success
             skipped = upstream_states.skipped
             failed = upstream_states.failed
@@ -340,16 +345,34 @@ class TriggerRuleDep(BaseTIDep):
 
             # Optimization: Don't need to hit the database if all upstreams are
             # "simple" tasks (no task or task group mapping involved).
-            if not any(t.get_needs_expansion() for t in indirect_setups.values()):
-                upstream = len(indirect_setups)
+            # Forced TIs always count rows: loop body tasks have one TI per iteration without "needing expansion".
+            if not ti.ignore_upstream_deps and not any(
+                t.get_needs_expansion() for t in awaited_setups.values()
+            ):
+                upstream = len(awaited_setups)
             else:
                 task_id_counts = session.execute(
                     select(TaskInstance.task_id, func.count(TaskInstance.task_id))
                     .where(TaskInstance.dag_id == ti.dag_id, TaskInstance.run_id == ti.run_id)
-                    .where(or_(*_iter_upstream_conditions(relevant_tasks=indirect_setups)))
+                    .where(or_(*_iter_upstream_conditions(relevant_tasks=awaited_setups)))
                     .group_by(TaskInstance.task_id)
                 ).all()
                 upstream = sum(count for _, count in task_id_counts)
+
+            if ti.ignore_upstream_deps:
+                # A force run only waits for setups to finish; their result never changes its state.
+                if upstream_states.done < upstream:
+                    yield (
+                        self._failing_status(
+                            reason=(
+                                f"All setup tasks must finish. Relevant setups: {relevant_setups}: "
+                                f"upstream_states={upstream_states}, "
+                                f"upstream_task_ids={task.upstream_task_ids}"
+                            ),
+                        ),
+                        False,
+                    )
+                return
 
             new_state = None
             changed = False
@@ -729,10 +752,8 @@ class TriggerRuleDep(BaseTIDep):
             all_upstream_ids = task.get_flat_relative_ids(upstream=True)
             indirect_upstream_ids = all_upstream_ids - task.upstream_task_ids
 
-            if not indirect_upstream_ids:
-                return
-
-            in_scope_ids = set()
+            # A forced teardown skips the direct-relative evaluation, so its direct upstreams are awaited here.
+            in_scope_ids = set(task.upstream_task_ids) if ti.ignore_upstream_deps else set()
             for setup_id in setup_task_ids:
                 setup_obj = task.dag.get_task(setup_id)
                 in_scope_ids.update(indirect_upstream_ids & setup_obj.get_flat_relative_ids(upstream=False))
@@ -748,7 +769,10 @@ class TriggerRuleDep(BaseTIDep):
                 if _is_relevant_upstream(upstream=x, relevant_ids=in_scope_ids)
             )
 
-            if not any(t.get_needs_expansion() for t in in_scope_tasks.values()):
+            # Forced TIs always count rows, as in the setup constraint above.
+            if not ti.ignore_upstream_deps and not any(
+                t.get_needs_expansion() for t in in_scope_tasks.values()
+            ):
                 expected = len(in_scope_tasks)
             else:
                 expected = (
@@ -779,11 +803,13 @@ class TriggerRuleDep(BaseTIDep):
                     if not status.passed and changed:
                         # no need to evaluate trigger rule; we've already marked as skipped or failed
                         return
-            yield from _evaluate_direct_relatives()
+            if not ti.ignore_upstream_deps:
+                yield from _evaluate_direct_relatives()
         else:
             has_status = False
-            for status in _evaluate_direct_relatives():
-                has_status = True
-                yield status
+            if not ti.ignore_upstream_deps:
+                for status in _evaluate_direct_relatives():
+                    has_status = True
+                    yield status
             if not has_status:
                 yield from _evaluate_teardown_scope()
