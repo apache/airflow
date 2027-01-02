@@ -123,6 +123,11 @@ A backend that only overrides ``serialize_value`` and ``deserialize_value`` keep
 with Dags that use task loops: every iteration of a task in a loop is a separate task instance, and only
 ``store_value`` can tell them apart.
 
+Customize how values are read in ``load_value``, not by overriding ``get_one``. Reads of several values at once,
+such as the results of a mapped or an iterated task, fetch the rows in bulk without calling ``get_one`` and pass
+each stored value to ``load_value``. If your backend overrides ``deserialize_value`` instead, use only
+``result.value`` there: on those reads the object it receives has no other fields, such as ``key``.
+
 Tasks written with a language SDK, such as the TypeScript, Go or Java SDK, use the same backend. The worker runs the backend for those tasks, so install the backend and its provider on the worker, as for Python tasks.
 
 Verifying Custom XCom Backend usage in Containers
