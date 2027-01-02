@@ -18,8 +18,10 @@
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 from collections.abc import Iterable, Mapping
+from tempfile import NamedTemporaryFile
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote_plus
 
@@ -49,6 +51,13 @@ class PinotAdminHook(BaseHook):
     instead of the status code. This Pinot's behavior is supposed
     to be improved in the next release, which will include the
     following PR: https://github.com/apache/incubator-pinot/pull/4110
+
+    The password of the connection is passed in a temporary argument file
+    (``@file``), which pinot-admin.sh has to be able to read. The file is
+    written in UTF-8: for a password that is not ASCII, the default charset
+    of the JVM has to be UTF-8, which Java 17 and older take from the locale.
+    Pinot 0.8.0 does not get the right password this way if it contains a
+    space, a character from U+0000 to U+001F, ``"``, ``'`` or ``#``.
 
     :param conn_id: The name of the connection to use.
     :param cmd_path: Do not modify the parameter. It used to be the filepath to the pinot-admin.sh
@@ -101,18 +110,14 @@ class PinotAdminHook(BaseHook):
         :param schema_file: Pinot schema file
         :param with_exec: bool
         """
-        cmd = ["AddSchema"]
-        if self.username:
-            cmd += ["-user", self.username]
-        if self.password:
-            cmd += ["-password", self.password]
+        cmd: list[str] = []
         if self.host is not None:
             cmd += ["-controllerHost", self.host]
         cmd += ["-controllerPort", self.port]
         cmd += ["-schemaFile", schema_file]
         if with_exec:
             cmd += ["-exec"]
-        self.run_cli(cmd)
+        self._run_with_auth("AddSchema", cmd)
 
     def add_table(self, file_path: str, with_exec: bool = True) -> Any:
         """
@@ -121,18 +126,14 @@ class PinotAdminHook(BaseHook):
         :param file_path: Pinot table configure file
         :param with_exec: bool
         """
-        cmd = ["AddTable"]
-        if self.username:
-            cmd += ["-user", self.username]
-        if self.password:
-            cmd += ["-password", self.password]
+        cmd: list[str] = []
         if self.host is not None:
             cmd += ["-controllerHost", self.host]
         cmd += ["-controllerPort", self.port]
         cmd += ["-filePath", file_path]
         if with_exec:
             cmd += ["-exec"]
-        self.run_cli(cmd)
+        self._run_with_auth("AddTable", cmd)
 
     def create_segment(
         self,
@@ -157,12 +158,6 @@ class PinotAdminHook(BaseHook):
     ) -> Any:
         """Create Pinot segment by run CreateSegment command."""
         cmd = ["CreateSegment"]
-        if self.username:
-            cmd += ["-user", self.username]
-
-        if self.password:
-            cmd += ["-password", self.password]
-
         if generator_config_file:
             cmd += ["-generatorConfigFile", generator_config_file]
 
@@ -227,18 +222,33 @@ class PinotAdminHook(BaseHook):
         :param table_name:
         :return:
         """
-        cmd = ["UploadSegment"]
-        if self.username:
-            cmd += ["-user", self.username]
-        if self.password:
-            cmd += ["-password", self.password]
+        cmd: list[str] = []
         if self.host is not None:
             cmd += ["-controllerHost", self.host]
         cmd += ["-controllerPort", self.port]
         cmd += ["-segmentDir", segment_dir]
         if table_name:
             cmd += ["-tableName", table_name]
-        self.run_cli(cmd)
+        self._run_with_auth("UploadSegment", cmd)
+
+    def _run_with_auth(self, subcommand: str, options: list[str]) -> None:
+        """Run a subcommand as the user of the connection, with the password in an argument file."""
+        cmd = [subcommand]
+        if self.username:
+            cmd += ["-user", self.username]
+        if not self.password:
+            self.run_cli([*cmd, *options])
+            return
+
+        # Pinot 0.8.0 (args4j) takes each line of the file literally. Later versions (picocli) give
+        # these characters a special meaning. Quoting only when needed keeps other passwords working in both.
+        password = self.password
+        if re.search(r"""[\x00-\x20"'#]""", password):
+            password = '"' + re.sub(r'[\\"\r\n]', lambda m: f"\\{ord(m[0]):03o}", password) + '"'
+        with NamedTemporaryFile("w", encoding="utf-8", prefix="pinot_admin_") as args_file:
+            args_file.write(f"-password\n{password}\n")
+            args_file.flush()
+            self.run_cli([*cmd, f"@{args_file.name}", *options])
 
     def run_cli(self, cmd: list[str], verbose: bool = True) -> str:
         """

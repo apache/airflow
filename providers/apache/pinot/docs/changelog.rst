@@ -29,6 +29,20 @@
 Changelog
 ---------
 
+.. note::
+  ``PinotAdminHook`` now passes the password of the connection to ``pinot-admin.sh`` in a temporary argument
+  file (``@<file>``) instead of on the command line. A wrapper script that runs Pinot as another user or where
+  the temporary directory of the worker is not visible, or a subclass whose ``run_cli`` runs the command on
+  another host or returns before it ends, has to be adapted. With Pinot 0.8.0, change a password that contains
+  a space, a character from U+0000 to U+001F, ``"``, ``'`` or ``#``. The file is written in UTF-8: for a
+  password that is not ASCII, the default charset of the JVM has to be UTF-8, which Java 17 and older take
+  from the locale. ``create_segment`` no longer passes the user and the password, which ``CreateSegment`` of
+  Pinot does not accept.
+
+  The file is deleted when the command ends. If the process is killed before that, for example with SIGKILL,
+  the file stays in the temporary directory of the worker with a name that starts with ``pinot_admin_``.
+  Delete such a file only if no running process has ``@<file>`` in its command line.
+
 4.10.4
 ......
 
