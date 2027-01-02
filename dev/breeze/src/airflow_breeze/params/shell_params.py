@@ -51,6 +51,7 @@ from airflow_breeze.global_constants import (
     DEFAULT_OPENSEARCH_VERSION,
     DEFAULT_POSTGRES_VERSION,
     DOCKER_DEFAULT_PLATFORM,
+    DOCS_AUTOBUILD_HOST_PORT,
     DRILL_HOST_PORT,
     EDGE_EXECUTOR,
     FAB_AUTH_MANAGER,
@@ -100,6 +101,7 @@ from airflow_breeze.utils.path_utils import (
     SCRIPTS_CI_DOCKER_COMPOSE_CI_TESTS_PATH,
     SCRIPTS_CI_DOCKER_COMPOSE_DEBUG_PORTS_PATH,
     SCRIPTS_CI_DOCKER_COMPOSE_DOCKER_SOCKET_PATH,
+    SCRIPTS_CI_DOCKER_COMPOSE_DOCS_AUTOBUILD_PORT_PATH,
     SCRIPTS_CI_DOCKER_COMPOSE_ENABLE_TTY_PATH,
     SCRIPTS_CI_DOCKER_COMPOSE_FILES_PATH,
     SCRIPTS_CI_DOCKER_COMPOSE_FORWARD_CREDENTIALS_PATH,
@@ -213,6 +215,7 @@ class ShellParams:
     force_lowest_dependencies: bool = False
     forward_credentials: bool = False
     forward_ports: bool = True
+    forward_docs_autobuild_port: bool = False
     github_actions: str = os.environ.get("GITHUB_ACTIONS", "false")
     github_repository: str = APACHE_AIRFLOW_GITHUB_REPOSITORY
     github_token: str = os.environ.get("GITHUB_TOKEN", "")
@@ -453,6 +456,8 @@ class ShellParams:
             sys.exit(1)
         if self.forward_ports and not self.project_name == "prek":
             compose_file_list.append(SCRIPTS_CI_DOCKER_COMPOSE_BASE_PORTS_PATH)
+        if self.forward_docs_autobuild_port:
+            compose_file_list.append(SCRIPTS_CI_DOCKER_COMPOSE_DOCS_AUTOBUILD_PORT_PATH)
         if self.debug_components and not self.project_name == "prek":
             compose_file_list.append(SCRIPTS_CI_DOCKER_COMPOSE_DEBUG_PORTS_PATH)
         if self.mount_sources == MOUNT_SELECTED:
@@ -741,6 +746,8 @@ services:
         _set_var(_env, "DRILL_HOST_PORT", None, DRILL_HOST_PORT)
         _set_var(_env, "ELASTICSEARCH_VERSION", self.elasticsearch_version)
         _set_var(_env, "ENABLE_COVERAGE", self.enable_coverage)
+        if self.forward_docs_autobuild_port:
+            _set_var(_env, "DOCS_AUTOBUILD_HOST_PORT", DOCS_AUTOBUILD_HOST_PORT)
         _set_var(_env, "FLOWER_HOST_PORT", None, FLOWER_HOST_PORT)
         _set_var(_env, "GREMLIN_HOST_PORT", None, GREMLIN_HOST_PORT)
         _set_var(_env, "EXCLUDED_PROVIDERS", self.excluded_providers)
