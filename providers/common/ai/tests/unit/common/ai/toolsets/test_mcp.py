@@ -42,6 +42,16 @@ class TestMCPToolsetInit:
     def test_tool_prefix_defaults_to_empty_string(self):
         assert MCPToolset("my_mcp_server")._tool_prefix == ""
 
+    @pytest.mark.parametrize("tool_prefix", ["my-prefix", "a b", "1abc"])
+    def test_rejects_tool_prefix_that_is_not_an_identifier(self, tool_prefix):
+        with pytest.raises(ValueError, match="tool_prefix must be a valid Python identifier"):
+            MCPToolset("my_mcp_server", tool_prefix=tool_prefix)
+
+    @pytest.mark.parametrize("tool_prefix", ["", None, "weather", "weather_"])
+    def test_accepts_empty_none_or_identifier_tool_prefix(self, tool_prefix):
+        ts = MCPToolset("my_mcp_server", tool_prefix=tool_prefix)
+        assert ts._tool_prefix == tool_prefix
+
 
 class TestMCPToolsetGetServer:
     @patch(_HOOK_PATH, autospec=True)

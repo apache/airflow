@@ -71,7 +71,8 @@ pydantic-ai class, distinct from Airflow's own
 
 When ``tool_prefix`` is set, the returned toolset is wrapped so every tool
 name gets that prefix (e.g. ``"weather"`` yields ``weather_get_forecast``).
-The result is cached for the lifetime of the hook instance.
+The prefix must be a valid Python identifier. The result is cached for the
+lifetime of the hook instance.
 
 ``test_connection()`` validates that the connection has the fields required
 for its configured transport, but does not connect to the server. Connecting

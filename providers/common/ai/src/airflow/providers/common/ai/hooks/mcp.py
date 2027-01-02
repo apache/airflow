@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any
 
 from airflow.providers.common.ai.exceptions import MCPToolCallError
 from airflow.providers.common.ai.utils.coroutines import run_coroutine_sync
+from airflow.providers.common.ai.utils.tool_prefix import validate_tool_prefix
 from airflow.providers.common.ai.utils.toolset_base import validate_max_retries
 from airflow.providers.common.compat.sdk import (
     AirflowOptionalProviderFeatureException,
@@ -86,7 +87,8 @@ class MCPHook(BaseHook):
 
     :param mcp_conn_id: Airflow connection ID for the MCP server.
     :param tool_prefix: Optional prefix prepended to tool names
-        (e.g. ``"weather"`` → ``"weather_get_forecast"``). Defaults to ``""`` (no prefix).
+        (e.g. ``"weather"`` → ``"weather_get_forecast"``). Must be a valid Python identifier.
+        Defaults to ``""`` (no prefix).
     :param token_provider: Optional zero-argument callable returning a bearer
         token string. When set, it overrides the connection ``password`` for the
         ``Authorization`` header on HTTP/SSE transports. Ignored for the ``stdio``
@@ -118,6 +120,7 @@ class MCPHook(BaseHook):
     ) -> None:
         super().__init__(**kwargs)
         self.mcp_conn_id = mcp_conn_id
+        validate_tool_prefix(tool_prefix)
         self.tool_prefix = tool_prefix
         self.token_provider = token_provider
         self.env_provider = env_provider
