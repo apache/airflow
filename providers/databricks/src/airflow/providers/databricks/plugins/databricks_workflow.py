@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import logging
 import textwrap
-from typing import TYPE_CHECKING, Any, ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar, cast
 from urllib.parse import quote, unquote, urlencode, urlsplit
 
 from airflow.exceptions import TaskInstanceNotFound
@@ -31,6 +31,7 @@ from airflow.providers.common.compat.sdk import (
     AirflowPlugin,
     BaseOperatorLink,
     TaskGroup,
+    TaskInstanceState,
     XCom,
     conf,
 )
@@ -40,7 +41,6 @@ from airflow.providers.databricks.version_compat import (
     AIRFLOW_V_3_1_1_PLUS,
 )
 from airflow.utils.log.logging_mixin import LoggingMixin
-from airflow.utils.state import TaskInstanceState
 
 if TYPE_CHECKING:
     from sqlalchemy.orm.session import Session
@@ -477,13 +477,16 @@ class WorkflowJobRepairAllFailedLink(BaseOperatorLink, LoggingMixin):
         return [
             t.task_id
             for t in dr.get_task_instances(
-                state=[
-                    TaskInstanceState.FAILED,
-                    TaskInstanceState.SKIPPED,
-                    TaskInstanceState.UP_FOR_RETRY,
-                    TaskInstanceState.UPSTREAM_FAILED,
-                    None,
-                ],
+                state=cast(
+                    "Any",
+                    [
+                        TaskInstanceState.FAILED,
+                        TaskInstanceState.SKIPPED,
+                        TaskInstanceState.UP_FOR_RETRY,
+                        TaskInstanceState.UPSTREAM_FAILED,
+                        None,
+                    ],
+                ),
             )
         ]
 
