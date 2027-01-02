@@ -98,6 +98,8 @@ class BulkConnectionService(BulkService[ConnectionBody]):
         :param connection_ids: set of connection_ids
         :return: tuple of dict of existed connections, set of matched connection_ids, set of not found connection_ids
         """
+        # Autoflush is disabled, so this lookup must see pending changes from earlier bulk actions.
+        self.session.flush()
         existed_connections = self.session.execute(
             select(Connection).filter(Connection.conn_id.in_(connection_ids))
         ).scalars()
