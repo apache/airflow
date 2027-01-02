@@ -28,6 +28,7 @@ from airflow.providers.amazon.aws.operators.glue_catalog import (
     GlueCatalogCreateDatabaseOperator,
     GlueCatalogCreatePartitionOperator,
     GlueCatalogCreateTableOperator,
+    GlueCatalogCreateTableOptimizerOperator,
     GlueCatalogDeleteDatabaseOperator,
     GlueCatalogDeleteTableOperator,
 )
@@ -303,3 +304,66 @@ class TestGlueCatalogBatchDeletePartitionOperator:
 
     def test_template_fields(self):
         validate_template_fields(self.operator)
+
+
+class TestGlueCatalogCreateTableOptimizerOperator:
+    def create_operator(self, optimizer_type="compaction", **kwargs):
+        op = GlueCatalogCreateTableOptimizerOperator(
+            task_id="create_optimizer",
+            catalog_id="123456789012",
+            database_name=DB_NAME,
+            table_name="events",
+            optimizer_type=optimizer_type,
+            table_optimizer_configuration={"roleArn": "{{ params.role }}", "enabled": True},
+            **kwargs,
+        )
+        op.hook.conn = MagicMock(spec=get_client_class("glue"))
+        return op
+
+    @pytest.mark.parametrize("optimizer_type", ["compaction", "retention", "orphan_file_deletion"])
+    def test_execute(self, optimizer_type):
+        operator = self.create_operator(optimizer_type)
+        role = "arn:aws:iam::123456789012:role/optimizer"
+        operator.render_template_fields({"params": {"role": role}})
+        assert operator.execute({}) is None
+        operator.hook.conn.create_table_optimizer.assert_called_once_with(
+            CatalogId="123456789012",
+            DatabaseName=DB_NAME,
+            TableName="events",
+            Type=optimizer_type,
+            TableOptimizerConfiguration={"roleArn": role, "enabled": True},
+        )
+
+    @pytest.mark.parametrize(
+        ("if_exists", "code"), [("fail", "AlreadyExistsException"), ("skip", "AccessDeniedException")]
+    )
+    def test_propagates_error(self, if_exists, code):
+        operator = self.create_operator(if_exists=if_exists)
+        operator.hook.conn.create_table_optimizer.side_effect = ClientError(
+            {"Error": {"Code": code}}, "CreateTableOptimizer"
+        )
+        with pytest.raises(ClientError, match=code):
+            operator.execute({})
+
+    def test_template_fields(self):
+        operator = self.create_operator()
+        validate_template_fields(operator)
+        assert set(operator.template_fields) == {
+            "aws_conn_id",
+            "region_name",
+            "verify",
+            "catalog_id",
+            "database_name",
+            "table_name",
+            "optimizer_type",
+            "table_optimizer_configuration",
+        }
+
+    def test_skips_existing_optimizer(self):
+        operator = self.create_operator()
+        operator.hook.conn.create_table_optimizer.side_effect = ClientError(
+            {"Error": {"Code": "AlreadyExistsException"}}, "CreateTableOptimizer"
+        )
+        with mock.patch.object(operator.log, "warning", autospec=True) as warning:
+            assert operator.execute({}) is None
+        warning.assert_called_once_with(mock.ANY, "compaction", DB_NAME, "events")
