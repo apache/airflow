@@ -2253,10 +2253,42 @@ class TestSQLColumnCheckOperatorBuildCheckResults:
             ({"less_than": 10, "tolerance": 0.1}, "< 11.0"),
             ({"leq_to": 10, "tolerance": 0.1}, "<= 11.0"),
             ({"geq_to": 10, "leq_to": 20, "tolerance": 0.1}, ">= 9.0, <= 22.0"),
+            ({"equal_to": -10, "tolerance": 0.5}, ">= -15.0, <= -5.0"),
+            ({"greater_than": -10, "tolerance": 0.5}, "> -15.0"),
+            ({"geq_to": -10, "tolerance": 0.5}, ">= -15.0"),
+            ({"less_than": -10, "tolerance": 0.5}, "< -5.0"),
+            ({"leq_to": -10, "tolerance": 0.5}, "<= -5.0"),
+            ({"geq_to": -20, "leq_to": -10, "tolerance": 0.1}, ">= -22.0, <= -9.0"),
+            ({"geq_to": -5, "leq_to": 5, "tolerance": 0.1}, ">= -5.5, <= 5.5"),
+            ({"equal_to": 0, "tolerance": 0.1}, ">= 0.0, <= 0.0"),
         ],
     )
     def test_format_column_expected_with_tolerance(self, check_values, expected):
         assert SQLColumnCheckOperator._format_column_expected(check_values) == expected
+
+    @pytest.mark.parametrize("value", [10, -10])
+    @pytest.mark.parametrize(
+        ("condition", "part", "bound_passes", "outside"),
+        [
+            pytest.param("equal_to", 0, True, -0.01, id="equal_to-lower"),
+            pytest.param("equal_to", 1, True, 0.01, id="equal_to-upper"),
+            pytest.param("greater_than", 0, False, -0.01, id="greater_than"),
+            pytest.param("geq_to", 0, True, -0.01, id="geq_to"),
+            pytest.param("less_than", 0, False, 0.01, id="less_than"),
+            pytest.param("leq_to", 0, True, 0.01, id="leq_to"),
+        ],
+    )
+    def test_format_column_expected_bounds_match_evaluation(
+        self, condition, part, bound_passes, outside, value
+    ):
+        """The bounds shown to listeners are exactly the ones that decide whether the check passes."""
+        check_values = {condition: value, "tolerance": 0.1}
+        op = self._make_operator({"col": {"min": check_values}})
+        bound = float(op._format_column_expected(check_values).split(", ")[part].split()[1])
+
+        assert op._get_match(check_values, bound, 0.1) is bound_passes
+        assert op._get_match(check_values, bound + outside, 0.1) is False
+        assert op._get_match(check_values, bound - outside, 0.1) is True
 
 
 class TestSQLTableCheckOperatorBuildCheckResults:
