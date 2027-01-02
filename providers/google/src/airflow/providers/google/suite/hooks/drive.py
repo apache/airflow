@@ -71,6 +71,7 @@ class GoogleDriveHook(GoogleBaseHook):
             impersonation_chain=impersonation_chain,
         )
         self.api_version = api_version
+        self._folder_ids: dict[tuple[str, str], str] = {}
 
     def get_conn(self) -> Any:
         """
@@ -298,7 +299,12 @@ class GoogleDriveHook(GoogleBaseHook):
         service = self.get_conn()
         directory_path, _, file_name = remote_location.rpartition("/")
         if directory_path:
-            parent = self._ensure_folders_exists(path=directory_path, folder_id=folder_id)
+            folder_key = (directory_path, folder_id)
+            if folder_key not in self._folder_ids:
+                self._folder_ids[folder_key] = self._ensure_folders_exists(
+                    path=directory_path, folder_id=folder_id
+                )
+            parent = self._folder_ids[folder_key]
         else:
             parent = folder_id
 

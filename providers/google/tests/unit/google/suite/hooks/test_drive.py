@@ -474,6 +474,39 @@ class TestGoogleDriveHook:
         )
         assert return_value == "FILE_ID"
 
+    @mock.patch("airflow.providers.google.suite.hooks.drive.MediaFileUpload", autospec=True)
+    @mock.patch("airflow.providers.google.suite.hooks.drive.GoogleDriveHook.get_conn", autospec=True)
+    @mock.patch(
+        "airflow.providers.google.suite.hooks.drive.GoogleDriveHook._ensure_folders_exists",
+        autospec=True,
+        side_effect=["ID_A", "ID_B", "ID_A_SHARED"],
+    )
+    def test_upload_file_looks_up_each_folder_once(
+        self, mock_ensure_folders_exists, mock_get_conn, mock_media_file_upload
+    ):
+        for remote_location, folder_id in [
+            ("A/one", "root"),
+            ("A/two", "root"),
+            ("B/one", "root"),
+            ("A/one", "SHARED"),
+            ("A/three", "root"),
+        ]:
+            self.gdrive_hook.upload_file("local_path", remote_location, folder_id=folder_id)
+
+        assert mock_ensure_folders_exists.call_args_list == [
+            mock.call(self.gdrive_hook, path="A", folder_id="root"),
+            mock.call(self.gdrive_hook, path="B", folder_id="root"),
+            mock.call(self.gdrive_hook, path="A", folder_id="SHARED"),
+        ]
+        create = mock_get_conn.return_value.files.return_value.create
+        assert [call.kwargs["body"]["parents"] for call in create.call_args_list] == [
+            ["ID_A"],
+            ["ID_A"],
+            ["ID_B"],
+            ["ID_A_SHARED"],
+            ["ID_A"],
+        ]
+
     @mock.patch("airflow.providers.google.suite.hooks.drive.MediaFileUpload")
     @mock.patch("airflow.providers.google.suite.hooks.drive.GoogleDriveHook.get_conn")
     @mock.patch("airflow.providers.google.suite.hooks.drive.GoogleDriveHook._ensure_folders_exists")
