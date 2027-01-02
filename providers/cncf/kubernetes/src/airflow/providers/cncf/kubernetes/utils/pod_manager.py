@@ -250,6 +250,10 @@ def detect_pod_terminate_early_issues(pod: V1Pod | async_client.V1Pod) -> str | 
         "bad gateway",
         "service unavailable",
         "gateway timeout",
+        # Registries such as CNCF distribution return a generic 500 when a storage
+        # backend call fails. A missing image is a 404 ("not found"), so it still
+        # fails fast.
+        "internal server error",
     ]
 
     FATAL_STATES = ["InvalidImageName", "ErrImageNeverPull"]

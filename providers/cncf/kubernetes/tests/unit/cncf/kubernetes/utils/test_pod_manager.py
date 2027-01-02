@@ -294,6 +294,15 @@ def _build_pod_with_sidecar_pull_failure(*, initialized: bool) -> V1Pod:
         ("ErrImagePull", "rpc error: 502 Bad Gateway from auth.docker.io"),
         ("ErrImagePull", "registry returned 503 Service Unavailable"),
         ("ErrImagePull", "got 504 Gateway Timeout"),
+        # CNCF distribution returns a generic 500 when its storage backend call fails.
+        (
+            "ErrImagePull",
+            'failed to pull and unpack image "registry.example.com/app:1": failed to copy: '
+            "httpReadSeeker: failed open: unexpected status code "
+            "https://registry.example.com/v2/app/manifests/sha256:abc: "
+            "500 Internal Server Error - Server message: unknown: unknown error",
+        ),
+        ("ImagePullBackOff", 'Back-off pulling image "ubuntu:latest": 500 Internal Server Error'),
         # kubelet >= 1.32 appends the previous pull error to the
         # ImagePullBackOff message, so the 5xx patterns still match.
         ("ImagePullBackOff", 'Back-off pulling image "ubuntu:latest": 502 Bad Gateway'),
@@ -339,6 +348,12 @@ def test_get_init_container_names_without_init_containers():
         ("InvalidImageName", 'Failed to apply default image tag "timeout-worker:Bad Tag"'),
         ("ErrImageNeverPull", "Container image pull policy is Never"),
         ("ErrImagePull", "manifest unknown"),
+        # A missing image is a 404, so it must keep failing fast.
+        (
+            "ErrImagePull",
+            'failed to pull and unpack image "registry.example.com/app:missing": failed to resolve '
+            'reference "registry.example.com/app:missing": registry.example.com/app:missing: not found',
+        ),
         ("ImagePullBackOff", "unauthorized: authentication required"),
         # Bare ImagePullBackOff message (kubelet < 1.32) — must fail fast so
         # a genuinely missing image doesn't wait out startup_timeout.
