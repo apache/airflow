@@ -397,6 +397,10 @@ class S3DocsPublish:
         redirect_path = f"/{key}index.html"
         s3_key = key.replace("stable/", "") + "index.html"
 
+        if self.dry_run:
+            console_print(f"Dry run enabled, skipping redirect {redirect_path} in {s3_key}")
+            return
+
         console_print(f"[info]Adding redirect {redirect_path} in {s3_key}\n")
 
         html_body = f"""<!DOCTYPE html>
