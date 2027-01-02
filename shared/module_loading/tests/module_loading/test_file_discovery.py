@@ -216,6 +216,27 @@ class TestFindPathFromDirectory:
 
         assert detected == {"abc/def/xyz/xyz_dag.py"}
 
+    @pytest.mark.parametrize("ignore_file_syntax", ["glob", "regexp"])
+    def test_airflowignore_hash_inside_pattern_is_not_a_comment(self, tmp_path, ignore_file_syntax):
+        """A "#" inside a pattern is part of the pattern, not a comment.
+
+        Full-line comments and trailing comments preceded by whitespace
+        are still stripped.
+        """
+        (tmp_path / "keep.py").write_text("")
+        (tmp_path / "dag#1.py").write_text("")
+        (tmp_path / "skip_me.py").write_text("")
+        (tmp_path / ".airflowignore").write_text(
+            "# a comment line\ndag#1.py\nskip_me.py  # trailing comment\n"
+        )
+
+        detected = {
+            Path(p).name
+            for p in find_path_from_directory(tmp_path, ".airflowignore", ignore_file_syntax)
+        }
+
+        assert detected == {"keep.py"}
+
     def test_glob_ignore_does_not_emit_deprecation_warning(self, tmp_path):
         (tmp_path / "keep.py").write_text("")
         (tmp_path / "skip.py").write_text("")
