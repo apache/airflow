@@ -340,6 +340,42 @@ class TestOracleHookConn:
         uri = self.db_hook.get_uri()
         assert uri == expected_uri
 
+    @pytest.mark.parametrize(
+        ("login", "password", "expected_uri"),
+        [
+            pytest.param(
+                "login",
+                "p@ss",
+                "oracle+oracledb://login:p%40ss@host:1521?service_name=schema",
+                id="at_sign_in_password",
+            ),
+            pytest.param(
+                "login",
+                "100%41",
+                "oracle+oracledb://login:100%2541@host:1521?service_name=schema",
+                id="percent_sequence_in_password",
+            ),
+            pytest.param(
+                "us:er",
+                "password",
+                "oracle+oracledb://us%3Aer:password@host:1521?service_name=schema",
+                id="colon_in_login",
+            ),
+        ],
+    )
+    def test_get_uri_percent_encodes_credentials(self, login, password, expected_uri):
+        self.connection.login = login
+        self.connection.password = password
+
+        assert self.db_hook.get_uri() == expected_uri
+
+    @mock.patch("airflow.providers.oracle.oracledb.hooks.oracle.mask_secret", autospec=True)
+    def test_get_uri_masks_percent_encoded_password(self, mock_mask_secret):
+        self.connection.password = "S3cret!pass"
+
+        assert "S3cret%21pass" in self.db_hook.get_uri()
+        mock_mask_secret.assert_called_once_with("S3cret%21pass")
+
     # ``pool_name`` is missing from ``oracledb.connect`` in the lowest supported oracledb, so the call
     # signature is not enforced here (``autospec`` would reject it there).
     @mock.patch("airflow.providers.oracle.oracledb.hooks.oracle.oracledb.connect", spec=oracledb.connect)
