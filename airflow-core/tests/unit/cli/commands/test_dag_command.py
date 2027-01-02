@@ -49,10 +49,13 @@ from airflow.models.dagbag import DBDagBag
 from airflow.models.serialized_dag import SerializedDagModel
 from airflow.models.taskinstance import TaskInstance, clear_task_instances_for_runs
 from airflow.providers.standard.operators.empty import EmptyOperator
+from airflow.providers.standard.triggers.file import FileTrigger
 from airflow.providers.standard.triggers.temporal import DateTimeTrigger, TimeDeltaTrigger
 from airflow.sdk import DAG, Asset, BaseOperator, CronPartitionTimetable, PartitionedAssetTimetable, task
+from airflow.sdk._shared.secrets_masker import reset_secrets_masker
 from airflow.sdk.definitions.dag import _run_inline_trigger
 from airflow.sdk.execution_time.comms import _RequestFrame, _ResponseFrame
+from airflow.sdk.log import mask_secret
 from airflow.serialization.serialized_objects import DagSerialization, LazyDeserializedDAG
 from airflow.state.metastore import MetastoreBackend
 from airflow.timetables.base import Timetable
@@ -1287,6 +1290,25 @@ class TestCliDags:
         e = _run_inline_trigger(trigger, task_sdk_ti)
         assert isinstance(e, TriggerEvent)
         assert e.payload == now
+
+    @pytest.mark.enable_redact
+    def test_dag_test_creates_a_trigger_from_kwargs_with_a_masked_value(self, dag_maker, tmp_path):
+        path = tmp_path / "value-of-the-token"
+        path.touch()
+
+        class DeferringOperator(BaseOperator):
+            def execute(self, context, event=None):
+                if event is None:
+                    mask_secret(path.name)
+                    self.defer(trigger=FileTrigger(filepath=str(path)), method_name="execute")
+
+        with dag_maker() as dag:
+            DeferringOperator(task_id="defers")
+
+        try:
+            assert dag.test().state == DagRunState.SUCCESS
+        finally:
+            reset_secrets_masker()
 
     def test_dag_test_no_triggerer_running(self, dag_maker):
         with mock.patch(

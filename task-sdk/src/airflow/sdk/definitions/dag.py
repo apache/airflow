@@ -1590,7 +1590,7 @@ def _run_task(
             log.info("[DAG TEST] running task %s", ti)
 
             from airflow.sdk.api.datamodels._generated import TaskInstance as TaskInstanceSDK
-            from airflow.sdk.execution_time.comms import DeferTask
+            from airflow.sdk.execution_time.comms import MASKED_VALUES_KWARG, DeferTask
             from airflow.sdk.execution_time.supervisor import run_task_in_process
             from airflow.serialization.serialized_objects import create_scheduler_operator
 
@@ -1626,6 +1626,8 @@ def _run_task(
                 kwargs = deserialize(msg.trigger_kwargs)
                 if TYPE_CHECKING:
                     assert isinstance(kwargs, dict)
+                # The trigger runs in this process, which already masks these values.
+                kwargs.pop(MASKED_VALUES_KWARG, None)
                 trigger = import_string(msg.classpath)(**kwargs)
                 event = _run_inline_trigger(trigger, task_sdk_ti)
                 ti.next_method = msg.next_method
