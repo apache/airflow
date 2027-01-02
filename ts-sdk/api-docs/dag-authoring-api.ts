@@ -59,6 +59,8 @@ export type {
   Param,
   PartialRest,
   PartialTask,
+  ReduceOf,
+  RequiredArgKeys,
   Registerable,
   TaskArgs,
   TaskClient,

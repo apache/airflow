@@ -145,9 +145,10 @@ it returns: `undefined` pushes nothing, and `null` is a value it pushes, as `set
     fails when the Dag is read too, as a bare unmapped body task does, since `tsc` accepts it there.
 13. **`triggerRule: "always"` is rejected on a task whose `expand` argument reads an upstream's
     output**, when `expand` is called, as Python's `check_expand_trigger_rule` rejects it: `always`
-    runs the task even when that upstream failed and left nothing to expand over. `expandKwargs` over
-    a reference or a `map()` result is accepted, as in Python, which refuses only an upstream output
-    inside a literal object, and a TypeScript `expandKwargs` list cannot hold one.
+    runs the task even when that upstream failed and left nothing to expand over. `expandKwargs`
+    over a reference or a `map()` or `concat()` result is accepted, as in Python, which refuses only
+    an upstream output inside a literal object, and a TypeScript `expandKwargs` list cannot hold
+    one.
 14. **Three things are not mapped, each behind its own capability flag** (ADR-0016, decision 4):
     - **Task groups.** `dag.taskGroup(id)` takes no inputs, so there is nothing to expand. A later ADR
       designs groups that take inputs, together with ADR-0016's rules for them: no `expand` inside a
@@ -254,8 +255,11 @@ sizes.before(cleaned);
 /** A mapped task. It goes on edges and into `expand`; elsewhere only as a reduce. */
 interface MappedTaskRef<T = unknown> extends Node {
   readonly taskId: string;
-  /** @internal Never set; the element type, one instance's return value. */
-  readonly [ELEMENT_TYPE]?: T;
+  /**
+   * @internal Never set at run time; the element type, one instance's return value. Required, as on
+   * every source, so a `TaskRef` whose value has no elements does not pass for one through its `map`.
+   */
+  readonly [ELEMENT_TYPE]: T;
   before(...downstream: readonly Node[]): MappedTaskRef<T>;
   after(...upstream: readonly Node[]): MappedTaskRef<T>;
   map<U>(fn: MapCallable<T, U>): MapSource<U>;
@@ -327,9 +331,10 @@ type Expandable<T = unknown> = TaskRef<readonly T[]> | MappedTaskRef<T> | Concat
 
 type MapCallable<T, U> = (element: T) => U extends PromiseLike<unknown> ? never : U;
 
-interface MapSource<T> { map<U>(fn: MapCallable<T, U>): MapSource<U>; }
-interface ZipSource<T> { map<U>(fn: MapCallable<T, U>): MapSource<U>; }
+interface MapSource<T> { readonly [ELEMENT_TYPE]: T; map<U>(fn: MapCallable<T, U>): MapSource<U>; }
+interface ZipSource<T> { readonly [ELEMENT_TYPE]: T; map<U>(fn: MapCallable<T, U>): MapSource<U>; }
 interface ConcatSource<T> {
+  readonly [ELEMENT_TYPE]: T;
   map<U>(fn: MapCallable<T, U>): MapSource<U>;
   concat(...others: readonly Expandable<T>[]): ConcatSource<T>;
 }
@@ -357,15 +362,16 @@ type KwargsSource<TArgs> =
   | readonly JsonCompatible<TArgs>[]
   | TaskRef<readonly TArgs[]>
   | MappedTaskRef<TArgs>
-  | MapSource<TArgs>;
+  | MapSource<TArgs>; // a concat() result fits it too
 
-/** A plain input also takes a mapped task, as a reduce, where the argument is a sequence. */
+/**
+ * A plain input also takes a mapped task, as a reduce, where the argument is a sequence, optional,
+ * nullable or not. An argument that is only `null` or `undefined`, or `never`, holds none.
+ */
 type TaskInputs<TArgs> = {
-  [K in keyof TArgs]:
-    | TaskRef
-    | JsonCompatible<TArgs[K]>
-    | (TArgs[K] extends XComSequence<infer E> ? MappedTaskRef<E> : never);
+  [K in keyof TArgs]: TaskRef | JsonCompatible<TArgs[K]> | ReduceOf<Exclude<TArgs[K], undefined | null>>;
 };
+type ReduceOf<T> = T extends XComSequence<infer E> ? MappedTaskRef<E> : never; // distributes: never gives never
 
 /** `never` for an argument type with no known keys, which turns every method below off. */
 type Keyed<TArgs> = string extends keyof TArgs ? never : TArgs;
@@ -394,16 +400,37 @@ interface Dag {
 interface MappableTask<TArgs extends object, TReturn> {
   expand(inputs: ExpandInputs<Keyed<TArgs>>): MappedTaskRef<Exclude<TReturn, undefined>>;
   expandKwargs(source: KwargsSource<Keyed<TArgs>>): MappedTaskRef<Exclude<TReturn, undefined>>;
+  /**
+   * Keys are those of any member of a union handler; the members with every key of `P` that its
+   * values fit are kept. A
+   * key set to `undefined` is left for `expand`; a required argument takes no value that may be
+   * `undefined` if any member requires it (`RequiredArgKeys`).
+   */
   partial<const P extends Partial<TaskInputs<Keyed<TArgs>>>>(
-    inputs: P & Record<Exclude<keyof P, keyof TArgs>, never>,
-  ): PartialTask<Omit<TArgs, keyof P>, TReturn>;
+    inputs: P & Record<Exclude<keyof P, KeysOfUnion<TArgs>>, never>,
+  ): PartialTask<PartialRest<TArgs, P>, TReturn>;
 }
+type KeysOfUnion<T> = T extends unknown ? keyof T : never;
+/** The keys `partial` gives a value: one set to `undefined` is left for `expand`. */
+type GivenKeys<P> = {
+  [K in keyof P]-?: [P[K]] extends [never] ? K : [P[K]] extends [undefined] ? never : K;
+}[keyof P];
+/** The arguments some member requires, with a type that does not take `undefined`. */
+type RequiredArgKeys<T> = T extends unknown
+  ? { [K in keyof T]-?: undefined extends T[K] ? never : K }[keyof T]
+  : never;
+/** Each member that has every key `P` names and that `P` fits, without the keys `P` gives a value. */
+type PartialRest<TArgs, P> = TArgs extends unknown
+  ? [Exclude<keyof P, keyof TArgs>] extends [never]
+    ? P extends Partial<TaskInputs<TArgs>> ? Omit<TArgs, GivenKeys<P>> : never
+    : never
+  : never;
 
-/** What `partial` returns. Only expanding it places the task. */
+/** What `partial` returns: `expand` or `expandKwargs` maps the task with these arguments. */
 interface PartialTask<TRest, TReturn> {
-  /** `never` once `partial` has taken every argument, so `expand({})` does not compile. */
+  /** `never` once `partial` has taken every argument of every member, so `expand({})` fails. */
   expand(
-    inputs: keyof TRest extends never ? never : ExpandInputs<TRest>,
+    inputs: [KeysOfUnion<TRest>] extends [never] ? never : ExpandInputs<TRest>,
   ): MappedTaskRef<Exclude<TReturn, undefined>>;
   expandKwargs(source: KwargsSource<TRest>): MappedTaskRef<Exclude<TReturn, undefined>>;
 }

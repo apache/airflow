@@ -311,9 +311,18 @@ function asDict(value: unknown, subject: string): Readonly<Record<string, unknow
 /**
  * A dict that `map` built, without its keys set to `undefined`: such a key counts as left out, so
  * the handler's default applies to it, as for a literal `expandKwargs` object (ts-sdk ADR-0004,
- * decision 3).
+ * decision 3). A symbol key fails the instance, as a literal's does when the Dag is read: no
+ * argument is named by one, and `Object.entries` would drop it without a word.
  */
 function withoutUndefined(dict: Readonly<Record<string, unknown>>): Record<string, unknown> {
+  const symbol = Object.getOwnPropertySymbols(dict)[0];
+  if (symbol !== undefined) {
+    throw new ArgBindingFailure(
+      `expandKwargs() has a key that is a symbol at this map index, ${String(symbol)}; an ` +
+        "argument name is a string",
+      "fail",
+    );
+  }
   return Object.fromEntries(Object.entries(dict).filter(([, value]) => value !== undefined));
 }
 

@@ -44,8 +44,11 @@ export type MapCallable<T, U> = (element: T) => U extends PromiseLike<unknown> ?
 export interface MappedTaskRef<T = unknown> extends Node {
   /** Airflow task ID, including any TaskGroup prefix. */
   readonly taskId: string;
-  /** @internal Never set; the element type, one instance's return value. */
-  readonly [ELEMENT_TYPE]?: T;
+  /**
+   * @internal Never set at run time; the element type, one instance's return value. Required, so a
+   * `TaskRef` whose value has no elements does not pass as a source through its `map`.
+   */
+  readonly [ELEMENT_TYPE]: T;
   /** @internal Never set; keeps a `TaskRef`, whose value is its whole result, from passing as one. */
   readonly [RETURN_TYPE]?: never;
   before(...downstream: readonly Node[]): MappedTaskRef<T>;
@@ -60,22 +63,22 @@ export interface MappedTaskRef<T = unknown> extends Node {
 
 /** What `map` returns: only `map` again, so a `map()` stays outermost. */
 export interface MapSource<T> {
-  /** @internal Never set. */
-  readonly [ELEMENT_TYPE]?: T;
+  /** @internal Never set at run time; required, as {@link MappedTaskRef}'s is. */
+  readonly [ELEMENT_TYPE]: T;
   map<U>(fn: MapCallable<T, U>): MapSource<U>;
 }
 
 /** What `zip` returns: only `map`, so a `zip()` never goes inside another. */
 export interface ZipSource<T> {
-  /** @internal Never set. */
-  readonly [ELEMENT_TYPE]?: T;
+  /** @internal Never set at run time; required, as {@link MappedTaskRef}'s is. */
+  readonly [ELEMENT_TYPE]: T;
   map<U>(fn: MapCallable<T, U>): MapSource<U>;
 }
 
 /** What `concat` returns. */
 export interface ConcatSource<T> {
-  /** @internal Never set. */
-  readonly [ELEMENT_TYPE]?: T;
+  /** @internal Never set at run time; required, as {@link MappedTaskRef}'s is. */
+  readonly [ELEMENT_TYPE]: T;
   /** @internal Never set; keeps a `TaskRef`, whose value is its whole result, from passing as one. */
   readonly [RETURN_TYPE]?: never;
   map<U>(fn: MapCallable<T, U>): MapSource<U>;
@@ -174,21 +177,31 @@ export type GivenKeys<P> = {
 /** Every key of every member of a union, where `keyof` gives only the keys all members share. */
 export type KeysOfUnion<T> = T extends unknown ? keyof T : never;
 
+/** The arguments some member of a union requires, with a type that does not take `undefined`. */
+export type RequiredArgKeys<T> = T extends unknown
+  ? { [K in keyof T]-?: undefined extends T[K] ? never : K }[keyof T]
+  : never;
+
 /**
- * What `partial` leaves to `expand`: each member of a union handler's arguments that the values of
- * `P` fit, without the keys `P` gives.
+ * What `partial` leaves to `expand`: each member of a union handler's arguments that has every key
+ * `P` names and whose types `P`'s values fit, without the keys `P` gives.
  */
 export type PartialRest<TArgs, P> = TArgs extends unknown
-  ? P extends Partial<TaskInputs<TArgs>>
-    ? Omit<TArgs, GivenKeys<P>>
+  ? [Exclude<keyof P, keyof TArgs>] extends [never]
+    ? P extends Partial<TaskInputs<TArgs>>
+      ? Omit<TArgs, GivenKeys<P>>
+      : never
     : never
   : never;
 
 /** What `partial` returns: `expand` or `expandKwargs` maps the task with these arguments. */
 export interface PartialTask<TRest, TReturn> {
-  /** `never` once `partial` has taken every argument, so `expand({})` does not compile. */
+  /**
+   * `never` once `partial` has taken every argument, so `expand({})` does not compile. Every
+   * member's keys count, as a union handler's members each leave their own.
+   */
   expand(
-    inputs: keyof TRest extends never ? never : ExpandInputs<TRest>,
+    inputs: [KeysOfUnion<TRest>] extends [never] ? never : ExpandInputs<TRest>,
   ): MappedTaskRef<Exclude<TReturn, undefined>>;
   /** Once `partial` gives every argument, each element is an empty object, not an array. */
   expandKwargs(
@@ -203,7 +216,8 @@ export interface PartialTask<TRest, TReturn> {
  *
  * A key `partial` sets to `undefined` is left out, for `expand` to give; a required argument cannot
  * take a value that may be `undefined`. For a handler that takes a union, `partial` keeps the members
- * its values fit, so `.partial({ kind: "mail" })` leaves the mail member's other arguments to `expand`.
+ * its keys and values fit, so `.partial({ kind: "mail" })` leaves the mail member's other arguments to
+ * `expand`.
  */
 export interface MappableTask<TArgs extends object, TReturn> {
   expand(inputs: ExpandInputs<Keyed<TArgs>>): MappedTaskRef<Exclude<TReturn, undefined>>;
@@ -212,10 +226,8 @@ export interface MappableTask<TArgs extends object, TReturn> {
     inputs: P &
       Record<Exclude<keyof P, KeysOfUnion<TArgs>>, never> & {
         // A required argument can be left out with an undefined, for `expand` to give it, but
-        // not given a value that may be undefined.
-        [K in keyof P & keyof TArgs as undefined extends TArgs[K] ? never : K]: [P[K]] extends [
-          undefined,
-        ]
+        // not given a value that may be undefined: in a union, if any member requires it.
+        [K in keyof P & RequiredArgKeys<TArgs>]: [P[K]] extends [undefined]
           ? undefined
           : Exclude<P[K], undefined>;
       },
@@ -294,7 +306,7 @@ export function getSourceRefs(node: SourceNode): RefNode[] {
 
 /** Internal: brand a mapped task's reference, and give it the methods a source has. */
 export function makeMappedTaskRef<T>(
-  ref: Omit<MappedTaskRef<T>, "map" | "zip" | "concat">,
+  ref: Omit<MappedTaskRef<T>, "map" | "zip" | "concat" | typeof ELEMENT_TYPE>,
 ): MappedTaskRef<T> {
   const mapped = { ...ref } as MappedTaskRef<T>;
   addSourceMethods(mapped, { kind: "ref", dagId: ref.dagId, taskId: ref.taskId, owner: mapped });

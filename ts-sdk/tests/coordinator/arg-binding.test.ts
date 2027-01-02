@@ -680,6 +680,15 @@ describe("a mapped instance of a Python Dag's stub task", () => {
       "list[int] | None",
       { anyOf: [{ type: "array", items: { type: "integer", format: "int64" } }, { type: "null" }] },
     ],
+    [
+      "list[str] | list[int]",
+      {
+        anyOf: [
+          { type: "array", items: { type: "string" } },
+          { type: "array", items: { type: "integer", format: "int64" } },
+        ],
+      },
+    ],
   ])(
     "refuses an integer beyond JavaScript's range in a reduce a %s stub reads",
     async (_type, schema) => {

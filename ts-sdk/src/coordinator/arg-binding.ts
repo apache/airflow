@@ -212,12 +212,18 @@ function checkBindable(binding: TaskArgBinding): BindableArg {
  * that a Python stub's `list[int]` parameter gives as its `items`.
  */
 function elementCheck(binding: BindableArg): ((value: unknown, index: number) => void) | undefined {
-  // `list[int] | None` puts the array schema in an anyOf with null.
-  const array = schemaBranches(binding.value_schema).find((branch) => branch["type"] === "array");
-  const items = array?.["items"];
-  if (!isSchema(items)) return undefined;
-  return (value, index) =>
-    checkExactInteger(`${binding.name}[${index}]`, value as JsonValue, items);
+  // `list[int] | None` puts the array schema in an anyOf with null, and `list[str] | list[int]` has
+  // one array schema per member, each of whose integers is checked.
+  const items = schemaBranches(binding.value_schema)
+    .filter((branch) => branch["type"] === "array")
+    .map((branch) => branch["items"])
+    .filter(isSchema);
+  if (items.length === 0) return undefined;
+  return (value, index) => {
+    for (const schema of items) {
+      checkExactInteger(`${binding.name}[${index}]`, value as JsonValue, schema);
+    }
+  };
 }
 
 function isSchema(value: unknown): value is ArgValueSchema {

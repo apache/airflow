@@ -553,7 +553,7 @@ describe("what tsc does not catch", () => {
 
     expect(() => measure.expandKwargs(untyped<never>(source))).toThrow(
       `expandKwargs() of task "measure" of Dag "mapping" takes a list of objects, a task's ` +
-        `reference or a map() result, not ${String(source)}`,
+        `reference, or a map() or concat() result, not ${String(source)}`,
     );
   });
 
@@ -977,6 +977,110 @@ describe("what a call stores", () => {
       (await read?.length()) ?? 0;
 
     expect(() => dag.task("report", report, { sizes })).not.toThrow();
+  });
+
+  it("refuses an expand over a task whose value has no elements", () => {
+    const dag = new Dag("elementless");
+    const text = dag.task("text", async (): Promise<string> => "x");
+    const maybe = dag.task("maybe", async (): Promise<string[] | null> => null);
+    const nothing = dag.task("nothing", async (): Promise<undefined> => undefined);
+    const rows = dag.task("rows", async (): Promise<{ path: string }[] | null> => null);
+    const measure = dag.task("measure", async (_: { path: string }) => 1);
+
+    // Checked by tsc only: calling it would expand the task.
+    const typeOnly = (): void => {
+      // @ts-expect-error a string has no elements to expand over.
+      measure.expand({ path: text });
+      // @ts-expect-error null has no elements to expand over.
+      measure.expand({ path: maybe });
+      // @ts-expect-error undefined has no elements to expand over.
+      measure.expand({ path: nothing });
+      // @ts-expect-error null has no objects to spread.
+      measure.expandKwargs(rows);
+    };
+    void typeOnly;
+  });
+
+  it("types partial() of a union handler by every member's keys", () => {
+    const dag = new Dag("union_keys");
+    type Send = { account: string; email: string } | { account: string; path: string };
+    type Kind = { kind: "email"; email: string } | { kind: "file"; path: string };
+    const send = dag.task("send", async (_: Send) => 1);
+    const kind = dag.task("kind", async (_: Kind) => 1);
+    const email = untyped<string | undefined>("a@example.com");
+    type Either = { kind: "a"; v: string } | { kind: "b"; v?: string };
+    const either = dag.task("either", async (_: Either) => 1);
+
+    expect(() =>
+      send.partial({ account: "ops" }).expand({ email: ["a@example.com"] }),
+    ).not.toThrow();
+    // Checked by tsc only: calling it would take the partial.
+    const typeOnly = (): void => {
+      // @ts-expect-error `email` is required in its member, so undefined would reach the handler.
+      kind.partial({ kind: "email", email });
+      // @ts-expect-error `email` leaves only the email member, whose every argument is given.
+      send.partial({ account: "ops", email: "a@example.com" }).expand({});
+      // @ts-expect-error `account` is given already, and the email member takes nothing more.
+      send.partial({ account: "ops", email: "a@example.com" }).expand({ account: ["x"] });
+      // @ts-expect-error `v` is required in one member, so undefined would reach that handler.
+      either.partial({ kind: "a", v: email });
+    };
+    void typeOnly;
+  });
+
+  it("refuses a mapped task for an argument that holds no sequence", () => {
+    const { dag, files, measure } = declare();
+    const sizes = measure.partial({ bucket: "raw" }).expand({ path: files });
+
+    // Checked by tsc only: calling it would place the tasks.
+    const typeOnly = (): void => {
+      // @ts-expect-error an argument that is only null holds no sequence.
+      dag.task("nulls", async (_: { a: null }) => 1, { a: sizes });
+      // @ts-expect-error an argument typed never holds no sequence.
+      dag.task("nevers", async (_: { a: never }) => 1, { a: sizes });
+    };
+    void typeOnly;
+  });
+
+  it("reads each literal's getters once", () => {
+    const dag = new Dag("getters");
+    const reads = { expand: 0, partial: 0, kwargs: 0 };
+    const item = {
+      get name() {
+        reads.expand++;
+        return "a";
+      },
+    };
+    const bucket = {
+      get name() {
+        reads.partial++;
+        return "raw";
+      },
+    };
+    const kwargs = {
+      get path() {
+        reads.kwargs++;
+        return "a";
+      },
+    };
+    dag.task("e", async (_: { p: { name: string } }) => 1).expand({ p: [item] });
+    dag
+      .task("p", async (_: { path: string; bucket: { name: string } }) => 1)
+      .partial({ bucket })
+      .expand({ path: ["a"] });
+    dag.task("k", async (_: { path: string }) => 1).expandKwargs([kwargs]);
+
+    expect(reads).toEqual({ expand: 1, partial: 1, kwargs: 1 });
+    const hidden = Object.defineProperty({ name: "b" }, "secret", {
+      get() {
+        throw new Error("a non-enumerable getter was read");
+      },
+      enumerable: false,
+    });
+    expect(() =>
+      dag.task("h", async (_: { p: { name: string } }) => 1).expand({ p: [hidden] }),
+    ).not.toThrow();
+    expect(getDagTaskMappings(dag).get("e")!.expand).toEqual({ p: [{ name: "a" }] });
   });
 
   it("types every value of an object expanded as entries", () => {

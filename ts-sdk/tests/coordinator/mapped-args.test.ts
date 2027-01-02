@@ -483,6 +483,24 @@ describe("finishBindings", () => {
       );
     });
 
+    it("fails the instance when the map()-built dict has a symbol key", async () => {
+      const record = recordOf((dag, src) => {
+        dag
+          .task("t", async (_args: { path: string }) => 1)
+          .expandKwargs(src.map((v) => ({ path: v, [Symbol("extra")]: 1 })));
+      });
+
+      const failure = await failureOf(() =>
+        finishBindings([literal("**", "a", { spread: true, apply_map: true })], record),
+      );
+
+      expect(failure.outcome).toBe("fail");
+      expect(failure.message).toBe(
+        "expandKwargs() has a key that is a symbol at this map index, Symbol(extra); an argument " +
+          "name is a string",
+      );
+    });
+
     it("fails the instance when the item is not a dict", async () => {
       const failure = await failureOf(() =>
         finishBindings([literal("**", ["a"], { spread: true })], literalListRecord),

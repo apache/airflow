@@ -818,6 +818,41 @@ function isLabelledNode(value: unknown): boolean {
 }
 
 /**
+ * `value` with each array and plain object in it copied, reading every own enumerable property once,
+ * string or symbol keyed, so the checks and the JSON copy after it see the same values, and a getter
+ * runs once. A non-enumerable property is left out and never read, as `Object.entries` leaves it.
+ * Holes, symbol keys and a value that refers back to itself are kept, for those checks to report. A
+ * reference, a `map()`, `zip()` or `concat()` result, a labelled node and any other object stay as
+ * they are: each is known by identity.
+ */
+function snapshotLiteral(value: unknown, copies = new Map<object, object>()): unknown {
+  if (typeof value !== "object" || value === null) return value;
+  const known = copies.get(value);
+  if (known !== undefined) return known;
+  if (Array.isArray(value)) {
+    const copy: unknown[] = new Array<unknown>(value.length);
+    copies.set(value, copy);
+    for (let index = 0; index < value.length; index++) {
+      if (index in value) copy[index] = snapshotLiteral(value[index], copies);
+    }
+    return copy;
+  }
+  if (!isPlainRecord(value) || isReferenceLike(value) || isLabelledNode(value)) return value;
+  const copy = Object.create(Object.getPrototypeOf(value) as object | null) as object;
+  copies.set(value, copy);
+  for (const key of Reflect.ownKeys(value)) {
+    if (!Object.prototype.propertyIsEnumerable.call(value, key)) continue;
+    Object.defineProperty(copy, key, {
+      value: snapshotLiteral((value as Record<PropertyKey, unknown>)[key], copies),
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+  }
+  return copy;
+}
+
+/**
  * Throw for an `undefined`, or an array hole, inside literal data of a mapped task. JSON writes it
  * as `null`, which the handler then gets in place of its own default, so the Dag would not do what
  * the code says.
@@ -898,16 +933,20 @@ function findNestedTaskRef(
  */
 export type TaskInput<TValue> = TaskRef<TValue> | JsonCompatible<TValue>;
 
+/**
+ * The mapped task an argument of type `T` reads as a reduce, or `never` when `T` is no sequence. It
+ * distributes over `T`, so an argument that is only `null` or `undefined`, or `never`, takes none.
+ */
+export type ReduceOf<T> = T extends XComSequence<infer E> ? MappedTaskRef<E> : never;
+
 /** The inputs of a task, keyed by the name of the argument each one supplies. */
 export type TaskInputs<TArgs> = {
   [K in keyof TArgs]:
     | TaskRef
     | JsonCompatible<TArgs[K]>
     // A mapped task is read whole, as a reduce, only where the argument is a sequence, optional,
-    // nullable or not.
-    | (Exclude<TArgs[K], undefined | null> extends XComSequence<infer E>
-        ? MappedTaskRef<E>
-        : never);
+    // nullable or not. An argument that is only null or undefined, or never, holds no sequence.
+    | ReduceOf<Exclude<TArgs[K], undefined | null>>;
 };
 
 /**
@@ -1840,17 +1879,19 @@ export class Dag {
     const expanders = (partial?: Record<string, unknown>) => ({
       expand: (inputs: unknown) =>
         this.#wireMapped(taskId, task(), partial, {
-          expand: this.#checkExpandInputs(taskId, inputs),
+          expand: this.#checkExpandInputs(taskId, snapshotLiteral(inputs)),
         }),
       expandKwargs: (source: unknown) => {
         // Python raises TypeError for expand_kwargs(None).
         if (source === undefined || source === null) {
           throw new Error(
             `expandKwargs() of task "${taskId}" of Dag "${this.dagId}" takes a list of objects, a ` +
-              `task's reference or a map() result, not ${String(source)}`,
+              `task's reference, or a map() or concat() result, not ${String(source)}`,
           );
         }
-        return this.#wireMapped(taskId, task(), partial, { expandKwargs: source });
+        return this.#wireMapped(taskId, task(), partial, {
+          expandKwargs: snapshotLiteral(source),
+        });
       },
     });
     return {
@@ -1861,10 +1902,11 @@ export class Dag {
             `partial() of task "${taskId}" of Dag "${this.dagId}" takes one object naming its inputs`,
           );
         }
-        this.#refuseProtoKey(taskId, "partial()", inputs);
+        const given = snapshotLiteral(inputs) as Record<string, unknown>;
+        this.#refuseProtoKey(taskId, "partial()", given);
         // Checked and copied now, so a change the author makes to the object afterwards changes
         // nothing.
-        const fixed = this.#copyLiterals(taskId, this.#checkInputs(taskId, inputs));
+        const fixed = this.#copyLiterals(taskId, this.#checkInputs(taskId, given));
         // Python raises for a partial() that is never expanded, so the Dag read reports it.
         if (this.#expandable.has(taskId)) this.#unexpanded.set(taskId, { partial: true });
         return Object.freeze(expanders(fixed));
@@ -2109,7 +2151,8 @@ export class Dag {
         `${what} of task "${taskId}" of Dag "${this.dagId}" has no elements to expand over; give ` +
           (method === "expand"
             ? "it a list, a record, a task's reference, or a map(), zip() or concat() result"
-            : "it a list of objects, each one instance's arguments, a task's reference, or a map() result"),
+            : "it a list of objects, each one instance's arguments, a task's reference, or a map() or " +
+              "concat() result"),
       );
     }
     const nested = findNestedTaskRef(value, new WeakSet());

@@ -39,6 +39,7 @@ export type {
   LoopOptions,
   LoopRef,
   Node,
+  ReduceOf,
   TaskGroupOptions,
   TaskArgs,
   TaskGroupRef,
@@ -74,6 +75,7 @@ export type {
   MapSource,
   PartialRest,
   PartialTask,
+  RequiredArgKeys,
   ZipOptions,
   ZipSource,
 } from "./sdk/mapping.js";
