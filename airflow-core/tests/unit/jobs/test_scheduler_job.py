@@ -47,6 +47,7 @@ from sqlalchemy import Delete, delete, event as sa_event, false, func, inspect, 
 from sqlalchemy.dialects import mysql
 from sqlalchemy.exc import IntegrityError, InvalidRequestError, OperationalError
 from sqlalchemy.orm import Session, joinedload
+from sqlalchemy.orm.exc import StaleDataError
 from sqlalchemy.sql import Subquery, visitors
 
 from airflow import settings
@@ -190,6 +191,7 @@ from airflow.timetables.simple import (
 from airflow.triggers.base import AssetTriggerEvent, TriggerEvent
 from airflow.utils.event_scheduler import EventScheduler
 from airflow.utils.log.task_log_address import prepare_task_log_contexts
+from airflow.utils.retries import MAX_DB_RETRIES
 from airflow.utils.session import NEW_SESSION, create_session, provide_session
 from airflow.utils.sqlalchemy import CommitProhibitorGuard, get_dialect_name, prohibit_commit, with_row_locks
 from airflow.utils.state import CallbackState, DagRunState, DagSchedulingState, State, TaskInstanceState
@@ -9314,6 +9316,68 @@ class TestSchedulerJob:
         assert dr.state == State.QUEUED
         assert dr.start_date is None
         assert dr.creating_job_id == scheduler_job.id
+
+    @pytest.mark.parametrize("failure_point", ["deserialize", "create"])
+    @pytest.mark.parametrize("failures", [1, MAX_DB_RETRIES])
+    @pytest.mark.parametrize("error_type", [IntegrityError, StaleDataError])
+    def test_create_dagruns_retries_original_db_error(
+        self, failure_point, failures, error_type, dag_maker, session
+    ):
+        with dag_maker(dag_id="retry_db_error", schedule="@once", session=session):
+            EmptyOperator(task_id="task")
+
+        pool_name = "dagrun_retry_duplicate"
+        session.add(Pool(pool=pool_name, slots=1, include_deferred=False))
+        session.commit()
+        errors = []
+        calls = 0
+
+        target, method = (
+            (SerializedDagModel, "get")
+            if failure_point == "deserialize"
+            else (SerializedDAG, "create_dagrun")
+        )
+        original = getattr(target, method)
+
+        def fail_then_call(*args, **kwargs):
+            nonlocal calls
+            calls += 1
+            try:
+                if calls <= failures:
+                    failing_session = kwargs["session"]
+                    if error_type is IntegrityError:
+                        failing_session.add(Pool(pool=pool_name, slots=1, include_deferred=False))
+                    else:
+                        pool = failing_session.scalars(select(Pool).where(Pool.pool == pool_name)).one()
+                        pool.slots += 1
+                        # Bypass ORM synchronization so the pending UPDATE matches no rows.
+                        failing_session.connection().execute(delete(Pool).where(Pool.id == pool.id))
+                    failing_session.flush()
+                return original(*args, **kwargs)
+            except error_type as error:
+                assert not kwargs["session"].is_active
+                errors.append(error)
+                raise
+
+        self.job_runner = SchedulerJobRunner(job=Job(), executors=[self.null_exec])
+        with (
+            mock.patch.object(target, method, autospec=True, side_effect=fail_then_call),
+            prohibit_commit(session) as guard,
+        ):
+            if failures == MAX_DB_RETRIES:
+                with pytest.raises(error_type) as raised:
+                    self.job_runner._create_dagruns_for_dags(guard, session)
+                assert raised.value is errors[-1]
+                assert session.is_active
+                assert session.scalar(select(func.count()).select_from(DagRun)) == 0
+            else:
+                self.job_runner._create_dagruns_for_dags(guard, session)
+                runs = session.scalars(select(DagRun).where(DagRun.dag_id == "retry_db_error")).all()
+                assert len(runs) == 1
+                assert runs[0].state == DagRunState.QUEUED
+        assert calls == min(failures + 1, MAX_DB_RETRIES)
+        assert len(errors) == failures
+        assert session.scalars(select(Pool).where(Pool.pool == pool_name)).one().slots == 1
 
     def test_do_scheduling_creates_task_instances_for_scheduler_created_mapped_run(self, dag_maker, session):
         """A Dag run the scheduler creates itself (not via dag_maker.create_dagrun()) for a
