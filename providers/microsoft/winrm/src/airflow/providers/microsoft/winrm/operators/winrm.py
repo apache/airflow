@@ -190,7 +190,7 @@ class WinRMOperator(BaseOperator):
             # to encodings like UTF-16.
             return b64encode(b"".join(stdout_buffer)).decode("ascii")
 
-        stderr_output = b"".join(stderr_buffer).decode(self.output_encoding)
+        stderr_output = b"".join(stderr_buffer).decode(self.output_encoding, errors="backslashreplace")
         error_msg = f"Error running cmd: {self.command}, return code: {return_code}, error: {stderr_output}"
         raise AirflowException(error_msg)
 

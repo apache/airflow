@@ -75,6 +75,13 @@ class TestWinRMOperator:
         with pytest.raises(AirflowException, match=exception_msg):
             op.execute(None)
 
+    def test_failed_command_reports_stderr_that_cannot_be_decoded(self):
+        mock_hook = mock.create_autospec(WinRMHook, instance=True)
+        mock_hook.run.return_value = (1, [], ["No se encontró".encode("cp850")])
+        op = WinRMOperator(task_id="test_task_id", winrm_hook=mock_hook, command="dir")
+        with pytest.raises(AirflowException, match=r"return code: 1, error: No se encontr\\xa2"):
+            op.execute(None)
+
     @pytest.mark.parametrize("expected_return_code", [1, [1, 2], range(1, 3)])
     @pytest.mark.parametrize("real_return_code", [0, 1, 2])
     def test_expected_return_code_command(self, expected_return_code, real_return_code):

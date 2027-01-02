@@ -17,9 +17,10 @@
 # under the License.
 from __future__ import annotations
 
-from unittest.mock import patch
+from unittest.mock import create_autospec, patch
 
 import pytest
+from winrm.protocol import Protocol
 
 from airflow.providers.common.compat.sdk import AirflowException, Connection
 from airflow.providers.microsoft.winrm.hooks.winrm import WinRMHook
@@ -197,3 +198,23 @@ class TestWinRMHook:
         assert return_code == 0
         assert not stdout_buffer
         assert stderr_buffer == [b"stderr"]
+
+    @pytest.mark.parametrize(
+        "chunks",
+        [
+            pytest.param([b"Espa\xc3", b"\xb1a"], id="character_split_between_chunks"),
+            pytest.param(["España".encode("cp437")], id="output_in_another_encoding"),
+        ],
+    )
+    def test_run_returns_output_that_cannot_be_decoded(self, chunks):
+        winrm_hook = WinRMHook(remote_host="host")
+        winrm_hook.winrm_protocol = create_autospec(Protocol, instance=True)
+        winrm_hook.winrm_protocol.get_command_output_raw.side_effect = [
+            *((chunk, b"", None, False) for chunk in chunks),
+            (b"", b"", 0, True),
+        ]
+
+        return_code, stdout_buffer, _ = winrm_hook.run("dir")
+
+        assert return_code == 0
+        assert b"".join(stdout_buffer) == b"".join(chunks)

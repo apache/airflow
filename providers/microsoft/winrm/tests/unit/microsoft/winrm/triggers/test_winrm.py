@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, create_autospec, patch
 
 import pytest
 from winrm.protocol import Protocol
@@ -83,3 +83,15 @@ class TestWinRMCommandOutputTrigger:
         assert payload["return_code"] == 0
         assert base64.b64decode(payload["stdout"][0]) == b"hello"
         assert not payload["stderr"]
+
+    @pytest.mark.asyncio
+    async def test_run_with_output_that_is_not_utf8(self):
+        trigger = WinRMCommandOutputTrigger(ssh_conn_id="ssh_conn_id", shell_id="shell", command_id="command")
+        output = "España".encode("cp437")
+        trigger.hook.winrm_protocol = create_autospec(Protocol, instance=True)
+        trigger.hook.winrm_protocol.get_command_output_raw.return_value = (output, b"", 0, True)
+
+        events = [event async for event in trigger.run()]
+
+        assert [event.payload["status"] for event in events] == ["success"]
+        assert base64.b64decode(events[0].payload["stdout"][0]) == output
