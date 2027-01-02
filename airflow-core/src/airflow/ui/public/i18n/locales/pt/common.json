@@ -37,6 +37,7 @@
     "deadlines": "Prazos",
     "jobs": "Tarefas",
     "requiredActions": "Ações Necessárias",
+    "triggers": "Triggers",
     "xcoms": "XComs"
   },
   "collapseAllExtra": "Recolher todos os extra json",
@@ -163,6 +164,7 @@
   "filters": {
     "addFilter": "Adicionar filtro",
     "allIterations": "Todas",
+    "clearInput": "Limpar {{label}}",
     "completedAt": "Concluído em",
     "date": "Data",
     "durationFrom": "Duração De",
@@ -178,6 +180,7 @@
     "maxActiveRunsFrom": "Máximo de execuções ativas de",
     "maxActiveRunsTo": "Máximo de execuções ativas até",
     "removeFilter": "Remover filtro",
+    "removeNamedFilter": "Remover filtro {{label}}",
     "runAfterFrom": "Executar Depois De",
     "runAfterTo": "Executar Depois Para",
     "searchAsset": "Pesquisar Asset",
@@ -213,6 +216,7 @@
     },
     "save": "Guardar"
   },
+  "moreTabs": "Mais",
   "nav": {
     "admin": "Administração",
     "assets": "Assets",
@@ -227,6 +231,7 @@
   },
   "no": "Não",
   "noItemsFound": "Nenhum {{modelName}} encontrado",
+  "none": "Nenhum",
   "note": {
     "add": "Adicionar uma nota",
     "dagRun": "Nota da Execução do Dag",
@@ -282,6 +287,7 @@
     "asset_triggered": "Asset Acionado",
     "backfill": "Backfill",
     "manual": "Manual",
+    "operator_triggered": "Acionado por Operador",
     "scheduled": "Agendado"
   },
   "scroll": {
@@ -294,6 +300,7 @@
   "search": {
     "advanced": {
       "description": "Corresponder em qualquer parte do valor (busca por substring). Mais lento nas instalações grandes porque não pode usar o índice B-tree padrão. Veja a seção da documentação sobre índices de metadados personalizados para detalhes.",
+      "noResultsHint": "Por padrão, a busca corresponde apenas ao início de um valor. Se você esperava resultados, ative a correspondência em qualquer parte para sua busca. Ela pode ser lenta em implantações grandes porque não consegue usar os índices padrão do banco de dados.",
       "title": "Corresponder em qualquer parte",
       "toggleLabel": "Alternar a busca em qualquer parte"
     }
@@ -465,6 +472,7 @@
   "switchDag": "Trocar $t(dag_one)",
   "switchDagRun": "Trocar $t(dagRun_one)",
   "switchMapIndex": "Trocar $t(mapIndex)",
+  "switchTask": "Trocar $t(task_one)",
   "table": {
     "completedAt": "Concluído em",
     "createdAt": "Criado em",
@@ -645,6 +653,10 @@
     "tokenShownOnce": "Este token só será mostrado uma vez. Copie-o agora."
   },
   "total": "Total {{state}}",
+  "trigger_many": "Triggers",
+  "trigger_one": "Trigger",
+  "trigger_other": "Triggers",
+  "trigger_zero": "Nenhum trigger",
   "triggered": "Acionado",
   "tryNumber": "Número de Tentativas",
   "unpause": "Despausar",

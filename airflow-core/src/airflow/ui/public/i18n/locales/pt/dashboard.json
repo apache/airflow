@@ -1,5 +1,10 @@
 {
   "alerts": {
+    "collapseAlerts": "Mostrar menos alertas",
+    "expandAlerts_many": "Mostrar mais {{count, number}} de alertas",
+    "expandAlerts_one": "Mostrar mais {{count, number}} alerta",
+    "expandAlerts_other": "Mostrar mais {{count, number}} alertas",
+    "expandAlerts_zero": "Nenhum alerta adicional",
     "seeLessContext": "Ver menos",
     "seeMoreContext": "Ver mais",
     "showMoreAlerts_many": "+{{count, number}} de alertas",

@@ -19,14 +19,17 @@
   "requiredActionState": "Estado da Ação Necessária",
   "response": {
     "created": "Resposta criada em ",
+    "defaultOnTimeout": "Se esta solicitação expirar, {{options}} será aplicado.",
     "error": "Falha na resposta",
     "optionsDescription": "Escolha suas opções para esta instância de tarefa",
     "optionsLabel": "Opções",
+    "outcome": "Escolhido: {{options}}",
     "received": "Resposta recebida em ",
     "respond": "Responder",
     "responded_by_user_name": "Respondido por (Nome de usuário)",
     "selectAtLeastOne": "Selecione pelo menos uma opção",
     "success": "Resposta de {{taskId}} bem-sucedida",
+    "timedOut": "Sem resposta antes do tempo limite. Aplicado: {{options}}",
     "title": "Instância de Tarefa Humana - {{taskId}}"
   },
   "review": {
