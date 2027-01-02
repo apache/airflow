@@ -91,6 +91,9 @@ Agents & tools
        (`example_langchain_toolset_bridge.py <https://github.com/apache/airflow/blob/providers-common-ai/|version|/providers/common/ai/src/airflow/providers/common/ai/example_dags/example_langchain_toolset_bridge.py>`__).
    * - :doc:`connections/mcp`
      - Connecting an agent to an MCP server through an Airflow connection.
+   * - :doc:`operators/mcp`
+     - Calling a known MCP tool without a model, and shaping its result for downstream tasks
+       (`example_mcp_tool.py <https://github.com/apache/airflow/blob/providers-common-ai/|version|/providers/common/ai/src/airflow/providers/common/ai/example_dags/example_mcp_tool.py>`__).
    * - :doc:`hitl_review`
      - Adding a human-in-the-loop review gate to agent output, and notifying the reviewer
        when an output is waiting
