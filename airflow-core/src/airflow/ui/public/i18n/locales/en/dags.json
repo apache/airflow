@@ -61,6 +61,8 @@
       "button": "Clear {{type}}",
       "buttonTooltip": "Press shift+c to clear",
       "error": "Failed to clear {{type}}",
+      "finishedRunWarning": "This Dag run has already finished ({{state}}). Clearing tasks will re-queue the run and reset its start time and timeout.",
+      "finishedRunsWarning": "Any selected Dag run that has already finished will be re-queued and have its start time and timeout reset.",
       "title": "Clear {{type}}"
     },
     "clearAllMapped": {

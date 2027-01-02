@@ -26,7 +26,7 @@ import { useParams } from "react-router-dom";
 import { useDagRunServiceGetDagRun, useDagServiceGetDagDetails } from "openapi/queries";
 import type { LightGridTaskInstanceSummary, TaskInstanceResponse } from "openapi/requests/types.gen";
 
-import { Checkbox, Modal, SegmentedControl } from "src/system-components";
+import { Alert, Checkbox, Modal, SegmentedControl } from "src/system-components";
 
 import { ActionAccordion } from "src/components/ActionAccordion";
 import { useRerunWithLatestVersion } from "src/components/Clear/useRerunWithLatestVersion";
@@ -88,6 +88,8 @@ export const ClearGroupTaskInstanceDialog = ({ onClose, open, taskInstance }: Pr
   const { data: dagRun } = useDagRunServiceGetDagRun({ dagId, dagRunId: runId }, undefined, {
     enabled: open,
   });
+
+  const isFinishedDagRun = dagRun?.state === "success" || dagRun?.state === "failed";
 
   const { dagVersionsDiffer, runOnLatestVersionForced, shouldShowRunOnLatestOption } =
     getRunOnLatestVersionState({
@@ -239,6 +241,13 @@ export const ClearGroupTaskInstanceDialog = ({ onClose, open, taskInstance }: Pr
           ]}
         />
       </Flex>
+      {isFinishedDagRun ? (
+        <Alert my={3} status="warning">
+          {translate("dags:runAndTaskActions.clear.finishedRunWarning", {
+            state: dagRun.state,
+          })}
+        </Alert>
+      ) : undefined}
       <ActionAccordion affectedTasks={affectedTasks} note={note} setNote={setNote} />
     </Modal>
   );
