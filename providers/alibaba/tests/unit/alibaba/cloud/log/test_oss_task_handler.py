@@ -276,6 +276,10 @@ class TestOSSTaskHandler:
         handler.io.upload(relative_path, self.ti)
         mock_oss_write.assert_called_once_with(mock.ANY, "test log content", relative_path)
 
+        # A successful upload clears the local copy when deletion is disabled.
+        assert log_file.read_text() == ""
+        log_file.write_text("test log content")
+
         # Test with absolute path — should also pass relative portion
         mock_oss_write.reset_mock()
         handler.io.upload(str(log_file), self.ti)
@@ -482,3 +486,17 @@ class TestOSSRemoteLogIOReadFolder:
             subject.upload(root_log)
             assert not root_log.exists()
             assert tmp_path.exists()
+
+
+@pytest.mark.parametrize("uploaded", [True, False])
+def test_upload_clears_local_log_only_after_success(tmp_path, uploaded):
+    log_file = tmp_path / "attempt.log"
+    log_file.write_text("first trigger\n")
+    io = OSSRemoteLogIO(remote_base="oss://bucket/logs", base_log_folder=tmp_path, delete_local_copy=False)
+    with mock.patch.object(io, "oss_write", autospec=True, return_value=uploaded) as write:
+        io.upload("attempt.log")
+        assert log_file.read_text() == ("" if uploaded else "first trigger\n")
+        if uploaded:
+            log_file.write_text("second trigger\n")
+            io.upload("attempt.log")
+            assert write.call_args.args == ("second trigger\n", "attempt.log")
