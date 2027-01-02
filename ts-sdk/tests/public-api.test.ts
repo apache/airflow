@@ -35,6 +35,7 @@ import type {
   LoopDecision,
   LoopOptions,
   LoopRef,
+  MappedTaskRef,
   Node,
   Param,
   SetXComOpts,
@@ -70,6 +71,7 @@ import {
   isWeightRule,
   Label,
   NEVER_EXPIRE,
+  SkipError,
   SUPERVISOR_API_VERSION,
   TaskHandler,
   TaskTimeoutError,
@@ -395,10 +397,10 @@ describe("public API", () => {
   });
 
   it("keeps the Dag authoring signatures extensible via trailing specs", () => {
-    // Identity, plus the two order-only edge verbs; the handler and the value
-    // stay hidden.
+    // Identity, the two order-only edge verbs, and the sources a mapped task expands over;
+    // the handler and the value stay hidden.
     expectTypeOf<Extract<keyof TaskRef, string>>().toEqualTypeOf<
-      "dagId" | "taskId" | "before" | "after"
+      "dagId" | "taskId" | "before" | "after" | "map" | "zip" | "concat"
     >();
     expectTypeOf<TaskRef["dagId"]>().toEqualTypeOf<string>();
     expectTypeOf<TaskRef["taskId"]>().toEqualTypeOf<string>();
@@ -559,6 +561,9 @@ describe("public API", () => {
     // not: it is also what an anonymous handler sets instead of being named.
     expectTypeOf<DagSpec>().not.toHaveProperty("dagId");
     expectTypeOf<TaskSpec["taskId"]>().toEqualTypeOf<string | undefined>();
+    // An instance's label is a client call, since nothing renders a Jinja template.
+    expectTypeOf<TaskSpec>().not.toHaveProperty("mapIndexTemplate");
+    expectTypeOf<TaskSpec["maxActiveTisPerDagrun"]>().toEqualTypeOf<number | undefined>();
   });
 
   it("takes params as a value or required: true, and never both or neither", () => {
@@ -588,6 +593,7 @@ describe("public API", () => {
       readonly runId: string;
       readonly tryNumber: number;
       readonly mapIndex: number;
+      readonly expandedTiCount: number | null;
       readonly dagRun: DagRun;
       readonly signal: AbortSignal;
     }>();
@@ -652,6 +658,9 @@ describe("public API", () => {
     expectTypeOf<TaskStateStoreSetOpts>().toEqualTypeOf<{
       retention?: number | typeof NEVER_EXPIRE;
     }>();
+    expectTypeOf<TaskClient["setRenderedMapIndex"]>().toEqualTypeOf<
+      (label: string) => Promise<void>
+    >();
     expectTypeOf<TaskClient["taskStateStore"]>().toEqualTypeOf<TaskStateStore>();
     expectTypeOf<TaskStateStore["get"]>().toEqualTypeOf<
       <T = unknown>(key: string) => Promise<T | null>
@@ -770,5 +779,21 @@ describe("public API", () => {
       void client.taskStateStore.set("k", null);
     };
     void checksClientValues;
+  });
+
+  it("exports what task mapping needs", () => {
+    // The only new value: a handler or a map() callable throws it to skip its instance.
+    expect(new SkipError()).toBeInstanceOf(Error);
+    expect(new SkipError()).toMatchObject({ name: "SkipError", message: "Skipped" });
+    expect(new SkipError("no rows").message).toBe("no rows");
+    // A mapped task's reference goes on edges and into an expand, but is no TaskRef.
+    expectTypeOf<MappedTaskRef<number>>().toMatchTypeOf<Node>();
+    expectTypeOf<MappedTaskRef<number>>().not.toMatchTypeOf<TaskRef>();
+    expectTypeOf<Extract<keyof MappedTaskRef, string>>().toEqualTypeOf<
+      "dagId" | "taskId" | "before" | "after" | "map" | "zip" | "concat"
+    >();
+    // A reduce reads on demand.
+    expectTypeOf<XComSequence<number>["length"]>().toEqualTypeOf<() => Promise<number>>();
+    expectTypeOf<XComSequence<number>>().toMatchTypeOf<AsyncIterable<number>>();
   });
 });

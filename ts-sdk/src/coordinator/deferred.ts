@@ -20,6 +20,9 @@
 // Coordinator-scoped (like `tcp-connect.ts`): its only caller is
 // `comm-channel.ts`, so it lives next to it rather than in a shared util.
 
+// The longest delay setTimeout keeps, in ms.
+const MAX_TIMER_DELAY_MS = 2 ** 31 - 1;
+
 /**
  * A promise whose settlement is triggered from *outside* its executor
  * (the classic "deferred"). Use it when the producer and consumer of a
@@ -65,6 +68,9 @@ export class Deferred<T> {
   /** Reject with `makeError()` after `ms`, unless already settled. The
    *  timer auto-clears on settle, so a fulfilled deferred never fires it. */
   rejectAfter(ms: number, makeError: () => Error): this {
+    // setTimeout fires at once for a delay past 2^31 - 1 ms, Infinity included, so a delay that
+    // long sets no timer: nothing that waits so long expects to be cut short.
+    if (ms > MAX_TIMER_DELAY_MS) return this;
     const timer = setTimeout(() => this.reject(makeError()), ms);
     return this.onSettle(() => clearTimeout(timer));
   }

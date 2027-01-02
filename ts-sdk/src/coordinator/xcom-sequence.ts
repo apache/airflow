@@ -27,12 +27,19 @@ import type { XComSequence } from "../sdk/xcom-sequence.js";
 export class LazyXComSequence<T> implements XComSequence<T> {
   readonly #client: CoordinatorClient;
   readonly #opts: XComSequenceOpts;
+  // Throws for an element the reading argument cannot take, given its position in the sequence.
+  readonly #checkElement: ((value: unknown, index: number) => void) | undefined;
   // The values cannot change while the reading task runs: every producer it reads has finished.
   #length: Promise<number> | undefined;
 
-  constructor(client: CoordinatorClient, opts: XComSequenceOpts) {
+  constructor(
+    client: CoordinatorClient,
+    opts: XComSequenceOpts,
+    checkElement?: (value: unknown, index: number) => void,
+  ) {
     this.#client = client;
     this.#opts = opts;
+    this.#checkElement = checkElement;
   }
 
   length(): Promise<number> {
@@ -54,6 +61,7 @@ export class LazyXComSequence<T> implements XComSequence<T> {
         `XComSequence of task "${this.#opts.taskId}" has no value at index ${index}`,
       );
     }
+    this.#checkElement?.(entry.value, index);
     return entry.value as T;
   }
 
@@ -68,11 +76,14 @@ export class LazyXComSequence<T> implements XComSequence<T> {
         );
       }
     }
-    return (await this.#client.getXComSequenceSlice({
+    const values = await this.#client.getXComSequenceSlice({
       ...this.#opts,
       ...(start !== undefined && { start }),
       ...(stop !== undefined && { stop }),
-    })) as T[];
+    });
+    const first = start !== undefined && start >= 0 ? start : 0;
+    values.forEach((value, offset) => this.#checkElement?.(value, first + offset));
+    return values as T[];
   }
 
   async *[Symbol.asyncIterator](): AsyncIterator<T> {

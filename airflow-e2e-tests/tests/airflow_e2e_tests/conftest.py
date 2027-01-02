@@ -951,6 +951,7 @@ def _setup_ts_sdk_integration(dot_env_file, tmp_dir):
         "typescript_example.py",
         "typescript_taskflow_example.py",
         "typescript_dag_result_stub_example.py",
+        "mapped_tasks_stub.py",
     ):
         copyfile(TS_SDK_EXAMPLE_PATH / "dags" / dag_file, tmp_dir / "dags" / dag_file)
 

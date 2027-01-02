@@ -21,7 +21,10 @@
 
 ## Status
 
-Proposed.
+Proposed. Amended with the TypeScript implementation: `zip` and `concat` take arrays only and a
+`padding` holds no object (decisions 5 and 7), a mapped instance's `null` result is an element
+(decisions 4, 10 and 11), and `task` takes its options after an `undefined` in place of the inputs
+(*Signature*).
 
 ## Context
 
@@ -47,9 +50,14 @@ it returns: `undefined` pushes nothing, and `null` is a value it pushes, as `set
    instead, which carries only the three, so it reads as Python's
    `transform.partial(...).expand(...)`: `dag.task("transform", transform).expand({...})`,
    `.partial({...}).expand({...})`, `.expandKwargs(source)` and `.partial({...}).expandKwargs(source)`.
-   A `MappableTask` is not a `TaskRef`, so one that is never expanded cannot be used downstream; a
-   `partial` that is never expanded fails when the Dag is read. A task with no arguments has none of
-   the three: `dag.task` places it, and returns its `TaskRef`.
+   A `MappableTask` is not a `TaskRef` to `tsc`, so one that is never expanded cannot be used
+   downstream; a `partial` that is never expanded fails when the Dag is read. A task with no
+   arguments has none of the three: `dag.task` places it, and returns its `TaskRef`. At run time the
+   SDK cannot tell the two apart: `tsc` types `async (_args) => 1` as a `TaskRef`, though the
+   handler declares a parameter. So `dag.task` places every task declared without its inputs, with
+   none, and the reference it returns also carries the three; `expand` or `expandKwargs` maps the
+   task in place, and reading it afterwards through that reference rather than the `MappedTaskRef`
+   fails when the Dag is read.
 2. **The keys are the handler's own, and mapping does not change the handler.** `transform` takes
    `{ row: string }` whether it is mapped or not. With `expand`, every required key is supplied by
    `partial` or by `expand`, an optional one may be left to the handler's default, no key is
@@ -59,24 +67,30 @@ it returns: `undefined` pushes nothing, and `null` is a value it pushes, as `set
    reject it at compile time.
 3. **`expandKwargs` spreads each instance's object into the handler's arguments.** The task writes
    ADR-0016's `kwargs` entry, so a key the object leaves out takes the handler's own default, as it
-   does in an unmapped call that leaves the key out. A key that `partial` also sets fails the
-   instance, as Python's `mapping already partial` does. `tsc` checks the objects of a literal list
-   against the handler's type. Objects an upstream builds are checked only as far as that upstream's
-   return type goes: their keys exist only at run time, and the runtime has no parameter list to
-   check them against, so a key the handler does not take is passed on with the rest.
+   does in an unmapped call that leaves the key out. A key set to `undefined`, in an object or in
+   `partial`, is left out the same way; an `undefined` anywhere else in literal data throws, since
+   JSON would record it as `null` and the handler would get `null` in place of its default. A key
+   that `partial` also sets fails the instance, as Python's `mapping already partial` does. `tsc`
+   checks the objects of a literal list against the handler's type. Objects an upstream builds are
+   checked only as far as that upstream's return type goes: their keys exist only at run time, and
+   the runtime has no parameter list to check them against, so a key the handler does not take is
+   passed on with the rest.
 4. **A mapped task returns a `MappedTaskRef<T>`, which is not a `TaskRef`.** It carries `before`
    and `after` like any node, and goes into a later `expand` for one instance per upstream instance
-   with a non-`null` result. Passed anywhere else, as a plain input or through `partial`, it is
+   that pushed a value. Passed anywhere else, as a plain input or through `partial`, it is
    accepted only where the argument is `XComSequence<T>`, and serializes as a reduce. No call marks
    the reduce, unlike a loop body's `all()` ([ADR-0003](0003-task-loop-authoring-interface.md),
    decision 6): a mapped task has no one-instance reading outside an `expand`, so the type alone
    says which reading is meant. A branch target, in `whenTrue`, `whenFalse` or `case`, also takes a
    `MappedTaskRef`, since a branch runs or skips a mapped task as a whole, as it does in Python.
-5. **`map`, `zip` and `concat` are methods of a reference whose value has elements**: a `TaskRef` to
-   an array or a record, or a `MappedTaskRef`. A `concat` result offers `map` and `concat`, and a
-   `zip` result only `map`, so this SDK leaves out Python's `a.concat(b).zip(c)` and
-   `a.zip(b).concat(c)` for now. Each returns a source that only `expand` and `expandKwargs` take,
-   so ADR-0016 decision 4's rejected shapes do not compile:
+5. **`map`, `zip` and `concat` are methods of a reference whose value has elements**: `map` of a
+   `TaskRef` to an array or a record, or of a `MappedTaskRef`; `zip` and `concat` of a `TaskRef` to an
+   array or of a `MappedTaskRef`, and their other sources are tasks that return an array, mapped
+   tasks or `concat` results. Python's zip indexes a dict by position, which gives no element, and
+   its concat yields a dict's keys, so a record goes through `map` first, as in Go and Java. A
+   `concat` result offers `map` and `concat`, and a `zip` result only `map`, so this SDK leaves out
+   Python's `a.concat(b).zip(c)` and `a.zip(b).concat(c)`. Each returns a source that only `expand` and
+   `expandKwargs` take, so ADR-0016 decision 4's rejected shapes do not compile:
    - **`map` stays outermost.** A `map` result offers only `map`, and chained calls add callables to
      one wrapper.
    - **No `zip` inside a `zip`.** A `zip` result offers only `map`.
@@ -90,11 +104,13 @@ it returns: `undefined` pushes nothing, and `null` is a value it pushes, as `set
    as its longest source, with `v` standing in for the missing items, as `Iterator.zip`'s `padding`
    does; without it, the zip is as long as its shortest. It is one value for every source, as
    Python's `fillvalue` is, and serialized as `fillvalue`. There is no `mode`: giving `padding` asks
-   for the longest zip, as giving `fillvalue` does in Python. `padding` is a JSON value, so it
-   cannot be `undefined`: that has no JSON form, and serializing it would drop the key and quietly
-   give the shortest zip. A padded item reaches the handler as `null` either way, so
-   `{ padding: null }` is the way to pad with nothing. A `padding` key holding `undefined` fails
-   when the Dag is read.
+   for the longest zip, as giving `fillvalue` does in Python. `padding` is a scalar, `null` or an
+   array of them, so it cannot be `undefined`: that has no JSON form, and serializing it would drop
+   the key and quietly give the shortest zip. A padded item reaches the handler as `null` either way, so
+   `{ padding: null }` is the way to pad with nothing. A `padding` key holding `undefined` throws
+   at the `zip()` call. A `padding` cannot be or hold an object either, as in Go and Java: Airflow
+   hands the handler the padding as it was serialized, and an object is serialized with a type
+   wrapper, which the handler would get in its place.
 8. **The instance label is a client call, and `mapIndexTemplate` leaves `TaskSpec`.**
    `getClient().setRenderedMapIndex(label)` sends `SetRenderedMapIndex` (ADR-0016, decision 7). The
    generated `TaskSpec` drops `mapIndexTemplate`, since nothing renders its Jinja, and a Dag that
@@ -109,26 +125,30 @@ it returns: `undefined` pushes nothing, and `null` is a value it pushes, as `set
 10. **A reduce reads an `XComSequence<T>`, defined here.** ADR-0003 already names the type for a
     loop's `all()`. It reads on demand, as Python's `LazyXComSequence` does (ADR-0016, decision 8):
     `length()`, `at(i)` with a negative `i` counting from the end, `slice(start, stop)`, and
-    `for await`. Its elements are in map-index order, and an instance whose result is `null`, or
-    that pushed no value, is not one of them. It is valid only in the handler call that received it,
+    `for await`. Its elements are in map-index order. An instance that pushed no value is not one of
+    them, and one whose result is `null` is, read as `null`. It is valid only in the handler call that received it,
     so it cannot be returned, pushed or passed on.
-11. **A mapped instance that returns `null` or nothing gives no downstream instance.** It pushes a
-    `null` or no value, as any task does, and a later `expand` and a reduce both leave it out, as
-    they leave out a Python instance that returned `None`. So a mapped task's element type is its
-    return type without `null` and `undefined`: `MappedTaskRef<NonNullable<TReturn>>`. An unmapped
+11. **A mapped instance that returns `undefined` or nothing gives no downstream instance.** It pushes
+    no value, as any task does, and a later `expand` and a reduce both leave it out, as they leave out
+    a Python instance that returned `None`. One that returns `null` pushes it, as any task does, and
+    it is an element, read as `null`, as it is in Go and Java. So a mapped task's element type is its
+    return type without `undefined`: `MappedTaskRef<Exclude<TReturn, undefined>>`. An unmapped
     producer that a later `expand` reads must push a list or a record to map over (ADR-0016,
     decision 3).
-12. **A mapped task in a loop body is a `LoopMappedTaskRef<T>`**: a `MappedTaskRef<T>` that records
-    its loop. Inside the loop it is a `MappedTaskRef<T>` for one iteration. From outside, only `all()`
-    reads it, a `TaskRef<XComSequence<T>>` ordered by iteration, then by map index (ADR-0016,
-    *Reduce*). ADR-0003's `LoopTaskRef<T>` stays the type of an unmapped body task. An `expand` over
-    a body task from outside its loop fails when the Dag is read, ADR-0017's rule (decision 3)
-    checked early. Passed bare as a reduce from outside its loop, it fails when the Dag is read too,
-    as a bare `LoopTaskRef` does (ADR-0003, decision 6), since `tsc` accepts it there as a
-    `MappedTaskRef`.
-13. **`triggerRule: "always"` is rejected on a task that expands over an upstream's output**, when
-    the Dag is read, as Python rejects it: `always` runs the task even when that upstream failed and
-    left nothing to expand over. The check covers `expandKwargs` over a reference.
+12. **A mapped task in a loop body is a plain `MappedTaskRef<T>`**, read for one iteration inside
+    its loop. From outside, the loop's `all(task)` reads it, a `TaskRef<XComSequence<T>>` ordered by
+    iteration, then by map index (ADR-0016, *Reduce*), as it reads an unmapped body task (ADR-0003,
+    decision 6). That reference can also go into `partial`: the Dag writes it as a reference to the
+    body task, which the supervisor resolves to every iteration, as Python's `partial()` does. An
+    `expand` over a body task from outside its loop fails when the Dag is read, ADR-0017's rule
+    (decision 3) checked early. A mapped body task passed bare as a reduce from outside its loop
+    fails when the Dag is read too, as a bare unmapped body task does, since `tsc` accepts it there.
+13. **`triggerRule: "always"` is rejected on a task whose `expand` argument reads an upstream's
+    output**, when `expand` is called, as Python's `check_expand_trigger_rule` rejects it: `always`
+    runs the task even when that upstream failed and left nothing to expand over. `expandKwargs`
+    over a reference or a `map()` or `concat()` result is accepted, as in Python, which refuses only
+    an upstream output inside a literal object, and a TypeScript `expandKwargs` list cannot hold
+    one.
 14. **Three things are not mapped, each behind its own capability flag** (ADR-0016, decision 4):
     - **Task groups.** `dag.taskGroup(id)` takes no inputs, so there is nothing to expand. A later ADR
       designs groups that take inputs, together with ADR-0016's rules for them: no `expand` inside a
@@ -136,6 +156,9 @@ it returns: `undefined` pushes nothing, and `null` is a value it pushes, as `set
     - **Operator tasks.** `triggerDagRun` is an `Operator<void, void>`, which takes no inputs to
       expand.
     - **Deciders.** `if` and `switch`, on a Dag or a task group, take no `expand`.
+
+    `setup` and `teardown` take no `expand` either, though Python maps them. No capability flag covers
+    them, so the guide says so with the three above.
 
 ## Example
 
@@ -232,41 +255,44 @@ sizes.before(cleaned);
 /** A mapped task. It goes on edges and into `expand`; elsewhere only as a reduce. */
 interface MappedTaskRef<T = unknown> extends Node {
   readonly taskId: string;
-  /** @internal Never set; the element type, one instance's return value. */
-  readonly [ELEMENT_TYPE]?: T;
+  /**
+   * @internal Never set at run time; the element type, one instance's return value. Required, as on
+   * every source, so a `TaskRef` whose value has no elements does not pass for one through its `map`.
+   */
+  readonly [ELEMENT_TYPE]: T;
   before(...downstream: readonly Node[]): MappedTaskRef<T>;
   after(...upstream: readonly Node[]): MappedTaskRef<T>;
   map<U>(fn: MapCallable<T, U>): MapSource<U>;
   zip<const S extends readonly Expandable[]>(...others: S): ZipSource<[T, ...ElementsOf<S>]>;
-  zip<const S extends readonly Expandable[], F extends JsonValue>(
+  zip<const S extends readonly Expandable[], F extends FillValue>(
     ...others: [...S, ZipOptions<F>]
   ): ZipSource<[T | F, ...ElementsOrFill<S, F>]>;
   concat(...others: readonly Expandable<T>[]): ConcatSource<T>;
 }
 
-/** A mapped task in a loop body. Inside the loop a `MappedTaskRef<T>`; from outside, only `all()`. */
-interface LoopMappedTaskRef<T = unknown> extends MappedTaskRef<T> {
-  readonly loopId: string;
-  /** Every instance of every iteration, ordered by iteration, then map index. */
-  all(): TaskRef<XComSequence<T>>;
+/** Every instance of every iteration of a mapped body task, ordered by iteration, then map index. */
+interface LoopRef {
+  all<T>(task: MappedTaskRef<T>): TaskRef<XComSequence<T>>;
+  all<T>(task: TaskRef<T>): TaskRef<XComSequence<T>>;
 }
 
 /**
  * `TaskRef` gains the same three, through a `this` parameter that admits only a reference to an
- * array or a record, so `.map(...)` on a `TaskRef<number>` is a compile error.
+ * array or a record for `map`, and only one to an array for `zip` and `concat`, so `.map(...)` on a
+ * `TaskRef<number>` and `.zip(...)` on a `TaskRef<Record<string, number>>` are compile errors.
  */
 interface TaskRef<TReturn> {
   map<U>(this: TaskRef<HasElements>, fn: MapCallable<ElementOf<TReturn>, U>): MapSource<U>;
   zip<const S extends readonly Expandable[]>(
-    this: TaskRef<HasElements>,
+    this: TaskRef<readonly unknown[]>,
     ...others: S
   ): ZipSource<[ElementOf<TReturn>, ...ElementsOf<S>]>;
-  zip<const S extends readonly Expandable[], F extends JsonValue>(
-    this: TaskRef<HasElements>,
+  zip<const S extends readonly Expandable[], F extends FillValue>(
+    this: TaskRef<readonly unknown[]>,
     ...others: [...S, ZipOptions<F>]
   ): ZipSource<[ElementOf<TReturn> | F, ...ElementsOrFill<S, F>]>;
   concat(
-    this: TaskRef<HasElements>,
+    this: TaskRef<readonly unknown[]>,
     ...others: readonly Expandable<ElementOf<TReturn>>[]
   ): ConcatSource<ElementOf<TReturn>>;
 }
@@ -305,15 +331,17 @@ type Expandable<T = unknown> = TaskRef<readonly T[]> | MappedTaskRef<T> | Concat
 
 type MapCallable<T, U> = (element: T) => U extends PromiseLike<unknown> ? never : U;
 
-interface MapSource<T> { map<U>(fn: MapCallable<T, U>): MapSource<U>; }
-interface ZipSource<T> { map<U>(fn: MapCallable<T, U>): MapSource<U>; }
+interface MapSource<T> { readonly [ELEMENT_TYPE]: T; map<U>(fn: MapCallable<T, U>): MapSource<U>; }
+interface ZipSource<T> { readonly [ELEMENT_TYPE]: T; map<U>(fn: MapCallable<T, U>): MapSource<U>; }
 interface ConcatSource<T> {
+  readonly [ELEMENT_TYPE]: T;
   map<U>(fn: MapCallable<T, U>): MapSource<U>;
   concat(...others: readonly Expandable<T>[]): ConcatSource<T>;
 }
 
-/** `padding` is a JSON value: `undefined` has no JSON form, so pad with `null` instead. */
-interface ZipOptions<F extends JsonValue> { padding: F; }
+/** A JSON value that is not and holds no object: `undefined` has no JSON form, so pad with `null`. */
+type FillValue = string | number | boolean | null | readonly FillValue[];
+interface ZipOptions<F extends FillValue> { padding: F; }
 
 /** What one expanded argument of type `T` can be given. */
 type ExpandSource<T> =
@@ -334,15 +362,16 @@ type KwargsSource<TArgs> =
   | readonly JsonCompatible<TArgs>[]
   | TaskRef<readonly TArgs[]>
   | MappedTaskRef<TArgs>
-  | MapSource<TArgs>;
+  | MapSource<TArgs>; // a concat() result fits it too
 
-/** A plain input also takes a mapped task, as a reduce, where the argument is a sequence. */
+/**
+ * A plain input also takes a mapped task, as a reduce, where the argument is a sequence, optional,
+ * nullable or not. An argument that is only `null` or `undefined`, or `never`, holds none.
+ */
 type TaskInputs<TArgs> = {
-  [K in keyof TArgs]:
-    | TaskRef
-    | JsonCompatible<TArgs[K]>
-    | (TArgs[K] extends XComSequence<infer E> ? MappedTaskRef<E> : never);
+  [K in keyof TArgs]: TaskRef | JsonCompatible<TArgs[K]> | ReduceOf<Exclude<TArgs[K], undefined | null>>;
 };
+type ReduceOf<T> = T extends XComSequence<infer E> ? MappedTaskRef<E> : never; // distributes: never gives never
 
 /** `never` for an argument type with no known keys, which turns every method below off. */
 type Keyed<TArgs> = string extends keyof TArgs ? never : TArgs;
@@ -360,26 +389,50 @@ interface Dag {
   task<TArgs extends object, TReturn = unknown>(
     taskId: string,
     handler: (args: TArgs) => TReturn | Promise<TReturn>,
+    inputs?: undefined,
+    options?: TaskOptions,
   ): MappableTask<TArgs, TReturn>;
-  // And the same two without `taskId`, which take the id from the handler's name.
+  // And the same two without `taskId`, which take the id from the handler's name. A mapped task's
+  // options follow an `undefined` in place of its inputs, as a task's that takes none do.
 }
 
 /** What `dag.task(taskId, handler)` returns for a handler that takes arguments. Not a `TaskRef`. */
 interface MappableTask<TArgs extends object, TReturn> {
-  expand(inputs: ExpandInputs<Keyed<TArgs>>): MappedTaskRef<NonNullable<TReturn>>;
-  expandKwargs(source: KwargsSource<Keyed<TArgs>>): MappedTaskRef<NonNullable<TReturn>>;
+  expand(inputs: ExpandInputs<Keyed<TArgs>>): MappedTaskRef<Exclude<TReturn, undefined>>;
+  expandKwargs(source: KwargsSource<Keyed<TArgs>>): MappedTaskRef<Exclude<TReturn, undefined>>;
+  /**
+   * Keys are those of any member of a union handler; the members with every key of `P` that its
+   * values fit are kept. A
+   * key set to `undefined` is left for `expand`; a required argument takes no value that may be
+   * `undefined` if any member requires it (`RequiredArgKeys`).
+   */
   partial<const P extends Partial<TaskInputs<Keyed<TArgs>>>>(
-    inputs: P & Record<Exclude<keyof P, keyof TArgs>, never>,
-  ): PartialTask<Omit<TArgs, keyof P>, TReturn>;
+    inputs: P & Record<Exclude<keyof P, KeysOfUnion<TArgs>>, never>,
+  ): PartialTask<PartialRest<TArgs, P>, TReturn>;
 }
+type KeysOfUnion<T> = T extends unknown ? keyof T : never;
+/** The keys `partial` gives a value: one set to `undefined` is left for `expand`. */
+type GivenKeys<P> = {
+  [K in keyof P]-?: [P[K]] extends [never] ? K : [P[K]] extends [undefined] ? never : K;
+}[keyof P];
+/** The arguments some member requires, with a type that does not take `undefined`. */
+type RequiredArgKeys<T> = T extends unknown
+  ? { [K in keyof T]-?: undefined extends T[K] ? never : K }[keyof T]
+  : never;
+/** Each member that has every key `P` names and that `P` fits, without the keys `P` gives a value. */
+type PartialRest<TArgs, P> = TArgs extends unknown
+  ? [Exclude<keyof P, keyof TArgs>] extends [never]
+    ? P extends Partial<TaskInputs<TArgs>> ? Omit<TArgs, GivenKeys<P>> : never
+    : never
+  : never;
 
-/** What `partial` returns. Only expanding it places the task. */
+/** What `partial` returns: `expand` or `expandKwargs` maps the task with these arguments. */
 interface PartialTask<TRest, TReturn> {
-  /** `never` once `partial` has taken every argument, so `expand({})` does not compile. */
+  /** `never` once `partial` has taken every argument of every member, so `expand({})` fails. */
   expand(
-    inputs: keyof TRest extends never ? never : ExpandInputs<TRest>,
-  ): MappedTaskRef<NonNullable<TReturn>>;
-  expandKwargs(source: KwargsSource<TRest>): MappedTaskRef<NonNullable<TReturn>>;
+    inputs: [KeysOfUnion<TRest>] extends [never] ? never : ExpandInputs<TRest>,
+  ): MappedTaskRef<Exclude<TReturn, undefined>>;
+  expandKwargs(source: KwargsSource<TRest>): MappedTaskRef<Exclude<TReturn, undefined>>;
 }
 
 /** A mapped task's whole output, read on demand. Valid only in the handler call that received it. */
@@ -441,15 +494,17 @@ before `"2"`. The payload is written in that order, and that is the expansion or
   - a mapped task passed as one value;
   - every shape ADR-0016 decision 4 rejects.
 
-  Five are left to the Dag read:
-  - a `partial` never expanded, and an `expand` with no key when every remaining argument is
-    optional, as Python raises for both;
-  - `triggerRule: "always"` with an upstream to expand over;
-  - an `expand` over a loop body task from outside its loop;
-  - a `LoopMappedTaskRef` passed as a reduce from outside its loop.
+  Two throw when `expand` is called:
+  - an `expand` with no key when every remaining argument is optional, as Python raises;
+  - `triggerRule: "always"` with an `expand` argument that reads an upstream's output.
 
-  One is left to the task's run: a `MappableTask` that is neither expanded nor used downstream is a
-  task placed without the inputs its handler needs, since the SDK cannot read a handler's arguments.
+  Three are left to the Dag read:
+  - a `partial` never expanded, as Python raises;
+  - an `expand` over a loop body task from outside its loop;
+  - a mapped body task passed bare as a reduce from outside its loop, without the loop's `all()`.
+
+  One is left to the task's run: a `MappableTask` that is never expanded is placed with no inputs,
+  and fails when it runs if its handler needs one, since the SDK cannot read a handler's arguments.
 - **`expandKwargs` over an upstream's objects is checked at run time only for a key `partial` also
   sets.** A key the handler requires but the object leaves out reaches it as `undefined`, and an
   extra one is passed on. Python raises for both. This is what lets the handler's own defaults apply.
@@ -480,7 +535,8 @@ before `"2"`. The payload is written in that order, and that is the expansion or
   Rejected: a loop body's ref has a one-iteration reading inside the loop, which is why the outside
   reading has to be written. A mapped task has no one-instance reading anywhere but `expand`. As a
   `TaskRef` it would also pass `TaskInputs`' loose check for any argument, so passing one as a
-  scalar would compile. The same holds for a mapped body task as a `LoopTaskRef<T>`.
+  scalar would compile. The same holds for a mapped body task typed as an unmapped body task's
+  `TaskRef<T>`.
 - **An array for a reduce**, `{ sizes: number[] }`. Rejected by ADR-0016 decision 8: a reduce is a
   lazy sequence, so its argument is `XComSequence<T>`, as a loop's `all()` already gives.
 - **`zip` and `concat` as free functions**, `zip(files, sizes)`. Rejected by ADR-0016, *Authoring
@@ -492,8 +548,8 @@ before `"2"`. The payload is written in that order, and that is the expansion or
   handler's signature, which a TypeScript task's handler already is (ADR-0016, *Rejected
   alternatives*).
 - **Returning `null` pushes nothing, as Python's `None` does.** Rejected: TypeScript tells `null`
-  from `undefined`, so `return null` is a value its author chose. Only mapping needs a `null` result
-  left out, and it leaves it out without dropping the value.
+  from `undefined`, so `return null` is a value its author chose. Mapping keeps it too: a `null`
+  result is an element, as it is in Go and Java, and `undefined` is how an instance gives none.
 - **Mapped task groups now.** Rejected for this ADR: a group would need inputs to expand over, which
   is a design of its own.
 - **Deprecating `mapIndexTemplate` before removing it.** Rejected: nothing has ever rendered it, so

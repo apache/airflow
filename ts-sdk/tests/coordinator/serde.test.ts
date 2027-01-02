@@ -22,9 +22,11 @@ import { describe, expect, it } from "vitest";
 import {
   computeRelativeFileloc,
   serializeDag,
+  serializeDagForSupervisor,
   serializeValue,
   unwrapTypeEncoding,
 } from "../../src/coordinator/serde.js";
+import { SERIALIZATION_VERSION } from "../../src/generated/dag-schema-fields.js";
 import {
   Dag,
   Label,
@@ -439,6 +441,25 @@ describe("serializeDag", () => {
         retry_delay: 300,
         owner: "airflow",
       });
+    });
+
+    it.each([undefined, false])(
+      "writes depends_on_past for waitForDownstream, with dependsOnPast %s, as Python does",
+      (dependsOnPast) => {
+        const task = taskVar(
+          serializeWith(
+            {},
+            { waitForDownstream: true, ...(dependsOnPast !== undefined && { dependsOnPast }) },
+          ),
+        );
+        expect(task).toMatchObject({ wait_for_downstream: true, depends_on_past: true });
+      },
+    );
+
+    it("refuses poolSlots below 1 when the task is declared, as Python does", () => {
+      expect(() => serializeWith({}, { poolSlots: 0 })).toThrow(
+        'poolSlots of Dag "d" task "t" cannot be less than 1, got 0',
+      );
     });
 
     it("leaves task fields out when the author does not set them", () => {
@@ -1118,6 +1139,28 @@ describe("serializeDag", () => {
         /retries for task "t" of Dag "d" must be a finite number/,
       );
     });
+  });
+});
+
+describe("serializeDagForSupervisor", () => {
+  it("writes the Dag document as the Dag processor receives it, located by the relative path", () => {
+    const dag = new Dag("d");
+    const files = dag.task("files", async (): Promise<string[]> => ["a"]);
+    dag
+      .task("measure", async (_args: { path: string }) => 1)
+      .expand({ path: files.map((path) => path.trim()) });
+
+    const document = serializeDagForSupervisor(dag, "dags/bundle.mjs") as Json;
+    const sent = document["dag"] as Json;
+
+    expect(document["__version"]).toBe(SERIALIZATION_VERSION);
+    expect(sent).toEqual(serializeDag(dag, "dags/bundle.mjs", "dags/bundle.mjs"));
+    expect(sent["fileloc"]).toBe("dags/bundle.mjs");
+    expect([...taskMap(sent).keys()]).toEqual(["files", "measure"]);
+    expect(Object.keys((sent["task_group"] as { children: Json }).children)).toEqual([
+      "files",
+      "measure",
+    ]);
   });
 });
 

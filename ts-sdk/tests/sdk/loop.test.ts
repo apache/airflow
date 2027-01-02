@@ -17,7 +17,7 @@
  * under the License.
  */
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, expectTypeOf, it } from "vitest";
 
 import { serializeDag } from "../../src/coordinator/serde.js";
 import { getBundleTask, Bundle } from "../../src/sdk/bundle.js";
@@ -33,7 +33,9 @@ import {
   type TaskGroupRef,
   type TaskRef,
 } from "../../src/sdk/dag.js";
+import type { MappedTaskRef } from "../../src/sdk/mapping.js";
 import type { XComSequence } from "../../src/sdk/xcom-sequence.js";
+import { untyped } from "../helpers/casts.js";
 
 type Json = Record<string, unknown>;
 type Metrics = { estimate: number; error: number };
@@ -396,6 +398,7 @@ describe("TaskGroupRef.loop", () => {
   it.each([
     ["triggerRule", "always"],
     ["dependsOnPast", true],
+    ["waitForDownstream", true],
     ["startDate", new Date("2026-01-01")],
     ["endDate", new Date("2026-02-01")],
   ])("rejects %s on the gate, since it would change when the gate runs", (option, value) => {
@@ -757,6 +760,207 @@ describe("TaskGroupRef.loop", () => {
       group.loop({ maxIterations: 2 });
       sub.before(outside);
       expect(() => finalizeDag(dag)).toThrow(/"g.sub" of Dag "ts_subgroup_edge" is in loop "g"/);
+    });
+  });
+
+  describe("a mapped task in the body", () => {
+    /** `produce` lists numbers, `double` expands over them, and `total` reads it all from outside. */
+    function buildMappedLoop() {
+      const dag = new Dag("ts_mapped_loop", { queue: "typescript" });
+      const body = dag.taskGroup("body");
+      const produce = body.task("produce", async (): Promise<number[]> => [1, 2]);
+      const double = body
+        .task("double", async ({ n }: { n: number }) => n * 2)
+        .expand({ n: produce });
+      const loop = body.loop({ maxIterations: 3 });
+      const total = dag.task("total", async (_: { values: XComSequence<number> }) => 0, {
+        values: loop.all(double),
+      });
+      return { dag, body, produce, double, loop, total };
+    }
+
+    function taskOf(serialized: Json, taskId: string): Json {
+      return (serialized["tasks"] as { __var: Json }[]).find(
+        ({ __var: task }) => task["task_id"] === taskId,
+      )!.__var;
+    }
+
+    it("is read every iteration through all(), typed as a sequence of what an instance returns", () => {
+      const { body, double, loop } = buildMappedLoop();
+      const leaf = body.task("leaf", async () => "text");
+
+      expectTypeOf(double).toEqualTypeOf<MappedTaskRef<number>>();
+      expectTypeOf(loop.all(double)).toEqualTypeOf<TaskRef<XComSequence<number>>>();
+      expectTypeOf(loop.all(leaf)).toEqualTypeOf<TaskRef<XComSequence<string>>>();
+      expect(loop.all(double)).toBe(loop.all(double));
+      expect(loop.all(double).taskId).toBe("body.double");
+    });
+
+    it("ends the body as its terminal task, which the gate follows", () => {
+      const serialized = serialize(buildMappedLoop().dag);
+
+      expect(groupObject(serialized, "body")["loop"]).toEqual({
+        max_iterations: 3,
+        has_until: false,
+        terminal_task_id: "body.double",
+        gate_task_id: "body.__loop_gate",
+      });
+      expect(taskOf(serialized, "body.double")).toMatchObject({
+        _is_mapped: true,
+        _needs_expansion: true,
+        _arg_bindings: [{ name: "n", kind: "param" }],
+      });
+      const downstream = downstreamOf(serialized);
+      expect(downstream.get("body.produce")).toEqual(["body.double"]);
+      expect(downstream.get("body.double")).toEqual(["body.__loop_gate"]);
+      expect(downstream.get("body.__loop_gate")).toEqual(["total"]);
+    });
+
+    it("is read from outside as a sequence binding, which core need not rewrite", () => {
+      const serialized = serialize(buildMappedLoop().dag);
+
+      expect(taskOf(serialized, "total")["_arg_bindings"]).toEqual([
+        { name: "values", kind: "sequence", task_id: "body.double" },
+      ]);
+    });
+
+    it("is read as a sequence inside its loop by the reference itself, one iteration's instances", () => {
+      const dag = new Dag("ts_mapped_loop_reduce");
+      const body = dag.taskGroup("body");
+      const produce = body.task("produce", async (): Promise<number[]> => [1, 2]);
+      const double = body
+        .task("double", async ({ n }: { n: number }) => n * 2)
+        .expand({ n: produce });
+      const sum = body.task("sum", async (_: { values: XComSequence<number> }) => 0, {
+        values: double,
+      });
+      body.loop({ maxIterations: 2 });
+
+      const serialized = serialize(dag);
+
+      expect(taskOf(serialized, "body.sum")["_arg_bindings"]).toEqual([
+        { name: "values", kind: "sequence", task_id: "body.double" },
+      ]);
+      expect(groupObject(serialized, "body")["loop"]).toMatchObject({
+        terminal_task_id: sum.taskId,
+      });
+    });
+
+    it("may expand over another body task, and over a task outside the loop", () => {
+      const dag = new Dag("ts_mapped_loop_inside");
+      const outside = dag.task("outside", async (): Promise<number[]> => [1]);
+      const body = dag.taskGroup("body");
+      const nested = body.taskGroup("nested");
+      const produce = body.task("produce", async (): Promise<number[]> => [1, 2]);
+      const widen = nested
+        .task("widen", async ({ n, m }: { n: number; m: number }) => n + m)
+        .expand({ n: produce.map((value) => value + 1), m: untyped<never>(outside.zip(produce)) });
+      body.loop({ maxIterations: 2 });
+
+      expect(() => finalizeDag(dag)).not.toThrow();
+      expect(widen.taskId).toBe("body.nested.widen");
+    });
+
+    it("may not be expanded over from outside the loop, however the source reads it", () => {
+      const sources: [
+        string,
+        (
+          produce: TaskRef<number[]>,
+          double: MappedTaskRef<number>,
+          other: TaskRef<number[]>,
+        ) => object,
+      ][] = [
+        ["a reference", (produce) => ({ n: produce })],
+        ["a mapped reference", (_produce, double) => ({ n: double })],
+        ["a map()", (produce) => ({ n: produce.map((value) => value + 1) })],
+        ["a zip()", (produce, _double, other) => ({ n: produce.zip(other) })],
+        ["a concat()", (produce, _double, other) => ({ n: produce.concat(other) })],
+      ];
+      for (const [label, source] of sources) {
+        const dag = new Dag("ts_mapped_loop_outside");
+        const other = dag.task("other", async (): Promise<number[]> => [3]);
+        const body = dag.taskGroup("body");
+        const produce = body.task("produce", async (): Promise<number[]> => [1, 2]);
+        const double = body
+          .task("double", async ({ n }: { n: number }) => n * 2)
+          .expand({ n: produce });
+        body.loop({ maxIterations: 2 });
+        dag
+          .task("after", async ({ n }: { n: number }) => n)
+          .expand(untyped<never>(source(produce, double, other)));
+
+        expect(() => finalizeDag(dag), label).toThrow(
+          /Task "after" of Dag "ts_mapped_loop_outside" cannot expand over "body\.(produce|double)", a task of loop "body", from outside that loop; only a task of the same loop can expand over its output/,
+        );
+      }
+    });
+
+    it("may not be expanded over by expandKwargs from outside the loop either", () => {
+      const dag = new Dag("ts_mapped_loop_kwargs");
+      const body = dag.taskGroup("body");
+      const produce = body.task("produce", async (): Promise<{ n: number }[]> => [{ n: 1 }]);
+      body.loop({ maxIterations: 2 });
+      dag.task("after", async ({ n }: { n: number }) => n).expandKwargs(produce);
+
+      expect(() => finalizeDag(dag)).toThrow(
+        /Task "after" .* cannot expand over "body.produce", a task of loop "body"/,
+      );
+    });
+
+    it("may not be read bare from outside the loop, nor with all() from inside it", () => {
+      const outside = buildMappedLoop();
+      outside.dag.task("bare", async (_: { values: XComSequence<number> }) => 0, {
+        values: outside.double,
+      });
+      expect(() => finalizeDag(outside.dag)).toThrow(
+        /Input "values" of task "bare" .* takes "body.double", a task of loop "body", from outside that loop.*all\(\) on the reference loop\(\) returned for "body"/,
+      );
+
+      const inside = buildMappedLoop();
+      inside.body.task("inside", async (_: { values: XComSequence<number> }) => 0, {
+        values: inside.loop.all(inside.double),
+      });
+      expect(() => finalizeDag(inside.dag)).toThrow(
+        /Input "values" of task "body.inside" .* reads every iteration of "body.double" with all\(\) from inside loop "body"/,
+      );
+    });
+
+    it("may not be read through the all() of a loop it is not in, nor of another Dag", () => {
+      const dag = new Dag("ts_mapped_loop_other");
+      const body = dag.taskGroup("body");
+      body.task("leaf", async () => 1);
+      const loop = body.loop({ maxIterations: 2 });
+      const elsewhere = new Dag("ts_elsewhere").taskGroup("g");
+      const foreign = elsewhere
+        .task("double", async ({ n }: { n: number }) => n)
+        .expand({ n: [1] });
+      const top = dag.task("top", async ({ n }: { n: number }) => n).expand({ n: [1] });
+
+      for (const task of [foreign, top]) {
+        expect(() => loop.all(task)).toThrow(
+          /all\(\) of loop "body" of Dag "ts_mapped_loop_other" takes a task of the loop, and ".*" is not one/,
+        );
+      }
+    });
+
+    it("is not expanded over through all(), which gives a sequence and not a list", () => {
+      const { dag, loop, double } = buildMappedLoop();
+      const every = loop.all(double);
+      expect(() =>
+        dag.task("again", async ({ n }: { n: number }) => n).expand({ n: untyped<never>(every) }),
+      ).toThrow(
+        /Input "n" of task "again" of Dag "ts_mapped_loop" is a loop's all\(\), whose sequence no expand can read/,
+      );
+    });
+
+    it("keeps the reference it was handed out as, so another Dag's cannot stand in for it", () => {
+      const { dag } = buildMappedLoop();
+      const other = buildMappedLoop();
+      const copy = async (_: { values: XComSequence<number> }) => 0;
+
+      expect(() => dag.task("copy", copy, { values: other.loop.all(other.double) })).toThrow(
+        /Input "values" of task "copy" was not returned by this Dag's "body.double"/,
+      );
     });
   });
 

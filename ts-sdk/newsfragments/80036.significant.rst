@@ -1,0 +1,20 @@
+TypeScript SDK task options drop ``mapIndexTemplate``, and ``waitForDownstream`` sets ``dependsOnPast``
+
+Nothing renders the Jinja template that ``mapIndexTemplate`` held, so it is no longer a ``TaskOptions`` field, and
+``dag.task`` throws for options that still set it, with an error that names the replacement. ``TaskClient`` gains
+``setRenderedMapIndex``, which labels the running instance, and ``TaskContext`` gains ``expandedTiCount``, the
+number of instances of a mapped task.
+
+``waitForDownstream: true`` now also sets ``dependsOnPast``, as Python's ``wait_for_downstream`` does. Before, it did
+nothing on its own, so a Dag that sets it now waits for the previous run's instance of the task, and a failed one
+blocks it. ``poolSlots`` below 1 is now refused when the task is declared, as Python refuses it.
+
+**Migration:**
+
+- Drop ``waitForDownstream`` from a task that should not wait on the previous run.
+- Set ``poolSlots`` to 1 or more.
+- Drop ``mapIndexTemplate``, and label an instance of a mapped task from its handler with
+  ``getClient().setRenderedMapIndex(label)``.
+- Add ``setRenderedMapIndex`` to an object written by hand to stand in for a ``TaskClient``, and
+  ``expandedTiCount`` (``null`` for a task that is not mapped) to one that stands in for a ``TaskContext``, such
+  as a fake in a test.

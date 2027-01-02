@@ -30,6 +30,14 @@
 
 import { XCOM_RETURN_KEY, type CoordinatorClient } from "./client.js";
 import type { LogChannel } from "./log-channel.js";
+import {
+  rejectUnboundKind,
+  rejectUnfinishedBinding,
+  rejectUnknownFields,
+  rejectUnresolvedBinding,
+  resolveMappedBindings,
+  type MappedTask,
+} from "./mapped-args.js";
 import { LazyXComSequence } from "./xcom-sequence.js";
 import type {
   ArgBindings,
@@ -37,12 +45,13 @@ import type {
   LiteralArgBinding,
   TaskArgBinding,
   XComArgBinding,
+  XComSequenceArgBinding,
 } from "../generated/supervisor.js";
 import type { JsonValue } from "../sdk/client-types.js";
 import type { XComSequence } from "../sdk/xcom-sequence.js";
 
-/** The kinds this SDK binds; the rest of the wire union needs mapped task support. */
-type BindableArg = XComArgBinding | LiteralArgBinding;
+/** The kinds this SDK binds. The supervisor's sidecar resolves `param` and `kwargs` into these first. */
+type BindableArg = XComArgBinding | LiteralArgBinding | XComSequenceArgBinding;
 
 /** What Airflow stamps on an argument the Dag declared as a Python `int`. */
 const INT64_FORMAT = "int64";
@@ -97,12 +106,18 @@ export interface ArgBindingDeps {
    * than one value, as `all()` recorded them in the Dag.
    */
   readonly allIterationsArgs?: ReadonlySet<string>;
+  /**
+   * Set for a mapped instance of a Dag definition's task, whose `param` and `kwargs` bindings only
+   * the supervisor's Python sidecar can resolve. The bindings it sends replace the stored ones.
+   */
+  readonly mapped?: MappedTask;
 }
 
 /**
  * Resolve `ti_context.arg_bindings` into the object a task handler receives.
  *
- * A binding this SDK cannot honour fails the task before the handler can write anything.
+ * A binding this SDK cannot honour fails the task before the handler can write anything, and a
+ * mapped instance the sidecar says must end throws an `ArgBindingFailure`.
  */
 export async function resolveArgs(
   bindings: ArgBindings | undefined,
@@ -112,8 +127,14 @@ export async function resolveArgs(
   // arguments. Both mean the handler's parameter has nothing in it.
   if (bindings == null || bindings.length === 0) return EMPTY_ARGS;
 
+  // A mapped instance's stored bindings are only a list of what to resolve; it binds what comes back.
+  const resolved: readonly TaskArgBinding[] =
+    deps.mapped === undefined
+      ? bindings
+      : await abortable(() => resolveMappedBindings(deps.mapped!, deps.client), deps.signal);
+
   // Checked in full before anything is pulled, leaving no half-resolved call behind.
-  const bindable = bindings.map(checkBindable);
+  const bindable = resolved.map(checkBindable);
 
   const names: string[] = [];
   const byFold = new Map<string, string>();
@@ -139,12 +160,17 @@ export async function resolveArgs(
     Promise.all(
       bindable.map(async (binding): Promise<[string, BoundValue]> => [
         binding.name,
-        binding.kind === "xcom"
-          ? deps.allIterationsArgs?.has(binding.name)
+        binding.kind === "literal"
+          ? literalValue(binding.value)
+          : // A reduce of a mapped task reads every instance's value through a sequence binding.
+            binding.kind === "sequence" || deps.allIterationsArgs?.has(binding.name)
             ? // Nothing is fetched until the handler reads it, as Python's LazyXComSequence does.
-              new LazyXComSequence(deps.client, { key: XCOM_RETURN_KEY, taskId: binding.task_id })
-            : await pullXComArg(binding, deps.client)
-          : literalValue(binding.value),
+              new LazyXComSequence(
+                deps.client,
+                { key: XCOM_RETURN_KEY, taskId: binding.task_id },
+                elementCheck(binding),
+              )
+            : await pullXComArg(binding, deps.client),
       ]),
     );
   // Literals need no request, so only a call that pulls races the abort signal.
@@ -158,22 +184,64 @@ function literalValue(value: unknown): JsonValue {
   return (value ?? null) as JsonValue;
 }
 
-/** Refuse a binding this SDK cannot honour, before any of them is resolved. */
+/**
+ * Refuse a binding this SDK cannot honour, before any of them is resolved. A retry would be given
+ * the same binding, so the task fails without one.
+ */
 function checkBindable(binding: TaskArgBinding): BindableArg {
-  if (binding.kind === "xcom") return binding;
+  if (binding.kind === "xcom" || binding.kind === "sequence") {
+    rejectUnknownFields(binding);
+    return binding;
+  }
   if (binding.kind === "literal") {
+    rejectUnknownFields(binding);
+    rejectUnfinishedBinding(binding);
     checkExactInteger(binding.name, literalValue(binding.value), binding.value_schema);
     return binding;
   }
-  // A kind the SDK cannot bind yet, or one a newer Airflow added. Skipping it would
-  // silently leave the argument unbound, so the kind is read back off the value.
-  const kind: unknown = (binding as { kind?: unknown }).kind;
-  // A `kwargs` binding carries no name.
-  const subject = "name" in binding ? `Task argument "${binding.name}"` : "A task argument";
-  throw new Error(
-    `${subject} has binding kind ${JSON.stringify(kind)}, which this version ` +
-      "of @apache-airflow/ts-sdk cannot bind; upgrade it to match this Airflow release",
-  );
+  // The supervisor's sidecar resolves these before the task starts, so one here was never resolved.
+  if (binding.kind === "param" || binding.kind === "kwargs") {
+    return rejectUnresolvedBinding(binding);
+  }
+  // A kind this SDK does not bind, or one a newer Airflow added.
+  return rejectUnboundKind(binding);
+}
+
+/**
+ * The check a sequence applies to each element it reads: the integer check of the element schema
+ * that a Python stub's `list[int]` parameter gives as its `items`.
+ */
+function elementCheck(binding: BindableArg): ((value: unknown, index: number) => void) | undefined {
+  // `list[int] | None` puts the array schema in an anyOf with null, and `list[str] | list[int]` has
+  // one array schema per member, each of whose integers is checked.
+  const items = schemaBranches(binding.value_schema)
+    .filter((branch) => branch["type"] === "array")
+    .map((branch) => branch["items"])
+    .filter(isSchema);
+  if (items.length === 0) return undefined;
+  return (value, index) => {
+    for (const schema of items) {
+      checkExactInteger(`${binding.name}[${index}]`, value as JsonValue, schema);
+    }
+  };
+}
+
+function isSchema(value: unknown): value is ArgValueSchema {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * `schema` and the branches of its `anyOf` or `oneOf`, where pydantic puts an optional type such as
+ * `int | None` beside `null`.
+ */
+function schemaBranches(schema: ArgValueSchema | null | undefined): ArgValueSchema[] {
+  if (!isSchema(schema)) return [];
+  const branches = [schema];
+  for (const key of ["anyOf", "oneOf"]) {
+    const listed = schema[key];
+    if (Array.isArray(listed)) branches.push(...listed.filter(isSchema));
+  }
+  return branches;
 }
 
 /** Pull the upstream task's output this argument was called with. */
@@ -200,7 +268,7 @@ function checkExactInteger(
   value: JsonValue,
   schema: ArgValueSchema | null | undefined,
 ): void {
-  if (schema?.["format"] !== INT64_FORMAT) return;
+  if (!schemaBranches(schema).some((branch) => branch["format"] === INT64_FORMAT)) return;
   if (typeof value !== "number" || Math.abs(value) <= Number.MAX_SAFE_INTEGER) return;
   throw new Error(
     `Task argument "${name}" is a 64-bit integer of ${value}, beyond the ` +

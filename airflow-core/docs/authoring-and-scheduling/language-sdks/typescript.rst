@@ -478,6 +478,8 @@ previous iteration's result:
     dag.task("report", report, { history: refinement.all(evaluated) });
     refinement.before(dag.task("cleanup", () => {}));   // after the whole loop
 
+A handler that throws ``SkipError`` skips the gate, as in Python.
+
 Without a handler, ``poll.loop({ maxIterations: 3 })`` runs the group a fixed number of times. A task outside
 the loop reads a body task's output through the loop's ``all()``, which gives every iteration's value as an
 ``XComSequence``. See :ref:`loops-and-mapped-tasks` for when to use a loop. The API reference for
@@ -521,6 +523,115 @@ operator such as ``triggerDagRun(...)`` can be a setup or a teardown, as in Pyth
 switch from ``switch`` cannot. Mapped setup and teardown tasks are not supported.
 ``ts-sdk/example/src/setup-teardown.ts`` has a Dag of each shape.
 
+.. _typescript-sdk/mapping:
+
+Mapping a task
+~~~~~~~~~~~~~~
+
+Leave out the inputs of a handler that takes arguments, and ``dag.task`` returns a task to map rather than a placed
+one. ``expand`` runs it once for each element of what it is given, and Airflow decides how many instances that is
+when the upstream task has finished. ``partial`` sets the arguments every instance shares:
+
+.. code-block:: typescript
+
+    import { getClient, SkipError, type XComSequence } from "@apache-airflow/ts-sdk";
+
+    const files = dag.task("list_files", async (): Promise<string[]> => [" a.csv", "bb.csv ", "c.csv"]);
+
+    const sizes = dag
+      .task("measure", async ({ path, bucket }: { path: string; bucket: string }) => {
+        await getClient().setRenderedMapIndex(path);
+        return path.length + bucket.length;
+      })
+      .partial({ bucket: "raw" })
+      .expand({
+        path: files.map((path) => {
+          if (path === "c.csv") throw new SkipError("c.csv is not wanted");
+          return path.trim();
+        }),
+      });
+
+    // "c.csv" skips its instance, so summarize runs with none_failed rather than all_success.
+    dag.task(
+      "summarize",
+      async ({ sizes }: { sizes: XComSequence<number> }) => sizes.length(),
+      { sizes },
+      { triggerRule: "none_failed" },
+    );
+
+``expand`` or ``expandKwargs`` maps the task. A task declared this way that is never expanded runs once with
+no inputs, and a ``partial`` that is never expanded fails when the Dag is read. Its options follow an
+``undefined`` in place of the inputs: ``dag.task("measure", measure, undefined, { retries: 2 }).expand({ ... })``.
+The SDK tells a handler that takes arguments by the parameter it declares, so ``expand`` on a handler whose only
+parameter has a default throws. Give the defaults inside the destructuring pattern instead:
+``async ({ min = 5 }: { min?: number }) => ...``.
+
+``expand`` takes one source for each argument it expands: an array, an object (whose elements are
+``[key, value]`` pairs), or the reference of a task that returns one. Several arguments give every combination.
+``expandKwargs`` takes a list of objects, the reference of a task that returns one, or a ``map`` or ``concat``
+result, and each object holds the arguments of one instance. A key set to ``undefined`` in ``partial``, in a
+literal object or in what a ``map`` function returns counts as left out, so the handler's default applies;
+``undefined`` anywhere else in literal data throws, because Airflow would record it as ``null``. An upstream task's
+objects arrive as it pushed them, where ``undefined`` is already ``null``.
+
+An object's keys keep the order you wrote them in, except that JavaScript puts integer-like keys such as ``"10"``
+and ``"2"`` first, in numeric order, so ``expand`` over ``{ "10": a, "2": b }`` runs ``"2"`` as instance 0 where
+Python runs ``"10"``. Pass an array of ``[key, value]`` pairs to keep your own order. The Go and Java SDKs sort an
+object's keys instead.
+
+A source can be reshaped before it is used:
+
+* ``map(fn)`` changes each element. The function is synchronous, and ``map`` is always the last call on a
+  source. Throwing a ``SkipError`` from it skips that instance.
+* ``zip(other, ...)`` pairs elements by position, and stops at the shortest source unless you pass
+  ``{ padding: value }`` as the last argument. The padding cannot be or hold an object, since Airflow hands it to
+  the handler as it was serialized. ``concat(other, ...)`` joins sources of the same element type. Both take
+  arrays only: Python's zip has no position to read an object's entries by, and its concat yields an object's
+  keys. A ``map`` result has neither method, so have the upstream task return an array of the object's
+  ``[key, value]`` entries instead. A ``zip`` result takes only ``map``, and a ``concat`` result takes ``map`` and
+  ``concat``.
+
+A task that takes a mapped task's reference as an input argument typed ``XComSequence<T>`` runs once, after
+every instance, and reads the results in map-index order, as ``summarize`` does above. It fetches values only as
+the handler reads them. An element can be ``null``: an instance that returns ``null`` pushes it and is an element,
+read as ``null``, where one that returns ``undefined`` or nothing pushes no value. An upstream task that returns
+nothing, or a value with no elements such as a string, fails.
+
+In the handler, ``getContext().mapIndex`` and ``getContext().expandedTiCount`` tell an instance where it is in the
+expansion. ``getClient().setRenderedMapIndex(label)`` names the instance in the UI. A handler that throws
+``SkipError`` ends its instance as skipped and pushes no XCom.
+
+A task in a loop body can be mapped. It expands again in every iteration, over a task of the same loop or over a
+task outside it. A task outside the loop reads every instance of every iteration through the loop's ``all()``,
+ordered by iteration and then by map index:
+
+.. code-block:: typescript
+
+    const rounds = dag.taskGroup("rounds");
+    const produce = rounds.task("produce", async (): Promise<number[]> => [1, 10]);
+    const double = rounds.task("double", async ({ n }: { n: number }) => n * 2).expand({ n: produce });
+    const loop = rounds.loop({ maxIterations: 3 });
+
+    // Six values: the two instances of iteration 1, then of 2, then of 3.
+    dag.task("collect", async ({ values }: { values: XComSequence<number> }) => values.length(), {
+      values: loop.all(double),
+    });
+
+When a mapped task ends the loop body, ``(await getLoop()).getPrevious()`` and the ``until`` handler receive that
+iteration's instances as an ``XComSequence``. A task outside the loop cannot expand over a body task, and it cannot
+take a mapped body task without ``all()``. The Dag fails to load in both cases. A mapped task outside the loop can
+take the loop's ``all()`` through ``partial``.
+
+These are not mapped:
+
+* A task group cannot be expanded, because it takes no inputs. A task inside one can be.
+* ``triggerDagRun``, ``dag.if``, ``dag.switch``, ``setup`` and ``teardown`` take no ``expand``.
+* A task with ``triggerRule: "always"`` cannot ``expand`` over an upstream task's output, because the upstream
+  task may fail and leave nothing to expand over; ``expand`` throws. ``expandKwargs`` over an upstream task's
+  output is allowed, as in Python.
+* ``mapIndexTemplate`` is not an option, because Airflow does not render Jinja for TypeScript. Use
+  ``setRenderedMapIndex``.
+
 .. _typescript-sdk/dag-result:
 
 Returning a result from the Dag
@@ -551,6 +662,9 @@ throws. Only the return value is part of the result, so a value a task writes wi
 another key is not returned. A handler that returns ``undefined``, unless it writes ``return_value`` itself, and a
 task from ``triggerDagRun`` add nothing to it. A handler that returns ``null`` is in the result as ``null``, where
 Python leaves out a task that returns ``None``.
+
+A mapped task can be a result too. The API then returns a list of its instances' values in map-index order,
+without an instance that pushed none, such as one that was skipped.
 
 A result task cannot sit inside a task loop, and it cannot set ``doXcomPush`` to ``false``, because it would
 have nothing to return. The Dag fails to load in both cases.
@@ -728,6 +842,26 @@ are checked against the handler's argument type, so ``{ labl: "run_label" }`` is
   A dependency drawn with ``>>`` in the Python Dag orders the tasks and passes nothing. To read a value the
   call did not pass, use ``getClient().getXCom``.
 
+Mapped stub tasks
+~~~~~~~~~~~~~~~~~
+
+A stub task can be mapped with Python's ``expand``, ``partial`` and ``expand_kwargs``, including ``map()``,
+``zip()`` and ``concat()`` on the source:
+
+.. code-block:: python
+
+    @task.stub(queue="typescript")
+    def load(path: str, bucket: str = "raw"): ...
+
+
+    load.expand_kwargs(regions.map(to_kwargs))
+
+The handler is the one a task that is not mapped has. Each instance calls it with its own arguments, finished
+before the handler starts, so a ``map()`` function written in Python has already run. An instance that a
+``map()`` function skips ends as skipped, and its handler does not run. A stub task that takes a mapped task
+as an argument gets an ``XComSequence`` of every instance's result, and ``setRenderedMapIndex`` and
+``getContext().expandedTiCount`` work as they do in a Dag definition.
+
 Writing tasks
 -------------
 
@@ -743,7 +877,8 @@ Two functions give it what it needs while it runs:
      - Returns
    * - ``getContext()``
      - The task's context (a ``TaskContext``): ``dagId``, ``taskId`` (including any task group prefix),
-       ``runId``, ``tryNumber``, ``mapIndex`` (``-1`` for an unmapped task), ``dagRun``, and ``signal``,
+       ``runId``, ``tryNumber``, ``mapIndex`` (``-1`` for an unmapped task), ``expandedTiCount`` (how many
+       instances the mapped task has, ``null`` for an unmapped task), ``dagRun``, and ``signal``,
        an ``AbortSignal`` that fires when Airflow stops the task or its ``executionTimeout`` passes.
        ``dagRun`` (a ``DagRun``) holds the Dag run's ``dagId``, ``runId``, ``logicalDate``, ``dataIntervalStart`` and
        ``dataIntervalEnd`` (each a ``Date``, ``null`` when the run has none), ``runAfter`` (a ``Date``, set even when the
@@ -804,6 +939,9 @@ The ``TaskClient``
      - Publishes an XCom value. ``key`` defaults to ``return_value``, and ``dagId``, ``runId`` and ``taskId``
        to the current task's. ``mapIndex`` defaults to the current task's own map index when the target is the
        current task, and to the unmapped value otherwise.
+   * - ``setRenderedMapIndex(label)``
+     - Labels the running instance of a mapped task in the UI in place of its map index, as Python's
+       ``map_index_template`` does. The label cannot be empty, and the last call wins.
    * - ``taskStateStore``
      - This task instance's key/value store, with ``get<T>(key)``, ``set(key, value, { retention? })``,
        ``delete(key)`` and ``clear()``. See :ref:`typescript-sdk/task-state-store`.
@@ -1103,8 +1241,8 @@ the Dag bundle it was read from.
 Limitations
 -----------
 
-* **A Dag declared in TypeScript cannot express everything yet.** Assets, custom timetables and dynamic task
-  mapping have no TypeScript form. Declare such a Dag in Python, and implement its tasks in TypeScript with
+* **A Dag declared in TypeScript does not cover everything.** Assets, custom timetables and mapped task groups
+  have no TypeScript form. Declare such a Dag in Python, and implement its tasks in TypeScript with
   :func:`@task.stub <airflow.sdk.task.stub>`.
 * **A task cannot read its params.** The worker sends a task's resolved params to the runtime, but the SDK does
   not pass them to the task. Read what the task needs from ``conf`` instead. ``conf`` holds only the values the

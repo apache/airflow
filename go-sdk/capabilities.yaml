@@ -200,6 +200,12 @@ capabilities:
     supported: false
   asset-scheduling:
     supported: false
+  mapped-task-groups:
+    supported: false
+  mapped-operator-tasks:
+    supported: false
+  mapped-deciders:
+    supported: false
   # Python Dag with stub TaskHandler.
   mixed-lang-stub-target:
     supported: true

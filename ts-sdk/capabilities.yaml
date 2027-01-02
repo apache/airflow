@@ -24,8 +24,8 @@ min_airflow_version: "3.5.0"
 supervisor_schema_version: "2027-02-28"
 
 # The runtime terminates a task with SucceedTask, RetryTask, TaskState (failed/removed), or, for a
-# human-in-the-loop task, AwaitInputTask; only a triggerDagRun task emits TaskState skipped or
-# DeferTask. It does not emit RescheduleTask.
+# human-in-the-loop task, AwaitInputTask. TaskState skipped comes from a SkipError or a triggerDagRun
+# task; only a triggerDagRun task emits DeferTask. It does not emit RescheduleTask.
 states:
   success:
     supported: true
@@ -44,7 +44,7 @@ states:
     supported: true
     since: "3.4.0"
     sdk_version: "1.0.0"
-    note: "triggerDagRun with skipWhenAlreadyExists only"
+    note: "SkipError, and triggerDagRun with skipWhenAlreadyExists"
   deferred:
     supported: true
     since: "3.4.0"
@@ -207,6 +207,15 @@ capabilities:
     supported: false
   asset-scheduling:
     supported: false
+  mapped-task-groups:
+    supported: false
+    note: "dag.taskGroup takes no inputs to expand over"
+  mapped-operator-tasks:
+    supported: false
+    note: "triggerDagRun takes no arguments to expand"
+  mapped-deciders:
+    supported: false
+    note: "dag.if and dag.switch take no expand"
   # Python Dag with stub TaskHandler.
   mixed-lang-stub-target:
     supported: true
@@ -217,14 +226,18 @@ capabilities:
     supported: true
     since: "3.4.0"
     sdk_version: "1.0.0"
-    note: "mapped stubs excluded"
   # Shared by both authoring modes, so declared once per mode.
   mapped-tasks:
     dag-definition:
-      supported: false
+      supported: true
+      since: "3.5.0"
+      sdk_version: "1.1.0"
+      note: "expand, expandKwargs, partial, map, zip, concat and a reduce over a mapped task"
     stub-task-handler:
-      supported: false
-      note: "Airflow does not bind arguments to mapped stubs yet"
+      supported: true
+      since: "3.5.0"
+      sdk_version: "1.1.0"
+      note: "each instance gets the arguments Airflow resolved for its map index"
   asset-inlets-outlets:
     dag-definition:
       supported: false

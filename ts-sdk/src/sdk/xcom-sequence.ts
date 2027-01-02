@@ -27,6 +27,9 @@
  * that only needs the last value reads one. `for await` is the exception: it fetches every value in
  * one call.
  *
+ * A task also receives one for an input given as a mapped task's reference: every instance's
+ * value, in map-index order.
+ *
  * ```ts
  * dag.task(
  *   async function report({ history }: { history: XComSequence<Metrics> }) {

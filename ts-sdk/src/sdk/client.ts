@@ -116,6 +116,23 @@ export interface TaskClient {
   readonly taskStateStore: TaskStateStore;
 
   /**
+   * Label the running task instance in the UI, in place of its map index number, as Python's
+   * `map_index_template` does for a mapped task.
+   *
+   * Call it from the handler of a mapped task. Each call replaces the label, so the last one wins.
+   * It cannot be empty. A task that is not mapped may call it too, and the label is stored on its
+   * task instance.
+   *
+   * ```ts
+   * await getClient().setRenderedMapIndex(path);
+   * ```
+   *
+   * @throws `TypeError` when `label` is not a string.
+   * @throws `RangeError` when `label` is an empty string.
+   */
+  setRenderedMapIndex(label: string): Promise<void>;
+
+  /**
    * Look up an Airflow Connection by ID.
    *
    * Returns `null` when the connection does not exist. Throws on any other

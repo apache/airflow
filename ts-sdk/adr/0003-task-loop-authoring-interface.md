@@ -113,7 +113,11 @@ poll.loop({ maxIterations: 3 });
 
 ```ts
 /** Options of a loop, the trailing argument of `loop()`. */
-interface LoopOptions extends Omit<TaskSpec, "triggerRule" | "dependsOnPast" | "startDate" | "endDate"> {
+interface LoopOptions
+  extends Omit<
+    TaskSpec,
+    "triggerRule" | "dependsOnPast" | "waitForDownstream" | "startDate" | "endDate"
+  > {
   maxIterations: number;
 }
 
@@ -178,7 +182,8 @@ interface LoopContext {
 - **The gate is an operator the SDK runs**, as HITL and `triggerDagRun` tasks are. It calls the
   `until` handler when there is one. `LoopOptions` takes `TaskSpec` fields such as `queue` and
   `retries`, which land on the gate. It rejects `triggerRule`, `dependsOnPast`, `startDate` and
-  `endDate`, which would change when the gate runs. The gate's id defaults to the handler's function
+  `endDate`, which would change when the gate runs, and `waitForDownstream`, which sets
+  `dependsOnPast` as in Python. The gate's id defaults to the handler's function
   name under the group's prefix. A fixed-count loop has no handler to take a name from, so its gate is
   `__loop_gate`, as Python's is. It serializes as `LoopGateOperator`, the type core finds gates by, and
   the Dag processor rejects a gate serialized under any other type.

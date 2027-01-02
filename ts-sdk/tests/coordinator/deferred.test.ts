@@ -82,6 +82,20 @@ describe("Deferred", () => {
     expect(deferred.settled).toBe(true);
   });
 
+  it.each([Number.POSITIVE_INFINITY, 2 ** 31])(
+    "never rejects after a timeout of %d ms, which setTimeout would fire at once",
+    async (ms) => {
+      const makeError = vi.fn(() => new Error("timeout"));
+      const deferred = new Deferred<number>().rejectAfter(ms, makeError);
+
+      await new Promise((resolve) => setTimeout(resolve, 20));
+
+      expect(deferred.settled).toBe(false);
+      expect(makeError).not.toHaveBeenCalled();
+      deferred.resolve(1);
+    },
+  );
+
   it("clears rejectAfter timer when resolved first", async () => {
     vi.useFakeTimers();
     const makeError = vi.fn(() => new Error("timeout"));
