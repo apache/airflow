@@ -327,6 +327,108 @@ def test_hourly_delta_trigger_catchup_next_info(
     assert next_info == expected
 
 
+@pytest.mark.parametrize(
+    ("earliest", "expected"),
+    [
+        pytest.param(
+            pendulum.DateTime(2022, 8, 1, 0, 0, 0, tzinfo=utc),
+            DagRunInfo.exact(pendulum.DateTime(2022, 8, 1, 0, 0, 0, tzinfo=utc)),
+            id="start_date_moved_after_last_run",
+        ),
+        pytest.param(
+            pendulum.DateTime(2022, 8, 1, 0, 30, 0, tzinfo=utc),
+            DagRunInfo.exact(pendulum.DateTime(2022, 8, 1, 0, 30, 0, tzinfo=utc)),
+            id="start_date_moved_after_last_run_not_on_boundary",
+        ),
+        pytest.param(
+            START_DATE,
+            DagRunInfo.exact(pendulum.DateTime(2022, 7, 27, 1, 0, 0, tzinfo=utc)),
+            id="start_date_before_last_run",
+        ),
+    ],
+)
+@pytest.mark.parametrize(
+    "timetable",
+    [
+        pytest.param(HOURLY_TIMEDELTA_TIMETABLE, id="timedelta"),
+        pytest.param(HOURLY_RELATIVEDELTA_TIMETABLE, id="relativedelta"),
+    ],
+)
+def test_hourly_delta_trigger_catchup_honors_start_date_after_last_run(
+    earliest: pendulum.DateTime,
+    expected: DagRunInfo,
+    timetable: Timetable,
+) -> None:
+    next_info = timetable.next_dagrun_info(
+        last_automated_data_interval=DataInterval.exact(pendulum.DateTime(2022, 7, 27, 0, 0, 0, tzinfo=utc)),
+        restriction=TimeRestriction(earliest=earliest, latest=None, catchup=True),
+    )
+    assert next_info == expected
+
+
+@pytest.mark.parametrize(
+    ("earliest", "expected"),
+    [
+        pytest.param(
+            pendulum.DateTime(2022, 8, 1, 0, 0, 0, tzinfo=utc),
+            DagRunInfo.exact(pendulum.DateTime(2022, 8, 1, 0, 0, 0, tzinfo=utc)),
+            id="start_date_moved_after_last_run",
+        ),
+        pytest.param(
+            pendulum.DateTime(2022, 8, 1, 0, 30, 0, tzinfo=utc),
+            DagRunInfo.exact(pendulum.DateTime(2022, 8, 1, 1, 0, 0, tzinfo=utc)),
+            id="start_date_moved_after_last_run_not_on_boundary",
+        ),
+        pytest.param(
+            START_DATE,
+            DagRunInfo.exact(pendulum.DateTime(2022, 7, 27, 1, 0, 0, tzinfo=utc)),
+            id="start_date_before_last_run",
+        ),
+    ],
+)
+def test_hourly_cron_trigger_catchup_honors_start_date_after_last_run(
+    earliest: pendulum.DateTime,
+    expected: DagRunInfo,
+) -> None:
+    next_info = HOURLY_CRON_TRIGGER_TIMETABLE.next_dagrun_info(
+        last_automated_data_interval=DataInterval.exact(pendulum.DateTime(2022, 7, 27, 0, 0, 0, tzinfo=utc)),
+        restriction=TimeRestriction(earliest=earliest, latest=None, catchup=True),
+    )
+    assert next_info == expected
+
+
+@pytest.mark.db_test
+@pytest.mark.need_serialized_dag
+def test_delta_trigger_catchup_start_date_moved_after_last_run(dag_maker, session):
+    """Re-parsing a Dag with a later start_date must move ``next_dagrun`` to the new start_date."""
+    old_start_date = pendulum.DateTime(2022, 7, 26, tzinfo=utc)
+    new_start_date = pendulum.DateTime(2022, 8, 1, tzinfo=utc)
+    schedule = DeltaTriggerTimetable(datetime.timedelta(days=1))
+
+    with dag_maker("test_start_date_moved", start_date=old_start_date, catchup=True, schedule=schedule):
+        pass
+    dag_maker.sync_dagbag_to_db()
+    last_run_after = pendulum.DateTime(2022, 7, 27, tzinfo=utc)
+    dag_maker.create_dagrun(
+        run_id="scheduled_1",
+        logical_date=last_run_after,
+        data_interval=DataInterval.exact(last_run_after),
+        run_type=DagRunType.SCHEDULED,
+        run_after=last_run_after,
+        session=session,
+    )
+    session.commit()
+
+    with dag_maker("test_start_date_moved", start_date=new_start_date, catchup=True, schedule=schedule):
+        pass
+    dag_maker.sync_dagbag_to_db()
+    session.commit()
+
+    dm = session.scalar(select(DagModel).where(DagModel.dag_id == "test_start_date_moved"))
+    assert dm.next_dagrun == new_start_date
+    assert dm.next_dagrun_create_after == new_start_date
+
+
 def test_cron_trigger_next_info_with_interval():
     # Runs every Monday on 16:30, covering the day before the run.
     timetable = CronTriggerTimetable(
@@ -807,6 +909,7 @@ SEP_10 = pendulum.DateTime(2021, 9, 10, tzinfo=utc)
     ("last_run_after", "earliest", "latest", "catchup", "expected_run_after"),
     [
         pytest.param(SEP_5, None, None, True, SEP_6, id="catchup-advances-from-last-run"),
+        pytest.param(SEP_5, SEP_9, None, True, SEP_9, id="catchup-honors-earliest-after-last-run"),
         pytest.param(None, None, None, True, SEP_8, id="catchup-no-last-uses-first-run"),
         pytest.param(SEP_8, None, None, False, SEP_9, id="no-catchup-advances-from-last-run"),
         pytest.param(None, None, None, False, SEP_8, id="no-catchup-no-last-uses-first-run"),
