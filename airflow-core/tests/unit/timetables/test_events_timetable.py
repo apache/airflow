@@ -183,6 +183,49 @@ def test_empty_timetable_manual_run() -> None:
     assert manual_run_data_interval == DataInterval(start=START_DATE, end=START_DATE)
 
 
+def test_naive_event_dates_are_made_aware(restriction: TimeRestriction):
+    expected = pendulum.DateTime(2021, 9, 8, tzinfo=utc)
+    timetable = EventsTimetable(event_dates=[pendulum.naive(2021, 9, 8)], restrict_to_events=True)
+
+    next_info = timetable.next_dagrun_info(last_automated_data_interval=None, restriction=restriction)
+    assert next_info == DagRunInfo.exact(expected)
+
+    manual_run_data_interval = timetable.infer_manual_data_interval(run_after=NON_EVENT_DATE)
+    assert manual_run_data_interval == DataInterval.exact(expected)
+
+
+@pytest.mark.parametrize(
+    "make_timetable",
+    [
+        pytest.param(lambda dates: EventsTimetable(event_dates=dates, presorted=True), id="presorted"),
+        pytest.param(
+            lambda dates: decode_timetable(encode_timetable(SdkEventsTimetable(event_dates=dates))),
+            id="sdk-round-trip",
+        ),
+    ],
+)
+def test_naive_event_dates_reordered_by_dst_are_all_scheduled(make_timetable, monkeypatch):
+    new_york = pendulum.timezone("America/New_York")
+    monkeypatch.setattr("airflow._shared.timezones.timezone._Timezone.initialized_timezone", new_york)
+    # 02:30 does not exist on this day in New York, so it is moved to 03:30, after 03:00.
+    timetable = make_timetable([pendulum.naive(2030, 3, 10, 2, 30), pendulum.naive(2030, 3, 10, 3, 0)])
+    expected = [
+        pendulum.datetime(2030, 3, 10, 3, 0, tz=new_york),
+        pendulum.datetime(2030, 3, 10, 3, 30, tz=new_york),
+    ]
+    restriction = TimeRestriction(earliest=pendulum.datetime(2030, 1, 1, tz=utc), latest=None, catchup=True)
+
+    runs = []
+    last_automated_data_interval = None
+    while info := timetable.next_dagrun_info(
+        last_automated_data_interval=last_automated_data_interval, restriction=restriction
+    ):
+        runs.append(info.run_after)
+        last_automated_data_interval = info.data_interval
+
+    assert runs == expected
+
+
 def test_serialize(unrestricted_timetable: Timetable):
     serialized = unrestricted_timetable.serialize()
     assert serialized == {

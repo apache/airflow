@@ -56,8 +56,15 @@ class EventsTimetable(Timetable):
         presorted: bool = False,
         description: str | None = None,
     ):
-        self.event_dates = list(event_dates)  # Must be reversible and indexable
-        if not presorted:
+        # Naive datetimes are read in the default timezone, as for start_date: the
+        # scheduler compares event dates with aware datetimes. The result must be
+        # reversible and indexable.
+        event_dates = list(event_dates)
+        has_naive = any(event_date.tzinfo is None for event_date in event_dates)
+        self.event_dates = [timezone.coerce_datetime(event_date) for event_date in event_dates]
+        # Making a naive datetime aware can change the order: a time skipped by a
+        # DST transition is moved forward, so presorted cannot be trusted then.
+        if has_naive or not presorted:
             # For long lists this could take a while, so only want to do it once
             self.event_dates.sort()
         self.restrict_to_events = restrict_to_events
