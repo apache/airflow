@@ -1423,6 +1423,76 @@ class TestPostgresHookPPG3(_BasePostgresHookRuntimeTests):
         )
 
 
+@pytest.mark.backend("postgres")
+class TestPostgresHookListSerializationIssue:
+    """Tests for Python list adaptation (ARRAY vs explicit JSON/JSONB) in PostgresHook.insert_rows."""
+
+    table = "test_pg_list_serialization_repro"
+
+    def setup_method(self):
+        hook = PostgresHook()
+        hook.run(f"DROP TABLE IF EXISTS {self.table}")
+        hook.run(
+            f"""
+            CREATE TABLE {self.table} (
+                id int PRIMARY KEY,
+                tags text[],
+                doc jsonb
+            )
+            """
+        )
+
+    def teardown_method(self):
+        PostgresHook().run(f"DROP TABLE IF EXISTS {self.table}")
+
+    @pytest.mark.skipif(not USE_PSYCOPG3, reason="psycopg v3 is required")
+    def test_insert_rows_list_into_text_array_vs_run_ppg3(self):
+        hook = PostgresHook()
+        hook.run(f"INSERT INTO {self.table} (id, tags) VALUES (%s, %s)", parameters=(1, ["a", "b"]))
+        hook.insert_rows(self.table, [(2, ["c", "d"])], target_fields=["id", "tags"])
+
+        assert hook.get_records(f"SELECT id, tags FROM {self.table} ORDER BY id") == [
+            (1, ["a", "b"]),
+            (2, ["c", "d"]),
+        ]
+
+    def test_insert_rows_list_into_jsonb_ppg2(self, monkeypatch):
+        import airflow.providers.postgres.hooks.postgres as postgres_module
+
+        if postgres_module._psycopg2_extras is None:
+            pytest.skip("psycopg2 is not installed")
+
+        monkeypatch.setattr(postgres_module, "USE_PSYCOPG3", False)
+        hook = PostgresHook()
+
+        hook.insert_rows(
+            self.table,
+            [(1, postgres_module._psycopg2_extras.Json(["a", "b"]))],
+            target_fields=["id", "doc"],
+        )
+
+        assert hook.get_records(f"SELECT id, doc FROM {self.table}") == [(1, ["a", "b"])]
+
+    @pytest.mark.skipif(not USE_PSYCOPG3, reason="psycopg v3 is required")
+    def test_insert_rows_mixed_array_and_jsonb_preserves_empty_lists(self):
+        from psycopg.types.json import Jsonb
+
+        hook = PostgresHook()
+        hook.insert_rows(
+            self.table,
+            [
+                (1, ["tag1", "tag2"], Jsonb(["doc1", "doc2"])),
+                (2, [], Jsonb([])),
+            ],
+            target_fields=["id", "tags", "doc"],
+        )
+
+        assert hook.get_records(f"SELECT id, tags, doc FROM {self.table} ORDER BY id") == [
+            (1, ["tag1", "tag2"], ["doc1", "doc2"]),
+            (2, [], []),
+        ]
+
+
 class TestPostgresHookBulkTableName:
     @pytest.mark.parametrize(
         ("table", "expected"),
