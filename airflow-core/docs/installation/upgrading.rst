@@ -42,6 +42,18 @@ migration might be the only easy way out. This can for example be caused by a br
 network connection between your CLI and the database while the migration happens, so taking
 a backup is an important precaution to avoid problems like this.
 
+.. warning::
+
+    Before upgrading, test your rollback plan in an isolated environment with a copy of the
+    metadata database. After testing the upgrade, run ``airflow db downgrade`` and check that
+    the older version can read metadata written by the newer version. Verify that the scheduler
+    and triggerer can start and process existing Dag runs and triggers.
+
+    For example, in `issue #68317 <https://github.com/apache/airflow/issues/68317>`__, the schema
+    downgrade from Airflow 3.2.1 to 3.1.8 succeeded, but the scheduler and triggerer failed
+    to deserialize metadata with ``KeyError: <Encoding.VAR: '__var'>``. Keep a consistent
+    pre-upgrade backup in case you need to restore it.
+
 When you need to upgrade
 ========================
 
