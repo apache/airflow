@@ -22,6 +22,7 @@ import sys
 import textwrap
 
 import pytest
+from structlog.typing import FilteringBoundLogger
 
 from airflow.sdk.api.datamodels._generated import ConnectionResponse
 from airflow.sdk.configuration import clear_secrets_backends_cache, ensure_secrets_loaded
@@ -311,6 +312,49 @@ class TestContextDetection:
         assert "EnvironmentVariablesBackend" in backend_classes
         assert "MetastoreBackend" not in backend_classes
         assert "ExecutionAPISecretsBackend" not in backend_classes
+
+    def test_logs_loaded_backends_once_per_chain(self, monkeypatch, mocker):
+        """The supervisor logs which backends it loaded the first time it builds the chain, not per lookup."""
+        from airflow.sdk.execution_time import supervisor
+
+        if "airflow.sdk.execution_time.task_runner" in sys.modules:
+            monkeypatch.delitem(sys.modules, "airflow.sdk.execution_time.task_runner")
+        monkeypatch.delenv("_AIRFLOW_PROCESS_CONTEXT", raising=False)
+        monkeypatch.setattr(supervisor, "_logged_secrets_backend_chains", set())
+        mock_log = mocker.patch.object(supervisor, "log", mocker.Mock(spec=FilteringBoundLogger))
+
+        supervisor.ensure_secrets_backend_loaded()
+        supervisor.ensure_secrets_backend_loaded()
+
+        mock_log.info.assert_called_once_with(
+            "Secrets backends loaded for worker",
+            count=1,
+            backend_classes=["EnvironmentVariablesBackend"],
+        )
+
+    def test_does_not_log_loaded_backends_in_client_context(self, mock_supervisor_comms, monkeypatch, mocker):
+        """Task runners and Dag-parsing processes have supervisor comms; only the supervisor logs the chain."""
+        from airflow.sdk.execution_time import supervisor
+
+        monkeypatch.setattr(supervisor, "_logged_secrets_backend_chains", set())
+        mock_log = mocker.patch.object(supervisor, "log", mocker.Mock(spec=FilteringBoundLogger))
+
+        supervisor.ensure_secrets_backend_loaded()
+
+        mock_log.info.assert_not_called()
+
+    def test_does_not_log_loaded_backends_in_server_context(self, monkeypatch, mocker):
+        from airflow.sdk.execution_time import supervisor
+
+        monkeypatch.setenv("_AIRFLOW_PROCESS_CONTEXT", "server")
+        if "airflow.sdk.execution_time.task_runner" in sys.modules:
+            monkeypatch.delitem(sys.modules, "airflow.sdk.execution_time.task_runner")
+        monkeypatch.setattr(supervisor, "_logged_secrets_backend_chains", set())
+        mock_log = mocker.patch.object(supervisor, "log", mocker.Mock(spec=FilteringBoundLogger))
+
+        supervisor.ensure_secrets_backend_loaded()
+
+        mock_log.info.assert_not_called()
 
     def test_does_not_import_task_runner_outside_task_execution(self):
         code = textwrap.dedent(
