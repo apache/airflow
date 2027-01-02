@@ -230,6 +230,7 @@ class HttpSensorTrigger(BaseTrigger):
     :param extra_options: Additional kwargs to pass when creating a request.
         For example, ``run(json=obj)`` is passed as ``aiohttp.ClientSession().get(json=obj)``
     :param poke_interval: Time to sleep using asyncio
+    :param json: Payload to be uploaded as JSON
     """
 
     def __init__(
@@ -241,11 +242,13 @@ class HttpSensorTrigger(BaseTrigger):
         headers: dict[str, str] | None = None,
         extra_options: dict[str, Any] | None = None,
         poke_interval: float = 5.0,
+        json: Any = None,
     ):
         super().__init__()
         self.endpoint = endpoint
         self.method = method
         self.data = data
+        self.json = json
         self.headers = headers
         self.extra_options = extra_options or {}
         self.http_conn_id = http_conn_id
@@ -263,6 +266,7 @@ class HttpSensorTrigger(BaseTrigger):
                 "extra_options": self.extra_options,
                 "http_conn_id": self.http_conn_id,
                 "poke_interval": self.poke_interval,
+                **({"json": self.json} if self.json is not None else {}),
             },
         )
 
@@ -276,6 +280,7 @@ class HttpSensorTrigger(BaseTrigger):
                         session=session,
                         endpoint=self.endpoint,
                         data=self.data,
+                        json=self.json,
                         headers=self.headers,
                         extra_options=self.extra_options,
                     )

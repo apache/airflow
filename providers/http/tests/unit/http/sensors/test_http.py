@@ -17,13 +17,18 @@
 # under the License.
 from __future__ import annotations
 
+import asyncio
+import json
 from unittest import mock
 from unittest.mock import patch
 
 import pytest
 import requests
+from aiohttp import web
+from aiohttp.test_utils import TestServer
 from requests.auth import AuthBase
 
+from airflow.models import Connection
 from airflow.models.dag import DAG
 from airflow.providers.common.compat.sdk import AirflowException, AirflowSensorTimeout, TaskDeferred, timezone
 from airflow.providers.http.operators.http import HttpOperator
@@ -454,6 +459,11 @@ class TestHttpSensorAsync:
                 {"response_check": lambda response: "httpbin" in response.text}, id="response_check"
             ),
             pytest.param({"auth_type": RecordingAuth}, id="auth_type"),
+            pytest.param({"request_kwargs": {"cookies": {"c": "1"}}}, id="unsupported_request_kwargs"),
+            pytest.param(
+                {"request_kwargs": {"json": {"query": "a"}, "cookies": {"c": "1"}}},
+                id="mixed_request_kwargs",
+            ),
         ],
     )
     def test_execute_not_defer_when_poke_needs_the_worker(
@@ -463,3 +473,94 @@ class TestHttpSensorAsync:
         task.execute({})
         mock_execute.assert_called_once()
         mock_defer.assert_not_called()
+
+    @mock.patch(
+        "airflow.providers.http.sensors.http.HttpSensor.poke",
+        return_value=False,
+        autospec=True,
+    )
+    @pytest.mark.parametrize(
+        ("method", "request_params", "request_kwargs", "expected_data", "expected_json"),
+        [
+            pytest.param("POST", None, {"json": {"query": "a"}}, None, {"query": "a"}, id="post_json"),
+            pytest.param("post", {}, {"json": False}, None, False, id="lowercase_post_falsy_json"),
+            pytest.param(
+                "POST",
+                {"k": "v"},
+                {"json": {"query": "a"}},
+                {"k": "v"},
+                None,
+                id="post_data_wins_over_json",
+            ),
+            pytest.param(
+                "GET",
+                {"k": "v"},
+                {"json": {"query": "a"}},
+                {"k": "v"},
+                {"query": "a"},
+                id="get_params_and_json",
+            ),
+        ],
+    )
+    def test_execute_defers_with_json_request_kwargs(
+        self, mock_poke, method, request_params, request_kwargs, expected_data, expected_json
+    ):
+        task = HttpSensor(
+            task_id="run_now",
+            endpoint="test-endpoint",
+            method=method,
+            request_params=request_params,
+            request_kwargs=request_kwargs,
+            deferrable=True,
+        )
+
+        with pytest.raises(TaskDeferred) as exc:
+            task.execute({})
+
+        assert isinstance(exc.value.trigger, HttpSensorTrigger)
+        assert exc.value.trigger.data == expected_data
+        assert exc.value.trigger.json == expected_json
+
+    @pytest.mark.asyncio
+    async def test_deferrable_preserves_json_body_across_pokes(self, create_connection_without_db):
+        received: list[object] = []
+
+        async def handle_items(request: web.Request) -> web.Response:
+            body = (
+                await request.json() if request.content_type == "application/json" else await request.text()
+            )
+            received.append(body)
+            if len(received) == 1:
+                return web.Response(status=404, text="not ready")
+            return web.Response(status=200, text="ready")
+
+        app = web.Application()
+        app.router.add_post("/items", handle_items)
+        async with TestServer(app) as server:
+            create_connection_without_db(
+                Connection(
+                    conn_id="http_items",
+                    conn_type="http",
+                    host=server.host,
+                    port=server.port,
+                    schema="http",
+                )
+            )
+            task = HttpSensor(
+                task_id="wait_for_items",
+                http_conn_id="http_items",
+                endpoint="items",
+                method="POST",
+                request_kwargs={"json": {"query": "a"}},
+                deferrable=True,
+            )
+
+            with pytest.raises(TaskDeferred) as exc:
+                await asyncio.to_thread(task.execute, {})
+
+            _, kwargs = exc.value.trigger.serialize()
+            trigger = HttpSensorTrigger(**json.loads(json.dumps(kwargs)))
+            event = await anext(trigger.run())
+
+        assert event.payload is True
+        assert received == [{"query": "a"}, {"query": "a"}]
