@@ -22,6 +22,12 @@ name: "ASF Allowlist Check"
   push:
     branches: [main, v*-test]
     paths: [".github/**"]
+  workflow_dispatch:
+    inputs:
+      pull-request-number:
+        description: "Number of the pull request to check; its head is the branch this runs on."
+        required: true
+        type: string
 permissions:
   contents: read
 jobs:
@@ -40,3 +46,13 @@ jobs:
           persist-credentials: false
       # yamllint disable-line rule:line-length
       - uses: apache/infrastructure-actions/allowlist-check@47b297bbe90f580139129bee531bd84bd95b7f5d  # allowlist-check/v1.0.4
+
+  report-to-pull-request:
+    name: "Report to the pull request"
+    needs: [asf-allowlist-check]
+    if: always() && inputs.pull-request-number != ''
+    permissions:
+      statuses: write
+    uses: ./.github/workflows/report-dispatched-check.yml
+    with:
+      results: ${{ needs.asf-allowlist-check.result }}

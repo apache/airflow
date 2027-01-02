@@ -34,6 +34,12 @@ on:  # yamllint disable-line rule:truthy
     branches: [main]
     paths:
       - 'dev/registry/**'
+  workflow_dispatch:
+    inputs:
+      pull-request-number:
+        description: "Number of the pull request to check; its head is the branch this runs on."
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -71,3 +77,13 @@ jobs:
 
       - name: "Run registry extraction tests"
         run: cd dev/registry && uv run --group dev pytest tests/ -v
+
+  report-to-pull-request:
+    name: "Report to the pull request"
+    needs: [registry-tests]
+    if: always() && inputs.pull-request-number != ''
+    permissions:
+      statuses: write
+    uses: ./.github/workflows/report-dispatched-check.yml
+    with:
+      results: ${{ needs.registry-tests.result }}
