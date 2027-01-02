@@ -16,7 +16,7 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { useContext } from "react";
+import { useContext, useEffect } from "react";
 
 import { TriggerObjectInput } from "src/context/TriggerObjectInput";
 import type { ParamSchema, ParamSpec } from "src/queries/useDagParams";
@@ -36,6 +36,7 @@ import { FieldNumber } from "./FieldNumber";
 import { FieldObject } from "./FieldObject";
 import { FieldPassword } from "./FieldPassword";
 import { FieldString } from "./FieldString";
+import { useSensitiveFields } from "./SensitiveFieldsContext";
 import { TriggerObjectField } from "./TriggerObjectField";
 
 const inferType = (param: ParamSpec) => {
@@ -95,8 +96,11 @@ const isFieldNumber = (fieldType: string) => {
 
 const isFieldObject = (fieldType: string) => fieldType === "object";
 
-const isFieldPassword = (fieldType: string, fieldSchema: ParamSchema) =>
-  fieldType === "string" && fieldSchema.format === "password";
+const isFieldPassword = (fieldType: string, fieldSchema: ParamSchema, isSensitive = false) =>
+  (fieldType === "string" && fieldSchema.format === "password") ||
+  // `null` is the inferred type of a free-form key with no value yet, which is exactly where a
+  // secret is about to be typed in plain sight.
+  (isSensitive && (fieldType === "string" || fieldType === "null"));
 
 const isFieldMultiType = (fieldSchema: ParamSchema) =>
   Array.isArray(fieldSchema.type) &&
@@ -111,6 +115,14 @@ export const FieldSelector = ({ name, namespace = "default", onUpdate }: Flexibl
   const triggerInput = useContext(TriggerObjectInput);
   // FUTURE: Add support for other types as described in AIP-68 via Plugins
   const { initialParamDict, paramsDict } = useParamStore(namespace);
+  // The server decides: it holds the secrets masker rules, and asking per field name keeps them
+  // from being reimplemented here. Outside a SensitiveFieldsProvider nothing is masked.
+  const sensitiveFields = useSensitiveFields();
+  const isSensitive = sensitiveFields?.isSensitive(name) ?? false;
+
+  useEffect(() => {
+    sensitiveFields?.register(name);
+  }, [name, sensitiveFields]);
 
   // Use current paramsDict (which has actual values) for type inference, fall back to initialParamDict for schema
   const currentParam = paramsDict[name];
@@ -160,7 +172,7 @@ export const FieldSelector = ({ name, namespace = "default", onUpdate }: Flexibl
     return <FieldDuration name={name} namespace={namespace} onUpdate={onUpdate} />;
   } else if (isFieldMultilineText(fieldType, param.schema)) {
     return <FieldMultilineText name={name} namespace={namespace} onUpdate={onUpdate} />;
-  } else if (isFieldPassword(fieldType, param.schema)) {
+  } else if (isFieldPassword(fieldType, param.schema, isSensitive)) {
     return <FieldPassword name={name} namespace={namespace} onUpdate={onUpdate} />;
   } else {
     return <FieldString name={name} namespace={namespace} onUpdate={onUpdate} />;

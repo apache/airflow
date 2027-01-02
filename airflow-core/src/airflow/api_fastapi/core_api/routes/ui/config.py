@@ -21,9 +21,14 @@ from typing import Any
 
 from fastapi import Depends, status
 
+from airflow._shared.secrets_masker import should_mask_input_for_key
 from airflow.api_fastapi.common.router import AirflowRouter
 from airflow.api_fastapi.common.types import UIAlert
-from airflow.api_fastapi.core_api.datamodels.ui.config import ConfigResponse
+from airflow.api_fastapi.core_api.datamodels.ui.config import (
+    ConfigResponse,
+    SensitiveFieldNamesRequest,
+    SensitiveFieldNamesResponse,
+)
 from airflow.api_fastapi.core_api.openapi.exceptions import create_openapi_http_exception_doc
 from airflow.api_fastapi.core_api.security import requires_authenticated
 from airflow.configuration import conf
@@ -82,3 +87,23 @@ def get_configs() -> ConfigResponse:
     config.update({key: value for key, value in additional_config.items()})
 
     return ConfigResponse.model_validate(config)
+
+
+@config_router.post(
+    "/config/sensitive-fields",
+    responses=create_openapi_http_exception_doc([status.HTTP_404_NOT_FOUND]),
+    dependencies=[Depends(requires_authenticated())],
+)
+def get_sensitive_field_names(
+    request: SensitiveFieldNamesRequest,
+) -> SensitiveFieldNamesResponse:
+    """
+    Return which of the given field names have to be masked in an input field.
+
+    The UI renders free-form Connection extra keys, Variable keys and Dag params, so it only learns
+    the field names as the form is built. Answering here keeps the rule in one place instead of
+    reimplementing the secrets masker's matching in TypeScript.
+    """
+    return SensitiveFieldNamesResponse(
+        names=[name for name in request.names if should_mask_input_for_key(name)]
+    )

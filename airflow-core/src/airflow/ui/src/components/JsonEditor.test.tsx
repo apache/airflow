@@ -17,21 +17,49 @@
  * under the License.
  */
 import "@testing-library/jest-dom/vitest";
+import { useEffect, useRef } from "react";
+
 import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
 import { JsonEditor } from "./JsonEditor";
 
 vi.mock("src/components/MonacoEditor", () => ({
-  default: ({
+  // The factory cannot reference outer bindings, so the mock has to live inside it.
+  // eslint-disable-next-line unicorn/consistent-function-scoping
+  default: function MockMonacoEditor({
     onChange,
     value,
   }: {
     readonly onChange?: (value: string | undefined) => void;
     readonly value?: string;
-  }) => (
-    <textarea aria-label="JSON editor" onChange={(event) => onChange?.(event.target.value)} value={value} />
-  ),
+  }) {
+    // Monaco reports model content changes through a listener it registered earlier; a
+    // document pushed through the value prop fires through that older registration, not
+    // through the handler from the render that pushed it.
+    const dispatch = useRef(onChange);
+    const pushed = useRef(value);
+
+    useEffect(() => {
+      if (value !== pushed.current) {
+        pushed.current = value;
+
+        dispatch.current?.(value ?? "");
+      }
+    }, [value]);
+
+    useEffect(() => {
+      dispatch.current = onChange;
+    });
+
+    return (
+      <textarea
+        aria-label="JSON editor"
+        onChange={(event) => dispatch.current?.(event.target.value)}
+        value={value}
+      />
+    );
+  },
 }));
 
 vi.mock("src/context/colorMode", () => ({
@@ -70,6 +98,35 @@ describe("JsonEditor", () => {
     fireEvent.change(screen.getByLabelText("JSON editor"), { target: { value: '{"key": 1}' } });
 
     expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it("does not report its own document pushes back through onChange", () => {
+    const first = vi.fn();
+    const second = vi.fn();
+
+    const { rerender } = render(<JsonEditor editable={false} onChange={first} value="{}" />);
+
+    // The library syncs a read-only editor with a plain setValue, whose change listener fires
+    // back; forwarding that echo of our own push would write e.g. a masked preview into the form
+    // as if the person had typed it.
+    rerender(<JsonEditor editable={false} onChange={second} value='{"key":1}' />);
+
+    expect(first).not.toHaveBeenCalled();
+    expect(second).not.toHaveBeenCalled();
+  });
+
+  it("dispatches user edits through the latest onChange", () => {
+    const first = vi.fn();
+    const second = vi.fn();
+
+    const { rerender } = render(<JsonEditor onChange={first} value="{}" />);
+
+    rerender(<JsonEditor onChange={second} value="{}" />);
+
+    fireEvent.change(screen.getByLabelText("JSON editor"), { target: { value: '{"key":1}' } });
+
+    expect(second).toHaveBeenCalledWith('{"key":1}');
+    expect(first).not.toHaveBeenCalled();
   });
 
   it("reports a parse error and skips onChange for invalid JSON when prettify is on", () => {
