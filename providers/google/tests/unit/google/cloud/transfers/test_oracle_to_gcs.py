@@ -43,8 +43,8 @@ GZIP = False
 
 ROWS = [("mock_row_content_1", 42), ("mock_row_content_2", 43), ("mock_row_content_3", 44)]
 CURSOR_DESCRIPTION = (
-    ("some_str", oracledb.DB_TYPE_VARCHAR, None, None, None, None, None),
-    ("some_num", oracledb.DB_TYPE_NUMBER, None, None, None, None, None),
+    ("some_str", oracledb.DB_TYPE_VARCHAR, None, None, None, None, True),
+    ("some_num", oracledb.DB_TYPE_NUMBER, None, None, None, None, False),
 )
 NDJSON_LINES = [
     b'{"some_num": 42, "some_str": "mock_row_content_1"}\n',
@@ -152,6 +152,22 @@ class TestOracleToGoogleCloudStorageOperator:
 
         # once for the file and once for the schema
         assert gcs_hook_mock.upload.call_count == 2
+
+    def test_field_to_bigquery_is_always_nullable(self):
+        """Columns are NULLABLE whether or not the driver reports that they allow nulls."""
+        op = OracleToGCSOperator(task_id=TASK_ID, sql=SQL, bucket=BUCKET, filename=JSON_FILENAME)
+        fields = [
+            ("nullable_str", oracledb.DB_TYPE_VARCHAR, None, None, None, None, True),
+            ("not_null_str", oracledb.DB_TYPE_VARCHAR, None, None, None, None, False),
+            ("nullable_num", oracledb.DB_TYPE_NUMBER, None, None, None, None, True),
+            ("not_null_num", oracledb.DB_TYPE_NUMBER, None, None, None, None, False),
+            ("not_null_date", oracledb.DB_TYPE_DATE, None, None, None, None, False),
+            ("not_null_timestamp", oracledb.DB_TYPE_TIMESTAMP, None, None, None, None, False),
+        ]
+
+        modes = {field[0]: op.field_to_bigquery(field)["mode"] for field in fields}
+
+        assert modes == {field[0]: "NULLABLE" for field in fields}
 
     @pytest.mark.parametrize(
         ("input_service_name", "input_sid", "connection_port", "default_port", "expected_port"),

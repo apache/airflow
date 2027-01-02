@@ -27,6 +27,13 @@
 Changelog
 ---------
 
+.. note::
+    ``OracleToGCSOperator`` now writes every column as ``NULLABLE`` in the BigQuery schema file it generates.
+    Previously, columns that allow nulls were written as ``REQUIRED``, except timestamps and dates. To append
+    to a BigQuery table created from such a schema file, or to replace a single partition of it, set
+    ``schema_update_options=["ALLOW_FIELD_RELAXATION"]`` on ``GCSToBigQueryOperator``, or change those
+    columns to ``NULLABLE`` in the table once.
+
 23.3.0
 ......
 
