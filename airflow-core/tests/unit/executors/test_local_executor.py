@@ -1361,6 +1361,7 @@ class TestLocalExecutorCallbackSupport:
             bundle_info=BundleInfo(name="test_bundle", version="1.0"),
             token="test_token",
             log_path="test.log",
+            team_name="team-a",
         )
 
         BaseExecutor.run_workload(callback_workload)
@@ -1374,6 +1375,7 @@ class TestLocalExecutorCallbackSupport:
             bundle_info=BundleInfo(name="test_bundle", version="1.0"),
             token=TestLocalExecutorCallbackSupport.TEST_TOKEN,
             server=TestLocalExecutorCallbackSupport.TEST_SERVER,
+            team_name="team-a",
         )
 
     @mock.patch("airflow.sdk.execution_time.callback_supervisor.supervise_callback", return_value=0)
