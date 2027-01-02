@@ -1346,6 +1346,7 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
         *,
         task_instance: TI,
         concurrency_map: ConcurrencyMap,
+        latest_versions: Mapping[str, UUID],
         session: Session,
         starved_dag_runs: set[tuple[str, str]],
         starved_tasks: set[tuple[str, str]],
@@ -1363,6 +1364,7 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
             serialized_dag = self.scheduler_dag_bag.get_dag_for_run(
                 dag_run=task_instance.dag_run,
                 session=session,
+                latest_version_id=latest_versions.get(dag_id),
             )
         except DBAPIError:
             raise
@@ -1609,6 +1611,17 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                 {ti.dag_id for ti in task_instances_to_examine if ti.dag_model.has_task_concurrency_limits},
                 session=session,
             )
+            # One query for the Dags of the runs that DBDagBag._version_from_dag_run resolves to the latest
+            # version, instead of one per task instance in get_dag_for_run.
+            latest_versions = self._get_latest_dag_versions(
+                {
+                    ti.dag_id
+                    for ti in task_instances_to_examine
+                    if ti.dag_model.has_task_concurrency_limits
+                    and (not ti.dag_run.bundle_version or not ti.dag_run.created_dag_version_id)
+                },
+                session=session,
+            )
 
             for task_instance in task_instances_to_examine:
                 pool_name = task_instance.pool
@@ -1708,6 +1721,7 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                     self._task_concurrency_allows_execution(
                         task_instance=task_instance,
                         concurrency_map=concurrency_map,
+                        latest_versions=latest_versions,
                         session=session,
                         starved_dag_runs=starved_dag_runs,
                         starved_tasks=starved_tasks,
