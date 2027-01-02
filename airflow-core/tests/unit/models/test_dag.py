@@ -593,7 +593,7 @@ class TestDag:
             for i in range(4)
         ]
 
-        with assert_queries_count(6):
+        with assert_queries_count(8):
             SerializedDAG.bulk_write_to_db("testing", None, dags)
         with create_session() as session:
             assert {"dag-bulk-sync-0", "dag-bulk-sync-1", "dag-bulk-sync-2", "dag-bulk-sync-3"} == {
@@ -610,14 +610,14 @@ class TestDag:
                 assert row[0] is not None
 
         # Re-sync should do fewer queries
-        with assert_queries_count(9):
+        with assert_queries_count(11):
             SerializedDAG.bulk_write_to_db("testing", None, dags)
-        with assert_queries_count(9):
+        with assert_queries_count(11):
             SerializedDAG.bulk_write_to_db("testing", None, dags)
         # Adding tags
         for dag in dags:
             dag.tags.add("test-dag2")
-        with assert_queries_count(10):
+        with assert_queries_count(12):
             SerializedDAG.bulk_write_to_db("testing", None, dags)
         with create_session() as session:
             assert {"dag-bulk-sync-0", "dag-bulk-sync-1", "dag-bulk-sync-2", "dag-bulk-sync-3"} == {
@@ -636,7 +636,7 @@ class TestDag:
         # Removing tags
         for dag in dags:
             dag.tags.remove("test-dag")
-        with assert_queries_count(10):
+        with assert_queries_count(12):
             SerializedDAG.bulk_write_to_db("testing", None, dags)
         with create_session() as session:
             assert {"dag-bulk-sync-0", "dag-bulk-sync-1", "dag-bulk-sync-2", "dag-bulk-sync-3"} == {
@@ -655,7 +655,7 @@ class TestDag:
         # Removing all tags
         for dag in dags:
             dag.tags = set()
-        with assert_queries_count(10):
+        with assert_queries_count(12):
             SerializedDAG.bulk_write_to_db("testing", None, dags)
         with create_session() as session:
             assert {"dag-bulk-sync-0", "dag-bulk-sync-1", "dag-bulk-sync-2", "dag-bulk-sync-3"} == {
@@ -678,7 +678,7 @@ class TestDag:
             for i in range(1)
         ]
 
-        with assert_queries_count(6):
+        with assert_queries_count(8):
             SerializedDAG.bulk_write_to_db("testing", None, dags)
         with create_session() as session:
             assert {"dag-bulk-sync-0"} == {row[0] for row in session.execute(select(DagModel.dag_id)).all()}
@@ -690,9 +690,9 @@ class TestDag:
                 assert row[0] is not None
 
         # Re-sync should do fewer queries
-        with assert_queries_count(8):
+        with assert_queries_count(10):
             SerializedDAG.bulk_write_to_db("testing", None, dags)
-        with assert_queries_count(8):
+        with assert_queries_count(10):
             SerializedDAG.bulk_write_to_db("testing", None, dags)
 
     def test_bulk_write_to_db_multiple_dags(self, testing_dag_bundle):
@@ -707,7 +707,7 @@ class TestDag:
             for i in range(4)
         ]
 
-        with assert_queries_count(6):
+        with assert_queries_count(8):
             SerializedDAG.bulk_write_to_db("testing", None, dags)
         with create_session() as session:
             assert {"dag-bulk-sync-0", "dag-bulk-sync-1", "dag-bulk-sync-2", "dag-bulk-sync-3"} == {
@@ -724,9 +724,9 @@ class TestDag:
                 assert row[0] is not None
 
         # Re-sync should do fewer queries
-        with assert_queries_count(9):
+        with assert_queries_count(11):
             SerializedDAG.bulk_write_to_db("testing", None, dags)
-        with assert_queries_count(9):
+        with assert_queries_count(11):
             SerializedDAG.bulk_write_to_db("testing", None, dags)
 
     @pytest.mark.parametrize("interval", [None, "@daily"])

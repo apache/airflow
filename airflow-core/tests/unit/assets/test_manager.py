@@ -33,7 +33,12 @@ from sqlalchemy.orm import Session, joinedload
 from airflow import settings
 from airflow._shared.observability.metrics.base_stats_logger import StatsLogger
 from airflow._shared.timezones import timezone
-from airflow.assets.manager import AssetManager
+from airflow.assets.manager import (
+    AssetEventConsumerConflict,
+    AssetEventConsumerInactive,
+    AssetEventConsumerNotEligible,
+    AssetManager,
+)
 from airflow.models.asset import (
     AssetAliasModel,
     AssetDagRunQueue,
@@ -50,21 +55,27 @@ from airflow.models.asset import (
 from airflow.models.dag import DagModel
 from airflow.models.dagbundle import DagBundleModel
 from airflow.models.log import Log
+from airflow.models.serialized_dag import SerializedDagModel
 from airflow.models.taskinstance import TaskInstance
 from airflow.models.team import Team
 from airflow.models.trigger import Trigger
+from airflow.partition_mappers.allowed_key import AllowedKeyMapper
 from airflow.partition_mappers.identity import IdentityMapper
 from airflow.partition_mappers.temporal import FanOutMapper, StartOfWeekMapper
 from airflow.partition_mappers.window import WeekWindow
 from airflow.providers.standard.operators.empty import EmptyOperator
 from airflow.sdk import PartitionedAtRuntime
-from airflow.sdk.definitions.asset import Asset
+from airflow.sdk.definitions.asset import Asset, AssetAlias
 from airflow.sdk.definitions.timetables.assets import PartitionedAssetTimetable
+from airflow.timetables.base import compute_rollup_fingerprint
 from airflow.utils.session import create_session
 
 from tests_common.test_utils.asserts import capture_orm_selects
 from tests_common.test_utils.config import conf_vars
 from unit.listeners import asset_listener
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 pytestmark = pytest.mark.db_test
 
@@ -94,6 +105,13 @@ def clear_teams():
 def mock_task_instance():
     # TODO: Fixme - some mock_task_instance is needed here
     return None
+
+
+_map_allowed_key = AllowedKeyMapper.to_downstream
+
+
+def _map_allowed_key_lazily(mapper: AllowedKeyMapper, key: str) -> Iterator[str]:
+    yield _map_allowed_key(mapper, key)
 
 
 class TestAssetManager:
@@ -140,6 +158,573 @@ class TestAssetManager:
             == 1
         )
         assert session.scalar(select(func.count()).select_from(AssetDagRunQueue)) == 2
+
+    @pytest.mark.usefixtures("testing_dag_bundle")
+    @pytest.mark.parametrize("reference_kind", ["asset", "alias", "name", "uri"])
+    def test_register_asset_change_limits_existing_consumers(self, session, reference_kind):
+        asset = AssetModel(uri="test://scoped-event", name="scoped-event", group="asset")
+        consumers = [
+            DagModel(dag_id=dag_id, bundle_name="testing", is_paused=False, is_stale=False)
+            for dag_id in ("scoped_consumer", "sibling_consumer")
+        ]
+        session.add_all([asset, *consumers])
+        source_alias_names = ()
+        if reference_kind == "asset":
+            asset.scheduled_dags = [DagScheduleAssetReference(dag_id=dag.dag_id) for dag in consumers]
+        elif reference_kind == "alias":
+            alias = AssetAliasModel(name="scoped-alias", group="asset")
+            alias.scheduled_dags = [DagScheduleAssetAliasReference(dag_id=dag.dag_id) for dag in consumers]
+            session.add(alias)
+            source_alias_names = [alias.name]
+        else:
+            reference_type, field, value = (
+                (DagScheduleAssetNameReference, "name", asset.name)
+                if reference_kind == "name"
+                else (DagScheduleAssetUriReference, "uri", asset.uri)
+            )
+            session.add_all(reference_type(dag_id=dag.dag_id, **{field: value}) for dag in consumers)
+        session.flush()
+
+        event = AssetManager.register_asset_change(
+            asset=asset,
+            consumer_dag_id="scoped_consumer",
+            source_alias_names=source_alias_names,
+            session=session,
+        )
+        session.flush()
+
+        assert event is not None
+        assert set(session.scalars(select(AssetDagRunQueue.target_dag_id))) == {"scoped_consumer"}
+        assert set(session.scalars(select(AssetDagRunQueue.asset_event_id))) == {event.id}
+        assert session.scalars(select(AssetEvent.id)).all() == [event.id]
+
+    @staticmethod
+    def _sync_unpartitioned_consumer(dag_maker, session, schedule) -> AssetModel:
+        """Sync ``scoped-consumer`` with the schedule, and return an asset for the schedule to refer to."""
+        asset_model = AssetModel(name="scoped-event", uri="test://scoped/event", group="asset")
+        session.add(asset_model)
+        session.commit()
+        with dag_maker(
+            dag_id="scoped-consumer", schedule=schedule, is_paused_upon_creation=False, session=session
+        ):
+            EmptyOperator(task_id="consume")
+        session.commit()
+        return asset_model
+
+    @pytest.mark.need_serialized_dag
+    @pytest.mark.usefixtures("testing_dag_bundle")
+    @pytest.mark.parametrize(
+        ("scheduled_on", "source_alias_names"),
+        [
+            pytest.param(Asset(name="scoped-event", uri="test://scoped/event"), [], id="asset"),
+            pytest.param(Asset.ref(name="scoped-event"), [], id="name_ref"),
+            pytest.param(Asset.ref(uri="test://scoped/event"), [], id="uri_ref"),
+            pytest.param(AssetAlias("scoped-alias"), ["scoped-alias"], id="alias"),
+        ],
+    )
+    def test_register_asset_change_accepts_scoped_event_for_serialized_schedule(
+        self, session, dag_maker, scheduled_on, source_alias_names
+    ):
+        asset_model = self._sync_unpartitioned_consumer(
+            dag_maker, session, Asset(name="other-asset") & scheduled_on
+        )
+
+        event = AssetManager.register_asset_change(
+            asset=asset_model,
+            consumer_dag_id="scoped-consumer",
+            source_alias_names=source_alias_names,
+            session=session,
+        )
+        session.flush()
+
+        rows = session.execute(select(AssetDagRunQueue.target_dag_id, AssetDagRunQueue.asset_event_id)).all()
+        assert [tuple(row) for row in rows] == [("scoped-consumer", event.id)]
+
+    @pytest.mark.need_serialized_dag
+    @pytest.mark.usefixtures("testing_dag_bundle")
+    @pytest.mark.parametrize("consumer_dag_id", ["scoped-consumer", None], ids=["scoped", "unscoped"])
+    @pytest.mark.parametrize(
+        ("old_schedule", "added_reference"),
+        [
+            pytest.param([Asset(name="other-asset")], "asset", id="asset"),
+            pytest.param([Asset(name="other-asset")], "name", id="name_ref"),
+            pytest.param([Asset(name="other-asset")], "uri", id="uri_ref"),
+            pytest.param([Asset(name="other-asset")], "alias", id="alias"),
+            # The event is not emitted through the alias of the old definition.
+            pytest.param([AssetAlias("old-alias")], "asset", id="asset_replacing_alias"),
+            pytest.param(None, "asset", id="no_schedule_before"),
+        ],
+    )
+    def test_register_asset_change_for_unpartitioned_schedule_not_yet_serialized(
+        self, session, dag_maker, old_schedule, added_reference, consumer_dag_id
+    ):
+        asset_model = self._sync_unpartitioned_consumer(dag_maker, session, old_schedule)
+        # A reference that is newer than the serialized Dag.
+        source_alias_names = []
+        if added_reference == "asset":
+            session.add(DagScheduleAssetReference(dag_id="scoped-consumer", asset_id=asset_model.id))
+        elif added_reference == "name":
+            session.add(DagScheduleAssetNameReference(dag_id="scoped-consumer", name=asset_model.name))
+        elif added_reference == "uri":
+            session.add(DagScheduleAssetUriReference(dag_id="scoped-consumer", uri=asset_model.uri))
+        else:
+            alias = AssetAliasModel(name="added-alias", group="asset")
+            alias.scheduled_dags = [DagScheduleAssetAliasReference(dag_id="scoped-consumer")]
+            session.add(alias)
+            source_alias_names = [alias.name]
+        session.commit()
+        callbacks = []
+
+        with (
+            pytest.raises(
+                AssetEventConsumerConflict, match="does not match its current schedule on this asset yet"
+            )
+            if consumer_dag_id
+            else contextlib.nullcontext()
+        ):
+            AssetManager.register_asset_change(
+                asset=asset_model,
+                consumer_dag_id=consumer_dag_id,
+                source_alias_names=source_alias_names,
+                callback_sink=callbacks,
+                session=session,
+            )
+        session.flush()
+
+        # An event for every consumer is still queued.
+        expected_count = 0 if consumer_dag_id else 1
+        for model in (AssetEvent, AssetDagRunQueue):
+            assert session.scalar(select(func.count()).select_from(model)) == expected_count
+        assert bool(callbacks) is (consumer_dag_id is None)
+
+    @pytest.mark.usefixtures("testing_dag_bundle")
+    @pytest.mark.parametrize(
+        ("ineligible_reason", "error", "message"),
+        [
+            ("not_consuming", AssetEventConsumerNotEligible, "is not an eligible consumer"),
+            ("paused", AssetEventConsumerInactive, "is paused"),
+            ("draining", AssetEventConsumerInactive, "is draining"),
+            ("stale", AssetEventConsumerInactive, "is stale"),
+        ],
+    )
+    def test_register_asset_change_rejects_ineligible_consumer(
+        self, session, ineligible_reason, error, message
+    ):
+        asset = AssetModel(uri="test://scoped-event", name="scoped-event", group="asset")
+        consumer = DagModel(
+            dag_id="ineligible_consumer",
+            bundle_name="testing",
+            is_paused=ineligible_reason == "paused",
+            is_draining=ineligible_reason == "draining",
+            is_stale=ineligible_reason == "stale",
+        )
+        session.add_all([asset, consumer])
+        if ineligible_reason != "not_consuming":
+            asset.scheduled_dags = [DagScheduleAssetReference(dag_id=consumer.dag_id)]
+        session.flush()
+        callbacks = []
+
+        with (
+            mock.patch("airflow.assets.manager.stats.incr", autospec=True) as mock_incr,
+            pytest.raises(error, match=message) as ctx,
+        ):
+            AssetManager.register_asset_change(
+                asset=asset,
+                consumer_dag_id=consumer.dag_id,
+                callback_sink=callbacks,
+                session=session,
+            )
+
+        # The API picks the status code by class, so a subclass is not good enough.
+        assert type(ctx.value) is error
+        assert callbacks == []
+        for model in (AssetEvent, AssetDagRunQueue):
+            assert session.scalar(select(func.count()).select_from(model)) == 0
+        mock_incr.assert_not_called()
+
+    @conf_vars({("core", "multi_team"): "true"})
+    def test_register_asset_change_does_not_override_consumer_team_filter(self, session):
+        consumer_team = Team(name="scoped-consumer-team")
+        bundle = DagBundleModel(name="scoped-consumer-bundle")
+        bundle.teams.append(consumer_team)
+        session.add(bundle)
+        session.flush()
+        consumer = DagModel(
+            dag_id="team_filtered_consumer",
+            bundle_name=bundle.name,
+            is_paused=False,
+            is_stale=False,
+        )
+        asset = AssetModel(uri="test://scoped-event", name="scoped-event", group="asset")
+        asset.scheduled_dags = [DagScheduleAssetReference(dag_id=consumer.dag_id)]
+        session.add_all([consumer, asset])
+        session.flush()
+        assert DagModel.get_team_name(consumer.dag_id, session=session) == consumer_team.name
+
+        with pytest.raises(AssetEventConsumerNotEligible, match="is not an eligible consumer"):
+            AssetManager.register_asset_change(
+                asset=asset,
+                consumer_dag_id=consumer.dag_id,
+                source_is_api=True,
+                api_user_teams={"another-team"},
+                session=session,
+            )
+
+        for model in (AssetEvent, AssetDagRunQueue):
+            assert session.scalar(select(func.count()).select_from(model)) == 0
+
+    @pytest.mark.usefixtures("testing_dag_bundle")
+    @pytest.mark.parametrize(
+        ("partitioned", "partition_key", "message"),
+        [
+            (True, None, "requires a partition key"),
+            (True, "", "requires a partition key"),
+            (False, "partition-key", "does not accept a partition key"),
+        ],
+    )
+    def test_register_asset_change_rejects_target_partition_mode_mismatch(
+        self, session, partitioned, partition_key, message
+    ):
+        asset = AssetModel(uri="test://scoped-event", name="scoped-event", group="asset")
+        consumer = DagModel(
+            dag_id="mode_mismatch_consumer",
+            bundle_name="testing",
+            is_paused=False,
+            is_stale=False,
+            timetable_partitioned=partitioned,
+        )
+        asset.scheduled_dags = [DagScheduleAssetReference(dag_id=consumer.dag_id)]
+        session.add_all([asset, consumer])
+        session.flush()
+        callbacks = []
+
+        with pytest.raises(AssetEventConsumerNotEligible, match=message):
+            AssetManager.register_asset_change(
+                asset=asset,
+                consumer_dag_id=consumer.dag_id,
+                partition_key=partition_key,
+                callback_sink=callbacks,
+                session=session,
+            )
+
+        assert callbacks == []
+        for model in (AssetEvent, AssetDagRunQueue):
+            assert session.scalar(select(func.count()).select_from(model)) == 0
+
+    @staticmethod
+    def _sync_routing_consumer(dag_maker, session, mapper, **timetable_kwargs) -> AssetModel:
+        asset = Asset(name="routing-asset")
+        with dag_maker(
+            dag_id="routing-consumer",
+            schedule=PartitionedAssetTimetable(
+                assets=asset, default_partition_mapper=mapper, **timetable_kwargs
+            ),
+            is_paused_upon_creation=False,
+            session=session,
+        ):
+            EmptyOperator(task_id="consume")
+        session.commit()
+        return session.scalar(select(AssetModel).where(AssetModel.name == asset.name))
+
+    @pytest.mark.need_serialized_dag
+    @pytest.mark.usefixtures("testing_dag_bundle", "clear_asset_partition_rows")
+    def test_register_asset_change_rejects_scoped_event_while_serialized_dag_is_still_partitioned(
+        self, session, dag_maker
+    ):
+        asset_model = self._sync_routing_consumer(dag_maker, session, IdentityMapper())
+        # The Dag's row is newer than its serialized definition.
+        session.get(DagModel, "routing-consumer").timetable_partitioned = False
+        session.commit()
+
+        with pytest.raises(AssetEventConsumerConflict, match="does not match its current schedule"):
+            AssetManager.register_asset_change(
+                asset=asset_model, consumer_dag_id="routing-consumer", session=session
+            )
+
+        for model in (AssetEvent, AssetDagRunQueue):
+            assert session.scalar(select(func.count()).select_from(model)) == 0
+
+    @pytest.mark.need_serialized_dag
+    @pytest.mark.usefixtures("testing_dag_bundle", "clear_asset_partition_rows", "clear_audit_log_rows")
+    @pytest.mark.parametrize("lazy", [False, True], ids=["eager", "lazy"])
+    def test_unscoped_mapper_failure_keeps_event_and_writes_audit_log(self, session, dag_maker, lazy):
+        asset_model = self._sync_routing_consumer(dag_maker, session, AllowedKeyMapper(["ok-key"]))
+        patch_mapping = (
+            mock.patch.object(AllowedKeyMapper, "to_downstream", new=_map_allowed_key_lazily)
+            if lazy
+            else contextlib.nullcontext()
+        )
+
+        with patch_mapping:
+            event = AssetManager.register_asset_change(
+                asset=asset_model.to_serialized(), partition_key="not-allowed", session=session
+            )
+        session.flush()
+
+        assert session.scalars(select(AssetEvent.id)).all() == [event.id]
+        assert session.scalar(select(func.count()).select_from(AssetPartitionDagRun)) == 0
+        rows = session.execute(
+            select(Log.event, Log.extra).where(Log.event == "failed to map partition_key")
+        ).all()
+        assert [tuple(row) for row in rows] == [
+            (
+                "failed to map partition_key",
+                "Could not map partition_key 'not-allowed' for asset "
+                f"(name='routing-asset', uri='{asset_model.uri}') in target Dag "
+                "'routing-consumer'. This likely indicates that the partition "
+                "mapper in the target Dag is misconfigured or does not support this "
+                "partition key.\nValueError: Key 'not-allowed' not in allowed keys ['ok-key']",
+            )
+        ]
+
+    @conf_vars({("scheduler", "partition_mapper_max_downstream_keys"): "2"})
+    @pytest.mark.need_serialized_dag
+    @pytest.mark.usefixtures("testing_dag_bundle", "clear_asset_partition_rows")
+    @pytest.mark.parametrize(
+        ("mapper", "partition_key", "to_downstream", "message"),
+        [
+            pytest.param(
+                AllowedKeyMapper(["ok-key"]),
+                "not-allowed",
+                None,
+                "could not process partition key",
+                id="mapper_error",
+            ),
+            pytest.param(
+                AllowedKeyMapper(["ok-key"]),
+                "not-allowed",
+                _map_allowed_key_lazily,
+                "could not process partition key",
+                id="lazy_mapper_error",
+            ),
+            pytest.param(
+                FanOutMapper(upstream_mapper=StartOfWeekMapper(), window=WeekWindow()),
+                "2024-06-03T00:00:00",
+                None,
+                "maps to 7 partitions",
+                id="fan_out_exceeded",
+            ),
+            pytest.param(
+                AllowedKeyMapper(["ok-key"]),
+                "ok-key",
+                lambda mapper, key: [],
+                "produced no partitions",
+                id="no_partitions",
+            ),
+        ],
+    )
+    def test_register_asset_change_rejects_unroutable_partition_key(
+        self, session, dag_maker, mapper, partition_key, to_downstream, message
+    ):
+        asset_model = self._sync_routing_consumer(dag_maker, session, mapper)
+        callbacks = []
+        patch_mapping = (
+            mock.patch.object(AllowedKeyMapper, "to_downstream", new=to_downstream)
+            if to_downstream
+            else contextlib.nullcontext()
+        )
+
+        with patch_mapping, pytest.raises(AssetEventConsumerNotEligible, match=message):
+            AssetManager.register_asset_change(
+                asset=asset_model.to_serialized(),
+                consumer_dag_id="routing-consumer",
+                partition_key=partition_key,
+                callback_sink=callbacks,
+                session=session,
+            )
+
+        assert callbacks == []
+        for model in (AssetEvent, AssetPartitionDagRun):
+            assert session.scalar(select(func.count()).select_from(model)) == 0
+
+    @pytest.mark.need_serialized_dag
+    @pytest.mark.usefixtures("testing_dag_bundle", "clear_asset_partition_rows")
+    def test_register_asset_change_maps_scoped_partition_key_once(self, session, dag_maker):
+        asset_model = self._sync_routing_consumer(dag_maker, session, IdentityMapper())
+
+        with mock.patch.object(
+            IdentityMapper, "to_downstream", autospec=True, side_effect=lambda mapper, key: key
+        ) as mock_to_downstream:
+            event = AssetManager.register_asset_change(
+                asset=asset_model.to_serialized(),
+                consumer_dag_id="routing-consumer",
+                partition_key="k",
+                session=session,
+            )
+            session.flush()
+
+        mock_to_downstream.assert_called_once_with(mock.ANY, "k")
+        apdr = session.scalars(select(AssetPartitionDagRun)).one()
+        assert (apdr.target_dag_id, apdr.partition_key) == ("routing-consumer", "k")
+        assert session.scalars(select(PartitionedAssetKeyLog.asset_event_id)).all() == [event.id]
+
+    @staticmethod
+    def _compute_routing_fingerprint(session) -> dict:
+        serialized = SerializedDagModel.get_dag("routing-consumer", session=session)
+        assert serialized is not None
+        return compute_rollup_fingerprint(serialized.timetable)
+
+    def _add_routing_apdr(
+        self, session, partition_key, fingerprint, *, target_dag_id="routing-consumer", **kwargs
+    ) -> AssetPartitionDagRun:
+        """Add an APDR with a ``current``, ``old`` or ``null`` (SQL NULL) rollup fingerprint."""
+        if fingerprint == "current":
+            kwargs["rollup_fingerprint"] = self._compute_routing_fingerprint(session)
+        elif fingerprint == "old":
+            kwargs["rollup_fingerprint"] = {"old-asset|": {}}
+        apdr = AssetPartitionDagRun(target_dag_id=target_dag_id, partition_key=partition_key, **kwargs)
+        session.add(apdr)
+        session.flush()
+        return apdr
+
+    @pytest.mark.need_serialized_dag
+    @pytest.mark.usefixtures("testing_dag_bundle", "clear_asset_partition_rows")
+    @pytest.mark.parametrize(
+        ("mapped_keys", "pending_rows", "named_key"),
+        [
+            pytest.param("k", [("k", "old")], "k", id="definition_changed"),
+            pytest.param("", [("", "old")], "", id="empty_key"),
+            pytest.param("k", [("k", "null")], "k", id="no_fingerprint"),
+            pytest.param("k", [("k", "current"), ("k", "old")], "k", id="latest_is_old"),
+            pytest.param(
+                ["k-3", "k-2", "k-1"],
+                [("k-1", "current"), ("k-3", "old"), ("k-2", "old")],
+                "k-2",
+                id="fan_out",
+            ),
+        ],
+    )
+    @mock.patch.object(IdentityMapper, "to_downstream", autospec=True)
+    def test_register_asset_change_rejects_scoped_event_joining_outdated_partition(
+        self, mock_to_downstream, session, dag_maker, mapped_keys, pending_rows, named_key
+    ):
+        mock_to_downstream.return_value = mapped_keys
+        asset_model = self._sync_routing_consumer(
+            dag_maker, session, IdentityMapper(), batch_asset_events=True
+        )
+        pending_ids = {self._add_routing_apdr(session, key, fp).id for key, fp in pending_rows}
+        callbacks = []
+
+        with pytest.raises(
+            AssetEventConsumerConflict, match=f"partition `{named_key}` from an earlier partition definition"
+        ):
+            AssetManager.register_asset_change(
+                asset=asset_model.to_serialized(),
+                consumer_dag_id="routing-consumer",
+                partition_key="source-key",
+                callback_sink=callbacks,
+                session=session,
+            )
+
+        assert callbacks == []
+        for model in (AssetEvent, PartitionedAssetKeyLog):
+            assert session.scalar(select(func.count()).select_from(model)) == 0
+        assert set(session.scalars(select(AssetPartitionDagRun.id))) == pending_ids
+
+    @pytest.mark.need_serialized_dag
+    @pytest.mark.usefixtures("testing_dag_bundle", "clear_asset_partition_rows")
+    @pytest.mark.parametrize(
+        ("batching", "existing_rows", "already_ran", "joined_index"),
+        [
+            pytest.param(
+                True,
+                [("routing-consumer", "k", "old"), ("routing-consumer", "k", "current")],
+                False,
+                1,
+                id="latest_is_current",
+            ),
+            pytest.param(False, [("routing-consumer", "k", "old")], False, None, id="batching_disabled"),
+            pytest.param(True, [("routing-consumer", "k", "old")], True, None, id="already_ran"),
+            pytest.param(
+                True, [("routing-consumer", "other-key", "old")], False, None, id="other_key_outdated"
+            ),
+            pytest.param(True, [("other-consumer", "k", "old")], False, None, id="other_dag_outdated"),
+        ],
+    )
+    def test_register_asset_change_accepts_scoped_event_not_joining_outdated_partition(
+        self, session, dag_maker, batching, existing_rows, already_ran, joined_index
+    ):
+        run_fields = {}
+        if already_ran:
+            with dag_maker(dag_id="routing-producer", serialized=True):
+                EmptyOperator(task_id="produce")
+            run_fields["created_dag_run_id"] = dag_maker.create_dagrun().id
+        asset_model = self._sync_routing_consumer(
+            dag_maker, session, IdentityMapper(), batch_asset_events=batching
+        )
+        existing_ids = [
+            self._add_routing_apdr(session, key, fp, target_dag_id=dag_id, **run_fields).id
+            for dag_id, key, fp in existing_rows
+        ]
+
+        event = AssetManager.register_asset_change(
+            asset=asset_model.to_serialized(),
+            consumer_dag_id="routing-consumer",
+            partition_key="k",
+            session=session,
+        )
+        session.flush()
+
+        key_log = session.scalars(select(PartitionedAssetKeyLog)).one()
+        assert key_log.asset_event_id == event.id
+        if joined_index is not None:
+            assert key_log.asset_partition_dag_run_id == existing_ids[joined_index]
+        else:
+            assert key_log.asset_partition_dag_run_id not in existing_ids
+            new_apdr = session.get(AssetPartitionDagRun, key_log.asset_partition_dag_run_id)
+            assert new_apdr.rollup_fingerprint == self._compute_routing_fingerprint(session)
+
+    @pytest.mark.need_serialized_dag
+    @pytest.mark.usefixtures("testing_dag_bundle", "clear_asset_partition_rows")
+    @pytest.mark.parametrize(
+        "asset_ref",
+        [
+            pytest.param(Asset.ref(name="routing-asset"), id="name_ref"),
+            pytest.param(Asset.ref(uri="test://routing/asset"), id="uri_ref"),
+        ],
+    )
+    def test_register_asset_change_accepts_scoped_event_for_asset_ref(self, session, dag_maker, asset_ref):
+        asset_model = AssetModel(name="routing-asset", uri="test://routing/asset", group="asset")
+        session.add(asset_model)
+        session.commit()
+        with dag_maker(
+            dag_id="routing-consumer",
+            schedule=PartitionedAssetTimetable(assets=asset_ref, default_partition_mapper=IdentityMapper()),
+            is_paused_upon_creation=False,
+            session=session,
+        ):
+            EmptyOperator(task_id="consume")
+        session.commit()
+
+        event = AssetManager.register_asset_change(
+            asset=asset_model.to_serialized(),
+            consumer_dag_id="routing-consumer",
+            partition_key="k",
+            session=session,
+        )
+        session.flush()
+
+        assert session.scalars(select(PartitionedAssetKeyLog.asset_event_id)).all() == [event.id]
+
+    @pytest.mark.need_serialized_dag
+    @pytest.mark.usefixtures("testing_dag_bundle", "clear_asset_partition_rows")
+    def test_register_asset_change_queues_unscoped_event_for_asset_not_yet_serialized(
+        self, session, dag_maker
+    ):
+        self._sync_routing_consumer(dag_maker, session, IdentityMapper())
+        # A reference that is newer than the serialized Dag.
+        added_asset = AssetModel(name="added-asset", uri="test://added/asset", group="asset")
+        added_asset.scheduled_dags = [DagScheduleAssetReference(dag_id="routing-consumer")]
+        session.add(added_asset)
+        session.commit()
+
+        event = AssetManager.register_asset_change(
+            asset=added_asset.to_serialized(), partition_key="k", session=session
+        )
+        session.flush()
+
+        assert session.scalars(select(AssetEvent.id)).all() == [event.id]
+        assert session.scalars(select(PartitionedAssetKeyLog.target_dag_id)).all() == ["routing-consumer"]
 
     def test_register_asset_change_with_alias(
         self, session, dag_maker, mock_task_instance, testing_dag_bundle

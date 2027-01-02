@@ -936,6 +936,26 @@ class TestAssetModelOperation:
         op.add_dag_asset_name_uri_references(session=session)
         assert session.execute(select(*columns)).all() == expected
 
+    @pytest.mark.parametrize(
+        ("ref", "model"),
+        [
+            pytest.param(Asset.ref(name="name1"), DagScheduleAssetNameReference, id="name-ref"),
+            pytest.param(Asset.ref(uri="foo://1"), DagScheduleAssetUriReference, id="uri-ref"),
+        ],
+    )
+    def test_add_dag_asset_name_uri_references_removes_dropped_ref(self, dag_maker, session, ref, model):
+        for dag_id in ("dropped", "kept", "not_parsed"):
+            with dag_maker(dag_id=dag_id, schedule=[ref], session=session):
+                pass
+        referencing_dag_ids = select(model.dag_id).order_by(model.dag_id)
+        assert session.scalars(referencing_dag_ids).all() == ["dropped", "kept", "not_parsed"]
+
+        dags = [DAG(dag_id="dropped", schedule=None), DAG(dag_id="kept", schedule=[ref])]
+        op = AssetModelOperation.collect({dag.dag_id: LazyDeserializedDAG.from_dag(dag) for dag in dags})
+        op.add_dag_asset_name_uri_references(session=session)
+
+        assert session.scalars(referencing_dag_ids).all() == ["kept", "not_parsed"]
+
     def test_change_asset_property_sync_group(self, dag_maker, session):
         asset = Asset("myasset", group="old_group")
         with dag_maker(schedule=[asset]) as dag:
