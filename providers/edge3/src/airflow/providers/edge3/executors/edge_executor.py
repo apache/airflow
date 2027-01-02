@@ -66,7 +66,7 @@ if TYPE_CHECKING:
     from sqlalchemy.orm import Session
 
     from airflow.cli.cli_config import GroupCommand
-    from airflow.models.callback import CallbackKey
+    from airflow.models.callback import CallbackKey, ExecutorCallback
     from airflow.models.connection_test import ConnectionTestKey
 
     JobKey: TypeAlias = TaskInstanceUuid | TaskInstanceKey | CallbackKey | ConnectionTestKey
@@ -597,6 +597,36 @@ class EdgeExecutor(BaseExecutor):
         )
         for job in jobs:
             self._delete_job(job, session)
+
+    def revoke_callback(self, *, callback: ExecutorCallback):
+        """
+        Revoke an executor callback from the executor.
+
+        This method removes the callback from the executor's internal state and deletes
+        the corresponding EdgeJobModel record to prevent edge workers from picking it up.
+
+        :param callback: Executor callback to revoke
+        """
+        key = callback.key
+        self.running.discard(key)
+        self.last_reported_state.pop(key, None)
+
+        with create_session(scoped=False) as session:
+            jobs = session.scalars(
+                select(EdgeJobModel)
+                .with_for_update()
+                .where(
+                    EdgeJobModel.dag_id == EXECUTE_CALLBACK_TAG,
+                    EdgeJobModel.task_id == key.id,
+                    EdgeJobModel.run_id == build_callback_run_id(key.id),
+                    EdgeJobModel.map_index == CALLBACK_JOB_MAP_INDEX,
+                    EdgeJobModel.try_number == CALLBACK_JOB_TRY_NUMBER,
+                    EdgeJobModel.team_name == self.team_name,
+                )
+            )
+            for job in jobs:
+                self._delete_job(job, session)
+        self.log.info("Revoked callback %s from EdgeExecutor", key)
 
     def try_adopt_task_instances(self, tis: Sequence[TaskInstance]) -> Sequence[TaskInstance]:
         """
