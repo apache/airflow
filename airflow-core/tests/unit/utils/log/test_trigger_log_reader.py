@@ -322,7 +322,7 @@ def test_a_short_full_read_lists_the_store_again_for_a_part_that_finished_upload
 
 @pytest.mark.usefixtures("no_remote", "base_log_folder")
 def test_no_rotated_file_on_the_owner_is_not_reported(fetch):
-    fetch.side_effect = [_live(_line(5, "new")), _response(404, ""), _response(404, "")]
+    fetch.side_effect = _on_owner({f"{_dir(3)}/trigger.log": [_line(5, "new")]})
 
     messages = _read((3, "trig-a"), 3)
 
@@ -330,9 +330,29 @@ def test_no_rotated_file_on_the_owner_is_not_reported(fetch):
     assert messages[0].sources == [_url(f"{_dir(3)}/trigger.log")]
 
 
+@pytest.mark.parametrize("failed_file", ["trigger.held.log", "rotated/trigger.log"])
+@pytest.mark.usefixtures("no_remote", "base_log_folder")
+def test_a_failed_read_of_an_older_watcher_log_is_reported(fetch, failed_file):
+    responses = {
+        f"{_dir(3)}/trigger.log": _live(_line(5, "new")),
+        f"{_dir(3)}/{failed_file}": _response(503, ""),
+    }
+    fetch.side_effect = lambda url, path, **_: responses.get(path, _response(404, ""))
+
+    messages = _read((3, "trig-a"), 3)
+
+    notice = f"Could not read {_url(f'{_dir(3)}/{failed_file}')}: the log server answered HTTP 503"
+    assert _events(messages) == ["new", notice]
+    assert messages[0].sources == [_url(f"{_dir(3)}/trigger.log"), notice]
+
+
 @pytest.mark.usefixtures("no_remote", "base_log_folder")
 def test_an_empty_live_file_is_not_an_error(fetch):
-    fetch.side_effect = [_response(416, ""), _response(404, ""), _live(_line(1, "older"))]
+    responses = {
+        f"{_dir(3)}/trigger.log": _response(416, ""),
+        f"{_dir(3)}/rotated/trigger.log": _live(_line(1, "older")),
+    }
+    fetch.side_effect = lambda url, path, **_: responses.get(path, _response(404, ""))
 
     messages = _read((3, "trig-a"), 2)
 
@@ -379,11 +399,12 @@ def test_a_late_triggerer_is_read_live_briefly_until_too_late_or_stopped(fetch, 
     trigger.is_owner_alive.return_value = False
     job = trigger.triggerer_job
     job.latest_heartbeat = timezone.utcnow() - datetime.timedelta(seconds=295)
-    fetch.side_effect = served = [_live(_line(1, "still logging")), _response(404, ""), _response(404, "")]
+    fetch.side_effect = itertools.chain(
+        [_live(_line(1, "still logging"))], itertools.repeat(_response(404, ""))
+    )
 
     lines, cursor = _read(trigger=trigger, read=read_trigger_logs_with_cursor)
     job.latest_heartbeat -= datetime.timedelta(seconds=10)
-    fetch.side_effect = served
     too_late = _read(trigger=trigger)
     job.latest_heartbeat, job.end_date = timezone.utcnow(), _at(2)
 
