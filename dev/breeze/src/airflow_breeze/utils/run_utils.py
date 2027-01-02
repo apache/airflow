@@ -559,7 +559,8 @@ def _find_local_port_listeners(ports: Iterable[str]) -> dict[str, tuple[int, str
     ports_by_number = {int(port): port for port in ports}
     listeners: dict[str, tuple[int, str]] = {}
     for process in psutil.process_iter():
-        with contextlib.suppress(psutil.Error):
+        # On macOS, psutil can raise RuntimeError when proc_pidinfo cannot list a process's descriptors.
+        with contextlib.suppress(psutil.Error, RuntimeError):
             for connection in process.net_connections(kind="tcp"):
                 if connection.status != psutil.CONN_LISTEN or connection.laddr.port not in ports_by_number:
                     continue
