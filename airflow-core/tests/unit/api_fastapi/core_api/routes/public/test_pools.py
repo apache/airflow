@@ -466,6 +466,15 @@ class TestGetPools(TestPoolsEndpoint):
 
 
 class TestPatchPool(TestPoolsEndpoint):
+    @pytest.mark.parametrize("field", ["slots", "include_deferred"])
+    def test_default_pool_rejects_null(self, test_client, field):
+        self.create_pools()
+        response = test_client.patch(
+            f"/pools/{Pool.DEFAULT_POOL_NAME}", params={"update_mask": field}, json={field: None}
+        )
+        assert response.status_code == 422
+        assert response.json()["detail"][0]["loc"][-1] == field
+
     @pytest.mark.parametrize(
         ("pool_name", "query_params", "body", "expected_status_code", "expected_response"),
         [
