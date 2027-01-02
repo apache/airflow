@@ -36,14 +36,7 @@ kind: NetworkPolicy
 metadata:
   name: {{ include "airflow.fullname" . }}-worker-policy{{ if ne .Values.workers.celery.name "default" }}-{{ .Values.workers.celery.name }}{{ end }}
   labels:
-    tier: airflow
-    component: airflow-worker-policy
-    release: {{ .Release.Name }}
-    chart: "{{ .Chart.Name }}-{{ .Chart.Version }}"
-    heritage: {{ .Release.Service }}
-    {{- if or .Values.labels .Values.workers.celery.labels }}
-      {{- mustMerge .Values.workers.celery.labels .Values.labels | toYaml | nindent 4 }}
-    {{- end }}
+    {{- include "airflow.standardLabels" (dict "root" . "component" "airflow-worker-policy" "labels" .Values.workers.celery.labels) | nindent 4 }}
 spec:
   podSelector:
     matchLabels:

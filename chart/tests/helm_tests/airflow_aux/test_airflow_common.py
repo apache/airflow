@@ -359,7 +359,7 @@ class TestAirflowCommon:
             var for var in expected_vars if var not in METADATA_DB_VARS
         ]
         for doc in docs:
-            component = doc["metadata"]["labels"]["component"]
+            component = doc["metadata"]["labels"]["app.kubernetes.io/component"]
             variables = expected_vars_in_worker if component == "worker" else expected_vars
             assert variables == jmespath.search("spec.template.spec.containers[0].env[*].name", doc), (
                 f"Wrong vars in {component}"
@@ -394,7 +394,7 @@ class TestAirflowCommon:
             "AIRFLOW_CONN_AIRFLOW_DB",
         ]
         for doc in docs:
-            component = doc["metadata"]["labels"]["component"]
+            component = doc["metadata"]["labels"]["app.kubernetes.io/component"]
             expected = expected_vars_with_jwt if component == "scheduler" else expected_vars_no_jwt
             expected_in_worker = ["DUMB_INIT_SETSID"] + [
                 var for var in expected if var != "AIRFLOW_CONN_AIRFLOW_DB"
@@ -413,7 +413,7 @@ class TestAirflowCommon:
         )
 
         for doc in docs:
-            component = doc["metadata"]["labels"]["component"]
+            component = doc["metadata"]["labels"]["app.kubernetes.io/component"]
             env_names = jmespath.search(
                 f"spec.template.spec.containers[?name=='{component}'].env[].name", doc
             )
@@ -441,7 +441,7 @@ class TestAirflowCommon:
         )
 
         for doc in docs:
-            component = doc["metadata"]["labels"]["component"]
+            component = doc["metadata"]["labels"]["app.kubernetes.io/component"]
             env_names = jmespath.search(
                 "[spec.template.spec.containers, spec.template.spec.initContainers][][].env[].name", doc
             )
@@ -457,7 +457,7 @@ class TestAirflowCommon:
         )
 
         for doc in docs:
-            component = doc["metadata"]["labels"]["component"]
+            component = doc["metadata"]["labels"]["app.kubernetes.io/component"]
             env_names = jmespath.search(
                 f"spec.template.spec.containers[?name=='{component}'].env[].name", doc
             )
@@ -629,7 +629,7 @@ class TestAirflowCommon:
         )
         assert docs
         for doc in docs:
-            component = doc["metadata"]["labels"]["component"]
+            component = doc["metadata"]["labels"]["app.kubernetes.io/component"]
             names = jmespath.search("spec.template.spec.containers[0].env[*].name", doc)
             assert "AIRFLOW__DATABASE__SQL_ALCHEMY_CONN" in names, f"{component} lost its DB connection"
 
@@ -769,7 +769,7 @@ class TestAirflowCommon:
 
         assert len(docs) == 11
         for doc in docs:
-            component = doc["metadata"]["labels"]["component"]
+            component = doc["metadata"]["labels"]["app.kubernetes.io/component"]
             if component in ["airflow-cleanup-pods", "database-cleanup"]:
                 priority = doc["spec"]["jobTemplate"]["spec"]["template"]["spec"]["priorityClassName"]
             else:

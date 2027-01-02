@@ -30,14 +30,7 @@ kind: Ingress
 metadata:
   name: {{ $fullname }}-ingress
   labels:
-    tier: airflow
-    component: airflow-ingress
-    release: {{ .Release.Name }}
-    chart: "{{ .Chart.Name }}-{{ .Chart.Version }}"
-    heritage: {{ .Release.Service }}
-    {{- if or .Values.labels .Values.apiServer.labels }}
-      {{- mustMerge .Values.apiServer.labels .Values.labels | toYaml | nindent 4 }}
-    {{- end }}
+    {{- include "airflow.standardLabels" (dict "root" . "component" "airflow-ingress" "labels" .Values.apiServer.labels) | nindent 4 }}
   {{- with .Values.ingress.apiServer.annotations }}
   annotations: {{- toYaml . | nindent 4 }}
   {{- end }}
