@@ -1,0 +1,5 @@
+A retried task's ``retry_reason`` no longer holds its error
+
+Only a retry policy's decision, or a reschedule that reached its bound, now sets a task instance's
+``retry_reason``. The error a task fails with stays in the task log, as in Python. To show a reason on a retry,
+return one from a retry policy with ``airflow.WithRetryReason``.

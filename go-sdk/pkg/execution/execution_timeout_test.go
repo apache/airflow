@@ -115,7 +115,8 @@ func TestServeFailsWithoutRunningOnExecutionTimeoutEndToEnd(t *testing.T) {
 				assert.Empty(t, requests)
 				if shouldRetry {
 					assert.Equal(t, "RetryTask", terminal["type"])
-					assert.Contains(t, terminal["retry_reason"], tt.wantReason)
+					assert.NotContains(t, terminal, "retry_reason")
+					assert.Contains(t, loggedText(t), tt.wantReason)
 				} else {
 					assert.Equal(t, "TaskState", terminal["type"])
 					assert.Equal(t, "failed", terminal["state"])
@@ -154,7 +155,8 @@ func TestServeFailsWhenTheSupervisorRejectsExecutionTimeoutEndToEnd(t *testing.T
 			}, requests)
 			if shouldRetry {
 				assert.Equal(t, "RetryTask", terminal["type"])
-				assert.Contains(t, terminal["retry_reason"], "GENERIC_ERROR")
+				assert.NotContains(t, terminal, "retry_reason")
+				assert.Contains(t, loggedText(t), "GENERIC_ERROR")
 			} else {
 				assert.Equal(t, "TaskState", terminal["type"])
 				assert.Equal(t, "failed", terminal["state"])
@@ -204,7 +206,8 @@ func TestServeFailsATaskAtItsExecutionTimeoutEndToEnd(t *testing.T) {
 				}, requests)
 				if shouldRetry {
 					assert.Equal(t, "RetryTask", terminal["type"])
-					assert.Equal(t, "task timed out after 0.05 seconds", terminal["retry_reason"])
+					assert.NotContains(t, terminal, "retry_reason")
+					assert.Contains(t, loggedText(t), "task timed out after 0.05 seconds")
 				} else {
 					assert.Equal(t, "TaskState", terminal["type"])
 					assert.Equal(t, "failed", terminal["state"])
@@ -256,7 +259,8 @@ func TestServeRecoversAPanicUnderAnExecutionTimeoutEndToEnd(t *testing.T) {
 
 			if shouldRetry {
 				assert.Equal(t, "RetryTask", terminal["type"])
-				assert.Equal(t, "panic: boom", terminal["retry_reason"])
+				assert.NotContains(t, terminal, "retry_reason")
+				assert.Contains(t, loggedText(t), "boom")
 			} else {
 				assert.Equal(t, "TaskState", terminal["type"])
 				assert.Equal(t, "failed", terminal["state"])
@@ -374,7 +378,7 @@ func TestEnabledExecutionTimeoutReportsAtTheSupervisorStop(t *testing.T) {
 	_, timeout := newEnabledTimeout(t, shutdown, 0.01, discardLogger())
 	errs := make(chan error, 1)
 	go func() {
-		errs <- timeout.Run(func() { <-release })
+		errs <- timeout.Run(func() (bool, error) { <-release; return false, nil })
 	}()
 
 	select {
@@ -406,11 +410,12 @@ func TestEnabledExecutionTimeoutKeepsTheOutcomeOnAStopBeforeTheTimeout(t *testin
 	cleanedUp := make(chan struct{})
 	errs := make(chan error, 1)
 	go func() {
-		errs <- timeout.Run(func() {
+		errs <- timeout.Run(func() (bool, error) {
 			close(started)
 			<-ctx.Done()
 			causes <- context.Cause(ctx)
 			<-cleanedUp
+			return false, nil
 		})
 	}()
 
@@ -427,7 +432,7 @@ func TestEnabledExecutionTimeoutKeepsTheOutcomeOnAStopBeforeTheTimeout(t *testin
 	}
 }
 
-func panicWithBoom() { panic("boom") }
+func panicWithBoom() (bool, error) { panic("boom") }
 
 // TestEnabledExecutionTimeoutRaisesAPanicInTheCaller pins that a panic in the task function, which
 // Run calls in another goroutine, reaches the caller with the stack where it happened.
@@ -451,9 +456,9 @@ func TestEnabledExecutionTimeoutLogsAPanicAfterTheTimeout(t *testing.T) {
 		t, context.Background(), 0.01, slog.New(slog.NewJSONHandler(&logs, nil)),
 	)
 
-	err := timeout.Run(func() {
+	err := timeout.Run(func() (bool, error) {
 		<-ctx.Done()
-		panicWithBoom()
+		return panicWithBoom()
 	})
 
 	assert.ErrorIs(t, err, sdk.TaskTimeout)
@@ -489,10 +494,10 @@ func TestEnabledExecutionTimeoutLogsAPanicAfterTheSupervisorStop(t *testing.T) {
 	release := make(chan struct{})
 	errs := make(chan error, 1)
 	go func() {
-		errs <- timeout.Run(func() {
+		errs <- timeout.Run(func() (bool, error) {
 			<-ctx.Done()
 			<-release
-			panicWithBoom()
+			return panicWithBoom()
 		})
 	}()
 
@@ -534,4 +539,24 @@ func TestSecondsToDuration(t *testing.T) {
 			assert.Equal(t, tt.want, secondsToDuration(tt.seconds))
 		})
 	}
+}
+
+// TestTimeoutClockStopReadsTheDeadlineWhenTheTimerIsLate pins that stop reports a deadline that has
+// passed even though the timer's func has not run, as after the process was frozen.
+func TestTimeoutClockStopReadsTheDeadlineWhenTheTimerIsLate(t *testing.T) {
+	expired := false
+	clock := &timeoutClock{expiredC: make(chan struct{})}
+	clock.start(time.Hour, func() { expired = true })
+	clock.mu.Lock()
+	clock.deadline = time.Now().Add(-time.Second)
+	clock.mu.Unlock()
+
+	assert.False(t, clock.stop(), "the deadline has passed")
+	assert.True(t, expired, "the timeout is applied, as the timer would have")
+	select {
+	case <-clock.expiredC:
+	default:
+		t.Fatal("the clock does not say it expired")
+	}
+	assert.False(t, clock.stop())
 }

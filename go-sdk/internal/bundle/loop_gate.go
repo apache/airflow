@@ -26,6 +26,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/apache/airflow/go-sdk/internal/retry"
 	"github.com/apache/airflow/go-sdk/pkg/binding"
 )
 
@@ -49,6 +50,8 @@ type DecideLoopFunc func(result any) (LoopDecision, error)
 // LoopGate is the task of the gate of a task loop. The runtime runs it with [LoopGate.Decide],
 // not Execute, because its outcome is a decision that travels on the message that ends the task.
 type LoopGate struct {
+	RetryCarrier
+
 	// until is nil for a loop that runs a fixed count.
 	until  *taskFunction
 	decide DecideLoopFunc
@@ -95,9 +98,10 @@ func (f *GateFailure) Unwrap() error { return f.Err }
 // Decide runs the gate for one iteration and returns its decision. It pushes no XCom: core creates
 // the next iteration in the transaction that accepts the decision.
 //
-// An error the until function returns fails the gate like any other task, so it retries as the
-// task's retries allow. A *GateFailure fails it without a retry: a result that is no valid decision,
-// and a decision to continue at max_iterations, which Python reports as LoopMaxIterationsExceeded.
+// An error the until function returns fails the gate like any other task, so its retry policy, or
+// else its retries, decide whether it runs again. A *GateFailure fails it without a retry: a result
+// that is no valid decision, and a decision to continue at max_iterations, which Python reports as
+// LoopMaxIterationsExceeded.
 // The supervisor masks the reason, in the task log and in the decision alike.
 func (g *LoopGate) Decide(
 	ctx context.Context,
@@ -158,7 +162,13 @@ func (g *LoopGate) runUntil(
 		return LoopDecision{}, err
 	}
 	var results []reflect.Value
-	if err := timeout.Run(func() { results = g.until.fn.Call(reflectArgs) }); err != nil {
+	// A FailTask error stands over the timeout, as for a task.
+	err = timeout.Run(func() (bool, error) {
+		results = g.until.fn.Call(reflectArgs)
+		returned, _ := results[1].Interface().(error)
+		return retry.IsFailTask(returned), returned
+	})
+	if err != nil {
 		return LoopDecision{}, err
 	}
 	// validateFn has checked that the last result is error itself.

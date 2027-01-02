@@ -110,6 +110,11 @@ type TriggerDagRunTask struct {
 // [operators] default_deferrable for a spec that leaves Deferrable nil. Set Deferrable to defer the
 // wait, which hands it to the Python triggerer as the DagStateTrigger of the standard provider.
 //
+// Past its ExecutionTimeout, the task sends no trigger. Once it has sent one, the timeout no longer
+// applies, as in Python, whose timer covers only the operator's execute: the task ends as
+// Airflow's answer says, and a refused trigger reaches the retry policy as that error. Only a task
+// that polls is timed while it waits, and it stops waiting at the timeout.
+//
 // Because the task has no Go function to take a task_id from, DagRef.Task needs a [TaskSpec]
 // that sets TaskID. For the same reason, the task takes no [Inputs], and it returns no result
 // that Inputs can pass to another task. DagRef.Task also checks spec and panics if spec is not

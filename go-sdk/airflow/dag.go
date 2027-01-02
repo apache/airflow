@@ -28,6 +28,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/apache/airflow/go-sdk/internal/bundle"
+	"github.com/apache/airflow/go-sdk/internal/retry"
 )
 
 // DagRef is a Dag authored in Go. [Dag] returns a new one.
@@ -150,6 +151,17 @@ func checkDagSpec(spec DagSpec) (DagSpec, error) {
 			)
 		}
 	}
+	if retry.IsNone(spec.RetryPolicy) {
+		return DagSpec{}, errors.New(
+			"airflow.DagSpec.RetryPolicy is airflow.RetryNone(), which only opts a task out of " +
+				"its Dag's policy; leave RetryPolicy nil for a Dag without one",
+		)
+	}
+	if spec.RetryPolicy != nil {
+		if problem := retry.Unusable(spec.RetryPolicy); problem != "" {
+			return DagSpec{}, errors.New("airflow.DagSpec.RetryPolicy " + problem)
+		}
+	}
 	if err := checkTime("airflow.DagSpec.StartDate", spec.StartDate); err != nil {
 		return DagSpec{}, err
 	}
@@ -168,6 +180,28 @@ func checkDagSpec(spec DagSpec) (DagSpec, error) {
 }
 
 func (*DagRef) registerable() {}
+
+// retrySettingsLocked returns the retry settings of task. The caller holds d.mu.
+func (d *DagRef) retrySettingsLocked(task *TaskRef) *retry.Settings {
+	return &retry.Settings{
+		Policy:     d.resolveRetryPolicyLocked(task),
+		Retries:    task.spec.Retries,
+		RetryDelay: task.spec.RetryDelay,
+	}
+}
+
+// resolveRetryPolicyLocked returns the retry policy that task ends up with: its own, or else the
+// one of d. It returns nil for a task without one, RetryNone included. The caller holds d.mu.
+func (d *DagRef) resolveRetryPolicyLocked(task *TaskRef) RetryPolicy {
+	policy := task.spec.RetryPolicy
+	if policy == nil {
+		policy = d.spec.RetryPolicy
+	}
+	if policy == nil || retry.IsNone(policy) {
+		return nil
+	}
+	return policy
+}
 
 // TaskRef is a task that [DagRef.Task] or [TaskGroupRef.Task] added to a Dag. Pass it to [Inputs]
 // to give its result to a task added later. Pass it to [IfRef.Then] or [IfRef.Else] to run it on
@@ -497,6 +531,10 @@ func (d *DagRef) addTask(
 	}
 	if decider != nil {
 		decider.bind(task)
+	}
+	if wrapped != nil && !bundle.SetRetrySettings(wrapped, d.retrySettingsLocked(task)) {
+		panic(fmt.Sprintf("%s: task %q of Dag %q: internal error: %T cannot carry retry settings",
+			method, taskID, d.dagID, wrapped))
 	}
 	if d.tasksByID == nil {
 		d.tasksByID = make(map[string]*TaskRef)

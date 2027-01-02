@@ -21,7 +21,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"sync"
 	"time"
 
@@ -125,14 +124,13 @@ func runLoopGate(
 	ctx context.Context,
 	gate *bundle.LoopGate,
 	args []binding.Arg,
-	details *genmodels.StartupDetails,
 	timeout bundle.ExecutionTimeout,
-	logger *slog.Logger,
+	handler *failureHandler,
 ) (result any) {
-	shouldRetry := details.TIContext.ShouldRetry
+	details, logger := handler.details, handler.logger
 	defer func() {
 		if r := recover(); r != nil {
-			result = failPanickedTask(r, shouldRetry, logger)
+			result = handler.failPanic(ctx, recoveredPanic(r, logger))
 		}
 	}()
 
@@ -144,23 +142,26 @@ func runLoopGate(
 				"the Dag version it ran against does not declare the loop",
 			details.TI.TaskID,
 		)
-		return failTaskWithError(ctx, logger, false, err)
+		logTaskError(ctx, logger, err)
+		return failedTaskState(time.Now(), "")
 	}
 	decision, err := gate.Decide(ctx, logger, args, timeout, bundle.LoopIteration{
 		Index:         loop.Index,
 		MaxIterations: loop.MaxIterations,
 	})
-	var failure *bundle.GateFailure
+	var gateFailure *bundle.GateFailure
 	switch {
-	case errors.As(err, &failure):
-		logger.ErrorContext(ctx, "Task failed", "error", err)
+	case walkSafely(func() bool { return errors.As(err, &gateFailure) }):
+		logger.ErrorContext(ctx, "Task failed", "error", fmt.Sprint(err))
 		return genmodels.TaskState{
 			State:        genmodels.TaskStateStateFailed,
 			EndDate:      genmodels.TimePtr(time.Now().UTC()),
-			LoopDecision: loopDecisionPayload(failure.Decision),
+			LoopDecision: loopDecisionPayload(gateFailure.Decision),
 		}
 	case err != nil:
-		return failTaskWithError(ctx, logger, shouldRetry, err)
+		// An error of the until function fails the gate like any other task.
+		logTaskError(ctx, logger, err)
+		return handler.fail(ctx, err)
 	}
 	succeeded := succeedTask()
 	succeeded.LoopDecision = loopDecisionPayload(&decision)

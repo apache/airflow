@@ -53,6 +53,8 @@ type TriggerSpec struct {
 // TriggerTask is the Task of a task from airflow.TriggerDagRun. It runs no Go code, so the runtime
 // recognizes it and runs the task itself.
 type TriggerTask struct {
+	RetryCarrier
+
 	Spec TriggerSpec
 }
 

@@ -36,7 +36,8 @@ Variables, Connections and XCom, and the identity of the task instance and its D
 and select on actx.Done(), which fires when the supervisor asks the task to stop.
 Cleanup that must outlive that cancellation runs under context.WithoutCancel(actx).
 At the task's execution_timeout, actx.Done() fires with sdk.TaskTimeout as the cause of the
-cancellation, and the task fails whatever it returns.
+cancellation, and the task fails with the timeout whatever it returns, unless it returns or
+panics with a [FailTask] error, which fails it without asking its retry policy.
 
 A helper typed as a plain context.Context recovers the same surface with [FromContext].
 */

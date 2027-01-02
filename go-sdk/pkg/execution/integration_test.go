@@ -25,7 +25,9 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -55,13 +57,87 @@ func assertTaskState(t *testing.T, result any, want genmodels.TaskStateState) {
 	assert.Equal(t, want, ts.State)
 }
 
-// assertRetryTask asserts RunTask produced a RetryTask body whose retry_reason
-// contains reasonSubstr.
-func assertRetryTask(t *testing.T, result any, reasonSubstr string) {
+// assertRetryTask asserts RunTask produced a RetryTask body without a retry_reason, which only a
+// retry policy's decision sets, and that the task log of t, from taskLogger, holds logged.
+func assertRetryTask(t *testing.T, result any, logged string) {
 	t.Helper()
 	rt, ok := result.(genmodels.RetryTask)
 	require.True(t, ok, "expected RetryTask, got %T", result)
-	assert.Contains(t, ifaceString(rt.RetryReason), reasonSubstr)
+	assert.Nil(t, rt.RetryReason, "only a retry policy's decision sets retry_reason")
+	assert.Contains(t, loggedText(t), logged)
+}
+
+// taskLogs holds the logs that taskLogger and serveTask record for each test.
+var taskLogs sync.Map
+
+// recordedLogs is what a task logged, written as each record's message and attributes, with the
+// values unquoted so that a test can look for them as they are.
+type recordedLogs struct {
+	mu   sync.Mutex
+	text strings.Builder
+}
+
+func (r *recordedLogs) Write(p []byte) (int, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.text.Write(p)
+}
+
+func (r *recordedLogs) String() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.text.String()
+}
+
+type recordingHandler struct {
+	logs  *recordedLogs
+	attrs []slog.Attr
+}
+
+func (recordingHandler) Enabled(context.Context, slog.Level) bool { return true }
+
+func (h recordingHandler) Handle(_ context.Context, record slog.Record) error {
+	var line strings.Builder
+	line.WriteString(record.Message)
+	write := func(a slog.Attr) bool {
+		line.WriteString(" " + a.Key + "=" + a.Value.String())
+		return true
+	}
+	for _, a := range h.attrs {
+		write(a)
+	}
+	record.Attrs(write)
+	_, err := h.logs.Write([]byte(line.String() + "\n"))
+	return err
+}
+
+func (h recordingHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
+	return recordingHandler{logs: h.logs, attrs: append(slices.Clone(h.attrs), attrs...)}
+}
+
+func (h recordingHandler) WithGroup(string) slog.Handler { return h }
+
+// recordLogs starts the task log of t.
+func recordLogs(t *testing.T) *recordedLogs {
+	t.Helper()
+	logs := &recordedLogs{}
+	taskLogs.Store(t, logs)
+	t.Cleanup(func() { taskLogs.Delete(t) })
+	return logs
+}
+
+// taskLogger returns a logger that writes the task log of t.
+func taskLogger(t *testing.T) *slog.Logger {
+	t.Helper()
+	return slog.New(recordingHandler{logs: recordLogs(t)})
+}
+
+// loggedText returns the task log of t.
+func loggedText(t *testing.T) string {
+	t.Helper()
+	logs, ok := taskLogs.Load(t)
+	require.True(t, ok, "run the task with taskLogger(t) or serveTask to record its log")
+	return logs.(*recordedLogs).String()
 }
 
 // --- Test task functions ---
@@ -167,7 +243,7 @@ func TestTaskRunnerRetry(t *testing.T) {
 	details.TIContext.ShouldRetry = true
 	details.TIContext.MaxTries = 3
 
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	logger := taskLogger(t)
 	comm := NewCoordinatorComm(bytes.NewReader(nil), io.Discard, logger)
 
 	result := RunTask(context.Background(), bundle, details, comm, logger)
@@ -213,11 +289,11 @@ func TestTaskRunnerPanicRetry(t *testing.T) {
 	details.TIContext.ShouldRetry = true
 	details.TIContext.MaxTries = 3
 
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	logger := taskLogger(t)
 	comm := NewCoordinatorComm(bytes.NewReader(nil), io.Discard, logger)
 
 	result := RunTask(context.Background(), bundle, details, comm, logger)
-	assertRetryTask(t, result, "panic: something went wrong")
+	assertRetryTask(t, result, "something went wrong")
 }
 
 func TestTaskRunnerBindsArgs(t *testing.T) {
@@ -481,7 +557,7 @@ func TestTaskRunnerMalformedSpecHonorsShouldRetry(t *testing.T) {
 	)
 	details.TIContext.ShouldRetry = true
 
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	logger := taskLogger(t)
 	comm := NewCoordinatorComm(bytes.NewReader(nil), io.Discard, logger)
 
 	result := RunTask(context.Background(), bundle, details, comm, logger)
@@ -1056,7 +1132,12 @@ func serveTask(
 	defer commConn.Close()
 	logsConn := <-logsCh
 	defer logsConn.Close()
-	go func() { _, _ = io.Copy(io.Discard, logsConn) }()
+	logs := recordLogs(t)
+	logsDone := make(chan struct{})
+	go func() {
+		defer close(logsDone)
+		_, _ = io.Copy(logs, logsConn)
+	}()
 	require.NoError(t, commConn.SetDeadline(time.Now().Add(10*time.Second)))
 
 	ti := map[string]any{
@@ -1106,6 +1187,11 @@ func serveTask(
 		require.NoError(t, err)
 	case <-time.After(2 * time.Second):
 		t.Fatal("Serve did not return after task completion")
+	}
+	select {
+	case <-logsDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Serve did not close the logs socket after it returned")
 	}
 	return requests, terminal
 }

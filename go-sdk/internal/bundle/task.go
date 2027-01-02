@@ -27,6 +27,7 @@ import (
 	"reflect"
 	"runtime"
 
+	"github.com/apache/airflow/go-sdk/internal/retry"
 	"github.com/apache/airflow/go-sdk/pkg/binding"
 	"github.com/apache/airflow/go-sdk/pkg/sdkcontext"
 	"github.com/apache/airflow/go-sdk/sdk"
@@ -48,9 +49,17 @@ type Task interface {
 // task runner, only the task function counts against the timeout: resolving its arguments,
 // pushing its return value and skipping downstream tasks do not.
 type ExecutionTimeout interface {
-	// Run calls fn. It returns an error wrapping sdk.TaskTimeout when fn runs past the
-	// timeout, or the error that kept it from applying the timeout, in which case fn does not run.
-	Run(fn func()) error
+	// Run calls fn, which returns whether its own outcome stands over a timeout and the error it
+	// ended with. Run returns an error wrapping sdk.TaskTimeout when fn runs past the timeout,
+	// unless its outcome stands, or the error that kept it from applying the timeout, in which case
+	// fn does not run.
+	Run(fn func() (stands bool, err error)) error
+	// StopTiming stops timing the task, so the timeout no longer applies from here, and reports
+	// false when it has already passed. A TriggerDagRun task calls it before its trigger, which
+	// Python sends after its timer has stopped.
+	StopTiming() bool
+	// ResumeTiming times the task again against the deadline it started with.
+	ResumeTiming()
 }
 
 // NoExecutionTimeout runs the task function without a timeout.
@@ -58,7 +67,11 @@ var NoExecutionTimeout ExecutionTimeout = noExecutionTimeout{}
 
 type noExecutionTimeout struct{}
 
-func (noExecutionTimeout) Run(fn func()) error {
+func (noExecutionTimeout) StopTiming() bool { return true }
+
+func (noExecutionTimeout) ResumeTiming() {}
+
+func (noExecutionTimeout) Run(fn func() (bool, error)) error {
 	fn()
 	return nil
 }
@@ -103,6 +116,8 @@ type DagSourceLister interface {
 }
 
 type taskFunction struct {
+	RetryCarrier
+
 	fn       reflect.Value
 	fullName string
 	plan     *binding.Plan
@@ -182,7 +197,14 @@ func (f *taskFunction) Execute(
 	}
 	slog.Debug("Attempting to call fn", "fn", f.fn, "args", reflectArgs)
 	var retValues []reflect.Value
-	if err := timeout.Run(func() { retValues = f.fn.Call(reflectArgs) }); err != nil {
+	// A FailTask error stands over the timeout, as Python's AirflowFailException raised from
+	// AirflowTaskTimeout fails the task.
+	err = timeout.Run(func() (bool, error) {
+		retValues = f.fn.Call(reflectArgs)
+		returned, _ := retValues[len(retValues)-1].Interface().(error)
+		return retry.IsFailTask(returned), returned
+	})
+	if err != nil {
 		return err
 	}
 	return f.handleResults(ctx, sdkClient, retValues, logger, branch)
@@ -216,6 +238,9 @@ func (f *taskFunction) handleResults(
 	if err != nil {
 		return err
 	}
+	// A task that returns after Airflow stopped it still pushes what it returned, as in Python,
+	// whose SIGTERM handler only calls on_kill.
+	ctx = context.WithoutCancel(ctx)
 	if branch != nil {
 		// The task pushes the value that decide returns.
 		value, skipped, err := f.decide(retValues[0].Interface())

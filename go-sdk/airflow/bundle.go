@@ -254,7 +254,9 @@ func (m *dagMap) lookupTask(dagID, taskID string) (bundle.Task, bool) {
 		return nil, false
 	}
 	if ref.triggerDagRun != nil {
-		return &bundle.TriggerTask{Spec: triggerSpec(*ref.triggerDagRun)}, true
+		trigger := &bundle.TriggerTask{Spec: triggerSpec(*ref.triggerDagRun)}
+		trigger.SetRetrySettings(dag.retrySettingsLocked(ref))
+		return trigger, true
 	}
 	if ref.task == nil {
 		return nil, false

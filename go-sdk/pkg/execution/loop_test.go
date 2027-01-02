@@ -56,7 +56,7 @@ func runGate(
 	details.TIContext.Loop = loop
 	details.TIContext.ShouldRetry = shouldRetry
 	comm := NewCoordinatorComm(bytes.NewReader(nil), io.Discard, discardLogger())
-	return RunTask(context.Background(), b, details, comm, discardLogger())
+	return RunTask(context.Background(), b, details, comm, taskLogger(t))
 }
 
 func loopAt(index, maxIterations int) *genmodels.LoopContext {
@@ -159,7 +159,7 @@ func TestRunTaskRetriesAGateThatPanics(t *testing.T) {
 	gate := newUntilGate(t, func(contexttest.Context) (gateVerdict, error) {
 		panic("boom")
 	})
-	assertRetryTask(t, runGate(t, gate, loopAt(1, 3), true), "panic: boom")
+	assertRetryTask(t, runGate(t, gate, loopAt(1, 3), true), "error=boom")
 }
 
 // runLoopBody runs body as a task in loop, with a supervisor that gives replies, and returns the

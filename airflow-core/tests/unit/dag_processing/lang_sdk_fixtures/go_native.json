@@ -324,11 +324,21 @@
             ],
             "_needs_expansion": false,
             "_task_module": "airflow.sdk.coordinators.executable",
+            "do_xcom_push": true,
             "is_stub": true,
             "language": "go",
+            "owner": "airflow",
+            "pool": "default_pool",
+            "pool_slots": 1,
+            "priority_weight": 1,
+            "queue": "default",
+            "retries": 0,
+            "retry_delay": 300,
             "task_id": "transform",
             "task_type": "GoOperator",
-            "template_fields": []
+            "template_fields": [],
+            "trigger_rule": "all_success",
+            "weight_rule": "downstream"
           }
         }
       ],
@@ -2956,6 +2966,7 @@
             "downstream_task_ids": [
               "without_policy"
             ],
+            "has_retry_policy": true,
             "is_stub": true,
             "language": "go",
             "retries": 2,
@@ -3033,6 +3044,7 @@
             "downstream_task_ids": [
               "opts_out"
             ],
+            "has_retry_policy": true,
             "is_stub": true,
             "language": "go",
             "task_id": "inherits",
@@ -3144,6 +3156,7 @@
           "__var": {
             "_needs_expansion": false,
             "_task_module": "airflow.sdk.coordinators.executable",
+            "has_retry_policy": true,
             "is_stub": true,
             "language": "go",
             "task_id": "refine.accurate_enough",

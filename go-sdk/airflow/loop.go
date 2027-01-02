@@ -86,9 +86,9 @@ func (u untilOption) applyLoop(c *loopConfig) error {
 // The TaskSpec cannot set TriggerRule, DependsOnPast, StartDate or EndDate, which would change when
 // the gate runs.
 //
-// An error that fn returns fails the gate like any other task, and the gate retries as its
-// retries allow. A decision to continue at the loop's last iteration fails the gate without a
-// retry, as does a Reason that is not valid UTF-8 or holds a NUL character.
+// An error that fn returns fails the gate like any other task, so its retry policy, or else its
+// retries, decide whether it runs again. A decision to continue at the loop's last iteration fails
+// the gate without a retry, as does a Reason that is not valid UTF-8 or holds a NUL character.
 func Until(fn any, opts ...TaskOption) LoopOption { return untilOption{fn: fn, opts: opts} }
 
 // LoopRef is a task loop that [TaskGroupRef.Loop] made of a task group. It is a [Node], so

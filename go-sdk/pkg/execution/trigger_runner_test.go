@@ -47,9 +47,16 @@ type triggerSupervisor struct {
 	triggerErr string
 	// states are the answers to GetDagRunState in turn. The last one repeats.
 	states []string
+	// triggerRelease, when set, holds the answer to TriggerDagRun back until it is closed.
+	triggerRelease <-chan struct{}
+	// onRequest, when set, sees each request before it is answered.
+	onRequest func(req map[string]any)
 }
 
 func (s *triggerSupervisor) answer(req map[string]any) (body, errBody map[string]any) {
+	if s.onRequest != nil {
+		s.onRequest(req)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.requests = append(s.requests, req)
@@ -59,6 +66,9 @@ func (s *triggerSupervisor) answer(req map[string]any) (body, errBody map[string
 			"type": "DagResult", "dag_id": req["dag_id"], "is_paused": s.paused,
 		}, nil
 	case "TriggerDagRun":
+		if s.triggerRelease != nil {
+			<-s.triggerRelease
+		}
 		if s.triggerErr != "" {
 			return nil, map[string]any{
 				"type": "ErrorResponse", "error": s.triggerErr, "detail": map[string]any{},
@@ -162,8 +172,7 @@ func runTriggerTask(
 	if adjust != nil {
 		adjust(details)
 	}
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	return RunTask(context.Background(), b, details, supervisor.comm(t), logger)
+	return RunTask(context.Background(), b, details, supervisor.comm(t), taskLogger(t))
 }
 
 func shouldRetry(details *genmodels.StartupDetails) { details.TIContext.ShouldRetry = true }
@@ -454,7 +463,7 @@ func TestTriggerDagRunFailsOnAPanicUnderAnExecutionTimeout(t *testing.T) {
 		},
 	)
 
-	assertRetryTask(t, result, "panic: boom")
+	assertRetryTask(t, result, "error=boom")
 	assert.Equal(t, []string{"SetExecutionTimeout"}, supervisor.types())
 }
 
