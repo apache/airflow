@@ -19,7 +19,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch, sentinel
 from uuid import UUID
 
 import pytest
@@ -48,15 +48,20 @@ from airflow.api_fastapi.logging.decorators import (
     action_logging,
 )
 from airflow.models import Connection, Log, Pool, Variable
+from airflow.models.asset import AssetModel
 from airflow.models.dag import DagModel, clear_team_name_cache
+from airflow.models.dag_version import DagVersion
 from airflow.models.dagbundle import DagBundleModel
+from airflow.models.serialized_dag import SerializedDagModel
 from airflow.models.team import Team
 from airflow.providers.standard.operators.empty import EmptyOperator
+from airflow.sdk import Asset, Param
 from airflow.utils.session import create_session_async
 
 from tests_common.test_utils.api_fastapi import iter_api_routes
 from tests_common.test_utils.config import conf_vars
 from tests_common.test_utils.db import (
+    clear_db_assets,
     clear_db_connections,
     clear_db_dag_bundles,
     clear_db_dags,
@@ -939,3 +944,340 @@ class TestActionLoggingAddressedAttempt:
             session.scalar(select(Log).order_by(Log.id.desc())).task_instance_id
             == task_instances[("mapped", 1)].id
         )
+
+
+@pytest.mark.db_test
+class TestActionLoggingPasswordParams:
+    def teardown_method(self):
+        clear_db_logs()
+        clear_db_runs()
+        clear_db_assets()
+        clear_db_dags()
+
+    @staticmethod
+    def _post_request(*, path_params: dict | None = None, body: dict) -> Request:
+        async def receive():
+            return {"type": "http.request", "body": json.dumps(body).encode(), "more_body": False}
+
+        return Request(
+            {
+                "type": "http",
+                "method": "POST",
+                "headers": [(b"content-type", b"application/json")],
+                "query_string": b"",
+                "path_params": path_params or {},
+                "route": MagicMock(spec=APIRoute, body_field=sentinel.body_field),
+            },
+            receive=receive,
+        )
+
+    @staticmethod
+    def _last_log_extra(session) -> dict:
+        logged = session.scalar(select(Log).order_by(Log.id.desc()))
+        assert logged is not None
+        return json.loads(logged.extra)
+
+    def test_trigger_dag_run_masks_password_params(self, session, dag_maker):
+        with dag_maker(
+            "audit_password_dag",
+            serialized=True,
+            params={
+                "one_time_code": Param("default", type="string", format="password"),
+                "empty_secret": Param("default", type="string", format="password"),
+                "null_secret": Param(None, type=["string", "null"], format="password"),
+                "note": Param("plain", type="string"),
+            },
+        ):
+            EmptyOperator(task_id="task_1")
+
+        _run_log_action(
+            "trigger_dag_run",
+            self._post_request(
+                path_params={"dag_id": "audit_password_dag"},
+                body={
+                    "conf": {
+                        "one_time_code": "s3cr3t-code",
+                        "empty_secret": "",
+                        "null_secret": None,
+                        "note": "hello",
+                    }
+                },
+            ),
+        )
+
+        extra = self._last_log_extra(session)
+        assert extra["conf"] == {
+            "one_time_code": "***",
+            "empty_secret": "",
+            "null_secret": None,
+            "note": "hello",
+        }
+        assert "s3cr3t-code" not in json.dumps(extra)
+
+    def test_create_backfill_masks_password_params_using_body_dag_id(self, session, dag_maker):
+        with dag_maker(
+            "audit_backfill_password_dag",
+            serialized=True,
+            params={
+                "one_time_code": Param("default", type="string", format="password"),
+                "note": Param("plain", type="string"),
+            },
+        ):
+            EmptyOperator(task_id="task_1")
+
+        _run_log_action(
+            "create_backfill",
+            self._post_request(
+                body={
+                    "dag_id": "audit_backfill_password_dag",
+                    "dag_run_conf": {"one_time_code": "s3cr3t-backfill", "note": "keep"},
+                }
+            ),
+        )
+
+        extra = self._last_log_extra(session)
+        assert extra["dag_run_conf"] == {"one_time_code": "***", "note": "keep"}
+        assert "s3cr3t-backfill" not in json.dumps(extra)
+
+    @pytest.mark.parametrize(
+        ("bundle_version", "expected_value"),
+        [
+            pytest.param("v1", "***", id="password-version"),
+            pytest.param("v2", "versioned-value", id="plain-version"),
+        ],
+    )
+    def test_trigger_dag_run_uses_requested_bundle_version_schema(
+        self, session, dag_maker, bundle_version, expected_value
+    ):
+        with dag_maker(
+            "audit_versioned_password_dag",
+            serialized=True,
+            bundle_version="v1",
+            params={"one_time_code": Param("default", type="string", format="password")},
+        ):
+            EmptyOperator(task_id="task_1")
+        v1 = session.scalar(
+            select(DagVersion)
+            .where(DagVersion.dag_id == "audit_versioned_password_dag")
+            .order_by(DagVersion.version_number.desc())
+        )
+        v1.bundle_version = "v1"
+        session.commit()
+
+        with dag_maker(
+            "audit_versioned_password_dag",
+            serialized=True,
+            bundle_version="v2",
+            params={"one_time_code": Param("default", type="string")},
+        ):
+            EmptyOperator(task_id="task_1")
+        v2 = session.scalar(
+            select(DagVersion)
+            .where(DagVersion.dag_id == "audit_versioned_password_dag")
+            .order_by(DagVersion.version_number.desc())
+        )
+        v2.bundle_version = "v2"
+        session.commit()
+
+        _run_log_action(
+            "trigger_dag_run",
+            self._post_request(
+                path_params={"dag_id": "audit_versioned_password_dag"},
+                body={"bundle_version": bundle_version, "conf": {"one_time_code": "versioned-value"}},
+            ),
+        )
+
+        assert self._last_log_extra(session)["conf"]["one_time_code"] == expected_value
+
+    def test_trigger_dag_run_unknown_bundle_version_falls_back_to_latest(self, session, dag_maker):
+        with dag_maker(
+            "audit_fallback_password_dag",
+            serialized=True,
+            params={"one_time_code": Param("default", type="string", format="password")},
+        ):
+            EmptyOperator(task_id="task_1")
+
+        _run_log_action(
+            "trigger_dag_run",
+            self._post_request(
+                path_params={"dag_id": "audit_fallback_password_dag"},
+                body={"bundle_version": "missing-version", "conf": {"one_time_code": "s3cr3t-fallback"}},
+            ),
+        )
+
+        assert self._last_log_extra(session)["conf"]["one_time_code"] == "***"
+
+    @pytest.mark.enable_redact
+    def test_missing_dag_or_serialized_dag_keeps_key_name_redaction(self, session, dag_maker):
+        _run_log_action(
+            "trigger_dag_run",
+            self._post_request(
+                path_params={"dag_id": "does_not_exist"},
+                body={"conf": {"api_key": "sensitive", "note": "visible"}},
+            ),
+        )
+        assert self._last_log_extra(session)["conf"] == {"api_key": "***", "note": "visible"}
+
+        with dag_maker(
+            "audit_unserialized_dag",
+            serialized=True,
+            params={"one_time_code": Param("default", type="string", format="password")},
+        ):
+            EmptyOperator(task_id="task_1")
+        session.execute(
+            delete(SerializedDagModel).where(SerializedDagModel.dag_id == "audit_unserialized_dag")
+        )
+        session.commit()
+
+        _run_log_action(
+            "trigger_dag_run",
+            self._post_request(
+                path_params={"dag_id": "audit_unserialized_dag"},
+                body={"conf": {"api_key": "sensitive", "note": "visible"}},
+            ),
+        )
+        assert self._last_log_extra(session)["conf"] == {"api_key": "***", "note": "visible"}
+
+    @pytest.mark.parametrize(
+        "conf_value",
+        [
+            pytest.param({}, id="empty"),
+            pytest.param(None, id="none"),
+            pytest.param("not-a-dict", id="string"),
+        ],
+    )
+    @patch("airflow.api_fastapi.logging.decorators._get_password_conf_keys", autospec=True)
+    def test_empty_or_non_dict_conf_skips_dag_version_lookup(self, mock_get_keys, conf_value):
+        session = MagicMock(spec=AsyncSession)
+        asyncio.run(
+            action_logging(event="trigger_dag_run")(
+                request=self._post_request(
+                    path_params={"dag_id": "audit_password_dag"},
+                    body={"conf": conf_value},
+                ),
+                session=session,
+                user=None,
+            )
+        )
+        mock_get_keys.assert_not_awaited()
+
+    def test_materialize_asset_masks_password_params(self, session, dag_maker):
+        asset = Asset(uri="s3://bucket/audit-password-asset")
+        with dag_maker(
+            "audit_asset_password_dag",
+            serialized=True,
+            params={
+                "one_time_code": Param("default", type="string", format="password"),
+                "note": Param("plain", type="string"),
+            },
+        ):
+            EmptyOperator(task_id="task_1", outlets=[asset])
+        asset_model = session.scalar(select(AssetModel).where(AssetModel.uri == asset.uri))
+        assert asset_model is not None
+
+        _run_log_action(
+            "materialize_asset",
+            self._post_request(
+                path_params={"asset_id": str(asset_model.id)},
+                body={
+                    "dag_id": "ignored_body_dag",
+                    "conf": {"one_time_code": "s3cr3t-asset", "note": "keep"},
+                },
+            ),
+        )
+
+        extra = self._last_log_extra(session)
+        assert extra["conf"] == {"one_time_code": "***", "note": "keep"}
+        assert "s3cr3t-asset" not in json.dumps(extra)
+
+    def test_materialize_asset_masks_all_conf_when_multiple_dags_share_asset(self, session, dag_maker):
+        asset = Asset(uri="s3://bucket/audit-shared-asset")
+        with dag_maker("audit_shared_asset_dag_1", serialized=True):
+            EmptyOperator(task_id="task_1", outlets=[asset])
+        with dag_maker("audit_shared_asset_dag_2", serialized=True):
+            EmptyOperator(task_id="task_1", outlets=[asset])
+        asset_model = session.scalar(select(AssetModel).where(AssetModel.uri == asset.uri))
+        assert asset_model is not None
+
+        _run_log_action(
+            "materialize_asset",
+            self._post_request(
+                path_params={"asset_id": str(asset_model.id)},
+                body={"conf": {"one_time_code": "s3cr3t-shared", "empty": "", "null_val": None}},
+            ),
+        )
+
+        assert self._last_log_extra(session)["conf"] == {
+            "one_time_code": "***",
+            "empty": "",
+            "null_val": None,
+        }
+
+    @pytest.mark.enable_redact
+    @pytest.mark.parametrize(
+        "asset_id",
+        [
+            pytest.param("999999", id="unknown"),
+            pytest.param("not-an-int", id="non-numeric"),
+            pytest.param(None, id="missing"),
+            pytest.param(True, id="bool"),
+        ],
+    )
+    def test_materialize_asset_unresolved_asset_keeps_key_name_redaction(self, session, asset_id):
+        path_params = {} if asset_id is None else {"asset_id": asset_id}
+        _run_log_action(
+            "materialize_asset",
+            self._post_request(
+                path_params=path_params,
+                body={"conf": {"api_key": "sensitive", "note": "visible"}},
+            ),
+        )
+
+        assert self._last_log_extra(session)["conf"] == {"api_key": "***", "note": "visible"}
+
+    @pytest.mark.enable_redact
+    def test_create_backfill_without_dag_id_keeps_key_name_redaction(self, session):
+        _run_log_action(
+            "create_backfill",
+            self._post_request(body={"dag_run_conf": {"api_key": "sensitive", "note": "visible"}}),
+        )
+
+        assert self._last_log_extra(session)["dag_run_conf"] == {"api_key": "***", "note": "visible"}
+
+    def test_api_routes_mask_password_params_in_audit_log(self, test_client, session, dag_maker):
+        asset = Asset(uri="s3://bucket/audit-route-password-asset")
+        with dag_maker(
+            "audit_route_password_dag",
+            schedule="@daily",
+            serialized=True,
+            params={"one_time_code": Param("default", type="string", format="password")},
+        ):
+            EmptyOperator(task_id="task_1", outlets=[asset])
+        asset_model = session.scalar(select(AssetModel).where(AssetModel.uri == asset.uri))
+        assert asset_model is not None
+
+        trigger_resp = test_client.post(
+            "/api/v2/dags/audit_route_password_dag/dagRuns",
+            json={"logical_date": "2026-01-01T00:00:00Z", "conf": {"one_time_code": "s3cr3t-trigger"}},
+        )
+        assert trigger_resp.status_code == 200
+        assert self._last_log_extra(session)["conf"]["one_time_code"] == "***"
+
+        materialize_resp = test_client.post(
+            f"/api/v2/assets/{asset_model.id}/materialize",
+            json={"conf": {"one_time_code": "s3cr3t-materialize"}},
+        )
+        assert materialize_resp.status_code == 200
+        assert self._last_log_extra(session)["conf"]["one_time_code"] == "***"
+
+        backfill_resp = test_client.post(
+            "/api/v2/backfills",
+            json={
+                "dag_id": "audit_route_password_dag",
+                "from_date": "2026-01-02T00:00:00Z",
+                "to_date": "2026-01-03T00:00:00Z",
+                "dag_run_conf": {"one_time_code": "s3cr3t-backfill"},
+            },
+        )
+        assert backfill_resp.status_code == 200
+        assert self._last_log_extra(session)["dag_run_conf"]["one_time_code"] == "***"
