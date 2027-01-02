@@ -287,9 +287,14 @@ def _make_trigger_span(
 
 __all__ = [
     "TriggerRunner",
+    "TriggerRunnerProcessDiedError",
     "TriggerRunnerSupervisor",
     "TriggererJobRunner",
 ]
+
+
+class TriggerRunnerProcessDiedError(RuntimeError):
+    """The trigger runner subprocess exited without the supervisor being asked to stop."""
 
 
 class TriggererJobRunner(BaseJobRunner, LoggingMixin):
@@ -1176,9 +1181,11 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
     def run(self) -> None:
         """Run synchronously and handle all database reads/writes."""
         with self.run_context():
+            runner_exited_unexpectedly = False
             while not self.should_stop():
                 if not self.is_alive():
                     log.error("Trigger runner process has died! Exiting.")
+                    runner_exited_unexpectedly = True
                     break
                 self.run_once()
             # Keep ownership while draining, without loading more triggers.
@@ -1199,6 +1206,11 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
             redeliveries = self._events_for_redelivery + sum(e.persist_seq is not None for e in self.events)
             if redeliveries:
                 log.info("Leaving shared-stream events for redelivery", count=redeliveries)
+            if runner_exited_unexpectedly:
+                # A normal return is recorded as Job success and makes `airflow triggerer` exit 0.
+                raise TriggerRunnerProcessDiedError(
+                    f"Trigger runner process exited unexpectedly (exit code {self._exit_code})"
+                )
 
     @contextmanager
     def run_context(self) -> Iterator[None]:
