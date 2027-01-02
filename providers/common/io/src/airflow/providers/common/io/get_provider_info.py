@@ -44,12 +44,6 @@ def get_provider_info():
                 "python-modules": ["airflow.providers.common.io.operators.file_transfer"],
             }
         ],
-        "plugins": [
-            {
-                "name": "common_io_transfer_stats",
-                "plugin-class": "airflow.providers.common.io.plugins.transfer_stats.TransferStatsPlugin",
-            }
-        ],
         "asset-uris": [
             {
                 "schemes": ["file"],
@@ -65,6 +59,16 @@ def get_provider_info():
                 "to_openlineage_converter": "airflow.providers.common.io.assets.file.convert_asset_to_openlineage",
                 "factory": "airflow.providers.common.io.assets.file.create_asset",
             }
+        ],
+        "plugins": [
+            {
+                "name": "common_io",
+                "plugin-class": "airflow.providers.common.io.plugins.common_io.CommonIOPlugin",
+            },
+            {
+                "name": "common_io_transfer_stats",
+                "plugin-class": "airflow.providers.common.io.plugins.transfer_stats.TransferStatsPlugin",
+            },
         ],
         "config": {
             "common.io": {

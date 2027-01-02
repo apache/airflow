@@ -227,7 +227,7 @@ def get_provider_info():
                     },
                     "http_auth": {
                         "description": "Username and password used by the OpenSearch client for HTTP basic authentication,\nwritten as ``user:password``. Use either this option or ``[opensearch] username`` and\n``password``, not both.\n",
-                        "version_added": "1.15.1",
+                        "version_added": "1.16.0",
                         "type": "string",
                         "sensitive": True,
                         "example": None,

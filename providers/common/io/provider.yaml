@@ -79,10 +79,6 @@ operators:
 xcom:
   - airflow.providers.common.io.xcom.backend
 
-plugins:
-  - name: common_io_transfer_stats
-    plugin-class: airflow.providers.common.io.plugins.transfer_stats.TransferStatsPlugin
-
 asset-uris:
   - schemes: [file]
     handler: airflow.providers.common.io.assets.file.sanitize_uri
@@ -96,6 +92,12 @@ dataset-uris:
     handler: airflow.providers.common.io.assets.file.sanitize_uri
     to_openlineage_converter: airflow.providers.common.io.assets.file.convert_asset_to_openlineage
     factory: airflow.providers.common.io.assets.file.create_asset
+
+plugins:
+  - name: common_io
+    plugin-class: airflow.providers.common.io.plugins.common_io.CommonIOPlugin
+  - name: common_io_transfer_stats
+    plugin-class: airflow.providers.common.io.plugins.transfer_stats.TransferStatsPlugin
 
 config:
   common.io:

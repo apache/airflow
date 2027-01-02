@@ -3604,6 +3604,8 @@ def test_run_reconcile_isolates_failures_and_reports_them(client, tmp_path):
     ]
     payload = json.loads(output.read_text())
     assert payload["channel"] == "internal-airflow-ci-cd"
+    assert payload["unfurl_links"] is False
+    assert payload["unfurl_media"] is False
     text = "\n".join(block["text"]["text"] for block in payload["blocks"])
     assert "|#1>: GitHubError: gh api failed: HTTP 500" in text
     assert "#2" not in text

@@ -88,7 +88,7 @@ airflow-core/tests/unit/dag_processing/fake_lang_sdk.py::1
 airflow-core/tests/unit/dag_processing/test_collection.py::14
 airflow-core/tests/unit/dag_processing/test_dagbag.py::35
 airflow-core/tests/unit/dag_processing/test_lang_sdk_processor.py::12
-airflow-core/tests/unit/dag_processing/test_manager.py::181
+airflow-core/tests/unit/dag_processing/test_manager.py::177
 airflow-core/tests/unit/dag_processing/test_processor.py::25
 airflow-core/tests/unit/executors/test_base_executor.py::18
 airflow-core/tests/unit/executors/test_executor_loader.py::16
@@ -98,7 +98,7 @@ airflow-core/tests/unit/executors/test_workloads.py::3
 airflow-core/tests/unit/io/test_wrapper.py::2
 airflow-core/tests/unit/jobs/test_base_job.py::5
 airflow-core/tests/unit/jobs/test_scheduler_job.py::188
-airflow-core/tests/unit/jobs/test_triggerer_job.py::186
+airflow-core/tests/unit/jobs/test_triggerer_job.py::184
 airflow-core/tests/unit/logging/test_logging_config.py::25
 airflow-core/tests/unit/models/test_callback.py::3
 airflow-core/tests/unit/models/test_connection.py::15
@@ -219,7 +219,6 @@ devel-common/tests/unit/sphinx_exts/test_airflow_spelling.py::1
 kubernetes-tests/tests/kubernetes_tests/test_kubernetes_pod_operator.py::31
 providers/apache/spark/tests/unit/apache/spark/operators/test_spark_submit.py::1
 providers/celery/tests/unit/celery/executors/test_celery_kubernetes_executor.py::1
-providers/common/compat/tests/unit/common/compat/hook/test_hook.py::1
 providers/databricks/tests/unit/databricks/hooks/test_databricks.py::134
 providers/databricks/tests/unit/databricks/hooks/test_databricks_azure_workload_identity.py::3
 providers/databricks/tests/unit/databricks/hooks/test_databricks_azure_workload_identity_async.py::4

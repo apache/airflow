@@ -289,7 +289,7 @@ class TestSQLToolsetToolPrefixModelFacingText:
     @pytest.mark.parametrize(
         ("sql", "expected"),
         [
-            ("SELECT * FROM dblink('host=evil', 'SELECT 1') AS t(x int)", "use pg_list_tables to see them"),
+            ("SELECT json_build_object('id', id) FROM orders", "use pg_list_tables to see them"),
             ("SELECT * FROM secret_salaries", "Use pg_list_tables to see the allowed tables"),
         ],
         ids=["unverifiable_source", "disallowed_table"],
@@ -1823,6 +1823,17 @@ class TestSQLToolsetAllowedTablesQueryEnforcement:
         assert "secret_salaries" in exc_info.value.message
         ts._hook.run.assert_not_called()
 
+    def test_query_refusal_escapes_an_unprintable_table_name(self):
+        ts = SQLToolset("pg_default", allowed_tables=["orders"])
+        ts._hook = _make_mock_db_hook()
+
+        with pytest.raises(ModelRetry) as exc_info:
+            _run_query(ts, "SELECT * FROM sal\u202eary")
+
+        assert "sal\\u202eary" in exc_info.value.message
+        assert "\u202e" not in exc_info.value.message
+        ts._hook.run.assert_not_called()
+
     @pytest.mark.parametrize("dialect_name", ["postgresql", "sqlite", "duckdb", "mysql"])
     def test_query_refusal_names_a_cte_spelled_in_another_case(self, dialect_name):
         ts = SQLToolset("pg_default", allowed_tables=["orders"])
@@ -1937,16 +1948,24 @@ class TestSQLToolsetAllowedTablesQueryEnforcement:
 
         assert "rows" in json.loads(result)
 
-    def test_query_blocks_table_valued_function(self):
+    @pytest.mark.parametrize(
+        ("allow_writes", "expected"),
+        [
+            (False, "not allowed in read-only mode on postgres"),
+            (True, "cannot be checked against allowed_tables"),
+        ],
+        ids=["read_only", "allow_writes"],
+    )
+    def test_query_blocks_table_valued_function(self, allow_writes, expected):
         """dblink reaches data through a path the list can't describe, so it is refused."""
-        ts = SQLToolset("pg_default", allowed_tables=["orders"])
+        ts = SQLToolset("pg_default", allowed_tables=["orders"], allow_writes=allow_writes)
         ts._hook = _make_mock_db_hook()
         ts._hook.dialect_name = "postgresql"
 
         with pytest.raises(ModelRetry) as exc_info:
             _run_query(ts, "SELECT * FROM dblink('host=evil', 'SELECT 1') AS t(x int)")
 
-        assert "cannot be checked against allowed_tables" in exc_info.value.message
+        assert expected in exc_info.value.message
         ts._hook.run.assert_not_called()
 
     @pytest.mark.parametrize(
@@ -1960,18 +1979,26 @@ class TestSQLToolsetAllowedTablesQueryEnforcement:
         ],
         ids=["pg_read_file", "query_to_xml"],
     )
-    def test_query_blocks_data_reaching_functions(self, sql):
+    @pytest.mark.parametrize(
+        ("allow_writes", "expected"),
+        [
+            (False, "not allowed in read-only mode on postgres"),
+            (True, "cannot be checked against allowed_tables"),
+        ],
+        ids=["read_only", "allow_writes"],
+    )
+    def test_query_blocks_data_reaching_functions(self, sql, allow_writes, expected):
         """A function reaching a file/other table/program carries no table node, so it
         would otherwise slip past the allow-list. It must be refused before execution,
         surfaced as a ModelRetry, with the query never handed to the database."""
-        ts = SQLToolset("pg_default", allowed_tables=["orders"])
+        ts = SQLToolset("pg_default", allowed_tables=["orders"], allow_writes=allow_writes)
         ts._hook = _make_mock_db_hook()
         ts._hook.dialect_name = "postgresql"
 
         with pytest.raises(ModelRetry) as exc_info:
             _run_query(ts, sql)
 
-        assert "cannot be checked against allowed_tables" in exc_info.value.message
+        assert expected in exc_info.value.message
         ts._hook.run.assert_not_called()
 
     def test_query_blocks_copy_from_program_under_allow_writes(self):
@@ -1988,16 +2015,24 @@ class TestSQLToolsetAllowedTablesQueryEnforcement:
         assert "cannot be checked against allowed_tables" in exc_info.value.message
         ts._hook.run.assert_not_called()
 
-    def test_check_query_reports_data_reaching_function_invalid(self):
+    @pytest.mark.parametrize(
+        ("allow_writes", "expected"),
+        [
+            (False, "not allowed in read-only mode on postgres"),
+            (True, "cannot be checked against allowed_tables"),
+        ],
+        ids=["read_only", "allow_writes"],
+    )
+    def test_check_query_reports_data_reaching_function_invalid(self, allow_writes, expected):
         """check_query surfaces the same rejection so the agent learns before executing."""
-        ts = SQLToolset("pg_default", allowed_tables=["orders"])
+        ts = SQLToolset("pg_default", allowed_tables=["orders"], allow_writes=allow_writes)
         ts._hook = _make_mock_db_hook()
         ts._hook.dialect_name = "postgresql"
 
         result = _run_check(ts, "SELECT pg_read_file('/etc/passwd')")
 
         assert result["valid"] is False
-        assert "cannot be checked against allowed_tables" in result["error"]
+        assert expected in result["error"]
 
     def test_query_allows_typed_builtins_over_allowed_table(self):
         """sqlglot-recognized builtins over an allowed table pass without allowed_functions."""
@@ -2034,17 +2069,65 @@ class TestSQLToolsetAllowedTablesQueryEnforcement:
         assert "rows" in json.loads(result)
         _assert_executed(ts._hook, "SELECT json_build_object('id', id) FROM orders")
 
-    def test_allowed_functions_does_not_permit_a_dangerous_sibling(self):
+    @pytest.mark.parametrize(
+        ("allow_writes", "expected"),
+        [
+            (False, "not allowed in read-only mode on postgres"),
+            (True, "cannot be checked against allowed_tables"),
+        ],
+        ids=["read_only", "allow_writes"],
+    )
+    def test_allowed_functions_does_not_permit_a_dangerous_sibling(self, allow_writes, expected):
         """Permitting one function does not open the door to another unlisted one."""
-        ts = SQLToolset("pg_default", allowed_tables=["orders"], allowed_functions=["json_build_object"])
+        ts = SQLToolset(
+            "pg_default",
+            allowed_tables=["orders"],
+            allowed_functions=["json_build_object"],
+            allow_writes=allow_writes,
+        )
         ts._hook = _make_mock_db_hook()
         ts._hook.dialect_name = "postgresql"
 
         with pytest.raises(ModelRetry) as exc_info:
             _run_query(ts, "SELECT json_build_object('x', pg_read_file('/etc/passwd')) FROM orders")
 
-        assert "cannot be checked against allowed_tables" in exc_info.value.message
+        assert expected in exc_info.value.message
         ts._hook.run.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("dialect_name", "function"),
+        [
+            ("snowflake", "split_to_table"),
+            ("snowflake", "strtok_split_to_table"),
+            ("databricks", "stack"),
+            ("hive", "stack"),
+            ("spark", "stack"),
+        ],
+    )
+    def test_query_allows_generator_the_dialect_has(self, dialect_name, function):
+        ts = SQLToolset("c", allowed_tables=["orders"], allowed_functions=[function])
+        ts._hook = _make_mock_db_hook(records=[(1,)], last_description=[("id",)])
+        ts._hook.dialect_name = dialect_name
+        sql = f"SELECT * FROM orders o, LATERAL {function}(o.a, ',') s"
+
+        _run_query(ts, sql)
+
+        _assert_executed(ts._hook, sql)
+
+    @pytest.mark.parametrize("function", ["split_to_table", "strtok_split_to_table", "stack"])
+    def test_query_blocks_generator_the_dialect_lacks(self, function):
+        ts = SQLToolset("pg_default", allowed_tables=["orders"], allowed_functions=[function])
+        ts._hook = _make_mock_db_hook()
+        ts._hook.dialect_name = "postgresql"
+
+        with pytest.raises(ModelRetry, match="cannot be checked against allowed_tables"):
+            _run_query(ts, f"SELECT * FROM orders o, LATERAL {function}(o.a, ',') s")
+
+        ts._hook.run.assert_not_called()
+
+    def test_non_string_allowed_functions_rejected_at_construction(self):
+        with pytest.raises(TypeError, match="allowed_functions entries must be strings, got 1"):
+            SQLToolset("pg", allowed_tables=["orders"], allowed_functions=[1])
 
     def test_query_blocks_show_when_allowlist_active(self):
         ts = SQLToolset("sf_default", allowed_tables=["orders"])
@@ -2267,6 +2350,39 @@ class TestSQLToolsetAllowedTablesBypassRegressions:
             _run_query(ts, sql)
         ts._hook.run.assert_not_called()
         assert _run_check(ts, sql)["valid"] is False
+
+    @pytest.mark.parametrize(
+        ("sql", "dialect"),
+        [
+            ("SELECT * FROM orders FOR UPDATE", "postgresql"),
+            ("SELECT * FROM orders WITH (UPDLOCK, ROWLOCK)", "mssql"),
+            ("SELECT pg_sleep(10)", "postgresql"),
+            ("SELECT * FROM read_csv('x.csv')", "duckdb"),
+        ],
+        ids=["for_update", "tsql_updlock", "pg_sleep", "duckdb_read_csv"],
+    )
+    def test_read_only_rejects_locks_and_listed_functions(self, sql, dialect):
+        ts = SQLToolset("c")
+        ts._hook = _make_mock_db_hook()
+        ts._hook.dialect_name = dialect
+
+        with pytest.raises(ModelRetry):
+            _run_query(ts, sql)
+        ts._hook.run.assert_not_called()
+        assert _run_check(ts, sql)["valid"] is False
+
+    def test_read_only_allowed_functions_lets_a_listed_function_through(self):
+        """allowed_functions applies in read-only mode without allowed_tables too."""
+        ts = SQLToolset("c", allowed_functions=["read_parquet"])
+        ts._hook = _make_mock_db_hook(records=[(1,)], last_description=[("id",)])
+        ts._hook.dialect_name = "duckdb"
+
+        sql = "SELECT * FROM read_parquet('s3://bucket/orders.parquet')"
+        _run_query(ts, sql)
+
+        _assert_executed(ts._hook, sql)
+        with pytest.raises(ModelRetry, match="(?i)read_csv"):
+            _run_query(ts, "SELECT * FROM read_csv('s3://bucket/orders.csv')")
 
     def test_comment_still_runs_in_write_mode_without_allowed_tables(self):
         """Nothing is enforced without an allow-list in write mode, so a comment is not refused."""

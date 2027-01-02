@@ -32,16 +32,31 @@ Changelog
 
 .. note::
 
-   ``PostgresHook.bulk_load`` and ``PostgresHook.bulk_dump`` now quote the table name they put into
-   the ``COPY`` statement, as ``MySqlHook`` does. A plain or schema-qualified table name works as before,
-   as does a table name followed by a column list, such as ``my_table (a, b)``, and, for ``bulk_dump``,
-   a parenthesized query such as ``(SELECT a FROM my_table)``. Any other value is now used as one quoted
-   table name instead of being inserted into the statement as it is.
+   ``PostgresHook.bulk_load`` and ``PostgresHook.bulk_dump`` now quote table and column names
+   as needed. Plain names, schema-qualified names and column lists such as
+   ``public.orders (id, "Order Date")`` still work.
+
+   ``bulk_dump`` also accepts a single parenthesized query such as ``(SELECT id FROM orders)``.
+   Queries containing SQL comments, semicolons, dollar signs or backslashes can be treated
+   as table names or rejected, even when those characters occur inside a string literal.
+   For custom SQL, pass a complete, trusted ``COPY`` statement to ``PostgresHook.copy_expert``.
+
+.. note::
+
+   This provider now requires ``psycopg2-binary>=2.9.13``, even if your tasks use psycopg 3.
+   If your requirements or constraints pin an older version, update the pin before upgrading
+   the provider or installation will fail.
 
 Bug Fixes
 ~~~~~~~~~
 
+* ``Accept spaces next to quoted columns in PostgresHook bulk COPY (#79720)``
 * ``Quote table name in PostgresHook bulk_load and bulk_dump COPY statements (#78221)``
+
+Misc
+~~~~
+
+* ``Require psycopg2-binary 2.9.13 or later for Postgres (#79652)``
 
 Doc-only
 ~~~~~~~~
@@ -51,6 +66,8 @@ Doc-only
 
 .. Below changes are excluded from the changelog. Move them to
    appropriate section above if needed. Do not delete the lines(!):
+   * ``Add spec to unspecced mocks in oracle, pagerduty, papermill, pgvector, pinecone, postgres, presto, qdrant, redis, salesforce, samba, segment and sendgrid tests (#79607)``
+   * ``Prepare providers release 2026-12-18 (#79320)``
    * ``Prepare providers release 2026-12-01 (#77912)``
 
 7.1.2

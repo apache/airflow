@@ -117,6 +117,7 @@ apache-airflow-providers-standard = {workspace = true}
 provider_info = "airflow.providers.common.io.get_provider_info:get_provider_info"
 
 [project.entry-points."airflow.plugins"]
+common_io = "airflow.providers.common.io.plugins.common_io:CommonIOPlugin"
 common_io_transfer_stats = "airflow.providers.common.io.plugins.transfer_stats:TransferStatsPlugin"
 
 [tool.flit.module]

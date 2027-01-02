@@ -29,6 +29,7 @@ from collections.abc import (
     AsyncIterator,
     Awaitable,
     Callable,
+    Collection,
     Generator,
     Iterable,
     Iterator,
@@ -172,9 +173,9 @@ class IndexedTaskOutcome:
                     "task has no task instance of its own to reschedule."
                 )
             case None | Exception() | AirflowTaskTimeout():
-                # An AirflowTaskTimeout here is the operator's own, raised off the main thread (the
-                # parent's never gets here, IndexedTaskLifecycle.run re-raises it), and the runner
-                # judges it as it does for a plain task that raises it: a failure it retries.
+                # An AirflowTaskTimeout here is the operator's own (the parent's never gets here,
+                # IndexedTaskLifecycle.run re-raises it), and the runner judges it as it does for a
+                # plain task that raises it: a failure it retries.
                 return None
             case _:
                 return AirflowFailException(
@@ -1670,10 +1671,16 @@ class IndexedTaskUnmapper:
             params.update(mapped_kwargs["params"])
         return {**mapped_kwargs, "params": params}
 
-    def unmap(self, index: int, mapped_kwargs: Mapping[str, Any]) -> IndexedTaskInstance:
-        """Build the indexed task of ``index`` from its ``mapped_kwargs``, rendered and fingerprinted."""
+    def unmap(
+        self, index: int, mapped_kwargs: Mapping[str, Any], resolved_keys: Collection[str]
+    ) -> IndexedTaskInstance:
+        """
+        Build the indexed task of ``index`` from its ``mapped_kwargs``, rendered and fingerprinted.
+
+        The values of ``resolved_keys`` are already resolved, so they are not rendered.
+        """
         context = self._context
-        mapped_kwargs, resolved_kwargs = self._expand_input.unwrap_item_kwargs(mapped_kwargs)
+        mapped_kwargs, resolved_kwargs = self._expand_input.unwrap_item_kwargs(mapped_kwargs, resolved_keys)
         unmapped_task = self._mapped_operator.unmap(self._with_own_params(mapped_kwargs))
         self._partial_object_copies.copy_into(unmapped_task, mapped_kwargs)
         self.do_xcom_push = unmapped_task.do_xcom_push
@@ -1828,9 +1835,9 @@ class IndexedTaskLifecycle:
             await self._run.checkpoints.record(task, indexed_task_state)
         except (asyncio.CancelledError, AirflowTaskTimeout) as stopped:
             if isinstance(stopped, AirflowTaskTimeout) and runner.timed_out_on_its_own:
-                # Raised by the operator in its worker thread, which the parent's signal never
-                # reaches: this indexed task's own failure, as it is the mapped task instance's under
-                # .expand(); the siblings go on.
+                # Raised by the operator itself rather than the parent's timeout handler: this
+                # indexed task's own failure, as it is the mapped task instance's under .expand();
+                # the siblings go on.
                 return await self._record_failure(stopped)
             # Not this indexed task's outcome: it is being stopped from outside, by the executor
             # cancelling it or by the parent's execution_timeout, whose signal handler raises on the
@@ -2428,13 +2435,17 @@ class IterationRun:
         if TYPE_CHECKING:
             assert resolved is not None
         try:
-            mapped_kwargs = await resolved.aget(index)
+            item = await resolved.aget(index)
             # Rendering may call the supervisor synchronously (an XComArg in a partial kwarg,
             # ``{{ var.value.x }}``, ``{{ conn.x }}``): on the loop thread that call would hold up
             # every indexed task for its round trip, from a worker thread it waits its turn while the
             # loop runs, as in XComArg.aresolve.
             task = await asyncio.to_thread(
-                raise_stop_iteration_as_runtime_error, self.unmapper.unmap, index, mapped_kwargs
+                raise_stop_iteration_as_runtime_error,
+                self.unmapper.unmap,
+                index,
+                item.kwargs,
+                item.resolved_keys,
             )
         except Exception as exception:
             return IndexedTaskOutcome(UnreadIndex(task_id, index), exception=exception)

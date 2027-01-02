@@ -301,6 +301,8 @@ jobs:
           errors: true
           payload: |
             channel: "internal-airflow-ci-cd"
+            unfurl_links: false
+            unfurl_media: false
             text: >-
               Fork CI monitor run failed:
               ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
@@ -413,6 +415,8 @@ jobs:
           errors: true
           payload: |
             channel: "internal-airflow-ci-cd"
+            unfurl_links: false
+            unfurl_media: false
             text: >-
               Fork CI monitor could not change the draft state of pull requests
               ${{ steps.change.outputs.failed }}:

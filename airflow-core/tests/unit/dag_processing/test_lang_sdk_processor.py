@@ -1010,6 +1010,25 @@ def test_a_dag_with_a_loop_core_cannot_run_is_an_import_error(mock_normalize):
     assert proc.parsing_result.import_errors == {"dag.native": "ValueError: loop is broken"}
 
 
+def test_a_task_after_a_setup_with_the_wrong_trigger_rule_is_an_import_error():
+    with DAG("setup_rule", schedule=None) as dag:
+        BaseOperator(task_id="create").as_setup() >> BaseOperator(task_id="work", trigger_rule="one_success")
+    broken, ok = LazyDeserializedDAG(data=DagSerialization.to_dict(dag)), _serialize_dag("ok")
+    proc = _make_process()
+
+    proc._handle_request(
+        DagFileParsingResult(fileloc="/b/dag.native", serialized_dags=[broken, ok]),
+        MagicMock(spec=FilteringBoundLogger),
+        1,
+    )
+
+    assert [dag.dag_id for dag in proc.parsing_result.serialized_dags] == ["ok"]
+    assert proc.parsing_result.import_errors == {
+        "dag.native": "ValueError: Task 'work' follows setup 'create' and has trigger rule 'one_success'; "
+        "tasks after a setup must use all_success"
+    }
+
+
 @pytest.mark.enable_redact
 @pytest.mark.usefixtures("empty_secrets_masker")
 def test_import_errors_do_not_show_masked_values():
