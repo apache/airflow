@@ -139,6 +139,11 @@ class BaseDAGRunClear(StrictBaseModel):
         default=False,
         description="Only queue newly added tasks in the latest Dag version without clearing existing tasks.",
     )
+    include_dependent_dags: bool = Field(
+        default=True,
+        description="Also clear the tasks in other Dags that the cleared tasks recorded as external "
+        "clear targets (for example through ``ExternalTaskMarker``), with their downstream tasks.",
+    )
     run_on_latest_version: bool | None = Field(
         default=None,
         description="(Experimental) Run on the latest bundle version of the Dag after clearing. "

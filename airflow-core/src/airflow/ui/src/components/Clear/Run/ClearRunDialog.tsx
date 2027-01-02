@@ -50,21 +50,25 @@ const ClearRunDialog = ({ dagRun, onClose, open }: Props) => {
   const [note, setNote] = useState<string | null>(dagRun.note);
   const [keepTaskStateDefault] = useClearKeepTaskStateDefault();
   const [keepTaskState, setKeepTaskState] = useState(keepTaskStateDefault);
+  const [includeDependentDags, setIncludeDependentDags] = useState(true);
 
   useEffect(() => {
     if (open) {
       setNote(dagRun.note);
+      setIncludeDependentDags(true);
     }
   }, [dagRun.note, open]);
 
   const handleClose = () => {
     setNote(dagRun.note);
+    setIncludeDependentDags(true);
     onClose();
   };
   const [clearRunDefaultOptions] = useClearRunDefaultOptions();
   const [selectedOptions, setSelectedOptions] = useState<Array<string>>(clearRunDefaultOptions);
   const onlyFailed = selectedOptions.includes("onlyFailed");
   const onlyNew = selectedOptions.includes("newTasks");
+  const clearsDependentDags = !onlyNew && includeDependentDags;
 
   const { data: dagDetails } = useDagServiceGetDagDetails({
     dagId,
@@ -100,6 +104,7 @@ const ClearRunDialog = ({ dagRun, onClose, open }: Props) => {
           : false,
     },
     requestBody: {
+      include_dependent_dags: clearsDependentDags,
       only_failed: onlyFailed,
       only_new: onlyNew,
       run_on_latest_version: runOnLatestVersion,
@@ -126,6 +131,7 @@ const ClearRunDialog = ({ dagRun, onClose, open }: Props) => {
               dagRunId,
               requestBody: {
                 dry_run: false,
+                include_dependent_dags: clearsDependentDags,
                 keep_task_state: keepTaskState && !onlyNew,
                 note: note === dagRun.note ? undefined : note,
                 only_failed: onlyFailed,
@@ -141,12 +147,20 @@ const ClearRunDialog = ({ dagRun, onClose, open }: Props) => {
       footerOptions={
         <>
           {onlyNew ? undefined : (
-            <Checkbox
-              checked={keepTaskState}
-              onCheckedChange={(event) => setKeepTaskState(Boolean(event.checked))}
-            >
-              {translate("dags:runAndTaskActions.options.keepTaskState")}
-            </Checkbox>
+            <>
+              <Checkbox
+                checked={keepTaskState}
+                onCheckedChange={(event) => setKeepTaskState(Boolean(event.checked))}
+              >
+                {translate("dags:runAndTaskActions.options.keepTaskState")}
+              </Checkbox>
+              <Checkbox
+                checked={includeDependentDags}
+                onCheckedChange={(event) => setIncludeDependentDags(Boolean(event.checked))}
+              >
+                {translate("dags:runAndTaskActions.options.includeDependentDags")}
+              </Checkbox>
+            </>
           )}
           {shouldShowBundleVersionOption ? (
             <Checkbox

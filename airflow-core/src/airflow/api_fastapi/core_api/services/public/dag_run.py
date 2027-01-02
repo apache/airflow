@@ -57,9 +57,16 @@ from airflow.api_fastapi.core_api.datamodels.dag_run import (
 from airflow.api_fastapi.core_api.datamodels.task_instances import NewTaskResponse, TaskInstanceResponse
 from airflow.api_fastapi.core_api.services.public.common import BulkService
 from airflow.api_fastapi.core_api.services.public.task_coordinates import task_coordinate_responses
-from airflow.api_fastapi.core_api.services.public.task_instances import _emit_state_listener_hooks
+from airflow.api_fastapi.core_api.services.public.task_instances import (
+    DependentClear,
+    ExternalClearDepthExceeded,
+    _emit_state_listener_hooks,
+    build_dag_clear_check,
+    clear_dependent_runs,
+    find_dependent_clears,
+)
 from airflow.listeners.listener import get_listener_manager
-from airflow.models.dagrun import DagRun, clear_partition_runs
+from airflow.models.dagrun import DagRun, clear_partition_runs, lock_dag_runs
 from airflow.models.renderedtifields import load_legacy_rendered_fields
 from airflow.models.task_coordinates import (
     TaskCoordinateResolver,
@@ -69,10 +76,10 @@ from airflow.models.task_coordinates import (
 from airflow.models.taskinstance import TaskInstance
 from airflow.models.xcom import XCOM_RETURN_KEY, XComModel, xcom_entity
 from airflow.utils.session import create_session_async
-from airflow.utils.state import State, TaskInstanceState
+from airflow.utils.state import DagRunState, State, TaskInstanceState
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator
+    from collections.abc import AsyncGenerator, Sequence
     from uuid import UUID
 
     from airflow.serialization.definitions.dag import SerializedDAG
@@ -101,32 +108,17 @@ def get_dag_run_and_dag_for_clear(
     return dag_run, dag
 
 
-def dry_run_clear_dag_run(
+def _select_dag_run_clear_candidates(
     *,
     session: Session,
-    dag_bag: DagBagDep,
     dag_id: str,
     dag_run_id: str,
     only_failed: bool,
-    only_new: bool,
-) -> list[Any]:
-    if only_new:
-        # ``dag.clear(only_new=True, dry_run=True)`` returns nothing when
-        # ``created_dag_version_id`` is None (e.g. LocalDagBundle), so derive new
-        # tasks from TI existence instead.
-        latest_dag = get_latest_version_of_dag(dag_bag, dag_id, session)
-        existing_task_ids = set(
-            session.scalars(
-                select(TaskInstance.task_id).where(
-                    TaskInstance.dag_id == dag_id,
-                    TaskInstance.run_id == dag_run_id,
-                )
-            ).all()
-        )
-        new_task_ids = sorted(set(latest_dag.task_ids) - existing_task_ids)
-        return [NewTaskResponse(task_id=task_id, task_display_name=task_id) for task_id in new_task_ids]
-
-    ti_query = eager_load_task_instance_for_validation(select(TaskInstance))
+    eager: bool = False,
+) -> list[TaskInstance]:
+    ti_query = (
+        eager_load_task_instance_for_validation(select(TaskInstance)) if eager else select(TaskInstance)
+    )
     ti_query = ti_query.where(
         TaskInstance.dag_id == dag_id,
         TaskInstance.run_id == dag_run_id,
@@ -135,10 +127,205 @@ def dry_run_clear_dag_run(
         ti_query = ti_query.where(
             TaskInstance.state.in_([TaskInstanceState.FAILED, TaskInstanceState.UPSTREAM_FAILED])
         )
-    task_instances = list(session.scalars(ti_query))
+    return list(session.scalars(ti_query))
+
+
+def _find_dag_run_dependent_clears(
+    task_instances: Sequence[TaskInstance],
+    *,
+    dag_bag: DagBagDep | None,
+    user: BaseUser | None,
+    only_failed: bool,
+    session: Session,
+) -> list[DependentClear]:
+    if user is None or dag_bag is None or not task_instances:
+        return []
+    can_clear_dag = build_dag_clear_check(user, session=session)
+    try:
+        return find_dependent_clears(
+            task_instances,
+            dag_bag=dag_bag,
+            can_clear=can_clear_dag,
+            only_failed=only_failed,
+            session=session,
+        )
+    except ExternalClearDepthExceeded as e:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(e)) from e
+
+
+def _append_eager_dependent_tis(
+    task_instances: list[TaskInstance],
+    dependent_clears: list[DependentClear],
+    *,
+    session: Session,
+) -> list[TaskInstance]:
+    dependent_ids = [ti.id for clear in dependent_clears for ti in clear.task_instances]
+    if not dependent_ids:
+        return task_instances
+    loaded = session.scalars(
+        eager_load_task_instance_for_validation(select(TaskInstance)).where(
+            TaskInstance.id.in_(dependent_ids)
+        )
+    )
+    by_id = {ti.id: ti for ti in loaded}
+    return [*task_instances, *(by_id[ti_id] for ti_id in dependent_ids if ti_id in by_id)]
+
+
+def dry_run_clear_dag_runs(
+    *,
+    session: Session,
+    dag_bag: DagBagDep,
+    runs: Sequence[tuple[str, str]],
+    only_failed: bool,
+    only_new: bool,
+    include_dependent_dags: bool = True,
+    user: BaseUser | None = None,
+) -> list[Any]:
+    if only_new:
+        # ``dag.clear(only_new=True, dry_run=True)`` returns nothing when
+        # ``created_dag_version_id`` is None (e.g. LocalDagBundle), so derive new
+        # tasks from TI existence instead.
+        new_responses: list[NewTaskResponse] = []
+        for run_dag_id, run_id in runs:
+            latest_dag = get_latest_version_of_dag(dag_bag, run_dag_id, session)
+            existing_task_ids = set(
+                session.scalars(
+                    select(TaskInstance.task_id).where(
+                        TaskInstance.dag_id == run_dag_id,
+                        TaskInstance.run_id == run_id,
+                    )
+                ).all()
+            )
+            new_task_ids = sorted(set(latest_dag.task_ids) - existing_task_ids)
+            new_responses.extend(
+                NewTaskResponse(task_id=task_id, task_display_name=task_id) for task_id in new_task_ids
+            )
+        return new_responses
+
+    task_instances: list[TaskInstance] = []
+    for run_dag_id, run_id in runs:
+        task_instances.extend(
+            _select_dag_run_clear_candidates(
+                session=session,
+                dag_id=run_dag_id,
+                dag_run_id=run_id,
+                only_failed=only_failed,
+                eager=True,
+            )
+        )
+    if include_dependent_dags:
+        dependent_clears = _find_dag_run_dependent_clears(
+            task_instances,
+            dag_bag=dag_bag,
+            user=user,
+            only_failed=only_failed,
+            session=session,
+        )
+        task_instances = _append_eager_dependent_tis(task_instances, dependent_clears, session=session)
     load_legacy_rendered_fields(task_instances, session=session)
     resolver = TaskCoordinateResolver(dag_bag, session)
     return task_coordinate_responses(TaskInstanceResponse, task_instances, resolver)
+
+
+def dry_run_clear_dag_run(
+    *,
+    session: Session,
+    dag_bag: DagBagDep,
+    dag_id: str,
+    dag_run_id: str,
+    only_failed: bool,
+    only_new: bool,
+    include_dependent_dags: bool = True,
+    user: BaseUser | None = None,
+) -> list[Any]:
+    return dry_run_clear_dag_runs(
+        session=session,
+        dag_bag=dag_bag,
+        runs=[(dag_id, dag_run_id)],
+        only_failed=only_failed,
+        only_new=only_new,
+        include_dependent_dags=include_dependent_dags,
+        user=user,
+    )
+
+
+def perform_clear_dag_runs(
+    *,
+    session: Session,
+    runs: Sequence[tuple[str, DagRun, SerializedDAG]],
+    only_failed: bool,
+    only_new: bool,
+    run_on_latest_version: bool | None,
+    note: str | None,
+    user: BaseUser | None,
+    dag_bag: DagBagDep | None = None,
+    include_dependent_dags: bool = True,
+    keep_task_state: bool = False,
+) -> list[DagRun]:
+    def _collect_candidates() -> list[TaskInstance]:
+        tis: list[TaskInstance] = []
+        for run_dag_id, dag_run, _ in runs:
+            tis.extend(
+                _select_dag_run_clear_candidates(
+                    session=session,
+                    dag_id=run_dag_id,
+                    dag_run_id=dag_run.run_id,
+                    only_failed=only_failed,
+                )
+            )
+        return tis
+
+    dependent_clears: list[DependentClear] = []
+    if not only_new and include_dependent_dags and user is not None and dag_bag is not None and runs:
+        dependent_clears = _find_dag_run_dependent_clears(
+            _collect_candidates(),
+            dag_bag=dag_bag,
+            user=user,
+            only_failed=only_failed,
+            session=session,
+        )
+        if dependent_clears:
+            run_keys = {(run_dag_id, dag_run.run_id) for run_dag_id, dag_run, _ in runs}
+            dependent_run_keys = {(clear.dag.dag_id, clear.run_id) for clear in dependent_clears}
+            lock_dag_runs(session, run_keys | dependent_run_keys, refresh=True)
+            dependent_clears = _find_dag_run_dependent_clears(
+                _collect_candidates(),
+                dag_bag=dag_bag,
+                user=user,
+                only_failed=only_failed,
+                session=session,
+            )
+
+    cleared_runs: list[DagRun] = []
+    for run_dag_id, dag_run, dag in runs:
+        resolved_run_on_latest = resolve_run_on_latest_version(run_on_latest_version, run_dag_id, session)
+        dag.clear(
+            run_id=dag_run.run_id,
+            task_ids=None,
+            only_new=only_new,
+            only_failed=only_failed,
+            run_on_latest_version=resolved_run_on_latest,
+            keep_task_state=keep_task_state,
+            session=session,
+        )
+        dag_run_cleared = session.scalar(select(DagRun).where(DagRun.id == dag_run.id))
+        if not dag_run_cleared:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "Dag run not found after clearing")
+        if note is not None and user is not None:
+            patch_dag_run_note(dag_run=dag_run_cleared, note=note, user_id=user.get_id())
+        cleared_runs.append(dag_run_cleared)
+
+    if dependent_clears:
+        clear_dependent_runs(
+            dependent_clears,
+            only_failed=only_failed,
+            run_on_latest_version=run_on_latest_version,
+            keep_task_state=keep_task_state,
+            dag_run_state=DagRunState.QUEUED,
+            session=session,
+        )
+
+    return cleared_runs
 
 
 def perform_clear_dag_run(
@@ -151,25 +338,23 @@ def perform_clear_dag_run(
     only_new: bool,
     run_on_latest_version: bool | None,
     note: str | None,
-    user: BaseUser,
+    user: BaseUser | None,
+    dag_bag: DagBagDep | None = None,
+    include_dependent_dags: bool = True,
     keep_task_state: bool = False,
 ) -> DagRun:
-    resolved_run_on_latest = resolve_run_on_latest_version(run_on_latest_version, dag_id, session)
-    dag.clear(
-        run_id=dag_run.run_id,
-        task_ids=None,
-        only_new=only_new,
-        only_failed=only_failed,
-        run_on_latest_version=resolved_run_on_latest,
-        keep_task_state=keep_task_state,
+    return perform_clear_dag_runs(
         session=session,
-    )
-    dag_run_cleared = session.scalar(select(DagRun).where(DagRun.id == dag_run.id))
-    if not dag_run_cleared:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "Dag run not found after clearing")
-    if note is not None:
-        patch_dag_run_note(dag_run=dag_run_cleared, note=note, user_id=user.get_id())
-    return dag_run_cleared
+        runs=[(dag_id, dag_run, dag)],
+        only_failed=only_failed,
+        only_new=only_new,
+        run_on_latest_version=run_on_latest_version,
+        note=note,
+        user=user,
+        dag_bag=dag_bag,
+        include_dependent_dags=include_dependent_dags,
+        keep_task_state=keep_task_state,
+    )[0]
 
 
 def clear_partition_fields(

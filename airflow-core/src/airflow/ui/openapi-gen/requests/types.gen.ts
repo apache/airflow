@@ -506,6 +506,10 @@ export type BulkDAGRunClearBody = {
      */
     only_new?: boolean;
     /**
+     * Also clear the tasks in other Dags that the cleared tasks recorded as external clear targets (for example through ``ExternalTaskMarker``), with their downstream tasks.
+     */
+    include_dependent_dags?: boolean;
+    /**
      * (Experimental) Run on the latest bundle version of the Dag after clearing. If not specified, falls back to the DAG-level ``rerun_with_latest_version`` parameter, then the ``[core] rerun_with_latest_version`` config option, and finally ``False``.
      */
     run_on_latest_version?: boolean | null;
@@ -1133,6 +1137,10 @@ export type DAGRunClearBody = {
      * Only queue newly added tasks in the latest Dag version without clearing existing tasks.
      */
     only_new?: boolean;
+    /**
+     * Also clear the tasks in other Dags that the cleared tasks recorded as external clear targets (for example through ``ExternalTaskMarker``), with their downstream tasks.
+     */
+    include_dependent_dags?: boolean;
     /**
      * (Experimental) Run on the latest bundle version of the Dag after clearing. If not specified, falls back to the DAG-level ``rerun_with_latest_version`` parameter, then the ``[core] rerun_with_latest_version`` config option, and finally ``False``.
      */
@@ -7568,6 +7576,10 @@ export type $OpenApiTs = {
                  * Successful Response
                  */
                 200: ClearTaskInstanceCollectionResponse | DAGRunResponse;
+                /**
+                 * Bad Request
+                 */
+                400: HTTPExceptionResponse;
                 /**
                  * Unauthorized
                  */

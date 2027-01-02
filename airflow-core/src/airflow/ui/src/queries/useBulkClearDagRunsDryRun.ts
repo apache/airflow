@@ -26,6 +26,7 @@ import type {
 } from "openapi/requests/types.gen";
 
 type Options = {
+  includeDependentDags: boolean;
   onlyFailed: boolean;
   onlyNew: boolean;
 };
@@ -50,6 +51,7 @@ export const useBulkClearDagRunsDryRun = (
             dag_run_id: dagRun.dag_run_id,
           })),
           dry_run: true,
+          include_dependent_dags: options.includeDependentDags,
           only_failed: options.onlyFailed,
           only_new: options.onlyNew,
         },
@@ -57,7 +59,11 @@ export const useBulkClearDagRunsDryRun = (
     queryKey: [
       useBulkClearDagRunsDryRunKey,
       selectedDagRuns.map((dagRun) => `${dagRun.dag_id}.${dagRun.dag_run_id}`).sort(),
-      { only_failed: options.onlyFailed, only_new: options.onlyNew },
+      {
+        include_dependent_dags: options.includeDependentDags,
+        only_failed: options.onlyFailed,
+        only_new: options.onlyNew,
+      },
     ],
     refetchOnMount: "always",
   });

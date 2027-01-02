@@ -45,6 +45,7 @@ const BulkClearDagRunsButton = ({ deselectKeys, selectedDagRuns }: Props) => {
   const [note, setNote] = useState<string | null>(null);
   const [keepTaskStateDefault] = useClearKeepTaskStateDefault();
   const [keepTaskState, setKeepTaskState] = useState(keepTaskStateDefault);
+  const [includeDependentDags, setIncludeDependentDags] = useState(true);
   const { bulkClear, error, isPending } = useBulkClearDagRuns({
     deselectKeys,
     onSuccessConfirm: onClose,
@@ -52,13 +53,16 @@ const BulkClearDagRunsButton = ({ deselectKeys, selectedDagRuns }: Props) => {
 
   const handleClose = () => {
     setNote(null);
+    setIncludeDependentDags(true);
     onClose();
   };
 
   const onlyFailed = selectedOptions.includes("onlyFailed");
   const onlyNew = selectedOptions.includes("newTasks");
+  const clearsDependentDags = !onlyNew && includeDependentDags;
 
   const { data: affectedTasks, isFetching } = useBulkClearDagRunsDryRun(open, selectedDagRuns, {
+    includeDependentDags: clearsDependentDags,
     onlyFailed,
     onlyNew,
   });
@@ -68,6 +72,7 @@ const BulkClearDagRunsButton = ({ deselectKeys, selectedDagRuns }: Props) => {
       <Button
         onClick={() => {
           setKeepTaskState(keepTaskStateDefault);
+          setIncludeDependentDags(true);
           onOpen();
         }}
         size="sm"
@@ -84,6 +89,7 @@ const BulkClearDagRunsButton = ({ deselectKeys, selectedDagRuns }: Props) => {
             loading={isPending || isFetching}
             onClick={() => {
               bulkClear(selectedDagRuns, {
+                includeDependentDags: clearsDependentDags,
                 keepTaskState: keepTaskState && !onlyNew,
                 note,
                 onlyFailed,
@@ -97,12 +103,20 @@ const BulkClearDagRunsButton = ({ deselectKeys, selectedDagRuns }: Props) => {
         }
         footerOptions={
           onlyNew ? undefined : (
-            <Checkbox
-              checked={keepTaskState}
-              onCheckedChange={(event) => setKeepTaskState(Boolean(event.checked))}
-            >
-              {translate("dags:runAndTaskActions.options.keepTaskState")}
-            </Checkbox>
+            <>
+              <Checkbox
+                checked={keepTaskState}
+                onCheckedChange={(event) => setKeepTaskState(Boolean(event.checked))}
+              >
+                {translate("dags:runAndTaskActions.options.keepTaskState")}
+              </Checkbox>
+              <Checkbox
+                checked={includeDependentDags}
+                onCheckedChange={(event) => setIncludeDependentDags(Boolean(event.checked))}
+              >
+                {translate("dags:runAndTaskActions.options.includeDependentDags")}
+              </Checkbox>
+            </>
           )
         }
         onOpenChange={handleClose}

@@ -28,6 +28,7 @@ from airflow.api_fastapi.core_api.datamodels.backfills import BackfillPostBody
 from airflow.api_fastapi.core_api.datamodels.dag_run import (
     BulkDAGRunClearBody,
     ClearPartitionsBody,
+    DAGRunClearBody,
     TriggerDAGRunPostBody,
 )
 
@@ -250,3 +251,14 @@ class TestDAGRunResponse:
 
         response = DAGRunResponse.model_validate(self._payload(conf))
         assert response.model_dump(mode="json")["conf"] == conf
+
+
+def test_dag_run_clear_body_include_dependent_dags_defaults_and_opt_out():
+    assert DAGRunClearBody().include_dependent_dags is True
+    assert DAGRunClearBody(include_dependent_dags=False).include_dependent_dags is False
+    bulk_default = BulkDAGRunClearBody(dag_runs=[{"dag_id": "dag1", "dag_run_id": "run1"}])
+    assert bulk_default.include_dependent_dags is True
+    bulk_opt_out = BulkDAGRunClearBody(
+        dag_runs=[{"dag_id": "dag1", "dag_run_id": "run1"}], include_dependent_dags=False
+    )
+    assert bulk_opt_out.include_dependent_dags is False

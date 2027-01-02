@@ -41,6 +41,7 @@ type Props = {
 };
 
 export type BulkClearDagRunsOptions = {
+  includeDependentDags: boolean;
   keepTaskState: boolean;
   note: string | null;
   onlyFailed: boolean;
@@ -96,6 +97,7 @@ export const useBulkClearDagRuns = ({ deselectKeys, onSuccessConfirm }: Props) =
       requestBody: {
         dag_runs: dagRuns.map((dagRun) => ({ dag_id: dagRun.dag_id, dag_run_id: dagRun.dag_run_id })),
         dry_run: false,
+        include_dependent_dags: options.includeDependentDags,
         keep_task_state: options.keepTaskState,
         note: options.note ?? undefined,
         only_failed: options.onlyFailed,

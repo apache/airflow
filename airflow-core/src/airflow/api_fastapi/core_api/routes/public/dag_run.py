@@ -94,11 +94,7 @@ from airflow.api_fastapi.core_api.datamodels.dag_run import (
     DAGRunsBatchBody,
     TriggerDAGRunPostBody,
 )
-from airflow.api_fastapi.core_api.datamodels.task_instances import (
-    ClearTaskInstanceCollectionResponse,
-    NewTaskResponse,
-    TaskInstanceResponse,
-)
+from airflow.api_fastapi.core_api.datamodels.task_instances import ClearTaskInstanceCollectionResponse
 from airflow.api_fastapi.core_api.openapi.exceptions import create_openapi_http_exception_doc
 from airflow.api_fastapi.core_api.security import (
     GetUserDep,
@@ -116,10 +112,12 @@ from airflow.api_fastapi.core_api.services.public.dag_run import (
     DagRunWaiter,
     clear_partition_fields,
     dry_run_clear_dag_run,
+    dry_run_clear_dag_runs,
     get_dag_run_and_dag_for_clear,
     patch_dag_run_note,
     patch_dag_run_state,
     perform_clear_dag_run,
+    perform_clear_dag_runs,
 )
 from airflow.api_fastapi.logging.decorators import action_logging
 from airflow.exceptions import DagVersionNotFound, ParamValidationError
@@ -339,7 +337,7 @@ def get_upstream_asset_events(
 
 @dag_run_router.post(
     "/{dag_run_id}/clear",
-    responses=create_openapi_http_exception_doc([status.HTTP_404_NOT_FOUND]),
+    responses=create_openapi_http_exception_doc([status.HTTP_400_BAD_REQUEST, status.HTTP_404_NOT_FOUND]),
     dependencies=[
         Depends(requires_access_dag(method="PUT", access_entity=DagAccessEntity.RUN)),
         Depends(action_logging()),
@@ -365,6 +363,8 @@ def clear_dag_run(
             dag_run_id=dag_run_id,
             only_failed=body.only_failed,
             only_new=body.only_new,
+            include_dependent_dags=body.include_dependent_dags,
+            user=user,
         )
         return ClearTaskInstanceCollectionResponse(
             task_instances=task_instances,
@@ -382,6 +382,8 @@ def clear_dag_run(
         keep_task_state=body.keep_task_state,
         note=body.note,
         user=user,
+        dag_bag=dag_bag,
+        include_dependent_dags=body.include_dependent_dags,
     )
     cleared_dag_run.dag = dag
     return cleared_dag_run
@@ -451,45 +453,45 @@ def clear_dag_runs(
             runs_to_clear[run_to_clear] = None
 
     if body.dry_run:
-        affected: list[TaskInstanceResponse | NewTaskResponse] = []
         for run_dag_id, run_id in runs_to_clear:
             get_dag_run_and_dag_for_clear(
                 session=session, dag_bag=dag_bag, dag_id=run_dag_id, dag_run_id=run_id
             )
-            affected.extend(
-                dry_run_clear_dag_run(
-                    session=session,
-                    dag_bag=dag_bag,
-                    dag_id=run_dag_id,
-                    dag_run_id=run_id,
-                    only_failed=body.only_failed,
-                    only_new=body.only_new,
-                )
-            )
+        affected = dry_run_clear_dag_runs(
+            session=session,
+            dag_bag=dag_bag,
+            runs=list(runs_to_clear),
+            only_failed=body.only_failed,
+            only_new=body.only_new,
+            include_dependent_dags=body.include_dependent_dags,
+            user=user,
+        )
         return ClearTaskInstanceCollectionResponse(
             task_instances=affected,
             total_entries=len(affected),
         )
 
-    cleared_runs: list[DagRun] = []
-    for run_dag_id, run_id in runs_to_clear:
-        dag_run, dag = get_dag_run_and_dag_for_clear(
-            session=session, dag_bag=dag_bag, dag_id=run_dag_id, dag_run_id=run_id
+    resolved_runs = [
+        (
+            run_dag_id,
+            *get_dag_run_and_dag_for_clear(
+                session=session, dag_bag=dag_bag, dag_id=run_dag_id, dag_run_id=run_id
+            ),
         )
-        cleared_runs.append(
-            perform_clear_dag_run(
-                session=session,
-                dag=dag,
-                dag_run=dag_run,
-                dag_id=run_dag_id,
-                only_failed=body.only_failed,
-                only_new=body.only_new,
-                run_on_latest_version=body.run_on_latest_version,
-                keep_task_state=body.keep_task_state,
-                note=body.note,
-                user=user,
-            )
-        )
+        for run_dag_id, run_id in runs_to_clear
+    ]
+    cleared_runs = perform_clear_dag_runs(
+        session=session,
+        runs=resolved_runs,
+        only_failed=body.only_failed,
+        only_new=body.only_new,
+        run_on_latest_version=body.run_on_latest_version,
+        keep_task_state=body.keep_task_state,
+        note=body.note,
+        user=user,
+        dag_bag=dag_bag,
+        include_dependent_dags=body.include_dependent_dags,
+    )
     attach_dag_versions_to_runs(cleared_runs, session=session)
     return DAGRunCollectionResponse(
         dag_runs=_with_dags(cleared_runs, dag_bag, session),
