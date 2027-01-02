@@ -41,7 +41,7 @@ class AlibabaBaseHook(BaseHook):
 
     Supports Access Key-based authentication.
 
-    :param alibaba_cloud_conn_id: The connection ID to use when fetching connection info.
+    :param alibabacloud_conn_id: The connection ID to use when fetching connection info.
     """
 
     conn_name_attr = "alibabacloud_conn_id"

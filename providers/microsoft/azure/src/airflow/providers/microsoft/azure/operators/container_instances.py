@@ -90,7 +90,7 @@ class AzureContainerInstancesOperator(BaseOperator):
     :param cpu: the number of cpus to allocate to this container
     :param gpu: GPU Resource for the container.
     :param command: the command to run inside the container
-    :param container_timeout: max time allowed for the execution of
+    :param execution_timeout: max time allowed for the execution of
         the container instance.
     :param tags: azure tags as dict of str:str
     :param xcom_all: Control if logs are pushed to XCOM similarly to how DockerOperator does.

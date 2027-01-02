@@ -117,12 +117,12 @@ class WeaviateDocumentIngestOperator(BaseOperator):
     skip: skip the existing objects and only add the missing objects of a document.
     error: raise an error if an object belonging to a existing document is tried to be created.
 
-    :param data: A single pandas DataFrame or a list of dicts to be ingested.
+    :param input_data: A single pandas DataFrame or a list of dicts to be ingested.
     :param collection_name: Name of the collection in Weaviate schema where data is to be ingested.
     :param existing: Strategy for handling existing data: 'skip', or 'replace'. Default is 'skip'.
     :param document_column: Column in DataFrame that identifying source document.
     :param uuid_column: Column with pre-generated UUIDs. If not provided, UUIDs will be generated.
-    :param vector_column: Column with embedding vectors for pre-embedded data.
+    :param vector_col: Column with embedding vectors for pre-embedded data.
     :param tenant: The tenant to which objects will be added.
     :param verbose: Flag to enable verbose output during the ingestion process.
     :param hook_params: Optional config params to be passed to the underlying hook.
