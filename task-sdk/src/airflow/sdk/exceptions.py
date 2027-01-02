@@ -356,6 +356,9 @@ class DownstreamTasksSkipped(AirflowException):
     :param tasks: List of task_ids to skip or a list of tuples with task_id and map_index to skip.
     """
 
+    return_value: Any = None
+    """The operator result to push to XCom when skipping interrupts execution."""
+
     def __init__(self, *, tasks):
         super().__init__()
         self.tasks = tasks
