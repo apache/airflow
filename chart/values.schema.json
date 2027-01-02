@@ -7236,6 +7236,21 @@
                     "type": "boolean",
                     "default": true
                 },
+                "strategy": {
+                    "description": "Update strategy for the StatsD Deployment.",
+                    "type": [
+                        "null",
+                        "object"
+                    ],
+                    "$ref": "#/definitions/io.k8s.api.apps.v1.DeploymentStrategy",
+                    "default": {
+                        "type": "RollingUpdate",
+                        "rollingUpdate": {
+                            "maxUnavailable": 0,
+                            "maxSurge": 1
+                        }
+                    }
+                },
                 "cache": {
                     "description": "StatsD cache configuration.",
                     "type": "object",

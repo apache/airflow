@@ -16,6 +16,8 @@
 # under the License.
 from __future__ import annotations
 
+from subprocess import CalledProcessError
+
 import jmespath
 import pytest
 import yaml
@@ -32,6 +34,10 @@ class TestStatsd:
         )
 
         assert jmespath.search("metadata.name", docs[0]) == "release-name-statsd"
+        assert jmespath.search("spec.strategy", docs[0]) == {
+            "type": "RollingUpdate",
+            "rollingUpdate": {"maxUnavailable": 0, "maxSurge": 1},
+        }
 
         assert jmespath.search("spec.template.spec.containers[0].name", docs[0]) == "statsd"
 
@@ -51,6 +57,25 @@ class TestStatsd:
             "--statsd.mapping-config=/etc/statsd-exporter/mappings.yml",
         ]
         assert expected_args == jmespath.search("spec.template.spec.containers[0].args", docs[0])
+
+    def test_should_configure_statsd_deployment_strategy(self):
+        strategy = {
+            "type": "RollingUpdate",
+            "rollingUpdate": {"maxUnavailable": 1, "maxSurge": 2},
+        }
+        docs = render_chart(
+            values={"statsd": {"enabled": True, "strategy": strategy}},
+            show_only=["templates/statsd/statsd-deployment.yaml"],
+        )
+
+        assert jmespath.search("spec.strategy", docs[0]) == strategy
+
+    def test_should_reject_invalid_statsd_deployment_strategy(self):
+        with pytest.raises(CalledProcessError, match="additional properties 'rollingupdate' not allowed"):
+            render_chart(
+                values={"statsd": {"enabled": True, "strategy": {"rollingupdate": {"maxSurge": 1}}}},
+                show_only=["templates/statsd/statsd-deployment.yaml"],
+            )
 
     @pytest.mark.parametrize(
         ("ttl"),
