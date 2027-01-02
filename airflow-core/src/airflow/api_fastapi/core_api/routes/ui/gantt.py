@@ -29,9 +29,11 @@ from airflow.api_fastapi.common.db.dag_runs import is_filtered_existing_run
 from airflow.api_fastapi.common.parameters import RangeFilter, datetime_range_filter_factory
 from airflow.api_fastapi.common.router import AirflowRouter
 from airflow.api_fastapi.core_api.datamodels.task_instances import LoopIterationResponse
-from airflow.api_fastapi.core_api.datamodels.ui.gantt import GanttResponse, GanttTaskInstance
+from airflow.api_fastapi.core_api.datamodels.ui.gantt import GanttForecast, GanttResponse, GanttTaskInstance
 from airflow.api_fastapi.core_api.openapi.exceptions import create_openapi_http_exception_doc
 from airflow.api_fastapi.core_api.security import requires_access_dag
+from airflow.api_fastapi.core_api.services.ui.gantt import build_gantt_forecast
+from airflow.models.dagrun import DagRun
 from airflow.models.task_coordinates import TaskCoordinateResolver, public_map_index_expression
 from airflow.models.taskinstance import TaskInstance
 from airflow.utils.state import TaskInstanceState
@@ -168,3 +170,19 @@ def get_gantt_data(
     ]
 
     return GanttResponse(dag_id=dag_id, run_id=run_id, task_instances=task_instances)
+
+
+@gantt_router.get(
+    "/{dag_id}/{run_id}/forecast",
+    responses=create_openapi_http_exception_doc([status.HTTP_404_NOT_FOUND]),
+    dependencies=[
+        Depends(requires_access_dag(method="GET", access_entity=DagAccessEntity.TASK_INSTANCE)),
+        Depends(requires_access_dag(method="GET", access_entity=DagAccessEntity.RUN)),
+    ],
+)
+def get_gantt_forecast(dag_id: str, run_id: str, session: SessionDep, dag_bag: DagBagDep) -> GanttForecast:
+    """Estimate task durations from earlier successful runs of the same Dag version."""
+    run = session.scalar(select(DagRun).where(DagRun.dag_id == dag_id, DagRun.run_id == run_id))
+    if run is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, f"Dag run {run_id} not found for Dag {dag_id}")
+    return build_gantt_forecast(run, dag_bag=dag_bag, session=session)

@@ -1341,6 +1341,13 @@ export const UseGanttServiceGetGanttDataKeyFn = ({ dagId, endDateGt, endDateGte,
   startDateLt?: string | null | undefined;
   startDateLte?: string | null | undefined;
 }, queryKey?: Array<unknown>) => [useGanttServiceGetGanttDataKey, ...(queryKey ?? [{ dagId, endDateGt, endDateGte, endDateLt, endDateLte, mapIndexGte, mapIndexLte, mappedTaskIds, runId, startDateGt, startDateGte, startDateLt, startDateLte }])];
+export type GanttServiceGetGanttForecastDefaultResponse = Awaited<ReturnType<typeof GanttService.getGanttForecast>>;
+export type GanttServiceGetGanttForecastQueryResult<TData = GanttServiceGetGanttForecastDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+export const useGanttServiceGetGanttForecastKey = "GanttServiceGetGanttForecast";
+export const UseGanttServiceGetGanttForecastKeyFn = ({ dagId, runId }: {
+  dagId: string;
+  runId: string;
+}, queryKey?: Array<unknown>) => [useGanttServiceGetGanttForecastKey, ...(queryKey ?? [{ dagId, runId }])];
 export type CalendarServiceGetCalendarDefaultResponse = Awaited<ReturnType<typeof CalendarService.getCalendar>>;
 export type CalendarServiceGetCalendarQueryResult<TData = CalendarServiceGetCalendarDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
 export const useCalendarServiceGetCalendarKey = "CalendarServiceGetCalendar";

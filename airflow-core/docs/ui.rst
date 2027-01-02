@@ -199,6 +199,25 @@ or click to drill down into logs and metadata.
         .. image:: img/ui-light/dag_overview_grid.png
            :alt: Grid View showing Dag run status matrix with varied task states (Light Mode)
 
+Gantt View
+''''''''''
+
+Select a running Dag run to compare actual and estimated task durations. Dashed bars use the
+same colors as the corresponding task states in Grid. A failed task and the tasks blocked by it
+have distinct colors. A dashed line marks the wait before a scheduled retry.
+
+The chart shows the earliest deadline for the run when available. A warning appears if the
+estimated finish falls after the deadline. A missed deadline uses the error color.
+
+The chart uses the median duration of each task across the last 20 successful runs of the
+same Dag version before the selected run. Each task needs at least three successful executions
+with a positive duration. Changing the visible Grid columns does not change this sample.
+Hover over the estimated completion label to see how Airflow calculates the estimate.
+
+The estimated finish follows the longest remaining branch and includes scheduled retry waits.
+It excludes future queue delays. The chart omits the overall finish time if a branch is blocked,
+a running task has exceeded its median duration, or any remaining work cannot be estimated.
+
 .. _ui-graph-view:
 
 Graph View

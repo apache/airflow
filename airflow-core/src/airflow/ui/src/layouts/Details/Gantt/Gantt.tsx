@@ -22,8 +22,12 @@ import type { RefObject } from "react";
 import { Box, Flex } from "@chakra-ui/react";
 import { useParams, useSearchParams } from "react-router-dom";
 
-import { useGanttServiceGetGanttData } from "openapi/queries";
-import type { DagRunState, DagRunType } from "openapi/requests/types.gen";
+import {
+  useDeadlinesServiceGetDeadlines,
+  useGanttServiceGetGanttData,
+  useGanttServiceGetGanttForecast,
+} from "openapi/queries";
+import type { DagRunState, DagRunType, GridTISummaries } from "openapi/requests/types.gen";
 
 import {
   GANTT_AXIS_HEIGHT_PX,
@@ -44,6 +48,7 @@ import { useGridTiSummariesStream } from "src/queries/useGridTISummaries";
 import { isStatePending, useAutoRefresh } from "src/utils";
 
 import { GanttTimeline } from "./GanttTimeline";
+import { projectForecast } from "./medians";
 import {
   buildGanttRowSegments,
   computeGanttTimeRangeMs,
@@ -62,6 +67,7 @@ type Props = {
   readonly runIdPattern?: string | undefined;
   readonly runType?: DagRunType | undefined;
   readonly sharedScrollContainerRef?: RefObject<HTMLDivElement | null>;
+  readonly sharedSummaries?: ReadonlyMap<string, GridTISummaries>;
   readonly triggeringUser?: string | undefined;
 };
 
@@ -74,6 +80,7 @@ export const Gantt = ({
   runIdPattern,
   runType,
   sharedScrollContainerRef,
+  sharedSummaries,
   triggeringUser,
 }: Props) => {
   const standaloneScrollRef = useRef<HTMLDivElement | null>(null);
@@ -124,15 +131,19 @@ export const Gantt = ({
   const selectedRun = gridRuns?.find((run) => run.run_id === runId);
   const refetchInterval = useAutoRefresh({ dagId });
 
-  const { summariesByRunId } = useGridTiSummariesStream({
+  // Grid's stream contains the selected run already, except when Gantt needs a date window.
+  const dateFiltered = [startDateGte, startDateLte, endDateGte, endDateLte].some(Boolean);
+  const shared = dateFiltered ? undefined : sharedSummaries;
+  const { summariesByRunId: standalone } = useGridTiSummariesStream({
     dagId,
     endDateGte,
     endDateLte,
-    runIds: runId && selectedRun ? [runId] : [],
+    runIds: !shared && runId && selectedRun ? [runId] : [],
     startDateGte,
     startDateLte,
-    states: selectedRun ? [selectedRun.state] : [],
+    states: !shared && selectedRun ? [selectedRun.state] : [],
   });
+  const summariesByRunId = shared ?? standalone;
   const gridTiSummaries = summariesByRunId.get(runId);
   const summariesLoading = Boolean(runId && selectedRun && !summariesByRunId.has(runId));
 
@@ -148,7 +159,11 @@ export const Gantt = ({
   const mappedTaskIds = [...new Set(mappedRows.map((row) => row.mapParent ?? ""))];
   const listedMapIndexes = mappedRows.map((row) => row.mapIndex ?? 0);
 
-  const { data: ganttData, isLoading: ganttLoading } = useGanttServiceGetGanttData(
+  const {
+    data: ganttData,
+    dataUpdatedAt: updatedAt,
+    isLoading: ganttLoading,
+  } = useGanttServiceGetGanttData(
     {
       dagId,
       endDateGte,
@@ -191,10 +206,53 @@ export const Gantt = ({
     isLoading || runId === "" ? [] : transformGanttData({ allTries, flatNodes, gridSummaries });
 
   const mappedDataItems = isLoading ? [] : transformMappedGanttData({ mappedRows, mappedTries });
-  const allDataItems = [...ganttDataItems, ...mappedDataItems];
+  // Run already requests the earliest deadline for its Callbacks tab. Observe that cache entry.
+  const { data: deadlines } = useDeadlinesServiceGetDeadlines(
+    { dagId, dagRunId: runId, limit: 1 },
+    undefined,
+    { enabled: false },
+  );
+  const deadline = deadlines?.deadlines[0];
+  const active = selectedRun?.state === "running" || selectedRun?.state === "failed";
+  const now =
+    selectedRun?.state === "failed" && selectedRun.end_date ? Date.parse(selectedRun.end_date) : updatedAt;
+  const { data: forecast } = useGanttServiceGetGanttForecast({ dagId, runId }, undefined, {
+    enabled: Boolean(dagId && runId && active),
+    refetchInterval: false,
+    staleTime: Infinity,
+  });
+  const snapshot =
+    active && !isLoading && ganttData?.run_id === runId && ganttData.dag_id === dagId ? forecast : undefined;
+  const projection = projectForecast({
+    attempts: allTries,
+    forecast: snapshot,
+    items: ganttDataItems,
+    now,
+    summaries: gridSummaries,
+  });
+  const allDataItems = [...projection.items, ...mappedDataItems];
+  const visible = new Set(flatNodes.map((node) => node.id));
+  const estimates = new Map([...projection.estimates].filter(([id]) => visible.has(id)));
+  const blocked = selectedRun?.state === "failed" || projection.blocked;
+  const completion =
+    snapshot && selectedRun
+      ? {
+          blocked,
+          deadline:
+            deadline?.dag_run_id === runId && deadline.dag_id === dagId
+              ? { missed: deadline.missed, time: deadline.deadline_time }
+              : undefined,
+          end: dateFiltered || blocked ? null : projection.end,
+          historyLimit: snapshot.history_limit,
+          minimumSamples: snapshot.minimum_samples,
+          now,
+          start: selectedRun.start_date,
+        }
+      : undefined;
   const rowSegments = buildGanttRowSegments(rows, allDataItems);
 
   const { maxMs, minMs } = computeGanttTimeRangeMs({
+    estimates,
     ganttItems: allDataItems,
     selectedRun,
     selectedTimezone,
@@ -211,7 +269,9 @@ export const Gantt = ({
   const timeline =
     Boolean(selectedRun) && dagId ? (
       <GanttTimeline
+        completion={completion}
         dagId={dagId}
+        estimates={estimates}
         flatNodes={rows}
         gridSummaries={gridSummaries}
         maxMs={maxMs}

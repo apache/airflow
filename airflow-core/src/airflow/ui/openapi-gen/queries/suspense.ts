@@ -2700,6 +2700,19 @@ export const useGanttServiceGetGanttDataSuspense = <TData = Common.GanttServiceG
   startDateLte?: string | null | undefined;
 }, queryKey?: TQueryKey, options?: Omit<UseQueryOptions<TData, TError>, "queryKey" | "queryFn">) => useSuspenseQuery<TData, TError>({ queryKey: Common.UseGanttServiceGetGanttDataKeyFn({ dagId, endDateGt, endDateGte, endDateLt, endDateLte, mapIndexGte, mapIndexLte, mappedTaskIds, runId, startDateGt, startDateGte, startDateLt, startDateLte }, queryKey), queryFn: () => GanttService.getGanttData({ dagId, endDateGt, endDateGte, endDateLt, endDateLte, mapIndexGte, mapIndexLte, mappedTaskIds, runId, startDateGt, startDateGte, startDateLt, startDateLte }) as TData, ...options });
 /**
+* Get Gantt Forecast
+* Estimate task durations from earlier successful runs of the same Dag version.
+* @param data The data for the request.
+* @param data.dagId
+* @param data.runId
+* @returns GanttForecast Successful Response
+* @throws ApiError
+*/
+export const useGanttServiceGetGanttForecastSuspense = <TData = Common.GanttServiceGetGanttForecastDefaultResponse, TError = unknown, TQueryKey extends Array<unknown> = unknown[]>({ dagId, runId }: {
+  dagId: string;
+  runId: string;
+}, queryKey?: TQueryKey, options?: Omit<UseQueryOptions<TData, TError>, "queryKey" | "queryFn">) => useSuspenseQuery<TData, TError>({ queryKey: Common.UseGanttServiceGetGanttForecastKeyFn({ dagId, runId }, queryKey), queryFn: () => GanttService.getGanttForecast({ dagId, runId }) as TData, ...options });
+/**
 * Get Calendar
 * Get calendar data for a Dag including historical and planned Dag runs.
 * @param data The data for the request.

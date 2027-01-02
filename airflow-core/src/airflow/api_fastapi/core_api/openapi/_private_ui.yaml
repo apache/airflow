@@ -2714,6 +2714,49 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
+  /ui/gantt/{dag_id}/{run_id}/forecast:
+    get:
+      tags:
+      - Gantt
+      summary: Get Gantt Forecast
+      description: Estimate task durations from earlier successful runs of the same
+        Dag version.
+      operationId: get_gantt_forecast
+      security:
+      - OAuth2PasswordBearer: []
+      - HTTPBearer: []
+      parameters:
+      - name: dag_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Dag Id
+      - name: run_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Run Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GanttForecast'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPExceptionResponse'
+          description: Not Found
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
   /ui/calendar/{dag_id}:
     get:
       tags:
@@ -4801,6 +4844,27 @@ components:
       title: ExtraMenuItem
       description: Define a menu item that can be added to the menu by auth managers
         or plugins.
+    GanttForecast:
+      properties:
+        history_limit:
+          type: integer
+          title: History Limit
+        minimum_samples:
+          type: integer
+          title: Minimum Samples
+        tasks:
+          items:
+            $ref: '#/components/schemas/GanttTaskForecast'
+          type: array
+          title: Tasks
+      type: object
+      required:
+      - history_limit
+      - minimum_samples
+      - tasks
+      title: GanttForecast
+      description: Versioned task estimates in dependency order, independent of the
+        visible Grid columns.
     GanttResponse:
       properties:
         dag_id:
@@ -4821,6 +4885,29 @@ components:
       - task_instances
       title: GanttResponse
       description: Response for Gantt chart endpoint.
+    GanttTaskForecast:
+      properties:
+        task_id:
+          type: string
+          title: Task Id
+        upstream_task_ids:
+          items:
+            type: string
+          type: array
+          title: Upstream Task Ids
+        median_seconds:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Median Seconds
+      type: object
+      required:
+      - task_id
+      - upstream_task_ids
+      - median_seconds
+      title: GanttTaskForecast
+      description: Task dependencies and expected execution time, excluding queue
+        delays.
     GanttTaskInstance:
       properties:
         id:

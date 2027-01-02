@@ -34,6 +34,7 @@ const {
   mockGroups,
   mockMappedTaskInstances,
   mockStructure,
+  mockUseForecast,
   mockUseGanttServiceGetGanttData,
   mockUseGridRuns,
   mockUseGridTiSummariesStream,
@@ -45,6 +46,7 @@ const {
   },
   mockMappedTaskInstances: vi.fn(() => [] as Array<unknown>),
   mockStructure: { nodes: [] as Array<unknown> },
+  mockUseForecast: vi.fn(() => ({ data: undefined })),
   mockUseGanttServiceGetGanttData: vi.fn(() => ({ data: undefined, isLoading: false })),
   mockUseGridRuns: vi.fn(() => ({
     data: [
@@ -66,6 +68,7 @@ const {
 vi.mock("openapi/queries", async (importOriginal) => ({
   ...(await importOriginal<typeof OpenapiQueries>()),
   useGanttServiceGetGanttData: mockUseGanttServiceGetGanttData,
+  useGanttServiceGetGanttForecast: mockUseForecast,
 }));
 
 vi.mock("src/queries/useGridRuns", () => ({
@@ -104,6 +107,7 @@ const createWrapper =
 
 beforeEach(() => {
   mockUseGanttServiceGetGanttData.mockClear();
+  mockUseForecast.mockClear();
   mockUseGridRuns.mockClear();
   mockUseGridTiSummariesStream.mockClear();
   mockMappedTaskInstances.mockClear();
@@ -225,6 +229,41 @@ describe("Gantt mapped tasks", () => {
       expect.not.objectContaining({ mappedTaskIds: ["load"] }),
       undefined,
       expect.anything(),
+    );
+  });
+});
+
+describe("Gantt forecast requests", () => {
+  it("reuses Grid's stream and keeps the same forecast across page sizes without polling", () => {
+    const runs = mockUseGridRuns();
+
+    mockUseGridRuns
+      .mockReturnValueOnce({ ...runs, data: runs.data.map((run) => ({ ...run, state: "running" })) })
+      .mockReturnValueOnce({ ...runs, data: runs.data.map((run) => ({ ...run, state: "running" })) });
+    const shared = new Map();
+    const { rerender } = render(<Gantt limit={10} sharedSummaries={shared} />, {
+      wrapper: createWrapper(["/dags/test_dag/runs/run_1"]),
+    });
+
+    rerender(<Gantt limit={25} sharedSummaries={shared} />);
+    for (const call of mockUseForecast.mock.calls) {
+      expect(call).toEqual([
+        { dagId: "test_dag", runId: "run_1" },
+        undefined,
+        { enabled: true, refetchInterval: false, staleTime: Infinity },
+      ]);
+    }
+    expect(mockUseGridTiSummariesStream).toHaveBeenLastCalledWith(
+      expect.objectContaining({ runIds: [], states: [] }),
+    );
+  });
+
+  it("does not load history for completed runs", () => {
+    render(<Gantt limit={10} />, { wrapper: createWrapper(["/dags/test_dag/runs/run_1"]) });
+    expect(mockUseForecast).toHaveBeenCalledWith(
+      expect.anything(),
+      undefined,
+      expect.objectContaining({ enabled: false }),
     );
   });
 });
