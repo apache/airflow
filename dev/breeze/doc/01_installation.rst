@@ -583,6 +583,14 @@ Breeze on POSIX-compliant systems (Linux, MacOS) can be automatically installed 
 legacy global breeze install is present, then writes the shim script (see ADR 0017) to
 ``~/.local/bin/breeze``.
 
+The script asks for confirmation before it installs anything. To run it without a terminal, for example
+in CI or from a coding agent, set ``ANSWER`` to ``yes``. This accepts every confirmation in the script,
+including installing ``uv`` if it is missing:
+
+.. code-block:: bash
+
+    ANSWER=yes ./scripts/tools/setup_breeze
+
 
 Uninstalling Breeze
 -------------------
