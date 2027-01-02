@@ -278,6 +278,15 @@ Triggerer's system path.  **Synchronous callbacks** must be importable on the wo
     the callable accepts. The ``context`` keyword is reserved and cannot be used in the ``kwargs``
     parameter of a ``Callback``; attempting to do so will raise a ``ValueError`` at DAG parse time.
 
+.. note::
+    **Return value:** An asynchronous callback's return value is stored as its output, as text: a string as
+    it is, and anything else as JSON, with a value JSON has no type for, such as a ``datetime``, written as a
+    string. Dictionary keys must be ones JSON can write: strings, numbers, booleans or ``None``. A result
+    with other keys, such as the ``tuple`` keys ``to_dict()`` returns after a pandas ``groupby`` on several
+    columns, can't be stored, so the callback fails, with the reason in its log. Convert such keys before
+    returning, for example with ``{str(key): value for key, value in result.items()}``. A synchronous
+    callback's return value is not stored.
+
 
 A **custom synchronous callback** might look like this:
 
