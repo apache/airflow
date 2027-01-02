@@ -376,6 +376,20 @@ class TestSFTPOperator:
             task_3.execute(None)
         assert task_3.sftp_hook.remote_host == "remotehost"
 
+    @mock.patch("airflow.providers.sftp.operators.sftp.SFTPHook.transfer", autospec=True)
+    def test_remote_host_replaces_host_of_given_sftp_hook(self, mock_transfer):
+        SFTPOperator(
+            task_id="test_sftp_remote_host",
+            sftp_hook=SFTPHook(ssh_conn_id=None, remote_host="hook-host"),
+            remote_host="operator-host",
+            local_filepath=self.test_local_filepath,
+            remote_filepath=self.test_remote_filepath,
+            operation=SFTPOperation.PUT,
+        ).execute(None)
+
+        hook_used = mock_transfer.call_args.args[0]
+        assert hook_used.remote_host == "operator-host"
+
     def test_unequal_local_remote_file_paths(self):
         with pytest.raises(ValueError, match="1 paths in local_filepath != 2 paths in remote_filepath"):
             SFTPOperator(

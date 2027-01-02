@@ -169,6 +169,9 @@ class SFTPOperator(BaseOperator):
         if not self.sftp_hook:
             raise AirflowException("Cannot operate without sftp_hook or ssh_conn_id.")
 
+        if self.remote_host:
+            self.sftp_hook.remote_host = self.remote_host
+
         if self.deferrable:
             from airflow.providers.sftp.triggers.sftp import SFTPTransferTrigger
 
