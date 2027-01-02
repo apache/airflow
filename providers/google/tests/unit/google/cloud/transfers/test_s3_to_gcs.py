@@ -398,6 +398,7 @@ class TestS3ToGoogleCloudStorageOperatorDeferrable:
             dest_gcs=GCS_PATH_PREFIX,
             aws_conn_id=AWS_CONN_ID,
             replace=True,
+            google_impersonation_chain=IMPERSONATION_CHAIN,
             deferrable=True,
         )
 
@@ -415,6 +416,7 @@ class TestS3ToGoogleCloudStorageOperatorDeferrable:
         trigger = exception_info.value.trigger
         assert trigger.project_id == PROJECT_ID
         assert trigger.job_names == [TRANSFER_JOB_ID_0]
+        assert trigger.impersonation_chain == IMPERSONATION_CHAIN
         assert trigger.poll_interval == operator.poll_interval
         assert trigger.files == MOCK_FILES
 

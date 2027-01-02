@@ -341,6 +341,7 @@ class S3ToGCSOperator(S3ListOperator):
                 job_names=job_names,
                 poll_interval=self.poll_interval,
                 files=files,
+                impersonation_chain=self.google_impersonation_chain,
             ),
             method_name="execute_complete",
         )
