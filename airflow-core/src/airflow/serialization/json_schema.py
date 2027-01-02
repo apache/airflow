@@ -74,17 +74,33 @@ def load_dag_schema() -> Validator:
     return jsonschema.Draft7Validator(schema)
 
 
-def load_arg_bindings_schema() -> Validator:
-    """
-    Load the Json Schema of a task's ``_arg_bindings``.
+CHECKED_TASK_FIELDS = (
+    "_arg_bindings",
+    "retries",
+    "pool_slots",
+    "priority_weight",
+    "max_active_tis_per_dag",
+    "max_active_tis_per_dagrun",
+)
 
-    The Dag schema checks only the ``task_id`` of each task, so it never reaches the bindings.
+
+def load_task_fields_schema() -> Validator:
+    """
+    Load the Json Schema of the ``CHECKED_TASK_FIELDS`` of one serialized task.
+
+    The Dag schema checks only the ``task_id`` of each task, so it never reaches the other fields. The
+    scheduler and the database need these to be whole numbers, and the bindings to be well formed. The
+    other operator fields are not checked: some, such as ``_operator_extra_links``, are serialized in a
+    form the operator schema does not describe.
     """
     import jsonschema
 
+    definitions = load_dag_schema_dict()["definitions"]
+    properties = definitions["operator"]["properties"]
     return jsonschema.Draft7Validator(
         {
-            "$ref": "#/definitions/operator/properties/_arg_bindings",
-            "definitions": load_dag_schema_dict()["definitions"],
+            "type": "object",
+            "properties": {field: properties[field] for field in CHECKED_TASK_FIELDS},
+            "definitions": definitions,
         }
     )
