@@ -35,6 +35,7 @@
     :caption: Guides
 
     Transferring a file <transfer>
+    Transfer statistics <transfer_stats>
     Operators <operators>
     Object Storage XCom Backend <xcom_backend>
     Object Storage State Store Backend <state_store_backend>
