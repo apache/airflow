@@ -20,9 +20,11 @@ from __future__ import annotations
 import copy
 import json
 import os
+from email import message_from_string, policy
 from email.mime.application import MIMEApplication
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
+from email.utils import formataddr
 from smtplib import SMTPAuthenticationError, SMTPServerDisconnected
 from unittest import mock
 
@@ -36,6 +38,10 @@ from tests_common.test_utils.config import conf_vars
 EMAILS = ["test1@example.com", "test2@example.com"]
 
 send_email_test = mock.MagicMock()
+
+
+def _get_addresses(header):
+    return [(address.display_name, address.addr_spec) for address in header.addresses]
 
 
 class TestEmailer:
@@ -180,6 +186,33 @@ class TestEmailer:
         assert msg["To"] == "to1@example.com, to2@example.com"
         assert msg["CC"] == "cc@example.com"
         assert "Bcc" not in msg
+
+    def test_build_mime_message_encodes_only_non_ascii_display_names(self):
+        msg, recipients = emailer.build_mime_message(
+            mail_from="Иван Петров <from@example.com>",
+            to=["Анна <to1@example.com>", "to2@example.com"],
+            subject="subject",
+            html_content="content",
+            cc="Олег <cc@example.com>",
+        )
+
+        parsed = message_from_string(msg.as_string(), policy=policy.default)
+        assert _get_addresses(parsed["From"]) == [("Иван Петров", "from@example.com")]
+        assert _get_addresses(parsed["To"]) == [("Анна", "to1@example.com"), ("", "to2@example.com")]
+        assert _get_addresses(parsed["CC"]) == [("Олег", "cc@example.com")]
+        assert recipients == ["Анна <to1@example.com>", "to2@example.com", "Олег <cc@example.com>"]
+
+    def test_build_mime_message_keeps_address_with_non_ascii_addr_spec(self):
+        non_ascii_addr_spec = "Имя <почта@example.com>"
+
+        msg, _ = emailer.build_mime_message(
+            mail_from="from@example.com",
+            to=[non_ascii_addr_spec, "Анна <to@example.com>"],
+            subject="subject",
+            html_content="content",
+        )
+
+        assert msg["To"] == f"{non_ascii_addr_spec}, {formataddr(('Анна', 'to@example.com'))}"
 
     def test_build_mime_message_without_sender_omits_from_header(self):
         msg, _ = emailer.build_mime_message(

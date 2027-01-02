@@ -42,6 +42,7 @@ from typing import TYPE_CHECKING, Any, cast
 import aiosmtplib
 
 from airflow.providers.common.compat.sdk import AirflowException, AirflowNotFoundException, BaseHook
+from airflow.providers.smtp.utils.emailer import _encode_address_display_name
 
 if TYPE_CHECKING:
     from airflow.providers.common.compat.sdk import Connection
@@ -583,12 +584,12 @@ class SmtpHook(BaseHook):
         msg = MIMEMultipart(mime_subtype)
         msg["Subject"] = subject
         if mail_from:
-            msg["From"] = mail_from
-        msg["To"] = ", ".join(to)
+            msg["From"] = _encode_address_display_name(mail_from)
+        msg["To"] = ", ".join(_encode_address_display_name(address) for address in to)
         recipients = to
         if cc:
             cc = self._get_email_address_list(cc)
-            msg["CC"] = ", ".join(cc)
+            msg["CC"] = ", ".join(_encode_address_display_name(address) for address in cc)
             recipients += cc
 
         if bcc:

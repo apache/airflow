@@ -29,7 +29,7 @@ from collections.abc import Iterable
 from email.mime.application import MIMEApplication
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
-from email.utils import formatdate
+from email.utils import formataddr, formatdate, parseaddr
 from typing import Any
 
 from airflow.providers.common.compat.sdk import AirflowException, BaseHook, conf
@@ -179,12 +179,12 @@ def build_mime_message(
     msg = MIMEMultipart(mime_subtype)
     msg["Subject"] = subject
     if mail_from:
-        msg["From"] = mail_from
-    msg["To"] = ", ".join(to)
+        msg["From"] = _encode_address_display_name(mail_from)
+    msg["To"] = ", ".join(_encode_address_display_name(address) for address in to)
     recipients = to
     if cc:
         cc = get_email_address_list(cc)
-        msg["CC"] = ", ".join(cc)
+        msg["CC"] = ", ".join(_encode_address_display_name(address) for address in cc)
         recipients += cc
 
     if bcc:
@@ -330,3 +330,20 @@ def _get_email_list_from_str(addresses: str) -> list[str]:
     """
     pattern = r"\s*[,;]\s*"
     return re.split(pattern, addresses)
+
+
+def _encode_address_display_name(address: str) -> str:
+    """
+    RFC 2047-encode a non-ASCII display name and leave the addr-spec as it is.
+
+    A header set to a raw non-ASCII ``Name <addr>`` string is serialized as one encoded-word that
+    swallows the addr-spec, which RFC 2047 forbids and which leaves the header without an address.
+
+    :param address: A single email address, optionally with a display name.
+    :return: The address with its display name encoded, or the address unchanged when the display
+        name is ASCII or the addr-spec is not.
+    """
+    name, addr_spec = parseaddr(address)
+    if name.isascii() or not addr_spec.isascii():
+        return address
+    return formataddr((name, addr_spec))
