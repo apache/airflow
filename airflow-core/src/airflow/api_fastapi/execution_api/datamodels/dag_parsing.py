@@ -200,7 +200,8 @@ class ProcessorWorkItem(StrictBaseModel):
     id: str
     claim_id: UUID
     bundle_name: str
-    relative_fileloc: str
+    relative_fileloc: str | None
+    """The file to run or parse, or None for a priority request that targets the whole bundle."""
     callback: CallbackRequest | None = None
 
 

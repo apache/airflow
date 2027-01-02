@@ -218,6 +218,10 @@ source code so it stays up to date as endpoints are added or changed.
      - ``/api/v2/dagBundles/{bundle_name}/files``
      - ``View.DAG_BUNDLES``
      - ``DAG_BUNDLES``
+   * - ``PUT``
+     - ``/api/v2/dagBundles/{bundle_name}/refresh``
+     - ``DAG``
+     - ``PUT``
    * - ``GET``
      - ``/api/v2/dagSources/{dag_id}``
      - ``DAG.CODE``

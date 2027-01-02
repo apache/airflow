@@ -906,6 +906,7 @@ class DagFileProcessorManager(LoggingMixin):
         files = self.claim_priority_files()
         self._add_files_to_queue(files, mode="frontprio")
         self.request_bundle_refresh(file.bundle_name for file in files)
+        self.request_bundle_refresh(self.work_source.take_bundle_refreshes())
         if self._force_refresh_bundles:
             self.log.info("Bundles being force refreshed: %s", ", ".join(self._force_refresh_bundles))
 
@@ -968,11 +969,16 @@ class DagFileProcessorManager(LoggingMixin):
         requests = session.scalars(with_row_locks(query, session=session, skip_locked=True))
         for request in requests:
             bundle = bundles[request.bundle_name]
-            files.append(
-                DagFileInfo(
-                    rel_path=Path(request.relative_fileloc), bundle_name=bundle.name, bundle_path=bundle.path
+            if request.relative_fileloc is None:
+                self.request_bundle_refresh(bundle.name)
+            else:
+                files.append(
+                    DagFileInfo(
+                        rel_path=Path(request.relative_fileloc),
+                        bundle_name=bundle.name,
+                        bundle_path=bundle.path,
+                    )
                 )
-            )
             session.delete(request)
         return files
 

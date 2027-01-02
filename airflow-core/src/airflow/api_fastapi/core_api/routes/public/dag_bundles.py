@@ -17,10 +17,11 @@
 from __future__ import annotations
 
 from operator import itemgetter
-from typing import TYPE_CHECKING, Annotated, Any, TypeVar
+from typing import TYPE_CHECKING, Annotated, Any, TypeVar, cast
 
 from fastapi import Depends, HTTPException, status
-from sqlalchemy import case, false, func, select
+from sqlalchemy import case, false, func, select, update
+from sqlalchemy.exc import IntegrityError
 
 from airflow.api_fastapi.common.db.common import SessionDep, paginated_select
 from airflow.api_fastapi.common.parameters import QueryLimit, QueryOffset, SortParam
@@ -30,6 +31,7 @@ from airflow.api_fastapi.core_api.datamodels.dag_bundles import (
     DagBundleDetailResponse,
     DagBundleFileCollectionResponse,
     DagBundleFileResponse,
+    DagBundleRefreshResponse,
     DagBundleResponse,
 )
 from airflow.api_fastapi.core_api.openapi.exceptions import create_openapi_http_exception_doc
@@ -37,17 +39,21 @@ from airflow.api_fastapi.core_api.security import (
     GetUserDep,
     PermittedDagBundleFilter,
     ReadableDagBundlesFilterDep,
+    requires_access_dag_bundle,
     requires_access_dag_bundles,
 )
 from airflow.api_fastapi.core_api.services.public.import_errors import get_readable_import_error_files
+from airflow.api_fastapi.logging.decorators import action_logging
 from airflow.configuration import conf
 from airflow.models import DagModel
+from airflow.models.dagbag import DagPriorityParsingRequest
 from airflow.models.dagbundle import DagBundleModel
 from airflow.models.errors import ParseImportError
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
+    from sqlalchemy.engine import CursorResult
     from sqlalchemy.orm import Session
 
 dag_bundles_router = AirflowRouter(tags=["Dag Bundle"], prefix="/dagBundles")
@@ -296,3 +302,42 @@ def get_dag_bundle_files(
         ],
         total_entries=len(ordered),
     )
+
+
+@dag_bundles_router.put(
+    "/{bundle_name}/refresh",
+    status_code=status.HTTP_202_ACCEPTED,
+    responses=create_openapi_http_exception_doc([status.HTTP_404_NOT_FOUND, status.HTTP_409_CONFLICT]),
+    dependencies=[Depends(action_logging()), Depends(requires_access_dag_bundle(method="PUT"))],
+)
+def refresh_dag_bundle(bundle_name: str, session: SessionDep) -> DagBundleRefreshResponse:
+    """Request an asynchronous Dag bundle refresh."""
+    # A claimed request may already be refreshing older contents, so offer it again instead of rejecting this one.
+    requeued = cast(
+        "CursorResult",
+        session.execute(
+            update(DagPriorityParsingRequest)
+            .where(
+                DagPriorityParsingRequest.id == DagPriorityParsingRequest.compute_id(bundle_name, None),
+                DagPriorityParsingRequest.processor_job_id.is_not(None),
+            )
+            .values(processor_job_id=None, processor_claim_id=None)
+        ),
+    )
+    if requeued.rowcount:
+        return DagBundleRefreshResponse(bundle_name="")
+    try:
+        with session.begin_nested():
+            session.add(
+                DagPriorityParsingRequest(
+                    bundle_name=bundle_name,
+                    relative_fileloc=None,
+                )
+            )
+            session.flush()
+    except IntegrityError:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="A refresh request for this Dag bundle is already pending.",
+        ) from None
+    return DagBundleRefreshResponse(bundle_name="")

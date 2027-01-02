@@ -48,6 +48,7 @@ class AddDagProcessorJobEndpoints(VersionChange):
     Add Dag processor lifecycle, inventory, shared-source publication, and requested-work endpoints.
 
     A processor finishing a finite run can replay an unanswered claim without acquiring new work.
+    A priority request without a ``relative_fileloc`` asks for a refresh of its whole bundle.
     """
 
     description = __doc__

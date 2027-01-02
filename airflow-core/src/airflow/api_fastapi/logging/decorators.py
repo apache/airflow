@@ -38,9 +38,10 @@ from airflow.api_fastapi.core_api.datamodels.variables import VariableBody
 from airflow.api_fastapi.core_api.security import TEAM_SCOPED_RESOURCES, GetUserDep
 from airflow.configuration import conf
 from airflow.models import Log
+from airflow.models.dagbundle import DagBundleModel
 from airflow.models.task_coordinates import build_coordinate_filters
 from airflow.models.taskinstance import TaskInstance
-from airflow.models.team import find_invalid_team_names
+from airflow.models.team import Team, find_invalid_team_names
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -279,6 +280,12 @@ async def _resolve_team_name(
             if not conf.getboolean("core", "multi_team"):
                 return None
             return await session.scalar(select(team_column).where(resource_column == resource_id))
+    if (bundle_name := path_params.get("bundle_name")) is not None:
+        if not conf.getboolean("core", "multi_team"):
+            return None
+        return await session.scalar(
+            select(Team.name).join(DagBundleModel.teams).where(DagBundleModel.name == bundle_name)
+        )
     named = next(
         (
             (model, field, param)

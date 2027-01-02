@@ -1446,7 +1446,7 @@ class ProcessorWorkItem(BaseModel):
     id: Annotated[str, Field(title="Id")]
     claim_id: Annotated[UUID, Field(title="Claim Id")]
     bundle_name: Annotated[str, Field(title="Bundle Name")]
-    relative_fileloc: Annotated[str, Field(title="Relative Fileloc")]
+    relative_fileloc: Annotated[str | None, Field(title="Relative Fileloc")]
     callback: Annotated[
         DagCallbackRequest | TaskCallbackRequest | EmailRequest | None, Field(title="Callback")
     ] = None

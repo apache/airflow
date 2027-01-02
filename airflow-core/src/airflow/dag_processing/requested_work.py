@@ -52,6 +52,10 @@ class RequestedWorkSource:
         """Claim priority parses using the manager's current dispatch context."""
         return []
 
+    def take_bundle_refreshes(self) -> set[str]:
+        """Return, once each, the bundles whose claimed requests target the whole bundle."""
+        return set()
+
     def fetch_callbacks(self, bundles: Collection[BaseDagBundle], *, limit: int) -> list[CallbackRequest]:
         """Claim callbacks for the configured bundles."""
         return []

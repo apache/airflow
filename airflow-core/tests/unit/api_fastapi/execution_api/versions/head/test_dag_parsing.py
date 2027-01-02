@@ -1769,6 +1769,22 @@ def test_priority_claim_preserves_live_owner_and_recovers_retired_owner(client, 
     session.commit()
 
 
+def test_priority_claim_returns_bundle_request_without_a_file(client, session, job):
+    work = DagPriorityParsingRequest(bundle_name="bundle", relative_fileloc=None)
+    session.add(work)
+    session.commit()
+
+    response = client.post(
+        f"/execution/jobs/{job.id}/requested-work/priority/claim",
+        json={"claim_id": str(uuid7()), "claim_sequence": 1, "bundle_names": ["bundle"], "limit": 1},
+    )
+
+    assert response.status_code == 200, response.json()
+    assert [(item["id"], item["relative_fileloc"]) for item in response.json()] == [(work.id, None)]
+    session.delete(work)
+    session.commit()
+
+
 @pytest.mark.backend("postgres", "mysql")
 @pytest.mark.parametrize("kind", ["callbacks", "priority"])
 def test_competing_jobs_claim_requested_work_once(client, exec_app, session, job, kind):
