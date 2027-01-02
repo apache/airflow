@@ -60,7 +60,7 @@ from airflow.sdk.serde import deserialize, serialize
 from airflow.utils.session import create_session
 from airflow.utils.state import DagRunState, TaskInstanceState
 
-from tests_common.test_utils.asserts import capture_orm_selects
+from tests_common.test_utils.asserts import assert_queries_count, capture_orm_selects
 from tests_common.test_utils.config import conf_vars
 from tests_common.test_utils.db import clear_db_triggers
 
@@ -1389,12 +1389,12 @@ class TestXComsGetEndpoint:
 
     @pytest.mark.parametrize(
         ("include_prior_dates", "expected_xcoms"),
-        [[True, ["earlier_value", "later_value"]], [False, ["later_value"]]],
+        [[True, ["later_value", "earlier_value"]], [False, ["later_value"]]],
     )
     def test_xcom_get_slice_accepts_include_prior_dates(
         self, client, dag_maker, session, include_prior_dates, expected_xcoms
     ):
-        """Test that the slice endpoint accepts include_prior_dates parameter and works correctly."""
+        """An unmapped task's XComs are newest first unless the slice is reversed."""
 
         with dag_maker(dag_id="dag"):
             EmptyOperator(task_id="task")
@@ -1422,12 +1422,48 @@ class TestXComsGetEndpoint:
         session.add_all([earlier_xcom, later_xcom])
         session.commit()
 
-        response = client.get(
-            f"/execution/xcoms/dag/later_run/task/test_key/slice?include_prior_dates={include_prior_dates}"
-        )
+        url = "/execution/xcoms/dag/later_run/task/test_key/slice"
+        params = {"include_prior_dates": include_prior_dates}
+        # Both stores project the run dates, so ordering needs no extra Dag run lookup.
+        with assert_queries_count(2):
+            response = client.get(url, params=params)
         assert response.status_code == 200
+        assert response.json() == expected_xcoms
+        assert client.get(url, params={**params, "step": -1}).json() == expected_xcoms[::-1]
 
-        assert set(response.json()) == set(expected_xcoms)
+    def test_xcom_prior_dates_order_within_each_map_index(self, client, dag_maker, session):
+        with dag_maker(dag_id="dag", serialized=True):
+            PythonOperator.partial(task_id="task", python_callable=str).expand(op_args=[[1], [2]])
+
+        first = timezone.datetime(2026, 1, 1)
+        second = timezone.datetime(2026, 1, 2)
+        third = timezone.datetime(2026, 1, 3)
+        for run_id, logical_date, run_after, timestamp in [
+            ("old", None, first, third),
+            ("manual", None, second, second),
+            ("current", None, second, second),
+            ("dated", second, third, first),
+        ]:
+            run = dag_maker.create_dagrun(run_id=run_id, logical_date=logical_date, run_after=run_after)
+            for ti in run.task_instances:
+                session.add(
+                    XComModelV2(
+                        task_instance_id=ti.id,
+                        key="key",
+                        value=f"{run_id}-{ti.region_index}",
+                        timestamp=timestamp,
+                    )
+                )
+        session.commit()
+
+        url = "/execution/xcoms/dag/current/task/key"
+        params = {"include_prior_dates": True}
+        expected = ["current-0", "manual-0", "dated-0", "old-0", "current-1", "manual-1", "dated-1", "old-1"]
+        assert client.get(f"{url}/slice", params=params).json() == expected
+        assert client.get(f"{url}/slice", params={**params, "step": -1}).json() == expected[::-1]
+        for offset in (0, -1):
+            assert client.get(url, params={**params, "offset": offset}).json()["value"] == expected[offset]
+        assert client.get(url, params={**params, "map_index": 0}).json()["value"] == expected[0]
 
     @pytest.mark.parametrize("offset", [0, 2, -1])
     def test_xcom_get_by_index_query_is_bounded(self, client, dag_maker, session, offset):

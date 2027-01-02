@@ -72,7 +72,7 @@ from airflow.models.task_coordinates import (
 )
 from airflow.models.taskinstance import TaskInstance
 from airflow.models.trigger import Trigger
-from airflow.models.xcom import XCOM_RETURN_KEY, XComModel, xcom_entity
+from airflow.models.xcom import XCOM_RETURN_KEY, XComModel, build_xcom_run_order, xcom_entity
 from airflow.utils.db import get_query_count
 from airflow.utils.state import TaskInstanceState
 
@@ -184,10 +184,11 @@ def _get_calling_ti(token: ExecutionToken, *, session: Session) -> TaskInstance 
 
 @attrs.frozen
 class _XComRead:
-    """The XCom rows a read selects, and whether they are the executions of a loop task seen from outside it."""
+    """The XCom rows a read selects and their sequence order."""
 
     statement: Select
     loop_sequence: bool = False
+    include_prior_dates: bool = False
 
     def get_order(self, entity: AliasedClass, *, descending: bool = False) -> tuple[ColumnElement, ...]:
         """Order the rows by their place in the sequence the read returns, or reverse that order."""
@@ -196,7 +197,10 @@ class _XComRead:
             if self.loop_sequence
             else (entity.map_index,)
         )
-        return tuple(column.desc() if descending else column.asc() for column in columns)
+        order = tuple(column.desc() if descending else column.asc() for column in columns)
+        if self.include_prior_dates:
+            return (*order, *build_xcom_run_order(entity, newest_first=not descending))
+        return order
 
 
 def _build_xcom_read(
@@ -250,7 +254,10 @@ def _build_xcom_read(
             and not scoped
             and not resolver.has_regions(dag_id, None if include_prior_dates else run_id, task_id)
         ):
-            return _XComRead(read(region_id=SENTINEL_REGION_ID, map_indexes=map_index))
+            return _XComRead(
+                read(region_id=SENTINEL_REGION_ID, map_indexes=map_index),
+                include_prior_dates=include_prior_dates,
+            )
         caller = _get_calling_ti(token, session=session)
         if include_prior_dates:
             task = None
@@ -267,7 +274,8 @@ def _build_xcom_read(
             if task is not None and enclosing_loop(task) is not None:
                 raise ValueError("Prior-date lookups are not supported for tasks inside a loop")
             return _XComRead(
-                read(region_id=SENTINEL_REGION_ID, include_node_regions=True, map_indexes=map_index)
+                read(region_id=SENTINEL_REGION_ID, include_node_regions=True, map_indexes=map_index),
+                include_prior_dates=True,
             )
         loop_sequence = sequence and resolver.is_loop_task_read_from_outside(
             dag_id=dag_id, run_id=run_id, task_id=task_id, caller=caller
