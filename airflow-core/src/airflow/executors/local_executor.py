@@ -52,7 +52,7 @@ else:
 if TYPE_CHECKING:
     from airflow.executors.workloads import ExecutorWorkload
     from airflow.executors.workloads.types import WorkloadKey, WorkloadState
-    from airflow.models.callback import ExecutorCallback
+    from airflow.models.callback import CallbackKey, ExecutorCallback
     from airflow.models.taskinstance import TaskInstance
 
     LocalResult = tuple[int, WorkloadKey, WorkloadState | None, Exception | None]
@@ -132,6 +132,7 @@ class LocalExecutor(BaseExecutor):
     is_mp_using_fork: bool
 
     supports_multi_team: bool = True
+    supports_routed_callbacks = True
     supports_task_instance_uuid = True
     serve_logs: bool = True
     # The connection-test supervisor uses ``signal.SIGALRM`` (via ``TimeoutPosix``) to bound hook
@@ -431,6 +432,10 @@ class LocalExecutor(BaseExecutor):
 
     def revoke_task(self, *, ti: TaskInstance) -> None:
         self._remove_workload(WorkloadType.EXECUTE_TASK, self.get_task_key(ti))
+
+    def release_callback(self, key: CallbackKey) -> None:
+        self._forget_workload(key)
+        super().release_callback(key)
 
     def revoke_callback(self, *, callback: ExecutorCallback) -> None:
         self._remove_workload(WorkloadType.EXECUTE_CALLBACK, callback.key)

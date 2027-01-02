@@ -51,6 +51,7 @@ from cadwyn_core import (
 )
 from pydantic import Field, RootModel
 
+from airflow.callbacks.callback_requests import EmailRequest, TaskCallbackRequest  # noqa: SDK002
 from airflow.dag_processing.processor import DagFileParseRequest  # noqa: SDK002
 from airflow.sdk.api.datamodels._generated import (
     AssetResponse,
@@ -237,3 +238,14 @@ class AddMappedStubArgBindingsToSupervisorTIRunContext(VersionChange):
 def is_mapped_arg_binding(binding: dict[str, Any]) -> bool:
     """Whether *binding* is of a kind this version added."""
     return binding["kind"] in ("sequence", "param", "kwargs")
+
+
+class AddTaskStartedToCallbackRequests(VersionChange):
+    """Add `task_started`, whether the attempt a task callback or email is for ran on a worker."""
+
+    description = __doc__
+
+    instructions_to_migrate_to_previous_version = (
+        schema(TaskCallbackRequest).field("task_started").didnt_exist,
+        schema(EmailRequest).field("task_started").didnt_exist,
+    )
