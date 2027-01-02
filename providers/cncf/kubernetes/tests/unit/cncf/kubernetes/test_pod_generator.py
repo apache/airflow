@@ -861,6 +861,7 @@ class TestPodGenerator:
             "airflow_version": __version__.replace("+", "-"),
             "airflow-worker": "5",
             "airflow-workload-type": "callback",
+            "callback_id": CALLBACK_ID,
         }
         container = pod.spec.containers[0]
         assert container.image == "worker-image"
