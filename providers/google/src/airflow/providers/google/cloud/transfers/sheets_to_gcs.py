@@ -141,7 +141,9 @@ class GoogleSheetsToGCSOperator(BaseOperator):
             spreadsheet_id=self.spreadsheet_id, sheet_filter=self.sheet_filter
         )
         for sheet_range in sheet_titles:
-            data = sheet_hook.get_values(spreadsheet_id=self.spreadsheet_id, range_=sheet_range)
+            # Quote the title, otherwise a sheet named like a cell (e.g. "Q1") is read as that cell.
+            quoted_title = "'" + sheet_range.replace("'", "''") + "'"
+            data = sheet_hook.get_values(spreadsheet_id=self.spreadsheet_id, range_=quoted_title)
             gcs_path_to_file = self._upload_data(gcs_hook, sheet_hook, sheet_range, data)
             if self.return_gcs_uris:
                 gcs_uri = f"gs://{self.destination_bucket}/{gcs_path_to_file}"
