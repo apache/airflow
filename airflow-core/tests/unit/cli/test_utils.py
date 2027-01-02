@@ -17,13 +17,16 @@
 # under the License.
 from __future__ import annotations
 
+import json
 import logging
 import os
 import sys
 import warnings
 
 import pytest
+import structlog
 
+from airflow._shared.logging.structlog import LoggerFactory, NamedBytesLogger, NamedWriteLogger
 from airflow.cli.utils import (
     deprecated_for_airflowctl,
     get_hidden_entries_warning,
@@ -104,6 +107,41 @@ class TestRedirectStdoutLogHandlersToStderr:
             assert handler.stream is expected_stream(original_stream)
         finally:
             handler.close()
+
+    @pytest.fixture
+    def isolated_structlog_config(self):
+        original_config = structlog.get_config()
+        try:
+            yield
+        finally:
+            structlog.configure(**original_config)
+
+    @pytest.mark.parametrize(
+        ("logger_cls", "renderer"),
+        [
+            pytest.param(NamedWriteLogger, structlog.processors.KeyValueRenderer(), id="text-logs"),
+            pytest.param(
+                NamedBytesLogger,
+                structlog.processors.JSONRenderer(
+                    serializer=lambda obj, **kw: json.dumps(obj, **kw).encode()
+                ),
+                id="json-logs",
+            ),
+        ],
+    )
+    def test_redirect_structlog_logger_factory(self, isolated_structlog_config, capsys, logger_cls, renderer):
+        structlog.configure(
+            processors=[renderer],
+            logger_factory=LoggerFactory(logger_cls),
+            cache_logger_on_first_use=False,
+        )
+
+        redirect_stdout_log_handlers_to_stderr()
+        structlog.get_logger("py.warnings").warning("Could not import graphviz.")
+
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        assert "Could not import graphviz." in captured.err
 
 
 class TestGetHiddenEntriesWarning:
