@@ -172,19 +172,20 @@ uv run --project providers/fab python -c \
 
 If the new FAB changed frontend assets that Airflow vendors under
 `providers/fab/src/airflow/providers/fab/www/` (templates in
-`templates/appbuilder/`, static JS/CSS), re-vendor them, then regenerate the
-fingerprint:
+`templates/appbuilder/`, static JS/CSS), re-vendor them, then check that they
+still build:
 
 ```bash
 prek run compile-fab-assets --all-files
 ```
 
-This runs `scripts/ci/prek/compile_provider_assets.py fab` (pnpm build over
-`www/`) and rewrites `providers/fab/www-hash.txt`. That file is a local build
-fingerprint and is git-ignored (`providers/fab/.gitignore`), so there is nothing
-to commit for it: commit the re-vendored sources under `www/`. A patch bump
-usually does **not** touch assets — skip this step unless FAB's
-templates/static changed.
+A patch bump usually does **not** touch assets, so skip this step unless FAB's
+templates/static changed. The command runs
+`scripts/ci/prek/compile_provider_assets.py fab` (pnpm build over `www/`). Its
+output in `www/static/dist/` and `providers/fab/www-hash.txt` are both
+git-ignored. The package build compiles the assets again
+(`providers/fab/hatch_build.py`), and the hash only lets later local runs skip
+an unchanged build. Commit only the source files you changed under `www/`.
 
 ### Step 7 — DB migrations (only if FAB ships them)
 
