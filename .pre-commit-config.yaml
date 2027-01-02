@@ -2140,6 +2140,14 @@ repos:
         language: python
         files: .*test.*\.py$
         pass_filenames: true
+      - id: check-time-machine-travel
+        name: Check test time-machine travel values
+        env:
+          PYTHONPYCACHEPREFIX: .build/pycache
+        entry: ./scripts/ci/prek/check_time_machine_travel.py
+        language: python
+        files: (^|/)tests/.*\.py$|^scripts/ci/prek/check_time_machine_travel\.py$|^generated/known_time_machine_travel\.txt$
+        pass_filenames: true
       - id: ktlint
         name: Run ktlint format
         env:
