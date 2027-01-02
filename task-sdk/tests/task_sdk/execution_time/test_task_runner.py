@@ -66,6 +66,7 @@ from airflow.sdk import (
     BaseOperatorLink,
     Connection,
     ExternalClearTarget,
+    TaskGroup,
     dag as dag_decorator,
     get_current_context,
     task as task_decorator,
@@ -85,6 +86,7 @@ from airflow.sdk.api.datamodels._generated import (
     TaskInstanceState,
     TIRunContext,
 )
+from airflow.sdk.bases.branch import BaseBranchOperator
 from airflow.sdk.bases.operator import ExecutorSafeguard
 from airflow.sdk.bases.xcom import BaseXCom
 from airflow.sdk.coordinators._dag_importer import CoordinatorDagImporter
@@ -1756,6 +1758,48 @@ def test_run_downstream_skipped(mocked_parse, create_runtime_ti, mock_supervisor
     mock_supervisor_comms.send.assert_any_call(
         SkipDownstreamTasks(tasks=["task1", "task2"], type="SkipDownstreamTasks")
     )
+
+
+@pytest.mark.parametrize(
+    ("choice", "do_xcom_push", "expected_values", "skipped"),
+    [
+        ("group.selected", True, ["group.selected"], {"other"}),
+        ("group", True, ["group"], {"other"}),
+        (["group"], True, [["group"]], {"other"}),
+        (iter(["group"]), True, [["group"]], {"other"}),
+        (["group", "other"], True, [["group", "other"]], set()),
+        ("group", False, [], {"other"}),
+        (None, True, [], {"group.selected", "other"}),
+        ([], True, [[]], {"group.selected", "other"}),
+    ],
+)
+def test_branch_return_value(
+    choice, do_xcom_push, expected_values, skipped, create_runtime_ti, mock_supervisor_comms
+):
+    class ChooseBranch(BaseBranchOperator):
+        def choose_branch(self, context):
+            return choice
+
+    with DAG("branch_xcom", schedule=None):
+        branch = ChooseBranch(task_id="choose", do_xcom_push=do_xcom_push)
+        with TaskGroup("group"):
+            selected = BaseOperator(task_id="selected")
+        branch >> [selected, BaseOperator(task_id="other")]
+
+    ti = create_runtime_ti(task=branch)
+    state, _, _ = run(ti, context=ti.get_template_context(), log=structlog.get_logger())
+
+    assert state == TaskInstanceState.SUCCESS
+    messages = [
+        call.args[0] if call.args else call.kwargs["msg"]
+        for call in mock_supervisor_comms.send.call_args_list
+    ]
+    assert [
+        msg.value for msg in messages if isinstance(msg, SetXCom) and msg.key == BaseXCom.XCOM_RETURN_KEY
+    ] == expected_values
+    assert {task for msg in messages if isinstance(msg, SkipDownstreamTasks) for task in msg.tasks} == {
+        (task_id, -1) for task_id in skipped
+    }
 
 
 def test_run_emits_endgroup_before_execute(create_runtime_ti, mock_supervisor_comms):

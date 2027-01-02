@@ -2600,6 +2600,8 @@ def _run_task_and_map_outcome(
         msg, state = _handle_current_task_success(context, ti)
     except DownstreamTasksSkipped as skip:
         log.info("::group::Post Execute")
+        if skip.return_value is not None:
+            _push_xcom_if_needed(skip.return_value, ti, log)
         log.info("Skipping downstream tasks.")
         tasks_to_skip = skip.tasks if isinstance(skip.tasks, list) else [skip.tasks]
         SUPERVISOR_COMMS.send(msg=SkipDownstreamTasks(tasks=tasks_to_skip))

@@ -19,11 +19,12 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from typing import TYPE_CHECKING
 
 from airflow.sdk.bases.operator import BaseOperator
 from airflow.sdk.bases.skipmixin import SkipMixin
+from airflow.sdk.exceptions import DownstreamTasksSkipped
 
 if TYPE_CHECKING:
     from airflow.sdk.definitions.context import Context
@@ -41,8 +42,16 @@ class BranchMixIn(SkipMixin):
         if branches_to_execute is None:
             self.skip_all_except(context["ti"], None)
         else:
+            # Expanding task groups consumes one-shot iterators before the result is pushed.
+            if isinstance(branches_to_execute, Iterator):
+                branches_to_execute = list(branches_to_execute)
             branch_task_ids = self._expand_task_group_roots(context["ti"], branches_to_execute)
-            self.skip_all_except(context["ti"], branch_task_ids)
+            try:
+                self.skip_all_except(context["ti"], branch_task_ids)
+            except DownstreamTasksSkipped as skip:
+                # The skip interrupts execute() before it can return the original branch choice.
+                skip.return_value = branches_to_execute
+                raise
         return branches_to_execute
 
     def _expand_task_group_roots(
