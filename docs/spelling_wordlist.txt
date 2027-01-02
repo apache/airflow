@@ -1600,6 +1600,7 @@ sas
 Sasl
 sasl
 SBOM
+sbt
 sbx
 scala
 scalability
