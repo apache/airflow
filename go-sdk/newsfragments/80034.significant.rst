@@ -10,9 +10,14 @@ run blocks it.
 
 A ``PoolSlots`` below 1, which loaded in 1.0.0, now makes the method that adds the task panic, as Python refuses it.
 
+``airflow.Literal`` now returns an ``airflow.Expandable``, which is an ``airflow.Input``, so that ``airflow.Expand``
+can take it. A call passes it where it passed the ``Input`` before, but a function value declared as
+``func(any) airflow.Input`` can no longer hold ``airflow.Literal``.
+
 **Migration:**
 
 - Drop ``MapIndexTemplate``, and label an instance of a mapped task from the task itself with
   ``airflow.SetRenderedMapIndex(ctx, label)``.
 - Drop ``WaitForDownstream`` from a task that should not wait for the previous run.
 - Set ``PoolSlots`` to 1 or more, or leave it unset.
+- Declare a function value that holds ``airflow.Literal`` as ``func(any) airflow.Expandable``.

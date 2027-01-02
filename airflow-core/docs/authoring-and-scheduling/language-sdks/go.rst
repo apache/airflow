@@ -499,8 +499,9 @@ the loop cannot expand over a task of the loop, and the method panics: outside t
     Python's returns no value; a nil slice or map is read as an empty one.
     An instance fails when a JSON object leaves out a key that its struct parameter reads, unless the field is
     tagged ``omitempty`` or ``omitzero``, and so does one that ``encoding/json`` would decode with something else
-    lost, at any depth: a ``null`` where the type is not a pointer or an interface, or a list whose length is not an
-    array's. For an element of a literal, the method panics instead. An ``Expand`` of a
+    lost, at any depth: a ``null`` where the type is not a pointer or an interface, a list whose length is not an
+    array's, or a whole number that a float cannot hold exactly, such as 9007199254740993 into a ``float64``. For an
+    element of a literal, the method panics instead. An ``Expand`` of a
     literal map reads its keys in sorted order, and a nil slice or map expands as an empty one, as a task pushes it.
     The GoDoc of ``airflow.Expand`` gives the order of a cross product and how a key matches a field.
 
@@ -669,7 +670,9 @@ A stub that Python maps, with ``expand()`` or ``partial().expand()``, runs this 
 that instance's arguments already resolved, whatever ``map()``, ``zip()`` or ``expand_kwargs()`` built. An argument
 that reads every instance of a mapped task arrives in an ``airflow.XComSequence`` parameter, and so can one that
 reads every iteration of a loop task from outside the loop. An item of a dict arrives in an ``airflow.Entry[V]``
-parameter, and a zipped element in a slice parameter, such as ``[]any``.
+parameter, and a zipped element in a slice parameter, such as ``[]any``. A stub's arguments decode as any task's do,
+without the checks a mapped Go task makes on its elements: a list longer than a ``[2]T`` array, for example, is cut
+to two items, so declare a slice where the length can vary.
 
 Writing tasks
 -------------

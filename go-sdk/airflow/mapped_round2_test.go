@@ -400,3 +400,123 @@ func TestANullableMappedProducerIsGivenATypeThatTakesIt(t *testing.T) {
 	})
 	assert.Contains(t, msg, "which can push null; declare it as any")
 }
+
+type celsius struct {
+	C int `json:"°C"`
+}
+
+func takeCelsius(Context, celsius) (int, error)           { return 0, nil }
+func takeEntryFloat(Context, Entry[float64]) (int, error) { return 0, nil }
+
+func TestALiteralOfAStructIsReadUnderTheKeysEncodingJSONWrites(t *testing.T) {
+	d := Dag("d")
+	d.MappedTask(takeCelsius, Inputs(Expand(Literal([]celsius{{C: 5}}))), TaskSpec{TaskID: "x"})
+	assert.Contains(t, d.tasksByID, "x")
+}
+
+func takeEntryInt64(Context, Entry[int64]) (int, error) { return 0, nil }
+func takeEntryIntPtr(Context, Entry[*int]) (int, error) { return 0, nil }
+func takeFloatArg(Context, float64) (int, error)        { return 0, nil }
+
+// TestALiteralIsCheckedByItsValuesAsATasksIsWhenItRuns checks a literal by the values it holds:
+// what decodes without loss is taken, whatever Go type held it, and an integer that a float
+// parameter would round is refused, as the same value from a task is when the instance runs.
+func TestALiteralIsCheckedByItsValuesAsATasksIsWhenItRuns(t *testing.T) {
+	const big = 9007199254740993 // 2^53 + 1, which a float64 rounds to 2^53.
+	tests := []struct {
+		name string
+		fn   any
+		in   Expandable
+		want string
+	}{
+		{"an int map into Entry[int64]", takeEntryInt64, Literal(map[string]int{"a": 1}), ""},
+		{"an int map into Entry[float64]", takeEntryFloat, Literal(map[string]int{"a": 1}), ""},
+		{"an int map into Entry[*int]", takeEntryIntPtr, Literal(map[string]int{"a": 1}), ""},
+		{"a float map into Entry[int]", takeEntryInt, Literal(map[string]float64{"a": 1}), ""},
+		{
+			"an any map with 2^53+1 into Entry[float64]", takeEntryFloat,
+			Literal(
+				map[string]any{"big": big},
+			), "the integer 9007199254740993 cannot be held exactly by float64",
+		},
+		{
+			"an int64 map with 2^53+1 into Entry[float64]", takeEntryFloat,
+			Literal(
+				map[string]int64{"big": big},
+			), "the integer 9007199254740993 cannot be held exactly by float64",
+		},
+		{
+			"an int64 list with 2^53+1 into float64", takeFloatArg,
+			Literal(
+				[]int64{big},
+			), "item 0 of the airflow.Literal cannot be decoded into float64: the integer " +
+				"9007199254740993 cannot be held exactly by float64",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			add := func() { Dag("d").MappedTask(tt.fn, Inputs(Expand(tt.in)), TaskSpec{TaskID: "x"}) }
+			if tt.want == "" {
+				assert.NotPanics(t, add)
+				return
+			}
+			assert.Contains(t, panicMessage(t, add), tt.want)
+		})
+	}
+}
+
+func TestALiteralRefusesAnyHandleOfTheDagInside(t *testing.T) {
+	tests := []struct {
+		name string
+		in   func(d *DagRef) Expandable
+		want string
+	}{
+		{
+			"a Literal in a Literal", func(*DagRef) Expandable { return Literal([]any{Literal(1)}) },
+			"value[0] is an airflow.Literal, which is an input and not data",
+		},
+		{"an IfRef", func(d *DagRef) Expandable {
+			first := d.Task(listStrings, TaskSpec{TaskID: "first"})
+			cond := d.If(func(Context, []string) (bool, error) { return true, nil }, Inputs(first),
+				TaskSpec{TaskID: "cond"})
+			return Literal(map[string]any{"c": cond})
+		}, "value[c] is a *airflow.IfRef, which is part of the Dag and not data"},
+		{
+			"a TaskGroupRef", func(d *DagRef) Expandable { return Literal([]any{d.TaskGroup("g")}) },
+			"value[0] is a *airflow.TaskGroupRef, which is part of the Dag and not data",
+		},
+		{"a TriggerDagRun task", func(*DagRef) Expandable {
+			return Literal([]any{TriggerDagRun(TriggerDagRunSpec{DagID: "other"})})
+		}, "value[0] is an airflow.TriggerDagRunTask, which is part of the Dag and not data"},
+		{"an Until option", func(d *DagRef) Expandable {
+			return Literal([]any{Until(func(Context) (bool, error) { return true, nil })})
+		}, "value[0] is an airflow.untilOption, which is part of the Dag and not data"},
+		{"the nodes Before returns", func(d *DagRef) Expandable {
+			a := d.Task(listStrings, TaskSpec{TaskID: "a"})
+			return Literal([]any{a.Before(d.Task(listStrings, TaskSpec{TaskID: "b"}))})
+		}, "value[0] is an airflow.nodeSet, which is part of the Dag and not data"},
+		{"the nodes a label is on", func(d *DagRef) Expandable {
+			return Literal([]any{Label("l").On(d.Task(listStrings, TaskSpec{TaskID: "a"}))})
+		}, "value[0] is an airflow.labelledSet, which is part of the Dag and not data"},
+		{
+			"Inputs with nothing in it", func(*DagRef) Expandable { return Literal([]any{Inputs()}) },
+			"value[0] is an airflow.inputs, which is part of the Dag and not data",
+		},
+		{"a task handler", func(*DagRef) Expandable {
+			return Literal([]any{TaskHandler("d", "t", listStrings)})
+		}, "value[0] is a *airflow.taskHandler, which is part of the Dag and not data"},
+		{"a TaskRef past the end of a slice that shares its array", func(d *DagRef) Expandable {
+			shared := []any{1, d.Task(listStrings, TaskSpec{TaskID: "first"})}
+			return Literal([]any{shared[:1], shared})
+		}, "value[1][1] is a *airflow.TaskRef"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			d := Dag("d")
+			in := tt.in(d)
+			assert.Contains(t, panicMessage(t, func() {
+				d.Task(takeAnyArg, Inputs(in), TaskSpec{TaskID: "x"})
+			}), tt.want)
+		})
+	}
+}

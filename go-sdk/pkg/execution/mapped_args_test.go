@@ -562,3 +562,15 @@ func TestMappedInstanceRefusesAListThatAnArrayCannotHold(t *testing.T) {
 		`Task argument "arg0": the list has 3 items, but [2]string holds exactly 2`,
 	)
 }
+
+func TestMappedInstanceRefusesAnIntegerAFloatWouldRound(t *testing.T) {
+	task := mappedTask(t, func(contexttest.Context, float64) error { return nil },
+		map[string]reflect.Type{"arg0": reflect.TypeFor[float64]()}, nil)
+
+	result, _ := mappedRun{
+		task: task, bindings: paramBindings("arg0"), shouldRetry: true,
+		replies: []sequenceReply{literalReply(lit("arg0", int64(9007199254740993)))},
+	}.run(t)
+
+	assertRetryTask(t, result, "the integer 9007199254740993 cannot be held exactly by float64")
+}

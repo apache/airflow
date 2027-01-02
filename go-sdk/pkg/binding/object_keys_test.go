@@ -19,10 +19,12 @@ package binding
 
 import (
 	"encoding/json"
+	"math"
 	"net/netip"
 	"reflect"
 	"testing"
 
+	"github.com/apache/airflow/go-sdk/internal/jsonvalue"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -286,13 +288,26 @@ func TestCheckElementMatchesKeysAsEncodingJSONDoes(t *testing.T) {
 		assert.Equal(t, "x", got.Src)
 		assert.NoError(t, CheckElement(decodeObject(t, raw), reflect.TypeFor[srcJob]()))
 	})
-	t.Run("a key fills the shallowest field that differs only in case", func(t *testing.T) {
-		raw := `{"Dst":"x"}`
-		var got dstOuter
-		require.NoError(t, json.Unmarshal([]byte(raw), &got))
-		assert.Equal(t, "x", got.Dst, "encoding/json fills the outer field, the shallower")
-		assert.NoError(t, CheckElement(decodeObject(t, raw), reflect.TypeFor[dstOuter]()))
-	})
+	t.Run(
+		"a key fills the field the decoder gives it, by depth or by field order",
+		func(t *testing.T) {
+			raw := `{"Dst":"x"}`
+			var got dstOuter
+			require.NoError(t, json.Unmarshal([]byte(raw), &got))
+			err := CheckElement(decodeObject(t, raw), reflect.TypeFor[dstOuter]())
+			if jsonvalue.FoldPrefersShallowest {
+				// The v2 decoder, the default from Go 1.27, fills the outer field, the shallower.
+				assert.Equal(t, "x", got.Dst)
+				assert.NoError(t, err)
+			} else {
+				// Go 1.25, or GOEXPERIMENT=nojsonv2, fills the embedded field, the first in field
+				// order, and leaves the required outer one empty.
+				assert.Equal(t, "x", got.D)
+				assert.Empty(t, got.Dst)
+				assert.ErrorContains(t, err, `the object has no key "dst" for field Dst of dstOuter`)
+			}
+		},
+	)
 	t.Run("between fields at one depth, a key fills the first", func(t *testing.T) {
 		raw := `{"Dst":"x"}`
 		var got twoFolded
@@ -309,4 +324,133 @@ func decodeObject(t *testing.T, raw string) map[string]any {
 	var object map[string]any
 	require.NoError(t, json.Unmarshal([]byte(raw), &object))
 	return object
+}
+
+type degrees struct {
+	C int `json:"°C"`
+}
+
+type degreePair struct {
+	P [2]int `json:"°P,omitempty"`
+}
+
+type quotedCount struct {
+	N int `json:"n,string"`
+}
+
+// TestCheckElementReadsTagNamesAsEncodingJSONDoes builds each object with json.Marshal, as a
+// producer writes it, so that the key is the one the running decoder uses for a tag name it may
+// ignore.
+func TestCheckElementReadsTagNamesAsEncodingJSONDoes(t *testing.T) {
+	t.Run("a field is found under the key encoding/json writes", func(t *testing.T) {
+		assert.NoError(t, CheckElement(marshalObject(t, degrees{C: 5}), reflect.TypeFor[degrees]()))
+	})
+	t.Run("an optional field under that key is still checked", func(t *testing.T) {
+		written := marshalObject(t, struct {
+			P []int `json:"°P,omitempty"`
+		}{P: []int{1, 2, 3}})
+		assert.ErrorContains(t, CheckElement(written, reflect.TypeFor[degreePair]()),
+			"the list has 3 items, but [2]int holds exactly 2")
+	})
+}
+
+func TestCheckElementCatchesWhatEncodingJSONDropsQuietly(t *testing.T) {
+	t.Run("the string null of a ,string field", func(t *testing.T) {
+		raw := `{"n":"null"}`
+		got := quotedCount{N: 7}
+		require.NoError(t, json.Unmarshal([]byte(raw), &got))
+		assert.Equal(t, 7, got.N, "encoding/json reads it as a null and leaves the field")
+		assert.ErrorContains(t, CheckElement(decodeObject(t, raw), reflect.TypeFor[quotedCount]()),
+			`key "n" is null, which field N of quotedCount cannot hold`)
+	})
+	t.Run("two keys that name one integer key", func(t *testing.T) {
+		raw := `{"1":"a","01":"b"}`
+		var got map[int]string
+		require.NoError(t, json.Unmarshal([]byte(raw), &got))
+		assert.Len(t, got, 1, "encoding/json keeps one of the two values")
+		assert.ErrorContains(
+			t,
+			CheckElement(decodeObject(t, raw), reflect.TypeFor[map[int]string]()),
+			`keys "01" and "1" are both 1 as a int key`,
+		)
+	})
+}
+
+func marshalObject(t *testing.T, v any) map[string]any {
+	t.Helper()
+	data, err := json.Marshal(v)
+	require.NoError(t, err)
+	return decodeObject(t, string(data))
+}
+
+func TestCheckElementRefusesAnIntegerAFloatWouldRound(t *testing.T) {
+	float32Type, float64Type := reflect.TypeFor[float32](), reflect.TypeFor[float64]()
+	tests := []struct {
+		name    string
+		value   any
+		target  reflect.Type
+		wantErr string
+	}{
+		{"2^24 into float32", int64(16777216), float32Type, ""},
+		{
+			"2^24+1 into float32",
+			int64(16777217),
+			float32Type,
+			"the integer 16777217 cannot be held exactly by float32",
+		},
+		{"2^53 into float64", int64(9007199254740992), float64Type, ""},
+		{
+			"2^53+1 into float64",
+			int64(9007199254740993),
+			float64Type,
+			"the integer 9007199254740993 cannot be held exactly by float64",
+		},
+		{
+			"-(2^53+1) into float64",
+			int64(-9007199254740993),
+			float64Type,
+			"the integer -9007199254740993 cannot be held exactly by float64",
+		},
+		{
+			"the largest uint64 into float64",
+			uint64(math.MaxUint64),
+			float64Type,
+			"the integer 18446744073709551615 cannot be held exactly by float64",
+		},
+		{"a json.Number of 2^53", json.Number("9007199254740992"), float64Type, ""},
+		{
+			"a json.Number of 2^53+1",
+			json.Number("9007199254740993"),
+			float64Type,
+			"the integer 9007199254740993 cannot be held exactly by float64",
+		},
+		{"a json.Number with an exponent", json.Number("1e20"), float64Type, ""},
+		{"a json.Number with a fraction", json.Number("1.5"), float64Type, ""},
+		{"a json.Number with a point", json.Number("9007199254740993.0"), float64Type, ""},
+		{"a float", 1.5, float64Type, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := CheckElement(tt.value, tt.target)
+			if tt.wantErr == "" {
+				assert.NoError(t, err)
+				return
+			}
+			assert.EqualError(t, err, tt.wantErr+"; declare an integer type")
+		})
+	}
+}
+
+type quoteCut struct {
+	F int `json:"a'b"`
+}
+
+// TestJSONFieldsKeysAFieldAsEncodingJSONWritesIt checks a tag name that v1 ignores and v2 cuts at
+// the quote, against the key json.Marshal writes on the decoder the test is built with.
+func TestJSONFieldsKeysAFieldAsEncodingJSONWritesIt(t *testing.T) {
+	written := marshalObject(t, quoteCut{})
+	require.Len(t, written, 1)
+	fields := jsonFields(reflect.TypeFor[quoteCut]())
+	require.Len(t, fields, 1)
+	assert.Contains(t, written, fields[0].key)
 }

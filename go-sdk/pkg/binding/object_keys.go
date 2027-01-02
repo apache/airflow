@@ -18,10 +18,15 @@
 package binding
 
 import (
+	"encoding/json"
 	"fmt"
+	"math/big"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
+
+	"github.com/apache/airflow/go-sdk/internal/jsonvalue"
 )
 
 // CheckElement returns an error when encoding/json would decode value into target with something
@@ -29,8 +34,13 @@ import (
 // type, as encoding/json does, through pointers, slices, arrays, maps and struct fields:
 //   - an object that leaves out the key of a field that is not tagged omitempty or omitzero, as
 //     Python fails a missing argument; a field that an embedded pointer promotes is optional;
-//   - a null where the type cannot hold nil, which encoding/json leaves at its zero value;
-//   - a list whose length is not an array's, which encoding/json pads or cuts.
+//   - a null where the type cannot hold nil, which encoding/json leaves at its zero value, and the
+//     string "null" for a field tagged ,string, which encoding/json reads as a null;
+//   - a list whose length is not an array's, which encoding/json pads or cuts;
+//   - an integer that a float32 or float64 cannot hold exactly, such as 9007199254740993 into a
+//     float64, which encoding/json rounds where Python keeps the int;
+//   - two keys that name one key of a map with integer keys, such as "1" and "01", of which
+//     encoding/json keeps one value.
 //
 // It stops at a type that decodes itself with UnmarshalJSON, and at an interface. A type that
 // decodes itself only with UnmarshalText takes a string, as encoding/json gives it one; it never
@@ -58,6 +68,45 @@ func CheckElement(value any, target reflect.Type) error {
 		return checkMap(value, target)
 	case reflect.Struct:
 		return checkObject(value, target)
+	case reflect.Float32, reflect.Float64:
+		return checkFloat(value, target)
+	}
+	return nil
+}
+
+// checkFloat returns an error for an integer that a float of type target cannot hold exactly, such
+// as 9007199254740993 into a float64, which encoding/json rounds where Python keeps the int.
+func checkFloat(value any, target reflect.Type) error {
+	var exact *big.Int
+	switch v := value.(type) {
+	case json.Number:
+		// A number with a point or an exponent is not an integer, and SetString refuses it.
+		n, ok := new(big.Int).SetString(v.String(), 10)
+		if !ok {
+			return nil
+		}
+		exact = n
+	default:
+		rv := reflect.ValueOf(value)
+		switch {
+		case rv.CanInt():
+			exact = big.NewInt(rv.Int())
+		case rv.CanUint():
+			exact = new(big.Int).SetUint64(rv.Uint())
+		default:
+			return nil
+		}
+	}
+	prec := uint(53)
+	if target.Kind() == reflect.Float32 {
+		prec = 24
+	}
+	if f, _ := new(big.Float).SetPrec(prec).SetInt(exact).Int(nil); f.Cmp(exact) != 0 {
+		return fmt.Errorf(
+			"the integer %s cannot be held exactly by %s; declare an integer type",
+			exact,
+			target,
+		)
 	}
 	return nil
 }
@@ -132,6 +181,9 @@ func checkMap(value any, target reflect.Type) error {
 		keys = append(keys, key)
 	}
 	slices.Sort(keys)
+	if err := checkIntegerKeys(keys, target.Key()); err != nil {
+		return err
+	}
 	elem := target.Elem()
 	for _, key := range keys {
 		if object[key] == nil {
@@ -148,6 +200,43 @@ func checkMap(value any, target reflect.Type) error {
 		if err := CheckElement(object[key], elem); err != nil {
 			return fmt.Errorf("the value of key %q: %w", key, err)
 		}
+	}
+	return nil
+}
+
+// checkIntegerKeys returns an error when two keys of an object name one key of a map with integer
+// keys, such as "1" and "01", since encoding/json keeps only one of their values.
+func checkIntegerKeys(keys []string, key reflect.Type) error {
+	if decodesText(key) {
+		return nil
+	}
+	seen := map[string]string{}
+	for _, k := range keys {
+		var number string
+		switch key.Kind() {
+		case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+			n, err := strconv.ParseInt(k, 10, 64)
+			if err != nil {
+				return nil // The decode refuses it.
+			}
+			number = strconv.FormatInt(n, 10)
+		case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64,
+			reflect.Uintptr:
+			n, err := strconv.ParseUint(k, 10, 64)
+			if err != nil {
+				return nil
+			}
+			number = strconv.FormatUint(n, 10)
+		default:
+			return nil
+		}
+		if other, ok := seen[number]; ok {
+			return fmt.Errorf(
+				"keys %q and %q are both %s as a %s key, and only one of their values is kept",
+				other, k, number, key,
+			)
+		}
+		seen[number] = k
 	}
 	return nil
 }
@@ -177,8 +266,13 @@ func checkObject(value any, target reflect.Type) error {
 			)
 		}
 		if i >= 0 {
-			byField[i] = append(byField[i], object[key])
-			if keyOf[i] == "" || object[key] == nil {
+			item := object[key]
+			// A ,string field reads the string "null" as a null.
+			if fields[i].quoted && item == "null" {
+				item = nil
+			}
+			byField[i] = append(byField[i], item)
+			if keyOf[i] == "" || item == nil {
 				keyOf[i] = key
 			}
 		}
@@ -217,8 +311,10 @@ type jsonField struct {
 	key, goName string
 	typ         reflect.Type
 	optional    bool
-	tagged      bool
-	depth       int
+	// quoted is a field tagged ,string whose type encoding/json writes as a quoted scalar.
+	quoted bool
+	tagged bool
+	depth  int
 	// index is the path of field indexes from the struct, which with depth orders the fields as
 	// encoding/json orders them.
 	index []int
@@ -266,6 +362,7 @@ func jsonFields(t reflect.Type) []jsonField {
 					continue
 				}
 				name, options, _ := strings.Cut(tag, ",")
+				name = jsonvalue.TagName(name)
 				ft := sf.Type
 				if ft.Name() == "" && ft.Kind() == reflect.Pointer {
 					ft = ft.Elem()
@@ -286,6 +383,8 @@ func jsonFields(t reflect.Type) []jsonField {
 					key: name, goName: sf.Name, typ: sf.Type, tagged: name != "", depth: l.depth,
 					index:    append(slices.Clone(l.index), i),
 					optional: l.optional || isOptionalField(options),
+					quoted: slices.Contains(strings.Split(options, ","), "string") &&
+						isQuotableKind(ft.Kind()),
 				}
 				if name == "" {
 					field.key = sf.Name
@@ -299,15 +398,26 @@ func jsonFields(t reflect.Type) []jsonField {
 		current, count = next, nextCount
 	}
 	fields := dominantFields(all)
-	// encoding/json gives a key that matches no field exactly to the first field whose name differs
-	// only in case, the shallowest first, then in field order.
+	// The order in which a key that names no field exactly finds one whose name differs only in
+	// case. It depends on the decoder: see jsonvalue.FoldPrefersShallowest.
 	slices.SortFunc(fields, func(a, b jsonField) int {
-		if a.depth != b.depth {
+		if jsonvalue.FoldPrefersShallowest && a.depth != b.depth {
 			return a.depth - b.depth
 		}
 		return slices.Compare(a.index, b.index)
 	})
 	return fields
+}
+
+// isQuotableKind reports a kind whose value a ,string tag writes as a quoted string.
+func isQuotableKind(k reflect.Kind) bool {
+	switch k {
+	case reflect.Bool, reflect.String, reflect.Float32, reflect.Float64,
+		reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
+		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
+		return true
+	}
+	return false
 }
 
 // dominantFields keeps, for each key, the field encoding/json fills: the shallowest, then the

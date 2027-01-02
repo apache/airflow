@@ -76,9 +76,12 @@ func (e *Entry[V]) UnmarshalJSON(data []byte) error {
 		return fmt.Errorf("airflow.Entry: the value of %q: %w", key, err)
 	}
 	// encoding/json leaves a missing key or a null at its zero value, where Python fails the call.
-	var raw any
-	if err := json.Unmarshal(pair[1], &raw); err == nil {
-		if err := binding.CheckElement(raw, reflect.TypeFor[V]()); err != nil {
+	// The numbers are read exactly, so that an integer a float V cannot hold is seen.
+	raw := json.NewDecoder(bytes.NewReader(pair[1]))
+	raw.UseNumber()
+	var element any
+	if err := raw.Decode(&element); err == nil {
+		if err := binding.CheckElement(element, reflect.TypeFor[V]()); err != nil {
 			return fmt.Errorf("airflow.Entry: the value of %q: %w", key, err)
 		}
 	}
@@ -288,11 +291,16 @@ func (z *ZipRef) FillValue(value any) *ZipRef {
 // still cover each combination once.
 //
 // An element that is a JSON object fills a struct parameter as encoding/json fills it, matching a
-// key to a field without regard to case. The instance fails when the object leaves out the key of
-// a field that is not tagged omitempty or omitzero, as Python fails a missing argument; for an
-// object of a literal, the method that adds the task panics. A field that an embedded pointer
-// promotes is optional, and a type with its own UnmarshalJSON method is not checked. A nil slice
-// or map literal expands as an empty one, as a task pushes it.
+// key to a field without regard to case. The check follows the encoding/json the bundle is built
+// with, v1 or the v2 that is the default from Go 1.27, in two ways: which of several fields that
+// differ only in case a key fills, and the key of a field whose tag name v1 treats as invalid,
+// such as json:"°C", which v1 writes under the Go name and v2 under the tag name. The instance
+// fails when the object leaves out the key of a field that is not tagged omitempty or omitzero, as
+// Python fails a missing argument; for an object of a literal, the method that adds the task
+// panics. A field that an embedded pointer promotes is optional, and a type with its own
+// UnmarshalJSON method is not checked. A whole number that a float parameter or field cannot hold
+// exactly fails the same way. A nil slice or map literal expands as an empty one, as a task pushes
+// it.
 //
 // A task whose result is a mapped task's passes it plainly, without Expand, to a parameter of
 // type [XComSequence], which reads the results of every instance.
