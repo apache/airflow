@@ -71,7 +71,8 @@ _CLOUDWATCH_HASH_LEN = 16
 # Reserve headroom for ``.trigger.<job_id>.log`` so a task's stream name stays a prefix
 # of its trigger streams even when the task log path itself is close to 512 characters.
 _CLOUDWATCH_MAX_BASE_LENGTH = 460
-_CLOUDWATCH_TRIGGER_SUFFIX_RE = re.compile(r"\.trigger\.\d+\.log$")
+# A ``<task log>.trigger.`` prefix, which lists a try's trigger streams, is split the same way.
+_CLOUDWATCH_TRIGGER_SUFFIX_RE = re.compile(r"\.trigger\.(?:\d+\.log)?$")
 
 
 def _shorten_stream_name(name: str, max_length: int) -> str:
@@ -469,7 +470,7 @@ class CloudWatchRemoteLogIO(LoggingMixin):  # noqa: D101
         self, relative_path: str, ti: RuntimeTI | None, *, tail_lines: int | None = None
     ) -> StreamingLogResponse:
         """
-        Read the stream at the path, or every stream under a path ending in ``/``.
+        Read the stream at the path, or every stream with a prefix ending in ``/`` or ``.``.
 
         For a task's log, also read its trigger's streams, which the path is a prefix of.
 
@@ -480,8 +481,8 @@ class CloudWatchRemoteLogIO(LoggingMixin):  # noqa: D101
         job = getattr(ti, "triggerer_job", None) if state == TaskInstanceState.DEFERRED else None
         job_id = job.id if job and job.is_alive() else None
         fallback_stream: str | None = None
-        if relative_path.endswith("/"):
-            # Read as a stream name, a directory would give a "No log stream found" notice as a log line.
+        if relative_path.endswith(("/", ".")):
+            # Read as a stream name, a prefix would give a "No log stream found" notice as a log line.
             # One that can't be listed raises, as the S3 reader does.
             names = self._list_log_stream_names(relative_path)
         elif ti is None or (state == TaskInstanceState.RUNNING and getattr(ti, "next_method", None) is None):
