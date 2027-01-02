@@ -2808,13 +2808,13 @@ class TriggerRunner:
                 # Only the first case should invoke on_kill(): a paused watcher may resume, or
                 # another triggerer may already run it again, so its external work must survive.
                 #
-                # For timeout, raise immediately without calling on_kill().
-                if timeout := timeout_after:
-                    timeout = timeout.replace(tzinfo=timezone.utc) if not timeout.tzinfo else timeout
-                    if timeout < timezone.utcnow():
-                        await self.log.aerror("Trigger cancelled due to timeout")
-                        span.set_status(Status(StatusCode.ERROR), description=str(e))
-                        raise
+                # check_trigger_timeouts clears trigger_id once timeout_after passes, so a timed
+                # out trigger is cancelled with _USER_ACTION_CANCEL_MSG too. Check reassignment
+                # and pause before the timeout branch so dropping a trigger stays a non-error
+                # info path, and check the timeout before user action so a timeout never runs
+                # on_kill().
+                if (timeout := timeout_after) and not timeout.tzinfo:
+                    timeout = timeout.replace(tzinfo=timezone.utc)
                 if e.args and e.args[0] == _REASSIGNED_CANCEL_MSG:
                     await self.log.ainfo(
                         "Trigger reassigned to another triggerer, dropping it without on_kill", name=name
@@ -2823,6 +2823,10 @@ class TriggerRunner:
                     await self.log.ainfo(
                         "Trigger paused or unassigned, dropping it without on_kill", name=name
                     )
+                elif timeout and timeout < timezone.utcnow():
+                    await self.log.aerror("Trigger cancelled due to timeout")
+                    span.set_status(Status(StatusCode.ERROR), description=str(e))
+                    raise
                 elif e.args and e.args[0] == _USER_ACTION_CANCEL_MSG:
                     await self.log.ainfo("Trigger cancelled by user action, invoking on_kill", name=name)
                     try:
