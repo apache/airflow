@@ -407,16 +407,18 @@ def _get_new_task_ids(
     dag_id: str,
     run_id: str,
     session: Session,
+    dag_bag: DBDagBag | None = None,
 ) -> list[str]:
     """
     Get task ids for newly added tasks in the latest DAG version.
 
-    This is a read-only operation that compares the current DAG version
-    with the latest DAG version to identify new tasks.
+    This is a read-only operation that compares the run's existing task
+    instances with the latest DAG version to identify new tasks.
 
     :param dag_id: The dag_id for the DAG
     :param run_id: The run_id for the DAG run
     :param session: SQLAlchemy session
+    :param dag_bag: Optional DBDagBag used to load the latest DAG version
     :return: List of task IDs for newly added tasks
     """
     from airflow.models.dagrun import DagRun
@@ -425,21 +427,24 @@ def _get_new_task_ids(
     if not dag_run:
         raise ValueError(f"DagRun with run_id '{run_id}' not found")
 
-    scheduler_dagbag = DBDagBag(load_op_links=False)
+    scheduler_dagbag = dag_bag if dag_bag is not None else DBDagBag(load_op_links=False)
     latest_dag = scheduler_dagbag.get_latest_version_of_dag(dag_id, session=session)
 
     if not latest_dag:
         raise ValueError(f"Latest DAG version for '{dag_id}' not found")
 
-    # Use created_dag_version_id directly to get the DAG version the run was
-    # originally created with. We cannot use get_dag_for_run here because it
-    # falls back to the latest version when bundle_version is not set (e.g.
-    # LocalDagBundle), which would make current_dag == latest_dag and the diff
-    # always empty.
-    current_dag = None
-    if dag_run.created_dag_version_id:
-        current_dag = scheduler_dagbag.get_dag(version_id=dag_run.created_dag_version_id, session=session)
-    new_task_ids = set(latest_dag.task_ids) - set(current_dag.task_ids) if current_dag else set()
+    existing_task_ids = set(
+        session.scalars(
+            select(TaskInstance.task_id)
+            .where(
+                TaskInstance.dag_id == dag_id,
+                TaskInstance.run_id == run_id,
+                or_(TaskInstance.state.is_(None), TaskInstance.state != TaskInstanceState.REMOVED),
+            )
+            .distinct()
+        )
+    )
+    new_task_ids = set(latest_dag.task_ids) - existing_task_ids
 
     return list(new_task_ids)
 

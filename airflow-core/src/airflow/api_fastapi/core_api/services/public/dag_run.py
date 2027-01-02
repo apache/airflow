@@ -37,7 +37,6 @@ from airflow.api_fastapi.auth.managers.models.base_user import BaseUser
 from airflow.api_fastapi.common.dagbag import (
     DagBagDep,
     get_dag_for_run,
-    get_latest_version_of_dag,
     resolve_run_on_latest_version,
 )
 from airflow.api_fastapi.common.db.task_instances import eager_load_task_instance_for_validation
@@ -66,7 +65,7 @@ from airflow.models.task_coordinates import (
     enclosing_loop,
     public_map_index_expression,
 )
-from airflow.models.taskinstance import TaskInstance
+from airflow.models.taskinstance import TaskInstance, _get_new_task_ids
 from airflow.models.xcom import XCOM_RETURN_KEY, XComModel, xcom_entity
 from airflow.utils.session import create_session_async
 from airflow.utils.state import State, TaskInstanceState
@@ -111,19 +110,7 @@ def dry_run_clear_dag_run(
     only_new: bool,
 ) -> list[Any]:
     if only_new:
-        # ``dag.clear(only_new=True, dry_run=True)`` returns nothing when
-        # ``created_dag_version_id`` is None (e.g. LocalDagBundle), so derive new
-        # tasks from TI existence instead.
-        latest_dag = get_latest_version_of_dag(dag_bag, dag_id, session)
-        existing_task_ids = set(
-            session.scalars(
-                select(TaskInstance.task_id).where(
-                    TaskInstance.dag_id == dag_id,
-                    TaskInstance.run_id == dag_run_id,
-                )
-            ).all()
-        )
-        new_task_ids = sorted(set(latest_dag.task_ids) - existing_task_ids)
+        new_task_ids = sorted(_get_new_task_ids(dag_id, dag_run_id, session, dag_bag=dag_bag))
         return [NewTaskResponse(task_id=task_id, task_display_name=task_id) for task_id in new_task_ids]
 
     ti_query = eager_load_task_instance_for_validation(select(TaskInstance))
