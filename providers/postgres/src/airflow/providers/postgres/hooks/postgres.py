@@ -21,6 +21,7 @@ import os
 import re
 from collections.abc import Callable, Iterable, Mapping
 from contextlib import closing
+from contextvars import ContextVar
 from copy import deepcopy
 from functools import cached_property
 from typing import TYPE_CHECKING, Any, Literal, NoReturn, Protocol, TypeAlias, cast, overload
@@ -65,6 +66,8 @@ DictCursor: type | None = _psycopg2_extras.DictCursor if _psycopg2_extras else N
 NamedTupleCursor: type | None = _psycopg2_extras.NamedTupleCursor if _psycopg2_extras else None
 RealDictCursor: type | None = _psycopg2_extras.RealDictCursor if _psycopg2_extras else None
 execute_values: Callable[..., Any] | None = _psycopg2_extras.execute_values if _psycopg2_extras else None
+
+_ARRAY_FIELD_INDICES: ContextVar[frozenset[int]] = ContextVar("_ARRAY_FIELD_INDICES", default=frozenset())
 
 
 _IDENTIFIER_PART = r'"(?:[^"]|"")+"|[^".]+'
@@ -582,6 +585,16 @@ class PostgresHook(DbApiHook):
                 return cell
         return cell
 
+    @classmethod
+    def _serialize_cells(cls, row, conn=None):
+        array_indices = _ARRAY_FIELD_INDICES.get()
+        if not array_indices or not USE_PSYCOPG3:
+            return super()._serialize_cells(row, conn)
+        return tuple(
+            cell if idx in array_indices and isinstance(cell, list) else cls._serialize_cell(cell, conn)
+            for idx, cell in enumerate(row)
+        )
+
     @staticmethod
     def _serialize_cell(cell: object, conn: Any | None = None) -> Any:
         if USE_PSYCOPG3:
@@ -784,6 +797,7 @@ class PostgresHook(DbApiHook):
         executemany=False,
         fast_executemany=False,
         autocommit=False,
+        array_fields: str | Iterable[str] | None = None,
         **kwargs,
     ):
         """
@@ -812,7 +826,26 @@ class PostgresHook(DbApiHook):
             implementation from ``DbApiHook.insert_rows``.
         :param autocommit: What to set the connection's autocommit setting to
             before executing the query.
+        :param array_fields: Column names whose list values should be passed through
+            unchanged on psycopg3 (for PostgreSQL array columns) instead of being
+            wrapped in ``psycopg.types.json.Json``. Requires ``target_fields``.
+            Has no effect on psycopg2, where list values are already passed through
+            unchanged for driver adaptation.
         """
+        if isinstance(array_fields, str):
+            array_fields = (array_fields,)
+        array_field_set = set(array_fields) if array_fields is not None else set()
+        if array_field_set:
+            target_fields = tuple(target_fields) if target_fields is not None else ()
+            if not target_fields:
+                raise ValueError("array_fields requires target_fields to be specified.")
+            unknown_fields = sorted(array_field_set.difference(target_fields))
+            if unknown_fields:
+                raise ValueError(f"array_fields contains columns not in target_fields: {unknown_fields}")
+            array_indices = frozenset(idx for idx, col in enumerate(target_fields) if col in array_field_set)
+        else:
+            array_indices = frozenset()
+
         # psycopg3's executemany already uses pipelining, so use default implementation
         # Only override for psycopg2 with fast_executemany to use execute_values
         if USE_PSYCOPG3 and fast_executemany:
@@ -824,16 +857,20 @@ class PostgresHook(DbApiHook):
             # Reset to default format in case a previous fast_executemany call failed
             self._insert_statement_format = "INSERT INTO {} {} VALUES ({})"
 
-            return super().insert_rows(
-                table,
-                rows,
-                target_fields=target_fields,
-                commit_every=commit_every,
-                replace=replace,
-                executemany=executemany,
-                autocommit=autocommit,
-                **kwargs,
-            )
+            token = _ARRAY_FIELD_INDICES.set(array_indices)
+            try:
+                return super().insert_rows(
+                    table,
+                    rows,
+                    target_fields=target_fields,
+                    commit_every=commit_every,
+                    replace=replace,
+                    executemany=executemany,
+                    autocommit=autocommit,
+                    **kwargs,
+                )
+            finally:
+                _ARRAY_FIELD_INDICES.reset(token)
 
         # if fast_executemany is enabled with psycopg2, use optimized execute_values from psycopg
         if execute_values is None:
@@ -884,6 +921,7 @@ class PostgresHook(DbApiHook):
         *,
         fast_executemany: bool = False,
         autocommit: bool = False,
+        array_fields: str | Iterable[str] | None = None,
     ) -> None:
         """
         Upsert rows into a PostgreSQL table using ``ON CONFLICT``.
@@ -899,6 +937,11 @@ class PostgresHook(DbApiHook):
         :param fast_executemany: Use ``psycopg2.extras.execute_batch`` for improved
             batch performance.
         :param autocommit: Connection autocommit setting.
+        :param array_fields: Column names whose list values should be passed through
+            unchanged on psycopg3 (for PostgreSQL array columns) instead of being
+            wrapped in ``psycopg.types.json.Json``. Requires ``target_fields``.
+            Has no effect on psycopg2, where list values are already passed through
+            unchanged for driver adaptation.
         """
         return self.insert_rows(
             table=table,
@@ -910,4 +953,5 @@ class PostgresHook(DbApiHook):
             replace=True,
             fast_executemany=fast_executemany,
             autocommit=autocommit,
+            array_fields=array_fields,
         )
