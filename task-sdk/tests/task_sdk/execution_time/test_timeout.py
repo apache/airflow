@@ -19,13 +19,14 @@ from __future__ import annotations
 import contextlib
 import os
 import signal
+import time
 from unittest import mock
 
 import pytest
 from structlog.typing import FilteringBoundLogger
 
 from airflow.sdk.exceptions import AirflowTaskTimeout
-from airflow.sdk.execution_time.timeout import TimeoutPosix
+from airflow.sdk.execution_time.timeout import _MIN_ITIMER_SECONDS, TimeoutPosix
 
 requires_sigalrm = pytest.mark.skipif(
     not hasattr(signal, "SIGALRM"), reason="SIGALRM not supported on this platform"
@@ -203,3 +204,187 @@ class TestTimeoutPosix:
             assert TimeoutPosix.has_timed_out() is False
 
         assert TimeoutPosix.has_timed_out() is False
+
+    def test_nested_timeout_restores_previous_handler_and_remaining_timer(self):
+        sigalrm = getattr(signal, "SIGALRM", 14)
+        itimer_real = getattr(signal, "ITIMER_REAL", 0)
+        outer = TimeoutPosix(seconds=20, error_message="outer")
+        inner = TimeoutPosix(seconds=5, error_message="inner")
+        original_handler = mock.sentinel.original_handler
+
+        with (
+            mock.patch.object(signal, "SIGALRM", sigalrm, create=True),
+            mock.patch.object(signal, "ITIMER_REAL", itimer_real, create=True),
+            mock.patch(
+                "signal.signal",
+                side_effect=[
+                    original_handler,
+                    outer.handle_timeout,
+                    inner.handle_timeout,
+                    outer.handle_timeout,
+                ],
+            ) as mock_signal,
+            mock.patch(
+                "signal.setitimer",
+                side_effect=[
+                    (0.0, 0.0),
+                    (12.0, 0.0),
+                    (0.0, 0.0),
+                    (0.0, 0.0),
+                    (0.0, 0.0),
+                ],
+                create=True,
+            ) as mock_setitimer,
+            mock.patch("time.monotonic", side_effect=[100.0, 108.0, 110.5, 111.0]),
+        ):
+            with outer:
+                with inner:
+                    pass
+
+        assert mock_signal.call_args_list == [
+            mock.call(sigalrm, outer.handle_timeout),
+            mock.call(sigalrm, inner.handle_timeout),
+            mock.call(sigalrm, outer.handle_timeout),
+            mock.call(sigalrm, original_handler),
+        ]
+        assert mock_setitimer.call_args_list == [
+            mock.call(itimer_real, 20),
+            mock.call(itimer_real, 5),
+            mock.call(itimer_real, 0),
+            mock.call(itimer_real, pytest.approx(9.5)),
+            mock.call(itimer_real, 0),
+        ]
+
+    def test_nested_timeout_does_not_extend_shorter_outer_timer(self):
+        sigalrm = getattr(signal, "SIGALRM", 14)
+        itimer_real = getattr(signal, "ITIMER_REAL", 0)
+        outer_handler = mock.sentinel.outer_handler
+
+        with (
+            mock.patch.object(signal, "SIGALRM", sigalrm, create=True),
+            mock.patch.object(signal, "ITIMER_REAL", itimer_real, create=True),
+            mock.patch("signal.signal", return_value=outer_handler),
+            mock.patch(
+                "signal.setitimer",
+                side_effect=[
+                    (2.0, 0.0),
+                    (0.0, 0.0),
+                    (0.0, 0.0),
+                    (0.0, 0.0),
+                ],
+                create=True,
+            ) as mock_setitimer,
+            mock.patch("time.monotonic", side_effect=[10.0, 10.5]),
+        ):
+            with TimeoutPosix(seconds=30, error_message="inner"):
+                pass
+
+        assert mock_setitimer.call_args_list == [
+            mock.call(itimer_real, 30),
+            mock.call(itimer_real, 2.0),
+            mock.call(itimer_real, 0),
+            mock.call(itimer_real, pytest.approx(1.5)),
+        ]
+
+    def test_nested_timeout_arms_minimum_delay_when_outer_deadline_already_elapsed(self):
+        sigalrm = getattr(signal, "SIGALRM", 14)
+        itimer_real = getattr(signal, "ITIMER_REAL", 0)
+        outer_handler = mock.sentinel.outer_handler
+
+        with (
+            mock.patch.object(signal, "SIGALRM", sigalrm, create=True),
+            mock.patch.object(signal, "ITIMER_REAL", itimer_real, create=True),
+            mock.patch("signal.signal", return_value=outer_handler),
+            mock.patch(
+                "signal.setitimer",
+                side_effect=[
+                    (1.5, 0.0),
+                    (0.0, 0.0),
+                    (0.0, 0.0),
+                ],
+                create=True,
+            ) as mock_setitimer,
+            mock.patch("time.monotonic", side_effect=[10.0, 13.0]),
+        ):
+            with TimeoutPosix(seconds=1, error_message="inner"):
+                pass
+
+        assert mock_setitimer.call_args_list == [
+            mock.call(itimer_real, 1),
+            mock.call(itimer_real, 0),
+            mock.call(itimer_real, _MIN_ITIMER_SECONDS),
+        ]
+
+    def test_nested_timeout_preserves_previous_interval(self):
+        sigalrm = getattr(signal, "SIGALRM", 14)
+        itimer_real = getattr(signal, "ITIMER_REAL", 0)
+        outer_handler = mock.sentinel.outer_handler
+
+        with (
+            mock.patch.object(signal, "SIGALRM", sigalrm, create=True),
+            mock.patch.object(signal, "ITIMER_REAL", itimer_real, create=True),
+            mock.patch("signal.signal", return_value=outer_handler),
+            mock.patch(
+                "signal.setitimer",
+                side_effect=[
+                    (5.0, 1.5),
+                    (0.0, 0.0),
+                    (0.0, 0.0),
+                ],
+                create=True,
+            ) as mock_setitimer,
+            mock.patch("time.monotonic", side_effect=[50.0, 51.0]),
+        ):
+            with TimeoutPosix(seconds=2, error_message="inner"):
+                pass
+
+        assert mock_setitimer.call_args_list == [
+            mock.call(itimer_real, 2),
+            mock.call(itimer_real, 0),
+            mock.call(itimer_real, pytest.approx(4.0), 1.5),
+        ]
+
+    def test_setitimer_failure_restores_previous_signal_handler(self):
+        sigalrm = getattr(signal, "SIGALRM", 14)
+        itimer_real = getattr(signal, "ITIMER_REAL", 0)
+        outer_handler = mock.sentinel.outer_handler
+
+        with (
+            mock.patch.object(signal, "SIGALRM", sigalrm, create=True),
+            mock.patch.object(signal, "ITIMER_REAL", itimer_real, create=True),
+            mock.patch("signal.signal", return_value=outer_handler) as mock_signal,
+            mock.patch("signal.setitimer", side_effect=AttributeError("setitimer missing"), create=True),
+        ):
+            tp = TimeoutPosix(seconds=5)
+            tp.log = mock.MagicMock()
+            with tp:
+                pass
+
+            assert tp._timeout_supported is False
+
+        assert mock_signal.call_args_list == [
+            mock.call(sigalrm, tp.handle_timeout),
+            mock.call(sigalrm, outer_handler),
+        ]
+
+    @requires_sigalrm
+    def test_outer_timeout_still_fires_after_nested_timeout_exits(self):
+        def run_with_nested_timeout():
+            with TimeoutPosix(seconds=0.3, error_message="outer"):
+                with TimeoutPosix(seconds=5, error_message="inner"):
+                    pass
+                time.sleep(1.5)
+
+        with pytest.raises(AirflowTaskTimeout, match="outer"):
+            run_with_nested_timeout()
+
+    @requires_sigalrm
+    def test_timeout_restores_previous_sigalrm_handler(self):
+        custom_handler = mock.MagicMock()
+        previous = signal.signal(signal.SIGALRM, custom_handler)
+        try:
+            with TimeoutPosix(seconds=5):
+                assert signal.getsignal(signal.SIGALRM) != custom_handler
+            assert signal.getsignal(signal.SIGALRM) is custom_handler
+        finally:
+            signal.signal(signal.SIGALRM, previous)
