@@ -108,7 +108,7 @@ SECRETS_TO_SKIP_MASKING = {"airflow"}
 # "APIKey" -> "API_Key". Applied before lowercasing so multi-word sensitive field names
 # (``private_key``, ``connection_string``...) also match camelCase keys.
 _CAMEL_LOWER_UPPER_RE = re.compile(r"([a-z0-9])([A-Z])")
-_CAMEL_ACRONYM_RE = re.compile(r"([A-Z]+)([A-Z][a-z])")
+_CAMEL_ACRONYM_RE = re.compile(r"([A-Z])(?=[A-Z][a-z])")
 _NON_WORD_RE = re.compile(r"\W+")
 
 
@@ -621,7 +621,7 @@ class SecretsMasker(logging.Filter):
         if isinstance(name, str) and self.hide_sensitive_var_conn_fields:
             name = name.strip()
             normalized = _NON_WORD_RE.sub("_", name.lower())
-            split = _CAMEL_ACRONYM_RE.sub(r"\1_\2", _CAMEL_LOWER_UPPER_RE.sub(r"\1_\2", name))
+            split = _CAMEL_ACRONYM_RE.sub(r"\1_", _CAMEL_LOWER_UPPER_RE.sub(r"\1_\2", name))
             split = _NON_WORD_RE.sub("_", split.lower())
             if any(form.rsplit("__", 1)[-1] in DEFAULT_SENSITIVE_FIELD_NAMES for form in (normalized, split)):
                 return True

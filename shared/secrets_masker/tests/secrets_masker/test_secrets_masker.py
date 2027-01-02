@@ -892,6 +892,7 @@ class TestShouldHideValueForKey:
             ("accessToken", True),
             ("oauth2Token", True),
             ("proxyPassword", True),
+            ("PRIVATEKey", True),
             # camelCase keys that do not contain a sensitive field stay visible.
             ("primaryKey", False),
             ("connectionTimeout", False),
