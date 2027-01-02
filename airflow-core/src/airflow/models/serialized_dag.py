@@ -657,6 +657,18 @@ class SerializedDagModel(Base):
         }
 
     @classmethod
+    def _has_task_instances(cls, dag_version_id: UUID, *, session: Session) -> bool:
+        return bool(
+            session.scalar(
+                select(
+                    exists().where(
+                        TaskInstance.dag_version_id == dag_version_id,
+                    )
+                )
+            )
+        )
+
+    @classmethod
     @provide_session
     def write_dag(
         cls,
@@ -761,13 +773,32 @@ class SerializedDagModel(Base):
 
         new_dag_hash = cls.hash(dag.data)
 
+        has_task_instances: bool = False
+        preserve_dag_version = False
         if serialized_dag_hash == new_dag_hash and dag_version and dag_version.bundle_name == bundle_name:
-            # Reuse the structural version with the latest bundle metadata. Existing runs
-            # keep their execution bundle pinned separately in DagRun.bundle_version.
             bundle_metadata_changed = (
                 dag_version.bundle_version != bundle_version or dag_version.version_data != version_data
             )
-            if bundle_metadata_changed:
+            if not bundle_metadata_changed:
+                if deadline_rows_updated:
+                    return True
+                log.debug("Serialized DAG (%s) is unchanged. Skipping writing to DB", dag.dag_id)
+                return False
+
+            # Preserve referenced versions so existing runs keep their commit/manifest and
+            # bundle_version lookups stay resolvable; unreferenced versions still refresh
+            # in place to avoid version inflation on unrun commits.
+            has_task_instances = cls._has_task_instances(dag_version.id, session=session)
+            has_dag_runs = not has_task_instances and bool(
+                session.scalar(
+                    select(
+                        exists().where(
+                            DagRun.created_dag_version_id == dag_version.id,
+                        )
+                    )
+                )
+            )
+            if not has_task_instances and not has_dag_runs:
                 dag_version.bundle_version = bundle_version
                 dag_version.version_data = version_data
                 session.merge(dag_version)
@@ -777,28 +808,14 @@ class SerializedDagModel(Base):
                     dag_source_code=dag_source_code,
                     session=session,
                 )
-            if deadline_rows_updated or bundle_metadata_changed:
-                # A write occurred — a deadline alert row update and/or a bundle
-                # metadata refresh — so report True so callers know the DB changed.
                 return True
-            log.debug("Serialized DAG (%s) is unchanged. Skipping writing to DB", dag.dag_id)
-            return False
+            preserve_dag_version = True
+        elif dag_version:
+            has_task_instances = cls._has_task_instances(dag_version.id, session=session)
 
-        has_task_instances: bool = False
-        if dag_version:
-            has_task_instances = bool(
-                session.scalar(
-                    select(
-                        exists().where(
-                            # Using dag_id filter to speed up query via the composite index.
-                            TaskInstance.dag_id == dag.dag_id,
-                            TaskInstance.dag_version_id == dag_version.id,
-                        )
-                    )
-                )
-            )
-
-        if dag_version and not has_task_instances:
+        # preserve_dag_version prevents a DagRun-only reference (no TaskInstance rows)
+        # from falling into this in-place UPDATE branch.
+        if dag_version and not has_task_instances and not preserve_dag_version:
             # This is for dynamic DAGs that the hashes changes often. We should update
             # the serialized dag, the dag_version and the dag_code instead of a new version
             # if the dag_version is not associated with any task instances
