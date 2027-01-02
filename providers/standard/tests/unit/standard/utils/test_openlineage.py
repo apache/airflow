@@ -38,6 +38,18 @@ OL_LISTENER_PATH = f"{OL_PROVIDER_PATH}.plugins.listener"
 IMPORTLIB_VERSION = "importlib.metadata.version"
 
 
+def _has_job_type_macros() -> bool:
+    try:
+        from airflow.providers.openlineage.plugins.macros import lineage_job_type  # noqa: F401
+    except ImportError:
+        return False
+    return True
+
+
+# The openlineage extra has no lower bound, so the installed release can predate these macros.
+HAS_JOB_TYPE_MACROS = _has_job_type_macros()
+
+
 @patch(f"{OL_LISTENER_PATH}.get_openlineage_listener", autospec=True)
 @patch(f"{OL_CONF_PATH}.is_disabled", autospec=True)
 def test_is_openlineage_provider_accessible(mock_is_disabled, mock_get_listener):
@@ -88,6 +100,7 @@ def _mock_ol_parent_info():
     }
 
 
+@pytest.mark.skipif(not HAS_JOB_TYPE_MACROS, reason="Needs a newer openlineage provider")
 @pytest.mark.parametrize(
     "root_job_type",
     [
@@ -181,8 +194,8 @@ def test_get_openlineage_parent_info_without_job_type_macros(
     """Test that job types are skipped when the OpenLineage provider doesn't have job type macros."""
     from airflow.providers.openlineage.plugins import macros
 
-    monkeypatch.delattr(macros, "lineage_job_type")
-    monkeypatch.delattr(macros, "lineage_root_job_type")
+    monkeypatch.delattr(macros, "lineage_job_type", raising=False)
+    monkeypatch.delattr(macros, "lineage_root_job_type", raising=False)
 
     result = _get_openlineage_parent_info(sentinel.ti)
 
@@ -224,6 +237,8 @@ def test_get_openlineage_parent_info_version_check(provider_version, should_rais
             with pytest.raises(AirflowOptionalProviderFeatureException, match=expected_err):
                 _get_openlineage_parent_info(ti)
         else:
+            if not HAS_JOB_TYPE_MACROS:
+                pytest.skip("Needs a newer openlineage provider")
             # When version is sufficient, mock all macros to allow execution
             with (
                 patch(f"{OL_MACROS_PATH}.lineage_run_id", return_value="run-id", autospec=True),

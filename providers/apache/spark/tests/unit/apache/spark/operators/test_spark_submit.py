@@ -44,6 +44,22 @@ from tests_common.test_utils.version_compat import AIRFLOW_V_3_0_PLUS, AIRFLOW_V
 DEFAULT_DATE = timezone.datetime(2017, 1, 1)
 
 
+def _has_spark_injection() -> bool:
+    try:
+        from airflow.providers.openlineage.utils.spark import (  # noqa: F401
+            inject_transport_information_into_emr_serverless_properties,
+        )
+    except ImportError:
+        return False
+    return True
+
+
+# common.compat turns the injection off for openlineage releases that predate any of its helpers.
+needs_openlineage_injection = pytest.mark.skipif(
+    not _has_spark_injection(), reason="Needs a newer openlineage provider"
+)
+
+
 class TestSparkSubmitOperator:
     _config = {
         "conf": {"parquet.compression": "SNAPPY"},
@@ -299,6 +315,7 @@ class TestSparkSubmitOperator:
         assert task.env_vars == "env_vars"
         assert task.properties_file == "properties_file"
 
+    @needs_openlineage_injection
     @mock.patch.object(SparkSubmitOperator, "_get_hook", autospec=True)
     @mock.patch("airflow.providers.openlineage.utils.spark.get_openlineage_listener", autospec=True)
     def test_inject_simple_openlineage_config_to_spark(self, mock_get_openlineage_listener, mock_get_hook):
@@ -344,6 +361,7 @@ class TestSparkSubmitOperator:
             "spark.openlineage.transport.headers.X-OpenLineage-Custom-Header": "airflow",
         }
 
+    @needs_openlineage_injection
     @mock.patch.object(SparkSubmitOperator, "_get_hook", autospec=True)
     @mock.patch("airflow.providers.openlineage.utils.spark.get_openlineage_listener", autospec=True)
     def test_inject_composite_openlineage_config_to_spark(self, mock_get_openlineage_listener, mock_get_hook):
@@ -424,6 +442,7 @@ class TestSparkSubmitOperator:
             "spark.openlineage.transport.transports.test2.timeoutInMillis": "5000",
         }
 
+    @needs_openlineage_injection
     @mock.patch.object(SparkSubmitOperator, "_get_hook", autospec=True)
     @mock.patch("airflow.providers.openlineage.utils.spark.get_openlineage_listener", autospec=True)
     def test_inject_openlineage_composite_config_wrong_transport_to_spark(
@@ -457,6 +476,7 @@ class TestSparkSubmitOperator:
             "parquet.compression": "SNAPPY",
         }
 
+    @needs_openlineage_injection
     @mock.patch.object(SparkSubmitOperator, "_get_hook", autospec=True)
     @mock.patch("airflow.providers.openlineage.utils.spark.get_openlineage_listener", autospec=True)
     def test_inject_openlineage_simple_config_wrong_transport_to_spark(

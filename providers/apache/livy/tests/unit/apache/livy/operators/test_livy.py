@@ -39,6 +39,22 @@ GET_BATCH = {"appId": APP_ID}
 LOG_RESPONSE = {"total": 3, "log": ["first_line", "second_line", "third_line"]}
 
 
+def _has_spark_injection() -> bool:
+    try:
+        from airflow.providers.openlineage.utils.spark import (  # noqa: F401
+            inject_transport_information_into_emr_serverless_properties,
+        )
+    except ImportError:
+        return False
+    return True
+
+
+# common.compat turns the injection off for openlineage releases that predate any of its helpers.
+needs_openlineage_injection = pytest.mark.skipif(
+    not _has_spark_injection(), reason="Needs a newer openlineage provider"
+)
+
+
 class TestLivyOperator:
     @pytest.fixture(autouse=True)
     def setup_connections(self, create_connection_without_db):
@@ -464,6 +480,7 @@ class TestLivyOperator:
         mock_delete.assert_called_once_with(ANY, BATCH_ID)
         self.mock_context["ti"].xcom_push.assert_not_called()
 
+    @needs_openlineage_injection
     @patch.object(LivyOperator, "hook", spec=LivyHook)
     @patch("airflow.providers.openlineage.utils.spark.get_openlineage_listener", autospec=True)
     def test_inject_simple_openlineage_config_to_spark(self, mock_get_openlineage_listener, mock_hook):
@@ -512,6 +529,7 @@ class TestLivyOperator:
             "spark.openlineage.transport.headers.X-OpenLineage-Custom-Header": "airflow",
         }
 
+    @needs_openlineage_injection
     @patch.object(LivyOperator, "hook", spec=LivyHook)
     @patch("airflow.providers.apache.livy.hooks.livy.LivyAsyncHook.get_batch_state", autospec=True)
     @patch("airflow.providers.openlineage.utils.spark.get_openlineage_listener", autospec=True)
@@ -607,6 +625,7 @@ class TestLivyOperator:
             "spark.openlineage.transport.transports.test2.timeoutInMillis": "5000",
         }
 
+    @needs_openlineage_injection
     @patch.object(LivyOperator, "hook", spec=LivyHook)
     @patch("airflow.providers.apache.livy.hooks.livy.LivyAsyncHook.get_batch_state", autospec=True)
     @patch("airflow.providers.openlineage.utils.spark.get_openlineage_listener", autospec=True)
@@ -642,6 +661,7 @@ class TestLivyOperator:
             )
         assert operator.spark_params["conf"] == {}
 
+    @needs_openlineage_injection
     @patch.object(LivyOperator, "hook", spec=LivyHook)
     @patch("airflow.providers.apache.livy.hooks.livy.LivyAsyncHook.get_batch_state", autospec=True)
     @patch("airflow.providers.openlineage.utils.spark.get_openlineage_listener", autospec=True)

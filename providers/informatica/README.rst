@@ -54,8 +54,8 @@ Requirements
 PIP package                                 Version required
 ==========================================  ==================
 ``apache-airflow``                          ``>=3.0.0``
-``apache-airflow-providers-common-compat``  ``>=1.12.0``
-``apache-airflow-providers-http``           ``>=4.13.2``
+``apache-airflow-providers-common-compat``  ``>=1.13.1``
+``apache-airflow-providers-http``           ``>=5.2.0``
 ``sqlglot``                                 ``>=30.0.0``
 ==========================================  ==================
 
