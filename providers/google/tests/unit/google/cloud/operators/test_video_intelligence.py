@@ -19,6 +19,7 @@ from __future__ import annotations
 
 from unittest import mock
 
+import pytest
 from google.api_core.gapic_v1.method import DEFAULT
 from google.cloud.videointelligence_v1 import AnnotateVideoResponse, Feature
 
@@ -35,17 +36,20 @@ CONFIG = {"encoding": "LINEAR16"}
 AUDIO = {"uri": "gs://bucket/object"}
 
 INPUT_URI = "gs://test-bucket//test-video.mp4"
+OUTPUT_URI = "gs://test-bucket/output.json"
 
 
+@pytest.mark.parametrize("output_uri", [None, OUTPUT_URI], ids=["no_output_uri", "with_output_uri"])
 class TestCloudVideoIntelligenceOperators:
     @mock.patch("airflow.providers.google.cloud.operators.video_intelligence.CloudVideoIntelligenceHook")
-    def test_detect_video_labels_green_path(self, mock_hook):
+    def test_detect_video_labels_green_path(self, mock_hook, output_uri):
         mocked_operation = mock.Mock()
         mocked_operation.result = mock.Mock(return_value=AnnotateVideoResponse(annotation_results=[]))
         mock_hook.return_value.annotate_video.return_value = mocked_operation
 
         CloudVideoIntelligenceDetectVideoLabelsOperator(
             input_uri=INPUT_URI,
+            output_uri=output_uri,
             task_id="id",
             gcp_conn_id=GCP_CONN_ID,
             impersonation_chain=IMPERSONATION_CHAIN,
@@ -57,6 +61,7 @@ class TestCloudVideoIntelligenceOperators:
         )
         mock_hook.return_value.annotate_video.assert_called_once_with(
             input_uri=INPUT_URI,
+            output_uri=output_uri,
             features=[Feature.LABEL_DETECTION],
             input_content=None,
             video_context=None,
@@ -66,13 +71,14 @@ class TestCloudVideoIntelligenceOperators:
         )
 
     @mock.patch("airflow.providers.google.cloud.operators.video_intelligence.CloudVideoIntelligenceHook")
-    def test_detect_video_explicit_content_green_path(self, mock_hook):
+    def test_detect_video_explicit_content_green_path(self, mock_hook, output_uri):
         mocked_operation = mock.Mock()
         mocked_operation.result = mock.Mock(return_value=AnnotateVideoResponse(annotation_results=[]))
         mock_hook.return_value.annotate_video.return_value = mocked_operation
 
         CloudVideoIntelligenceDetectVideoExplicitContentOperator(
             input_uri=INPUT_URI,
+            output_uri=output_uri,
             task_id="id",
             gcp_conn_id=GCP_CONN_ID,
             impersonation_chain=IMPERSONATION_CHAIN,
@@ -84,6 +90,7 @@ class TestCloudVideoIntelligenceOperators:
         )
         mock_hook.return_value.annotate_video.assert_called_once_with(
             input_uri=INPUT_URI,
+            output_uri=output_uri,
             features=[Feature.EXPLICIT_CONTENT_DETECTION],
             input_content=None,
             video_context=None,
@@ -93,13 +100,14 @@ class TestCloudVideoIntelligenceOperators:
         )
 
     @mock.patch("airflow.providers.google.cloud.operators.video_intelligence.CloudVideoIntelligenceHook")
-    def test_detect_video_shots_green_path(self, mock_hook):
+    def test_detect_video_shots_green_path(self, mock_hook, output_uri):
         mocked_operation = mock.Mock()
         mocked_operation.result = mock.Mock(return_value=AnnotateVideoResponse(annotation_results=[]))
         mock_hook.return_value.annotate_video.return_value = mocked_operation
 
         CloudVideoIntelligenceDetectVideoShotsOperator(
             input_uri=INPUT_URI,
+            output_uri=output_uri,
             task_id="id",
             gcp_conn_id=GCP_CONN_ID,
             impersonation_chain=IMPERSONATION_CHAIN,
@@ -111,6 +119,7 @@ class TestCloudVideoIntelligenceOperators:
         )
         mock_hook.return_value.annotate_video.assert_called_once_with(
             input_uri=INPUT_URI,
+            output_uri=output_uri,
             features=[Feature.SHOT_CHANGE_DETECTION],
             input_content=None,
             video_context=None,
