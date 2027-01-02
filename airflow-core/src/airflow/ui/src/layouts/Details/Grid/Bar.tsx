@@ -33,13 +33,15 @@ import {
 } from "./useGridRunsWithVersionFlags";
 
 type Props = {
+  readonly isComparison?: boolean;
   readonly max: number;
   readonly onClick?: () => void;
+  readonly onCompare?: (() => void) | undefined;
   readonly run: GridRunWithVersionFlags;
   readonly showVersionIndicatorMode?: VersionIndicatorOptions;
 };
 
-export const Bar = ({ max, onClick, run, showVersionIndicatorMode }: Props) => {
+export const Bar = ({ isComparison, max, onClick, onCompare, run, showVersionIndicatorMode }: Props) => {
   const { dagId = "", runId } = useParams();
   const [searchParams] = useSearchParams();
 
@@ -48,8 +50,23 @@ export const Bar = ({ max, onClick, run, showVersionIndicatorMode }: Props) => {
   return (
     <Box
       bg={isSelected ? "brand.emphasized" : undefined}
+      data-comparison={isComparison}
       data-run-id={run.run_id}
       data-selected={isSelected}
+      onClickCapture={(event) => {
+        if (
+          onCompare &&
+          event.shiftKey &&
+          event.button === 0 &&
+          !event.altKey &&
+          !event.ctrlKey &&
+          !event.metaKey
+        ) {
+          event.preventDefault();
+          event.stopPropagation();
+          onCompare();
+        }
+      }}
       position="relative"
       transition="background-color 0.2s"
     >

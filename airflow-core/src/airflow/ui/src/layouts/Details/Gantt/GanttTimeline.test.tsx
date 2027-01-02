@@ -20,7 +20,7 @@ import type { PropsWithChildren, RefObject } from "react";
 import { createRef } from "react";
 
 import { act, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { assert, afterEach, describe, expect, it, vi } from "vitest";
 
 import { ROW_HEIGHT } from "src/layouts/Details/Grid/constants";
 import type { GridTask } from "src/layouts/Details/Grid/utils";
@@ -585,4 +585,26 @@ describe("GanttTimeline segment bars", () => {
 
     expect(document.querySelectorAll("[data-pinned-pass]")).toHaveLength(0);
   });
+});
+
+it("draws the comparison interval below the selected run without adding another navigation target", () => {
+  const comparisonSpans = new Map<
+    string,
+    { duration: number; selectedDuration: number; x: [number, number] }
+  >([["task_1", { duration: 300_000, selectedDuration: 600_000, x: [MIN_MS, MIN_MS + 300_000] }]]);
+  const { container } = render(
+    <GanttTimeline
+      {...defaultProps}
+      comparisonSpans={comparisonSpans}
+      rowSegments={[[buildSegment("ti", MIN_MS, MAX_MS)]]}
+      scrollContainerRef={makeScrollRef()}
+    />,
+    { wrapper: TestWrapper },
+  );
+
+  const bar = container.querySelector('[data-task-id="task_1"] [title]');
+
+  assert.isNotNull(bar);
+  expect(getComputedStyleOf(bar).width).toBe("50%");
+  expect(screen.getAllByRole("link")).toHaveLength(1);
 });

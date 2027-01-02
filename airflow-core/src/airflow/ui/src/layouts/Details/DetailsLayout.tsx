@@ -107,6 +107,15 @@ export const DetailsLayout = ({ error }: Props) => {
   const { limit: storedLimit, setLimit } = useDagRunsLimit(dagId);
   const [dagView, setDagView] = useLocalStorage<DagView>(DEFAULT_DAG_VIEW_KEY, "grid");
   const effectiveDagView = !runId && dagView === "gantt" ? "grid" : dagView;
+  const [comparison, setComparison] = useState<{ dag: string; primary: string; reference: string }>();
+  const runComparison = runId
+    ? {
+        onChange: (reference: string | undefined) => {
+          setComparison(reference ? { dag: dagId, primary: runId, reference } : undefined);
+        },
+        runId: comparison?.dag === dagId && comparison.primary === runId ? comparison.reference : undefined,
+      }
+    : undefined;
   const panelButtonsRef = useRef<HTMLDivElement>(null);
   const panelButtonsWidth = useContainerWidth(panelButtonsRef);
   const limit = getEffectiveLimit(storedLimit, panelButtonsWidth, effectiveDagView === "gantt");
@@ -327,6 +336,7 @@ export const DetailsLayout = ({ error }: Props) => {
                         w="100%"
                       >
                         <Grid
+                          comparison={runComparison}
                           dagRunState={dagRunStateFilter}
                           limit={limit}
                           offset={offset}
@@ -342,6 +352,7 @@ export const DetailsLayout = ({ error }: Props) => {
                           triggeringUser={triggeringUserFilter}
                         />
                         <Gantt
+                          comparison={runComparison}
                           dagRunState={dagRunStateFilter}
                           limit={limit}
                           offset={offset}

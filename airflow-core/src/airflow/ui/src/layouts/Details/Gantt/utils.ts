@@ -274,7 +274,7 @@ export const computeGanttTimeRangeMs = ({
   selectedRun,
   selectedTimezone,
 }: {
-  ganttItems: Array<GanttDataItem>;
+  ganttItems: Array<Pick<GanttDataItem, "x">>;
   selectedRun?: GridRunsResponse;
   selectedTimezone: string;
 }): { maxMs: number; minMs: number } => {
