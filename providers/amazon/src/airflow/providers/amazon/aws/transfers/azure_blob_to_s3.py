@@ -155,12 +155,10 @@ class AzureBlobStorageToS3Operator(BaseOperator):
             bucket_name, prefix = S3Hook.parse_s3_url(self.dest_s3_key)
             # look for the bucket and the prefix to avoid look into
             # parent directories/keys
-            existing_files = s3_hook.list_keys(bucket_name, prefix=prefix)
-            # in case that no files exists, return an empty array to avoid errors
-            existing_files = existing_files or []
-            # remove the prefix for the existing files to allow the match
-            existing_files = [file.replace(f"{prefix}/", "", 1) for file in existing_files]
-            files = sorted(set(files) - set(existing_files))
+            existing_keys = set(s3_hook.list_keys(bucket_name, prefix=prefix) or [])
+            # compare the keys the files would be uploaded to, so that the match does not depend on
+            # whether dest_s3_key has a prefix or ends with a slash
+            files = sorted(file for file in set(files) if os.path.join(prefix, file) not in existing_keys)
 
         if files:
             for file in files:
