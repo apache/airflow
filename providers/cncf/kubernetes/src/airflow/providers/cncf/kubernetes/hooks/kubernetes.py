@@ -1157,6 +1157,23 @@ class AsyncKubernetesHook(KubernetesHook):
                     raise
 
     @generic_api_retry
+    async def delete_secret(self, name: str, namespace: str):
+        """
+        Delete a Kubernetes Secret.
+
+        :param name: Name of the secret.
+        :param namespace: Namespace of the secret.
+        """
+        async with self.get_conn() as connection:
+            try:
+                v1_api = async_client.CoreV1Api(connection)
+                await v1_api.delete_namespaced_secret(name=name, namespace=namespace)
+            except async_client.ApiException as e:
+                # If the secret is already deleted
+                if str(e.status) != "404":
+                    raise
+
+    @generic_api_retry
     async def read_logs(
         self, name: str, namespace: str, container_name: str | None = None, since_seconds: int | None = None
     ) -> list[str]:

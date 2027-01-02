@@ -87,7 +87,9 @@ deployment commonly needs these permissions:
 
 ``pods/exec`` is needed when an operator uses exec-based functionality, such as
 retrieving XCom from the sidecar container. ``events`` access is used to read
-Kubernetes events for diagnostics.
+Kubernetes events for diagnostics. When ``KubernetesPodOperator`` uses
+``connection_secrets``, it also creates and deletes the generated secrets, so grant
+``create`` and ``delete`` on ``secrets`` in the pod's namespace.
 
 Existing Pod exec permissions
 -----------------------------

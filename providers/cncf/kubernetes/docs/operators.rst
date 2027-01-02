@@ -462,6 +462,30 @@ to see and describe PODs in Kubernetes. Instead, pass your secrets via native Ku
 use Connections and Variables from Airflow. For the latter, you need to have ``apache-airflow`` package
 installed in your image in the same version as Airflow you run your Kubernetes Pod Operator from).
 
+To expose an Airflow connection to the pod as a Kubernetes secret, pass a
+:class:`~airflow.providers.cncf.kubernetes.secret.KubernetesConnectionSecret` in ``connection_secrets``.
+Before the pod is launched, the operator reads the connection and creates a Kubernetes secret containing
+the connection URI. The pod references that secret like any other :class:`~airflow.providers.cncf.kubernetes.secret.Secret`,
+and the operator deletes the generated secret when the pod finishes or the task is killed. Creating and
+deleting the secret requires permissions for ``secrets`` in the pod's namespace.
+
+.. code-block:: python
+
+    from airflow.providers.cncf.kubernetes.operators.pod import KubernetesPodOperator
+    from airflow.providers.cncf.kubernetes.secret import KubernetesConnectionSecret
+
+    KubernetesPodOperator(
+        task_id="query_database",
+        image="my-database-client-image",
+        connection_secrets=[
+            KubernetesConnectionSecret(
+                deploy_type="env",
+                deploy_target="DATABASE_URI",
+                conn_id="my_postgres_connection",
+            )
+        ],
+    )
+
 Reference
 ^^^^^^^^^
 For further information, look at:

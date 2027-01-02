@@ -889,6 +889,126 @@ class TestKubernetesPodTrigger:
         )
 
     @pytest.mark.skipif(
+        not AIRFLOW_V_3_3_PLUS,
+        reason="Triggerer invokes on_kill for user kills only on Airflow 3.3+",
+    )
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("on_kill_action", ["delete_pod", "keep_pod"])
+    @mock.patch(f"{TRIGGER_PATH}.hook", spec=AsyncKubernetesHook)
+    async def test_on_kill_deletes_connection_secrets(self, mock_hook, on_kill_action):
+        trigger = KubernetesPodTrigger(
+            pod_name=POD_NAME,
+            pod_namespace=NAMESPACE,
+            base_container_name=BASE_CONTAINER_NAME,
+            trigger_start_time=TRIGGER_START_TIME,
+            schedule_timeout=STARTUP_TIMEOUT_SECS,
+            on_kill_action=on_kill_action,
+            on_finish_action="delete_pod",
+            trigger_kwargs={
+                "_connection_secrets": [
+                    {"namespace": NAMESPACE, "name": "secret-a"},
+                    {"namespace": NAMESPACE, "name": "secret-b"},
+                ]
+            },
+        )
+
+        await trigger.on_kill()
+
+        mock_hook.delete_secret.assert_has_awaits(
+            [
+                mock.call(name="secret-a", namespace=NAMESPACE),
+                mock.call(name="secret-b", namespace=NAMESPACE),
+            ]
+        )
+        assert "_connection_secrets" not in trigger.trigger_kwargs
+
+    @pytest.mark.skipif(
+        not AIRFLOW_V_3_3_PLUS,
+        reason="Triggerer invokes on_kill for user kills only on Airflow 3.3+",
+    )
+    @pytest.mark.asyncio
+    @mock.patch(f"{TRIGGER_PATH}.hook", spec=AsyncKubernetesHook)
+    async def test_on_kill_continues_when_connection_secret_deletion_fails(self, mock_hook):
+        mock_hook.delete_secret.side_effect = RuntimeError("boom")
+        trigger = KubernetesPodTrigger(
+            pod_name=POD_NAME,
+            pod_namespace=NAMESPACE,
+            base_container_name=BASE_CONTAINER_NAME,
+            trigger_start_time=TRIGGER_START_TIME,
+            schedule_timeout=STARTUP_TIMEOUT_SECS,
+            on_kill_action="delete_pod",
+            on_finish_action="delete_pod",
+            trigger_kwargs={"_connection_secrets": [{"namespace": NAMESPACE, "name": "secret-a"}]},
+        )
+
+        await trigger.on_kill()
+
+        mock_hook.delete_secret.assert_awaited_once_with(name="secret-a", namespace=NAMESPACE)
+        mock_hook.delete_pod.assert_awaited_once_with(
+            name=POD_NAME,
+            namespace=NAMESPACE,
+            grace_period_seconds=None,
+        )
+
+    @pytest.mark.asyncio
+    @mock.patch("airflow.providers.cncf.kubernetes.triggers.pod.AIRFLOW_V_3_3_PLUS", False)
+    @mock.patch(
+        f"{TRIGGER_PATH}.safe_to_cancel",
+        new_callable=mock.AsyncMock,
+        spec=KubernetesPodTrigger.safe_to_cancel,
+        return_value=True,
+    )
+    @mock.patch(f"{TRIGGER_PATH}.hook", spec=AsyncKubernetesHook)
+    async def test_cleanup_deletes_connection_secrets_when_safe_to_cancel(
+        self, mock_hook, mock_safe_to_cancel
+    ):
+        trigger = KubernetesPodTrigger(
+            pod_name=POD_NAME,
+            pod_namespace=NAMESPACE,
+            base_container_name=BASE_CONTAINER_NAME,
+            trigger_start_time=TRIGGER_START_TIME,
+            schedule_timeout=STARTUP_TIMEOUT_SECS,
+            on_kill_action="keep_pod",
+            on_finish_action="delete_pod",
+            trigger_kwargs={"_connection_secrets": [{"namespace": NAMESPACE, "name": "secret-a"}]},
+        )
+
+        await trigger.cleanup()
+
+        mock_hook.delete_secret.assert_awaited_once_with(name="secret-a", namespace=NAMESPACE)
+        mock_hook.delete_pod.assert_not_called()
+        mock_hook.close.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    @mock.patch("airflow.providers.cncf.kubernetes.triggers.pod.AIRFLOW_V_3_3_PLUS", False)
+    @mock.patch(
+        f"{TRIGGER_PATH}.safe_to_cancel",
+        new_callable=mock.AsyncMock,
+        spec=KubernetesPodTrigger.safe_to_cancel,
+        return_value=False,
+    )
+    @mock.patch(f"{TRIGGER_PATH}.hook", spec=AsyncKubernetesHook)
+    async def test_cleanup_keeps_connection_secrets_during_triggerer_restart(
+        self, mock_hook, mock_safe_to_cancel
+    ):
+        trigger = KubernetesPodTrigger(
+            pod_name=POD_NAME,
+            pod_namespace=NAMESPACE,
+            base_container_name=BASE_CONTAINER_NAME,
+            trigger_start_time=TRIGGER_START_TIME,
+            schedule_timeout=STARTUP_TIMEOUT_SECS,
+            on_kill_action="delete_pod",
+            on_finish_action="delete_pod",
+            trigger_kwargs={"_connection_secrets": [{"namespace": NAMESPACE, "name": "secret-a"}]},
+        )
+
+        await trigger.cleanup()
+
+        mock_hook.delete_secret.assert_not_called()
+        mock_hook.delete_pod.assert_not_called()
+        mock_hook.close.assert_awaited_once()
+
+    @pytest.mark.skipif(
         AIRFLOW_V_3_3_PLUS,
         reason="Legacy cleanup path runs only on Airflow < 3.3",
     )

@@ -514,6 +514,17 @@ class KubernetesPodTrigger(BaseTrigger):
         task_state = await self.get_task_state()
         return task_state != TaskInstanceState.DEFERRED
 
+    async def _delete_connection_secrets(self) -> None:
+        """Delete the Kubernetes secrets created from Airflow connections for this task."""
+        connection_secrets = self.trigger_kwargs.pop("_connection_secrets", None) or []
+        for item in connection_secrets:
+            namespace = item["namespace"]
+            name = item["name"]
+            try:
+                await self.hook.delete_secret(name=name, namespace=namespace)
+            except Exception:
+                self.log.exception("Unable to delete Kubernetes secret %s generated from a connection", name)
+
     async def on_kill(self) -> None:
         """
         Delete the pod when the trigger is cancelled by a user action.
@@ -524,6 +535,8 @@ class KubernetesPodTrigger(BaseTrigger):
         if self._fired_event:
             self.log.debug("Skipping on_kill since an event has already been fired.")
             return
+
+        await self._delete_connection_secrets()
 
         if self.on_kill_action == OnKillAction.KEEP_POD:
             self.log.debug("Skipping on_kill since on_kill_action is set to %r.", self.on_kill_action.value)
@@ -562,12 +575,6 @@ class KubernetesPodTrigger(BaseTrigger):
                 self.log.debug("Skipping cleanup since an event has already been fired.")
                 return
 
-            if self.on_kill_action == OnKillAction.KEEP_POD:
-                self.log.debug(
-                    "Skipping cleanup since on_kill_action is set to %r.", self.on_kill_action.value
-                )
-                return
-
             try:
                 safe = await self.safe_to_cancel()
             except Exception:
@@ -580,6 +587,14 @@ class KubernetesPodTrigger(BaseTrigger):
             if not safe:
                 self.log.debug(
                     "Skipping cleanup since the task is still in deferred state (likely a triggerer restart)."
+                )
+                return
+
+            await self._delete_connection_secrets()
+
+            if self.on_kill_action == OnKillAction.KEEP_POD:
+                self.log.debug(
+                    "Skipping pod deletion since on_kill_action is set to %r.", self.on_kill_action.value
                 )
                 return
 
