@@ -567,7 +567,7 @@ class TestLocalFileBackend:
     def test_should_read_json_connection_from_env(self, tmp_path):
         path = tmp_path / "testfile.env"
         path.write_text(
-            'CONN_A={"conn_type": "postgres", "host": "host_a", "password": "pass=word", '
+            'CONN_A=  {"conn_type": "postgres", "host": "host_a", "password": "pass=word", '
             '"extra": "{\\"key\\": \\"value\\"}"}'
         )
         backend = LocalFilesystemBackend(connections_file_path=os.fspath(path))
