@@ -40,6 +40,7 @@ from airflow.utils.log.file_task_handler import FileTaskHandler
 from airflow.utils.log.trigger_log import get_trigger_log_dir, get_trigger_log_rotated_mark_path
 from airflow.utils.log.trigger_log_reader import (
     _get_jobs_on_live_hosts,
+    _get_killed_triggerer_jobs,
     _get_triggerer_job_ends,
     _get_triggerer_job_ids,
     read_trigger_logs,
@@ -150,6 +151,14 @@ def triggerer_job_ends():
 def jobs_on_live_hosts():
     with mock.patch.object(
         trigger_log_reader, "_get_jobs_on_live_hosts", autospec=True, return_value={}
+    ) as jobs:
+        yield jobs
+
+
+@pytest.fixture(autouse=True)
+def killed_triggerer_jobs():
+    with mock.patch.object(
+        trigger_log_reader, "_get_killed_triggerer_jobs", autospec=True, return_value=set()
     ) as jobs:
         yield jobs
 
@@ -924,6 +933,203 @@ def test_live_jobs_and_the_last_job_to_stop_on_each_host_a_live_triggerer_runs_o
     # A live job that no longer holds the watcher, as after a pause or a takeover, still serves its files.
     assert found == {restarted.id: "trig-a", killed.id: "trig-a", alive_elsewhere.id: "trig-b"}
     session.rollback()
+
+
+@pytest.mark.db_test
+def test_killed_triggerer_jobs_are_those_without_end_date_on_hosts_with_no_live_triggerer(session):
+    now = timezone.utcnow()
+
+    def add_job(hostname, seconds_ago, *, job_type="TriggererJob", state=JobState.RUNNING, end_date=None):
+        job = Job(job_type=job_type, hostname=hostname, state=state, end_date=end_date)
+        job.latest_heartbeat = now - datetime.timedelta(seconds=seconds_ago)
+        session.add(job)
+        session.flush()
+        return job
+
+    restarted = add_job("trig-a", 0)
+    killed_same_host = add_job("trig-a", 60)
+    killed_dead_host = add_job("trig-b", 60)
+    graceful_dead_host = add_job(
+        "trig-b", 60, state=JobState.SUCCESS, end_date=now - datetime.timedelta(seconds=60)
+    )
+    killed_host_with_scheduler = add_job("trig-c", 60)
+    add_job("trig-c", 0, job_type="SchedulerJob")
+    killed_no_host = add_job(None, 60)
+    live_no_host = add_job(None, 0)
+
+    found = _get_killed_triggerer_jobs(
+        [
+            job.id
+            for job in (
+                restarted,
+                killed_same_host,
+                killed_dead_host,
+                graceful_dead_host,
+                killed_host_with_scheduler,
+                killed_no_host,
+                live_no_host,
+            )
+        ],
+        session=session,
+    )
+
+    assert found == {killed_dead_host.id, killed_host_with_scheduler.id, killed_no_host.id}
+    assert _get_killed_triggerer_jobs([], session=session) == set()
+    session.rollback()
+
+
+@pytest.mark.usefixtures("base_log_folder")
+def test_watcher_after_takeover_warns_that_killed_triggerers_last_lines_may_be_missing(
+    fetch, no_remote, triggerer_jobs, killed_triggerer_jobs
+):
+    # Job 3 on trig-a was killed after uploading part of its log; job 4 on trig-b took over.
+    # Unrelated killed job 2 never logged for this watcher and must not be reported.
+    triggerer_jobs.return_value = [4, 3, 2]
+    killed_triggerer_jobs.return_value = {3, 2}
+    no_remote.side_effect = _remote({f"{_dir(3)}/trigger.log": [_line(1, "job 3 stored")]})
+    fetch.side_effect = [_live(_line(5, "job 4 live")), _response(404, ""), _response(404, "")]
+
+    messages = _read((4, "trig-b"))
+
+    assert _events(messages) == [
+        "job 3 stored",
+        "job 4 live",
+        "Last lines of triggerer job 3 may be missing: it stopped unexpectedly.",
+    ]
+    killed_triggerer_jobs.assert_called_once_with([3], session=mock.ANY)
+
+
+@pytest.mark.parametrize("kind", [TriggerKind.ASSET_WATCHER, TriggerKind.TASK, TriggerKind.CALLBACK])
+@pytest.mark.usefixtures("base_log_folder")
+@conf_vars({("triggerer", "triggerer_health_check_threshold"): "30"})
+def test_killed_owner_past_late_window_warns_lines_may_be_missing(
+    fetch, no_remote, task_trigger, triggerer_jobs, killed_triggerer_jobs, kind
+):
+    context = {"dag_run": {"dag_run_id": "r"}}
+    callback = mock.Mock(spec=Callback, id="0199", data={"dag_id": "d", "kwargs": {"context": context}})
+    owner = (3, "trig-a")
+    trigger = task_trigger(owner) if kind == TriggerKind.TASK else _trigger(7, owner, kind, callback=callback)
+    trigger.is_owner_alive.return_value = False
+    trigger.triggerer_job.latest_heartbeat = timezone.utcnow() - datetime.timedelta(seconds=305)
+    triggerer_jobs.return_value = [3]
+    killed_triggerer_jobs.return_value = {3}
+    stored_path = (
+        f"{TRY_LOG}.trigger.3.log"
+        if kind == TriggerKind.TASK
+        else "triggerer_callbacks/d/r/0199/callback.log"
+        if kind == TriggerKind.CALLBACK
+        else f"{_dir(3)}/trigger.log"
+    )
+    no_remote.side_effect = _remote({stored_path: [_line(1, "before kill")]})
+
+    messages = _read(trigger=trigger)
+
+    fetch.assert_not_called()
+    assert _events(messages) == [
+        "before kill",
+        "Last lines of triggerer job 3 may be missing: it stopped unexpectedly.",
+    ]
+
+
+@pytest.mark.usefixtures("base_log_folder")
+@mock.patch.object(
+    trigger_log_reader, "get_remote_task_log", autospec=True, return_value=mock.Mock(spec=object)
+)
+@conf_vars({("triggerer", "triggerer_health_check_threshold"): "30"})
+def test_killed_watcher_owner_with_no_remote_logs_reports_killed_notice_once(
+    _get_remote, no_remote, triggerer_jobs, killed_triggerer_jobs
+):
+    trigger = _trigger(7, (3, "trig-a"))
+    trigger.is_owner_alive.return_value = False
+    trigger.triggerer_job.latest_heartbeat = timezone.utcnow() - datetime.timedelta(seconds=305)
+    triggerer_jobs.return_value = [3]
+    killed_triggerer_jobs.return_value = {3}
+
+    messages = _read(trigger=trigger)
+
+    assert _events(messages) == [
+        "No logs found.",
+        "Last lines of triggerer job 3 may be missing: it stopped unexpectedly.",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("kind", "streaming"),
+    [
+        pytest.param(TriggerKind.ASSET_WATCHER, False, id="watcher"),
+        pytest.param(TriggerKind.TASK, False, id="task-file-store"),
+        pytest.param(TriggerKind.TASK, True, id="task-streaming-store"),
+        pytest.param(TriggerKind.CALLBACK, False, id="callback"),
+    ],
+)
+@pytest.mark.usefixtures("base_log_folder")
+def test_cleanly_stopped_owner_with_stored_log_does_not_query_killed_jobs(
+    no_remote, task_trigger, triggerer_jobs, killed_triggerer_jobs, kind, streaming
+):
+    data = {"dag_id": "d", "kwargs": {"context": {"dag_run": {"dag_run_id": "r"}}}}
+    callback = mock.Mock(spec=Callback, id="0199", data=data)
+    trigger = task_trigger(None) if kind == TriggerKind.TASK else _trigger(7, None, kind, callback=callback)
+    trigger.triggerer_job = mock.Mock(spec=Job, id=3, hostname="trig-a", end_date=_at(10))
+    triggerer_jobs.return_value = [3]
+    stored_path, line = (
+        (f"{TRY_LOG}.trigger.3.log", _task_line(1, "owner stored"))
+        if kind == TriggerKind.TASK
+        else ("triggerer_callbacks/d/r/0199/callback.log", _line(1, "owner stored"))
+        if kind == TriggerKind.CALLBACK
+        else (f"{_dir(3)}/trigger.log", _line(1, "owner stored"))
+    )
+    no_remote.side_effect = _remote({stored_path: [line]})
+
+    with mock.patch.object(
+        trigger_log_reader, "_is_remote_handler_streaming", autospec=True, return_value=streaming
+    ):
+        messages = _read(trigger=trigger)
+
+    assert _events(messages) == ["owner stored"]
+    killed_triggerer_jobs.assert_not_called()
+
+
+@pytest.mark.usefixtures("base_log_folder")
+@conf_vars({("triggerer", "triggerer_health_check_threshold"): "30"})
+def test_late_killed_owner_does_not_duplicate_unreachable_log_server_notice(
+    fetch, no_remote, triggerer_jobs, killed_triggerer_jobs
+):
+    trigger = _trigger(7, (3, "trig-a"))
+    trigger.is_owner_alive.return_value = False
+    trigger.triggerer_job.latest_heartbeat = timezone.utcnow() - datetime.timedelta(seconds=60)
+    triggerer_jobs.return_value = [3]
+    killed_triggerer_jobs.return_value = {3}
+    fetch.side_effect = requests.exceptions.ConnectionError("refused")
+    no_remote.side_effect = _remote({f"{_dir(3)}/trigger.log": [_line(1, "stored")]})
+
+    messages = _read(trigger=trigger)
+
+    assert _events(messages) == [
+        "stored",
+        f"Could not read {_url(f'{_dir(3)}/trigger.log')}: refused",
+    ]
+
+
+@pytest.mark.usefixtures("base_log_folder")
+@pytest.mark.parametrize("streaming", [False, True], ids=["file-store", "streaming-store"])
+def test_task_trigger_after_takeover_warns_that_killed_triggerers_last_lines_may_be_missing(
+    fetch, no_remote, task_trigger, triggerer_jobs, killed_triggerer_jobs, streaming
+):
+    triggerer_jobs.return_value = [4, 3]
+    killed_triggerer_jobs.return_value = {3}
+    no_remote.side_effect = _remote({f"{TRY_LOG}.trigger.3.log": [_task_line(1, "job 3 stored")]})
+    fetch.return_value = _live(_task_line(5, "job 4 live"))
+
+    with mock.patch.object(
+        trigger_log_reader, "_is_remote_handler_streaming", autospec=True, return_value=streaming
+    ):
+        messages = _read(trigger=task_trigger((4, "trig-b")))
+
+    assert _events(messages) == [
+        "job 3 stored",
+        "job 4 live",
+        "Last lines of triggerer job 3 may be missing: it stopped unexpectedly.",
+    ]
 
 
 @pytest.mark.usefixtures("base_log_folder")
