@@ -597,6 +597,52 @@ A complete example
 ``ts-sdk/example/src/native.ts`` uses all of the above in one Dag: a task group, a fan-in, a condition, a
 multi-way branch, order-only dependencies and a triggered Dag run.
 
+Generating Dags from data
+~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A Dag is an ordinary object, so the entry module can build any number of them, for example one per entry of a
+configuration file. Read the file relative to the bundle with ``import.meta.url``, which points at the deployed
+``.min.mjs`` file:
+
+.. code-block:: typescript
+
+    import { existsSync, readFileSync } from "node:fs";
+
+    import { Bundle, Dag } from "@apache-airflow/ts-sdk";
+    import { load } from "js-yaml";
+
+    function loadDags(): Dag[] {
+      const path = new URL("dags.yaml", import.meta.url);
+      if (!existsSync(path)) {
+        return [];
+      }
+      const file = load(readFileSync(path, "utf-8")) as { dags?: { dag_id: string; greeting: string }[] };
+      return (file.dags ?? []).map(({ dag_id, greeting }) => {
+        const dag = new Dag(dag_id, { queue: "typescript" });
+        dag.task("greet", async () => greeting);
+        return dag;
+      });
+    }
+
+    const bundle = new Bundle();
+    bundle.register(...loadDags());
+    await bundle.serve();
+
+Deploy ``dags.yaml`` in the same folder as the bundle. The Dag processor runs the bundle on every parse, and
+the worker runs it for every task. Both read the file each time, so you can change the Dags by editing only the
+file, with no rebuild. A new or changed Dag shows up at the next parse. A Dag removed from the file can stay in
+the Dag list a little longer, until the Dag processor marks it stale (see
+:ref:`[dag_processor] stale_dag_threshold <config:dag_processor__stale_dag_threshold>`). Changing only a value
+a task uses, such as ``greeting``, keeps the same Dag version, but tasks that start after the change use the
+new value.
+
+``airflow-ts-pack`` also runs the bundle, from the output directory, and fails if it serves no Dags. So if the
+file isn't there at build time, a bundle that only generates Dags won't build: put a copy of the file in the
+output directory first, or register another Dag in the same bundle. ``js-yaml``, like any library the entry
+module imports, is built into the bundle, so the deployed folder needs no ``node_modules``.
+
+``ts-sdk/example/src/dynamic.ts`` builds one Dag per entry of a ``dags.yaml`` file.
+
 .. _typescript-sdk/stub-tasks:
 
 Implementing stub tasks of a Python Dag
