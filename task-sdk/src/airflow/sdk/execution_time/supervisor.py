@@ -3076,13 +3076,20 @@ def process_log_messages_from_subprocess(
         if exc := event.pop("exception", None):
             event["error_detail"] = exc
 
+        # A non-Python task can send "self", which conflicts with structlog's bound log method.
+        if "self" in event:
+            key = "_self"
+            while key in event:
+                key = "_" + key
+            event[key] = event.pop("self")
+
         if level := NAME_TO_LEVEL.get(event.pop("level")):
             msg = event.pop("event", None) or ""
             for target in loggers:
                 _log_to_target(target, level, msg, **event)
 
 
-def _log_to_target(target: FilteringBoundLogger, level: int, msg: str, **event) -> None:
+def _log_to_target(target: FilteringBoundLogger, level: int, msg: str, /, **event) -> None:
     try:
         target.log(level, msg, **event)
     except ValueError as e:
