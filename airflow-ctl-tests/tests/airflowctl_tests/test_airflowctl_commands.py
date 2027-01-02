@@ -72,13 +72,13 @@ TEST_COMMANDS = [
     "config list",
     "config lint",
     # Connections commands
-    "connections create --connection-id=test_con --conn-type=mysql --password=TEST_PASS -o json",
+    "connections create test_con mysql --password=TEST_PASS -o json",
     "connections list",
     "connections list -o yaml",
     "connections list -o table",
     "connections get test_con",
     "connections get test_con -o json",
-    "connections update --connection-id=test_con --conn-type=postgres",
+    "connections update test_con postgres",
     "connections import tests/airflowctl_tests/fixtures/test_connections.json",
     "connections delete test_con",
     "connections delete test_import_conn",
@@ -140,11 +140,11 @@ TEST_COMMANDS = [
     # Jobs commands
     "jobs list",
     # Pools commands
-    "pools create --name=test_pool --slots=5",
+    "pools create test_pool 5",
     "pools list",
     "pools get test_pool",
     "pools get test_pool -o yaml",
-    "pools update --pool=test_pool --slots=10 --no-include-deferred",
+    "pools update test_pool 10 --no-include-deferred",
     "pools import tests/airflowctl_tests/fixtures/test_pools.json",
     "pools export tests/airflowctl_tests/fixtures/pools_export.json --output=json",
     "pools delete test_pool",
@@ -153,11 +153,11 @@ TEST_COMMANDS = [
     "providers list",
     "providers get apache-airflow-providers-standard",
     # Variables commands
-    "variables create --key=test_key --value=test_value",
+    "variables create test_key test_value",
     "variables list",
     "variables get test_key",
     "variables get test_key -o table",
-    "variables update --key=test_key --value=updated_value",
+    "variables update test_key updated_value",
     "variables import tests/airflowctl_tests/fixtures/test_variables.json",
     "variables delete test_key",
     "variables delete test_import_var",
@@ -264,8 +264,8 @@ def test_airflowctl_commands_skip_keyring(
 def test_backfill_create_dry_run_lists_the_runs_it_would_create(api_token, run_command, tmp_path):
     # 2024 stays clear of the runs triggered above, which a dry run would leave out.
     output = run_command(
-        command="backfill create-dry-run --dag-id example_bash_operator "
-        "--from-date 2024-01-01T00:00:00+00:00 --to-date 2024-01-03T00:00:00+00:00 -o json",
+        command="backfill create-dry-run example_bash_operator "
+        "2024-01-01T00:00:00+00:00 2024-01-03T00:00:00+00:00 -o json",
         env_vars={"AIRFLOW_HOME": str(tmp_path), "AIRFLOW_CLI_TOKEN": api_token},
         skip_login=True,
     )
