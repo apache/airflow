@@ -329,6 +329,24 @@ class TestHttpOperator:
                 },
             )
 
+    def test_pagination_empty_overrides(self):
+        operator = HttpOperator(task_id="test_HTTP_op", endpoint="/1", data="cursor=1")
+
+        merged = operator._merge_next_page_parameters({"endpoint": "", "data": ""})
+        assert merged["endpoint"] == ""
+        assert merged["data"] == ""
+
+        merged = operator._merge_next_page_parameters({})
+        assert merged["endpoint"] == "/1"
+        assert merged["data"] == "cursor=1"
+
+        merged = operator._merge_next_page_parameters({"data": {}})
+        assert merged["data"] == {}
+
+        merged = operator._merge_next_page_parameters({"endpoint": None, "data": None})
+        assert merged["endpoint"] == "/1"
+        assert merged["data"] == "cursor=1"
+
     @pytest.mark.parametrize(
         (
             "data",
@@ -404,6 +422,24 @@ class TestHttpOperator:
         assert second_call.verify is pagination_extra_options["verify"]
 
         assert result == [5, 10]
+
+    def test_pagination_empty_string_overrides_in_request(self, requests_mock):
+        first_endpoint = requests_mock.post("http://www.example.com/1")
+        second_endpoint = requests_mock.post("http://www.example.com/")
+        pages = iter([{"endpoint": "", "data": ""}, None])
+        operator = HttpOperator(
+            task_id="test_HTTP_op",
+            method="POST",
+            endpoint="/1",
+            data="initial",
+            http_conn_id="HTTP_EXAMPLE",
+            pagination_function=lambda _: next(pages),
+        )
+        operator.execute({})
+        assert first_endpoint.call_count == 1
+        assert first_endpoint.request_history[0].body == "initial"
+        assert second_endpoint.call_count == 1
+        assert not second_endpoint.request_history[0].body
 
     def test_async_pagination(self, requests_mock):
         """
