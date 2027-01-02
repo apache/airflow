@@ -1254,6 +1254,7 @@ OData
 odbc
 odps
 OIDC
+oidc
 ok
 oklch
 Okta
