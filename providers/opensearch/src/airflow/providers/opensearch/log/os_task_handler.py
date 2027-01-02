@@ -197,6 +197,10 @@ def get_os_kwargs_from_config() -> dict[str, Any]:
     # raise ImproperlyConfigured when both ``use_ssl`` and ``verify_certs`` are enabled.
     if not kwargs_dict.get("ca_certs"):
         kwargs_dict.pop("ca_certs", None)
+    # urllib3 checks the host name when the argument is left out. It takes ``False`` to skip the check, or the
+    # host name to expect, and fails on ``True``.
+    if kwargs_dict.get("ssl_assert_hostname") in (True, ""):
+        del kwargs_dict["ssl_assert_hostname"]
     # ``getsection`` returns the ``_cmd`` / ``_secret`` variants of the auth options under their own
     # names, so drop those and read the auth options through ``conf.get``, which resolves them.
     for key in OS_AUTH_CONFIG_KEYS:

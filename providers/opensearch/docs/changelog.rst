@@ -27,6 +27,14 @@
 Changelog
 ---------
 
+.. note::
+  ``OpenSearchHook`` and the OpenSearch task log handler now verify the server certificate by default when TLS
+  is used. The log handler also checks by default that the certificate matches the host name. If your cluster
+  uses a certificate from a private certificate authority, set ``ca_certs`` to the path of its CA certificate
+  file, in the connection extra and in ``[opensearch_configs]``. To keep the previous behavior, set
+  ``verify_certs`` to ``false`` in the connection extra, and set ``verify_certs`` and ``ssl_assert_hostname``
+  to ``False`` in ``[opensearch_configs]``.
+
 1.16.0
 ......
 
