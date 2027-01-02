@@ -33,6 +33,24 @@ from airflow.providers.common.compat.sdk import AirflowException, BaseOperator
 if TYPE_CHECKING:
     from airflow.sdk import Context
 
+# Comments and quoted identifiers are matched too, so that an apostrophe in them does not start a literal
+_SQL_TOKEN = re.compile(r"""--[^\n]*|/\*.*?\*/|"[^"]*"|(?P<literal>'(?:[^']|'')*')""", re.DOTALL)
+# What cannot come after an empty string literal: text, another literal, or a lone ":" or "|"
+_ESCAPED_TEXT = re.compile(r"(?!--|/\*)[^\s,;:|=<>!~)\]]|[ \t]*'|:(?!:)|\|(?!\|)")
+
+
+def _is_already_escaped(query: str) -> bool:
+    """
+    Check whether the user doubled the single quotes of a query, e.g. ``SELECT ''foo''``.
+
+    Read as regular SQL, that is an empty string literal followed by something that cannot come after one.
+    Queries that are valid either way, e.g. ``split_part(name, '','', 1)``, are not considered escaped.
+    """
+    return any(
+        token["literal"] == "''" and _ESCAPED_TEXT.match(query, token.end())
+        for token in _SQL_TOKEN.finditer(query)
+    )
+
 
 class RedshiftToS3Operator(BaseOperator):
     """
@@ -141,7 +159,8 @@ class RedshiftToS3Operator(BaseOperator):
         self, credentials_block: str, select_query: str, s3_key: str, unload_options: str
     ) -> str:
         # Un-escape already escaped queries
-        select_query = re.sub(r"''(.+?)''", r"'\1'", select_query)
+        if _is_already_escaped(select_query):
+            select_query = re.sub(r"''(.+?)''", r"'\1'", select_query)
         return f"""
                     UNLOAD ($${select_query}$$)
                     TO 's3://{self.s3_bucket}/{s3_key}'
