@@ -210,6 +210,13 @@ def get_provider_info():
                         "example": None,
                         "default": "False",
                     },
+                    "delete_zombie_kpo_pods": {
+                        "description": "If True, running ``KubernetesPodOperator`` pods (labeled ``kubernetes_pod_operator=True``\nand not ``already_checked=True``) whose corresponding task instance has reached a terminal\nstate or moved on to a higher ``try_number`` are force-deleted during periodic orphan\nadoption. Useful when sidecar containers (such as the XCom sidecar or custom sidecars)\nfail to exit after the base container finishes.\n",
+                        "version_added": "12.2.0",
+                        "type": "boolean",
+                        "example": None,
+                        "default": "False",
+                    },
                     "worker_pod_pending_fatal_container_state_reasons": {
                         "description": "If the worker pods are in a pending state due to a fatal container\nstate reasons, then fail the task and delete the worker pod\nif delete_worker_pods is True and delete_worker_pods_on_failure is True.\n",
                         "version_added": "8.1.0",

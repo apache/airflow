@@ -1204,6 +1204,8 @@ class KubernetesExecutor(BaseExecutor):
                 for pod in pod_list:
                     self.adopt_launched_task(kube_client, pod, tis_to_flush_by_key)
             self._adopt_completed_pods(kube_client)
+            if self.kube_config.delete_zombie_kpo_pods:
+                self._cleanup_zombie_kpo_pods(kube_client)
 
             # as this method can be retried within a short time frame
             # (wrapped in a run_with_db_retries of scheduler_job_runner,
@@ -1505,6 +1507,149 @@ class KubernetesExecutor(BaseExecutor):
                 resource_version=pod.metadata.resource_version,
                 failure_details=None,
             )
+
+    def _active_ti_try_numbers(self) -> dict[tuple[str, str, str, str | None], int] | None:
+        """
+        Return a mapping of normalized active (non-terminal) TI keys to their highest ``try_number``.
+
+        Keys match the normalized pod labels written by ``KubernetesPodOperator._get_ti_pod_labels``:
+        ``(dag_id, task_id, run_id, map_index)``, where ``map_index`` is ``None`` for unmapped tasks.
+
+        Uses an independent (non-scoped) DB session so it never commits or detaches rows held by the
+        scheduler's in-flight ``adopt_or_reset_orphaned_tasks`` transaction (see #67813). Returns
+        ``None`` on any DB error so callers skip pod deletion rather than risking false positives.
+        """
+        try:
+            from sqlalchemy import or_, select
+
+            from airflow.models.taskinstance import TaskInstance
+            from airflow.utils.session import create_session
+            from airflow.utils.state import State
+
+            active_tis: dict[tuple[str, str, str, str | None], int] = {}
+            with create_session(scoped=False) as session:
+                rows = session.execute(
+                    select(
+                        TaskInstance.dag_id,
+                        TaskInstance.task_id,
+                        TaskInstance.run_id,
+                        TaskInstance.map_index,
+                        TaskInstance.try_number,
+                    ).where(
+                        or_(
+                            TaskInstance.state.is_(None),
+                            TaskInstance.state.notin_(State.finished),
+                        )
+                    )
+                )
+                for dag_id, task_id, run_id, map_index, try_number in rows:
+                    norm_map_index = (
+                        self._make_safe_label_value(str(map_index))
+                        if map_index is not None and map_index >= 0
+                        else None
+                    )
+                    key = (
+                        self._make_safe_label_value(str(dag_id)),
+                        self._make_safe_label_value(str(task_id)),
+                        self._make_safe_label_value(str(run_id)),
+                        norm_map_index,
+                    )
+                    current_try = try_number or 0
+                    if current_try > active_tis.get(key, -1):
+                        active_tis[key] = current_try
+            return active_tis
+        except Exception as exc:
+            self.log.warning(
+                "Could not query active TaskInstances for zombie KPO pod cleanup: %s. "
+                "Skipping cleanup for this cycle.",
+                exc,
+            )
+            return None
+
+    def _cleanup_zombie_kpo_pods(self, kube_client: client.CoreV1Api) -> None:
+        """
+        Force-delete running ``KubernetesPodOperator`` pods left behind after their TI finished.
+
+        A running KPO pod (labeled ``kubernetes_pod_operator=True`` and not ``already_checked=True``)
+        is treated as a zombie if:
+          1. No active (non-terminal) ``TaskInstance`` matches its normalized
+             ``(dag_id, task_id, run_id, map_index)`` labels, or
+          2. Its ``try_number`` label is strictly less than the matching active TI's ``try_number``.
+
+        :param kube_client: kubernetes client for speaking to kube API
+        """
+        query_kwargs = {
+            "field_selector": "status.phase=Running",
+            "label_selector": "kubernetes_pod_operator=True,already_checked!=True",
+        }
+        pod_list = self._list_pods(query_kwargs)
+        if not pod_list:
+            return
+
+        active_ti_try_numbers = self._active_ti_try_numbers()
+        if active_ti_try_numbers is None:
+            return
+
+        from kubernetes.client import V1DeleteOptions
+
+        delete_options = V1DeleteOptions(grace_period_seconds=0)
+        for pod in pod_list:
+            metadata = pod.metadata
+            if not metadata or not metadata.labels:
+                continue
+            labels = metadata.labels
+            dag_id = labels.get("dag_id")
+            task_id = labels.get("task_id")
+            run_id = labels.get("run_id")
+            if not dag_id or not task_id or not run_id:
+                continue
+
+            map_index = labels.get("map_index")
+            pod_key = (dag_id, task_id, run_id, map_index)
+
+            raw_try_number = labels.get("try_number")
+            pod_try_number: int | None = None
+            if raw_try_number is not None:
+                try:
+                    pod_try_number = int(raw_try_number)
+                except ValueError:
+                    pod_try_number = None
+
+            active_try_number = active_ti_try_numbers.get(pod_key)
+            is_zombie = active_try_number is None or (
+                pod_try_number is not None and pod_try_number < active_try_number
+            )
+            if not is_zombie:
+                continue
+
+            pod_name = metadata.name
+            pod_namespace = metadata.namespace
+            self.log.warning(
+                "Deleting zombie KubernetesPodOperator pod %s/%s (labels: dag_id=%s, task_id=%s, "
+                "run_id=%s, map_index=%s, try_number=%s; active_try_number=%s)",
+                pod_namespace,
+                pod_name,
+                dag_id,
+                task_id,
+                run_id,
+                map_index,
+                pod_try_number,
+                active_try_number,
+            )
+            try:
+                kube_client.delete_namespaced_pod(
+                    name=pod_name,
+                    namespace=pod_namespace,
+                    body=delete_options,
+                )
+            except ApiException as e:
+                if e.status != HTTPStatus.NOT_FOUND:
+                    self.log.warning(
+                        "Failed to delete zombie KPO pod %s/%s. Reason: %s",
+                        pod_namespace,
+                        pod_name,
+                        e,
+                    )
 
     def _flush_task_queue(self) -> None:
         if TYPE_CHECKING:
