@@ -2838,6 +2838,152 @@ class TestSchedulerJob:
         assert tis[3].key in res_keys
         session.rollback()
 
+    def test_resuming_ti_in_full_include_deferred_pool_not_deadlocked_or_stolen(self, dag_maker, session):
+        set_default_pool_slots(0)
+        session.add(Pool(pool="sem_pool", slots=1, description="semaphore", include_deferred=True))
+        with dag_maker(dag_id="resuming_vs_new_in_semaphore_pool", session=session):
+            EmptyOperator(task_id="resuming_task", pool="sem_pool", priority_weight=1)
+            EmptyOperator(task_id="new_high_priority_task", pool="sem_pool", priority_weight=10)
+        dr = dag_maker.create_dagrun(run_type=DagRunType.SCHEDULED, session=session)
+        resuming_ti = dr.get_task_instance("resuming_task", session=session)
+        resuming_ti.state = State.SCHEDULED
+        resuming_ti.next_method = "execute_complete"
+        new_ti = dr.get_task_instance("new_high_priority_task", session=session)
+        new_ti.state = State.SCHEDULED
+        session.flush()
+
+        self.job_runner = SchedulerJobRunner(job=Job())
+        pools, max_tis, starved_pools = self.job_runner._acquire_pool_capacity(32, session=session)
+
+        assert pools["sem_pool"]["open"] == 0
+        assert max_tis == 1
+        assert "sem_pool" in starved_pools
+
+        queued_tis = self.job_runner._select_task_instances_to_queue(
+            max_tis, pools, starved_pools, session=session
+        )
+        assert [ti.key for ti in queued_tis] == [resuming_ti.key]
+        assert pools["sem_pool"]["open"] == 0
+
+    def test_resuming_ti_does_not_double_decrement_open_slots(self, dag_maker, session):
+        session.add(Pool(pool="sem_pool", slots=2, description="two_slot", include_deferred=True))
+        with dag_maker(dag_id="resuming_no_double_decrement", session=session):
+            EmptyOperator(task_id="resuming_task", pool="sem_pool", priority_weight=10)
+            EmptyOperator(task_id="new_task_1", pool="sem_pool", priority_weight=5)
+            EmptyOperator(task_id="new_task_2", pool="sem_pool", priority_weight=1)
+        dr = dag_maker.create_dagrun(run_type=DagRunType.SCHEDULED, session=session)
+        resuming_ti = dr.get_task_instance("resuming_task", session=session)
+        resuming_ti.state = State.SCHEDULED
+        resuming_ti.next_method = "execute_complete"
+        new_ti_1 = dr.get_task_instance("new_task_1", session=session)
+        new_ti_1.state = State.SCHEDULED
+        new_ti_2 = dr.get_task_instance("new_task_2", session=session)
+        new_ti_2.state = State.SCHEDULED
+        session.flush()
+
+        self.job_runner = SchedulerJobRunner(job=Job())
+        pools, max_tis, starved_pools = self.job_runner._acquire_pool_capacity(32, session=session)
+
+        assert pools["sem_pool"]["open"] == 1
+        queued_tis = self.job_runner._select_task_instances_to_queue(
+            max_tis, pools, starved_pools, session=session
+        )
+        assert {ti.key for ti in queued_tis} == {resuming_ti.key, new_ti_1.key}
+        assert pools["sem_pool"]["open"] == 0
+
+    def test_resuming_mapped_sibling_not_blocked_by_starved_first_lifetime_sibling(self, dag_maker, session):
+        set_default_pool_slots(0)
+        session.add(Pool(pool="mapped_pool", slots=3, description="mapped", include_deferred=True))
+        with dag_maker(dag_id="resuming_mapped_sibling", serialized=True, session=session):
+            BashOperator.partial(
+                task_id="mapped", bash_command="true", pool="mapped_pool", pool_slots=2
+            ).expand(env=[{"i": "0"}, {"i": "1"}])
+        dr = dag_maker.create_dagrun(run_type=DagRunType.SCHEDULED, session=session)
+        tis_by_index = {ti.region_index: ti for ti in dr.get_task_instances(session=session)}
+        # Index 0 sorts first and is first-lifetime (starves on pool_slots=2 > open=1);
+        # index 1 is post-deferral resuming and must still be queued on the refill pass.
+        tis_by_index[0].state = State.SCHEDULED
+        tis_by_index[0].next_method = None
+        tis_by_index[1].state = State.SCHEDULED
+        tis_by_index[1].next_method = "execute_complete"
+        session.flush()
+
+        self.job_runner = SchedulerJobRunner(job=Job())
+        pools, max_tis, starved_pools = self.job_runner._acquire_pool_capacity(1, session=session)
+
+        assert pools["mapped_pool"]["open"] == 1
+        assert max_tis == 1
+        queued_tis = self.job_runner._select_task_instances_to_queue(
+            max_tis, pools, starved_pools, session=session
+        )
+        assert [ti.key for ti in queued_tis] == [tis_by_index[1].key]
+
+    def test_hitl_resumed_ti_does_not_bypass_include_deferred_pool_limit(self, dag_maker, session):
+        set_default_pool_slots(0)
+        session.add(Pool(pool="hitl_pool", slots=1, description="hitl", include_deferred=True))
+        with dag_maker(dag_id="hitl_resumed_respects_pool_limit", session=session):
+            EmptyOperator(task_id="running_task", pool="hitl_pool")
+            EmptyOperator(task_id="hitl_task", pool="hitl_pool")
+        dr = dag_maker.create_dagrun(run_type=DagRunType.SCHEDULED, session=session)
+        running_ti = dr.get_task_instance("running_task", session=session)
+        running_ti.state = State.RUNNING
+        hitl_ti = dr.get_task_instance("hitl_task", session=session)
+        hitl_ti.state = State.SCHEDULED
+        hitl_ti.next_method = "execute_complete"
+        session.add(
+            HITLDetail(
+                ti_id=hitl_ti.id,
+                options=["Approve", "Reject"],
+                subject="approve?",
+                defaults=["Approve"],
+                multiple=False,
+                params={},
+            )
+        )
+        session.flush()
+
+        self.job_runner = SchedulerJobRunner(job=Job())
+        pools, max_tis, starved_pools = self.job_runner._acquire_pool_capacity(32, session=session)
+
+        assert pools["hitl_pool"]["open"] == 0
+        assert max_tis == 0
+
+        # Even if another pool keeps the critical section open, the HITL TI must stay blocked.
+        set_default_pool_slots(1)
+        pools, max_tis, starved_pools = self.job_runner._acquire_pool_capacity(32, session=session)
+        assert "hitl_pool" in starved_pools
+        queued_tis = self.job_runner._select_task_instances_to_queue(
+            max_tis, pools, starved_pools, session=session
+        )
+        assert queued_tis == []
+
+    def test_resuming_tis_in_overfull_include_deferred_pool_capped_by_execution_headroom(
+        self, dag_maker, session
+    ):
+        # More resuming TIs than pool slots (e.g. start_from_trigger tasks deferred without a
+        # pool check): only as many may queue as can actually execute.
+        set_default_pool_slots(0)
+        session.add(Pool(pool="overfull_pool", slots=2, description="overfull", include_deferred=True))
+        with dag_maker(dag_id="resuming_overfull_pool", session=session):
+            for i in range(5):
+                EmptyOperator(task_id=f"resuming_task_{i}", pool="overfull_pool", priority_weight=10 - i)
+        dr = dag_maker.create_dagrun(run_type=DagRunType.SCHEDULED, session=session)
+        for i in range(5):
+            ti = dr.get_task_instance(f"resuming_task_{i}", session=session)
+            ti.state = State.SCHEDULED
+            ti.next_method = "execute_complete"
+        session.flush()
+
+        self.job_runner = SchedulerJobRunner(job=Job())
+        pools, max_tis, starved_pools = self.job_runner._acquire_pool_capacity(32, session=session)
+
+        assert pools["overfull_pool"]["open"] == -3
+        assert max_tis == 2
+        queued_tis = self.job_runner._select_task_instances_to_queue(
+            max_tis, pools, starved_pools, session=session
+        )
+        assert len(queued_tis) == 2
+
     def test_selection_logs_the_candidates_at_debug_level(self, dag_maker, session, caplog):
         with dag_maker(dag_id="selection_logs", session=session):
             EmptyOperator(task_id="t1")

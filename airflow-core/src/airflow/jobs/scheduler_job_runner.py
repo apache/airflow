@@ -122,6 +122,7 @@ from airflow.models.dagrun import DagRun
 from airflow.models.dagwarning import DagWarning, DagWarningType
 from airflow.models.deadline import DAGRUN_EXECUTION_STARTED_TIMING
 from airflow.models.dynamic_region import SENTINEL_REGION_ID, regional_expression
+from airflow.models.hitl import HITLDetail
 from airflow.models.log import resolve_team_name
 from airflow.models.pool import normalize_pool_name_for_stats
 from airflow.models.serialized_dag import SerializedDagModel
@@ -497,6 +498,17 @@ def _has_default_asset_event_grouping(timetable: Timetable) -> bool:
     Custom grouping must be implemented by overriding the method in a subclass.
     """
     return type(timetable).group_asset_events is Timetable.group_asset_events
+
+
+def _get_resuming_scheduled_slots(stats: PoolStats) -> int:
+    """Return slots held by post-deferral resuming SCHEDULED TIs in a finite pool."""
+    if stats["total"] <= 0 or stats["total"] == float("inf"):
+        return 0
+    resuming = int(stats["total"] - stats["running"] - stats["queued"] - stats["deferred"] - stats["open"])
+    # Cap by execution headroom: an overfull pool (e.g. many start_from_trigger tasks deferred
+    # without a pool check, or a shrunk pool) must not queue more resuming TIs than can execute.
+    headroom = int(stats["total"] - stats["running"] - stats["queued"])
+    return max(0, min(resuming, headroom))
 
 
 def _select_current_dr_task_concurrency() -> Select[str, str, int]:
@@ -1463,8 +1475,12 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
         pools = Pool.slots_stats(lock_rows=True, include_scheduled=False, session=session)
 
         # If the pools are full, there is no point doing anything!
-        # If _somehow_ the pool is overfull, don't let the limit go negative - it breaks SQL
-        pool_slots_free = sum(max(0, pool["open"]) for pool in pools.values())
+        # If _somehow_ the pool is overfull, don't let the limit go negative - it breaks SQL.
+        # Post-deferral resuming TIs in include_deferred pools already hold their slots and must
+        # still be eligible even when open == 0.
+        pool_slots_free = sum(
+            max(0, pool["open"]) + _get_resuming_scheduled_slots(pool) for pool in pools.values()
+        )
 
         if pool_slots_free == 0:
             self.log.debug("All pools are full!")
@@ -1502,6 +1518,14 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
         pool_to_team_name: dict[str, str | None] = {}
         if self._multi_team:
             pool_to_team_name = Pool.get_name_to_team_name_mapping(list(pools.keys()), session=session)
+        include_deferred_pools = Pool.get_include_deferred_pool_names(list(pools.keys()), session=session)
+        # Execution headroom (total - running - queued) bounds how many resuming TIs may queue
+        # in an overfull pool; open_slots alone cannot, since resuming TIs already subtracted
+        # their slots from it.
+        execution_headroom = {
+            pool_name: stats["total"] - stats["running"] - stats["queued"]
+            for pool_name, stats in pools.items()
+        }
 
         concurrency_map = ConcurrencyMap()
         concurrency_map.load(session=session)
@@ -1520,6 +1544,9 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
         # Dag runs and tasks that can't be queued because of concurrency limits
         starved_dag_runs: set[tuple[str, str]] = set()
         starved_tasks: set[tuple[str, str]] = set()
+        # Separated from starved_tasks so a first-lifetime mapped instance starving on pool_slots >
+        # open_slots does not exclude a resuming sibling that already holds its slot.
+        starved_tasks_pool_slots: set[tuple[str, str]] = set()
         starved_tasks_task_dagrun_concurrency: set[tuple[str, str, str]] = set()
 
         pool_num_starving_tasks: dict[str, int] = Counter()
@@ -1529,6 +1556,7 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
             num_starved_pools = len(starved_pools)
             num_starved_dag_runs = len(starved_dag_runs)
             num_starved_tasks = len(starved_tasks)
+            num_starved_tasks_pool_slots = len(starved_tasks_pool_slots)
             num_starved_tasks_task_dagrun_concurrency = len(starved_tasks_task_dagrun_concurrency)
 
             query = self._build_schedulable_tis_query(
@@ -1538,6 +1566,8 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                 starved_tasks_task_dagrun_concurrency,
                 max_tis,
                 excluded_ti_ids=[ti.id for ti in executable_tis],
+                include_deferred_pools=include_deferred_pools,
+                starved_tasks_pool_slots=starved_tasks_pool_slots,
             )
 
             timer = stats.timer("scheduler.critical_section_query_duration")
@@ -1610,6 +1640,21 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                 session=session,
             )
 
+            resuming_candidate_ids = [
+                ti.id
+                for ti in task_instances_to_examine
+                if ti.next_method is not None and ti.pool in include_deferred_pools
+            ]
+            hitl_ti_ids: set[UUID] = (
+                set(
+                    session.scalars(
+                        select(HITLDetail.ti_id).where(HITLDetail.ti_id.in_(resuming_candidate_ids))
+                    )
+                )
+                if resuming_candidate_ids
+                else set()
+            )
+
             for task_instance in task_instances_to_examine:
                 pool_name = task_instance.pool
 
@@ -1638,8 +1683,13 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
 
                 pool_total = pool_stats["total"]
                 open_slots = pool_stats["open"]
+                is_resuming_occupying = (
+                    pool_name in include_deferred_pools
+                    and task_instance.next_method is not None
+                    and task_instance.id not in hitl_ti_ids
+                )
 
-                if open_slots <= 0:
+                if not is_resuming_occupying and open_slots <= 0:
                     self.log.info(
                         "Not scheduling since there are %s open slots in pool %s", open_slots, pool_name
                     )
@@ -1664,7 +1714,21 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                     starved_tasks.add((task_instance.dag_id, task_instance.task_id))
                     continue
 
-                if task_instance.pool_slots > open_slots:
+                if is_resuming_occupying and task_instance.pool_slots > execution_headroom[pool_name]:
+                    self.log.info(
+                        "Not executing %s since it requires %s slots "
+                        "but there are %s execution slots in the pool %s.",
+                        task_instance,
+                        task_instance.pool_slots,
+                        execution_headroom[pool_name],
+                        pool_name,
+                    )
+                    pool_num_starving_tasks[pool_name] += 1
+                    num_starving_tasks_total += 1
+                    starved_tasks_pool_slots.add((task_instance.dag_id, task_instance.task_id))
+                    continue
+
+                if not is_resuming_occupying and task_instance.pool_slots > open_slots:
                     self.log.info(
                         "Not executing %s since it requires %s slots "
                         "but there are %s open slots in the pool %s.",
@@ -1675,7 +1739,10 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                     )
                     pool_num_starving_tasks[pool_name] += 1
                     num_starving_tasks_total += 1
-                    starved_tasks.add((task_instance.dag_id, task_instance.task_id))
+                    if pool_name in include_deferred_pools:
+                        starved_tasks_pool_slots.add((task_instance.dag_id, task_instance.task_id))
+                    else:
+                        starved_tasks.add((task_instance.dag_id, task_instance.task_id))
                     # Though we can execute tasks with lower priority if there's enough room
                     continue
 
@@ -1744,10 +1811,11 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                     continue
 
                 executable_tis.append(task_instance)
-                open_slots -= task_instance.pool_slots
+                execution_headroom[pool_name] -= task_instance.pool_slots
+                if not is_resuming_occupying:
+                    open_slots -= task_instance.pool_slots
+                    pool_stats["open"] = open_slots
                 concurrency_map.add_selected_task_instance(task_instance)
-
-                pool_stats["open"] = open_slots
 
                 if len(executable_tis) >= max_tis:
                     break
@@ -1757,6 +1825,7 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                 len(starved_pools) > num_starved_pools
                 or len(starved_dag_runs) > num_starved_dag_runs
                 or len(starved_tasks) > num_starved_tasks
+                or len(starved_tasks_pool_slots) > num_starved_tasks_pool_slots
                 or len(starved_tasks_task_dagrun_concurrency) > num_starved_tasks_task_dagrun_concurrency
             )
 
@@ -1808,6 +1877,8 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
         max_tis: int,
         *,
         excluded_ti_ids: Collection[UUID] = (),
+        include_deferred_pools: Collection[str] = (),
+        starved_tasks_pool_slots: Collection[tuple[str, str]] = (),
     ) -> Select[TI]:
         """
         Build a query that fetches SCHEDULED TIs eligible for execution this cycle.
@@ -1849,13 +1920,43 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
         # max_active_tasks limit. That way, starved Dag runs and tasks that shouldn't run,
         # won't occupy a slot.
         if starved_pools:
-            query = query.where(TI.pool.not_in(starved_pools))
+            starved_deferred_pools = starved_pools & set(include_deferred_pools)
+            if starved_deferred_pools:
+                from airflow.models.pool import Pool
+
+                query = query.where(
+                    or_(
+                        TI.pool.not_in(starved_pools),
+                        and_(
+                            TI.pool.in_(starved_deferred_pools),
+                            Pool.get_resuming_scheduled_filter(),
+                        ),
+                    )
+                )
+            else:
+                query = query.where(TI.pool.not_in(starved_pools))
 
         if starved_dag_runs:
             query = query.where(tuple_(TI.dag_id, TI.run_id).not_in(starved_dag_runs))
 
         if starved_tasks:
             query = query.where(tuple_(TI.dag_id, TI.task_id).not_in(starved_tasks))
+
+        if starved_tasks_pool_slots:
+            if include_deferred_pools:
+                from airflow.models.pool import Pool
+
+                query = query.where(
+                    or_(
+                        tuple_(TI.dag_id, TI.task_id).not_in(starved_tasks_pool_slots),
+                        and_(
+                            TI.pool.in_(include_deferred_pools),
+                            Pool.get_resuming_scheduled_filter(),
+                        ),
+                    )
+                )
+            else:
+                query = query.where(tuple_(TI.dag_id, TI.task_id).not_in(starved_tasks_pool_slots))
 
         if starved_tasks_task_dagrun_concurrency:
             query = query.where(
