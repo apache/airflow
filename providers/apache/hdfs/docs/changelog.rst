@@ -27,6 +27,11 @@
 Changelog
 ---------
 
+.. note::
+  ``WebHDFSHook`` now verifies the server certificate by default when ``use_ssl`` is set in the connection
+  extra. If your cluster uses a certificate from a private certificate authority, set ``verify`` in the extra
+  to the path of its CA certificate file. To keep the previous behavior, set ``verify`` to ``false``.
+
 4.16.0
 ......
 

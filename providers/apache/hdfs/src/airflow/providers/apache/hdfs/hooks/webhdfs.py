@@ -105,7 +105,7 @@ class WebHDFSHook(BaseHook):
 
         Additional options via ``extra``:
         - use_ssl: enable SSL connection (default: False)
-        - verify: CA certificate path or boolean for SSL verification (default: False)
+        - verify: CA certificate path or boolean for SSL verification (default: True)
         - cert: client certificate path for mTLS, can be combined cert or used with ``key``
         - key: client key path for mTLS with ``cert``
         """
@@ -117,7 +117,8 @@ class WebHDFSHook(BaseHook):
 
         if extra_dejson.get("use_ssl", "False") == "True" or extra_dejson.get("use_ssl", False):
             connection_str = f"https://{namenode}"
-            session.verify = extra_dejson.get("verify", False)
+            verify = extra_dejson.get("verify")
+            session.verify = True if verify is None else verify
 
             # Handle mTLS certificates
             cert = extra_dejson.get("cert")

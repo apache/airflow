@@ -273,6 +273,20 @@ class TestWebHDFSHook:
             )
             assert not mock_insecure_client.call_args.kwargs["session"].verify
 
+    @pytest.mark.parametrize("extra", [{"use_ssl": True}, {"use_ssl": True, "verify": None}])
+    @patch("airflow.providers.apache.hdfs.hooks.webhdfs.InsecureClient", autospec=True)
+    @patch("airflow.providers.apache.hdfs.hooks.webhdfs.socket", autospec=True)
+    def test_conn_ssl_verifies_by_default(self, socket_mock, mock_insecure_client, extra):
+        with patch(
+            "airflow.providers.common.compat.sdk.BaseHook.get_connection",
+            return_value=Connection(host="host_1", port=123, extra=extra),
+            autospec=True,
+        ):
+            socket_mock.socket.return_value.connect_ex.return_value = 0
+            self.webhdfs_hook.get_conn()
+
+        assert mock_insecure_client.call_args.kwargs["session"].verify is True
+
     @patch("airflow.providers.apache.hdfs.hooks.webhdfs.InsecureClient", autospec=True)
     @patch("airflow.providers.apache.hdfs.hooks.webhdfs.socket", autospec=True)
     def test_conn_insecure_ssl_without_port(self, socket_mock, mock_insecure_client):
