@@ -63,6 +63,7 @@ from airflow.sdk.api.datamodels._generated import (
     XComResponse,
     XComSequenceSliceResponse,
 )
+from airflow.sdk.definitions._internal.types import NOTSET
 from airflow.sdk.exceptions import ErrorType, TaskAlreadyRunningError
 from airflow.sdk.execution_time.comms import (
     AssetsByAliasResult,
@@ -688,6 +689,37 @@ class TestTaskInstanceOperations:
         )
 
         assert bodies[0]["loop_decision"] == {"stop": False, "reason": "error 0.2"}
+
+    @pytest.mark.parametrize(
+        ("method", "kwargs"),
+        [
+            ("finish", {"when": "2024-10-31T12:00:00Z", "state": TerminalTIState.FAILED}),
+            ("succeed", {"when": "2024-10-31T12:00:00Z", "task_outlets": [], "outlet_events": []}),
+            ("retry", {"end_date": "2024-10-31T12:00:00Z"}),
+        ],
+    )
+    @pytest.mark.parametrize(
+        ("rendered_map_index", "expected"),
+        [
+            pytest.param("label", {"rendered_map_index": "label"}, id="label"),
+            pytest.param(None, {"rendered_map_index": None}, id="clear-the-stored-label"),
+            pytest.param(NOTSET, {}, id="keep-the-stored-label"),
+        ],
+    )
+    def test_task_instance_final_state_sends_rendered_map_index(
+        self, method, kwargs, rendered_map_index, expected
+    ):
+        bodies = []
+
+        def handle_request(request: httpx2.Request) -> httpx2.Response:
+            bodies.append(json.loads(request.read()))
+            return httpx2.Response(status_code=204)
+
+        client = make_client(transport=httpx2.MockTransport(handle_request))
+        getattr(client.task_instances, method)(uuid6.uuid7(), rendered_map_index=rendered_map_index, **kwargs)
+
+        sent = {key: value for key, value in bodies[0].items() if key == "rendered_map_index"}
+        assert sent == expected
 
     def test_task_instance_succeed_sends_external_clear_target(self):
         bodies = []

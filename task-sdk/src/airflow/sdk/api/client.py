@@ -98,6 +98,7 @@ from airflow.sdk.api.datamodels._generated import (
     XComSequenceSliceResponse,
 )
 from airflow.sdk.configuration import conf
+from airflow.sdk.definitions._internal.types import ArgNotSet, is_arg_set
 from airflow.sdk.exceptions import ErrorType, TaskAlreadyRunningError
 from airflow.sdk.execution_time.comms import (
     AssetsByAliasResult,
@@ -267,6 +268,23 @@ class TaskInstanceOperations:
     def __init__(self, client: Client):
         self.client = client
 
+    @staticmethod
+    def _dump_final_state(
+        body: TITerminalStatePayload | TISuccessStatePayload | TIRetryStatePayload,
+        rendered_map_index: str | ArgNotSet | None,
+        *,
+        exclude_unset: bool = False,
+    ) -> str:
+        """
+        Dump ``body`` with ``rendered_map_index`` as its label.
+
+        ``None`` clears the label that the API server stored, and ``NOTSET`` leaves the field out, which keeps it.
+        """
+        if not is_arg_set(rendered_map_index):
+            return body.model_dump_json(exclude={"rendered_map_index"}, exclude_unset=exclude_unset)
+        body.rendered_map_index = rendered_map_index
+        return body.model_dump_json(exclude_unset=exclude_unset)
+
     def start(self, id: uuid.UUID, pid: int, when: datetime) -> TIRunContext:
         """Tell the API server that this TI has started running."""
         body = TIEnterRunningPayload(pid=pid, hostname=get_hostname(), unixname=getuser(), start_date=when)
@@ -289,7 +307,7 @@ class TaskInstanceOperations:
         id: uuid.UUID,
         state: TerminalStateNonSuccess,
         when: datetime,
-        rendered_map_index,
+        rendered_map_index: str | ArgNotSet | None,
         retry_reason: str | None = None,
         *,
         pid: int | None = None,
@@ -301,7 +319,6 @@ class TaskInstanceOperations:
         body = TITerminalStatePayload(
             end_date=when,
             state=TerminalStateNonSuccess(state),
-            rendered_map_index=rendered_map_index,
             retry_reason=retry_reason,
         )
         if loop_decision is not None:
@@ -309,24 +326,28 @@ class TaskInstanceOperations:
         if state == TerminalStateNonSuccess.SERVER_TERMINATED:
             body.hostname = get_hostname()
             body.pid = pid
-        self.client.patch(f"task-instances/{id}/state", content=body.model_dump_json(exclude_unset=True))
+        self.client.patch(
+            f"task-instances/{id}/state",
+            content=self._dump_final_state(body, rendered_map_index, exclude_unset=True),
+        )
 
     def retry(
         self,
         id: uuid.UUID,
         end_date: datetime,
-        rendered_map_index,
+        rendered_map_index: str | ArgNotSet | None,
         retry_delay_seconds: float | None = None,
         retry_reason: str | None = None,
     ):
         """Tell the API server that this TI has failed and reached a up_for_retry state."""
         body = TIRetryStatePayload(
             end_date=end_date,
-            rendered_map_index=rendered_map_index,
             retry_delay_seconds=retry_delay_seconds,
             retry_reason=retry_reason,
         )
-        self.client.patch(f"task-instances/{id}/state", content=body.model_dump_json())
+        self.client.patch(
+            f"task-instances/{id}/state", content=self._dump_final_state(body, rendered_map_index)
+        )
 
     def succeed(
         self,
@@ -334,7 +355,7 @@ class TaskInstanceOperations:
         when: datetime,
         task_outlets,
         outlet_events,
-        rendered_map_index,
+        rendered_map_index: str | ArgNotSet | None,
         *,
         loop_decision: LoopDecisionPayload | None = None,
         external_clear_target: ExternalClearTargetPayload | None = None,
@@ -344,11 +365,12 @@ class TaskInstanceOperations:
             end_date=when,
             task_outlets=task_outlets,
             outlet_events=outlet_events,
-            rendered_map_index=rendered_map_index,
             loop_decision=loop_decision,
             external_clear_target=external_clear_target,
         )
-        self.client.patch(f"task-instances/{id}/state", content=body.model_dump_json())
+        self.client.patch(
+            f"task-instances/{id}/state", content=self._dump_final_state(body, rendered_map_index)
+        )
 
     def defer(self, id: uuid.UUID, msg):
         """Tell the API server that this TI has been deferred."""

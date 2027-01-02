@@ -77,6 +77,7 @@ from airflow.sdk.api.datamodels._generated import (
     TerminalStateNonSuccess,
 )
 from airflow.sdk.configuration import conf
+from airflow.sdk.definitions._internal.types import NOTSET, ArgNotSet
 from airflow.sdk.exceptions import ErrorType
 from airflow.sdk.execution_time import comms
 from airflow.sdk.execution_time.comms import (
@@ -1713,7 +1714,8 @@ class ActivitySubprocess(WatchedSubprocess):
 
     _task_end_time_monotonic: float | None = attrs.field(default=None, init=False)
     _overtime_killed: bool = attrs.field(default=False, init=False)
-    _rendered_map_index: str | None = attrs.field(default=None, init=False)
+    _rendered_map_index: str | ArgNotSet | None = attrs.field(default=None, init=False)
+    """The label to report with the final state, ``None`` to clear the stored one, or ``NOTSET`` to keep it."""
 
     _execution_timeout_seconds: float | None = attrs.field(default=None, init=False)
     _execution_timeout_enforce_at: float | None = attrs.field(default=None, init=False)
@@ -1777,6 +1779,7 @@ class ActivitySubprocess(WatchedSubprocess):
             # tell us "no, stop!" for any reason)
             ti_context = self.client.task_instances.start(ti.id, self.pid, datetime.now(tz=UTC))
             self._should_retry = ti_context.should_retry
+            self._rendered_map_index = _get_initial_rendered_map_index(ti_context)
             self._last_successful_heartbeat = time.monotonic()
         except Exception as e:
             # On any error kill that subprocess!
@@ -2189,6 +2192,11 @@ class ActivitySubprocess(WatchedSubprocess):
             log.debug("Received message from task runner", msg=msg)
         super()._handle_request(msg, log, req_id)
 
+    def _keep_rendered_map_index(self, label: str | None) -> None:
+        """Take the label of a final message, but do not drop one set earlier by ``SetRenderedMapIndex``."""
+        if label is not None:
+            self._rendered_map_index = label
+
     def _handle_task_state(
         self, msg: TaskState | RetryTask, log: FilteringBoundLogger, req_id: int
     ) -> RequestResult:
@@ -2196,21 +2204,20 @@ class ActivitySubprocess(WatchedSubprocess):
             self._terminal_state = msg.state
             self._pending_terminal_state_msg = msg
             self._task_end_time_monotonic = time.monotonic()
-            self._rendered_map_index = msg.rendered_map_index
+            self._keep_rendered_map_index(msg.rendered_map_index)
         return None, {}
 
     def _handle_finished_task(
         self, msg: SucceedTask, log: FilteringBoundLogger, req_id: int
     ) -> RequestResult:
         self._task_end_time_monotonic = time.monotonic()
-        self._rendered_map_index = msg.rendered_map_index
+        self._keep_rendered_map_index(msg.rendered_map_index)
         self._send_terminal_state_msg(msg)
         return None, {}
 
     def _handle_suspended_task(
         self, msg: DeferTask | AwaitInputTask, log: FilteringBoundLogger, req_id: int
     ) -> RequestResult:
-        self._rendered_map_index = msg.rendered_map_index
         self._send_terminal_state_msg(msg)
         if self._terminal_state == TaskInstanceState.AWAITING_INPUT:
             # The server accepted the park. What still runs in the task process (listeners, extra
@@ -2265,6 +2272,7 @@ class ActivitySubprocess(WatchedSubprocess):
         self, msg: SetRenderedMapIndex, log: FilteringBoundLogger, req_id: int
     ) -> RequestResult:
         self.client.task_instances.set_rendered_map_index(self.id, msg.rendered_map_index)
+        self._rendered_map_index = msg.rendered_map_index
         return None, {}
 
     def _handle_get_asset_by_name(
@@ -2778,6 +2786,7 @@ class InProcessTestSupervisor(ActivitySubprocess):
             #   and run the task in-process.
             start_date = datetime.now(tz=UTC)
             ti_context = supervisor.client.task_instances.start(supervisor.id, supervisor.pid, start_date)
+            supervisor._rendered_map_index = _get_initial_rendered_map_index(ti_context)
 
             ti = RuntimeTaskInstance.model_construct(
                 **what.model_dump(exclude_unset=True),
@@ -3202,6 +3211,16 @@ def _redact_loop_decision(
     return decision.model_copy(update={"reason": reason})
 
 
+def _get_initial_rendered_map_index(ti_context: TIRunContext) -> ArgNotSet | None:
+    """
+    Return what to report as the rendered map index of a task that sets none.
+
+    A try that resumes after a deferral, a wait for input or a reschedule keeps the label it stored earlier.
+    A new try clears the label of the try before it.
+    """
+    return NOTSET if ti_context.next_method or ti_context.task_reschedule_count else None
+
+
 def _fail_task_before_runtime(
     *, ti: TaskInstance, client: Client, logger: FilteringBoundLogger, error: TaskLaunchError
 ) -> int:
@@ -3235,14 +3254,17 @@ def _fail_task_before_runtime(
         try:
             if error.retryable and ti_context.should_retry:
                 client.task_instances.retry(
-                    ti.id, end_date=end_date, rendered_map_index=None, retry_reason=reason[:500]
+                    ti.id,
+                    end_date=end_date,
+                    rendered_map_index=_get_initial_rendered_map_index(ti_context),
+                    retry_reason=reason[:500],
                 )
             else:
                 client.task_instances.finish(
                     id=ti.id,
                     state=TerminalStateNonSuccess.FAILED,
                     when=end_date,
-                    rendered_map_index=None,
+                    rendered_map_index=_get_initial_rendered_map_index(ti_context),
                     retry_reason=reason[:500],
                 )
         except ServerResponseError as e:
