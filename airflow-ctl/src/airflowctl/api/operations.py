@@ -893,9 +893,18 @@ class PoolsOperations(BaseOperations):
 
     def update(self, pool_body: PoolPatchBody) -> PoolResponse | ServerResponseError:
         """Update a pool."""
+        # Name the fields being changed so the server keeps the others: without an
+        # update mask it requires a full pool, including ``include_deferred``, so a
+        # slots-only update would have to resend (and could reset) that setting.
+        update_mask = [
+            field
+            for field in ("slots", "description", "include_deferred", "team_name")
+            if getattr(pool_body, field) is not None
+        ]
         self.response = self.client.patch(
             f"pools/{_quote_path_param(pool_body.pool)}",
             json=pool_body.model_dump(mode="json", exclude_none=True),
+            params={"update_mask": update_mask} if update_mask else None,
         )
         return validate_response(self.response.content, PoolResponse)
 

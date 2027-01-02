@@ -1016,9 +1016,15 @@ class CommandFactory:
             if len(provided) != 1:
                 raise SystemExit("Provide exactly one of --is-paused / --no-is-paused or --scheduling-state.")
 
-        # The server requires include_deferred on a pool PATCH without an update mask
-        if datamodel.__name__ == "PoolPatchBody" and params.get("include_deferred") is None:
-            raise SystemExit("Provide --include-deferred or --no-include-deferred.")
+        # A pool update names the fields it changes (see PoolsOperations.update), so
+        # omitted fields keep their stored values; with none given there is no update.
+        if datamodel.__name__ == "PoolPatchBody" and all(
+            params.get(field) is None for field in ("slots", "description", "include_deferred", "team_name")
+        ):
+            raise SystemExit(
+                "Provide at least one field to update: --slots, --description, "
+                "--include-deferred/--no-include-deferred or --team-name."
+            )
 
         return params
 

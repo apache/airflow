@@ -1743,11 +1743,20 @@ class TestCliConfigMethods:
 
     @mock.patch.object(AirflowConsole, "print_as", autospec=True)
     @mock.patch.object(PoolsOperations, "update", autospec=True)
-    def test_pools_update_requires_include_deferred(self, mocked_update, mocked_print_as):
-        """Omitting ``--include-deferred`` must neither send ``include_deferred=False`` nor reach the server."""
+    def test_pools_update_slots_only(self, mocked_update, mocked_print_as):
+        """Omitting ``--include-deferred`` must not send ``include_deferred=False``."""
         args = cli_parser.get_parser().parse_args(["pools", "update", "--pool", "p", "--slots", "10"])
 
-        with pytest.raises(SystemExit, match="Provide --include-deferred or --no-include-deferred"):
+        args.func(args, api_client=mock.MagicMock(spec=Client))
+
+        assert mocked_update.call_args.kwargs["pool_body"] == PoolPatchBody(pool="p", slots=10)
+
+    @mock.patch.object(AirflowConsole, "print_as", autospec=True)
+    @mock.patch.object(PoolsOperations, "update", autospec=True)
+    def test_pools_update_requires_a_field_to_update(self, mocked_update, mocked_print_as):
+        args = cli_parser.get_parser().parse_args(["pools", "update", "--pool", "p"])
+
+        with pytest.raises(SystemExit, match="Provide at least one field to update"):
             args.func(args, api_client=mock.MagicMock(spec=Client))
 
         mocked_update.assert_not_called()
