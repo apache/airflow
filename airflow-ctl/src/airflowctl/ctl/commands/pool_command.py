@@ -87,15 +87,18 @@ def export(args, api_client: Client = NEW_API_CLIENT) -> None:
         raise SystemExit(f"Failed to export pools: {e}")
 
 
+# Passed to ``PoolBody`` only when the file sets them: an omitted field stays unset, so the bulk request
+# leaves it out and an overwrite keeps the stored value, while an explicit ``null`` still clears it.
+_OPTIONAL_POOL_FIELDS = ("description", "include_deferred", "team_name")
+
+
 def _build_pool_body(pool_config: dict, filepath: Path) -> PoolBody:
     """Build a ``PoolBody``, exiting with a readable message naming the pool if it is invalid."""
     try:
         return PoolBody(
             name=pool_config["name"],
             slots=pool_config["slots"],
-            description=pool_config.get("description", ""),
-            include_deferred=pool_config.get("include_deferred", False),
-            team_name=pool_config.get("team_name"),
+            **{key: pool_config[key] for key in _OPTIONAL_POOL_FIELDS if key in pool_config},
         )
     except ValidationError as e:
         missing, invalid = split_validation_errors(PoolBody, e, str)
