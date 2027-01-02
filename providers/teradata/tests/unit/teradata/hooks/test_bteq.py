@@ -179,15 +179,16 @@ def test_execute_bteq_script_at_local_failure_raises(
     failure_message = "Failure: some error occurred"
 
     mock_process = mock_popen.return_value
-    # The output contains "Failure"
-    mock_process.communicate.return_value = (failure_message.encode("utf-8"), None)
+    # The output contains the logon and "Failure"
+    output = f".LOGON localhost/user,pass;\n{failure_message}"
+    mock_process.communicate.return_value = (output.encode("utf-8"), None)
     mock_process.wait.return_value = 1
     mock_process.returncode = 1
     mock_prepare_cmd.return_value = "bteq_command"
 
     with pytest.raises(
         AirflowException,
-        match="Failure while executing BTEQ script due to unexpected error.: Failure: some error occurred",
+        match="Failure while executing BTEQ script due to unexpected error.: Failure: some error occurred$",
     ):
         hook.execute_bteq_script_at_local(
             bteq_script="SELECT * FROM test;",
@@ -198,6 +199,73 @@ def test_execute_bteq_script_at_local_failure_raises(
             bteq_session_encoding=None,
             temp_file_read_encoding=None,
         )
+
+
+@pytest.mark.parametrize(
+    ("temp_file_read_encoding", "codec"),
+    [(None, "utf-8"), ("UTF-8", "utf-8"), ("UTF-16", "utf-16")],
+)
+@patch("subprocess.Popen", autospec=True)
+@patch.object(
+    BteqHook,
+    "get_conn",
+    return_value={
+        "host": "localhost",
+        "login": "user",
+        "password": "p'a s#$\\@é",
+        "sp": None,
+    },
+    autospec=True,
+)
+@patch("airflow.providers.teradata.hooks.bteq.verify_bteq_installed", autospec=True)
+def test_execute_bteq_script_at_local_sends_logon_by_stdin(
+    mock_verify_bteq,
+    mock_get_conn,
+    mock_popen,
+    temp_file_read_encoding,
+    codec,
+):
+    mock_process = mock_popen.return_value
+    mock_process.communicate.return_value = (b"", None)
+    mock_process.returncode = 0
+
+    BteqHook(teradata_conn_id="teradata_conn").execute_bteq_script_at_local(
+        bteq_script="SELECT 1;\n.EXIT",
+        bteq_script_encoding=None,
+        timeout=10,
+        timeout_rc=None,
+        bteq_quit_rc=0,
+        bteq_session_encoding=None,
+        temp_file_read_encoding=temp_file_read_encoding,
+    )
+
+    assert mock_popen.call_args.args[0] == ["bteq", ".SET EXITONDELAY ON MAXREQTIME 10 ; .SET WIDTH 500;"]
+    assert mock_popen.call_args.kwargs["stdin"] == subprocess.PIPE
+    mock_process.communicate.assert_called_once_with(
+        input=" .LOGON localhost/user,p'a s#$\\@é;\nSELECT 1;\n.EXIT".encode(codec)
+    )
+
+
+@patch("subprocess.Popen", autospec=True)
+@patch.object(
+    BteqHook,
+    "get_conn",
+    return_value={"host": "localhost", "login": "user", "password": "pässword", "sp": None},
+    autospec=True,
+)
+@patch("airflow.providers.teradata.hooks.bteq.verify_bteq_installed", autospec=True)
+def test_execute_bteq_script_at_local_logon_not_encodable(mock_verify_bteq, mock_get_conn, mock_popen):
+    with pytest.raises(UnicodeEncodeError):
+        BteqHook(teradata_conn_id="teradata_conn").execute_bteq_script_at_local(
+            bteq_script="SELECT 1;",
+            bteq_script_encoding=None,
+            timeout=10,
+            timeout_rc=None,
+            bteq_quit_rc=0,
+            bteq_session_encoding=None,
+            temp_file_read_encoding="ascii",
+        )
+    mock_popen.assert_not_called()
 
 
 @pytest.fixture(autouse=False)
