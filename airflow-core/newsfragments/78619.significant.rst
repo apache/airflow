@@ -1,0 +1,5 @@
+Malformed JSON Variables from secrets backends now raise ``JSONDecodeError`` instead of being treated as missing
+
+When a task reads a Variable with ``deserialize_json=True`` (``Variable.get``, ``Variable.aget`` or ``{{ var.json.<key> }}`` in templates) and a secrets backend returns a value that is not valid JSON, the Task SDK now raises ``json.JSONDecodeError``. Previously the decode error was logged as a backend failure, the remaining secrets backends were tried, and the Variable was reported as not found, so a ``default`` passed to ``Variable.get`` or ``var.json.get`` was returned instead of an error.
+
+**What to do:** if your Dags relied on getting the ``default`` back for a Variable whose value is not valid JSON, store a valid JSON value, read the Variable without ``deserialize_json`` and parse it yourself, or catch ``json.JSONDecodeError`` in your task code.
