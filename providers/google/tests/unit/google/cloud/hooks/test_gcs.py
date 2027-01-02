@@ -1519,6 +1519,26 @@ class TestGCSHookUpload:
         with pytest.raises(ValueError, match=re.escape(both_params_except)):
             self.gcs_hook.upload(test_bucket, test_object, filename=testdata_file, data=testdata_string)
 
+    @pytest.mark.parametrize(
+        ("side_effect", "expected_calls"),
+        [
+            pytest.param([None, None, None], 1, id="first-attempt-succeeds"),
+            pytest.param([GoogleAPICallError("transient"), None, None], 2, id="second-attempt-succeeds"),
+        ],
+    )
+    @mock.patch(GCS_STRING.format("time"), autospec=True)
+    @mock.patch(GCS_STRING.format("GCSHook.get_conn"), autospec=True)
+    def test_upload_stops_after_success(
+        self, mock_service, mock_time, side_effect, expected_calls, testdata_string
+    ):
+        upload_method = mock_service.return_value.bucket.return_value.blob.return_value.upload_from_string
+        upload_method.side_effect = side_effect
+
+        self.gcs_hook.upload("test_bucket", "test_object", data=testdata_string, num_max_attempts=3)
+
+        assert upload_method.call_count == expected_calls
+        assert mock_time.sleep.call_count == expected_calls - 1
+
 
 class TestSyncGcsHook:
     def setup_method(self):

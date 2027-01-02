@@ -550,6 +550,7 @@ class GCSHook(GoogleBaseHook):
             for attempt in range(1, 1 + num_max_attempts):
                 try:
                     f()
+                    return
                 except GoogleCloudError as e:
                     if attempt == num_max_attempts:
                         self.log.error(
