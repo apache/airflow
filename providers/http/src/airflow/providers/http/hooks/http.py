@@ -157,6 +157,23 @@ def _redirect_leaves_origin(old_url: str, new_url: str) -> bool:
         return session.should_strip_auth(old_url, new_url)
 
 
+# requests sets these again for every redirect, before it calls ``rebuild_auth``.
+_HEADERS_REBUILT_ON_REDIRECT = frozenset({"cookie", "content-length", "transfer-encoding"})
+
+
+class _HttpHookSession(Session):
+    """Session that drops the headers set from the Connection when a redirect leaves the origin."""
+
+    connection_header_names: frozenset[str] = frozenset()
+
+    def rebuild_auth(self, prepared_request: PreparedRequest, response: Response) -> None:
+        # Runs before super(), which may add netrc credentials for the new host.
+        if self.should_strip_auth(cast("str", response.request.url), cast("str", prepared_request.url)):
+            for name in self.connection_header_names:
+                prepared_request.headers.pop(name, None)
+        super().rebuild_auth(prepared_request, response)
+
+
 def _build_connection_header_middleware(names: set[str]) -> ClientMiddlewareType:
     """Pop Connection Extra headers on hops that leave the first-request origin."""
     origin_url: str | None = None
@@ -300,7 +317,7 @@ class HttpHook(BaseHook):
         :param extra_options: additional options to be used when executing the request
         :return: A configured requests.Session object.
         """
-        session = Session()
+        session: Session = _HttpHookSession()
         connection = self.get_connection(self.http_conn_id)
         self._set_base_url(connection)
         session = self._configure_session_from_auth(session, connection)  # type: ignore[arg-type]
@@ -317,6 +334,11 @@ class HttpHook(BaseHook):
             session.headers.update(self.default_headers)
         if headers:
             session.headers.update(headers)
+        if isinstance(session, _HttpHookSession):
+            # A header set in code replaces the Connection one, so it is not tied to the Connection's host.
+            session.connection_header_names -= {
+                str(name).lower() for name in (*(self.default_headers or {}), *(headers or {}))
+            }
         return session
 
     def _set_base_url(self, connection) -> None:
@@ -408,6 +430,10 @@ class HttpHook(BaseHook):
             session.headers.update(conn_extra_options)
         except TypeError:
             self.log.warning("Connection to %s has invalid extra field.", connection.host)
+        if isinstance(session, _HttpHookSession):
+            session.connection_header_names = (
+                frozenset(name.lower() for name in conn_extra_options) - _HEADERS_REBUILT_ON_REDIRECT
+            )
 
         return session
 

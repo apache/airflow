@@ -27,6 +27,14 @@
 Changelog
 ---------
 
+.. note::
+  ``HttpHook`` no longer forwards Extra headers from the HTTP Connection when a
+  redirect leaves the origin of the request (hostname change, port change, or
+  scheme change other than default-port ``http`` → ``https``), as
+  ``HttpAsyncHook`` already does. If you relied on forwarding Extra headers
+  across hosts, point the connection at the final host or set
+  ``allow_redirects=False`` and make the second request explicitly.
+
 6.5.0
 .....
 

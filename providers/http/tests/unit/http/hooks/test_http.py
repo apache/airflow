@@ -20,6 +20,7 @@ from __future__ import annotations
 import contextlib
 import functools
 import importlib
+import io
 import json
 import logging
 import os
@@ -359,6 +360,165 @@ class TestHttpHook:
 
         resp = self.post_hook.run("v1/test", extra_options={"check_response": False})
         assert resp.status_code == 418
+
+    @pytest.mark.parametrize(
+        ("location", "forwarded"),
+        [
+            pytest.param("http://test:8080/v1/dest", True, id="same-origin"),
+            pytest.param("http://test:9090/v1/dest", False, id="other-port"),
+            pytest.param("http://other:8080/v1/dest", False, id="other-host"),
+        ],
+    )
+    def test_connection_header_is_only_forwarded_on_a_same_origin_redirect(
+        self, requests_mock, create_connection_without_db, location, forwarded
+    ):
+        create_connection_without_db(
+            Connection(
+                conn_id="http_redirect",
+                conn_type="http",
+                host="test:8080",
+                extra=json.dumps({"X-API-Key": "secret"}),
+            )
+        )
+        requests_mock.get("http://test:8080/v1/start", status_code=302, headers={"Location": location})
+        requests_mock.get(location, text="ok")
+
+        response = HttpHook(method="GET", http_conn_id="http_redirect").run("v1/start")
+
+        assert response.text == "ok"
+        start, dest = requests_mock.request_history
+        assert start.headers["X-API-Key"] == "secret"
+        assert ("X-API-Key" in dest.headers) is forwarded
+
+    def test_connection_header_stays_dropped_on_later_redirects(
+        self, requests_mock, create_connection_without_db
+    ):
+        create_connection_without_db(
+            Connection(
+                conn_id="http_redirect",
+                conn_type="http",
+                host="test:8080",
+                extra=json.dumps({"X-API-Key": "secret"}),
+            )
+        )
+        for url, location in (
+            ("http://test:8080/v1/start", "http://other:8080/v1/hop"),
+            ("http://other:8080/v1/hop", "http://other:8080/v1/dest"),
+        ):
+            requests_mock.get(url, status_code=302, headers={"Location": location})
+        requests_mock.get("http://other:8080/v1/dest", text="ok")
+
+        HttpHook(method="GET", http_conn_id="http_redirect").run("v1/start")
+
+        assert ["X-API-Key" in request.headers for request in requests_mock.request_history] == [
+            True,
+            False,
+            False,
+        ]
+
+    @pytest.mark.parametrize("header_name", ["Accept", "accept"])
+    @pytest.mark.parametrize("set_as_default", [True, False])
+    def test_header_set_in_code_is_kept_on_a_cross_origin_redirect(
+        self, requests_mock, create_connection_without_db, header_name, set_as_default
+    ):
+        create_connection_without_db(
+            Connection(
+                conn_id="http_redirect",
+                conn_type="http",
+                host="test:8080",
+                extra=json.dumps({"X-API-Key": "secret", "Accept": "application/json"}),
+            )
+        )
+        requests_mock.get(
+            "http://test:8080/v1/start", status_code=302, headers={"Location": "http://other:8080/v1/dest"}
+        )
+        requests_mock.get("http://other:8080/v1/dest", text="ok")
+        hook = HttpHook(method="GET", http_conn_id="http_redirect")
+        headers = {header_name: "text/csv"}
+        if set_as_default:
+            hook.default_headers = headers
+
+        hook.run("v1/start", headers=None if set_as_default else headers)
+
+        dest = requests_mock.request_history[-1]
+        assert dest.headers["Accept"] == "text/csv"
+        assert "X-API-Key" not in dest.headers
+
+    def test_cookie_for_the_redirect_target_is_kept(self, requests_mock, create_connection_without_db):
+        create_connection_without_db(
+            Connection(
+                conn_id="http_redirect",
+                conn_type="http",
+                host="test:8080",
+                extra=json.dumps({"Cookie": "from=connection"}),
+            )
+        )
+        requests_mock.get(
+            "http://test:8080/v1/start", status_code=302, headers={"Location": "http://other:8080/v1/dest"}
+        )
+        requests_mock.get("http://other:8080/v1/dest", text="ok")
+        session = HttpHook(method="GET", http_conn_id="http_redirect").get_conn()
+        session.cookies.set("for", "target", domain="other.local", path="/")
+
+        session.get("http://test:8080/v1/start")
+
+        start, dest = requests_mock.request_history
+        assert start.headers["Cookie"] == "from=connection"
+        assert dest.headers["Cookie"] == "for=target"
+
+    def test_file_body_is_sent_again_on_a_cross_origin_redirect(
+        self, requests_mock, create_connection_without_db
+    ):
+        create_connection_without_db(
+            Connection(
+                conn_id="http_redirect",
+                conn_type="http",
+                host="test:8080",
+                extra=json.dumps({"Content-Length": "0"}),
+            )
+        )
+        bodies = []
+
+        def read_body(request, context):
+            bodies.append(request.body.read())
+            return "ok"
+
+        requests_mock.post(
+            "http://test:8080/v1/start",
+            status_code=307,
+            headers={"Location": "http://other:8080/v1/dest"},
+            text=read_body,
+        )
+        requests_mock.post("http://other:8080/v1/dest", text=read_body)
+
+        HttpHook(method="POST", http_conn_id="http_redirect").run("v1/start", data=io.BytesIO(b"payload"))
+
+        assert bodies == [b"payload", b"payload"]
+
+    def test_netrc_credentials_of_the_redirect_target_are_kept(
+        self, requests_mock, create_connection_without_db, monkeypatch, tmp_path
+    ):
+        netrc = tmp_path / "netrc"
+        netrc.write_text("machine other login user password pass")
+        monkeypatch.setenv("NETRC", str(netrc))
+        create_connection_without_db(
+            Connection(
+                conn_id="http_redirect",
+                conn_type="http",
+                host="test:8080",
+                extra=json.dumps({"Authorization": "Bearer token"}),
+            )
+        )
+        requests_mock.get(
+            "http://test:8080/v1/start", status_code=302, headers={"Location": "http://other:8080/v1/dest"}
+        )
+        requests_mock.get("http://other:8080/v1/dest", text="ok")
+
+        HttpHook(method="GET", http_conn_id="http_redirect").run("v1/start")
+
+        start, dest = requests_mock.request_history
+        assert start.headers["Authorization"] == "Bearer token"
+        assert dest.headers["Authorization"].startswith("Basic ")
 
     def test_post_request_raises_error_when_redirects_with_max_redirects_set_to_0(self, requests_mock):
         requests_mock.post(
