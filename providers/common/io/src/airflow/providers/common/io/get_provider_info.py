@@ -33,6 +33,7 @@ def get_provider_info():
                 "how-to-guide": [
                     "/docs/apache-airflow-providers-common-io/operators.rst",
                     "/docs/apache-airflow-providers-common-io/transfer.rst",
+                    "/docs/apache-airflow-providers-common-io/transfer_stats.rst",
                 ],
                 "tags": ["software"],
             }
