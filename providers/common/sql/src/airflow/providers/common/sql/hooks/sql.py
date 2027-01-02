@@ -23,6 +23,7 @@ from contextlib import closing, contextmanager, suppress
 from datetime import datetime
 from functools import cached_property
 from importlib.util import find_spec
+from inspect import Parameter, signature
 from typing import TYPE_CHECKING, Any, Literal, Protocol, TypeVar, cast, overload
 from urllib.parse import urlparse
 
@@ -556,6 +557,33 @@ class DbApiHook(BaseHook):
         with closing(self.get_conn()) as conn:
             return psql.read_sql(sql, con=conn, params=parameters, **kwargs)
 
+    @staticmethod
+    def _get_polars_execute_options(
+        conn: Any, parameters: list | tuple | Mapping[str, Any] | None
+    ) -> dict[str, Any] | None:
+        """
+        Return the ``execute_options`` that make ``polars.read_database`` bind the query parameters.
+
+        Polars passes ``execute_options`` to ``cursor.execute`` as keyword arguments, and DB-API drivers do not
+        agree on the name of the argument that takes the parameters (``params``, ``args``, ``parameters``...).
+
+        :param conn: The connection the query runs on
+        :param parameters: The parameters to render the SQL query with.
+        """
+        if not parameters:
+            return None
+        with closing(conn.cursor()) as cur:
+            try:
+                arguments = [
+                    argument.name
+                    for argument in signature(cur.execute).parameters.values()
+                    if argument.kind in (Parameter.POSITIONAL_ONLY, Parameter.POSITIONAL_OR_KEYWORD)
+                ]
+            except (TypeError, ValueError):
+                # Drivers written in C may not expose a signature. Polars passes the values by position then.
+                arguments = []
+        return {arguments[1] if len(arguments) > 1 else "parameters": parameters}
+
     def _get_polars_df(
         self,
         sql,
@@ -578,13 +606,7 @@ class DbApiHook(BaseHook):
             )
 
         with closing(self.get_conn()) as conn:
-            execute_options: dict[str, Any] | None = None
-            if parameters is not None:
-                if isinstance(parameters, Mapping):
-                    execute_options = dict(parameters)
-                else:
-                    execute_options = {}
-
+            execute_options = self._get_polars_execute_options(conn, parameters)
             return pl.read_database(sql, connection=conn, execute_options=execute_options, **kwargs)
 
     @overload
@@ -682,7 +704,7 @@ class DbApiHook(BaseHook):
         :param sql: the sql statement to be executed (str) or a list of sql statements to execute
         :param parameters: The parameters to render the SQL query with.
         :param chunksize: number of rows to include in each chunk
-        :param kwargs: (optional) passed into pandas.io.sql.read_sql method
+        :param kwargs: (optional) passed into polars.read_database method
         """
         try:
             import polars as pl
@@ -693,11 +715,9 @@ class DbApiHook(BaseHook):
             )
 
         with closing(self.get_conn()) as conn:
-            execute_options = None
-            if parameters is not None:
-                if isinstance(parameters, Mapping):
-                    execute_options = dict(parameters)
-
+            execute_options = self._get_polars_execute_options(conn, parameters)
+            # Without iter_batches, polars returns one DataFrame, and iterating over that yields its columns.
+            kwargs["iter_batches"] = True
             yield from pl.read_database(
                 sql, connection=conn, execute_options=execute_options, batch_size=chunksize, **kwargs
             )
