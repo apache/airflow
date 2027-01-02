@@ -57,6 +57,39 @@ def test_default_template_preserves_exact_filename(map_index, token, suffix):
     assert render_task_log_filename(ti, 3, context=context) == f"dag_id=dag/run_id=run/task_id=task/{suffix}"
 
 
+@pytest.mark.parametrize(
+    ("dag_id", "run_id", "task_id"),
+    [
+        pytest.param("d" * 249, "run", "task", id="long-dag-id"),
+        pytest.param("dag", "r" * 249, "task", id="long-run-id"),
+        pytest.param("dag", "run", "t" * 248, id="long-task-id"),
+        pytest.param("a" * 7 + "界" * 81, "run", "task", id="multibyte-dag-id"),
+    ],
+)
+def test_rendered_log_path_limits_each_component_to_255_bytes(dag_id, run_id, task_id, tmp_path):
+    ti = SimpleNamespace(dag_id=dag_id, run_id=run_id, task_id=task_id, try_number=1)
+    context = TaskLogContext(conf.get("logging", "log_filename_template"), "", "", "")
+
+    path = render_task_log_filename(ti, 1, context=context)
+
+    assert all(len(component.encode("utf-8")) <= 255 for component in path.split("/"))
+    assert render_task_log_filename(ti, 1, context=context) == path
+    log_path = tmp_path / path
+    log_path.parent.mkdir(parents=True)
+    log_path.write_text("task log")
+    assert log_path.read_text() == "task log"
+
+
+def test_rendered_long_log_filename_preserves_extension():
+    ti = SimpleNamespace(dag_id="dag", run_id="run", task_id="task", try_number=1)
+    context = TaskLogContext(f"logs/{'n' * 300}.log", "", "", "")
+
+    filename = render_task_log_filename(ti, 1, context=context)
+
+    assert filename.endswith(".log")
+    assert len(filename.split("/")[-1].encode("utf-8")) <= 255
+
+
 def test_region_log_position_preserves_old_fork_addresses():
     first = DynamicRegion(id=uuid4(), dag_id="d", run_id="r", node_id="loop")
     second = DynamicRegion(id=uuid4(), dag_id="d", run_id="r", node_id="loop", forked_from_region_id=first.id)
