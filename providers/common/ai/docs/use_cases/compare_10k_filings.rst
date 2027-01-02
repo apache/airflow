@@ -30,7 +30,8 @@ question on the way in and approves the report on the way out.
 There are two variants: LlamaIndex operators with one pgvector table, or LangChain with FAISS.
 Both split the question, retrieve per company and write a report. Only the LlamaIndex variant
 searches one fiscal year's filing, cites sources, and checks the report's findings against the
-passages they cite.
+passages they cite. Its index Dag also asks every filing the same questions, and writes the checked
+answers and each company's quarterly numbers as tables.
 
 What this demonstrates
 ----------------------
@@ -40,7 +41,8 @@ What this demonstrates
   skipped and listed in the ``skipped_files`` XCom.
 * ``filings_10k.py``, a module without Dags, holds what the LlamaIndex variant shares with any
   other Dag that uses its table: the pgvector
-  store, the filing ID, and the checks on the report (``check_report``).
+  store, the checks on a filing's revenue and on the report (``check_report``), and the tables'
+  columns.
 * :doc:`../operators/llamaindex_embedding` and
   :doc:`../operators/llamaindex_retrieval` -- add every filing's chunks to one Postgres table
   with pgvector on a schedule, replacing a filing's chunks when it is indexed again, and
@@ -94,7 +96,7 @@ Run it
 
 2. Create a ``llamaindex`` connection named ``llamaindex_default`` for embedding and
    retrieval (see :doc:`../connections/llamaindex`); ``pydanticai_default`` does
-   decomposition and synthesis.
+   decomposition and synthesis, and in the LlamaIndex variant answers the index Dag's questions.
 
 3. For the LlamaIndex variant, install ``llama-index-vector-stores-postgres`` and create a
    Postgres connection named ``pgvector_default`` to a database where the pgvector extension
@@ -182,6 +184,75 @@ mapped ``LlamaIndexEmbeddingOperator`` per filing adds the items to the pgvector
     :start-after: [START example_llamaindex_10k_index]
     :end-before: [END example_llamaindex_10k_index]
 
+A filing that meets the spec has one more check to pass in this Dag: the revenue SEC's company
+facts give for its fiscal year must be in its Item 7, in millions, in thousands or in full. If it
+isn't, the item may be cut in the wrong place, or the number may be another year's or another total,
+so the filing is held back.
+
+The same questions for every filing
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Once the filings are indexed, the Dag asks each of them the questions in ``QUESTIONS``:
+
+.. exampleinclude:: /../../ai/src/airflow/providers/common/ai/example_dags/example_llamaindex_10k.py
+    :language: python
+    :start-after: [START 10k_questions]
+    :end-before: [END 10k_questions]
+
+Retrieval and the model call are mapped over filings and questions, so each is a task of its own with
+its own retries. Retrieval is filtered by ``document_id``, so an answer about fiscal 2025 can't rest on
+the 10-K for 2024. ``check_answers`` publishes an answer on the same terms as a finding in the report,
+and holds back the others with the reason, including a question the filing doesn't answer:
+
+.. exampleinclude:: /../../ai/src/airflow/providers/common/ai/example_dags/example_llamaindex_10k.py
+    :language: python
+    :start-after: [START 10k_answers]
+    :end-before: [END 10k_answers]
+
+Each run makes one model call for each filing and question, 25 with the default tickers, and asks
+again about filings that haven't changed. Edit ``QUESTIONS`` to ask fewer, or run the Dag less often.
+
+The tables
+~~~~~~~~~~
+
+The last task writes four CSV files under the ``tables_path`` param, a local folder by default or an
+object storage path such as ``s3://aws_default@bucket/filings/10k-tables``:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 25 75
+
+   * - File
+     - One row for each
+   * - ``financials.csv``
+     - Company, fiscal quarter and metric (revenue, operating income, net income) for the latest
+       twelve quarters, in US dollars, with the report and the XBRL tag it comes from
+   * - ``fiscal_calendars.csv``
+     - Company: the months its fiscal quarters cover, and any numbers missing from ``financials.csv``
+   * - ``filing_status.csv``
+     - 10-K the run fetched: ``passed``, ``held_back`` or ``skipped``, and why
+   * - ``findings.csv``
+     - 10-K that passed and question: ``published``, with the answer, its quote and sources, or
+       ``held_back``, with the reason and no answer
+
+``ticker`` and ``fiscal_year`` join them; ``filing_status.csv`` and ``findings.csv`` also share
+``accession_number``. A run replaces all four, so they cover the tickers and fiscal years of the latest
+run that finished, and a run that fails leaves the last run's tables in place, unless it fails while
+writing them. When every filing is held back, the tables are still written, to say so.
+
+Read the quarterly numbers with three things in mind:
+
+* They are as first reported, so a quarter restated in a later report keeps its first value.
+* Companies don't report their fourth quarter on its own. It is worked out as the 10-K's year minus the
+  first three quarters, and ``derived`` is ``True``.
+* Fiscal quarters don't line up: Apple's first quarter ends in December, Microsoft's in September. To
+  compare companies over the same months, use ``period_end``, not ``fiscal_quarter``.
+
+.. exampleinclude:: /../../ai/src/airflow/providers/common/ai/example_dags/example_llamaindex_10k.py
+    :language: python
+    :start-after: [START 10k_tables]
+    :end-before: [END 10k_tables]
+
 The analysis Dag
 ----------------
 
@@ -237,7 +308,8 @@ Adapting it
   it only to change it. The LlamaIndex Dags also import ``filings_10k.py``, which holds the
   table's name, the connection ID, ``MIN_SOURCES_PER_FINDING`` and ``MIN_QUOTE_WORDS``: to change
   one, copy that file too and import your copy in the Dag file.
-* Tighten ``UsageLimits`` on ``synthesize_report`` to cap spend per run.
+* Tighten ``UsageLimits`` on ``synthesize_report`` to cap spend per run, and on ``answer_question`` to
+  cap it per question.
 * The LangChain build is ``example_langchain_10k.py`` (Dag ids ``example_langchain_10k_index``
   and ``example_langchain_10k_analysis``); it adds a ``langchain_default`` connection for
   embeddings.

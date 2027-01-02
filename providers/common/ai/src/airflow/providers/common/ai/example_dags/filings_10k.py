@@ -17,18 +17,22 @@
 """
 The parts of the LlamaIndex 10-K examples that another Dag can reuse.
 
-Where the filings' chunks are stored, and how the statements in a report are checked against the
-passages they cite. How a filing is identified is in the 10-K spec, ``filings_10k.spec.yaml``. This module has no Dag, so a Dag can import
-it without building the example's Dags.
+Where the filings' chunks are stored, how a filing's text is checked against the revenue SEC has for
+it, how the statements in a report are checked against the passages they cite, and the tables the
+index Dag writes. How a filing is identified is in the 10-K spec, ``filings_10k.spec.yaml``. This
+module has no Dag, so a Dag can import it without building the example's Dags.
 """
 
 from __future__ import annotations
 
+import csv
+import io
 import re
 from decimal import Decimal
 from typing import Any, NamedTuple
 
-from airflow.providers.common.compat.sdk import BaseHook
+from airflow.providers.common.ai.example_dags.sec_edgar import write_whole
+from airflow.providers.common.compat.sdk import BaseHook, ObjectStoragePath
 
 # The Postgres database, with the pgvector extension, that holds every filing's chunks, and the
 # table they go in, which PGVectorStore creates as data_filings_10k. The example Dags open it
@@ -77,6 +81,116 @@ def filings_store():
 
 
 # [END 10k_filings_store]
+
+
+# The tables the index Dag writes, each to <name>.csv, and their columns.
+TABLES = {
+    # One row per company, fiscal quarter and metric, in US dollars, as first reported.
+    "financials": [
+        "ticker",
+        "company",
+        "fiscal_year",
+        "fiscal_quarter",
+        "period_start",
+        "period_end",
+        "metric",
+        "value",
+        "derived",
+        "xbrl_tag",
+        "form_type",
+        "accession_number",
+        "filing_date",
+    ],
+    # One row per company: the months its fiscal quarters cover, and the numbers it doesn't have.
+    "fiscal_calendars": [
+        "ticker",
+        "company",
+        "q1_months",
+        "q2_months",
+        "q3_months",
+        "q4_months",
+        "first_quarter",
+        "latest_quarter",
+        "missing",
+    ],
+    # One row per 10-K: passed, held_back or skipped, and why.
+    "filing_status": [
+        "ticker",
+        "company",
+        "form_type",
+        "fiscal_year",
+        "fiscal_period_end",
+        "filing_date",
+        "accession_number",
+        "status",
+        "reason",
+    ],
+    # One row per 10-K that passed and question: published or held_back, and why.
+    "findings": [
+        "ticker",
+        "fiscal_year",
+        "accession_number",
+        "document_id",
+        "question",
+        "status",
+        "answer",
+        "quote",
+        "sources",
+        "reason",
+    ],
+}
+
+
+def write_table(folder: str, name: str, rows: list[dict[str, Any]]) -> None:
+    """Write one of :data:`TABLES` as ``<folder>/<name>.csv``, replacing the last run's."""
+    text = io.StringIO()
+    writer = csv.DictWriter(text, TABLES[name], lineterminator="\n")
+    writer.writeheader()
+    writer.writerows(rows)
+    write_whole(ObjectStoragePath(folder) / f"{name}.csv", text.getvalue().encode())
+
+
+def get_revenue_mismatch(documents: list[dict]) -> str | None:
+    """
+    Say why a filing's text doesn't match its revenue, or return None when it does.
+
+    ``documents`` are a filing's items, each carrying the ``revenue`` SEC's company facts give for
+    its fiscal year. That number must be in Item 7, where management explains it, written in
+    millions, in thousands or in full. When it isn't, the text may be cut wrong, or the number may be
+    another year's or another total. A filing without a revenue, which the spec notes, has nothing to
+    compare.
+    """
+    revenue = documents[0]["metadata"].get("revenue")
+    if revenue is None:
+        return None
+    written = [f"{revenue / 1e6:,.0f}", f"{revenue / 1e6:,.1f}", f"{revenue / 1e3:,.0f}", f"{revenue:,.0f}"]
+    # The whole number: 6,316 is not in 16,316 or in 6,316,261.
+    pattern = re.compile(rf"(?<![\d,.])(?:{'|'.join(map(re.escape, written))})(?![\d]|[,.]\d)")
+    item_7 = [doc["text"] for doc in documents if doc["metadata"]["section"].startswith("Item 7.")]
+    if any(pattern.search(text) for text in item_7):
+        return None
+    return f"its revenue in SEC's company facts, ${revenue:,.0f}, is not in Item 7"
+
+
+def label_passages(chunks: list[dict], sources: dict[str, dict]) -> list[str]:
+    """
+    Give each retrieved passage a source label, ``S1``, ``S2``, ..., for a model to cite.
+
+    Returns each passage as the model reads it, with its label, filing and item, and adds it to
+    ``sources`` under its label, to check later what the model wrote from it.
+    """
+    passages = []
+    for chunk in chunks:
+        label = f"S{len(sources) + 1}"
+        sources[label] = {
+            "text": chunk["text"],
+            **{
+                key: chunk["metadata"].get(key)
+                for key in ("ticker", "fiscal_year", "form_type", "section", "document_id")
+            },
+        }
+        passages.append(f"[{label}] ({describe_source(sources[label])}) {chunk['text']}")
+    return passages
 
 
 def describe_source(source: dict) -> str:

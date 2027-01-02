@@ -32,7 +32,8 @@ import json
 import logging
 import urllib.request
 import uuid
-from collections.abc import Iterator
+from calendar import month_abbr
+from collections.abc import Iterable, Iterator
 from typing import Any
 
 from pydantic import BaseModel
@@ -150,12 +151,176 @@ def _pick(values: dict[str, float], *, is_total: bool) -> str | None:
     return first
 
 
+def _days(start: str | None, end: str) -> int:
+    """The days from the start of a period to its end, or 0 for a value at one date, such as a balance."""
+    if start is None:
+        return 0
+    return (datetime.date.fromisoformat(end) - datetime.date.fromisoformat(start)).days
+
+
 def _is_a_year(start: str | None, end: str) -> bool:
     """Whether a period is a fiscal year: 52 or 53 weeks, or a calendar year."""
-    if start is None:
-        return False
-    days = (datetime.date.fromisoformat(end) - datetime.date.fromisoformat(start)).days
-    return 350 <= days <= 380
+    return 350 <= _days(start, end) <= 380
+
+
+def _is_a_quarter(start: str | None, end: str) -> bool:
+    """Whether a period is a fiscal quarter: 12 to 14 weeks, or three calendar months."""
+    return 80 <= _days(start, end) <= 100
+
+
+def _month_ended(end: str) -> tuple[int, int]:
+    """
+    Return the year and month a period covers last.
+
+    A 52/53-week period can end in the first days of the next month: one that ends on
+    November 2, 2025 covers October last.
+    """
+    date = datetime.date.fromisoformat(end)
+    if date.day <= 7:
+        date = date.replace(day=1) - datetime.timedelta(days=1)
+    return date.year, date.month
+
+
+def fiscal_quarter(period_end: str, year_end_month: int) -> tuple[int, int]:
+    """Return the fiscal year and quarter of a quarter's last day, for a fiscal year that ends in a month."""
+    year, month = _month_ended(period_end)
+    months_into_year = (month - year_end_month) % 12 or 12
+    return year + (month > year_end_month), (months_into_year + 2) // 3
+
+
+# The reports whose numbers are taken; a prospectus, for one, can give other figures. A year counts
+# only from an annual report: Amazon's 10-Qs also give the twelve months to the end of the quarter.
+_ANNUAL_REPORTS = {"10-K", "10-K/A"}
+_PERIODIC_REPORTS = {"10-Q", "10-Q/A", *_ANNUAL_REPORTS}
+
+
+def _first_reported(rows: list[dict[str, Any]], *, years: bool) -> dict[str, dict[str, Any]]:
+    """Return a tag's fiscal years, or its quarters, by last day, each from the first report that gave it."""
+    forms, is_wanted = (_ANNUAL_REPORTS, _is_a_year) if years else (_PERIODIC_REPORTS, _is_a_quarter)
+    first: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        end = row["end"]
+        if row.get("form") not in forms or not is_wanted(row.get("start"), end):
+            continue
+        if end not in first or row["filed"] < first[end]["filed"]:
+            first[end] = row
+    return first
+
+
+def quarterly_numbers(
+    company_facts: dict[str, Any], source: EdgarSource, count: int = 12
+) -> list[dict[str, Any]]:
+    """
+    Return a company's numbers for its latest ``count`` fiscal quarters, from SEC's company facts.
+
+    Each is as first reported, in US dollars, with the report it comes from: a later report can
+    restate a quarter. Companies don't report their fourth quarter on its own, so it is worked out as
+    the year minus the first three quarters, and marked ``derived``. For each of the source's
+    ``numbers`` and quarter, the value is picked as :func:`annual_numbers` does, and comes from the first
+    report that gave it under any of the tags. A fourth quarter is worked out within one tag, since two
+    tags can mean different totals. A quarter a company didn't report, or whose tags disagree on a
+    total, is left out.
+    """
+    reported = company_facts.get("facts", {}).get("us-gaap", {})
+    values = {
+        tag: reported[tag]["units"].get("USD", [])
+        for candidates in source.numbers.values()
+        for tag in candidates
+        if tag in reported
+    }
+    # From the fiscal years themselves: EDGAR gives a year end too, but only the latest one's date.
+    year_ends = [end for rows in values.values() for end in _first_reported(rows, years=True)]
+    if not year_ends:
+        return []
+    _, year_end_month = _month_ended(max(year_ends))
+
+    numbers: dict[tuple[int, int], dict[str, dict[str, Any]]] = {}
+    for metric, candidates in source.numbers.items():
+        by_quarter: dict[tuple[int, int], dict[str, dict[str, Any]]] = {}
+        for tag in candidates:
+            for quarter, row in _quarters(values.get(tag, []), year_end_month).items():
+                by_quarter.setdefault(quarter, {})[tag] = row
+        for quarter, rows in by_quarter.items():
+            picked = _pick({tag: row["val"] for tag, row in rows.items()}, is_total=metric in source.totals)
+            if picked is None:
+                continue
+            # Alphabet moved its revenue to another tag, under which a later report repeats the quarter.
+            same = [tag for tag in rows if rows[tag]["val"] == rows[picked]["val"]]
+            first = min(same, key=lambda tag: rows[tag]["filed"])
+            numbers.setdefault(quarter, {})[metric] = {**rows[first], "xbrl_tag": first}
+    return [
+        {
+            "fiscal_year": year,
+            "fiscal_quarter": quarter,
+            "period_start": row["start"],
+            "period_end": row["end"],
+            "metric": metric,
+            "value": row["val"],
+            "derived": row["derived"],
+            "xbrl_tag": row["xbrl_tag"],
+            "form_type": row["form"],
+            "accession_number": row["accn"],
+            "filing_date": row["filed"],
+        }
+        for year, quarter in sorted(numbers)[-count:]
+        for metric, row in numbers[year, quarter].items()
+    ]
+
+
+def _quarters(rows: list[dict[str, Any]], year_end_month: int) -> dict[tuple[int, int], dict[str, Any]]:
+    """Return one tag's quarters by fiscal year and quarter, with each fourth quarter worked out."""
+    quarters = {
+        fiscal_quarter(end, year_end_month): {**row, "derived": False}
+        for end, row in _first_reported(rows, years=False).items()
+    }
+    for end, row in _first_reported(rows, years=True).items():
+        year, quarter = fiscal_quarter(end, year_end_month)
+        first_three = [quarters[year, number] for number in (1, 2, 3) if (year, number) in quarters]
+        # Not a year that ended in another month, before the company moved its year end.
+        if quarter != 4 or (year, 4) in quarters or len(first_three) < 3:
+            continue
+        third_quarter_end = datetime.date.fromisoformat(first_three[-1]["end"])
+        quarters[year, 4] = {
+            **row,
+            "start": (third_quarter_end + datetime.timedelta(days=1)).isoformat(),
+            "val": row["val"] - sum(earlier["val"] for earlier in first_three),
+            "derived": True,
+        }
+    return quarters
+
+
+def fiscal_calendar(numbers: list[dict[str, Any]], metrics: Iterable[str]) -> dict[str, Any]:
+    """
+    Say which months a company's fiscal quarters cover, and which of ``metrics`` are missing.
+
+    ``numbers`` are the company's :func:`quarterly_numbers`. Fiscal quarters don't line up across
+    companies: Apple's first quarter ends in December, Microsoft's in September.
+    """
+    calendar: dict[str, Any] = {}
+    ends = {(row["fiscal_year"], row["fiscal_quarter"]): row["period_end"] for row in numbers}
+    for (_, quarter), end in sorted(ends.items()):
+        _, last = _month_ended(end)
+        first = (last - 3) % 12 + 1
+        calendar[f"q{quarter}_months"] = f"{month_abbr[first]}-{month_abbr[last]}"
+    (year, quarter), latest = min(ends), max(ends)
+    calendar["first_quarter"] = f"FY{year} Q{quarter}"
+    calendar["latest_quarter"] = f"FY{latest[0]} Q{latest[1]}"
+    found = {(row["fiscal_year"], row["fiscal_quarter"], row["metric"]) for row in numbers}
+    missing = []
+    while (year, quarter) <= latest:
+        missing += [
+            f"FY{year} Q{quarter} {metric}" for metric in metrics if (year, quarter, metric) not in found
+        ]
+        year, quarter = (year, quarter + 1) if quarter < 4 else (year + 1, 1)
+    calendar["missing"] = "; ".join(missing)
+    return calendar
+
+
+def download_company_facts(company_id: int, user_agent: str) -> dict[str, Any]:
+    """Fetch SEC's company facts: every number a company has reported in XBRL, by tag. ``company_id`` is its CIK."""
+    return _edgar_get_json(
+        f"https://data.sec.gov/api/xbrl/companyfacts/CIK{company_id:010d}.json", user_agent
+    )
 
 
 def _edgar_get_json(url: str, user_agent: str) -> Any:
@@ -276,14 +441,25 @@ def download_recent_filings(
     filings = _find_filings(cik, source, user_agent, count)
     if source.numbers:
         # One request for all of a company's filings.
-        company_facts = _edgar_get_json(
-            f"https://data.sec.gov/api/xbrl/companyfacts/CIK{cik:010d}.json", user_agent
-        )
+        company_facts = download_company_facts(cik, user_agent)
         for filing in filings:
             filing["metadata"].update(
                 annual_numbers(company_facts, filing["accession_number"], filing["period_end"], source)
             )
     return [_save_filing(cik, ticker, company_name, filing, folder, user_agent) for filing in filings]
+
+
+def write_whole(path: ObjectStoragePath, content: bytes) -> None:
+    """
+    Write a file so that nobody finds part of it, replacing the one that is there.
+
+    It is written under a name of its own and then moved into place, so a task killed while writing,
+    or a full disk, never leaves a partial file that a later run or a reader takes as whole.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    partial = path.with_name(f".{path.name}.{uuid.uuid4().hex}.part")
+    partial.write_bytes(content)
+    partial.move(path)
 
 
 def _save_filing(
@@ -292,13 +468,7 @@ def _save_filing(
     """Save one filing under ``<cik>/<accession number>/<document>``, unless it is there."""
     path = ObjectStoragePath(folder) / str(cik) / filing["accession"] / filing["file_name"]
     if not path.exists():
-        content = _edgar_get_bytes(filing["url"], user_agent)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        # Written under a name of its own and then moved into place, so a task killed while
-        # writing, or a full disk, never leaves a partial file that a later run takes as saved.
-        partial = path.with_name(f".{path.name}.{uuid.uuid4().hex}.part")
-        partial.write_bytes(content)
-        partial.move(path)
+        write_whole(path, _edgar_get_bytes(filing["url"], user_agent))
     return {
         "source_path": str(path),
         "metadata_fields": {
