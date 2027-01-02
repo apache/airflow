@@ -47,6 +47,7 @@ from airflow_breeze.commands.developer_commands import option_auth_manager
 from airflow_breeze.commands.main_command import main
 from airflow_breeze.utils.cache import check_if_cache_exists, delete_cache, touch_cache_file
 from airflow_breeze.utils.click_utils import BreezeGroup
+from airflow_breeze.utils.compact_worktree import WorktreeError, create_worktree
 from airflow_breeze.utils.confirm import STANDARD_TIMEOUT, Answer, user_confirm
 from airflow_breeze.utils.console import console_print
 from airflow_breeze.utils.custom_param_types import BetterChoice
@@ -78,6 +79,29 @@ from airflow_breeze.utils.visuals import ASCIIART, ASCIIART_STYLE
 @click.group(cls=BreezeGroup, name="setup", help="Tools that developers can use to configure Breeze")
 def setup_group():
     pass
+
+
+@setup_group.command(name="add-worktree")
+@click.argument("destination", type=click.Path(path_type=Path))
+@click.argument("revision", default="HEAD")
+@option_verbose
+@option_dry_run
+def add_worktree(destination: Path, revision: str):
+    """
+    Create a detached Git worktree and share identical files using copy-on-write where available.
+
+    With --dry-run, resolve the revision and check the destination without creating a worktree.
+    """
+    dry_run = get_dry_run()
+    try:
+        count, reason = create_worktree(AIRFLOW_ROOT_PATH, destination, revision, dry_run=dry_run)
+    except (WorktreeError, OSError) as error:
+        raise click.ClickException(str(error)) from error
+    if not dry_run:
+        noun = "file" if count == 1 else "files"
+        click.echo(f"Created worktree at {destination}. Shared {count} {noun} using copy-on-write.")
+    if reason:
+        click.echo(reason)
 
 
 @click.option(
