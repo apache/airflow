@@ -17,13 +17,14 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from typing import Annotated
 from uuid import UUID
 
 from fastapi import Depends, HTTPException, status
 from fastapi.responses import StreamingResponse
 from sqlalchemy import select
-from sqlalchemy.orm import contains_eager, noload
+from sqlalchemy.orm import contains_eager, joinedload, noload
 
 from airflow.api_fastapi.auth.managers.models.resource_details import DagAccessEntity
 from airflow.api_fastapi.common.db.common import SessionDep, paginated_select
@@ -54,6 +55,7 @@ from airflow.api_fastapi.core_api.routes.public.log import (
     _buffered_ndjson_stream,
     ndjson_example_response_for_get_log,
 )
+from airflow.api_fastapi.core_api.routes.public.triggers import _take_trigger_log_read
 from airflow.api_fastapi.core_api.security import ReadableDagRunsFilterDep, requires_access_dag
 from airflow.models.callback import Callback, CallbackType
 from airflow.models.dag_version import DagVersion
@@ -61,9 +63,13 @@ from airflow.models.dagrun import DagRun
 from airflow.models.deadline import Deadline
 from airflow.models.deadline_alert import DeadlineAlert
 from airflow.models.serialized_dag import SerializedDagModel
+from airflow.models.trigger import Trigger
+from airflow.utils.log.file_task_handler import StructuredLogMessage
 from airflow.utils.log.path_log_reader import read_logs_at_path, validate_log_path_component
 from airflow.utils.log.trigger_log import get_callback_log_relative_path
+from airflow.utils.log.trigger_log_reader import read_trigger_logs_with_cursor
 
+CALLBACK_LOG_TAIL_LINES = 10_000
 deadlines_router = AirflowRouter(prefix="/dags/{dag_id}", tags=["Deadlines"])
 
 
@@ -243,13 +249,18 @@ def get_dag_deadline_alerts(
 @deadlines_router.get(
     "/dagRuns/{dag_run_id}/callbacks/{callback_id}/logs",
     responses={
-        **create_openapi_http_exception_doc([status.HTTP_400_BAD_REQUEST, status.HTTP_404_NOT_FOUND]),
+        **create_openapi_http_exception_doc(
+            [status.HTTP_400_BAD_REQUEST, status.HTTP_404_NOT_FOUND, status.HTTP_429_TOO_MANY_REQUESTS]
+        ),
         status.HTTP_200_OK: {
             "description": "Successful Response",
             "content": ndjson_example_response_for_get_log,
         },
     },
-    dependencies=[Depends(requires_access_dag(method="GET", access_entity=DagAccessEntity.TASK_LOGS))],
+    dependencies=[
+        Depends(_take_trigger_log_read),
+        Depends(requires_access_dag(method="GET", access_entity=DagAccessEntity.TASK_LOGS)),
+    ],
     response_model=TaskInstancesLogResponse,
     response_model_exclude_unset=True,
 )
@@ -268,14 +279,15 @@ def get_callback_logs(
         except ValueError:
             raise HTTPException(status.HTTP_400_BAD_REQUEST, f"Invalid characters in {param_name}")
 
-    callback_type = session.scalar(
-        select(Callback.type)
+    callback = session.scalar(
+        select(Callback)
         .join(Deadline, Deadline.callback_id == Callback.id)
         .join(Deadline.dagrun)
         .where(Deadline.callback_id == callback_id, DagRun.dag_id == dag_id, DagRun.run_id == dag_run_id)
+        .options(joinedload(Callback.trigger).joinedload(Trigger.triggerer_job))
         .limit(1)
     )
-    if callback_type is None:
+    if callback is None:
         raise HTTPException(
             status.HTTP_404_NOT_FOUND,
             f"Callback `{callback_id}` with a deadline for DagRun `{dag_run_id}` of Dag `{dag_id}` was not found",
@@ -284,11 +296,16 @@ def get_callback_logs(
     # Executor callbacks log to ``executor_callbacks/...`` (see ``ExecuteCallback.make()``) and
     # triggerer callbacks to ``triggerer_callbacks/...`` (see ``TriggerLoggingFactory``). Read only the
     # path for this callback's type: CloudWatch reports a missing log stream as a log line, not as no logs.
-    if callback_type == CallbackType.TRIGGERER:
+    log_stream: Iterable[StructuredLogMessage]
+    if callback.type == CallbackType.TRIGGERER and callback.trigger is not None:
+        # Still running: also read it live from its triggerer, as GET /triggers/{trigger_id}/logs does.
+        log_stream = read_trigger_logs_with_cursor(
+            callback.trigger, tail_lines=CALLBACK_LOG_TAIL_LINES, session=session
+        )[0]
+    elif callback.type == CallbackType.TRIGGERER:
         log_stream = read_logs_at_path(get_callback_log_relative_path(dag_id, dag_run_id, callback_id))
     else:
         log_stream = read_logs_at_path(f"executor_callbacks/{dag_id}/{dag_run_id}/{callback_id}")
-
     if accept == Mimetype.NDJSON:
         return StreamingResponse(
             media_type="application/x-ndjson",
