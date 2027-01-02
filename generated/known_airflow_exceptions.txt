@@ -110,7 +110,7 @@ providers/amazon/src/airflow/providers/amazon/aws/sensors/redshift_cluster.py::1
 providers/amazon/src/airflow/providers/amazon/aws/sensors/s3.py::3
 providers/amazon/src/airflow/providers/amazon/aws/sensors/sagemaker.py::8
 providers/amazon/src/airflow/providers/amazon/aws/sensors/sagemaker_unified_studio.py::1
-providers/amazon/src/airflow/providers/amazon/aws/sensors/sqs.py::2
+providers/amazon/src/airflow/providers/amazon/aws/sensors/sqs.py::1
 providers/amazon/src/airflow/providers/amazon/aws/sensors/step_function.py::1
 providers/amazon/src/airflow/providers/amazon/aws/transfers/redshift_to_s3.py::1
 providers/amazon/src/airflow/providers/amazon/aws/transfers/s3_to_dynamodb.py::3
@@ -119,7 +119,6 @@ providers/amazon/src/airflow/providers/amazon/aws/transfers/s3_to_sql.py::1
 providers/amazon/src/airflow/providers/amazon/aws/transfers/sql_to_s3.py::4
 providers/amazon/src/airflow/providers/amazon/aws/triggers/ecs.py::1
 providers/amazon/src/airflow/providers/amazon/aws/triggers/sagemaker.py::1
-providers/amazon/src/airflow/providers/amazon/aws/triggers/sqs.py::1
 providers/amazon/src/airflow/providers/amazon/aws/utils/__init__.py::1
 providers/amazon/src/airflow/providers/amazon/aws/utils/connection_wrapper.py::2
 providers/amazon/src/airflow/providers/amazon/aws/utils/waiter.py::1

@@ -147,6 +147,10 @@ class SensorTriggerFailedError(AirflowException):
     """Raised when the trigger a deferred sensor was waiting on reports a failure."""
 
 
+class SqsDeleteMessagesError(AirflowException):
+    """Raised when none of the received SQS messages could be deleted."""
+
+
 class AthenaQueryNotSucceededError(RuntimeError):
     """
     Raised when the results of an Athena query are read while the query is not in the ``SUCCEEDED`` state.

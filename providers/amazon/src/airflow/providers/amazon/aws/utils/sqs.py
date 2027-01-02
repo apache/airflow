@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Any
 
 import jsonpath_ng
 import jsonpath_ng.ext
+from botocore.exceptions import ClientError
 
 if TYPE_CHECKING:
     from typing import Literal
@@ -58,6 +59,37 @@ def process_response(
         num_messages = len(messages)
         log.info("There are %d messages left after filtering", num_messages)
     return messages
+
+
+def build_delete_entries(messages: list[Any]) -> list[dict[str, str]]:
+    """Build the ``Entries`` of a ``delete_message_batch`` call for received SQS messages."""
+    return [{"Id": message["MessageId"], "ReceiptHandle": message["ReceiptHandle"]} for message in messages]
+
+
+def extract_deleted_messages(messages: list[Any], response: Any) -> tuple[list[Any], list[Any]]:
+    """
+    Split messages by the response of a ``delete_message_batch`` call.
+
+    :param messages: the messages whose delete was requested
+    :param response: the response of ``delete_message_batch``
+    :return: the messages that were deleted, and the ``Failed`` entries of the response
+    """
+    deleted_ids = {entry["Id"] for entry in response.get("Successful", [])}
+    deleted = [message for message in messages if message["MessageId"] in deleted_ids]
+    return deleted, response.get("Failed", [])
+
+
+def delete_was_rejected(error: Exception) -> bool:
+    """
+    Tell whether a failed ``delete_message_batch`` call surely deleted none of its messages.
+
+    Only a ``ClientError`` from a call that botocore did not retry means that. A timeout or a lost
+    connection can come after SQS deleted the messages, and botocore retries such a call, so a
+    ``ClientError`` after a retry may follow an earlier attempt that deleted them.
+    """
+    if not isinstance(error, ClientError):
+        return False
+    return not error.response.get("ResponseMetadata", {}).get("RetryAttempts")
 
 
 def filter_messages(
