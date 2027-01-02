@@ -28,7 +28,7 @@ from google.api_core.exceptions import AlreadyExists, NotFound
 from google.api_core.retry import Retry
 from google.api_core.retry_async import AsyncRetry
 from google.cloud import dataproc
-from google.cloud.dataproc_v1 import Batch, Cluster, JobStatus
+from google.cloud.dataproc_v1 import Batch, Cluster, ClusterConfig, JobStatus
 from openlineage.client.transport import HttpConfig, HttpTransport, KafkaConfig, KafkaTransport
 
 from airflow import __version__ as AIRFLOW_VERSION
@@ -1006,6 +1006,60 @@ class TestDataprocCreateClusterOperator(DataprocClusterTestBase):
         assert op.cluster_name == "cluster_name"
         assert op.cluster_config["worker_config"]["num_instances"] == 2
         assert "zones/zone" in op.cluster_config["master_config"]["machine_type_uri"]
+
+    @mock.patch(DATAPROC_PATH.format("Cluster.to_dict"), autospec=True)
+    @mock.patch(DATAPROC_PATH.format("DataprocHook"), autospec=True)
+    @pytest.mark.parametrize("extension", ["yaml", "yml"])
+    def test_execute_with_cluster_config_from_exported_file(
+        self, mock_hook, to_dict_mock, extension, tmp_path
+    ):
+        config_file = tmp_path / f"cluster.{extension}"
+        config_file.write_text(
+            """
+            config:
+              gceClusterConfig:
+                zoneUri: "{{ zone }}"
+              lifecycleConfig:
+                idleDeleteTtl: 1800s
+              workerConfig:
+                numInstances: 2
+                preemptibility: NON_PREEMPTIBLE
+            labels:
+              ignored: label
+            """
+        )
+        op = DataprocCreateClusterOperator(
+            task_id=TASK_ID,
+            region=GCP_REGION,
+            cluster_name=CLUSTER_NAME,
+            project_id=GCP_PROJECT,
+            cluster_config=str(config_file),
+        )
+        op.resolve_template_files()
+        op.render_template_fields({"zone": "europe-west1-b"})
+        op.execute(context=self.mock_context)
+
+        create_cluster_kwargs = mock_hook.return_value.create_cluster.call_args.kwargs
+        assert create_cluster_kwargs["cluster_config"] == ClusterConfig(
+            gce_cluster_config={"zone_uri": "europe-west1-b"},
+            lifecycle_config={"idle_delete_ttl": dt.timedelta(minutes=30)},
+            worker_config={"num_instances": 2, "preemptibility": "NON_PREEMPTIBLE"},
+        )
+        assert create_cluster_kwargs["labels"] is None
+
+    @pytest.mark.parametrize("content", ["", "- config", "labels: {}", "config: text"])
+    def test_cluster_config_file_without_config_mapping(self, content, tmp_path):
+        config_file = tmp_path / "cluster.yaml"
+        config_file.write_text(content)
+        op = DataprocCreateClusterOperator(
+            task_id=TASK_ID,
+            region=GCP_REGION,
+            cluster_name=CLUSTER_NAME,
+            project_id=GCP_PROJECT,
+            cluster_config=str(config_file),
+        )
+        with pytest.raises(ValueError, match="must contain a `config` mapping"):
+            op.resolve_template_files()
 
     @mock.patch(DATAPROC_PATH.format("Cluster.to_dict"))
     @mock.patch(DATAPROC_PATH.format("DataprocHook"))
