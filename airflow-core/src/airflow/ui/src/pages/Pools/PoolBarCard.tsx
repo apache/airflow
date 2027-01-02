@@ -42,7 +42,14 @@ const PoolBarCard = ({ pool }: PoolBarCardProps) => {
   const showTeam = useShowTeam(pool.team_name);
 
   return (
-    <Box borderColor="border.emphasized" borderRadius="lg" borderWidth={1} mb={2} overflow="hidden">
+    <Box
+      borderColor="border.emphasized"
+      borderRadius="lg"
+      borderWidth={1}
+      data-testid={`pool-card-${pool.name}`}
+      mb={2}
+      overflow="hidden"
+    >
       <Flex alignItems="center" bg="bg.muted" justifyContent="space-between" p={4}>
         <VStack align="start" flex="1">
           <HStack justifyContent="space-between" width="100%">

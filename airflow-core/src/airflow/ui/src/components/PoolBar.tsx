@@ -78,7 +78,7 @@ export const PoolBar = ({
 
   return (
     <VStack align="stretch" gap={1} w="100%">
-      <Flex bg="bg.muted" borderRadius="md" h="20px" overflow="hidden" w="100%">
+      <Flex bg="bg.muted" borderRadius="md" data-testid="pool-usage" h="20px" overflow="hidden" w="100%">
         {displayedSlots.map((slot) => {
           const flexValue = isUnlimited
             ? slot.slotType === "open"
