@@ -291,7 +291,10 @@ The Execution API uses the following token scopes. Each endpoint accepts only it
 
 **callback**
    A single-use token exchanged at ``/callbacks/{callback_id}/run`` for an ``execution``
-   token when a queued callback starts.
+   token when a queued callback starts. Once the callback runs, the exchange is refused, except
+   when repeated by the same attempt to run it, which identifies itself with an ID it generates, as
+   when it never got the response. Workers that support heartbeats for deadline callbacks keep
+   reporting liveness with the ``execution`` token while the callback runs.
 
 **dag_processor_session**
    A provisioned credential accepted only by ``POST /jobs`` for Job registration and renewal.

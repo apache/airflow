@@ -154,6 +154,17 @@ class TestCallbackRequest:
         assert unpinned.version_data is None
         assert DagCallbackRequest.from_json(unpinned.to_json()).version_data is None
 
+    def test_serialize_stores_the_class_name_and_json(self):
+        request = DagCallbackRequest(
+            filepath="filepath",
+            dag_id="fake_dag",
+            run_id="fake_run",
+            bundle_name="testing",
+            bundle_version=None,
+        )
+
+        assert request.serialize() == {"req_class": "DagCallbackRequest", "req_data": request.to_json()}
+
 
 class TestDagRunContext:
     def test_dagrun_context_creation(self):
