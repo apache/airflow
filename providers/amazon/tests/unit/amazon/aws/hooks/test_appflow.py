@@ -79,7 +79,21 @@ def test_run_flow(hook):
     hook.conn.start_flow.assert_called_once_with(flowName=FLOW_NAME)
 
 
-def test_update_flow_filter(hook):
+@pytest.mark.parametrize(
+    "existing_trigger",
+    [
+        pytest.param(
+            {
+                "triggerType": "Scheduled",
+                "triggerProperties": {"Scheduled": {"scheduleExpression": "rate(1 hour)"}},
+            },
+            id="scheduled",
+        ),
+        pytest.param({"triggerType": "OnDemand"}, id="on-demand-without-trigger-properties"),
+    ],
+)
+def test_update_flow_filter_sets_trigger_ondemand(hook, existing_trigger):
+    hook.conn.describe_flow.return_value["triggerConfig"] = existing_trigger
     tasks = [
         {
             "taskType": "Filter",
@@ -97,5 +111,5 @@ def test_update_flow_filter(hook):
         description=ANY,
         destinationFlowConfigList=ANY,
         sourceFlowConfig=ANY,
-        triggerConfig=ANY,
+        triggerConfig={"triggerType": "OnDemand"},
     )
