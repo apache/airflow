@@ -228,6 +228,14 @@ class TestLoadConnection:
             with pytest.raises(AirflowFileParseException, match=re.escape(expected_message)):
                 local_filesystem.load_connections_dict("a.env")
 
+    def test_env_file_invalid_json_connection(self):
+        with mock_local_file("CONN_ID={abc"):
+            with pytest.raises(
+                ValueError,
+                match=re.escape("Connection 'CONN_ID' looks like a JSON object but could not be parsed:"),
+            ):
+                local_filesystem.load_connections_dict("a.env")
+
     @pytest.mark.parametrize(
         ("file_content", "expected_connection_uris"),
         [
@@ -555,6 +563,19 @@ class TestLocalFileBackend:
         backend = LocalFilesystemBackend(connections_file_path=os.fspath(path))
         assert backend.get_connection("CONN_A").get_uri() == "mysql://host_a"
         assert backend.get_variable("CONN_B") is None
+
+    def test_should_read_json_connection_from_env(self, tmp_path):
+        path = tmp_path / "testfile.env"
+        path.write_text(
+            'CONN_A=  {"conn_type": "postgres", "host": "host_a", "password": "pass=word", '
+            '"extra": "{\\"key\\": \\"value\\"}"}'
+        )
+        backend = LocalFilesystemBackend(connections_file_path=os.fspath(path))
+        connection = backend.get_connection("CONN_A")
+        assert connection.conn_type == "postgres"
+        assert connection.host == "host_a"
+        assert connection.password == "pass=word"
+        assert connection.extra_dejson == {"key": "value"}
 
     def test_files_are_optional(self):
         backend = LocalFilesystemBackend()
