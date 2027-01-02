@@ -75,6 +75,13 @@ class TestInfluxDbHook:
         write_api.write.assert_called_once()
 
     @mock.patch("airflow.providers.influxdb.hooks.influxdb.InfluxDBClient", autospec=True)
+    def test_write_waits_for_batched_point(self, influx_db_client):
+        self.influxdb_hook.write("bucket", "point", "location", "Prague", "temperature", 25.3)
+
+        write_api = influx_db_client.return_value.write_api.return_value
+        assert [name for name, _, _ in write_api.mock_calls] == ["__enter__", "write", "__exit__"]
+
+    @mock.patch("airflow.providers.influxdb.hooks.influxdb.InfluxDBClient", autospec=True)
     def test_create_organization_opens_connection(self, influx_db_client):
         self.influxdb_hook.create_organization("my-org")
 

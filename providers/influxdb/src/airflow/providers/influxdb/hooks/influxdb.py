@@ -149,7 +149,9 @@ class InfluxDBHook(BaseHook):
 
         p = Point(point_name).tag(tag_name, tag_value).field(field_name, field_value)
 
-        write_api.write(bucket=bucket_name, record=p)
+        # Batched points are sent from a background thread, so wait for them before the task can exit
+        with write_api:
+            write_api.write(bucket=bucket_name, record=p)
 
     def create_organization(self, name):
         """Create a new organization."""
