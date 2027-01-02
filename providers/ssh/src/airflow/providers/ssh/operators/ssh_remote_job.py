@@ -141,6 +141,10 @@ class SSHRemoteJobOperator(BaseOperator):
         **kwargs,
     ) -> None:
         super().__init__(**kwargs)
+        if cleanup not in ("never", "on_success", "always"):
+            raise ValueError(f"`cleanup` must be 'never', 'on_success' or 'always', got {cleanup!r}.")
+        if remote_os not in ("auto", "posix", "windows"):
+            raise ValueError(f"`remote_os` must be 'auto', 'posix' or 'windows', got {remote_os!r}.")
         self.ssh_conn_id = ssh_conn_id
         self.command = command
         self.remote_host = remote_host
