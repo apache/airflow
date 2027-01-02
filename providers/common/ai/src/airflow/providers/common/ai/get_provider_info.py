@@ -97,6 +97,8 @@ def get_provider_info():
                     "airflow.providers.common.ai.hooks.pydantic_ai",
                     "airflow.providers.common.ai.hooks.ollama",
                     "airflow.providers.common.ai.hooks.lmstudio",
+                    "airflow.providers.common.ai.hooks.llamacpp",
+                    "airflow.providers.common.ai.hooks.sglang",
                 ],
             },
             {"integration-name": "MCP Server", "python-modules": ["airflow.providers.common.ai.hooks.mcp"]},
