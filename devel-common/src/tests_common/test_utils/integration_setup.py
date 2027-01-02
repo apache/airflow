@@ -49,11 +49,6 @@ from tests_common.test_utils.version_compat import AIRFLOW_V_3_0_PLUS, AIRFLOW_V
 
 log = logging.getLogger(__name__)
 
-# Breeze service names and ports.
-# The otel-collector is assigned a fixed container_name in the compose file,
-# so the name is the same in every worktree.
-OTEL_COLLECTOR_HOST = "breeze-otel-collector"
-OTEL_COLLECTOR_PORT = 4318
 API_SERVER_PORT = 8080
 
 FINISHED_TI_STATES = frozenset(state.value for state in State.finished)
@@ -86,44 +81,6 @@ def unpause_trigger_dag_and_get_run_id(dag_id: str, conf: dict | None = None) ->
     subprocess.run(trigger_command, check=True, env=os.environ.copy())
 
     return run_id
-
-
-def wait_for_otel_collector(host: str, port: int, timeout: int = 120) -> None:
-    """
-    Wait for the OTel collector to be reachable before running tests.
-
-    This prevents flaky test failures caused by transient DNS resolution issues
-    (e.g., 'Temporary failure in name resolution' for breeze-otel-collector).
-
-    Note: If the collector is not reachable after timeout, logs a warning but
-    does not fail - allows tests to run and fail naturally if needed.
-    """
-    deadline = time.monotonic() + timeout
-    last_error = None
-    while time.monotonic() < deadline:
-        try:
-            # Test DNS resolution and TCP connectivity
-            with socket.create_connection((host, port), timeout=5):
-                pass
-            log.info("OTel collector at %s:%d is reachable.", host, port)
-            return
-        except (socket.gaierror, TimeoutError, OSError) as e:
-            last_error = e
-            log.debug(
-                "OTel collector at %s:%d not reachable: %s. Retrying...",
-                host,
-                port,
-                e,
-            )
-            time.sleep(2)
-    log.warning(
-        "OTel collector at %s:%d is not reachable after %ds. Last error: %s. "
-        "Tests will proceed but may fail if collector is required.",
-        host,
-        port,
-        timeout,
-        last_error,
-    )
 
 
 def start_scheduler(capture_output: bool = False):
@@ -175,12 +132,16 @@ def build_testing_bundle_config(dag_folder) -> str:
     )
 
 
-def serialize_and_get_dags(dag_folder) -> dict[str, SerializedDAG]:
+def serialize_and_get_dags(dag_folder: str, num_of_dags: int | None = None) -> dict[str, SerializedDAG]:
     log.info("Serializing Dags from directory %s", dag_folder)
     # Load DAGs from the dag directory.
     dag_bag = DagBag(dag_folder=dag_folder)
 
     dag_ids = dag_bag.dag_ids
+    if num_of_dags is None:
+        assert len(dag_ids) > 0
+    else:
+        assert len(dag_ids) == num_of_dags
 
     dag_dict: dict[str, SerializedDAG] = {}
     with create_session() as session:

@@ -22,6 +22,7 @@ import itertools
 import json
 import logging
 import math
+import time
 import warnings
 from collections import defaultdict
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
@@ -2301,8 +2302,18 @@ class TaskInstance(Base, LoggingMixin, BaseWorkload):
         if TYPE_CHECKING:
             assert self.task is not None
         dep_context = dep_context or DepContext()
+        dep_timings = dep_context.dep_timings
         for dep in dep_context.deps | self.task.deps:
-            for dep_status in dep.get_dep_statuses(self, dep_context, session=session):
+            # This only creates a generator. The actual dependency evaluation happens
+            # when the statuses are consumed below with list().
+            dep_statuses = dep.get_dep_statuses(self, dep_context, session=session)
+            if dep_timings is not None:
+                start = time.monotonic()
+                dep_statuses = list(dep_statuses)
+                timing = dep_timings.setdefault(dep.name, [0, 0.0])
+                timing[0] += 1
+                timing[1] += time.monotonic() - start
+            for dep_status in dep_statuses:
                 self.log.debug(
                     "%s dependency '%s' PASSED: %s, %s",
                     self,

@@ -50,6 +50,7 @@ from sqlalchemy.orm import Session, joinedload
 from sqlalchemy.orm.exc import StaleDataError
 
 from airflow import settings
+from airflow._shared.observability import traces
 from airflow._shared.observability.metrics.base_stats_logger import StatsLogger
 from airflow._shared.observability.traces import (
     DAGRUN_PARENT_TRACE_CONTEXT_KEY,
@@ -69,6 +70,7 @@ from airflow.models.dagrun import (
     FinishedTI,
     InvalidLoopDecision,
     clear_partition_runs,
+    debug_trace_loop_totals,
     get_or_create_dagrun,
     lock_dag_runs,
     validate_loop_decision,
@@ -7040,3 +7042,71 @@ def test_task_instance_scheduling_decisions_skips_retry_not_yet_due(mock_deps_me
     assert decision.schedulable_tis == []
     mock_deps_met.assert_not_called()
     assert successor.retry_at == ti.end_date + datetime.timedelta(minutes=10)
+
+
+@pytest.mark.parametrize(
+    ("slow_check_threshold", "expected_slow_check_task_ids"),
+    [
+        pytest.param(0, ["downstream", "upstream"], id="every_check_is_slow"),
+        pytest.param(float("inf"), [], id="no_check_is_slow"),
+    ],
+)
+def test_get_ready_tis_debug_span_totals_the_dependency_checks(
+    slow_check_threshold, expected_slow_check_task_ids, dag_maker, session, monkeypatch
+):
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    monkeypatch.setattr(traces, "tracer", provider.get_tracer(__name__))
+    monkeypatch.setattr(traces, "_otel_debug_traces_on", True)
+    monkeypatch.setattr("airflow.models.dagrun._SLOW_DEP_CHECK_SPAN_THRESHOLD", slow_check_threshold)
+    with dag_maker(session=session):
+        EmptyOperator(task_id="upstream") >> EmptyOperator(task_id="downstream")
+    dr = dag_maker.create_dagrun(session=session)
+
+    debug_trace_loop_totals.clear()
+
+    dr.task_instance_scheduling_decisions(session=session)
+
+    assert debug_trace_loop_totals == {
+        "airflow.scheduler.num_ready_tis": 1,
+        "airflow.scheduler.num_dep_checks": 2,
+    }
+    spans = exporter.get_finished_spans()
+    slow_check_task_ids = sorted(
+        span.attributes["airflow.task_id"]
+        for span in spans
+        if span.name == "dagrun.resolve_dependencies_for_ti"
+    )
+    assert slow_check_task_ids == expected_slow_check_task_ids
+
+    events = next(span for span in spans if span.name == "dagrun._get_ready_tis").events
+    checked_task_ids = sorted(
+        e.attributes["airflow.task_id"] for e in events if e.name == "airflow.dag_run.dep_checks.task"
+    )
+    assert checked_task_ids == ["downstream", "upstream"]
+    dep_check_counts = {
+        e.attributes["airflow.dep.name"]: e.attributes["airflow.dep_checks.count"]
+        for e in events
+        if e.name == "airflow.dag_run.dep_checks.dep"
+    }
+    assert dep_check_counts[TriggerRuleDep().name] == 2
+
+
+def test_get_ready_tis_lists_only_the_tasks_with_the_most_check_time(dag_maker, session, monkeypatch):
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    monkeypatch.setattr(traces, "tracer", provider.get_tracer(__name__))
+    monkeypatch.setattr(traces, "_otel_debug_traces_on", True)
+    monkeypatch.setattr("airflow.models.dagrun._MAX_TASKS_IN_DEP_CHECK_EVENTS", 1)
+    with dag_maker(session=session):
+        EmptyOperator(task_id="upstream") >> EmptyOperator(task_id="downstream")
+    dr = dag_maker.create_dagrun(session=session)
+
+    dr.task_instance_scheduling_decisions(session=session)
+
+    ready_tis_span = next(s for s in exporter.get_finished_spans() if s.name == "dagrun._get_ready_tis")
+    task_events = [e for e in ready_tis_span.events if e.name == "airflow.dag_run.dep_checks.task"]
+    assert len(task_events) == 1
+    assert ready_tis_span.attributes["airflow.dag_run.num_dep_checks"] == 2
