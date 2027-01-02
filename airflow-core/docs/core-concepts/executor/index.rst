@@ -302,6 +302,20 @@ These methods don't require overriding to implement your own executor, but are u
 * ``has_task``: The scheduler uses this BaseExecutor method to determine if an executor already has a specific task instance queued or running.
 * ``send_callback``: Sends any callbacks to the sink configured on the executor.
 
+Reporting a failure cause
+^^^^^^^^^^^^^^^^^^^^^^^^^
+
+When the backend identifies why a task stopped, pass the optional ``failure_kind`` and
+``reason`` to :meth:`~airflow.executors.base_executor.BaseExecutor.fail`. There is no
+failure-reporting method to override or capability flag to set. If the backend reports
+only a signal, pass it as the reason and leave the category unset. If neither is known,
+call ``fail(key)`` as before. A missing category is expected and does not warrant a
+warning. Tagged failure counters use ``unclassified`` for such an event; this does not
+mean that the executor cannot classify other failures.
+
+Document which backend field and values establish a cause. Test a confirmed disruption
+and a similar failure that must remain unclassified. Call out changes to confirmed
+infrastructure mappings in the provider changelog because they can change alert routing.
 
 Mandatory Methods to Implement
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
