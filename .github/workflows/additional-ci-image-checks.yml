@@ -99,3 +99,76 @@ jobs:
         # Synchronize to be a little bit shorter than above timeout-minutes to make sure that
         # if the build takes too long the job will fail with logs. 33 minutes * 60 s = 1980 seconds
         run: breeze shell --max-time 1980 --platform "${PLATFORM}" --no-use-pinned-os-deps-images
+
+  # Podman support in Breeze is experimental (https://github.com/apache/airflow/issues/54894), so a
+  # failing step is only reported and does not fail the job.
+  check-breeze-with-podman:
+    timeout-minutes: 30
+    name: Check that Breeze works with Podman
+    # The Podman 3.4 of ubuntu-22.04 cannot run containers in the networks Docker Compose creates.
+    # The runner type has to be the one that built the image, as RunsOn stores the image in S3 only.
+    runs-on: >-
+      ${{ contains(inputs.runners, 'runs-on=') && format(
+      'runs-on={0}/env=flex/family=m8a+m8i+m7a+m7i+m6i/{1}', github.run_id,
+      'image=ubuntu24-full-x64/volume=150gb/spot=co/cpu=4+8/ram=16+32') || 'ubuntu-24.04' }}
+    env:
+      PYTHON_MAJOR_MINOR_VERSION: "${{ inputs.default-python-version }}"
+      GITHUB_REPOSITORY: ${{ github.repository }}
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GITHUB_USERNAME: ${{ github.actor }}
+      VERBOSE: "true"
+    if: inputs.branch == 'main' && inputs.platform == 'linux/amd64'
+    steps:
+      - name: "Cleanup repo"
+        shell: bash
+        run: sudo rm -rf ${GITHUB_WORKSPACE}/*
+      - name: "Checkout ${{ github.ref }} ( ${{ github.sha }} )"
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: "Merge with the base branch"
+        if: inputs.merge-with != ''
+        uses: ./.github/actions/merge-with-base
+        with:
+          merge-with: ${{ inputs.merge-with }}
+      - name: "Make /mnt writeable and cleanup"
+        shell: bash
+        run: ./scripts/ci/make_mnt_writeable.sh
+      - name: "Install Breeze"
+        uses: ./.github/actions/breeze
+      - name: "Switch Breeze to Podman"
+        id: podman
+        continue-on-error: true
+        # The docker CLI talks to the Podman service, whose socket only root can access by default.
+        # Docker Compose before 5.1 rejects the start_interval of the health checks with Podman, and
+        # the runner has an older one.
+        env:
+          COMPOSE_VERSION: "v5.5.0"
+          COMPOSE_SHA256: "c57ab918abd5b05ca7e7d0f275875dd1330a695074f309dc9eab1b49efafcd4b"
+        run: |
+          mkdir -p ~/.docker/cli-plugins
+          curl -fsSL --retry 5 -o ~/.docker/cli-plugins/docker-compose \
+            "https://github.com/docker/compose/releases/download/${COMPOSE_VERSION}/docker-compose-linux-x86_64"
+          echo "${COMPOSE_SHA256}  ${HOME}/.docker/cli-plugins/docker-compose" | sha256sum --check
+          chmod +x ~/.docker/cli-plugins/docker-compose
+          sudo systemctl start podman.socket
+          sudo chmod 755 /run/podman
+          sudo chown "${USER}" /run/podman/podman.sock
+          echo "DOCKER_HOST=unix:///run/podman/podman.sock" >> "${GITHUB_ENV}"
+          breeze setup config --podman
+      - name: "Load CI image to Podman"
+        id: load-image
+        if: steps.podman.outcome == 'success'
+        continue-on-error: true
+        uses: ./.github/actions/load_image
+        with:
+          python: ${{ inputs.default-python-version }}
+          platform: ${{ inputs.platform }}
+      - name: "Run Breeze shell without a database"
+        if: steps.load-image.outcome == 'success'
+        continue-on-error: true
+        run: breeze shell --backend none --skip-db-tests "airflow version"
+      - name: "Run Breeze shell with Postgres"
+        if: steps.load-image.outcome == 'success'
+        continue-on-error: true
+        run: breeze shell --backend postgres "airflow db check"

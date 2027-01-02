@@ -39,7 +39,8 @@ services:
     volumes:
       - postgres-data-volume:${POSTGRES_DATA_VOLUME_PATH:-/var/lib/postgresql/data}
     healthcheck:
-      test: ["CMD", "psql", "-h", "localhost", "-U", "postgres", "-c", "select 1", "airflow"]
+      # Podman splits the arguments on spaces, so none of them can contain one.
+      test: ["CMD", "psql", "-h", "localhost", "-U", "postgres", "-c", "select(1)", "airflow"]
       interval: 10s
       timeout: 10s
       start_period: 30s

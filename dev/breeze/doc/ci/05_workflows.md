@@ -478,7 +478,7 @@ Here's what each workflow group does and when it runs:
 | **Build Info**                     | Analyzes changes and determines which tests to run          | Yes     | Yes     | Yes       |
 | **Basic Tests**                    | Runs quick validation: Breeze, UI, static checks            | Yes     | Yes     | Yes       |
 | **CI Image Build**                 | Builds Docker images for testing                            | Yes     | Yes     | Yes       |
-| **Additional CI Image Checks**     | Validates CI images meet quality standards                  | Yes     | Yes     | Yes       |
+| **Additional CI Image Checks**     | Checks image build time and Breeze with Podman (AMD only)   | Yes     | Yes     | Yes       |
 | **Generate Constraints**           | Creates dependency version lock files                       | Yes (6) | Yes     | Yes (6)   |
 | **CI Image Checks**                | Runs static analysis and builds docs (AMD only)             | Yes     | Yes     | Yes       |
 | **Provider Tests**                 | Tests integration with external services                    | Yes     | Yes     | Yes (1)   |

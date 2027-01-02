@@ -543,11 +543,11 @@ are run in parallel - each within separate docker-compose project. Each `Non-DB`
     change, or when unit tests run (skipped for text-only, doc-only, or component branches).
   * `Check translation completeness` runs when a UI translation file under
     `airflow-core/src/airflow/ui/public/i18n/` changed.
-  * `Check that image builds quickly` runs when the CI image is built and a file the image is built
-    from changed: `Dockerfile*`, `.dockerignore`, `scripts/docker/`, `hatch_build.py`, `generated/`
-    (except the `known_*.txt` allowlists of the prek hooks), `uv.lock`, a `pyproject.toml` or the prek
-    script that regenerates the provider dependencies before the build. Any other change reuses the
-    cached layers.
+  * `Check that image builds quickly` and `Check that Breeze works with Podman` (AMD only) run when the
+    CI image is built and a file the image is built from changed: `Dockerfile*`, `.dockerignore`,
+    `scripts/docker/`, `hatch_build.py`, `generated/` (except the `known_*.txt` allowlists of the prek
+    hooks), `uv.lock`, a `pyproject.toml` or the prek script that regenerates the provider dependencies
+    before the build. Any other change reuses the cached layers.
   * `Publish documentation and validate versions` runs when the docs are built and a documentation
     tree, a `provider.yaml`, a `pyproject.toml`, a distribution's version file, a changelog, the release
     notes or the docs tooling changed.
@@ -878,7 +878,7 @@ GitHub Actions to pass the list of parameters to a command to execute
 | run-docs-publish                                        | Whether the built docs are published locally and their versions validated: docs, provider versions or docs tooling changed | true                                     |      |
 | run-generic-basic-tests                                 | Whether the standalone Airflow test runs: on for full/canary runs, core packaging changes (`airflow-core/pyproject.toml`, `airflow-core/hatch_build.py`, `uv.lock`), or unit tests; off on component branches and non-canary text-only or doc-only PRs | true                                     |      |
 | run-helm-tests                                          | Whether Helm tests are needed to run ("true"/"false")                                                   | true                                     |      |
-| run-image-build-time-check                              | Whether `Check that image builds quickly` runs: the CI image is built and a file it is built from changed | true                                     |      |
+| run-image-build-time-check                              | Whether `Check that image builds quickly` and `Check that Breeze works with Podman` run: the CI image is built and a file it is built from changed | true                                     |      |
 | run-kubernetes-tests                                    | Whether Kubernetes tests should be run ("true"/"false")                                                 | true                                     |      |
 | run-lang-sdk-xcom-e2e-tests                             | Whether language SDK XCom backend e2e tests should be run — on coordinator-side XCom backend, Python sidecar, base XCom class, object storage backend, or the mode's compose override/suite changes ("true"/"false") | true                                     |      |
 | run-mypy                                                | Whether mypy check is supposed to run in this build                                                     | true                                     |      |
