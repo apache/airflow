@@ -23,7 +23,9 @@ import io.ktor.network.sockets.InetSocketAddress
 import io.ktor.utils.io.ByteChannel
 import io.ktor.utils.io.readByteArray
 import io.ktor.utils.io.writeByteArray
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
@@ -37,6 +39,8 @@ import org.apache.airflow.sdk.execution.LogMessage
 import org.apache.airflow.sdk.execution.LogSender
 import org.apache.airflow.sdk.execution.RawFrame
 import org.apache.airflow.sdk.execution.comm.GetVariable
+import org.apache.airflow.sdk.execution.comm.SetExecutionTimeout
+import org.apache.airflow.sdk.execution.comm.StartupDetails
 import org.apache.airflow.sdk.execution.comm.SucceedTask
 import org.apache.airflow.sdk.execution.comm.TaskState
 import org.apache.airflow.sdk.execution.pollSignals
@@ -981,6 +985,44 @@ class ServerTest {
       Assertions.assertInstanceOf(IllegalStateException::class.java, error, taskClass.simpleName)
       Assertions.assertEquals(NOT_STOPPABLE_TASK_ERROR, (error as Throwable).message, taskClass.simpleName)
     }
+  }
+
+  @Test
+  @Timeout(30)
+  fun executionTimeoutArmsSupervisorAndStopsBlockedTask() {
+    taskEvents.clear()
+    val toServer = ByteChannel(autoFlush = true)
+    val fromServer = ByteChannel(autoFlush = true)
+    val server = CoordinatorServer(InetSocketAddress("localhost", 0), InetSocketAddress("localhost", 0))
+    val dag = DagDef("c").addTask(TaskDef("a", BlockedTask::class.java))
+    val startup = Frame.decode(hexToBytes(STARTUP_HEX)).body as StartupDetails
+    startup.tiContext.executionTimeout = 0.25
+    startup.tiContext.shouldRetry = false
+    val comm = CoordinatorComm(toServer, fromServer)
+    try {
+      runBlocking {
+        val dispatch = async(Dispatchers.IO) { server.dispatchTask(Bundle(listOf(dag)), comm) }
+        toServer.writeFrame(Frame.encodeRequest(2, startup).fold(byteArrayOf()) { bytes, buffer -> bytes + buffer.toByteArray() })
+
+        suspend fun receiveAndAck(): Any? {
+          val size = Frame.parseLengthPrefix(fromServer.readByteArray(4))
+          val frame = CoordinatorComm.decode(fromServer.readByteArray(size.toInt()))
+          toServer.writeFrame(ackFrame(frame.id))
+          return frame.body
+        }
+
+        val timeout = receiveAndAck() as SetExecutionTimeout
+        Assertions.assertEquals(0.25, timeout.timeoutSeconds)
+        val result = receiveAndAck() as TaskState
+        Assertions.assertEquals(TaskState.State.FAILED, result.state)
+        Assertions.assertEquals("task timed out after 0.25 seconds", result.retryReason)
+        dispatch.await()
+      }
+    } finally {
+      comm.close()
+    }
+    Assertions.assertTrue(taskEvents.contains("onKill saw isCancelled() return true"))
+    Assertions.assertTrue(taskEvents.contains("execute returned"))
   }
 
   @Test

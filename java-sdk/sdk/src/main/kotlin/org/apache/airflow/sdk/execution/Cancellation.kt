@@ -100,15 +100,30 @@ internal class Cancellation : AutoCloseable {
     trap?.close()
   }
 
+  fun timeout(task: Thread) {
+    if (!held) {
+      task.interrupt()
+    } else if (claimed.compareAndSet(false, true)) {
+      // Claim the same hook as SIGTERM so it runs at most once.
+      requestStop(null)
+    }
+  }
+
   private fun takeSignal(signal: String): Boolean {
     // A second signal means the sender does not want to wait.
     if (!claimed.compareAndSet(false, true)) {
       logger.info("Letting the JVM handle the signal", mapOf("signal" to signal))
       return false
     }
-    return try {
+    return requestStop(signal)
+  }
+
+  private fun requestStop(signal: String?): Boolean =
+    try {
       val hook = hook
-      if (hook == null) {
+      if (signal == null) {
+        logger.warning("Task reached its execution_timeout, asking it to stop")
+      } else if (hook == null) {
         // finish() clears hook once execute returns or throws. The signal trap stays open until the SDK sends the result.
         logger.warning("Holding the signal until the SDK has sent the task's result", mapOf("signal" to signal))
       } else {
@@ -120,14 +135,13 @@ internal class Cancellation : AutoCloseable {
       true
     } catch (e: Throwable) {
       logger.error(
-        "Task's onKill failed, so letting the JVM handle the signal",
-        mapOf("signal" to signal, "error" to e, "trace" to e.stackTraceToString()),
+        if (signal == null) "Task's onKill failed after timeout" else "Task's onKill failed, so letting the JVM handle the signal",
+        mapOf("signal" to (signal ?: "execution_timeout"), "error" to e, "trace" to e.stackTraceToString()),
       )
       false
     } finally {
       signalHandled.complete(Unit)
     }
-  }
 }
 
 /** [TaskRunner] fails the task without a retry when it catches this exception. A retry would fail with the same exception. */

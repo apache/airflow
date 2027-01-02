@@ -49,9 +49,75 @@ import java.io.PrintStream
 import java.time.OffsetDateTime
 import java.util.UUID
 import java.util.concurrent.CancellationException
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 class TaskTest {
+  @Test
+  fun shouldArmOnlyPositiveTimeouts() {
+    val armed = mutableListOf<Double>()
+    for (seconds in listOf(0.0, 30.0)) {
+      val details = startupDetails("success")
+      details.tiContext.executionTimeout = seconds
+      val result = TaskRunner.runTask(bundleWith("success", SuccessTask::class.java), details, noOpClient()) { armed.add(it) }
+      Assertions.assertInstanceOf(SucceedTask::class.java, result)
+    }
+    Assertions.assertEquals(listOf(30.0), armed)
+  }
+
+  @Test
+  fun shouldSkipExecutionWhenTimeoutAlreadyElapsed() {
+    val details = startupDetails("expired")
+    val transport = RecordingTransport()
+    details.tiContext.executionTimeout = -1.0
+    val result =
+      TaskRunner.runTask(bundleWith("expired", NullResultTask::class.java), details, Client(details, transport)) {
+        error("An elapsed timeout must not be sent to the supervisor")
+      }
+    Assertions.assertEquals(TaskState.State.FAILED, (result as TaskState).state)
+    Assertions.assertEquals("execution_timeout of -1.0 seconds has already elapsed", result.retryReason)
+    Assertions.assertTrue(transport.xComs.isEmpty())
+  }
+
+  @Test
+  fun shouldNotExecuteWhenSupervisorRejectsTimeout() {
+    val details = startupDetails("rejected")
+    val transport = RecordingTransport()
+    details.tiContext.executionTimeout = 30
+    val result =
+      TaskRunner.runTask(bundleWith("rejected", NullResultTask::class.java), details, Client(details, transport)) {
+        error("Supervisor rejected timeout")
+      }
+    Assertions.assertEquals(TaskState.State.FAILED, (result as TaskState).state)
+    Assertions.assertTrue(transport.xComs.isEmpty())
+  }
+
+  @Test
+  @Timeout(10)
+  fun shouldRetryEvenWhenTaskSwallowsInterrupt() {
+    val details = startupDetails("slow")
+    details.tiContext.executionTimeout = 0.05
+    details.tiContext.shouldRetry = true
+    val transport = RecordingTransport()
+    val result = runTask(bundleWith("slow", SlowTask::class.java), details, Client(details, transport))
+    Assertions.assertEquals("interrupted", transport.xComs.single().second)
+    Assertions.assertEquals("task timed out after 0.05 seconds", (result as RetryTask).retryReason)
+    Assertions.assertFalse(Thread.currentThread().isInterrupted)
+  }
+
+  class SlowTask : Task {
+    override fun execute(
+      context: Context,
+      client: Client,
+    ) {
+      try {
+        CountDownLatch(1).await(5, TimeUnit.SECONDS)
+      } catch (_: InterruptedException) {
+        client.setXCom(value = "interrupted")
+      }
+    }
+  }
+
   @Test
   @DisplayName("Should execute task and return success")
   fun shouldExecuteTaskAndReturnSuccess() {

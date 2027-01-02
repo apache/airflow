@@ -27,6 +27,11 @@ package org.apache.airflow.sdk
  * the JVM, then sends the JVM SIGTERM. If the JVM is still running after a grace
  * period, the supervisor sends SIGKILL.
  *
+ * When the execution timeout expires, the SDK sets [Context.isCancelled] and
+ * calls [onKill] once. A task that returns after its deadline still times out.
+ * For a task without this interface the SDK interrupts the executing thread.
+ * The supervisor can terminate the process if the task does not stop.
+ *
  * While a task of this type runs, the SDK catches the first SIGTERM or SIGINT
  * instead of letting the JVM exit. The SDK then makes [Context.isCancelled]
  * return true and calls [onKill]. A signal that arrives before the SDK starts
