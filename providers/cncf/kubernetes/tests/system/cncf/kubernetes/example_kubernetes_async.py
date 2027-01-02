@@ -189,7 +189,8 @@ with DAG(
 
     pod_task_xcom_result_async = BashOperator(
         task_id="pod_task_xcom_result_async",
-        bash_command="echo \"{{ task_instance.xcom_pull('write-xcom')[0] }}\"",
+        bash_command='test "$FIRST_VALUE" = 1 && echo "$FIRST_VALUE"',
+        env={"FIRST_VALUE": "{{ task_instance.xcom_pull(task_ids='kubernetes_write_xcom_task_async')[0] }}"},
     )
 
     write_xcom_async >> pod_task_xcom_result_async
