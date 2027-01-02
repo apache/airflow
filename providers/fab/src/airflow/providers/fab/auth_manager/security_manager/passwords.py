@@ -26,3 +26,17 @@ def is_empty_password(password: str) -> bool:
     empty password.
     """
     return not password.strip("\x00")
+
+
+def is_valid_password_format(password: str) -> bool:
+    r"""
+    Return whether the password is in a format that can be checked against an account.
+
+    The password must be encodable as UTF-8, the encoding that password hashing and LDAP binds use.
+    JSON can carry a lone surrogate such as ``"\ud800"``, which has no UTF-8 encoding.
+    """
+    try:
+        password.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True

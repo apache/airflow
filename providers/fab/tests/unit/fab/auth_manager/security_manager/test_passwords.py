@@ -19,7 +19,10 @@ from __future__ import annotations
 
 import pytest
 
-from airflow.providers.fab.auth_manager.security_manager.passwords import is_empty_password
+from airflow.providers.fab.auth_manager.security_manager.passwords import (
+    is_empty_password,
+    is_valid_password_format,
+)
 
 
 @pytest.mark.parametrize(
@@ -36,3 +39,17 @@ from airflow.providers.fab.auth_manager.security_manager.passwords import is_emp
 )
 def test_is_empty_password(password, expected):
     assert is_empty_password(password) is expected
+
+
+@pytest.mark.parametrize(
+    ("password", "expected"),
+    [
+        pytest.param("", True, id="empty"),
+        pytest.param("a", True, id="plain"),
+        pytest.param("\U0001f600", True, id="surrogate-pair-from-json"),
+        pytest.param("\ud800", False, id="lone-high-surrogate"),
+        pytest.param("a\udc00", False, id="lone-low-surrogate"),
+    ],
+)
+def test_is_valid_password_format(password, expected):
+    assert is_valid_password_format(password) is expected
