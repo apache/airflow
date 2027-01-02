@@ -294,6 +294,8 @@ class BigQueryCheckOperator(
             configuration["query"]["queryParameters"] = self.query_params
 
         self.include_encryption_configuration(configuration, "query")
+        if self.labels:
+            configuration["labels"] = self.labels
 
         return hook.insert_job(
             configuration=configuration,
@@ -454,6 +456,8 @@ class BigQueryValueCheckOperator(
         }
 
         self.include_encryption_configuration(configuration, "query")
+        if self.labels:
+            configuration["labels"] = self.labels
 
         return hook.insert_job(
             configuration=configuration,
@@ -625,6 +629,8 @@ class BigQueryIntervalCheckOperator(
         """Submit a new job and get the job id for polling the status using Triggerer."""
         configuration = {"query": {"query": sql, "useLegacySql": self.use_legacy_sql}}
         self.include_encryption_configuration(configuration, "query")
+        if self.labels:
+            configuration["labels"] = self.labels
         return hook.insert_job(
             configuration=configuration,
             project_id=self.project_id or hook.project_id,
@@ -779,6 +785,8 @@ class BigQueryColumnCheckOperator(
         """Submit a new job and get the job id for polling the status using Trigger."""
         configuration = {"query": {"query": self.sql, "useLegacySql": self.use_legacy_sql}}
         self.include_encryption_configuration(configuration, "query")
+        if self.labels:
+            configuration["labels"] = self.labels
         return hook.insert_job(
             configuration=configuration,
             project_id=self.project_id,
@@ -910,6 +918,8 @@ class BigQueryTableCheckOperator(
         configuration = {"query": {"query": self.sql, "useLegacySql": self.use_legacy_sql}}
 
         self.include_encryption_configuration(configuration, "query")
+        if self.labels:
+            configuration["labels"] = self.labels
 
         return hook.insert_job(
             configuration=configuration,
