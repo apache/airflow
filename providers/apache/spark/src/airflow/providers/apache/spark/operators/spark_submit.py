@@ -65,6 +65,9 @@ class _SparkSubmitDeploymentBackend:
     def is_job_succeeded(self, status: str) -> bool:
         raise NotImplementedError()
 
+    def is_job_failed(self, status: str) -> bool:
+        return not self.is_job_active(status) and not self.is_job_succeeded(status)
+
     def poll_until_complete(self, external_id: str, context: Context) -> None:
         raise NotImplementedError()
 
@@ -109,6 +112,10 @@ class _KubernetesSparkSubmitBackend(_SparkSubmitDeploymentBackend):
 
     def is_job_succeeded(self, status: str) -> bool:
         return status.upper() == "SUCCEEDED"
+
+    def is_job_failed(self, status: str) -> bool:
+        # ``Unknown`` means the node is unreachable and the driver may still be running.
+        return status.upper() == "FAILED"
 
     def poll_until_complete(self, external_id: str, context: Context) -> None:
         if external_id is not None:
@@ -536,6 +543,9 @@ class SparkSubmitOperator(ResumableJobMixin, BaseOperator):
 
     def is_job_succeeded(self, status: str) -> bool:
         return self._backend.is_job_succeeded(status)
+
+    def is_job_failed(self, status: str) -> bool:
+        return self._backend.is_job_failed(status)
 
     def poll_until_complete(self, external_id: JsonValue, context: Context) -> None:
         # called from submit_job which always returns a str (Spark driver IDs are strings)

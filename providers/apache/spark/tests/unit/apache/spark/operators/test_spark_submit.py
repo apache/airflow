@@ -662,6 +662,24 @@ class TestSparkSubmitOperatorResumable:
         assert operator.is_job_succeeded(status) == expected_succeeded
 
     @pytest.mark.parametrize(
+        ("is_yarn_cluster", "is_kubernetes", "status", "expected_failed"),
+        [
+            pytest.param(True, False, "FAILED", True, id="yarn-failed"),
+            pytest.param(True, False, "KILLED", True, id="yarn-killed"),
+            pytest.param(True, False, "RUNNING", False, id="yarn-running"),
+            pytest.param(False, True, "Failed", True, id="k8s-failed"),
+            pytest.param(False, True, "Unknown", False, id="k8s-unknown-node-unreachable"),
+            pytest.param(False, True, "NotFound", False, id="k8s-pod-gone"),
+            pytest.param(False, True, "Succeeded", False, id="k8s-succeeded"),
+        ],
+    )
+    def test_job_failed_mappings(self, is_yarn_cluster, is_kubernetes, status, expected_failed):
+        operator = self._make_operator()
+        operator._hook = self._make_hook(is_yarn_cluster=is_yarn_cluster, is_kubernetes=is_kubernetes)
+
+        assert operator.is_job_failed(status) == expected_failed
+
+    @pytest.mark.parametrize(
         ("response_json", "expected_status", "expected_error"),
         [
             ({"success": True, "driverState": "RUNNING"}, "RUNNING", None),

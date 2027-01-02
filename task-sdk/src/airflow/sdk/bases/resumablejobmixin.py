@@ -201,7 +201,17 @@ class ResumableJobMixin(ABC):
                 self._record_try(
                     context, DurableDecision.RESUBMITTED, external_id, previous_external_id=failed_id
                 )
-        self.poll_until_complete(external_id, context)
+        try:
+            self.poll_until_complete(external_id, context)
+        except Exception:
+            if external_id is not None:
+                self._record_poll_failure(
+                    context,
+                    DurableDecision.SUBMITTED if failed_id is None else DurableDecision.RESUBMITTED,
+                    external_id,
+                    previous_external_id=failed_id,
+                )
+            raise
         return self.get_job_result(external_id, context)
 
     def get_resume_decision(self, context: Context) -> ResumeDecision:
@@ -420,6 +430,8 @@ class ResumableJobMixin(ABC):
         previous_external_id: JsonValue = None,
     ) -> None:
         """Record the watched job's status once polling returns, which may be before the job ends."""
+        if context.get("task_state_store") is None:
+            return
         try:
             job_status = self.get_job_status(external_id, context)
         except Exception:
@@ -440,12 +452,14 @@ class ResumableJobMixin(ABC):
         previous_external_id: JsonValue = None,
     ) -> None:
         """Record ``failed`` only if the job ended; a wait timeout raises while the job still runs."""
+        if context.get("task_state_store") is None:
+            return
         try:
             job_status = self.get_job_status(external_id, context)
         except Exception:
             self.log.warning("Could not read job status for durable execution history", exc_info=True)
             return
-        if not self.is_job_active(job_status) and not self.is_job_succeeded(job_status):
+        if self.is_job_failed(job_status):
             self._record_try(
                 context, decision, external_id, status="failed", previous_external_id=previous_external_id
             )
@@ -473,10 +487,21 @@ class ResumableJobMixin(ABC):
             stored = task_state_store.get(DURABLE_RECORD_KEY)
             record: dict[str, Any] = stored if isinstance(stored, dict) else {}
             try_number = getattr(context.get("ti"), "try_number", None)
-            tries = [t for t in record.get("tries", []) if t.get("try_number") != try_number]
+            all_tries = record.get("tries", [])
+            tries = [t for t in all_tries if t.get("try_number") != try_number]
             submitted_at: str | None
             if decision in (DurableDecision.SUBMITTED, DurableDecision.RESUBMITTED):
-                submitted_at = now.isoformat()
+                # Recording the outcome later must not move the submit time to when the job ended.
+                submitted_at = next(
+                    (
+                        t["submitted_at"]
+                        for t in all_tries
+                        if t.get("try_number") == try_number
+                        and t.get("external_id") == external_id
+                        and t.get("submitted_at")
+                    ),
+                    now.isoformat(),
+                )
             else:
                 # Per try, so a later resubmit cannot change the submit time an earlier try shows.
                 submitted_at = next(
@@ -547,6 +572,16 @@ class ResumableJobMixin(ABC):
         Its values are backend-specific (e.g. ``"FINISHED"``, ``"Succeeded"``).
         """
         raise NotImplementedError
+
+    def is_job_failed(self, status: str) -> bool:
+        """
+        Return True if the job ended in failure, for the logs banner only.
+
+        Retries still decide with :meth:`is_job_active` and :meth:`is_job_succeeded`. Override this when
+        a status that is neither active nor succeeded does not mean the job failed, for example a
+        Kubernetes ``Unknown`` pod phase while the node is unreachable.
+        """
+        return not self.is_job_active(status) and not self.is_job_succeeded(status)
 
     @abstractmethod
     def poll_until_complete(self, external_id: JsonValue, context: Context) -> None:

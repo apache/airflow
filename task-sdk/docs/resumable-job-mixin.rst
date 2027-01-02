@@ -66,8 +66,9 @@ implement six methods that describe how to interact with your external system:
 
 ``get_job_status(external_id, context)``
     Query the external system for the current job status. Return a raw string from
-    the external system. This method is called on retry to determine whether the job
-    is still running, succeeded, or failed.
+    the external system. It is called on retry to decide whether the job is still
+    running, succeeded, or failed, and again after polling raises or returns, to record
+    how the try ended for the logs banner.
 
 ``is_job_active(status)``
     Return ``True`` if the job is still running and can be reconnected to. ``status`` is the
@@ -105,6 +106,20 @@ to check the current state of the job:
 * If the job is in a terminal failure state and ``resume_on_retry`` is set, the mixin calls
   ``resume_failed_job``. If that returns an identifier, the mixin polls it instead of starting over.
   Otherwise it submits a fresh job.
+
+Telling a failure apart from an unknown state
+---------------------------------------------
+
+.. versionadded:: 3.5.0
+
+The banner records a try as failed when the job's status is neither active nor succeeded. If your
+system has a status that means "the state can't be read right now" rather than "the job failed",
+override the optional ``is_job_failed`` method so the banner doesn't show a failure nobody confirmed:
+
+``is_job_failed(status)``
+    Return ``True`` if the job ended in failure. Only the banner uses it, retries still decide with
+    ``is_job_active`` and ``is_job_succeeded``. The default returns ``True`` for any status that is
+    neither active nor succeeded.
 
 Resuming a failed job
 ---------------------
