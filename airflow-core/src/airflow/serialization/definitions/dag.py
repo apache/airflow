@@ -239,6 +239,7 @@ class SerializedDAG:
         parse_duration: float | None = None,
         *,
         enforce_bundle_ownership: bool = False,
+        reject_cross_bundle_collisions: bool = False,
         session: Session = NEW_SESSION,
     ) -> None:
         """
@@ -259,6 +260,7 @@ class SerializedDAG:
             bundle_version=bundle_version,
             dags={d.dag_id: LazyDeserializedDAG.from_dag(d) for d in dags},
             enforce_bundle_ownership=enforce_bundle_ownership,
+            reject_cross_bundle_collisions=reject_cross_bundle_collisions,
         )
 
         orm_dags = dag_op.add_dags(session=session)
