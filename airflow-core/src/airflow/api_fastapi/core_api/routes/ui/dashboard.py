@@ -133,7 +133,10 @@ def historical_metrics(
 
 @dashboard_router.get(
     "/dag_stats",
-    dependencies=[Depends(requires_access_dag(method="GET"))],
+    dependencies=[
+        Depends(requires_access_dag(method="GET")),
+        Depends(requires_access_dag(method="GET", access_entity=DagAccessEntity.RUN)),
+    ],
 )
 def dag_stats(
     session: SessionDep,

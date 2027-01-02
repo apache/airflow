@@ -546,6 +546,7 @@ def get_dag_run_state_counts(
     "/recent_task_instance_state_counts",
     dependencies=[
         Depends(requires_access_dag(method="GET")),
+        Depends(requires_access_dag(method="GET", access_entity=DagAccessEntity.RUN)),
         Depends(requires_access_dag(method="GET", access_entity=DagAccessEntity.TASK_INSTANCE)),
     ],
     operation_id="get_recent_task_instance_state_counts_ui",
