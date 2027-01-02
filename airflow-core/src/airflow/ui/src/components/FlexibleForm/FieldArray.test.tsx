@@ -21,6 +21,7 @@ import { describe, it, expect, beforeEach, vi } from "vitest";
 
 import { Wrapper } from "src/utils/Wrapper";
 
+import { FieldAdvancedArray } from "./FieldAdvancedArray";
 import { FieldArray } from "./FieldArray";
 import { parseArrayElement } from "./parseArrayElement";
 
@@ -38,6 +39,16 @@ vi.mock("src/queries/useParamStore", () => ({
     paramsDict: mockParamsDict,
     setParamsDict: mockSetParamsDict,
   }),
+}));
+
+vi.mock("../JsonEditor", () => ({
+  JsonEditor: ({
+    onChange,
+    value,
+  }: {
+    readonly onChange: (value: string) => void;
+    readonly value: string;
+  }) => <textarea onChange={(event) => onChange(event.target.value)} value={value} />,
 }));
 
 describe("parseArrayElement", () => {
@@ -65,7 +76,7 @@ describe("parseArrayElement", () => {
   });
 });
 
-describe("FieldArray", () => {
+describe("Array fields", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     Object.keys(mockParamsDict).forEach((key) => {
@@ -99,8 +110,10 @@ describe("FieldArray", () => {
     fireEvent.change(input, { target: { value: "3" } });
     fireEvent.keyDown(input, { key: "Enter" });
 
-    expect(mockParamsDict.test_param.value).toStrictEqual([1, 2, 3]);
-    expect(mockSetParamsDict).toHaveBeenCalled();
+    expect(mockParamsDict.test_param.value).toStrictEqual([1, 2]);
+    expect(mockSetParamsDict).toHaveBeenCalledWith({
+      test_param: { ...mockParamsDict.test_param, value: [1, 2, 3] },
+    });
   });
 
   it("reports a validation error for an invalid element and does not add it", () => {
@@ -117,6 +130,7 @@ describe("FieldArray", () => {
     fireEvent.change(input, { target: { value: "abc" } });
     fireEvent.keyDown(input, { key: "Enter" });
 
+    expect(mockSetParamsDict).not.toHaveBeenCalled();
     expect(mockParamsDict.test_param.value).toStrictEqual([1]);
     expect(onUpdate).toHaveBeenCalledWith(undefined, expect.stringContaining("validationErrorArrayElement"));
   });
@@ -133,7 +147,9 @@ describe("FieldArray", () => {
 
     fireEvent.paste(input, { clipboardData: { getData: () => "one\ntwo\n\nthree\n" } });
 
-    expect(mockParamsDict.test_param.value).toStrictEqual(["one", "two", "three"]);
+    expect(mockSetParamsDict).toHaveBeenCalledWith({
+      test_param: { ...mockParamsDict.test_param, value: ["one", "two", "three"] },
+    });
   });
 
   it("preserves element types for untyped arrays", () => {
@@ -149,7 +165,9 @@ describe("FieldArray", () => {
     fireEvent.change(input, { target: { value: "3" } });
     fireEvent.keyDown(input, { key: "Enter" });
 
-    expect(mockParamsDict.test_param.value).toStrictEqual([1, 2, 3]);
+    expect(mockSetParamsDict).toHaveBeenCalledWith({
+      test_param: { ...mockParamsDict.test_param, value: [1, 2, 3] },
+    });
   });
 
   it("removes only the clicked chip when two chips have the same value", () => {
@@ -162,7 +180,9 @@ describe("FieldArray", () => {
 
     fireEvent.click(screen.getAllByLabelText("Remove dup")[0] as HTMLElement);
 
-    expect(mockParamsDict.test_param.value).toStrictEqual(["dup", "other"]);
+    expect(mockSetParamsDict).toHaveBeenCalledWith({
+      test_param: { ...mockParamsDict.test_param, value: ["dup", "other"] },
+    });
   });
 
   it("stores null when the last chip is removed", () => {
@@ -177,6 +197,34 @@ describe("FieldArray", () => {
 
     fireEvent.keyDown(input, { key: "Backspace" });
 
-    expect(mockParamsDict.test_param.value).toBeNull();
+    expect(mockSetParamsDict).toHaveBeenCalledWith({
+      test_param: { ...mockParamsDict.test_param, value: null },
+    });
+  });
+
+  it.each([
+    { input: '[{"id":2}]', value: [{ id: 2 }] },
+    { input: "", value: null },
+  ])("updates an object array without mutating the previous value for '$input'", ({ input, value }) => {
+    mockParamsDict.test_param = {
+      schema: { items: { type: "object" }, type: "array" },
+      value: [{ id: 1 }],
+    };
+    const onUpdate = vi.fn();
+
+    render(<FieldAdvancedArray name="test_param" onUpdate={onUpdate} />, { wrapper: Wrapper });
+
+    const editor = screen.getByRole("textbox");
+
+    fireEvent.change(editor, { target: { value: "[" } });
+    expect(mockSetParamsDict).not.toHaveBeenCalled();
+    expect(onUpdate).toHaveBeenCalledWith(undefined, expect.any(SyntaxError));
+
+    fireEvent.change(editor, { target: { value: input } });
+    expect(mockParamsDict.test_param.value).toStrictEqual([{ id: 1 }]);
+    expect(mockSetParamsDict).toHaveBeenCalledWith({
+      test_param: { ...mockParamsDict.test_param, value },
+    });
+    expect(onUpdate).toHaveBeenLastCalledWith(input === "" ? "" : expect.stringMatching(/\S/u));
   });
 });

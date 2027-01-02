@@ -46,9 +46,8 @@ export const FieldArray = ({ name, namespace = "default", onUpdate }: FlexibleFo
   const setElements = (newElements: Array<ArrayElement>) => {
     if (paramsDict[name]) {
       // "undefined" values are removed from params, so we set it to null to avoid falling back to DAG defaults.
-      paramsDict[name].value = newElements.length ? newElements : null;
+      setParamsDict({ ...paramsDict, [name]: { ...param, value: newElements.length ? newElements : null } });
     }
-    setParamsDict(paramsDict);
   };
 
   const addEntries = (rawText: string) => {

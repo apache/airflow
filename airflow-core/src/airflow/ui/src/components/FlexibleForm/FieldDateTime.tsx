@@ -36,10 +36,9 @@ export const FieldDateTime = ({
   const handleChange = (value: string) => {
     // "undefined" values are removed from params, so we set it to null to avoid falling back to DAG defaults.
     if (paramsDict[name]) {
-      paramsDict[name].value = value === "" ? null : value;
+      setParamsDict({ ...paramsDict, [name]: { ...param, value: value === "" ? null : value } });
     }
 
-    setParamsDict(paramsDict);
     onUpdate(value);
   };
 
