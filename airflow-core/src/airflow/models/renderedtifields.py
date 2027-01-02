@@ -323,10 +323,8 @@ class RenderedTaskInstanceFields(Base):
 
         # Use run_after instead of logical_date since logical_date can be NULL for manual runs.
         # DagRun.id breaks run_after ties so the kept and cleared windows cannot overlap.
-        recent_run_ids = (
-            select(DagRun.run_id)
-            .where(DagRun.dag_id == dag_id)
-            .order_by(DagRun.run_after.desc(), DagRun.id.desc())
+        recent_run_ids = DagRun.apply_dag_newest_first(select(DagRun.run_id), dag_id=dag_id).order_by(
+            DagRun.id.desc()
         )
 
         run_ids_to_keep: list[str] | ScalarSelect[str]
