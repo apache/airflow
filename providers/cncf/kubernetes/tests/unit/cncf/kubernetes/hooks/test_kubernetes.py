@@ -846,23 +846,21 @@ class TestKubernetesHook:
     @pytest.mark.parametrize(
         ("condition_type", "status", "expected_result"),
         [
-            ("Complete", False, False),
-            ("Complete", True, True),
-            ("Failed", False, False),
-            ("Failed", True, False),
-            ("Suspended", False, False),
-            ("Suspended", True, False),
-            ("Unknown", False, False),
-            ("Unknown", True, False),
+            ("Complete", "False", False),
+            ("Complete", "True", True),
+            ("Failed", "False", False),
+            ("Failed", "True", False),
+            ("Suspended", "False", False),
+            ("Suspended", "True", False),
+            ("Unknown", "False", False),
+            ("Unknown", "True", False),
         ],
     )
     @patch("kubernetes.config.kube_config.KubeConfigLoader", autospec=True)
     @patch("kubernetes.config.kube_config.KubeConfigMerger", autospec=True)
     def test_is_job_successful(self, mock_merger, mock_loader, condition_type, status, expected_result):
         mock_job = V1Job(metadata=V1ObjectMeta(namespace=NAMESPACE))
-        mock_job.status = V1JobStatus(
-            conditions=[V1JobCondition(type=condition_type, status="True" if status else "")]
-        )
+        mock_job.status = V1JobStatus(conditions=[V1JobCondition(type=condition_type, status=status)])
 
         hook = KubernetesHook()
         actual_result = hook.is_job_successful(mock_job)
@@ -883,23 +881,21 @@ class TestKubernetesHook:
     @pytest.mark.parametrize(
         ("condition_type", "status", "expected_result"),
         [
-            ("Complete", False, False),
-            ("Complete", True, True),
-            ("Failed", False, False),
-            ("Failed", True, True),
-            ("Suspended", False, False),
-            ("Suspended", True, False),
-            ("Unknown", False, False),
-            ("Unknown", True, False),
+            ("Complete", "False", False),
+            ("Complete", "True", True),
+            ("Failed", "False", False),
+            ("Failed", "True", True),
+            ("Suspended", "False", False),
+            ("Suspended", "True", False),
+            ("Unknown", "False", False),
+            ("Unknown", "True", False),
         ],
     )
     @patch("kubernetes.config.kube_config.KubeConfigLoader", autospec=True)
     @patch("kubernetes.config.kube_config.KubeConfigMerger", autospec=True)
     def test_is_job_complete(self, mock_merger, mock_loader, condition_type, status, expected_result):
         mock_job = V1Job(metadata=V1ObjectMeta(namespace=NAMESPACE))
-        mock_job.status = V1JobStatus(
-            conditions=[V1JobCondition(type=condition_type, status="True" if status else "")]
-        )
+        mock_job.status = V1JobStatus(conditions=[V1JobCondition(type=condition_type, status=status)])
 
         hook = KubernetesHook()
         actual_result = hook.is_job_complete(mock_job)
