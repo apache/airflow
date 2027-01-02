@@ -373,10 +373,11 @@ class HttpOperator(BaseOperator):
         if isinstance(self.data, dict) and isinstance(next_page_data_param, dict):
             data = merge_dicts(self.data, next_page_data_param)
         else:
-            data = next_page_data_param or self.data
+            data = next_page_data_param if next_page_data_param is not None else self.data
 
+        next_page_endpoint = next_page_params.get("endpoint")
         return dict(
-            endpoint=next_page_params.get("endpoint") or self.endpoint,
+            endpoint=next_page_endpoint if next_page_endpoint is not None else self.endpoint,
             data=data,
             headers=merge_dicts(self.headers, next_page_params.get("headers", {})),
             extra_options=merge_dicts(self.extra_options, next_page_params.get("extra_options", {})),
