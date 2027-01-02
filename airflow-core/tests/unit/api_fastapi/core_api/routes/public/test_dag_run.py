@@ -1539,6 +1539,203 @@ class TestGetDagRuns:
         # v2's run must be masked: its Dag version does declare format="password".
         assert by_run_id["run_v2_is_password"]["conf"]["one_time_code"] == "***"
 
+    @pytest.mark.parametrize("dag_id", ["~", DAG1_ID])
+    @pytest.mark.parametrize("order_by", ["conf", "-conf"])
+    @pytest.mark.usefixtures("configure_git_connection_for_dag_bundle")
+    def test_cursor_pagination_rejects_order_by_conf(self, test_client, dag_id, order_by):
+        response = test_client.get(
+            f"/dags/{dag_id}/dagRuns",
+            params={"limit": 1, "order_by": order_by, "cursor": ""},
+        )
+        assert response.status_code == 400
+        assert "Sorting by `conf` is not supported with cursor pagination" in response.json()["detail"]
+
+    @pytest.mark.usefixtures("configure_git_connection_for_dag_bundle")
+    def test_conf_contains_and_order_by_conf_blocked_for_password_param_dag(
+        self, test_client, dag_maker, session
+    ):
+        with dag_maker(
+            "test_dag_password_conf_guard",
+            schedule=None,
+            start_date=START_DATE1,
+            params={
+                "one_time_code": Param("default", type="string", format="password"),
+                "note": Param("", type="string"),
+            },
+            serialized=True,
+        ):
+            EmptyOperator(task_id="task_1")
+
+        dag_run = dag_maker.create_dagrun(
+            run_id="run_with_password_guard",
+            state=DagRunState.SUCCESS,
+            run_type=DagRunType.MANUAL,
+            triggered_by=DagRunTriggeredByType.UI,
+            logical_date=LOGICAL_DATE1,
+        )
+        dag_run.conf = {"one_time_code": "SecretCodeAlpha99", "note": "first"}
+        session.merge(dag_run)
+        session.commit()
+
+        # Single-Dag conf_contains and order_by=conf are rejected for Dags with password params.
+        for params in (
+            {"conf_contains": "SecretCodeAlpha99"},
+            {"order_by": "conf"},
+            {"order_by": "-conf"},
+        ):
+            response = test_client.get("/dags/test_dag_password_conf_guard/dagRuns", params=params)
+            assert response.status_code == 400
+
+        # Wildcard conf_contains excludes password-param Dags and reports the excluded count
+        # without breaking non-password Dags (for both offset and cursor pagination).
+        for extra_params in ({}, {"cursor": ""}):
+            secret_probe = test_client.get(
+                "/dags/~/dagRuns",
+                params={"conf_contains": "SecretCodeAlpha99", **extra_params},
+            )
+            assert secret_probe.status_code == 200
+            assert secret_probe.json()["dag_runs"] == []
+            assert secret_probe.json()["conf_filter_excluded_dag_count"] == 1
+
+            non_secret_probe = test_client.get(
+                "/dags/~/dagRuns",
+                params={"conf_contains": "development", **extra_params},
+            )
+            assert non_secret_probe.status_code == 200
+            assert [run["dag_run_id"] for run in non_secret_probe.json()["dag_runs"]] == [DAG1_RUN1_ID]
+            assert non_secret_probe.json()["conf_filter_excluded_dag_count"] == 1
+
+        # Omitting conf_contains leaves conf_filter_excluded_dag_count null.
+        unfiltered = test_client.get("/dags/~/dagRuns")
+        assert unfiltered.status_code == 200
+        assert unfiltered.json()["conf_filter_excluded_dag_count"] is None
+
+        # Dag-level filters narrow which password-param Dags count as excluded and allow offset sort
+        # when no matching Dag declares password params.
+        narrowed_non_secret = test_client.get(
+            "/dags/~/dagRuns",
+            params={"dag_id_pattern": DAG1_ID, "conf_contains": "development"},
+        )
+        assert narrowed_non_secret.status_code == 200
+        assert [run["dag_run_id"] for run in narrowed_non_secret.json()["dag_runs"]] == [DAG1_RUN1_ID]
+        assert narrowed_non_secret.json()["conf_filter_excluded_dag_count"] == 0
+
+        narrowed_sort = test_client.get(
+            "/dags/~/dagRuns",
+            params={"dag_id_pattern": DAG1_ID, "order_by": "conf"},
+        )
+        assert narrowed_sort.status_code == 200
+        assert [run["dag_run_id"] for run in narrowed_sort.json()["dag_runs"]] == [DAG1_RUN1_ID, DAG1_RUN2_ID]
+
+        narrowed_secret = test_client.get(
+            "/dags/~/dagRuns",
+            params={"dag_id_pattern": "test_dag_password_conf_guard", "conf_contains": "first"},
+        )
+        assert narrowed_secret.status_code == 200
+        assert narrowed_secret.json()["dag_runs"] == []
+        assert narrowed_secret.json()["conf_filter_excluded_dag_count"] == 1
+
+        # Wildcard order_by=conf is rejected when any matching readable Dag declares a password param.
+        wildcard_sort = test_client.get("/dags/~/dagRuns", params={"order_by": "conf"})
+        assert wildcard_sort.status_code == 400
+
+    @pytest.mark.usefixtures("configure_git_connection_for_dag_bundle")
+    def test_wildcard_conf_contains_does_not_deserialize_non_password_dags(
+        self, test_client, dag_maker, session
+    ):
+        """Wildcard conf_contains checks the indexed flag and never deserializes unrelated Dags."""
+        from airflow.serialization.serialized_objects import DagSerialization
+
+        with dag_maker(
+            "test_dag_with_plain_params_no_runs",
+            schedule=None,
+            start_date=START_DATE1,
+            params={"env": Param("prod", type="string")},
+            serialized=True,
+        ):
+            EmptyOperator(task_id="task_1")
+        session.commit()
+
+        with mock.patch.object(
+            DagSerialization, "from_dict", wraps=DagSerialization.from_dict, autospec=True
+        ) as from_dict:
+            response = test_client.get("/dags/~/dagRuns", params={"conf_contains": "no_such_substring_xyz"})
+
+        assert response.status_code == 200
+        assert response.json()["dag_runs"] == []
+        assert response.json()["conf_filter_excluded_dag_count"] == 0
+        # Zero matching runs means zero Dag deserializations even though a readable Dag declares params.
+        assert from_dict.call_count == 0
+
+    @pytest.mark.usefixtures("configure_git_connection_for_dag_bundle")
+    def test_wildcard_conf_contains_excluded_count_respects_readable_dags(
+        self, test_client, dag_maker, session
+    ):
+        """Unreadable password-param Dags must not be counted in conf_filter_excluded_dag_count."""
+        from airflow.api_fastapi.app import get_auth_manager
+
+        with dag_maker(
+            "test_dag_unreadable_password_param",
+            schedule=None,
+            start_date=START_DATE1,
+            params={"one_time_code": Param("default", type="string", format="password")},
+            serialized=True,
+        ):
+            EmptyOperator(task_id="task_1")
+        session.commit()
+
+        with mock.patch.object(
+            get_auth_manager(),
+            "get_authorized_dag_ids",
+            return_value={DAG1_ID, DAG2_ID},
+            autospec=True,
+        ):
+            response = test_client.get("/dags/~/dagRuns", params={"conf_contains": "development"})
+
+        assert response.status_code == 200
+        assert [run["dag_run_id"] for run in response.json()["dag_runs"]] == [DAG1_RUN1_ID]
+        assert response.json()["conf_filter_excluded_dag_count"] == 0
+
+    @pytest.mark.usefixtures("configure_git_connection_for_dag_bundle")
+    def test_conf_contains_blocked_when_older_dag_version_declared_password(
+        self, test_client, dag_maker, session
+    ):
+        with dag_maker(
+            "test_dag_password_removed_in_v2",
+            schedule=None,
+            start_date=START_DATE1,
+            params={"one_time_code": Param("default", type="string", format="password")},
+            serialized=True,
+        ):
+            EmptyOperator(task_id="task_1")
+
+        dag_run = dag_maker.create_dagrun(
+            run_id="run_from_v1_password",
+            state=DagRunState.SUCCESS,
+            run_type=DagRunType.MANUAL,
+            triggered_by=DagRunTriggeredByType.UI,
+            logical_date=LOGICAL_DATE1,
+        )
+        dag_run.conf = {"one_time_code": "HistoricalSecretV1"}
+        session.merge(dag_run)
+        session.commit()
+
+        # Version 2 drops format="password"; historical runs must still be protected from conf_contains.
+        with dag_maker(
+            "test_dag_password_removed_in_v2",
+            schedule=None,
+            start_date=START_DATE1,
+            params={"one_time_code": Param("default", type="string")},
+            serialized=True,
+        ):
+            EmptyOperator(task_id="task_1")
+
+        response = test_client.get(
+            "/dags/test_dag_password_removed_in_v2/dagRuns",
+            params={"conf_contains": "HistoricalSecretV1"},
+        )
+        assert response.status_code == 400
+
 
 class TestListDagRunsBatch:
     @pytest.mark.usefixtures("configure_git_connection_for_dag_bundle")
@@ -1873,6 +2070,72 @@ class TestListDagRunsBatch:
         response = test_client.post("/dags/~/dagRuns/list", json=post_body)
         assert response.status_code == 422
         assert response.json()["detail"] == expected_response
+
+    @pytest.mark.usefixtures("configure_git_connection_for_dag_bundle")
+    def test_conf_contains_and_order_by_conf_guard_password_param_dag(self, test_client, dag_maker, session):
+        with dag_maker(
+            "test_dag_password_batch_guard",
+            schedule=None,
+            start_date=START_DATE1,
+            params={"one_time_code": Param("default", type="string", format="password")},
+            serialized=True,
+        ):
+            EmptyOperator(task_id="task_1")
+
+        dag_run = dag_maker.create_dagrun(
+            run_id="run_with_batch_password",
+            state=DagRunState.SUCCESS,
+            run_type=DagRunType.MANUAL,
+            triggered_by=DagRunTriggeredByType.UI,
+            logical_date=LOGICAL_DATE1,
+        )
+        dag_run.conf = {"one_time_code": "BatchSecret99"}
+        session.merge(dag_run)
+        session.commit()
+
+        # Both omitted dag_ids and empty dag_ids=[] match all readable Dags and must exclude the secret Dag.
+        for body in (
+            {"conf_contains": "BatchSecret99"},
+            {"dag_ids": [], "conf_contains": "BatchSecret99"},
+            {"dag_ids": ["test_dag_password_batch_guard"], "conf_contains": "BatchSecret99"},
+        ):
+            response = test_client.post("/dags/~/dagRuns/list", json=body)
+            assert response.status_code == 200
+            assert response.json()["dag_runs"] == []
+            assert response.json()["conf_filter_excluded_dag_count"] == 1
+
+        non_secret_response = test_client.post("/dags/~/dagRuns/list", json={"conf_contains": "development"})
+        assert non_secret_response.status_code == 200
+        assert [run["dag_run_id"] for run in non_secret_response.json()["dag_runs"]] == [DAG1_RUN1_ID]
+        assert non_secret_response.json()["conf_filter_excluded_dag_count"] == 1
+
+        scoped_conf = test_client.post(
+            "/dags/~/dagRuns/list",
+            json={"dag_ids": [DAG1_ID], "conf_contains": "development"},
+        )
+        assert scoped_conf.status_code == 200
+        assert [run["dag_run_id"] for run in scoped_conf.json()["dag_runs"]] == [DAG1_RUN1_ID]
+        assert scoped_conf.json()["conf_filter_excluded_dag_count"] == 0
+
+        unfiltered = test_client.post("/dags/~/dagRuns/list", json={})
+        assert unfiltered.status_code == 200
+        assert unfiltered.json()["conf_filter_excluded_dag_count"] is None
+
+        for body in (
+            {"order_by": "conf"},
+            {"dag_ids": [], "order_by": "-conf"},
+            {"dag_ids": ["test_dag_password_batch_guard"], "order_by": "conf"},
+        ):
+            response = test_client.post("/dags/~/dagRuns/list", json=body)
+            assert response.status_code == 400
+
+        # Explicitly scoping dag_ids to Dags without password params keeps order_by=conf working.
+        scoped_sort = test_client.post(
+            "/dags/~/dagRuns/list",
+            json={"dag_ids": [DAG1_ID], "order_by": "conf"},
+        )
+        assert scoped_sort.status_code == 200
+        assert [run["dag_run_id"] for run in scoped_sort.json()["dag_runs"]] == [DAG1_RUN1_ID, DAG1_RUN2_ID]
 
 
 class TestPatchDagRun:

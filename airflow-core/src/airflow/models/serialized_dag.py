@@ -28,7 +28,20 @@ from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 from uuid import UUID
 
 import uuid6
-from sqlalchemy import JSON, ForeignKey, Index, LargeBinary, String, Uuid, exists, select, tuple_, update
+from sqlalchemy import (
+    JSON,
+    Boolean,
+    ForeignKey,
+    Index,
+    LargeBinary,
+    String,
+    Uuid,
+    exists,
+    false,
+    select,
+    tuple_,
+    update,
+)
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import Mapped, backref, foreign, mapped_column, relationship
 from sqlalchemy.sql.expression import func, literal
@@ -282,6 +295,49 @@ class _DagDependenciesResolver:
             )
 
 
+def _allows_string_type(schema_type: Any) -> bool:
+    if isinstance(schema_type, dict) and Encoding.TYPE in schema_type and Encoding.VAR in schema_type:
+        schema_type = schema_type[Encoding.VAR]
+    return schema_type == "string" or (isinstance(schema_type, (list, tuple)) and "string" in schema_type)
+
+
+def serialized_params_have_password_format(encoded_params: Any) -> bool:
+    """Return True if serialized Dag ``params`` declare any string Param with ``format="password"``."""
+    if not encoded_params:
+        return False
+    if isinstance(encoded_params, dict):
+        param_values: Iterable[Any] = encoded_params.values()
+    elif isinstance(encoded_params, list):
+        param_values = (
+            pair[1] for pair in encoded_params if isinstance(pair, (list, tuple)) and len(pair) == 2
+        )
+    else:
+        return False
+    for raw_param in param_values:
+        if not isinstance(raw_param, dict) or "__class" not in raw_param:
+            continue
+        schema = raw_param.get("schema")
+        if isinstance(schema, dict) and Encoding.TYPE in schema and Encoding.VAR in schema:
+            schema = schema[Encoding.VAR]
+        if (
+            isinstance(schema, dict)
+            and schema.get("format") == "password"
+            and _allows_string_type(schema.get("type"))
+        ):
+            return True
+    return False
+
+
+def data_has_password_params(dag_data: dict[str, Any] | None) -> bool:
+    """Inspect a serialized Dag dict for ``format="password"`` params without full Dag deserialization."""
+    if not isinstance(dag_data, dict):
+        return False
+    dag_section = dag_data.get("dag")
+    if not isinstance(dag_section, dict):
+        return False
+    return serialized_params_have_password_format(dag_section.get("params"))
+
+
 class SerializedDagModel(Base):
     """
     A table for serialized DAGs.
@@ -315,6 +371,9 @@ class SerializedDagModel(Base):
         UtcDateTime, nullable=False, default=timezone.utcnow, onupdate=timezone.utcnow
     )
     dag_hash: Mapped[str] = mapped_column(String(32), nullable=False)
+    has_password_params: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=false()
+    )
 
     dag_runs = relationship(
         DagRun,
@@ -346,7 +405,16 @@ class SerializedDagModel(Base):
     )
 
     load_op_links = True
-    __table_args__ = (Index("idx_serialized_dag_dag_id_created_at", dag_id, created_at),)
+    __table_args__ = (
+        Index("idx_serialized_dag_dag_id_created_at", dag_id, created_at),
+        Index(
+            "idx_serialized_dag_has_password_params",
+            has_password_params,
+            dag_id,
+            postgresql_where=has_password_params.is_(True),
+            sqlite_where=has_password_params.is_(True),
+        ),
+    )
 
     def __init__(self, dag: LazyDeserializedDAG, *, _dag_hash: str | None = None) -> None:
         """
@@ -358,6 +426,7 @@ class SerializedDagModel(Base):
         self.dag_id = dag.dag_id
         dag_data = dag.data
         self.dag_hash = _dag_hash or SerializedDagModel.hash(dag_data)
+        self.has_password_params = data_has_password_params(dag_data)
 
         if _COMPRESS_SERIALIZED_DAGS:
             # partially ordered json data
@@ -813,6 +882,7 @@ class SerializedDagModel(Base):
                         cls._data: new_serialized_dag._data,
                         cls._data_compressed: new_serialized_dag._data_compressed,
                         cls.dag_hash: new_serialized_dag.dag_hash,
+                        cls.has_password_params: new_serialized_dag.has_password_params,
                     }
                 )
             )
