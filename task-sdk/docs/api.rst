@@ -124,6 +124,8 @@ Deadline Alerts
 ---------------
 .. autoclass:: airflow.sdk.DeadlineAlert
 
+.. autoclass:: airflow.sdk.AssetDeadline
+
 .. autoclass:: airflow.sdk.DeadlineReference
 
 .. autoclass:: airflow.sdk.DeadlineContext

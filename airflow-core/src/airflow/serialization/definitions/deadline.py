@@ -211,6 +211,7 @@ class SerializedReferenceModels:
             if dialect == "postgresql":
                 duration_expr = func.extract("epoch", DagRun.end_date - DagRun.start_date)
             elif dialect == "mysql":
+                # Use TIMESTAMPDIFF to get exact seconds like PostgreSQL EXTRACT(epoch FROM ...)
                 duration_expr = func.timestampdiff(text("SECOND"), DagRun.start_date, DagRun.end_date)
             elif dialect == "sqlite":
                 duration_expr = (func.julianday(DagRun.end_date) - func.julianday(DagRun.start_date)) * 86400
@@ -396,3 +397,42 @@ class SerializedDeadlineAlert:
     interval: timedelta | SerializedVariableInterval
     callback: Any
     name: str | None = None
+
+
+class AssetDeadlineFields:
+    """Define field names used in AssetDeadline serialization/deserialization."""
+
+    NAME = "name"
+    CRON = "cron"
+    INTERVAL = "interval"
+    CALLBACK = "callback"
+
+
+@attrs.define
+class SerializedAssetDeadline:
+    """Serialized representation of an asset deadline."""
+
+    cron: str | None
+    interval: timedelta | SerializedVariableInterval | None
+    callback: Any
+    on_resolve: Any = None
+    name: str | None = None
+
+    @property
+    def reference_dict(self) -> dict[str, Any]:
+        if self.cron is not None:
+            return {"reference_type": "AssetScheduleDeadline", "cron": self.cron}
+        return {"reference_type": "AssetLastEventDeadline"}
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, SerializedAssetDeadline):
+            return NotImplemented
+        return (
+            self.cron == other.cron
+            and self.interval == other.interval
+            and self.callback == other.callback
+            and self.on_resolve == other.on_resolve
+        )
+
+    def __hash__(self) -> int:
+        return hash((self.cron, self.interval, self.callback, self.on_resolve))
