@@ -289,6 +289,11 @@ such as a Kafka offset commit only need to commit the batch's last item.
 When the poll ends, the manager calls ``await producer.aclose()`` once,
 best-effort.
 
+A trigger that leaves the stream, for example because its Dag was paused, does
+not wait for a running ``advance`` or ``aclose``. When the last one leaves, both
+finish in the background, so a new poll for the same key can open its own broker
+connection before ``aclose`` of the previous one returns.
+
 Example — SQS-like producer:
 
 .. code-block:: python
