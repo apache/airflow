@@ -33,3 +33,7 @@ Here is the current database schema diagram for the FAB auth manager provider ta
 .. This diagram is automatically generated during documentation build by the ``generate_erd`` Sphinx extension.
 
 .. mermaid:: img/fab_erd.mmd
+
+The same schema is also available as PostgreSQL DDL: :download:`fab_erd.sql <img/fab_erd.sql>`.
+You can import it into ERD tools that accept SQL, such as `ChartDB <https://chartdb.io>`__
+or `dbdiagram.io <https://dbdiagram.io>`__, to explore, filter or rearrange the diagram interactively.

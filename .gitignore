@@ -14,6 +14,9 @@ airflow-core/src/airflow/git_version
 airflow-core/docs/img/airflow_erd.mmd
 providers/fab/docs/img/fab_erd.mmd
 providers/edge3/docs/img/edge3_erd.mmd
+airflow-core/docs/img/airflow_erd.sql
+providers/fab/docs/img/fab_erd.sql
+providers/edge3/docs/img/edge3_erd.sql
 airflow-core/src/airflow/ui/coverage/
 # and legacy ones
 airflow/git_version

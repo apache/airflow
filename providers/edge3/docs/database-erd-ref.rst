@@ -31,3 +31,7 @@ Here is the current database schema diagram for the Edge3 provider tables.
 .. This diagram is automatically generated during documentation build by the ``generate_erd`` Sphinx extension.
 
 .. mermaid:: img/edge3_erd.mmd
+
+The same schema is also available as PostgreSQL DDL: :download:`edge3_erd.sql <img/edge3_erd.sql>`.
+You can import it into ERD tools that accept SQL, such as `ChartDB <https://chartdb.io>`__
+or `dbdiagram.io <https://dbdiagram.io>`__, to explore, filter or rearrange the diagram interactively.
