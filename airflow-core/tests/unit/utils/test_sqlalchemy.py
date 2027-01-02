@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import datetime
 import pickle
+import sqlite3
 from unittest import mock
 from uuid import UUID
 
@@ -47,6 +48,7 @@ from airflow.utils.sqlalchemy import (
     get_dialect_name,
     is_deadlock_error,
     is_lock_not_available_error,
+    is_transient_db_error,
     prohibit_commit,
     with_db_lock_timeout,
     with_row_locks,
@@ -704,6 +706,51 @@ class TestIsDeadlockError:
 
     def test_non_dbapi_error_is_not_deadlock(self):
         assert is_deadlock_error(RuntimeError("deadlock")) is False
+
+
+class TestIsTransientDbError:
+    @staticmethod
+    def _make_error(*, pgcode=None, args=("db error",), connection_invalidated=False):
+        orig = mock.Mock(spec=["sqlstate", "pgcode", "args"], sqlstate=None, pgcode=pgcode, args=args)
+        return OperationalError("statement", {}, orig, connection_invalidated=connection_invalidated)
+
+    @pytest.mark.parametrize(
+        ("error", "expected"),
+        [
+            pytest.param({"pgcode": "40P01"}, True, id="postgres-deadlock"),
+            pytest.param({"pgcode": "40001"}, True, id="postgres-serialization-failure"),
+            pytest.param({"pgcode": "55P03"}, True, id="postgres-lock-timeout"),
+            pytest.param({"pgcode": "57014"}, True, id="postgres-statement-timeout"),
+            pytest.param({"args": (1213, "Deadlock found")}, True, id="mysql-deadlock"),
+            pytest.param({"args": (1205, "Lock wait timeout exceeded")}, True, id="mysql-lock-wait-timeout"),
+            pytest.param(
+                {"args": (3024, "maximum statement execution time")}, True, id="mysql-statement-timeout"
+            ),
+            pytest.param({"connection_invalidated": True}, True, id="connection-lost"),
+            pytest.param({"pgcode": "42P01"}, False, id="postgres-undefined-table"),
+            pytest.param({"args": (1366, "Incorrect string value")}, False, id="mysql-incorrect-string"),
+        ],
+    )
+    def test_is_transient_db_error(self, error, expected):
+        assert is_transient_db_error(self._make_error(**error)) is expected
+
+    def test_sqlite_locked_is_transient(self):
+        orig = sqlite3.OperationalError("database is locked")
+        assert is_transient_db_error(OperationalError("statement", {}, orig)) is True
+
+    def test_mysql_deadlock_inside_savepoint_is_transient(self):
+        # MySQL drops the savepoint with the transaction, so SQLAlchemy's rollback to it raises another error.
+        savepoint_error = self._make_error(args=(1305, "SAVEPOINT sa_savepoint_1 does not exist"))
+        assert is_transient_db_error(savepoint_error) is False
+
+        savepoint_error.__context__ = self._make_error(args=(1213, "Deadlock found"))
+        assert is_transient_db_error(savepoint_error) is True
+
+    def test_dbapi_error_without_orig_is_not_transient(self):
+        assert is_transient_db_error(OperationalError("statement", {}, None)) is False
+
+    def test_non_dbapi_error_is_not_transient(self):
+        assert is_transient_db_error(RuntimeError("deadlock")) is False
 
 
 def _lock_default_pool_nowait(session):

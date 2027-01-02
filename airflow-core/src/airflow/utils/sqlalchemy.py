@@ -50,7 +50,6 @@ if TYPE_CHECKING:
     from sqlalchemy.dialects.mysql.dml import Insert as MySQLInsert
     from sqlalchemy.dialects.postgresql.dml import Insert as PostgreSQLInsert
     from sqlalchemy.dialects.sqlite.dml import Insert as SQLiteInsert
-    from sqlalchemy.exc import OperationalError
     from sqlalchemy.orm import Session
     from sqlalchemy.sql.elements import TextClause
     from sqlalchemy.types import TypeEngine
@@ -823,7 +822,7 @@ def _get_db_error_codes(orig: BaseException) -> tuple[Any, ...]:
     return (getattr(orig, "pgcode", None), getattr(orig, "sqlstate", None), *orig.args[:1])
 
 
-def is_lock_not_available_error(error: OperationalError):
+def is_lock_not_available_error(error: DBAPIError):
     """Check if the Error is about not being able to acquire lock."""
     if error.orig is None:
         return False
@@ -850,3 +849,22 @@ def is_deadlock_error(error: Exception) -> bool:
     # Postgres: 40P01 (deadlock_detected)
     # MySQL: 1213, 'Deadlock found when trying to get lock; try restarting transaction'
     return any(code in ("40P01", 1213) for code in _get_db_error_codes(error.orig))
+
+
+def is_transient_db_error(error: Exception) -> bool:
+    """
+    Check if the error is a temporary database problem, so that repeating the transaction can succeed.
+
+    That is a lost connection, a deadlock, a serialization failure, or a lock or statement timeout.
+    """
+    if not isinstance(error, DBAPIError) or error.orig is None:
+        return False
+    if error.connection_invalidated or is_deadlock_error(error) or is_lock_not_available_error(error):
+        return True
+    # Postgres: 40001 (serialization_failure), 57014 (query_canceled, which a statement timeout raises)
+    # MySQL: 3024, 'Query execution was interrupted, maximum statement execution time exceeded'
+    if any(code in ("40001", "57014", 3024) for code in _get_db_error_codes(error.orig)):
+        return True
+    # A MySQL deadlock also removes the savepoints, so inside ``begin_nested`` the rollback to the
+    # savepoint fails, and that error hides the deadlock.
+    return isinstance(error.__context__, DBAPIError) and is_transient_db_error(error.__context__)

@@ -38,7 +38,7 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanE
 from opentelemetry.trace import StatusCode
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
 from pydantic import ValidationError
-from sqlalchemy import Column, PrimaryKeyConstraint, UniqueConstraint, delete, select, update
+from sqlalchemy import Column, PrimaryKeyConstraint, UniqueConstraint, delete, select, text, update
 from sqlalchemy.exc import OperationalError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
@@ -4596,15 +4596,16 @@ class TestTIUpdateState:
         ("pgcode", "expected_status", "expected_state"),
         [
             pytest.param("40P01", 500, State.RUNNING, id="deadlock-is-retryable"),
-            pytest.param("55P03", 204, State.FAILED, id="other-operational-error-fails-ti"),
+            pytest.param("55P03", 500, State.RUNNING, id="lock-timeout-is-retryable"),
+            pytest.param("42P01", 204, State.FAILED, id="other-database-error-fails-ti"),
             pytest.param("psycopg3", 500, State.RUNNING, id="psycopg3-deadlock-is-retryable"),
         ],
     )
-    def test_ti_update_state_deadlock_returns_5xx_instead_of_failing(
+    def test_ti_update_state_transient_db_error_returns_5xx_instead_of_failing(
         self, client, session, create_task_instance, mocker, pgcode, expected_status, expected_state
     ):
         ti = create_task_instance(
-            task_id="test_ti_update_state_deadlock_returns_5xx_instead_of_failing",
+            task_id="test_ti_update_state_transient_db_error_returns_5xx_instead_of_failing",
             state=State.RUNNING,
         )
         session.commit()
@@ -4630,6 +4631,50 @@ class TestTIUpdateState:
         assert response.status_code == expected_status
         session.expire_all()
         assert session.get(TaskInstance, ti.id).state == expected_state
+
+    @pytest.mark.backend("postgres")
+    def test_ti_update_state_success_is_kept_when_db_connection_drops(
+        self, client, session, create_task_instance, mocker
+    ):
+        """A success report that loses its database connection is retried, not recorded as a failure."""
+        ti = create_task_instance(
+            task_id="test_ti_update_state_success_is_kept_when_db_connection_drops",
+            state=State.RUNNING,
+        )
+        session.commit()
+        register_asset_changes = TaskInstance.register_asset_changes_in_db
+        lose_connection = [True, False]
+
+        def register_after_connection_loss(*args, session, **kwargs):
+            if lose_connection.pop(0):
+                session.execute(text("SELECT pg_terminate_backend(pg_backend_pid())"))
+            return register_asset_changes(*args, session=session, **kwargs)
+
+        mocker.patch.object(
+            TaskInstance,
+            "register_asset_changes_in_db",
+            autospec=True,
+            side_effect=register_after_connection_loss,
+        )
+        payload = {
+            "state": "success",
+            "end_date": DEFAULT_END_DATE.isoformat(),
+            "task_outlets": [],
+            "outlet_events": [],
+        }
+
+        response = client.patch(f"/execution/task-instances/{ti.id}/state", json=payload)
+
+        assert response.status_code == 500
+        session.expire_all()
+        assert session.get(TaskInstance, ti.id).state == State.RUNNING
+
+        # The Task SDK client repeats the request after a 5xx.
+        response = client.patch(f"/execution/task-instances/{ti.id}/state", json=payload)
+
+        assert response.status_code == 204
+        session.expire_all()
+        assert session.get(TaskInstance, ti.id).state == State.SUCCESS
 
     def test_ti_run_database_error(self, client, session, create_task_instance):
         """
