@@ -16,7 +16,8 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { useDisclosure } from "@chakra-ui/react";
+import { useState } from "react";
+
 import { useTranslation } from "react-i18next";
 import { FiEdit } from "react-icons/fi";
 
@@ -56,13 +57,16 @@ const formatValue = (value: string): string => {
 
 const EditVariableButton = ({ disabled, variable }: Props) => {
   const { t: translate } = useTranslation("admin");
-  const { onClose, onOpen, open } = useDisclosure();
+  // Compare edits with the values the form opened with, even if the list refetches.
+  const [editingVariable, setEditingVariable] = useState<VariableResponse>();
+  const { description, key, team_name: teamName, value } = editingVariable ?? variable;
+  const onClose = () => setEditingVariable(undefined);
 
   const initialVariableValue: VariableBody = {
-    description: variable.description ?? "",
-    key: variable.key,
-    team_name: variable.team_name ?? "",
-    value: formatValue(variable.value ?? ""),
+    description: description ?? "",
+    key,
+    team_name: teamName ?? "",
+    value: formatValue(value ?? ""),
   };
   const { editVariable, error, isPending, setError } = useEditVariable(initialVariableValue, {
     onSuccessConfirm: onClose,
@@ -75,11 +79,19 @@ const EditVariableButton = ({ disabled, variable }: Props) => {
 
   return (
     <>
-      <IconButton disabled={disabled} label={translate("variables.edit")} onClick={onOpen}>
+      <IconButton
+        disabled={disabled}
+        label={translate("variables.edit")}
+        onClick={() => setEditingVariable(variable)}
+      >
         <FiEdit />
       </IconButton>
 
-      <Modal onOpenChange={handleClose} open={open} title={translate("variables.edit")}>
+      <Modal
+        onOpenChange={handleClose}
+        open={editingVariable !== undefined}
+        title={translate("variables.edit")}
+      >
         <VariableForm
           error={error}
           initialVariable={initialVariableValue}

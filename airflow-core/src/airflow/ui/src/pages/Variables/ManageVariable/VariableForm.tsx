@@ -147,7 +147,7 @@ const VariableForm = ({ error, initialVariable, isPending, manageMutate, setErro
             </Button>
           ) : undefined}
           <Spacer />
-          <Button disabled={!isValid || isPending} onClick={() => void handleSubmit(onSubmit)()}>
+          <Button disabled={!isDirty || !isValid || isPending} onClick={() => void handleSubmit(onSubmit)()}>
             <FiSave /> {translate("formActions.save")}
           </Button>
         </HStack>
