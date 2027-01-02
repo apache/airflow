@@ -61,6 +61,19 @@ test.describe("Variables Page", () => {
     await expect(variablePage.tableRows).not.toHaveCount(0);
   });
 
+  test("keeps the Variables header usable on narrow screens", async ({ page, variablePage }) => {
+    const header = page.getByTestId("data-table-header");
+    const menu = header.getByRole("button", { name: "Filter table columns" });
+
+    await page.setViewportSize({ height: 667, width: 375 });
+    await expect(header.getByRole("heading")).toBeInViewport({ ratio: 1 });
+    await expect(variablePage.importButton).toBeInViewport({ ratio: 1 });
+    await expect(variablePage.addButton).toBeInViewport({ ratio: 1 });
+    await expect(variablePage.searchInput).toBeInViewport({ ratio: 1 });
+    await expect(menu).toBeInViewport({ ratio: 1 });
+    expect(await header.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
+  });
+
   test("verify search filters", async ({ variablePage }) => {
     const target = createdVariables.at(0);
 
