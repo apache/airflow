@@ -300,22 +300,29 @@ class ClearTaskInstancesBody(StrictBaseModel):
     @classmethod
     def validate_model(cls, data: Any) -> Any:
         """Validate clear task instance form."""
+        if not isinstance(data, dict):
+            # Leave a non-object body to Pydantic, which rejects it with a 422.
+            return data
         if data.get("only_failed") and data.get("only_running"):
             raise ValueError("only_failed and only_running both are set to True")
-        if data.get("start_date") and data.get("end_date"):
-            if data.get("start_date") > data.get("end_date"):
-                raise ValueError("end_date is sooner than start_date")
         if data.get("start_date") and data.get("end_date") and data.get("dag_run_id"):
             raise ValueError("Exactly one of dag_run_id or (start_date and end_date) must be provided")
         if data.get("start_date") and data.get("dag_run_id"):
             raise ValueError("Exactly one of dag_run_id or start_date must be provided")
         if data.get("end_date") and data.get("dag_run_id"):
             raise ValueError("Exactly one of dag_run_id or end_date must be provided")
-        if isinstance(data.get("task_ids"), list) and len(data.get("task_ids")) < 1:
+        if isinstance(data.get("task_ids"), list) and len(data["task_ids"]) < 1:
             raise ValueError("task_ids list should have at least 1 element.")
         if data.get("task_ids") and data.get("task_group_id"):
             raise ValueError("Only one of task_ids or task_group_id may be provided")
         return data
+
+    @model_validator(mode="after")
+    def validate_date_range(self):
+        # Compare parsed datetimes: raw strings with different UTC offsets do not sort by time.
+        if self.start_date and self.end_date and self.start_date > self.end_date:
+            raise ValueError("end_date is sooner than start_date")
+        return self
 
     @model_validator(mode="after")
     def validate_execution_selection(self):
@@ -345,7 +352,7 @@ class PatchTaskInstanceBody(StrictBaseModel):
 
     @field_validator("new_state", mode="before")
     @classmethod
-    def validate_new_state(cls, ns: str | None) -> str:
+    def validate_new_state(cls, ns: Any) -> str:
         """Validate new_state."""
         valid_states = [
             vs.name.lower()
@@ -353,7 +360,8 @@ class PatchTaskInstanceBody(StrictBaseModel):
         ]
         if ns is None:
             raise ValueError("'new_state' should not be empty")
-        ns = ns.lower()
+        if isinstance(ns, str):
+            ns = ns.lower()
         if ns not in valid_states:
             raise ValueError(f"'{ns}' is not one of {valid_states}")
         return ns
