@@ -16,12 +16,13 @@
 # under the License.
 from __future__ import annotations
 
+import os
 from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
 from airflow.providers.common.compat.sdk import AirflowException
+from airflow.providers.common.io.operators.file_transfer import FileTransferOperator
 from airflow.providers.google.cloud.hooks.gcs import GCSHook
-from airflow.providers.google.version_compat import BaseOperator
 
 if TYPE_CHECKING:
     from airflow.providers.common.compat.sdk import Context
@@ -30,7 +31,7 @@ if TYPE_CHECKING:
 MAX_XCOM_SIZE = 49344
 
 
-class GCSToLocalFilesystemOperator(BaseOperator):
+class GCSToLocalFilesystemOperator(FileTransferOperator):
     """
     Downloads a file from Google Cloud Storage.
 
@@ -91,7 +92,12 @@ class GCSToLocalFilesystemOperator(BaseOperator):
     ) -> None:
         if filename is not None and store_to_xcom_key is not None:
             raise ValueError("Either filename or store_to_xcom_key can be set")
-        super().__init__(**kwargs)
+        super().__init__(
+            src=f"gs://{bucket}/{object_name.lstrip('/')}",
+            dst=filename or "",
+            source_conn_id=gcp_conn_id,
+            **kwargs,
+        )
         self.bucket = bucket
         self.filename = filename
         self.object_name = object_name
@@ -100,7 +106,34 @@ class GCSToLocalFilesystemOperator(BaseOperator):
         self.impersonation_chain = impersonation_chain
         self.file_encoding = file_encoding
 
-    def execute(self, context: Context):
+    def _legacy_reason(self) -> str | None:
+        if self.store_to_xcom_key is not None:
+            return "store_to_xcom_key pushes file contents to XCom, which FileTransferOperator does not support"
+        if self.filename is None:
+            return "filename=None downloads without writing a local file"
+        if self.impersonation_chain is not None:
+            return "impersonation_chain is not yet supported by google get_fs"
+        return None
+
+    def prepare_transfer(self) -> None:
+        reason = self._legacy_reason()
+        if reason is not None:
+            self.keep_previous_transfer(
+                self._legacy_download,
+                reason=reason,
+                removal_release="the next major release of apache-airflow-providers-google",
+            )
+            return
+        self.src = f"gs://{self.bucket}/{self.object_name.lstrip('/')}"
+        self.dst = (
+            self.filename
+            if self.filename.startswith("file://")
+            else f"file://{os.path.abspath(self.filename)}"
+        )
+        self.source_conn_id = self.gcp_conn_id
+        self.if_exists = "overwrite"
+
+    def _legacy_download(self, context: Context):
         self.log.info("Executing download: %s, %s, %s", self.bucket, self.object_name, self.filename)
         hook = GCSHook(
             gcp_conn_id=self.gcp_conn_id,
