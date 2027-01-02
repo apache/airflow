@@ -81,6 +81,7 @@ from airflow.dag_processing.maintenance import cleanup_processor_metadata
 from airflow.exceptions import DagNotFound, ParamValidationError, TaskNotFound, UnknownExecutorException
 from airflow.executors import workloads
 from airflow.executors.executor_loader import ExecutorLoader
+from airflow.executors.workloads.callback import DEADLINE_CONTEXT_KEY
 from airflow.executors.workloads.types import TaskInstanceUuid
 from airflow.jobs.asset_partition_warnings import AssetPartitionWaitMonitor
 from airflow.jobs.base_job_runner import BaseJobRunner
@@ -2359,26 +2360,16 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                     # Can't happen since we queried ExecutorCallback, but satisfies mypy.
                     continue
 
-                # TODO: Add dagrun_id as a proper ORM foreign key on the callback table instead of storing in data dict.
-                #       This would eliminate this reconstruction step. For now, all ExecutorCallbacks
-                #       are expected to have dag_run_id set in their data dict (e.g., by Deadline.handle_miss).
-                if not isinstance(callback.data, dict) or "dag_run_id" not in callback.data:
-                    self.log.error(
-                        "ExecutorCallback %s is missing required 'dag_run_id' in data dict. "
-                        "This indicates a bug in callback creation. Skipping callback.",
-                        callback.id,
-                    )
-                    continue
-
-                dag_run_id = callback.data["dag_run_id"]
-                dag_run = session.get(DagRun, dag_run_id)
-
+                dag_run = callback.get_dag_run(session=session)
                 if dag_run is None:
-                    self.log.warning(
-                        "Could not find DagRun with id=%s for callback %s. DagRun may have been deleted.",
-                        dag_run_id,
-                        callback.id,
-                    )
+                    callback.state = CallbackState.FAILED
+                    context = callback.data.get(DEADLINE_CONTEXT_KEY) or {}
+                    run_id = context.get("run_id") or callback.get_dag_run_snapshot().get("dag_run_id")
+                    target = f"Dag {callback.get_dag_id()}"
+                    if run_id:
+                        target += f", run {run_id}"
+                    callback.output = f"The original Dag run could not be found ({target})"
+                    self.log.warning("Failing callback %s: %s", callback.id, callback.output)
                     continue
 
                 workload = workloads.ExecuteCallback.make(
