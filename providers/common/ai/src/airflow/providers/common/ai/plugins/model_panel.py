@@ -89,6 +89,7 @@ class ModelPanelPlugin(AirflowPlugin):
                     "operator_name": [
                         "LLMOperator",
                         "LLMBranchOperator",
+                        "LLMRerankOperator",
                         "LLMSQLQueryOperator",
                         "LLMSchemaCompareOperator",
                         "LLMFileAnalysisOperator",
