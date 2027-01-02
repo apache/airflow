@@ -295,6 +295,14 @@ repos:
         files: ^src/airflow/ui/public/i18n/locales/.*\.json$
         entry: ../scripts/ci/prek/check_i18n_json.py
         pass_filenames: false
+      - id: check-i18n-en-keys
+        name: Check changed English UI texts have a new key
+        env:
+          PYTHONPYCACHEPREFIX: .build/pycache
+        language: python
+        files: ^src/airflow/ui/public/i18n/locales/en/.*\.json$
+        entry: ../scripts/ci/prek/check_i18n_en_keys.py
+        pass_filenames: false
       - id: update-migration-references
         name: Update migration ref doc
         env:
