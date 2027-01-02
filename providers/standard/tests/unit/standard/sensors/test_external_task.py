@@ -21,7 +21,7 @@ import contextlib
 import itertools
 import logging
 import re
-from datetime import time, timedelta
+from datetime import datetime, time, timedelta
 from unittest import mock
 
 import pendulum
@@ -1913,6 +1913,59 @@ class TestExternalTaskAsyncSensor:
             sensor.execute(context=context)
 
         assert isinstance(exc.value.trigger, WorkflowTrigger), "Trigger is not a WorkflowTrigger"
+
+    @pytest.mark.parametrize(
+        "logical_date",
+        [
+            pytest.param("{{ upstream_date }}", id="template"),
+            pytest.param("2014-12-31T22:00:00+00:00", id="iso-string"),
+            pytest.param("2014-12-31T23:00:00+01:00", id="iso-string-other-timezone"),
+            pytest.param(datetime(2014, 12, 31, 22), id="naive-datetime"),
+            pytest.param(timezone.datetime(2014, 12, 31, 22), id="aware-datetime"),
+        ],
+    )
+    def test_logical_date_passed_to_trigger(self, logical_date):
+        sensor = ExternalTaskSensor(
+            task_id=TASK_ID,
+            external_task_id=EXTERNAL_TASK_ID,
+            external_dag_id=EXTERNAL_DAG_ID,
+            logical_date=logical_date,
+            deferrable=True,
+        )
+        # No logical date of its own, as in a run triggered by an asset.
+        context = {"upstream_date": timezone.datetime(2014, 12, 31, 22)}
+        sensor.render_template_fields(context)
+
+        with pytest.raises(TaskDeferred) as exc:
+            sensor.execute(context=context)
+
+        trigger = exc.value.trigger
+        dates = trigger.logical_dates if AIRFLOW_V_3_0_PLUS else trigger.execution_dates
+        assert dates == [timezone.datetime(2014, 12, 31, 22)]
+
+    @pytest.mark.parametrize("logical_date", ["", "None", "not-a-date", 5])
+    def test_invalid_logical_date(self, logical_date):
+        sensor = ExternalTaskSensor(
+            task_id=TASK_ID,
+            external_dag_id=EXTERNAL_DAG_ID,
+            logical_date=logical_date,
+            deferrable=True,
+        )
+        with pytest.raises(ValueError, match="`logical_date` must be a datetime or an ISO 8601 string"):
+            sensor.execute(context={})
+
+    @pytest.mark.parametrize(
+        "other",
+        [
+            pytest.param({"execution_delta": timedelta(0)}, id="execution_delta"),
+            pytest.param({"execution_date_fn": lambda dt: dt}, id="execution_date_fn"),
+        ],
+    )
+    def test_logical_date_cannot_be_combined(self, other):
+        with pytest.raises(ValueError, match="`logical_date` cannot be combined"):
+            ExternalTaskSensor(
+                task_id=TASK_ID, external_dag_id=EXTERNAL_DAG_ID, logical_date="2015-01-01", **other
+            )
 
     def test_deferrable_poke_interval_passed_to_trigger(self):
         """Test that poke_interval flows through to WorkflowTrigger on both AF2 and AF3 paths."""

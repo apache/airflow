@@ -35,6 +35,7 @@ from airflow.providers.common.compat.sdk import (
     BaseSensorOperator,
     XCom,
     conf,
+    timezone,
 )
 from airflow.providers.standard.exceptions import (
     DuplicateStateError,
@@ -193,6 +194,9 @@ class ExternalTaskSensor(BaseSensorOperator):
         context dictionary, and returns the desired logical dates to query.
         Either execution_delta or execution_date_fn can be passed to ExternalTaskSensor,
         but not both.
+    :param logical_date: logical date of the external run to wait for, as a datetime or an ISO 8601
+        string. A value without a timezone is read in the configured ``default_timezone``. (templated)
+        Cannot be combined with execution_delta or execution_date_fn.
     :param check_existence: Set to `True` to check if the external task exists (when
         external_task_id is not None) or check if the DAG to wait for exists (when
         external_task_id is None), and immediately cease waiting if the external task
@@ -202,7 +206,13 @@ class ExternalTaskSensor(BaseSensorOperator):
     :param deferrable: Run sensor in deferrable mode
     """
 
-    template_fields = ["external_dag_id", "external_task_id", "external_task_ids", "external_task_group_id"]
+    template_fields = [
+        "external_dag_id",
+        "external_task_id",
+        "external_task_ids",
+        "external_task_group_id",
+        "logical_date",
+    ]
     ui_color = "#4db7db"
     operator_extra_links = [ExternalDagLink()]
 
@@ -218,6 +228,7 @@ class ExternalTaskSensor(BaseSensorOperator):
         failed_states: Iterable[str] | None = None,
         execution_delta: datetime.timedelta | None = None,
         execution_date_fn: Callable | None = None,
+        logical_date: str | datetime.datetime | None = None,
         check_existence: bool = False,
         poll_interval: float | None = None,
         deferrable: bool = conf.getboolean("operators", "default_deferrable", fallback=False),
@@ -291,8 +302,15 @@ class ExternalTaskSensor(BaseSensorOperator):
                 "be provided to ExternalTaskSensor; not both."
             )
 
+        if logical_date is not None and (execution_delta is not None or execution_date_fn is not None):
+            raise ValueError(
+                "`logical_date` cannot be combined with `execution_delta` or `execution_date_fn` "
+                "in ExternalTaskSensor."
+            )
+
         self.execution_delta = execution_delta
         self.execution_date_fn = execution_date_fn
+        self.logical_date = logical_date
         self.external_dag_id = external_dag_id
         self.external_task_id = external_task_id
         self.external_task_ids = external_task_ids
@@ -324,6 +342,9 @@ class ExternalTaskSensor(BaseSensorOperator):
         self.poke_interval = value
 
     def _get_dttm_filter(self, context: Context) -> Sequence[datetime.datetime]:
+        if self.logical_date is not None:
+            return [self._parse_logical_date(self.logical_date)]
+
         logical_date = self._get_logical_date(context)
 
         if self.execution_delta:
@@ -332,6 +353,16 @@ class ExternalTaskSensor(BaseSensorOperator):
             result = self._handle_execution_date_fn(context=context)
             return result if isinstance(result, list) else [result]
         return [logical_date]
+
+    @staticmethod
+    def _parse_logical_date(value: str | datetime.datetime) -> datetime.datetime:
+        # Rendering can also yield a datetime, from an XComArg or with render_template_as_native_obj.
+        if isinstance(value, datetime.datetime):
+            return timezone.coerce_datetime(value)
+        try:
+            return timezone.parse(value)
+        except (TypeError, ValueError) as e:
+            raise ValueError(f"`logical_date` must be a datetime or an ISO 8601 string, got {value!r}") from e
 
     @staticmethod
     def _serialize_dttm_filter(dttm_filter: Sequence[datetime.datetime]) -> str:
