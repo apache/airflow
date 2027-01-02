@@ -1438,8 +1438,21 @@ def _run_dag_run_to_completion(
     session: Session,
     use_executor: bool = False,
     mark_success_pattern: Pattern | str | None = None,
+    should_stop: Callable[[], bool] | None = None,
+    on_idle: Callable[[Collection[SchedulerTaskInstance]], bool] | None = None,
+    execute_try: Callable[[SchedulerTaskInstance, Operator], object] | None = None,
 ) -> None:
-    """Drive a created Dag run until it finishes, running its tasks from the in-memory ``dag``."""
+    """
+    Drive a created Dag run until it finishes, running its tasks from the in-memory ``dag``.
+
+    :param should_stop: polled before each loop pass and each task; when it returns True the run
+        stops with ``KeyboardInterrupt``. In-process tasks turn an interrupt into an ordinary task
+        failure, so without this the remaining tasks would still run after Ctrl-C.
+    :param on_idle: resolve waits that normally need a scheduler. Return True to schedule again immediately.
+    :param execute_try: runs one try of a scheduled task instance in place of ``_run_task``, which
+        runs it in this process; e.g. to run each try in a process of its own. Not used with
+        ``use_executor``.
+    """
     import re
     import time
 
@@ -1461,6 +1474,8 @@ def _run_dag_run_to_completion(
 
     previous_unfinished: set[tuple[UUID, str | None]] = set()
     while dr.state == DagRunState.RUNNING:
+        if should_stop is not None and should_stop():
+            raise KeyboardInterrupt
         session.expire_all()
         schedulable_tis, _ = dr.update_state(session=session)
         for s in schedulable_tis:
@@ -1488,6 +1503,9 @@ def _run_dag_run_to_completion(
         # marks the next tasks upstream_failed, and the pass after marks theirs. Only a pass that changed
         # nothing waits, even while another task waits for input, to retry or to reschedule.
         if not scheduled_tis and unfinished and unfinished == previous_unfinished:
+            if on_idle is not None and on_idle(all_tis):
+                session.commit()
+                continue
             if awaiting_input_tis:
                 # Human-in-the-loop tasks stay parked in AWAITING_INPUT: dag.test() never
                 # resolves them itself. Keep the run alive until a response recorded from
@@ -1505,6 +1523,8 @@ def _run_dag_run_to_completion(
         previous_unfinished = unfinished
 
         for ti in scheduled_tis:
+            if should_stop is not None and should_stop():
+                raise KeyboardInterrupt
             # A task run earlier in this pass can settle this one: in a fail_fast Dag, its failure skips it.
             # A clear can also supersede it meanwhile. refresh_from_db() reads archived tries too, and a
             # superseded try that never started keeps its scheduled state.
@@ -1548,6 +1568,8 @@ def _run_dag_run_to_completion(
                     if mark_success:
                         ti.set_state(TaskInstanceState.SUCCESS)
                         log.info("[DAG TEST] Marking success for %s on %s", task, ti.logical_date)
+                    elif execute_try is not None:
+                        execute_try(ti, task)
                     else:
                         _run_task(ti=ti, task=task, run_triggerer=True)
                 except Exception:
