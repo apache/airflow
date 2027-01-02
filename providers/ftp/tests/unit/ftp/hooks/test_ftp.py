@@ -17,6 +17,7 @@
 # under the License.
 from __future__ import annotations
 
+import json
 from ftplib import FTP_TLS, error_perm
 from io import StringIO
 from unittest import mock
@@ -363,3 +364,26 @@ class TestIntegrationFTPHook:
         hook = FTPSHook("ftp_passive")
         conn = hook.get_conn()
         conn.prot_p.assert_called_once_with()
+
+    @pytest.mark.parametrize(
+        ("hook_type", "client"), [(fh.FTPHook, "ftplib.FTP"), (fh.FTPSHook, "ftplib.FTP_TLS")]
+    )
+    @pytest.mark.parametrize(
+        ("extra", "expected"),
+        [
+            ({"timeout": 30}, {"timeout": 30.0}),
+            ({"timeout": "2.5", "encoding": "cp1251"}, {"timeout": 2.5, "encoding": "cp1251"}),
+        ],
+    )
+    def test_timeout_extra(self, hook_type, client, extra, expected, create_connection_without_db):
+        from airflow.models import Connection
+
+        create_connection_without_db(
+            Connection(conn_id="ftp_timeout", conn_type="ftp", host="localhost", extra=json.dumps(extra))
+        )
+
+        with mock.patch(client, autospec=True) as mock_client:
+            hook_type("ftp_timeout").get_conn()
+
+        kwargs = mock_client.call_args.kwargs
+        assert {key: kwargs[key] for key in expected} == expected

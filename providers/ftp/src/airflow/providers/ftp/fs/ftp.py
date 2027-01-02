@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING, Any
 from fsspec.implementations.ftp import FTPFile, FTPFileSystem
 
 from airflow.providers.common.compat.sdk import BaseHook
-from airflow.providers.ftp.hooks.ftp import _get_passive_mode
+from airflow.providers.ftp.hooks.ftp import _get_client_kwargs, _get_passive_mode
 
 if TYPE_CHECKING:
     from fsspec import AbstractFileSystem
@@ -170,9 +170,8 @@ def get_fs(conn_id: str | None, storage_options: dict[str, Any] | None = None) -
         "username": conn.login,
         "password": conn.password,
         "passive": extras.get("passive", True),
+        **_get_client_kwargs(extras),
     }
-    if encoding := extras.get("encoding"):
-        options["encoding"] = encoding
 
     options.update(storage_options or {})
     if not options["host"]:

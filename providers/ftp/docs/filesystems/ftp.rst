@@ -32,6 +32,7 @@ extras are supported:
 
 * ``passive`` - set to ``false`` to use active mode. Passive mode is on by default.
 * ``encoding`` - encoding of the file names on the server, for example ``cp1251``.
+* ``timeout`` - socket timeout in seconds. The fsspec default of 30 seconds is used if it is not set.
 
 See :doc:`/connections/ftp` for details.
 

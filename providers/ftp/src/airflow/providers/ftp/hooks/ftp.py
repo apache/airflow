@@ -42,6 +42,18 @@ def _get_passive_mode(extra: dict[str, Any]) -> bool:
     return bool(passive)
 
 
+def _get_client_kwargs(extra: dict[str, Any]) -> dict[str, Any]:
+    """Read the ``encoding`` and ``timeout`` connection extras as ``ftplib`` client arguments."""
+    kwargs: dict[str, Any] = {}
+    if encoding := extra.get("encoding"):
+        kwargs["encoding"] = encoding
+    # Leave timeout out when unset: ftplib treats an explicit None as "block forever",
+    # which would override socket.setdefaulttimeout().
+    if (timeout := extra.get("timeout")) is not None:
+        kwargs["timeout"] = float(timeout)
+    return kwargs
+
+
 class FTPHook(BaseHook):
     """
     Interact with FTP.
@@ -49,7 +61,8 @@ class FTPHook(BaseHook):
     Errors that may occur throughout but should be handled downstream.
     You can specify mode for data transfers in the extra field of your
     connection as ``{"passive": "true"}``.
-    You can also specify encoding for the FTP connection as ``{"encoding": "cp1251"}``.
+    You can also specify encoding for the FTP connection as ``{"encoding": "cp1251"}``
+    and a socket timeout in seconds as ``{"timeout": 30}``.
 
     :param ftp_conn_id: The :ref:`ftp connection id <howto/connection:ftp>`
         reference.
@@ -78,12 +91,8 @@ class FTPHook(BaseHook):
         if self.conn is None:
             params = self.get_connection(self.ftp_conn_id)
             pasv = _get_passive_mode(params.extra_dejson)
-            encoding = params.extra_dejson.get("encoding")
-            self.encoding = encoding
-            if encoding:
-                self.conn = ftplib.FTP(encoding=encoding)  # nosec: B321
-            else:
-                self.conn = ftplib.FTP()  # nosec: B321
+            self.encoding = params.extra_dejson.get("encoding")
+            self.conn = ftplib.FTP(**_get_client_kwargs(params.extra_dejson))  # nosec: B321
             if params.host:
                 port: int = int(ftplib.FTP_PORT)
                 if params.port is not None:
@@ -318,8 +327,7 @@ class FTPSHook(FTPHook):
         if self.conn is None:
             params = self.get_connection(self.ftp_conn_id)
             pasv = _get_passive_mode(params.extra_dejson)
-            encoding = params.extra_dejson.get("encoding")
-            self.encoding = encoding
+            self.encoding = params.extra_dejson.get("encoding")
 
             if params.port:
                 ftplib.FTP_TLS.port = params.port
@@ -329,12 +337,13 @@ class FTPSHook(FTPHook):
             params.host = cast("str", params.host)
             params.password = cast("str", params.password)
             params.login = cast("str", params.login)
-            if encoding:
-                conn = ftplib.FTP_TLS(
-                    params.host, params.login, params.password, context=context, encoding=encoding
-                )  # nosec: B321
-            else:
-                conn = ftplib.FTP_TLS(params.host, params.login, params.password, context=context)  # nosec: B321
+            conn = ftplib.FTP_TLS(
+                params.host,
+                params.login,
+                params.password,
+                context=context,
+                **_get_client_kwargs(params.extra_dejson),
+            )  # nosec: B321
             try:
                 conn.set_pasv(pasv)
                 # Without prot_p() file payloads use cleartext despite TLS on the control connection.
