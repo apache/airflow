@@ -33,6 +33,7 @@ import type { JsonValue } from "../sdk/client-types.js";
 import { getDagTaskRecords, isPlainRecord, type Dag } from "../sdk/dag.js";
 import { getDagDownstreamTaskIds } from "../sdk/dag-graph.js";
 import { brandOperator, type OperatorContext, type OperatorResult } from "../sdk/operator.js";
+import { getTaskTiming } from "../sdk/task.js";
 import type { HITLResult, HITLTask, HITLTaskFields, HITLText, HITLUser } from "./spec.js";
 
 export const APPROVE = "Approve";
@@ -54,6 +55,7 @@ export function createHITLTask<TArgs extends object | void>(
       ? 'dag.task("sign_off", approval({ subject: "..." }))'
       : 'dag.task("choose", hitl({ subject: "...", options: ["..."] }))',
     executionTimeoutAlternative: "responseTimeout",
+    earlyArgNames: fields.argNames,
     execute: (op) => executeHITL(task, op),
     executeComplete: (op, event) => resumeHITL(task, op, event),
   };
@@ -127,6 +129,7 @@ async function resumeHITL(
     if (skipped.length > 0) {
       // `SkipMixin.skip` ends the task as soon as it skips, so Python pushes no response then.
       logs.info("Skipping downstream tasks", { task_ids: skipped });
+      stopTiming(op);
       await op.skip(skipped);
       return op.succeed();
     }
@@ -134,7 +137,14 @@ async function resumeHITL(
   } else if (task.kind === "approval") {
     logs.info("Approved. Proceeding with downstream tasks...");
   }
+  stopTiming(op);
   return op.succeed(result);
+}
+
+// The response was read in time, so the skip and the push it leads to stand past the timeout, as
+// Python sends both after its timer. Throws the timeout when it has already passed.
+function stopTiming(op: OperatorContext): void {
+  op.runInScope(getTaskTiming)?.stopTiming();
 }
 
 /**

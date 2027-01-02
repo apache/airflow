@@ -273,6 +273,23 @@ describe("createExecutionTimeout", () => {
     await failed;
   });
 
+  it("reports the timeout at once for a stop that arrives at the deadline before the timer fires", async () => {
+    vi.useFakeTimers();
+    const airflowStop = new AbortController();
+    // Registered before the timeout's own timer, so at the deadline it runs first, as a SIGTERM
+    // does that a blocked event loop lets in before the timer callback.
+    setTimeout(() => airflowStop.abort(new Error("Task aborted by SIGTERM")), 1000);
+    const timeout = timeoutOf(1, airflowStop.signal);
+
+    const outcome = timeout.run(() => new Promise<never>(() => {}));
+    const failed = expect(outcome).rejects.toBeInstanceOf(TaskTimeoutError);
+    let settled = false;
+    void outcome.catch(() => (settled = true));
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(settled).toBe(true);
+    await failed;
+  });
+
   it("does not fire while the task is not timed, and fires at once when timed again past the timeout", async () => {
     vi.useFakeTimers();
     const timeout = timeoutOf(1);

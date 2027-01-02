@@ -471,26 +471,28 @@ async function handleTask(
     });
     return { type: "OperatorFailure", error: thrown, options: ending };
   };
+  const operatorContext = buildOperatorContext({
+    details,
+    dag: task.dag,
+    ctx,
+    client,
+    logs,
+    fail,
+    scope,
+    ...(allIterationsArgs && { allIterationsArgs }),
+    doXcomPush,
+  });
+  const { earlyArgNames } = task.operator;
+  if (earlyArgNames !== undefined && !details.ti_context.next_method) {
+    // Read before the timeout starts; a failed read fails the task where the operator binds them.
+    await operatorContext.resolveArgs(earlyArgNames).catch(() => undefined);
+  }
   let result: OperatorResult;
   try {
     result = await runWithTimeout(
       timeout,
       failureHandler,
-      () =>
-        runOperator(
-          task.operator,
-          buildOperatorContext({
-            details,
-            dag: task.dag,
-            ctx,
-            client,
-            logs,
-            fail,
-            scope,
-            ...(allIterationsArgs && { allIterationsArgs }),
-            doXcomPush,
-          }),
-        ),
+      () => runOperator(task.operator, operatorContext),
       (outcome) => (outcome.type === "OperatorFailure" ? outcome.error : undefined),
     );
   } catch (err) {

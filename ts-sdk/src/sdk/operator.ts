@@ -163,6 +163,11 @@ export interface Operator<TArgs extends object | void = void, TResult = unknown>
    * about a value it holds.
    */
   serialize?(label: string): Record<string, JsonValue>;
+  /**
+   * @internal The arguments `execute` binds, which the runtime reads before the task's execution
+   * timeout starts, as Python and the Go SDK read a task's arguments first.
+   */
+  readonly earlyArgNames?: ReadonlyMap<string, string>;
   /** @internal The Dags this task depends on. */
   getDagDependencies?(): readonly OperatorDagDependency[];
   /** @internal The task's first run. */

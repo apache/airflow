@@ -1340,7 +1340,12 @@ describe("coordinator runtime integration", () => {
 
     it("polls the run's state until it reaches an allowed state", async () => {
       testDag.task(
-        triggerDagRun({ dagId: "downstream", waitForCompletion: true, pokeInterval: 0 }),
+        triggerDagRun({
+          dagId: "downstream",
+          waitForCompletion: true,
+          deferrable: false,
+          pokeInterval: 0,
+        }),
         undefined,
         { taskId: "trigger" },
       );
@@ -1366,7 +1371,12 @@ describe("coordinator runtime integration", () => {
 
     it("fails, with retries honoured, when the polled run reaches a failed state", async () => {
       testDag.task(
-        triggerDagRun({ dagId: "downstream", waitForCompletion: true, pokeInterval: 0 }),
+        triggerDagRun({
+          dagId: "downstream",
+          waitForCompletion: true,
+          deferrable: false,
+          pokeInterval: 0,
+        }),
         undefined,
         { taskId: "trigger" },
       );
@@ -1826,6 +1836,62 @@ describe("coordinator runtime integration", () => {
       expect(result.firstResponse!.body).toMatchObject({ type: "SucceedTask" });
       expect(requestTypes(result)).toEqual(["SetXCom"]);
       expect(requestsOf(result, "SetXCom")[0]).toMatchObject({ key: "return_value" });
+    });
+
+    it.each([
+      ["Reject", "SkipDownstreamTasks"],
+      ["Approve", "SetXCom"],
+    ])(
+      "keeps an answer of %s read in time, though its %s is answered past the timeout",
+      async (chosen, slowRequest) => {
+        const decide = testDag.task("decide", approval({ subject: "Go?" }));
+        decide.before(testDag.task("publish", async () => {}));
+
+        const result = await driveSupervisor(
+          makeStartupDetails("decide", "test_dag", "r1", {
+            next_method: "execute_complete",
+            next_kwargs: { event: answer([chosen]) },
+            // Reachable through [core] default_task_execution_timeout.
+            execution_timeout: 0.1,
+            should_retry: true,
+          }),
+          (msgType) => (msgType === slowRequest ? { body: null, delayMs: 250 } : null),
+        );
+
+        expect(result.firstResponse!.body).toMatchObject({ type: "SucceedTask" });
+        expect(requestTypes(result)).toContain(slowRequest);
+      },
+    );
+
+    it("reads the arguments of its text before its timeout starts", async () => {
+      const build = async () => ({ version: "1.4" });
+      testDag.task(
+        "sign_off",
+        approval({
+          subject: ({ build }: { build: { version: string } }) => `Ship ${build.version}?`,
+        }),
+        { build: testDag.task(build) },
+      );
+
+      const result = await driveSupervisor(
+        makeStartupDetails("sign_off", "test_dag", "r1", {
+          arg_bindings: [{ name: "build", kind: "xcom", task_id: "build" }],
+          execution_timeout: 0.1,
+          should_retry: true,
+        }),
+        (msgType, body) =>
+          msgType === "GetXCom"
+            ? {
+                body: { type: "XComResult", key: body["key"], value: { version: "1.4" } },
+                delayMs: 250,
+              }
+            : msgType === "CreateHITLDetailPayload"
+              ? CREATED
+              : null,
+      );
+
+      expect(result.firstResponse!.body).toMatchObject({ type: "AwaitInputTask" });
+      expect(requestTypes(result).slice(0, 2)).toEqual(["GetXCom", "SetExecutionTimeout"]);
     });
 
     it("on Reject skips the tasks directly downstream and, as SkipMixin does, pushes no response", async () => {
@@ -2556,7 +2622,12 @@ describe("coordinator runtime integration", () => {
 
     it("times an operator too, stopping triggerDagRun's wait for the run", async () => {
       testDag.task(
-        triggerDagRun({ dagId: "downstream", waitForCompletion: true, pokeInterval: 60 }),
+        triggerDagRun({
+          dagId: "downstream",
+          waitForCompletion: true,
+          deferrable: false,
+          pokeInterval: 60,
+        }),
         undefined,
         { taskId: "trigger" },
       );
@@ -2735,7 +2806,12 @@ describe("coordinator runtime integration", () => {
       "ends a task that waits %s, though the answer comes past the timeout",
       async (_label, options, body, response) => {
         testDag.task(
-          triggerDagRun({ dagId: "downstream", waitForCompletion: true, ...options }),
+          triggerDagRun({
+            dagId: "downstream",
+            waitForCompletion: true,
+            deferrable: false,
+            ...options,
+          }),
           undefined,
           { taskId: "trigger" },
         );
@@ -2758,7 +2834,12 @@ describe("coordinator runtime integration", () => {
 
     it("times out a task that waits before its first poll, when its run was created past the timeout", async () => {
       testDag.task(
-        triggerDagRun({ dagId: "downstream", waitForCompletion: true, pokeInterval: 0 }),
+        triggerDagRun({
+          dagId: "downstream",
+          waitForCompletion: true,
+          deferrable: false,
+          pokeInterval: 0,
+        }),
         undefined,
         { taskId: "trigger" },
       );
@@ -3318,6 +3399,37 @@ describe("coordinator runtime integration", () => {
       );
 
       expectFailureLogged(result, "TaskState", "gave up");
+    });
+
+    it("reads a gate's arguments before its timeout starts", async () => {
+      const group = testDag.taskGroup("g");
+      const leaf = group.task("leaf", async () => 1);
+      group.loop(
+        async ({ value }: { value: number }) => value > 0,
+        { value: leaf },
+        {
+          maxIterations: 3,
+        },
+      );
+
+      const result = await driveSupervisor(
+        makeStartupDetails("g.__loop_gate", "test_dag", "r1", {
+          loop: loopContext(1, { node_id: "g", terminal_task_id: "g.leaf" }),
+          arg_bindings: [{ name: "value", kind: "xcom", task_id: "g.leaf" }],
+          execution_timeout: 0.1,
+          should_retry: true,
+        }),
+        (msgType, body) =>
+          msgType === "GetXCom"
+            ? { body: { type: "XComResult", key: body["key"], value: 1 }, delayMs: 250 }
+            : null,
+      );
+
+      expect(result.firstResponse!.body).toMatchObject({
+        type: "SucceedTask",
+        loop_decision: { stop: true },
+      });
+      expect(result.runtimeRequests.map((r) => r.type)).toEqual(["GetXCom", "SetExecutionTimeout"]);
     });
 
     it("retries a gate whose until handler throws, as any task", async () => {

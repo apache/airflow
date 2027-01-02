@@ -157,9 +157,10 @@ class EnforcedTimeout implements ExecutionTimeout {
 
     // After a stop that came before the timeout, the task's own outcome, such as a FailTaskError,
     // can still be seen. The wait for it ends before the runtime's exit after that SIGTERM, so the
-    // timeout is still reported.
+    // timeout is still reported. A stop at or after the deadline, which a blocked event loop can
+    // let in before the timer fires, is the SIGTERM that follows the timeout.
     const stoppedAt = this.stoppedAt;
-    if (stoppedAt === undefined) {
+    if (stoppedAt === undefined || stoppedAt >= this.deadline) {
       await this.finishedOrStopped(running, supervisorArmed ? null : UNARMED_CLEANUP_MS, false);
     } else {
       const leftMs = stoppedAt + STOPPED_CLEANUP_MS - performance.now();

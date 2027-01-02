@@ -834,12 +834,14 @@ handler then has until Airflow sends SIGTERM,
 :ref:`[core] killed_task_cleanup_time <config:core__killed_task_cleanup_time>` after the timeout, to finish. When it
 finishes, or at the SIGTERM, the task fails with the timeout, even if the handler returned a value, and retries if it
 has retries or as its retry policy decides. A handler that throws ``FailTaskError`` by then fails the task without a
-retry, as Python's ``AirflowFailException`` does. A SIGTERM before the timeout leaves the timeout running, as in
-Python. A timeout that passes while synchronous work blocks the event loop counts once the handler yields or ends,
-so such a handler fails with it too. A condition or a switch that decided before its timeout keeps its decision; one
-that decides after it skips nothing. The process then exits, so any work still running stops with it. A handler that
-never yields to the event loop, such as one stuck in a synchronous loop, cannot see the signal or the SIGTERM;
-Airflow kills its process ``[core] killed_task_cleanup_time`` after the SIGTERM.
+retry, as Python's ``AirflowFailException`` does. As for a Python operator, only the task's own code counts against
+the timeout: reading its arguments from upstream XComs, pushing its return value and skipping downstream tasks do
+not. A SIGTERM before the timeout leaves the timeout running, as in Python. A timeout that passes while synchronous
+work blocks the event loop counts once the handler yields or ends, so such a handler fails with it too. A condition
+or a switch that decided before its timeout keeps its decision; one that decides after it skips nothing. The process
+then exits, so any work still running stops with it. A handler that never yields to the event loop, such as one
+stuck in a synchronous loop, cannot see the signal or the SIGTERM; Airflow kills its process
+``[core] killed_task_cleanup_time`` after the SIGTERM.
 
 The ``TaskClient``
 ~~~~~~~~~~~~~~~~~~

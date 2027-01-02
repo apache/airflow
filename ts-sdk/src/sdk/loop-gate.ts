@@ -45,6 +45,7 @@ export function createLoopGate(until: UntilCallable<never> | undefined): Operato
   return brandOperator<Operator<never, void>>({
     operatorName: LOOP_GATE_TASK_TYPE,
     taskType: LOOP_GATE_TASK_TYPE,
+    ...(until !== undefined && { earlyArgNames: getArgNames(until) }),
     execute: (op) => executeLoopGate(until, op),
   });
 }
