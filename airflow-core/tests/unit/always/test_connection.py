@@ -461,6 +461,14 @@ class TestConnection:
         for conn_attr, expected_val in test_config.test_conn_attributes.items():
             assert getattr(new_conn, conn_attr) == expected_val
 
+    def test_get_uri_keeps_string_extras_that_are_valid_json(self):
+        extra = {"account_id": "123456789012", "verify": "false", "region": "null", "name": "plain"}
+        connection = Connection(conn_id="test_conn", conn_type="type", host="host", extra=json.dumps(extra))
+
+        new_conn = Connection(conn_id="test_conn", uri=connection.get_uri())
+
+        assert new_conn.extra_dejson == extra
+
     @pytest.mark.parametrize(
         ("uri", "uri_parts"),
         [
