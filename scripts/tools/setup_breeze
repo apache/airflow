@@ -113,10 +113,12 @@ function ensure_uv_installed() {
         export TIMEOUT=0
         if "${MY_DIR}/confirm" "Installing uv via pip"; then
             python -m pip install "uv>=${UV_VERSION}" --upgrade
-            echo
-            echo "${COLOR_YELLOW}Please close and re-open the shell, then re-run this script.${COLOR_RESET}"
-            echo
-            exit
+            if ! command -v "uv" >/dev/null 2>/dev/null; then
+                echo
+                echo "${COLOR_YELLOW}Please close and re-open the shell, then re-run this script.${COLOR_RESET}"
+                echo
+                exit
+            fi
         else
             manual_instructions
         fi
