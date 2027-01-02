@@ -44,6 +44,7 @@ from typing import (
 
 import attrs
 from sqlalchemy import (
+    MetaData,
     Table,
     exc,
     func,
@@ -118,6 +119,34 @@ _REVISION_HEADS_MAP: dict[str, str] = {
 
 # Prefix used to identify tables holding data moved during migration.
 AIRFLOW_MOVED_TABLE_PREFIX = "_airflow_moved"
+
+# Tables that Airflow 3 migrations have dropped or renamed (3.0 renamed the dataset tables
+# to asset tables). A database left by an older Airflow version can still hold them, and
+# their foreign keys to current tables would make ``Base.metadata.drop_all`` fail, so
+# ``drop_airflow_models`` drops them first.
+TABLES_REMOVED_BY_MIGRATIONS = (
+    "asset_trigger",
+    "callback_request",
+    "dag_pickle",
+    "dag_schedule_dataset_alias_reference",
+    "dag_schedule_dataset_reference",
+    "dagrun_dataset_event",
+    "dataset",
+    "dataset_alias",
+    "dataset_alias_dataset",
+    "dataset_alias_dataset_event",
+    "dataset_dag_run_queue",
+    "dataset_event",
+    "hitl_detail_history",
+    "rendered_task_instance_fields",
+    "sla_miss",
+    "task_fail",
+    "task_instance_history",
+    "task_map",
+    "task_outlet_dataset_reference",
+    "xcom",
+)
+
 _SKIP_EXTERNAL_DB_MANAGERS_UPGRADE = ContextVar("_SKIP_EXTERNAL_DB_MANAGERS_UPGRADE", default=False)
 
 
@@ -1544,6 +1573,7 @@ def drop_airflow_models(connection):
     """
     from airflow.models.base import Base
 
+    _drop_tables_removed_by_migrations(connection)
     Base.metadata.drop_all(connection)
     # alembic adds significant import time, so we import it lazily
     from alembic.migration import MigrationContext
@@ -1552,6 +1582,22 @@ def drop_airflow_models(connection):
     version = migration_ctx._version
     if inspect(connection).has_table(version.name):
         version.drop(connection)
+
+
+def _drop_tables_removed_by_migrations(connection):
+    """Drop the tables in ``TABLES_REMOVED_BY_MIGRATIONS`` that still exist in the database."""
+    from airflow.models.base import Base
+
+    schema = Base.metadata.schema
+    existing = set(inspect(connection).get_table_names(schema=schema))
+    names = [name for name in TABLES_REMOVED_BY_MIGRATIONS if name in existing]
+    if not names:
+        return
+    # Reflect them so that drop_all orders them by the foreign keys they really have.
+    # Tables they reference are reflected too, but only the removed ones are dropped.
+    removed = MetaData(schema=schema)
+    removed.reflect(bind=connection, schema=schema, only=names)
+    removed.drop_all(connection, tables=[table for table in removed.sorted_tables if table.name in names])
 
 
 def drop_airflow_moved_tables(connection):

@@ -30,7 +30,7 @@ from alembic.config import Config
 from alembic.migration import MigrationContext
 from alembic.runtime.environment import EnvironmentContext
 from alembic.script import ScriptDirectory
-from sqlalchemy import Column, Integer, MetaData, String, Table, delete, select, text
+from sqlalchemy import Column, ForeignKey, Integer, MetaData, String, Table, delete, inspect, select, text
 from sqlalchemy.orm import declarative_base
 
 from airflow import settings
@@ -426,6 +426,23 @@ class TestDb:
         resetdb()
         assert logging.root.level == set_logging_level
         assert logging.root.level != unset_logging_level
+
+    def test_resetdb_drops_tables_removed_by_migrations(self):
+        """A table left by an older version, with a foreign key to a current table, must not block reset."""
+        metadata = MetaData()
+        task_instance = Table("task_instance", metadata, autoload_with=settings.engine)
+        task_map = Table(
+            "task_map",
+            metadata,
+            Column("id", Integer, primary_key=True),
+            Column("task_instance_id", task_instance.c.id.type, ForeignKey("task_instance.id")),
+        )
+        metadata.create_all(settings.engine, tables=[task_map])
+
+        resetdb()
+
+        assert not inspect(settings.engine).has_table("task_map")
+        assert inspect(settings.engine).has_table("task_instance")
 
     def test_alembic_configuration(self, mocker):
         # Test with custom path
