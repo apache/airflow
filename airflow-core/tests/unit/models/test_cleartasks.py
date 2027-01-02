@@ -28,7 +28,7 @@ from sqlalchemy import delete, event, func, select, update
 from sqlalchemy.orm import Session
 from sqlalchemy.sql import Select
 
-from airflow._shared.state import TaskScope
+from airflow._shared.state import BaseStoreBackend, StoreScope, TaskScope
 from airflow.api_fastapi.core_api.datamodels.task_instances import PatchTaskInstanceBody
 from airflow.api_fastapi.core_api.services.public.dag_run import perform_clear_dag_run
 from airflow.api_fastapi.core_api.services.public.task_instances import _patch_selected_task_state
@@ -38,13 +38,14 @@ from airflow.models.dag import DagModel
 from airflow.models.dag_version import DagVersion
 from airflow.models.dagbag import DBDagBag
 from airflow.models.dagrun import DagRun, clear_partition_runs
-from airflow.models.dynamic_region import DynamicRegion
+from airflow.models.dynamic_region import SENTINEL_REGION_ID, DynamicRegion
 from airflow.models.serialized_dag import SerializedDagModel
 from airflow.models.task_state_store import TaskStateStoreModel
 from airflow.models.taskinstance import (
     LoopClearScope,
     TaskInstance,
     TaskInstance as TI,
+    _discard_task_state_store,
     apply_loop_clear_scope,
     clear_loop_task_instances,
     clear_task_instances,
@@ -59,6 +60,7 @@ from airflow.sdk import task, task_group
 from airflow.sdk.definitions._internal.loop import create_loop
 from airflow.serialization.definitions.dag import SerializedDAG
 from airflow.serialization.serialized_objects import LazyDeserializedDAG
+from airflow.state import get_state_backend
 from airflow.state.metastore import MetastoreBackend
 from airflow.ti_deps.deps.not_in_retry_period_dep import NotInRetryPeriodDep
 from airflow.utils.session import create_session
@@ -67,6 +69,7 @@ from airflow.utils.types import DagRunTriggeredByType, DagRunType
 
 from tests_common.test_utils import db
 from tests_common.test_utils.asserts import count_queries
+from tests_common.test_utils.config import conf_vars
 from tests_common.test_utils.dag import sync_dag_to_db
 from tests_common.test_utils.mapping import push_mapped_length
 from tests_common.test_utils.mock_operators import MockOperator
@@ -74,6 +77,66 @@ from tests_common.test_utils.taskinstance import run_task_instance
 from unit.models import DEFAULT_DATE
 
 pytestmark = [pytest.mark.db_test, pytest.mark.need_serialized_dag]
+
+
+class _InMemoryStateBackend(BaseStoreBackend):
+    """Minimal in-memory state backend for testing ``[state_store] backend`` clearing."""
+
+    def __init__(self) -> None:
+        self.store: dict[tuple[StoreScope, str], str] = {}
+
+    def get(self, scope: StoreScope, key: str, *, session: Session | None = None) -> str | None:
+        return self.store.get((scope, key))
+
+    def set(
+        self,
+        scope: StoreScope,
+        key: str,
+        value: str,
+        *,
+        expires_at: datetime.datetime | None = None,
+        session: Session | None = None,
+    ) -> None:
+        self.store[(scope, key)] = value
+
+    def delete(self, scope: StoreScope, key: str, *, session: Session | None = None) -> None:
+        self.store.pop((scope, key), None)
+
+    def clear(
+        self,
+        scope: StoreScope,
+        *,
+        all_map_indices: bool = False,
+        session: Session | None = None,
+    ) -> None:
+        match scope:
+            case TaskScope():
+                to_delete = [
+                    k
+                    for k in self.store
+                    if isinstance(k[0], TaskScope)
+                    and k[0].dag_id == scope.dag_id
+                    and k[0].run_id == scope.run_id
+                    and k[0].task_id == scope.task_id
+                    and k[0].region_id == scope.region_id
+                    and (all_map_indices or k[0].region_index == scope.region_index)
+                ]
+            case _:
+                to_delete = [k for k in self.store if k[0] == scope]
+        for k in to_delete:
+            del self.store[k]
+
+    async def aget(self, scope: StoreScope, key: str, *, session=None) -> str | None:
+        return self.get(scope, key)
+
+    async def aset(self, scope: StoreScope, key: str, value: str, *, expires_at=None, session=None) -> None:
+        self.set(scope, key, value, expires_at=expires_at)
+
+    async def adelete(self, scope: StoreScope, key: str, *, session=None) -> None:
+        self.delete(scope, key)
+
+    async def aclear(self, scope: StoreScope, *, all_map_indices: bool = False, session=None) -> None:
+        self.clear(scope, all_map_indices=all_map_indices)
 
 
 def test_superseded_execution_is_archived_in_place_without_successor(dag_maker, session):
@@ -643,6 +706,166 @@ class TestClearTasks:
             select(TaskStateStoreModel.task_id).where(TaskStateStoreModel.run_id == dr.run_id)
         ).all()
         assert remaining == ["untouched"]
+
+    @pytest.mark.parametrize("keep_task_state", [False, True])
+    def test_clear_task_instances_custom_state_backend(
+        self, dag_maker, session, monkeypatch, keep_task_state
+    ):
+        monkeypatch.setattr("airflow.state._backend_instance", None)
+        backend_path = f"{_InMemoryStateBackend.__module__}.{_InMemoryStateBackend.__qualname__}"
+        with conf_vars({("state_store", "backend"): backend_path}):
+            with dag_maker("test_clear_task_instances_custom_state_backend", session=session):
+                EmptyOperator(task_id="cleared")
+                EmptyOperator(task_id="untouched")
+            dr = dag_maker.create_dagrun(state=State.FAILED)
+            backend = get_state_backend()
+            assert isinstance(backend, _InMemoryStateBackend)
+            for ti in dr.task_instances:
+                backend.set(
+                    TaskScope(
+                        dag_id=ti.dag_id,
+                        run_id=ti.run_id,
+                        task_id=ti.task_id,
+                        region_id=ti.region_id,
+                        region_index=ti.region_index,
+                    ),
+                    "checkpoint",
+                    '"step_2"',
+                    session=session,
+                )
+            session.flush()
+
+            clear_task_instances(
+                [dr.get_task_instance("cleared", session=session)],
+                session=session,
+                keep_task_state=keep_task_state,
+            )
+
+            cleared_scope = TaskScope(dag_id=dr.dag_id, run_id=dr.run_id, task_id="cleared")
+            untouched_scope = TaskScope(dag_id=dr.dag_id, run_id=dr.run_id, task_id="untouched")
+            assert (backend.get(cleared_scope, "checkpoint") is not None) is keep_task_state
+            assert backend.get(untouched_scope, "checkpoint") == '"step_2"'
+
+    def test_clear_task_instances_custom_state_backend_preserves_untargeted_map_index(
+        self, dag_maker, session, monkeypatch
+    ):
+        monkeypatch.setattr("airflow.state._backend_instance", None)
+        backend_path = f"{_InMemoryStateBackend.__module__}.{_InMemoryStateBackend.__qualname__}"
+        with conf_vars({("state_store", "backend"): backend_path}):
+            with dag_maker("test_clear_mapped_custom_state_backend", serialized=True, session=session):
+                MockOperator.partial(task_id="work").expand(arg2=[1, 2])
+            dr = dag_maker.create_dagrun(state=State.FAILED)
+            tis = sorted(dr.get_task_instances(session=session), key=lambda ti: ti.region_index)
+            assert len(tis) == 2
+            backend = get_state_backend()
+            assert isinstance(backend, _InMemoryStateBackend)
+            for ti in tis:
+                ti.state = TaskInstanceState.FAILED
+                backend.set(
+                    TaskScope(
+                        dag_id=ti.dag_id,
+                        run_id=ti.run_id,
+                        task_id=ti.task_id,
+                        region_id=ti.region_id,
+                        region_index=ti.region_index,
+                    ),
+                    "checkpoint",
+                    f'"{ti.region_index}"',
+                    session=session,
+                )
+            session.flush()
+
+            clear_task_instances([tis[0]], session=session)
+
+            scope0 = TaskScope(
+                dag_id=tis[0].dag_id,
+                run_id=tis[0].run_id,
+                task_id=tis[0].task_id,
+                region_id=tis[0].region_id,
+                region_index=tis[0].region_index,
+            )
+            scope1 = TaskScope(
+                dag_id=tis[1].dag_id,
+                run_id=tis[1].run_id,
+                task_id=tis[1].task_id,
+                region_id=tis[1].region_id,
+                region_index=tis[1].region_index,
+            )
+            assert backend.get(scope0, "checkpoint") is None
+            assert backend.get(scope1, "checkpoint") == '"1"'
+
+    @mock.patch("airflow.models.taskinstance.get_state_backend", autospec=True)
+    def test_discard_task_state_store_empty_tis_skips_backend(self, mock_get_backend, session):
+        _discard_task_state_store([], session=session)
+        mock_get_backend.assert_not_called()
+
+    @mock.patch("airflow.models.taskinstance.get_state_backend", autospec=True)
+    def test_discard_task_state_store_deduplicates_and_normalizes_scopes(self, mock_get_backend, session):
+        mock_backend = mock.create_autospec(BaseStoreBackend, instance=True)
+        mock_get_backend.return_value = mock_backend
+        ti1 = mock.Mock(
+            spec=TaskInstance, dag_id="d", run_id="r", task_id="t", region_id=None, region_index=None
+        )
+        ti2 = mock.Mock(
+            spec=TaskInstance,
+            dag_id="d",
+            run_id="r",
+            task_id="t",
+            region_id=SENTINEL_REGION_ID,
+            region_index=-1,
+        )
+
+        _discard_task_state_store([ti1, ti2], session=session)
+
+        mock_backend.clear.assert_called_once_with(
+            TaskScope(dag_id="d", run_id="r", task_id="t", region_id=SENTINEL_REGION_ID, region_index=-1),
+            session=session,
+        )
+
+    @mock.patch("airflow.models.taskinstance.get_state_backend", autospec=True)
+    def test_discard_task_state_store_calls_clear_on_metastore_subclass(self, mock_get_backend, session):
+        class SubclassMetastoreBackend(MetastoreBackend):
+            def __init__(self) -> None:
+                self.cleared_scopes: list[TaskScope] = []
+
+            def clear(self, scope: StoreScope, *, all_map_indices: bool = False, session=None) -> None:
+                if isinstance(scope, TaskScope):
+                    self.cleared_scopes.append(scope)
+                super().clear(scope, all_map_indices=all_map_indices, session=session)
+
+        backend = SubclassMetastoreBackend()
+        mock_get_backend.return_value = backend
+        ti = mock.Mock(
+            spec=TaskInstance,
+            dag_id="d",
+            run_id="r",
+            task_id="t",
+            region_id=SENTINEL_REGION_ID,
+            region_index=-1,
+        )
+
+        _discard_task_state_store([ti], session=session)
+
+        assert backend.cleared_scopes == [
+            TaskScope(dag_id="d", run_id="r", task_id="t", region_id=SENTINEL_REGION_ID, region_index=-1)
+        ]
+
+    @mock.patch("airflow.models.taskinstance.get_state_backend", autospec=True)
+    def test_discard_task_state_store_propagates_custom_backend_error(self, mock_get_backend, session):
+        mock_backend = mock.create_autospec(BaseStoreBackend, instance=True)
+        mock_backend.clear.side_effect = RuntimeError("backend down")
+        mock_get_backend.return_value = mock_backend
+        ti = mock.Mock(
+            spec=TaskInstance,
+            dag_id="d",
+            run_id="r",
+            task_id="t",
+            region_id=SENTINEL_REGION_ID,
+            region_index=-1,
+        )
+
+        with pytest.raises(RuntimeError, match="backend down"):
+            _discard_task_state_store([ti], session=session)
 
     def test_clear_task_instances_external_executor_id(self, dag_maker):
         with dag_maker(
