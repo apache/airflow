@@ -24,7 +24,7 @@ API and are "pluggable", meaning you can swap auth managers based on your instal
 .. image:: ../../img/diagram_auth_manager_airflow_architecture.png
 
 Airflow can only have one auth manager configured at a time; this is set by the ``auth_manager`` option in the
-``[core]`` section of :doc:`the configuration file </howto/set-config>`.
+:ref:`[core] <config:core>` section of :doc:`the configuration file </howto/set-config>`.
 
 .. note::
     For more information on Airflow's configuration, see :doc:`/howto/set-config`.
@@ -123,11 +123,11 @@ Login from command-line clients
 
 Before logging in, command-line clients such as ``airflowctl`` read ``GET /api/v2/auth/cli/metadata``, an
 unauthenticated route that returns ``get_cli_login_methods``. It uses RFC 8414 field names, except that endpoints
-are absolute paths, resolved against the API server URL. They include the path of ``[api] base_url``, if any.
+are absolute paths, resolved against the API server URL. They include the path of :ref:`[api] base_url <config:api__base_url>`, if any.
 An empty ``grant_types_supported`` means no CLI login is offered.
 
 Each advertised grant must follow the contract below, so that clients work with any auth manager. A successful call
-to ``token_endpoint`` returns ``201`` with ``{"access_token": ...}``, valid for ``[api_auth] jwt_cli_expiration_time``.
+to ``token_endpoint`` returns ``201`` with ``{"access_token": ...}``, valid for :ref:`[api_auth] jwt_cli_expiration_time <config:api_auth__jwt_cli_expiration_time>`.
 
 * ``password``: the client sends ``username`` and ``password``. This is the default when ``grant_type`` is omitted.
 * ``authorization_code``: the browser opens ``authorization_endpoint`` with ``redirect_uri``, ``state`` and a

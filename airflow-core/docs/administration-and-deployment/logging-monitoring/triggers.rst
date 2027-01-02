@@ -41,7 +41,7 @@ Status
 
 ``orphaned``
     Its triggerer stopped sending heartbeats. Another triggerer takes it over within
-    ``[triggerer] triggerer_health_check_threshold`` seconds.
+    :ref:`[triggerer] triggerer_health_check_threshold <config:triggerer__triggerer_health_check_threshold>` seconds.
 
 ``paused``
     All asset watchers using this trigger are paused, so no triggerer runs it.
@@ -110,7 +110,7 @@ You can see a trigger if you can see what it is used by. Each kind is gated like
 
 A caller who can read none of these gets a 403. There is no trigger permission of its own.
 
-With ``[core] multi_team`` on, team access comes with the Dag. Assets have no team, so an
+With :ref:`[core] multi_team <config:core__multi_team>` on, team access comes with the Dag. Assets have no team, so an
 asset's watchers are listed for whoever can read the asset.
 
 ``last_error`` holds only the exception type and message, with known secrets masked and cut
@@ -158,7 +158,7 @@ read returns 403.
 Limits:
 
 * On handlers that upload files (S3, GCS, Azure Blob Storage), each rotated part of a watcher's file is uploaded
-  once the file reaches ``[triggerer] watcher_log_max_bytes``, but the current part is uploaded only when the
+  once the file reaches :ref:`[triggerer] watcher_log_max_bytes <config:triggerer__watcher_log_max_bytes>`, but the current part is uploaded only when the
   watcher leaves its triggerer or the triggerer stops. Until then it is read live.
 * After a triggerer is killed, the lines it had not uploaded yet stay on its disk until a triggerer starts on the
   same disk, which uploads them. On a disk that does not outlive the triggerer they are lost, apart from the

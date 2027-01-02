@@ -57,7 +57,7 @@ backend and then the secrets backend.
 Configuration
 ^^^^^^^^^^^^^
 
-The ``[secrets]`` section has the following options:
+The :ref:`[secrets] <config:secrets>` section has the following options:
 
 .. code-block:: ini
 
@@ -155,7 +155,7 @@ Roll your own secrets backend
 A secrets backend is a subclass of :py:class:`airflow.secrets.base_secrets.BaseSecretsBackend` and must implement either
 :py:meth:`~airflow.secrets.base_secrets.BaseSecretsBackend.get_connection` or :py:meth:`~airflow.secrets.base_secrets.BaseSecretsBackend.get_conn_value` for retrieving connections, :py:meth:`~airflow.secrets.base_secrets.BaseSecretsBackend.get_variable` for retrieving variables and :py:meth:`~airflow.secrets.base_secrets.BaseSecretsBackend.get_config` for retrieving Airflow configurations.
 
-After writing your backend class, provide the fully qualified class name in the ``backend`` key in the ``[secrets]``
+After writing your backend class, provide the fully qualified class name in the ``backend`` key in the :ref:`[secrets] <config:secrets>`
 section of ``airflow.cfg``.
 
 Additional arguments to your SecretsBackend can be configured in ``airflow.cfg`` by supplying a JSON string to ``backend_kwargs``, which will be passed to the ``__init__`` of your SecretsBackend.
@@ -212,7 +212,7 @@ The resolver runs these steps in worker threads because they can block:
 
 * Loading the backend list, which can import and construct a configured backend.
 * Calling synchronous backend methods.
-* Reading or writing an initialized secrets cache (``[secrets] use_cache``), which a separate manager
+* Reading or writing an initialized secrets cache (:ref:`[secrets] use_cache <config:secrets__use_cache>`), which a separate manager
   process holds.
 * Initializing the Fernet key, which can run ``fernet_key_cmd`` or read ``fernet_key_secret``.
   Successful initialization is cached. If it fails, key-dependent Connection construction,
@@ -224,7 +224,7 @@ and response validation. Code in an async method must not block the event loop.
 
 Provider backends without native async methods use the worker-thread fallback on the server.
 
-Task processes first consult environment variables and any ``[workers] secrets_backend`` configured
+Task processes first consult environment variables and any :ref:`[workers] secrets_backend <config:workers__secrets_backend>` configured
 for that worker; ``ExecutionAPISecretsBackend`` then delegates server-side lookups to the Execution
 API. The Task SDK's local async lookups use an available ``aget_variable`` or ``aget_connection``
 method even when a subclass overrides only its synchronous counterpart, and don't pass

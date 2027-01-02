@@ -418,7 +418,7 @@ set.
 
 **Per-event ack timeout**: if a subscriber has not finished processing an
 event within the ack timeout (default 5 minutes, configurable via the
-``[triggerer] shared_stream_ack_timeout`` config option) — it is still on
+:ref:`[triggerer] shared_stream_ack_timeout <config:triggerer__shared_stream_ack_timeout>` config option) — it is still on
 the event, or some of its derived trigger events were never confirmed
 persisted — the manager force-fails that subscriber's trigger. Other
 subscribers are not affected; once they resolve, the producer advances
@@ -439,7 +439,7 @@ to re-subscribe creates a fresh group and polling starts immediately.
 Triggers that re-subscribe later join as late subscribers (outside the
 snapshot of any already-broadcast event), so they may miss events
 committed in the window between the first subscription and their own.
-Set ``[triggerer] shared_stream_cohort_grace_period`` to a positive
+Set :ref:`[triggerer] shared_stream_cohort_grace_period <config:triggerer__shared_stream_cohort_grace_period>` to a positive
 number of seconds (e.g. ``2.0``) to delay the start of polling after a
 new group is created, giving concurrent re-subscriptions time to join
 before any event is broadcast. This is a best-effort window — it reduces
@@ -496,7 +496,7 @@ rather than unbounded memory growth.
 
 If subscribers repeatedly overflow, there are two ways to address this:
 
-* Raise ``[triggerer] shared_stream_subscriber_queue_size`` to give the
+* Raise :ref:`[triggerer] shared_stream_subscriber_queue_size <config:triggerer__shared_stream_subscriber_queue_size>` to give the
   filter more slack before the overflow threshold is reached.
 * Redesign :meth:`~airflow.triggers.base.BaseEventTrigger.shared_stream_key` so fewer
   sibling triggers share a single group — a narrower group reduces the rate at which any
@@ -512,18 +512,18 @@ Watcher logs
 A deferred task's trigger logs to that task try's log, and a callback's trigger to the callback's log. An asset
 watcher has no such log, so its lines go to a file of its own on the triggerer that runs it,
 ``triggers/trigger_id=<trigger id>/triggerer_job_id=<triggerer job id>/trigger.log`` under
-``[logging] base_log_folder``. The file lasts as long as the trigger stays on that triggerer, across every
-restart of the watcher, and each line keeps the watcher's ``trigger_id``. With ``[logging] remote_logging``
+:ref:`[logging] base_log_folder <config:logging__base_log_folder>`. The file lasts as long as the trigger stays on that triggerer, across every
+restart of the watcher, and each line keeps the watcher's ``trigger_id``. With :ref:`[logging] remote_logging <config:logging__remote_logging>`
 on, the remote log handler that uploads task and callback logs also uploads the file when the trigger leaves
 the triggerer (as its next rotated file, since it can come back) or the triggerer stops, and a triggerer that
 starts uploads the files left on its disk by triggerers that died.
 
-``[triggerer] watcher_log_max_bytes`` sets a target size for the file, with one rotated file in a ``rotated``
+:ref:`[triggerer] watcher_log_max_bytes <config:triggerer__watcher_log_max_bytes>` sets a target size for the file, with one rotated file in a ``rotated``
 directory next to it (with remote logging on, each rotated file is uploaded, as its own
 ``rotated/trigger.<n>.log`` with a handler that stores files, such as S3, and tried once more if that fails;
 if both fail, the next rotation deletes it, so lines can be lost while the store is down),
-``[triggerer] watcher_log_max_open_files`` caps how many such files are open at once, and
-``[triggerer] watcher_log_to_stdout`` keeps the watcher's lines in the triggerer's output too, for platforms
+:ref:`[triggerer] watcher_log_max_open_files <config:triggerer__watcher_log_max_open_files>` caps how many such files are open at once, and
+:ref:`[triggerer] watcher_log_to_stdout <config:triggerer__watcher_log_to_stdout>` keeps the watcher's lines in the triggerer's output too, for platforms
 that collect it. A rotation waits for the previous rotated file's upload, so while the remote store is slow or
 unreachable the file can grow past ``watcher_log_max_bytes``. Without remote logging, or with a handler that
 keeps no copy of them (Elasticsearch, OpenSearch), only the most recently written of the files gone triggerers

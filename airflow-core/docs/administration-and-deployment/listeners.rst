@@ -119,7 +119,7 @@ straight away and never shows as ``awaiting_input``, but the event still occurs.
 The listener receives the task instance. The request's subject, body and assigned users are not passed
 to it.
 
-The task process is stopped ``[core] task_success_overtime`` seconds (20 by default) after the task
+The task process is stopped :ref:`[core] task_success_overtime <config:core__task_success_overtime>` seconds (20 by default) after the task
 parks, as it is after a task succeeds. Everything the process still does after parking shares that time,
 so a listener has less than the full limit. A listener still running then is ended mid-call, with no
 exception raised in it, and a warning in the task log records it. That releases the worker slot. The task

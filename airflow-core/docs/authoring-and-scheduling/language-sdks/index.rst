@@ -75,7 +75,7 @@ between them. No Python file is involved.
 
 The SDK builds the Dag into an artifact, and the artifact goes into a Dag bundle like any other Dag file. The
 Dag processor runs the artifact with the language's runtime to read its Dags, so the Dag processor needs that
-runtime and the ``[sdk]`` coordinator configuration. From there, Airflow treats the Dag like any Python Dag:
+runtime and the :ref:`[sdk] <config:sdk>` coordinator configuration. From there, Airflow treats the Dag like any Python Dag:
 the scheduler plans its runs, it shows up in the UI, and each task runs on the coordinator its queue maps to,
 from the same Dag bundle.
 
@@ -399,13 +399,13 @@ do not receive the flag. See :ref:`dag-result`.
 Coordinator configuration
 -------------------------
 
-A coordinator is a Python object registered in the ``[sdk] coordinators`` configuration, and runs as part of an
+A coordinator is a Python object registered in the :ref:`[sdk] coordinators <config:sdk__coordinators>` configuration, and runs as part of an
 Airflow worker. When the worker picks up a task, it looks up the coordinator mapped to the task's ``queue``,
 and uses it to run the task. The coordinator starts one short-lived runtime per task instance, usually a
 subprocess of an executable written in the target language, and relays messages between that runtime and the
 worker. All coordinators extend :class:`task-sdk:airflow.sdk.execution_time.coordinator.BaseCoordinator`.
 
-Coordinators are registered in ``airflow.cfg`` (or via environment variables) under ``[sdk]``.
+Coordinators are registered in ``airflow.cfg`` (or via environment variables) under :ref:`[sdk] <config:sdk>`.
 
 ``coordinators``
     A JSON object mapping a logical coordinator name to its class and keyword arguments:
