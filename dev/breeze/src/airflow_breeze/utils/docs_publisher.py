@@ -18,6 +18,9 @@ from __future__ import annotations
 
 import os
 import shutil
+from pathlib import Path
+
+from packaging.version import Version
 
 from airflow_breeze.global_constants import (
     get_airflow_mypy_version,
@@ -101,6 +104,13 @@ class DocsPublisher:
             return f"docs-archive/{self.package_name}/{self._current_version}"
         return f"docs-archive/{self.package_name}"
 
+    def _comparable_version(self, version: str) -> Version:
+        """Parse a documentation version for comparison."""
+        # Java SDK snapshots precede the corresponding final release.
+        if self.package_name == "java-sdk" and version.endswith("-SNAPSHOT"):
+            version = version.removesuffix("-SNAPSHOT") + ".dev0"
+        return Version(version)
+
     def publish(self, override_versioned: bool, airflow_site_dir: str):
         """Copy documentation packages files to airflow-site repository."""
         get_console(output=self.output).print(f"Publishing docs for {self.package_name}")
@@ -111,7 +121,21 @@ class DocsPublisher:
             get_console(output=self.output).print(f"Build directory {self._build_dir} does not exist!")
             get_console(output=self.output).print()
             return 0, f"Skipping {self.package_name}: Build directory does not exist"
+
         output_dir = os.path.join(airflow_site_dir, self._publish_dir)
+        stable_path = Path(output_dir).parent / "stable.txt"
+        update_stable = False
+        current_version = None
+        published_version = None
+        if self.is_versioned:
+            current_version = self._current_version
+            incoming = self._comparable_version(current_version)
+            if stable_path.exists():
+                published_version = stable_path.read_text(encoding="utf-8").strip()
+                update_stable = incoming >= self._comparable_version(published_version)
+            else:
+                update_stable = True
+
         pretty_source = pretty_format_path(self._build_dir, os.getcwd())
         pretty_target = pretty_format_path(output_dir, airflow_site_dir)
         get_console(output=self.output).print(f"Copy directory: {pretty_source} => {pretty_target}")
@@ -126,11 +150,17 @@ class DocsPublisher:
                     )
                     get_console(output=self.output).print()
                     return 1, f"Skipping {self.package_name}: Previously existing directory"
-            # If output directory exists and is not versioned, delete it
+            # Delete the existing directory when replacement is allowed.
             shutil.rmtree(output_dir)
+
         shutil.copytree(self._build_dir, output_dir)
         if self.is_versioned:
-            with open(os.path.join(output_dir, "..", "stable.txt"), "w") as stable_file:
-                stable_file.write(self._current_version + "\n")
+            if update_stable:
+                stable_path.write_text(f"{current_version}\n", encoding="utf-8")
+            else:
+                get_console(output=self.output).print(
+                    f"Keeping stable version {published_version}; published {current_version} "
+                    "only to its versioned directory."
+                )
         get_console(output=self.output).print()
         return 0, f"Docs published: {self.package_name}"
