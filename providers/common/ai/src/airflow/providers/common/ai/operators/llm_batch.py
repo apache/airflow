@@ -24,6 +24,7 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Literal
 
 from airflow.providers.common.ai.batch import dispatch, results, state
+from airflow.providers.common.ai.batch.base import normalize_request
 from airflow.providers.common.ai.batch.output_schema import build_output_spec
 from airflow.providers.common.ai.batch.polling import (
     MAX_CONSECUTIVE_POLL_FAILURES,
@@ -237,18 +238,7 @@ class LLMBatchOperator(BaseOperator):
                 f"{type(requests).__name__}. A decorated function must return the whole list, not a "
                 "single prompt."
             )
-        normalized: list[BatchRequest] = []
-        for index, item in enumerate(requests):
-            if isinstance(item, str):
-                normalized.append({"prompt": item})
-            elif isinstance(item, Mapping) and isinstance(item.get("prompt"), str):
-                normalized.append(dict(item))  # type: ignore[arg-type]
-            else:
-                raise LLMBatchInputError(
-                    f"Request {index} must be a string or a dict with a string 'prompt'; got "
-                    f"{type(item).__name__}. If the Dag sets render_template_as_native_obj=True, Jinja "
-                    "converts numeric-looking prompts to numbers; return them wrapped in a dict."
-                )
+        normalized = [normalize_request(item, index) for index, item in enumerate(requests)]
         if not normalized:
             raise LLMBatchInputError("LLMBatchOperator requires at least one request; got an empty list.")
         return normalized

@@ -34,7 +34,11 @@ from typing import TYPE_CHECKING, Any, ClassVar, Literal, Required
 from typing_extensions import TypedDict
 
 from airflow.providers.common.ai.batch import dispatch
-from airflow.providers.common.ai.exceptions import LLMBatchLimitExceededError, LLMBatchModelMismatchError
+from airflow.providers.common.ai.exceptions import (
+    LLMBatchInputError,
+    LLMBatchLimitExceededError,
+    LLMBatchModelMismatchError,
+)
 
 if TYPE_CHECKING:
     from airflow.providers.common.ai.batch.output_schema import OutputSpec
@@ -64,6 +68,25 @@ class BatchRequest(TypedDict, total=False):
     system_prompt: str | None
     max_tokens: int | None
     params: dict[str, Any]
+
+
+def normalize_request(item: Any, index: int) -> BatchRequest:
+    """
+    Return one request as a new :class:`BatchRequest` dict, turning a bare string into ``{"prompt": ...}``.
+
+    :param item: A prompt string, or a mapping with a string ``prompt``.
+    :param index: The item's position in the batch, used in the error message.
+    :raises LLMBatchInputError: If ``item`` is neither.
+    """
+    if isinstance(item, str):
+        return {"prompt": item}
+    if isinstance(item, Mapping) and isinstance(item.get("prompt"), str):
+        return dict(item)  # type: ignore[return-value]
+    raise LLMBatchInputError(
+        f"Request {index} must be a string or a dict with a string 'prompt'; got "
+        f"{type(item).__name__}. If the Dag sets render_template_as_native_obj=True, Jinja "
+        "converts numeric-looking prompts to numbers; return them wrapped in a dict."
+    )
 
 
 @dataclass(frozen=True)
