@@ -27,6 +27,7 @@ from sqlalchemy import select
 
 from airflow.api_fastapi.core_api.security import REDACTED_FILE_CONTENT
 from airflow.models import DagModel
+from airflow.models.dag_version import DagVersion
 from airflow.models.dagbag import DBDagBag
 from airflow.models.dagcode import DagCode
 from airflow.utils.state import DagRunState
@@ -198,7 +199,7 @@ class TestGetDAGSource:
 
     @pytest.fixture
     def colocated_unreadable_dag(self, session, test_dag):
-        """Insert a second ``DagModel`` sharing the requested Dag's source file."""
+        """Insert a second active ``DagModel`` sharing the requested Dag's source file."""
         requested = session.scalar(select(DagModel).where(DagModel.dag_id == TEST_DAG_ID))
         colocated = DagModel(
             dag_id="other_dag_in_same_file",
@@ -206,6 +207,7 @@ class TestGetDAGSource:
             relative_fileloc=requested.relative_fileloc,
             bundle_name=requested.bundle_name,
             is_paused=False,
+            is_stale=False,
         )
         session.add(colocated)
         session.commit()
@@ -253,3 +255,110 @@ class TestGetDAGSource:
             "dag_display_name": TEST_DAG_DISPLAY_NAME,
             "language": "python",
         }
+
+    @pytest.fixture
+    def colocated_stale_dag(self, session, test_dag):
+        """Insert a stale ``DagModel`` sharing the requested Dag's source file."""
+        requested = session.scalar(select(DagModel).where(DagModel.dag_id == TEST_DAG_ID))
+        stale = DagModel(
+            dag_id="stale_dag_in_same_file",
+            fileloc=requested.fileloc,
+            relative_fileloc=requested.relative_fileloc,
+            bundle_name=requested.bundle_name,
+            is_paused=False,
+            is_stale=True,
+        )
+        session.add(stale)
+        session.commit()
+        return stale
+
+    @pytest.mark.parametrize(
+        ("requested_is_stale", "expect_redacted"),
+        [
+            pytest.param(False, False, id="active_requested_ignores_stale_sibling"),
+            pytest.param(True, True, id="stale_requested_redacts_stale_sibling"),
+        ],
+    )
+    @mock.patch(
+        "airflow.api_fastapi.core_api.routes.public.dag_sources.get_auth_manager",
+        autospec=True,
+    )
+    def test_source_access_when_colocated_dag_is_stale(
+        self,
+        mock_get_auth_manager,
+        test_client,
+        test_dag,
+        colocated_stale_dag,
+        session,
+        requested_is_stale,
+        expect_redacted,
+    ):
+        requested = session.scalar(select(DagModel).where(DagModel.dag_id == TEST_DAG_ID))
+        requested.is_stale = requested_is_stale
+        session.commit()
+        mock_get_auth_manager.return_value.get_authorized_dag_ids.return_value = {TEST_DAG_ID}
+        expected_content = (
+            REDACTED_FILE_CONTENT if expect_redacted else self._get_dag_file_code(test_dag.fileloc)
+        )
+
+        response: Response = test_client.get(
+            f"{API_PREFIX}/{TEST_DAG_ID}", headers={"Accept": "application/json"}
+        )
+
+        assert response.status_code == 200
+        assert response.json() == {
+            "content": expected_content,
+            "dag_id": TEST_DAG_ID,
+            "version_number": 1,
+            "dag_display_name": TEST_DAG_DISPLAY_NAME,
+            "language": "python",
+        }
+        mock_get_auth_manager.return_value.get_authorized_dag_ids.assert_called_once_with(user=mock.ANY)
+
+    @pytest.mark.parametrize(
+        ("version_number", "expect_redacted"),
+        [
+            pytest.param(1, True, id="historical_version_redacts_stale_sibling"),
+            pytest.param(2, False, id="explicit_latest_version_ignores_stale_sibling"),
+        ],
+    )
+    @mock.patch(
+        "airflow.api_fastapi.core_api.routes.public.dag_sources.get_auth_manager",
+        autospec=True,
+    )
+    def test_source_access_by_version_number_when_colocated_dag_is_stale(
+        self,
+        mock_get_auth_manager,
+        test_client,
+        test_dag,
+        colocated_stale_dag,
+        session,
+        version_number,
+        expect_redacted,
+    ):
+        v1 = DagVersion.get_latest_version(TEST_DAG_ID, session=session)
+        assert v1 is not None
+        v2 = DagVersion(dag_id=TEST_DAG_ID, version_number=2, dag_code=v1.dag_code)
+        session.add(v2)
+        session.commit()
+
+        mock_get_auth_manager.return_value.get_authorized_dag_ids.return_value = {TEST_DAG_ID}
+        expected_content = (
+            REDACTED_FILE_CONTENT if expect_redacted else self._get_dag_file_code(test_dag.fileloc)
+        )
+
+        response: Response = test_client.get(
+            f"{API_PREFIX}/{TEST_DAG_ID}",
+            params={"version_number": version_number},
+            headers={"Accept": "application/json"},
+        )
+
+        assert response.status_code == 200
+        assert response.json() == {
+            "content": expected_content,
+            "dag_id": TEST_DAG_ID,
+            "version_number": version_number,
+            "dag_display_name": TEST_DAG_DISPLAY_NAME,
+            "language": "python",
+        }
+        mock_get_auth_manager.return_value.get_authorized_dag_ids.assert_called_once_with(user=mock.ANY)
