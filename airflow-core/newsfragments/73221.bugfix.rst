@@ -1,0 +1,1 @@
+Fix the default task failure email subject dumping every task instance field.
