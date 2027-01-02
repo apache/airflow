@@ -20,6 +20,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 import pytest
+from sqlalchemy import event
 
 from airflow.models.dynamic_region import DynamicRegion
 from airflow.models.xcom import XCOM_RETURN_KEY
@@ -33,7 +34,7 @@ from airflow.ti_deps.deps.base_ti_dep import TIDepStatus
 from airflow.ti_deps.deps.mapped_task_upstream_dep import MappedTaskUpstreamDep
 from airflow.utils.state import TaskInstanceState
 
-from tests_common.test_utils.mapping import push_mapped_length
+from tests_common.test_utils.mapping import expand_mapped_task_instances, push_mapped_length
 
 pytestmark = [pytest.mark.db_test, pytest.mark.need_serialized_dag]
 
@@ -389,6 +390,58 @@ def test_non_mapped_operator(dag_maker, session: Session):
     dr: DagRun = dag_maker.create_dagrun()
 
     assert not get_dep_statuses(dr, "op", session)
+
+
+def test_mapped_dependencies_are_queried_once_per_pass(dag_maker, session: Session):
+    from airflow.sdk import task
+
+    with dag_maker(session=session, serialized=True) as dag:
+
+        @task
+        def producer():
+            return [0, 1, 2]
+
+        @task
+        def consumer(value):
+            return value
+
+        consumer.expand(value=producer())
+
+    dr = dag_maker.create_dagrun()
+    producer_ti = dr.get_task_instance("producer", session=session)
+    producer_ti.state = SUCCESS
+    push_mapped_length(producer_ti, [0, 1, 2], session=session)
+    expand_mapped_task_instances(dag.task_dict["consumer"], dr.run_id, session=session)
+    consumers = sorted(
+        (ti for ti in dr.get_task_instances(session=session) if ti.task_id == "consumer"),
+        key=lambda ti: ti.map_index,
+    )
+    assert len(consumers) == 3
+    for ti in consumers:
+        ti.task = dag.task_dict["consumer"]
+
+    statements = []
+
+    def record_statement(conn, cursor, statement, parameters, context, executemany):
+        sql = statement.lower()
+        if "from task_instance" in sql and "region_index" in sql:
+            statements.append(statement)
+
+    dep_context = DepContext()
+    event.listen(session.bind, "before_cursor_execute", record_statement)
+    try:
+        statuses = [
+            list(MappedTaskUpstreamDep()._get_dep_statuses(ti, dep_context, session=session))
+            for ti in consumers
+        ]
+    finally:
+        event.remove(session.bind, "before_cursor_execute", record_statement)
+
+    assert statuses == [[], [], []]
+    assert len(statements) == 1
+
+    dep_context.invalidate_upstream_task_id_counts()
+    assert dep_context.mapped_dependency_tis == {}
 
 
 def test_non_mapped_task_group(dag_maker, session: Session):

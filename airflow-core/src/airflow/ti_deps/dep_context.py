@@ -120,6 +120,36 @@ class DepContext:
     coordinate_resolvers: dict[Session, TaskCoordinateResolver] = attr.ib(factory=dict, repr=False)
     dynamic_dags: dict[int, bool] = attr.ib(factory=dict, repr=False)
 
+    mapped_dependency_tis: dict[tuple[str, str, frozenset[str]], tuple[TaskInstance, ...]] = attr.ib(
+        factory=dict, repr=False
+    )
+    """Per-pass ``(dag_id, run_id, dependency task ids)`` lookup for ``MappedTaskUpstreamDep``."""
+
+    def get_mapped_dependency_tis(
+        self, dag_id: str, run_id: str, task_ids: frozenset[str], *, session: Session
+    ) -> tuple[TaskInstance, ...]:
+        """Return the task instances of ``task_ids`` in ``run_id``, memoized for the pass."""
+        from airflow.models.taskinstance import TaskInstance
+
+        key = (dag_id, run_id, task_ids)
+        if (tis := self.mapped_dependency_tis.get(key)) is None:
+            tis = (
+                tuple(
+                    session.scalars(
+                        select(TaskInstance).where(
+                            TaskInstance.task_id.in_(task_ids),
+                            TaskInstance.dag_id == dag_id,
+                            TaskInstance.run_id == run_id,
+                            TaskInstance.region_index == -1,
+                        )
+                    ).all()
+                )
+                if task_ids
+                else ()
+            )
+            self.mapped_dependency_tis[key] = tis
+        return tis
+
     def has_regions(self, ti: TaskInstance, *, session: Session) -> bool:
         from airflow.models.dynamic_region import DynamicRegion
 
@@ -239,12 +269,13 @@ class DepContext:
 
     def invalidate_upstream_task_id_counts(self) -> None:
         """
-        Drop the memoized trigger-rule upstream counts.
+        Drop the per-pass memos that depend on mapped task instances.
 
         Call this whenever a mapped task's instance count changes mid-pass, so a downstream evaluated
-        later in the same pass recomputes the count instead of reading a stale one.
+        later in the same pass recomputes its counts and mapped dependencies instead of reading stale ones.
         """
         self.upstream_task_id_counts.clear()
         self.producer_tis.clear()
         self.regional_runs.clear()
         self.mapped_ti_counts.clear()
+        self.mapped_dependency_tis.clear()
