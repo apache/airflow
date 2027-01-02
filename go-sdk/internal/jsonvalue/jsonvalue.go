@@ -30,6 +30,7 @@ import (
 	"strings"
 	"sync"
 	"unicode"
+	"unicode/utf8"
 )
 
 // ResolveNumbers replaces each json.Number in value with an int64, a uint64 or a float64, and
@@ -302,9 +303,7 @@ func jsonFieldsOf(t reflect.Type) map[string][]int {
 					continue
 				}
 				name, _, _ := strings.Cut(tag, ",")
-				if ignoresInvalidTagName && !isValidTagName(name) {
-					name = ""
-				}
+				name = TagName(name)
 				index := append(slices.Clone(e.index), i)
 				if field.Anonymous && name == "" && isStruct {
 					if !visited[fieldType] {
@@ -338,13 +337,69 @@ func jsonFieldsOf(t reflect.Type) map[string][]int {
 }
 
 // ignoresInvalidTagName reports whether encoding/json writes a field under its Go name when its tag
-// name fails isValidTagName. By default it does before Go 1.27, and later with GOEXPERIMENT=nojsonv2.
-// Otherwise it accepts such a name, unless there is a quote or a backslash in it.
+// name fails isValidTagName. It does before Go 1.27, and later with GOEXPERIMENT=nojsonv2.
 var ignoresInvalidTagName = func() bool {
 	written, err := json.Marshal(struct {
 		A int `json:"°"`
 	}{})
 	return err == nil && string(written) == `{"A":0}`
+}()
+
+// cutsTagNameAtQuote reports whether encoding/json reads a tag name only up to a quote, a backtick
+// or a backslash, as the v2 encoder does, the default from Go 1.27: see tagNameV2.
+var cutsTagNameAtQuote = func() bool {
+	written, err := json.Marshal(struct {
+		A int `json:"a'b"`
+	}{})
+	return err == nil && string(written) == `{"a":0}`
+}()
+
+// TagName returns the key encoding/json reads and writes a field under, given the name part of its
+// json tag: the name, or "" when there is none or encoding/json does not use it, so that the field
+// is under its Go name. The v1 encoder ignores a name that fails isValidTagName, and the v2 encoder
+// reads a name up to a quote, a backtick or a backslash, as tagNameV2 does.
+func TagName(name string) string {
+	switch {
+	case ignoresInvalidTagName:
+		if !isValidTagName(name) {
+			return ""
+		}
+	case cutsTagNameAtQuote:
+		return tagNameV2(name)
+	}
+	return name
+}
+
+// tagNameV2 is the key encoding/json v2 reads from the name part of a json tag, as its
+// parseFieldOptions finds it: the whole name when it holds none of the characters it reserves,
+// which are a quote, a backtick and a backslash, or else the letters and digits the name starts
+// with. A name that holds a reserved character and starts with neither a letter nor an underscore
+// is malformed, and the field keeps its Go name.
+func tagNameV2(name string) string {
+	if !strings.ContainsAny(name, "\\'\"`") {
+		return name
+	}
+	if r, _ := utf8.DecodeRuneInString(name); r != '_' && !unicode.IsLetter(r) {
+		return ""
+	}
+	return name[:len(name)-len(strings.TrimLeftFunc(name, func(r rune) bool {
+		return r == '_' || unicode.IsLetter(r) || unicode.IsNumber(r)
+	}))]
+}
+
+// FoldPrefersShallowest reports how encoding/json gives a key that names no field exactly to one of
+// several fields whose names differ from it only in case. The v2 decoder, the default from Go 1.27,
+// takes the shallowest, then the first in field order. Before it, and with GOEXPERIMENT=nojsonv2,
+// encoding/json takes the first in field order, at any depth.
+var FoldPrefersShallowest = func() bool {
+	type embedded struct {
+		Deep string `json:"KEY,omitempty"`
+	}
+	var probe struct {
+		embedded
+		Shallow string `json:"key"`
+	}
+	return json.Unmarshal([]byte(`{"Key":"x"}`), &probe) == nil && probe.Shallow == "x"
 }()
 
 // isValidTagName reports whether encoding/json accepts name as a tag name where it checks tag names:

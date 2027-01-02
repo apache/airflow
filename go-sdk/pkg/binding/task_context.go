@@ -66,3 +66,21 @@ func RegisterTaskContext[T any](
 		return reflect.ValueOf(build(ctx, logger, client, ti, dagRun))
 	}
 }
+
+// isEntryType reports whether a task function parameter of that type is an airflow.Entry, which
+// decodes from one two-item array and so is bound as one whole value. RegisterEntryTest sets it.
+var isEntryType func(reflect.Type) bool
+
+// RegisterEntryTest tells this package how to recognise airflow.Entry, or a pointer to it.
+//
+// Package airflow registers the test from an init function, for the reason it registers
+// airflow.Context: this package cannot import airflow. A lone struct parameter of a task handler
+// is bound by field, except an Entry, which a dict element of a mapped task arrives as.
+//
+// RegisterEntryTest panics if a test is already registered.
+func RegisterEntryTest(test func(reflect.Type) bool) {
+	if isEntryType != nil {
+		panic("binding.RegisterEntryTest: a test is already registered")
+	}
+	isEntryType = test
+}

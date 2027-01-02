@@ -222,3 +222,175 @@ func TestEncodeRequestHonoursJSONTags(t *testing.T) {
 	)
 	assert.Equal(t, map[string]any{"wire_name": "v"}, body["protocol"])
 }
+
+// dagDocument is a Dag document with maps that a Go map would write in random order: an expand
+// input of eight keys, and a literal map of fifty.
+func dagDocument() genmodels.Dag {
+	expand := map[string]any{}
+	for i := range 8 {
+		expand["arg"+strconv.Itoa(i)] = []any{i, "x"}
+	}
+	literal := map[string]any{}
+	for i := range 50 {
+		literal["k"+strconv.Itoa(i)] = i
+	}
+	return genmodels.Dag{
+		"__version": 3,
+		"dag": map[string]any{
+			"dag_id": "mapped",
+			"tasks": []any{map[string]any{"__var": map[string]any{
+				"op_kwargs_expand_input": map[string]any{"value": expand},
+				"partial_kwargs":         map[string]any{"op_kwargs": literal},
+			}}},
+		},
+	}
+}
+
+func distinctEncodings(t *testing.T, body func() any) int {
+	t.Helper()
+	seen := map[string]bool{}
+	for range 200 {
+		data, err := encodeRequest(1, body())
+		require.NoError(t, err)
+		seen[string(data)] = true
+	}
+	return len(seen)
+}
+
+func TestEncodeRequestWritesADagDocumentInOneOrder(t *testing.T) {
+	doc := dagDocument()
+	tests := map[string]func() any{
+		"ResolveArgBindings":            func() any { return genmodels.ResolveArgBindings{Dag: doc} },
+		"pointer to ResolveArgBindings": func() any { return &genmodels.ResolveArgBindings{Dag: doc} },
+		"DagFileParsingResult": func() any {
+			return genmodels.DagFileParsingResult{
+				Fileloc: "f",
+				SerializedDags: []genmodels.LazyDeserializedDAG{
+					{Data: genmodels.Data{"__version": 3, "dag": doc["dag"]}},
+				},
+			}
+		},
+	}
+	for name, body := range tests {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, 1, distinctEncodings(t, body))
+		})
+	}
+}
+
+func TestEncodeRequestLeavesOtherFramesAlone(t *testing.T) {
+	// An XCom keeps the encoder it has: its value is sorted where it is encoded, and the frame is
+	// not. The check is that the frame encoder did not turn on sorting for everything.
+	body := func() any {
+		m := map[string]any{"type": "SetXCom"}
+		for i := range 8 {
+			m["k"+strconv.Itoa(i)] = i
+		}
+		return m
+	}
+	assert.Greater(t, distinctEncodings(t, body), 1)
+}
+
+func TestEncodeRequestWritesTheResolveArgBindingsFieldsAsTheSchemaNamesThem(t *testing.T) {
+	data, err := encodeRequest(7, genmodels.ResolveArgBindings{
+		Dag: genmodels.Dag{"__version": 3, "dag": map[string]any{"dag_id": "mapped"}},
+	})
+	require.NoError(t, err)
+
+	var frame []any
+	require.NoError(t, msgpack.Unmarshal(data, &frame))
+	assert.EqualValues(t, 7, frame[0])
+	assert.Equal(t, map[string]any{
+		"type": "ResolveArgBindings",
+		"dag": map[string]any{
+			"__version": int8(3),
+			"dag":       map[string]any{"dag_id": "mapped"},
+		},
+	}, frame[1])
+}
+
+// A document whose maps nest maps of a defined element type, as genmodels.Dag is, is written in
+// one order at every depth, and keeps every field of the frame.
+func TestEncodeRequestSortsNestedNamedMaps(t *testing.T) {
+	inner := genmodels.Dag{}
+	for i := range 20 {
+		inner["k"+strconv.Itoa(i)] = genmodels.Dag{
+			"x": i,
+			"y": genmodels.Dag{"p": 1, "q": 2, "r": 3},
+		}
+	}
+	body := func() any {
+		return genmodels.ResolveArgBindings{Dag: genmodels.Dag{"dag": inner, "__version": 3}}
+	}
+
+	assert.Equal(t, 1, distinctEncodings(t, body))
+
+	data, err := encodeRequest(1, body())
+	require.NoError(t, err)
+	var frame []any
+	require.NoError(t, msgpack.Unmarshal(data, &frame))
+	doc := frame[1].(map[string]any)
+	assert.Equal(t, "ResolveArgBindings", doc["type"])
+	assert.Len(t, doc["dag"].(map[string]any)["dag"], 20)
+}
+
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+// A Dag definition names its parameters arg0, arg1, ... and a mapped task with 11 or more of them
+// writes arg10 between arg1 and arg2 once the keys are sorted. The sidecar takes the order of the
+// cross product from the order of the expand input in this document, so the frame has to write
+// every instance the same one: arg1, arg10, arg2.
+func TestEncodeRequestWritesTheExpandKeysOfElevenParametersInNameOrder(t *testing.T) {
+	expand := map[string]any{}
+	bindings := []any{}
+	for i := range 12 {
+		name := "arg" + strconv.Itoa(i)
+		bindings = append(bindings, map[string]any{"name": name, "kind": "param"})
+		if i == 2 || i == 10 || i == 11 || i == 1 {
+			expand[name] = []any{i}
+		}
+	}
+	doc := genmodels.Dag{"__version": 3, "dag": map[string]any{"tasks": []any{map[string]any{
+		"__var": map[string]any{
+			"_arg_bindings":          bindings,
+			"op_kwargs_expand_input": map[string]any{"value": expand},
+		},
+	}}}}
+
+	key := func(name string) []byte { return append([]byte{0xa0 | byte(len(name))}, name...) }
+	for range 100 {
+		data, err := encodeRequest(1, genmodels.ResolveArgBindings{Dag: doc})
+		require.NoError(t, err)
+		// The expand input is the one place the four names appear next to each other.
+		start := bytes.Index(data, []byte("op_kwargs_expand_input"))
+		require.GreaterOrEqual(t, start, 0)
+		window := data[start:]
+		at := func(name string) int { return bytes.Index(window, key(name)) }
+		assert.Less(t, at("arg1"), at("arg10"))
+		assert.Less(t, at("arg10"), at("arg11"))
+		assert.Less(t, at("arg11"), at("arg2"), "arg2 comes after arg11, as strings sort")
+	}
+}
+
+func TestEncodeRequestFailsLoudlyForADagDocumentItCannotSort(t *testing.T) {
+	_, err := encodeRequest(1, genmodels.ResolveArgBindings{
+		Dag: genmodels.Dag{"dag": map[string]any{"bad": make(chan int)}},
+	})
+
+	assert.ErrorContains(t, err, "encoding the Dag document to sort its keys")
+}

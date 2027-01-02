@@ -159,6 +159,9 @@ func runLoopGate(
 			EndDate:      genmodels.TimePtr(time.Now().UTC()),
 			LoopDecision: loopDecisionPayload(failure.Decision),
 		}
+	case errors.Is(err, sdk.SkipTask):
+		// The gate is a task, so a skip ends it as skipped, with no decision.
+		return skipTask(ctx, logger, err)
 	case err != nil:
 		return failTaskWithError(ctx, logger, shouldRetry, err)
 	}

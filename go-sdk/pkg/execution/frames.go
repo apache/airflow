@@ -62,6 +62,16 @@ func encodeRequest(id int64, body any) ([]byte, error) {
 
 	var buf bytes.Buffer
 	enc := newFrameEncoder(&buf)
+	// A Go map iterates in random order. The two frames that carry a Dag document are sorted, so
+	// that every mapped instance, which sends its own copy, reads the same order of an expand input
+	// and of a literal map from it. Other frames, such as an XCom, keep the encoder they have.
+	if carriesDagDocument(body) {
+		enc.SetSortMapKeys(true)
+		var err error
+		if body, err = sortableDagDocument(body); err != nil {
+			return nil, err
+		}
+	}
 
 	if err := enc.EncodeArrayLen(2); err != nil {
 		return nil, err
@@ -73,6 +83,33 @@ func encodeRequest(id int64, body any) ([]byte, error) {
 		return nil, err
 	}
 	return buf.Bytes(), nil
+}
+
+// carriesDagDocument reports whether body holds a serialized Dag: the parse result, and the
+// request that asks the supervisor to resolve a mapped instance's arguments from it.
+func carriesDagDocument(body any) bool {
+	// EnsureType has dereferenced a pointer by now.
+	switch body.(type) {
+	case genmodels.ResolveArgBindings, genmodels.DagFileParsingResult:
+		return true
+	}
+	return false
+}
+
+// sortableDagDocument returns body in a form whose every map the encoder sorts. The encoder
+// sorts a map[string]any and a map[string]string, but not a map of a defined element type such as
+// genmodels.Dag, at any depth, so body is encoded and decoded once into plain maps and slices.
+// Doing it for the whole body keeps a field that a message gains later.
+func sortableDagDocument(body any) (any, error) {
+	var buf bytes.Buffer
+	if err := newFrameEncoder(&buf).Encode(body); err != nil {
+		return nil, fmt.Errorf("encoding the Dag document to sort its keys: %w", err)
+	}
+	var plain any
+	if err := msgpack.NewDecoder(&buf).Decode(&plain); err != nil {
+		return nil, fmt.Errorf("decoding the Dag document to sort its keys: %w", err)
+	}
+	return plain, nil
 }
 
 // newFrameEncoder builds the encoder every outbound frame is written with.

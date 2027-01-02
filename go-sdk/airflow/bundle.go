@@ -310,7 +310,23 @@ var (
 	_ bundle.Bundle          = coordinatorSource{}
 	_ bundle.DagSerializer   = coordinatorSource{}
 	_ bundle.DagSourceLister = coordinatorSource{}
+	_ bundle.DagDocumenter   = coordinatorSource{}
 )
+
+// SerializeDag serializes the one Dag, where SerializeDags serializes every Dag of the bundle,
+// because the runtime asks once for each mapped instance it runs.
+func (s coordinatorSource) SerializeDag(
+	dagID, fileloc, relativeFileloc string,
+) (map[string]any, error) {
+	s.dags.mu.Lock()
+	dag, ok := s.dags.dags[dagID]
+	s.dags.mu.Unlock()
+	if !ok {
+		return nil, fmt.Errorf("the bundle has no Dag %q from airflow.Dag", dagID)
+	}
+	serialized := serializeRecovering(dag, fileloc, relativeFileloc)
+	return serialized.Data, serialized.Err
+}
 
 func (s coordinatorSource) SerializeDags(fileloc, relativeFileloc string) []bundle.SerializedDag {
 	return s.dags.serialize(fileloc, relativeFileloc)

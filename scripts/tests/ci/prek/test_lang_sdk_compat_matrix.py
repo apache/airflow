@@ -291,6 +291,13 @@ class TestRenderMarkdownTable:
         assert f"| capability: `dag-result` | MAY † | {matrix.UNSUPPORTED_MARK} |" in rendered
         assert f"| capability: `dag-result` | MAY | {matrix.SUPPORTED_MARK} | 3.3 |" in rendered
 
+    @pytest.mark.parametrize("name", ["mapped-task-groups", "mapped-operator-tasks", "mapped-deciders"])
+    def test_mapped_sub_capability_is_a_gated_dag_definition_row(self, name):
+        dag_definition, stub_task_handler, _ = matrix.build_matrix_parts()
+        dag_definition_rows = {row.name: row for group in dag_definition.groups for row in group.rows}
+        assert dag_definition_rows[name].gated
+        assert name not in [row.name for group in stub_task_handler.groups for row in group.rows]
+
     def test_supported_and_unsupported_marks(self, capabilities_doc, capabilities_entry):
         doc = capabilities_doc()
         doc["states"]["deferred"] = capabilities_entry(False, note="no triggerer bridge")

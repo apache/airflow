@@ -1,0 +1,46 @@
+{
+  "_arg_bindings": [
+    {
+      "kind": "param",
+      "name": "arg0"
+    },
+    {
+      "kind": "param",
+      "name": "arg1"
+    }
+  ],
+  "_disallow_kwargs_override": false,
+  "_expand_input_attr": "op_kwargs_expand_input",
+  "_is_mapped": true,
+  "_needs_expansion": true,
+  "_task_module": "airflow.sdk.coordinators.executable",
+  "is_stub": true,
+  "language": "go",
+  "op_kwargs_expand_input": {
+    "type": "dict-of-lists",
+    "value": {
+      "__type": "dict",
+      "__var": {
+        "arg1": {
+          "__type": "xcomref",
+          "__var": {
+            "key": "return_value",
+            "task_id": "produceFiles"
+          }
+        }
+      }
+    }
+  },
+  "partial_kwargs": {
+    "op_args": [],
+    "op_kwargs": {
+      "__type": "dict",
+      "__var": {
+        "arg0": "raw"
+      }
+    }
+  },
+  "task_id": "expand_ref",
+  "task_type": "GoOperator",
+  "template_fields": []
+}

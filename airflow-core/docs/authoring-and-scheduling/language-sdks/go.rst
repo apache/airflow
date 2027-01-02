@@ -429,15 +429,81 @@ The body of a loop ends in exactly one task, its terminal task, whose result is 
 gate runs after it. ``Loop`` closes the group, so add every task of the body, and every edge between them, before
 it. An until function returns ``(airflow.LoopDecision, error)``, or ``(bool, error)`` for a decision with no reason.
 A decision to continue at the last iteration fails the gate without a retry, and an error the function returns
-fails it like any other task.
+fails it like any other task. An until function that returns ``airflow.SkipTask`` ends the gate as skipped, and
+Airflow starts no further iteration.
 
 Without ``airflow.Until``, ``poll.Loop(3)`` runs the group a fixed number of times, with a gate called
 ``__loop_gate``. A task outside the loop runs after its last iteration. One that takes a body task's result through
 ``airflow.Inputs`` reads every iteration of it, so it declares the parameter as ``airflow.XComSequence`` and reads
-an element with ``At`` or ``UnmarshalAt``. Registration rejects any other parameter type there. To order a task
-after the loop without passing data, call ``Before`` on the ``*airflow.LoopRef`` that ``Loop`` returns: an edge
-that only orders cannot leave a task of the body. Loops do not nest. See :ref:`loops-and-mapped-tasks` for when to
-use a loop.
+an element with ``At`` or ``UnmarshalAt``, a range with ``Slice`` or ``UnmarshalSlice``, or every element with
+``All``, which reads in pages. Offsets count from 0, and a negative offset or bound is an error. Registration
+rejects any other parameter type there. To order a task after the loop without passing data, call ``Before`` on the
+``*airflow.LoopRef`` that ``Loop`` returns: an edge that only orders cannot leave a task of the body. Loops do not
+nest. See :ref:`loops-and-mapped-tasks` for when to use a loop.
+
+Mapping a task
+~~~~~~~~~~~~~~
+
+``dag.MappedTask`` adds a task that runs once for each element of an input marked ``airflow.Expand``, as Python's
+``expand()`` does. The inputs that are not marked are the same for every instance, which Python calls ``partial``:
+
+.. code-block:: go
+
+    func listFiles(actx airflow.Context) ([]string, error) { return []string{"a.csv", "b.csv"}, nil }
+
+    func measure(actx airflow.Context, format string, file string) (int, error) { return 0, nil }
+
+    func total(actx airflow.Context, sizes airflow.XComSequence) error { return nil }
+
+    files := dag.Task(listFiles)
+    sizes := dag.MappedTask(measure, airflow.Inputs(airflow.Literal("csv"), airflow.Expand(files)))
+    dag.Task(total, airflow.Inputs(sizes)) // every instance's result, in map index order
+
+``Expand`` takes a task whose result is a slice, an array or a ``map[string]T``, or an ``airflow.Literal`` of one.
+An instance gets one element of a slice, or one ``airflow.Entry[V]`` of a map, whose ``Key`` is a string and whose
+``Value`` is a ``V``. With more than one ``Expand``, the task runs over their cross product and the last one varies
+fastest, up to 10 parameters; from 11, ``arg10`` sorts before ``arg2``. A task that takes a mapped task's result
+without ``Expand`` declares the parameter as ``airflow.XComSequence``, which reads every instance's result.
+``MappedTask`` is on ``*airflow.TaskGroupRef`` too. A mapped task is not a setup, a teardown, a condition, a switch
+or the gate of a loop.
+
+``Expand(files).Map(f)`` runs ``f``, a ``func(T) (U, error)``, on each element before the instance gets it. Chained
+``Map`` calls run in order, and a callable that returns ``airflow.SkipTask`` skips the instance. A callable runs in
+the Go bundle, once per instance. ``Expand(a).Zip(b)`` gives each instance a slice of one element from each part,
+and stops at the shortest; ``.FillValue(v)`` pads the others with ``v``, which can be ``nil``.
+``Expand(a).Concat(b)`` chains the sources. ``Map``, ``Zip`` and ``Concat`` need a task to read, so ``MappedTask``
+panics for an ``Expand`` of a ``Literal`` that has one of them. ``Zip`` and ``Concat`` take other ``Expand``
+results and read a task whose result is a slice; over a map, use ``Map``, because Python hands ``zip()`` and
+``concat()`` a dict's keys and not the ``Entry`` pairs. A fill value cannot be or hold a map.
+
+.. code-block:: go
+
+    trimmed := func(file string) (string, error) { return strings.TrimSpace(file), nil }
+
+    dag.MappedTask(measure, airflow.Inputs(airflow.Literal("csv"), airflow.Expand(files).Map(trimmed)))
+    dag.MappedTask(compare, airflow.Inputs(airflow.Expand(old).Zip(airflow.Expand(fresh)).FillValue("")))
+
+The method panics when the element cannot be assigned to its parameter, when a literal is not a list or a dict, when
+nothing is marked ``Expand``, and when the task has the trigger rule ``airflow.TriggerRuleAlways`` over a task it
+expands.
+
+A mapped task can be in the body of a loop, through ``refine.MappedTask``. Inside the loop, ``Expand`` reads one
+iteration's results, and a task of the loop that takes the mapped task's result declares an ``airflow.XComSequence``.
+The terminal task of a loop can be mapped, and then ``loop.Previous`` is an ``airflow.XComSequence``. A task outside
+the loop cannot expand over a task of the loop, and the method panics: outside the loop, only an
+``airflow.XComSequence`` reads every iteration.
+
+.. note::
+
+    An instance that returns a nil pointer or interface is an element like any other, read as ``null``, where
+    Python's returns no value; a nil slice or map is read as an empty one.
+    An instance fails when a JSON object leaves out a key that its struct parameter reads, unless the field is
+    tagged ``omitempty`` or ``omitzero``, and so does one that ``encoding/json`` would decode with something else
+    lost, at any depth: a ``null`` where the type is not a pointer or an interface, a list whose length is not an
+    array's, or a whole number that a float cannot hold exactly, such as 9007199254740993 into a ``float64``. For an
+    element of a literal, the method panics instead. An ``Expand`` of a
+    literal map reads its keys in sorted order, and a nil slice or map expands as an empty one, as a task pushes it.
+    The GoDoc of ``airflow.Expand`` gives the order of a cross product and how a key matches a field.
 
 Triggering another Dag
 ~~~~~~~~~~~~~~~~~~~~~~
@@ -586,6 +652,11 @@ A field takes the argument whose name matches its own, ignoring case and undersc
 ``threshold``. An ``arg:"<name>"`` tag maps a field to a different name. A field the call does not pass keeps its
 zero value, and an argument no field takes is ignored. Both are logged as a warning.
 
+A handler whose only parameter is an ``airflow.Entry[V]`` takes it whole instead. Airflow gives each instance of a
+mapped task that expands over a dict a two-item ``[key, value]`` array, and ``Entry`` decodes it into ``Key``, a
+string, and ``Value``, a ``V``. A struct with an ``airflow.XComSequence`` field is refused when the handler
+registers, because a sequence reaches a handler only as a parameter of its own.
+
 Either way, an argument filled from another task, as ``extract()`` above, arrives as that task's value. An
 argument the call leaves at its default needs no Go parameter, so adding a defaulted parameter to a stub does
 not break the handler. An argument that cannot fill its Go type fails the task before the handler runs.
@@ -594,6 +665,14 @@ not break the handler. An argument that cannot fill its Go type fails the task b
 
   A dependency drawn with ``>>`` in the Python Dag orders the tasks and passes nothing. To read a value the
   call did not pass, use ``actx.Client().GetXCom``.
+
+A stub that Python maps, with ``expand()`` or ``partial().expand()``, runs this handler once for each instance with
+that instance's arguments already resolved, whatever ``map()``, ``zip()`` or ``expand_kwargs()`` built. An argument
+that reads every instance of a mapped task arrives in an ``airflow.XComSequence`` parameter, and so can one that
+reads every iteration of a loop task from outside the loop. An item of a dict arrives in an ``airflow.Entry[V]``
+parameter, and a zipped element in a slice parameter, such as ``[]any``. A stub's arguments decode as any task's do,
+without the checks a mapped Go task makes on its elements: a list longer than a ``[2]T`` array, for example, is cut
+to two items, so declare a slice where the length can vary.
 
 Writing tasks
 -------------
@@ -615,7 +694,8 @@ Its first parameter is an ``airflow.Context``, which gives it what Airflow provi
        :ref:`go-sdk/client`.
    * - ``actx.TaskInstance()``
      - ``DagID``, ``RunID``, ``TaskID`` (including any task group prefix), ``MapIndex`` (``nil`` for an unmapped
-       task) and ``TryNumber``.
+       task), ``ExpandedTICount`` (how many instances a mapped task expanded into, ``nil`` for an unmapped task)
+       and ``TryNumber``.
    * - ``actx.DagRun()``
      - ``DagID``, ``RunID``, ``RunAfter``, ``RunType`` (an ``airflow.DagRunType`` such as
        ``airflow.DagRunTypeManual``), ``Conf`` (empty when no configuration was supplied), and
@@ -645,6 +725,16 @@ list or mapping, or an empty string for a ``[]byte``. A nil slice or map whose t
 or ``MarshalText`` method is not replaced, so that method decides what is stored. A nil ``json.RawMessage``
 stores null.
 A non-nil ``error``, or a panic, fails the task, and retries it if the task has retries.
+
+A task that returns ``airflow.SkipTask`` ends as skipped, as one that raises Python's ``AirflowSkipException``
+does. So does an error that wraps ``airflow.SkipTask`` with ``%w``, which ``errors.Is`` finds. It is not retried
+and pushes nothing, and the tasks after it follow their trigger rules. The function of ``airflow.Until`` is a task
+too: one that returns ``airflow.SkipTask`` ends its gate as skipped, and Airflow starts no further iteration.
+
+``airflow.SetRenderedMapIndex(actx, label)`` labels the task instance in the Airflow UI in place of its map index,
+as Python's ``map_index_template`` does. The server refuses an empty label, and its refusal is the error returned.
+``TaskSpec.MapIndexTemplate`` is deprecated and has no effect, because nothing renders its Jinja template for a Go
+task. Any method that adds a task logs a warning for it and drops the value.
 
 ``airflow.NewContext`` builds a Context, so a unit test calls a task as an ordinary function:
 
@@ -1006,9 +1096,12 @@ read from.
 Limitations
 -----------
 
-* **A Dag declared in Go cannot express everything yet.** Assets, custom timetables, dynamic task
-  mapping and human-in-the-loop tasks have no Go form. Declare such a Dag in Python,
-  and implement its tasks in Go with :func:`@task.stub <airflow.sdk.task.stub>`.
+* **A Dag declared in Go does not cover everything.** Assets, custom timetables and human-in-the-loop tasks have
+  no Go form. Declare such a Dag in Python, and implement its tasks in Go with
+  :func:`@task.stub <airflow.sdk.task.stub>`.
+* **Mapping has a Go form for tasks only.** A mapped task group, a mapped ``airflow.TriggerDagRun`` task, a
+  mapped condition, switch, setup, teardown or loop gate, and ``expand_kwargs`` have none: take a struct parameter
+  for a dict of keyword arguments, or declare such a Dag in Python.
 * **Cluster policies do not apply to Dags declared in Go.** ``dag_policy`` and ``task_policy`` do not run when the
   Dag processor reads them.
 * **Some CLI commands do not take a Dag declared in Go.** ``airflow dags test``, ``tasks test`` and

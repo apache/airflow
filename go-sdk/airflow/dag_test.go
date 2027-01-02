@@ -493,7 +493,12 @@ func withStorage(t reflect.Type) reflect.Value {
 	}
 	switch t.Kind() {
 	case reflect.Pointer:
-		return reflect.New(t.Elem())
+		stored := reflect.New(t.Elem())
+		if t.Elem().Kind() == reflect.Int {
+			// An int pointer holds a count, such as PoolSlots, which Task refuses below 1.
+			stored.Elem().SetInt(1)
+		}
+		return stored
 	case reflect.Map:
 		m := reflect.MakeMap(t)
 		m.SetMapIndex(reflect.Zero(t.Key()), reflect.Zero(t.Elem()))

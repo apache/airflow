@@ -61,14 +61,45 @@ type XComArg genmodels.XComArgBinding
 // LiteralArg carries an inline value from the Dag file.
 type LiteralArg genmodels.LiteralArgBinding
 
-func (a XComArg) ArgName() string    { return a.Name }
-func (a LiteralArg) ArgName() string { return a.Name }
+// SequenceArg reads the whole output of a mapped task as a lazy sequence.
+type SequenceArg genmodels.XComSequenceArgBinding
 
-func (a XComArg) Schema() *genmodels.ArgValueSchema    { return a.ValueSchema }
-func (a LiteralArg) Schema() *genmodels.ArgValueSchema { return a.ValueSchema }
+// ResolvedArg is a literal that the Python sidecar resolved for one instance of a mapped task.
+// ApplyMap says the Dag's own Map callables still have to run on Value.
+type ResolvedArg struct {
+	Name        string
+	Value       any
+	ValueSchema *genmodels.ArgValueSchema
+	ApplyMap    bool
+}
 
-func (XComArg) sealedArg()    {}
-func (LiteralArg) sealedArg() {}
+// ValueArg is a Go value that the runtime built for one parameter, such as the result of a Map
+// callable. Resolve assigns it without a JSON round trip.
+type ValueArg struct {
+	Name  string
+	Value reflect.Value
+}
+
+func (a ResolvedArg) ArgName() string { return a.Name }
+func (a ValueArg) ArgName() string    { return a.Name }
+
+func (a ResolvedArg) Schema() *genmodels.ArgValueSchema { return a.ValueSchema }
+func (a ValueArg) Schema() *genmodels.ArgValueSchema    { return nil }
+
+func (ResolvedArg) sealedArg() {}
+func (ValueArg) sealedArg()    {}
+
+func (a XComArg) ArgName() string     { return a.Name }
+func (a LiteralArg) ArgName() string  { return a.Name }
+func (a SequenceArg) ArgName() string { return a.Name }
+
+func (a XComArg) Schema() *genmodels.ArgValueSchema     { return a.ValueSchema }
+func (a LiteralArg) Schema() *genmodels.ArgValueSchema  { return a.ValueSchema }
+func (a SequenceArg) Schema() *genmodels.ArgValueSchema { return a.ValueSchema }
+
+func (XComArg) sealedArg()     {}
+func (LiteralArg) sealedArg()  {}
+func (SequenceArg) sealedArg() {}
 
 type paramKind int
 
@@ -111,7 +142,8 @@ func Analyze(fnType reflect.Type, fnName string) (*Plan, error) {
 
 	if p.numData == 1 {
 		i := dataIdxs[0]
-		if st := structParamType(p.params[i].typ); st != nil {
+		// An Entry decodes from the one two-item array that a dict element arrives as.
+		if st := structParamType(p.params[i].typ); st != nil && !isEntry(p.params[i].typ) {
 			fields, err := buildStructFields(fnName, st, i)
 			if err != nil {
 				return nil, err
@@ -234,7 +266,9 @@ func (p *Plan) resolveFlatParams(
 		}
 		errCtx := fmt.Sprintf("argument %d (parameter %d)", flatIdx, plan.index)
 		var v reflect.Value
-		if plan.typ == xcomSequenceType {
+		if value, ok := args[flatIdx].(ValueArg); ok {
+			v, err = p.assignValue(value, plan.typ, errCtx)
+		} else if plan.typ == xcomSequenceType {
 			v, err = p.bindSequence(ctx, args[flatIdx], errCtx)
 		} else {
 			v, err = p.decodeArg(args[flatIdx], raws[flatIdx], plan.typ, errCtx)
@@ -248,12 +282,44 @@ func (p *Plan) resolveFlatParams(
 	return out, nil
 }
 
+// assignValue returns the value of arg for a parameter of type target, which it must be assignable
+// to, as the argument of a Go call is.
+func (p *Plan) assignValue(
+	arg ValueArg,
+	target reflect.Type,
+	errCtx string,
+) (reflect.Value, error) {
+	if !arg.Value.IsValid() {
+		if isNilableType(target) {
+			return reflect.Zero(target), nil
+		}
+		return reflect.Value{}, fmt.Errorf(
+			"task function %s: %s: the value is nil but the parameter type %s is not nilable",
+			p.fnName, errCtx, target,
+		)
+	}
+	if !arg.Value.Type().AssignableTo(target) {
+		return reflect.Value{}, fmt.Errorf(
+			"task function %s: %s: a value of type %s cannot be assigned to the parameter type %s",
+			p.fnName, errCtx, arg.Value.Type(), target,
+		)
+	}
+	out := reflect.New(target).Elem()
+	out.Set(arg.Value)
+	return out, nil
+}
+
 // bindSequence returns a lazy sequence over every value of the upstream task that arg names, for
 // a parameter of type sdk.XComSequence: each iteration of a loop body task read from outside the
 // loop. It fetches nothing.
 func (p *Plan) bindSequence(ctx context.Context, arg Arg, errCtx string) (reflect.Value, error) {
-	xcomArg, ok := arg.(XComArg)
-	if !ok {
+	var taskID string
+	switch a := arg.(type) {
+	case XComArg:
+		taskID = a.TaskID
+	case SequenceArg:
+		taskID = a.TaskID
+	default:
 		return reflect.Value{}, fmt.Errorf(
 			"task function %s: %s: an %s parameter reads the results of a task, "+
 				"and the Dag passes it %T",
@@ -267,7 +333,7 @@ func (p *Plan) bindSequence(ctx context.Context, arg Arg, errCtx string) (reflec
 			p.fnName, errCtx,
 		)
 	}
-	seq := newSequence(ctx, xcomArg.TaskID, sdk.XComReturnValueKey)
+	seq := newSequence(ctx, taskID, sdk.XComReturnValueKey)
 	return reflect.ValueOf(&seq).Elem(), nil
 }
 
@@ -482,6 +548,8 @@ func (p *Plan) fetchArgValues(
 		switch a := a.(type) {
 		case LiteralArg:
 			raws[i] = a.Value
+		case ResolvedArg:
+			raws[i] = a.Value
 		case XComArg:
 			xcomIdxs = append(xcomIdxs, i)
 		}
@@ -552,8 +620,16 @@ func (p *Plan) decodeArg(
 	switch a := arg.(type) {
 	case LiteralArg:
 		source = "literal value"
+	case ResolvedArg:
+		source = "resolved value"
 	case XComArg:
 		source = fmt.Sprintf("xcom from task %q", a.TaskID)
+	case SequenceArg:
+		return reflect.Value{}, fmt.Errorf(
+			"task function %s: %s: the Dag passes every result of task %q, so declare the "+
+				"parameter as %s",
+			p.fnName, errCtx, a.TaskID, xcomSequenceType,
+		)
 	default:
 		return reflect.Value{}, fmt.Errorf(
 			"task function %s: %s: unsupported argument binding %T", p.fnName, errCtx, arg,
@@ -614,6 +690,8 @@ func classifyParam(fnName string, in reflect.Type, index int) (paramPlan, error)
 	}
 	return paramPlan{kind: paramData, typ: in, index: index}, nil
 }
+
+func isEntry(t reflect.Type) bool { return isEntryType != nil && isEntryType(t) }
 
 func structParamType(in reflect.Type) reflect.Type {
 	t := in
@@ -692,6 +770,17 @@ func collectStructFields(
 		}
 		if !f.IsExported() {
 			continue
+		}
+
+		// A reduce reaches a handler as a parameter of its own. A field would register and
+		// stay nil.
+		if f.Type == xcomSequenceType {
+			return fmt.Errorf(
+				"task function %s: parameter %d: struct field %s: %s cannot be bound from a "+
+					"struct, because a mapped task's results reach a handler only as a "+
+					"parameter of its own",
+				fnName, paramIndex, f.Name, f.Type,
+			)
 		}
 
 		tag := f.Tag.Get("arg")
@@ -849,6 +938,9 @@ func isBindableShape(shape schemaShape, t reflect.Type) bool {
 	}
 }
 
+// CanHoldNil reports whether a value of type t can be nil, so that a null decodes into it.
+func CanHoldNil(t reflect.Type) bool { return isNilableType(t) }
+
 func isNilableType(t reflect.Type) bool {
 	switch t.Kind() {
 	case reflect.Pointer, reflect.Slice, reflect.Map, reflect.Interface:
@@ -902,7 +994,12 @@ func decodeValue(raw any, target reflect.Type) (reflect.Value, error) {
 	return out.Elem(), nil
 }
 
-// Struct fields are checked only if the wire value names them.
+// IsDecodableType reports whether encoding/json can decode into a value of type t: an interface
+// with methods, a func, a chan or an unsafe pointer, alone or inside a pointer, slice, array or map,
+// cannot be decoded, unless the type decodes itself.
+func IsDecodableType(t reflect.Type) bool { return isDecodableType(t) }
+
+// isDecodableType is IsDecodableType. Struct fields are checked only if the wire value names them.
 func isDecodableType(inType reflect.Type) bool {
 	if implementsUnmarshaler(inType) {
 		return true

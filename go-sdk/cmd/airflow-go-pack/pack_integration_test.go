@@ -156,6 +156,13 @@ dags:
   "concurrent_xcom_dag":
     tasks:
       - "pull_xcoms_concurrently"
+  "go_mapped_stub":
+    tasks:
+      - "shout"
+      - "tag"
+      - "pair"
+      - "length"
+      - "total"
   "simple_dag":
     tasks:
       - "extract"

@@ -250,3 +250,51 @@ def task_state_dag():
 
 
 task_state_dag()
+
+
+@task()
+def words():
+    return ["a", "bb", "", "ccc"]
+
+
+@task()
+def owners():
+    return {"north": 1, "south": 2}
+
+
+@task.stub(queue="golang")
+def shout(word: str): ...
+
+
+@task.stub(queue="golang")
+def tag(item): ...
+
+
+@task.stub(queue="golang")
+def pair(both): ...
+
+
+@task.stub(queue="golang")
+def length(word: str): ...
+
+
+# An instance of ``length`` is skipped, and the default trigger rule would skip ``total`` with it.
+@task.stub(queue="golang", trigger_rule="none_failed")
+def total(lengths): ...
+
+
+def _upper(word):
+    return word.upper()
+
+
+@dag(dag_id="go_mapped_stub")
+def go_mapped_stub():
+    """Map ``@task.stub`` tasks whose handlers are Go: a Python ``map``, a dict, a zip and a reduce."""
+    shout.expand(word=words().map(_upper))
+    tag.expand(item=owners())
+    pair.expand(both=words().zip(words()))
+    # An empty word is skipped by the Go handler, so only three instances have a result.
+    total(length.expand(word=words()))
+
+
+go_mapped_stub()

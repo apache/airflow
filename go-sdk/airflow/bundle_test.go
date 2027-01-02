@@ -537,3 +537,24 @@ func TestServeLooksUpATriggerDagRunTaskWithACopyOfItsSpec(t *testing.T) {
 	assert.Nil(t, spec.FailedStates, "an unset FailedStates stays nil, which means the default")
 	assert.Nil(t, spec.Conf)
 }
+
+func TestCoordinatorSourceSerializesOneDagForTheSupervisor(t *testing.T) {
+	first, second := Dag("first"), Dag("second")
+	first.Task(ping, TaskSpec{TaskID: "extract"})
+	second.Task(ping, TaskSpec{TaskID: "load"})
+	b := Bundle()
+	b.Register(first, second)
+	source := coordinatorSource{&b.taskHandlers, &b.dags}
+
+	doc, err := source.SerializeDag("second", "etl.go", "etl.go")
+
+	require.NoError(t, err)
+	assert.Contains(t, doc, "__version")
+	dag := doc["dag"].(map[string]any)
+	assert.Equal(t, "second", dag["dag_id"])
+	assert.Equal(t, "etl.go", dag["relative_fileloc"])
+	assert.Len(t, dag["tasks"], 1, "only the Dag that was asked for")
+
+	_, err = source.SerializeDag("unknown", "etl.go", "etl.go")
+	assert.EqualError(t, err, `the bundle has no Dag "unknown" from airflow.Dag`)
+}

@@ -93,7 +93,7 @@ func (d *DagRef) addIf(method string, group *TaskGroupRef, fn any, opts []TaskOp
 		))
 	}
 	ifRef := &IfRef{}
-	d.addTask(method, group, fn, opts, ifRef, false, false)
+	d.addTask(method, group, fn, opts, ifRef, false, false, false)
 	return ifRef
 }
 

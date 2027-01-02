@@ -1812,3 +1812,44 @@ func TestCoordinatorClientIsDagPaused(t *testing.T) {
 		})
 	}
 }
+
+// TestCoordinatorClientSetRenderedMapIndex verifies the SetRenderedMapIndex frame, that the client
+// waits for the supervisor's acknowledgement, and that an error reply is the error returned.
+func TestCoordinatorClientSetRenderedMapIndex(t *testing.T) {
+	var _ sdk.RenderedMapIndexClient = (*CoordinatorClient)(nil)
+
+	t.Run("acknowledged", func(t *testing.T) {
+		client, requests := clientWithReply(t, map[string]any{"type": "OKResponse"}, nil)
+
+		require.NoError(t, client.SetRenderedMapIndex(context.Background(), "eu-west-1/a.csv"))
+
+		sent, err := readFrame(requests)
+		require.NoError(t, err)
+		assert.Equal(t, map[string]any{
+			"type":               "SetRenderedMapIndex",
+			"rendered_map_index": "eu-west-1/a.csv",
+		}, rawToMap(t, sent.Body))
+	})
+	t.Run("an empty label is the server's to refuse", func(t *testing.T) {
+		client, requests := clientWithReply(t, map[string]any{"type": "OKResponse"}, nil)
+
+		require.NoError(t, client.SetRenderedMapIndex(context.Background(), ""))
+
+		sent, err := readFrame(requests)
+		require.NoError(t, err)
+		assert.Equal(t, "", rawToMap(t, sent.Body)["rendered_map_index"])
+	})
+	t.Run("supervisor error", func(t *testing.T) {
+		client, _ := clientWithReply(t, nil, map[string]any{
+			"type":   "ErrorResponse",
+			"error":  "API_SERVER_ERROR",
+			"detail": map[string]any{"status_code": 422},
+		})
+
+		err := client.SetRenderedMapIndex(context.Background(), "")
+
+		var apiErr *APIError
+		require.ErrorAs(t, err, &apiErr)
+		assert.Equal(t, "API_SERVER_ERROR", apiErr.Err)
+	})
+}

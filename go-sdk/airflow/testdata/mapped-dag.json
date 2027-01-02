@@ -1,0 +1,457 @@
+{
+  "__version": 3,
+  "dag": {
+    "allowed_run_types": null,
+    "dag_dependencies": [],
+    "dag_id": "go_mapped_fixture",
+    "deadline": null,
+    "edge_info": {},
+    "fileloc": "mapped.go",
+    "params": [],
+    "relative_fileloc": "mapped.go",
+    "task_group": {
+      "_group_id": null,
+      "children": {
+        "chain": [
+          "operator",
+          "chain"
+        ],
+        "files": [
+          "operator",
+          "files"
+        ],
+        "grid": [
+          "operator",
+          "grid"
+        ],
+        "label": [
+          "operator",
+          "label"
+        ],
+        "listOwners": [
+          "operator",
+          "listOwners"
+        ],
+        "literal": [
+          "operator",
+          "literal"
+        ],
+        "measure": [
+          "operator",
+          "measure"
+        ],
+        "more": [
+          "operator",
+          "more"
+        ],
+        "pair": [
+          "operator",
+          "pair"
+        ],
+        "summarize": [
+          "operator",
+          "summarize"
+        ]
+      },
+      "downstream_group_ids": [],
+      "downstream_task_ids": [],
+      "group_display_name": "",
+      "prefix_group_id": true,
+      "tooltip": "",
+      "ui_color": "CornflowerBlue",
+      "ui_fgcolor": "#000",
+      "upstream_group_ids": [],
+      "upstream_task_ids": []
+    },
+    "tasks": [
+      {
+        "__type": "operator",
+        "__var": {
+          "_needs_expansion": false,
+          "_task_module": "airflow.sdk.coordinators.executable",
+          "downstream_task_ids": [
+            "chain",
+            "grid",
+            "measure",
+            "pair"
+          ],
+          "is_stub": true,
+          "language": "go",
+          "queue": "golang",
+          "task_id": "files",
+          "task_type": "GoOperator",
+          "template_fields": []
+        }
+      },
+      {
+        "__type": "operator",
+        "__var": {
+          "_needs_expansion": false,
+          "_task_module": "airflow.sdk.coordinators.executable",
+          "downstream_task_ids": [
+            "chain",
+            "grid",
+            "pair"
+          ],
+          "is_stub": true,
+          "language": "go",
+          "queue": "golang",
+          "task_id": "more",
+          "task_type": "GoOperator",
+          "template_fields": []
+        }
+      },
+      {
+        "__type": "operator",
+        "__var": {
+          "_needs_expansion": false,
+          "_task_module": "airflow.sdk.coordinators.executable",
+          "downstream_task_ids": [
+            "label"
+          ],
+          "is_stub": true,
+          "language": "go",
+          "queue": "golang",
+          "task_id": "listOwners",
+          "task_type": "GoOperator",
+          "template_fields": []
+        }
+      },
+      {
+        "__type": "operator",
+        "__var": {
+          "_arg_bindings": [
+            {
+              "kind": "param",
+              "name": "arg0"
+            },
+            {
+              "kind": "param",
+              "name": "arg1"
+            }
+          ],
+          "_disallow_kwargs_override": false,
+          "_expand_input_attr": "op_kwargs_expand_input",
+          "_is_mapped": true,
+          "_needs_expansion": true,
+          "_task_module": "airflow.sdk.coordinators.executable",
+          "downstream_task_ids": [
+            "summarize"
+          ],
+          "is_stub": true,
+          "language": "go",
+          "op_kwargs_expand_input": {
+            "type": "dict-of-lists",
+            "value": {
+              "__type": "dict",
+              "__var": {
+                "arg1": {
+                  "__type": "xcomref",
+                  "__var": {
+                    "arg": {
+                      "key": "return_value",
+                      "task_id": "files"
+                    },
+                    "callables": [
+                      "github.com/apache/airflow/go-sdk/airflow.trimString"
+                    ],
+                    "type": "map"
+                  }
+                }
+              }
+            }
+          },
+          "partial_kwargs": {
+            "op_args": [],
+            "op_kwargs": {
+              "__type": "dict",
+              "__var": {
+                "arg0": "csv"
+              }
+            },
+            "queue": "golang",
+            "retries": 2,
+            "task_display_name": "Measure files"
+          },
+          "task_id": "measure",
+          "task_type": "GoOperator",
+          "template_fields": []
+        }
+      },
+      {
+        "__type": "operator",
+        "__var": {
+          "_arg_bindings": [
+            {
+              "kind": "param",
+              "name": "arg0"
+            }
+          ],
+          "_disallow_kwargs_override": false,
+          "_expand_input_attr": "op_kwargs_expand_input",
+          "_is_mapped": true,
+          "_needs_expansion": true,
+          "_task_module": "airflow.sdk.coordinators.executable",
+          "is_stub": true,
+          "language": "go",
+          "op_kwargs_expand_input": {
+            "type": "dict-of-lists",
+            "value": {
+              "__type": "dict",
+              "__var": {
+                "arg0": {
+                  "__type": "xcomref",
+                  "__var": {
+                    "args": [
+                      {
+                        "key": "return_value",
+                        "task_id": "files"
+                      },
+                      {
+                        "key": "return_value",
+                        "task_id": "more"
+                      }
+                    ],
+                    "fillvalue": [
+                      "-"
+                    ],
+                    "type": "zip"
+                  }
+                }
+              }
+            }
+          },
+          "partial_kwargs": {
+            "op_args": [],
+            "op_kwargs": {
+              "__type": "dict",
+              "__var": {}
+            },
+            "queue": "golang"
+          },
+          "task_id": "pair",
+          "task_type": "GoOperator",
+          "template_fields": []
+        }
+      },
+      {
+        "__type": "operator",
+        "__var": {
+          "_arg_bindings": [
+            {
+              "kind": "param",
+              "name": "arg0"
+            }
+          ],
+          "_disallow_kwargs_override": false,
+          "_expand_input_attr": "op_kwargs_expand_input",
+          "_is_mapped": true,
+          "_needs_expansion": true,
+          "_task_module": "airflow.sdk.coordinators.executable",
+          "is_stub": true,
+          "language": "go",
+          "op_kwargs_expand_input": {
+            "type": "dict-of-lists",
+            "value": {
+              "__type": "dict",
+              "__var": {
+                "arg0": {
+                  "__type": "xcomref",
+                  "__var": {
+                    "args": [
+                      {
+                        "key": "return_value",
+                        "task_id": "files"
+                      },
+                      {
+                        "key": "return_value",
+                        "task_id": "more"
+                      }
+                    ],
+                    "type": "concat"
+                  }
+                }
+              }
+            }
+          },
+          "partial_kwargs": {
+            "op_args": [],
+            "op_kwargs": {
+              "__type": "dict",
+              "__var": {}
+            },
+            "queue": "golang"
+          },
+          "task_id": "chain",
+          "task_type": "GoOperator",
+          "template_fields": []
+        }
+      },
+      {
+        "__type": "operator",
+        "__var": {
+          "_arg_bindings": [
+            {
+              "kind": "param",
+              "name": "arg0"
+            }
+          ],
+          "_disallow_kwargs_override": false,
+          "_expand_input_attr": "op_kwargs_expand_input",
+          "_is_mapped": true,
+          "_needs_expansion": true,
+          "_task_module": "airflow.sdk.coordinators.executable",
+          "is_stub": true,
+          "language": "go",
+          "op_kwargs_expand_input": {
+            "type": "dict-of-lists",
+            "value": {
+              "__type": "dict",
+              "__var": {
+                "arg0": {
+                  "__type": "xcomref",
+                  "__var": {
+                    "key": "return_value",
+                    "task_id": "listOwners"
+                  }
+                }
+              }
+            }
+          },
+          "partial_kwargs": {
+            "op_args": [],
+            "op_kwargs": {
+              "__type": "dict",
+              "__var": {}
+            },
+            "queue": "golang"
+          },
+          "task_id": "label",
+          "task_type": "GoOperator",
+          "template_fields": []
+        }
+      },
+      {
+        "__type": "operator",
+        "__var": {
+          "_arg_bindings": [
+            {
+              "kind": "param",
+              "name": "arg0"
+            }
+          ],
+          "_disallow_kwargs_override": false,
+          "_expand_input_attr": "op_kwargs_expand_input",
+          "_is_mapped": true,
+          "_needs_expansion": true,
+          "_task_module": "airflow.sdk.coordinators.executable",
+          "is_stub": true,
+          "language": "go",
+          "op_kwargs_expand_input": {
+            "type": "dict-of-lists",
+            "value": {
+              "__type": "dict",
+              "__var": {
+                "arg0": [
+                  "a",
+                  "b"
+                ]
+              }
+            }
+          },
+          "partial_kwargs": {
+            "op_args": [],
+            "op_kwargs": {
+              "__type": "dict",
+              "__var": {}
+            },
+            "queue": "golang"
+          },
+          "task_id": "literal",
+          "task_type": "GoOperator",
+          "template_fields": []
+        }
+      },
+      {
+        "__type": "operator",
+        "__var": {
+          "_arg_bindings": [
+            {
+              "kind": "param",
+              "name": "arg0"
+            },
+            {
+              "kind": "param",
+              "name": "arg1"
+            }
+          ],
+          "_disallow_kwargs_override": false,
+          "_expand_input_attr": "op_kwargs_expand_input",
+          "_is_mapped": true,
+          "_needs_expansion": true,
+          "_task_module": "airflow.sdk.coordinators.executable",
+          "is_stub": true,
+          "language": "go",
+          "op_kwargs_expand_input": {
+            "type": "dict-of-lists",
+            "value": {
+              "__type": "dict",
+              "__var": {
+                "arg0": {
+                  "__type": "xcomref",
+                  "__var": {
+                    "key": "return_value",
+                    "task_id": "files"
+                  }
+                },
+                "arg1": {
+                  "__type": "xcomref",
+                  "__var": {
+                    "key": "return_value",
+                    "task_id": "more"
+                  }
+                }
+              }
+            }
+          },
+          "partial_kwargs": {
+            "op_args": [],
+            "op_kwargs": {
+              "__type": "dict",
+              "__var": {}
+            },
+            "queue": "golang"
+          },
+          "task_id": "grid",
+          "task_type": "GoOperator",
+          "template_fields": []
+        }
+      },
+      {
+        "__type": "operator",
+        "__var": {
+          "_arg_bindings": [
+            {
+              "kind": "sequence",
+              "name": "arg0",
+              "task_id": "measure"
+            }
+          ],
+          "_needs_expansion": false,
+          "_task_module": "airflow.sdk.coordinators.executable",
+          "is_stub": true,
+          "language": "go",
+          "queue": "golang",
+          "task_id": "summarize",
+          "task_type": "GoOperator",
+          "template_fields": []
+        }
+      }
+    ],
+    "timetable": {
+      "__type": "airflow.timetables.simple.NullTimetable",
+      "__var": {}
+    },
+    "timezone": "UTC"
+  }
+}

@@ -84,6 +84,10 @@ type TaskInstance struct {
 	// unmapped (regular) task instance.
 	MapIndex  *int
 	TryNumber int
+	// ExpandedTICount is how many instances Airflow expanded the mapped task into, or nil for an
+	// unmapped task. It is for display and arithmetic; it never says which element an instance
+	// reads, because the runtime resolves an instance's arguments through the supervisor.
+	ExpandedTICount *int
 }
 
 // DagRunType identifies how a Dag run was created.

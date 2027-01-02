@@ -224,6 +224,10 @@ var taskShape = authoringShape{
 		"on_failure_fail_dagrun": {
 			doc: "OnFailureFailDagrun fails the Dag run when this teardown fails. Only a task from DagRef.Teardown or TaskGroupRef.Teardown may set it.",
 		},
+		// The field stays in the struct, so that code which sets it keeps compiling.
+		"map_index_template": {
+			doc: "MapIndexTemplate has no effect, because nothing renders its Jinja template for a task that Go runs. The task that sets it gets a warning, and the value is dropped.\n\nDeprecated: label an instance with SetRenderedMapIndex.",
+		},
 		"task_id": {
 			goType: "string",
 			doc:    "TaskID is the task_id of the task. When TaskID is empty, the task_id is the name of the Go function that the task runs. A task from TriggerDagRun runs no Go function, so it needs a TaskID. A task added through a task group takes the group_id as a prefix of its task_id, unless the TaskGroupSpec of the group sets PrefixGroupID to false.",

@@ -83,12 +83,14 @@ func (u untilOption) applyLoop(c *loopConfig) error {
 // The gate's task_id is the TaskID of a TaskSpec, which Loop uses as it is, or else the name of fn
 // under the group's prefix. When a task of the Dag already takes that name, the gate gets a
 // numbered one, as Python's get_unique_task_id gives it: check, then check__1, check__2 and so on.
-// The TaskSpec cannot set TriggerRule, DependsOnPast, StartDate or EndDate, which would change when
-// the gate runs.
+// The TaskSpec cannot set TriggerRule, DependsOnPast, WaitForDownstream, StartDate or EndDate,
+// which would change when the gate runs.
 //
 // An error that fn returns fails the gate like any other task, and the gate retries as its
 // retries allow. A decision to continue at the loop's last iteration fails the gate without a
-// retry, as does a Reason that is not valid UTF-8 or holds a NUL character.
+// retry, as does a Reason that is not valid UTF-8 or holds a NUL character. An fn that returns
+// [SkipTask], or an error that wraps it, ends the gate as skipped, and Airflow starts no further
+// iteration.
 func Until(fn any, opts ...TaskOption) LoopOption { return untilOption{fn: fn, opts: opts} }
 
 // LoopRef is a task loop that [TaskGroupRef.Loop] made of a task group. It is a [Node], so
@@ -143,10 +145,12 @@ type LoopRef struct {
 //   - g holds no task, holds a task from Setup or Teardown, or its tasks do not end in exactly one
 //     task
 //   - an edge that only orders leads from a task in g, or from a group in g, to a node outside g
+//   - a task outside g expands over a task in g, which only an [XComSequence] can read from
+//     outside the loop
 //   - the function or options of Until are not valid for a task, or fn does not return
 //     (LoopDecision, error) or (bool, error)
-//   - the TaskSpec of Until sets TriggerRule, DependsOnPast, StartDate or EndDate, or a TaskID
-//     that a task of the Dag already has
+//   - the TaskSpec of Until sets TriggerRule, DependsOnPast, WaitForDownstream, StartDate or
+//     EndDate, or a TaskID that a task of the Dag already has
 //   - the Dag is already registered
 func (g *TaskGroupRef) Loop(maxIterations int, opts ...LoopOption) *LoopRef {
 	const method = "airflow.TaskGroupRef.Loop"
@@ -206,7 +210,7 @@ func (g *TaskGroupRef) Loop(maxIterations int, opts ...LoopOption) *LoopRef {
 			panic(r)
 		}
 	}()
-	d.addTask(method, g, gateFn, gateOpts, loop, false, false)
+	d.addTask(method, g, gateFn, gateOpts, loop, false, false, false)
 
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -351,6 +355,9 @@ func findGateTimingField(opts []TaskOption) string {
 		return "TriggerRule"
 	case spec.DependsOnPast:
 		return "DependsOnPast"
+	case spec.WaitForDownstream:
+		// It sets DependsOnPast, as Python's BaseOperator does.
+		return "WaitForDownstream"
 	case !spec.StartDate.IsZero():
 		return "StartDate"
 	case !spec.EndDate.IsZero():
@@ -412,7 +419,18 @@ func (d *DagRef) uniqueTaskIDLocked(g *TaskGroupRef, taskID string) string {
 func (d *DagRef) checkLoopExitsLocked(method string, g *TaskGroupRef, members []*TaskRef) {
 	for _, task := range members {
 		for _, downstream := range task.downstreams {
-			if g.holds(nodeEndpoint{task: downstream}) || takesResultOf(downstream, task) {
+			if g.holds(nodeEndpoint{task: downstream}) {
+				continue
+			}
+			// An expand is checked first: the same task can also pass the result plainly.
+			if expandsOver(downstream, task) {
+				panic(fmt.Sprintf(
+					"%s: task %q of Dag %q cannot expand over task %q of loop %q from outside the "+
+						"loop; only a task of the same loop can expand over its output",
+					method, downstream.taskID, d.dagID, task.taskID, g.groupID,
+				))
+			}
+			if takesResultOf(downstream, task) {
 				continue
 			}
 			panic(loopExitMessage(method, d.dagID, g, nodeEndpoint{task: task},
@@ -433,6 +451,14 @@ func loopExitMessage(method, dagID string, g *TaskGroupRef, from, to nodeEndpoin
 			"TaskGroupRef.Loop returns",
 		method, dagID, from.describe(), g.groupID, to.describe(),
 	)
+}
+
+// expandsOver reports whether task expands over the result of upstream, which makes an edge
+// between them carry data.
+func expandsOver(task, upstream *TaskRef) bool {
+	return slices.ContainsFunc(task.inputs, func(input taskInput) bool {
+		return input.expand != nil && slices.Contains(input.expand.refs(), upstream)
+	})
 }
 
 // takesResultOf reports whether task takes the result of upstream through Inputs, which makes an
@@ -654,6 +680,12 @@ func (d *DagRef) checkLoopReadsLocked() {
 			readerLoop = task.group.enclosingLoop()
 		}
 		for i, input := range task.inputs {
+			// An expanded input has a source and no ref of its own. The method that adds the task
+			// checks an expand over a loop body task, because an edge from the body to a task
+			// outside the loop stops Loop before Register.
+			if input.expand != nil {
+				continue
+			}
 			if input.literal {
 				continue
 			}
@@ -672,7 +704,8 @@ func (d *DagRef) checkLoopReadsLocked() {
 					task.taskID, d.dagID, i+1, input.ref.taskID, producerLoop.group.groupID,
 					input.paramType,
 				))
-			case !outside && sequence && producerLoop != nil:
+			// A mapped task is read through an XComSequence wherever it sits: that is a reduce.
+			case !outside && sequence && producerLoop != nil && !input.ref.mapped:
 				panic(fmt.Sprintf(
 					"airflow.BundleRef.Register: task %q of Dag %q takes parameter %d from task "+
 						"%q, which is in the same loop %q, so it reads one iteration's result; "+
@@ -680,7 +713,7 @@ func (d *DagRef) checkLoopReadsLocked() {
 					task.taskID, d.dagID, i+1, input.ref.taskID, producerLoop.group.groupID,
 					input.ref.resultType,
 				))
-			case !outside && sequence:
+			case !outside && sequence && !input.ref.mapped:
 				panic(fmt.Sprintf(
 					"airflow.BundleRef.Register: task %q of Dag %q takes parameter %d from task "+
 						"%q, which is in no loop, as an airflow.XComSequence; an XComSequence "+

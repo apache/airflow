@@ -22,6 +22,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -477,7 +478,7 @@ func TestTaskRunnerMalformedSpecHonorsShouldRetry(t *testing.T) {
 
 	details := newStartupDetails(
 		"transform",
-		map[string]any{"name": "country", "kind": "template", "value": "x"},
+		map[string]any{"name": "country", "kind": "xcom"},
 	)
 	details.TIContext.ShouldRetry = true
 
@@ -485,7 +486,7 @@ func TestTaskRunnerMalformedSpecHonorsShouldRetry(t *testing.T) {
 	comm := NewCoordinatorComm(bytes.NewReader(nil), io.Discard, logger)
 
 	result := RunTask(context.Background(), bundle, details, comm, logger)
-	assertRetryTask(t, result, `unknown kind "template"`)
+	assertRetryTask(t, result, "missing or empty task_id for xcom kind")
 }
 
 // A handler taking an airflow.Context gets on that one value everything
@@ -1217,4 +1218,112 @@ func TestServeDagFileParseRequestEndToEnd(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("Serve did not return after it sent the Dag parsing result")
 	}
+}
+
+func skippedTaskDetails(shouldRetry bool) *genmodels.StartupDetails {
+	details := newStartupDetails("maybe")
+	details.TIContext.ShouldRetry = shouldRetry
+	return details
+}
+
+func TestTaskRunnerSkipsATaskThatReturnsSkipTask(t *testing.T) {
+	tests := []struct {
+		name string
+		err  error
+	}{
+		{"the sentinel", sdk.SkipTask},
+		{"wrapped", fmt.Errorf("nothing to do for %q: %w", "eu", sdk.SkipTask)},
+		{"joined with another error", errors.Join(errors.New("cleanup failed"), sdk.SkipTask)},
+	}
+	for _, tt := range tests {
+		for _, shouldRetry := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, should_retry %t", tt.name, shouldRetry), func(t *testing.T) {
+				b := buildBundle(t, func(r testBundle) {
+					r.AddDag("test_dag").AddTaskWithName("maybe",
+						func(contexttest.Context) (int, error) { return 7, tt.err })
+				})
+				// A scripted supervisor with no replies: pushing the 7 would fail the task.
+				comm, sent := newScriptedComm(t)
+
+				result := RunTask(
+					context.Background(), b, skippedTaskDetails(shouldRetry), comm, discardLogger(),
+				)
+
+				ts, ok := result.(genmodels.TaskState)
+				require.True(t, ok, "expected TaskState, got %T", result)
+				assert.Equal(t, genmodels.TaskStateStateSkipped, ts.State)
+				assert.NotNil(t, ts.EndDate)
+				assert.Empty(t, sent(), "a skipped task pushes nothing")
+			})
+		}
+	}
+}
+
+func TestTaskRunnerSkipsATaskWhoseFunctionReturnsOnlyAnError(t *testing.T) {
+	b := buildBundle(t, func(r testBundle) {
+		r.AddDag("test_dag").AddTaskWithName("maybe",
+			func(contexttest.Context) error { return sdk.SkipTask })
+	})
+	comm, _ := newScriptedComm(t)
+
+	result := RunTask(context.Background(), b, skippedTaskDetails(false), comm, discardLogger())
+
+	assertTaskState(t, result, genmodels.TaskStateStateSkipped)
+}
+
+func TestTaskRunnerStillFailsOnAnyOtherError(t *testing.T) {
+	b := buildBundle(t, func(r testBundle) {
+		r.AddDag("test_dag").AddTaskWithName("maybe",
+			func(contexttest.Context) error { return errors.New("skip this task instance, almost") })
+	})
+	comm, _ := newScriptedComm(t)
+
+	result := RunTask(context.Background(), b, skippedTaskDetails(false), comm, discardLogger())
+
+	assertTaskState(t, result, genmodels.TaskStateStateFailed)
+}
+
+func TestTaskInstanceCarriesTheExpandedTICount(t *testing.T) {
+	three := 3
+	for name, count := range map[string]*int{"unmapped task": nil, "mapped task": &three} {
+		t.Run(name, func(t *testing.T) {
+			var got sdk.TaskInstance
+			b := buildBundle(t, func(r testBundle) {
+				r.AddDag("test_dag").AddTaskWithName("measure",
+					func(actx contexttest.Context) error {
+						got = actx.TaskInstance()
+						return nil
+					})
+			})
+			details := newStartupDetails("measure")
+			details.TIContext.ExpandedTICount = count
+			comm, _ := newScriptedComm(t)
+
+			assertSucceedTask(t, RunTask(context.Background(), b, details, comm, discardLogger()))
+
+			assert.Equal(t, count, got.ExpandedTICount)
+		})
+	}
+}
+
+func TestAHandlerLabelsItsInstanceThroughTheClient(t *testing.T) {
+	b := buildBundle(t, func(r testBundle) {
+		r.AddDag("test_dag").AddTaskWithName("measure",
+			func(actx contexttest.Context) error {
+				labeller, ok := actx.Client().(sdk.RenderedMapIndexClient)
+				if !ok {
+					return errors.New("the runtime's client cannot label an instance")
+				}
+				return labeller.SetRenderedMapIndex(actx, "a.csv")
+			})
+	})
+	comm, sent := newScriptedComm(t, okReply(map[string]any{"type": "OKResponse"}))
+
+	assertSucceedTask(t, RunTask(
+		context.Background(), b, newStartupDetails("measure"), comm, discardLogger(),
+	))
+
+	assert.Equal(t, []map[string]any{
+		{"type": "SetRenderedMapIndex", "rendered_map_index": "a.csv"},
+	}, sent())
 }

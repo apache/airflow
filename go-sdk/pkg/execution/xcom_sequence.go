@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"iter"
 	"sync"
 
 	"github.com/apache/airflow/go-sdk/pkg/execution/genmodels"
@@ -89,7 +90,15 @@ func (s *xcomSequence) Len() (int, error) {
 	return s.length, nil
 }
 
+// xcomSequencePageSize is how many values All asks for in one call.
+const xcomSequencePageSize = 100
+
 func (s *xcomSequence) At(offset int) (any, error) {
+	if offset < 0 {
+		return nil, fmt.Errorf(
+			"xcom sequence: offset %d is negative; offsets count from 0", offset,
+		)
+	}
 	resp, err := s.client.comm.Communicate(s.ctx, genmodels.GetXComSequenceItem{
 		DagID:             s.ref.dagID,
 		RunID:             s.ref.runID,
@@ -123,6 +132,52 @@ func (s *xcomSequence) UnmarshalAt(offset int, out any) error {
 	return unmarshalDecoded(val, out, "XCom sequence item")
 }
 
+func (s *xcomSequence) Slice(start, stop int) ([]any, error) {
+	if start < 0 {
+		return nil, fmt.Errorf(
+			"xcom sequence: slice start %d is negative; offsets count from 0", start,
+		)
+	}
+	if stop < 0 {
+		return nil, fmt.Errorf(
+			"xcom sequence: slice stop %d is negative; offsets count from 0",
+			stop,
+		)
+	}
+	if start >= stop {
+		return []any{}, nil
+	}
+	return s.readSlice(&start, &stop)
+}
+
+func (s *xcomSequence) UnmarshalSlice(start, stop int, out any) error {
+	values, err := s.Slice(start, stop)
+	if err != nil {
+		return err
+	}
+	return unmarshalDecoded(values, out, "XCom sequence slice")
+}
+
+func (s *xcomSequence) All() iter.Seq2[any, error] {
+	return func(yield func(any, error) bool) {
+		for start := 0; ; start += xcomSequencePageSize {
+			page, err := s.Slice(start, start+xcomSequencePageSize)
+			if err != nil {
+				yield(nil, err)
+				return
+			}
+			for _, v := range page {
+				if !yield(v, nil) {
+					return
+				}
+			}
+			if len(page) < xcomSequencePageSize {
+				return
+			}
+		}
+	}
+}
+
 // MarshalJSON reads every value with one call, so a sequence returned from a handler or pushed
 // as part of an XCom is stored as the array it reads as. Without it, encoding/json would write
 // the struct's exported fields, of which there are none, and store {}.
@@ -135,14 +190,27 @@ func (s *xcomSequence) MarshalJSON() ([]byte, error) {
 }
 
 func (s *xcomSequence) readAll() ([]any, error) {
-	// start, stop and step stay nil, which the supervisor reads as Python's [:].
-	resp, err := s.client.comm.Communicate(s.ctx, genmodels.GetXComSequenceSlice{
+	// start and stop stay nil, which the supervisor reads as Python's [:].
+	return s.readSlice(nil, nil)
+}
+
+// readSlice asks for the values from start up to stop, where a nil bound is open. The step stays
+// nil, which the supervisor reads as 1.
+func (s *xcomSequence) readSlice(start, stop *int) ([]any, error) {
+	request := genmodels.GetXComSequenceSlice{
 		DagID:             s.ref.dagID,
 		RunID:             s.ref.runID,
 		TaskID:            s.ref.taskID,
 		Key:               s.ref.key,
 		PreviousIteration: s.ref.previousIteration,
-	})
+	}
+	if start != nil {
+		request.Start = *start
+	}
+	if stop != nil {
+		request.Stop = *stop
+	}
+	resp, err := s.client.comm.Communicate(s.ctx, request)
 	if err != nil {
 		return nil, err
 	}

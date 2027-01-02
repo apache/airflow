@@ -197,9 +197,9 @@ as passing it to Python's `.expand(...)` does.
    does. So `Expand` over a list of objects into a struct parameter is the Go spelling: each instance
    gets one object, decoded as any struct argument is. Unlike decoding elsewhere, a key the object
    leaves out fails the instance, as Python fails a missing argument, unless its field is tagged
-   `omitempty`, which is how a Go struct says a field is optional. A Python Dag that calls `expand_kwargs()` on a
-   stub with a Go task handler needs nothing here: the handler receives one value per stub parameter,
-   as for any stub.
+   `omitempty` or `omitzero`, which is how a Go struct says a field is optional. A Python Dag that
+   calls `expand_kwargs()` on a stub with a Go task handler needs nothing here: the handler receives
+   one value per stub parameter, as for any stub.
 9. **The instance label is a function, and `MapIndexTemplate` is deprecated until 2.0.**
    `airflow.SetRenderedMapIndex(actx, label)` labels the instance (ADR-0016, decision 7), and
    the supervisor keeps the label when the task ends (ADR-0016, *Runtime steps*). Nothing renders the Jinja
@@ -644,7 +644,7 @@ What the serializer writes for a mapped task, and what the runtime does with it,
   `map[string]V`, or declares `any`.
 - **A struct parameter replaces `ExpandKwargs`, with one difference from Python.** A key that the
   struct does not declare fails the instance, as the binder's strict decode fails any unknown field
-  today, and a key the object leaves out fails it too unless its field is `omitempty`, as Python
+  today, and a key the object leaves out fails it too unless its field is `omitempty` or `omitzero`, as Python
   fails an unknown keyword or a missing argument. But no `partial` value can fill one of the struct's fields, so there is no merge with `partial()` and no
   "mapping already partial" error: a value that every instance shares goes into each object, or into
   a parameter of its own.
