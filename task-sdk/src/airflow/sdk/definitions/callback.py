@@ -68,10 +68,21 @@ class Callback(ABC):
         if callable(_callback):
             cls.verify_callable(_callback)
 
-            # TODO:  This implementation doesn't support using a lambda function as a callback.
-            #        We should consider that in the future, but the addition is non-trivial.
+            # The path is split at its last dot to import the callback, so only a qualified name that
+            # is a plain identifier can be found again.
+            # TODO: Support the other callables too. Methods and nested classes need a path that shows
+            #       where the module name ends. Lambdas, local functions and callable objects such as
+            #       partials cannot be imported by name at all, so they need another way to be found.
+            qualified_name = getattr(_callback, "__qualname__", None)
+            if not isinstance(qualified_name, str) or not qualified_name.isidentifier():
+                raise ValueError(
+                    f"Callback {_callback!r} is not supported yet. Use a function or class defined at the "
+                    "top level of a module. Methods, nested functions and classes, lambdas, and callable "
+                    "objects such as functools.partial cannot currently be used as callbacks."
+                )
+
             # Get the reference path to the callable in the form `airflow.models.deadline.get_from_db`
-            return f"{_callback.__module__}.{_callback.__qualname__}"
+            return f"{_callback.__module__}.{qualified_name}"
 
         if not isinstance(_callback, str) or not is_valid_dotpath(_callback.strip()):
             raise ImportError(f"`{_callback}` doesn't look like a valid dot path.")

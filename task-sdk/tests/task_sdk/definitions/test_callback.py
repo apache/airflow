@@ -16,6 +16,7 @@
 # under the License.
 from __future__ import annotations
 
+import functools
 import importlib
 import sys
 from pathlib import Path
@@ -23,6 +24,7 @@ from typing import cast
 
 import pytest
 
+from airflow.sdk import BaseNotifier
 from airflow.sdk._shared.module_loading import qualname
 from airflow.sdk._shared.serialization import DATA
 from airflow.sdk.definitions.callback import AsyncCallback, Callback, SyncCallback
@@ -37,6 +39,35 @@ async def empty_async_callback_for_deadline_tests():
 def empty_sync_callback_for_deadline_tests():
     """Used in a number of tests to confirm that Deadlines and DeadlineAlerts function correctly."""
     pass
+
+
+def make_local_callback():
+    async def local_callback():
+        pass
+
+    return local_callback
+
+
+class CallbackHolder:
+    async def method(self):
+        pass
+
+    @classmethod
+    async def class_method(cls):
+        pass
+
+    @staticmethod
+    async def static_method():
+        pass
+
+    class NestedNotifier(BaseNotifier):
+        def notify(self, context):
+            pass
+
+
+class CallableObject:
+    def __call__(self):
+        pass
 
 
 TEST_CALLBACK_PATH = qualname(empty_async_callback_for_deadline_tests)
@@ -109,17 +140,12 @@ class TestCallback:
                 id="valid_async_callable",
             ),
             pytest.param(TEST_CALLBACK_PATH, TEST_CALLBACK_PATH, id="valid_path_string"),
-            pytest.param(lambda x: x, None, id="lambda_function"),
             pytest.param(TEST_CALLBACK_PATH + "  ", TEST_CALLBACK_PATH, id="path_with_whitespace"),
             pytest.param(UNIMPORTABLE_DOT_PATH, UNIMPORTABLE_DOT_PATH, id="valid_format_not_importable"),
         ],
     )
     def test_get_callback_path_happy_cases(self, callback_callable, expected_path):
-        path = Callback.get_callback_path(callback_callable)
-        if expected_path is None:
-            assert path.endswith("<lambda>")
-        else:
-            assert path == expected_path
+        assert Callback.get_callback_path(callback_callable) == expected_path
 
     @pytest.mark.parametrize(
         ("callback_callable", "error_type"),
@@ -138,6 +164,25 @@ class TestCallback:
 
         with pytest.raises(error_type, match=expected_message):
             Callback.get_callback_path(callback_callable)
+
+    @pytest.mark.parametrize(
+        ("callback_class", "callback_callable"),
+        [
+            pytest.param(AsyncCallback, CallbackHolder.static_method, id="static_method"),
+            pytest.param(AsyncCallback, CallbackHolder.class_method, id="class_method"),
+            pytest.param(AsyncCallback, CallbackHolder().method, id="bound_method"),
+            pytest.param(AsyncCallback, CallbackHolder.NestedNotifier, id="nested_class"),
+            pytest.param(AsyncCallback, make_local_callback(), id="local_function"),
+            pytest.param(SyncCallback, lambda: None, id="lambda"),
+            pytest.param(
+                SyncCallback, functools.partial(empty_sync_callback_for_deadline_tests), id="partial"
+            ),
+            pytest.param(SyncCallback, CallableObject(), id="callable_object"),
+        ],
+    )
+    def test_init_rejects_unsupported_callable(self, callback_class, callback_callable):
+        with pytest.raises(ValueError, match="is not supported yet"):
+            callback_class(callback_callable)
 
     @pytest.mark.parametrize(
         ("callback1_args", "callback2_args", "should_equal"),
