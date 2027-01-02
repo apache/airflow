@@ -85,6 +85,8 @@ class ADFPipelineRunStatusSensorTrigger(BaseTrigger):
 
     async def run(self) -> AsyncIterator[TriggerEvent]:
         """Make async connection to Azure Data Factory, polls for the pipeline run status."""
+        # Starts as False on purpose: a refresh only helps a connection that has worked before,
+        # so an error on the first poll is raised (AzureDataFactoryTrigger also polls once first).
         executed_after_token_refresh = False
         try:
             async with AzureDataFactoryAsyncHook(
@@ -97,7 +99,7 @@ class ADFPipelineRunStatusSensorTrigger(BaseTrigger):
                             resource_group_name=self.resource_group_name,
                             factory_name=self.factory_name,
                         )
-                        executed_after_token_refresh = False
+                        executed_after_token_refresh = True
                         event = self._build_trigger_event(pipeline_status)
                         if event:
                             yield event
@@ -107,7 +109,7 @@ class ADFPipelineRunStatusSensorTrigger(BaseTrigger):
                         # conn might expire during long running pipeline.
                         # If exception is caught, it tries to refresh connection once.
                         # If it still doesn't fix the issue,
-                        # than the execute_after_token_refresh would still be False
+                        # then executed_after_token_refresh would still be False
                         # and an exception will be raised
                         if not executed_after_token_refresh:
                             raise
@@ -226,7 +228,7 @@ class AzureDataFactoryTrigger(BaseTrigger):
                             # conn might expire during long running pipeline.
                             # If exception is caught, it tries to refresh connection once.
                             # If it still doesn't fix the issue,
-                            # than the execute_after_token_refresh would still be False
+                            # then executed_after_token_refresh would still be False
                             # and an exception will be raised
                             if not executed_after_token_refresh:
                                 raise
