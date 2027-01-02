@@ -62,6 +62,7 @@ from airflow.providers.cncf.kubernetes.executors.kubernetes_executor_utils impor
     ResourceVersion,
     _format_pod_log_key,
     collect_pod_failure_details,
+    format_pod_failure_message,
     get_base_pod_from_template,
 )
 from airflow.providers.cncf.kubernetes.kube_client import _get_executor_async_kube_client
@@ -86,6 +87,11 @@ from tests_common.test_utils.version_compat import (
     AIRFLOW_V_3_3_PLUS,
     AIRFLOW_V_3_4_PLUS,
 )
+
+if AIRFLOW_V_3_1_PLUS:
+    from airflow._shared.secrets_masker import mask_secret
+else:
+    from airflow.utils.log.secrets_masker import mask_secret
 
 CORE_V1_API_SPEC = [
     "api_client",
@@ -153,6 +159,54 @@ def test_collect_pod_failure_details_skips_containers_without_state():
     assert details is not None
     assert details["container_name"] == "failed"
     assert details["exit_code"] == 42
+
+
+@pytest.mark.parametrize(
+    ("failure_details", "expected"),
+    [
+        (
+            {
+                "pod_status": "Failed",
+                "container_name": "base",
+                "container_type": "main",
+                "container_state": "terminated",
+                "container_reason": "OOMKilled",
+                "exit_code": 137,
+            },
+            "Pod phase=Failed. Container base (main) state=terminated reason=OOMKilled exit_code=137",
+        ),
+        (
+            {
+                "pod_status": "Failed",
+                "pod_reason": "Evicted",
+                "pod_message": "The node was low on resource: ephemeral-storage.",
+            },
+            "Pod phase=Failed reason=Evicted message=The node was low on resource: ephemeral-storage.",
+        ),
+        (
+            {"pod_status": "Failed", "pod_reason": None, "container_message": None},
+            "Pod phase=Failed",
+        ),
+        ({}, "Pod failed"),
+    ],
+)
+def test_format_pod_failure_message(failure_details, expected):
+    assert format_pod_failure_message(failure_details) == expected
+
+
+@pytest.mark.enable_redact
+def test_format_pod_failure_message_redacts_container_message():
+    secret = "super-secret-token-value"
+    mask_secret(secret)
+    message = format_pod_failure_message(
+        {
+            "pod_status": "Failed",
+            "container_name": "base",
+            "container_message": f"connection failed with {secret}",
+        }
+    )
+    assert secret not in message
+    assert "***" in message
 
 
 class TestAirflowKubernetesScheduler:
@@ -2410,6 +2464,43 @@ class TestKubernetesExecutor:
             assert executor.running == set()
             mock_delete_pod.assert_not_called()
             mock_patch_pod.assert_called_once_with(pod_name="pod_id", namespace="test-namespace")
+        finally:
+            executor.end()
+
+    @pytest.mark.db_test
+    @mock.patch(
+        "airflow.providers.cncf.kubernetes.executors.kubernetes_executor_utils.KubernetesJobWatcher",
+        autospec=True,
+    )
+    @mock.patch("airflow.providers.cncf.kubernetes.kube_client.get_kube_client", spec=True)
+    @mock.patch(
+        "airflow.providers.cncf.kubernetes.executors.kubernetes_executor_utils.AirflowKubernetesScheduler",
+        autospec=True,
+    )
+    def test_change_state_failed_includes_failure_details(
+        self, mock_kubescheduler, mock_get_kube_client, mock_kubernetes_job_watcher
+    ):
+        executor = self.kubernetes_executor
+        executor.start()
+        try:
+            key = TaskInstanceKey(dag_id="dag_id", task_id="task_id", run_id="run_id", try_number=3)
+            executor.running = {key}
+            failure_details = {
+                "pod_status": "Failed",
+                "container_name": "base",
+                "container_type": "main",
+                "container_state": "terminated",
+                "container_reason": "OOMKilled",
+                "exit_code": 137,
+            }
+            results = KubernetesResults(
+                key, State.FAILED, "pod_id", "test-namespace", "resource_version", failure_details
+            )
+            executor._change_state(results)
+            assert executor.event_buffer[key] == (
+                State.FAILED,
+                "Pod phase=Failed. Container base (main) state=terminated reason=OOMKilled exit_code=137",
+            )
         finally:
             executor.end()
 

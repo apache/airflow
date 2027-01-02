@@ -58,7 +58,7 @@ spec:
           mountPath: /opt/airflow/config/airflow_local_settings.py
           subPath: airflow_local_settings.py
       terminationMessagePath: /dev/termination-log
-      terminationMessagePolicy: File
+      terminationMessagePolicy: FallbackToLogsOnError
       imagePullPolicy: IfNotPresent
   volumes:
     - name: airflow-logs

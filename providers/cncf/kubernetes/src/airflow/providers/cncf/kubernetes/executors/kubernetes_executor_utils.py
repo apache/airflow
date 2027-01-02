@@ -59,11 +59,20 @@ from airflow.providers.cncf.kubernetes.kubernetes_helper_functions import (
     create_unique_id,
 )
 from airflow.providers.cncf.kubernetes.pod_generator import PodGenerator, workload_to_command_args
-from airflow.providers.cncf.kubernetes.version_compat import AIRFLOW_V_3_0_PLUS, AIRFLOW_V_3_3_PLUS
+from airflow.providers.cncf.kubernetes.version_compat import (
+    AIRFLOW_V_3_0_PLUS,
+    AIRFLOW_V_3_1_PLUS,
+    AIRFLOW_V_3_3_PLUS,
+)
 from airflow.providers.common.compat.sdk import AirflowException, Stats
 from airflow.utils.helpers import prune_dict
 from airflow.utils.log.logging_mixin import LoggingMixin
 from airflow.utils.state import TaskInstanceState
+
+if AIRFLOW_V_3_1_PLUS:
+    from airflow._shared.secrets_masker import redact
+else:
+    from airflow.utils.log.secrets_masker import redact
 
 if hasattr(BaseExecutor, "get_task_key"):
     from airflow.executors.workloads.types import TaskInstanceUuid
@@ -477,6 +486,49 @@ def collect_pod_failure_details(pod: k8s.V1Pod, logger) -> FailureDetails | None
             "pod_reason": getattr(pod.status, "reason", None),
             "pod_message": getattr(pod.status, "message", None),
         }
+
+
+def format_pod_failure_message(failure_details: FailureDetails) -> str:
+    """
+    Missing fields are omitted so a pod with no reason does not render as ``None``.
+
+    The result is redacted with the scheduler secret masker. Secrets registered only
+    inside the worker process are not known to that masker.
+    """
+    parts: list[str] = []
+
+    pod_bits: list[str] = []
+    if pod_status := failure_details.get("pod_status"):
+        pod_bits.append(f"phase={pod_status}")
+    if pod_reason := failure_details.get("pod_reason"):
+        pod_bits.append(f"reason={pod_reason}")
+    if pod_message := failure_details.get("pod_message"):
+        pod_bits.append(f"message={pod_message}")
+    if pod_bits:
+        parts.append("Pod " + " ".join(pod_bits))
+
+    container_bits: list[str] = []
+    container_name = failure_details.get("container_name")
+    container_type = failure_details.get("container_type")
+    if container_name or container_type:
+        label = container_name or "unknown"
+        if container_type:
+            label = f"{label} ({container_type})"
+        container_bits.append(label)
+    if container_state := failure_details.get("container_state"):
+        container_bits.append(f"state={container_state}")
+    if container_reason := failure_details.get("container_reason"):
+        container_bits.append(f"reason={container_reason}")
+    exit_code = failure_details.get("exit_code")
+    if exit_code is not None:
+        container_bits.append(f"exit_code={exit_code}")
+    if container_message := failure_details.get("container_message"):
+        container_bits.append(f"message={container_message}")
+    if container_bits:
+        parts.append("Container " + " ".join(container_bits))
+
+    message = ". ".join(parts) if parts else "Pod failed"
+    return cast("str", redact(message))
 
 
 def _analyze_containers(

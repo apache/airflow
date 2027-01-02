@@ -23,6 +23,23 @@ Kubernetes Executor
 
 The Kubernetes executor runs each task instance in its own pod on a Kubernetes cluster.
 
+When a worker pod fails, KubernetesExecutor records the pod and container termination
+details in the task audit log entry ``state mismatch``. The entry includes the pod
+reason and message, and the container name, reason, exit code, and message, when
+Kubernetes reports them.
+
+The default worker pod templates set ``terminationMessagePolicy: FallbackToLogsOnError``
+on the ``base`` container. If that container exits with an error and its termination
+message file is empty, Kubernetes copies the last portion of the container log into
+the container message. That message is redacted with the scheduler secret masker
+before it is written to the audit log. The masker only knows secrets registered in
+the scheduler process. A secret a task registered with ``mask_secret()`` inside the
+worker is not visible to the scheduler.
+
+A custom ``pod_template_file`` keeps the Kubernetes default of ``File`` unless it sets
+``FallbackToLogsOnError``. Update the custom template to include the last log chunk
+in the audit log.
+
 KubernetesExecutor runs as a process in the Airflow Scheduler. The scheduler itself does
 not necessarily need to be running on Kubernetes, but does need access to a Kubernetes cluster.
 
