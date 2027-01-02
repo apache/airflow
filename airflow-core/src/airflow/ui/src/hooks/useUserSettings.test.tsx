@@ -28,6 +28,7 @@ import {
   CLEAR_PREVENT_RUNNING_TASK_KEY,
   CLEAR_RUN_DEFAULT_OPTIONS_KEY,
   CLEAR_TASK_INSTANCE_DEFAULT_OPTIONS_KEY,
+  DAGS_LIST_DISPLAY_KEY,
   DEFAULT_GRAPH_DIRECTION_KEY,
   DEFAULT_LANDING_PAGE_KEY,
   DEFAULT_MATCH_ANYWHERE_KEY,
@@ -41,6 +42,7 @@ import {
   useClearPreventRunningTaskDefault,
   useClearRunDefaultOptions,
   useClearTaskInstanceDefaultOptions,
+  useDagsListDisplay,
   useDefaultGraphDirection,
   useDefaultLandingPage,
   useDefaultMatchAnywhere,
@@ -198,6 +200,37 @@ describe("useDefaultMatchAnywhere", () => {
 
     expect(result.current[0]).toBe(true);
     expect(JSON.parse(localStorage.getItem(DEFAULT_MATCH_ANYWHERE_KEY) ?? "false")).toBe(true);
+  });
+});
+
+describe("useDagsListDisplay", () => {
+  const mockUseConfig = vi.mocked(useConfig);
+
+  afterEach(() => {
+    mockUseConfig.mockReturnValue(undefined);
+  });
+
+  it("defaults to card", () => {
+    const { result } = renderHook(() => useDagsListDisplay());
+
+    expect(result.current[0]).toBe("card");
+  });
+
+  it("uses the server-side default when nothing is stored", () => {
+    mockUseConfig.mockReturnValue("table");
+    const { result } = renderHook(() => useDagsListDisplay());
+
+    expect(result.current[0]).toBe("table");
+    expect(localStorage.getItem(DAGS_LIST_DISPLAY_KEY)).toBeNull();
+  });
+
+  it("keeps a stored choice over the server-side default", () => {
+    mockUseConfig.mockReturnValue("table");
+    localStorage.setItem(DAGS_LIST_DISPLAY_KEY, JSON.stringify("card"));
+
+    const { result } = renderHook(() => useDagsListDisplay());
+
+    expect(result.current[0]).toBe("card");
   });
 });
 
