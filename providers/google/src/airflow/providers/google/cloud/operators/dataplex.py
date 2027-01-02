@@ -74,6 +74,7 @@ from airflow.providers.google.cloud.links.dataplex import (
     DataplexTasksLink,
 )
 from airflow.providers.google.cloud.operators.cloud_base import GoogleCloudBaseOperator
+from airflow.utils.strings import to_boolean
 
 
 class DataplexCreateTaskOperator(GoogleCloudBaseOperator):
@@ -153,6 +154,9 @@ class DataplexCreateTaskOperator(GoogleCloudBaseOperator):
 
     @property
     def extra_links_params(self) -> dict[str, Any]:
+        # Airflow builds the link from these params after every run, even if none was persisted.
+        if self.validate_only:
+            return {}
         return {
             "lake_id": self.lake_id,
             "task_id": self.dataplex_task_id,
@@ -160,7 +164,10 @@ class DataplexCreateTaskOperator(GoogleCloudBaseOperator):
             "project_id": self.project_id,
         }
 
-    def execute(self, context: Context) -> dict:
+    def execute(self, context: Context) -> dict | None:
+        # A templated value renders to a string, which the request rejects.
+        if isinstance(self.validate_only, str):
+            self.validate_only = to_boolean(self.validate_only)
         hook = DataplexHook(
             gcp_conn_id=self.gcp_conn_id,
             api_version=self.api_version,
@@ -184,6 +191,12 @@ class DataplexCreateTaskOperator(GoogleCloudBaseOperator):
             if not self.asynchronous:
                 self.log.info("Waiting for Dataplex task %s to be created", self.dataplex_task_id)
                 task = hook.wait_for_operation(timeout=self.timeout, operation=operation)
+                if self.validate_only:
+                    self.log.info(
+                        "Request to create Dataplex task %s is valid, nothing was created",
+                        self.dataplex_task_id,
+                    )
+                    return None
                 self.log.info("Task %s created successfully", self.dataplex_task_id)
             else:
                 is_done = operation.done()
@@ -553,13 +566,19 @@ class DataplexCreateLakeOperator(GoogleCloudBaseOperator):
 
     @property
     def extra_links_params(self) -> dict[str, Any]:
+        # Airflow builds the link from these params after every run, even if none was persisted.
+        if self.validate_only:
+            return {}
         return {
             "lake_id": self.lake_id,
             "region": self.region,
             "project_id": self.project_id,
         }
 
-    def execute(self, context: Context) -> dict:
+    def execute(self, context: Context) -> dict | None:
+        # A templated value renders to a string, which the request rejects.
+        if isinstance(self.validate_only, str):
+            self.validate_only = to_boolean(self.validate_only)
         hook = DataplexHook(
             gcp_conn_id=self.gcp_conn_id,
             api_version=self.api_version,
@@ -581,6 +600,11 @@ class DataplexCreateLakeOperator(GoogleCloudBaseOperator):
             if not self.asynchronous:
                 self.log.info("Waiting for Dataplex lake %s to be created", self.lake_id)
                 lake = hook.wait_for_operation(timeout=self.timeout, operation=operation)
+                if self.validate_only:
+                    self.log.info(
+                        "Request to create Dataplex lake %s is valid, nothing was created", self.lake_id
+                    )
+                    return None
                 self.log.info("Lake %s created successfully", self.lake_id)
             else:
                 is_done = operation.done()
