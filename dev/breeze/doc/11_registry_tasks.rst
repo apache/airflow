@@ -133,4 +133,4 @@ Example usage:
 
 -----
 
-Next step: Follow the `Issue tasks <12_issue_tasks.rst>`__ instructions to learn more about issue tasks.
+Next, see `Issue tasks <12_issues_tasks.rst>`__ to learn how to manage GitHub issues with Breeze.

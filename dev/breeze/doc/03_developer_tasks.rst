@@ -792,7 +792,7 @@ Running Breeze with OpenLineage
 
 You can launch an instance of Breeze pre-configured to emit OpenLineage metrics using
 ``breeze start-airflow --integration openlineage``.  This will launch an Airflow API server
-within the Breeze environment as well as containers running a [Marquez](https://marquezproject.ai/)
+within the Breeze environment as well as containers running a `Marquez <https://marquezproject.ai/>`__
 API server.
 
 When you run Airflow Breeze with this integration, in addition to the standard ports

@@ -33,8 +33,8 @@ Those are all of the available release management commands:
 Airflow release commands
 ........................
 
-Running Airflow release commands is part of the release procedure performed by the release managers
-and it is described in detail in `dev <dev/README_RELEASE_AIRFLOW.md>`_ .
+For detailed instructions on running Airflow release commands, see the
+`Airflow release guide <../../README_RELEASE_AIRFLOW.md>`__.
 
 Preparing Airflow distributions
 """"""""""""""""""""""""""
@@ -464,8 +464,8 @@ You can use Breeze to generate a helm chart issue when you release new helm char
 Provider release commands
 .........................
 
-Preparing provider release is part of the release procedure by the release managers
-and it is described in detail in `dev <dev/README_RELEASE_PROVIDERS.md>`_ .
+For detailed instructions on preparing provider releases, see the
+`provider release guide <../../README_RELEASE_PROVIDERS.md>`__.
 
 Preparing provider documentation
 """"""""""""""""""""""""""""""""
@@ -781,7 +781,8 @@ The publishing documentation consists of the following steps:
 
      breeze release-management publish-docs <provider id>
 
-Where ``provider id`` is a short form of provider name.
+Use the provider ID in place of the full package name. For example, use ``amazon`` for
+``apache-airflow-providers-amazon`` or ``apache.beam`` for ``apache-airflow-providers-apache-beam``.
 
 .. code-block:: bash
 
@@ -805,9 +806,6 @@ while publishing the documentation.
 .. code-block:: bash
 
      breeze release-management publish-docs --airflow-site-directory
-
-You can also use shorthand names as arguments instead of using the full names
-for Airflow providers. To find the short hand names, follow the instructions in :ref:`generating_short_form_names`.
 
 The flag ``--airflow-site-directory`` takes the path of the cloned ``airflow-site``. The command will
 not proceed if this is an invalid path.

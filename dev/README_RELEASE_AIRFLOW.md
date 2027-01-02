@@ -1569,7 +1569,7 @@ that the Airflow works as you expected.
 
 Breeze also allows you to easily build and install pre-release candidates including providers by following
 simple instructions described in
-[Manually testing release candidate packages](https://github.com/apache/airflow/blob/main/contributing-docs/testing/testing-packages.rst)
+[Manually testing release candidate packages](../contributing-docs/testing/testing_packages.rst).
 
 # Publish the final Apache Airflow release
 
