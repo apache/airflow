@@ -64,9 +64,8 @@ def header_accept_json_or_ndjson_depends(
         return Mimetype.ANY
     if accept.startswith(Mimetype.JSON):
         return Mimetype.JSON
-    if accept.startswith(Mimetype.NDJSON) or accept.startswith(Mimetype.ANY):
+    if accept.startswith(Mimetype.NDJSON):
         return Mimetype.NDJSON
-
     raise HTTPException(
         status_code=status.HTTP_406_NOT_ACCEPTABLE,
         detail="Only application/json or application/x-ndjson is supported",
