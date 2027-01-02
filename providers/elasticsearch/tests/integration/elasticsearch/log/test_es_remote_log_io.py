@@ -189,3 +189,118 @@ class TestElasticsearchRemoteLogIOIntegration:
         _, log_messages = self.elasticsearch_io.read("", _MockTI(id=try_ids[reader]))
 
         assert sorted(json.loads(message)["event"] for message in log_messages) == sorted(expected)
+
+    def _write_watcher_log(self, tmp_path, relative_path, *lines, trigger_id=5):
+        log_file = tmp_path / relative_path
+        log_file.parent.mkdir(parents=True, exist_ok=True)
+        log_file.write_text(
+            "".join(
+                json.dumps({"timestamp": ts, "event": event, "level": "info", "trigger_id": trigger_id})
+                + "\n"
+                for ts, event in lines
+            )
+        )
+        return relative_path
+
+    def _read_watcher_events(self, relative_path):
+        _, log_messages = self.elasticsearch_io.read(relative_path, None)
+        if not log_messages:
+            return []
+        [log] = log_messages
+        return [json.loads(line)["event"] for line in log.splitlines()]
+
+    @pytest.fixture
+    def no_expensive_queries(self):
+        """Turn off ``search.allow_expensive_queries``, which refuses prefix, wildcard and regexp queries."""
+        cluster = self.elasticsearch_io.client.cluster
+        cluster.put_settings(transient={"search.allow_expensive_queries": False})
+        yield
+        cluster.put_settings(transient={"search.allow_expensive_queries": None})
+
+    @pytest.mark.parametrize(
+        "expensive_queries", [True, False], ids=["expensive-queries", "no-expensive-queries"]
+    )
+    @pytest.mark.parametrize("log_id_type", [None, "keyword"], ids=["dynamic-mapping", "log-id-keyword"])
+    def test_asset_watcher_log_upload_and_read(self, request, tmp_path, ti, log_id_type, expensive_queries):
+        """An asset watcher's files, with no task instance, are stored and read back by trigger id."""
+        if not expensive_queries:
+            request.getfixturevalue("no_expensive_queries")
+        if log_id_type:
+            self.elasticsearch_io.client.indices.create(
+                index=self.target_index, mappings={"properties": {"log_id": {"type": log_id_type}}}
+            )
+        job_2 = "triggers/trigger_id=5/triggerer_job_id=2"
+        job_4 = "triggers/trigger_id=5/triggerer_job_id=4"
+        rotated = self._write_watcher_log(
+            tmp_path,
+            f"{job_2}/rotated/trigger.log",
+            ("2026-11-16T10:00:00.000001Z", "a"),
+            ("2026-11-16T10:00:00.000002Z", "b"),
+        )
+        live = self._write_watcher_log(tmp_path, f"{job_2}/trigger.log", ("2026-11-16T10:00:01Z", "c"))
+        moved = self._write_watcher_log(tmp_path, f"{job_4}/trigger.log", ("2026-11-16T11:00:00Z", "d"))
+        # A triggerer without a job names its directory after its supervisor's id, which is not a number.
+        no_job = "triggers/trigger_id=5/triggerer_job_id=0f8e8b5c-2d4a-4c1e-9b7a-3e6f1d2c4b5a"
+        jobless = self._write_watcher_log(tmp_path, f"{no_job}/trigger.log", ("2026-11-16T12:00:00Z", "e"))
+        # Another watcher whose id starts with the same digit, and a deferred task's trigger, whose lines can
+        # carry a trigger_id and a triggerer job id too but belong to the task's log.
+        other = self._write_watcher_log(
+            tmp_path,
+            "triggers/trigger_id=50/triggerer_job_id=2/trigger.log",
+            ("2026-11-16T10:00:00Z", "x"),
+            trigger_id=50,
+        )
+        task_log = tmp_path / "task.log"
+        task_log.write_text(
+            json.dumps(
+                {"timestamp": "2026-11-16T10:00:00Z", "event": "t", "trigger_id": 5, "triggerer_job_id": 2}
+            )
+            + "\n"
+        )
+
+        # The job-less triggerer's file last, once the index has mapped triggerer_job_id as a number.
+        for path in (rotated, live, moved, other, jobless):
+            self.elasticsearch_io.upload(path, None)
+        self.elasticsearch_io.upload(task_log, ti)
+        # Sent again, as core does for a file a stopped triggerer left: replaces, does not add.
+        self.elasticsearch_io.upload(live, None)
+        self.elasticsearch_io.upload(rotated, None)
+        self.elasticsearch_io.client.indices.refresh(index=self.target_index)
+
+        assert self._read_watcher_events(f"{job_2}/") == ["a", "b", "c"]
+        assert self._read_watcher_events(f"{job_4}/") == ["d"]
+        assert self._read_watcher_events(f"{no_job}/") == ["e"]
+        assert self._read_watcher_events("triggers/trigger_id=5/") == ["a", "b", "c", "d", "e"]
+        assert self._read_watcher_events("triggers/trigger_id=6/") == []
+        assert self.elasticsearch_io.client.count(index=self.target_index)["count"] == 7
+
+    def test_asset_watcher_logs_of_any_asset_names_are_stored(self, tmp_path):
+        """
+        Asset names don't become fields of the index, which task logs share.
+
+        As a map, ``orders`` would be text for one watcher and an object for a watcher of ``orders.daily``, so the
+        second one's lines would be refused, and many names would use up the index's limit of 1,000 fields.
+        """
+        watchers = {
+            5: {"orders": "s3://bucket/orders"},
+            6: {"orders.daily": "s3://bucket/orders/daily"},
+            7: {f"asset_{n}": f"s3://bucket/{n}" for n in range(600)},
+        }
+        for trigger_id, assets in watchers.items():
+            path = f"triggers/trigger_id={trigger_id}/triggerer_job_id=2/trigger.log"
+            line = {"timestamp": "2026-11-16T10:00:00Z", "event": "polling", "trigger_id": trigger_id}
+            (tmp_path / path).parent.mkdir(parents=True)
+            (tmp_path / path).write_text(json.dumps({**line, "watched_assets": assets}) + "\n")
+            self.elasticsearch_io.upload(path, None)
+        self.elasticsearch_io.client.indices.refresh(index=self.target_index)
+
+        for trigger_id, assets in watchers.items():
+            _, [log] = self.elasticsearch_io.read(f"triggers/trigger_id={trigger_id}/", None)
+            assert json.loads(log)["watched_assets"] == assets
+        mapping = self.elasticsearch_io.client.indices.get_mapping(index=self.target_index)
+        [properties] = [index["mappings"]["properties"] for index in mapping.values()]
+        assert set(properties["watched_assets"]["properties"]) == {"name", "uri"}
+
+    def test_asset_watcher_log_read_before_any_upload(self):
+        """Nothing stored yet, not even the index: no lines, not an error."""
+        assert self.elasticsearch_io.read("triggers/trigger_id=5/triggerer_job_id=2/", None) == ([], [])

@@ -338,6 +338,51 @@ A document using all recognized fields:
       "host": "worker-01"
     }
 
+.. _elasticsearch-asset-watcher-logs:
+
+Asset watcher logs
+''''''''''''''''''
+
+On Airflow 3.5.0 or above, each asset watcher logs to its own file on the triggerer, and the file is sent to
+remote logging when the watcher leaves the triggerer, when the triggerer stops, and as each older part is moved
+aside by ``[triggerer] watcher_log_max_bytes``. An asset watcher has no task instance, so with ``write_to_es``
+its lines are stored by trigger instead, in the same ``target_index``, with these extra fields:
+
+``trigger_id``
+    The id of the watcher's trigger. Every watcher line carries it.
+
+``watcher_trigger_id``
+    The id of the watcher's trigger too, but only on a watcher's own lines, as a deferred task's trigger can log
+    a ``trigger_id`` as well. A watcher's lines from all of its triggerers are read by it.
+
+``triggerer_job_id``
+    The id of the triggerer job that ran the watcher. A watcher that moves to another triggerer has lines
+    under each.
+
+``triggerer_supervisor_id``
+    Instead of ``triggerer_job_id``, for a triggerer that runs without a job: the id (a UUID) of its
+    supervisor. A separate field, so that ``triggerer_job_id`` only ever holds numbers.
+
+``watched_assets``
+    The assets the watcher watches. Airflow writes it as a map of asset name to URI; it is stored as a list of
+    ``name`` and ``uri`` pairs, so that asset names don't become fields of the index, and read back as the map.
+
+``log_id`` is ``triggers/trigger_id=<trigger id>/triggerer_job_id=<triggerer id>``, and ``offset`` is the
+line's time in nanoseconds since the epoch, so lines from several files sort together. Each line is stored
+under an id made from its content, so a file sent again replaces its earlier copy instead of being stored
+twice. Once a file is stored, Airflow empties it, or removes it with ``[logging] delete_local_logs``.
+
+``GET /api/v2/triggers/{trigger_id}/logs`` reads the newest ``tail_lines`` lines of a watcher from
+``index_patterns``, for each triggerer that ran it, as they were written. An ``index_patterns_callable`` is
+called with ``None`` for them, as there is no task instance. With ``write_stdout``, the same fields are written
+to stdout for a log shipper to forward, and the file counts as stored once written there.
+
+A watcher's lines are found by its trigger id and triggerer ids alone, and every Airflow installation numbers
+those from 1. Installations that store logs in the same indices, as they do with the default ``target_index``
+and ``index_patterns``, therefore show each other's watcher lines: trigger 1's logs in one installation include
+the lines of trigger 1 in the other. To keep them apart, give each installation its own ``target_index``, and
+set ``index_patterns`` (or ``index_patterns_callable``) to match only that index.
+
 .. _log-link-elasticsearch:
 
 Elasticsearch External Link
