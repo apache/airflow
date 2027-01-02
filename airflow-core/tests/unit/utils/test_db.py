@@ -20,6 +20,7 @@ from __future__ import annotations
 import logging
 import os
 import re
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext, redirect_stdout
 from io import StringIO
 
@@ -30,8 +31,8 @@ from alembic.config import Config
 from alembic.migration import MigrationContext
 from alembic.runtime.environment import EnvironmentContext
 from alembic.script import ScriptDirectory
-from sqlalchemy import Column, Integer, MetaData, String, Table, delete, select, text
-from sqlalchemy.orm import declarative_base
+from sqlalchemy import Column, Integer, MetaData, String, Table, delete, exc, select, text
+from sqlalchemy.orm import Session, declarative_base
 
 from airflow import settings
 from airflow.models import Base as airflow_base
@@ -43,6 +44,7 @@ from airflow.utils.db import (
     _get_alembic_config,
     _get_current_revision,
     _normalize_mysql_server_default,
+    _run_upgradedb,
     check_migrations,
     check_team_names_can_be_lower_cased,
     compare_server_default,
@@ -519,6 +521,67 @@ def test_postgres_migration_lock_does_not_block_create_index_concurrently():
         finally:
             ddl.execute(text("RESET statement_timeout"))
             ddl.execute(text(f"DROP TABLE IF EXISTS {table}"))
+
+
+@pytest.mark.backend("postgres")
+def test_postgres_global_lock_timeout_is_in_seconds():
+    with settings.get_engine().connect() as conn:
+        session = Session(bind=conn)
+        with create_global_lock(session=session, lock=DBLocks.MIGRATIONS, lock_timeout=1800):
+            assert conn.execute(text("SHOW lock_timeout")).scalar() == "30min"
+
+
+@pytest.mark.backend("postgres")
+def test_postgres_global_lock_timeout_raises_could_not_acquire():
+    lock_id = int(DBLocks.MIGRATIONS.value)
+    with settings.get_engine().connect().execution_options(isolation_level="AUTOCOMMIT") as holder:
+        holder.execute(text(f"SELECT pg_advisory_lock({lock_id})"))
+        try:
+            with create_session() as session:
+                with pytest.raises(
+                    RuntimeError,
+                    match="Could not acquire PostgreSQL advisory lock 'airflow_MIGRATIONS' within 1s",
+                ) as ctx:
+                    with create_global_lock(session=session, lock=DBLocks.MIGRATIONS, lock_timeout=1):
+                        pass
+            assert isinstance(ctx.value.__cause__, exc.OperationalError)
+            assert "lock timeout" in str(ctx.value.__cause__)
+        finally:
+            holder.execute(text(f"SELECT pg_advisory_unlock({lock_id})"))
+
+
+@pytest.mark.backend("postgres")
+def test_postgres_migration_waiting_for_lock_does_not_block_holder_ddl(mocker):
+    """A run waiting for the migration lock must not keep the tables its checks read locked."""
+    mocker.patch("alembic.command.upgrade", autospec=True)
+    mocker.patch("airflow.utils.db._get_current_revision", autospec=True, return_value="current")
+    mocker.patch("airflow.utils.db._configured_alembic_environment", autospec=True)
+    mocker.patch("airflow.utils.db._single_connection_pool", autospec=True, return_value=nullcontext())
+    mocker.patch("airflow.utils.db.add_default_pool_if_not_exists", autospec=True)
+    mocker.patch("airflow.utils.db.synchronize_log_template", autospec=True)
+    engine = settings.get_engine()
+    table = "test_migration_lock_read"
+    lock_id = int(DBLocks.MIGRATIONS.value)
+    with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as holder:
+        holder.execute(text(f"DROP TABLE IF EXISTS {table}"))
+        holder.execute(text(f"CREATE TABLE {table} (id INTEGER)"))
+        holder.execute(text(f"SELECT pg_advisory_lock({lock_id})"))
+        waiter_session = Session(bind=engine)
+        # Like upgradedb()'s checks, which read team and alembic_version before the lock.
+        waiter_session.execute(text(f"SELECT * FROM {table}"))
+        waiter = ThreadPoolExecutor(max_workers=1)
+        try:
+            waiting = waiter.submit(_run_upgradedb, mocker.Mock(spec=Config), None, waiter_session)
+            # The lock holder's migration; fails with a statement timeout if the waiter blocks it.
+            holder.execute(text("SET statement_timeout = '10s'"))
+            holder.execute(text(f"ALTER TABLE {table} ADD COLUMN name TEXT"))
+        finally:
+            holder.execute(text("RESET statement_timeout"))
+            holder.execute(text(f"SELECT pg_advisory_unlock({lock_id})"))
+            waiter.shutdown(wait=True)
+            waiter_session.close()
+            holder.execute(text(f"DROP TABLE IF EXISTS {table}"))
+        waiting.result()
 
 
 class TestAutocommitEngineForMySQL:
