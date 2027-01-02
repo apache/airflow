@@ -445,7 +445,8 @@ def format_trigger_error(exc: list[str] | None) -> str:
 @attrs.define
 class _TriggerFailures:
     consecutive: int = 0
-    # When the trigger was last (re-)created, on the monotonic clock; None until it is running again.
+    # When the trigger was last (re-)created, or last failed if it kept running, on the monotonic clock;
+    # None until it is running again.
     started_at: float | None = None
 
 
@@ -455,7 +456,8 @@ class TriggerFailureTracker:
     Count the failures of each trigger since it last recovered, for the triggers assigned to this triggerer.
 
     A trigger recovers when it fires an event, or once it has stayed up for ``recovery_uptime`` seconds
-    since it was last (re-)created. Only triggers that failed since they last recovered are tracked.
+    since it was last (re-)created, or since it last failed if it kept running. Only triggers that failed
+    since they last recovered are tracked.
     """
 
     recovery_uptime: float = TRIGGER_RECOVERY_UPTIME
@@ -960,6 +962,13 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
                 self.finalize_trigger_log(id)
 
             self.check_for_unhandled_triggers(msg.running_ids)
+
+            if msg.failures:
+                # A watcher whose event can't be encoded fails but keeps running, so it is never re-created.
+                self.failure_tracker.record_started(
+                    (trigger_id for trigger_id, _ in msg.failures if trigger_id in self.running_triggers),
+                    self.clock(),
+                )
 
             # Drain the persist confirmations accumulated since the last sync.
             events_persisted: list[int] = []

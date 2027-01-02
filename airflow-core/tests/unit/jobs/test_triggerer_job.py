@@ -7927,6 +7927,34 @@ class TestTriggerFailureRecording:
 
         assert supervisor.failure_tracker.pop_recovered(triggerer_clock.return_value) == {}
 
+    def test_only_a_trigger_still_running_after_its_failure_recovers_without_a_restart(
+        self, supervisor, mocker, triggerer_clock
+    ):
+        clear = mocker.patch.object(Trigger, "clear_recorded_failures", autospec=True)
+        still_running, finished, lost_by_the_runner = 1, 2, 3
+        trigger_ids = (still_running, finished, lost_by_the_runner)
+        for trigger_id in trigger_ids:
+            self._start(supervisor, trigger_id)
+
+        triggerer_clock.return_value = failed_at = 50
+        supervisor._handle_request(
+            messages.TriggerStateChanges(
+                failures=[(trigger_id, ["TypeError: cannot encode\n"]) for trigger_id in trigger_ids],
+                finished=[finished],
+                running_ids={still_running},
+            ),
+            log=MagicMock(spec=FilteringBoundLogger),
+            req_id=2,
+        )
+
+        triggerer_clock.return_value = failed_at + TRIGGER_RECOVERY_UPTIME - 1
+        supervisor.handle_recovered_triggers()
+        clear.assert_not_called()
+
+        triggerer_clock.return_value = failed_at + TRIGGER_RECOVERY_UPTIME
+        supervisor.handle_recovered_triggers()
+        clear.assert_called_once_with({still_running}, triggerer_id=None)
+
     def test_a_crash_after_staying_up_starts_a_new_count(self, supervisor, mocker, triggerer_clock):
         submit = mocker.patch.object(Trigger, "submit_failure", autospec=True)
         supervisor.failure_tracker.continue_from(1, 5)
