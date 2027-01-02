@@ -21,7 +21,6 @@ from __future__ import annotations
 
 from collections.abc import Collection, Iterable, Iterator, Sequence
 from dataclasses import dataclass
-from datetime import date
 from functools import cached_property
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -29,6 +28,13 @@ from airflow.providers.common.compat.sdk import AirflowSkipException, BaseOperat
 from airflow.providers.common.sql.hooks.handlers import fetch_all_handler
 from airflow.providers.databricks.exceptions import DatabricksDeltaTableError
 from airflow.providers.databricks.hooks.databricks_sql import DatabricksSqlHook
+from airflow.providers.databricks.utils.delta_table import (
+    DEFAULT_IGNORED_OPERATIONS,
+    HistoryEntry,
+    quote_identifier,
+    read_delta_history,
+    row_to_dict,
+)
 from airflow.providers.databricks.utils.query_tags import build_query_tags
 
 if TYPE_CHECKING:
@@ -38,8 +44,6 @@ if TYPE_CHECKING:
 
 CHECKPOINT_KEY_EXTRA = "databricks_delta_checkpoint_key"
 """Asset event ``extra`` key that marks an event as a checkpoint written by this producer."""
-
-DEFAULT_IGNORED_OPERATIONS = ("OPTIMIZE", "VACUUM START", "VACUUM END")
 
 _EVENT_PAGE_SIZE = 100
 
@@ -54,31 +58,12 @@ class DeltaCheckpoint:
     table_id: str | None
 
 
-@dataclass(frozen=True)
-class _HistoryEntry:
-    version: int
-    operation: str | None
-    timestamp: str | None
-
-
-def _quote_identifier(part: str) -> str:
-    return "`" + part.replace("`", "``") + "`"
-
-
 def _as_list(value: Any) -> list[Any]:
     if value is None:
         return []
     if isinstance(value, (list, tuple)):
         return list(value)
     return [value]
-
-
-def _row_to_dict(row: Any) -> dict[str, Any]:
-    if hasattr(row, "_asdict"):
-        return row._asdict()
-    if hasattr(row, "asDict"):
-        return row.asDict()
-    return dict(row)
 
 
 class DatabricksDeltaTableVersionProducerOperator(BaseOperator):
@@ -211,7 +196,7 @@ class DatabricksDeltaTableVersionProducerOperator(BaseOperator):
     @cached_property
     def table_name(self) -> str:
         t = self.unity_table
-        return ".".join(_quote_identifier(p) for p in (t.catalog, t.schema, t.table))
+        return ".".join(quote_identifier(p) for p in (t.catalog, t.schema, t.table))
 
     @cached_property
     def hook(self) -> DatabricksSqlHook:
@@ -359,7 +344,7 @@ class DatabricksDeltaTableVersionProducerOperator(BaseOperator):
         rows = self.hook.run(f"DESCRIBE DETAIL {self.table_name}", handler=fetch_all_handler)
         if not rows:
             raise DatabricksDeltaTableError(f"DESCRIBE DETAIL returned no rows for {self.table_name}.")
-        detail = _row_to_dict(rows[0])
+        detail = row_to_dict(rows[0])
         table_format = detail.get("format")
         if table_format is not None and str(table_format).lower() != "delta":
             raise DatabricksDeltaTableError(
@@ -368,26 +353,10 @@ class DatabricksDeltaTableVersionProducerOperator(BaseOperator):
         table_id = detail.get("id")
         return str(table_id) if table_id is not None else None
 
-    def _read_history(self, *, limit: int) -> list[_HistoryEntry]:
-        rows = self.hook.run(
-            f"DESCRIBE HISTORY {self.table_name} LIMIT {int(limit)}", handler=fetch_all_handler
-        )
-        entries = []
-        for row in rows or []:
-            data = _row_to_dict(row)
-            timestamp = data.get("timestamp")
-            entries.append(
-                _HistoryEntry(
-                    version=int(data["version"]),
-                    operation=data.get("operation"),
-                    timestamp=timestamp.isoformat()
-                    if isinstance(timestamp, date)
-                    else (str(timestamp) if timestamp is not None else None),
-                )
-            )
-        return sorted(entries, key=lambda e: e.version, reverse=True)
+    def _read_history(self, *, limit: int) -> list[HistoryEntry]:
+        return read_delta_history(self.hook, self.table_name, limit=limit)
 
-    def _find_newest_relevant_commit(self, head: _HistoryEntry, previous: int) -> _HistoryEntry | None:
+    def _find_newest_relevant_commit(self, head: HistoryEntry, previous: int) -> HistoryEntry | None:
         """
         Newest non-ignored commit in ``(previous, head.version]``.
 
@@ -425,14 +394,14 @@ class DatabricksDeltaTableVersionProducerOperator(BaseOperator):
                 return entry
         return None
 
-    def _is_ignored(self, entry: _HistoryEntry) -> bool:
+    def _is_ignored(self, entry: HistoryEntry) -> bool:
         return entry.operation is not None and entry.operation.casefold() in self._ignored
 
     def _build_extra(
         self,
         *,
-        head: _HistoryEntry,
-        operation_entry: _HistoryEntry,
+        head: HistoryEntry,
+        operation_entry: HistoryEntry,
         table_id: str | None,
         previous: int | None,
         change: ChangeKind,
