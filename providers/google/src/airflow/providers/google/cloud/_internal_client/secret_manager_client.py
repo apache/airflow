@@ -97,3 +97,25 @@ class _SecretManagerClient(LoggingMixin):
                 secret_id,
             )
             return None
+
+    def set_secret(self, secret_id: str, secret_value: str, project_id: str) -> None:
+        """
+        Create or add a new version of a secret in Google Cloud Secret Manager.
+
+        :param secret_id: Secret Key
+        :param secret_value: Secret Value
+        :param project_id: Project ID
+        """
+        parent = self.client.secret_path(project_id, secret_id)
+        payload = {"data": secret_value.encode("UTF-8")}
+        try:
+            self.client.add_secret_version(request={"parent": parent, "payload": payload})
+        except NotFound:
+            self.client.create_secret(
+                request={
+                    "parent": f"projects/{project_id}",
+                    "secret_id": secret_id,
+                    "secret": {"replication": {"automatic": {}}},
+                }
+            )
+            self.client.add_secret_version(request={"parent": parent, "payload": payload})
