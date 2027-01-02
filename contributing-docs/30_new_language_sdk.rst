@@ -561,10 +561,12 @@ in its own language they are *not applicable* (``n/a``) rather than unsupported.
     See `ADR-0023 <https://github.com/apache/airflow/blob/main/airflow-core/adr/lang-sdk/0023-setup-and-teardown-across-lang-sdks.md>`__.
 
 ``if-else-branching`` (SHOULD †)
-    A task can decide between two downstream paths and skip the one not taken.
+    A task can decide between two downstream paths and skip the one not taken. The deciding task is
+    the condition, which writes ``_can_skip_downstream`` and no ``_operator_name``.
 
 ``switch-case-branching`` (SHOULD †)
-    A task can pick one of several downstream paths and skip the others.
+    A task can pick one of several downstream paths and skip the others. The deciding task is the
+    switch, which writes ``_can_skip_downstream`` and no ``_operator_name``.
 
 ``trigger-dag-run`` (MAY †)
     A Dag definition can declare a task that triggers a run of another Dag, like
@@ -574,7 +576,8 @@ in its own language they are *not applicable* (``n/a``) rather than unsupported.
     One artifact can generate several Dags from code, for example in a loop.
 
 ``human-in-the-loop`` (MAY †)
-    A Dag definition can declare a task that waits for human input.
+    A Dag definition can declare a task that waits for human input. ``dag-result`` says what an
+    approval that can skip tasks must write to be a Dag result.
 
 ``task-test`` (SHOULD †)
     The SDK provides a documented way to run one task of a Dag definition locally the way Airflow
@@ -639,9 +642,12 @@ the other, so each one is declared once per mode. In a Dag definition the tier a
     later. A runtime treats an absent flag as false, and sets ``SetXCom.dag_result`` on the
     XComs it pushes for a task that returns the Dag result. In a Dag definition the SDK also
     emits ``returns_dag_result`` on the task, which must not be a loop member and must push
-    an XCom. The Dag processor rejects a result task that has ``do_xcom_push`` off or is
-    inside a loop. It does not refuse a condition or a switch, so an SDK should refuse one as
-    a result task when the Dag is declared; ADR-0024 decision 6 says why.
+    an XCom. The Dag processor rejects a result task that has ``do_xcom_push`` off, is inside
+    a loop, or is a condition or a switch. It counts a result task that sets
+    ``_can_skip_downstream`` as a condition or a switch, unless the task also has an
+    ``_operator_name`` that differs from its ``task_type``, as TypeScript's ``approval()``
+    does. An SDK should also refuse a condition or a switch as a result task when the Dag is
+    declared; ADR-0024 decision 6 says why.
 
 Compatibility matrix
 ~~~~~~~~~~~~~~~~~~~~

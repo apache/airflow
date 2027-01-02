@@ -23,12 +23,7 @@ from airflow.dag_processing.dag_result_checks import check_dag_result_tasks
 from airflow.sdk import DAG, BaseOperator, result, task
 from airflow.serialization.serialized_objects import DagSerialization
 
-from unit.dag_processing.dag_result_helpers import serialize_result_dag
-
-
-def _set_task_field(data: dict, task_id: str, key: str, value) -> None:
-    task = next(task for task in data["dag"]["tasks"] if task["__var"]["task_id"] == task_id)
-    task["__var"][key] = value
+from unit.dag_processing.dag_result_helpers import read_go_dag, serialize_result_dag, set_task_field
 
 
 def _check(data: dict) -> None:
@@ -43,7 +38,7 @@ def test_a_result_task_that_pushes_its_return_value_passes():
 
 def test_a_result_task_that_does_not_push_is_refused():
     data = serialize_result_dag()
-    _set_task_field(data, "total", "do_xcom_push", False)
+    set_task_field(data, "total", "do_xcom_push", False)
 
     with pytest.raises(ValueError, match="Task 'total' is a Dag result but sets do_xcom_push to false"):
         _check(data)
@@ -80,3 +75,34 @@ def test_a_mapped_result_task_is_judged_by_its_partial_arguments(task_args, refu
             _check(data)
     else:
         _check(data)
+
+
+@pytest.mark.parametrize(
+    ("dag_id", "task_id"),
+    [
+        pytest.param("conformance_branch", "gate", id="condition"),
+        pytest.param("conformance_switch", "pick", id="switch"),
+    ],
+)
+def test_a_condition_or_a_switch_is_refused_only_as_a_result(dag_id, task_id):
+    _check(read_go_dag(dag_id))
+
+    with pytest.raises(
+        ValueError, match=f"Task '{task_id}' is a condition or a switch and cannot be a Dag result"
+    ):
+        _check(read_go_dag(dag_id, result_task_id=task_id))
+
+
+def test_a_task_a_condition_chooses_can_be_a_result():
+    _check(read_go_dag("conformance_branch", result_task_id="load"))
+
+
+def test_an_approval_can_be_a_result():
+    """The TypeScript SDK's ``approval()`` skips tasks as a condition does, but names the operator it mirrors."""
+    data = serialize_result_dag()
+    set_task_field(data, "total", "task_type", "TypeScriptOperator")
+    set_task_field(data, "total", "_task_module", "airflow.sdk.coordinators.node")
+    set_task_field(data, "total", "_operator_name", "ApprovalOperator")
+    set_task_field(data, "total", "_can_skip_downstream", True)
+
+    _check(data)
