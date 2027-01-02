@@ -22,7 +22,7 @@ from pathlib import Path
 from unittest import mock
 
 import pytest
-from hdfs import HdfsError
+from hdfs import HdfsError, InsecureClient
 
 from airflow.providers.apache.hdfs.hooks.webhdfs import WebHDFSHook
 from airflow.providers.apache.hdfs.log.hdfs_task_handler import HdfsRemoteLogIO, HdfsTaskHandler
@@ -297,6 +297,7 @@ class TestHdfsTaskHandler:
         expected_remote_loc = os.path.join(self.hdfs_task_handler.io.remote_base, str(relative_path))
 
         self.hdfs_task_handler.io.hook = mock.MagicMock(spec=WebHDFSHook)
+        self.hdfs_task_handler.io.hook.check_for_path.return_value = False
         self.hdfs_task_handler.io.upload(absolute_path, ti)
         self.hdfs_task_handler.io.hook.load_file.assert_called_once_with(test_file, expected_remote_loc)
         assert not test_file.exists()
@@ -309,6 +310,7 @@ class TestHdfsTaskHandler:
         relative_path = "relative.log"
         expected_remote_loc = os.path.join(self.hdfs_task_handler.io.remote_base, relative_path)
         self.hdfs_task_handler.io.hook = mock.MagicMock(spec=WebHDFSHook)
+        self.hdfs_task_handler.io.hook.check_for_path.return_value = False
         self.hdfs_task_handler.io.upload(relative_path, ti)
         self.hdfs_task_handler.io.hook.load_file.assert_called_once_with(test_file, expected_remote_loc)
         assert not test_file.exists()
@@ -360,11 +362,82 @@ class TestHdfsTaskHandler:
         handler.log.info("test")
         handler.local_base = local_log_dir
         with mock.patch.object(handler.io, "hook", autospec=True) as mock_hook:
+            mock_hook.check_for_path.return_value = False
             mock_hook.load_file.return_value = None
             handler.set_context(ti)
             assert handler.upload_on_close
             handler.close()
         assert os.path.exists(handler.handler.baseFilename) == expected_existence_of_local_copy
+
+    @pytest.mark.parametrize("delete_local_copy", [False, True])
+    def test_upload_appends_when_remote_file_exists(self, tmp_path, delete_local_copy):
+        stored: dict[str, bytes] = {}
+        hook = mock.MagicMock(spec=WebHDFSHook)
+        conn = mock.MagicMock(spec=InsecureClient)
+        hook.get_conn.return_value = conn
+        hook.check_for_path.side_effect = lambda p: p in stored
+
+        def fake_load_file(source, destination, **_kwargs):
+            stored[destination] = Path(source).read_bytes()
+
+        def fake_write(hdfs_path, data=None, append=False, **_kwargs):
+            payload = data.read() if hasattr(data, "read") else data
+            if append:
+                assert hdfs_path in stored
+                stored[hdfs_path] += payload
+            else:
+                stored[hdfs_path] = payload
+
+        hook.load_file.side_effect = fake_load_file
+        conn.write.side_effect = fake_write
+
+        io = HdfsRemoteLogIO(
+            remote_base="/remote/log/location",
+            base_log_folder=tmp_path,
+            delete_local_copy=delete_local_copy,
+        )
+        io.hook = hook
+
+        log_file = tmp_path / "triggers" / "1.log"
+        log_file.parent.mkdir(parents=True)
+        expected_remote = "/remote/log/location/triggers/1.log"
+
+        log_file.write_text("first trigger line\n")
+        io.upload("triggers/1.log")
+        assert stored[expected_remote] == b"first trigger line\n"
+        if delete_local_copy:
+            assert not log_file.exists()
+            log_file.parent.mkdir(parents=True, exist_ok=True)
+        else:
+            assert log_file.read_text() == ""
+
+        with log_file.open("a") as f:
+            f.write("second trigger line\n")
+        io.upload("triggers/1.log")
+
+        assert stored[expected_remote] == b"first trigger line\nsecond trigger line\n"
+        hook.load_file.assert_called_once_with(log_file, expected_remote)
+        conn.write.assert_called_once()
+        assert conn.write.call_args.args == (expected_remote,)
+        assert conn.write.call_args.kwargs["append"] is True
+
+    def test_upload_skips_append_when_local_file_is_empty(self, tmp_path):
+        hook = mock.MagicMock(spec=WebHDFSHook)
+        hook.check_for_path.return_value = True
+
+        io = HdfsRemoteLogIO(
+            remote_base="/remote/log/location",
+            base_log_folder=tmp_path,
+            delete_local_copy=False,
+        )
+        io.hook = hook
+
+        log_file = tmp_path / "empty.log"
+        log_file.write_text("")
+        io.upload("empty.log")
+
+        hook.load_file.assert_not_called()
+        hook.get_conn.return_value.write.assert_not_called()
 
 
 def test_upload_delete_local_copy_preserves_sibling_attempt_logs(tmp_path):
@@ -377,6 +450,7 @@ def test_upload_delete_local_copy_preserves_sibling_attempt_logs(tmp_path):
     attempt2.write_text("try 2")
 
     hook_mock = mock.create_autospec(WebHDFSHook, instance=True)
+    hook_mock.check_for_path.return_value = False
     subject = HdfsRemoteLogIO(
         remote_base="/remote/logs",
         base_log_folder=tmp_path,
@@ -401,6 +475,7 @@ def test_upload_delete_local_copy_removes_empty_parent_and_keeps_base_folder(tmp
     root_log.write_text("root try 1")
 
     hook_mock = mock.create_autospec(WebHDFSHook, instance=True)
+    hook_mock.check_for_path.return_value = False
     subject = HdfsRemoteLogIO(
         remote_base="/remote/logs",
         base_log_folder=tmp_path,
