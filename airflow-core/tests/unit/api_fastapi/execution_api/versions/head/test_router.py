@@ -17,6 +17,7 @@
 
 from __future__ import annotations
 
+from unittest import mock
 from unittest.mock import AsyncMock
 
 import pytest
@@ -27,7 +28,13 @@ from jwt import ExpiredSignatureError
 
 from airflow.api_fastapi.auth.tokens import JWTGenerator, JWTValidator
 from airflow.api_fastapi.execution_api.app import JWTReissueMiddleware, lifespan
-from airflow.api_fastapi.execution_api.security import _jwt_bearer, require_auth
+from airflow.api_fastapi.execution_api.security import ASSET_WATCHER_ID, _jwt_bearer, require_auth
+from airflow.executors.workloads.callback import CallbackFetchMethod
+from airflow.models.callback import ExecutorCallback
+from airflow.sdk.definitions.callback import SyncCallback
+from airflow.utils.state import CallbackState, State, TaskInstanceState
+
+from tests_common.test_utils.db import clear_db_callbacks
 
 
 @pytest.fixture
@@ -35,6 +42,38 @@ def jwt_bearer_client(client, exec_app, monkeypatch):
     """Test client that exercises JWTBearer so request.scope is populated for the middleware."""
     monkeypatch.delitem(exec_app.dependency_overrides, require_auth)
     return client
+
+
+def sync_callback():
+    """Empty (sync) callable used for unit tests"""
+    pass
+
+
+@pytest.fixture
+def clean_callbacks():
+    clear_db_callbacks()
+    yield
+    clear_db_callbacks()
+
+
+@pytest.fixture
+def request_with_expiring_execution_token(jwt_bearer_client, time_machine):
+    """Send a request whose ``execution`` token for ``sub`` is inside its refresh window."""
+
+    def send(sub):
+        moment = 1743451846
+        auth = AsyncMock(spec=JWTValidator)
+        auth.avalidated_claims.return_value = {
+            "sub": str(sub),
+            "scope": "execution",
+            "iat": moment,
+            "exp": moment + 60,
+        }
+        time_machine.move_to(moment + 31, tick=False)
+        lifespan.registry.register_value(JWTValidator, auth)
+        return jwt_bearer_client.get("/execution/variables/key1", headers={"Authorization": "Bearer dummy"})
+
+    return send
 
 
 @pytest.mark.parametrize(
@@ -48,7 +87,12 @@ def jwt_bearer_client(client, exec_app, monkeypatch):
     ),
 )
 @pytest.mark.db_test
-def test_expiring_token_is_reissued(jwt_bearer_client, time_machine, age, validity, expect_refreshed_token):
+@mock.patch(
+    "airflow.api_fastapi.execution_api.app.is_execution_token_renewable", autospec=True, return_value=True
+)
+def test_expiring_token_is_reissued(
+    mock_is_renewable, jwt_bearer_client, time_machine, age, validity, expect_refreshed_token
+):
     moment = 1743451846  # A "random" unix epoch timestamp.
     auth = AsyncMock(spec=JWTValidator)
     auth.avalidated_claims.return_value = {
@@ -71,6 +115,8 @@ def test_expiring_token_is_reissued(jwt_bearer_client, time_machine, age, validi
         assert "Refreshed-API-Token" not in response.headers
     # avalidated_claims must be called exactly once — by JWTBearer only, not by the middleware.
     auth.avalidated_claims.assert_awaited_once_with("dummy", {})
+    # The database lookup runs only for a token that is due for a refresh.
+    assert mock_is_renewable.await_count == int(expect_refreshed_token)
 
 
 @pytest.mark.parametrize(
@@ -80,8 +126,11 @@ def test_expiring_token_is_reissued(jwt_bearer_client, time_machine, age, validi
         pytest.param(601, 403, id="expired-before-request"),
     ],
 )
+@mock.patch(
+    "airflow.api_fastapi.execution_api.app.is_execution_token_renewable", autospec=True, return_value=True
+)
 def test_token_expiring_mid_request_is_reissued_without_revalidation(
-    time_machine, request_age, expected_status
+    mock_is_renewable, time_machine, request_age, expected_status
 ):
     """Middleware reissues from cached JWTBearer claims without re-validating the token.
 
@@ -156,3 +205,87 @@ def test_expiring_dag_processor_token_is_not_reissued(client, time_machine):
     response = client.get("/execution/variables/key1", headers={"Authorization": "Bearer dummy"})
 
     assert "Refreshed-API-Token" not in response.headers
+
+
+@pytest.mark.parametrize(
+    ("state", "expect_refreshed_token"),
+    [
+        pytest.param(
+            state,
+            state in (TaskInstanceState.RUNNING, TaskInstanceState.RESTARTING),
+            id=state.value if state else "no_state",
+        )
+        for state in State.task_states
+    ],
+)
+@pytest.mark.db_test
+def test_token_is_reissued_only_while_attempt_is_running_or_restarting(
+    request_with_expiring_execution_token, create_task_instance, session, state, expect_refreshed_token
+):
+    """Renew while the task runs, or while it is restarting: cleared, but its worker has not stopped yet."""
+    ti = create_task_instance(state=state)
+    session.commit()
+
+    response = request_with_expiring_execution_token(ti.id)
+
+    assert ("Refreshed-API-Token" in response.headers) is expect_refreshed_token
+
+
+@pytest.mark.db_test
+def test_token_of_an_earlier_try_is_not_reissued(
+    request_with_expiring_execution_token, create_task_instance, session
+):
+    """Each try has its own ID, so a running retry must not keep the token of the try before it alive."""
+    ti = create_task_instance(state=TaskInstanceState.RUNNING)
+    earlier_try_id = ti.id
+    retry = ti.prepare_db_for_next_try(session)
+    retry.state = TaskInstanceState.RUNNING
+    session.commit()
+
+    response = request_with_expiring_execution_token(earlier_try_id)
+
+    assert "Refreshed-API-Token" not in response.headers
+
+
+@pytest.mark.parametrize(
+    ("sub", "expect_refreshed_token"),
+    [
+        pytest.param("edb09971-4e0e-4221-ad3f-800852d38085", False, id="unknown"),
+        pytest.param(ASSET_WATCHER_ID, True, id="asset-watcher"),
+    ],
+)
+@pytest.mark.db_test
+def test_token_that_names_no_work_is_reissued_only_for_asset_watchers(
+    request_with_expiring_execution_token, sub, expect_refreshed_token
+):
+    """An unknown ID is what a deleted attempt or callback leaves behind. Asset watchers never had a state."""
+    response = request_with_expiring_execution_token(sub)
+
+    assert ("Refreshed-API-Token" in response.headers) is expect_refreshed_token
+
+
+@pytest.mark.parametrize(
+    ("state", "expect_refreshed_token"),
+    [
+        pytest.param(CallbackState.RUNNING, True, id="running"),
+        pytest.param(CallbackState.SUCCESS, False, id="success"),
+        pytest.param(CallbackState.FAILED, False, id="failed"),
+    ],
+)
+@pytest.mark.db_test
+@pytest.mark.usefixtures("clean_callbacks")
+def test_token_reissue_stops_when_callback_finishes(
+    request_with_expiring_execution_token, session, state, expect_refreshed_token
+):
+    """A callback has its own token, which names the callback instead of a task attempt."""
+    callback = ExecutorCallback(
+        callback_def=SyncCallback(sync_callback, kwargs={}),
+        fetch_method=CallbackFetchMethod.IMPORT_PATH,
+    )
+    callback.state = state
+    session.add(callback)
+    session.commit()
+
+    response = request_with_expiring_execution_token(callback.id)
+
+    assert ("Refreshed-API-Token" in response.headers) is expect_refreshed_token
