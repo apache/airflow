@@ -161,7 +161,7 @@ jobs:
   merge-images:
     timeout-minutes: 5
     name: "Merge: ${{ inputs.airflowVersion }}, ${{ inputs.pythonVersion }}"
-    # regctl below is the linux-amd64 build.
+    # The install-regctl action installs the linux-amd64 build.
     runs-on: ${{ fromJSON(inputs.amdRunners) }}
     needs: [build-images]
     permissions:
@@ -221,18 +221,7 @@ jobs:
           sudo apt-get update
           sudo apt install docker-buildx-plugin
       - name: "Install regctl"
-        # yamllint disable rule:line-length
-        env:
-          REGCTL_VERSION: "v0.12.0"
-          # GitHub-computed digest of the regctl-linux-amd64 asset of that release.
-          REGCTL_SHA256: "5d29de7d03b04b50e03d7504bf57430d0d0cb434ffa126989b09960f1b0180e4"
-        run: |
-          mkdir -p ~/bin
-          curl -fsSL -o "${HOME}/bin/regctl" \
-            "https://github.com/regclient/regclient/releases/download/${REGCTL_VERSION}/regctl-linux-amd64"
-          echo "${REGCTL_SHA256}  ${HOME}/bin/regctl" | sha256sum --check --strict
-          chmod 755 ${HOME}/bin/regctl
-          echo "${HOME}/bin" >>${GITHUB_PATH}
+        uses: ./.github/actions/install-regctl
       - name: "Merge regular images ${{ inputs.airflowVersion }}, ${{ inputs.pythonVersion }}"
         run: >
           breeze release-management merge-prod-images --dockerhub-repo "${STAGING_REPO}"

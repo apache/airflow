@@ -32,3 +32,7 @@ every Language SDK, including how YAML `run:` tasks reach a task handler, are in
 - [ADR-0005](0005-task-groups.md): task groups — `group:` items in `tasks:`, relative references, group templates, and group arguments read with `$arg`.
 - [ADR-0006](0006-mapped-task-groups.md): mapped task groups — ADR-0001's markers in a group's `with:`, and room for mapping inside a mapped group.
 - [ADR-0007](0007-environment-variables.md): environment variables — the `$envsub` marker, which substitutes environment variables into a string when the Dag is built.
+- [ADR-0008](0008-assets.md): assets and asset schedules — the `assets:` list, the `$asset` marker, and asset conditions in `schedule:`.
+- [ADR-0009](0009-nested-import-paths.md): nested import paths — the `module:attr` form of an import path, for `$import` and `uses:`.
+- [ADR-0010](0010-python-values-in-more-places.md): Python values in more places — `$import` on the remaining Dag- and task-level keys, in a timetable's arguments, and in `run:`.
+- [ADR-0011](0011-file-paths.md): file paths — `$f` paths anywhere in the Dag bundle, and the `relative_to` option.

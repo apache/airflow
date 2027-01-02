@@ -127,8 +127,8 @@ LONG_RUNNING_TEST_PROVIDERS = ["amazon", "celery", "google", "standard"]
 # module-level caches). DB tests of one test type run in a single pytest process, with provider test
 # folders in sorted order, so every provider sorting after one of these inherits that state on canary.
 # A PR that changes such a later provider runs these providers in the same test type too, otherwise
-# isolation failures in the changed tests surface only after merge. Non-DB tests share one xdist pool
-# across all test types, so no deterministic order exists there to reproduce.
+# isolation failures in the changed tests surface only after merge. Non-DB tests run under xdist,
+# so no deterministic order exists there to reproduce.
 PROVIDERS_WITH_PROCESS_GLOBAL_TEST_SIDE_EFFECTS = ["cncf.kubernetes"]
 
 ALL_CI_SELECTIVE_TEST_TYPES = "API Always CLI Core Other Serialization"
@@ -190,6 +190,7 @@ class FileGroupForCi(Enum):
     ALL_AIRFLOW_CTL_PYTHON_FILES = auto()
     ALL_PROVIDERS_PYTHON_FILES = auto()
     ALL_PROVIDERS_DISTRIBUTION_CONFIG_FILES = auto()
+    PROVIDER_PLUGIN_FILES = auto()
     ALL_DEV_PYTHON_FILES = auto()
     ALL_DEVEL_COMMON_PYTHON_FILES = auto()
     ALL_SCRIPTS_PYTHON_FILES = auto()
@@ -203,6 +204,7 @@ class FileGroupForCi(Enum):
     UNIT_TEST_FILES = auto()
     DEVEL_TOML_FILES = auto()
     SCRIPTS_FILES = auto()
+    DEPRECATED_PROVIDERS_FILES = auto()
     UV_LOCK_FILE = auto()
     CORE_PACKAGING_FILES = auto()
     PREK_FILES = auto()
@@ -536,6 +538,9 @@ CI_FILE_GROUP_MATCHES: HashableDict[FileGroupForCi] = HashableDict(
             r"^providers/.*/provider\.yaml$",
             r"^providers/\.pre-commit-config\.yaml$",
         ],
+        FileGroupForCi.PROVIDER_PLUGIN_FILES: [
+            r"^providers/.*/src/airflow/providers/.*/plugins/.*\.py$",
+        ],
         FileGroupForCi.ALL_DEV_PYTHON_FILES: [
             r"^dev/.*\.py$",
         ],
@@ -684,6 +689,13 @@ CI_FILE_GROUP_MATCHES: HashableDict[FileGroupForCi] = HashableDict(
             r"^scripts/cov/.*\.py$",
             r"^scripts/tools/.*\.py$",
             r"^scripts/tests/.*\.py$",
+            r"^(go|java|ts)-sdk/AGENTS\.md$",
+        ],
+        # Deprecated providers and the providers that their old import paths redirect to.
+        FileGroupForCi.DEPRECATED_PROVIDERS_FILES: [
+            r"^deprecated-providers/.*\.(py|toml)$",
+            r"^providers/oracle/oracledb/src/.*\.py$",
+            r"^providers/oracle/oracledb/pyproject\.toml$",
         ],
         FileGroupForCi.PREK_FILES: [
             r"^scripts/ci/prek",
@@ -1780,6 +1792,14 @@ class SelectiveChecks:
 
     @cached_property
     @_scoped_to_component_branch
+    def run_deprecated_providers_tests(self) -> bool:
+        # Providers are released from main only, as for skip_providers_tests.
+        if self._default_branch != "main":
+            return False
+        return self._should_be_run(FileGroupForCi.DEPRECATED_PROVIDERS_FILES)
+
+    @cached_property
+    @_scoped_to_component_branch
     def run_kubernetes_tests(self) -> bool:
         if AREA_KUBERNETES_TESTS_LABEL in self._pr_labels:
             console_print(
@@ -2014,6 +2034,11 @@ class SelectiveChecks:
                 candidate_test_types.add("Serialization")
                 candidate_test_types.add("Core")
                 break
+        if self._matching_files(FileGroupForCi.PROVIDER_PLUGIN_FILES, CI_FILE_GROUP_MATCHES):
+            # test_plugins.py (API) and test_plugins_manager.py (Other) expect the exact set of
+            # plugins that all providers register.
+            candidate_test_types.add(SelectiveCoreTestType.API.value)
+            candidate_test_types.add(SelectiveCoreTestType.OTHER.value)
         if count_remaining_files > 0:
             console_print(
                 f"[warning]We should run all core tests except providers."
@@ -2285,15 +2310,20 @@ class SelectiveChecks:
 
     @cached_property
     def providers_xdist_test_types_list_as_strings_in_json(self) -> str:
-        """Provider test types for the xdist jobs, which run them all in one pytest, so none is split out."""
+        """Split full non-DB runs on public runners, where each xdist worker collects the whole job."""
         if not self.run_unit_tests:
             return "[]"
         current_test_types = self._get_providers_test_types_for_branch()
-        if "Providers" in current_test_types and self._platform_excluded_providers:
+        if current_test_types == {"Providers"} and not self._is_on_runs_on:
+            long_providers = ",".join(LONG_RUNNING_TEST_PROVIDERS)
+            current_test_types = {f"Providers[{long_providers}]", f"Providers[-{long_providers}]"}
+        elif "Providers" in current_test_types and self._platform_excluded_providers:
             current_test_types.remove("Providers")
             current_test_types.add(f"Providers[-{','.join(sorted(self._platform_excluded_providers))}]")
         self._filter_platform_excluded_test_types(current_test_types)
-        return json.dumps(_get_test_list_as_json([sorted(current_test_types)]))
+        return json.dumps(
+            _get_test_list_as_json([[test_type] for test_type in sorted(current_test_types)]) or None
+        )
 
     def _get_individual_providers_list(self):
         if self._uv_lock_alone_runs_unit_tests:

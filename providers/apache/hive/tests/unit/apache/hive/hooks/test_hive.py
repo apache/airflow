@@ -19,7 +19,11 @@ from __future__ import annotations
 
 import datetime
 import itertools
+import os
+import stat
+import subprocess
 from collections import namedtuple
+from contextlib import nullcontext
 from unittest import mock
 
 import pandas as pd
@@ -124,6 +128,7 @@ class TestHiveCliHook:
 
         mock_popen.assert_called_with(
             hive_cmd,
+            stdin=None,
             stdout=mock_subprocess.PIPE,
             stderr=mock_subprocess.STDOUT,
             cwd="/tmp/airflow_hiveop_test_run_cli",
@@ -633,6 +638,93 @@ class TestHiveMetastoreHook:
         assert ret is self.hook.metastore.drop_partition.return_value
 
 
+class TestHiveCliHookPasswordFile:
+    @pytest.fixture
+    def beeline(self, monkeypatch):
+        """Replace the beeline process and record what it is given when it starts."""
+        process = mock.create_autospec(subprocess.Popen, instance=True)
+        process.stdout = mock.Mock(spec=["readline"])
+        process.stdout.readline.return_value = b""
+        process.returncode = 0
+        process.commands = []
+        process.password_files = []
+
+        def start(cmd, *, stdin=None, **kwargs):
+            process.commands.append(cmd)
+            if stdin:
+                process.password_files.append(
+                    (stdin, os.fstat(stdin.fileno()), os.read(stdin.fileno(), 1000))
+                )
+            return process
+
+        monkeypatch.setattr(
+            "airflow.providers.apache.hive.hooks.hive.subprocess.Popen",
+            mock.create_autospec(subprocess.Popen, side_effect=start),
+        )
+        return process
+
+    @staticmethod
+    def get_hook(password, extra=None, **kwargs):
+        conn = get_hive_cli_connection(extra, login="user", password=password)
+        with mock.patch(
+            "airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True, return_value=conn
+        ):
+            return HiveCliHook(**kwargs)
+
+    @pytest.mark.parametrize("returncode", [0, 1])
+    @pytest.mark.parametrize("password", ["secret", " a b ", "'\"#$\\@;", "-p", "contraseña"])
+    def test_password_is_passed_in_an_unnamed_file(self, beeline, password, returncode):
+        beeline.returncode = returncode
+        hook = self.get_hook(password)
+
+        with pytest.raises(AirflowException) if returncode else nullcontext():
+            hook.run_cli("SHOW DATABASES")
+
+        [cmd] = beeline.commands
+        [(stdin, file_stat, content)] = beeline.password_files
+        assert cmd[cmd.index("-w") + 1] == "/dev/stdin"
+        assert not any(password in arg for arg in cmd)
+        assert content == password.encode("utf-8")
+        assert stat.S_IMODE(file_stat.st_mode) == 0o600
+        assert file_stat.st_nlink == 0
+        assert stdin.closed
+
+    @pytest.mark.parametrize(
+        "hive_cli_params",
+        [
+            "-w /etc/hive/password",
+            "-w /dev/stdin",
+            "-w=/etc/hive/password",
+            "-password-file /etc/hive/password",
+        ],
+    )
+    def test_password_file_from_hive_cli_params_is_kept(self, beeline, hive_cli_params):
+        self.get_hook("secret", hive_cli_params=hive_cli_params).run_cli("SHOW DATABASES")
+
+        [cmd] = beeline.commands
+        assert cmd[cmd.index("user") + 1 : cmd.index("-hiveconf")] == hive_cli_params.split()
+        assert beeline.password_files == []
+
+    def test_password_is_passed_if_beeline_ignores_the_password_file(self, beeline):
+        self.get_hook("secret", hive_cli_params="--password-file /etc/hive/password").run_cli(
+            "SHOW DATABASES"
+        )
+
+        [cmd] = beeline.commands
+        assert cmd[cmd.index("-w") + 1] == "/dev/stdin"
+        assert [content for _, _, content in beeline.password_files] == [b"secret"]
+
+    @pytest.mark.parametrize(
+        ("password", "extra"), [("secret", {"use_beeline": False}), (None, None), ("", None)]
+    )
+    def test_no_password_file_without_beeline_or_password(self, beeline, password, extra):
+        self.get_hook(password, extra).run_cli("SHOW DATABASES")
+
+        [cmd] = beeline.commands
+        assert "-w" not in cmd
+        assert beeline.password_files == []
+
+
 class TestHiveCliHookJdbcParams:
     @mock.patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)
     def test_jdbc_params_append_to_beeline_url(self, mock_get_connection):
@@ -665,8 +757,6 @@ class TestHiveCliHookJdbcParams:
             '"jdbc:hive2://localhost:10000/default;auth=LDAP;transportMode=http"',
             "-n",
             "user",
-            "-p",
-            "password",
         ]
 
     @mock.patch("airflow.providers.common.compat.sdk.BaseHook.get_connection", autospec=True)

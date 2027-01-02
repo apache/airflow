@@ -1,0 +1,13 @@
+The unused ``[scheduler] task_instance_heartbeat_sec`` option is removed
+
+Every task in Airflow 3 runs under the task supervisor, which takes its heartbeat interval from
+``[workers] min_heartbeat_interval``. No code reads ``[scheduler] task_instance_heartbeat_sec``, so
+setting it had no effect. The option is removed from the configuration reference.
+
+``airflow config lint`` now reports both this option and its Airflow 2 name
+``[scheduler] local_task_job_heartbeat_sec`` as removed and points at
+``[workers] min_heartbeat_interval``. ``airflowctl config lint`` reports only the Airflow 2 name,
+because Airflow 3.0 to 3.4 servers return a default for the newer one. The Airflow 2 name was
+previously reported as renamed to ``task_instance_heartbeat_sec``, and
+``airflow config update --fix --all-recommendations`` rewrote it under that name. The same command
+now removes both names.

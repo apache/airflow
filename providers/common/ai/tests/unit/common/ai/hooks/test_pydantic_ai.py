@@ -72,6 +72,8 @@ from airflow.providers.common.compat.module_loading import import_string, qualna
 from airflow.providers.common.compat.sdk import AirflowNotFoundException, BaseHook
 from airflow.providers_manager import HookInfo
 
+from unit.common.ai.code_mode_snippets import AWAIT_SEQUENTIAL
+
 # Matches the `google...` provider key pydantic-ai expects before the `:model-name`
 # separator, e.g. "google-cloud" out of "google-cloud:gemini-2.5-flash".
 _GOOGLE_MODEL_PREFIX_RE = re.compile(r"google[\w-]*(?=:)")
@@ -936,6 +938,51 @@ class TestPydanticAIHookFallback:
             infer_model_stub.models["groq:llama-4"],
         ]
 
+    def test_get_fallback_model_returns_the_rest_of_the_chain(self, registry, infer_model_stub):
+        registry.add("primary", extra={"model": "openai:gpt-5.6-sol"})
+        registry.add("second", extra={"model": "anthropic:claude-opus-4-6"})
+        registry.add("third", extra={"model": "groq:llama-4"})
+        hook = PydanticAIHook(llm_conn_id="primary", fallback_conn_ids=["second", "third"])
+
+        rest = hook.get_fallback_model("primary")
+
+        assert isinstance(rest, FallbackModel)
+        assert get_chain_members(rest) == [
+            infer_model_stub.models["anthropic:claude-opus-4-6"],
+            infer_model_stub.models["groq:llama-4"],
+        ]
+        assert [member.conn_id for member in rest.models] == ["second", "third"]
+        assert hook.get_fallback_model("third") is None
+
+    def test_get_fallback_model_rejects_a_connection_outside_the_chain(self, registry, infer_model_stub):
+        registry.add("primary", extra={"model": "openai:gpt-5.6-sol"})
+        registry.add("second", extra={"model": "anthropic:claude-opus-4-6"})
+        hook = PydanticAIHook(llm_conn_id="primary", fallback_conn_ids=["second"])
+
+        with pytest.raises(ValueError, match=r"'other' is not in the fallback chain \['primary', 'second'\]"):
+            hook.get_fallback_model("other")
+
+    def test_get_fallback_model_without_a_chain_is_none(self, registry, infer_model_stub):
+        registry.add("primary", extra={"model": "openai:gpt-5.6-sol"})
+
+        assert PydanticAIHook(llm_conn_id="primary").get_fallback_model("primary") is None
+
+    @pytest.mark.asyncio
+    async def test_get_fallback_model_with_one_left_raises_the_chain_error(self, registry, infer_model_stub):
+        def fail(messages, info):
+            raise ModelAPIError("second", "down")
+
+        infer_model_stub.models["anthropic:claude-opus-4-6"] = FunctionModel(fail, model_name="second-model")
+        registry.add("primary", extra={"model": "openai:gpt-5.6-sol"})
+        registry.add("second", extra={"model": "anthropic:claude-opus-4-6"})
+        hook = PydanticAIHook(llm_conn_id="primary", fallback_conn_ids=["second"])
+
+        rest = hook.get_fallback_model("primary")
+
+        assert isinstance(rest, FallbackModel)
+        with pytest.raises(FallbackExceptionGroup):
+            await rest.request([ModelRequest.user_text_prompt("go")], None, ModelRequestParameters())
+
     @pytest.mark.asyncio
     async def test_response_is_stamped_with_the_member_that_answered(self, registry, infer_model_stub):
         def fail(messages, info):
@@ -1651,7 +1698,7 @@ class TestPydanticAIHookCreateAgent:
                 return ModelResponse(parts=[TextPart(content="done")])
             (run_code,) = (t.name for t in info.function_tools)
             assert run_code == ("py_run_code" if renamed else "run_code")
-            snippet = "try:\n    query()\nexcept Exception:\n    'ignored'"
+            snippet = f"try:\n    {AWAIT_SEQUENTIAL}query()\nexcept Exception:\n    'ignored'"
             return ModelResponse(parts=[ToolCallPart(tool_name=run_code, args={"code": snippet})])
 
         hook = PydanticAIHook(llm_conn_id="test_conn")

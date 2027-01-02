@@ -27,6 +27,59 @@
 Changelog
 ---------
 
+23.3.0
+......
+
+.. note::
+    The deprecated ``oracle`` extra installs ``apache-airflow-providers-oracle>=4.8.0``,
+    so existing imports from ``airflow.providers.oracle.hooks.oracle`` continue to work
+    with a deprecation warning. To migrate, use the ``oracle.oracledb`` extra and import
+    ``OracleHook`` from ``airflow.providers.oracle.oracledb.hooks.oracle``.
+
+.. note::
+    When a ``CloudRunExecuteJobOperator`` task is killed, Airflow now requests cancellation
+    if it can identify the running execution. For deferred tasks, this requires Airflow 3.3
+    or later. Grant the task's service account ``run.executions.cancel``. If the request
+    fails, Airflow logs the error and the execution may continue. Set ``cancel_on_kill=False``
+    to leave the execution running intentionally.
+
+.. note::
+    On Airflow 3.3 and later, clearing a deferred ``CreateCustomJobOperator`` task or
+    manually marking it as successful or failed now requests cancellation of the Vertex AI
+    job if the trigger has its ID. If the request fails, the job may continue running.
+    Non-deferred tasks already requested cancellation when killed. Set ``cancel_on_kill=False``
+    to disable cancellation in both modes.
+
+.. note::
+    Cloud Storage URLs now preserve literal ``#`` and ``?`` characters in object names.
+    For example, ``gs://bucket/report#123`` now selects the object ``report#123``.
+    To keep reading ``report``, use ``gs://bucket/report``.
+
+Features
+~~~~~~~~
+
+* ``Cancel the Cloud Run job execution by default when CloudRunExecuteJobOperator is killed (#77881)``
+* ``Add the 'oracle.oracledb' extra and support the new Oracle hook import in OracleToGCSOperator (#79957)``
+* ``Add 'cancel_on_kill' to CreateCustomJobOperator and cancel deferred Vertex AI custom jobs by default (#77842)``
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Keep legacy Oracle imports working with the deprecated 'oracle' extra (#80152)``
+* ``Keep # and ? in object names when parsing gs:// URLs (#79809)``
+* ``Fix GCSToBigQueryOperator max_id_key query table reference (#79282)``
+* ``Use regional Vertex AI endpoints on the configured universe domain (#79044)``
+
+Misc
+~~~~
+
+* ``Raise the minimum versions of google-api-python-client and Google Cloud client libraries (#78534)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Fix flaky Dataproc trigger execution deadline test (#79984)``
+   * ``Fix google provider dataproc SparkR system test (#79191)``
+
 23.2.0
 ......
 

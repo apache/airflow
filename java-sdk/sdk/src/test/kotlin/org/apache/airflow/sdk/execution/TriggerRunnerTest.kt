@@ -91,6 +91,7 @@ private class FakeTrigger(
     taskId: String,
     runId: String,
     mapIndex: Int,
+    dagResult: Boolean,
   ) {
     xComs += key to value
   }

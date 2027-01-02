@@ -509,7 +509,8 @@ them and otherwise draws edges from unrelated tasks, so the tasks after the grou
 way. A loop body cannot hold a setup or a teardown, and registration throws on one. A setup or teardown can trigger a
 Dag run, as in Python: give ``setup`` or ``teardown`` a ``TriggerDagRun``, or return one from an ``@Airflow.Setup``
 or ``@Airflow.Teardown`` method. A condition or a switch cannot be a setup or a teardown. Mapped setup and teardown
-tasks are not supported. The SDK checks these rules; the Dag processor does not.
+tasks are not supported. The SDK checks these rules, and the Dag processor also checks the ``all_success``,
+``on_failure_fail_dagrun`` and loop body rules.
 
 Conditional branching
 ~~~~~~~~~~~~~~~~~~~~~
@@ -696,6 +697,70 @@ use a loop.
 The gate is a task like any other, except that registration refuses a gate that sets ``trigger_rule``,
 ``depends_on_past``, ``start_date`` or ``end_date``: each would change when the gate runs, and it has to run after
 every iteration.
+
+.. _java-sdk/dag-result:
+
+Returning a result from the Dag
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A result task's return value is the Dag run's result. The
+``GET /api/v2/dags/{dag_id}/dagRuns/{run_id}/wait?interval=1`` API then returns it under the task id, as it does
+for a Python :ref:`Dag result <dag-result>`.
+
+A task, a setup or a teardown can be a result. A condition, a switch, a loop's gate and a task from
+``TriggerDagRun``, which returns no value, cannot: the build fails for an annotated method, and ``result()`` throws
+for the interface. With annotations, put ``@Airflow.Result`` beside the ``@Airflow.Task``, ``@Airflow.Setup`` or
+``@Airflow.Teardown`` that declares the task:
+
+.. code-block:: java
+
+    @Airflow.Task(id = "extract")
+    public long extract() { return 8L; }
+
+    @Airflow.Result
+    @Airflow.Task(id = "total")
+    public long total(long rows) { return rows * 2; }
+
+    @Airflow.Deps
+    static class Wiring implements EtlPipelineDeps {
+      void depends() {
+        total(extract());
+      }
+    }
+
+With the interface, call ``result()`` on the task's handle:
+
+.. code-block:: java
+
+    var extract = dag.task("extract", Extract.class);
+    dag.task("total", Total.class).result().after(extract);
+
+.. code-block:: json
+
+    {"state": "success", "results": {"total": 16}}
+
+Each style has one spelling: ``result()`` throws ``IllegalStateException`` when an ``@Airflow.Deps`` wiring class
+calls it, and ``returns_dag_result`` is not a ``config`` key. Any number of tasks can be a result. Only the return
+value is part of the result, so a value a task writes with ``client.setXCom`` under a key other than
+``return_value`` is not returned. A task that never writes ``return_value`` adds nothing to it: a ``Task``, or a
+``void`` annotated method, that does not call ``client.setXCom(value)``. A method that returns ``null`` is in the
+result as ``null``, where Python leaves out a task that returns ``None``.
+
+A result task cannot sit inside a task loop, as in Python: the build fails for an annotated method, and
+``Bundle.register`` throws for the interface. It cannot set ``do_xcom_push`` to ``false`` either, because it would
+have nothing to return; the Dag then fails to load.
+
+For a Python Dag, put ``@result`` above ``@task.stub``. The Java task handler does not change; it returns the value
+as any task does, and ``@Airflow.Result`` on it does not compile.
+
+.. code-block:: python
+
+    from airflow.sdk import result, task
+
+
+    @result
+    @task.stub(queue="java")
+    def summarize(): ...
 
 
 Triggering another Dag

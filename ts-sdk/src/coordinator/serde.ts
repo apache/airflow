@@ -228,11 +228,11 @@ export function serializeDag(
 }
 
 /**
- * The task's spec with the Dag's queue filled in, when the task named none.
+ * The task's spec with the Dag's queue filled in when the task names none.
  *
- * Merged before the fields are written rather than after, so a queue that
- * happens to equal the schema default is omitted the way any other defaulted
- * field is.
+ * Merged before the fields are written so a task-level queue takes precedence.
+ * A Dag-level queue is preserved even when it equals the schema default, just
+ * like any other task field the author explicitly set.
  */
 function withDagQueue(spec: object, dagQueue: string | undefined): object {
   if (dagQueue === undefined || ("queue" in spec && spec.queue !== undefined)) return spec;
@@ -437,7 +437,6 @@ function taskGroupObject(
  * `all_success` trigger rule, unless it is a teardown. The edges are read off the resolved graph, so
  * a group at either end of an edge counts as the tasks it stands for.
  *
- * The Dag processor does not make the checks ADR-0023 section 7 gives it, so this is the only check.
  * `finalizeDag` rejects a setup or teardown in a loop body.
  */
 function validateSetupTeardown(dag: Dag, graph: DagGraph): void {
@@ -589,8 +588,9 @@ function simpleTimetable(type: string): SerializedValue {
 }
 
 /**
- * Write the fields a spec set onto `data`, skipping any left at its schema
- * default — Python's serializer omits what the scheduler re-derives.
+ * Write every field a spec set onto `data`. A field left unset stays out so
+ * Airflow can fill the config-backed ones from its own config; a value the
+ * author set is written even when it equals the schema default.
  */
 function applySchemaFields(
   data: Record<string, SerializedValue>,
@@ -604,7 +604,7 @@ function applySchemaFields(
     // `schedule` becomes `timetable`.
     if (field.virtual || rules.omitted.has(field.key)) continue;
     const value = values[name];
-    if (value === undefined || value === field.default) continue;
+    if (value === undefined) continue;
     const encoded = encodeField(field, value, `${name} for ${label}`);
     data[field.key] = rules.decorated.has(field.key) ? encoded : unwrapTypeEncoding(encoded);
   }

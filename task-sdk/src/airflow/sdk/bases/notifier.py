@@ -22,7 +22,7 @@ from collections.abc import Generator, Sequence
 from typing import TYPE_CHECKING
 
 from airflow.sdk.definitions._internal.logging_mixin import LoggingMixin
-from airflow.sdk.definitions._internal.templater import Templater
+from airflow.sdk.definitions._internal.templater import Templater, unwrap_literals
 from airflow.sdk.definitions.context import context_merge
 
 if TYPE_CHECKING:
@@ -67,7 +67,7 @@ class BaseNotifier(LoggingMixin, Templater):
 
         :param context: The airflow context
         """
-        additional_context = ((f, getattr(self, f)) for f in self.template_fields)
+        additional_context = ((f, unwrap_literals(getattr(self, f))) for f in self.template_fields)
         context_merge(context, additional_context)
 
     def _copy_for_render(self) -> BaseNotifier:

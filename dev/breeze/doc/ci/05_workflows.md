@@ -424,8 +424,8 @@ Before running expensive tests, we validate basic functionality:
 - React UI component tests
 - Code formatting and style checks
 
-These quick checks catch obvious problems early. The shared distributions tests and the translation
-completeness check run only when the files they depend on changed (see
+These quick checks catch obvious problems early. The shared distributions tests, the
+deprecated providers tests and the translation completeness check run only when the files they depend on changed (see
 [Selective checks](04_selective_checks.md)); the Breeze unit tests, the standalone Airflow test and the
 Windows checkout test run for every change.
 
@@ -623,7 +623,9 @@ the workflow, in one of two forms, both with public runners as the fallback:
   workflow from an external contributor is never approved automatically, so these jobs
   cannot be repurposed without review. The hardened base image mirror
   (`mirror-hardened-base-images.yml`) and the upgrade check that dispatches it and waits
-  for it (`upgrade-check.yml`) run their bookkeeping jobs on the same small runner.
+  for it (`upgrade-check.yml`) run their bookkeeping jobs on the same small runner, and so
+  do the jobs of the fork CI monitor (`fork-ci-monitor.yml`), which run no code of a pull
+  request either.
 - **Jobs that run the pull request's code** (CodeQL's `analyze`, `registry-tests.yml`,
   `java-sdk-release-verify.yml`) follow the routing of selective checks'
   `runner-type` (see [04_selective_checks.md](04_selective_checks.md)): RunsOn for pushes,

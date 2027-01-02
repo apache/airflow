@@ -80,4 +80,40 @@ describe("ImportVariablesForm", () => {
       },
     });
   });
+
+  it("reads exported variables and keeps other objects unchanged", async () => {
+    uploadVariables(
+      JSON.stringify({
+        config: { description: "Feature flags", value: { enabled: true } },
+        extraKey: { description: "d", unit: "s", value: 1 },
+        limit: { description: null, value: { value: 1 } },
+        noDescription: { value: 1 },
+        noValue: { description: "d", name: "example" },
+        otherDescription: { description: {}, value: 1 },
+      }),
+    );
+    const button = screen.getByRole("button", { name: "variables.import.button" });
+
+    await waitFor(() => expect(button).toBeEnabled());
+    fireEvent.click(button);
+
+    expect(mutate).toHaveBeenCalledWith({
+      requestBody: {
+        actions: [
+          {
+            action: "create",
+            action_on_existence: "fail",
+            entities: [
+              { description: "Feature flags", key: "config", value: { enabled: true } },
+              { key: "extraKey", value: { description: "d", unit: "s", value: 1 } },
+              { description: null, key: "limit", value: { value: 1 } },
+              { key: "noDescription", value: { value: 1 } },
+              { key: "noValue", value: { description: "d", name: "example" } },
+              { key: "otherDescription", value: { description: {}, value: 1 } },
+            ],
+          },
+        ],
+      },
+    });
+  });
 });
