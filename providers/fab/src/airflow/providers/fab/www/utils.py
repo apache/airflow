@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING
 
 from airflow.api_fastapi.app import get_auth_manager
 from airflow.providers.common.compat.sdk import conf
+from airflow.providers.fab.version_compat import AIRFLOW_V_3_2_PLUS
 from airflow.providers.fab.www.security.permissions import (
     ACTION_CAN_ACCESS_MENU,
     ACTION_CAN_CREATE,
@@ -31,7 +32,13 @@ from airflow.providers.fab.www.security.permissions import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
     from airflow.providers.fab.auth_manager.fab_auth_manager import FabAuthManager
+
+# Logout needs no authentication, so this caps how many tokens one request makes it validate. Same limit
+# as core's ``MAX_TOKENS_REVOKED_PER_LOGOUT``, which Airflow < 3.4.1 lacks.
+MAX_TOKENS_REVOKED_PER_LOGOUT = 5
 
 # Convert methods to FAB action name.
 # Keyed on ``str`` rather than ``ExtendedResourceMethod`` so that HTTP verbs
@@ -70,6 +77,21 @@ def get_fab_auth_manager() -> FabAuthManager:
             "This functionality is only available with if FabAuthManager is configured as auth manager in the environment."
         )
     return auth_manager
+
+
+def revoke_api_tokens(tokens: Iterable[str]) -> None:
+    """
+    Revoke the API tokens sent with a logout request, so that they can no longer be used.
+
+    At most ``MAX_TOKENS_REVOKED_PER_LOGOUT`` distinct tokens are revoked, since logout needs no
+    authentication. Airflow < 3.2 has no token revocation: there the tokens stay valid until they expire.
+    """
+    tokens = list(dict.fromkeys(token for token in tokens if token))[:MAX_TOKENS_REVOKED_PER_LOGOUT]
+    if not tokens or not AIRFLOW_V_3_2_PLUS:
+        return
+    auth_manager = get_fab_auth_manager()
+    for token in tokens:
+        auth_manager.revoke_token(token)
 
 
 def get_fab_action_from_method_map():

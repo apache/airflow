@@ -17,10 +17,21 @@
 
 from __future__ import annotations
 
+from unittest import mock
+
+import pytest
+
+from airflow.providers.fab.auth_manager.fab_auth_manager import FabAuthManager
 from airflow.providers.fab.www.security.permissions import ACTION_CAN_EDIT
-from airflow.providers.fab.www.utils import get_fab_action_from_method_map, get_session_lifetime_config
+from airflow.providers.fab.www.utils import (
+    MAX_TOKENS_REVOKED_PER_LOGOUT,
+    get_fab_action_from_method_map,
+    get_session_lifetime_config,
+    revoke_api_tokens,
+)
 
 from tests_common.test_utils.config import conf_vars
+from tests_common.test_utils.version_compat import AIRFLOW_V_3_2_PLUS
 
 
 class TestMethodToFabActionMap:
@@ -47,3 +58,25 @@ class TestUpdatedConfigNames:
         session_lifetime_config = get_session_lifetime_config()
         default_timeout_minutes = 30 * 24 * 60
         assert session_lifetime_config == default_timeout_minutes
+
+
+class TestRevokeApiTokens:
+    @pytest.mark.skipif(not AIRFLOW_V_3_2_PLUS, reason="Token revocation was added in Airflow 3.2.0")
+    @mock.patch("airflow.providers.fab.www.utils.get_fab_auth_manager", autospec=True)
+    def test_revokes_each_token_once_up_to_the_limit(self, mock_get_fab_auth_manager):
+        auth_manager = mock.create_autospec(FabAuthManager, instance=True)
+        mock_get_fab_auth_manager.return_value = auth_manager
+        tokens = [f"token-{i}" for i in range(MAX_TOKENS_REVOKED_PER_LOGOUT + 2)]
+
+        revoke_api_tokens(["token-0", "", *tokens])
+
+        assert auth_manager.revoke_token.call_args_list == [
+            mock.call(token) for token in tokens[:MAX_TOKENS_REVOKED_PER_LOGOUT]
+        ]
+
+    @mock.patch("airflow.providers.fab.www.utils.AIRFLOW_V_3_2_PLUS", False)
+    @mock.patch("airflow.providers.fab.www.utils.get_fab_auth_manager", autospec=True)
+    def test_does_nothing_on_airflow_without_token_revocation(self, mock_get_fab_auth_manager):
+        revoke_api_tokens(["token"])
+
+        mock_get_fab_auth_manager.assert_not_called()

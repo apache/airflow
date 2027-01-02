@@ -25,7 +25,16 @@ from flask_appbuilder import expose
 from flask_appbuilder.security.decorators import no_cache
 from flask_appbuilder.security.views import AuthDBView, AuthLDAPView, AuthRemoteUserView, AuthView
 
+from airflow.api_fastapi.auth.managers.base_auth_manager import COOKIE_NAME_JWT_TOKEN
+from airflow.providers.common.compat.sdk import conf
+from airflow.providers.fab.version_compat import AIRFLOW_V_3_1_8_PLUS
+from airflow.providers.fab.www.utils import revoke_api_tokens
 from airflow.providers.fab.www.views import get_safe_url, redirect
+
+if AIRFLOW_V_3_1_8_PLUS:
+    from airflow.api_fastapi.app import get_cookie_path
+else:
+    get_cookie_path = lambda: "/"
 
 if TYPE_CHECKING:
     from werkzeug.wrappers import Response
@@ -47,18 +56,24 @@ def redirect_if_authenticated() -> Response | None:
 
 class EndSessionOnLogoutMixin(AuthView):
     """
-    End the whole Flask session on logout and redirect to the login page.
+    End the whole Flask session and the API tokens on logout and redirect to the login page.
 
     ``LOGOUT_REDIRECT_URL`` takes precedence over the login page when it is set.
     """
 
     @expose("/logout/")
     def logout(self):
+        scheme, _, bearer = request.headers.get("Authorization", "").partition(" ")
+        bearer_tokens = [bearer.strip()] if scheme.lower() == "bearer" else []
+        revoke_api_tokens([*bearer_tokens, *request.cookies.getlist(COOKIE_NAME_JWT_TOKEN)])
         super().logout()
         session.clear()
-        return flask_redirect(
+        response = flask_redirect(
             current_app.config.get("LOGOUT_REDIRECT_URL", self.appbuilder.get_url_for_login)
         )
+        secure = request.scheme == "https" or bool(conf.get("api", "ssl_cert", fallback=""))
+        response.delete_cookie(COOKIE_NAME_JWT_TOKEN, path=get_cookie_path(), secure=secure, httponly=True)
+        return response
 
 
 class CustomAuthDBView(EndSessionOnLogoutMixin, AuthDBView):
