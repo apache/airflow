@@ -229,6 +229,7 @@ export const DetailsLayout = ({ error }: Props) => {
                       unfinishedRuns === undefined ? undefined : unfinishedRuns.dag_runs.length > 0
                     }
                     isPaused={dag.is_paused}
+                    isPauseLocked={dag.is_pause_locked}
                     schedulingState={dag.scheduling_state}
                     size="md"
                   />

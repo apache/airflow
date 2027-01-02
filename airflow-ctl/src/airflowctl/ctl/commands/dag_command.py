@@ -43,16 +43,17 @@ from airflowctl.ctl.utils.dag_run import resolve_dag_run
 
 def update_dag_state(
     dag_id: str,
-    operation: Literal["pause", "unpause", "drain"],
+    operation: Literal["pause", "unpause", "drain", "lock", "unlock"],
     api_client,
     output: str,
 ):
-    """Update Dag state (pause/unpause/drain)."""
-    dag_body = (
-        DAGPatchBody(scheduling_state=DagSchedulingState.DRAINING)
-        if operation == "drain"
-        else DAGPatchBody(is_paused=operation == "pause")
-    )
+    """Update Dag state (pause/unpause/drain) or its pause lock (lock/unlock)."""
+    if operation == "drain":
+        dag_body = DAGPatchBody(scheduling_state=DagSchedulingState.DRAINING)
+    elif operation in ("lock", "unlock"):
+        dag_body = DAGPatchBody(is_pause_locked=operation == "lock")
+    else:
+        dag_body = DAGPatchBody(is_paused=operation == "pause")
     try:
         response = api_client.dags.update(dag_id=dag_id, dag_body=dag_body)
     except ServerResponseError as e:
@@ -101,6 +102,28 @@ def drain(args, api_client=NEW_API_CLIENT) -> None:
     return update_dag_state(
         dag_id=args.dag_id,
         operation="drain",
+        api_client=api_client,
+        output=args.output,
+    )
+
+
+@provide_api_client(kind=ClientKind.CLI)
+def lock(args, api_client=NEW_API_CLIENT) -> None:
+    """Lock the pause state of a Dag."""
+    return update_dag_state(
+        dag_id=args.dag_id,
+        operation="lock",
+        api_client=api_client,
+        output=args.output,
+    )
+
+
+@provide_api_client(kind=ClientKind.CLI)
+def unlock(args, api_client=NEW_API_CLIENT) -> None:
+    """Unlock the pause state of a Dag."""
+    return update_dag_state(
+        dag_id=args.dag_id,
+        operation="unlock",
         api_client=api_client,
         output=args.output,
     )

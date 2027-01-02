@@ -90,7 +90,19 @@ class BulkDagService(BulkService[BulkDAGBody]):
                 dag = dag_map.get(dag_id)
                 if dag is None:
                     continue
-                dag.set_scheduling_state(get_scheduling_state(entities_by_id[dag_id]))
+                entity = entities_by_id[dag_id]
+                if entity.is_pause_locked is not None:
+                    dag.is_pause_locked = entity.is_pause_locked
+                elif dag.is_pause_locked:
+                    results.errors.append(
+                        {
+                            "error": f"Dag {dag_id} is pause-locked; unlock it before changing its pause state",
+                            "status_code": status.HTTP_409_CONFLICT,
+                        }
+                    )
+                    continue
+                else:
+                    dag.set_scheduling_state(get_scheduling_state(entity))
                 results.success.append(dag_id)
         except HTTPException as e:
             results.errors.append({"error": f"{e.detail}", "status_code": e.status_code})

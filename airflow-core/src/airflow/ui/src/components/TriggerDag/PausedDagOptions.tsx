@@ -42,12 +42,13 @@ const NON_BACKFILL_RUN_TYPES: Array<Exclude<DagRunType, "backfill">> = [
 
 type PausedDagOptionsProps = {
   readonly dagId: string;
+  readonly isPauseLocked?: boolean;
   readonly onChange: (action: PausedDagAction) => void;
   readonly value: PausedDagAction;
 };
 
-const PausedDagOptions = ({ dagId, onChange, value }: PausedDagOptionsProps) => {
-  const { t: translate } = useTranslation("components");
+const PausedDagOptions = ({ dagId, isPauseLocked = false, onChange, value }: PausedDagOptionsProps) => {
+  const { t: translate } = useTranslation(["components", "dags"]);
   const {
     data: activeBackfills,
     isFetchedAfterMount: areBackfillsFetched,
@@ -101,13 +102,21 @@ const PausedDagOptions = ({ dagId, onChange, value }: PausedDagOptionsProps) => 
               description={
                 <>
                   {translate(option.description)}
-                  {option.value !== "keepPaused" && unfinishedRunCount > 0 ? (
+                  {option.value === "unpause" && isPauseLocked ? (
+                    <Text color="fg.muted" fontWeight="medium" mt={1}>
+                      {translate("dags:pauseLock.locked")}
+                    </Text>
+                  ) : undefined}
+                  {option.value !== "keepPaused" &&
+                  !(option.value === "unpause" && isPauseLocked) &&
+                  unfinishedRunCount > 0 ? (
                     <Text color="fg.warning" fontWeight="medium" mt={1}>
                       {translate("pausedDag.unfinishedRunsWillRun", { count: unfinishedRunCount })}
                     </Text>
                   ) : undefined}
                 </>
               }
+              disabled={option.value === "unpause" && isPauseLocked}
               indicatorPlacement="start"
               key={option.value}
               label={translate(option.label)}
