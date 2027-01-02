@@ -105,7 +105,12 @@ from airflow.api_fastapi.core_api.datamodels.task_instances import (
     TaskInstancesBatchBody,
 )
 from airflow.api_fastapi.core_api.openapi.exceptions import create_openapi_http_exception_doc
-from airflow.api_fastapi.core_api.security import GetUserDep, ReadableTIFilterDep, requires_access_dag
+from airflow.api_fastapi.core_api.security import (
+    GetUserDep,
+    ReadablePathTIFilterDep,
+    ReadableTIFilterDep,
+    requires_access_dag,
+)
 from airflow.api_fastapi.core_api.services.public.task_coordinates import (
     CoordinateResolverDep,
     TaskCoordinateView,
@@ -645,7 +650,7 @@ def get_task_instances(
             ).dynamic_depends(default="map_index")
         ),
     ],
-    readable_ti_filter: ReadableTIFilterDep,
+    readable_ti_filter: ReadablePathTIFilterDep,
     session: SessionDep,
     resolver: CoordinateResolverDep,
     region_id: Annotated[UUID | None, Query()] = None,

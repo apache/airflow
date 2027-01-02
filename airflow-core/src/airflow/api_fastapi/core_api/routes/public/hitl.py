@@ -61,7 +61,7 @@ from airflow.api_fastapi.core_api.datamodels.hitl import (
 from airflow.api_fastapi.core_api.openapi.exceptions import create_openapi_http_exception_doc
 from airflow.api_fastapi.core_api.security import (
     GetUserDep,
-    ReadableTIFilterDep,
+    ReadablePathTIFilterDep,
     get_auth_manager,
     requires_access_dag,
 )
@@ -465,7 +465,7 @@ def get_hitl_details(
     session: SessionDep,
     dag_bag: DagBagDep,
     # permission filter
-    readable_ti_filter: ReadableTIFilterDep,
+    readable_ti_filter: ReadablePathTIFilterDep,
     # ti related filter
     dag_id_pattern: QueryHITLDetailDagIdPatternSearch,
     dag_id_prefix_pattern: QueryHITLDetailDagIdPrefixPatternSearch,

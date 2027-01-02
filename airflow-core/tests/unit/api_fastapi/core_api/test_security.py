@@ -51,12 +51,17 @@ from airflow.api_fastapi.core_api.datamodels.variables import VariableBody
 from airflow.api_fastapi.core_api.security import (
     PermittedAssetEventByAssetFilter,
     PermittedAssetFilter,
+    PermittedDagFilter,
+    PermittedDagRunFilter,
+    PermittedDagVersionFilter,
+    PermittedTIFilter,
     PermittedTriggerFilter,
     _build_dag_run_access_requests,
     get_optional_user,
     get_user,
     is_safe_url,
     permitted_asset_filter_factory,
+    permitted_path_dag_filter_factory,
     requires_access_asset,
     requires_access_asset_alias,
     requires_access_backfill,
@@ -1871,6 +1876,76 @@ class TestFastApiSecurity:
         assert isinstance(permitted_filter, filter_class)
         assert permitted_filter.value == {1, 3}
         auth_manager.get_authorized_assets.assert_called_once_with(user=user, method="GET")
+
+    @pytest.mark.parametrize(
+        "filter_class",
+        [PermittedDagFilter, PermittedDagRunFilter, PermittedTIFilter, PermittedDagVersionFilter],
+    )
+    @pytest.mark.parametrize("authorized", [{"my_dag"}, set()], ids=["allowed", "denied"])
+    @patch.object(DagModel, "get_team_name", autospec=True, return_value="team_a")
+    def test_permitted_path_dag_filter_factory_authorizes_only_the_path_dag(
+        self, mock_get_team_name, authorized, filter_class
+    ):
+        auth_manager = Mock(spec=BaseAuthManager)
+        auth_manager.filter_authorized_dag_ids.return_value = authorized
+        user = Mock(spec=BaseUser)
+        request = Mock(spec=Request)
+        request.path_params = {"dag_id": "my_dag"}
+
+        permitted_filter = permitted_path_dag_filter_factory("GET", filter_class)(request, user, auth_manager)
+
+        assert isinstance(permitted_filter, filter_class)
+        assert permitted_filter.value == authorized
+        auth_manager.filter_authorized_dag_ids.assert_called_once_with(
+            dag_ids={"my_dag"}, user=user, method="GET", team_name="team_a"
+        )
+        auth_manager.get_authorized_dag_ids.assert_not_called()
+        mock_get_team_name.assert_called_once_with("my_dag")
+
+    @patch.object(DagModel, "get_team_name", autospec=True)
+    def test_permitted_path_dag_filter_factory_authorizes_all_dags_for_tilde(self, mock_get_team_name):
+        auth_manager = Mock(spec=BaseAuthManager)
+        auth_manager.get_authorized_dag_ids.return_value = {"dag_a", "dag_b"}
+        user = Mock(spec=BaseUser)
+        request = Mock(spec=Request)
+        request.path_params = {"dag_id": "~"}
+
+        permitted_filter = permitted_path_dag_filter_factory("GET", PermittedDagRunFilter)(
+            request, user, auth_manager
+        )
+
+        assert isinstance(permitted_filter, PermittedDagRunFilter)
+        assert permitted_filter.value == {"dag_a", "dag_b"}
+        auth_manager.get_authorized_dag_ids.assert_called_once_with(user=user, method="GET")
+        auth_manager.filter_authorized_dag_ids.assert_not_called()
+        mock_get_team_name.assert_not_called()
+
+    @pytest.mark.db_test
+    @pytest.mark.parametrize(
+        ("method", "path"),
+        [
+            ("GET", "/api/v2/dags/my_dag/dagRuns"),
+            ("GET", "/api/v2/dags/my_dag/dagRuns/~/taskInstances"),
+            ("GET", "/api/v2/dags/my_dag/dagRuns/~/taskInstances/~/xcomEntries"),
+            ("GET", "/api/v2/dags/my_dag/dagRuns/~/hitlDetails"),
+            ("GET", "/api/v2/dags/my_dag/dagVersions"),
+            ("GET", "/api/v2/dags/my_dag/assets/queuedEvents"),
+            ("GET", "/api/v2/dags/my_dag/assets/1/queuedEvents"),
+            ("DELETE", "/api/v2/dags/my_dag/assets/queuedEvents"),
+            ("DELETE", "/api/v2/dags/my_dag/assets/1/queuedEvents"),
+            ("GET", "/ui/dags/my_dag/dagRuns/~/deadlines"),
+        ],
+    )
+    @patch.object(BaseAuthManager, "filter_authorized_dag_ids", autospec=True, return_value={"my_dag"})
+    @patch.object(BaseAuthManager, "get_authorized_dag_ids", autospec=True)
+    def test_routes_under_a_dag_only_authorize_the_path_dag(
+        self, mock_get_authorized_dag_ids, mock_filter_authorized_dag_ids, test_client, method, path
+    ):
+        test_client.request(method, path)
+
+        mock_get_authorized_dag_ids.assert_not_called()
+        mock_filter_authorized_dag_ids.assert_called_once()
+        assert mock_filter_authorized_dag_ids.call_args.kwargs["dag_ids"] == {"my_dag"}
 
     @pytest.mark.db_test
     @patch.object(DagModel, "get_team_name_async", autospec=True)

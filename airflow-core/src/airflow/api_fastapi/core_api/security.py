@@ -472,7 +472,7 @@ class PermittedDagBundleFilter(OrmClause[set[str | None]]):
 
 
 def permitted_dag_filter_factory(
-    method: ResourceMethod, filter_class=PermittedDagFilter
+    method: ResourceMethod, filter_class: type[PermittedDagFilter] = PermittedDagFilter
 ) -> Callable[[BaseUser, BaseAuthManager], PermittedDagFilter]:
     """
     Create a callable for Depends in FastAPI that returns a filter of the permitted dags for the user.
@@ -588,6 +588,47 @@ ReadableDagVersionsFilterDep = Annotated[
 ]
 ReadableBackfillsFilterDep = Annotated[
     PermittedBackfillFilter, Depends(permitted_dag_filter_factory("GET", PermittedBackfillFilter))
+]
+
+
+def permitted_path_dag_filter_factory(
+    method: ResourceMethod, filter_class: type[PermittedDagFilter] = PermittedDagFilter
+) -> Callable[[Request, BaseUser, BaseAuthManager], PermittedDagFilter]:
+    """Like ``permitted_dag_filter_factory``, but only authorize the Dag in the path; ``~`` falls back to it."""
+    get_all_permitted_dags_filter = permitted_dag_filter_factory(method, filter_class)
+
+    def depends_permitted_path_dag_filter(
+        request: Request,
+        user: GetUserDep,
+        auth_manager: AuthManagerDep,
+    ) -> PermittedDagFilter:
+        dag_id = request.path_params["dag_id"]
+        if dag_id == "~":
+            return get_all_permitted_dags_filter(user, auth_manager)
+        return filter_class(
+            auth_manager.filter_authorized_dag_ids(
+                dag_ids={dag_id},
+                user=user,
+                method=method,
+                team_name=DagModel.get_team_name(dag_id),
+            )
+        )
+
+    return depends_permitted_path_dag_filter
+
+
+ReadablePathDagsFilterDep = Annotated[PermittedDagFilter, Depends(permitted_path_dag_filter_factory("GET"))]
+ReadablePathDagRunsFilterDep = Annotated[
+    PermittedDagRunFilter, Depends(permitted_path_dag_filter_factory("GET", PermittedDagRunFilter))
+]
+ReadablePathTIFilterDep = Annotated[
+    PermittedTIFilter, Depends(permitted_path_dag_filter_factory("GET", PermittedTIFilter))
+]
+ReadablePathXComFilterDep = Annotated[
+    PermittedXComFilter, Depends(permitted_path_dag_filter_factory("GET", PermittedXComFilter))
+]
+ReadablePathDagVersionsFilterDep = Annotated[
+    PermittedDagVersionFilter, Depends(permitted_path_dag_filter_factory("GET", PermittedDagVersionFilter))
 ]
 
 

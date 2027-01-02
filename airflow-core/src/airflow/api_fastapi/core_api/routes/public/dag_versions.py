@@ -42,7 +42,7 @@ from airflow.api_fastapi.core_api.datamodels.dag_versions import (
 from airflow.api_fastapi.core_api.openapi.exceptions import create_openapi_http_exception_doc
 from airflow.api_fastapi.core_api.security import (
     GetUserDep,
-    ReadableDagVersionsFilterDep,
+    ReadablePathDagVersionsFilterDep,
     requires_access_dag,
 )
 from airflow.exceptions import DagVersionNotFound
@@ -199,7 +199,7 @@ def get_dag_versions(
         ),
     ],
     dag_bag: DagBagDep,
-    readable_dag_versions_filter: ReadableDagVersionsFilterDep,
+    readable_dag_versions_filter: ReadablePathDagVersionsFilterDep,
 ) -> DAGVersionCollectionResponse:
     """
     Get all Dag Versions.

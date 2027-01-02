@@ -59,7 +59,7 @@ from airflow.api_fastapi.core_api.datamodels.xcom import (
     XComUpdateBody,
 )
 from airflow.api_fastapi.core_api.openapi.exceptions import create_openapi_http_exception_doc
-from airflow.api_fastapi.core_api.security import ReadableXComFilterDep, requires_access_dag
+from airflow.api_fastapi.core_api.security import ReadablePathXComFilterDep, requires_access_dag
 from airflow.api_fastapi.core_api.services.public.task_coordinates import TaskScopeDep, resolve_task_scope
 from airflow.api_fastapi.logging.decorators import action_logging
 from airflow.exceptions import TaskNotFound
@@ -188,7 +188,7 @@ def get_xcom_entries(
     task_id: str,
     limit: QueryLimit,
     offset: QueryOffset,
-    readable_xcom_filter: ReadableXComFilterDep,
+    readable_xcom_filter: ReadablePathXComFilterDep,
     session: SessionDep,
     xcom_key_pattern: QueryXComKeyPatternSearch,
     xcom_key_prefix_pattern: QueryXComKeyPrefixPatternSearch,
