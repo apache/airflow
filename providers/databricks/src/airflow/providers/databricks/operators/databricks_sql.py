@@ -188,9 +188,10 @@ class DatabricksSqlOperator(SQLExecuteQueryOperator):
 
     def _parse_gcs_path(self, path: str) -> tuple[str, str]:
         """Parse a GCS URI into bucket and object name."""
-        parsed = urlparse(path)
-        bucket = parsed.netloc
-        object_name = parsed.path.lstrip("/")
+        bucket = urlparse(path).netloc
+        # Split by hand: urlparse would treat "#" and "?" in an object name as a fragment or query string.
+        # Like urlparse, drop tabs and newlines (e.g. a trailing newline from a templated value).
+        object_name = re.sub(r"[\t\r\n]", "", path).partition("//")[2].partition("/")[2].lstrip("/")
         return bucket, object_name
 
     def _upload_to_gcs(self, local_path: str, gcs_path: str) -> None:
