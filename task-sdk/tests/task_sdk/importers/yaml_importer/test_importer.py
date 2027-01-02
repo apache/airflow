@@ -17,15 +17,18 @@
 
 from __future__ import annotations
 
+import copy
 import datetime
 import functools
+import gc
 import inspect
 import sys
 import textwrap
+import weakref
 import zipfile
 from collections.abc import Mapping
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, NamedTuple
 from unittest import mock
 
 import pendulum
@@ -34,6 +37,7 @@ from dateutil.relativedelta import relativedelta
 
 from airflow.providers.standard.operators.empty import EmptyOperator
 from airflow.sdk import DAG, Asset, BaseOperator, Context, DeadlineReference, TaskGroup, XComArg, task_group
+from airflow.sdk.bases.notifier import BaseNotifier
 from airflow.sdk.definitions._internal.expandinput import (
     DictOfListsExpandInput,
     ListOfDictsExpandInput,
@@ -2269,3 +2273,406 @@ def test_import_mapped_group_task_with_trigger_rule_always_fails_the_build(mock_
     assert not result.dags
     (error,) = result.errors
     assert "not allowed with trigger rule 'always'" in error.message
+
+
+class _Notifier(BaseNotifier):
+    template_fields = ("channel", "text", "tags")
+
+    sent: list = []
+
+    def __init__(self, channel="#default", text="{{ ds }}", tags=()):
+        super().__init__()
+        self.channel = channel
+        self.text = text
+        self.tags = tags
+
+    def notify(self, context):
+        self.sent.append((self.channel, self.text, self.tags))
+
+
+def _team_notifier(team, text):
+    return _Notifier(channel=team, text=text)
+
+
+def _decorated_notifier(team, text):
+    return _Notifier(channel=team, text=f"[{{{{ ds }}}}] {text}")
+
+
+def _labelled_notifier(label):
+    notifier = _Notifier()
+    notifier.label = label
+    return notifier
+
+
+class _Pair(NamedTuple):
+    a: str
+    b: str
+
+
+def _collection_notifier(item):
+    notifier = _Notifier()
+    notifier.template_fields = ("tuple_field", "set_field", "pair_field")
+    notifier.tuple_field = (item, item)
+    notifier.set_field = {item}
+    notifier.pair_field = _Pair(item, item)
+    return notifier
+
+
+class _PlainPayload:
+    def __init__(self, body="", template_fields=("body",)):
+        self.body = body
+        self.template_fields = template_fields
+
+
+def _make_payload(body):
+    return _PlainPayload(body=f"{body} {{{{ ds }}}}")
+
+
+def _payload_notifier(payload):
+    notifier = _Notifier()
+    notifier.template_fields = ("payload",)
+    notifier.payload = payload
+    return notifier
+
+
+def _get_channel():
+    return "#{{ not_rendered }}"
+
+
+@pytest.fixture(autouse=True)
+def _clear_sent():
+    _Notifier.sent = []
+
+
+def _build_callback(mock_bundle, value: str):
+    result = _import_one(mock_bundle, f"- {{id: t, uses: {OP}}}", extra=f"on_failure_callback: {value}\n")
+    assert result.success, result.errors
+    return result.dags[0].on_failure_callback
+
+
+def test_import_templated_object_renders_only_t_values(mock_bundle):
+    callback = _build_callback(
+        mock_bundle,
+        f"{{$import: {M}._Notifier, kwargs: {{channel: '#{{{{ ds }}}}', text: {{$t: 'on {{{{ ds }}}}'}}}}}}",
+    )
+    callback({"ds": "2024-01-01"})
+    assert _Notifier.sent == [("#{{ ds }}", "on 2024-01-01", ())]
+
+
+def test_import_templated_object_keeps_unset_defaults_rendering(mock_bundle):
+    callback = _build_callback(mock_bundle, f"{{$import: {M}._Notifier, kwargs: {{channel: c}}}}")
+    callback({"ds": "2024-01-01"})
+    assert _Notifier.sent == [("c", "2024-01-01", ())]
+
+
+def test_import_templated_object_context_holds_unwrapped_values(mock_bundle):
+    callback = _build_callback(
+        mock_bundle,
+        f"{{$import: {M}._Notifier, kwargs: {{channel: '#{{{{ x }}}}', text: {{$t: '{{{{ channel }}}}'}}}}}}",
+    )
+    callback({})
+    assert _Notifier.sent == [("#{{ x }}", "#{{ x }}", ())]
+
+
+def test_import_templated_object_through_factory(mock_bundle):
+    callback = _build_callback(
+        mock_bundle,
+        f"{{$import: {M}._team_notifier, kwargs: {{team: '{{{{ ds }}}}', text: {{$t: '{{{{ ds }}}}'}}}}}}",
+    )
+    callback({"ds": "2024-01-01"})
+    assert _Notifier.sent == [("{{ ds }}", "2024-01-01", ())]
+
+
+def test_import_templated_object_factory_made_string_renders(mock_bundle):
+    callback = _build_callback(
+        mock_bundle, f"{{$import: {M}._decorated_notifier, kwargs: {{team: etl, text: 'hi {{{{ ds }}}}'}}}}"
+    )
+    callback({"ds": "2024-01-01"})
+    assert _Notifier.sent == [("etl", "[2024-01-01] hi 2024-01-01", ())]
+
+
+def test_import_templated_object_factory_made_string_from_t_errors(mock_bundle):
+    result = _import_one(
+        mock_bundle,
+        f"- {{id: t, uses: {OP}}}",
+        extra=f"on_failure_callback: {{$import: {M}._decorated_notifier, kwargs: {{team: etl, text: {{$t: x}}}}}}\n",
+    )
+    assert not result.dags
+    assert any(
+        "the $t value of 'text' does not reach a templated field of the result unchanged" in e.message
+        for e in result.errors
+    )
+
+
+def test_import_templated_object_t_on_untemplated_argument_errors(mock_bundle):
+    result = _import_one(
+        mock_bundle,
+        f"- {{id: t, uses: {OP}}}",
+        extra=f"on_failure_callback: {{$import: {M}._labelled_notifier, kwargs: {{label: {{$t: x}}}}}}\n",
+    )
+    assert not result.dags
+    assert any(
+        "the $t value of 'label' does not reach a templated field of the result" in e.message
+        for e in result.errors
+    )
+
+
+def test_import_t_when_result_is_not_templated_object_errors(mock_bundle):
+    result = _import_one(
+        mock_bundle,
+        f"- {{id: t, uses: {OP}, with: {{note: {{$import: {M}._make, kwargs: {{x: {{$t: y}}}}}}}}}}",
+    )
+    assert not result.dags
+    assert any(
+        "the $t value of 'x' does not reach a templated field of the result unchanged" in e.message
+        for e in result.errors
+    )
+
+
+def test_import_templated_object_marks_containers(mock_bundle):
+    callback = _build_callback(
+        mock_bundle,
+        f"{{$import: {M}._Notifier, kwargs: {{channel: [a, {{$t: '{{{{ ds }}}}'}}, '{{{{ ds }}}}'], "
+        f"tags: {{$const: x}}}}}}",
+    )
+    callback({"ds": "2024-01-01"})
+    assert _Notifier.sent == [(["a", "2024-01-01", "{{ ds }}"], "2024-01-01", "x")]
+
+
+def test_import_templated_object_marks_tuple_set_and_namedtuple(mock_bundle):
+    callback = _build_callback(
+        mock_bundle, f"{{$import: {M}._collection_notifier, kwargs: {{item: '{{{{ ds }}}}'}}}}"
+    )
+    assert all(isinstance(c, LiteralValue) for c in callback.tuple_field)
+    assert all(isinstance(c, LiteralValue) for c in callback.set_field)
+    assert isinstance(callback.pair_field, _Pair)
+    assert all(isinstance(c, LiteralValue) for c in callback.pair_field)
+
+
+def test_import_templated_object_literal_sources(mock_bundle):
+    (mock_bundle.path / "note.txt").write_text("{{ ds }}")
+    callback = _build_callback(
+        mock_bundle,
+        f"{{$import: {M}._Notifier, kwargs: {{channel: {{$f: note.txt}}, "
+        f"text: {{$import: {M}._get_channel, args: []}}, tags: [{{$const: '{{{{ ds }}}}'}}]}}}}",
+    )
+    callback({"ds": "2024-01-01"})
+    assert _Notifier.sent == [("{{ ds }}", "#{{ not_rendered }}", ["{{ ds }}"])]
+
+
+def test_import_t_file_renders_file_text(mock_bundle):
+    (mock_bundle.path / "msg.txt").write_text("on {{ ds }}")
+    callback = _build_callback(
+        mock_bundle, f"{{$import: {M}._Notifier, kwargs: {{text: {{$t: {{$f: msg.txt}}}}}}}}"
+    )
+    callback({"ds": "2024-01-01"})
+    assert _Notifier.sent == [("#default", "on 2024-01-01", ())]
+
+
+def test_import_t_does_not_make_enclosing_field_render(mock_bundle):
+    result = _import_one(
+        mock_bundle,
+        f"- {{id: t, uses: {OP}, with: {{payload: {{$import: {M}._Notifier, kwargs: {{text: {{$t: '{{{{ ds }}}}'}}}}}}}}}}",
+    )
+    assert result.success, result.errors
+    task = result.dags[0].get_task("t")
+    assert isinstance(task.payload, _Notifier)
+    assert "payload" not in task.template_fields
+
+
+def test_import_templated_object_nested_notifier_unchanged(mock_bundle):
+    callback = _build_callback(
+        mock_bundle,
+        f"{{$import: {M}._Notifier, kwargs: {{text: {{$import: {M}._Notifier, kwargs: {{text: {{$t: '{{{{ ds }}}}'}}}}}}}}}}",
+    )
+    assert isinstance(callback.text, _Notifier)
+    assert callback.text.text == "{{ ds }}"  # The inner object's $t stays a template.
+
+
+def test_import_templated_object_nested_plain_object_is_marked(mock_bundle):
+    callback = _build_callback(
+        mock_bundle,
+        f"{{$import: {M}._payload_notifier, kwargs: "
+        f"{{payload: {{$import: {M}._PlainPayload, kwargs: {{body: '{{{{ ds }}}}'}}}}}}}}",
+    )
+    assert callback.payload.body == LiteralValue("{{ ds }}")
+
+
+def test_import_templated_object_nested_plain_object_factory_string_renders(mock_bundle):
+    callback = _build_callback(
+        mock_bundle,
+        f"{{$import: {M}._payload_notifier, kwargs: "
+        f"{{payload: {{$import: {M}._make_payload, kwargs: {{body: x}}}}}}}}",
+    )
+    assert callback.payload.body == "x {{ ds }}"
+
+
+class _Text(str):
+    """A string that can be weakly referenced."""
+
+
+_text_refs: list[weakref.ref[_Text]] = []
+
+
+def _make_text():
+    text = _Text("text")
+    _text_refs.append(weakref.ref(text))
+    return text
+
+
+def _drop_text(text):
+    return _Notifier()
+
+
+def _check_text_is_alive():
+    gc.collect()
+    assert _text_refs
+    assert all(ref() is not None for ref in _text_refs)
+    return _Notifier()
+
+
+def _pair_notifier(first, second):
+    return _Notifier()
+
+
+def test_import_templated_object_keeps_literal_strings_alive(mock_bundle):
+    # Only the id marks a string as the document's, so a freed string's id could
+    # be reused by a string a later call builds, which would then not render.
+    _text_refs.clear()
+    result = _import_one(
+        mock_bundle,
+        f"""\
+- id: a
+  uses: {OP}
+  with:
+    payload:
+      $import: {M}._pair_notifier
+      kwargs:
+        first: {{$import: {M}._drop_text, kwargs: {{text: {{$import: {M}._make_text, kwargs: {{}}}}}}}}
+        second: {{$import: {M}._check_text_is_alive, kwargs: {{}}}}
+""",
+    )
+    assert result.success, result.errors
+
+
+_SHARED = "shared {{ ds }}"
+
+
+def _shared_default_notifier(text=_SHARED):
+    return _Notifier(text=text)
+
+
+def test_import_templated_object_literals_do_not_carry_over_to_another_call(mock_bundle):
+    result = _import_one(
+        mock_bundle,
+        f"""\
+- id: a
+  uses: {OP}
+  with:
+    payload: {{$import: {M}._Notifier, kwargs: {{text: {{$import: {M}._SHARED}}}}}}
+- id: b
+  uses: {OP}
+  with:
+    payload: {{$import: {M}._shared_default_notifier, kwargs: {{}}}}
+""",
+    )
+    assert result.success, result.errors
+    assert result.dags[0].get_task("a").payload.text == LiteralValue(_SHARED)
+    assert result.dags[0].get_task("b").payload.text == _SHARED  # The callee's own default renders.
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        pytest.param("kwargs: {text: {$envsub: '${TPL}'}}", id="keyword"),
+        pytest.param("args: ['#channel', {$envsub: '${TPL}'}]", id="positional"),
+    ],
+)
+def test_import_envsub_argument_of_templated_object_stays_literal(mock_bundle, monkeypatch, arguments):
+    monkeypatch.setenv("TPL", "env {{ ds }}")
+    result = _import_one(
+        mock_bundle,
+        f"- {{id: t, uses: {OP}, with: {{payload: {{$import: {M}._Notifier, {arguments}}}}}}}",
+    )
+    assert result.success, result.errors
+    assert result.dags[0].get_task("t").payload.text == LiteralValue("env {{ ds }}")
+
+
+_COPIERS = {"deepcopy": copy.deepcopy, "strip": str.strip, "str": str}
+
+
+def _copied_notifier(text, how):
+    return _Notifier(text=_COPIERS[how](text))
+
+
+@pytest.mark.parametrize("how", list(_COPIERS))
+def test_import_t_copied_by_callee_still_renders(mock_bundle, how):
+    callback = _build_callback(
+        mock_bundle,
+        f"{{$import: {M}._copied_notifier, kwargs: {{text: {{$t: '{{{{ ds }}}}'}}, how: {how}}}}}",
+    )
+    assert callback.text == "{{ ds }}"
+    assert not isinstance(callback.text, LiteralValue)
+
+
+@functools.cache
+def _cached_notifier(text):
+    return _Notifier(text=text)
+
+
+def test_import_t_same_object_returned_twice_renders_both_times(mock_bundle):
+    _cached_notifier.cache_clear()
+    result = _import_one(
+        mock_bundle,
+        "\n".join(
+            f"- {{id: {task_id}, uses: {OP}, with: {{payload: "
+            f"{{$import: {M}._cached_notifier, kwargs: {{text: {{$t: '{{{{ ds }}}}'}}}}}}}}}}"
+            for task_id in ("a", "b")
+        ),
+    )
+    assert result.success, result.errors
+    first, second = (result.dags[0].get_task(task_id).payload for task_id in ("a", "b"))
+    assert first is second
+    assert first.text == "{{ ds }}"
+
+
+def _make_cyclic():
+    value = {}
+    value["self"] = value
+    return value
+
+
+def test_import_argument_that_holds_itself_is_accepted(mock_bundle):
+    result = _import_one(
+        mock_bundle,
+        f"- {{id: t, uses: {OP}, with: {{payload: "
+        f"{{$import: {M}._drop_text, kwargs: {{text: {{$import: {M}._make_cyclic, kwargs: {{}}}}}}}}}}}}",
+    )
+    assert result.success, result.errors
+
+
+def test_import_templated_object_plain_result_is_not_marked(mock_bundle):
+    result = _import_one(
+        mock_bundle,
+        f"- {{id: t, uses: {OP}, with: {{payload: {{$import: {M}._PlainPayload, kwargs: {{body: x}}}}}}}}",
+    )
+    assert result.success, result.errors
+    assert result.dags[0].get_task("t").payload.body == "x"
+
+
+def test_import_templated_object_nested_without_template_fields_accepted(mock_bundle):
+    notifier = _build_callback(
+        mock_bundle,
+        f"{{$import: {M}._payload_notifier, kwargs: "
+        f"{{payload: {{$import: {M}._PlainPayload, kwargs: {{body: x, template_fields: []}}}}}}}}",
+    )
+    assert notifier.payload.body == "x"
+
+
+def test_import_t_anchor_shared_with_plain_value_stays_literal_there(mock_bundle):
+    callback = _build_callback(
+        mock_bundle,
+        f"{{$import: {M}._Notifier, kwargs: {{channel: &a '{{{{ ds }}}}', text: {{$t: *a}}}}}}",
+    )
+    callback({"ds": "2024-01-01"})
+    assert _Notifier.sent == [("{{ ds }}", "2024-01-01", ())]

@@ -50,6 +50,7 @@ from airflow.sdk.importers.yaml_importer.models._values import (
     FileRef,
     ImportArgumentLiteral,
     ImportRef,
+    ImportTemplateRef,
     Literal,
     MappedArgRef,
     TemplateRef,
@@ -177,6 +178,7 @@ def _check_node_roles() -> None:
         ConstRef,
         EnvsubRef,
         ImportRef,
+        ImportTemplateRef,
         Literal,
         ImportArgumentLiteral,
     )

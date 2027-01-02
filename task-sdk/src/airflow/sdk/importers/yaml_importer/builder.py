@@ -52,6 +52,12 @@ from airflow.sdk import DAG, BaseOperator, TaskGroup, XComArg, literal, task as 
 from airflow.sdk._shared.module_loading import import_string
 from airflow.sdk.definitions._internal.abstractoperator import AbstractOperator
 from airflow.sdk.definitions._internal.expandinput import MappedArgument
+from airflow.sdk.definitions._internal.templater import (
+    HasTemplateFields,
+    Templater,
+    iter_template_leaves,
+    map_template_leaves,
+)
 from airflow.sdk.definitions.context import KNOWN_CONTEXT_KEYS
 from airflow.sdk.definitions.decorators.task_group import build_group_expand, build_group_expand_kwargs
 from airflow.sdk.definitions.taskgroup import MappedTaskGroup
@@ -66,13 +72,14 @@ from airflow.sdk.importers.yaml_importer.models import (
     FileRef,
     ImportRef,
     MappedArgRef,
+    TemplateSource,
     TimetableSchedule,
     resolve_untyped_argument,
     resolve_untyped_markers,
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Iterator, Mapping
+    from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
     from typing import Self, TypeVar
 
     from airflow.dag_processing.bundles.base import BaseDagBundle  # noqa: SDK002
@@ -263,6 +270,14 @@ class _Builder:
     """
 
     _definition: DagDefinition
+    # The strings the document passed to the $import calls under the outermost
+    # one being built, by id. The outer call needs them to tell a nested call's
+    # plain arguments apart from strings that code built. The strings are kept
+    # so their ids are not reused by a string a later call builds. Cleared when
+    # the outermost call returns, so a value one $import was given is not taken
+    # for the document's in another.
+    _literals: dict[int, str] = attrs.field(factory=dict, init=False)
+    _import_depth: int = attrs.field(default=0, init=False)
 
     def build_xcom_arg(self, ref: XComRef) -> XComArg:
         # Validation rejects $x where there is no Dag (Dag-level values, and
@@ -297,6 +312,15 @@ class _Builder:
         An error raised while importing is left as-is, so a module's own
         failure (e.g. a missing dependency) is reported unchanged.
         """
+        self._import_depth += 1
+        try:
+            return self._evaluate_import(ref)
+        finally:
+            self._import_depth -= 1
+            if not self._import_depth:
+                self._literals.clear()
+
+    def _evaluate_import(self, ref: ImportRef) -> Any:
         if isinstance(ref.target, ImportRef):
             obj = self.evaluate_import(ref.target)
         else:
@@ -322,7 +346,42 @@ class _Builder:
                 f"$import {ref.import_path!r}: the call created a task or task group; "
                 f"add a task to the Dag in 'tasks:' instead"
             )
+        self._mark_templated_object(
+            ref, result, {**{f"args[{i}]": arg for i, arg in enumerate(args)}, **kwargs}
+        )
         return result
+
+    def _mark_templated_object(self, ref: ImportRef, result: Any, arguments: dict[str, Any]) -> None:
+        """
+        Mark literal the strings the document gave in *result*'s template fields.
+
+        A string is one the document gave if it is the same object as one in
+        *arguments*, which are keyed by the name that an error reports, or in
+        the arguments of an earlier call. It renders if it is a
+        :class:`TemplateSource`. A result that does not render itself has no
+        template fields here.
+        """
+        # A whole-argument $envsub is still an EnvsubValue here; the callee gets its string.
+        leaves = (
+            leaf.value if isinstance(leaf, EnvsubValue) else leaf for leaf in iter_template_leaves(arguments)
+        )
+        self._literals.update(
+            (id(leaf), leaf)
+            for leaf in leaves
+            if isinstance(leaf, str) and not isinstance(leaf, TemplateSource)
+        )
+        marker = _TemplateMarker(self._literals)
+        marker.mark(result)
+        for label, value in arguments.items():
+            if any(
+                isinstance(leaf, TemplateSource) and not marker.has_reached(leaf)
+                for leaf in iter_template_leaves(value)
+            ):
+                raise YamlDagBuildError(
+                    f"$import {ref.import_path!r}: the $t value of {label!r} does not reach a templated "
+                    f"field of the result unchanged; remove $t, or if the callee builds a new string "
+                    f"from it, that string renders without $t"
+                )
 
     def _get_registered_node_ids(self) -> tuple[set[str], set[str]]:
         """
@@ -676,6 +735,63 @@ def _coerce_run_item(task_id: str, name: str, value: Any) -> Any:
 def _unwrap_envsub(value: Any) -> Any:
     """Return the string of a ``$envsub`` element, which no field converts."""
     return value.value if isinstance(value, EnvsubValue) else value
+
+
+@attrs.define
+class _TemplateMarker:
+    """
+    Mark literal the strings in the template fields of an ``$import`` result.
+
+    Fields are visited as :meth:`Templater.render_template` does, nested objects
+    included. A string in *literal_ids* is wrapped, and a
+    :class:`TemplateSource` is turned back into a plain string. Both are
+    replaced on the object that holds them. Use a marker once: it remembers the
+    objects and strings it has seen.
+    """
+
+    literal_ids: Collection[int]
+    _reached: set[int] = attrs.field(factory=set, init=False)
+    _rendered: set[str] = attrs.field(factory=set, init=False)
+    _seen: set[int] = attrs.field(factory=set, init=False)
+
+    def mark(self, obj: Any) -> None:
+        """Mark the fields of *obj*."""
+        # Only an object that renders itself is marked as a result. A plain
+        # object is marked only when nested in one, which renders it.
+        if isinstance(obj, Templater):
+            self._mark_fields(obj)
+
+    def has_reached(self, source: TemplateSource) -> bool:
+        """
+        Tell whether *source* ended up in a template field.
+
+        The callee may have copied it, as ``copy.deepcopy`` and ``str.strip``
+        do, so the same text in a field that is not literal counts as well.
+        """
+        return id(source) in self._reached or str(source) in self._rendered
+
+    def _mark_leaf(self, leaf: Any) -> Any:
+        match leaf:
+            case TemplateSource():
+                self._reached.add(id(leaf))
+                self._rendered.add(str(leaf))
+                return str(leaf)
+            case str() if id(leaf) in self.literal_ids:
+                return literal(leaf)
+            case str():
+                self._rendered.add(leaf)
+                return leaf
+        self._mark_fields(leaf)
+        return leaf
+
+    def _mark_fields(self, obj: Any) -> None:
+        # Airflow renders any nested object that has template fields.
+        if not isinstance(obj, HasTemplateFields) or isinstance(obj, type) or id(obj) in self._seen:
+            return
+        self._seen.add(id(obj))
+        for name in obj.template_fields:
+            if (value := getattr(obj, name, None)) is not None:
+                setattr(obj, name, map_template_leaves(value, self._mark_leaf))
 
 
 def _check_run_literal(task_id: str, name: str, value: _T) -> _T:
