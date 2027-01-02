@@ -22,7 +22,7 @@ from typing import Annotated
 
 from cadwyn import VersionedAPIRouter
 from fastapi import HTTPException, Query, status
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.exc import NoResultFound
 from sqlalchemy.orm import joinedload
 
@@ -136,6 +136,25 @@ def trigger_dag_run(
     # TriggerDagRunOperator preserve the original human user across child runs.
     parent_ti = session.get(TaskInstance, token.id)
     triggering_user_name = parent_ti.dag_run.triggering_user_name if parent_ti else None
+
+    # A logical date can belong to one run only. When another run id already holds it, say which, so
+    # that the caller can reset that run instead of the one it asked for.
+    if payload.logical_date is not None:
+        run_ids = session.scalars(
+            select(DagRunModel.run_id).where(
+                DagRunModel.dag_id == dag_id,
+                or_(DagRunModel.run_id == run_id, DagRunModel.logical_date == payload.logical_date),
+            )
+        ).all()
+        if run_ids and run_id not in run_ids:
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                detail={
+                    "reason": "already_exists",
+                    "message": f"A run already exists for Dag '{dag_id}' with this logical date",
+                    "run_id": run_ids[0],
+                },
+            )
 
     try:
         trigger_dag(

@@ -2156,6 +2156,25 @@ class TestDagRunOperations:
 
         assert result == OKResponse(ok=True)
 
+    @pytest.mark.parametrize("reset_dag_run", [True, False])
+    def test_trigger_conflict_on_logical_date(self, reset_dag_run):
+        """A run with another run id holds the logical date: report its id and clear nothing."""
+
+        def handle_request(request: httpx2.Request) -> httpx2.Response:
+            if request.url.path == "/dag-runs/test_trigger_date/test_run_id":
+                return httpx2.Response(
+                    status_code=409,
+                    json={"detail": {"reason": "already_exists", "message": "taken", "run_id": "other"}},
+                )
+            return httpx2.Response(status_code=422)
+
+        client = make_client(transport=httpx2.MockTransport(handle_request))
+        result = client.dag_runs.trigger(
+            dag_id="test_trigger_date", run_id="test_run_id", reset_dag_run=reset_dag_run
+        )
+
+        assert result == ErrorResponse(error=ErrorType.DAGRUN_ALREADY_EXISTS, detail={"run_id": "other"})
+
     def test_clear(self):
         """Test that the client can clear a dag run"""
 

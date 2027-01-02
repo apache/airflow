@@ -272,6 +272,23 @@ class TestDagRunTrigger:
             }
         }
 
+    def test_trigger_dag_run_logical_date_taken(self, client, session, dag_maker):
+        """A 409 for a taken logical date names the run that holds it."""
+        dag_id = "test_trigger_dag_run_logical_date_taken"
+        logical_date = timezone.datetime(2025, 2, 20)
+
+        with dag_maker(dag_id=dag_id, schedule=None, session=session, serialized=True):
+            EmptyOperator(task_id="test_task")
+
+        session.commit()
+
+        body = {"logical_date": logical_date.isoformat()}
+        assert client.post(f"/execution/dag-runs/{dag_id}/first", json=body).status_code == 204
+        response = client.post(f"/execution/dag-runs/{dag_id}/second", json=body)
+
+        assert response.status_code == 409
+        assert response.json()["detail"]["run_id"] == "first"
+
     def test_trigger_dag_run_already_exists(self, client, session, dag_maker):
         """Test that error is raised when a DAG Run already exists."""
 
