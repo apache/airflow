@@ -36,6 +36,51 @@ describe("TriggerDAGForm", () => {
     togglePauseMock.mockClear();
   });
 
+  it("keeps constants out of visible rows and sections but submits their values", async () => {
+    const onSubmitTrigger = vi.fn();
+
+    useDagParamsMock.mockReturnValue({
+      paramsDict: {
+        count: { description: null, schema: { const: 0, section: "Internal", type: "integer" }, value: 0 },
+        enabled: {
+          description: null,
+          schema: { const: false, section: "Options", type: "boolean" },
+          value: false,
+        },
+        label: { description: null, schema: { section: "Options", type: "string" }, value: "editable" },
+      },
+    });
+
+    const { container } = render(
+      <TriggerDAGForm
+        dagId="constant_params"
+        hasSchedule={false}
+        isPartitioned={false}
+        isPaused={false}
+        onSubmitTrigger={onSubmitTrigger}
+        open
+      />,
+      { wrapper: Wrapper },
+    );
+
+    expect(await screen.findByDisplayValue("editable")).toBeVisible();
+    expect(container.querySelector('[name="element_count"]')).toHaveAttribute("type", "hidden");
+    expect(container.querySelector('[name="element_enabled"]')).toHaveAttribute("type", "hidden");
+    expect(screen.queryByRole("heading", { name: "Internal" })).not.toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Options" }).parentElement).not.toContainElement(
+      container.querySelector('[name="element_enabled"]'),
+    );
+
+    fireEvent.click(screen.getByTestId("trigger-dag-submit"));
+    await waitFor(() =>
+      expect(onSubmitTrigger).toHaveBeenCalledWith(
+        expect.objectContaining({
+          conf: JSON.stringify({ count: 0, enabled: false, label: "editable" }, undefined, 2),
+        }),
+      ),
+    );
+  });
+
   it.each([
     { action: undefined, drainDag: false, unpauses: true },
     { action: "pausedDag.drain", drainDag: true, unpauses: false },

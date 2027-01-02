@@ -25,7 +25,8 @@ import type { ParamsSpec, ParamSpec } from "src/queries/useDagParams";
 import { useParamStore } from "src/queries/useParamStore";
 
 import ReactMarkdown from "../ReactMarkdown";
-import { Row } from "./Row";
+import { FieldRow } from "./FieldRow";
+import { HiddenInput } from "./HiddenInput";
 import { isRequired } from "./isParamRequired";
 
 const FlatSection = ({
@@ -88,7 +89,6 @@ export const FlexibleForm = ({
   subHeader,
 }: FlexibleFormProps) => {
   const { paramsDict: params, setDisabled, setInitialParamDict, setParamsDict } = useParamStore(namespace);
-  const processedSections = new Map();
   const [sectionError, setSectionError] = useState<Map<string, boolean>>(new Map());
   const [hasValidationError, setHasValidationError] = useState(false);
 
@@ -130,49 +130,53 @@ export const FlexibleForm = ({
     setError(Boolean(error) || newSectionError.size > 0);
   };
 
-  return Object.keys(params).length > 0 ? (
+  const hiddenParams: Array<string> = [];
+  const sections = new Map<string, Array<string>>();
+
+  for (const [name, { schema }] of Object.entries(params)) {
+    if (schema.const !== undefined) {
+      hiddenParams.push(name);
+      continue;
+    }
+
+    const section = schema.section ?? flexibleFormDefaultSection;
+    const names = sections.get(section);
+
+    if (names) {
+      names.push(name);
+    } else {
+      sections.set(section, [name]);
+    }
+  }
+
+  return (
     <>
-      {Object.entries(params).map(([, secParam]) => {
-        const currentSection = secParam.schema.section ?? flexibleFormDefaultSection;
-
-        if (processedSections.has(currentSection)) {
-          return undefined;
-        }
-        processedSections.set(currentSection, true);
-
-        return (
-          <FlatSection
-            hasError={Boolean(sectionError.get(currentSection))}
-            key={currentSection}
-            title={currentSection}
-          >
-            {subHeader ? (
-              <Text color="fg.muted" fontSize="xs">
-                {subHeader}
-              </Text>
-            ) : undefined}
-            <Stack separator={<StackSeparator py={2} />}>
-              {flexFormDescription ? <ReactMarkdown>{flexFormDescription}</ReactMarkdown> : undefined}
-              {Object.entries(params)
-                .filter(
-                  ([, param]) =>
-                    param.schema.section === currentSection ||
-                    (currentSection === flexibleFormDefaultSection && !param.schema.section),
-                )
-                .map(([name]) => (
-                  <Row key={name} name={name} namespace={namespace} onUpdate={onUpdate} />
-                ))}
-            </Stack>
-          </FlatSection>
-        );
-      })}
+      {hiddenParams.map((name) => (
+        <HiddenInput key={name} name={name} namespace={namespace} onUpdate={onUpdate} />
+      ))}
+      {Array.from(sections, ([section, names]) => (
+        <FlatSection hasError={Boolean(sectionError.get(section))} key={section} title={section}>
+          {subHeader ? (
+            <Text color="fg.muted" fontSize="xs">
+              {subHeader}
+            </Text>
+          ) : undefined}
+          <Stack separator={<StackSeparator py={2} />}>
+            {flexFormDescription ? <ReactMarkdown>{flexFormDescription}</ReactMarkdown> : undefined}
+            {names.map((name) => (
+              <FieldRow key={name} name={name} namespace={namespace} onUpdate={onUpdate} />
+            ))}
+          </Stack>
+        </FlatSection>
+      ))}
+      {sections.size === 0 && isHITL ? (
+        <FlatSection
+          hasError={Boolean(sectionError.get(flexibleFormDefaultSection))}
+          title={flexibleFormDefaultSection}
+        >
+          {flexFormDescription ? <ReactMarkdown>{flexFormDescription}</ReactMarkdown> : undefined}
+        </FlatSection>
+      ) : undefined}
     </>
-  ) : isHITL ? (
-    <FlatSection
-      hasError={Boolean(sectionError.get(flexibleFormDefaultSection))}
-      title={flexibleFormDefaultSection}
-    >
-      {flexFormDescription ? <ReactMarkdown>{flexFormDescription}</ReactMarkdown> : undefined}
-    </FlatSection>
-  ) : undefined;
+  );
 };
