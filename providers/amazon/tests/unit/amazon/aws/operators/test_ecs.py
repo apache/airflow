@@ -1065,6 +1065,76 @@ class TestEcsRunTaskOperator(EcsBaseTestCase):
             config=botocore_config,
         )
 
+    @pytest.mark.parametrize(
+        ("stream_prefix", "container_names", "reattach"),
+        [
+            pytest.param("prefix", ["app", "sidecar"], False, id="first-container"),
+            pytest.param("prefix", ["app", "sidecar"], True, id="first-container-reattach"),
+            pytest.param("prefix/app", ["sidecar", "app"], False, id="container-in-prefix"),
+        ],
+    )
+    @mock.patch("airflow.providers.amazon.aws.operators.ecs.sleep", autospec=True)
+    @mock.patch.object(AwsLogsHook, "conn", spec=get_client_class("logs"))
+    @mock.patch.object(EcsRunTaskOperator, "client", spec=get_client_class("ecs"))
+    def test_deferred_log_stream_without_container_name(
+        self, client_mock, logs_conn_mock, sleep_mock, stream_prefix, container_names, reattach
+    ):
+        operator_args = {
+            "awslogs_group": "awslogs-group",
+            "awslogs_stream_prefix": stream_prefix,
+            "deferrable": True,
+            "reattach": reattach,
+        }
+        task_arn = f"arn:aws:ecs:us-east-1:012345678910:task/{TASK_ID}"
+        client_mock.list_tasks.return_value = {"taskArns": [task_arn]}
+        client_mock.run_task.return_value = RESPONSE_WITHOUT_NAME
+        client_mock.describe_tasks.return_value = {
+            "tasks": [
+                {
+                    "containers": [
+                        {"name": name, "lastStatus": "STOPPED", "exitCode": 0} for name in container_names
+                    ]
+                }
+            ]
+        }
+        logs_conn_mock.get_log_events.return_value = {"events": [{"message": "Log output"}]}
+
+        self.set_up_operator(**operator_args)
+        with pytest.raises(TaskDeferred) as deferred:
+            self.ecs.execute({"ti": mock.MagicMock(spec=TI_ATTRIBUTES)})
+
+        assert deferred.value.trigger.log_stream == f"prefix/app/{TASK_ID}"
+
+        # The task resumes on a newly built operator, without the state set by execute().
+        self.set_up_operator(**operator_args)
+        result = self.ecs.execute_complete(
+            {}, {"status": "success", "task_arn": task_arn, "cluster": "test_cluster"}
+        )
+
+        assert result == "Log output"
+        logs_conn_mock.get_log_events.assert_called_once_with(
+            logGroupName="awslogs-group",
+            logStreamName=f"prefix/app/{TASK_ID}",
+            startFromHead=False,
+            limit=1,
+        )
+
+    @mock.patch.object(AwsLogsHook, "conn", spec=get_client_class("logs"))
+    @mock.patch.object(EcsRunTaskOperator, "_check_success_task", autospec=True)
+    def test_execute_complete_only_ignores_missing_log_stream(self, check_mock, logs_conn_mock):
+        self.set_up_operator(
+            awslogs_group="awslogs-group", awslogs_stream_prefix="prefix", container_name="app"
+        )
+        event = {"status": "success", "task_arn": TASK_ARN, "cluster": "test_cluster"}
+        logs_conn_mock.get_log_events.side_effect = [
+            ClientError({"Error": {"Code": code}}, "GetLogEvents")
+            for code in ("ResourceNotFoundException", "AccessDeniedException")
+        ]
+
+        assert self.ecs.execute_complete({}, event) is None
+        with pytest.raises(ClientError, match="AccessDeniedException"):
+            self.ecs.execute_complete({}, event)
+
     @mock.patch.object(EcsBaseOperator, "client", spec=get_client_class("ecs"))
     @mock.patch("airflow.providers.amazon.aws.utils.task_log_fetcher.AwsTaskLogFetcher", autospec=True)
     def test_container_name_in_log_stream(self, client_mock, log_fetcher_mock):

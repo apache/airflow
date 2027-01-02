@@ -24,7 +24,7 @@ from functools import cached_property
 from time import sleep
 from typing import TYPE_CHECKING, Any
 
-from botocore.exceptions import WaiterError
+from botocore.exceptions import ClientError, WaiterError
 
 from airflow.providers.amazon.aws.exceptions import EcsOperatorError, EcsTaskFailToStart
 from airflow.providers.amazon.aws.hooks.ecs import EcsClusterStates, EcsHook
@@ -666,12 +666,24 @@ class EcsRunTaskOperator(EcsBaseOperator):
                 verify=self.verify,
                 config=self.botocore_config,
             ).conn
-            one_log = logs_client.get_log_events(
-                logGroupName=self.awslogs_group,
-                logStreamName=self._get_logs_stream_name(),
-                startFromHead=False,
-                limit=1,
-            )
+            log_stream_name = self._get_logs_stream_name()
+            try:
+                one_log = logs_client.get_log_events(
+                    logGroupName=self.awslogs_group,
+                    logStreamName=log_stream_name,
+                    startFromHead=False,
+                    limit=1,
+                )
+            except ClientError as error:
+                if error.response["Error"]["Code"] != "ResourceNotFoundException":
+                    raise
+                self.log.warning(
+                    "Cannot find log stream, check that the log group and stream are correct: "
+                    "group: %s\tstream: %s",
+                    self.awslogs_group,
+                    log_stream_name,
+                )
+                return None
             if len(one_log["events"]) > 0:
                 return one_log["events"][0]["message"]
         return None
@@ -723,14 +735,23 @@ class EcsRunTaskOperator(EcsBaseOperator):
             for delay in backoff_schedule:
                 sleep(delay)
                 response = self.client.describe_tasks(cluster=self.cluster, tasks=[self.arn])
-                containers = response["tasks"][0].get("containers", [])
-                if containers:
-                    self.container_name = containers[0]["name"]
+                self._set_default_container_name(response["tasks"][0])
                 if self.container_name:
                     break
 
             if not self.container_name:
                 self.log.info("Could not find container name, required for the log stream after 2 tries")
+
+    def _set_default_container_name(self, task: dict[str, Any]) -> None:
+        if self.container_name or not self.awslogs_group or not self.awslogs_stream_prefix:
+            return
+
+        names = [container["name"] for container in task.get("containers", []) if container.get("name")]
+        if names:
+            # A prefix in the "prefix/container" form already selects a container, not always the first one.
+            self.container_name = next(
+                (name for name in names if self.awslogs_stream_prefix.endswith(f"/{name}")), names[0]
+            )
 
     def _try_reattach_task(self, started_by: str):
         if not started_by:
@@ -744,6 +765,10 @@ class EcsRunTaskOperator(EcsBaseOperator):
                 self.log.warning("Found more then one previously launched tasks: %s", running_tasks)
             self.arn = running_tasks[0]
             self.log.info("Reattaching previously launched task: %s", self.arn)
+            if not self.container_name and self._aws_logs_enabled():
+                response = self.client.describe_tasks(cluster=self.cluster, tasks=[self.arn])
+                for task in response["tasks"]:
+                    self._set_default_container_name(task)
         else:
             self.log.info("No active previously launched task found to reattach")
 
@@ -806,6 +831,9 @@ class EcsRunTaskOperator(EcsBaseOperator):
             raise AirflowException(response)
 
         for task in response["tasks"]:
+            # A deferred task resumes on a new operator instance, without the name found at launch.
+            self._set_default_container_name(task)
+
             if task.get("stopCode", "") == "TaskFailedToStart":
                 raise EcsTaskFailToStart(f"The task failed to start due to: {task.get('stoppedReason', '')}")
 
