@@ -17,6 +17,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 import logging
 import traceback
@@ -114,7 +115,14 @@ class CallbackTrigger(BaseTrigger):
 
             yield TriggerEvent({PAYLOAD_STATUS_KEY: CallbackState.SUCCESS, PAYLOAD_BODY_KEY: result})
 
-        except Exception as e:
+        except (Exception, asyncio.CancelledError) as e:
+            if (
+                isinstance(e, asyncio.CancelledError)
+                and (task := asyncio.current_task()) is not None
+                and task.cancelling()
+            ):
+                # The triggerer cancelled the callback (user action, reassignment or shutdown).
+                raise
             if not context_built:
                 message = "Failed to build the callback context"
             elif isinstance(e, ImportError):
@@ -123,6 +131,8 @@ class CallbackTrigger(BaseTrigger):
                 message = "The callback path does not resolve to a valid callback"
             elif isinstance(e, TypeError) and "await" in str(e):
                 message = "Failed to run the callable because it's not awaitable"
+            elif isinstance(e, asyncio.CancelledError):
+                message = "The callable raised CancelledError without being cancelled"
             else:
                 message = "An error occurred during execution of the callable"
 
