@@ -36,6 +36,8 @@ def _payload(**overrides):
         "password": None,
         "extra": None,
         "team_name": None,
+        "updated_at": None,
+        "used_at": None,
     }
     return {**base, **overrides}
 

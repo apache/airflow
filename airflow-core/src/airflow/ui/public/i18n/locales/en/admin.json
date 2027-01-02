@@ -4,6 +4,8 @@
     "key": "Key",
     "name": "Name",
     "team": "Team",
+    "updatedAt": "Updated At",
+    "usedAt": "Last Used At",
     "value": "Value"
   },
   "config": {

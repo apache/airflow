@@ -53,6 +53,8 @@ class TestCliConnectionCommands:
                 description="Test connection description",
                 schema=None,
                 team_name=None,
+                updated_at=None,
+                used_at=None,
             )  # type: ignore[call-arg]
         ],
         total_entries=1,

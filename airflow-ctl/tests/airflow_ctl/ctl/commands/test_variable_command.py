@@ -41,7 +41,13 @@ class TestCliVariableCommands:
     variable_collection_response = VariableCollectionResponse(
         variables=[
             VariableResponse(
-                key=key, value=value, description=description, is_encrypted=False, team_name=None
+                key=key,
+                value=value,
+                description=description,
+                is_encrypted=False,
+                team_name=None,
+                updated_at=None,
+                used_at=None,
             ),
         ],
         total_entries=1,
