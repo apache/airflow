@@ -49,6 +49,11 @@ from tests_common.test_utils.config import conf_vars
 class WatcherLogFileHelpers:
     """Shared with the watcher log tests that need a triggerer supervisor, in ``unit/jobs/test_triggerer_job.py``."""
 
+    @pytest.fixture(autouse=True)
+    def _whole_first_interval(self, mocker):
+        """Give the first rotation by time a whole interval, as the tests time it, instead of a random part."""
+        mocker.patch("airflow.utils.log.watcher_log._get_first_rotation_lead", return_value=0)
+
     @staticmethod
     def _write(tmp_path, path, text="line\n", mtime=None):
         (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
@@ -486,6 +491,110 @@ class TestWatcherLogFile(WatcherLogFileHelpers):
         assert [json.loads(line)["n"] for text in [*sent, live] for line in text.splitlines()] == list(
             range(40)
         )
+
+    @staticmethod
+    def _age(factory, seconds):
+        """Make the file's last rotation ``seconds`` older, instead of waiting."""
+        factory.bound_logger._logger._rotated_at -= seconds
+
+    @staticmethod
+    def _numbers(path):
+        return [json.loads(line)["n"] for line in path.read_text().splitlines()]
+
+    def test_a_file_is_rotated_by_time_only_once_due_and_with_new_lines(self, tmp_path, mocker):
+        on_rotate = mocker.Mock()
+        live = tmp_path / get_trigger_log_relative_path(1, 5)
+        rotated = tmp_path / f"{get_trigger_log_dir(1, 5)}/rotated/trigger.log"
+        with conf_vars({("logging", "base_log_folder"): str(tmp_path)}):
+            factory = self._factory(on_rotate=on_rotate)  # no size cap
+            capped = factory(self._processors()).bound_logger._logger
+            assert not capped.rotate_if_due(60)  # no lines yet
+            factory.log(logging.INFO, "line", n=0)
+            factory.log(logging.INFO, "line", n=1)
+            assert not capped.rotate_if_due(60)  # not due yet
+
+            self._age(factory, 61)
+            assert capped.rotate_if_due(60)
+            assert (self._numbers(rotated), live.read_text(), on_rotate.call_count) == ([0, 1], "", 1)
+
+            factory.log(logging.INFO, "line", n=2)
+            assert not capped.rotate_if_due(60)  # the rotation started a new interval
+            self._age(factory, 61)
+            assert capped.rotate_if_due(60)
+            self._age(factory, 61)
+            assert not capped.rotate_if_due(60)  # due, but nothing new was written
+            factory.close()
+
+        assert (self._numbers(rotated), live.read_text(), on_rotate.call_count) == ([2], "", 2)
+
+    def test_the_first_rotation_by_time_comes_at_a_random_point_of_the_interval(self, tmp_path, mocker):
+        # Else the files of watchers loaded together rotate in the same loop, every interval.
+        lead = mocker.patch("airflow.utils.log.watcher_log._get_first_rotation_lead", return_value=25)
+        with conf_vars({("logging", "base_log_folder"): str(tmp_path)}):
+            factory = self._factory()
+            capped = factory(self._processors()).bound_logger._logger
+            factory.log(logging.INFO, "line", n=0)
+            self._age(factory, 34)
+            assert not capped.rotate_if_due(60)
+            self._age(factory, 2)
+            assert capped.rotate_if_due(60)
+
+            factory.log(logging.INFO, "line", n=1)
+            self._age(factory, 59)
+            assert not capped.rotate_if_due(60)  # the intervals after the first are whole
+            self._age(factory, 2)
+            assert capped.rotate_if_due(60)
+            factory.close()
+
+        lead.assert_called_once_with(60)
+
+    def test_a_rotation_by_size_starts_a_new_interval(self, tmp_path):
+        with conf_vars({("logging", "base_log_folder"): str(tmp_path)}):
+            factory = self._factory(200)
+            capped = factory(self._processors()).bound_logger._logger
+            factory.log(logging.INFO, "line", n=0)
+            self._age(factory, 61)
+            rotated = tmp_path / f"{get_trigger_log_dir(1, 5)}/rotated/trigger.log"
+            for n in itertools.count(1):
+                factory.log(logging.INFO, "line", n=n)
+                if rotated.exists():
+                    break
+            factory.log(logging.INFO, "line", n=n + 1)
+
+            assert not capped.rotate_if_due(60)
+            factory.close()
+
+    def test_a_closed_file_is_rotated_by_time_without_being_opened(self, tmp_path):
+        live = tmp_path / get_trigger_log_relative_path(1, 5)
+        rotated = tmp_path / f"{get_trigger_log_dir(1, 5)}/rotated/trigger.log"
+        with conf_vars({("logging", "base_log_folder"): str(tmp_path)}):
+            factory = self._factory()
+            capped = factory(self._processors()).bound_logger._logger
+            factory.log(logging.INFO, "line", n=0)
+            factory.close()  # as when more than watcher_log_max_open_files are open
+            self._age(factory, 61)
+
+            assert capped.rotate_if_due(60)
+            assert capped._file.closed
+            assert (self._numbers(rotated), live.read_text()) == ([0], "")
+
+            factory(self._processors()).log(logging.INFO, "line", n=1)
+            factory.close()
+
+        assert self._numbers(live) == [1]
+
+    def test_a_rotation_by_time_waits_for_may_rotate(self, tmp_path):
+        allowed = [False]
+        with conf_vars({("logging", "base_log_folder"): str(tmp_path)}):
+            factory = self._factory(may_rotate=lambda: allowed[0])
+            capped = factory(self._processors()).bound_logger._logger
+            factory.log(logging.INFO, "line", n=0)
+            self._age(factory, 61)
+
+            assert not capped.rotate_if_due(60)  # e.g. the previous rotated file is still being uploaded
+            allowed[0] = True
+            assert capped.rotate_if_due(60)  # tried again on the next loop, not only after an interval
+            factory.close()
 
     @pytest.mark.parametrize(
         ("setting", "soft_limit", "expected"),
