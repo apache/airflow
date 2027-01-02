@@ -43,7 +43,7 @@ states:
     supported: true
     since: "3.4.0"
     sdk_version: "1.0.0"
-    note: "a TriggerDagRun task that skips an existing run"
+    note: "AirflowSkipException, and a TriggerDagRun task that skips an existing run"
   deferred:
     supported: true
     since: "3.4.0"
@@ -196,6 +196,12 @@ capabilities:
     supported: false
   asset-scheduling:
     supported: false
+  mapped-task-groups:
+    supported: false
+  mapped-operator-tasks:
+    supported: false
+  mapped-deciders:
+    supported: false
   # Python Dag with stub TaskHandler.
   mixed-lang-stub-target:
     supported: true
@@ -206,14 +212,18 @@ capabilities:
     supported: true
     since: "3.4.0"
     sdk_version: "1.0.0"
-    note: "mapped stubs excluded"
   # Shared by both authoring modes, so declared once per mode.
   mapped-tasks:
     dag-definition:
-      supported: false
+      supported: true
+      since: "3.5.0"
+      sdk_version: "1.1.0"
+      note: "@Airflow.Mapped; no mapped task on the interface surface (DagDef.task)"
     stub-task-handler:
-      supported: false
-      note: "Airflow does not bind arguments to mapped stubs yet"
+      supported: true
+      since: "3.5.0"
+      sdk_version: "1.1.0"
+      note: "XComSequence and Map.Entry parameters"
   asset-inlets-outlets:
     dag-definition:
       supported: false

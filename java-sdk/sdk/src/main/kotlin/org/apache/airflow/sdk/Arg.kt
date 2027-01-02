@@ -28,7 +28,7 @@ package org.apache.airflow.sdk
  *
  * @param T Type of the value.
  */
-sealed class Arg<T> {
+sealed class Arg<T> : MapInput<T>() {
   companion object {
     /**
      * Wraps an inline constant as a task argument, passed to the task as a
@@ -40,12 +40,18 @@ sealed class Arg<T> {
      * @param value Constant to bind; may be null for a nullable parameter.
      */
     @JvmStatic
-    fun <T> lit(value: T?): Arg<T> = LiteralArg(value)
+    @Suppress("UNCHECKED_CAST")
+    fun <T> lit(value: T?): Arg<T> = LiteralArg(value, snapshot(value, "The value of lit(...)"))
   }
 }
 
+/**
+ * A constant argument. An unmapped task receives [value] itself, the object the author gave. The Dag is written from
+ * [written], a copy taken when the argument was made, so a later change to [value] does not change the Dag.
+ */
 internal class LiteralArg<T>(
   internal val value: T?,
+  internal val written: Any? = snapshot(value),
 ) : Arg<T>()
 
 /**

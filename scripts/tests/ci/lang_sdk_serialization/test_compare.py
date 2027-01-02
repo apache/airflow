@@ -434,7 +434,7 @@ def test_main_fails_when_the_sdk_writes_other_dags_than_it_supports(
     assert (
         "The go SDK wrote the Dags ['d'], but it supports "
         "['branch', 'dag_result', 'derived_gate_names', 'edge_labels', 'group_options', 'literal_inputs', "
-        "'loops', 'params', 'retry_policy', 'setup_teardown', 'switch', 'trigger_dag_run'] "
+        "'loops', 'map_index_template', 'params', 'retry_policy', 'setup_teardown', 'switch', 'trigger_dag_run'] "
         "and so should write ['branchy', 'd', 'labelled_switch']"
     ) in capsys.readouterr().err
 
@@ -539,6 +539,8 @@ def test_test_dags_require_the_feature_of_each_key_they_use():
         specs = [case.get("spec", {}), *(task.get("spec", {}) for task in case["tasks"])]
         if any("params" in spec for spec in specs):
             assert "params" in required, case["dag_id"]
+        if any("map_index_template" in spec for spec in specs):
+            assert "map_index_template" in required, case["dag_id"]
         if "retry_policy" in case:
             assert "retry_policy" in required, case["dag_id"]
 

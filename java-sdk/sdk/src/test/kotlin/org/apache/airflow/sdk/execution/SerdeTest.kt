@@ -79,6 +79,35 @@ private fun queuesByTaskId(serialized: Map<String, Any?>): Map<String, Any?> =
 
 internal class SerdeTest {
   @Test
+  @DisplayName("Should drop map_index_template with a warning, as nothing renders its template, and keep the rest")
+  fun shouldDropMapIndexTemplate() {
+    LogSender.messages.clear()
+    val dag =
+      DagDef("d")
+        .addTask(TaskDef("labelled", SerdeNoopTask::class.java).config("map_index_template", "{{ task.task_id }}").config("retries", 2))
+
+    val task = taskData(serializeDag(dag, "", "."), 0)
+
+    assertFalse("map_index_template" in task)
+    assertEquals(2, task["retries"])
+    val warning = LogSender.messages.single { it.level == Level.WARNING }
+    assertEquals(
+      "mapIndexTemplate of task 'labelled' is deprecated and ignored, because nothing renders its Jinja template; " +
+        "label an instance with client.setRenderedMapIndex(label)",
+      warning.event,
+    )
+  }
+
+  @Test
+  @DisplayName("Should still reject a map_index_template that is not a string")
+  fun shouldStillTypeCheckMapIndexTemplate() {
+    val error =
+      assertThrows(IllegalArgumentException::class.java) { TaskDef("t", SerdeNoopTask::class.java).config("map_index_template", 3) }
+
+    assertEquals("Value for task config key 'map_index_template' must be a String, got: java.lang.Integer", error.message)
+  }
+
+  @Test
   @DisplayName("Should give every Java task the same operator pair, whatever its class")
   fun shouldPinOperatorPairForEveryTaskClass() {
     val dag =

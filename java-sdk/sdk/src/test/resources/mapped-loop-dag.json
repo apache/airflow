@@ -1,0 +1,138 @@
+{
+  "__version" : 3,
+  "dag" : {
+    "allowed_run_types" : null,
+    "dag_dependencies" : [ ],
+    "dag_id" : "java_mapped_loop_fixture",
+    "deadline" : null,
+    "edge_info" : { },
+    "fileloc" : "mapped.jar",
+    "params" : [ ],
+    "relative_fileloc" : "mapped.jar",
+    "task_group" : {
+      "_group_id" : null,
+      "children" : {
+        "refine" : [ "taskgroup", {
+          "_group_id" : "refine",
+          "children" : {
+            "refine.__loop_gate" : [ "operator", "refine.__loop_gate" ],
+            "refine.files" : [ "operator", "refine.files" ],
+            "refine.score" : [ "operator", "refine.score" ]
+          },
+          "downstream_group_ids" : [ ],
+          "downstream_task_ids" : [ ],
+          "group_display_name" : "",
+          "loop" : {
+            "gate_task_id" : "refine.__loop_gate",
+            "has_until" : false,
+            "max_iterations" : 3,
+            "terminal_task_id" : "refine.score"
+          },
+          "prefix_group_id" : true,
+          "tooltip" : "",
+          "ui_color" : "CornflowerBlue",
+          "ui_fgcolor" : "#000",
+          "upstream_group_ids" : [ ],
+          "upstream_task_ids" : [ ]
+        } ],
+        "report" : [ "operator", "report" ]
+      },
+      "downstream_group_ids" : [ ],
+      "downstream_task_ids" : [ ],
+      "group_display_name" : "",
+      "prefix_group_id" : true,
+      "tooltip" : "",
+      "ui_color" : "CornflowerBlue",
+      "ui_fgcolor" : "#000",
+      "upstream_group_ids" : [ ],
+      "upstream_task_ids" : [ ]
+    },
+    "tasks" : [ {
+      "__type" : "operator",
+      "__var" : {
+        "_needs_expansion" : false,
+        "_task_module" : "airflow.sdk.coordinators.java",
+        "downstream_task_ids" : [ "refine.score" ],
+        "is_stub" : true,
+        "language" : "java",
+        "task_id" : "refine.files",
+        "task_type" : "JavaOperator",
+        "template_fields" : [ ]
+      }
+    }, {
+      "__type" : "operator",
+      "__var" : {
+        "_arg_bindings" : [ {
+          "kind" : "param",
+          "name" : "path"
+        } ],
+        "_disallow_kwargs_override" : false,
+        "_expand_input_attr" : "op_kwargs_expand_input",
+        "_is_mapped" : true,
+        "_needs_expansion" : true,
+        "_task_module" : "airflow.sdk.coordinators.java",
+        "downstream_task_ids" : [ "refine.__loop_gate" ],
+        "is_stub" : true,
+        "language" : "java",
+        "op_kwargs_expand_input" : {
+          "type" : "dict-of-lists",
+          "value" : {
+            "__type" : "dict",
+            "__var" : {
+              "path" : {
+                "__type" : "xcomref",
+                "__var" : {
+                  "key" : "return_value",
+                  "task_id" : "refine.files"
+                }
+              }
+            }
+          }
+        },
+        "partial_kwargs" : {
+          "op_args" : [ ],
+          "op_kwargs" : {
+            "__type" : "dict",
+            "__var" : { }
+          }
+        },
+        "task_id" : "refine.score",
+        "task_type" : "JavaOperator",
+        "template_fields" : [ ]
+      }
+    }, {
+      "__type" : "operator",
+      "__var" : {
+        "_arg_bindings" : [ {
+          "kind" : "sequence",
+          "name" : "history",
+          "task_id" : "refine.score"
+        } ],
+        "_needs_expansion" : false,
+        "_task_module" : "airflow.sdk.coordinators.java",
+        "is_stub" : true,
+        "language" : "java",
+        "task_id" : "report",
+        "task_type" : "JavaOperator",
+        "template_fields" : [ ]
+      }
+    }, {
+      "__type" : "operator",
+      "__var" : {
+        "_needs_expansion" : false,
+        "_task_module" : "airflow.sdk.coordinators.java",
+        "downstream_task_ids" : [ "report" ],
+        "is_stub" : true,
+        "language" : "java",
+        "task_id" : "refine.__loop_gate",
+        "task_type" : "LoopGateOperator",
+        "template_fields" : [ ]
+      }
+    } ],
+    "timetable" : {
+      "__type" : "airflow.timetables.simple.NullTimetable",
+      "__var" : { }
+    },
+    "timezone" : "UTC"
+  }
+}

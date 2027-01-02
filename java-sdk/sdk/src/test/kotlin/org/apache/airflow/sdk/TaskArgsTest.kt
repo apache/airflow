@@ -57,7 +57,7 @@ internal class TaskArgsTest {
   fun shouldResolveXComBinding() {
     val (args, transport) =
       argsWith(
-        listOf(mapOf("kind" to "xcom", "name" to "x", "task_id" to "upstream", "map_index" to -1L)),
+        listOf(mapOf("kind" to "xcom", "name" to "x", "task_id" to "upstream")),
         xcoms = mapOf("upstream" to 7L),
       )
 
@@ -84,72 +84,6 @@ internal class TaskArgsTest {
   @DisplayName("Should open a task declaring no data parameters when the supervisor sent no bindings")
   fun shouldAcceptNoArguments() {
     assertDoesNotThrow { argsWith(null) }
-  }
-
-  @Test
-  @DisplayName("Should pass a non-negative bound map index to the XCom read")
-  fun shouldPassBoundMapIndex() {
-    val (args, transport) =
-      argsWith(
-        listOf(mapOf("kind" to "xcom", "name" to "x", "task_id" to "upstream", "map_index" to 2L)),
-        xcoms = mapOf("upstream" to 7L),
-      )
-
-    args.get(0, java.lang.Long::class.java)
-
-    assertEquals(listOf("upstream" to 2), transport.pulls)
-  }
-
-  @Test
-  @DisplayName("Should index into a list XCom when the binding has an element index")
-  fun shouldResolveElementIndex() {
-    val (args, _) =
-      argsWith(
-        listOf(mapOf("kind" to "xcom", "name" to "x", "task_id" to "upstream", "element_index" to 1L)),
-        xcoms = mapOf("upstream" to listOf("a", "b", "c")),
-      )
-
-    assertEquals("b", args.get(0, String::class.java))
-  }
-
-  @Test
-  @DisplayName("Should fail when an element index points into a non-list XCom")
-  fun shouldRejectElementIndexOnNonList() {
-    val (args, _) =
-      argsWith(
-        listOf(mapOf("kind" to "xcom", "name" to "x", "task_id" to "upstream", "element_index" to 1L)),
-        xcoms = mapOf("upstream" to "scalar"),
-      )
-
-    assertThrows(IllegalStateException::class.java) { args.get(0, String::class.java) }
-  }
-
-  @Test
-  @DisplayName("Should fail when an element index points past the end of a list XCom")
-  fun shouldRejectElementIndexOutOfBounds() {
-    val (args, _) =
-      argsWith(
-        listOf(mapOf("kind" to "xcom", "name" to "x", "task_id" to "upstream", "element_index" to 3L)),
-        xcoms = mapOf("upstream" to listOf("a", "b")),
-      )
-
-    val error = assertThrows(IllegalStateException::class.java) { args.get(0, String::class.java) }
-
-    assertEquals(
-      "Argument 'x' binds element 3 of task 'upstream', but its XCom holds only 2 element(s)",
-      error.message,
-    )
-  }
-
-  @Test
-  @DisplayName("Should pass null through an element index when the upstream pushed nothing")
-  fun shouldPassNullThroughElementIndex() {
-    val (args, _) =
-      argsWith(
-        listOf(mapOf("kind" to "xcom", "name" to "x", "task_id" to "upstream", "element_index" to 1L)),
-      )
-
-    assertNull(args.get(0, String::class.java))
   }
 
   @Test

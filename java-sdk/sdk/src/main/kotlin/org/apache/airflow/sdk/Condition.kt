@@ -123,7 +123,11 @@ class ConditionRef private constructor(
    *    this side is already named.
    */
   @Suppress("ktlint:standard:function-naming")
-  fun Then(task: TaskRef<*>): ConditionRef = name("Then", task) { sides.whenTrue = it }
+  fun Then(task: TaskRef<*>): ConditionRef = name("Then", task, task.def) { sides.whenTrue = it }
+
+  /** [Then] for a mapped task, which runs, or is skipped, as a whole. */
+  @Suppress("ktlint:standard:function-naming")
+  fun Then(task: MappedTaskRef<*>): ConditionRef = name("Then", task, task.def) { sides.whenTrue = it }
 
   /**
    * Names the task that runs when the condition does not hold. A condition
@@ -135,7 +139,11 @@ class ConditionRef private constructor(
    *    the `Then` task, or this side is already named.
    */
   @Suppress("ktlint:standard:function-naming")
-  fun Else(task: TaskRef<*>): ConditionRef = name("Else", task) { sides.whenFalse = it }
+  fun Else(task: TaskRef<*>): ConditionRef = name("Else", task, task.def) { sides.whenFalse = it }
+
+  /** [Else] for a mapped task, which runs, or is skipped, as a whole. */
+  @Suppress("ktlint:standard:function-naming")
+  fun Else(task: MappedTaskRef<*>): ConditionRef = name("Else", task, task.def) { sides.whenFalse = it }
 
   /**
    * Sets one task-level configuration value on the deciding task.
@@ -186,11 +194,12 @@ class ConditionRef private constructor(
 
   private fun name(
     side: String,
-    task: TaskRef<*>,
+    task: Deps.Flow,
+    def: TaskDef,
     assign: (TaskDef) -> Unit,
   ): ConditionRef {
-    sides.check(ref.def, side, task.def)
-    assign(task.def)
+    sides.check(ref.def, side, def)
+    assign(def)
     // The side runs after the condition, which is what puts the condition in
     // the serialized Dag as its upstream and lets registration see a cycle
     // that runs through a condition.

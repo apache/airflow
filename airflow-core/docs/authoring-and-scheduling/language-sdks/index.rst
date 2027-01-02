@@ -582,9 +582,21 @@ shows the SDK release that shipped it. Each row and its tier (MUST, SHOULD, MAY)
      - ✗
      - ✗
      - ✗
+   * - ``mapped-task-groups`` (MAY †)
+     - ✗
+     - ✗
+     - ✗
+   * - ``mapped-operator-tasks`` (MAY †)
+     - ✗
+     - ✗
+     - ✗
+   * - ``mapped-deciders`` (MAY †)
+     - ✗
+     - ✗
+     - ✗
    * - ``mapped-tasks`` (MAY †)
      - ✗
-     - ✗
+     - ✓ 1.1.0
      - ✗
    * - ``asset-inlets-outlets`` (MAY †)
      - ✗
@@ -617,7 +629,7 @@ shows the SDK release that shipped it. Each row and its tier (MUST, SHOULD, MAY)
      - ✓ 1.0.0
    * - ``mapped-tasks`` (MAY)
      - ✗
-     - ✗
+     - ✓ 1.1.0
      - ✗
    * - ``asset-inlets-outlets`` (MAY)
      - ✗

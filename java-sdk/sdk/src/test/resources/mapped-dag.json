@@ -1,0 +1,379 @@
+{
+  "__version" : 3,
+  "dag" : {
+    "allowed_run_types" : null,
+    "dag_dependencies" : [ ],
+    "dag_id" : "java_mapped_fixture",
+    "deadline" : null,
+    "edge_info" : { },
+    "fileloc" : "mapped.jar",
+    "params" : [ ],
+    "relative_fileloc" : "mapped.jar",
+    "task_group" : {
+      "_group_id" : null,
+      "children" : {
+        "cat" : [ "operator", "cat" ],
+        "files" : [ "operator", "files" ],
+        "measure" : [ "operator", "measure" ],
+        "names" : [ "operator", "names" ],
+        "owner" : [ "operator", "owner" ],
+        "owners" : [ "operator", "owners" ],
+        "pair" : [ "operator", "pair" ],
+        "summarize" : [ "operator", "summarize" ],
+        "tag" : [ "operator", "tag" ],
+        "total" : [ "operator", "total" ]
+      },
+      "downstream_group_ids" : [ ],
+      "downstream_task_ids" : [ ],
+      "group_display_name" : "",
+      "prefix_group_id" : true,
+      "tooltip" : "",
+      "ui_color" : "CornflowerBlue",
+      "ui_fgcolor" : "#000",
+      "upstream_group_ids" : [ ],
+      "upstream_task_ids" : [ ]
+    },
+    "tasks" : [ {
+      "__type" : "operator",
+      "__var" : {
+        "_needs_expansion" : false,
+        "_task_module" : "airflow.sdk.coordinators.java",
+        "downstream_task_ids" : [ "cat", "measure", "pair" ],
+        "is_stub" : true,
+        "language" : "java",
+        "task_id" : "files",
+        "task_type" : "JavaOperator",
+        "template_fields" : [ ]
+      }
+    }, {
+      "__type" : "operator",
+      "__var" : {
+        "_needs_expansion" : false,
+        "_task_module" : "airflow.sdk.coordinators.java",
+        "downstream_task_ids" : [ "cat", "pair", "total" ],
+        "is_stub" : true,
+        "language" : "java",
+        "task_id" : "names",
+        "task_type" : "JavaOperator",
+        "template_fields" : [ ]
+      }
+    }, {
+      "__type" : "operator",
+      "__var" : {
+        "_needs_expansion" : false,
+        "_task_module" : "airflow.sdk.coordinators.java",
+        "downstream_task_ids" : [ "owner" ],
+        "is_stub" : true,
+        "language" : "java",
+        "task_id" : "owners",
+        "task_type" : "JavaOperator",
+        "template_fields" : [ ]
+      }
+    }, {
+      "__type" : "operator",
+      "__var" : {
+        "_arg_bindings" : [ {
+          "kind" : "param",
+          "name" : "bucket"
+        }, {
+          "kind" : "param",
+          "name" : "path"
+        } ],
+        "_disallow_kwargs_override" : false,
+        "_expand_input_attr" : "op_kwargs_expand_input",
+        "_is_mapped" : true,
+        "_needs_expansion" : true,
+        "_task_module" : "airflow.sdk.coordinators.java",
+        "downstream_task_ids" : [ "summarize" ],
+        "is_stub" : true,
+        "language" : "java",
+        "op_kwargs_expand_input" : {
+          "type" : "dict-of-lists",
+          "value" : {
+            "__type" : "dict",
+            "__var" : {
+              "path" : {
+                "__type" : "xcomref",
+                "__var" : {
+                  "arg" : {
+                    "key" : "return_value",
+                    "task_id" : "files"
+                  },
+                  "callables" : [ "java.lang.String::strip" ],
+                  "type" : "map"
+                }
+              }
+            }
+          }
+        },
+        "partial_kwargs" : {
+          "op_args" : [ ],
+          "op_kwargs" : {
+            "__type" : "dict",
+            "__var" : {
+              "bucket" : "raw"
+            }
+          },
+          "retries" : 2
+        },
+        "task_id" : "measure",
+        "task_type" : "JavaOperator",
+        "template_fields" : [ ]
+      }
+    }, {
+      "__type" : "operator",
+      "__var" : {
+        "_arg_bindings" : [ {
+          "kind" : "param",
+          "name" : "kind"
+        }, {
+          "kind" : "param",
+          "name" : "tags"
+        } ],
+        "_disallow_kwargs_override" : false,
+        "_expand_input_attr" : "op_kwargs_expand_input",
+        "_is_mapped" : true,
+        "_needs_expansion" : true,
+        "_task_module" : "airflow.sdk.coordinators.java",
+        "is_stub" : true,
+        "language" : "java",
+        "op_kwargs_expand_input" : {
+          "type" : "dict-of-lists",
+          "value" : {
+            "__type" : "dict",
+            "__var" : {
+              "tags" : {
+                "__type" : "dict",
+                "__var" : {
+                  "y" : 2,
+                  "z" : 1
+                }
+              }
+            }
+          }
+        },
+        "partial_kwargs" : {
+          "op_args" : [ ],
+          "op_kwargs" : {
+            "__type" : "dict",
+            "__var" : {
+              "kind" : {
+                "__type" : "dict",
+                "__var" : {
+                  "a" : [ 1 ],
+                  "b" : 1
+                }
+              }
+            }
+          }
+        },
+        "task_id" : "tag",
+        "task_type" : "JavaOperator",
+        "template_fields" : [ ]
+      }
+    }, {
+      "__type" : "operator",
+      "__var" : {
+        "_arg_bindings" : [ {
+          "kind" : "param",
+          "name" : "both"
+        } ],
+        "_disallow_kwargs_override" : false,
+        "_expand_input_attr" : "op_kwargs_expand_input",
+        "_is_mapped" : true,
+        "_needs_expansion" : true,
+        "_task_module" : "airflow.sdk.coordinators.java",
+        "is_stub" : true,
+        "language" : "java",
+        "op_kwargs_expand_input" : {
+          "type" : "dict-of-lists",
+          "value" : {
+            "__type" : "dict",
+            "__var" : {
+              "both" : {
+                "__type" : "xcomref",
+                "__var" : {
+                  "args" : [ {
+                    "key" : "return_value",
+                    "task_id" : "files"
+                  }, {
+                    "key" : "return_value",
+                    "task_id" : "names"
+                  } ],
+                  "fillvalue" : null,
+                  "type" : "zip"
+                }
+              }
+            }
+          }
+        },
+        "partial_kwargs" : {
+          "op_args" : [ ],
+          "op_kwargs" : {
+            "__type" : "dict",
+            "__var" : { }
+          }
+        },
+        "task_id" : "pair",
+        "task_type" : "JavaOperator",
+        "template_fields" : [ ]
+      }
+    }, {
+      "__type" : "operator",
+      "__var" : {
+        "_arg_bindings" : [ {
+          "kind" : "param",
+          "name" : "each"
+        } ],
+        "_disallow_kwargs_override" : false,
+        "_expand_input_attr" : "op_kwargs_expand_input",
+        "_is_mapped" : true,
+        "_needs_expansion" : true,
+        "_task_module" : "airflow.sdk.coordinators.java",
+        "is_stub" : true,
+        "language" : "java",
+        "op_kwargs_expand_input" : {
+          "type" : "dict-of-lists",
+          "value" : {
+            "__type" : "dict",
+            "__var" : {
+              "each" : {
+                "__type" : "xcomref",
+                "__var" : {
+                  "arg" : {
+                    "args" : [ {
+                      "key" : "return_value",
+                      "task_id" : "files"
+                    }, {
+                      "key" : "return_value",
+                      "task_id" : "names"
+                    } ],
+                    "type" : "concat"
+                  },
+                  "callables" : [ "java.lang.String::strip" ],
+                  "type" : "map"
+                }
+              }
+            }
+          }
+        },
+        "partial_kwargs" : {
+          "op_args" : [ ],
+          "op_kwargs" : {
+            "__type" : "dict",
+            "__var" : { }
+          }
+        },
+        "task_id" : "cat",
+        "task_type" : "JavaOperator",
+        "template_fields" : [ ]
+      }
+    }, {
+      "__type" : "operator",
+      "__var" : {
+        "_arg_bindings" : [ {
+          "kind" : "param",
+          "name" : "x"
+        }, {
+          "kind" : "param",
+          "name" : "names"
+        } ],
+        "_disallow_kwargs_override" : false,
+        "_expand_input_attr" : "op_kwargs_expand_input",
+        "_is_mapped" : true,
+        "_needs_expansion" : true,
+        "_task_module" : "airflow.sdk.coordinators.java",
+        "is_stub" : true,
+        "language" : "java",
+        "op_kwargs_expand_input" : {
+          "type" : "dict-of-lists",
+          "value" : {
+            "__type" : "dict",
+            "__var" : {
+              "x" : [ "a", "b" ]
+            }
+          }
+        },
+        "partial_kwargs" : {
+          "op_args" : [ ],
+          "op_kwargs" : {
+            "__type" : "dict",
+            "__var" : {
+              "names" : {
+                "__type" : "xcomref",
+                "__var" : {
+                  "key" : "return_value",
+                  "task_id" : "names"
+                }
+              }
+            }
+          }
+        },
+        "task_id" : "total",
+        "task_type" : "JavaOperator",
+        "template_fields" : [ ]
+      }
+    }, {
+      "__type" : "operator",
+      "__var" : {
+        "_arg_bindings" : [ {
+          "kind" : "param",
+          "name" : "entry"
+        } ],
+        "_disallow_kwargs_override" : false,
+        "_expand_input_attr" : "op_kwargs_expand_input",
+        "_is_mapped" : true,
+        "_needs_expansion" : true,
+        "_task_module" : "airflow.sdk.coordinators.java",
+        "is_stub" : true,
+        "language" : "java",
+        "op_kwargs_expand_input" : {
+          "type" : "dict-of-lists",
+          "value" : {
+            "__type" : "dict",
+            "__var" : {
+              "entry" : {
+                "__type" : "xcomref",
+                "__var" : {
+                  "key" : "return_value",
+                  "task_id" : "owners"
+                }
+              }
+            }
+          }
+        },
+        "partial_kwargs" : {
+          "op_args" : [ ],
+          "op_kwargs" : {
+            "__type" : "dict",
+            "__var" : { }
+          }
+        },
+        "task_id" : "owner",
+        "task_type" : "JavaOperator",
+        "template_fields" : [ ]
+      }
+    }, {
+      "__type" : "operator",
+      "__var" : {
+        "_arg_bindings" : [ {
+          "kind" : "sequence",
+          "name" : "sizes",
+          "task_id" : "measure"
+        } ],
+        "_needs_expansion" : false,
+        "_task_module" : "airflow.sdk.coordinators.java",
+        "is_stub" : true,
+        "language" : "java",
+        "task_id" : "summarize",
+        "task_type" : "JavaOperator",
+        "template_fields" : [ ]
+      }
+    } ],
+    "timetable" : {
+      "__type" : "airflow.timetables.simple.NullTimetable",
+      "__var" : { }
+    },
+    "timezone" : "UTC"
+  }
+}

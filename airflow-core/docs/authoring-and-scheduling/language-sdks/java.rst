@@ -233,7 +233,11 @@ the graph by calling the task methods:
 
 The annotation processor generates the ``EtlPipelineDeps`` interface, with one method per task. Passing the
 value one call returned into another call makes the second task wait for the first and receive its value.
-``lit(...)`` passes a constant instead, which must be a string, number, boolean, list or map.
+``lit(...)`` passes a constant instead, which must be a string, number, boolean, collection or map. A map's keys are
+written sorted, whatever order the map keeps, so the Dag does not change between JVMs. A set is written as a list
+sorted as Python's ``sorted()`` orders it, with strings by code point, and any other collection as a list in the order
+it iterates in. A set Python could not sort, such as strings beside numbers, is refused, and so is a set holding two
+numbers Python counts as one, such as ``1`` and ``true``.
 
 * Every task method is called in the wiring class. A task the wiring leaves out fails when the Dag is read.
 * A task method that takes arguments is called once; keep its result in a local variable to use it twice.
@@ -691,12 +695,94 @@ with ``until``, from a class that implements ``UntilTask``:
 ``context.loop()`` gives a body task or the gate its iteration, ``getPrevious(Metrics.class)`` the previous
 iteration's result, and a gate's ``getResult(Metrics.class)`` this iteration's. A task outside the loop reads every
 iteration with ``client.getXComSequence(Metrics.class, "refine.evaluate")``. An ``XComSequence`` fetches one value
-per ``get(offset)`` call, and every value in one call with ``toList()``. See :ref:`loops-and-mapped-tasks` for when to
-use a loop.
+per ``get(offset)`` call, the values from ``start`` up to ``stop`` with ``slice(start, stop)``, and every value in one
+call with ``toList()``. A for-each reads it in pages of 100. No offset or bound is negative, and a bound past the end
+is clamped. See :ref:`loops-and-mapped-tasks` for when to use a loop.
 
 The gate is a task like any other, except that registration refuses a gate that sets ``trigger_rule``,
-``depends_on_past``, ``start_date`` or ``end_date``: each would change when the gate runs, and it has to run after
-every iteration.
+``depends_on_past``, ``start_date`` or ``end_date``, or turns on ``wait_for_downstream``, which sets
+``depends_on_past``: each would change when the gate runs, and it has to run after every iteration.
+
+Mapping a task
+~~~~~~~~~~~~~~
+
+A mapped task runs once for each element of a list, as Python's ``expand()`` does. Mark the method ``@Airflow.Mapped``
+beside ``@Airflow.Task``, and wrap the argument that varies in ``expand(...)``. Every other argument is the same for
+every instance, as Python's ``partial()`` makes it:
+
+.. code-block:: java
+
+    @Airflow.Task(id = "list_files")
+    public List<String> listFiles() { ... }
+
+    @Airflow.Mapped
+    @Airflow.Task(id = "measure_file")
+    public long measureFile(String bucket, String path) { ... }
+
+    @Airflow.Task(id = "summarize")
+    public void summarize(XComSequence<Long> sizes) { ... }
+
+    @Airflow.Deps
+    static class Wiring implements EtlDeps {
+      void depends() {
+        var sizes = measureFile(lit("raw"), expand(listFiles()));
+        summarize(sizes);
+      }
+    }
+
+``expand`` takes a task that returns a ``List``, a mapped task, or an inline list. ``expandEntries`` does the same for
+a ``Map<String, V>``, and an instance receives a ``Map.Entry``. The handle of a mapped task passed plainly to an
+``XComSequence`` parameter reads the results of every instance; ``expand(handle)`` instead maps over them. A parameter
+that takes one element can be a record, which an instance receives built from its object. A key the object leaves out,
+``null`` for a primitive field, a float read into an integer type, ``5.0`` included, a number that does not fit its
+type, and a string read into a number fail the instance, as a missing argument fails in Python. An integer is read into
+a ``float`` or ``double`` field, and an integer or a float into a ``BigDecimal``. Only a type that Jackson builds
+through its constructor can tell that a key is missing, such as a record or a class with a ``@JsonCreator``
+constructor. A ``TaskInput`` or a class of public fields defaults a key the object leaves out. ``XComSequence``
+parameters and handles are valid only in the task call that received them.
+
+With several ``expand`` arguments the instances are their cross product, and the argument of the last parameter that is
+expanded varies fastest, as the last keyword of Python's ``expand()`` does. Java writes the expand input in the order
+the method declares its parameters, as Python writes the keywords of ``expand()`` in the order the call gives them.
+
+``map`` applies a function to each element in the runtime, as Python's ``XComArg.map()`` does, and chained calls are
+one ``map``. A lambda or method reference gets its element decoded into its parameter's erased class, so type arguments
+are not applied: over a ``Map<String, Integer>``, ``expandEntries(counts).map(e -> e.getValue() + 1)`` gets a whole
+number as a ``Long`` and fails with a ``ClassCastException``. A named class that implements ``MapFn`` keeps the type
+arguments it gives, so it, or a typed task parameter, takes an element of a parameterized type. The element is decoded
+for the first function in a ``map`` chain only; each later one gets what the one before it returned. ``map`` refuses a
+first function whose element class it cannot use, when the Dag is declared. In Kotlin, a lambda or a function reference
+passed to ``map`` is one; give ``MapFn`` its classes instead, as in ``map(MapFn<Row, String> { it.name })``. A named
+class whose element keeps a type variable that no subclass fixes takes the variable's bound, and is refused where that
+bound is ``Object`` or leads back to the variable, as ``T extends Comparable<T>`` does. A Java lambda in a module not
+opened to the SDK says nothing of its element, which then decodes untyped, a ``Map`` for an object. ``zip`` takes
+sources together by index, so an instance receives a ``List<Object>``. It is as short as the shortest source unless
+``fillValue(value)`` pads it, with ``null`` allowed. ``concat`` puts sources one after the other. The result of ``map``
+is not zipped or concatenated, so ``map`` goes last, and ``zip`` takes only ``expand`` or ``concat`` results. A fill
+value cannot be or hold a map, because Airflow's check of a zip cannot read one.
+
+.. code-block:: java
+
+    measureFile(lit("raw"), expand(listFiles()).map(String::strip));
+    pairUp(expand(names()).zip(expand(sizes())).fillValue(null));
+    tally(expand(todayRows()).concat(expand(lateRows())));
+
+A mapped task can be in a loop body. Inside the loop, ``expand`` reads one iteration's result, and a reduce reads
+that iteration's instances. From outside the loop, a reduce reads every instance of every iteration, ordered by
+iteration and then by map index. ``expand`` over a body task from outside its loop fails when the Dag is read. When a
+loop ends in a mapped task, ``Loop.previous`` is an ``XComSequence`` of its instances, so declare
+``Loop<XComSequence<E>>``.
+
+Airflow reads the sources and picks each instance's element, so the SDK sends it the Dag for every instance. A task
+instance that throws ``AirflowSkipException`` is skipped, and ``client.setRenderedMapIndex(label)`` labels it.
+
+.. note::
+
+   A task that returns ``null`` pushes a null XCom, which is an element of the mapped task's results, unlike in Python,
+   where an instance that returns ``None`` pushes nothing. A mapped task cannot be a setup, a teardown, a condition,
+   a switch, a gate or a task that triggers a Dag, and ``triggerRule = "always"`` is refused on a task that expands
+   over an output, as Airflow does. A task or group cannot be named ``expand`` or ``expandEntries``. The Dag read
+   checks the rest of the wiring.
 
 .. _java-sdk/dag-result:
 
@@ -707,10 +793,11 @@ A result task's return value is the Dag run's result. The
 ``GET /api/v2/dags/{dag_id}/dagRuns/{run_id}/wait?interval=1`` API then returns it under the task id, as it does
 for a Python :ref:`Dag result <dag-result>`.
 
-A task, a setup or a teardown can be a result. A condition, a switch, a loop's gate and a task from
-``TriggerDagRun``, which returns no value, cannot: the build fails for an annotated method, and ``result()`` throws
-for the interface. With annotations, put ``@Airflow.Result`` beside the ``@Airflow.Task``, ``@Airflow.Setup`` or
-``@Airflow.Teardown`` that declares the task:
+A task, a setup or a teardown can be a result. A mapped result task comes back as a list ordered by map index, which
+leaves out the instances that pushed nothing, and a mapped result task with no instances has no entry. A condition, a
+switch, a loop's gate and a task from ``TriggerDagRun``, which returns no value, cannot: the build fails for an
+annotated method, and ``result()`` throws for the interface. With annotations, put ``@Airflow.Result`` beside the
+``@Airflow.Task``, ``@Airflow.Setup`` or ``@Airflow.Teardown`` that declares the task:
 
 .. code-block:: java
 
@@ -803,7 +890,7 @@ Implementing stub tasks of a Python Dag
 ---------------------------------------
 
 Here a Python Dag declares the tasks and their dependencies, and Java implements some of them. Use it when the
-Dag needs something a Java Dag cannot express yet (see :ref:`java-sdk/limitations`), or to mix Python and Java
+Dag needs something a Java Dag cannot express (see :ref:`java-sdk/limitations`), or to mix Python and Java
 tasks in one Dag.
 
 The Python Dag
@@ -958,6 +1045,12 @@ names match the same argument fail the build.
   A dependency drawn with ``>>`` in the Python Dag orders the tasks and passes nothing. To read a value the call
   did not pass, use ``client.getXCom``.
 
+A stub that Python maps, with ``expand()`` or ``partial().expand()``, runs this handler once for each instance with
+that instance's arguments already resolved, whatever ``map()``, ``zip()`` or ``expand_kwargs()`` built. An argument
+that reads every instance of a mapped task arrives in an ``XComSequence`` parameter, and so can one that reads every
+iteration of a loop task from outside the loop. An item of a dict arrives in a ``Map.Entry`` parameter, and a zipped
+element in a ``List<Object>``.
+
 Writing tasks
 -------------
 
@@ -965,12 +1058,17 @@ A task is an ordinary Java method or class. It works the same in both ways of us
 
 A ``@Airflow.Task`` or ``@Airflow.TaskHandler`` method can declare a ``Client`` and a ``Context`` parameter in any
 position, and the SDK passes them in. A ``Task`` class receives both in ``execute``. ``Context`` describes the
-running task, such as ``context.ti.taskId``, ``context.ti.tryNumber`` and ``context.dagRun.logicalDate``.
+running task, such as ``context.ti.taskId``, ``context.ti.tryNumber`` and ``context.dagRun.logicalDate``. For a mapped
+task, ``context.ti.mapIndex`` is the instance's index and ``context.ti.getExpandedTiCount()`` how many instances the
+task has; for any other task the count is ``null``.
 
 A value a method returns, or a ``Task`` class passes to ``client.setXCom``, becomes the task's ``return_value``
 XCom, and is what a downstream task receives. A ``void`` method pushes nothing. Any other method's result is
 pushed, so returning ``null`` stores a null XCom. An uncaught exception fails the task, and retries it if the
-task has retries.
+task has retries. Throwing ``AirflowSkipException`` instead skips the task, as in Python: it is not retried and pushes
+no XCom. Only the exception itself skips: one that wraps it as the cause of another exception fails the task, as
+Python's ``except AirflowSkipException`` does not match it either. A loop's ``@Airflow.Until`` method that throws it
+ends the gate skipped.
 
 The ``Client``
 ~~~~~~~~~~~~~~
@@ -1002,6 +1100,10 @@ The ``Client``
    * - ``getTaskStateStore()``
      - This task instance's key/value store, with ``get``, ``set``, ``delete`` and ``clear``. See
        :ref:`java-sdk/task-state-store`.
+   * - ``setRenderedMapIndex(label)``
+     - Labels the running task instance in the UI, as ``map_index_template`` does for a Python task. Nothing renders a
+       Jinja template for a Java task, so ``mapIndexTemplate`` and ``config("map_index_template", ...)`` are
+       deprecated: the SDK drops the value and logs a warning.
 
 .. note::
 
@@ -1251,6 +1353,9 @@ longer than one character.
 
 A value declared as ``Object``, such as the values of a ``Map<String, Object>`` parameter or ``getConf`` field, reads
 as a ``java.util.Map`` for a JSON object and a ``java.util.List`` for an array.
+
+An item of a Python ``dict``, which Airflow hands to a task as a ``[key, value]`` array, arrives in a
+``Map.Entry<K, V>`` parameter, and its value can be ``null``.
 
 .. note::
 
@@ -1557,9 +1662,11 @@ Set ``java_executable`` to an absolute path in production, so tasks run on a kno
 Limitations
 -----------
 
-* **A Dag declared in Java cannot express everything yet.** Assets and dynamic task mapping have
-  no Java form. Declare such a Dag in Python, and implement its tasks in Java with
-  :func:`@task.stub <airflow.sdk.task.stub>`.
+* **A Dag declared in Java cannot express everything.** Assets have no Java form. Declare such a Dag in Python, and
+  implement its tasks in Java with :func:`@task.stub <airflow.sdk.task.stub>`.
+* **Not every task can be mapped.** Mapped task groups, mapped ``TriggerDagRun`` tasks, mapped setups, teardowns,
+  conditions, switches and loop gates, and a mapped task on the interface surface (``DagDef.task``) have no Java
+  form, and neither does ``expand_kwargs``: declare a record or class parameter and expand over objects instead.
 * **Cluster policies do not apply to Dags declared in Java.** ``dag_policy`` and ``task_policy`` do not run when
   the Dag processor reads them.
 * **Some CLI commands do not take a Dag declared in Java.** ``airflow dags test``, ``tasks test`` and

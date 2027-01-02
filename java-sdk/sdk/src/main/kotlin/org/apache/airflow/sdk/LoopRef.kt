@@ -69,7 +69,8 @@ class LoopRef internal constructor(
    *
    * The gate is a task like any other, except that it cannot set
    * `trigger_rule`, `depends_on_past`, `start_date` or `end_date`, which would
-   * change when it runs: registration refuses them.
+   * change when it runs, nor turn on `wait_for_downstream`, which sets
+   * `depends_on_past`: registration refuses them.
    *
    * @param taskId Task ID of the gate within the loop.
    * @param gate Class that implements [UntilTask]. Must have a public no-arg
@@ -227,6 +228,11 @@ private fun settle(
           "the gate runs; the gate has to run after every iteration",
       )
     }
+    // Python's operator sets depends_on_past along with wait_for_downstream, so the gate cannot wait either.
+    require(gate.configValues["wait_for_downstream"] != true) {
+      "The gate '${gate.id}' of loop '${loop.id}' of Dag '${dag.id}' sets 'wait_for_downstream', which sets " +
+        "depends_on_past and would change when the gate runs; the gate has to run after every iteration"
+    }
     val members = loop.nodes().toSet()
     val body = members - gate
     require(body.isNotEmpty()) { "Loop '${loop.id}' of Dag '${dag.id}' holds no task besides its gate" }
@@ -239,7 +245,8 @@ private fun settle(
     val terminal = leaves.single()
     loop.terminal = terminal
     gate.dependsOn(terminal)
-    val result = terminal.resultClass
+    // A mapped terminal task's iteration answers with every instance's result, as a sequence.
+    val result = if (terminal.isMapped) XComSequence::class.java else terminal.resultClass
     for (task in members) {
       val declared = task.loopValueClass ?: continue
       require(result == null || declared == Any::class.java || declared.isAssignableFrom(result)) {
@@ -256,7 +263,7 @@ private fun settle(
     for (task in dag.tasks.values) {
       if (task in members) continue
       for (upstream in task.upstreams.filter { it in body }) {
-        val carriesData = task.inputs.any { it is TaskRef<*> && it.def === upstream }
+        val carriesData = task.readsOutputOf(upstream)
         require(carriesData) { exitMessage(dag, loop, upstream.diagnosticName, task.diagnosticName) }
         task.upstreams -= upstream
         task.upstreams += gate
@@ -315,9 +322,33 @@ private fun checkLoopReads(dag: DagDef) {
   }
   for (task in dag.tasks.values) {
     val readerLoop = loopOf(task)
-    task.inputs.forEachIndexed { i, input ->
-      val producer = (input as? TaskRef<*>)?.def ?: return@forEachIndexed
-      val name = task.inputNames.getOrNull(i) ?: return@forEachIndexed
+    task.mapped?.inputs?.filterIsInstance<MappedInput.Expand>()?.flatMap { it.source.tasks }?.forEach { source ->
+      val sourceLoop = loopOf(source)
+      require(sourceLoop == null || sourceLoop === readerLoop) {
+        "Task '${task.id}' cannot expand over task '${source.id}' of loop '${sourceLoop?.id}' from " +
+          "outside the loop; only a task of the same loop can expand over its output"
+      }
+    }
+    val reads =
+      task.mapped?.let { mapped ->
+        task.inputNames.zip(mapped.inputs).mapNotNull { (name, input) ->
+          (input as? MappedInput.Task)?.let {
+            name to
+              it.def
+          }
+        }
+      }
+        ?: task.inputNames.zip(task.inputs).mapNotNull { (name, input) ->
+          when (input) {
+            is TaskRef<*> -> name to input.def
+            is MappedTaskRef<*> -> name to input.def
+            is LiteralArg<*> -> null
+          }
+        }
+    for ((name, producer) in reads) {
+      // A mapped task's output is a sequence wherever it is read: that iteration's from inside the loop, every
+      // iteration's from outside it. Only an XComSequence parameter takes one, which javac checks.
+      if (producer.isMapped) continue
       val producerLoop = loopOf(producer)
       val outside = producerLoop != null && producerLoop !== readerLoop
       val sequence = name in task.sequenceInputNames
@@ -337,3 +368,16 @@ private fun checkLoopReads(dag: DagDef) {
     }
   }
 }
+
+/** Whether a parameter of this task reads the output of [upstream], whole or as the elements it expands over. */
+private fun TaskDef.readsOutputOf(upstream: TaskDef): Boolean =
+  inputs.any { (it as? TaskRef<*>)?.def === upstream || (it as? MappedTaskRef<*>)?.def === upstream } ||
+    (
+      mapped?.inputs?.any { input ->
+        when (input) {
+          is MappedInput.Value -> false
+          is MappedInput.Task -> input.def === upstream
+          is MappedInput.Expand -> upstream in input.source.tasks
+        }
+      } ?: false
+    )

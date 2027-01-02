@@ -19,6 +19,7 @@
 
 package org.apache.airflow.sdk.execution
 
+import org.apache.airflow.sdk.AirflowSkipException
 import org.apache.airflow.sdk.Bundle
 import org.apache.airflow.sdk.Client
 import org.apache.airflow.sdk.ConditionTask
@@ -39,6 +40,7 @@ import org.apache.airflow.sdk.execution.comm.SucceedTask
 import org.apache.airflow.sdk.execution.comm.TIRunContext
 import org.apache.airflow.sdk.execution.comm.TaskInstance
 import org.apache.airflow.sdk.execution.comm.TaskState
+import org.apache.airflow.sdk.internal.TaskArgs
 import org.junit.jupiter.api.Assertions
 import org.junit.jupiter.api.DisplayName
 import org.junit.jupiter.api.Test
@@ -374,6 +376,100 @@ class TaskTest {
     }
   }
 
+  @Test
+  @DisplayName("Should skip a task that throws AirflowSkipException, push nothing and not retry")
+  fun shouldSkipTaskThatThrowsAirflowSkipException() {
+    for (shouldRetry in listOf(false, true)) {
+      val transport = RecordingTransport()
+      val details = startupDetails(taskId = "skipping")
+      details.tiContext?.shouldRetry = shouldRetry
+
+      val result = runTask(bundleWith("skipping", SkippingTask::class.java), details, Client(details, transport))
+
+      Assertions.assertInstanceOf(TaskState::class.java, result, "shouldRetry=$shouldRetry")
+      Assertions.assertEquals(TaskState.State.SKIPPED, (result as TaskState).state, "shouldRetry=$shouldRetry")
+      Assertions.assertEquals(emptyList<Pair<String, Any?>>(), transport.xComs, "shouldRetry=$shouldRetry")
+    }
+  }
+
+  @Test
+  @DisplayName("Should take an AirflowSkipException with no message, as Python's has none, and from Java")
+  fun shouldSkipWithoutAMessage() {
+    Assertions.assertEquals("", AirflowSkipException().message)
+    Assertions.assertEquals(
+      "",
+      AirflowSkipException::class.java
+        .getConstructor()
+        .newInstance()
+        .message,
+    )
+    val result = runTask(bundleWith("silent", SilentSkippingTask::class.java), startupDetails(taskId = "silent"), noOpClient())
+
+    Assertions.assertEquals(TaskState.State.SKIPPED, (result as TaskState).state)
+  }
+
+  @Test
+  @DisplayName("Should skip a task whose skip is the cause of another exception only when thrown directly")
+  fun shouldNotUnwrapAWrappedSkip() {
+    val details = startupDetails(taskId = "wrapping")
+    details.tiContext?.shouldRetry = true
+
+    val result = runTask(bundleWith("wrapping", WrappedSkippingTask::class.java), details, noOpClient())
+
+    Assertions.assertInstanceOf(RetryTask::class.java, result)
+  }
+
+  @Test
+  @DisplayName("Should skip a condition that throws AirflowSkipException without skipping any case")
+  fun shouldSkipConditionThatThrowsAirflowSkipException() {
+    TestCondition.decision = null
+    TestCondition.skip = true
+    val transport = RecordingTransport()
+    try {
+      val result =
+        runTask(conditionBundle(withElse = true), startupDetails(taskId = "gate"), Client(startupDetails("gate"), transport))
+
+      Assertions.assertEquals(TaskState.State.SKIPPED, (result as TaskState).state)
+      Assertions.assertEquals(emptyList<String>(), transport.skipped)
+      Assertions.assertEquals(emptyList<Pair<String, Any?>>(), transport.xComs)
+    } finally {
+      TestCondition.skip = false
+      TestCondition.decision = true
+    }
+  }
+
+  @Test
+  @DisplayName("Should fail a task without a retry when a binding cannot be bound, though Airflow allows retries")
+  fun shouldFailWithoutRetryWhenBindingCannotBeBound() {
+    for (binding in listOf(mapOf("kind" to "mystery", "name" to "x"), mapOf("kind" to "param", "name" to "x"))) {
+      val details = startupDetails(taskId = "binds")
+      details.tiContext?.shouldRetry = true
+      details.tiContext?.argBindings = listOf(binding)
+      BindsOneArgument.ran = false
+
+      val result = runTask(bundleWith("binds", BindsOneArgument::class.java), details, Client(details, RecordingTransport()))
+
+      Assertions.assertInstanceOf(TaskState::class.java, result, "$binding")
+      Assertions.assertEquals(TaskState.State.FAILED, (result as TaskState).state, "$binding")
+      Assertions.assertFalse(BindsOneArgument.ran, "$binding")
+    }
+  }
+
+  /** The shape the annotation processor generates for a task handler with one data parameter. */
+  class BindsOneArgument : Task {
+    override fun execute(
+      context: Context,
+      client: Client,
+    ) {
+      TaskArgs.of(context, client, 1).get(0, String::class.java)
+      ran = true
+    }
+
+    companion object {
+      var ran = false
+    }
+  }
+
   private fun triggerBundle(): Bundle {
     val dag = DagDef("test_dag")
     dag.task("trigger", TriggerDagRun("downstream"))
@@ -514,10 +610,11 @@ class TaskTest {
     override fun decide(
       context: Context,
       client: Client,
-    ): Boolean = decision ?: throw IllegalStateException("boom")
+    ): Boolean = decision ?: throw if (skip) AirflowSkipException("nothing to branch on") else IllegalStateException("boom")
 
     companion object {
       var decision: Boolean? = true
+      var skip = false
     }
   }
 
@@ -683,6 +780,32 @@ class TaskTest {
     ) {
       client.setXCom(value = null)
     }
+  }
+
+  /** The shape the annotation processor generates: the method's result is pushed, so a throw pushes nothing. */
+  class SkippingTask : Task {
+    override fun execute(
+      context: Context,
+      client: Client,
+    ) {
+      client.setXCom(value = skipping())
+    }
+
+    private fun skipping(): Long = throw AirflowSkipException("no rows to process")
+  }
+
+  class SilentSkippingTask : Task {
+    override fun execute(
+      context: Context,
+      client: Client,
+    ): Unit = throw AirflowSkipException()
+  }
+
+  class WrappedSkippingTask : Task {
+    override fun execute(
+      context: Context,
+      client: Client,
+    ): Unit = throw IllegalStateException("wrapped", AirflowSkipException("not the task's own"))
   }
 
   class FailingTask : Task {

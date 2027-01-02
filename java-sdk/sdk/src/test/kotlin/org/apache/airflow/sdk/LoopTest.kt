@@ -103,9 +103,12 @@ internal class LoopTransport(
     taskId: String,
     key: String,
     previousIteration: Boolean,
+    start: Int?,
+    stop: Int?,
   ): List<Any?> {
-    requests += "slice $taskId previous=$previousIteration"
-    return sequence
+    requests += "slice $taskId previous=$previousIteration" + if (start == null && stop == null) "" else " [$start:$stop]"
+    // The supervisor slices as Python does: a bound past the end is clamped.
+    return sequence.subList((start ?: 0).coerceIn(0, sequence.size), (stop ?: sequence.size).coerceIn(0, sequence.size))
   }
 
   override fun getPreviousIterationXCom(
@@ -237,6 +240,22 @@ class LoopTest {
       )
       Assertions.assertEquals(emptySet<TaskDef>(), dag.tasks.getValue("body.check").upstreams, key)
     }
+  }
+
+  @Test
+  fun `registration refuses a gate that waits for downstream, which sets depends_on_past, and keeps one that does not`() {
+    fun gated(value: Boolean): DagDef =
+      DagDef("etl").also { dag ->
+        val body = dag.loop("body", 2)
+        body.task<Void>("a", NoopTask::class.java)
+        body.until("check", LoopUntil::class.java).config("wait_for_downstream", value)
+      }
+    Assertions.assertEquals(
+      "The gate 'body.check' of loop 'body' of Dag 'etl' sets 'wait_for_downstream', which sets depends_on_past and " +
+        "would change when the gate runs; the gate has to run after every iteration",
+      assertThrows<IllegalArgumentException> { Bundle().register(gated(true)) }.message,
+    )
+    Bundle().register(gated(false))
   }
 
   @Test
@@ -459,7 +478,7 @@ class LoopTest {
 
     Assertions.assertEquals(2, sequence.length())
     Assertions.assertEquals(2, sequence.length())
-    Assertions.assertEquals(1.4, sequence.get(-1)!!.estimate)
+    Assertions.assertEquals(1.4, sequence.get(1)!!.estimate)
     Assertions.assertEquals(
       "Task 'refine.evaluate' has no 'return_value' value at offset 5",
       assertThrows<IndexOutOfBoundsException> { sequence.get(5) }.message,
@@ -467,7 +486,7 @@ class LoopTest {
     Assertions.assertEquals(
       listOf(
         "count refine_dag/run1/refine.evaluate/return_value previous=false",
-        "item refine.evaluate -1 previous=false",
+        "item refine.evaluate 1 previous=false",
         "item refine.evaluate 5 previous=false",
       ),
       transport.requests,

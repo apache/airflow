@@ -20,6 +20,9 @@
 package org.apache.airflow.sdk.execution
 
 import kotlinx.coroutines.runBlocking
+import org.apache.airflow.sdk.ApiError
+import org.apache.airflow.sdk.execution.comm.ArgBindingsFailed
+import org.apache.airflow.sdk.execution.comm.ArgBindingsResult
 import org.apache.airflow.sdk.execution.comm.ClearTaskStateStore
 import org.apache.airflow.sdk.execution.comm.ConnectionResult
 import org.apache.airflow.sdk.execution.comm.DagResult
@@ -38,6 +41,7 @@ import org.apache.airflow.sdk.execution.comm.GetXComSequenceItem
 import org.apache.airflow.sdk.execution.comm.GetXComSequenceSlice
 import org.apache.airflow.sdk.execution.comm.OKResponse
 import org.apache.airflow.sdk.execution.comm.PutVariable
+import org.apache.airflow.sdk.execution.comm.SetRenderedMapIndex
 import org.apache.airflow.sdk.execution.comm.SetTaskStateStore
 import org.apache.airflow.sdk.execution.comm.SetXCom
 import org.apache.airflow.sdk.execution.comm.SkipDownstreamTasks
@@ -50,6 +54,20 @@ import org.apache.airflow.sdk.execution.comm.XComSequenceIndexResult
 import org.apache.airflow.sdk.execution.comm.XComSequenceSliceResult
 import java.time.OffsetDateTime
 import java.util.UUID
+
+/** What Airflow answers to [Client.resolveArgBindings]. */
+sealed class ArgBindingsReply {
+  /** The arguments at this map index, as the raw bindings `ArgBindingsResult` carries. */
+  class Resolved(
+    val bindings: List<Any?>,
+  ) : ArgBindingsReply()
+
+  /** Airflow could not resolve them, and says what to do with the instance. */
+  class Failed(
+    val outcome: ArgBindingsFailed.Outcome,
+    val error: String,
+  ) : ArgBindingsReply()
+}
 
 /**
  * @suppress
@@ -176,14 +194,33 @@ interface Client {
     previousIteration: Boolean,
   ): XComSequenceIndexResult? = throw UnsupportedOperationException("GetXComSequenceItem")
 
-  /** Every value that [getXComCount] counts, in order. */
+  /**
+   * The values that [getXComCount] counts from [start] up to [stop], in order: every
+   * value when both are `null`. The supervisor slices as Python does, so a bound past
+   * the end is clamped.
+   */
   fun getXComSequenceSlice(
     dagId: String,
     runId: String,
     taskId: String,
     key: String,
     previousIteration: Boolean,
+    start: Int? = null,
+    stop: Int? = null,
   ): List<Any?> = throw UnsupportedOperationException("GetXComSequenceSlice")
+
+  /**
+   * Asks Airflow to resolve the arguments of the mapped task instance this run is, from the serialized Dag
+   * [document], which is `{"__version": ..., "dag": {...}}`. Airflow starts a Python process to read the sources
+   * the task expands over, so the call can take as long as importing a Dag file.
+   */
+  fun resolveArgBindings(document: Map<String, Any?>): ArgBindingsReply = throw UnsupportedOperationException("ResolveArgBindings")
+
+  /**
+   * Labels the running mapped task instance in the UI. The supervisor keeps the label
+   * until the instance ends, unless the final message carries another.
+   */
+  fun setRenderedMapIndex(label: String): Unit = throw UnsupportedOperationException("SetRenderedMapIndex")
 
   /**
    * The value task [taskId] stored under [key] in the loop iteration before the
@@ -331,8 +368,10 @@ class CoordinatorClient(
     taskId: String,
     key: String,
     previousIteration: Boolean,
+    start: Int?,
+    stop: Int?,
   ): List<Any?> {
-    // start, stop and step stay null, which the supervisor reads as Python's [:].
+    // Without bounds, start and stop stay null, which the supervisor reads as Python's [:]. Step is never set.
     val message =
       GetXComSequenceSlice().also {
         it.dagId = dagId
@@ -340,8 +379,26 @@ class CoordinatorClient(
         it.taskId = taskId
         it.key = key
         it.previousIteration = previousIteration
+        it.start = start
+        it.stop = stop
       }
     return runBlocking { exec.communicate<XComSequenceSliceResult>(message) }.root ?: emptyList()
+  }
+
+  override fun resolveArgBindings(document: Map<String, Any?>): ArgBindingsReply {
+    // A map body is sent as it stands, so a null in the Dag stays in it.
+    val message = linkedMapOf("type" to "ResolveArgBindings", "dag" to document)
+    return when (val reply = runBlocking { exec.communicateImpl(message) }) {
+      is ArgBindingsResult -> ArgBindingsReply.Resolved(reply.bindings.toList())
+      is ArgBindingsFailed -> ArgBindingsReply.Failed(reply.outcome, reply.error)
+      is ErrorResponse -> throw ApiError("[${reply.error}] ${reply.detail}")
+      else -> throw ApiError("Unexpected response type ${reply::class.java}")
+    }
+  }
+
+  override fun setRenderedMapIndex(label: String) {
+    val message = SetRenderedMapIndex().also { it.renderedMapIndex = label }
+    runBlocking { exec.communicate<Unit>(message) }
   }
 
   override fun getPreviousIterationXCom(

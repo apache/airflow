@@ -27,11 +27,16 @@ import org.apache.airflow.sdk.GroupEdges
 import org.apache.airflow.sdk.GroupExpansion
 import org.apache.airflow.sdk.LiteralArg
 import org.apache.airflow.sdk.LoopRef
+import org.apache.airflow.sdk.MappedInput
+import org.apache.airflow.sdk.MappedSpec
+import org.apache.airflow.sdk.MappedTaskRef
 import org.apache.airflow.sdk.Param
+import org.apache.airflow.sdk.SourceNode
 import org.apache.airflow.sdk.TaskDef
 import org.apache.airflow.sdk.TaskGroupRef
 import org.apache.airflow.sdk.TaskRef
 import org.apache.airflow.sdk.TriggerDagRun
+import org.apache.airflow.sdk.callableName
 import org.apache.airflow.sdk.checkSetupDownstream
 import org.apache.airflow.sdk.execution.comm.DagFileParseRequest
 import org.apache.airflow.sdk.internal.TEARDOWN_TRIGGER_RULE
@@ -69,7 +74,7 @@ internal fun parseDags(
   val failures = mutableListOf<String>()
   bundle.dags.values.forEach { dag ->
     runCatching { serializeDag(dag, fileloc, relativeFileloc) }
-      .onSuccess { serializedDags += mapOf("data" to mapOf("__version" to 3, "dag" to it)) }
+      .onSuccess { serializedDags += mapOf("data" to dagDocument(it)) }
       .onFailure { failures += "Dag \"${dag.id}\": ${it.message ?: it.javaClass.name}" }
   }
   return linkedMapOf<String, Any?>(
@@ -80,6 +85,18 @@ internal fun parseDags(
     if (failures.isNotEmpty()) this["import_errors"] = mapOf(relativeFileloc to failures.joinToString("\n"))
   }
 }
+
+/**
+ * [dag] as the document the Dag processor stores, `{"__version": 3, "dag": {...}}`, which is also what the runtime
+ * sends Airflow to resolve a mapped instance's arguments. Only the tasks and groups matter to that, so one path
+ * stands for the file and the relative file.
+ */
+internal fun serializeDagDocument(
+  dag: DagDef,
+  relativeFileloc: String,
+): Map<String, Any?> = dagDocument(serializeDag(dag, relativeFileloc, relativeFileloc))
+
+private fun dagDocument(serialized: Map<String, Any?>): Map<String, Any?> = mapOf("__version" to 3, "dag" to serialized)
 
 /**
  * Converts a [DagDef] to Airflow DagSerialization v3 format. Required fields are
@@ -205,6 +222,7 @@ private fun serializeTask(
     data["template_fields"] = emptyList<Any?>()
     argBindings(taskId, def)?.let { data["_arg_bindings"] = it }
   }
+  val mapped = def.mapped
   // The Java runtime runs every task of a Java Dag, a trigger task included, so
   // every one of them is a stub. is_stub marks a task whose arguments Airflow
   // resolves per instance for a runtime outside Python, as `@task.stub` does on
@@ -214,23 +232,29 @@ private fun serializeTask(
   if (dagParams.isNotEmpty() || def.params.isNotEmpty()) data["params"] = serializeTaskParams(dagParams, def.params)
   // Airflow reads _needs_expansion as a strict bool when it builds a loop's context
   // from the loop's terminal task, so a task that leaves it out fails every task of
-  // the loop as it starts. A Java task cannot be mapped yet.
-  data["_needs_expansion"] = false
+  // the loop as it starts. It is true for a mapped task, whose terminal result the loop then reads as a sequence.
+  data["_needs_expansion"] = mapped != null
   // Lets NotPreviouslySkippedDep re-skip a cleared downstream, as Python's SkipMixin does.
   if (def.decider != null) data["_can_skip_downstream"] = true
   // The worker picks a runtime by queue, so a trigger task takes the Dag's queue too.
-  val config =
+  val queued =
     if (dagQueue == null || "queue" in def.configValues) def.configValues else def.configValues + ("queue" to dagQueue)
+  // Python's operator sets depends_on_past whenever wait_for_downstream is set, whatever depends_on_past says.
+  val config = if (queued["wait_for_downstream"] == true) queued + ("depends_on_past" to true) else queued
   // Preserve every task config entry explicitly set by the Dag author, even
   // when it equals the schema default. Core fills omitted config-backed fields
   // from its own config; dropping an explicit default here would let that fill
   // override the author's value. Operator fields are stored unwrapped, so strip
   // the __type encoding.
+  // A mapped task keeps its settings in partial_kwargs, as Python's mapped operator does, except its dates.
+  val partialKwargs = if (mapped == null) null else linkedMapOf<String, Any?>()
   config.forEach { (key, value) ->
     if (key !in OMITTED_TASK_KEYS) {
-      data[key] = unwrapTypeEncoding(serializeValue(value))
+      val written = unwrapTypeEncoding(serializeValue(value))
+      if (partialKwargs == null || key in MAPPED_TASK_OWN_FIELDS) data[key] = written else partialKwargs[key] = written
     }
   }
+  if (mapped != null) writeMapping(data, taskId, def, mapped, partialKwargs!!)
   // The role comes from the verb that declared the task, never from configuration.
   if (def.isSetup) data["is_setup"] = true
   if (def.returnsDagResult) data["returns_dag_result"] = true
@@ -247,6 +271,9 @@ private fun serializeTask(
     "__var" to data,
   )
 }
+
+/** The settings a mapped task keeps on the task itself; every other one belongs to its `partial_kwargs`. */
+private val MAPPED_TASK_OWN_FIELDS = setOf("start_date", "end_date")
 
 // Fixed operator identity for every Java task, as the Go and TypeScript SDKs write.
 // Airflow never imports _task_module; it names the coordinator that runs the task.
@@ -366,14 +393,20 @@ private fun argBindings(
   taskId: String,
   def: TaskDef,
 ): List<Map<String, Any?>>? {
+  // A mapped task's arguments differ per instance, so the spec only says which parameters there are. They are
+  // resolved per instance, and every one is written, in the order the task method declares them.
+  if (def.isMapped) return def.inputNames.map { mapOf("name" to it, "kind" to "param") }
   // A Dag wired by hand through Refs names no argument, and a spec without
   // names binds nothing, so it is left out rather than written half-filled.
   if (def.inputNames.size != def.inputs.size || def.inputs.isEmpty()) return null
   return def.inputNames.zip(def.inputs) { name, input ->
     when (input) {
-      is TaskRef<*> -> mapOf("name" to name, "kind" to "xcom", "task_id" to input.def.id)
+      // A mapped task's output is every instance's result, which the reader takes as a sequence.
+      is TaskRef<*> ->
+        mapOf("name" to name, "kind" to if (input.def.isMapped) "sequence" else "xcom", "task_id" to input.def.id)
+      is MappedTaskRef<*> -> mapOf("name" to name, "kind" to "sequence", "task_id" to input.def.id)
       is LiteralArg<*> ->
-        mapOf("name" to name, "kind" to "literal", "value" to plainJson(input.value, name, taskId))
+        mapOf("name" to name, "kind" to "literal", "value" to plainJson(input.written, name, taskId))
     }
   }
 }
@@ -399,18 +432,164 @@ private fun plainJson(
         )
     is Float -> plainJson(value.toDouble(), name, taskId)
     is Int, is Long, is Short, is Byte -> value
+    is List<*> -> value.map { plainJson(it, name, taskId) }
+    // A set keeps no order worth keeping, so it is written as a list sorted as Python sorts it: a Set.of or a HashSet
+    // would otherwise write a different Dag in each JVM, which lit(Set) has always accepted.
+    is Set<*> -> sortedSet(value.map { plainJson(it, name, taskId) }, name, taskId)
+    // Any other collection, such as a queue, keeps the order it iterates in.
     is Collection<*> -> value.map { plainJson(it, name, taskId) }
     is Array<*> -> value.map { plainJson(it, name, taskId) }
+    is IntArray -> value.toList()
+    is LongArray -> value.toList()
+    is ShortArray -> value.toList()
+    is ByteArray -> value.toList()
+    is BooleanArray -> value.toList()
+    is DoubleArray -> value.map { plainJson(it, name, taskId) }
+    is FloatArray -> value.map { plainJson(it, name, taskId) }
+    // Sorted, because Map.of, a HashMap and a wrapper such as Collections.unmodifiableMap do not tell the SDK an order
+    // worth keeping, and each JVM would write a different Dag.
     is Map<*, *> ->
-      value.entries.associate { (key, entry) ->
-        require(key is String) { "Argument '$name' of task '$taskId' has a map key that is not a string" }
-        key to plainJson(entry, name, taskId)
-      }
+      value.entries
+        .map { (key, entry) ->
+          require(key is String) { "Argument '$name' of task '$taskId' has a map key that is not a string" }
+          key to plainJson(entry, name, taskId)
+        }.sortedBy { it.first }
+        .toMap(linkedMapOf())
     else ->
       throw IllegalArgumentException(
         "Argument '$name' of task '$taskId' is a ${value.javaClass.name}, which has no JSON form; the " +
           "Dag's call arguments travel as JSON, so pass a string, number, boolean, list, or map",
       )
+  }
+
+/**
+ * The elements of a set in the order Python's `sorted()` gives them, for numbers and booleans together, and strings by
+ * code point. Elements Python could not order are refused: a mix of types, null beside others, a list or a map.
+ */
+private fun sortedSet(
+  elements: List<Any?>,
+  name: String,
+  taskId: String,
+): List<Any?> {
+  val numbers = elements.all { it is Number || it is Boolean }
+  val strings = elements.all { it is String }
+  val orderable = elements.size <= 1 && elements.none { it is List<*> || it is Map<*, *> } || numbers || strings
+  require(orderable) {
+    "Argument '$name' of task '$taskId' is a set whose elements have no fixed order (a mix of types, null with " +
+      "others, a list or a map), so its JSON list would change from one JVM to the next; pass a List, or sort the " +
+      "elements yourself"
+  }
+
+  fun number(element: Any?): java.math.BigDecimal =
+    when (element) {
+      is Boolean -> if (element) java.math.BigDecimal.ONE else java.math.BigDecimal.ZERO
+      is Double -> java.math.BigDecimal(element)
+      else -> java.math.BigDecimal((element as Number).toString())
+    }
+  return when {
+    numbers ->
+      elements.sortedWith { a, b -> number(a).compareTo(number(b)) }.also { sorted ->
+        // Python's set holds one of 1 and True, of 1 and 1.0, and of 0.0 and -0.0, so which one it keeps depends on
+        // the order they were added in, which a Java set does not give.
+        sorted.zipWithNext().firstOrNull { (a, b) -> number(a).compareTo(number(b)) == 0 }?.let { pair ->
+          // Named in a fixed order, since the set's own order is the one that is missing.
+          val (a, b) = pair.toList().map { it.toString() }.sorted()
+          throw IllegalArgumentException(
+            "Argument '$name' of task '$taskId' is a set holding both $a and $b, which Python counts as one element; " +
+              "keep only one of them",
+          )
+        }
+      }
+    strings -> elements.sortedWith { a, b -> compareCodePoints(a as String, b as String) }
+    else -> elements
+  }
+}
+
+private fun compareCodePoints(
+  a: String,
+  b: String,
+): Int {
+  val left = a.codePoints().toArray()
+  val right = b.codePoints().toArray()
+  for (i in 0 until minOf(left.size, right.size)) {
+    if (left[i] != right[i]) return left[i].compareTo(right[i])
+  }
+  return left.size.compareTo(right.size)
+}
+
+/**
+ * Writes what makes [def] a mapped task, as Python's decorated mapped operator writes it: the expand input, with
+ * the parameters that take an expanded source, and `partial_kwargs`, with the ones that do not and the task's
+ * settings. Both are keyed by parameter name and written in the order the task method declares the parameters, since
+ * Airflow combines the sources in that order and the last one varies fastest, as in Python.
+ */
+private fun writeMapping(
+  data: MutableMap<String, Any?>,
+  taskId: String,
+  def: TaskDef,
+  mapped: MappedSpec,
+  partialKwargs: MutableMap<String, Any?>,
+) {
+  val expand = linkedMapOf<String, Any?>()
+  val partial = linkedMapOf<String, Any?>()
+  def.inputNames.zip(mapped.inputs) { name, input ->
+    when (input) {
+      is MappedInput.Value -> partial[name] = serializeValue(plainJson(input.value, name, taskId))
+      is MappedInput.Task -> partial[name] = xcomRef(input.def)
+      is MappedInput.Expand -> expand[name] = expandValue(input.source, name, taskId)
+    }
+  }
+  data["_is_mapped"] = true
+  data["_expand_input_attr"] = "op_kwargs_expand_input"
+  // Python's expand() is not strict about the dict it was given, and a Java task takes no dict.
+  data["_disallow_kwargs_override"] = false
+  data["op_kwargs_expand_input"] =
+    mapOf("type" to "dict-of-lists", "value" to mapOf("__type" to "dict", "__var" to expand))
+  data["partial_kwargs"] =
+    linkedMapOf<String, Any?>(
+      "op_kwargs" to mapOf("__type" to "dict", "__var" to partial),
+      "op_args" to emptyList<Any?>(),
+    ).also { it.putAll(partialKwargs) }
+}
+
+private fun xcomRef(def: TaskDef): Map<String, Any?> = mapOf("__type" to "xcomref", "__var" to bareRef(def))
+
+private fun bareRef(def: TaskDef): Map<String, Any?> = linkedMapOf("task_id" to def.id, "key" to "return_value")
+
+/** An expand argument as Airflow stores it: an inline collection as itself, anything else as a reference. */
+private fun expandValue(
+  source: SourceNode,
+  name: String,
+  taskId: String,
+): Any? =
+  when (source) {
+    is SourceNode.Items -> serializeValue(plainJson(source.value, name, taskId))
+    is SourceNode.Of -> xcomRef(source.def)
+    else -> mapOf("__type" to "xcomref", "__var" to nestedRef(source, name, taskId))
+  }
+
+/** A source nested in a reference: a task's output as a bare dict, and `map`, `zip` and `concat` as a typed one. */
+private fun nestedRef(
+  source: SourceNode,
+  name: String,
+  taskId: String,
+): Map<String, Any?> =
+  when (source) {
+    is SourceNode.Of -> bareRef(source.def)
+    is SourceNode.Mapped ->
+      linkedMapOf(
+        "type" to "map",
+        "arg" to nestedRef(source.source, name, taskId),
+        "callables" to source.functions.map(::callableName),
+      )
+    is SourceNode.Zipped ->
+      linkedMapOf<String, Any?>("type" to "zip", "args" to source.parts.map { nestedRef(it, name, taskId) }).also {
+        // Written bare, never in the {__type, __var} form: the sidecar reads it as it stands.
+        if (source.hasFill) it["fillvalue"] = plainJson(source.fill, name, taskId)
+      }
+    is SourceNode.Concatenated ->
+      linkedMapOf("type" to "concat", "args" to source.parts.map { nestedRef(it, name, taskId) })
+    is SourceNode.Items -> throw IllegalStateException("An inline collection cannot be nested in another source")
   }
 
 /**

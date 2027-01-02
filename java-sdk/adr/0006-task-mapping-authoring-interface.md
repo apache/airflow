@@ -168,9 +168,10 @@ it varies, as passing it to Python's `.expand(...)` does.
    `AirflowSkipException`, a new unchecked exception named as core names it. Any other exception fails
    the instance. `apply` declares `throws Exception`, so a callable that does checked I/O needs no
    wrapping. `MapFn` is `Serializable`, so the SDK can name the method it runs in the Dag it writes.
-   How it is named and how its element is decoded are in ADR-0017. The element is decoded into the
-   callable parameter's erased class, so a callable that needs a parameterized type, such as
-   `List<Row>`, takes its element through a typed task parameter instead.
+   How it is named and how its element is decoded are in ADR-0017. A lambda or method reference gets
+   its element decoded into its parameter's erased class, so one that needs a parameterized type, such
+   as `List<Row>`, takes its element through a typed task parameter instead. A named class that
+   implements `MapFn` keeps the type arguments it gives.
 7. **A `zip` element is a `List<Object>`** of the parts in zip order, so the parameter that takes it
    declares `List<Object>`. Java has no tuple type, and Jackson decodes an array into a record only
    with a shape annotation on the record. `fillValue(v)` makes the zip as long as its longest part, with
@@ -232,9 +233,9 @@ it varies, as passing it to Python's `.expand(...)` does.
 13. **`triggerRule = "always"` is rejected on a task that expands over another task's output**, when
     the Dag is read, as Python rejects it: `always` runs the task even when that upstream failed and
     left nothing to expand over.
-14. **Four things are not mapped, each behind its own capability flag** (ADR-0016, decision 4),
-    declared unsupported in `capabilities.yaml` from the start. The Go SDK uses the same names for the
-    kinds it shares.
+14. **Four things are not mapped.** Three have their own capability flag (ADR-0016, decision 4),
+    declared unsupported in `capabilities.yaml` from the start, with the names the Go SDK uses for the
+    same kinds. The interface surface has no flag: the `mapped-tasks` note says it.
     - **Task groups (`mapped-task-groups`).** `@Airflow.TaskGroup` takes no inputs, so there is
       nothing to expand. A later ADR designs groups that take inputs, together with ADR-0016's rules
       for them: no mapped task inside a mapped group, no loop inside one, and the deeper-nesting rule.
@@ -243,7 +244,7 @@ it varies, as passing it to Python's `.expand(...)` does.
     - **Deciders (`mapped-deciders`).** The processor rejects `@Airflow.Mapped` on a method that is
       not an `@Airflow.Task`, so `@Airflow.Mapped` beside `@Airflow.If`, `@Airflow.Switch` or
       `@Airflow.Until` does not compile.
-    - **The interface surface (`mapped-interface-tasks`).** `DagDef.task(id, Class)` wires no data, so
+    - **The interface surface.** `DagDef.task(id, Class)` wires no data, so
       it has nothing to expand. A task written against `Task` can still read a mapped task's output
       with `client.getXComSequence(E.class, taskId)` (ADR-0003) and label itself with
       `client.setRenderedMapIndex`. When that surface gains data inputs, `DagDef` can take

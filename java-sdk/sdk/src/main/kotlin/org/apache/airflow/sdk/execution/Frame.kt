@@ -39,6 +39,7 @@ import com.fasterxml.jackson.databind.ser.std.StdSerializer
 import com.fasterxml.jackson.databind.util.StdDateFormat
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule
 import org.apache.airflow.sdk.execution.comm.Discriminator
+import org.apache.airflow.sdk.execution.comm.GetXComSequenceSlice
 import org.apache.airflow.sdk.execution.comm.PutVariable
 import org.apache.airflow.sdk.execution.comm.SetTaskStateStore
 import org.apache.airflow.sdk.execution.comm.SetXCom
@@ -62,7 +63,7 @@ data class RawFrame(
  * frame and never replies, so the caller blocks forever.
  */
 private val REQUIRED_NULLABLE_REQUESTS =
-  setOf(PutVariable::class.java, SetTaskStateStore::class.java, SetXCom::class.java)
+  setOf(PutVariable::class.java, SetTaskStateStore::class.java, SetXCom::class.java, GetXComSequenceSlice::class.java)
 
 @JsonInclude(JsonInclude.Include.ALWAYS)
 private abstract class KeepNullFields

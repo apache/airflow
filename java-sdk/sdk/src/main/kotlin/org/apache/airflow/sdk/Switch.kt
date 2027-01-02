@@ -138,8 +138,17 @@ class SwitchRef private constructor(
    *    as one.
    */
   @Suppress("ktlint:standard:function-naming")
-  fun Case(task: TaskRef<*>): SwitchRef {
-    cases.add(ref.def, task.def)
+  fun Case(task: TaskRef<*>): SwitchRef = case(task, task.def)
+
+  /** [Case] for a mapped task, which runs, or is skipped, as a whole. */
+  @Suppress("ktlint:standard:function-naming")
+  fun Case(task: MappedTaskRef<*>): SwitchRef = case(task, task.def)
+
+  private fun case(
+    task: Deps.Flow,
+    def: TaskDef,
+  ): SwitchRef {
+    cases.add(ref.def, def)
     // The case runs after the switch, which is what puts the switch in the
     // serialized Dag as its upstream and lets registration see a cycle that
     // runs through a switch.

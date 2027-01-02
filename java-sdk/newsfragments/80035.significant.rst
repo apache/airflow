@@ -1,0 +1,25 @@
+Java SDK literals are written in a fixed order, and ``mapIndexTemplate`` is deprecated
+
+These changes come with mapped tasks and affect Dags written for 1.0.0:
+
+- A map given to ``lit`` is written with its keys sorted, and a set as a list in the order Python's ``sorted()``
+  gives, so a ``Map.of``, a ``HashMap`` or a ``Set.of`` writes the same Dag in every JVM. A Dag that passes such a
+  literal gets a new Dag version the first time it is parsed after the upgrade.
+- ``lit`` refuses a set that has no such order: one that mixes types, holds ``null`` beside other elements, or holds
+  a list or a map. It also refuses a set holding two numbers Python counts as one, such as ``1`` and ``true`` or
+  ``1`` and ``1.0``. Pass a ``List`` instead.
+- A number that does not fit the parameter or the field it is read into now fails the task, for every task, mapped
+  or not. For example, ``5000000000`` read into an ``int`` fails where 1.0.0 wrapped it, ``1e19``, NaN or infinity
+  read into a ``long`` fails where 1.0.0 saturated it or read zero, ``128`` read into a ``byte`` field fails where it
+  became ``-128``, and ``1e100`` read into a ``float`` fails where it became infinity.
+- The Dag is written from what a ``lit`` value held when ``lit`` was called, so a later change to the list or the map
+  no longer changes the Dag. The task still receives the object itself, as in 1.0.0.
+- ``wait_for_downstream`` now also sets ``depends_on_past``, as in Python. In 1.0.0 it did nothing on its own, so a
+  Dag that sets it now waits on the previous run's task and its downstream tasks, and can be held back by them. A loop
+  gate cannot set it.
+- ``pool_slots`` below 1 is refused, as in Python.
+- A task method can no longer be named ``expand`` or ``expandEntries``, since the generated Dag view has methods of
+  those names. Rename such a method.
+- ``mapIndexTemplate`` on ``@Airflow.Task`` and ``config("map_index_template", ...)`` are deprecated. Nothing renders
+  their Jinja template, so the value is dropped with a warning. Label an instance of a mapped task from the task
+  itself with ``client.setRenderedMapIndex(label)``.

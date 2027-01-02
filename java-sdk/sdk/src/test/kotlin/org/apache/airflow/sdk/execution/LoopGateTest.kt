@@ -19,6 +19,7 @@
 
 package org.apache.airflow.sdk.execution
 
+import org.apache.airflow.sdk.AirflowSkipException
 import org.apache.airflow.sdk.Bundle
 import org.apache.airflow.sdk.Client
 import org.apache.airflow.sdk.Context
@@ -91,6 +92,13 @@ class NullDecision : UntilTask {
 
   @Suppress("UNCHECKED_CAST")
   private fun <T> nothing(): T = null as T
+}
+
+class SkippingUntil : UntilTask {
+  override fun check(
+    context: Context,
+    client: Client,
+  ): LoopDecision = throw AirflowSkipException("nothing to decide")
 }
 
 class LoopGateTest {
@@ -192,5 +200,16 @@ class LoopGateTest {
   @Test
   fun `a gate whose until task throws retries`() {
     Assertions.assertInstanceOf(RetryTask::class.java, run(FailingUntil::class.java, 1, shouldRetry = true))
+  }
+
+  @Test
+  fun `a gate whose until task throws AirflowSkipException ends skipped, as a task does, whatever retries allow`() {
+    for (shouldRetry in listOf(false, true)) {
+      val result = run(SkippingUntil::class.java, 1, shouldRetry = shouldRetry)
+
+      Assertions.assertInstanceOf(TaskState::class.java, result)
+      Assertions.assertEquals(TaskState.State.SKIPPED, (result as TaskState).state)
+      Assertions.assertNull(result.loopDecision)
+    }
   }
 }

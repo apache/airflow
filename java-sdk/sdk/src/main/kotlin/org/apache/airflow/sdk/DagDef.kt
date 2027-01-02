@@ -19,6 +19,7 @@
 
 package org.apache.airflow.sdk
 
+import org.apache.airflow.sdk.execution.Logger
 import org.apache.airflow.sdk.internal.DagSource
 import org.apache.airflow.sdk.internal.GROUP_ID
 import org.apache.airflow.sdk.internal.Refs
@@ -30,6 +31,8 @@ import org.apache.airflow.sdk.internal.deriveTaskId
 import org.apache.airflow.sdk.internal.validateTaskInput
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.Throws
+
+private val logger = Logger(TaskDef::class)
 
 /**
  * A collection of tasks with directional dependencies.
@@ -763,6 +766,18 @@ class TaskDef(
   /** The [inputNames] whose parameters are [XComSequence]s, which read every iteration of a loop task. */
   internal val sequenceInputNames = mutableSetOf<String>()
 
+  /** The boxed type the task method returns, when wiring recorded it for a mapped task. */
+  internal var returnTypeName: String? = null
+
+  /** Whether the task method returns a primitive, which is never `null`, unlike a boxed type. */
+  internal var returnsPrimitive: Boolean = false
+
+  /** The primitive parameters of the task method, by name, with their type. */
+  internal var primitiveParams: Map<String, String> = emptyMap()
+
+  /** Parameters that javac lets a mapped task's whole output reach but that are not an XComSequence: name to type and a suggested element. */
+  internal val sequenceLookalikes = mutableMapOf<String, Pair<String, String>>()
+
   /** What the task method returns, when wiring recorded it. */
   internal var resultClass: Class<*>? = null
 
@@ -771,6 +786,12 @@ class TaskDef(
 
   /** The Dag run this task starts, for a task declared from a [TriggerDagRun]; null otherwise. */
   internal var trigger: TriggerDagRun? = null
+
+  /** What a mapped task is given for each parameter; null for a task that is not mapped. */
+  internal var mapped: MappedSpec? = null
+
+  /** Whether the task runs once for each element of what it expands over. */
+  internal val isMapped: Boolean get() = mapped != null
 
   /**
    * Sets one task-level configuration value.
@@ -808,6 +829,21 @@ class TaskDef(
       "trigger_rule" -> {
         require(!isTeardown) { "Cannot set trigger_rule on teardown task '$id'; a teardown always gets $TEARDOWN_TRIGGER_RULE" }
         configValues[key] = checkConfigValue("task", SchemaFields.TASK, key, value)
+      }
+      "map_index_template" -> {
+        // Nothing renders the Jinja template, so the value is checked and dropped. It shipped as an
+        // attribute in 1.0.0, so it is not refused until 2.0.
+        checkConfigValue("task", SchemaFields.TASK, key, value)
+        logger.warning(
+          "mapIndexTemplate of task '$id' is deprecated and ignored, because nothing renders its Jinja template; " +
+            "label an instance with client.setRenderedMapIndex(label)",
+        )
+      }
+      "pool_slots" -> {
+        val slots = checkConfigValue("task", SchemaFields.TASK, key, value)
+        // Python's operator raises the same for a task that takes no slot of its pool.
+        require((slots as? Number)?.let { it.toLong() >= 1 } != false) { "pool_slots of task '$id' cannot be less than 1, got $slots" }
+        configValues[key] = slots
       }
       else -> configValues[key] = checkConfigValue("task", SchemaFields.TASK, key, value)
     }

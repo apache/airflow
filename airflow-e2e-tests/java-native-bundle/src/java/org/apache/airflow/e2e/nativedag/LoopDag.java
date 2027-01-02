@@ -72,7 +72,11 @@ public class LoopDag {
   /** The last estimate, and how many iterations it took, from every iteration's metrics. */
   @Airflow.Task(id = "report")
   public java.util.Map<String, Object> report(XComSequence<Metrics> history) {
-    return java.util.Map.of("iterations", history.length(), "estimate", history.get(-1).estimate);
+    return java.util.Map.of(
+        "iterations",
+        history.length(),
+        "estimate",
+        history.get(history.length() - 1).estimate);
   }
 
   @Airflow.Deps

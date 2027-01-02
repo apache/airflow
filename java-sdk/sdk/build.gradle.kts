@@ -277,13 +277,26 @@ abstract class GenerateDagDslTask : DefaultTask() {
         val attrDefault: String,
         val doc: String,
         val notBlank: Boolean = false,
+        val deprecated: String? = null,
     )
 
     // Schema keys whose value cannot be blank, in every table that holds them.
     private val notBlankKeys = setOf("queue")
 
+    // Schema keys that shipped as attributes and now do nothing, with what to say about them. Removing one would
+    // break compilation in a minor release, so each stays until the next major one.
+    private val deprecatedKeys =
+        mapOf(
+            "map_index_template" to
+                "Nothing renders the template, so the value is dropped; use Client.setRenderedMapIndex.",
+        )
+
     private fun constrained(fields: List<DslField>): List<DslField> =
-        fields.map { if (it.key in notBlankKeys) it.copy(notBlank = true) else it }
+        fields.map { field ->
+            field
+                .let { if (it.key in notBlankKeys) it.copy(notBlank = true) else it }
+                .let { if (it.key in deprecatedKeys) it.copy(deprecated = deprecatedKeys.getValue(it.key)) else it }
+        }
 
     private fun camelCase(key: String): String =
         key
@@ -522,7 +535,8 @@ abstract class GenerateDagDslTask : DefaultTask() {
 
         fun attrLines(fields: List<DslField>): String =
             fields.joinToString("\n") { f ->
-                "    /** ${f.doc} */\n    val ${f.attribute}: ${f.attrType} = ${f.attrDefault},"
+                val deprecation = f.deprecated?.let { "    @Deprecated(${quote(it)})\n" } ?: ""
+                "    /** ${f.doc} */\n$deprecation    val ${f.attribute}: ${f.attrType} = ${f.attrDefault},"
             }
 
         outDir.resolve("org/apache/airflow/sdk").apply { mkdirs() }.resolve("Airflow.kt").writeText(
@@ -651,6 +665,9 @@ abstract class GenerateDagDslTask : DefaultTask() {
             |   * @Airflow.Task(id = "total")
             |   * public long total(long rows) { return rows * 2; }
             |   * ```
+            |   *
+            |   * Beside [Mapped], the value is a list ordered by map index, which leaves out the instances
+            |   * that pushed nothing. A mapped task with no instances has no entry in the result.
             |   *
             |   * A Dag built with [DagDef] calls `result()` on the task's handle instead. Beside [If],
             |   * [Switch] or [Until], on a method that returns a `TriggerDagRun` or on one inside a
@@ -954,6 +971,30 @@ abstract class GenerateDagDslTask : DefaultTask() {
             |    val id: String = "",
             |    val maxIterations: Int,
             |  )
+            |
+            |  /**
+            |   * Marks a task method as mapped: it runs once for each element of what its call passes to
+            |   * `expand(...)` in the wiring class, as Python's `expand()` does, and the arguments left
+            |   * unexpanded are the same for every instance, as Python's `partial()` makes them. It stands
+            |   * beside [Task] and has no attributes of its own.
+            |   *
+            |   * ```java
+            |   * @Airflow.Mapped
+            |   * @Airflow.Task(id = "measure_file")
+            |   * public long measureFile(String bucket, String path) { ... }
+            |   *
+            |   * @Airflow.Deps
+            |   * static class Wiring implements EtlDeps {
+            |   *   void depends() { measureFile(lit("raw"), expand(listFiles())); }
+            |   * }
+            |   * ```
+            |   *
+            |   * Its wiring-view method returns a `MappedTaskRef`. Passed plainly to a parameter declared
+            |   * `XComSequence`, that handle is the results of every instance.
+            |   */
+            |  @Target(AnnotationTarget.FUNCTION)
+            |  @MustBeDocumented
+            |  annotation class Mapped
             |
             |  /**
             |   * Marks the gate of a [Loop]: the method that runs after each

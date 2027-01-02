@@ -22,7 +22,7 @@ package org.apache.airflow.sdk.internal
 import org.apache.airflow.sdk.Arg
 import org.apache.airflow.sdk.Client
 import org.apache.airflow.sdk.Context
-import org.apache.airflow.sdk.LazyXComSequence
+import org.apache.airflow.sdk.MappedTaskRef
 import org.apache.airflow.sdk.MissingXComException
 import org.apache.airflow.sdk.TaskRef
 import org.apache.airflow.sdk.XComSequence
@@ -184,24 +184,23 @@ class TaskArgs private constructor(
   ): XComSequence<Any?> {
     val taskId =
       if (wired != null) {
-        (wired[position] as? TaskRef<*>)?.def?.id
+        (wired[position] as? TaskRef<*>)?.def?.id ?: (wired[position] as? MappedTaskRef<*>)?.def?.id
       } else {
-        (arguments[position] as? ArgBinding.XCom)?.taskId
+        when (val binding = arguments[position]) {
+          is ArgBinding.XCom -> binding.taskId
+          is ArgBinding.Sequence -> binding.taskId
+          else -> {
+            // A param binding refuses itself here, as it does everywhere it is read.
+            client.resolveBinding(binding)
+            null
+          }
+        }
       }
     requireNotNull(taskId) {
       "Task '${context.ti.taskId}' reads parameter #$position as an XComSequence, which reads the results of a " +
         "task, but the Dag passes it a literal"
     }
-    val element = (type as? ParameterizedType)?.actualTypeArguments?.firstOrNull() ?: Any::class.java
-    return LazyXComSequence(
-      client.impl,
-      context.ti.dagId,
-      context.ti.runId,
-      taskId,
-      Client.XCOM_RETURN_KEY,
-      previousIteration = false,
-      elementType = element,
-    )
+    return ArgValues.sequenceOf(client, taskId, type)
   }
 
   // A bound argument is labelled with the stub signature's own parameter name,

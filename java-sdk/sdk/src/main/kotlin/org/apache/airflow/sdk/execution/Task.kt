@@ -19,6 +19,7 @@
 
 package org.apache.airflow.sdk.execution
 
+import org.apache.airflow.sdk.AirflowSkipException
 import org.apache.airflow.sdk.Bundle
 import org.apache.airflow.sdk.Client
 import org.apache.airflow.sdk.Context
@@ -31,12 +32,14 @@ import org.apache.airflow.sdk.StoppableTask
 import org.apache.airflow.sdk.Task
 import org.apache.airflow.sdk.TaskDef
 import org.apache.airflow.sdk.UntilTask
+import org.apache.airflow.sdk.execution.comm.ArgBindingsFailed
 import org.apache.airflow.sdk.execution.comm.AssetProfile
 import org.apache.airflow.sdk.execution.comm.LoopDecisionPayload
 import org.apache.airflow.sdk.execution.comm.RetryTask
 import org.apache.airflow.sdk.execution.comm.StartupDetails
 import org.apache.airflow.sdk.execution.comm.SucceedTask
 import org.apache.airflow.sdk.execution.comm.TaskState
+import org.apache.airflow.sdk.internal.MappedArgs
 import org.apache.airflow.sdk.readLoop
 import org.apache.airflow.sdk.readLoopContext
 import java.lang.reflect.InvocationTargetException
@@ -169,6 +172,21 @@ private fun String.hasLoneSurrogate(): Boolean =
       (c.isLowSurrogate() && (i == 0 || !this[i - 1].isHighSurrogate()))
   }
 
+/**
+ * Has Airflow resolve the arguments of a mapped instance of a Dag definition's task, which is what its parameters
+ * then read. A task of a Python Dag with a stub handler is mapped in Python, and Airflow resolves its arguments
+ * before it starts it, so nothing is sent for it, for a task that is not mapped, or for a task with no map index.
+ */
+private fun resolveMappedArgs(
+  taskDef: TaskDef,
+  request: StartupDetails,
+  client: Client,
+) {
+  val mapped = taskDef.mapped ?: return
+  if ((request.ti.mapIndex ?: -1) < 0 || client.storedBindings.isEmpty()) return
+  MappedArgs.resolve(taskDef, mapped, client)
+}
+
 internal object TaskRunner {
   val logger = Logger(TaskRunner::class)
 
@@ -221,11 +239,34 @@ internal object TaskRunner {
     return try {
       val context = Context.from(request, taskDef, cancellation)
       context.loopReader = readLoop(request, client, gate = taskDef.loopGate != null)
+      resolveMappedArgs(taskDef, request, client)
       if (instance is StoppableTask) cancellation?.hold(instance, context)
       if (taskDef.loopGate != null) return runLoopGate(request, instance as UntilTask, context, client)
       val decider = taskDef.decider
       if (decider == null) instance.execute(context, client) else decide(decider, taskDef, instance, context, client)
       TaskResult.success()
+    } catch (e: ArgBindingFailure) {
+      when (e.outcome) {
+        ArgBindingsFailed.Outcome.SKIP -> {
+          logger.info(e.message ?: "Skipping task", mapOf("ti" to request.ti))
+          TaskResult.of(TaskState.State.SKIPPED)
+        }
+        ArgBindingsFailed.Outcome.FAIL -> {
+          // A failing map callable is the author's exception, so its trace is logged as a failing task's is.
+          val fields =
+            e.cause?.let { mapOf("ti" to request.ti, "error" to it, "trace" to it.stackTraceToString()) } ?: mapOf("ti" to request.ti)
+          logger.error(e.message ?: "Failed to resolve the task's arguments", fields)
+          TaskResult.failure(request.tiContext.shouldRetry)
+        }
+        ArgBindingsFailed.Outcome.FAIL_WITHOUT_RETRY -> {
+          logger.error(e.message ?: "Failed to resolve the task's arguments", mapOf("ti" to request.ti))
+          TaskResult.failure(shouldRetry = false)
+        }
+      }
+    } catch (e: AirflowSkipException) {
+      // A skip is neither a failure nor a retry, and the task pushed nothing: the method threw before its result was pushed.
+      logger.info(if (e.message.isNullOrEmpty()) "Skipping task" else "Skipping task: ${e.message}", mapOf("ti" to request.ti))
+      TaskResult.of(TaskState.State.SKIPPED)
     } catch (e: Throwable) {
       // Throwable includes CancellationException, which a task gets from a future that onKill cancelled.
       // The serve coroutine's own cancellation cannot reach this blocking call, so the exception comes

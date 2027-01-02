@@ -28,6 +28,9 @@ import org.apache.airflow.e2e.nativedag.DagResultAnnotationDag;
 import org.apache.airflow.e2e.nativedag.DagResultDag;
 import org.apache.airflow.e2e.nativedag.DynamicDags;
 import org.apache.airflow.e2e.nativedag.LoopDag;
+import org.apache.airflow.e2e.nativedag.MappedDag;
+import org.apache.airflow.e2e.nativedag.MappedFailuresDag;
+import org.apache.airflow.e2e.nativedag.MappedLoopDag;
 import org.apache.airflow.e2e.nativedag.ParamsAnnotationDag;
 import org.apache.airflow.e2e.nativedag.ParamsInterfaceDag;
 import org.apache.airflow.e2e.nativedag.SetupTeardownAnnotationDag;
@@ -165,6 +168,9 @@ public class NativeBundleBuilder {
             .register(CappedLoopDag.build())
             .register(ParamsAnnotationDag.class)
             .register(ParamsInterfaceDag.build())
+            .register(MappedDag.class)
+            .register(MappedFailuresDag.class)
+            .register(MappedLoopDag.class)
             .register(DagResultDag.build())
             .register(DagResultAnnotationDag.class);
     DynamicDags.load().forEach(bundle::register);
