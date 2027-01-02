@@ -23,7 +23,7 @@ import abc
 import csv
 import json
 import os
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from tempfile import NamedTemporaryFile
 from typing import TYPE_CHECKING, Any
 
@@ -232,6 +232,14 @@ class BaseSQLToGCSOperator(BaseOperator):
         tbl = pa.Table.from_pydict(rows_pydic, parquet_writer.schema)
         parquet_writer.write_table(tbl)
 
+    @staticmethod
+    def _drop_excluded_values(row, schema: list[str], kept_indexes: list[int]) -> list:
+        """Return the values of the kept columns, in ``schema`` order."""
+        if isinstance(row, Mapping):
+            # Rows from dict cursors (e.g. MySQL ``dictcursor``) are keyed by column name.
+            return [row[column] for column in schema]
+        return [row[index] for index in kept_indexes]
+
     def _write_local_data_files(self, cursor):
         """
         Take a cursor, and writes results to a local file.
@@ -241,7 +249,12 @@ class BaseSQLToGCSOperator(BaseOperator):
             contain the data for the GCS objects.
         """
         org_schema = [schema_tuple[0] for schema_tuple in cursor.description]
-        schema = [column for column in org_schema if column not in self.exclude_columns]
+        # Filtering names alone shifts later values into the wrong columns.
+        kept_indexes = [
+            index for index, column in enumerate(org_schema) if column not in self.exclude_columns
+        ]
+        schema = [org_schema[index] for index in kept_indexes]
+        has_excluded_columns = len(kept_indexes) != len(org_schema)
 
         col_type_dict = self._get_col_type_dict()
         file_no = 0
@@ -257,7 +270,12 @@ class BaseSQLToGCSOperator(BaseOperator):
 
         prev_partition_values = None
         curr_partition_values = None
-        for row in cursor:
+        for cursor_row in cursor:
+            row = (
+                self._drop_excluded_values(cursor_row, schema, kept_indexes)
+                if has_excluded_columns
+                else cursor_row
+            )
             if self.partition_columns:
                 row_dict = dict(zip(schema, row))
                 curr_partition_values = tuple(
@@ -399,8 +417,9 @@ class BaseSQLToGCSOperator(BaseOperator):
             "TIMESTAMP": pa.timestamp("s"),
         }
 
-        columns = [field[0] for field in cursor.description]
-        bq_fields = [self.field_to_bigquery(field) for field in cursor.description]
+        fields = [field for field in cursor.description if field[0] not in self.exclude_columns]
+        columns = [field[0] for field in fields]
+        bq_fields = [self.field_to_bigquery(field) for field in fields]
         bq_types = [bq_field.get("type") if bq_field is not None else None for bq_field in bq_fields]
         pq_types = [type_map.get(bq_type, pa.string()) for bq_type in bq_types]
         parquet_schema = pa.schema(zip(columns, pq_types))
