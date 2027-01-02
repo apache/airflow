@@ -69,3 +69,32 @@ describe("useClampMappedPages", () => {
     expect(renderOnPage(1, [result("run_1", 12)])).not.toHaveBeenCalled();
   });
 });
+
+const groupResult = (taskId: string, total: number): MappedPageResult => ({
+  data: { task_instances: [], total_entries: total },
+  isPlaceholderData: false,
+  page: 2,
+  pageKey: "maintain",
+  runId: "run_1",
+  taskId,
+});
+
+describe("useClampMappedPages for a mapped task group", () => {
+  it("clamps the group's page by the most map indexes any of its tasks has", () => {
+    const setMappedPage = vi.fn();
+
+    vi.mocked(useGroups).mockReturnValue({
+      mappedPages: { maintain: 2 },
+      mappedTaskIds: ["maintain.optimize", "maintain.expire"],
+      openGroupIds: ["maintain"],
+      setMappedPage,
+      toggleGroupId: vi.fn(),
+    } as unknown as ReturnType<typeof useGroups>);
+    renderHook(() =>
+      useClampMappedPages([groupResult("maintain.optimize", 12), groupResult("maintain.expire", 5)]),
+    );
+
+    expect(setMappedPage).toHaveBeenCalledWith("maintain", 1);
+    expect(setMappedPage).not.toHaveBeenCalledWith("maintain.optimize", expect.anything());
+  });
+});

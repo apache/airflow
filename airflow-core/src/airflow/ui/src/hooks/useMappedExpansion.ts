@@ -37,7 +37,8 @@ export const useMappedExpansion = () => {
 
 /**
  * Moves a mapped task back to its last page when it is past it, as after switching to a run with
- * fewer map indexes. Waits until every run asked about has answered for the task.
+ * fewer map indexes. Waits until every run asked about has answered for the task, or for every task
+ * of the group whose page it is.
  */
 export const useClampMappedPages = (results: Array<MappedPageResult>) => {
   const { getPage, setPage } = useMappedExpansion();
@@ -45,11 +46,13 @@ export const useClampMappedPages = (results: Array<MappedPageResult>) => {
   useEffect(() => {
     const totals = new Map<string, number | undefined>();
 
-    for (const { data, isPlaceholderData, taskId } of results) {
+    for (const { data, isPlaceholderData, pageKey, taskId } of results) {
+      // The tasks of a mapped task group share the group's page.
+      const key = pageKey ?? taskId;
       const total = data === undefined || isPlaceholderData ? undefined : (data.total_entries ?? undefined);
-      const known = totals.has(taskId) ? totals.get(taskId) : 0;
+      const known = totals.has(key) ? totals.get(key) : 0;
 
-      totals.set(taskId, known === undefined || total === undefined ? undefined : Math.max(known, total));
+      totals.set(key, known === undefined || total === undefined ? undefined : Math.max(known, total));
     }
     for (const [taskId, total] of totals) {
       const lastPage = total === undefined ? undefined : Math.max(0, Math.ceil(total / MAPPED_PAGE_SIZE) - 1);

@@ -21,6 +21,7 @@ import { describe, expect, it } from "vitest";
 import type { GridTISummaries, LightGridTaskInstanceSummary } from "openapi/requests/types.gen";
 
 import {
+  collectGroupLeafIds,
   type GridTask,
   estimateTaskNameColumnWidthPx,
   findGroupAncestorIds,
@@ -169,5 +170,37 @@ describe("findUnexpandedMappedTaskIds", () => {
 
   it("leaves out mapped tasks before any run reports them", () => {
     expect(findUnexpandedMappedTaskIds([]).size).toBe(0);
+  });
+});
+
+describe("collectGroupLeafIds", () => {
+  it("lists the tasks inside every task group, at any depth, in structure order", () => {
+    const leafIds = collectGroupLeafIds([
+      { id: "start", is_mapped: false, label: "start" },
+      {
+        children: [
+          { id: "maintain.expire", is_mapped: true, label: "expire" },
+          {
+            children: [{ id: "maintain.checks.rows", is_mapped: true, label: "rows" }],
+            id: "maintain.checks",
+            is_mapped: true,
+            label: "checks",
+          },
+          { id: "maintain.optimize", is_mapped: true, label: "optimize" },
+        ],
+        id: "maintain",
+        is_mapped: true,
+        label: "maintain",
+      },
+    ]);
+
+    expect([...leafIds]).toEqual([
+      ["maintain.checks", ["maintain.checks.rows"]],
+      ["maintain", ["maintain.expire", "maintain.checks.rows", "maintain.optimize"]],
+    ]);
+  });
+
+  it("is empty without a structure", () => {
+    expect(collectGroupLeafIds(undefined).size).toBe(0);
   });
 });
