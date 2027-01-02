@@ -6709,10 +6709,12 @@ class TestEmailNotifications:
             max_tries=0,
         )
         context = callback_ti.get_template_context()
-        log = mock.MagicMock()
+        log = structlog.get_logger()
 
         with conf_vars({("email", "from_email"): self.FROM}):
-            with mock.patch("airflow.providers.smtp.notifications.smtp.SmtpNotifier") as mock_smtp_notifier:
+            with mock.patch(
+                "airflow.providers.smtp.notifications.smtp.SmtpNotifier", autospec=True
+            ) as mock_smtp_notifier:
                 _send_error_email_notification(task, callback_ti, context, ValueError("boom"), log)
 
         kwargs = mock_smtp_notifier.call_args.kwargs
