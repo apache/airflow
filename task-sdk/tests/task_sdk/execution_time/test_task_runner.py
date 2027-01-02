@@ -8000,6 +8000,43 @@ class TestTriggerDagRunOperator:
         ]
         mock_supervisor_comms.assert_has_calls(expected_calls)
 
+    def test_handle_trigger_dag_run_resets_run_holding_logical_date(
+        self, create_runtime_ti, mock_supervisor_comms
+    ):
+        """With reset_dag_run, the run holding the logical date is reset and its id is pushed."""
+        from airflow.providers.standard.operators.trigger_dagrun import TriggerDagRunOperator
+
+        task = TriggerDagRunOperator(
+            task_id="test_task",
+            trigger_dag_id="test_dag",
+            trigger_run_id="test_run_id",
+            reset_dag_run=True,
+            durable=False,
+        )
+        ti = create_runtime_ti(dag_id="test_handle_trigger_dag_run_date", run_id="test_run", task=task)
+
+        sent, pushed = [], {}
+
+        def send(msg):
+            if isinstance(msg, SetXCom):
+                pushed[msg.key] = msg.value
+            if not isinstance(msg, TriggerDagRun):
+                return None
+            sent.append(msg.run_id)
+            if msg.run_id == "other":
+                return OKResponse(ok=True)
+            return ErrorResponse(error=ErrorType.DAGRUN_ALREADY_EXISTS, detail={"run_id": "other"})
+
+        # send() is sometimes called with msg= and sometimes positionally.
+        mock_supervisor_comms.send.side_effect = lambda *args, **kwargs: send(
+            kwargs["msg"] if "msg" in kwargs else args[0]
+        )
+        state, _, _ = run(ti, ti.get_template_context(), mock.MagicMock())
+
+        assert state == TaskInstanceState.SUCCESS
+        assert sent == ["test_run_id", "other"]
+        assert pushed["trigger_run_id"] == "other"
+
     @time_machine.travel("2025-01-01 00:00:00", tick=False)
     def test_handle_trigger_dag_run_surfaces_original_error(self, create_runtime_ti, mock_supervisor_comms):
         """

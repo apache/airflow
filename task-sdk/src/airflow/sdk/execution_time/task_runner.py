@@ -3012,17 +3012,31 @@ def _handle_trigger_dag_run(
 ) -> tuple[ToSupervisor, TaskInstanceState]:
     """Handle exception from TriggerDagRunOperator."""
     log.info("Triggering Dag Run.", trigger_dag_id=drte.trigger_dag_id)
-    comms_msg = SUPERVISOR_COMMS.send(
-        TriggerDagRun(
-            dag_id=drte.trigger_dag_id,
-            run_id=drte.dag_run_id,
-            logical_date=drte.logical_date,
-            run_after=drte.run_after,
-            conf=drte.conf,
-            reset_dag_run=drte.reset_dag_run,
-            note=drte.note,
-        ),
-    )
+
+    def trigger():
+        return SUPERVISOR_COMMS.send(
+            TriggerDagRun(
+                dag_id=drte.trigger_dag_id,
+                run_id=drte.dag_run_id,
+                logical_date=drte.logical_date,
+                run_after=drte.run_after,
+                conf=drte.conf,
+                reset_dag_run=drte.reset_dag_run,
+                note=drte.note,
+            ),
+        )
+
+    comms_msg = trigger()
+    if (
+        drte.reset_dag_run
+        and isinstance(comms_msg, ErrorResponse)
+        and comms_msg.error == ErrorType.DAGRUN_ALREADY_EXISTS
+        and (other_run_id := (comms_msg.detail or {}).get("run_id"))
+    ):
+        # The run for this logical date has another run id: reset that one, and use its id from here on.
+        log.info("Resetting the Dag Run for this logical date.", run_id=other_run_id)
+        drte.dag_run_id = other_run_id
+        comms_msg = trigger()
 
     if isinstance(comms_msg, ErrorResponse) and comms_msg.error == ErrorType.DAGRUN_ALREADY_EXISTS:
         ti.end_date = datetime.now(tz=UTC)

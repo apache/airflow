@@ -1141,6 +1141,12 @@ class DagRunOperations:
             )
         except ServerResponseError as e:
             if e.response.status_code == HTTPStatus.CONFLICT:
+                # Set when the run holding this logical date has another run id.
+                if isinstance(e.detail, dict) and (other_run_id := e.detail.get("run_id")):
+                    return ErrorResponse(
+                        error=ErrorType.DAGRUN_ALREADY_EXISTS, detail={"run_id": other_run_id}
+                    )
+
                 if reset_dag_run:
                     log.info("Dag Run already exists; Resetting Dag Run.", dag_id=dag_id, run_id=run_id)
                     return self.clear(run_id=run_id, dag_id=dag_id)
