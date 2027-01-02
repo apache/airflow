@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import json
+import sys
 from decimal import Decimal
 from unittest import mock
 from unittest.mock import MagicMock
@@ -38,8 +39,10 @@ from airflow.providers.common.ai.operators.llm_schema_compare import (
 )
 from airflow.providers.common.ai.utils.usage_budget import USAGE_BUDGET_KEY
 from airflow.providers.common.compat.sdk import (
+    DAG,
     AirflowOptionalProviderFeatureException,
     BaseHook,
+    BaseOperator,
     TaskDeferred,
 )
 from airflow.providers.common.sql.config import DataSourceConfig
@@ -114,6 +117,20 @@ class TestLLMSchemaCompareOperator:
                 id="db_conn_ids_without_table_names",
             ),
             pytest.param(
+                {"db_conn_ids": []},
+                "Provide at least one of 'data_sources' or 'db_conn_ids'",
+                id="empty_db_conn_ids",
+            ),
+        ],
+    )
+    def test_missing_arguments_fail_at_construction(self, kwargs, expected_error):
+        with pytest.raises(ValueError, match=expected_error):
+            LLMSchemaCompareOperator(**_BASE_KWARGS, **kwargs)
+
+    @pytest.mark.parametrize(
+        ("kwargs", "expected_error"),
+        [
+            pytest.param(
                 {"db_conn_ids": ["conn"], "table_names": ["t"]},
                 "at-least two combinations",
                 id="one_db_conn_only",
@@ -123,15 +140,559 @@ class TestLLMSchemaCompareOperator:
                 "at-least two combinations",
                 id="one_datasource_only",
             ),
+            pytest.param(
+                {"db_conn_ids": ("conn",), "table_names": ("t",)},
+                "at-least two combinations",
+                id="one_source_in_tuples",
+            ),
+            pytest.param(
+                {"db_conn_ids": {"conn"}, "table_names": {"t"}},
+                "at-least two combinations",
+                id="one_source_in_sets",
+            ),
+            pytest.param(
+                {"db_conn_ids": frozenset({"conn"}), "table_names": frozenset({"t"})},
+                "at-least two combinations",
+                id="one_source_in_frozensets",
+            ),
+            pytest.param(
+                {"db_conn_ids": ["a", "b"], "table_names": []},
+                "'table_names' is required",
+                id="empty_table_names",
+            ),
+            pytest.param(
+                {"db_conn_ids": ["a", "b"], "table_names": ""},
+                "'table_names' is required",
+                id="empty_string_table_names",
+            ),
         ],
     )
-    def test_init_validation(self, kwargs, expected_error):
+    def test_literal_source_validation(self, kwargs, expected_error):
         with pytest.raises(ValueError, match=expected_error):
             LLMSchemaCompareOperator(**_BASE_KWARGS, **kwargs)
 
     @pytest.mark.parametrize(
+        "make_item",
+        [
+            pytest.param(lambda: "{{ params.conn }}", id="template"),
+            pytest.param(lambda: BaseOperator(task_id="upstream").output, id="xcom"),
+        ],
+    )
+    def test_literal_list_items_do_not_delay_count_check(self, make_item):
+        with DAG(dag_id="templated_items"):
+            with pytest.raises(ValueError, match="at-least two combinations"):
+                LLMSchemaCompareOperator(**_BASE_KWARGS, db_conn_ids=[make_item()], table_names=["t"])
+
+    @pytest.mark.parametrize(
+        ("kwargs", "expected_error"),
+        [
+            pytest.param(
+                {"db_conn_ids": "{{ params.conns }}", "table_names": []},
+                "'table_names' is required",
+                id="templated_db_conn_ids_empty_tables",
+            ),
+            pytest.param(
+                {"data_sources": [_make_ds_config()], "db_conn_ids": "{{ params.conns }}"},
+                "'table_names' is required",
+                id="templated_db_conn_ids_one_datasource",
+            ),
+            pytest.param(
+                {"data_sources": "{{ params.sources }}", "db_conn_ids": ["a"], "table_names": []},
+                "'table_names' is required",
+                id="templated_data_sources_empty_tables",
+            ),
+            pytest.param(
+                {"data_sources": [], "db_conn_ids": [], "table_names": "{{ params.tables }}"},
+                "Provide at least one of",
+                id="no_sources_templated_tables",
+            ),
+            pytest.param(
+                {
+                    "data_sources": [_make_ds_config()],
+                    "db_conn_ids": [],
+                    "table_names": "{{ params.tables }}",
+                },
+                "at-least two combinations",
+                id="one_datasource_templated_tables",
+            ),
+        ],
+    )
+    def test_failure_certain_despite_unknown_field_fails_at_construction(self, kwargs, expected_error):
+        with pytest.raises(ValueError, match=expected_error):
+            LLMSchemaCompareOperator(**_BASE_KWARGS, **kwargs)
+
+    @pytest.mark.parametrize(
+        "make_kwargs",
+        [
+            pytest.param(lambda dag: {"db_conn_ids": "a", "table_names": ["t"]}, id="string"),
+            pytest.param(
+                lambda dag: {"data_sources": "abc", "db_conn_ids": ["a", "b"], "table_names": ["t"]},
+                id="string_data_sources",
+            ),
+            pytest.param(
+                lambda dag: {"db_conn_ids": "{{ params.conns }}", "table_names": ["t"]},
+                id="templated_db_conn_ids",
+            ),
+            pytest.param(
+                lambda dag: {"db_conn_ids": ["a", "b"], "table_names": BaseOperator(task_id="up").output},
+                id="xcom_tables",
+            ),
+            pytest.param(
+                lambda dag: {"db_conn_ids": dag.param("conns"), "table_names": ["t"]}, id="dag_param"
+            ),
+            pytest.param(
+                lambda dag: {"db_conn_ids": (c for c in ["a"]), "table_names": ["t"]}, id="generator"
+            ),
+            pytest.param(
+                lambda dag: {"db_conn_ids": BaseOperator(task_id="up").output, "table_names": ["t"]},
+                id="xcom",
+            ),
+            pytest.param(
+                lambda dag: {"db_conn_ids": ["a"], "table_names": "{{ params.tables }}"},
+                id="templated_tables",
+            ),
+            pytest.param(
+                lambda dag: {
+                    "data_sources": "{{ params.sources }}",
+                    "db_conn_ids": ["a"],
+                    "table_names": ["t"],
+                },
+                id="templated_data_sources",
+            ),
+            pytest.param(
+                lambda dag: {
+                    "data_sources": [_make_ds_config()],
+                    "db_conn_ids": ["a"],
+                    "table_names": "{{ params.tables }}",
+                },
+                id="one_datasource_templated_tables",
+            ),
+            pytest.param(
+                lambda dag: {
+                    "data_sources": [_make_ds_config(conn_id="a"), _make_ds_config(conn_id="b")],
+                    "db_conn_ids": BaseOperator(task_id="up").output,
+                },
+                id="two_datasources_xcom_db_conn_ids",
+            ),
+            pytest.param(
+                lambda dag: {
+                    "data_sources": [_make_ds_config(conn_id="a"), _make_ds_config(conn_id="b")],
+                    "db_conn_ids": "{{ params.conns }}",
+                    "table_names": [],
+                },
+                id="two_datasources_templated_db_conn_ids",
+            ),
+            pytest.param(
+                lambda dag: {
+                    "data_sources": "{{ params.sources }}",
+                    "db_conn_ids": "{{ params.conns }}",
+                    "table_names": [],
+                },
+                id="templated_data_sources_and_db_conn_ids",
+            ),
+            pytest.param(
+                lambda dag: {"data_sources": BaseOperator(task_id="up").output, "db_conn_ids": []},
+                id="xcom_data_sources",
+            ),
+        ],
+    )
+    def test_unknown_values_are_not_counted_at_construction(self, make_kwargs):
+        with DAG(dag_id="unknown_sources") as dag:
+            LLMSchemaCompareOperator(**_BASE_KWARGS, **make_kwargs(dag))
+
+    @pytest.mark.parametrize(
+        ("value", "type_name"),
+        [
+            pytest.param({"a": 1, "b": 2}, "dict", id="dict"),
+            pytest.param(5, "int", id="int"),
+            pytest.param(True, "bool", id="true"),
+            pytest.param(
+                DataSourceConfig(conn_id="a", table_name="t"), "DataSourceConfig", id="data_source_config"
+            ),
+        ],
+    )
+    @pytest.mark.parametrize(
+        ("field", "other_kwargs"),
+        [
+            pytest.param("data_sources", {}, id="data_sources"),
+            pytest.param("db_conn_ids", {"table_names": ["t"]}, id="db_conn_ids"),
+            pytest.param("table_names", {"db_conn_ids": ["a", "b"]}, id="table_names"),
+        ],
+    )
+    def test_literal_wrong_type_fails_at_construction(self, field, other_kwargs, value, type_name):
+        with pytest.raises(ValueError, match=rf"^'{field}' must be a list, got {type_name}\.$"):
+            LLMSchemaCompareOperator(**_BASE_KWARGS, **other_kwargs, **{field: value})
+
+    @pytest.mark.parametrize("value", [0, False, {}, ""], ids=["zero", "false", "empty_dict", "empty_str"])
+    @pytest.mark.parametrize(
+        ("field", "other_kwargs"),
+        [
+            pytest.param(
+                "data_sources", {"db_conn_ids": ["a", "b"], "table_names": ["t"]}, id="data_sources"
+            ),
+            pytest.param(
+                "db_conn_ids",
+                {"data_sources": [_make_ds_config(conn_id="a"), _make_ds_config(conn_id="b")]},
+                id="db_conn_ids",
+            ),
+        ],
+    )
+    @mock.patch.object(LLMSchemaCompareOperator, "_introspect_datasource_schema", autospec=True)
+    @mock.patch.object(LLMSchemaCompareOperator, "_introspect_db_schema", autospec=True)
+    @mock.patch.object(LLMSchemaCompareOperator, "_get_db_hook", autospec=True)
+    def test_falsy_literal_counts_as_not_given(
+        self, mock_get_db_hook, mock_introspect_db, mock_introspect_ds, field, other_kwargs, value
+    ):
+        mock_introspect_db.return_value = mock_introspect_ds.return_value = "schema"
+        op = LLMSchemaCompareOperator(**_BASE_KWARGS, **other_kwargs, **{field: value})
+
+        assert op._build_schema_context()
+        assert mock_introspect_db.call_count + mock_introspect_ds.call_count == 2
+
+    @pytest.mark.parametrize("value", [0, False, {}, ""], ids=["zero", "false", "empty_dict", "empty_str"])
+    @pytest.mark.parametrize(
+        ("field", "other_kwargs", "expected_error"),
+        [
+            pytest.param("db_conn_ids", {}, "Provide at least one of", id="no_other_source"),
+            pytest.param(
+                "db_conn_ids",
+                {"data_sources": [_make_ds_config()]},
+                "at-least two combinations",
+                id="one_datasource",
+            ),
+            pytest.param(
+                "data_sources",
+                {"db_conn_ids": ["a"], "table_names": ["t"]},
+                "at-least two combinations",
+                id="one_db_conn",
+            ),
+        ],
+    )
+    def test_falsy_literal_adds_no_source(self, field, other_kwargs, expected_error, value):
+        with pytest.raises(ValueError, match=expected_error):
+            LLMSchemaCompareOperator(**_BASE_KWARGS, **other_kwargs, **{field: value})
+
+    @pytest.mark.parametrize("value", ["", b"", {}], ids=["empty_str", "empty_bytes", "empty_dict"])
+    @pytest.mark.parametrize(
+        ("field", "other_kwargs"),
+        [
+            pytest.param(
+                "data_sources", {"db_conn_ids": ["a", "b"], "table_names": ["t"]}, id="data_sources"
+            ),
+            pytest.param(
+                "db_conn_ids",
+                {"data_sources": [_make_ds_config(conn_id="a"), _make_ds_config(conn_id="b")]},
+                id="db_conn_ids",
+            ),
+        ],
+    )
+    @mock.patch.object(LLMSchemaCompareOperator, "_get_db_hook", autospec=True)
+    def test_empty_rendered_string_or_mapping_fails_at_execution(
+        self, mock_get_db_hook, field, other_kwargs, value
+    ):
+        with DAG(dag_id="empty_rendered", render_template_as_native_obj=True):
+            op = LLMSchemaCompareOperator(**_BASE_KWARGS, **other_kwargs, **{field: "{{ params.value }}"})
+        op.render_template_fields({"params": {"value": value}})
+
+        with pytest.raises(ValueError, match=f"'{field}' must be a list, got {type(value).__name__}"):
+            op.execute(context={})
+        mock_get_db_hook.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "db_conn_kwargs",
+        [
+            pytest.param({}, id="omitted"),
+            pytest.param({"db_conn_ids": []}, id="empty"),
+            pytest.param({"db_conn_ids": "{{ params.conns }}"}, id="template"),
+        ],
+    )
+    @pytest.mark.parametrize("table_names", [5, {"a": 1}], ids=["int", "dict"])
+    def test_table_names_type_needs_literal_db_conn_ids(self, db_conn_kwargs, table_names):
+        LLMSchemaCompareOperator(
+            **_BASE_KWARGS,
+            **db_conn_kwargs,
+            data_sources=[_make_ds_config(conn_id="a"), _make_ds_config(conn_id="b")],
+            table_names=table_names,
+        )
+
+    @mock.patch.dict(sys.modules, {"airflow.providers.common.sql.config": None})
+    def test_construction_does_not_require_common_sql(self):
+        LLMSchemaCompareOperator(**_BASE_KWARGS, db_conn_ids=["a", "b"], table_names=["t"])
+
+    @mock.patch.object(LLMSchemaCompareOperator, "_get_db_hook", autospec=True)
+    def test_set_shrunk_by_rendering_fails_at_execution(self, mock_get_db_hook):
+        with DAG(dag_id="shrinking_set"):
+            op = LLMSchemaCompareOperator(
+                **_BASE_KWARGS, db_conn_ids={"{{ params.a }}", "{{ params.b }}"}, table_names=["t"]
+            )
+        context = {"params": {"a": "x", "b": "x"}}
+        op.render_template_fields(context)
+
+        with pytest.raises(ValueError, match="at-least two combinations"):
+            op.execute(context=context)
+        mock_get_db_hook.assert_not_called()
+
+    @mock.patch.object(LLMSchemaCompareOperator, "_get_db_hook", autospec=True)
+    def test_empty_rendered_tables_with_data_sources_fail_at_execution(self, mock_get_db_hook):
+        with DAG(dag_id="empty_tables", render_template_as_native_obj=True):
+            op = LLMSchemaCompareOperator(
+                **_BASE_KWARGS,
+                data_sources=[_make_ds_config(conn_id="a"), _make_ds_config(conn_id="b")],
+                db_conn_ids=["a"],
+                table_names="{{ params.tables }}",
+            )
+        context = {"params": {"tables": []}}
+        op.render_template_fields(context)
+
+        with pytest.raises(ValueError, match="'table_names' is required"):
+            op.execute(context=context)
+        mock_get_db_hook.assert_not_called()
+
+    @pytest.mark.parametrize("source", ["jinja", "xcom"])
+    @pytest.mark.parametrize(
+        ("values", "expected_error"),
+        [
+            pytest.param({"db_conn_ids": ["a", "b"], "table_names": ["t"]}, None, id="db_conns"),
+            pytest.param(
+                {"data_sources": [_make_ds_config(conn_id="a"), _make_ds_config(conn_id="b")]},
+                None,
+                id="data_sources",
+            ),
+            pytest.param(
+                {
+                    "data_sources": [_make_ds_config(conn_id="a"), _make_ds_config(conn_id="b")],
+                    "table_names": 1,
+                },
+                None,
+                id="unused_table_names_int",
+            ),
+            pytest.param({"db_conn_ids": []}, "Provide at least one of", id="no_sources"),
+            pytest.param({"db_conn_ids": ["a", "b"]}, "'table_names' is required", id="no_tables"),
+            pytest.param({"db_conn_ids": ["a"], "table_names": ["t"]}, "at-least two", id="one_source"),
+            pytest.param(
+                {"db_conn_ids": ["a", "b"], "table_names": ["t"], "data_sources": None},
+                r"'data_sources' rendered to None\. Use \[\]",
+                id="data_sources_none",
+            ),
+            pytest.param(
+                {
+                    "data_sources": [_make_ds_config(conn_id="a"), _make_ds_config(conn_id="b")],
+                    "db_conn_ids": None,
+                },
+                r"'db_conn_ids' rendered to None\. Use \[\]",
+                id="db_conn_ids_none",
+            ),
+        ],
+    )
+    @mock.patch.object(LLMSchemaCompareOperator, "_introspect_datasource_schema", autospec=True)
+    @mock.patch.object(LLMSchemaCompareOperator, "_introspect_db_schema", autospec=True)
+    @mock.patch.object(LLMSchemaCompareOperator, "_get_db_hook", autospec=True)
+    def test_source_validation_after_rendering(
+        self, mock_get_db_hook, mock_introspect_db, mock_introspect_ds, values, expected_error, source
+    ):
+        mock_introspect_db.return_value = mock_introspect_ds.return_value = "schema"
+        values = {"data_sources": [], "db_conn_ids": [], "table_names": None, **values}
+        fields = ("data_sources", "db_conn_ids", "table_names")
+        with DAG(dag_id="templated_sources", render_template_as_native_obj=True):
+            if source == "jinja":
+                kwargs = {name: f"{{{{ params.{name} }}}}" for name in fields}
+            else:
+                kwargs = {name: BaseOperator(task_id=name).output for name in fields}
+            op = LLMSchemaCompareOperator(**_BASE_KWARGS, **kwargs)
+        context = {"params": values}
+        if source == "jinja":
+            op.render_template_fields(context)
+        else:
+            # XComArg.resolve needs a different task instance on each supported Airflow version.
+            with mock.patch.object(
+                type(kwargs["db_conn_ids"]),
+                "resolve",
+                autospec=True,
+                side_effect=lambda arg, *args, **kw: values[arg.operator.task_id],
+            ):
+                op.render_template_fields(context)
+
+        if expected_error:
+            with pytest.raises(ValueError, match=expected_error):
+                op.execute(context=context)
+            mock_get_db_hook.assert_not_called()
+        else:
+            assert op._build_schema_context()
+            assert mock_introspect_db.call_count + mock_introspect_ds.call_count == 2
+
+    @mock.patch.object(LLMSchemaCompareOperator, "_introspect_datasource_schema", autospec=True)
+    @mock.patch.object(LLMSchemaCompareOperator, "_introspect_db_schema", autospec=True)
+    @mock.patch.object(LLMSchemaCompareOperator, "_get_db_hook", autospec=True)
+    def test_templates_rendered_to_generators(self, mock_get_db_hook, mock_introspect_db, mock_introspect_ds):
+        mock_get_db_hook.side_effect = lambda conn_id: MagicMock(spec=DbApiHook, conn_id=conn_id)
+        mock_introspect_db.return_value = mock_introspect_ds.return_value = "schema"
+        sources = [_make_ds_config(conn_id="c"), _make_ds_config(conn_id="d")]
+        with DAG(dag_id="generator_sources", render_template_as_native_obj=True):
+            op = LLMSchemaCompareOperator(
+                **_BASE_KWARGS,
+                db_conn_ids="{{ ['A', 'B'] | map('lower') }}",
+                table_names="{{ ['T1', 'T2'] | map('lower') }}",
+                data_sources="{{ params.sources | select }}",
+            )
+        op.render_template_fields({"params": {"sources": sources}})
+        assert not isinstance(op.db_conn_ids, list)
+
+        assert op._build_schema_context()
+
+        assert [(call.args[1].conn_id, call.args[2]) for call in mock_introspect_db.call_args_list] == [
+            ("a", "t1"),
+            ("a", "t2"),
+            ("b", "t1"),
+            ("b", "t2"),
+        ]
+        assert [call.args[1] for call in mock_introspect_ds.call_args_list] == sources
+
+    @pytest.mark.parametrize("field", ["data_sources", "db_conn_ids", "table_names"])
+    @mock.patch.object(LLMSchemaCompareOperator, "_get_db_hook", autospec=True)
+    def test_template_rendered_to_string_is_rejected(self, mock_get_db_hook, field):
+        kwargs = {"db_conn_ids": ["a", "b"], "table_names": ["t"], field: "{{ params.value }}"}
+        with DAG(dag_id="string_sources"):
+            op = LLMSchemaCompareOperator(**_BASE_KWARGS, **kwargs)
+        context = {"params": {"value": ["x", "y"]}}
+        op.render_template_fields(context)
+
+        with pytest.raises(
+            ValueError, match=f"'{field}' must be a list, got str.*render_template_as_native_obj=True"
+        ):
+            op.execute(context=context)
+        mock_get_db_hook.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("kwargs", "expected_error"),
+        [
+            pytest.param(
+                {"db_conn_ids": {"a": 1, "b": 2}, "table_names": ["t"]},
+                "'db_conn_ids' must be a list, got dict",
+                id="db_conn_ids_dict",
+            ),
+            pytest.param(
+                {"db_conn_ids": 2, "table_names": ["t"]},
+                r"'db_conn_ids' must be a list, got int\.$",
+                id="db_conn_ids_int",
+            ),
+            pytest.param(
+                {"db_conn_ids": b"ab", "table_names": ["t"]},
+                r"'db_conn_ids' must be a list, got bytes\.$",
+                id="db_conn_ids_bytes",
+            ),
+            pytest.param(
+                {"db_conn_ids": ["a", "b"], "table_names": 1},
+                r"'table_names' must be a list, got int\.$",
+                id="table_names_int",
+            ),
+            pytest.param(
+                {"db_conn_ids": ["a", "b"], "table_names": {"a": 1}},
+                "'table_names' must be a list, got dict",
+                id="table_names_dict",
+            ),
+            pytest.param(
+                {"data_sources": _make_ds_config()},
+                "'data_sources' must be a list, got",
+                id="data_sources_single_config",
+            ),
+            pytest.param(
+                {"db_conn_ids": 0, "table_names": ["t"]},
+                r"'db_conn_ids' must be a list, got int\.$",
+                id="db_conn_ids_zero",
+            ),
+            pytest.param(
+                {"db_conn_ids": ["a", "b"], "table_names": ["t"], "data_sources": False},
+                r"'data_sources' must be a list, got bool\.$",
+                id="data_sources_false",
+            ),
+            pytest.param(
+                {
+                    "db_conn_ids": ["a", "b"],
+                    "table_names": ["t"],
+                    "data_sources": [_make_ds_config(), {"conn_id": "c"}],
+                },
+                r"'data_sources\[1\]' must be a DataSourceConfig, got dict",
+                id="data_sources_dict_item",
+            ),
+        ],
+    )
+    @mock.patch.object(LLMSchemaCompareOperator, "_get_db_hook", autospec=True)
+    def test_wrong_source_type_is_rejected(self, mock_get_db_hook, kwargs, expected_error):
+        with DAG(dag_id="wrong_types", render_template_as_native_obj=True):
+            op = LLMSchemaCompareOperator(
+                **_BASE_KWARGS, **{name: f"{{{{ params.{name} }}}}" for name in kwargs}
+            )
+        context = {"params": kwargs}
+        op.render_template_fields(context)
+
+        with pytest.raises(ValueError, match=expected_error):
+            op.execute(context=context)
+        mock_get_db_hook.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("field", "value", "expected_error"),
+        [
+            pytest.param("data_sources", {}, None, id="data_sources_empty_dict"),
+            pytest.param("db_conn_ids", {}, None, id="db_conn_ids_empty_dict"),
+            pytest.param("data_sources", None, None, id="data_sources_none"),
+            pytest.param("db_conn_ids", None, None, id="db_conn_ids_none"),
+        ],
+    )
+    @mock.patch.object(LLMSchemaCompareOperator, "_introspect_datasource_schema", autospec=True)
+    @mock.patch.object(LLMSchemaCompareOperator, "_introspect_db_schema", autospec=True)
+    @mock.patch.object(LLMSchemaCompareOperator, "_get_db_hook", autospec=True)
+    def test_expanded_source_value(
+        self, mock_get_db_hook, mock_introspect_db, mock_introspect_ds, field, value, expected_error
+    ):
+        mock_introspect_db.return_value = mock_introspect_ds.return_value = "schema"
+        other_sources = {
+            "data_sources": {"db_conn_ids": ["a", "b"], "table_names": ["t"]},
+            "db_conn_ids": {"data_sources": [_make_ds_config(conn_id="a"), _make_ds_config(conn_id="b")]},
+        }
+        with DAG(dag_id="mapped_sources"):
+            mapped = LLMSchemaCompareOperator.partial(**_BASE_KWARGS, **other_sources[field]).expand(
+                **{field: BaseOperator(task_id="upstream").output}
+            )
+        # unmap() is how a mapped task hands the expanded value to __init__.
+        op = mapped.unmap({field: value})
+
+        if expected_error:
+            with pytest.raises(ValueError, match=expected_error):
+                op._build_schema_context()
+            mock_get_db_hook.assert_not_called()
+        else:
+            assert op._build_schema_context()
+            assert mock_introspect_db.call_count + mock_introspect_ds.call_count == 2
+
+    def test_expanded_literal_count_fails_when_task_is_unmapped(self):
+        with DAG(dag_id="mapped_counts"):
+            mapped = LLMSchemaCompareOperator.partial(**_BASE_KWARGS, table_names=["t"]).expand(
+                db_conn_ids=BaseOperator(task_id="upstream").output
+            )
+
+        with pytest.raises(ValueError, match="at-least two combinations"):
+            mapped.unmap({"db_conn_ids": ["a"]})
+
+    def test_expanded_literal_wrong_type_fails_when_task_is_unmapped(self):
+        with DAG(dag_id="mapped_types"):
+            mapped = LLMSchemaCompareOperator.partial(**_BASE_KWARGS, table_names=["t"]).expand(
+                db_conn_ids=BaseOperator(task_id="upstream").output
+            )
+
+        with pytest.raises(ValueError, match="'db_conn_ids' must be a list, got dict"):
+            mapped.unmap({"db_conn_ids": {"a": 1, "b": 2}})
+
+    @pytest.mark.parametrize(
         "kwargs",
         [
+            pytest.param(
+                {"db_conn_ids": ("postgres_default", "snowflake_default"), "table_names": ("orders",)},
+                id="tuples",
+            ),
+            pytest.param(
+                {"db_conn_ids": {"postgres_default", "snowflake_default"}, "table_names": ["orders"]},
+                id="set",
+            ),
             pytest.param(
                 {"db_conn_ids": ["postgres_default", "snowflake_default"], "table_names": ["orders"]},
                 id="two_db_conn_ids",
@@ -139,6 +700,13 @@ class TestLLMSchemaCompareOperator:
             pytest.param(
                 {"data_sources": [_make_ds_config(conn_id="a"), _make_ds_config(conn_id="b")]},
                 id="two_datasources",
+            ),
+            pytest.param(
+                {
+                    "data_sources": [_make_ds_config(conn_id="a"), _make_ds_config(conn_id="b")],
+                    "db_conn_ids": [],
+                },
+                id="two_datasources_with_empty_db_conn_ids",
             ),
             pytest.param(
                 {
@@ -164,6 +732,7 @@ class TestLLMSchemaCompareOperator:
     )
     def test_init_succeeds(self, kwargs):
         op = LLMSchemaCompareOperator(**_BASE_KWARGS, **kwargs)
+        op._validate_sources()
         assert op.context_strategy == "full"
 
     def test_output_type_rejected(self):

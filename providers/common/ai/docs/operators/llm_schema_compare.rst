@@ -46,6 +46,25 @@ Provide ``db_conn_ids`` pointing to two or more database connections and
     :start-after: [START howto_operator_llm_schema_compare_basic]
     :end-before: [END howto_operator_llm_schema_compare_basic]
 
+``db_conn_ids``, ``table_names`` and ``data_sources`` can be Jinja templates or an
+upstream task's output. A list, tuple or set is counted when the task is created, even if its
+items are templates, so the Dag import fails if the counts are already wrong, whatever the
+templates and upstream outputs resolve to. A non-empty dict, a non-zero number, ``True`` or a
+single ``DataSourceConfig`` written in place of a list also fails the Dag import (for
+``table_names``, when ``db_conn_ids`` is a non-empty list, tuple or set). A value written as
+``None``, ``0``, ``False`` or an empty container means the argument is not given. An argument that
+is itself a template or an upstream output is counted when the task runs, after rendering. When
+the task runs, the type of every argument in use and of each ``data_sources`` item is checked.
+A Jinja template renders a list only with
+``render_template_as_native_obj=True``, set on the Dag, or on the task from Airflow 3.2; a
+string value fails the task. So does ``data_sources`` or ``db_conn_ids`` rendering to
+``None``: an upstream task with no sources to add must return ``[]``. A mapped task is
+different: ``None`` or another empty value passed through ``.expand()`` counts as omitting the
+argument, so the task compares only the remaining sources, and fails if there are fewer than two.
+A mapped task is created when it runs, so these checks fail that task instead of the Dag import.
+``table_names`` is ignored when there are no ``db_conn_ids``. Fields inside a
+``DataSourceConfig`` are not rendered; template the whole list instead.
+
 Basic context strategy
 ----------------------
 

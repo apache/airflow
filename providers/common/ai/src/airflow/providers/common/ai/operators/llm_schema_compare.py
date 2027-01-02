@@ -20,8 +20,9 @@ from __future__ import annotations
 
 import json
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from functools import cached_property
+from numbers import Number
 from typing import TYPE_CHECKING, Any, ClassVar, Literal
 
 from pydantic import BaseModel, Field
@@ -96,6 +97,16 @@ class LLMSchemaCompareOperator(LLMOperator):
        introspected via SQLAlchemy; otherwise DataFusion is used.
     2. **db_conn_ids + table_names** — shorthand for comparing the same table
        across multiple database connections (all must resolve to ``DbApiHook``).
+
+    ``data_sources``, ``db_conn_ids`` and ``table_names`` are template fields and also accept
+    an upstream task's output. A list, tuple or set is counted when the task is created. A non-empty
+    dict, a non-zero number, ``True`` or a single ``DataSourceConfig`` in place of a list is rejected
+    then too (for ``table_names``, when ``db_conn_ids`` is a non-empty list, tuple or set). A value
+    written as ``None``, ``0``, ``False`` or an empty container means the argument is not given. An
+    argument that is itself a template or an upstream output is checked after rendering. When the
+    task runs, the type of every argument in use and of each ``data_sources`` item is checked.
+    ``data_sources`` or ``db_conn_ids`` rendering to ``None`` fails the task; use ``[]`` for no
+    sources.
 
     :param prompt: Instructions for the LLM on what to compare and flag.
     :param llm_conn_id: Connection ID for the LLM provider.
@@ -172,18 +183,125 @@ class LLMSchemaCompareOperator(LLMOperator):
         self.context_strategy = context_strategy
         self.system_prompt = system_prompt
 
-        if not self.data_sources and not self.db_conn_ids:
+        # Template fields are not rendered yet, so judge only what rendering cannot turn into a valid value:
+        # the type of a dict, number or DataSourceConfig, and the length of a literal container (a set can
+        # only shrink). Strings may be templates. _validate_sources checks again after rendering.
+        self._reject_literal_non_list("data_sources", self.data_sources)
+        self._reject_literal_non_list("db_conn_ids", self.db_conn_ids)
+        db_conn_count = self._get_literal_length(self.db_conn_ids)
+        # Without db_conn_ids, table_names is unused and may hold anything.
+        if db_conn_count:
+            self._reject_literal_non_list("table_names", self.table_names)
+        self._check_source_counts(
+            self._get_literal_length(self.data_sources),
+            db_conn_count,
+            self._get_literal_length(self.table_names),
+        )
+
+    @classmethod
+    def _reject_literal_non_list(cls, name: str, value: object) -> None:
+        """Raise for a dict, a number or a single DataSourceConfig; empty values are already ``[]``."""
+        if isinstance(value, (Mapping, Number)) or cls._is_data_source_config(value):
+            raise cls._build_not_a_list_error(name, value)
+
+    @staticmethod
+    def _is_data_source_config(value: object) -> bool:
+        """Check for a DataSourceConfig without requiring common.sql to be installed."""
+        try:
+            from airflow.providers.common.sql.config import DataSourceConfig
+        except ImportError:
+            return False
+        return isinstance(value, DataSourceConfig)
+
+    @staticmethod
+    def _build_not_a_list_error(name: str, value: object) -> ValueError:
+        """Build the error for a source argument that is not a list."""
+        hint = (
+            " A Jinja template renders a list only with render_template_as_native_obj=True "
+            "on the Dag, or on the task from Airflow 3.2."
+            if isinstance(value, str)
+            else ""
+        )
+        return ValueError(f"'{name}' must be a list, got {type(value).__name__}.{hint}")
+
+    @staticmethod
+    def _get_literal_length(value: object) -> int | None:
+        """Return the length of a literal container, or None for a value only known when the task runs."""
+        return len(value) if isinstance(value, (list, tuple, set, frozenset)) else None
+
+    @staticmethod
+    def _check_source_counts(
+        data_source_count: int | None, db_conn_count: int | None, table_count: int | None
+    ) -> None:
+        """
+        Check how many sources there are; ``None`` is a count that is not known yet.
+
+        Raises only when no value of the unknown counts could pass.
+        """
+        if data_source_count == 0 and db_conn_count == 0:
             raise ValueError("Provide at least one of 'data_sources' or 'db_conn_ids'.")
 
-        if self.db_conn_ids and not self.table_names:
+        # An unknown db_conn_ids can still be empty, which passes only with two or more data_sources.
+        if table_count == 0 and (
+            db_conn_count
+            or (db_conn_count is None and data_source_count is not None and data_source_count < 2)
+        ):
             raise ValueError("'table_names' is required when using 'db_conn_ids'.")
 
-        total_sources = len(self.db_conn_ids) * len(self.table_names) + len(self.data_sources)
-        if total_sources < 2:
+        if data_source_count is None or db_conn_count is None:
+            return
+        db_source_count = 0
+        if db_conn_count:
+            if table_count is None:
+                return
+            db_source_count = db_conn_count * table_count
+        if data_source_count + db_source_count < 2:
             raise ValueError(
                 "Provide at-least two combinations of 'db_conn_ids' and 'table_names' or 'data_sources' "
                 "to compare."
             )
+
+    def _validate_sources(self) -> None:
+        """Validate the data source arguments after templates are rendered."""
+        # Native rendering returns a generator for filters such as map and select.
+        for name in ("data_sources", "db_conn_ids", "table_names"):
+            value = getattr(self, name)
+            if isinstance(value, Iterator):
+                setattr(self, name, list(value))
+
+        # __init__ turns None into [], including a None that .expand() passes to a mapped task, so
+        # None here was rendered from a template or XCom. Treating it as empty would compare without
+        # that source and could report the schemas as compatible.
+        for name in ("data_sources", "db_conn_ids"):
+            if getattr(self, name) is None:
+                raise ValueError(f"'{name}' rendered to None. Use [] when there are no sources.")
+        self.table_names = self.table_names or []
+
+        names = ["data_sources", "db_conn_ids"]
+        if self.db_conn_ids:
+            names.append("table_names")
+        for name in names:
+            value = getattr(self, name)
+            # A string or a mapping is a collection too, but of characters or keys.
+            if isinstance(value, (str, bytes, Mapping)) or not isinstance(value, Collection):
+                raise self._build_not_a_list_error(name, value)
+
+        if self.data_sources:
+            # common.sql is an optional dependency of this provider.
+            from airflow.providers.common.sql.config import DataSourceConfig
+
+            for index, source in enumerate(self.data_sources):
+                if not isinstance(source, DataSourceConfig):
+                    raise ValueError(
+                        f"'data_sources[{index}]' must be a DataSourceConfig, got {type(source).__name__}."
+                    )
+
+        # table_names is unused, and not type-checked, without db_conn_ids.
+        self._check_source_counts(
+            len(self.data_sources),
+            len(self.db_conn_ids),
+            len(self.table_names) if self.db_conn_ids else None,
+        )
 
     @staticmethod
     def _get_db_hook(conn_id: str) -> DbApiHook:
@@ -302,6 +420,7 @@ class LLMSchemaCompareOperator(LLMOperator):
 
     def _build_schema_context(self) -> str:
         """Collect schemas from all configured sources each clearly."""
+        self._validate_sources()
         sections: list[str] = []
 
         for conn_id in self.db_conn_ids:
