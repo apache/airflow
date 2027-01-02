@@ -17,9 +17,11 @@
 from __future__ import annotations
 
 import inspect
+import io
 import itertools
 import re
 import textwrap
+import tokenize
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import suppress
 from functools import cached_property, partial, update_wrapper
@@ -507,10 +509,61 @@ class DecoratedOperator(BaseOperator):
 
     def get_python_source(self):
         raw_source = inspect.getsource(self.python_callable)
-        raw_source_lines = [line for line in raw_source.splitlines() if not line.strip().startswith("#")]
-        res = textwrap.dedent("\n".join(raw_source_lines)) + "\n"
+        res = _strip_comment_lines_and_dedent(raw_source)
         res = remove_task_decorator(res, self.custom_operator_name)
         return res
+
+
+def _strip_comment_lines_and_dedent(source: str) -> str:
+    """Remove standalone comment lines and dedent without touching multiline string contents."""
+    # Python 3.12+ splits f-strings into tokens, as does 3.14+ for t-strings.
+    # The outermost string's range also covers all nested strings.
+    raw_lines = io.StringIO(source).readlines()
+    lines = [
+        line[:-1].removesuffix("\r") if line.endswith("\n") else line.removesuffix("\r") for line in raw_lines
+    ]
+    comment_only_lines: set[int] = set()
+    string_continuation_lines: set[int] = set()
+
+    interp_starts = {
+        tok
+        for name in ("FSTRING_START", "TSTRING_START")
+        if (tok := getattr(tokenize, name, None)) is not None
+    }
+    interp_ends = {
+        tok for name in ("FSTRING_END", "TSTRING_END") if (tok := getattr(tokenize, name, None)) is not None
+    }
+    interp_depth = 0
+    outer_start = 0
+
+    for tok in tokenize.generate_tokens(io.StringIO(source).readline):
+        start_line, start_col = tok.start
+        if tok.type == tokenize.COMMENT:
+            if not lines[start_line - 1][:start_col].strip():
+                comment_only_lines.add(start_line)
+        elif tok.type == tokenize.STRING and not interp_depth:
+            string_continuation_lines.update(range(start_line + 1, tok.end[0] + 1))
+        elif tok.type in interp_starts:
+            if not interp_depth:
+                outer_start = start_line
+            interp_depth += 1
+        elif tok.type in interp_ends:
+            interp_depth -= 1
+            if not interp_depth:
+                string_continuation_lines.update(range(outer_start + 1, tok.end[0] + 1))
+
+    kept_lines = [
+        (lineno, line) for lineno, line in enumerate(lines, start=1) if lineno not in comment_only_lines
+    ]
+
+    # inspect.getsource starts at the decorator or def. Bracketed expressions can extend left of it.
+    first_line = kept_lines[0][1] if kept_lines else ""
+    indent = first_line[: len(first_line) - len(first_line.lstrip(" \t"))]
+    result_lines = [
+        line if lineno in string_continuation_lines else line.removeprefix(indent)
+        for lineno, line in kept_lines
+    ]
+    return "\n".join(result_lines) + "\n"
 
 
 FParams = ParamSpec("FParams")
