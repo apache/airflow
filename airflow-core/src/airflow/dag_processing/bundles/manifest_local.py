@@ -21,6 +21,12 @@ from __future__ import annotations
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from airflow.dag_processing.bundles.base import (
+    DagBundlePublishError,
+    DagBundlePublishFailedError,
+    DagBundlePublishResult,
+    PublishableDagBundle,
+)
 from airflow.dag_processing.bundles.manifest import (
     BundleManifestError,
     BundleManifestSourceChangedError,
@@ -36,13 +42,26 @@ if TYPE_CHECKING:
     from airflow.dag_processing.bundles.manifest_bundle import BundlePublishResult
 
 
-class ManifestLocalDagBundle(ManifestDagBundleBase):
+class ManifestLocalDagBundle(ManifestDagBundleBase, PublishableDagBundle):
     """
     Manifest-backed Dag bundle whose snapshots are published from a local directory.
 
-    Publish with ``publish_manifest_local_dag_bundle``; the bundle serves the release that
-    publication recorded, never the mutable source directory itself.
+    Publish with ``publish``, ``airflow dag-bundles publish`` or
+    ``publish_manifest_local_dag_bundle``; the bundle serves the release that publication
+    recorded, never the mutable source directory itself.
     """
+
+    def publish(self, source: str, *, expected_current_version: str | None = None) -> DagBundlePublishResult:
+        """Publish the local directory ``source`` as an immutable manifest-backed snapshot."""
+        try:
+            result = publish_manifest_local_dag_bundle(
+                bundle=self, source_path=source, expected_current_version=expected_current_version
+            )
+        except DagBundlePublishError:
+            raise
+        except (BundleManifestError, OSError, ValueError) as e:
+            raise DagBundlePublishFailedError(str(e)) from e
+        return result.to_dag_bundle_publish_result()
 
     def confirm_publish_source(self, prepared: PreparedPublishSource) -> None:
         current_snapshot = collect_bundle_source_snapshot(prepared.root)
@@ -67,6 +86,13 @@ def publish_manifest_local_dag_bundle(
     if bundle.version:
         raise BundleManifestError(
             f"Cannot explicitly publish pinned bundle '{bundle.name}' at version {bundle.version!r}"
+        )
+    # Path("") is the working directory, so an unset variable in a pipeline's
+    # `publish my-dags "$SOURCE"` would publish whatever the job runs in.
+    if isinstance(source_path, str) and not source_path:
+        raise BundleManifestError(
+            f"Cannot publish bundle '{bundle.name}' from an empty source path; "
+            "pass '.' to publish the working directory"
         )
     source_path = Path(source_path)
     return publish_prepared_manifest_dag_bundle(

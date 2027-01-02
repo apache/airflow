@@ -25,6 +25,7 @@ import os
 import shutil
 import stat
 import sys
+from fcntl import LOCK_UN, flock
 from importlib.util import cache_from_source
 from pathlib import Path
 from unittest import mock
@@ -35,12 +36,18 @@ from airflow.dag_processing.bundles import (
     _filesystem as filesystem_module,
     filesystem_artifact_store as store_module,
     manifest_bundle as bundle_module,
+    manifest_local as manifest_local_module,
 )
 from airflow.dag_processing.bundles._filesystem import remove_bundle_tree_forcefully
-from airflow.dag_processing.bundles.artifact_store import BundleManifestNotFoundError
+from airflow.dag_processing.bundles.artifact_store import (
+    BundleManifestLockReleaseError,
+    BundleManifestNotFoundError,
+)
 from airflow.dag_processing.bundles.base import (
     BundleUsageTrackingManager,
     BundleVersion,
+    DagBundlePublishCleanupError,
+    DagBundlePublishFailedError,
     get_bundle_tracking_file,
 )
 from airflow.dag_processing.bundles.manifest import (
@@ -597,6 +604,70 @@ class TestPublish:
 
         with pytest.raises(BundleManifestError, match="Cannot explicitly publish pinned bundle"):
             publish_manifest_local_dag_bundle(bundle=bundle, source_path=tmp_path / "explicit-source")
+
+    def test_publish_rejects_empty_source_instead_of_publishing_working_directory(
+        self, tmp_path, monkeypatch
+    ):
+        source = tmp_path / "source"
+        _write_file(source, "dags/example.py", "print('released')")
+        bundle = _make_bundle(tmp_path)
+        released = bundle.publish(str(source))
+        ref_before = _get_ref_path(bundle).read_text()
+        working_dir = tmp_path / "ci-checkout"
+        _write_file(working_dir, "unrelated.py", "print('not a release')")
+        monkeypatch.chdir(working_dir)
+
+        with pytest.raises(DagBundlePublishFailedError, match="from an empty source path") as exc_info:
+            bundle.publish("")
+
+        assert isinstance(exc_info.value.__cause__, BundleManifestError)
+        assert _get_ref_path(bundle).read_text() == ref_before
+        assert [path.name for path in _get_snapshots_dir(bundle).iterdir()] == [released.version]
+
+    def test_publish_accepts_dot_as_working_directory(self, tmp_path, monkeypatch):
+        source = tmp_path / "source"
+        _write_file(source, "dags/example.py", "print('released')")
+        bundle = _make_bundle(tmp_path)
+        monkeypatch.chdir(source)
+
+        published = bundle.publish(".")
+
+        assert published.details["file_count"] == 1
+        assert json.loads(_get_ref_path(bundle).read_text())["version"] == published.version
+
+    @mock.patch.object(store_module, "flock", autospec=True, side_effect=flock)
+    def test_failed_unlock_after_commit_is_a_manifest_and_a_cleanup_error(self, mock_flock, tmp_path):
+        def fail_unlock(lock_file, operation):
+            if operation == LOCK_UN:
+                raise OSError(errno.EIO, "unlock failed")
+            return flock(lock_file, operation)
+
+        source = tmp_path / "source"
+        _write_file(source, "dags/example.py", "print('released')")
+        bundle = _make_bundle(tmp_path)
+        mock_flock.side_effect = fail_unlock
+
+        # Manifest callers catch BundleManifestError; PublishableDagBundle callers catch the cleanup outcome.
+        with pytest.raises(BundleManifestError) as exc_info:
+            publish_manifest_local_dag_bundle(bundle=bundle, source_path=source)
+
+        assert isinstance(exc_info.value, DagBundlePublishCleanupError)
+        assert isinstance(exc_info.value.__cause__, BundleManifestLockReleaseError)
+        assert exc_info.value.result.version == json.loads(_get_ref_path(bundle).read_text())["version"]
+
+    @mock.patch.object(
+        manifest_local_module,
+        "publish_manifest_local_dag_bundle",
+        autospec=True,
+        side_effect=OSError(errno.EIO, "disk gone"),
+    )
+    def test_publish_reports_an_os_error_as_a_failed_publication(self, mock_publish, tmp_path):
+        bundle = _make_bundle(tmp_path)
+
+        with pytest.raises(DagBundlePublishFailedError, match="disk gone") as exc_info:
+            bundle.publish(str(tmp_path / "source"))
+
+        assert isinstance(exc_info.value.__cause__, OSError)
 
     def test_publish_rejects_stale_expected_current_version(self, tmp_path):
         source = tmp_path / "source"

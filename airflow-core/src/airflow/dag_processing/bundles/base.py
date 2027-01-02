@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import fcntl
+import json
 import logging
 import os
 import shutil
@@ -499,6 +500,91 @@ class BaseDagBundle(ABC):
 
     def __repr__(self):
         return f"{self.__class__.__name__}(name={self.name})"
+
+
+@dataclass(frozen=True)
+class DagBundlePublishResult:
+    """
+    Result of publishing a new release of a Dag bundle.
+
+    :param bundle_name: Name of the published bundle.
+    :param version: The version that is now the bundle's current release.
+    :param details: Bundle-specific facts about the publication. Values must be JSON
+        serializable; ``airflow dag-bundles publish`` prints them next to ``bundle_name``
+        and ``version``, so keys must not reuse those names.
+    """
+
+    bundle_name: str
+    version: str
+    details: dict[str, Any] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        if reused := sorted({"bundle_name", "version"} & self.details.keys()):
+            raise ValueError(f"Dag bundle publish result details must not reuse the keys {reused}")
+        # Checked here, in the bundle's own code, so that a bundle author's tests catch it; the
+        # CLI would otherwise fail to print a release that is already committed.
+        try:
+            json.dumps(self.details)
+        except (TypeError, ValueError) as e:
+            raise ValueError(f"Dag bundle publish result details must be JSON serializable: {e}") from e
+
+
+class DagBundlePublishError(Exception):
+    """
+    Base class for the outcomes of a ``PublishableDagBundle.publish`` call that did not succeed cleanly.
+
+    Raise one of its subclasses, which say whether the release was committed; callers such as
+    ``airflow dag-bundles publish`` tell them apart to decide whether publishing again is safe.
+    """
+
+
+class DagBundlePublishFailedError(DagBundlePublishError):
+    """Raised when publication failed without committing a release; the previous release is still current."""
+
+
+class DagBundlePublishUnconfirmedError(DagBundlePublishError):
+    """
+    Raised when the new release was, or may have been, committed, but its durability is unconfirmed.
+
+    The release may already be visible. Check which release is current before publishing again.
+    """
+
+
+class DagBundlePublishCleanupError(DagBundlePublishError):
+    """
+    Raised when the new release was committed durably, but cleanup after the commit failed.
+
+    ``result`` describes the committed release, so publishing it again is unnecessary.
+    """
+
+    def __init__(self, message: str, *, result: DagBundlePublishResult) -> None:
+        super().__init__(message)
+        self.result = result
+
+
+class PublishableDagBundle(ABC):
+    """
+    Interface for Dag bundles whose releases are published explicitly, as with ``airflow dag-bundles publish``.
+
+    Mix it into a ``BaseDagBundle`` subclass. A deployment pipeline then publishes a release
+    from a source it supplies, and the bundle serves the published release rather than that source.
+    """
+
+    @abstractmethod
+    def publish(self, source: str, *, expected_current_version: str | None = None) -> DagBundlePublishResult:
+        """
+        Publish ``source`` as the bundle's new current release.
+
+        :param source: What to publish; its meaning is up to the bundle, such as a local directory.
+        :param expected_current_version: Publish only if this is still the current release, so that
+            a publisher working from a stale view cannot replace a newer release.
+        :raises DagBundlePublishFailedError: if nothing was committed, including when
+            ``expected_current_version`` is no longer the current release.
+        :raises DagBundlePublishUnconfirmedError: if the release may have been committed, but its
+            durability is unconfirmed.
+        :raises DagBundlePublishCleanupError: if the release was committed durably, but cleanup
+            after the commit failed.
+        """
 
 
 class BundleVersionLock:

@@ -170,13 +170,18 @@ def _create_bundle_config_snapshot(bundle_config_list: list[_ExternalBundleConfi
     )
 
 
-def _build_internal_bundle_config(config: _ExternalBundleConfig) -> _InternalBundleConfig:
-    if config.team_name and not conf.getboolean("core", "multi_team"):
+def _validate_bundle_config_for_deployment(bundle_config: _ExternalBundleConfig) -> None:
+    """Reject a bundle configuration that ``DagBundlesManager`` would refuse to load."""
+    if bundle_config.team_name and not conf.getboolean("core", "multi_team"):
         raise AirflowConfigException(
             "Section `dag_processor` key `dag_bundle_config_list` "
             "cannot have a team name when multi-team mode is disabled."
             "To enable multi-team, you need to update section `core` key `multi_team` in your config."
         )
+
+
+def _build_internal_bundle_config(config: _ExternalBundleConfig) -> _InternalBundleConfig:
+    _validate_bundle_config_for_deployment(config)
     return _InternalBundleConfig(
         bundle_class=import_string(config.classpath),
         kwargs=config.kwargs,
@@ -549,6 +554,28 @@ def get_configured_bundle_team_names() -> dict[str, str | None]:
     source = _get_bundle_config_source()
     source.refresh()
     return dict(source.current().team_names)
+
+
+def get_configured_bundle_config(name: str) -> _ExternalBundleConfig:
+    """
+    Get the configuration of one explicitly configured Dag bundle, without importing any bundle class.
+
+    For callers that build a single bundle on a host that may not have the other configured
+    bundles' classes installed, such as a deployment pipeline publishing a release. The bundle's
+    configuration is validated as ``DagBundlesManager`` validates it.
+
+    :raises ValueError: if no bundle named ``name`` is configured.
+    :raises AirflowConfigException: if the bundle's configuration is invalid for this deployment.
+    """
+    source = _get_bundle_config_source()
+    source.refresh()
+    snapshot = source.current()
+    # ``team_names`` holds only the declared bundles, not the example-Dag bundles Airflow adds.
+    if name not in snapshot.team_names:
+        raise ValueError(f"Requested bundle '{name}' is not configured.")
+    config = snapshot.configs[name]
+    _validate_bundle_config_for_deployment(config)
+    return config
 
 
 def _add_example_dag_bundle(bundle_config_list: list[_ExternalBundleConfig]):

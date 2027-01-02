@@ -37,6 +37,7 @@ from airflow.dag_processing.bundles.base import (
     BundleUsageTrackingManager,
     BundleVersion,
     BundleVersionLock,
+    DagBundlePublishResult,
     get_bundle_storage_root_path,
 )
 from airflow.dag_processing.bundles.local import LocalDagBundle
@@ -452,3 +453,14 @@ def test_log_assigned_before_base_constructor_is_kept():
     with structlog.testing.capture_logs() as cap:
         bundle._log.info("test event")
     assert cap[0]["custom_key"] == "custom_value"
+
+
+@pytest.mark.parametrize("reused_key", ["bundle_name", "version"])
+def test_publish_result_rejects_details_that_reuse_its_fields(reused_key):
+    with pytest.raises(ValueError, match=f"must not reuse the keys \\['{reused_key}'\\]"):
+        DagBundlePublishResult(bundle_name="b", version="v", details={reused_key: "other", "extra": 1})
+
+
+def test_publish_result_rejects_details_that_are_not_json_serializable():
+    with pytest.raises(ValueError, match="details must be JSON serializable"):
+        DagBundlePublishResult(bundle_name="b", version="v", details={"at": timedelta(seconds=1)})
