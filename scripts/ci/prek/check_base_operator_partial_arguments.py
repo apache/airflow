@@ -57,10 +57,15 @@ IGNORED = {
     "output",
     "partial",
     "shallow_copy_attrs",
+    "deserialization_allowed_class_fields",
     # Only on MappedOperator.
     "expand_input",
     "partial_kwargs",
     "operator_class",
+    "task_id_without_group_prefix",
+    # Declared on AbstractOperator, which this check does not read; MappedOperator redeclares them for attrs.
+    "is_stub",
+    "returns_dag_result",
     # Task-SDK migration ones.
     "deps",
     "downstream_task_ids",

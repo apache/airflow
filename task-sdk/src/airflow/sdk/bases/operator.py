@@ -325,6 +325,7 @@ if TYPE_CHECKING:
         max_retry_delay: None | timedelta | float = ...,
         retry_delay: timedelta | float = ...,
         retry_exponential_backoff: float = ...,
+        retry_policy: RetryPolicy | None = ...,
         priority_weight: int = ...,
         weight_rule: WeightRuleParam = ...,
         sla: timedelta | None = ...,
@@ -350,6 +351,7 @@ if TYPE_CHECKING:
         task_display_name: str | None = ...,
         logger_name: str | None = ...,
         allow_nested_operators: bool = True,
+        render_template_as_native_obj: bool | None = ...,
         **kwargs,
     ) -> OperatorPartial: ...
 else:
