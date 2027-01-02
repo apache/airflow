@@ -1328,6 +1328,15 @@ class TestPythonVirtualenvOperator(_VenvTestBase):
             if "venv_cache_path" not in kwargs:
                 kwargs["venv_cache_path"] = venv_cache_path
         return kwargs
+    def test_get_current_context(self):
+        def f():
+            from airflow.providers.standard.operators.python import get_current_context
+
+            ctx = get_current_context()
+            assert ctx["ds"]
+            assert ctx["run_id"]
+
+        self.run_as_task(f, system_site_packages=True)
 
     @CLOUDPICKLE_MARKER
     def test_add_cloudpickle(self):
