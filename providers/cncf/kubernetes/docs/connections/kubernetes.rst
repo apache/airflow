@@ -68,6 +68,12 @@ Disable TCP keepalive
   TCP keepalive is a feature (enabled by default) that tries to keep long-running connections
   alive. Set this parameter to True to disable this feature.
 
+CA certificate path
+  Path to a CA bundle that verifies the certificate of the Kubernetes API server, for clusters whose
+  certificate is signed by an internal or intermediate CA. The file must exist wherever a task or trigger
+  opens the connection, that is on the workers and on the triggerer. It takes precedence over the CA of the
+  kube config or of the cluster Airflow runs in. The extra field is ``ssl_ca_cert``.
+
 Xcom sidecar image
   Define the ``image`` used by the ``PodDefaults.SIDECAR_CONTAINER`` (defaults to ``"alpine"``) to allow private
   repositories, as well as custom image overrides.
