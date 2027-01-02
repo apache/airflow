@@ -375,9 +375,11 @@ class TestFileTaskLogHandler:
         handler = FileTaskHandler("")
         handler.executor_instances = {}
         with (
-            mock.patch.object(executor_loader.ExecutorLoader, "_validate_teams_exist_in_database"),
+            mock.patch(
+                "airflow.utils.log.file_task_handler.ExecutorLoader._validate_teams_exist_in_database"
+            ),
             mock.patch("airflow.models.dag.DagModel.get_team_name", side_effect=teams.get),
-            mock.patch.object(executor_loader.ExecutorLoader, "load_executor") as load_executor,
+            mock.patch("airflow.utils.log.file_task_handler.ExecutorLoader.load_executor") as load_executor,
         ):
             handler._get_executor(ti)
         (executor_name,), _ = load_executor.call_args
